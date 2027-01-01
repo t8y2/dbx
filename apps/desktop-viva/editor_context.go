@@ -43,7 +43,20 @@ type sqlContext struct {
 // readContext reads the statement around the caret. It reports false in a string and in
 // a comment, where nothing is completed.
 func readContext(d *dialect, sql string, caret int) (sqlContext, bool) {
-	tokens := d.tokenize(sql)
+	return contextIn(d, sql, caret, d.tokenize(sql))
+}
+
+// contextAt is readContext of the text in the editor, whose tokens are kept from one
+// edit to the next: lexing a long script again for each key would be felt.
+func (e *sqlEditor) contextAt(sql string, caret int) (sqlContext, bool) {
+	if e.dialect.requests {
+		return readContext(e.dialect, sql, caret)
+	}
+	e.highlight.update(e.dialect, sql)
+	return contextIn(e.dialect, sql, caret, e.highlight.tokens)
+}
+
+func contextIn(d *dialect, sql string, caret int, tokens []token) (sqlContext, bool) {
 	first, last := 0, len(tokens)
 	for i, token := range tokens {
 		if token.kind == symbolToken && sql[token.Start] == ';' {

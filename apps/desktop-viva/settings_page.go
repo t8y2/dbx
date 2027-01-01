@@ -489,6 +489,7 @@ func (w *workspace) declareEditorSettings() {
 		smallSwitch("Show left-side run buttons", "Show per-statement run buttons in the SQL editor gutter. Keyboard shortcuts and context menu execution still work when disabled.", &d.RunButtons)
 		smallSwitch("Show line numbers", "Show line numbers in the SQL editor gutter", &d.LineNumbers)
 		smallSwitch("Show current statement frame", "When enabled, the SQL editor draws an outline around the current executable statement; when disabled, the outline is hidden.", &d.StatementFrame)
+		smallSwitch("Show INSERT value column hints", "When enabled, the SQL editor shows column-name hints next to each value or SELECT projection in INSERT ... VALUES and INSERT ... SELECT clauses.", &d.InsertHints)
 	}).Gap(8)
 	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 	settingRow(func() {

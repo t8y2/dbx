@@ -77,6 +77,32 @@ func insertPairsAt(sql string, tokens []token, caret int) []textedit.Span {
 
 // insertParts are the columns that an INSERT names and the values of its complete rows.
 func insertParts(sql string, tokens []token) (columns []textedit.Span, rows [][]textedit.Span) {
+	_, columns, i := insertHead(sql, tokens)
+	if i < 0 || columns == nil {
+		return nil, nil
+	}
+	text := func(i int) string {
+		if i >= len(tokens) {
+			return ""
+		}
+		return sql[tokens[i].Start:tokens[i].End]
+	}
+	for i++; text(i) == "(" || text(i) == ","; {
+		if text(i) == "," {
+			i++
+			continue
+		}
+		var row []textedit.Span
+		if row, i = listItems(sql, tokens, i); row != nil {
+			rows = append(rows, row)
+		}
+	}
+	return columns, rows
+}
+
+// insertHead reads an INSERT up to its VALUES: the parts of the table's name, the columns
+// it names, and the token that says VALUES, or -1 without one.
+func insertHead(sql string, tokens []token) (table []string, columns []textedit.Span, values int) {
 	text := func(i int) string {
 		if i >= len(tokens) {
 			return ""
@@ -96,10 +122,11 @@ func insertParts(sql string, tokens []token) (columns []textedit.Span, rows [][]
 	}
 	i++
 	if !name(i) {
-		return nil, nil
+		return nil, nil, -1
 	}
-	for i++; text(i) == "." && name(i+1); {
-		i += 2
+	table = []string{unquotedName(text(i))}
+	for i++; text(i) == "." && name(i+1); i += 2 {
+		table = append(table, unquotedName(text(i+1)))
 	}
 	// Hints of SQL Server and the partition of MySQL and Hive are before the columns.
 	for _, word := range []string{"with", "partition"} {
@@ -113,31 +140,20 @@ func insertParts(sql string, tokens []token) (columns []textedit.Span, rows [][]
 	if name(i) && !is(i, "values") && !is(i, "select") && !is(i, "default") {
 		i++
 	}
-	if text(i) != "(" {
-		return nil, nil
+	if text(i) == "(" {
+		columns, i = listItems(sql, tokens, i)
 	}
-	columns, i = listItems(sql, tokens, i)
 	for depth := 0; depth > 0 || !is(i, "values"); i++ {
 		switch {
 		case i >= len(tokens) || depth == 0 && is(i, "select"):
-			return nil, nil
+			return nil, nil, -1
 		case text(i) == "(":
 			depth++
 		case text(i) == ")":
 			depth--
 		}
 	}
-	for i++; text(i) == "(" || text(i) == ","; {
-		if text(i) == "," {
-			i++
-			continue
-		}
-		var row []textedit.Span
-		if row, i = listItems(sql, tokens, i); row != nil {
-			rows = append(rows, row)
-		}
-	}
-	return columns, rows
+	return table, columns, i
 }
 
 // listItems is what the commas separate between the parenthesis at a token and the one that

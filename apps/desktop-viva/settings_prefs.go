@@ -20,6 +20,7 @@ type preferences struct {
 	RunButtons     bool    `json:"showStatementRunButtons"`
 	LineNumbers    bool    `json:"showLineNumbers"`
 	StatementFrame bool    `json:"showCurrentStatementFrame"`
+	InsertHints    bool    `json:"showInsertValueHints"`
 	WordWrap       bool    `json:"wordWrap"`
 	AutoClose      bool    `json:"autoCloseBrackets"`
 
@@ -126,7 +127,7 @@ const (
 )
 
 var defaultPreferences = preferences{
-	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
+	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, InsertHints: true, AutoClose: true,
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, TransactionMode: automaticTransactions, AutoAlias: true, SpaceAfterCompletion: true,
 	ConfirmDangerous: true, BlockRedis: true, RedisPreview: 1024, Substitution: true, SavedTarget: savedTarget, AssistantTab: currentTab, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
 	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, EmptyOutput: autoOutput, SearchMode: filterRows, CopyFormat: smartCopy, PlanView: string(planCanvas),

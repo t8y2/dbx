@@ -22,6 +22,7 @@ type sqlEditor struct {
 	more        bool    // the menu of what has no room in it is open
 	document    *textedit.Editor
 	view        codeeditor.Editor
+	hints       columnHints
 	input       window.TextInput
 	tab         *queryTab // the tab it was last declared for, which its keys act on
 	dialect     *dialect
@@ -194,6 +195,7 @@ func (e *sqlEditor) present() {
 			snapshot.CurrentMark = e.find.matches[at]
 		}
 	}
+	snapshot.Inlays = e.hints.find(e, sql)
 	snapshot.Decorations = e.outcome.decorations(sql)
 	if e.problems.follow(e, sql); snapshot.Decorations == nil {
 		snapshot.Decorations = e.problems.decorations()

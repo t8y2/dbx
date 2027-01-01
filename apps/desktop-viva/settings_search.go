@@ -27,6 +27,7 @@ var settingEntries = []settingEntry{
 	{editorSettings, "Show left-side run buttons", "Show per-statement run buttons in the SQL editor gutter. Keyboard shortcuts and context menu execution still work when disabled."},
 	{editorSettings, "Show line numbers", "Show line numbers in the SQL editor gutter"},
 	{editorSettings, "Show current statement frame", "When enabled, the SQL editor draws an outline around the current executable statement; when disabled, the outline is hidden."},
+	{editorSettings, "Show INSERT value column hints", "When enabled, the SQL editor shows column-name hints next to each value or SELECT projection in INSERT ... VALUES and INSERT ... SELECT clauses."},
 	{editorSettings, "Execute mode", ""},
 	{editorSettings, "Default transaction commit mode", "Default transaction commit mode for new SQL editors. Manual mode requires an explicit commit or rollback and applies only to database connections where DBX supports manual transactions in the SQL editor. Other connections still use auto-commit regardless of this setting."},
 	{editorSettings, "Keep explicit auto-commit transactions", "After a BEGIN / START TRANSACTION in an auto-commit tab, keep the transaction open until you run COMMIT or ROLLBACK. When this is off, each execution rolls back the explicit transaction it left open, which stops a leftover transaction from pinning the tab's read view."},

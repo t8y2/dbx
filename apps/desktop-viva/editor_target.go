@@ -76,6 +76,9 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 	if narrow < 2 && at.Database != "" && (toolButton{icon: &lucide.X, label: "Clear database", tip: tr("Clear database"), color: mutedInk, hover: muted}).clicked() {
 		tab.retarget(target{ConnectionID: at.ConnectionID})
 	}
+	if narrow < 2 && at.Database != "" {
+		declareDefaultDatabase(w, at)
+	}
 
 	if narrow > 2 || !tab.hasSchemas() || !w.hasSchemas(at.ConnectionID) {
 		return
@@ -88,6 +91,34 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 	if i, ok := b.schema.declare(look, at.Schema); ok {
 		at.Schema = b.schema.names[i]
 		tab.retarget(at)
+	}
+}
+
+// declareDefaultDatabase is the button that makes the database of the tab the one its
+// connection opens, and says when it is that (defaultDatabase.ts).
+func declareDefaultDatabase(w *workspace, at target) {
+	c := w.connection(at.ConnectionID)
+	if c == nil {
+		return
+	}
+	is, database := c.Database == at.Database, &at.Database
+	if c.DatabaseType == "sqlite" || c.DatabaseType == "cloudflare-d1" {
+		is = at.Database == "main"
+	}
+	label := trIn("editor.setDefaultDatabase", "Set Default")
+	if is {
+		label, database = trIn("editor.defaultDatabase", "Default"), nil
+	}
+	button := ui.ButtonBase(label).Height(24).PadX(8).Gap(4).Shrink(0).Radius(8).Items(ui.Center).Hover(ui.Look{}.Background(muted)).
+		Disabled(is && (c.DatabaseType == "cloudflare-d1" || c.DatabaseType == "kingbase"))
+	button.Children(func() {
+		if is {
+			ui.Icon(lucide.Check).Size(12, 12).Color(ink)
+		}
+		ui.Text(label).FontSize(11).Weight(gfx.WeightMedium).Color(ink)
+	})
+	if button.Clicked() {
+		ui.After(func() { w.sidebar.setDefaultDatabase(at.ConnectionID, database) })
 	}
 }
 

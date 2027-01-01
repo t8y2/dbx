@@ -70,12 +70,12 @@ func (h *highlighter) folds() []components.CodeEditorFoldRange {
 	return ranges
 }
 
-// word is a token as a keyword, or "" when it is none.
+// word is a token as one of keywords, or "" when it is none.
 func (f *folding) word(i int) string {
 	if i < 0 || i >= len(f.h.tokens) || f.h.tokens[i].kind != wordToken || f.h.inks[i] == identifierInk {
 		return ""
 	}
-	return strings.ToUpper(f.h.text[f.h.tokens[i].Start:f.h.tokens[i].End])
+	return keyword(f.h.text[f.h.tokens[i].Start:f.h.tokens[i].End])
 }
 
 func (f *folding) symbol(i int) byte {
@@ -227,7 +227,7 @@ func (e *sqlEditor) presentFolds(snapshot *components.CodeEditorSnapshot, sql st
 		if e.dialect.requests {
 			return nil
 		}
-		return e.highlight.folds()
+		return e.highlight.foldsAfter()
 	})
 	if caret := e.caret(); changed || caret != e.foldCaret {
 		e.foldCaret = caret

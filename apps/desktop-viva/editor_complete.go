@@ -92,7 +92,7 @@ func (e *sqlEditor) opensCompletion(typed string) bool {
 	if last != ' ' && last != '(' && last != ',' || caret < len(sql) && isWordStart(rune(sql[caret])) {
 		return e.completion.active && last >= '0' && last <= '9'
 	}
-	context, ok := readContext(e.dialect, sql, caret)
+	context, ok := e.contextAt(sql, caret)
 	if !ok {
 		return false
 	}
@@ -129,7 +129,7 @@ func (e *sqlEditor) suggest(before editMark) {
 	if ok := place != nil; ok {
 		context.start, context.prefix = place.typed.Start, place.word
 	} else if !other {
-		context, ok = readContext(e.dialect, e.text(), e.caret())
+		context, ok = e.contextAt(e.text(), e.caret())
 		other = !ok
 	}
 	if place == nil && other {
@@ -276,7 +276,7 @@ func (e *sqlEditor) declareCompletion() {
 		if place != nil {
 			e.fillLanguage(place)
 		} else if !other {
-			if context, ok = readContext(e.dialect, e.text(), e.caret()); ok {
+			if context, ok = e.contextAt(e.text(), e.caret()); ok {
 				e.fillCompletion(context)
 			}
 		}

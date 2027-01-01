@@ -30,7 +30,19 @@ func (d *dialect) tokenize(sql string) []token {
 		return d.language.tokenize(sql)
 	}
 	tokens := make([]token, 0, len(sql)/5)
-	for at := 0; at < len(sql); {
+	for at := 0; ; {
+		next, ok := d.next(sql, at)
+		if !ok {
+			return tokens
+		}
+		tokens, at = append(tokens, next), next.End
+	}
+}
+
+// next reads the first token from at. It looks no further than the character after it,
+// unless the token runs to where the text ends.
+func (d *dialect) next(sql string, at int) (token, bool) {
+	for at < len(sql) {
 		start := at
 		r, size := utf8.DecodeRuneInString(sql[at:])
 		rest := sql[at:]
@@ -47,7 +59,7 @@ func (d *dialect) tokenize(sql string) []token {
 			kind, at = stringToken, d.stringEnd(sql, at, d.BackslashEscapes)
 		case strings.ContainsRune(d.IdentifierQuotes, r) || r == '`' || r == '"':
 			kind, at = quotedToken, quotedEnd(sql, at, byte(r))
-		case unicode.IsDigit(r) || r == '.' && len(rest) > 1 && isDigit(rest[1]):
+		case r < utf8.RuneSelf && isDigit(byte(r)) || r == '.' && len(rest) > 1 && isDigit(rest[1]):
 			kind, at = numberToken, numberEnd(sql, at)
 		case isWordStart(r):
 			kind, at = wordToken, wordEnd(sql, at)
@@ -57,9 +69,9 @@ func (d *dialect) tokenize(sql string) []token {
 		default:
 			at += size
 		}
-		tokens = append(tokens, token{kind, start, at})
+		return token{kind, start, at}, true
 	}
-	return tokens
+	return token{}, false
 }
 
 // prefixed is the literal that the word at start introduces when a quote follows it

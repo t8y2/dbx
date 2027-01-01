@@ -93,6 +93,7 @@ fn large_value_preview_kind(
                 None
             }
         }
+        Some(DatabaseType::Dameng) if matches!(base.as_str(), "text" | "clob") => Some(LargeValuePreviewKind::Text),
         Some(DatabaseType::Db2) => {
             if matches!(base.as_str(), "blob" | "binary" | "varbinary" | "longvarbinary") {
                 Some(LargeValuePreviewKind::Binary)
@@ -179,6 +180,8 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
         let preview_size = match (database_type, kind) {
             (Some(DatabaseType::Oracle), LargeValuePreviewKind::Binary) => preview_size.min(1998),
             (Some(DatabaseType::Oracle), _) => preview_size.min(999),
+            // DM8 的 VARCHAR2 表达式最多 32767 字节，按每字符 4 字节为截断判断留出一个字符。
+            (Some(DatabaseType::Dameng), _) => preview_size.min(32767 / 4 - 1),
             _ => preview_size,
         };
         let prefix_size = preview_size.saturating_add(1);
@@ -224,6 +227,17 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
                 format!("SUBSTR({quoted}, 1, CASE WHEN LENGTH({quoted}) >= {prefix_size} THEN {prefix_size} ELSE LENGTH({quoted}) END) AS {quoted}"),
                 "T",
             ),
+            // 达梦多取一个字符供原有预览标记判断截断，短文本无需再回表读取。
+            // 普通 SUBSTR 受 CLOB_MAX_CALC_LEN 限制，DBMS_LOB.SUBSTR 对空 LOB 返回 NULL，需按字节长度区分。
+            // 先将输入限定为每字符最多 4 字节的 VARCHAR，再按字符截取。两分支保持 LOB 类型，避免模式 2 将空 LOB 转成 NULL。
+            Some(DatabaseType::Dameng) => (
+                format!(
+                    "CASE WHEN LENGTHB({quoted}) = 0 THEN {quoted} ELSE \
+                     TO_CLOB(SUBSTR(CAST({quoted} AS VARCHAR({})), 1, {prefix_size})) END AS {quoted}",
+                    prefix_size * 4
+                ),
+                "T",
+            ),
             Some(DatabaseType::Oracle) if kind == LargeValuePreviewKind::Binary => (
                 // RAWTOHEX yields the 0x-prefixed hex shape the client-side
                 // binary preview truncation expects.
@@ -247,6 +261,9 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             format!("CONCAT('{marker_kind}:{preview_size}:', LENGTH({measured})) AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Postgres) && kind == LargeValuePreviewKind::Binary {
             format!("'{marker_kind}:{preview_size}:' || octet_length({quoted})::text AS {marker_alias}")
+        } else if database_type == Some(DatabaseType::Dameng) {
+            // 回读按字节预算分批，缺少长度会使每个截断值独占一批。
+            format!("CONCAT('{marker_kind}:{preview_size}:', CAST(LENGTHB({quoted}) AS VARCHAR(20))) AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Oracle) {
             // GETLENGTH reads LOB metadata only; a NULL LOB yields a NULL
             // marker, which the client treats as "nothing to load".
@@ -412,9 +429,12 @@ pub fn build_table_data_select_sql_with_database(
     // Oracle previews ride the ROWNUM inline view: the truncated projections
     // and marker columns live in the inner SELECT, and the outer page SELECT
     // re-selects them by alias so markers survive pagination.
-    let oracle_preview_items =
-        build_large_value_preview_items(&options).filter(|_| database_type == Some(DatabaseType::Oracle));
-    let select_columns = if let Some(items) = &oracle_preview_items {
+    let rownum_preview_items = if matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::Dameng)) {
+        build_large_value_preview_items(&options)
+    } else {
+        None
+    };
+    let select_columns = if let Some(items) = &rownum_preview_items {
         let mut projections = Vec::with_capacity(items.len() + 1);
         if include_oracle_row_id {
             projections.push(format!("ROWIDTOCHAR(t.ROWID) AS \"{DBX_ROWID_COLUMN}\""));
@@ -450,7 +470,7 @@ pub fn build_table_data_select_sql_with_database(
         )
     };
     let rownum_select_columns = quoted_table_columns_or_star(database_type, &options.columns);
-    let page_select_columns = if let Some(items) = &oracle_preview_items {
+    let page_select_columns = if let Some(items) = &rownum_preview_items {
         let mut columns = Vec::with_capacity(items.len() + 1);
         if include_oracle_row_id {
             columns.push(format!("\"{DBX_ROWID_COLUMN}\""));
@@ -530,7 +550,7 @@ pub fn build_table_data_select_sql_with_database(
             format!("SELECT {select_columns} FROM {table_alias}{where_clause}{order}{offset} LIMIT {limit}")
         }
         TablePaginationStrategy::Rownum => {
-            let rownum_inner_select_columns = if include_oracle_row_id || oracle_preview_items.is_some() {
+            let rownum_inner_select_columns = if include_oracle_row_id || rownum_preview_items.is_some() {
                 &select_columns
             } else {
                 &rownum_select_columns

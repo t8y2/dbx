@@ -18,6 +18,7 @@ import {
   isTableDataVisiblePreviewColumn,
   largeValueCellKey,
   largeValueCellMap,
+  supportsTableDataLargeValuePreview,
   TABLE_DATA_VISIBLE_PREVIEW_CACHE_CONTENT_MAX_BYTES,
   TABLE_DATA_VISIBLE_PREVIEW_CACHE_ROWS,
   TABLE_DATA_VISIBLE_PREVIEW_SIZE,
@@ -629,12 +630,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
       }
     }
     if (requestsByColumn.size === 0) return resolved;
-    if (
-      (options.databaseType.value !== "mysql" && options.databaseType.value !== "postgres" && options.databaseType.value !== "oracle" && options.databaseType.value !== "db2") ||
-      !options.connectionId.value ||
-      !options.tableMeta.value?.tableName ||
-      options.tableMeta.value.primaryKeys.length === 0
-    ) {
+    if (!supportsTableDataLargeValuePreview(options.databaseType.value) || !options.connectionId.value || !options.tableMeta.value?.tableName || options.tableMeta.value.primaryKeys.length === 0) {
       throw new Error(options.translate("grid.largeValueNeedsRowIdentifier"));
     }
     const primaryKeyIndexes = options.tableMeta.value.primaryKeys.map(largeValueSourceColumnIndex);

@@ -204,3 +204,25 @@ it("only previews unfiltered native PostgreSQL tables with no requested sort", (
   expect(canPreviewNativeTable(postgres, "postgres", "TABLE", "none", "id > 0")).toBe(false);
   expect(canPreviewNativeTable(postgres, "postgres", "TABLE", "none", undefined, "id DESC")).toBe(false);
 });
+
+describe.each(Object.entries(openers))("达梦首次打开表 %s", (_, open) => {
+  it("冷启动首条查询就按主键预览长文本，元数据只加载一次", async () => {
+    mocks.driver = "dameng";
+    mocks.getColumns.mockResolvedValue([id, { ...clob, data_type: "TEXT" }]);
+    mocks.listIndexes.mockResolvedValue([primary]);
+    await open();
+    expect(mocks.buildTableSelectSql.mock.calls[0]?.[0]).toMatchObject({ primaryKeys: ["ID"], columns: ["ID", "TXT"], columnTypes: ["NUMBER", "TEXT"], largeValuePreviewSize: 512 });
+    expect(mocks.getColumns).toHaveBeenCalledOnce();
+    expect(mocks.listIndexes).toHaveBeenCalledOnce();
+    expect(mocks.execute).toHaveBeenCalledOnce();
+  });
+
+  it("没有行标识时不截断全文", async () => {
+    mocks.driver = "dameng";
+    mocks.getColumns.mockResolvedValue([clob]);
+    mocks.listIndexes.mockResolvedValue([]);
+    await open();
+    expect(mocks.buildTableSelectSql.mock.calls[0]?.[0]).not.toHaveProperty("largeValuePreviewSize");
+    expect(mocks.execute).toHaveBeenCalledOnce();
+  });
+});

@@ -9,6 +9,7 @@ import {
   remapLargeValueCells,
   TABLE_DATA_CELL_PREVIEW_SIZE,
   TABLE_DATA_PREVIEW_CONTENT_MAX_BYTES,
+  TABLE_DATA_VISIBLE_PREVIEW_SIZE,
   tableDataLargeValuePreviewOptions,
   tableDataPreviewRowBudget,
   tableDataVisiblePreviewContentBytes,
@@ -55,6 +56,20 @@ describe("data grid large-value metadata", () => {
     expect(tableDataLargeValuePreviewOptions("sqlite", columns, ["id"], 100)).toEqual({});
     expect(tableDataLargeValuePreviewOptions("mysql", columns, [], 100)).toEqual({});
     expect(tableDataLargeValuePreviewOptions("mysql", [columns[0]!], ["id"], 100)).toEqual({});
+  });
+
+  it("达梦仅对有主键的长文本启用预览，预算按实际大字段数分配", () => {
+    const columns = [column("ID", "INTEGER", true), column("DETAIL", "TEXT"), column("META", "clob"), column("DIGEST", "BLOB")];
+    expect(tableDataLargeValuePreviewOptions("dameng", columns, ["ID"], 10000)).toEqual({
+      columnTypes: ["INTEGER", "TEXT", "clob", "BLOB"],
+      largeValuePreviewSize: 209,
+    });
+    expect(tableDataLargeValuePreviewOptions("dameng", columns, ["ID"], 100)).toMatchObject({ largeValuePreviewSize: TABLE_DATA_VISIBLE_PREVIEW_SIZE });
+    expect(tableDataLargeValuePreviewOptions("dameng", columns, [], 100)).toEqual({});
+    expect(tableDataLargeValuePreviewOptions("dameng", columns, ["DETAIL", "META"], 100)).toEqual({});
+    expect(canUseTableDataLargeValuePreview("dameng", [column("ID", "INTEGER", true), column("CODE", "VARCHAR(100)")], ["ID"])).toBe(false);
+    expect(canUseTableDataLargeValuePreview("dameng", [...columns, column("__dbx_large_value_bytes_t_1", "TEXT")], ["ID"])).toBe(false);
+    expect(isTableDataVisiblePreviewColumn("dameng", "TEXT")).toBe(false);
   });
 
   it("enables oracle previews for LOB columns and budgets over the LOB count only", () => {

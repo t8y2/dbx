@@ -411,7 +411,7 @@ export function useSidebarDataOpenRuntime() {
       const shouldRefreshTableMeta = !cachedTableMeta;
       // Sharing the MySQL pool does not replace SQL-side large-value previews.
       // Read column types and a key before fetching potentially unbounded cells.
-      const deferTableMetaRefresh = effectiveDbType === "dameng" || isMysqlHttpTunnel;
+      const deferTableMetaRefresh = isMysqlHttpTunnel;
       if (cachedTableMeta) {
         openDataLog("info", "metadata:cache-hit", {
           traceId,
@@ -434,7 +434,6 @@ export function useSidebarDataOpenRuntime() {
       const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh ? refreshTableMetaInBackground(tabId, false, preview?.onColumnsReady, sharedMysqlRead && !config.mysql_connection_limit) : undefined;
       let firstPageMetadata: TablePreviewMetadata | undefined;
       if (!cachedTableMeta && (requiresEagerTableMetadataForDataOpen(effectiveDbType) || defaultSortMode !== "none")) {
-        if (effectiveDbType === "dameng") await refreshTableMetaInBackground(tabId);
         if (preview && metadataRefresh) {
           firstPageMetadata = await Promise.race([preview.ready, metadataRefresh.then(() => undefined)]);
           if (firstPageMetadata) logPhase("preview-ready", { tabId, columnCount: firstPageMetadata.columns.length });

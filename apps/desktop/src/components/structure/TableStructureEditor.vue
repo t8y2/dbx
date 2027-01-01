@@ -6151,7 +6151,7 @@ function parseOptionalNumberInput(value: string | number): number | undefined {
 function updateSqlServerIdentityParameter(column: SqlServerIdentityDraft, key: "seed" | "increment", value: string | number) {
   if (!canEditSqlServerIdentity(column)) return;
   const raw = String(value);
-  const normalized = normalizeSqlServerIdentityReseedValue(raw);
+  const normalized = raw.trim() ? normalizeSqlServerIdentityReseedValue(raw) : "1";
   if (normalized === null || !Number.isSafeInteger(Number(normalized))) {
     column.invalidIdentity = { ...column.invalidIdentity, [key]: raw };
     return;

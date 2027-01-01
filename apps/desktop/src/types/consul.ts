@@ -788,6 +788,7 @@ export interface ConsulAclBindingRule {
 export interface ConsulAclTemplatedPolicy {
   TemplateName?: string;
   Schema?: unknown;
+  Template?: string;
 }
 export type ConsulAclList =
   | { kind: "token"; items: ConsulAclToken[] }
@@ -940,5 +941,5 @@ export interface ConsulExportedService {
   Service?: string;
   Namespace?: string;
   Partition?: string;
-  Consumers?: unknown[];
+  Consumers?: { Peers?: string[]; Partitions?: string[] };
 }

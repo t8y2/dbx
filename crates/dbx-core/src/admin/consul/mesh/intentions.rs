@@ -15,9 +15,9 @@ pub struct ConsulIntention {
     pub source_name: String,
     #[serde(default)]
     pub destination_name: String,
-    #[serde(default)]
+    #[serde(default, alias = "SourceNS")]
     pub source_namespace: String,
-    #[serde(default)]
+    #[serde(default, alias = "DestinationNS")]
     pub destination_namespace: String,
     #[serde(default)]
     pub source_partition: String,
@@ -25,7 +25,7 @@ pub struct ConsulIntention {
     pub destination_partition: String,
     #[serde(default)]
     pub action: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::super::health::null_as_default")]
     pub permissions: Vec<serde_json::Value>,
     #[serde(default)]
     pub precedence: u64,
@@ -105,13 +105,38 @@ pub async fn consul_mesh_intention_upsert_core(
     let client = client_for_state(state, connection_id).await?;
     let url = client.api_url("/v1/connect/intentions/exact")?;
     let url = exact_intention_url(url, &item.source_name, &item.destination_name);
-    let written: bool = client.request_json(Method::PUT, url, Some(&item), false, "upsert intention").await?;
+    let written: bool =
+        client.request_json(Method::PUT, url, Some(&exact_intention_body(&item)), false, "upsert intention").await?;
     if !written {
         return Err("CONSUL_WRITE_REJECTED: Consul rejected the intention upsert".to_string());
     }
     let mut url = client.api_url("/v1/connect/intentions/exact")?;
     url.query_pairs_mut().append_pair("source", &item.source_name).append_pair("destination", &item.destination_name);
     client.request_json(Method::GET, url, None::<&()>, true, "read upserted intention").await
+}
+
+/// What Consul takes for an intention. It refuses a name it does not know, has the namespaces under
+/// other names and sets the ID, the precedence and the indexes itself.
+fn exact_intention_body(item: &ConsulIntention) -> serde_json::Value {
+    let mut body = serde_json::Map::new();
+    for (name, value) in [
+        ("SourceName", &item.source_name),
+        ("SourceNS", &item.source_namespace),
+        ("SourcePartition", &item.source_partition),
+        ("DestinationName", &item.destination_name),
+        ("DestinationNS", &item.destination_namespace),
+        ("DestinationPartition", &item.destination_partition),
+        ("Description", &item.description),
+        ("Action", &item.action),
+    ] {
+        if !value.trim().is_empty() {
+            body.insert(name.to_string(), value.trim().into());
+        }
+    }
+    if !item.permissions.is_empty() {
+        body.insert("Permissions".to_string(), item.permissions.clone().into());
+    }
+    body.into()
 }
 
 pub async fn consul_mesh_intention_delete_core(
@@ -187,6 +212,21 @@ fn validate_exact_request(request: &ConsulIntentionExactRequest) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_intention_is_sent_by_the_names_that_consul_knows() {
+        let read: ConsulIntention = serde_json::from_value(serde_json::json!({
+            "SourceNS": "team", "SourceName": "billing", "DestinationNS": "default", "DestinationName": "orders",
+            "Action": "allow", "Precedence": 9, "CreateIndex": 5, "ModifyIndex": 6
+        }))
+        .unwrap();
+        assert_eq!(
+            exact_intention_body(&read),
+            serde_json::json!({
+                "SourceNS": "team", "SourceName": "billing", "DestinationNS": "default", "DestinationName": "orders", "Action": "allow"
+            })
+        );
+    }
 
     #[test]
     fn exact_upsert_uses_official_method_path_and_query() {

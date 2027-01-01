@@ -69,6 +69,7 @@ import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { structurePeekPanelId, structurePeekZIndexesByOrder } from "@/lib/editor/structurePeekPanel";
 import { createQueryEditorNativeSelectionGuard, parkEditorNativeSelection, type EditorNativeSelectionPark } from "@/lib/editor/queryEditorNativeSelection";
 import { createQueryEditorMultilineImeExtension } from "@/lib/editor/queryEditorMultilineIme";
+import { procedureTemplateActions } from "./queryEditorProcedureTemplates";
 import SnippetQuickAddDialog from "./SnippetQuickAddDialog.vue";
 import CodeSnapshotDialog from "@/components/codeSnapshot/CodeSnapshotDialog.vue";
 import ClipboardCompareDialog from "./ClipboardCompareDialog.vue";
@@ -405,6 +406,7 @@ const selectedSql = ref("");
 const selectedCharacters = ref(0);
 // 右键菜单打开处的文档位置：导出只取该处的单条语句，避免把多语句整篇文档交给后端。
 const contextMenuPosition = ref<number | null>(null);
+const procedureTemplates = shallowRef<ReturnType<typeof procedureTemplateActions>>([]);
 const {
   delimitedListOpen,
   delimitedListSelectedText,
@@ -1138,6 +1140,7 @@ function resolveContextColumnDdlTarget(currentView: EditorViewType, sql: string,
 function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEvent) {
   const pos = currentView.posAtCoords({ x: event.clientX, y: event.clientY });
   contextMenuPosition.value = pos ?? currentView.state.selection.main.head;
+  procedureTemplates.value = procedureTemplateActions(currentView, contextMenuPosition.value, props, () => view.value, codeMirrorRuntime.codeMirrorSnippetCompletion);
   clearScheduledPreviewContextRefresh();
   // 预览按“右键点击处”解析当前语句（执行按光标处），右键处与光标一致时才直觉一致。
   syncContextMenuState(currentView, pos ?? undefined, pos ?? undefined);
@@ -1846,6 +1849,7 @@ function getContextMenuState(): QueryEditorContextMenuState {
     readOnly: props.readOnly,
     hideExecutionControls: props.hideExecutionControls,
     databaseType: props.databaseType,
+    procedureTemplates: procedureTemplates.value,
     canDebugPlSql: !!props.connectionId && !!props.database && supportsPlDebugRoutine(effectiveDatabaseTypeForConnection(connectionStore.getConfig(props.connectionId || "")) ?? props.databaseType),
     selectedSql: selectedSql.value,
     executableSql: executableSql.value,
@@ -3980,7 +3984,15 @@ defineExpose({
       "
     />
     <div class="relative min-h-0 w-full flex-1 overflow-hidden">
-      <QueryEditorContextMenu :get-state="getContextMenuState" :actions="contextMenuActions" @close="contextMenuOpen = false" v-slot="{ onContextMenu }">
+      <QueryEditorContextMenu
+        :get-state="getContextMenuState"
+        :actions="contextMenuActions"
+        @close="
+          contextMenuOpen = false;
+          procedureTemplates = [];
+        "
+        v-slot="{ onContextMenu }"
+      >
         <div
           ref="editorRef"
           data-query-editor-root

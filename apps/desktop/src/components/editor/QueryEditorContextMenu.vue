@@ -71,6 +71,7 @@ export interface QueryEditorContextMenuState {
   canUndo?: boolean;
   canRedo?: boolean;
   canDebugPlSql?: boolean;
+  procedureTemplates?: ContextMenuItem[];
   showExecuteScriptFromHere?: boolean;
   canExecuteScriptFromHere?: boolean;
   canDefineCodeBlock?: boolean;
@@ -508,6 +509,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       icon: List,
       shortcut: shortcuts.convertSelectionToDelimited,
     },
+    ...(state.procedureTemplates?.length ? [{ sidebarActionId: "editor.contextMenu.procedureTemplates", label: t("editor.contextMenu.procedureTemplates"), icon: FileCode, children: state.procedureTemplates }] : []),
     {
       sidebarActionId: "editor.contextMenu.addSnippet",
       // Saves editor content as a snippet (settings persist immediately); the

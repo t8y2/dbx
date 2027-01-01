@@ -28,7 +28,9 @@ it.each([
   ["postgres", "FOR", "i", "1", "END LOOP;"],
 ] as const)("inserts an indented %s %s template with editable fields and single undo", (database, name, first, second, end) => {
   const { menu, view } = open(database);
-  menu().find((item) => item.label.startsWith(name))!.action();
+  menu()
+    .find((item) => item.label.startsWith(name))!
+    .action();
   expect(view.state.doc.toString()).toContain("BEGIN\n  " + name);
   expect(view.state.doc.toString()).toContain("\n    NULL;");
   expect(view.state.doc.toString()).toContain("\n  " + end + "\nEND;");

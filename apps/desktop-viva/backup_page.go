@@ -52,15 +52,17 @@ func (w *workspace) declareBackupSettings() {
 	switch age := time.Since(b.read); {
 	case b.reading || len(b.tasks) > 0:
 	case age >= backupStale:
-		ui.After(w.readBackups)
+		w.readBackups()
 	default:
 		ui.Canvas().RequestFrameIn(backupStale - age) // another client may add to it
 	}
 	ui.Column().FillWidth().Gap(24).Children(func() {
-		w.declareBackupHead()
+		usable := slices.ContainsFunc(w.connections, func(c connection) bool { return c.backsUp() })
+		w.declareBackupHead(usable)
 		if b.failure != "" {
 			ui.Wrap(b.failure).FontSize(14).LineHeight(20).Color(danger).FillWidth()
 		}
+		b.declareSchedules(w, usable)
 		b.declareHistory(w)
 	})
 }
@@ -70,26 +72,24 @@ func backupHeading(title string) {
 	ui.Text(tr(title)).FontSize(16).LineHeight(24).Weight(gfx.WeightSemibold).Color(ink)
 }
 
-func (w *workspace) declareBackupHead() {
-	usable := slices.ContainsFunc(w.connections, func(c connection) bool { return c.backsUp() })
-	ui.Flow().FillWidth().Gap(12).Justify(ui.Between).Children(func() {
-		ui.Column().MinWidth(0).Gap(4).Children(func() {
-			backupHeading("Database Backups")
-			if !usable {
-				smallText(tr("Create a MySQL or PostgreSQL connection before adding a backup schedule."))
-			}
+func (w *workspace) declareBackupHead(usable bool) {
+	ui.Column().FillWidth().Gap(8).Children(func() {
+		ui.Flow().FillWidth().Gap(12).Justify(ui.Between).Children(func() {
+			backupHeading("Backup schedules")
+			ui.Flow().Gap(8).Children(func() {
+				if workButton("Restore from file", outlineButton, &lucide.RotateCcw).Tooltip(tr("Restore a .sql, .sql.gz or .nb3 backup file from anywhere")).Clicked() {
+					ui.After(w.restoreBackupFile)
+				}
+				if workButton("Import backup", outlineButton, &lucide.FileInput).Tooltip(tr("Add backup files created outside DBX, such as Navicat .nb3 archives, to the backup history")).Clicked() {
+					ui.After(w.importBackups)
+				}
+				w.declareBackupStarts(usable)
+			})
 		})
-		ui.Flow().Gap(8).Children(func() {
-			if workButton("Restore from file", outlineButton, &lucide.RotateCcw).Tooltip(tr("Restore a .sql, .sql.gz or .nb3 backup file from anywhere")).Clicked() {
-				ui.After(w.restoreBackupFile)
-			}
-			if workButton("Import backup", outlineButton, &lucide.FileInput).Tooltip(tr("Add backup files created outside DBX, such as Navicat .nb3 archives, to the backup history")).Clicked() {
-				ui.After(w.importBackups)
-			}
-			if enabled(workButton("Back up now", primaryButton, &lucide.Play), usable).Clicked() {
-				ui.After(func() { w.backUpNow("") })
-			}
-		})
+		ui.Wrap(tr("Schedules run only while DBX is open. A run that was missed starts the next time DBX opens.")).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+		if !usable {
+			smallText(tr("Create a MySQL or PostgreSQL connection before adding a backup schedule."))
+		}
 	})
 }
 
@@ -259,28 +259,35 @@ func (b *backups) declareRun(w *workspace, run *backupRun) {
 	}
 }
 
+func (b *backups) declareStatus(run *backupRun) {
+	label, fill, color := run.Status.label(), gfx.Color{}, ink
+	switch {
+	case b.cancelling[run.ID]:
+		label = "Cancelling…"
+	case run.Status == backupDone:
+		fill, color = primaryInk, onPrimary
+	case run.Status == backupFailed:
+		fill, color = danger.WithAlpha(0.1), danger
+	case run.Status == backupRunning:
+		fill = muted
+	}
+	backupChip(tr(label), fill, color)
+}
+
+// backupChip is a word beside the name of something, in a frame when it has no fill.
+func backupChip(text string, fill, color gfx.Color) {
+	chip := ui.Row().Height(20).MaxWidth(200).Shrink(0).PadX(8).Radius(10).Background(fill).Items(ui.Center)
+	if fill == (gfx.Color{}) {
+		chip.Border(1, hairline)
+	}
+	chip.Children(func() { ui.Text(text).FontSize(12).Color(color).Ellipsis() })
+}
+
 func (b *backups) declareFacts(w *workspace, run *backupRun) {
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 		ui.Text(run.title()).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink).Ellipsis().MinWidth(0)
-		label, fill, color := run.Status.label(), gfx.Color{}, ink
-		switch {
-		case b.cancelling[run.ID]:
-			label = "Cancelling…"
-		case run.Status == backupDone:
-			fill, color = primaryInk, onPrimary
-		case run.Status == backupFailed:
-			fill, color = danger.WithAlpha(0.1), danger
-		case run.Status == backupRunning:
-			fill = muted
-		}
-		chip := ui.Row().Height(20).Shrink(0).PadX(8).Radius(10).Background(fill).Items(ui.Center)
-		if fill == (gfx.Color{}) {
-			chip.Border(1, hairline)
-		}
-		chip.Children(func() { ui.Text(tr(label)).FontSize(12).Color(color) })
-		ui.Row().Height(20).Shrink(0).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Children(func() {
-			ui.Text(tr(run.method().label())).FontSize(12).Color(ink)
-		})
+		b.declareStatus(run)
+		backupChip(tr(run.method().label()), gfx.Color{}, ink)
 	})
 	ui.Flow().FillWidth().Gap(16).Children(func() {
 		from := run.from(w)

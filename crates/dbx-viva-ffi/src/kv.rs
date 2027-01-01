@@ -83,9 +83,17 @@ pub(crate) fn call(session: &Session, method: &str, params: &str) -> Result<Box<
         "kv.delete" => with(params, |request| session.kv_delete(request)),
         "kv.rename" => with(params, |request| session.kv_rename(request)),
         "kv.history" => with(params, |request| session.kv_history(request)),
+        "kv.yaml" => with(params, |text: String| Ok(yaml_problem(&text))),
         "kv.supportsTtl" => with(params, |request| session.kv_supports_ttl(request)),
         _ => Err(format!("Unknown DBX method: {method}")),
     }
+}
+
+/// What is wrong with a text that should be YAML, in any of its documents.
+fn yaml_problem(text: &str) -> Option<String> {
+    serde_yaml_ng::Deserializer::from_str(text)
+        .find_map(|document| serde_yaml_ng::Value::deserialize(document).err())
+        .map(|error| error.to_string())
 }
 
 /// Whether the keys are nodes of a tree, which the server lists level by level.
@@ -153,5 +161,18 @@ impl Session {
 
     fn kv_supports_ttl(&self, connection: Connection) -> Result<bool, String> {
         self.run(move |state| async move { kv_supports_ttl_core(&state, &connection.connection_id).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::yaml_problem;
+
+    #[test]
+    fn yaml_is_checked_in_every_document() {
+        assert_eq!(yaml_problem("a: 1\nb: [x, y]\n---\nc: {d: e}\n"), None);
+        assert_eq!(yaml_problem(""), None);
+        assert!(yaml_problem("a: 1\n---\nb: [x\nc: 2\n").is_some());
+        assert!(yaml_problem("a: b: c").is_some());
     }
 }

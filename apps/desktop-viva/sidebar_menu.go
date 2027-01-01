@@ -20,6 +20,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.declareGroupMenu(row, n)
 		return
 	}
+	if n.kind == keysNode && n.of != "" { // the web client has none for these
+		return
+	}
 	if n.kind == keysNode {
 		ui.ContextMenu(row, func(menu *ui.MenuItems) {
 			s.selected, s.used = n, true

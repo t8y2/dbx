@@ -27,7 +27,7 @@ import (
 var keptInEnglish = []string{
 	"connection_copy.go name", "connection_copy.go driver", "connection_copy.go jdbc:%s://%s/%s%s", "connection_failure.go route", "connection_driver.go projects/%s/instances/%s/databases/%s",
 	"connection_driver_form.go SQL Server", "connection_gaussdb.go GaussDB", "connection_driver_form.go SQL Server legacy compatibility component", "driver_agents.go → v", "driver_jdbc.go → v",
-	"connection_kv.go v2 (etcd 2.x)", "connection_kv.go v3 (etcd 3.x)", "connection_kv.go zookeeperExample", "kv_dialogs.go %s · TTL %ds", `kv_files.go "[base64:" + v.Data + "]"`, "kv_find.go format.kind", `kv_find.go "rev " + factText(one.key.Modified)`, "kv_lease.go TTL %ds", "kv_lease.go TTL %ds / %s", "kv_page.go row[0]", "kv_page.go name",
+	"connection_kv.go v2 (etcd 2.x)", "connection_kv.go v3 (etcd 3.x)", "connection_kv.go zookeeperExample", "kv_dialogs.go %s · TTL %ds", `kv_files.go "[base64:" + v.Data + "]"`, "kv_find.go format.kind", `kv_find.go "rev " + factText(one.key.Modified)`, "kv_lease.go TTL %ds", "kv_lease.go TTL %ds / %s", "kv_page.go row[0]", "kv_transfer.go t.progress", "etcd_dashboard.go card.name", "etcd_users.go done", "kv_page.go name",
 	"connection_kinds.go label", "connection_kinds.go urlExample", "connection_kinds.go defaultDatabase", "connection_kinds.go Custom",
 	"connection_kinds.go name", "connection_params.go name", "connection_params.go fallback",
 	"diagram_sync.go %s (DROP TABLE)", "diagram_sync.go %s (ALTER)", "diagram_sync.go %s (%d cols, CREATE)", "diagram_sync.go %s (%s cols, ALTER)", // as the web client writes them
@@ -60,6 +60,9 @@ var sameEverywhere = []string{
 	"DbUnit", "tenant-a", "Deflate", "Msgpack", "PHP Serialize", "Pickle", "Protobuf", "Stream", "Zlib", "GitHub", "JSON Lines", "Markdown", "MongoDB", "MySQL", "Oracle", "PostgreSQL", "PostgreSQL %s", "SQLite", "npx @dbx-app/mcp-server",
 	"AMQP %s",
 	"v2 (etcd 2.x)", "v3 (etcd 3.x)",
+	// What the web client's dashboard of etcd has in English everywhere.
+	"etcd %s", "etcd %s · %s", "Heartbeat %s", "Read index %s · Slow %s", "WAL fsync %s", "WAL write %s · %s", "Commit %s", "Snapshot %s · Defrag %s", "Defrag %s", "Snapshot apply %s", "Heap %s / %s",
+	"RSS %s", "%s goroutines", "%s threads · GOMAXPROCS %s", "CPU %s", "FD %s / %s · %s", "Peer %s", "GC %s · %s objects", "Cluster %s", "Auth revision %s", "Keys %s", "Health %s / %s", "%.1f ms", "%.2f ms",
 }
 
 func main() {

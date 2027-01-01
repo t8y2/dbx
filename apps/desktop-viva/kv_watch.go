@@ -414,7 +414,9 @@ func (p *keysPage) declareWatchEvents() {
 			on := !s.hidden[i]
 			box := ui.Checkbox(&on, tr(change.text)).Size(14, 14)
 			ui.Text(tr(change.text)).FontSize(12).Color(mutedInk).LabelFor(box.N().ID).MarginRight(8)
-			s.hidden[i] = !on
+			if box.Changed() {
+				s.hidden[i] = !on
+			}
 		}
 	})
 	kindOfChange := func(e *watchEvent) int {

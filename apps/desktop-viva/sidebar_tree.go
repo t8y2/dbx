@@ -160,7 +160,7 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 			if databaseType == "zookeeper" {
 				label = "/"
 			}
-			return []*treeNode{{kind: keysNode, label: label, at: n.at}}, t.call("connections.connect", connectionRef{n.at.ConnectionID}, new(any))
+			return t.fetchKeys(n.at, label, databaseType == "etcd")
 		}
 		if databaseType == "redis" {
 			var databases []redisDatabase

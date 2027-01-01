@@ -228,6 +228,7 @@ func (w *workspace) view() {
 	w.declareBackupForm()
 	w.declareBackupNaming()
 	w.declareBackupDeletion()
+	w.declareScheduleDeletion()
 	w.declareScript()
 	w.declareDataTransfer()
 	w.resultTransfer.declare(w)

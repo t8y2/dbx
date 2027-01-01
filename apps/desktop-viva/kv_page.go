@@ -64,6 +64,8 @@ type keysPage struct {
 	finder    keyFinder
 	watches   keyWatches
 	leases    etcdLeases
+	upkeep    etcdUpkeep
+	transfer  keysTransfer
 	question  redisQuestion
 	picked    map[string]bool // the identities of the keys that are marked
 	deleting  bool
@@ -131,6 +133,7 @@ func (p *keysPage) hangUp() {
 	if p.finder.stop != nil {
 		p.finder.stop()
 	}
+	p.transfer.forget()
 }
 func (p *keysPage) load() { p.asked = true; p.read(nil) }
 
@@ -213,6 +216,9 @@ func (p *keysPage) read(then func()) {
 			p.loading = false
 			if p.mode == leasesMode && !p.leases.busy && p.leases.list == nil {
 				p.readLeases() // the tab was open when the client was closed
+			}
+			if p.mode == upkeepMode && p.upkeep.status == nil {
+				p.readUpkeep()
 			}
 			if ask && err == nil {
 				p.expires, p.known = expires, true
@@ -406,6 +412,8 @@ func (p *keysPage) declare() {
 			p.find()
 		case leasesMode:
 			p.readLeases()
+		case upkeepMode:
+			p.readUpkeep()
 		default:
 			p.read(nil)
 		}
@@ -423,6 +431,9 @@ func (p *keysPage) declare() {
 			return
 		case leasesMode:
 			p.declareLeases()
+			return
+		case upkeepMode:
+			p.declareUpkeep()
 			return
 		}
 		p.declareTools()

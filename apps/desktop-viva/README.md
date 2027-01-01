@@ -51,7 +51,9 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Editor for JSON, YAML, XML and the like, with find and replace | `text_*.go` | |
 | etcd and ZooKeeper: their forms, keys as a tree, values, history | `connection_kv.go`, `kv_page.go`, `kv_tree.go`, `kv_core.go`, `kv_dialogs.go`, `kv_review.go` | `kv.*` in `kv.rs` |
 | What is different between servers with keys | `kv_server.go` | |
-| etcd: permissions, search, marks, files, watches, leases | `kv_access.go`, `kv_bar.go`, `kv_find.go`, `kv_pick.go`, `kv_files.go`, `kv_format.go`, `kv_watch.go`, `kv_lease.go` | `etcd.*` in `etcd.rs` |
+| etcd: permissions, search, marks, files, watches, leases | `kv_access.go`, `kv_bar.go`, `kv_find.go`, `kv_pick.go`, `kv_files.go`, `kv_watch.go`, `kv_lease.go` | `etcd.*` in `etcd.rs` |
+| etcd: import and sync, maintenance, dashboard, users and roles | `kv_transfer.go`, `kv_upkeep.go`, `etcd_dashboard.go`, `etcd_users.go`, `etcd_sidebar.go`; the state of a cluster in `kv_status.go` | `etcd.*` in `etcd.rs` |
+| The formats of a value and what is wrong in one | `kv_format.go`, `kv_check.go` | `kv.yaml` in `kv.rs` |
 | MongoDB: its connection form, collections in the sidebar | `mongo_connection.go`, `mongo_sidebar.go` | `mongo.change` in `mongo.rs`, `tree.*` |
 | Documents of a collection | `mongo_page.go`, `mongo_field.go`, `mongo_reader.go`, `mongo_core.go` | `mongo.*` in `mongo_documents.rs` |
 | What differs between systems: keys, title bar, directories, start check | `platform_*.go`, `library_unix.go`, `library_windows.go` | `session.rs` |
@@ -75,7 +77,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - The command line of Redis asks the core how each command is to be handled (`redis.classify`) and the server which commands it has (`COMMAND DOCS`). `redis.monitor` and `redis.listen` are tasks of `tasks.rs`, with a connection of their own.
 - Whatever writes to Redis goes through `guardRedis` in `redis_guard.go`, which asks once on a production connection and shows the commands. A deletion that asks anyway goes through `askRedis`, so that there is one question and not two.
 - In a query tab of a Redis connection each line is a command. `redis_editor.rs` splits the text, asks about it and makes rows of the answers.
-- `backup_*.go` back databases up with the service of dbx-core (`backups.rs`). It takes one backup at a time for all clients of the same data: whoever holds its lock runs what waits. A file is called `.partial` until it is complete. `quitting.asking` asks before the window interrupts a backup.
+- `backup_*.go` back databases up with the service of dbx-core (`backups.rs`). It takes one backup at a time for all clients of the same data: whoever holds its lock runs what waits and what a schedule has due. Nothing of this client runs after its window is closed. A file is called `.partial` until it is complete. `quitting.asking` asks before the window interrupts a backup.
 - `redis_transfer.go` writes backups in the format of the web client: `DUMP` and the rest of the expiry of each key.
 - A tab of a Redis database reads keys with `SCAN`, never with `KEYS`. Opening a folder scans for its prefix, as its keys can be further on than the list is. What takes keys away asks with `workspace.redis.question`, which shows the commands. The groups of the user (`redis_groups.go`) only arrange what was read; `redis.run` leaves it to dbx-core which commands are blocked.
 - A connection to a message queue keeps all of its settings in `external_config`, which `mq_form.go` and `mq_mqtt_form.go` read and write. Its page (`mq_page.go`) makes a panel (`mqPanel`) when the user goes to a tab, and the panel reads what it shows. `mqAbilities` decides which tabs and buttons there are.
@@ -125,7 +127,7 @@ The code is written in English, and `say.go` has what shows it in the language o
 - Never put `tr` around a name, a value, SQL or what a server says. A table can be called "Users". A helper that draws both takes texts that are translated already.
 - Write a sentence as one text: `trf("Failed to save SQL: %s", err)`, not two pieces and a `+`, because other languages have another order. `tr("Drop " + kind)` is fine when each of the results is a text of the web client. The keys of a command and what follows a colon need no text of their own: "Refresh (%s)" is found by "Refresh".
 - The words are those of the web client. Use its exact English, and they are there in 14 languages. `language/make.mjs` makes the tables in `language/tables` from its locale files; a test fails when one of them changed since. Then run `node apps/desktop-viva/language/make.mjs`, which needs no packages, also after a merge that has a conflict in a table.
-- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 280 texts in it are in English in the other languages.
+- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 309 texts in it are in English in the other languages.
 
 `language/mark` finds the texts that are drawn without `tr`, and puts it there:
 

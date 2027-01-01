@@ -117,6 +117,12 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 	case mqNode:
 		return nodeIcon{&lucide.FolderOpen, sky}
 	case keysNode:
+		switch n.of {
+		case etcdUsersNote:
+			return nodeIcon{&lucide.ShieldCheck, sky}
+		case etcdDashboardNote:
+			return nodeIcon{&lucide.Gauge, sky}
+		}
 		return nodeIcon{&lucide.KeyRound, yellow}
 	case redisNode:
 		return nodeIcon{&lucide.Database, redisDatabaseInk}

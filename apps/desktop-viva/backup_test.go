@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func TestAnExampleOfABackupHasTheNameTheCoreGives(t *testing.T) {
 		{"", gzipBackup, "/b/dbx-backup__Mine__20270102-030405__database__preview0.sql.gz"},
 		{"{date}-{schedule}", navicatBackup, "/b/20270102-Mine__database.nb3"},
 	} {
-		if path := backupPath("/b", test.pattern, "Mine", test.format, now); path != test.path {
+		if path := backupPath("/b", test.pattern, "Mine", test.format, now); filepath.ToSlash(path) != test.path {
 			t.Errorf("%q is %s, not %s", test.pattern, path, test.path)
 		}
 	}
@@ -34,8 +35,9 @@ func TestAnExampleOfABackupHasTheNameTheCoreGives(t *testing.T) {
 func TestABackupIsATaskUntilItIsOver(t *testing.T) {
 	w := &workspace{}
 	b := &w.backups
-	b.started.waiting = []string{"a"}
-	b.form = backupForm{open: true, waits: true}
+	batch := &backupBatch{waiting: []string{"a"}}
+	b.batches = []*backupBatch{batch}
+	b.form = backupForm{open: true, waits: true, batch: batch}
 	run := backupRun{ID: "a", Status: backupRunning, Source: "one-shot", Trigger: "manual", ScheduleName: "Mine", Percent: 40}
 	older := backupRun{ID: "b", Status: backupFailed, Started: time.Now().Add(-time.Hour), Trigger: "scheduled", Source: "scheduled"}
 	run.Started = time.Now()
@@ -59,7 +61,7 @@ func TestABackupIsATaskUntilItIsOver(t *testing.T) {
 	if task := w.tasks.tasks[0]; task.state != taskDone || task.path != "/b/shop.sql" || len(b.tasks) != 0 {
 		t.Errorf("%+v", task)
 	}
-	if b.form.open || len(b.started.waiting) != 0 {
+	if b.form.open || len(b.batches) != 0 {
 		t.Error("the dialog stays after the backup it waits for")
 	}
 }

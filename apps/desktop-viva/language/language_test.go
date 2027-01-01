@@ -93,7 +93,7 @@ func TestTablesAreMadeFromTheLocaleFiles(t *testing.T) {
 	var files []string
 	err := filepath.WalkDir(locales, func(path string, _ fs.DirEntry, err error) error {
 		if strings.HasSuffix(path, ".ts") && !strings.HasSuffix(path, ".spec.ts") {
-			files = append(files, path)
+			files = append(files, filepath.ToSlash(path))
 		}
 		return err
 	})

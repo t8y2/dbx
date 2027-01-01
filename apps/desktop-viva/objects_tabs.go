@@ -139,8 +139,9 @@ var pageKinds = map[tabKind]struct {
 	objectsKind: {&lucide.TableProperties, "Browse Objects"}, databasesKind: {&lucide.Database, "Browse Databases"},
 	usersKind: {&lucide.Users, "Users & Privileges"}, sessionsKind: {&lucide.Activity, "Process List"}, dashboardKind: {&lucide.Gauge, "Server Dashboard"},
 	redisDashboardKind: {&lucide.Info, "Instance Info"}, nacosDashboardKind: {&lucide.Gauge, "Server Dashboard"},
-	nacosAccessKind: {&lucide.ShieldCheck, "Users & Roles"},
-	mqKind:          {&lucide.Inbox, "Message queue"},
+	nacosAccessKind:   {&lucide.ShieldCheck, "Users & Roles"},
+	mqKind:            {&lucide.Inbox, "Message queue"},
+	etcdDashboardKind: {&lucide.Gauge, "etcd Dashboard"}, etcdUsersKind: {&lucide.ShieldCheck, "Access control"},
 }
 
 // sourceState is the object of a tab that edits the source of one.

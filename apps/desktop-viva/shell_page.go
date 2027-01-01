@@ -131,6 +131,10 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		}
 	case keysKind:
 		tab = w.reopenKeys(saved)
+	case etcdDashboardKind:
+		tab = w.reopenEtcdDashboard(saved)
+	case etcdUsersKind:
+		tab = w.reopenEtcdUsers(saved)
 	case redisKind:
 		tab = w.reopenRedis(saved)
 	case redisDashboardKind:

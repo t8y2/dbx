@@ -444,7 +444,7 @@ func (s *sidebar) shortcuts(area ui.Box) {
 func (s *sidebar) toggle(row treeRow) {
 	s.stale = true
 	if row.node.kind == keysNode {
-		s.workspace.openKeys(row.node.at.ConnectionID)
+		s.workspace.openKeysNode(row.node)
 		return
 	}
 	if row.node.kind == redisNode { // nothing is in it, but the web client has the arrow too
@@ -487,7 +487,7 @@ func (s *sidebar) activate(row treeRow, again bool) {
 	case n.kind == mqNode:
 		s.workspace.openMqNode(n)
 	case n.kind == keysNode:
-		s.workspace.openKeys(n.at.ConnectionID)
+		s.workspace.openKeysNode(n)
 	case n.kind == redisNode:
 		s.workspace.openRedis(n.at)
 	case n.kind == namespaceNode || n.kind == nacosAccessNode:

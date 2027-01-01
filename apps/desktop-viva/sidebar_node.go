@@ -165,6 +165,10 @@ func (n *treeNode) shown() string {
 	switch n.kind {
 	case groupNode, detailGroupNode, partitionsNode, usersNode, extensionsNode, eventTriggersNode, queriesNode, moreNode, nacosAccessNode:
 		return tr(n.label)
+	case keysNode:
+		if n.of != "" {
+			return tr(n.label)
+		}
 	}
 	return n.label
 }

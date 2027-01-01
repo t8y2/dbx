@@ -22,6 +22,11 @@ const (
 // scanKeys reads all keys that begin with a prefix, with their values. They are of one state
 // of the server.
 func (core *coreSession) scanKeys(ctx context.Context, connectionID, prefix string, progress func(read int)) (keys []keySummary, revision string, err error) {
+	return core.scanKeysUpTo(ctx, connectionID, prefix, keysScanMost, progress)
+}
+
+// scanKeysUpTo is scanKeys with the number of keys that are too many.
+func (core *coreSession) scanKeysUpTo(ctx context.Context, connectionID, prefix string, most int, progress func(read int)) (keys []keySummary, revision string, err error) {
 	more := ""
 	for {
 		fields := map[string]any{"prefix": prefix, "limit": keysScanPage, "includeValues": true}
@@ -46,8 +51,8 @@ func (core *coreSession) scanKeys(ctx context.Context, connectionID, prefix stri
 		switch {
 		case more == "", ctx.Err() != nil:
 			return keys, revision, nil
-		case len(keys) >= keysScanMost:
-			return nil, "", errors.New(trf("Safety limit reached: a scan reads at most %d keys.", keysScanMost))
+		case len(keys) >= most:
+			return nil, "", errors.New(trf("Safety limit reached: a scan reads at most %d keys.", most))
 		}
 	}
 }

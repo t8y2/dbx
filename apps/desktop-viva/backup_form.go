@@ -16,7 +16,9 @@ import (
 // backupForm is the dialog about what to back up, and where to.
 type backupForm struct {
 	open, waits bool // waits: for the end of what it started
+	batch       *backupBatch
 	config      backupConfig
+	schedule    *scheduleTimes // when it is to run, unless it is once and now
 
 	// The connections to back up, each in a run of its own. What of a connection is to be
 	// backed up can only be chosen for one.
@@ -34,6 +36,7 @@ type backupForm struct {
 	patterns     string
 	tables       pickList
 	targets      []backupTable // of the names in tables
+	missing      []backupTable // were chosen and are not there now
 	tablesOf     string        // the databases those are of
 	tableFailure string
 	tableLoads   int
@@ -92,7 +95,8 @@ func (f *backupForm) forgetScope() {
 	f.every, f.loading, f.failure = true, false, ""
 	f.loads++
 	f.databases = pickList{}
-	f.tables, f.targets, f.tablesOf = pickList{}, nil, ""
+	f.tables, f.targets, f.missing, f.tablesOf = pickList{}, nil, nil, ""
+	f.config.Tables = nil
 	if f.config.Scope == chosenTables {
 		f.config.Scope = everyTable
 	}
@@ -131,7 +135,7 @@ func (f *backupForm) loadTables(w *workspace) {
 	f.tableLoads++
 	f.tableLoading, f.tableFailure, f.tablesOf = true, "", strings.Join(databases, "\x00")
 	load, id := f.tableLoads, f.connections[0]
-	kept := f.chosenTargets()
+	kept := slices.DeleteFunc(slices.Concat(f.chosenTargets(), f.config.Tables, f.missing), func(t backupTable) bool { return !slices.Contains(databases, t.Database) })
 	w.background.run(func() func() {
 		targets, err := w.core.backupTables(id, databases)
 		return func() {
@@ -148,7 +152,8 @@ func (f *backupForm) loadTables(w *workspace) {
 				names[i] = target.label()
 				ticked[names[i]] = slices.Contains(kept, target)
 			}
-			f.targets = targets
+			f.targets, f.config.Tables = targets, nil
+			f.missing = slices.DeleteFunc(slices.Clone(kept), func(t backupTable) bool { return slices.Contains(targets, t) })
 			f.tables.set(names, func(name string) bool { return ticked[name] })
 		}
 	})
@@ -225,7 +230,7 @@ func (f *backupForm) ready(w *workspace) bool {
 		!f.every && len(f.databases.chosen()) == 0, c.Scope.matches() && len(tablePatterns(f.patterns)) == 0:
 		return false
 	case c.Scope == chosenTables:
-		return !f.every && !f.tableLoading && f.tableFailure == "" && len(f.chosenTargets()) > 0
+		return !f.every && !f.tableLoading && f.tableFailure == "" && len(f.missing) == 0 && len(f.chosenTargets()) > 0
 	}
 	return true
 }
@@ -233,7 +238,10 @@ func (f *backupForm) ready(w *workspace) bool {
 // request is what the core is to do for one of the connections.
 func (f *backupForm) request(connectionID string) backupConfig {
 	config := f.config
-	config.ConnectionID = connectionID
+	config.ConnectionID, config.Databases, config.Patterns, config.Tables = connectionID, nil, nil, nil
+	if strings.TrimSpace(config.FileName) == "" {
+		config.FileName = defaultFileName
+	}
 	if !f.every {
 		config.Databases = f.databases.chosen()
 	}
@@ -257,7 +265,7 @@ func (f *backupForm) run(w *workspace) {
 	}
 	name := tr("One-time backup")
 	w.background.run(func() func() {
-		var batch backupBatch
+		batch := &backupBatch{}
 		zones, err := w.core.timeZones()
 		for _, config := range configs {
 			var run backupRun
@@ -273,9 +281,11 @@ func (f *backupForm) run(w *workspace) {
 			batch.waiting = append(batch.waiting, run.ID)
 		}
 		return func() {
-			if w.backups.started = batch; len(batch.waiting) == 0 {
+			if f.batch = batch; len(batch.waiting) == 0 {
 				f.waits = false // to put it right and try again
 				batch.tell(w)
+			} else {
+				w.backups.batches = append(w.backups.batches, batch)
 			}
 			w.readBackups()
 		}
@@ -285,6 +295,10 @@ func (f *backupForm) run(w *workspace) {
 func (w *workspace) declareBackupForm() {
 	f := &w.backups.form
 	if !f.open {
+		return
+	}
+	if f.schedule != nil {
+		f.declareSchedule(w)
 		return
 	}
 	cancelID := dialogPart("backup", "cancel")
@@ -301,25 +315,54 @@ func (w *workspace) declareBackupForm() {
 			label = "Close"
 		}
 		cancel = textButton(label, outlineButton, nil).Hit(cancelID, tr(label)).Clicked()
-		if f.waits {
-			waiting := w.backups.started.waiting
-			stopping := len(waiting) > 0 && !slices.ContainsFunc(waiting, func(id string) bool { return !w.backups.cancelling[id] })
-			label := "Cancel backup"
-			if stopping {
-				label = "Cancelling…"
-			}
-			stop = enabled(textButton(label, dangerButton, &lucide.Square), len(waiting) > 0 && !stopping).Clicked()
+		if !f.waits {
+			start = enabled(textButton("Start backup", primaryButton, nil), f.ready(w)).Clicked()
 			return
 		}
-		start = enabled(textButton("Start backup", primaryButton, nil), f.ready(w)).Clicked()
+		stopping := f.batch != nil && !slices.ContainsFunc(f.batch.waiting, func(id string) bool { return !w.backups.cancelling[id] })
+		label = "Cancel backup"
+		if stopping {
+			label = "Cancelling…"
+		}
+		stop = enabled(textButton(label, dangerButton, &lucide.Square), f.batch != nil && !stopping).Clicked()
 	})
 	switch {
 	case start:
 		ui.After(func() { f.run(w) })
 	case stop:
-		for _, id := range slices.Clone(w.backups.started.waiting) {
+		for _, id := range slices.Clone(f.batch.waiting) {
 			w.cancelBackup(id)
 		}
+	case cancel || closed:
+		f.open = false
+	}
+}
+
+// declareSchedule is the form of a schedule.
+func (f *backupForm) declareSchedule(w *workspace) {
+	t := f.schedule
+	title := "Add schedule"
+	if t.known {
+		title = "Edit schedule"
+	}
+	cancel, save := false, false
+	_, closed := dialog{name: "backup schedule", title: tr(title), width: 720, stays: true, fills: true}.declare(func() {
+		ui.Column().FillWidth().PadY(4).Gap(20).Children(func() {
+			backupPart("Schedule name", func() {
+				ui.TextField(&t.Name, tr("Schedule name"), "").FillWidth().Height(32).FontSize(14).AutoFocus()
+			})
+			f.declareFields(w, false)
+			t.declareTimes()
+		})
+	}, func() {
+		ui.Spacer()
+		cancel = textButton("Cancel", outlineButton, nil).Clicked()
+		save = enabled(textButton("Save", primaryButton, nil), f.ready(w) && t.ready()).Clicked()
+	})
+	f.foreseeRun(w)
+	switch {
+	case save:
+		ui.After(func() { f.save(w) })
 	case cancel || closed:
 		f.open = false
 	}
@@ -472,7 +515,8 @@ func (f *backupForm) chooseDirectory(w *workspace) {
 	}
 }
 
-// backupVariables are what a name can have in it, for the question mark beside it.
+// backupVariables are what a name can have in it, for the question mark beside it. That of a
+// directory has no database.
 func backupVariables(database bool) string {
 	lines := []string{
 		tr("Available variables"),
@@ -501,6 +545,15 @@ func (f *backupForm) declareNames() {
 	c := &f.config
 	ui.Column().FillWidth().Gap(16).Children(func() {
 		backupLabel("Output path template")
+		if t := f.schedule; t != nil {
+			ui.Column().FillWidth().Gap(8).Children(func() {
+				declarePattern("Run directory template", &t.RunDirectory, backupVariables(false),
+					"A relative path under the destination. Use {schedule}, {date}, {timestamp}, and {runId}. The default includes {runId} for extra isolation. Example: {schedule}/{date}/{timestamp}-{runId}")
+				if !validRunDirectory(t.RunDirectory) {
+					backupProblem("Use a relative path without . or .. segments.")
+				}
+			})
+		}
 		ui.Column().FillWidth().Gap(8).Children(func() {
 			declarePattern("File name template", &c.FileName, backupVariables(true),
 				"Use {schedule}, {date}, {timestamp}, {database}, and {runId}. DBX adds a missing {database} value and adds the extension automatically.")
@@ -511,7 +564,13 @@ func (f *backupForm) declareNames() {
 				backupProblem("With multiple connections, the file name template must include {runId} so backup files do not overwrite each other.")
 			}
 		})
-		if c.Directory != "" && validBackupName(c.FileName) {
+		switch {
+		case c.Directory == "" || !validBackupName(c.FileName):
+		case f.schedule != nil:
+			if t := f.schedule; validRunDirectory(t.RunDirectory) && !t.coming.IsZero() {
+				declareBackupPath(t.examplePath(c))
+			}
+		default:
 			declareBackupPath(backupPath(c.Directory, c.FileName, tr("One-time backup"), c.Format, time.Now()))
 		}
 	})
@@ -607,14 +666,16 @@ func (f *backupForm) declareChosen() {
 }
 
 // linkText is a small button that looks like text.
-func linkText(label string) ui.Box {
-	button := ui.ButtonBase(tr(label)).Height(16).Shrink(0).Radius(3).Focus(focusLook())
+func linkText(label string) ui.Box { return plainLink(tr(label)) }
+
+func plainLink(text string) ui.Box {
+	button := ui.ButtonBase(text).Height(16).Shrink(0).Radius(3).Focus(focusLook())
 	return button.Children(func() {
 		color := mutedInk
 		if button.State().Hovered {
 			color = ink
 		}
-		ui.Text(tr(label)).FontSize(12).LineHeight(16).Color(color)
+		ui.Text(text).FontSize(12).LineHeight(16).Color(color)
 	})
 }
 
@@ -723,12 +784,15 @@ func (f *backupForm) declareScope(w *workspace) {
 
 func (f *backupForm) declareTables(w *workspace) {
 	databases := f.databases.chosen()
+	if f.loading {
+		return
+	}
 	if f.every || len(databases) == 0 {
 		backupNote("Turn off “All databases” and select the databases to back up, then choose individual tables.")
 		return
 	}
-	if f.tablesOf != strings.Join(databases, "\x00") && !f.loading {
-		ui.After(func() { f.loadTables(w) })
+	if f.tablesOf != strings.Join(databases, "\x00") {
+		f.loadTables(w)
 	}
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 		if enabled(workButton("Refresh", outlineButton, nil), !f.tableLoading).Clicked() {
@@ -744,5 +808,17 @@ func (f *backupForm) declareTables(w *workspace) {
 		backupProblem(f.tableFailure)
 	default:
 		f.tables.declare("Filter tables (comma-separated or /regex/)...", 160, objectIcons[tableKind].icon, objectIcons[tableKind].color)
+	}
+	if len(f.missing) == 0 {
+		return
+	}
+	backupProblem("Some selected tables are missing or unavailable. Refresh or remove these selections.")
+	for _, table := range f.missing {
+		ui.Key(table.label())
+		if plainLink(table.label() + " · " + tr("Remove")).Clicked() {
+			ui.After(func() {
+				f.missing = slices.DeleteFunc(f.missing, func(t backupTable) bool { return t == table })
+			})
+		}
 	}
 }

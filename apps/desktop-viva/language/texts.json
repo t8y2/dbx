@@ -252,6 +252,10 @@
       "zh-CN": "已达到安全上限：一次扫描最多读取 {count} 个 Key。",
       "zh-TW": "已達到安全上限：一次掃描最多讀取 {count} 個 Key。"
     },
+    "Schedules run only while DBX is open. A run that was missed starts the next time DBX opens.": {
+      "zh-CN": "备份计划仅在 DBX 打开时运行。错过的备份会在下次打开 DBX 时执行。",
+      "zh-TW": "備份排程僅在 DBX 開啟時執行。錯過的備份會在下次開啟 DBX 時執行。"
+    },
     "Server startup options, such as -c search_path=app,public.": {
       "zh-CN": "服务端启动选项，例如 -c search_path=app,public。",
       "zh-TW": "伺服器啟動選項，例如 -c search_path=app,public。"
@@ -1143,6 +1147,118 @@
     "Matches full table names. Do not type /.../.\nBlank include means all tables. Blank skip means no exclusions.\n^user_ means starts with user_; _bak$ means ends with _bak; a|b means a or b. Separate skip rules with commas; escape a literal comma as \\,.": {
       "zh-CN": "匹配完整表名，不用写 /.../。\n只比较为空表示全部表；跳过为空表示不排除。\n^user_ 表示 user_ 开头；_bak$ 表示 _bak 结尾；a|b 表示 a 或 b。多个跳过规则用逗号分隔，匹配逗号本身请写 \\,。",
       "zh-TW": "比對完整資料表名稱，不用寫 /.../。\n只比較為空表示全部資料表；跳過為空表示不排除。\n^user_ 表示 user_ 開頭；_bak$ 表示 _bak 結尾；a|b 表示 a 或 b。多個跳過規則用逗號分隔，比對逗號本身請寫 \\,。"
+    },
+    "All keys, at most {count}": {
+      "zh-CN": "整个 Keyspace，最多 {count} 个 Key",
+      "zh-TW": "整個 Keyspace，最多 {count} 個 Key"
+    },
+    "Choose where the keys go and which ones, then preview the changes.": {
+      "zh-CN": "选择目标连接和同步范围，然后生成预览。",
+      "zh-TW": "選擇目標連線和同步範圍，然後產生預覽。"
+    },
+    "Each Kubernetes document must contain apiVersion and kind": {
+      "zh-CN": "每个 Kubernetes 文档都必须包含 apiVersion 和 kind",
+      "zh-TW": "每個 Kubernetes 文件都必須包含 apiVersion 和 kind"
+    },
+    "Filter keys": {
+      "zh-CN": "筛选 Key",
+      "zh-TW": "篩選 Key"
+    },
+    "Invalid Dockerfile: unfinished line continuation": {
+      "zh-CN": "Dockerfile 无效：续行未完成",
+      "zh-TW": "Dockerfile 無效：續行未完成"
+    },
+    "Invalid etcd bundle entry.": {
+      "zh-CN": "etcd Bundle 条目无效。",
+      "zh-TW": "etcd Bundle 項目無效。"
+    },
+    "Invalid Nginx configuration: unbalanced braces": {
+      "zh-CN": "Nginx 配置无效：大括号不匹配",
+      "zh-TW": "Nginx 設定無效：大括號不相符"
+    },
+    "Invalid Nginx configuration: unexpected closing brace": {
+      "zh-CN": "Nginx 配置无效：多余的右大括号",
+      "zh-TW": "Nginx 設定無效：多餘的右大括號"
+    },
+    "Invalid Properties entry: unfinished continuation": {
+      "zh-CN": "Properties 条目无效：续行未完成",
+      "zh-TW": "Properties 項目無效：續行未完成"
+    },
+    "Invalid Properties entry: {line}": {
+      "zh-CN": "Properties 条目无效：{line}",
+      "zh-TW": "Properties 項目無效：{line}"
+    },
+    "Invalid XML syntax": {
+      "zh-CN": "XML 语法无效",
+      "zh-TW": "XML 語法無效"
+    },
+    "Invalid YAML syntax": {
+      "zh-CN": "YAML 语法无效",
+      "zh-TW": "YAML 語法無效"
+    },
+    "Keys are copied from here to there. Nothing is deleted on either side.": {
+      "zh-CN": "单向复制源端 Key，不会删除源端或目标端数据。",
+      "zh-TW": "單向複製來源端 Key，不會刪除來源端或目標端資料。"
+    },
+    "Keys with another value there get the value from here. Check the conflicts first.": {
+      "zh-CN": "以源端值覆盖目标端同名 Key，请在执行前核对冲突项。",
+      "zh-TW": "以來源端值覆寫目標端同名 Key，請在執行前核對衝突項目。"
+    },
+    "Leased keys are skipped by default.": {
+      "zh-CN": "默认跳过绑定了 Lease 的 Key。",
+      "zh-TW": "預設略過綁定了 Lease 的 Key。"
+    },
+    "Only keys that are missing there are created.": {
+      "zh-CN": "跳过同名异值 Key，只创建目标端不存在的 Key。",
+      "zh-TW": "略過同名異值 Key，只建立目標端不存在的 Key。"
+    },
+    "Overwrite": {
+      "zh-CN": "覆盖",
+      "zh-TW": "覆寫"
+    },
+    "Overwrite the target": {
+      "zh-CN": "覆盖目标",
+      "zh-TW": "覆寫目標"
+    },
+    "Resolve the conflicts or choose another policy.": {
+      "zh-CN": "请解决冲突或选择其他策略。",
+      "zh-TW": "請解決衝突或選擇其他策略。"
+    },
+    "Stop at a conflict": {
+      "zh-CN": "遇冲突终止",
+      "zh-TW": "遇衝突終止"
+    },
+    "Sync keys to another connection": {
+      "zh-CN": "同步 Key 到其他连接",
+      "zh-TW": "同步 Key 到其他連線"
+    },
+    "The old permission could not be restored: {error}": {
+      "zh-CN": "无法恢复旧权限：{error}",
+      "zh-TW": "無法還原舊權限：{error}"
+    },
+    "This operation directly changes etcd Auth data.": {
+      "zh-CN": "此操作会直接修改 etcd Auth 数据。",
+      "zh-TW": "此操作會直接修改 etcd Auth 資料。"
+    },
+    "Unchanged": {
+      "zh-CN": "无变化",
+      "zh-TW": "無變化"
+    },
+    "Unknown Dockerfile instruction: {word}": {
+      "zh-CN": "未知的 Dockerfile 指令：{word}",
+      "zh-TW": "未知的 Dockerfile 指令：{word}"
+    },
+    "Unsupported etcd bundle. Expected DBX etcd bundle v1.": {
+      "zh-CN": "不支持的 etcd Bundle，需要 DBX etcd Bundle v1。",
+      "zh-TW": "不支援的 etcd Bundle，需要 DBX etcd Bundle v1。"
+    },
+    "When a key has another value there, nothing is written.": {
+      "zh-CN": "发现同名异值 Key 时停止，不执行任何写入。",
+      "zh-TW": "發現同名異值 Key 時停止，不執行任何寫入。"
+    },
+    "{count} of {total} keys compared": {
+      "zh-CN": "已比较 {count} / {total} 个 Key",
+      "zh-TW": "已比較 {count} / {total} 個 Key"
     }
   }
 }

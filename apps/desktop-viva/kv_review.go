@@ -46,7 +46,7 @@ func (r *valueReview) declare() {
 	}
 	cancel, agreed := false, false
 	room := ui.PageBounds()
-	box := dialog{title: tr(r.title), width: min(room.Width*0.96, 1100), height: min(room.Height*0.88, 760)}
+	box := dialog{title: tr(r.title), width: min(room.Width*0.96, 1100), height: float32(int(min(room.Height*0.88, 760)))}
 	dismissed, closed := box.declare(func() {
 		ui.Column().Fill().Gap(10).Children(func() {
 			ui.Row().FillWidth().Height(28).Shrink(0).Gap(12).Items(ui.Center).Children(func() {

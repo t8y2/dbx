@@ -89,16 +89,10 @@ func (p *keysPage) clone() {
 
 // take puts a value into the editor.
 func (e *keyEditor) take(value *keyValue) {
-	e.format = kvPlain
 	if value != nil {
 		e.text = value.Data
 	}
-	if _, ok := prettyKey(e.text); ok {
-		e.format = kvJSON
-	}
-	if value.binary() {
-		e.format = kvBinary
-	}
+	e.format = keyFormat(value)
 }
 
 func (e *keyEditor) size() int {
@@ -120,16 +114,11 @@ func (e *keyEditor) change(server *keyServer, expires bool) (key string, value k
 	case tree && keyPathOf(key) == "/":
 		return key, value, change, tr("Root znode cannot be modified. Enter a child znode path.")
 	}
-	switch e.format {
-	case kvJSON:
-		if !json.Valid([]byte(e.text)) {
-			return key, value, change, tr("Invalid JSON")
-		}
-	case kvBinary:
+	if problem := valueProblem(e.text, e.format); problem != "" {
+		return key, value, change, problem
+	}
+	if e.format == kvBinary {
 		value = keyValue{"base64", strings.Join(strings.Fields(e.text), "")}
-		if _, _, ok := value.readable(); !ok {
-			return key, value, change, tr("Invalid Base64 data")
-		}
 	}
 	if tree {
 		if key, change.Write = keyPathOf(key), "update"; e.creating {
@@ -173,7 +162,26 @@ func (p *keysPage) store() {
 	if !e.creating && e.before.Value != nil {
 		before = e.before.Value.Data
 	}
-	p.review.show("Review value changes", "Save", before, value.Data, func() { p.write(key, value, change) })
+	review := func() {
+		p.review.show("Review value changes", "Save", before, value.Data, func() { p.write(key, value, change) })
+	}
+	if e.format != "yaml" && e.format != "kubernetes" {
+		review()
+		return
+	}
+	e.saving = true
+	w := p.workspace
+	w.background.run(func() func() {
+		problem, err := w.core.yamlProblem(value.Data)
+		return func() {
+			if e.saving = false; err != nil {
+				problem = err.Error()
+			}
+			if e.problem = problem; problem == "" {
+				review()
+			}
+		}
+	})
 }
 
 // write stores what the user saw in the review.
@@ -217,6 +225,7 @@ func (p *keysPage) declareDialogs() {
 	p.declareHistory()
 	p.review.declare()
 	p.declareWatchForm()
+	p.declareTransfer()
 	p.declareGrant()
 	p.question.declare()
 }
@@ -266,11 +275,9 @@ func (p *keysPage) declareEditor() {
 						e.problem = tr("Invalid JSON")
 					}
 				}
-				formats := options{{kvPlain, tr("Text")}, {kvJSON, "JSON"}, {kvBinary, "Blob (Base64)"}}
-				if !server.binary {
-					formats = formats[:2]
+				if format, _ := choose("Value format", e.format, formatsOf(server)); format != e.format {
+					e.format, e.problem = format, ""
 				}
-				e.format, _ = choose("Value format", e.format, formats)
 			})
 			ui.TextArea(&e.text, tr("Value content"), "").Mono().FillWidth().Height(260)
 			if e.problem != "" {

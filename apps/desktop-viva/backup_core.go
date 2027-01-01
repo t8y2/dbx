@@ -33,7 +33,7 @@ type backupConfig struct {
 	Objects      bool          `json:"includeObjects"`
 	DropTable    bool          `json:"dropTableIfExists"`
 	Format       backupFormat  `json:"outputCompression"`
-	FileName     string        `json:"fileNamePattern"`
+	FileName     string        `json:"fileNamePattern,omitempty"` // that of the core when it is empty, which it does not take
 }
 
 // backupScope is which tables a backup has.
@@ -142,8 +142,9 @@ func (r *backupRun) method() backupMethod {
 }
 
 type backupSnapshot struct {
-	Runs   []backupRun `json:"runs"`
-	Queued []string    `json:"queuedRunIds"`
+	Schedules []backupSchedule `json:"schedules"`
+	Runs      []backupRun      `json:"runs"`
+	Queued    []string         `json:"queuedRunIds"`
 }
 
 // backupOrder runs a command of the core's backup service; see backups.rs.
@@ -157,9 +158,10 @@ func (core *coreSession) backupOrder(action string, params map[string]any, resul
 
 // backups is the history of backups and the dialogs about them. The core keeps and runs them.
 type backups struct {
-	runs    []backupRun // the last one first
-	failure string
-	busy    bool // this process runs one, which closing the window would interrupt
+	runs      []backupRun // the last one first
+	schedules []backupSchedule
+	failure   string
+	busy      bool // this process runs one, which closing the window would interrupt
 
 	reading, again bool // once more after the reply that is on its way
 	timed          bool
@@ -167,15 +169,18 @@ type backups struct {
 
 	tasks      map[string]*backgroundTask // of the runs that are not over
 	cancelling map[string]bool
-	started    backupBatch
+	batches    []*backupBatch // what this window started
 
 	history backupHistory
 	form    backupForm
 	naming  backupNaming
 	gone    []string // the runs that are to be deleted, once the user agrees
+
+	dropped   *backupSchedule // the schedule that is to be deleted, likewise
+	switching string          // the schedule that is turned on or off
 }
 
-// backupBatch is the backups the dialog started together.
+// backupBatch is backups that were started together.
 type backupBatch struct {
 	waiting                 []string
 	done, failed, cancelled int
@@ -225,7 +230,7 @@ func (w *workspace) readBackups() {
 // take compares the history with what was known of it: a run that is not over is among the
 // background tasks.
 func (b *backups) take(w *workspace, snapshot backupSnapshot) {
-	b.runs = snapshot.Runs
+	b.runs, b.schedules = snapshot.Runs, snapshot.Schedules
 	slices.SortStableFunc(b.runs, func(x, y backupRun) int { return y.Started.Compare(x.Started) })
 	known := map[string]bool{}
 	for i := range b.runs {
@@ -287,13 +292,14 @@ func (b *backups) follow(w *workspace, run *backupRun, task *backgroundTask) {
 	b.finish(w, run)
 }
 
-// finish tells the end of what the dialog started.
+// finish tells the end of what this window started.
 func (b *backups) finish(w *workspace, run *backupRun) {
-	batch := &b.started
-	at := slices.Index(batch.waiting, run.ID)
-	if at < 0 {
+	of := slices.IndexFunc(b.batches, func(batch *backupBatch) bool { return slices.Contains(batch.waiting, run.ID) })
+	if of < 0 {
 		return
 	}
+	batch := b.batches[of]
+	at := slices.Index(batch.waiting, run.ID)
 	batch.waiting = slices.Delete(batch.waiting, at, at+1)
 	switch batch.last = *run; run.Status {
 	case backupDone:
@@ -303,9 +309,13 @@ func (b *backups) finish(w *workspace, run *backupRun) {
 	default:
 		batch.failed++
 	}
-	if len(batch.waiting) == 0 {
-		batch.tell(w)
-		b.form.open = b.form.open && !b.form.waits
+	if len(batch.waiting) > 0 {
+		return
+	}
+	batch.tell(w)
+	b.batches = slices.Delete(b.batches, of, of+1)
+	if b.form.batch == batch {
+		b.form = backupForm{loads: b.form.loads, tableLoads: b.form.tableLoads}
 	}
 }
 

@@ -13,11 +13,12 @@ const (
 	findMode   = "search"
 	watchMode  = "watch"
 	leasesMode = "lease"
+	upkeepMode = "maintenance"
 )
 
 // shownMode is the chosen mode, or the keys when the user may not see it.
 func (p *keysPage) shownMode() string {
-	if !p.server().marks || p.mode == leasesMode && !p.managesLeases() {
+	if !p.server().marks || (p.mode == leasesMode || p.mode == upkeepMode) && !p.managesLeases() {
 		return keysMode
 	}
 	return p.mode
@@ -36,6 +37,9 @@ func (p *keysPage) declareBar() {
 		}
 		choice(keysMode, "Key", lucide.KeyRound)
 		choice(findMode, "Global search", lucide.Search)
+		if p.managesLeases() {
+			choice(upkeepMode, "Maintenance", lucide.Wrench)
+		}
 		if p.server().watches {
 			choice(watchMode, "Watch", lucide.Activity)
 		}
@@ -65,6 +69,12 @@ func (p *keysPage) declareBar() {
 		if mode == keysMode && enabled(compactButton("Batch delete", &lucide.Trash2), p.canDeletePicked()).Clicked() {
 			ui.After(p.askDeletePicked)
 		}
+		if enabled(compactButton("Import", &lucide.Upload), !p.readOnly()).Clicked() {
+			ui.After(p.importKeys)
+		}
+		if enabled(compactButton("Sync", &lucide.ArrowRightLeft), len(p.etcdTargets(true)) > 0).Clicked() {
+			ui.After(p.syncKeys)
+		}
 	})
 }
 
@@ -75,6 +85,8 @@ func (p *keysPage) turnTo(mode string) {
 		p.finder.seeking = true
 	case leasesMode:
 		p.readLeases()
+	case upkeepMode:
+		p.readUpkeep()
 	}
 }
 

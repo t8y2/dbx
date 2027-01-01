@@ -62,6 +62,24 @@ it("prefills the cross-database transfer wizard with the exact selected tables a
   expect(tableVGroupDropTargetNodeId.value).toBeNull();
 });
 
+it("prefills distinct table names verbatim in visible order even when their trimmed names match", async () => {
+  const { store, start, release } = await mountTree();
+  store.treeNodes[0]!.label = " orders ";
+  store.treeNodes[1]!.label = "orders";
+  start();
+  release();
+  expect(store.transferSource).toMatchObject({ connectionId: "a", database: "sales", tables: [" orders ", "orders"], targetConnectionId: "a", targetDatabase: "archive" });
+});
+
+it("rejects a table renamed to its trimmed name during the drag", async () => {
+  const { store, start, release } = await mountTree();
+  store.treeNodes[1]!.label = " orders ";
+  start();
+  store.treeNodes[1]!.label = "orders";
+  release();
+  expect(store.transferSource).toBeNull();
+});
+
 it("distinguishes identically named databases on different connections", async () => {
   const { store, target, start, release } = await mountTree();
   target.connectionId = "b";
@@ -72,16 +90,20 @@ it("distinguishes identically named databases on different connections", async (
   expect(store.transferSource).toMatchObject({ connectionId: "a", database: "sales", tables: ["orders"], targetConnectionId: "b", targetDatabase: "sales" });
 });
 
-it.each(["escape", "blur", "selection", "rename", "hidden", "blank", "catalog", "readOnly", "schema", "mixed", "targetLost"])("skips the transfer when the drag is cancelled or ambiguous (%s)", async (reason) => {
+it.each(["escape", "blur", "selection", "rename", "hidden", "blank", "catalog", "readOnly", "schema", "mixed", "mixedConnection", "duplicateSelection", "reorderedSelection", "sourceChanged", "targetLost"])("skips the transfer when the drag is cancelled or ambiguous (%s)", async (reason) => {
   const { store, target, start, release, hit } = await mountTree();
   if (reason === "blank") store.treeNodes[0]!.label = "";
   if (reason === "catalog") target.catalog = "external";
   if (reason === "schema") store.connections[0]!.db_type = "postgres";
   if (reason === "mixed") store.treeNodes[1]!.type = "view";
+  if (reason === "mixedConnection") store.treeNodes[1]!.connectionId = "b";
+  if (reason === "duplicateSelection") store.selectedTreeNodeIds = ["orders", "lines", "orders"];
   start();
   if (reason === "escape") document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   if (reason === "blur") window.dispatchEvent(new Event("blur"));
   if (reason === "selection") store.selectedTreeNodeIds = [];
+  if (reason === "reorderedSelection") store.selectedTreeNodeIds.reverse();
+  if (reason === "sourceChanged") store.treeNodes[0]!.database = "other";
   if (reason === "rename") store.treeNodes[1]!.label = "new_table";
   if (reason === "hidden") store.treeNodes.splice(1, 1);
   if (reason === "readOnly") store.connections[0]!.read_only = true;

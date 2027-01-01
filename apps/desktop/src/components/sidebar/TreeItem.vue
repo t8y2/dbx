@@ -1410,7 +1410,7 @@ let pendingTableReferenceDrag: {
 
 let draggingTableReferencePayload: QueryEditorTableReferencePayload | null = null;
 let databaseDragSource: TreeNode | null = null;
-let transferDrag: { rows: SidebarTableCopyTarget[]; selection: string[] } | undefined;
+let transferDrag: { rows: SidebarTableCopyTarget[]; tables: string[]; selection: string[] } | undefined;
 
 let referenceDragFeedback: TableReferenceDragFeedback | null = null;
 
@@ -1481,7 +1481,8 @@ function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
   const selection = connectionStore.selectedTreeNodeIds;
   // 跨库传输必须完整保留同一来源的选择，不能把混选或已隐藏的对象缩减成一张表。
   if (tableTargets.length && (!selection.includes(activeNode.value.id) || selection.length === tableTargets.length) && tableTargets.every(isTransferTable)) {
-    transferDrag = { rows: tableTargets, selection: [...selection] };
+    // 编辑器会去掉多表引用的首尾空格，传输需按拖拽开始时的原名校验和预填。
+    transferDrag = { rows: tableTargets, tables: tableTargets.map((row) => row.label), selection: [...selection] };
   }
   if (tableTargets.length > 1) {
     return createMultiTableReferencePayload({
@@ -1617,12 +1618,11 @@ function onTableReferenceMouseUp(event: MouseEvent) {
     } else if (dropTarget) {
       for (const tableName of vgroupDragTableNames) connectionStore.moveTableToVGroup(dropTarget.node, tableName, dropTarget.groupId, activeNode.value.type);
     } else if (transferDrag && transferTarget) {
-      const { rows, selection } = transferDrag;
+      const { rows, tables, selection } = transferDrag;
       const current = connectionStore.selectedTreeNodeIds;
       const visible = new Set(visibleTreeNodes());
       const sameSelection = selection.length === current.length && selection.every((id, i) => current[i] === id);
-      const tables = payload.tableReferences?.map((entry) => entry.tableName) ?? (payload.tableName ? [payload.tableName] : []);
-      const sameRows = rows.length === tables.length && rows.every((row, index) => visible.has(row) && isTransferTable(row) && row.label === tables[index] && row.database === payload.database && row.connectionId === payload.connectionId);
+      const sameRows = rows.every((row, index) => visible.has(row) && isTransferTable(row) && row.label === tables[index] && row.database === payload.database && row.connectionId === payload.connectionId);
       if (sameSelection && sameRows) {
         connectionStore.transferSource = {
           connectionId: payload.connectionId,

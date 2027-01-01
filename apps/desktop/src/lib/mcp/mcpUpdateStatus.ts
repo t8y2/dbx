@@ -18,6 +18,11 @@ export function mcpUpdateAvailability(status: McpServerStatus): boolean | null {
   return status.update_available;
 }
 
+export function canInstallCliMcp(status: McpServerStatus | null): boolean {
+  // Windows 原生包由桌面端直接安装，不依赖 npm。
+  return !!status && (!!status.windows_native_platform || status.npm_available) && (!status.installed || status.update_available);
+}
+
 // The desktop installer pins this exact release. The manual scripts are
 // copy-only; never interpolate unvalidated registry data into a shell command.
 export function windowsMcpTarget(status: McpServerStatus | null): string | undefined {

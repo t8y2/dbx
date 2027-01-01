@@ -17,6 +17,7 @@ import { useSidebarConnectionMutationRuntime } from "@/composables/useSidebarCon
 import { useSidebarDatabaseSpecificMutationRuntime } from "@/composables/useSidebarDatabaseSpecificMutationRuntime";
 import { useSidebarTableMutationRuntime } from "@/composables/useSidebarTableMutationRuntime";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
+import { directAccountEndpoint } from "@/lib/connection/directAccountProfiles";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { connectionColorOptions } from "@/lib/connection/connectionColors";
 import { useSidebarTreeToolRuntime } from "@/composables/useSidebarTreeToolRuntime";
@@ -563,6 +564,8 @@ const props = defineProps<{
   highlighted?: boolean;
 }>();
 
+const accountConnectionId = ref("");
+const ConnectionAccountsDialog = defineAsyncComponent(() => import("./ConnectionAccountsDialog.vue"));
 const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./SidebarBatchConnectionTestDialog.vue"));
 const SidebarBatchForceRefreshStructuresDialog = defineAsyncComponent(() => import("./SidebarBatchForceRefreshStructuresDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
@@ -8620,6 +8623,10 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
         icon: ListFilter,
       });
     }
+    const accountId = node.connectionId;
+    if (accountId && directAccountEndpoint(connectionStore.getConfig(accountId))) {
+      items.push({ sidebarActionId: "contextMenu.accountProfiles", label: t("contextMenu.accountProfiles"), action: () => (accountConnectionId.value = accountId), icon: UsersRound });
+    }
     items.push({ sidebarActionId: "contextMenu.editConnection", label: t("contextMenu.editConnection"), action: editConnection, icon: Pencil, shortcut: shortcutEditConnection.value });
     if (revealConnectionFilePath.value) {
       items.push({
@@ -10522,6 +10529,7 @@ defineExpose({
 </script>
 
 <template>
+  <ConnectionAccountsDialog v-if="accountConnectionId" :connection-id="accountConnectionId" @close="accountConnectionId = ''" @failed="toastConnectFailed" />
   <DangerConfirmDialog
     v-model:open="cloneDialogOpen"
     :title="t(cloneDialogState?.failure ? 'oceanbaseCloneDialog.failed' : 'oceanbaseCloneDialog.title')"

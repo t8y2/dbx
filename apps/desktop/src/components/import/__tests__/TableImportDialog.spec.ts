@@ -8,7 +8,7 @@ import TableImportDialog from "../TableImportDialog.vue";
 
 const backend = vi.hoisted(() => ({
   getConfig: vi.fn(),
-  preview: vi.fn(),
+  preview: { columns: ["id"], rows: [[1] as (number | string)[]] },
   getColumns: vi.fn(),
   importTableFile: vi.fn(),
   previewTableImportCreateSql: vi.fn(),
@@ -24,11 +24,9 @@ vi.mock("@/lib/backend/api", () => ({
     filePath: "/fixtures/incoming.csv",
     fileType: "csv",
     sizeBytes: 5,
-    columns: ["id"],
-    rows: [[1]],
+    ...backend.preview,
     totalRows: 1,
     sourceFingerprint: "incoming",
-    ...backend.preview(),
   }),
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
@@ -65,7 +63,7 @@ async function click(label: string) {
   buttons(label)[0]!.click();
 }
 
-async function openWithCsv(prefillTable?: string, columnCount = 1) {
+async function openWithCsv(prefillTable?: string) {
   host = document.createElement("div");
   document.body.appendChild(host);
   app = createApp({ render: () => h(TableImportDialog, { open: true, prefillConnectionId: "db", prefillDatabase: "test", prefillSchema: "public", prefillTable }) });
@@ -75,11 +73,12 @@ async function openWithCsv(prefillTable?: string, columnCount = 1) {
   const input = dialog()!.querySelector<HTMLInputElement>('input[type="file"]')!;
   Object.defineProperty(input, "files", { value: [new File(["id\n1\n"], "incoming.csv")] });
   input.dispatchEvent(new Event("change", { bubbles: true }));
-  await vi.waitFor(() => expect(dialog()?.textContent).toContain(`1 rows, ${columnCount} columns`));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(`1 rows, ${backend.preview.columns.length} columns`));
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
+  backend.preview = { columns: ["id"], rows: [[1]] };
   backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "postgres" });
   backend.getColumns.mockResolvedValue([{ name: "id", data_type: "integer", is_nullable: false, is_primary_key: true }]);
   backend.cancelTableImport.mockResolvedValue(undefined);
@@ -99,9 +98,9 @@ describe("TableImportDialog", () => {
       { name: "id", data_type: "NUMBER", is_nullable: false, is_primary_key: true },
       { name: "name", data_type: "VARCHAR2", is_nullable: true, is_primary_key: false },
     ]);
-    backend.preview.mockReturnValue({ columns: ["id", "name"], rows: [[1, "Ada"]] });
+    backend.preview = { columns: ["id", "name"], rows: [[1, "Ada"]] };
     backend.importTableFile.mockResolvedValue({ rowsImported: 1, totalRows: 1, elapsedMs: 1 });
-    await openWithCsv("customers", 2);
+    await openWithCsv("customers");
     const policy = dialog()!.querySelector<HTMLSelectElement>("#table-import-conflict-policy");
     expect(policy?.value).toBe("error");
     expect(Array.from(policy!.options, (option) => option.value)).toEqual(["error", "updateExisting"]);
@@ -113,6 +112,34 @@ describe("TableImportDialog", () => {
     await click("Start Import");
     await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledTimes(1));
     expect(backend.importTableFile.mock.calls[0]![0]).toMatchObject({ table: "customers", conflictPolicy: "updateExisting", mode: "append", skipDuplicateRows: false, createTable: false });
+  });
+
+  it("keeps Oracle updates disabled without a primary key", async () => {
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "oracle" });
+    backend.getColumns.mockResolvedValue([{ name: "id", data_type: "NUMBER", is_primary_key: false }]);
+    await openWithCsv("customers");
+    const policy = dialog()!.querySelector<HTMLSelectElement>("#table-import-conflict-policy");
+    expect(policy?.value).toBe("error");
+    expect(policy?.querySelector<HTMLOptionElement>('option[value="updateExisting"]')?.disabled).toBe(true);
+    expect(backend.importTableFile).not.toHaveBeenCalled();
+  });
+
+  it("blocks an incomplete Oracle composite key before review", async () => {
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "oracle" });
+    backend.getColumns.mockResolvedValue([
+      { name: "id", data_type: "NUMBER", is_primary_key: true },
+      { name: "tenant", data_type: "NUMBER", is_primary_key: true },
+      { name: "name", data_type: "VARCHAR2", is_primary_key: false },
+    ]);
+    backend.preview = { columns: ["id", "name"], rows: [[1, "Ada"]] };
+    await openWithCsv("customers");
+    const policy = dialog()!.querySelector<HTMLSelectElement>("#table-import-conflict-policy")!;
+    policy.value = "updateExisting";
+    policy.dispatchEvent(new Event("change", { bubbles: true }));
+    await click("Next");
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("Missing: tenant"));
+    expect(buttons("Next")[0]?.disabled).toBe(true);
+    expect(backend.importTableFile).not.toHaveBeenCalled();
   });
 
   it("downloads the terminal failure report without copying source rows or retrying the import", async () => {

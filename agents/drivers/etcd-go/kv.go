@@ -34,7 +34,10 @@ func (s *etcdSession) listPrefix(params map[string]json.RawMessage) (any, error)
 	if limit < 1 {
 		limit = 1
 	}
-	revision := longOrNull(params, "revision")
+	revision, err := longOrNull(params, "revision")
+	if err != nil {
+		return nil, err
+	}
 	includeValues := boolOrDefault(params, "includeValues", false)
 	continuation := stringOrNull(params, "continuation")
 
@@ -192,7 +195,10 @@ func (s *etcdSession) get(params map[string]json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	revision := longOrNull(params, "revision")
+	revision, err := longOrNull(params, "revision")
+	if err != nil {
+		return nil, err
+	}
 
 	ctx, cancel := s.beginOperation()
 	defer s.endOperation(cancel)
@@ -239,10 +245,22 @@ func (s *etcdSession) put(params map[string]json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	expectedModRevision := longOrNull(params, "expectedModRevision")
-	expectedCreateRevision := longOrNull(params, "expectedCreateRevision")
-	leaseValue := longOrNull(params, "lease")
-	ttlValue := longOrNull(params, "ttl")
+	expectedModRevision, err := longOrNull(params, "expectedModRevision")
+	if err != nil {
+		return nil, err
+	}
+	expectedCreateRevision, err := longOrNull(params, "expectedCreateRevision")
+	if err != nil {
+		return nil, err
+	}
+	leaseValue, err := longOrNull(params, "lease")
+	if err != nil {
+		return nil, err
+	}
+	ttlValue, err := longOrNull(params, "ttl")
+	if err != nil {
+		return nil, err
+	}
 	preserveLease := boolOrDefault(params, "preserveLease", false)
 	hasLease := leaseValue != nil
 	hasTtl := ttlValue != nil
@@ -253,7 +271,7 @@ func (s *etcdSession) put(params map[string]json.RawMessage) (any, error) {
 	ctx, cancel := s.beginOperation()
 	defer s.endOperation(cancel)
 	if preserveLease {
-		revision, err := putPreservingLease(client, ctx, key, value)
+		revision, err := putPreservingLease(client, ctx, key, value, expectedModRevision, expectedCreateRevision)
 		if err != nil {
 			return nil, err
 		}
@@ -310,7 +328,7 @@ func (s *etcdSession) put(params map[string]json.RawMessage) (any, error) {
 	return map[string]any{"revision": longString(revision)}, nil
 }
 
-func putPreservingLease(client *clientv3.Client, ctx context.Context, key, value string) (int64, error) {
+func putPreservingLease(client *clientv3.Client, ctx context.Context, key, value string, expectedMod, expectedCreate *int64) (int64, error) {
 	for attempt := 0; attempt < preserveLeaseMaxAttempts; attempt++ {
 		existing, err := client.Get(ctx, key)
 		if err != nil {
@@ -320,6 +338,10 @@ func putPreservingLease(client *clientv3.Client, ctx context.Context, key, value
 			return 0, errors.New("Cannot preserve lease: key does not exist or has no lease")
 		}
 		current := existing.Kvs[0]
+		if (expectedMod != nil && current.ModRevision != *expectedMod) ||
+			(expectedCreate != nil && current.CreateRevision != *expectedCreate) {
+			return 0, errors.New("ETCD_CAS_CONFLICT: key changed after it was loaded")
+		}
 		txn := client.Txn(ctx).
 			If(clientv3.Compare(clientv3.ModRevision(key), "=", current.ModRevision)).
 			Then(clientv3.OpPut(key, value, clientv3.WithLease(clientv3.LeaseID(current.Lease))))
@@ -343,7 +365,10 @@ func (s *etcdSession) delete(params map[string]json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	expectedModRevision := longOrNull(params, "expectedModRevision")
+	expectedModRevision, err := longOrNull(params, "expectedModRevision")
+	if err != nil {
+		return nil, err
+	}
 
 	ctx, cancel := s.beginOperation()
 	defer s.endOperation(cancel)
@@ -395,7 +420,10 @@ func (s *etcdSession) rename(params map[string]json.RawMessage) (any, error) {
 		return nil, errors.New("ETCD_NOT_FOUND: source key does not exist")
 	}
 	source := sourceResponse.Kvs[0]
-	expected := longOrNull(params, "expectedModRevision")
+	expected, err := longOrNull(params, "expectedModRevision")
+	if err != nil {
+		return nil, err
+	}
 	expectedRevision := source.ModRevision
 	if expected != nil {
 		expectedRevision = *expected
@@ -601,21 +629,30 @@ func boolOrDefault(params map[string]json.RawMessage, key string, fallback bool)
 	return value
 }
 
-func longOrNull(params map[string]json.RawMessage, key string) *int64 {
-	raw := params[key]
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
+func longOrNull(params map[string]json.RawMessage, key string) (*int64, error) {
+	raw := bytes.TrimSpace(params[key])
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil, nil
 	}
-	var value int64
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil
+	if raw[0] == '"' {
+		var text string
+		if err := json.Unmarshal(raw, &text); err == nil {
+			if value, err := strconv.ParseInt(text, 10, 64); err == nil {
+				return &value, nil
+			}
+		}
+	} else {
+		var value int64
+		if err := json.Unmarshal(raw, &value); err == nil {
+			return &value, nil
+		}
 	}
-	return &value
+	return nil, fmt.Errorf("ETCD_INVALID_%s: a signed 64-bit integer is required", strings.ToUpper(key))
 }
 
 func requiredPositiveLong(params map[string]json.RawMessage, field string) (int64, error) {
-	value := longOrNull(params, field)
-	if value == nil || *value <= 0 {
+	value, err := longOrNull(params, field)
+	if err != nil || value == nil || *value <= 0 {
 		return 0, fmt.Errorf("ETCD_INVALID_%s: a positive integer is required", strings.ToUpper(field))
 	}
 	return *value, nil

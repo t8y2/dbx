@@ -1,8 +1,11 @@
 use super::column_format::{
     clickhouse_column_type, column_data_type, column_definition, has_dameng_identity,
-    is_dameng_identity_compatible_type, is_mysql_character_data_type, normalize_generation_expression,
-    normalize_mysql_generated_storage, original_is_mysql_generated_column, original_mysql_generated_clause,
-    original_mysql_generated_values, strip_outer_parentheses,
+    is_dameng_identity_compatible_type, is_mysql_character_data_type, is_sqlserver_computed_column_draft,
+    is_sqlserver_computed_explicit_removal, normalize_generation_expression, normalize_mysql_generated_storage,
+    normalize_sqlserver_computed_persisted, original_is_mysql_generated_column, original_is_sqlserver_computed_column,
+    original_is_sqlserver_computed_column_extra, original_mysql_generated_clause, original_mysql_generated_values,
+    original_sqlserver_computed_clause, original_sqlserver_computed_values, sqlserver_computed_clause,
+    strip_outer_parentheses, validate_sqlserver_computed_column,
 };
 use super::columns::{build_add_column_sql, build_drop_column_sql};
 use super::comments::build_sqlserver_column_comment_sql_for_profile;
@@ -16,6 +19,7 @@ use super::validation::mysql_literal_default_error;
 use crate::table_structure_sql::ColumnExtra;
 
 const SINGLE_COLUMN_ADD_PREVIEW_ID_PREFIX: &str = "ddl-preview:";
+const SINGLE_COLUMN_ALTER_PREVIEW_ID_PREFIX: &str = "ddl-alter-preview:";
 
 fn single_column_literal_default_error(options: &SingleColumnAlterSqlOptions) -> Option<String> {
     mysql_literal_default_error(options.database_type, options.driver_profile.as_deref(), false, &options.column)
@@ -51,6 +55,27 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
         return TableStructureSqlResult { statements, warnings };
     }
 
+    let kingbase_mysql = super::column_format::kingbase_mysql(options.database_type, identifier_quote);
+    if options.database_type == Some(crate::models::connection::DatabaseType::Kingbase) {
+        if let Some(warning) = super::column_format::kingbase_column_error(
+            identifier_quote,
+            std::slice::from_ref(&options.column),
+            Some(&options.column.id),
+            options.column.is_primary_key
+                != options.column.original.as_ref().is_some_and(|original| original.is_primary_key),
+        ) {
+            return TableStructureSqlResult { statements, warnings: vec![warning] };
+        }
+        if kingbase_mysql
+            && kingbase_auto_increment_changed(&options.column)
+            && options.column.extra.as_ref().is_some_and(|extra| extra.auto_increment == Some(true))
+            && !options.column.original.as_ref().is_some_and(|c| c.is_primary_key)
+        {
+            warnings.push("Apply AUTO_INCREMENT together with the primary key in the table structure editor.".into());
+            return TableStructureSqlResult { statements, warnings };
+        }
+    }
+
     // The sidebar marks field-DDL previews explicitly in the draft id. Keep
     // `original` in that request so generated-column expressions can be copied
     // into the ADD definition without changing the meaning of position data
@@ -64,15 +89,23 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
             warnings.push("Column name cannot be empty.".to_string());
             return TableStructureSqlResult { statements, warnings };
         }
-        if options.column.data_type.trim().is_empty() {
+        let sqlserver_computed =
+            dialect == StructureDialect::SqlServer && is_sqlserver_computed_column_draft(&options.column);
+        if options.column.data_type.trim().is_empty() && !sqlserver_computed {
             warnings.push("Column type cannot be empty.".to_string());
             return TableStructureSqlResult { statements, warnings };
+        }
+        if dialect == StructureDialect::SqlServer {
+            if let Some(warning) = validate_sqlserver_computed_column(&options.column) {
+                warnings.push(warning);
+                return TableStructureSqlResult { statements, warnings };
+            }
         }
         if dialect == StructureDialect::Sqlite && options.column.is_primary_key {
             warnings.push(format!("SQLite cannot add primary key column \"{}\" with ADD COLUMN.", options.column.name));
             return TableStructureSqlResult { statements, warnings };
         }
-        if dialect == StructureDialect::Mysql
+        if (dialect == StructureDialect::Mysql || kingbase_mysql)
             && options.column.extra.as_ref().is_some_and(|extra| extra.auto_increment == Some(true))
         {
             warnings.push(format!(
@@ -113,6 +146,16 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
         return TableStructureSqlResult { statements, warnings };
     };
 
+    // A grid copy is a full definition of an existing key, not a request
+    // to enable AUTO_INCREMENT. Keep real edits on the normal diff path.
+    if kingbase_mysql
+        && options.column.id.starts_with(SINGLE_COLUMN_ALTER_PREVIEW_ID_PREFIX)
+        && original.extra.as_deref().is_some_and(|extra| extra.trim().eq_ignore_ascii_case("auto_increment"))
+        && options.column.extra.as_ref().is_some_and(|extra| extra.auto_increment == Some(true))
+    {
+        statements.extend(build_mysql_existing_column_sql(&table, &options.column, ""));
+        return TableStructureSqlResult { statements, warnings };
+    }
     if !has_existing_column_attribute_change(&options.column) && !has_column_extra_change(dialect, &options.column) {
         warnings.push("No changes detected for this column.".to_string());
         return TableStructureSqlResult { statements, warnings };
@@ -172,6 +215,9 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
     match dialect {
         StructureDialect::Spark => statements.extend(build_spark_column_sql(&table, &options.column, &mut warnings)),
         StructureDialect::Mysql => statements.extend(build_mysql_existing_column_sql(&table, &options.column, "")),
+        StructureDialect::Postgres if kingbase_mysql && kingbase_auto_increment_changed(&options.column) => {
+            statements.extend(build_mysql_existing_column_sql(&table, &options.column, ""));
+        }
         StructureDialect::Sundb => statements.extend(build_sundb_existing_column_sql(&table, &options.column)),
         StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, &options.column, "")),
         StructureDialect::Postgres => {
@@ -224,7 +270,8 @@ fn is_column_identity_empty(identity: &Option<ColumnIdentity>) -> bool {
     let Some(id) = identity.as_ref() else { return true };
     let generation_empty =
         id.generation.as_deref().map(|g| g.trim().is_empty() || g.eq_ignore_ascii_case("none")).unwrap_or(true);
-    generation_empty && id.seed.is_none() && id.increment.is_none()
+    let current_empty = id.current_value.as_deref().map(str::trim).is_none_or(str::is_empty);
+    generation_empty && id.seed.is_none() && id.increment.is_none() && current_empty
 }
 
 fn postgres_identity_from_column(column: &EditableStructureColumn) -> Option<&ColumnIdentity> {
@@ -259,7 +306,8 @@ fn original_manticore_extra_flags(extra: &str) -> (bool, bool, bool, bool) {
     let first = tokens.next();
     let is_generated_column = first.is_some_and(|token| token == "generated")
         || matches!(first, Some("virtual" | "stored" | "persistent"))
-            && tokens.next().is_some_and(|token| token == "generated");
+            && tokens.next().is_some_and(|token| token == "generated")
+        || original_is_sqlserver_computed_column_extra(extra);
     if is_generated_column {
         return (false, false, false, false);
     }
@@ -282,7 +330,7 @@ fn original_has_identity(extra: &str) -> bool {
     extra.to_lowercase().contains("identity")
 }
 
-fn sqlserver_identity_values(extra: &str) -> Option<(Option<i64>, Option<i64>)> {
+fn sqlserver_identity_values(extra: &str) -> Option<(Option<&str>, Option<&str>)> {
     let lower = extra.to_lowercase();
     let identity_index = lower.find("identity")?;
     let after_identity = extra.get(identity_index + "identity".len()..)?.trim_start();
@@ -291,16 +339,16 @@ fn sqlserver_identity_values(extra: &str) -> Option<(Option<i64>, Option<i64>)> 
     }
     let close_index = after_identity.find(')')?;
     let args = &after_identity[1..close_index];
-    let mut parts = args.split(',').map(|part| part.trim().parse::<i64>().ok());
-    Some((parts.next().flatten(), parts.next().flatten()))
+    let mut parts = args.split(',').map(str::trim);
+    Some((parts.next(), parts.next()))
 }
 
 fn sqlserver_identity_matches_original(identity: &super::types::ColumnIdentity, original_extra: &str) -> bool {
     let Some((original_seed, original_increment)) = sqlserver_identity_values(original_extra) else {
         return false;
     };
-    identity.seed.unwrap_or(1) == original_seed.unwrap_or(1)
-        && identity.increment.unwrap_or(1) == original_increment.unwrap_or(1)
+    identity.seed.unwrap_or(1) == original_seed.and_then(|s| s.parse().ok()).unwrap_or(1)
+        && identity.increment.unwrap_or(1) == original_increment.and_then(|s| s.parse().ok()).unwrap_or(1)
 }
 
 fn parse_i64_after_phrase(value: &str, lower: &str, phrase: &str) -> Option<i64> {
@@ -415,6 +463,11 @@ pub(super) fn validate_dameng_existing_identity_change(
 pub(super) fn has_column_extra_change(dialect: StructureDialect, column: &EditableStructureColumn) -> bool {
     let Some(original) = &column.original else { return false };
     let current_extra = column.extra.as_ref();
+    if dialect == StructureDialect::SqlServer {
+        return sqlserver_computed_changed(current_extra, original.extra.as_deref())
+            || has_sqlserver_identity_change(column)
+            || sqlserver_identity_reseed_change(column).is_some();
+    }
     let is_mysql = dialect == StructureDialect::Mysql;
     match (current_extra, original.extra.as_deref()) {
         // Neither has extra → no change
@@ -478,6 +531,57 @@ pub(super) fn has_column_extra_change(dialect: StructureDialect, column: &Editab
     }
 }
 
+/// Edit detection for SQL Server computed columns. `None` inherits the original
+/// definition; an empty expression with `storage: None` removes the attribute;
+/// an empty expression with `storage: Some(_)` flags a change so validation
+/// surfaces the missing formula; otherwise expression and `PERSISTED` state
+/// are compared against the introspected definition.
+fn sqlserver_computed_changed(current_extra: Option<&ColumnExtra>, orig: Option<&str>) -> bool {
+    let Some(generated) = current_extra.and_then(|extra| extra.generated.as_ref()) else {
+        return false;
+    };
+    let orig_str = orig.unwrap_or("");
+    let orig_is_computed = original_is_sqlserver_computed_column_extra(orig_str);
+    let edited = strip_outer_parentheses(generated.expression.trim());
+    if edited.is_empty() {
+        return if generated.storage.is_none() { orig_is_computed } else { true };
+    }
+    let edited_normalized = normalize_generation_expression(StructureDialect::SqlServer, edited);
+    let edited_persisted = normalize_sqlserver_computed_persisted(generated.storage.as_deref());
+    match original_sqlserver_computed_values(orig_str) {
+        Some((original_expression, original_persisted)) => {
+            edited_normalized != original_expression || edited_persisted != original_persisted
+        }
+        None => true,
+    }
+}
+
+/// Whether editing this existing SQL Server column requires dropping and
+/// re-adding it (`ALTER TABLE ... DROP COLUMN ...; ALTER TABLE ... ADD ...;`)
+/// because SQL Server forbids `ALTER COLUMN` on computed columns or
+/// plain↔computed conversions.
+pub(super) fn sqlserver_column_needs_computed_rebuild(column: &EditableStructureColumn) -> bool {
+    let Some(original) = &column.original else {
+        return false;
+    };
+    let orig_str = original.extra.as_deref().unwrap_or("");
+    let orig_is_computed = original_is_sqlserver_computed_column_extra(orig_str);
+    if is_sqlserver_computed_explicit_removal(column) {
+        return orig_is_computed;
+    }
+    let curr_has_clause = sqlserver_computed_clause(column).is_some();
+    if !orig_is_computed {
+        return curr_has_clause;
+    }
+    if !curr_has_clause {
+        return false;
+    }
+    if sqlserver_computed_changed(column.extra.as_ref(), original.extra.as_deref()) {
+        return true;
+    }
+    column.is_nullable != original.is_nullable
+}
+
 /// Edit detection for MySQL generated columns. `None` inherits the original
 /// definition (no change); an empty edited expression removes the attribute
 /// (changed only when the original was generated); otherwise the expression is
@@ -491,7 +595,7 @@ fn mysql_generated_changed(curr: &ColumnExtra, orig: &str) -> bool {
             let edited = strip_outer_parentheses(generated.expression.trim());
             match original_mysql_generated_values(orig) {
                 Some((original_expression, original_storage)) if !edited.is_empty() => {
-                    let edited_normalized = normalize_generation_expression(edited);
+                    let edited_normalized = normalize_generation_expression(StructureDialect::Mysql, edited);
                     let edited_storage = normalize_mysql_generated_storage(generated.storage.as_deref());
                     edited_normalized != original_expression || edited_storage != original_storage
                 }
@@ -501,6 +605,15 @@ fn mysql_generated_changed(curr: &ColumnExtra, orig: &str) -> bool {
         }
         None => false,
     }
+}
+
+pub(super) fn kingbase_auto_increment_changed(column: &EditableStructureColumn) -> bool {
+    let was_auto = column
+        .original
+        .as_ref()
+        .and_then(|c| c.extra.as_deref())
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("auto_increment"));
+    column.extra.as_ref().and_then(|e| e.auto_increment).is_some_and(|enabled| enabled != was_auto)
 }
 
 pub(super) fn build_mysql_existing_column_sql(
@@ -866,9 +979,17 @@ pub(super) fn build_oracle_like_existing_column_sql(
         }
         statements.push(format!("ALTER TABLE {table} MODIFY ({});", parts.join(" ")));
     }
-    if clean(&column.comment) != original_comment(column) {
+    let comment = clean(&column.comment);
+    if comment != original_comment(column) {
+        // Oracle's `COMMENT ON COLUMN ... IS` requires a string literal; `IS NULL` fails
+        // with ORA-01780, so clearing a comment must emit an empty literal. Other Oracle-
+        // compatible dialects keep the existing `IS NULL` form until verified on live servers.
         let comment_value =
-            if clean(&column.comment).is_empty() { "NULL".to_string() } else { quote_string(&clean(&column.comment)) };
+            if comment.is_empty() && database_type != Some(crate::models::connection::DatabaseType::Oracle) {
+                "NULL".to_string()
+            } else {
+                quote_string(&comment)
+            };
         statements
             .push(format!("COMMENT ON COLUMN {table}.{} IS {comment_value};", quote_ident(dialect, &current_name)));
     }
@@ -1069,14 +1190,100 @@ pub(super) fn build_sqlserver_existing_column_sql(
     let dialect = StructureDialect::SqlServer;
     let mut statements = Vec::new();
     let mut current_name = original.name.clone();
-    let has_column_definition_change =
-        column.data_type.trim() != original.data_type.trim() || column.is_nullable != original.is_nullable;
     let default_value = normalize_default(Some(&column.default_value));
     let has_default_change = default_value != original_default(column);
     let has_old_default = original
         .column_default
         .as_deref()
         .is_some_and(|value| !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("null"));
+
+    if let Some(warning) = validate_sqlserver_computed_column(column) {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+        return Vec::new();
+    }
+
+    let orig_is_computed = original_is_sqlserver_computed_column(column);
+    if sqlserver_column_needs_computed_rebuild(column) {
+        if original.is_primary_key {
+            let warning = format!(
+                "Primary key column \"{}\" cannot be rebuilt via DROP COLUMN and ADD from this editor; drop the primary key constraint first.",
+                original.name
+            );
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+            return Vec::new();
+        }
+        if is_sqlserver_computed_explicit_removal(column) && clean(&column.data_type).is_empty() {
+            let warning = format!("Column \"{}\" type cannot be empty.", column.name);
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+            return Vec::new();
+        }
+        if !orig_is_computed && has_old_default {
+            statements.push(build_sqlserver_drop_default_constraint_sql(table, &original.name));
+        }
+        statements.push(format!("ALTER TABLE {table} DROP COLUMN {};", quote_ident(dialect, &original.name)));
+        statements.extend(build_add_column_sql(
+            dialect,
+            Some(crate::models::connection::DatabaseType::SqlServer),
+            true,
+            table,
+            column,
+            "",
+            schema,
+            table_name,
+            driver_profile,
+            None,
+        ));
+        return statements;
+    }
+
+    if orig_is_computed {
+        // SQL Server forbids ALTER COLUMN and DEFAULT constraints on computed
+        // columns. Only rename and extended-property comment updates are valid
+        // without rebuilding the column.
+        if original_sqlserver_computed_clause(column).is_none()
+            && (column.is_nullable != original.is_nullable
+                || (!clean(&column.data_type).is_empty() && column.data_type.trim() != original.data_type.trim())
+                || has_default_change)
+        {
+            let warning = format!(
+                "Column \"{}\" is a computed column, but its definition could not be loaded; enter a computed expression to rebuild it.",
+                original.name
+            );
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+            return Vec::new();
+        }
+        if column.name != original.name {
+            let full_obj_path = format!("{table}.{}", quote_ident(dialect, &original.name));
+            statements.push(format!(
+                "EXEC sp_rename '{full_obj_path}', '{new_name}', 'COLUMN';",
+                full_obj_path = full_obj_path.replace('\'', "''"),
+                new_name = column.name.replace('\'', "''")
+            ));
+            current_name = column.name.clone();
+        }
+        if clean(&column.comment) != original_comment(column) {
+            statements.extend(build_sqlserver_column_comment_sql_for_profile(
+                table,
+                schema,
+                table_name,
+                &current_name,
+                &column.comment,
+                driver_profile,
+            ));
+        }
+        return statements;
+    }
+
+    let has_column_definition_change =
+        column.data_type.trim() != original.data_type.trim() || column.is_nullable != original.is_nullable;
 
     if has_sqlserver_identity_change(column) {
         warnings.push(format!(
@@ -1147,6 +1354,13 @@ pub(super) fn build_sqlserver_existing_column_sql(
         ));
     }
 
+    if let Some(reseed) = sqlserver_identity_reseed_change(column) {
+        match reseed {
+            Ok(value) => statements.push(build_sqlserver_identity_reseed_sql(table, &value)),
+            Err(warning) => warnings.push(warning),
+        }
+    }
+
     statements
 }
 
@@ -1201,12 +1415,96 @@ fn sqlserver_default_constraint_sql_var(table: &str, column_name: &str) -> Strin
     format!("@dbx_default_sql_{hash:08x}")
 }
 
+fn sqlserver_original_has_identity(original: &super::types::ColumnInfo) -> bool {
+    original.identity_seed.is_some()
+        || original.identity_increment.is_some()
+        || original.identity_current.is_some()
+        || (!original_is_sqlserver_computed_column_extra(original.extra.as_deref().unwrap_or_default())
+            && original.extra.as_deref().is_some_and(original_has_identity))
+}
+
+fn sqlserver_identity_matches_original_column(
+    identity: &super::types::ColumnIdentity,
+    original: &super::types::ColumnInfo,
+) -> bool {
+    // The editor omits read-only parameters outside JavaScript's safe integer range.
+    // Only an explicit draft value can change the definition of an existing column.
+    let matches = |draft: Option<i64>, structured: Option<&str>, legacy: Option<&str>| {
+        let Some(value) = draft else {
+            return true;
+        };
+        let raw = structured.map(str::trim).filter(|s| !s.is_empty()).or(legacy);
+        raw.unwrap_or("1").parse::<i64>() == Ok(value)
+    };
+    let (seed, increment) = original.extra.as_deref().and_then(sqlserver_identity_values).unwrap_or_default();
+    matches(identity.seed, original.identity_seed.as_deref(), seed)
+        && matches(identity.increment, original.identity_increment.as_deref(), increment)
+}
+
+fn normalize_sqlserver_identity_reseed_value(raw: &str) -> Result<String, ()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(());
+    }
+    let (negative, digits) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed),
+    };
+    if digits.is_empty() || digits.len() > 38 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(());
+    }
+    let stripped = digits.trim_start_matches('0');
+    if stripped.is_empty() {
+        return Ok("0".to_string());
+    }
+    if negative {
+        Ok(format!("-{stripped}"))
+    } else {
+        Ok(stripped.to_string())
+    }
+}
+
+fn sqlserver_identity_reseed_change(column: &EditableStructureColumn) -> Option<Result<String, String>> {
+    let original = column.original.as_ref()?;
+    if column.marked_for_drop || !sqlserver_original_has_identity(original) {
+        return None;
+    }
+    let current_extra = column.extra.as_ref()?;
+    if !(current_extra.auto_increment.unwrap_or(false) || current_extra.identity.is_some()) {
+        return None;
+    }
+    let raw_current = current_extra.identity.as_ref()?.current_value.as_deref()?;
+    let original_current =
+        original.identity_current.as_deref().and_then(|value| normalize_sqlserver_identity_reseed_value(value).ok());
+    let trimmed = raw_current.trim();
+    if trimmed.is_empty() {
+        original_current.as_ref()?;
+        return Some(Err(format!("SQL Server identity column \"{}\" reseed value must be an integer.", original.name)));
+    }
+    match normalize_sqlserver_identity_reseed_value(trimmed) {
+        Ok(normalized) => {
+            if original_current.as_deref() == Some(normalized.as_str()) {
+                None
+            } else {
+                Some(Ok(normalized))
+            }
+        }
+        Err(()) => {
+            Some(Err(format!("SQL Server identity column \"{}\" reseed value must be an integer.", original.name)))
+        }
+    }
+}
+
+fn build_sqlserver_identity_reseed_sql(table: &str, value: &str) -> String {
+    let table_literal = table.replace('\'', "''");
+    format!("DBCC CHECKIDENT (N'{table_literal}', RESEED, {value});")
+}
+
 fn has_sqlserver_identity_change(column: &EditableStructureColumn) -> bool {
     let Some(original) = &column.original else {
         return false;
     };
-    let original_extra = original.extra.as_deref().unwrap_or("");
-    let original_identity = original_has_identity(original_extra);
+    let original_identity = sqlserver_original_has_identity(original);
     let current_extra = column.extra.as_ref();
     let current_identity =
         current_extra.is_some_and(|extra| extra.auto_increment.unwrap_or(false) || extra.identity.is_some());
@@ -1220,7 +1518,7 @@ fn has_sqlserver_identity_change(column: &EditableStructureColumn) -> bool {
 
     current_extra
         .and_then(|extra| extra.identity.as_ref())
-        .is_some_and(|identity| !sqlserver_identity_matches_original(identity, original_extra))
+        .is_some_and(|identity| !sqlserver_identity_matches_original_column(identity, original))
 }
 
 pub(super) fn build_h2_existing_column_sql(table: &str, column: &EditableStructureColumn) -> Vec<String> {

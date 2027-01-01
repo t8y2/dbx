@@ -57,17 +57,17 @@ pub struct ConsulHealthCheck {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase")]
 pub struct ConsulHealthCheckDefinition {
-    #[serde(default)]
+    #[serde(default, rename = "HTTP")]
     pub http: String,
-    #[serde(default)]
+    #[serde(default, rename = "TCP")]
     pub tcp: String,
-    #[serde(default)]
+    #[serde(default, rename = "GRPC")]
     pub grpc: String,
     #[serde(default)]
     pub interval: String,
     #[serde(default)]
     pub timeout: String,
-    #[serde(default)]
+    #[serde(default, rename = "TTL")]
     pub ttl: String,
 }
 
@@ -240,5 +240,12 @@ mod tests {
         }
         assert!(serde_json::from_value::<ConsulHealthService>(serde_json::json!({})).unwrap().meta.is_empty());
         assert!(serde_json::from_value::<ConsulHealthService>(serde_json::json!({"Meta": 42})).is_err());
+    }
+
+    #[test]
+    fn a_check_keeps_how_it_is_defined() {
+        let definition = serde_json::json!({"HTTP": "http://a", "TCP": "", "GRPC": "", "Interval": "10s", "Timeout": "2s", "TTL": ""});
+        let check: ConsulHealthCheck = serde_json::from_value(serde_json::json!({"Definition": definition})).unwrap();
+        assert_eq!(serde_json::to_value(&check).unwrap()["Definition"], definition);
     }
 }

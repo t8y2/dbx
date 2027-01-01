@@ -40,6 +40,7 @@ import {
   createGroup as createGroupOp,
   renameGroup as renameGroupOp,
   deleteGroups as deleteGroupsOp,
+  discardEmptyGroupCopy,
   connectionIdsInGroups as connectionIdsInGroupsOp,
   toggleGroupCollapsed as toggleGroupCollapsedOp,
   expandGroups as expandGroupsOp,
@@ -108,8 +109,18 @@ import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { connectionIsDorisFamilyCatalogCapable, isInternalDorisCatalog, isSchemaAware, normalizeSidebarObjectKind, schemaNodeHasLoadableName, shouldShowDorisCatalogTree, sidebarObjectKindsForDatabase, supportsPackageMemberExpansion, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { normalizeProductionDatabase, productionDatabases } from "@/lib/database/productionSafety";
-import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionShouldDiscoverJdbcSchemas, connectionShouldLoadIdentifierQuote, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, gaussdbIdentifierQuoteOverride } from "@/lib/database/jdbcDialect";
+import {
+  connectionObjectTreeNodeSchema,
+  connectionObjectTreeQuerySchema,
+  connectionShouldDiscoverJdbcSchemas,
+  connectionShouldLoadIdentifierQuote,
+  connectionUsesTreeSchemaMode,
+  effectiveDatabaseTypeForConnection,
+  gaussdbIdentifierQuoteOverride,
+  isKyuubiTrinoConnection,
+} from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
+import { phoenixConnectionModeForConfig } from "@/lib/database/phoenixConnection";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
 import { buildSqlServerDatabaseTreeNodes } from "@/lib/database/sqlServerTree";
 import { collapseExpandedTreeNodes, collapseSubtreeDescendants } from "@/lib/sidebar/sidebarTreeCollapse";
@@ -183,7 +194,7 @@ import { buildXuguTypeMemberNodes, isXuguTypeMemberContainer } from "@/lib/sideb
 import { isXuguPublicSynonymScope, isXuguSchedulerJobScope, isXuguSyntheticScope, sortXuguSchemaInfos, xuguSchemaDisplayName, XUGU_PUBLIC_SYNONYM_SCOPE, XUGU_SCHEDULER_JOB_SCOPE } from "@/lib/sidebar/xuguPublicSynonyms";
 import { filterNacosNamespacesForSidebar, normalizeNacosNamespacesForDisplay } from "@/lib/nacos/nacosNamespaceVisibility";
 import { buildPackageMemberNodes, markPackageNodesExpandable, packageMemberGroupOwnerId } from "@/lib/sidebar/packageMembers";
-import { configuredDatabaseProductName, connectionConfigFingerprint, normalizeDatabaseConnectionInfo } from "@/lib/connection/connectionDatabaseInfo";
+import { configuredCurrentDatabase, configuredDatabaseProductName, connectionConfigFingerprint, normalizeDatabaseConnectionInfo } from "@/lib/connection/connectionDatabaseInfo";
 import { withoutSshLocalPorts } from "@/lib/connection/sshLocalPort";
 import { mysqlDataCharsetChanged, mysqlDataCharsetChangeBlocked } from "@/lib/connection/mysqlDataCharset";
 import { driverProfileObjectTreeProfileForConnection } from "@/lib/database/driverProfileExtensions";
@@ -553,8 +564,8 @@ export const useConnectionStore = defineStore("connection", () => {
     tableName?: string;
   } | null>(null);
   const mongoDatabaseDumpSource = ref<{ connectionId: string; database: string; mode: "dump" | "restore" } | null>(null);
-  const damengDumpSource = ref<{ connectionId: string; database: string; mode: "export" | "import" } | null>(null);
-  const oracleDatapumpSource = ref<{ connectionId: string; database: string; mode: "export" | "import" } | null>(null);
+  const damengDumpSource = ref<{ connectionId: string; database: string; tables?: string[]; mode: "export" | "import" } | null>(null);
+  const oracleDatapumpSource = ref<{ connectionId: string; database: string; tables?: string[]; mode: "export" | "import" } | null>(null);
   const mongoImportSource = ref<{
     connectionId: string;
     database: string;
@@ -752,6 +763,7 @@ export const useConnectionStore = defineStore("connection", () => {
     trackDisconnectRequest,
     clearConnectionNodeLoading,
     clearConnectionPoolState,
+    resetConnectionAttemptsForConfigChange,
     isConnectionClosedByUser,
     clearConnectionClosedByUser,
     disconnect,
@@ -827,6 +839,7 @@ export const useConnectionStore = defineStore("connection", () => {
     listCompletionColumnsByPrefix,
     listCompletionForeignKeys,
     listCompletionSchemas,
+    listCompletionCatalogs,
     listCompletionDatabases,
     getSqlServerCompletionContext,
     lookupLocalCompletionTables,
@@ -835,12 +848,14 @@ export const useConnectionStore = defineStore("connection", () => {
     lookupLocalCompletionColumnsByPrefix,
     lookupLocalCompletionForeignKeys,
     lookupLocalCompletionSchemas,
+    lookupLocalCompletionCatalogs,
     lookupLocalCompletionDatabases,
     refreshCompletionTables,
     refreshCompletionObjects,
     refreshCompletionColumns,
     refreshCompletionForeignKeys,
     refreshCompletionSchemas,
+    refreshCompletionCatalogs,
     refreshCompletionDatabases,
     listElasticsearchCompletionIndices,
     listElasticsearchCompletionFields,
@@ -855,11 +870,15 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateCompletionTableCache,
     editorCompletionCaches,
     publishSidebarForeignKeys,
+    publishCompletionCatalogs,
+    publishCompletionCatalogDatabases,
   } = createSqlCompletion({
     invalidateMetadataCaches,
     getConfig,
     connectedIds,
-    ensureConnected,
+    // Diagnostics and queued completion reads may run after a user disconnect.
+    // Check again when the request actually starts, even if the tab is still open.
+    ensureConnected: (id, options) => ensureConnected(id, { ...options, passive: true, skipIfClosedByUser: true }),
     treeNodes,
     findConnectionNode,
     setDatabaseCompatibilityModesFromDatabases,
@@ -941,7 +960,7 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
-  async function ensureEtcdAccessCapabilities(connectionId: string, options: { force?: boolean; verifyHealth?: boolean } = {}): Promise<EtcdAccessCapabilities> {
+  async function ensureEtcdAccessCapabilities(connectionId: string, options: { force?: boolean; verifyHealth?: boolean; passive?: boolean } = {}): Promise<EtcdAccessCapabilities> {
     const config = getConfig(connectionId);
     if (config?.db_type !== "etcd") return unrestrictedEtcdAccess;
     const cached = etcdAccessCapabilities.value[connectionId];
@@ -950,7 +969,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (existing) return existing;
 
     const load = (async () => {
-      await ensureConnected(connectionId, { verifyHealth: options.verifyHealth ?? false });
+      await ensureConnected(connectionId, { verifyHealth: options.verifyHealth ?? false, ...(options.passive ? { passive: true, skipIfClosedByUser: true } : {}) });
       const currentConfig = getConfig(connectionId);
       if (currentConfig?.db_type !== "etcd") return unrestrictedEtcdAccess;
       const generation = etcdAccessCapabilityGenerations.get(connectionId) ?? 0;
@@ -2141,6 +2160,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function ownerAwareMetadataCacheVersion(config: ConnectionConfig | undefined, version: string, schema?: string): string {
+    // Reload trees that predate GBase 8s routine discovery and single-owner flattening.
+    if (config?.db_type === "gbase8s") return `${version}-gbase8s-routines-v1`;
     // Older SunDB snapshots omit sequences or trim their identifiers. Reload exact edit targets.
     if (config?.db_type === "sundb" && (version === "objects-grouped-v9" || version === "objects-simple-v9" || version === "objects-v9")) return `${version}-sundb-sequences-v2`;
     if (schema && config?.db_type === "jdbc" && connectionShouldDiscoverJdbcSchemas(config)) {
@@ -3752,7 +3773,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!cacheKey) return [];
     const connectionGeneration = sidebarTableSearchIndexConnectionGeneration(connectionId);
     const scopeGeneration = sidebarTableSearchIndexScopeGeneration(cacheKey);
-    await ensureConnected(connectionId);
+    await ensureConnected(connectionId, { passive: true, skipIfClosedByUser: true });
     const config = getConfig(connectionId);
     const objectTypes = sidebarIndexedObjectGroupTypes.has(parent.type) ? (objectTypesForGroupNode(parent.type) ?? undefined) : undefined;
     const pageSize = sidebarObjectGroupPageSize();
@@ -3825,7 +3846,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function connectionDatabaseListCacheKey(connectionId: string, config: ConnectionConfig | undefined): string {
-    return schemaCacheKey(connectionId, config?.db_type === "sqlserver" ? "sqlserver-databases-v1" : "databases-v4", config?.show_system_schemas === true ? "show-system" : "hide-system");
+    const version = isKyuubiTrinoConnection(config) ? "kyuubi-catalogs-v1" : config?.db_type === "sqlserver" ? "sqlserver-databases-v1" : "databases-v4";
+    return schemaCacheKey(connectionId, version, config?.show_system_schemas === true ? "show-system" : "hide-system");
   }
 
   function connectionRootCacheKey(connectionId: string, config: ConnectionConfig | undefined): string | null {
@@ -4255,20 +4277,61 @@ export const useConnectionStore = defineStore("connection", () => {
     return entries.length;
   }
 
+  function connectionCopy(config: ConnectionConfig): ConnectionConfig {
+    return { ...withoutSshLocalPorts(config), id: uuid(), name: `${config.name} (Copy)` };
+  }
+
+  // Cloning publishes a group before its connections finish saving. Deletions
+  // must read the final layout and connection list when deciding what to remove.
+  let connectionGroupMutationChain: Promise<unknown> = Promise.resolve();
+
+  function enqueueConnectionGroupMutation<T>(mutation: () => Promise<T>): Promise<T> {
+    const pending = connectionGroupMutationChain.then(mutation);
+    connectionGroupMutationChain = pending.catch(() => undefined);
+    return pending;
+  }
+
+  async function cloneConnectionGroup(groupId: string) {
+    const source = sidebarLayout.value;
+    const group = source.groups.find((item) => item.id === groupId);
+    const parentId = findEntryParentGroupId(source.order, groupId);
+    if (!group || parentId === undefined) return;
+
+    // 按原树顺序取出所有子组的连接，直接写入同一个副本，不借用用户的剪贴板。
+    const ids = connectionIdsInGroupsOp(source, [groupId]);
+    const names = new Set(source.groups.map((item) => item.name));
+    let name = `${group.name} (Copy)`;
+    for (let i = 2; names.has(name); i++) name = `${group.name} (Copy ${i})`;
+    const copy = createGroupOp(source, name, parentId);
+    updateLayoutAndRebuild(copy.layout);
+    let saved = false;
+    for (const id of ids) {
+      const config = getConfig(id);
+      if (!config) continue;
+      if (!sidebarLayout.value.groups.some((item) => item.id === copy.groupId)) return;
+      const duplicate = connectionCopy(config);
+      try {
+        await addConnection(duplicate, copy.groupId);
+        saved = true;
+      } catch (error) {
+        // 保存连接之前布局已记录新 ID。只清除未保存项，不覆盖已落盘的副本。
+        if (!getConfig(duplicate.id)) {
+          const next = removeConnectionFromSidebarLayout(sidebarLayout.value, duplicate.id);
+          updateLayoutAndRebuild(saved ? next : discardEmptyGroupCopy(next, copy.groupId, name, parentId));
+        }
+        throw error;
+      }
+    }
+    return copy.groupId;
+  }
+
   async function pasteConnectionClipboard(targetGroupId?: string | null): Promise<number> {
     const clipboard = treeClipboard.value;
     if (clipboard?.kind !== "connection-copy" || clipboard.connections.length === 0) return 0;
 
     let pastedCount = 0;
     for (const entry of clipboard.connections) {
-      await addConnection(
-        {
-          ...withoutSshLocalPorts(entry.config),
-          id: uuid(),
-          name: `${entry.config.name} (Copy)`,
-        },
-        targetGroupId === undefined ? entry.sourceGroupId : targetGroupId,
-      );
+      await addConnection(connectionCopy(entry.config), targetGroupId === undefined ? entry.sourceGroupId : targetGroupId);
       pastedCount += 1;
     }
     return pastedCount;
@@ -4373,6 +4436,7 @@ export const useConnectionStore = defineStore("connection", () => {
       clearPrimaryVisibleObjectNames(id);
       clearConnectionIdentifierQuote(id);
       clearConnectionPoolState(id);
+      resetConnectionAttemptsForConfigChange(id);
     }
     sidebarLayout.value = nextLayout;
     rebuildTreeNodes();
@@ -4442,6 +4506,7 @@ export const useConnectionStore = defineStore("connection", () => {
     syncTimeoutInheritanceBackup();
     rebuildTreeNodes();
     if (!runtimeConfigChanged) return;
+    resetConnectionAttemptsForConfigChange(config.id);
     clearEtcdAccessCapabilities(config.id);
     // Tabs opened before this edit keep whatever database they were created
     // with (queryStore snapshots it onto the tab); re-point the ones still on
@@ -4450,7 +4515,7 @@ export const useConnectionStore = defineStore("connection", () => {
     useQueryStore().syncTabsDatabaseForConnectionEdit(config.id, previousDatabase, config.database ?? "");
     clearPrimaryVisibleObjectNames(config.id);
     connectedIds.value.delete(config.id);
-    // 编辑连接会在保存后重新连上，不是"用户关闭"，标记不该留下。
+    // 编辑连接会在保存后重新连上，不是"用户关闭"，标记和旧退避/熔断都不该留下。
     clearConnectionClosedByUser(config.id);
     clearSidebarStorageCaches(config.id);
     clearConnectionIdentifierQuote(config.id);
@@ -4577,7 +4642,7 @@ export const useConnectionStore = defineStore("connection", () => {
     try {
       const detected = await api.connectionDatabaseInfo(connectionId);
       if (!isCurrent()) return;
-      const normalized = normalizeDatabaseConnectionInfo(detected, configuredDatabaseProductName(config), config.database);
+      const normalized = normalizeDatabaseConnectionInfo(detected, configuredDatabaseProductName(config), configuredCurrentDatabase(config));
       if (normalized) await updateConnectionDatabaseInfo(connectionId, normalized, expectedConfigFingerprint, isCurrent);
     } catch {
       // Database metadata is optional and must not turn a successful connection into a failure.
@@ -5298,6 +5363,7 @@ export const useConnectionStore = defineStore("connection", () => {
                 return null;
               });
             }
+            if (dorisCatalogs) publishCompletionCatalogs(connectionId, dorisCatalogs);
             if (dorisCatalogs && shouldShowDorisCatalogTree(dorisCatalogs)) {
               const cacheKey = schemaCacheKey(connectionId, "doris-catalogs");
               if (!options?.force) {
@@ -5362,6 +5428,10 @@ export const useConnectionStore = defineStore("connection", () => {
                 // name; show only the database id so the sidebar stays readable.
                 displayLabel: effectiveDbType === "spanner" ? spannerDisplayDatabase : undefined,
               });
+              // Phoenix Thin允许无模式表与命名模式共存，默认库沿用空标识。
+              if (config?.db_type === "jdbc" && phoenixConnectionModeForConfig(config) === "query-server" && visibleDatabases.some((db) => db.name === "") && !allDatabaseNodes.some((node) => node.database === "")) {
+                allDatabaseNodes.unshift(...buildDatabaseTreeNodes(connectionId, [], { includeDefaultWhenEmpty: true }));
+              }
               // Mount one page of a huge list (ProxySQL can front tens of thousands
               // of schemas); the rest waits in pagedTreeLists for "load more" and
               // sidebar search.
@@ -6082,7 +6152,10 @@ export const useConnectionStore = defineStore("connection", () => {
                 children: [],
               };
             });
-          if (schemas.length === 0 && connectionShouldDiscoverJdbcSchemas(getConfig(connectionId))) {
+          // Keep multi-owner databases and explicit schema visibility filters intact.
+          const soleGbaseOwner = config?.db_type === "gbase8s" && !showSystemSchemas && schemas.length === 1 && schemaNodes.length === 1 && schemaNodes[0]?.schema?.toLowerCase() === "gbasedbt";
+          const phoenixDefault = config?.db_type === "jdbc" && database === "" && phoenixConnectionModeForConfig(config) === "query-server";
+          if (soleGbaseOwner || (schemas.length === 0 && (connectionShouldDiscoverJdbcSchemas(config) || phoenixDefault))) {
             // Generic JDBC drivers vary widely: prefer schema navigation when the
             // driver reports schemas, but keep the legacy flat object tree when it
             // reports none so non-schema engines do not expand into an empty node.
@@ -6294,6 +6367,7 @@ export const useConnectionStore = defineStore("connection", () => {
       );
       const visibleNameSet = new Set(visibleNames);
       const visibleDatabases = databases.filter((database) => visibleNameSet.has(database.name));
+      if (!isInternalDorisCatalog(node.catalogType, catalog)) publishCompletionCatalogDatabases(connectionId, catalog, visibleNames);
       let databaseNodes: TreeNode[];
       if (isInternalDorisCatalog(node.catalogType, catalog)) {
         // The internal catalog's databases are rendered as standard database
@@ -7555,7 +7629,7 @@ export const useConnectionStore = defineStore("connection", () => {
             });
           }
         }
-        const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle";
+        const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle" || effectiveDbType === "dameng";
         if (supportsLegacyPartitionGroups || supportsMysqlTablePartitions(config)) {
           children.push({
             id: `${parentId}:__table-partitions`,
@@ -7659,10 +7733,9 @@ export const useConnectionStore = defineStore("connection", () => {
         await loadDorisCatalogTables(node, options);
       } else {
         const config = getConfig(node.connectionId);
-        const effectiveDbType = effectiveDatabaseTypeForConnection(config);
         if (config?.db_type === "sqlserver") {
           await loadSqlServerDatabaseObjects(node.connectionId, node.database, options);
-        } else if ((usesTreeSchemaMode(effectiveDbType) && !connectionUsesDatabaseObjectTreeMode(config)) || connectionShouldDiscoverJdbcSchemas(config)) {
+        } else if (connectionUsesTreeSchemaMode(config) || connectionShouldDiscoverJdbcSchemas(config)) {
           await loadSchemas(node.connectionId, node.database, options);
         } else {
           await loadTables(node.connectionId, node.database, undefined, options);
@@ -9546,6 +9619,7 @@ export const useConnectionStore = defineStore("connection", () => {
     addConnection,
     copyConnectionsToTreeClipboard,
     pasteConnectionClipboard,
+    cloneConnectionGroup: (groupId: string) => enqueueConnectionGroupMutation(() => cloneConnectionGroup(groupId)),
     addEphemeralConnection,
     updateConnection,
     syncMqttSavedTopics,
@@ -9667,6 +9741,7 @@ export const useConnectionStore = defineStore("connection", () => {
     listCompletionColumnsByPrefix,
     listCompletionForeignKeys,
     listCompletionSchemas,
+    listCompletionCatalogs,
     listCompletionDatabases,
     getSqlServerCompletionContext,
     lookupLocalCompletionTables,
@@ -9675,12 +9750,14 @@ export const useConnectionStore = defineStore("connection", () => {
     lookupLocalCompletionColumnsByPrefix,
     lookupLocalCompletionForeignKeys,
     lookupLocalCompletionSchemas,
+    lookupLocalCompletionCatalogs,
     lookupLocalCompletionDatabases,
     refreshCompletionTables,
     refreshCompletionObjects,
     refreshCompletionColumns,
     refreshCompletionForeignKeys,
     refreshCompletionSchemas,
+    refreshCompletionCatalogs,
     refreshCompletionDatabases,
     listElasticsearchCompletionIndices,
     listElasticsearchCompletionFields,
@@ -9762,10 +9839,11 @@ export const useConnectionStore = defineStore("connection", () => {
       updateLayoutAndRebuild({ ...layout, groups: layout.groups.map((group) => (group.id === groupId ? { ...group, color: color || undefined } : group)) });
     },
     async deleteConnectionGroup(groupId: string) {
-      await removeConnectionGroups([groupId]);
+      await enqueueConnectionGroupMutation(() => removeConnectionGroups([groupId]));
     },
-    async deleteConnectionGroups(groupIds: Iterable<string>, deleteConnections = false) {
-      return await removeConnectionGroups(groupIds, deleteConnections);
+    deleteConnectionGroups(groupIds: Iterable<string>, deleteConnections = false) {
+      const targets = [...groupIds];
+      return enqueueConnectionGroupMutation(() => removeConnectionGroups(targets, deleteConnections));
     },
     connectionIdsInGroups(groupIds: Iterable<string>) {
       return connectionIdsInGroupsOp(sidebarLayout.value, groupIds);

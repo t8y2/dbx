@@ -635,7 +635,7 @@ const dangerSql = computed(() => {
             host: config.host,
             port: config.port,
             username: config.username,
-            password: config.password,
+            hasPassword: !!config.password,
             tls: config.ssl,
           }
         : undefined,
@@ -1557,7 +1557,7 @@ async function fetchScanPage(requestId = searchRequestId, operationId?: number, 
   // continue sparse searches without turning one request into a full scan.
   const isFuzzyKeySearch = searchMode.value === "key" && fuzzyKeySearch.value;
   const type = keyTypeFilter.value;
-  const keys: RedisKeyInfo[] = [];
+  const keys = new Map<string, RedisKeyInfo>();
   // DBSIZE only travels with the cursor==0 batch; carry the last observed
   // keyspace across continuation pages so their COUNT budget stays
   // keyspace-aware instead of collapsing back to the 50k floor (#12412).
@@ -1602,15 +1602,23 @@ async function fetchScanPage(requestId = searchRequestId, operationId?: number, 
       maxIterations = Math.min(fuzzyMaxIterations, Math.max(maxIterations, availableIterations));
     }
     cursor = result.cursor;
+    // A subtree scan can already have populated an entire page of the main
+    // cursor. Treat duplicate-only pages like empty ones within the same budget.
     if (type === "all") {
-      if (result.keys.length > 0 || cursor === 0) return { ...result, total_keys: totalKeys };
+      if (cursor === 0 || result.keys.some((key) => !loadedKeyRaws.has(key.key_raw))) return { ...result, total_keys: totalKeys };
     } else {
-      keys.push(...result.keys);
-      if (cursor === 0 || result.keys.some((key) => redisKeyMatchesType(key.key_type, type))) break;
+      // Retain other types for later local filtering, once per raw key.
+      let matched = false;
+      for (const key of result.keys) {
+        if (loadedKeyRaws.has(key.key_raw) || keys.has(key.key_raw)) continue;
+        keys.set(key.key_raw, key);
+        if (redisKeyMatchesType(key.key_type, type)) matched = true;
+      }
+      if (cursor === 0 || matched) break;
     }
   }
 
-  return { cursor, keys, total_keys: totalKeys };
+  return { cursor, keys: [...keys.values()], total_keys: totalKeys };
 }
 
 /**
@@ -1641,6 +1649,17 @@ async function fetchScanBatchPage(maxIterations: number, options: { count?: numb
   return { result: filterScanResultToScope(scanned), metadataKeyCount: scanned.keys.length };
 }
 
+function advanceScan(result: RedisScanResult): number | undefined {
+  // Only a scan starting at zero requests DBSIZE. An empty final continuation
+  // can also mean every key was already loaded by a subtree scan.
+  const emptyDatabase = scanCursor.value === 0 && !result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value;
+  scanCursor.value = result.cursor;
+  hasMore.value = result.cursor !== 0 || result.cancelled === true;
+  if (!emptyDatabase && result.total_keys === 0) return undefined;
+  lastTotalKeys.value = result.total_keys;
+  return result.total_keys;
+}
+
 function appendScanResult(result: RedisScanResult, options: { updateTree?: boolean; buffer?: RedisKeyInfo[] } = {}): number {
   const newKeys = collectUniqueRedisKeys(result.keys, loadedKeyRaws);
   // 批次到达前端即为 TTL 的观测时刻，直连合并与 Fetch All 缓冲两条路径在此统一记录
@@ -1651,15 +1670,7 @@ function appendScanResult(result: RedisScanResult, options: { updateTree?: boole
     appendFlatKeyRecords(newKeys);
   }
   const loadedCount = flatKeys.value.length + (options.buffer?.length ?? 0);
-  scanCursor.value = result.cursor;
-  hasMore.value = result.cursor !== 0 || result.cancelled === true;
-  // DBSIZE is only called on the first batch page (cursor==0); subsequent
-  // pages return total_keys=0. Preserve the previously-fetched total when
-  // we get a zero from a continuation. A truly empty DB returns cursor==0
-  // and keys==[] along with total_keys==0, which we do record.
-  if (result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value)) {
-    lastTotalKeys.value = result.total_keys;
-  }
+  const total = advanceScan(result);
 
   if (options.updateTree ?? true) {
     if (useFlatKeySearchRows.value) {
@@ -1678,7 +1689,7 @@ function appendScanResult(result: RedisScanResult, options: { updateTree?: boole
 
   connectionStore.updateRedisDbKeyStats(props.connectionId, props.db, {
     loaded: hasFilteredKeyRange.value ? undefined : loadedCount,
-    total: result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value) ? result.total_keys : undefined,
+    total,
   });
 
   return newKeys.length;
@@ -1693,12 +1704,10 @@ function bufferFetchAllScanResult(result: RedisScanResult, buffer: RedisKeyInfo[
     recordKeyTtlObservedAt(key);
     added++;
   }
-  scanCursor.value = result.cursor;
-  hasMore.value = result.cursor !== 0 || result.cancelled === true;
-  if (result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value)) lastTotalKeys.value = result.total_keys;
+  const total = advanceScan(result);
   connectionStore.updateRedisDbKeyStats(props.connectionId, props.db, {
     loaded: hasFilteredKeyRange.value ? undefined : baseLoadedCount + buffer.length,
-    total: result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value) ? result.total_keys : undefined,
+    total,
   });
   return added;
 }
@@ -4319,7 +4328,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
 
 <template>
   <div ref="rootRef" class="h-full" :style="editorFontFamilyStyle">
-    <RedisKeyGridDialog v-if="keyGridOpen" :connection-id="connectionId" :db="db" :keys="filteredFlatKeys" @close="keyGridOpen = false" />
+    <RedisKeyGridDialog v-if="keyGridOpen" :connection-id="connectionId" :db="db" :keys="filteredFlatKeys" :cluster="isClusterMode" :read-only="isReadOnlyConnection" @close="keyGridOpen = false" />
     <RedisKeyGroupingDialog v-model:open="groupingDialogOpen" :config="customGrouping" :saving="groupingSaving" :error="groupingError" @save="saveGrouping" />
     <Splitpanes class="redis-workspace-splitpanes h-full">
       <!-- Key tree (left) -->

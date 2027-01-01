@@ -110,6 +110,173 @@ impl AgentFixture {
 }
 
 #[tokio::test]
+async fn dameng_partition_pages_continue_after_short_and_full_agent_results() {
+    let fixture = AgentFixture::new(DatabaseType::Dameng).await;
+    std::fs::write(fixture.control_path("dameng-partitions"), "success").unwrap();
+    let table = super::get_table_partitioning_core(&fixture.state, "conn", "configured", "fixture", "T").await.unwrap();
+    assert_eq!(table.partitions.len(), 2001);
+    assert_eq!(table.partitions.last().unwrap().name, "P2001");
+    assert_eq!(table.partitions[0].children.len(), 5001);
+    assert_eq!(table.partitions[0].children.last().unwrap().name, "SP5001");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn dameng_partition_fallback_is_owner_scoped_and_errors_are_not_empty_tables() {
+    let fixture = AgentFixture::new(DatabaseType::Dameng).await;
+    let control = fixture.control_path("dameng-partitions");
+    std::fs::write(&control, "fallback").unwrap();
+    let status =
+        super::table_partition_status_core(&fixture.state, "conn", "configured", "fixture", "T").await.unwrap();
+    assert!(status.is_partitioned_parent);
+    let other = super::table_partition_status_core(&fixture.state, "conn", "configured", "other", "T").await.unwrap();
+    assert!(!other.is_partitioned_parent);
+    for mode in ["stalled", "timeout", "lost"] {
+        std::fs::write(&control, mode).unwrap();
+        let error =
+            super::get_table_partitioning_core(&fixture.state, "conn", "configured", "fixture", "T").await.unwrap_err();
+        let expected = match mode {
+            "stalled" => "truncated",
+            "timeout" => "timeout",
+            _ => "connection",
+        };
+        assert!(error.contains(expected), "{mode}: {error}");
+    }
+    std::fs::remove_file(&control).unwrap();
+    std::fs::write(fixture.control_path("statistics"), "timeout").unwrap();
+    assert!(super::table_partition_status_core(&fixture.state, "conn", "configured", "fixture", "T").await.is_err());
+    fixture.shutdown().await;
+}
+
+fn set_kingbase_connection_info(fixture: &AgentFixture, mode: &str, quote: &str, version: &str) {
+    let info = json!({
+        "identifierQuote": quote,
+        "compatibilityMode": mode,
+        "databaseInfo": {"productName": "KingbaseES", "productVersion": version, "compatibilityMode": mode}
+    });
+    std::fs::write(fixture.control_path("connection-info.json"), info.to_string()).unwrap();
+    let connect_info = json!({"identifierQuote": quote, "compatibilityMode": mode, "ok": true});
+    std::fs::write(fixture.control_path("connect-info.json"), connect_info.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn kingbase_connect_probes_database_info_live_without_repeating_the_quote_probe() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    let state = &fixture.state;
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V8");
+    let key = state.get_or_create_pool("conn", None).await.unwrap();
+    assert!(fixture.requests("connection_info").is_empty());
+    assert_eq!(fixture.pool(&key).await.compatibility_mode(), Some("mysql"));
+    let quote = state.connection_identifier_quote("conn", None).await.unwrap();
+    let info = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(info.current_database.as_deref(), Some("configured"));
+    assert_eq!(info.compatibility_mode.as_deref(), Some("mysql"));
+    assert_eq!(info.product_version.as_deref(), Some("V8"));
+    assert_eq!(quote.as_deref(), Some("`"));
+    assert_eq!(fixture.requests("connection_info").len(), 1);
+
+    set_kingbase_connection_info(&fixture, "oracle", "\"", "V9");
+    let other = state.connection_database_info("conn", Some("other")).await.unwrap().unwrap();
+    assert_eq!(other.current_database.as_deref(), Some("other"));
+    assert_eq!(other.compatibility_mode.as_deref(), Some("oracle"));
+    assert_eq!(state.connection_identifier_quote("conn", Some("other")).await.unwrap().as_deref(), Some("\""));
+    let updated = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(updated.current_database.as_deref(), Some("configured"));
+    assert_eq!(updated.product_version.as_deref(), Some("V9"));
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap(), quote);
+    assert_eq!(fixture.requests("connection_info").len(), 3);
+    std::fs::write(fixture.control_path("connection-info-error"), "connection").unwrap();
+    assert!(state.connection_database_info("conn", None).await.is_err());
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap(), quote);
+    std::fs::remove_file(fixture.control_path("connection-info-error")).unwrap();
+    assert_eq!(fixture.requests("connection_info").len(), 4);
+
+    assert!(state.remove_pool_by_key(&key).await);
+    let fresh = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(fresh.current_database.as_deref(), Some("configured"));
+    assert_eq!(fresh.product_version.as_deref(), Some("V9"));
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap().as_deref(), Some("\""));
+    assert_eq!(fixture.requests("connection_info").len(), 5);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_connect_reads_the_quote_from_the_dedicated_session_result() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    let state = &fixture.state;
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V8");
+    let mut client = state.agent_manager.spawn_with_env(&DatabaseType::Kingbase, None, &[]).await.unwrap();
+    client.connect(json!({"database": "configured"})).await.unwrap();
+    state
+        .update_connection_pools(|pools| {
+            pools.insert("conn".into(), PoolKind::agent(client));
+        })
+        .await;
+
+    let (info, quote) = tokio::join!(
+        Box::pin(state.connection_database_info("conn", None)),
+        Box::pin(state.connection_identifier_quote("conn", None)),
+    );
+    assert_eq!(info.unwrap().unwrap().current_database.as_deref(), Some("configured"));
+    assert_eq!(quote.unwrap().as_deref(), Some("`"));
+    assert_eq!(fixture.requests("connection_info").len(), 1);
+
+    set_kingbase_connection_info(&fixture, "oracle", "\"", "V9");
+    let pool = fixture.pool("conn").await;
+    pool.lock().await.connect(json!({"database": "reopened"})).await.unwrap();
+    let fresh = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(fresh.current_database.as_deref(), Some("reopened"));
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap().as_deref(), Some("\""));
+    assert_eq!(fixture.requests("connection_info").len(), 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_connect_supports_older_agents_without_connect_metadata() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    let state = &fixture.state;
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V8");
+    std::fs::remove_file(fixture.control_path("connect-info.json")).unwrap();
+
+    let key = state.get_or_create_pool("conn", None).await.unwrap();
+    assert_eq!(fixture.pool(&key).await.compatibility_mode(), Some("mysql"));
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap().as_deref(), Some("`"));
+    assert_eq!(fixture.requests("connection_info").len(), 1);
+
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V9");
+    let info = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(info.product_version.as_deref(), Some("V9"));
+    assert_eq!(fixture.requests("connection_info").len(), 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_connect_retries_missing_database_info_and_quote() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    let state = &fixture.state;
+    state.get_or_create_pool("conn", None).await.unwrap();
+    assert_eq!(fixture.requests("connection_info").len(), 1);
+
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V8");
+    let info = state.connection_database_info("conn", None).await.unwrap().unwrap();
+    assert_eq!(info.product_name.as_deref(), Some("KingbaseES"));
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap().as_deref(), Some("`"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_connect_does_not_cache_other_agent_types() {
+    let fixture = AgentFixture::new(DatabaseType::Hive).await;
+    let state = &fixture.state;
+    set_kingbase_connection_info(&fixture, "mysql", "`", "V8");
+    state.connection_database_info("conn", None).await.unwrap();
+    set_kingbase_connection_info(&fixture, "oracle", "\"", "V9");
+    assert_eq!(state.connection_identifier_quote("conn", None).await.unwrap().as_deref(), Some("\""));
+    assert_eq!(fixture.requests("connection_info").len(), 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn kingbase_schema_infos_preserve_agent_names_and_match_comments_exactly() {
     let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
     fixture.state.configs.write().await.get_mut("conn").unwrap().show_system_schemas = true;
@@ -474,6 +641,116 @@ async fn enumeration_creates_metadata_pool_when_only_workload_exists() {
 }
 
 #[tokio::test]
+async fn kyuubi_zookeeper_reads_table_metadata_with_the_database_session_at_capacity() {
+    let fixture = AgentFixture::new(DatabaseType::Kyuubi).await;
+    let state = &fixture.state;
+    state.configs.write().await.get_mut("conn").unwrap().url_params =
+        Some("serviceDiscoveryMode=zooKeeper;zooKeeperNamespace=kyuubi".into());
+    std::fs::write(fixture.control_path("capacity"), "2").unwrap();
+
+    let workload_key = state.get_or_create_pool_for_session("conn", None, None).await.unwrap();
+    let workload = fixture.pool(&workload_key).await;
+    assert_eq!(list_databases_core(state, "conn").await.unwrap()[0].name, "metadata");
+    let tables = super::list_tables_core(state, "conn", "configured", "", None, None, None, None, None).await.unwrap();
+    assert_eq!(tables[0].name, "root_table");
+    let types = [String::from("TABLE")];
+    let objects =
+        list_objects_core(state, "conn", "configured", "sales", None, None, None, Some(&types), None).await.unwrap();
+    assert_eq!(objects[0].name, "ORDERS");
+    assert_eq!(objects[0].schema.as_deref(), Some("sales"));
+    let columns = super::get_columns_core(state, "conn", "configured", "", "root_table").await.unwrap();
+    assert_eq!(columns[0].name, "id");
+    assert!(super::list_indexes_core(state, "conn", "configured", "", "root_table").await.unwrap().is_empty());
+    assert!(super::list_foreign_keys_core(state, "conn", "configured", "", "root_table").await.unwrap().is_empty());
+
+    let opens = fixture.requests("open_session");
+    assert_eq!(opens.len(), 2);
+    assert_eq!(opens[1]["params"]["database"], "configured");
+    let session = &opens[1]["params"]["agentSessionId"];
+    assert_ne!(session, &opens[0]["params"]["agentSessionId"]);
+    for method in ["list_databases", "list_tables", "list_objects", "get_columns", "list_indexes", "list_foreign_keys"]
+    {
+        assert_eq!(&fixture.requests(method)[0]["params"]["agentSessionId"], session);
+    }
+    assert!(fixture.requests("close_session").is_empty());
+    assert!(Arc::ptr_eq(&workload, &fixture.pool(&workload_key).await));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kyuubi_zookeeper_reopens_the_implicit_default_after_metadata_timeout() {
+    let fixture = AgentFixture::new(DatabaseType::Kyuubi).await;
+    let state = &fixture.state;
+    {
+        let mut configs = state.configs.write().await;
+        let config = configs.get_mut("conn").unwrap();
+        config.database = None;
+        config.url_params = Some("serviceDiscoveryMode=zooKeeperHA".into());
+    }
+    list_databases_core(state, "conn").await.unwrap();
+    std::fs::write(fixture.control_path("objects-error"), "timeout").unwrap();
+    let error = list_objects_core(state, "conn", "default", "", None, None, None, None, None).await.unwrap_err();
+    assert!(error.contains("fixture timeout"), "{error}");
+    let first = fixture.requests("list_databases")[0]["params"]["agentSessionId"].clone();
+    assert_eq!(fixture.requests("list_objects")[0]["params"]["agentSessionId"], first);
+    fixture.wait_for_requests("close_session", 1).await;
+    super::list_tables_core(state, "conn", "default", "", None, None, None, None, None).await.unwrap();
+    assert_ne!(fixture.requests("list_tables")[0]["params"]["agentSessionId"], first);
+    assert_eq!(fixture.requests("open_session").len(), 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kyuubi_zookeeper_keeps_other_databases_and_direct_connections_isolated() {
+    for (discovery, database) in [(Some("serviceDiscoveryMode=zooKeeperHA"), "other"), (None, "configured")] {
+        let fixture = AgentFixture::new(DatabaseType::Kyuubi).await;
+        let state = &fixture.state;
+        state.configs.write().await.get_mut("conn").unwrap().url_params = discovery.map(String::from);
+        list_databases_core(state, "conn").await.unwrap();
+        super::list_tables_core(state, "conn", database, "", None, None, None, None, None).await.unwrap();
+
+        let opens = fixture.requests("open_session");
+        assert_eq!(opens.len(), 2);
+        assert_eq!(opens[1]["params"]["database"], database);
+        assert_eq!(
+            fixture.requests("list_tables")[0]["params"]["agentSessionId"],
+            opens[1]["params"]["agentSessionId"]
+        );
+        let closes = fixture.wait_for_requests("close_session", 1).await;
+        assert_eq!(closes[0]["params"]["agentSessionId"], opens[1]["params"]["agentSessionId"]);
+
+        super::get_columns_core(state, "conn", database, "", "root_table").await.unwrap();
+        let opens = fixture.requests("open_session");
+        assert_eq!(opens.len(), 3);
+        assert_eq!(opens[2]["params"]["database"], database);
+        assert_eq!(
+            fixture.requests("get_columns")[0]["params"]["agentSessionId"],
+            opens[2]["params"]["agentSessionId"]
+        );
+        let closes = fixture.wait_for_requests("close_session", 2).await;
+        assert_eq!(closes[1]["params"]["agentSessionId"], opens[2]["params"]["agentSessionId"]);
+        fixture.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn kyuubi_zookeeper_keeps_explicit_table_metadata_sessions_isolated() {
+    let fixture = AgentFixture::new(DatabaseType::Kyuubi).await;
+    let state = &fixture.state;
+    state.configs.write().await.get_mut("conn").unwrap().url_params = Some("serviceDiscoveryMode=zooKeeperHA".into());
+    list_databases_core(state, "conn").await.unwrap();
+    super::get_columns_core_for_session(state, "conn", "configured", "", "root_table", Some("explicit")).await.unwrap();
+
+    let opens = fixture.requests("open_session");
+    assert_eq!(opens.len(), 2);
+    let columns = fixture.requests("get_columns");
+    assert_eq!(columns[0]["params"]["agentSessionId"], opens[1]["params"]["agentSessionId"]);
+    assert_ne!(columns[0]["params"]["agentSessionId"], opens[0]["params"]["agentSessionId"]);
+    assert!(fixture.requests("close_session").is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn enumeration_uses_metadata_pool_when_both_roles_exist() {
     let fixture = AgentFixture::new(DatabaseType::Hive).await;
     fixture.state.get_or_create_pool_for_session("conn", None, None).await.unwrap();
@@ -634,6 +911,43 @@ async fn sundb_table_comment_uses_the_agent_metadata_endpoint() {
 }
 
 #[tokio::test]
+async fn dameng_table_comment_uses_the_agent_metadata_endpoint() {
+    let fixture = AgentFixture::new(DatabaseType::Dameng).await;
+
+    for schema in ["APP", ""] {
+        let comment = get_table_comment_core(&fixture.state, "conn", "configured", schema, "ORDERS").await.unwrap();
+        assert_eq!(comment.as_deref(), Some("View's comment"));
+    }
+
+    let requests = fixture.requests("get_table_comment");
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["params"]["schema"], "APP");
+    assert_eq!(requests[1]["params"]["schema"], "");
+    assert!(requests.iter().all(|request| request["params"]["table"] == "ORDERS"));
+    assert!(fixture.requests("execute_query").is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn dameng_table_ddl_without_an_object_kind_comments_on_the_actual_relation() {
+    let fixture = AgentFixture::new(DatabaseType::Dameng).await;
+    for (source, target) in [
+        ("-- View definition\nCREATE OR REPLACE FORCE VIEW \"APP\".\"ORDERS\" AS SELECT 1 AS ID FROM DUAL;", "VIEW"),
+        ("CREATE TABLE \"APP\".\"ORDERS\" (ID INTEGER);", "TABLE"),
+    ] {
+        std::fs::write(fixture.control_path("table-ddl"), source).unwrap();
+        let ddl = get_table_ddl_core(&fixture.state, "conn", "configured", "APP", "ORDERS", None).await.unwrap();
+        let valid_comment = format!("COMMENT ON {target} \"APP\".\"ORDERS\" IS 'View''s comment';");
+        let comments: Vec<_> = ddl
+            .lines()
+            .filter(|line| line.starts_with("COMMENT ON VIEW ") || line.starts_with("COMMENT ON TABLE "))
+            .collect();
+        assert_eq!(comments, [valid_comment.as_str()], "{ddl}");
+    }
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn legacy_sqlserver_table_comment_reads_extended_property_through_agent_query() {
     let fixture = AgentFixture::new(DatabaseType::SqlServer).await;
 
@@ -770,7 +1084,13 @@ async fn statistics_sql_error_and_timeout_clean_up_without_replaying() {
         let error = list_object_statistics_core(&fixture.state, "conn", "configured", "APP").await.unwrap_err();
 
         assert!(error.contains(&format!("fixture {failure}")), "{error}");
-        assert_eq!(fixture.requests("execute_query").len(), 2);
+        let queries = fixture.requests("execute_query");
+        let plan = super::dameng_object_statistics_query_plan("APP");
+        let expected = if failure == "timeout" { 1 } else { plan.len() };
+        assert_eq!(queries.len(), expected);
+        for (query, (_, sql, _)) in queries.iter().zip(plan) {
+            assert_eq!(query["params"]["sql"], sql);
+        }
         assert_eq!(fixture.requests("open_session").len(), 2);
         fixture.wait_for_requests("close_session", 1).await;
         fixture.assert_only_foreground_remains(&foreground).await;
@@ -788,7 +1108,10 @@ async fn statistics_connection_retry_replaces_only_ephemeral_session() {
 
     assert_eq!(result[0].estimated_rows, Some(12));
     assert_eq!(fixture.requests("open_session").len(), 3);
-    assert_eq!(fixture.requests("execute_query").len(), 3);
+    let queries = fixture.requests("execute_query");
+    assert_eq!(queries.len(), 2);
+    assert_ne!(queries[0]["params"]["agentSessionId"], queries[1]["params"]["agentSessionId"]);
+    assert_eq!(queries[0]["params"]["sql"], queries[1]["params"]["sql"]);
     fixture.wait_for_requests("close_session", 2).await;
     fixture.assert_only_foreground_remains(&foreground).await;
     fixture.shutdown().await;

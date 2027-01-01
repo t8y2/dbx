@@ -1150,6 +1150,30 @@ async fn execute_execute_query_with_result(
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
 ) -> Result<(String, Option<QueryResult>), String> {
+    Box::pin(execute_execute_query_with_result_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        default_schema,
+        db_type,
+        sql_permissions,
+        None,
+    ))
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_execute_query_with_result_inner(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+    snapshot_row_limit: Option<usize>,
+) -> Result<(String, Option<QueryResult>), String> {
     let sql = tool_call.arguments.get("sql").and_then(|v| v.as_str()).ok_or("Missing required parameter: sql")?.trim();
 
     if sql.is_empty() {
@@ -1246,13 +1270,14 @@ async fn execute_execute_query_with_result(
         execution_id: (risk == SqlRisk::ReadOnly).then(|| execution_id.clone()),
     };
     let options = QueryExecutionOptions {
+        // 不支持逐行预算的驱动始终只读取调用方请求的一页。
         max_rows: Some(limit),
         timeout_secs: Some(resolved_timeout_secs),
         client_session_id: client_session_id.map(str::to_string),
         execution_id: Some(execution_id.clone()),
         ..Default::default()
     };
-    let executed = crate::query::execute_sql_statement_with_options(
+    let query = crate::query::execute_sql_statement_with_options(
         state,
         connection_id,
         database,
@@ -1260,8 +1285,15 @@ async fn execute_execute_query_with_result(
         default_schema,
         Some(cancel_token),
         options,
-    )
-    .await;
+    );
+    let executed = match snapshot_row_limit {
+        Some(rows) => {
+            use crate::db::QuerySnapshotBudget;
+            let bytes = QuerySnapshotBudget::current().map_or(QuerySnapshotBudget::MAX_BYTES, |b| b.remaining_bytes);
+            QuerySnapshotBudget::new(rows, bytes).scope(query).await
+        }
+        None => query.await,
+    };
     if risk == SqlRisk::ReadOnly {
         if let Err(ref error) = executed {
             if crate::query::is_dbx_query_timeout_error(&error.to_ascii_lowercase()) {
@@ -1273,7 +1305,13 @@ async fn execute_execute_query_with_result(
     drop(registered);
     let result = executed?;
 
-    let text = format_query_result_as_text(&result, limit, cell_window)?;
+    // Snapshot callers slice and format only the returned page so they do not
+    // waste CPU rendering rows held back for subsequent cursor pages.
+    let text = if snapshot_row_limit.is_some() {
+        String::new()
+    } else {
+        format_query_result_as_text(&result, limit, cell_window)?
+    };
     Ok((text, Some(result)))
 }
 
@@ -1291,10 +1329,7 @@ pub async fn execute_query_tool_with_result(
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
 ) -> (ToolResult, Option<QueryResult>) {
-    // Same database-tool lock as `execute_tool_scoped`: agent loops may share
-    // one physical connection, so only one database tool future runs at a time.
-    let _connection_guard = connection_tool_lock(connection_id).lock_owned().await;
-    match execute_execute_query_with_result(
+    execute_query_tool_with_snapshot_limit_inner(
         tool_call,
         state,
         connection_id,
@@ -1302,7 +1337,64 @@ pub async fn execute_query_tool_with_result(
         default_schema,
         db_type,
         sql_permissions,
+        None,
     )
+    .await
+}
+
+/// Same safety gates and database-tool lock as [`execute_query_tool_with_result`],
+/// but reads a single bounded snapshot prefix (up to `snapshot_row_limit`,
+/// capped at `MAX_ROWS`) so MCP server-side cursor pagination can serve
+/// deterministic pages without re-executing SQL or wrapping in `LIMIT/OFFSET`.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_query_tool_with_snapshot_limit(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+    snapshot_row_limit: usize,
+) -> (ToolResult, Option<QueryResult>) {
+    execute_query_tool_with_snapshot_limit_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        default_schema,
+        db_type,
+        sql_permissions,
+        Some(snapshot_row_limit),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_query_tool_with_snapshot_limit_inner(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+    snapshot_row_limit: Option<usize>,
+) -> (ToolResult, Option<QueryResult>) {
+    // Same database-tool lock as `execute_tool_scoped`: agent loops may share
+    // one physical connection, so only one database tool future runs at a time.
+    let _connection_guard = connection_tool_lock(connection_id).lock_owned().await;
+    // 由快照查询持有执行状态，避免工具路由和取消分支在小线程栈上重复保留大对象。
+    match Box::pin(execute_execute_query_with_result_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        default_schema,
+        db_type,
+        sql_permissions,
+        snapshot_row_limit,
+    ))
     .await
     {
         Ok((content, result)) => (
@@ -2700,6 +2792,7 @@ for line in sys.stdin:
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: Vec::new(),
             rows,
             affected_rows,

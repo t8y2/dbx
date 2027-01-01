@@ -3,6 +3,8 @@ import { ref, nextTick, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
 import * as api from "@/lib/backend/api";
 import { useToast } from "@/composables/useToast";
+import { loadRedisChannelHistory, rememberRedisChannel } from "@/lib/redis/redisChannelHistory";
+import RedisPubSubHistoryInput from "./RedisPubSubHistoryInput.vue";
 
 const props = defineProps<{
   connectionId: string;
@@ -20,6 +22,9 @@ const newPattern = ref("");
 
 const publishChannel = ref("");
 const publishMessage = ref("");
+
+const recentChannels = ref(loadRedisChannelHistory(props.connectionId, "channel"));
+const recentPatterns = ref(loadRedisChannelHistory(props.connectionId, "pattern"));
 
 interface PubSubEntry {
   id: number;
@@ -138,6 +143,7 @@ function subscribe() {
   if (channels.value.includes(ch)) return;
   channels.value.push(ch);
   newChannel.value = "";
+  recentChannels.value = rememberRedisChannel(props.connectionId, "channel", ch);
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: "subscribe", channels: [ch] }));
   }
@@ -149,6 +155,7 @@ function psubscribe() {
   if (patterns.value.includes(pat)) return;
   patterns.value.push(pat);
   newPattern.value = "";
+  recentPatterns.value = rememberRedisChannel(props.connectionId, "pattern", pat);
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: "psubscribe", patterns: [pat] }));
   }
@@ -175,6 +182,7 @@ async function publish() {
   try {
     await api.redisPubSubPublish(props.connectionId, props.db, ch, msg);
     publishMessage.value = "";
+    recentChannels.value = rememberRedisChannel(props.connectionId, "channel", ch);
   } catch (e) {
     toast(t("redis.pubsubPublishFailed", { error: e instanceof Error ? e.message : String(e) }), 3000);
   }
@@ -214,7 +222,7 @@ onBeforeUnmount(() => {
       <div>
         <div class="text-xs font-medium mb-1">{{ t("redis.pubsubChannels") }}</div>
         <div class="flex gap-1 mb-1">
-          <input v-model="newChannel" type="text" :disabled="!connected" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" class="flex-1 h-7 px-2 text-xs border rounded bg-background" :placeholder="t('redis.pubsubChannelPlaceholder')" @keydown.enter="subscribe" />
+          <RedisPubSubHistoryInput v-model="newChannel" :history="recentChannels" :disabled="!connected" :placeholder="t('redis.pubsubChannelPlaceholder')" class="flex-1" @submit="subscribe" />
           <button :disabled="!connected" class="text-xs px-2 py-0.5 rounded bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50" @click="subscribe">
             {{ t("redis.pubsubSubscribe") }}
           </button>
@@ -231,7 +239,7 @@ onBeforeUnmount(() => {
       <div>
         <div class="text-xs font-medium mb-1">{{ t("redis.pubsubPatterns") }}</div>
         <div class="flex gap-1 mb-1">
-          <input v-model="newPattern" type="text" :disabled="!connected" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" class="flex-1 h-7 px-2 text-xs border rounded bg-background" :placeholder="t('redis.pubsubPatternPlaceholder')" @keydown.enter="psubscribe" />
+          <RedisPubSubHistoryInput v-model="newPattern" :history="recentPatterns" :disabled="!connected" :placeholder="t('redis.pubsubPatternPlaceholder')" class="flex-1" @submit="psubscribe" />
           <button :disabled="!connected" class="text-xs px-2 py-0.5 rounded bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50" @click="psubscribe">
             {{ t("redis.pubsubPsubscribe") }}
           </button>
@@ -271,7 +279,7 @@ onBeforeUnmount(() => {
     <!-- Publish -->
     <div class="px-3 py-2 border-t space-y-1.5">
       <div class="text-xs font-medium">{{ t("redis.pubsubPublish") }}</div>
-      <input v-model="publishChannel" type="text" class="w-full h-7 px-2 text-xs border rounded bg-background" :placeholder="t('redis.pubsubPublishChannel')" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+      <RedisPubSubHistoryInput v-model="publishChannel" :history="recentChannels" :placeholder="t('redis.pubsubPublishChannel')" />
       <div class="flex gap-1">
         <input v-model="publishMessage" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" class="flex-1 h-7 px-2 text-xs border rounded bg-background" :placeholder="t('redis.pubsubPublishMessage')" @keydown.enter="publish" />
         <button class="text-xs px-3 py-0.5 rounded bg-primary text-primary-foreground hover:bg-primary/90" @click="publish">

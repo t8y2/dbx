@@ -20,6 +20,7 @@ const CELL_MENU_ACTIONS = {
   binaryImport: ["grid.importBinaryValue", "top"],
   downloadValue: ["grid.downloadBinaryValue", "top"],
   foreignKey: ["grid.foreignKeyPreview", "top"],
+  cellLookup: ["grid.cellLookup", "top"],
   columnDetails: ["grid.openColumnDetailsDialog", "top"],
   rowDetails: ["grid.openRowDetailsDialog", "top"],
   copy: ["grid.copy", "top"],
@@ -38,6 +39,7 @@ const CELL_MENU_ACTIONS = {
   openWith: ["tableToolbox.openWith", "top"],
   layerPreview: ["grid.layerPreview", "top"],
   refresh: ["grid.refresh", "top"],
+  cachedRefresh: ["grid.cachedRefresh", "top"],
 } as const;
 
 export type CellMenuActionId = keyof typeof CELL_MENU_ACTIONS;

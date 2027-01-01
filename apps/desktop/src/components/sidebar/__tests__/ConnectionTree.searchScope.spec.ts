@@ -22,7 +22,7 @@ import {
   splitQualifiedTableQuery,
   type SidebarRegexIndexScope,
 } from "@/lib/sidebar/sidebarSearchTree";
-import { resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase } from "@/lib/sidebar/sidebarSearchDatabaseScope";
+import { matchesSidebarSearchScope, resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import type { TableInfo, TreeNode } from "@/types/database";
 import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
@@ -93,6 +93,8 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     matchesSidebarActionTarget,
     flatTreeIndex: ref({ expandableNodeIds: ["conn"] }),
     searchOnlySelectedDatabase: ref(false),
+    searchOnlySelectedSchema: ref(false),
+    defaultTablesAndViews: ref(false),
     searchMatchMode: ref("contains"),
     searchCollapsedIds: ref(new Set<string>()),
     searchExpandedIds: ref(new Set<string>()),
@@ -110,6 +112,7 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     filterSidebarTree,
     restrictSidebarSearchTreeToDatabase,
     createSidebarLabelMatcher,
+    matchesSidebarSearchScope,
     mergeSidebarRegexIndexScopes,
     mergeSidebarRemoteSearchResults,
     searchQuery,

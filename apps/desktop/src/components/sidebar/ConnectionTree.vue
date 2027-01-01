@@ -3172,11 +3172,21 @@ function selectFilterGroup(index: number | null) {
   tableNameFilterExcludeDraft.value = group?.excludePatterns.join("\n") ?? "";
 }
 
+function restoreAppliedFilter(scopeKey: string) {
+  selectFilterGroup(null);
+  const filter = store.sidebarTableNameFilters[scopeKey];
+  tableNameFilterIncludeDraft.value = filter?.includePatterns.join("\n") ?? "";
+  tableNameFilterExcludeDraft.value = filter?.excludePatterns.join("\n") ?? "";
+}
+
 function removeFilterGroup() {
   const index = editingFilterGroup.value;
   if (index === null || index < 0) return;
+  const target = sidebarTableNameFilterTarget.value;
+  const scopeKey = target && tableNameFilterScopeForNode(target);
+  if (!scopeKey) return;
   filterGroups.value.splice(index, 1);
-  selectFilterGroup(null);
+  restoreAppliedFilter(scopeKey);
 }
 
 function openSidebarTableNameFilters(node: TreeNode) {
@@ -3185,10 +3195,7 @@ function openSidebarTableNameFilters(node: TreeNode) {
   beginSidebarAction();
   sidebarTableNameFilterTarget.value = createSidebarActionTarget(node);
   filterGroups.value = sidebarFilterGroups(store.sidebarTableNameFilters, scopeKey);
-  selectFilterGroup(null);
-  const filter = store.sidebarTableNameFilters[scopeKey];
-  tableNameFilterIncludeDraft.value = filter?.includePatterns.join("\n") ?? "";
-  tableNameFilterExcludeDraft.value = filter?.excludePatterns.join("\n") ?? "";
+  restoreAppliedFilter(scopeKey);
   sidebarTableNameFilterOpen.value = true;
 }
 

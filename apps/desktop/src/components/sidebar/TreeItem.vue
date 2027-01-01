@@ -583,7 +583,10 @@ function secondaryHighlightSegments(node: TreeNode, secondary: string | undefine
 }
 
 function hasActiveObjectNameFilter(node: TreeNode): boolean {
-  if (!supportsSidebarObjectNameFilter(node) || !node.connectionId || !hasTreeNodeDatabaseContext(node)) return false;
+  if (!node.connectionId) return false;
+  if (node.type === "connection") {
+    if (connectionStore.getConfig(node.connectionId)?.db_type !== "elasticsearch") return false;
+  } else if (!supportsSidebarObjectNameFilter(node) || !hasTreeNodeDatabaseContext(node)) return false;
   const filter = connectionStore.tableNameFilterForScope({
     connectionId: node.connectionId,
     database: node.database,
@@ -1988,6 +1991,9 @@ function onKeydown(event: KeyboardEvent) {
               class="text-muted-foreground text-[10px] shrink-0"
               >{{ node.objectCount }}<span v-if="hasActiveObjectNameFilter(node)"> · {{ t("tree.tableNameFilterActive") }}</span></span
             >
+            <Badge v-if="node.type === 'connection' && hasActiveObjectNameFilter(node)" variant="secondary" class="h-4 px-1.5 text-[10px]">
+              {{ t("tree.tableNameFilterActive") }}
+            </Badge>
             <Badge v-if="isNodeDefaultDatabase" variant="secondary" class="h-4 px-1.5 text-[10px]">
               {{ t("editor.defaultDatabase") }}
             </Badge>

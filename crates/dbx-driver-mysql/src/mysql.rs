@@ -10968,6 +10968,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mysql_transfer_checkout_distinguishes_typed_timeout_from_query_and_auth_failures() {
+        use super::super::PoolCheckoutError;
+        for stage in [
+            MysqlCheckoutStage::Create,
+            MysqlCheckoutStage::Recycle,
+            MysqlCheckoutStage::Wait,
+            MysqlCheckoutStage::Unknown,
+        ] {
+            let timeout = PoolCheckoutError::Timeout { database: "MySQL", stage, timeout: Duration::from_secs(5) };
+            assert_eq!(
+                retryable_transfer_checkout(&timeout),
+                matches!(stage, MysqlCheckoutStage::Create | MysqlCheckoutStage::Recycle)
+            );
+            for detail in ["Access denied", "MySQL connection pool checkout timed out [stage=create, timeout_ms=5000]"]
+            {
+                assert!(!retryable_transfer_checkout(&PoolCheckoutError::Failed {
+                    database: "MySQL",
+                    stage,
+                    detail: detail.to_string(),
+                }));
+            }
+        }
+        assert!(!retryable_transfer_checkout(&PoolCheckoutError::Canceled));
+    }
+
+    #[tokio::test]
+    async fn mysql_transfer_checkout_stops_after_two_stalled_handshakes() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let opts = mysql_async::OptsBuilder::default()
+            .ip_or_hostname("127.0.0.1")
+            .tcp_port(listener.local_addr().unwrap().port())
+            .user(Some("transfer-test"))
+            .prefer_socket(false);
+        let mut pool = MySqlPool::new(opts, 3);
+        pool.checkout_timeout = Duration::from_millis(150);
+        let mut accepted = Vec::new();
+        let checkout = transfer_mysql_connection(&pool);
+        tokio::pin!(checkout);
+        let error = loop {
+            tokio::select! {
+                result = &mut checkout => break result.unwrap_err(),
+                socket = listener.accept() => {
+                    accepted.push(socket.unwrap().0);
+                    assert!(accepted.len() <= 2);
+                }
+            }
+        };
+        assert_eq!(accepted.len(), 2);
+        assert!(error.contains("stage=create"), "{error}");
+    }
+
     #[tokio::test]
     async fn mysql_transfer_checkout_recovers_before_sending_the_statement_once() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();

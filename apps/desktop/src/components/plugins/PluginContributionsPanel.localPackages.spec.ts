@@ -55,6 +55,7 @@ beforeEach(() => {
 afterEach(() => {
   app?.unmount();
   document.body.replaceChildren();
+  localStorage.removeItem("dbx-plugin-allow-unsigned");
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -88,4 +89,58 @@ it("requests multiple desktop packages, offers only file names and cancels befor
   expect(confirm.mock.calls[0]![0]).toContain("two.dbxp");
   expect(confirm.mock.calls[0]![0]).not.toContain("private");
   expect(install).not.toHaveBeenCalled();
+});
+
+it("keeps the desktop drop boundary and only passes package paths to the installer", async () => {
+  await mount(true);
+  const paths = ["C:\\offline\\one.dbxp", "C:\\offline\\notes.txt", "C:\\offline\\two.DBXP"];
+  const drop = (x: number) => document.dispatchEvent(new CustomEvent("dbx:tauri-file-drop", { cancelable: true, detail: { type: "drop", paths, position: { x, y: 0 } } }));
+  expect(drop(-100)).toBe(true);
+  expect(install).not.toHaveBeenCalled();
+  expect(drop(0)).toBe(false);
+  await vi.waitFor(() => expect(install).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(button().disabled).toBe(false));
+  expect(install.mock.calls).toEqual([
+    [paths[0], false],
+    [paths[2], false],
+  ]);
+  expect(confirm.mock.calls[0]![0]).not.toContain("offline");
+  expect(replace).not.toHaveBeenCalled();
+});
+
+it("leaves an empty selection alone and keeps the single package flow", async () => {
+  await mount();
+  choose();
+  expect(install).not.toHaveBeenCalled();
+  const single = new File([], "sample.dbxp");
+  choose(single);
+  await vi.waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith("last"));
+  expect(install).toHaveBeenCalledExactlyOnceWith(single, false);
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it("reports every failed package even when a list refresh fails, with no successful replacement", async () => {
+  await mount();
+  install.mockRejectedValueOnce(new Error("invalid archive")).mockRejectedValueOnce(new Error("unsupported version"));
+  vi.mocked(api.listPlugins).mockRejectedValueOnce(new Error("list unavailable"));
+  choose(new File([], "a.dbxp"), new File([], "b.dbxp"));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("list unavailable"));
+  expect(document.body.textContent).toContain("a.dbxp: invalid archive");
+  expect(document.body.textContent).toContain("b.dbxp: unsupported version");
+  expect(replace).not.toHaveBeenCalled();
+});
+
+it("discloses the explicit unsigned setting and keeps the same policy for every Web drop item", async () => {
+  localStorage.setItem("dbx-plugin-allow-unsigned", "1");
+  await mount();
+  const files = ["one.dbxp", "notes.txt", "two.dbxp"].map((name) => new File([], name));
+  const drop = Object.assign(new Event("drop", { cancelable: true }), { dataTransfer: { files } });
+  expect(document.querySelector(".plugin-center-view")!.dispatchEvent(drop)).toBe(false);
+  await vi.waitFor(() => expect(install).toHaveBeenCalledTimes(2));
+  expect(confirm.mock.calls[0]![0]).toContain(en.pluginPlatform.allowUnsignedDevelopmentPackage);
+  expect(confirm.mock.calls[0]![0]).not.toContain("notes.txt");
+  expect(install.mock.calls.map(([file, unsigned]) => [(file as File).name, unsigned])).toEqual([
+    ["one.dbxp", true],
+    ["two.dbxp", true],
+  ]);
 });

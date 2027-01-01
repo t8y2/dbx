@@ -6780,6 +6780,10 @@ export default withEnglishFallback({
     copyColumnsApplyWithTypes: "Dodaj {add} pól, zsynchronizuj {sync} typów",
   },
   diagram: {
+    localSql: "Wyświetl diagram z SQL",
+    localHint: "Odczytuje definicje UTF-8 lokalnie bez wykonywania SQL. Do 250 000 znaków, 150 tabel i 2000 kolumn.",
+    localInvalid: "Nie można odczytać pliku lub definicji tabel. Sprawdź dialekt, zawartość i limity.",
+    localSkipped: "Pominięte instrukcje lub ograniczenia: {count}",
     addTables: "Dodaj tabele",
     showMoreFields: "Pokaż jeszcze {count} pól",
     collapseFields: "Zwiń pola",

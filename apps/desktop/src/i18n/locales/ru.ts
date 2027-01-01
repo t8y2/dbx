@@ -8110,6 +8110,10 @@ export default withEnglishFallback({
     copyColumnsApplyWithTypes: "Добавить {add} полей, синхронизировать {sync} типов",
   },
   diagram: {
+    localSql: "Показать диаграмму из SQL",
+    localHint: "Локальное чтение определений UTF-8 без выполнения SQL. До 250 000 символов, 150 таблиц и 2000 столбцов.",
+    localInvalid: "Не удалось прочитать файл или определения таблиц. Проверьте диалект, содержимое и ограничения.",
+    localSkipped: "Пропущено инструкций или ограничений: {count}",
     addTables: "Добавить таблицы",
     showMoreFields: "Показать ещё {count} полей",
     collapseFields: "Свернуть поля",

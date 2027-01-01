@@ -7711,6 +7711,10 @@ export default withEnglishFallback({
     copyColumnsApplyWithTypes: "Ajouter {add} champs et synchroniser {sync} types",
   },
   diagram: {
+    localSql: "Voir le diagramme depuis SQL",
+    localHint: "Lecture locale de définitions UTF-8 sans exécuter le SQL. Maximum de 250 000 caractères, 150 tables et 2 000 colonnes.",
+    localInvalid: "Lecture du fichier ou des définitions impossible. Vérifiez le dialecte, le contenu et les limites.",
+    localSkipped: "Instructions ou contraintes ignorées : {count}",
     title: "Diagramme des relations",
     open: "Voir le diagramme",
     selectConnection: "Sélectionner une connexion",

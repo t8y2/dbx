@@ -8519,6 +8519,10 @@ export default {
     sqlServerIdentityExistingUnsupported: 'Changing SQL Server IDENTITY for existing column "{column}" is not supported from this editor.',
   },
   diagram: {
+    localSql: "View diagram from SQL",
+    localHint: "Reads UTF-8 table definitions locally without running SQL. Up to 250,000 characters, 150 tables and 2,000 columns.",
+    localInvalid: "Cannot read the file or parse its table definitions. Check the dialect, content and size limits.",
+    localSkipped: "Skipped {count} statements or constraints",
     addTables: "Add tables",
     showMoreFields: "Show {count} more fields",
     collapseFields: "Collapse fields",

@@ -7633,6 +7633,10 @@ export default withEnglishFallback({
     copyColumnsApplyWithTypes: "Adicionar {add} campos, sincronizar {sync} tipos",
   },
   diagram: {
+    localSql: "Ver diagrama a partir de SQL",
+    localHint: "Lê definições UTF-8 localmente sem executar SQL. Até 250.000 caracteres, 150 tabelas e 2.000 colunas.",
+    localInvalid: "Falha ao ler o arquivo ou as definições. Verifique o dialeto, o conteúdo e os limites.",
+    localSkipped: "Comandos ou restrições ignorados: {count}",
     addTables: "Adicionar tabelas",
     showMoreFields: "Mostrar mais {count} campos",
     collapseFields: "Recolher campos",

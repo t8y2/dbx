@@ -6838,6 +6838,10 @@ export default withEnglishFallback({
     title: "編輯資料表結構",
   },
   diagram: {
+    localSql: "從SQL檢視關聯圖",
+    localHint: "僅在本機讀取UTF-8建表檔案，不執行SQL。上限為25萬字元、150個資料表、2000個欄位。",
+    localInvalid: "無法讀取檔案或不支援資料表定義，請檢查方言、內容和大小限制。",
+    localSkipped: "已略過 {count} 個陳述式或條件約束",
     addTables: "新增資料表",
     showMoreFields: "展開其餘 {count} 個欄位",
     collapseFields: "收合欄位",

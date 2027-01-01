@@ -5995,6 +5995,10 @@ export default withEnglishFallback({
     copyColumnsApplyWithTypes: "{add} yeni alan ekle, {sync} türü senkronize et",
   },
   diagram: {
+    localSql: "SQL dosyasından diyagramı görüntüle",
+    localHint: "UTF-8 tablo tanımlarını SQL çalıştırmadan yerel olarak okur. En fazla 250.000 karakter, 150 tablo ve 2.000 sütun.",
+    localInvalid: "Dosya veya tablo tanımları okunamadı. Lehçeyi, içeriği ve sınırları kontrol edin.",
+    localSkipped: "Atlanan ifade veya kısıtlama sayısı: {count}",
     addTables: "Tablo ekle",
     showMoreFields: "{count} alan daha göster",
     collapseFields: "Alanları daralt",

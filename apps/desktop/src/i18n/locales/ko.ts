@@ -7615,6 +7615,10 @@ export default withEnglishFallback({
     copyColumnsApplyWithTypes: "{add}개 필드 추가, {sync}개 유형 동기화",
   },
   diagram: {
+    localSql: "SQL에서 관계도 보기",
+    localHint: "UTF-8 테이블 정의를 로컬에서 읽으며 SQL을 실행하지 않습니다. 최대 25만 자, 테이블 150개, 열 2000개입니다.",
+    localInvalid: "파일이나 테이블 정의를 읽을 수 없습니다. 방언, 내용 및 크기 제한을 확인하세요.",
+    localSkipped: "문 또는 제약 조건 {count}개 건너뜀",
     addTables: "테이블 추가",
     showMoreFields: "필드 {count}개 더 보기",
     collapseFields: "필드 접기",

@@ -6760,6 +6760,10 @@ export default withEnglishFallback({
     copyColumnsApplyWithTypes: "Tambah {add} kolom, sinkronkan {sync} tipe",
   },
   diagram: {
+    localSql: "Lihat diagram dari SQL",
+    localHint: "Membaca definisi UTF-8 secara lokal tanpa menjalankan SQL. Maksimal 250.000 karakter, 150 tabel, dan 2.000 kolom.",
+    localInvalid: "Gagal membaca berkas atau definisi tabel. Periksa dialek, isi, dan batas ukuran.",
+    localSkipped: "Pernyataan atau batasan yang dilewati: {count}",
     addTables: "Tambah tabel",
     showMoreFields: "Tampilkan {count} kolom lagi",
     collapseFields: "Ciutkan kolom",

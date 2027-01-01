@@ -7737,6 +7737,10 @@ export default withEnglishFallback({
     copyColumnsApplyWithTypes: "{add} 個のフィールドを追加、{sync} 個の型を同期",
   },
   diagram: {
+    localSql: "SQLから関係図を表示",
+    localHint: "UTF-8のテーブル定義をローカルで読み込みます。SQLは実行しません。上限は25万文字、150テーブル、2000列です。",
+    localInvalid: "ファイルまたはテーブル定義を読み取れません。方言、内容、サイズ制限を確認してください。",
+    localSkipped: "文または制約を{count}件スキップしました",
     addTables: "テーブルを追加",
     showMoreFields: "残り {count} 個の列を表示",
     collapseFields: "列を折りたたむ",

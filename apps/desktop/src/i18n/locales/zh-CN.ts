@@ -8483,6 +8483,10 @@ export default withEnglishFallback({
     sqlServerIdentityExistingUnsupported: "暂不支持在此编辑器中修改已有列“{column}”的SQL Server IDENTITY属性。",
   },
   diagram: {
+    localSql: "从SQL查看关系图",
+    localHint: "只在本地读取UTF-8建表文件，不执行SQL。最多25万字符、150张表、2000个字段。",
+    localInvalid: "文件读取失败或表定义不受支持，请检查方言、内容及大小限制。",
+    localSkipped: "已跳过 {count} 项语句或约束",
     addTables: "添加表",
     showMoreFields: "展开其余 {count} 个字段",
     collapseFields: "收起字段",

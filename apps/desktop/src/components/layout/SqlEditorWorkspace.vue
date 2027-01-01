@@ -10,7 +10,8 @@ import { useQueryStore } from "@/stores/queryStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { createGroupTabBarPortal, GROUP_TAB_BAR_PORTAL } from "./groupTabBarPortal";
-import { hasFocusableQueryResult, hasQueryOutput } from "@/lib/query/queryOutput";
+import { hasFocusableQueryResult, hasQueryOutput, queryResultsDockedRight } from "@/lib/query/queryOutput";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { beginPanelResize, endPanelResize } from "@/lib/app/panelResizeState";
 import { Button } from "@/components/ui/button";
@@ -166,6 +167,13 @@ const sharedResultConnection = computed<ContentAreaSurfaceProps["activeConnectio
   const tab: QueryTab | undefined = sharedResultTab.value;
   if (!tab) return undefined;
   return tab.id === queryStore.activeTabId ? props.activeConnection : useConnectionStore().getConfig(tab.connectionId);
+});
+const resultDockedRight = computed(() => {
+  // 历史结果和跨库执行的结果可能属于另一个连接，与结果工具栏保持同一方向。
+  const tab = sharedResultTab.value;
+  const target = tab && queryStore.activeResultExecutionTarget(tab.id);
+  const connection = target ? useConnectionStore().getConfig(target.connectionId) : sharedResultConnection.value;
+  return queryResultsDockedRight(settingsStore.editorSettings, effectiveDatabaseTypeForConnection(connection));
 });
 const sharedResultOutputView = computed<ContentAreaSurfaceProps["activeOutputView"]>(() => (activeQueryTab.value ? props.activeOutputView : (sharedResultTab.value?.uiState?.activeOutputView ?? "result")));
 const resultSurfaceBindings = computed(() => ({
@@ -478,15 +486,7 @@ function handleFocusErrorOffset(tabId: string, offset: number): boolean {
           @detach-tab="emit('detach-tab', $event)"
         />
       </template>
-      <Splitpanes
-        v-else
-        :horizontal="!settingsStore.editorSettings.queryResultsOnRight"
-        class="sql-editor-workspace-split flex-1 min-h-0"
-        :class="{ 'result-pane-collapsed': resultPaneTargetSize === 0 }"
-        @mousedown.capture="onWorkspaceSplitterStart"
-        @touchstart.capture="onWorkspaceSplitterStart"
-        @resized="onSharedResultResized"
-      >
+      <Splitpanes v-else :horizontal="!resultDockedRight" class="sql-editor-workspace-split flex-1 min-h-0" :class="{ 'result-pane-collapsed': resultPaneTargetSize === 0 }" @mousedown.capture="onWorkspaceSplitterStart" @touchstart.capture="onWorkspaceSplitterStart" @resized="onSharedResultResized">
         <Pane class="min-h-0 min-w-0" :size="editorPaneSize" :min-size="100 - SHARED_RESULT_PANE_MAX_SIZE">
           <Splitpanes
             :horizontal="queryStore.orientation === 'horizontal'"

@@ -61,6 +61,7 @@ const kafkaStartPosition = ref<KafkaPeekStartPosition>("latest");
 const kafkaStartTimestamp = ref("");
 const kafkaEndTimestamp = ref("");
 const kafkaMessageDisplayOrder = ref<KafkaMessageDisplayOrder>("newest");
+const appliedTimeWindow = shallowRef<PeekMessagesOptions & { limit: number }>();
 let messageRequestVersion = 0;
 
 const isKafka = computed(() => props.mqSystemKind === "kafka");
@@ -80,6 +81,20 @@ const filteredMessages = computed(() => {
   return searchableMessages.value.filter(({ searchText }) => kafkaMessageSearchTextMatches(searchText, query)).map(({ message }) => message);
 });
 const displayedMessages = computed(() => (isKafka.value ? sortKafkaMessagesByPublishTime(filteredMessages.value, kafkaMessageDisplayOrder.value) : filteredMessages.value));
+
+// 方向既会重排已加载的消息，也决定下次从时间窗口的哪一端读取。
+const timeWindowChanged = computed(() => {
+  const applied = appliedTimeWindow.value;
+  if (!applied) return false;
+  return (
+    applied.limit !== count.value ||
+    applied.timestamp !== Date.parse(kafkaStartTimestamp.value) ||
+    applied.endTimestamp !== (kafkaEndTimestamp.value ? Date.parse(kafkaEndTimestamp.value) : undefined) ||
+    applied.sortOrder !== kafkaMessageDisplayOrder.value ||
+    String(applied.partition ?? "") !== String(partition.value).trim() ||
+    applied.keyword !== normalizePeekKeyword(kafkaKeyword.value)
+  );
+});
 
 function peekGroupName(): string {
   if (props.mqSystemKind === "rocketmq") return "__dbx_rocketmq_viewer__";
@@ -155,6 +170,7 @@ async function loadMessages() {
       incomplete.value = browseResult.incomplete;
       scannedCount.value = browseResult.scannedCount;
       appliedKeyword.value = isKafka.value ? (options.keyword ?? "") : "";
+      appliedTimeWindow.value = options.startPosition === "timestamp" ? { ...options, limit: resultLimit } : undefined;
     }
   } catch (cause: unknown) {
     if (requestVersion === messageRequestVersion) {
@@ -176,6 +192,7 @@ function invalidateMessageRequest() {
   incomplete.value = false;
   scannedCount.value = undefined;
   appliedKeyword.value = "";
+  appliedTimeWindow.value = undefined;
 }
 
 useEventListener(
@@ -378,6 +395,12 @@ watch(kafkaStartPosition, () => {
         </label>
       </div>
     </template>
+
+    <p v-if="appliedTimeWindow && !loading && !error" class="peek-keyword-summary" role="status" data-testid="kafka-window-summary">
+      {{ t("mqMessages.kafkaWindowSummary", { order: t(appliedTimeWindow.sortOrder === "newest" ? "mqMessages.newestFirst" : "mqMessages.oldestFirst"), returned: messages.length, limit: appliedTimeWindow.limit }) }}
+      <span v-if="messages.length >= appliedTimeWindow.limit" data-testid="kafka-window-limit">{{ t("mqMessages.kafkaWindowLimit") }}</span>
+      <strong v-if="timeWindowChanged" data-testid="kafka-window-changed">{{ t("mqMessages.kafkaWindowChanged") }}</strong>
+    </p>
 
     <p v-if="isKafka && loaded && appliedKeyword" class="peek-keyword-summary" role="status" data-testid="kafka-keyword-summary">
       {{ scannedCount != null ? t("mqMessages.keywordFilterSummary", { keyword: appliedKeyword, scanned: scannedCount, matched: messages.length }) : t("mqMessages.keywordFilterSummaryWithoutScanned", { keyword: appliedKeyword, matched: messages.length }) }}

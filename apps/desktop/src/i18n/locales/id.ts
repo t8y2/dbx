@@ -11425,6 +11425,12 @@ export default withEnglishFallback({
     dataGridAutoLoadTableText: "Muat otomatis teks lengkap halaman saat ini",
     dataGridAutoLoadTableTextDescription: "Saat menelusuri data tabel, muat otomatis konten lengkap teks panjang pada halaman saat ini. Pada halaman besar, ini dapat meningkatkan waktu pemuatan dan penggunaan memori.",
     allowSmallMainWindow: "Izinkan window manager memperkecil jendela utama hingga di bawah 760 × 600",
+    mcpSqlApprovalBatchScope: "{count} SQL berisiko tinggi sedang menunggu otorisasi",
+    mcpSqlApprovalBatchAllow: "Izinkan",
+    mcpSqlApprovalBatchDeny: "Tolak",
+    mcpSqlApprovalBatchAllowAll: "Izinkan Semua",
+    mcpSqlApprovalBatchDenyAll: "Tolak Semua",
+    mcpSqlApprovalBatchAllowAllHour: "Izinkan Semua (database ini 1 jam)",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

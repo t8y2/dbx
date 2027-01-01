@@ -12507,6 +12507,12 @@ export default withEnglishFallback({
     dataGridAutoLoadTableText: "現在のページの全文を自動読み込み",
     dataGridAutoLoadTableTextDescription: "テーブルデータを閲覧する際、現在のページの長いテキストの全内容を自動的に読み込みます。ページが大きい場合、読み込み時間とメモリ使用量が増加する可能性があります。",
     allowSmallMainWindow: "ウィンドウマネージャーがメインウィンドウを 760 × 600 未満に縮小することを許可する",
+    mcpSqlApprovalBatchScope: "{count} 件の高リスク SQL が承認を待っています",
+    mcpSqlApprovalBatchAllow: "許可",
+    mcpSqlApprovalBatchDeny: "拒否",
+    mcpSqlApprovalBatchAllowAll: "すべて許可",
+    mcpSqlApprovalBatchDenyAll: "すべて拒否",
+    mcpSqlApprovalBatchAllowAllHour: "すべて許可（このデータベースは 1 時間）",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

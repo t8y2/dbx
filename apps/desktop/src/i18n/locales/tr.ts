@@ -10487,6 +10487,12 @@ export default withEnglishFallback({
     dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
     dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
     allowSmallMainWindow: "Pencere yöneticisinin ana pencereyi 760 × 600'ün altına küçültmesine izin ver",
+    mcpSqlApprovalBatchScope: "{count} yüksek riskli SQL onay bekliyor",
+    mcpSqlApprovalBatchAllow: "İzin ver",
+    mcpSqlApprovalBatchDeny: "Reddet",
+    mcpSqlApprovalBatchAllowAll: "Tümüne izin ver",
+    mcpSqlApprovalBatchDenyAll: "Tümünü reddet",
+    mcpSqlApprovalBatchAllowAllHour: "Tümüne izin ver (bu veritabanı için 1 saat)",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

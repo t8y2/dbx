@@ -12486,6 +12486,12 @@ export default withEnglishFallback({
     dataGridAutoLoadTableText: "Carregar automaticamente o texto completo da página atual",
     dataGridAutoLoadTableTextDescription: "Ao navegar pelos dados da tabela, carrega automaticamente o conteúdo completo de textos longos da página atual. Em páginas grandes, isso pode aumentar o tempo de carregamento e o uso de memória.",
     allowSmallMainWindow: "Permitir que o gerenciador de janelas reduza a janela principal para menos de 760 × 600",
+    mcpSqlApprovalBatchScope: "{count} comandos SQL de alto risco aguardando autorização",
+    mcpSqlApprovalBatchAllow: "Permitir",
+    mcpSqlApprovalBatchDeny: "Negar",
+    mcpSqlApprovalBatchAllowAll: "Permitir todos",
+    mcpSqlApprovalBatchDenyAll: "Negar todos",
+    mcpSqlApprovalBatchAllowAllHour: "Permitir todos (este banco por 1 hora)",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

@@ -10592,6 +10592,12 @@ export default withEnglishFallback({
     dataGridAutoLoadTableText: "Cari səhifənin tam mətnini avtomatik yüklə",
     dataGridAutoLoadTableTextDescription: "Cədvəl məlumatlarına baxarkən cari səhifədəki uzun mətnin tam məzmununu avtomatik yükləyir. Böyük səhifələrdə yükləmə müddətini və yaddaş istifadəsini artıra bilər.",
     allowSmallMainWindow: "Pəncərə menecerinə əsas pəncərəni 760 × 600-dən kiçik etməyə icazə ver",
+    mcpSqlApprovalBatchScope: "{count} yüksək riskli SQL icazə gözləyir",
+    mcpSqlApprovalBatchAllow: "İcazə ver",
+    mcpSqlApprovalBatchDeny: "Rədd et",
+    mcpSqlApprovalBatchAllowAll: "Hamısına icazə ver",
+    mcpSqlApprovalBatchDenyAll: "Hamısını rədd et",
+    mcpSqlApprovalBatchAllowAllHour: "Hamısına icazə ver (bu baza üçün 1 saat)",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

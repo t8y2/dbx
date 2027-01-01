@@ -14053,6 +14053,12 @@ export default withEnglishFallback({
     dataGridAutoLoadTableText: "โหลดข้อความเต็มของหน้าปัจจุบันอัตโนมัติ",
     dataGridAutoLoadTableTextDescription: "เมื่อเรียกดูข้อมูลในตาราง จะโหลดเนื้อหาเต็มของข้อความยาวในหน้าปัจจุบันโดยอัตโนมัติ เมื่อพบหน้าขนาดใหญ่อาจทำให้เวลาโหลดและการใช้หน่วยความจำเพิ่มขึ้น",
     allowSmallMainWindow: "อนุญาตให้ตัวจัดการหน้าต่างย่อหน้าต่างหลักให้เล็กลงต่ำกว่า 760 × 600",
+    mcpSqlApprovalBatchScope: "{count} รายการ SQL ความเสี่ยงสูงกำลังรอการอนุมัติ",
+    mcpSqlApprovalBatchAllow: "อนุญาต",
+    mcpSqlApprovalBatchDeny: "ปฏิเสธ",
+    mcpSqlApprovalBatchAllowAll: "อนุญาตทั้งหมด",
+    mcpSqlApprovalBatchDenyAll: "ปฏิเสธทั้งหมด",
+    mcpSqlApprovalBatchAllowAllHour: "อนุญาตทั้งหมด (ฐานข้อมูลนี้ 1 ชั่วโมง)",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

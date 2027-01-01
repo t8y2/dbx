@@ -12196,6 +12196,12 @@ export default withEnglishFallback({
     dataGridAutoLoadTableText: "현재 페이지 전체 텍스트 자동 로드",
     dataGridAutoLoadTableTextDescription: "테이블 데이터를 탐색할 때 현재 페이지의 긴 텍스트 전체 내용을 자동으로 로드합니다. 페이지가 큰 경우 로드 시간과 메모리 사용량이 증가할 수 있습니다.",
     allowSmallMainWindow: "창 관리자가 메인 창을 760 × 600보다 작게 줄이도록 허용",
+    mcpSqlApprovalBatchScope: "{count}개의 고위험 SQL이 승인 대기 중입니다",
+    mcpSqlApprovalBatchAllow: "허용",
+    mcpSqlApprovalBatchDeny: "거부",
+    mcpSqlApprovalBatchAllowAll: "모두 허용",
+    mcpSqlApprovalBatchDenyAll: "모두 거부",
+    mcpSqlApprovalBatchAllowAllHour: "모두 허용(이 데이터베이스에서 1시간)",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

@@ -11487,6 +11487,12 @@ export default withEnglishFallback({
     dataGridAutoLoadTableText: "Automatycznie wczytuj pełny tekst bieżącej strony",
     dataGridAutoLoadTableTextDescription: "Podczas przeglądania danych tabeli automatycznie ładuj pełną zawartość długiego tekstu na bieżącej stronie. W przypadku dużych stron może to zwiększyć czas ładowania i zużycie pamięci.",
     allowSmallMainWindow: "Zezwalaj menedżerowi okien na zmniejszanie okna głównego poniżej 760 × 600",
+    mcpSqlApprovalBatchScope: "{count} zapytań SQL wysokiego ryzyka oczekuje na autoryzację",
+    mcpSqlApprovalBatchAllow: "Zezwól",
+    mcpSqlApprovalBatchDeny: "Odrzuć",
+    mcpSqlApprovalBatchAllowAll: "Zezwól na wszystkie",
+    mcpSqlApprovalBatchDenyAll: "Odrzuć wszystkie",
+    mcpSqlApprovalBatchAllowAllHour: "Zezwól na wszystkie (ta baza danych przez 1 godzinę)",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

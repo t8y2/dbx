@@ -12768,6 +12768,12 @@ export default withEnglishFallback({
     dataGridAutoLoadTableText: "Charger automatiquement le texte complet de la page actuelle",
     dataGridAutoLoadTableTextDescription: "Lorsque vous parcourez les données d'une table, charge automatiquement le contenu intégral des textes longs de la page actuelle. Pour les pages volumineuses, cela peut augmenter le temps de chargement et la consommation de mémoire.",
     allowSmallMainWindow: "Autoriser le gestionnaire de fenêtres à réduire la fenêtre principale en dessous de 760 × 600",
+    mcpSqlApprovalBatchScope: "{count} requêtes SQL à haut risque en attente d’autorisation",
+    mcpSqlApprovalBatchAllow: "Autoriser",
+    mcpSqlApprovalBatchDeny: "Refuser",
+    mcpSqlApprovalBatchAllowAll: "Tout autoriser",
+    mcpSqlApprovalBatchDenyAll: "Tout refuser",
+    mcpSqlApprovalBatchAllowAllHour: "Tout autoriser (cette base de données pendant 1 heure)",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

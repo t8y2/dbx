@@ -444,4 +444,32 @@ describe("TableStructureEditor SQL Server identity metadata and reseed", () => {
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(mocks.executeBatch).not.toHaveBeenCalled();
   });
+
+  it("keeps both invalid inputs separate, then builds the corrected primary key without draft markers", async () => {
+    const root = await mountSqlServerEditor([], true, "bigint");
+    const box = root.querySelector<HTMLInputElement>('[data-column-row-index="0"] [data-sqlserver-identity-checkbox]')!;
+    box.checked = true;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextTick();
+    const seed = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-seed]")!;
+    const increment = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-increment]")!;
+    function type(input: HTMLInputElement, text: string) {
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    type(seed, "-9007199254740993");
+    type(increment, "2.5");
+    await nextTick();
+    expect(seed.value).toBe("-9007199254740993");
+    expect(increment.value).toBe("2.5");
+    type(seed, "100");
+    await nextTick();
+    expect(increment.getAttribute("aria-invalid")).toBe("true");
+    type(increment, "5");
+    await vi.waitFor(() => expect(mocks.buildCreateTableSql).toHaveBeenCalled());
+    const key = mocks.buildCreateTableSql.mock.lastCall![0].columns[0];
+    expect(key).toMatchObject({ name: "id", isPrimaryKey: true, extra: { identity: { seed: 100, increment: 5 } } });
+    expect(key).not.toHaveProperty("invalidIdentity");
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+  });
 });

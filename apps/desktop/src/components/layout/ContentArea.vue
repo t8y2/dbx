@@ -12,7 +12,7 @@ import { extractGraphCells, graphPropertyFromUpdateResult, type GraphEdge, type 
 import { graphAdapterForDatabase } from "@/lib/graph/graphAdapters";
 import { queryResultMessages } from "@/lib/query/queryResultMessages";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
-import { currentCompilerReport, hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
+import { currentCompilerReport, hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput, queryResultsDockedRight } from "@/lib/query/queryOutput";
 import { firstCompilerErrorPosition, visibleQueryMessages } from "@/lib/query/routineCompilation";
 import { canCompareQueryTab } from "@/lib/query/queryTabComparison";
 import { isBatchResultIncomplete } from "@/lib/query/queryPaginationResult";
@@ -341,7 +341,6 @@ const emit = defineEmits<ContentAreaSurfaceEmits & { toggleResultFullscreen: [bu
 const i18n = useI18n();
 const { t } = i18n;
 const resultFullscreenLabel = computed(() => t(props.resultFullscreen ? "editor.exitFullscreenResultsPane" : "editor.fullscreenResultsPane"));
-const resultDockedRight = computed(() => props.resultFullscreen === false && settingsStore.editorSettings.queryResultsOnRight);
 const queryStore = useQueryStore();
 const connectionStore = useConnectionStore();
 const productionSafetyStore = useProductionSafetyStore();
@@ -493,6 +492,7 @@ const activeResultDatabase = computed(() => activeResultExecutionTarget.value?.d
 const activeResultSchema = computed(() => activeResultExecutionTarget.value?.schema ?? props.activeTab.schema);
 const graphViewKey = computed(() => JSON.stringify([props.activeTab.id, props.activeTab.resultViewGeneration, props.activeTab.activeResultRunId, props.activeTab.activeResultIndex, activeResultConnectionId.value, activeResultDatabase.value]));
 const activeEffectiveDatabaseType = computed(() => effectiveDatabaseTypeForConnection(activeResultConnection.value));
+const resultDockedRight = computed(() => props.resultFullscreen === false && queryResultsDockedRight(settingsStore.editorSettings, activeEffectiveDatabaseType.value));
 const debugRoutine = computed(() => {
   const { objectSource, sql, originalSql } = props.activeTab;
   // A draft only carries its template's placeholder name; there is no such routine to debug yet.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, type EditorSettings } from "@/stores/settingsStore";
-import { EDITOR_SETTINGS_DRAFT_KEYS } from "../editorSettingsDraft";
+import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, normalizeEditorSettings, type EditorSettings } from "@/stores/settingsStore";
+import { EDITOR_SETTINGS_DRAFT_KEYS, editorSettingsDraftFromSettings, editorSettingsPatchFromDraft } from "../editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, mergeToolbarItemOrder, type ToolbarItemKey } from "../toolbarCustomization";
 import { buildSettingsTransferFilename, collectTransferCategories, parseSettingsTransferFile, pickTransferableDesktopSettings, serializeSettingsTransfer, SETTINGS_TRANSFER_FORMAT_VERSION, transferCategoryForKey } from "../settingsTransfer";
 
@@ -996,5 +996,17 @@ describe("settingsTransfer", () => {
     for (const invalid of ["user@connection", 1, true, null]) {
       expect(parseSettingsTransferFile(fileWith({ connectionTabTitleFormat: invalid })).ok).toBe(false);
     }
+  });
+});
+
+it("keeps Elasticsearch result placement independent across settings drafts and transfers", () => {
+  const old = normalizeEditorSettings({ queryResultsOnRight: false });
+  expect(old.elasticsearchResultsOnRight).toBe(false);
+  const base = editorSettingsDraftFromSettings(old);
+  const next = { ...old, elasticsearchResultsOnRight: true };
+  expect(editorSettingsPatchFromDraft(editorSettingsDraftFromSettings(next), base)).toEqual({ elasticsearchResultsOnRight: true });
+  expect(parseSettingsTransferFile(serializeSettingsTransfer(next))).toMatchObject({
+    ok: true,
+    value: { editorSettings: { queryResultsOnRight: false, elasticsearchResultsOnRight: true } },
   });
 });

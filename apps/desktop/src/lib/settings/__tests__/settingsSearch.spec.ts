@@ -549,3 +549,8 @@ describe("settings search", () => {
     expect(searchSettings(entries, "不区分", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "navigation-duplicate-tab-title-mode", category: "navigation", targetId: "navigation" })]));
   });
 });
+
+it("finds the result placement controls by Elasticsearch", () => {
+  const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, (key) => key, categoryLabels);
+  expect(searchSettings(entries, "Elasticsearch", "zh-CN")).toContainEqual(expect.objectContaining({ category: "appearance", title: "Elasticsearch", targetId: "elasticsearch-results-placement" }));
+});

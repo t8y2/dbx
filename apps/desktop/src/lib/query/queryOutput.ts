@@ -1,4 +1,5 @@
-import type { QueryTab } from "@/types/database";
+import type { DatabaseType, QueryTab } from "@/types/database";
+import type { EditorSettings } from "@/stores/settingsStore";
 
 type QueryOutputState = Pick<
   QueryTab,
@@ -22,4 +23,8 @@ export function hasQueryOutput(tab: QueryOutputState | null | undefined): boolea
   return (
     !!tab && (!!tab.liveQueryMessages?.length || !!tab.result || !!tab.results?.length || !!tab.resultRuns?.length || tab.resultEvicted === true || !!tab.explainPlan || !!tab.explainError || !!tab.explainTableResult || !!tab.explainTableError || tab.isExecuting === true || tab.isExplaining === true)
   );
+}
+
+export function queryResultsDockedRight(settings: Pick<EditorSettings, "queryResultsOnRight" | "elasticsearchResultsOnRight">, databaseType: DatabaseType | undefined): boolean {
+  return settings.queryResultsOnRight || (settings.elasticsearchResultsOnRight && databaseType === "elasticsearch");
 }

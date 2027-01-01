@@ -80,6 +80,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabWrapMaxRows",
   "tabPlacement",
   "queryResultsOnRight",
+  "elasticsearchResultsOnRight",
   "colorizeConnectionSidebar",
   "colorizeConnectionTabs",
   "colorizeConnectionTabsScope",

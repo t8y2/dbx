@@ -382,6 +382,7 @@ async fn compatibility_schema_transfer_rejects_before_data_only_shortcut_or_pack
                     "missing-source",
                     "missing-target",
                     None,
+                    false,
                     |_| panic!("direct inner entry must retain the same protection"),
                 )
                 .await

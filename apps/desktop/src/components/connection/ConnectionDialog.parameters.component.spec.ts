@@ -241,3 +241,30 @@ it.each([
   expect(field.disabled).toBe(overridden);
   expect(document.getElementById(field.getAttribute("aria-describedby")!)?.textContent).toContain("databaseName");
 });
+
+it("only changes the local startup choice after the connection edit succeeds", async () => {
+  const key = "dbx-manual-start:" + config.id;
+  const updateConnection = vi.fn().mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue(undefined);
+  Object.assign(mocks.connection, { updateConnection });
+  mocks.connection.getConfig.mockReturnValue(config);
+  const component = ref<InstanceType<typeof ConnectionDialog>>();
+  app = createApp({ render: () => h(TooltipProvider, null, () => h(ConnectionDialog, { open: true, editConfig: config, initialTab: "advanced", ref: component })) });
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  try {
+    app.mount(document.createElement("div"));
+    const checkbox = () => document.querySelector<HTMLInputElement>("#connection-auto-restore");
+    await vi.waitFor(() => expect(checkbox()?.checked).toBe(true));
+    checkbox()!.click();
+    await nextTick();
+    expect(localStorage.getItem(key)).toBeNull();
+    const state = (component.value!.$ as unknown as { setupState: { save: () => Promise<boolean> } }).setupState;
+    expect(await state.save()).toBe(false);
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(await state.save()).toBe(true);
+    expect(localStorage.getItem(key)).toBe("1");
+    expect(updateConnection.mock.calls[1]![0]).not.toHaveProperty("restoreConnection");
+  } finally {
+    localStorage.removeItem(key);
+    Reflect.deleteProperty(mocks.connection, "updateConnection");
+  }
+});

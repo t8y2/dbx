@@ -193,7 +193,7 @@ impl Storage {
             .map_err(|_| CredentialResetFailure::new("CREDENTIAL_RESET_BACKUP_FAILED", "backup", Some(&backup)))?;
         let manifest = backup.join("reset.json");
         let manifest_data = serde_json::json!({"operation": "credential-reset", "version": 1,
-            "encryptedRecordCount": confirmation.count, "migrationState": "succeeded",
+            "encryptedRecordCount": confirmation.count, "migrationState": status.state,
             "note": "Pre-reset snapshot; original key is still required to decrypt old credentials."});
         {
             use std::io::Write;
@@ -522,6 +522,14 @@ mod tests {
         assert!(status.credential_reset_allowed, "blocked: {:?}", status.credential_reset_blocked_reason);
         let prep = storage.prepare_credential_reset().await.unwrap();
         assert_eq!(prep.encrypted_record_count, 2);
+
+        let report = storage.reset_credentials(prep.confirmation_token, true).await.unwrap();
+        assert_eq!(report.state, MigrationState::NotRequired);
+        assert_eq!(report.cleared_record_count, 2);
+        assert!(storage.inspect_data_migration().await.unwrap().is_ready());
+        let manifest = std::fs::read(Path::new(&report.backup_path).join("reset.json")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(manifest["migrationState"], "not_required");
     }
 
     #[tokio::test]

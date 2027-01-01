@@ -826,12 +826,14 @@ class JdbcConnectionPoolingTest {
             1,
             2
         );
+        String url = h2Url("deadline_holder");
+        try (Connection ignored = openH2(url, new AtomicInteger())) {
+            // Keep H2 bootstrap outside the holder's 500ms checkout deadline.
+        }
         JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(settings);
-        JdbcConnectionPoolRegistry.Lease held = registry.borrow(
-            "deadline-holder",
-            () -> openH2(h2Url("deadline_holder"), new AtomicInteger())
-        );
+        JdbcConnectionPoolRegistry.Lease held = null;
         try {
+            held = registry.borrow("deadline-holder", () -> openH2(url, new AtomicInteger()));
             long startedAtNanos = System.nanoTime();
             Future<JdbcConnectionPoolRegistry.Lease> blocked = worker.submit(() -> registry.borrow(
                 "deadline-waiter",
@@ -841,10 +843,12 @@ class JdbcConnectionPoolingTest {
                     throw new SQLException("late connect");
                 }
             ));
-            Thread.sleep(400L);
-            held.close();
+            // A fresh 500ms timeout after this wait would exceed the 700ms bound.
+            // Evict the holder directly so pool shutdown cannot consume the remaining budget.
+            assertFalse(connectStarted.await(300, TimeUnit.MILLISECONDS), "connected while the physical budget was full");
+            assertTrue(registry.hasActiveLeases("deadline-waiter"), "waiter did not enter checkout");
+            held.evict();
             held = null;
-            registry.retireUnusedPools();
             assertTrue(connectStarted.await(1, TimeUnit.SECONDS));
 
             AgentRpcError timeout = futureFailure(blocked, AgentRpcError.class, 2, TimeUnit.SECONDS);

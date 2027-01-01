@@ -169,6 +169,8 @@ import { useOceanbaseCloneDialog } from "@/composables/useOceanbaseCloneDialog";
 import { useToast } from "@/composables/useToast";
 import { editorTableImportFailureMessage, verifyEditorTableImportTarget, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import { buildExecutableObjectSourceStatements, buildRoutineRenameObjectSourceStatements, prepareObjectSourceSave, objectSourceSaveSuccessMessage, formatObjectSourceSaveError, supportsSourceBackedRoutineRename } from "@/lib/table/objectSourceEditor";
+import ObjectSourceSaveConfirmDialog from "@/components/objects/ObjectSourceSaveConfirmDialog.vue";
+import { useObjectSourceSaveConfirm } from "@/composables/useObjectSourceSaveConfirm";
 import ObjectSourceSqlPreview from "@/components/objects/ObjectSourceSqlPreview.vue";
 import { inspectExactOracleTriggerSource } from "@/lib/table/objectSourceLoad";
 import {
@@ -6010,6 +6012,8 @@ function cancelEditSource() {
   sourceSaveError.value = "";
 }
 
+const { preview: savePreview, request: requestSavePreview, resolve: resolveSavePreview } = useObjectSourceSaveConfirm();
+
 async function saveSource() {
   if (sourceSaving.value || sourceLoading.value) return;
   if (!sourceCanEdit.value) {
@@ -6055,18 +6059,29 @@ async function saveSource() {
       await loadSourcePanel(row);
       return;
     }
+    const source = sourceDraft.value;
+    const fingerprint = connectionConfigFingerprint(connection);
+    const isCurrent = () => sidePanelGuard.isFresh(epoch) && sourceRow.value === row && (row.type !== "PROCEDURE" || (connectionConfigFingerprint(props.connection) === fingerprint && sourceIdentity === identity && sourceEditing.value && sourceDraft.value === source));
+    if (row.type === "PROCEDURE") {
+      if (!(await requestSavePreview({ objectLabel: `${schema}.${row.name}`, objectType: row.type, beforeText: sourceEditableText.value, afterText: source }))) return;
+      if (!isCurrent()) {
+        toast(t("objects.sourceIdentityChanged"), 5000);
+        return;
+      }
+    }
     const statements = await buildExecutableObjectSourceStatements({
       databaseType,
       objectType: row.type as ObjectSourceKind,
       schema,
       name: row.name,
-      source: sourceDraft.value,
+      source,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
     });
+    if (!isCurrent()) return;
     save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: row.type as ObjectSourceKind, name: row.name });
     const preparedSave = save;
     const execute = async () => {
-      if (sidePanelGuard.isStale(epoch) || sourceRow.value !== row) return;
+      if (!isCurrent()) return;
       const release = beginSourceSave(identity);
       try {
         return { operation: await preparedSave() };
@@ -6087,7 +6102,7 @@ async function saveSource() {
     } else {
       result = await execute();
     }
-    if (!result || sidePanelGuard.isStale(epoch)) return;
+    if (!result || !isCurrent()) return;
     toast(objectSourceSaveSuccessMessage(t("objects.sourceSaved"), result.operation), result.operation?.readback?.compilerMessages.length ? 6000 : 2000);
     sourceEditing.value = false;
     sourceDraft.value = "";
@@ -7535,6 +7550,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 </script>
 
 <template>
+  <ObjectSourceSaveConfirmDialog v-if="savePreview" :open="true" v-bind="savePreview" @confirm="resolveSavePreview(true)" @cancel="resolveSavePreview(false)" />
   <DangerConfirmDialog
     v-model:open="cloneDialogOpen"
     :title="t(cloneDialogState?.failure ? 'oceanbaseCloneDialog.failed' : 'oceanbaseCloneDialog.title')"

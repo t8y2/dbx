@@ -267,14 +267,34 @@ func (s *etcd2Session) watchBufferedBytesSnapshot() int64 {
 }
 
 func TestNumbersCanBeText(t *testing.T) {
-	params := map[string]json.RawMessage{"text": json.RawMessage(`"9223372036854775807"`), "number": json.RawMessage(`0`), "word": json.RawMessage(`"x"`)}
-	if value := longOrNull(params, "text"); value == nil || *value != 9223372036854775807 {
-		t.Fatalf("the text was not read: %v", value)
+	params := map[string]json.RawMessage{
+		"text":     json.RawMessage(`"9223372036854775807"`),
+		"number":   json.RawMessage(`0`),
+		"escaped":  json.RawMessage(`"\u0034\u0032"`),
+		"word":     json.RawMessage(`"x"`),
+		"overflow": json.RawMessage(`"9223372036854775808"`),
+		"null":     json.RawMessage(`null`),
 	}
-	if value := longOrNull(params, "number"); value == nil || *value != 0 {
-		t.Fatalf("the number was not read: %v", value)
+	for name, expected := range map[string]int64{"text": 9223372036854775807, "number": 0, "escaped": 42} {
+		if value, err := longOrNull(params, name); err != nil || value == nil || *value != expected {
+			t.Errorf("%s: expected %d, got %v, %v", name, expected, value, err)
+		}
 	}
-	if longOrNull(params, "word") != nil || longOrNull(params, "none") != nil {
-		t.Fatal("that is no number")
+	for _, name := range []string{"word", "overflow"} {
+		if _, err := longOrNull(params, name); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	for _, name := range []string{"null", "none"} {
+		if value, err := longOrNull(params, name); value != nil || err != nil {
+			t.Errorf("%s: expected an omitted number, got %v, %v", name, value, err)
+		}
+	}
+}
+
+func TestZeroModificationIndexIsRejected(t *testing.T) {
+	params := map[string]json.RawMessage{"expectedModRevision": json.RawMessage(`0`)}
+	if _, err := expectedModificationIndex(params); err == nil {
+		t.Fatal("expected a zero modification index to be rejected")
 	}
 }

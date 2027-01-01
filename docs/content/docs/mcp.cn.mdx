@@ -261,6 +261,12 @@ Nacos 的用户、角色、命名空间增删改等管理工具，以及 Consul 
 
 插件卡片上的数量只反映该插件的授权。要查看当前会话实际可用的工具，请在应用设置后让客户端重新请求 `tools/list`。DBX 会按当前策略重新计算列表，但不会主动发送 `notifications/tools/list_changed`。如果客户端只在连接时获取列表，请重新连接。
 
+对于没有 `mcp` contribution 的旧插件，MCP 宿主进程可以设置
+`DBX_MCP_READONLY_PLUGIN_IDS=com.astergaze.nats`，按精确插件 ID 启用只读兼容。
+多个 ID 用逗号分隔，通配符和大写 ID 会被拒绝。只有明确标记为只读的工具会暴露。
+连接范围、MCP 工具白名单以及作者显式设置的 `external_tools: false` 仍然生效。
+这个设置只作用于当前进程，不修改插件包或已保存的授权。
+
 ### 懒发现（`DBX_MCP_PLUGIN_TOOLS`）
 
 插件较多时，平铺的 `tools/list` 会在参数 schema 上消耗大量上下文。设置 `DBX_MCP_PLUGIN_TOOLS=lazy` 只暴露三个元工具——`dbx_plugin_list`（可过滤的插件目录）、`dbx_plugin_tools`（按**插件 id** 查看某插件的工具与 schema）、`dbx_plugin_call`（按插件 id + 工具名调用）——schema 在需要时才进入上下文。`both` 同时平铺与元工具。未设置环境变量时，新配置默认直接列出；已保存的模式保持不变。“自动（兼容模式）”只统计当前会话可直接列出的插件工具。工具名单和资源权限过滤后，不超过 40 个时直接列出，超过 40 个时按需发现。

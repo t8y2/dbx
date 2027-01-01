@@ -118,7 +118,7 @@ import type { ElasticsearchIndexMetadataKind } from "@/lib/backend/tauri";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { supportsShowCreateDatabase } from "@/lib/database/databaseDdl";
-import { connectionUsesVisibleSchemaFilter, isSystemSchemaName } from "@/lib/database/visibleDatabases";
+import { connectionUsesVisibleSchemaFilter, isSystemDatabaseName, isSystemSchemaName } from "@/lib/database/visibleDatabases";
 import { canSidebarTreeNodeShowExpander, canTreeNodeExpand, canTreeNodePin } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarConnectionVisibleFilterMenu } from "@/lib/sidebar/sidebarVisibleFilterMenu";
 import { supportsSidebarObjectNameFilter } from "@/lib/sidebar/sidebarObjectNameFilter";
@@ -298,7 +298,7 @@ import {
 } from "@/lib/table/tableClipboard";
 import { selectedSidebarBatchTargets, selectedTreeNodesInVisibleOrder as orderSelectedTreeNodes } from "@/lib/sidebar/sidebarTreeSelection";
 import { connectionPasteTargetGroupId, selectedConnectionClipboardTargets, selectedConnectionEditTarget, selectedConnectionMoveTargets, selectedConnectionTestTargets, selectedConnectionDisconnectTargets } from "@/lib/sidebar/sidebarConnectionSelection";
-import { connectionSupportsDatabaseUserAdmin, resolveDatabaseUserAdminProviderForConnection, type DatabaseUserIdentity } from "@/lib/database/databaseUserAdmin";
+import { connectionSupportsDatabaseUserAdmin, quotePostgresIdentifier, resolveDatabaseUserAdminProviderForConnection, type DatabaseUserIdentity } from "@/lib/database/databaseUserAdmin";
 import { authorizationPlanSql, authorizationPlanStatus, buildCreateDatabaseAuthorizationPlan, executeAuthorizationPlan, type AuthorizationPlan, type AuthorizationStepResult } from "@/lib/database/databaseAuthorizationPlan";
 import { connectionSupportsProcessList } from "@/lib/database/processListDrivers";
 import { connectionSupportsServerDashboard } from "@/lib/database/mysqlServerStatus";
@@ -339,6 +339,8 @@ import {
   parseCreateDatabaseCharsetMetadata,
   POSTGRES_DATABASE_ENCODINGS,
 } from "@/lib/database/createDatabaseCharsetOptions";
+import { productionContextForDatabase } from "@/lib/database/productionSafety";
+import { sidebarDatabaseNames } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { executeWithProductionContextGuard, executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
@@ -8729,6 +8731,42 @@ function openCreateTableVGroupDialog(node: TreeNode) {
   showTableVGroupDialog.value = true;
 }
 
+const databaseClone = ref<{ connectionId: string; source: string; maintenance: string; target: string } | null>(null);
+
+function canClonePostgresDatabase(config: ConnectionConfig | undefined, source: string) {
+  return config?.db_type === "postgres" && (!config.driver_profile || config.driver_profile === "postgres") && !isSystemDatabaseName("postgres", source) && !connectionIsEffectivelyReadOnly(config) && !productionContextForDatabase(config, source).active;
+}
+
+function openDatabaseClone(node: TreeNode) {
+  if (!node.connectionId || !node.database) return;
+  const config = connectionStore.getConfig(node.connectionId);
+  if (!canClonePostgresDatabase(config, node.database)) return;
+  databaseClone.value = { connectionId: node.connectionId, source: node.database, maintenance: databaseRenameMaintenanceDatabase(config?.database, node.database), target: "" };
+}
+
+const cloneDatabaseNames = computed(() => {
+  const id = databaseClone.value?.connectionId;
+  return new Set(id ? sidebarDatabaseNames(connectionStore.findConnectionNode(id)?.children) : []);
+});
+
+const cloneDatabaseSql = computed(() => {
+  const draft = databaseClone.value;
+  if (!draft) return "";
+  const { connectionId, source, maintenance } = draft;
+  const config = connectionStore.getConfig(connectionId);
+  const target = draft.target.trim();
+  if (!canClonePostgresDatabase(config, source) || !cloneDatabaseNames.value.has(source) || maintenance !== databaseRenameMaintenanceDatabase(config?.database, source)) return "";
+  if (!target || target.includes("\0") || new TextEncoder().encode(target).length > 63 || target === maintenance || cloneDatabaseNames.value.has(target) || isSystemDatabaseName("postgres", target) || productionContextForDatabase(config, target).active) return "";
+  return `CREATE DATABASE ${quotePostgresIdentifier(target)} WITH TEMPLATE ${quotePostgresIdentifier(source)};`;
+});
+
+function openDatabaseCloneDraft() {
+  const draft = databaseClone.value;
+  if (!draft || !cloneDatabaseSql.value) return;
+  queryStore.createTab(draft.connectionId, draft.maintenance, t("contextMenu.clonePostgresDatabase"), "query", undefined, cloneDatabaseSql.value, undefined, { forceNew: true });
+  databaseClone.value = null;
+}
+
 const aliasDialog = ref<{ key: string; name: string; value: string; error: boolean } | null>(null);
 
 function confirmSidebarAlias() {
@@ -8868,6 +8906,9 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     }
     if (canEditDatabaseProperties.value) {
       items.push({ sidebarActionId: "contextMenu.editDatabaseProperties", label: t("contextMenu.editDatabaseProperties"), action: openEditDatabasePropertiesDialog, icon: SquarePen });
+    }
+    if (node.type === "database" && node.connectionId && node.database && !node.catalog && canClonePostgresDatabase(connectionStore.getConfig(node.connectionId), node.database)) {
+      items.push({ sidebarActionId: "contextMenu.clonePostgresDatabase", label: t("contextMenu.clonePostgresDatabase"), action: () => openDatabaseClone(node), icon: CopyPlus });
     }
     if (canRenameDatabase.value) {
       items.push({
@@ -10540,6 +10581,30 @@ defineExpose({
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
+  <Dialog
+    :open="!!databaseClone"
+    @update:open="
+      (open) => {
+        if (!open) databaseClone = null;
+      }
+    "
+  >
+    <DialogContent v-if="databaseClone" class="max-w-lg">
+      <DialogHeader>
+        <DialogTitle class="break-all">{{ t("contextMenu.clonePostgresDatabase") }} · {{ databaseClone.source }}</DialogTitle>
+        <DialogDescription class="break-words">{{ t("contextMenu.clonePostgresDatabaseHint", { database: databaseClone.maintenance }) }}</DialogDescription>
+      </DialogHeader>
+      <form class="min-w-0 space-y-4" @submit.prevent="openDatabaseCloneDraft">
+        <Input v-model="databaseClone.target" :aria-label="t('transfer.targetDatabase')" :placeholder="t('contextMenu.createDatabaseNamePlaceholder')" />
+        <pre v-if="cloneDatabaseSql" class="whitespace-pre-wrap break-all rounded-md bg-muted p-3 font-mono text-xs">{{ cloneDatabaseSql }}</pre>
+        <p v-else-if="databaseClone.target" role="alert" class="text-sm text-destructive">{{ t("contextMenu.clonePostgresDatabaseInvalid") }}</p>
+        <DialogFooter>
+          <Button type="button" variant="outline" @click="databaseClone = null">{{ t("common.cancel") }}</Button>
+          <Button type="submit" :disabled="!cloneDatabaseSql">{{ t("contextMenu.openInSqlEditor") }}</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
   <Dialog
     :open="!!aliasDialog"
     @update:open="

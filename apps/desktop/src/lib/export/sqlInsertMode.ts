@@ -14,7 +14,13 @@ export interface SqlExportColumnSelection {
   nameOccurrence: number;
 }
 
+interface SqlInsertTarget {
+  tableName: string;
+  schema?: string;
+}
+
 export interface SqlExportOptions extends ExportReadOptions {
+  insertTarget?: SqlInsertTarget;
   insertMode: SqlInsertMode;
   splitMaxMb?: number;
   selectedColumns?: SqlExportColumnSelection[];
@@ -22,6 +28,7 @@ export interface SqlExportOptions extends ExportReadOptions {
 }
 
 export interface SqlExportDialogOptions {
+  insertTarget?: SqlInsertTarget;
   allowSplit?: boolean;
   columns?: SqlExportColumnSelection[];
   showExecutionMode?: boolean;
@@ -58,6 +65,7 @@ export function showSqlInsertModeDialog(options: SqlExportDialogOptions = {}): P
       open: true,
       allowSplit: options.allowSplit === true,
       columns: options.columns,
+      insertTarget: options.insertTarget,
       showExecutionMode: options.showExecutionMode,
       defaultBatchSize: options.defaultBatchSize,
       tableCount: options.tableCount,

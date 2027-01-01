@@ -803,6 +803,15 @@ export default withEnglishFallback({
     captchaPlaceholder: "Saisissez le code",
     captchaRefresh: "Cliquez sur l'image pour actualiser",
   },
+  visualSelect: {
+    title: "Requête visuelle",
+    hint: "Cliquez sur les tables et vues ou faites-les glisser, puis sélectionnez les colonnes. Le SQL s’ouvre dans un nouvel onglet sans être exécuté.",
+    columns: "Sélectionnez au moins une colonne.",
+    alias: "Donnez des alias AS distincts aux colonnes de même nom.",
+    join: "Choisissez les colonnes des deux côtés de chaque jointure.",
+    filter: "Vérifiez les valeurs et les colonnes de filtre et de tri.",
+    limit: "Entrez un entier de 1 à 2147483647 ou laissez vide pour ne pas limiter.",
+  },
   toolbar: {
     fileEncoding: "Encodage du fichier",
     encodingAuto: "Auto",

@@ -947,6 +947,15 @@ export default withEnglishFallback({
     logoutDescription: "현재 세션을 종료하고 로그인 페이지로 돌아갑니다",
     logoutConfirm: "로그아웃하시겠습니까?",
   },
+  visualSelect: {
+    title: "시각적 쿼리 작성기",
+    hint: "테이블과 뷰를 클릭하거나 끌어온 뒤 열을 선택하세요. SQL은 실행되지 않고 새 탭에서 열립니다.",
+    columns: "열을 하나 이상 선택하세요.",
+    alias: "이름이 같은 열에는 서로 다른 AS 별칭을 지정하세요.",
+    join: "각 JOIN 양쪽의 열을 선택하세요.",
+    filter: "필터 값과 필터 및 정렬 열을 확인하세요.",
+    limit: "1에서 2147483647 사이의 정수를 입력하거나 제한하지 않으려면 비워 두세요.",
+  },
   toolbar: {
     independentWindow: "별도 창",
     fileEncoding: "파일 인코딩",

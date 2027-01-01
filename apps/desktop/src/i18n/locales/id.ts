@@ -645,6 +645,15 @@ export default withEnglishFallback({
     logoutDescription: "Akhiri sesi saat ini dan kembali ke halaman masuk",
     logoutConfirm: "Apakah Anda yakin ingin keluar?",
   },
+  visualSelect: {
+    title: "Penyusun kueri visual",
+    hint: "Klik atau seret tabel dan tampilan, lalu pilih kolom. SQL dibuka di tab baru tanpa dijalankan.",
+    columns: "Pilih minimal satu kolom.",
+    alias: "Gunakan alias AS yang berbeda untuk nama kolom yang sama.",
+    join: "Pilih kolom di kedua sisi setiap JOIN.",
+    filter: "Periksa nilai filter serta kolom filter dan pengurutan.",
+    limit: "Masukkan bilangan bulat dari 1 hingga 2147483647 atau kosongkan untuk tanpa batas.",
+  },
   toolbar: {
     fileEncoding: "Pengodean berkas",
     encodingAuto: "Otomatis",

@@ -1087,6 +1087,15 @@ export default withEnglishFallback({
     logoutDescription: "退出当前会话并返回登录页面",
     logoutConfirm: "确定要退出登录吗？",
   },
+  visualSelect: {
+    title: "可视化查询",
+    hint: "点选或拖入表和视图，勾选字段。生成的 SQL 仅在新查询页打开，不会自动执行。",
+    columns: "请至少选择一个字段。",
+    alias: "同名字段请设置不同的 AS 别名。",
+    join: "每个 JOIN 都需指定两侧字段。",
+    filter: "请检查筛选值及筛选、排序字段。",
+    limit: "行数上限须为 1 至 2147483647 的整数，留空可取消上限。",
+  },
   toolbar: {
     independentWindow: "独立窗口",
     fileEncoding: "文件编码",

@@ -707,6 +707,15 @@ export default withEnglishFallback({
     logoutDescription: "Zakończ bieżącą sesję i wróć do strony logowania",
     logoutConfirm: "Czy na pewno chcesz się wylogować?",
   },
+  visualSelect: {
+    title: "Wizualny kreator zapytań",
+    hint: "Kliknij lub przeciągnij tabele i widoki, a następnie wybierz kolumny. SQL otworzy się w nowej karcie bez uruchamiania.",
+    columns: "Wybierz co najmniej jedną kolumnę.",
+    alias: "Nadaj różne aliasy AS kolumnom o tej samej nazwie.",
+    join: "Wybierz kolumny po obu stronach każdego złączenia.",
+    filter: "Sprawdź wartości filtrów i kolumny filtrowania oraz sortowania.",
+    limit: "Wpisz liczbę całkowitą od 1 do 2147483647 lub zostaw puste pole, aby wyłączyć limit.",
+  },
   toolbar: {
     fileEncoding: "Kodowanie pliku",
     encodingAuto: "Automatycznie",

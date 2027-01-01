@@ -1153,6 +1153,15 @@ export default {
     logoutDescription: "End the current session and return to the login page",
     logoutConfirm: "Are you sure you want to log out?",
   },
+  visualSelect: {
+    title: "Visual query builder",
+    hint: "Click or drag in tables and views, then select columns. The SQL opens in a new tab without running.",
+    columns: "Select at least one column.",
+    alias: "Use distinct AS aliases for duplicate column names.",
+    join: "Select columns on both sides of every join.",
+    filter: "Check filter values and the columns used for filters and sorting.",
+    limit: "Enter an integer from 1 to 2147483647 or leave blank for no limit.",
+  },
   toolbar: {
     independentWindow: "Separate Window",
     fileEncoding: "File encoding",

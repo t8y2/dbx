@@ -497,6 +497,15 @@ export default withEnglishFallback({
     logoutDescription: "Cari sessiyanı sonlandırın və giriş səhifəsinə qayıdın",
     logoutConfirm: "Çıxış etmək istədiyinizdən əminsiniz?",
   },
+  visualSelect: {
+    title: "Vizual sorğu qurucusu",
+    hint: "Cədvəl və görünüşləri klikləyin və ya sürükləyin, sonra sütunları seçin. SQL icra edilmədən yeni vərəqdə açılır.",
+    columns: "Ən azı bir sütun seçin.",
+    alias: "Eyni adlı sütunlara fərqli AS adları verin.",
+    join: "Hər JOIN üçün hər iki tərəfdə sütun seçin.",
+    filter: "Filtr dəyərlərini, filtr və sıralama sütunlarını yoxlayın.",
+    limit: "1 ilə 2147483647 arasında tam ədəd daxil edin və ya limitsiz etmək üçün boş saxlayın.",
+  },
   toolbar: {
     fileEncoding: "Fayl kodlaşdırması",
     encodingAuto: "Avtomatik",

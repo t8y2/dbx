@@ -8,6 +8,7 @@ import {
   ChevronsRight,
   DatabaseZap,
   FilePlus2,
+  FileSpreadsheet,
   FolderOpen,
   Moon,
   Sun,
@@ -147,6 +148,8 @@ const orderedToolbarKeys = computed(() => ({
 watch(orderedToolbarKeys, resetToolbarMeasurement, { deep: true });
 const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
 const showToolbarUpdateEntry = computed(() => toolbarItems.value.checkUpdates);
+const ExcelSearchDialog = defineAsyncComponent(() => import("@/components/sql-file/ExcelSearchDialog.vue"));
+const showExcelSearch = ref(false);
 const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
 const useWindowsToolbarDrag = isDesktop && isWindows();
 const nativeToolbarDragRegion = useWindowsToolbarDrag ? undefined : "";
@@ -864,6 +867,16 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
       disabled: !props.hasSqlFileConnections,
     });
   }
+  if (isDesktop) {
+    items.push({
+      value: "excel-search",
+      label: t("toolbar.excelSearch"),
+      icon: FileSpreadsheet,
+      action: () => {
+        showExcelSearch.value = true;
+      },
+    });
+  }
   if (toolbarItems.value.schemaDiff) {
     items.push({
       value: "schema-diff",
@@ -1367,6 +1380,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
     >
 
     <WindowControls v-if="showControls" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
+    <ExcelSearchDialog v-if="showExcelSearch" @close="showExcelSearch = false" />
     <RecentClosedTabsDialog v-if="showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
   </div>
 </template>

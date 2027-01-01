@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   listDataTypes: vi.fn(),
   buildTableStructureChangeSql: vi.fn(),
   buildCreateTableSql: vi.fn(),
+  buildSingleColumnAlterSql: vi.fn(),
+  copyToClipboard: vi.fn(),
   buildMysqlAutoIncrementSql: vi.fn(),
   getMysqlTableAutoIncrement: vi.fn(),
   executeBatch: vi.fn(),
@@ -210,11 +212,16 @@ vi.mock("@/lib/metadata/objectDdlCache", () => ({
 }));
 vi.mock("@/lib/metadata/objectMetadataCache", () => ({ loadObjectMetadataFacet: mocks.loadObjectMetadataFacet, invalidateObjectMetadataCache: mocks.invalidateObjectMetadataCache }));
 vi.mock("@/lib/metadata/tableMetadataCache", () => ({ invalidateTableMetadataCache: mocks.invalidateTableMetadataCache }));
+vi.mock("@/lib/common/clipboard", async (original) => ({
+  ...(await original<typeof import("@/lib/common/clipboard")>()),
+  copyToClipboard: mocks.copyToClipboard,
+}));
 vi.mock("@/lib/backend/api", () => ({
   executeQuery: mocks.executeQuery,
   listDataTypes: mocks.listDataTypes,
   buildTableStructureChangeSql: mocks.buildTableStructureChangeSql,
   buildCreateTableSql: mocks.buildCreateTableSql,
+  buildSingleColumnAlterSql: mocks.buildSingleColumnAlterSql,
   buildMysqlAutoIncrementSql: mocks.buildMysqlAutoIncrementSql,
   getMysqlTableAutoIncrement: mocks.getMysqlTableAutoIncrement,
   executeBatch: mocks.executeBatch,
@@ -470,6 +477,49 @@ describe("TableStructureEditor SQL Server identity metadata and reseed", () => {
     const key = mocks.buildCreateTableSql.mock.lastCall![0].columns[0];
     expect(key).toMatchObject({ name: "id", isPrimaryKey: true, extra: { identity: { seed: 100, increment: 5 } } });
     expect(key).not.toHaveProperty("invalidIdentity");
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+  });
+
+  it.each(["seed", "increment"])("blocks column DDL from the menu and keyboard while %s is invalid and restores the cleared default", async (part) => {
+    const root = await mountSqlServerEditor([], true, "bigint");
+    const row = root.querySelector<HTMLElement>('[data-column-row-index="0"]')!;
+    row.click();
+    row.querySelector<HTMLInputElement>("[data-sqlserver-identity-checkbox]")!.click();
+    await nextTick();
+    const input = row.querySelector<HTMLInputElement>(`[data-sqlserver-identity-${part}]`)!;
+    async function type(value: string) {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+    }
+    async function copyButton() {
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+      await nextTick();
+      return Array.from(document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.trim() === "grid.copyDdl")!;
+    }
+    const shortcut = () => row.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, key: "c" }));
+    mocks.buildSingleColumnAlterSql.mockImplementation(async ({ column }) => {
+      const { seed = 1, increment = 1 } = column.extra.identity;
+      return { statements: [`ALTER TABLE orders_new ADD id BIGINT IDENTITY(${seed}, ${increment})`], warnings: [] };
+    });
+    await type("37");
+    await type("9007199254740993");
+    expect((await copyButton()).disabled).toBe(true);
+    expect(shortcut()).toBe(true);
+    await nextTick();
+    expect(mocks.buildSingleColumnAlterSql).not.toHaveBeenCalled();
+    expect(mocks.copyToClipboard).not.toHaveBeenCalled();
+
+    await type("");
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    expect(input.value).toBe("1");
+    (await copyButton()).click();
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard.mock.lastCall![0]).toContain("IDENTITY(1, 1)");
+    await type("27");
+    expect(shortcut()).toBe(false);
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(2));
+    expect(mocks.copyToClipboard.mock.lastCall![0]).toContain(part === "seed" ? "IDENTITY(27, 1)" : "IDENTITY(1, 27)");
     expect(mocks.executeBatch).not.toHaveBeenCalled();
   });
 });

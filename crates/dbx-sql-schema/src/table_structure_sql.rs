@@ -115,9 +115,18 @@ pub fn build_table_structure_change_sql_plan(
         return TableStructureSqlResult { statements: Vec::new(), warnings: plan_errors }.into();
     }
     let mut warnings = validate_draft(&options);
-    let mut statements = build_column_sql(&options, &mut warnings);
-    statements.extend(build_index_sql(&options, &mut warnings));
-    statements.extend(build_foreign_key_sql(&options, &mut warnings));
+    // A column cannot be altered or dropped while a foreign key or an index uses it, and dropping a column can
+    // take its index along: what is removed goes before the column changes, what is created after them.
+    let column_sql = build_column_sql(&options, &mut warnings);
+    let mut index_removals = Vec::new();
+    let index_sql = build_index_sql(&options, &mut index_removals, &mut warnings);
+    let mut foreign_key_removals = Vec::new();
+    let foreign_key_sql = build_foreign_key_sql(&options, &mut foreign_key_removals, &mut warnings);
+    let mut statements = foreign_key_removals;
+    statements.extend(index_removals);
+    statements.extend(column_sql);
+    statements.extend(index_sql);
+    statements.extend(foreign_key_sql);
     let mut trigger_operations = Vec::new();
     let oracle_trigger_contract = options.triggers.iter().any(|trigger| trigger.oracle_exact.is_some()).then_some(1);
     let trigger_sql = if oracle_trigger_contract.is_some() {

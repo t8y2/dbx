@@ -4,7 +4,13 @@ use super::types::{EditableStructureIndex, IndexInfo, TableStructureSqlOptions};
 use super::util::{clean, qualified_table_with, quote_ident, quote_ident_with, quote_new_ident_with, quote_string};
 use crate::models::connection::DatabaseType;
 
-pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut Vec<String>) -> Vec<String> {
+/// `removals` receives the drops that have to run before the column changes. An index that is replaced keeps its
+/// drop next to its successor, except on SQL Server, whose plan runs in one transaction.
+pub(super) fn build_index_sql(
+    options: &TableStructureSqlOptions,
+    removals: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Vec<String> {
     let (capabilities, dialect) = if options.is_gaussdb_m_mode {
         let caps = super::dialect::gaussdb_m_capabilities();
         (caps, StructureDialect::GaussdbM)
@@ -43,15 +49,17 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                 ));
                 continue;
             }
+            let target =
+                if keys_an_auto_increment_column(options, original) { &mut statements } else { &mut *removals };
             if is_dameng_constraint_backed(options.database_type, original) {
-                statements.push(build_dameng_drop_constraint_sql(dialect, &table, &original.name));
+                target.push(build_dameng_drop_constraint_sql(dialect, &table, &original.name));
                 continue;
             }
             if is_oceanbase_unique_constraint_index(options.database_type, original) {
                 warnings.push(format!("OceanBase Oracle unique index \"{}\" is paired with a UNIQUE constraint and must be changed through the constraint editor.", original.name));
                 continue;
             }
-            statements.push(build_drop_index_sql(
+            target.push(build_drop_index_sql(
                 options.database_type,
                 dialect,
                 &table,
@@ -130,7 +138,8 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                     continue;
                 }
                 if !or_replace && !index.oracle_original_missing {
-                    statements.push(build_drop_index_sql(
+                    let target = if dialect == StructureDialect::SqlServer { &mut *removals } else { &mut statements };
+                    target.push(build_drop_index_sql(
                         options.database_type,
                         dialect,
                         &table,
@@ -191,6 +200,18 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
     }
 
     statements
+}
+
+/// MySQL refuses to drop the only key of an `AUTO_INCREMENT` column (error 1075), so such a drop has to follow the
+/// change that takes the attribute off the column.
+fn keys_an_auto_increment_column(options: &TableStructureSqlOptions, index: &IndexInfo) -> bool {
+    capabilities_for(options.database_type, options.driver_profile.as_deref()).dialect == StructureDialect::Mysql
+        && options.columns.iter().filter(|column| !column.marked_for_drop).any(|column| {
+            column.original.as_ref().is_some_and(|original| {
+                original.extra.as_deref().is_some_and(|extra| extra.to_ascii_lowercase().contains("auto_increment"))
+                    && index.columns.iter().any(|name| name.eq_ignore_ascii_case(&original.name))
+            })
+        })
 }
 
 /// Dameng builds the index behind a PRIMARY KEY / UNIQUE constraint as a "virtual" index

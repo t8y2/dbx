@@ -720,7 +720,7 @@ function tableInfoColumnType(dataType: string): string {
   }
   // PostgreSQL metadata reports format_type() spellings; show pg_type.typname
   // (udt_name) so the column list agrees with query-result types (#15861).
-  return displayColumnDataType(effectiveDatabaseType.value, dataType);
+  return displayColumnDataType(tableStructureDatabaseType.value, dataType);
 }
 const tableStructureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(props.connection) ?? props.connection.db_type);
 const sourceEditableText = ref("");
@@ -1975,8 +1975,9 @@ function copyTableInfoColumnDetails() {
   const ordered = sortedTableColumns.value.filter((column) => selectedTableInfoColumns.value.includes(column.name));
   if (ordered.length === 0) return;
   const databaseType = tableStructureDatabaseType.value;
+  const positionByColumn = new Map(sortedTableColumns.value.map((column, index) => [column, index + 1] as const));
   const rows = ordered.map((column) => ({
-    index: sortedTableColumns.value.findIndex((item) => item.name === column.name) + 1,
+    index: positionByColumn.get(column) ?? 0,
     name: column.name,
     type: tableInfoColumnType(column.data_type),
     nullable: column.is_nullable,
@@ -2004,7 +2005,7 @@ function copyTableInfoColumnDetails() {
 }
 
 function tableInfoColumnContextMenuItems(): ContextMenuItem[] {
-  return [{ label: t("contextMenu.copyAdvancedInfo"), icon: Copy, shortcut: "Mod+Shift+C", action: copyTableInfoColumnDetails }];
+  return [{ label: t("contextMenu.copyAdvancedInfo"), icon: Copy, shortcut: formatShortcut("Mod+Shift+C"), action: copyTableInfoColumnDetails }];
 }
 
 function onTableInfoColumnsCopy(event: ClipboardEvent) {

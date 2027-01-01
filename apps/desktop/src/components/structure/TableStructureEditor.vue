@@ -119,7 +119,7 @@ import { useHistoryStore } from "@/stores/historyStore";
 import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
 import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { handleTextInputCaseShortcut } from "@/lib/editor/textInputCaseShortcut";
-import { selectLineEndsDefaultShortcut, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
+import { formatShortcut, selectLineEndsDefaultShortcut, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
 import { selectLineEnds } from "@/lib/editor/selectLineEnds";
 import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
 import { useSettingsStore, type StructureEditorDensity } from "@/stores/settingsStore";
@@ -6762,7 +6762,7 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
     {
       label: t("contextMenu.copyAdvancedInfo"),
       icon: ClipboardList,
-      shortcut: "Mod+Shift+C",
+      shortcut: formatShortcut("Mod+Shift+C"),
       disabled: targets.length === 0,
       action: () => void copyColumnAdvancedInfo(targets),
     },

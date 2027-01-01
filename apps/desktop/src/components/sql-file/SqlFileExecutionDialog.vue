@@ -85,13 +85,14 @@ import SqlFileProgressIndicator from "./SqlFileProgressIndicator.vue";
 import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
 import { readSqlFileCloseOnSuccess, writeSqlFileCloseOnSuccess } from "@/lib/sql/sqlFileExecutionOptions";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Check, FileCode, FolderOpen, Loader2, Play, X } from "@lucide/vue";
+import { Check, FileCode, FolderOpen, Loader2, Maximize2, Minimize2, Play, X } from "@lucide/vue";
 
 const { t } = useI18n();
 const { toast } = useToast();
 const { highlight } = useSqlHighlighter();
 const { addSqlFileTask, updateSqlFileTask } = useExportTracker();
 const open = defineModel<boolean>("open", { default: false });
+const isMaximized = ref(false);
 
 const props = defineProps<{
   prefillConnectionId?: string;
@@ -2148,6 +2149,7 @@ watch(
   open,
   (value) => {
     if (!value) {
+      isMaximized.value = false;
       ++previewGeneration;
       if (!running.value) void releaseManagedPreviews();
       if (manualTransaction.value && running.value) void cancelExecution();
@@ -2173,13 +2175,18 @@ watch(
 
 <template>
   <Dialog :open="open" @update:open="handleOpenChange">
-    <DialogScrollContent class="dbx-sql-file-dialog my-0 flex max-w-none resize flex-col overflow-x-hidden overflow-y-auto" :trap-focus="false" @interact-outside.prevent>
-      <DialogHeader class="shrink-0">
+    <DialogScrollContent :class="['dbx-sql-file-dialog my-0 flex max-w-none flex-col overflow-x-hidden overflow-y-auto', isMaximized ? 'dbx-dialog-maximized' : 'resize']" :trap-focus="false" @interact-outside.prevent>
+      <DialogHeader class="shrink-0 pr-16">
         <DialogTitle class="flex items-center gap-2">
           <FileCode class="w-4 h-4" />
           {{ t("sqlFile.title") }}
         </DialogTitle>
       </DialogHeader>
+      <Button type="button" variant="ghost" size="icon-sm" class="absolute top-2 right-10" :title="isMaximized ? t('diff.restore') : t('diff.maximize')" @click="isMaximized = !isMaximized">
+        <Maximize2 v-if="!isMaximized" class="size-4" />
+        <Minimize2 v-else class="size-4" />
+        <span class="sr-only">{{ isMaximized ? t("diff.restore") : t("diff.maximize") }}</span>
+      </Button>
 
       <!-- Keep terminal actions reachable while long previews and errors scroll inside the viewport. -->
       <div ref="scrollBodyRef" data-testid="sql-file-scroll-body" class="grid min-h-0 min-w-0 flex-1 gap-4 overflow-y-auto py-3" @scroll="handleScrollBodyScroll">
@@ -2715,5 +2722,11 @@ watch(
   min-height: min(320px, calc(var(--dbx-viewport-height) - 2rem));
   max-width: calc(100vw - 2rem);
   max-height: calc(var(--dbx-viewport-height) - 2rem);
+}
+
+/* 最大化时临时覆盖浏览器拖动写入的内联尺寸，还原时保留用户的宽高。 */
+[data-slot="dialog-content"].dbx-sql-file-dialog.dbx-dialog-maximized {
+  width: calc(100vw - 2rem) !important;
+  height: calc(var(--dbx-viewport-height) - 2rem) !important;
 }
 </style>

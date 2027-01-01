@@ -148,6 +148,7 @@ func (w *workspace) restore(stateDir string, given []connection) error {
 	}
 	w.connections = mergeConnections(saved, given)
 	w.report(w.loadGroups())
+	w.report(w.loadDatabaseGroups())
 	w.loadPreferences()
 	mode, err := w.core.themeMode()
 	w.report(err)

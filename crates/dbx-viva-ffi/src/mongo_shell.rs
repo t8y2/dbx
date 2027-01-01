@@ -16,6 +16,7 @@ use dbx_core::query::connection_readonly_name;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::mongo_documents::Source;
 use crate::mongo_script;
 use crate::query::{QueryRequest, QueryRun, ResultSort, StatementRun};
 use crate::safety::Questions;
@@ -353,6 +354,29 @@ struct Grid {
     columns: Vec<String>,
     types: Vec<String>,
     rows: Vec<Value>,
+}
+
+/// Part of the documents that the find() of a text finds.
+pub(crate) async fn read_found(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    text: &str,
+    offset: usize,
+    size: usize,
+) -> Result<Source, String> {
+    let (database, command) = match mongo_shell::parse(text)? {
+        MongoCommand::InDatabase { database, command } => (database, *command),
+        command => (database.to_string(), command),
+    };
+    let MongoCommand::Find { skip, limit, .. } = &command else {
+        return Err("Only the documents of a find() are read again".into());
+    };
+    let page = find_page(text, *skip, *limit, offset, size)?;
+    match answer(state, id, &database, &command, Some(&page), size).await? {
+        Answer::Documents { documents, typed, .. } => Ok(Source::new(documents, typed)),
+        _ => Ok(Source::new(Vec::new(), None)),
+    }
 }
 
 impl Session {

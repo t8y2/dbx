@@ -42,6 +42,7 @@ type sidebar struct {
 	rowState    connectionRows
 	groups      connectionGroups
 	picks       pickedConnections
+	arrangement treeArrangement
 }
 
 type connectionOrder uint8
@@ -78,6 +79,7 @@ func (f *flash) shows(canvas *gfx.Canvas, node *treeNode) bool {
 func (s *sidebar) init(w *workspace) {
 	s.workspace = w
 	s.contents = newSidebarTree(w.core.callTree, w.background.run, func() { s.stale = true }, w.noteOpenConnections)
+	s.contents.below = s.below
 	s.folded, s.stale = map[*treeNode]bool{}, true
 	s.tree.Node = func(i int) ui.TreeNode {
 		row := s.rows[i]
@@ -112,6 +114,7 @@ func (s *sidebar) declare(w *workspace) {
 	s.danger.declare(s)
 	s.declareNewGroupQuestion()
 	s.declareGroupDeletion()
+	s.declareDatabaseGroupForm()
 }
 
 // declareBar is the bar at the top.
@@ -412,7 +415,12 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	if area.Shortcut(0, "f2") && n.kind == connectionGroupNode {
 		s.renameGroup(n)
 	}
-	if area.Shortcut(0, "delete") {
+	if area.Shortcut(0, "f2") && n.kind == databaseGroupNode {
+		s.renameDatabaseGroup(n)
+	}
+	if area.Shortcut(0, "delete") && n.kind == databaseGroupNode {
+		s.arrangement.deleting = n
+	} else if area.Shortcut(0, "delete") {
 		if n.kind == connectionGroupNode {
 			s.askDeleteGroup(n)
 		} else if n.kind == connectionNode {
@@ -441,6 +449,10 @@ func (s *sidebar) toggle(row treeRow) {
 		s.toggleGroup(row.node)
 		return
 	}
+	if row.node.kind == databaseGroupNode {
+		s.toggleDatabaseGroup(row.node)
+		return
+	}
 	s.contents.toggle(row.node)
 }
 
@@ -448,7 +460,7 @@ func (s *sidebar) toggle(row treeRow) {
 // groups, which open and close with each.
 func (s *sidebar) activate(row treeRow, again bool) {
 	n := row.node
-	group := n.countsChildren() || n.kind == connectionGroupNode || n.kind == extensionsNode || n.kind == eventTriggersNode
+	group := n.countsChildren() || n.kind == connectionGroupNode || n.kind == databaseGroupNode || n.kind == extensionsNode || n.kind == eventTriggersNode
 	if again && n.kind == connectionNode {
 		s.workspace.openDatabases(n.at.ConnectionID)
 		return

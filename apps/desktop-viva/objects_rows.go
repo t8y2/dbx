@@ -40,16 +40,19 @@ const (
 var objectKindNames = map[objectKind]string{
 	tableKind: "Table", viewKind: "View", materializedViewKind: "Materialized View", procedureKind: "Procedure",
 	functionKind: "Function", triggerKind: "Trigger", eventKind: "Events", sequenceKind: "Sequence",
-	packageKind: "Package", packageBodyKind: "Package Body", typeObjectKind: "Type",
+	packageKind: "Package", packageBodyKind: "Package Body", typeObjectKind: "Type", collectionKind: "Collection",
 }
 
 // browserKinds are the kinds the browser can be narrowed to, in the order it offers them.
 var browserKinds = []objectKind{
-	tableKind, viewKind, materializedViewKind, procedureKind, functionKind, triggerKind, eventKind, sequenceKind, packageKind,
+	tableKind, collectionKind, viewKind, materializedViewKind, procedureKind, functionKind, triggerKind, eventKind, sequenceKind, packageKind,
 	typeObjectKind,
 }
 
 func (r *objectRow) is(kind objectKind) bool {
+	if r.isMongoView() {
+		return kind == "" || kind == viewKind
+	}
 	return kind == "" || r.Kind == kind || kind == packageKind && r.Kind == packageBodyKind || kind == typeObjectKind && r.Kind == "TYPE_BODY"
 }
 
@@ -107,7 +110,7 @@ func addStatistics(rows []*objectRow, statistics []objectStatistics, schema stri
 		folded[strings.ToLower(key)] = s
 	}
 	for _, row := range rows {
-		if row.Kind != tableKind {
+		if row.Kind != tableKind && row.Kind != collectionKind {
 			continue
 		}
 		key := row.Schema + "\x00" + row.Name
@@ -213,6 +216,9 @@ func (v *objectView) compare(a, b *objectRow) int {
 	switch v.sort {
 	case objectTypeColumn:
 		order = strings.Compare(string(a.Kind), string(b.Kind))
+		if a.Kind == collectionKind {
+			order = strings.Compare(a.TableType, b.TableType)
+		}
 	case rowsColumn:
 		order = number(a.rows, b.rows)
 	case sizeColumn:
@@ -276,6 +282,12 @@ func (r *objectRow) text(column objectColumn) string {
 	case objectNameColumn:
 		return r.label
 	case objectTypeColumn:
+		switch {
+		case r.isMongoView():
+			return tr(objectKindNames[viewKind])
+		case r.Kind == collectionKind && r.TableType == "TIMESERIES":
+			return tr("Time Series")
+		}
 		return tr(objectKindNames[r.Kind])
 	case rowsColumn:
 		return formatCount(r.rows)

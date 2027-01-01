@@ -24,6 +24,12 @@ pub(crate) struct Layout {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct ScopedLayout {
+    scope: String,
+    layout: Value,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct Pins {
     ids: Vec<String>,
     pinned: bool,
@@ -46,6 +52,15 @@ impl Session {
 
     pub(crate) fn save_groups(&self, request: Layout) -> Result<(), String> {
         self.run(move |state| async move { state.storage.save_sidebar_layout(&request.layout).await })
+    }
+
+    /// The groups of what is in the connections, by the scope the web client gives each.
+    pub(crate) fn database_groups(&self) -> Result<Value, String> {
+        self.run(|state| async move { state.storage.load_table_vgroups().await })
+    }
+
+    pub(crate) fn save_database_groups(&self, request: ScopedLayout) -> Result<(), String> {
+        self.run(move |state| async move { state.storage.save_table_vgroups(&request.scope, &request.layout).await })
     }
 
     /// Pin nodes after those that are pinned, or unpin them.

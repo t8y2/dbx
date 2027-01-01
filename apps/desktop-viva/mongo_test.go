@@ -93,3 +93,25 @@ func TestMongoChangesInTheShell(t *testing.T) {
 		}
 	}
 }
+
+func TestMongoCollectionsInTheObjectBrowser(t *testing.T) {
+	object := func(name, kind string) browserObject {
+		return browserObject{treeObject: treeObject{Name: name, Kind: collectionKind, TableType: kind}}
+	}
+	rows := objectRows([]browserObject{object("metrics", "TIMESERIES"), object("orders", "TABLE"), object("paid", "VIEW")}, "shop")
+	documents, bytes := int64(3), int64(4096)
+	addStatistics(rows, []objectStatistics{{Name: "orders", Rows: &documents, Bytes: &bytes}}, "shop")
+	for i, want := range []struct {
+		kind        string
+		collection  bool
+		rows, bytes string
+	}{{"Time Series", true, "", ""}, {"Collection", true, "3", "4.00 KB"}, {"View", false, "", ""}} {
+		row := rows[i]
+		if row.text(objectTypeColumn) != want.kind || row.is(collectionKind) != want.collection || row.is(viewKind) == want.collection || !row.is("") {
+			t.Errorf("%s is a %s", row.Name, row.text(objectTypeColumn))
+		}
+		if row.text(rowsColumn) != want.rows || row.text(sizeColumn) != want.bytes {
+			t.Errorf("%s has %s documents of %s", row.Name, row.text(rowsColumn), row.text(sizeColumn))
+		}
+	}
+}

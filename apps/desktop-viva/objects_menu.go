@@ -58,6 +58,12 @@ func (p *objectsPage) declareMenu(element ui.Box, row *objectRow) {
 		copyName := func(menu *ui.MenuItems) {
 			item(menu, "Copy Name", lucide.Copy, func() { p.workspace.copyText(row.label) })
 		}
+		if row.Kind == collectionKind {
+			item(menu, "View Data", lucide.TableProperties, func() { p.openData(row) })
+			menu.Separator()
+			copyName(menu)
+			return
+		}
 		show := func() { p.selected = row.id; p.panel.show(row) }
 		if !row.Kind.opensData() {
 			if row.Kind == procedureKind && callsRoutines(p.workspace.databaseType(p.at)) {

@@ -78,7 +78,7 @@ pub(crate) struct TreeObject {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ObjectPage {
-    objects: Vec<TreeObject>,
+    pub(crate) objects: Vec<TreeObject>,
     /// Where the next page starts, when there is one.
     next_offset: Option<usize>,
 }

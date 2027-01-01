@@ -164,6 +164,9 @@ func (s *sidebar) declareManagement(menu *ui.MenuItems, n *treeNode) {
 	if menu.Item(tr(name)).Icon(lucide.FolderPlus).Clicked() {
 		ui.After(func() { s.groups.moving = &newGroupQuestion{connections: ids} })
 	}
+	if len(ids) == 1 && n.loaded && slices.ContainsFunc(n.children, func(child *treeNode) bool { return child.kind == databaseNode }) {
+		s.groupsItems(menu, n.at.ConnectionID)
+	}
 	if menu.Item(ofSeveral("Duplicate Connection", "Duplicate Selected %d Connections", len(ids))).Icon(lucide.CopyPlus).Clicked() {
 		ui.After(func() { s.duplicate(ids) })
 	}

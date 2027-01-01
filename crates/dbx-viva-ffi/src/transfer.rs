@@ -2,6 +2,7 @@
 
 use dbx_core::connection::AppState;
 use dbx_core::models::connection::DatabaseType;
+use dbx_core::mongo_ops::mongo_list_collections_core;
 use dbx_core::query::connection_readonly_name;
 use dbx_core::schema::{list_objects_core, list_tables_core};
 use dbx_core::transfer::{
@@ -96,6 +97,12 @@ impl Session {
     pub(crate) fn transfer_objects(&self, target: Target) -> Result<Vec<TransferObjects>, String> {
         self.run(move |state| async move {
             let (id, database) = (&target.connection_id, &target.database);
+            if get_db_type(&state, id).await? == DatabaseType::MongoDb {
+                let collections = mongo_list_collections_core(&state, id, database).await?;
+                let names =
+                    collections.into_iter().filter(|c| c.kind.as_deref() != Some("bucket")).map(|c| c.name).collect();
+                return Ok(vec![TransferObjects { kind: TransferObjectKind::Table, names }]);
+            }
             let schema = target.schema.unwrap_or_default();
             let tables = list_tables_core(&state, id, database, &schema, None, None, None, None, None).await?;
             let tables = tables.into_iter().filter(|table| matches!(table.table_type.as_str(), "TABLE" | "BASE TABLE"));

@@ -92,7 +92,7 @@ func (c *columnChoice) move(headings []browserHeading, column, beside objectColu
 
 func (p *objectsPage) allHeadings() []browserHeading {
 	headings := []browserHeading{{objectNameColumn, "Name", ""}, {objectTypeColumn, "Type", ""}}
-	statistics := p.view.kind == "" || p.view.kind == tableKind
+	statistics := p.view.kind == "" || p.view.kind == tableKind || p.view.kind == collectionKind
 	const estimated = "Estimated from database statistics; no COUNT(*) is executed."
 	if statistics {
 		headings = append(headings, browserHeading{rowsColumn, "Rows", estimated})

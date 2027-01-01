@@ -1,5 +1,6 @@
 // What the web client makes of the commands of the MongoDB shell, for mongo_shell.rs. The
 // rules are those of queryStore.ts and useQueryEditorCompletion.ts. See build-mongo.mjs.
+import { MONGO_DOCUMENT_GRID_NULL, mongoDocumentGridEditorText, mongoDocumentGridValue } from "@/lib/mongo/mongoDocumentValues";
 import { formatMongoShellText } from "@/lib/mongo/mongoFormatter";
 import { buildMongoSyntaxDiagnostics } from "@/lib/mongo/mongoSyntaxDiagnostics";
 import {
@@ -88,6 +89,24 @@ export function result({ documents, typed, field }: { documents: unknown[]; type
     return document && typeof document === "object" && !Array.isArray(document) ? (document as Record<string, unknown>)[columns[column]!] : document;
   };
   return { columns, types: column_types ?? [], rows: rows.map((cells, row) => cells.map((value, column) => shownCell(value, raw(row, column)))) };
+}
+
+/**
+ * The rows of documents in a file. JSON keeps the types of the values, other files have texts:
+ * for what the grid shows those of its cells, for documents that are read for the file those
+ * of a result, where a field that a document lacks is null. The web client does the same.
+ */
+export function exported({ documents, typed, columns, json, shown }: { documents: Record<string, unknown>[]; typed: Record<string, unknown>[] | null; columns: string[]; json: boolean; shown: boolean }) {
+  if (json && typed) return typed.map((document) => columns.map((column) => (Object.hasOwn(document, column) ? document[column] : null)));
+  if (shown) return documents.map((document) => columns.map((column) => (Object.hasOwn(document, column) ? gridText(document[column]) : "")));
+  const found = mongoDocumentsToQueryResult(documents, 0, documents.length, typed ?? undefined, true, { documentGridValues: false });
+  const places = columns.map((column) => found.columns.indexOf(column));
+  return found.rows.map((row) => places.map((place) => row[place] ?? null));
+}
+
+function gridText(value: unknown) {
+  const cell = mongoDocumentGridValue(value);
+  return cell === MONGO_DOCUMENT_GRID_NULL ? null : (mongoDocumentGridEditorText(cell) ?? cell);
 }
 
 interface Place {

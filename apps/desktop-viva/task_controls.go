@@ -160,6 +160,9 @@ var notSQL = []string{
 	"chromadb", "etcd", "zookeeper", "consul", "mq", "nacos", "plugin", "salesforce", "neo4j", "nebula",
 }
 
+// transfers reports whether the data of a connection can go to another.
+func (c *connection) transfers() bool { return c.hasTables() || c.DatabaseType == "mongodb" }
+
 // notQueried are the types of connections that nothing can be asked in an editor.
 var notQueried = []string{"nacos", "consul", "hbase", "etcd", "zookeeper", "plugin", "mq", "mqtt", "meilisearch", "salesforce"}
 

@@ -507,7 +507,7 @@ var Palette = gfx.Icon{
 // pin-body is a compiled vector icon.
 var PinBody = gfx.Icon{
 	ViewBox: 24.0,
-	Stroke:  2.0,
+	Stroke:  0.0,
 	Cap:     gfx.CapRound,
 	Join:    gfx.JoinRound,
 	Commands: []gfx.PathCommand{

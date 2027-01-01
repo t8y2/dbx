@@ -55,14 +55,16 @@ var exportFormats = []exportFormat{
 // again for all of them.
 type exportRequest struct {
 	target
-	Path        string    `json:"path"`
-	Format      string    `json:"format"`
-	SQL         string    `json:"sql"`
-	Rows        [][]value `json:"rows"`
-	Columns     []string  `json:"columns"`
-	ColumnTypes []string  `json:"columnTypes"`
-	Table       string    `json:"table"`
-	Sheet       string    `json:"sheet"`
+	Path        string       `json:"path"`
+	Format      string       `json:"format"`
+	SQL         string       `json:"sql"`
+	Rows        [][]value    `json:"rows"`
+	Documents   *exportFound `json:"documents,omitempty"`
+	Shown       *exportShown `json:"shown,omitempty"`
+	Columns     []string     `json:"columns"`
+	ColumnTypes []string     `json:"columnTypes"`
+	Table       string       `json:"table"`
+	Sheet       string       `json:"sheet"`
 
 	Headers      []*string `json:"headers"`
 	HeaderRows   bool      `json:"headerRows"`
@@ -75,6 +77,18 @@ type exportRequest struct {
 	Selected     []insertColumn `json:"selectedColumns"`
 
 	into *insertTarget // that the user gave, in place of the table of the result
+}
+
+// exportFound is what finds documents of MongoDB: the conditions of a collection, or a
+// find() of the shell.
+type exportFound struct {
+	Collection *exportConditions `json:"collection,omitempty"`
+	Command    string            `json:"command,omitempty"`
+}
+
+type exportConditions struct {
+	Name string `json:"name"`
+	mongoQuery
 }
 
 // insertColumn is a column of a result that INSERT statements are to have.
@@ -113,7 +127,7 @@ func (view *resultGrid) scopes() []exportScope {
 		scopes = append(scopes, selectedCells)
 	}
 	scopes = append(scopes, currentPage)
-	if r := view.pane.current(); (r.Writes || r.Cells != nil || view.pane.tab.documents != nil) && !r.whole() {
+	if r := view.pane.current(); (r.Writes || r.Cells != nil && r.CountSQL == "") && !r.whole() {
 		return scopes // the rows that are not here are out of reach
 	}
 	return append(scopes, allResults)
@@ -144,22 +158,14 @@ func (r *statementResult) exportColumns(scope exportScope) []int {
 	return columns
 }
 
-// exportRows are the values of a scope that are in memory. A selection and the page are
-// what the grid shows, with its changes; all results are what the database returned.
-func (r *statementResult) exportRows(scope exportScope, columns []int) [][]value {
-	set := &r.grid.set
-	rows := [][]value{}
+// exportPlaces are the rows of a scope by their place in the result. The changes of a grid
+// are in a selection and in the page; all results are what the database returned.
+func (r *statementResult) exportPlaces(scope exportScope) []int {
+	set, selection := &r.grid.set, &r.grid.grid.Selection
 	if scope == allResults {
-		for _, row := range r.result.Rows {
-			values := make([]value, len(columns))
-			for i, column := range columns {
-				values[i] = row[column]
-			}
-			rows = append(rows, values)
-		}
-		return rows
+		return numbersTo(len(r.result.Rows))
 	}
-	selection := &r.grid.grid.Selection
+	var places []int
 	for row := range set.rows() {
 		if added := set.added(row); added != nil && !added.touched {
 			continue
@@ -174,13 +180,51 @@ func (r *statementResult) exportRows(scope exportScope, columns []int) [][]value
 				continue
 			}
 		}
+		places = append(places, set.place(row))
+	}
+	return places
+}
+
+// exportRows are the values of a scope that are in memory.
+func (r *statementResult) exportRows(scope exportScope, columns []int) [][]value {
+	rows := [][]value{}
+	for _, place := range r.exportPlaces(scope) {
 		values := make([]value, len(columns))
 		for i, column := range columns {
-			values[i] = set.valueAt(datagrid.Cell{Row: set.place(row), Column: column})
+			if scope == allResults {
+				values[i] = r.result.Rows[place][column]
+			} else {
+				values[i] = r.grid.set.valueAt(datagrid.Cell{Row: place, Column: column})
+			}
 		}
 		rows = append(rows, values)
 	}
 	return rows
+}
+
+// exportShown is the documents that rows of an export were made of, whose values have
+// types the grid does not keep. The document of a row the user added is nil.
+type exportShown struct {
+	mongoSource
+	Places []*int   `json:"places"`
+	Edited [][2]int `json:"edited"`
+}
+
+func (r *statementResult) exportShown(source *mongoSource, scope exportScope, columns []int) *exportShown {
+	shown := &exportShown{mongoSource: *source, Places: []*int{}, Edited: [][2]int{}}
+	for row, place := range r.exportPlaces(scope) {
+		if place >= len(r.result.Rows) {
+			shown.Places = append(shown.Places, nil)
+			continue
+		}
+		shown.Places = append(shown.Places, &place)
+		for i, column := range columns {
+			if _, edited := r.grid.set.drafts.cells[datagrid.Cell{Row: place, Column: column}]; edited && scope != allResults {
+				shown.Edited = append(shown.Edited, [2]int{row, i})
+			}
+		}
+	}
+	return shown
 }
 
 // exportJob is an export the user has chosen.
@@ -192,6 +236,8 @@ type exportJob struct {
 	columns []int
 	// again runs the statement for the rows that were not read.
 	again bool
+	found *exportFound // of MongoDB
+	shown *mongoSource // the documents in memory
 }
 
 func (p *resultPane) newExport(format exportFormat, scope exportScope) exportJob {
@@ -203,10 +249,22 @@ func (p *resultPane) newExport(format exportFormat, scope exportScope) exportJob
 	if documents := p.tab.documents; documents != nil {
 		label = documents.object.Name
 	}
-	return exportJob{
+	job := exportJob{
 		result: r, format: format, scope: scope, label: label, columns: r.exportColumns(scope),
 		again: scope == allResults && !r.whole() && !r.Writes,
 	}
+	switch documents := p.tab.documents; {
+	case !job.again && documents != nil:
+		job.shown = &documents.shown.Source
+	case !job.again && r.Documents != nil:
+		job.shown = &r.Documents.mongoSource
+	case !job.again:
+	case documents != nil:
+		job.found = &exportFound{Collection: &exportConditions{documents.object.Name, documents.query}}
+	case r.Cells != nil:
+		job.found = &exportFound{Command: r.ExecutedSQL}
+	}
+	return job
 }
 
 // export begins an export: with the options of the format, when it has some.
@@ -235,7 +293,7 @@ func (p *resultPane) choose(job exportJob) {
 func (job exportJob) request(path string, request exportRequest) exportRequest {
 	r := job.result
 	request.target, request.Path, request.Format, request.SQL = r.at, path, job.format.id, r.SQL
-	request.IncludeSQL = job.format.withSQL
+	request.IncludeSQL, request.Documents = job.format.withSQL, job.found
 	request.Sheet, request.Table = job.label, "Query Result"
 	if target := request.into; target != nil {
 		request.InsertSchema, request.Table = target.schema, target.table
@@ -260,6 +318,9 @@ func (job exportJob) request(path string, request exportRequest) exportRequest {
 			request.Selected = nil
 		}
 		request.Rows = r.exportRows(job.scope, job.columns)
+		if job.shown != nil {
+			request.Shown = r.exportShown(job.shown, job.scope, job.columns)
+		}
 	}
 	for _, column := range job.columns {
 		request.Columns = append(request.Columns, r.result.Columns[column])

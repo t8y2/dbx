@@ -106,6 +106,8 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 	switch n.kind {
 	case connectionGroupNode:
 		return folder(amber500)
+	case databaseGroupNode:
+		return folder(emerald)
 	case databaseNode:
 		if n.loaded {
 			return nodeIcon{&lucide.Database, yellow}
@@ -306,6 +308,7 @@ func (s *sidebar) declareName(n *treeNode) {
 	if n.kind != groupNode && n.kind != detailGroupNode {
 		label.Highlight(s.search.mark(n.shown()), found)
 	}
+	s.declarePin(n)
 	if n.object.Invalid && n.kind == objectNode {
 		ui.Text(tr("INVALID")).FontSize(10).Color(danger).Shrink(0)
 	}

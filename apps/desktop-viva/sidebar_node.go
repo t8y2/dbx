@@ -28,6 +28,7 @@ const (
 	connectionGroupNode // connections the user put together
 	redisNode           // a database of Redis
 	gridFSNode          // the buckets of a database of MongoDB
+	databaseGroupNode   // databases the user put together
 )
 
 // treeNode is one entry of the tree. The branches that hold what the server lists are
@@ -56,7 +57,7 @@ type treeNode struct {
 	standard bool      // the database the connection opens by default
 	offset   int       // where the page starts that a moreNode loads
 	savedID  string    // of a queryNode
-	group    string    // the ID of a connectionGroupNode
+	group    string    // the ID of a connectionGroupNode or a databaseGroupNode
 	keys     *uint64   // how many a redisNode has
 }
 
@@ -170,6 +171,7 @@ var groupLabels = map[objectKind]string{
 	functionKind: "Functions", triggerKind: "Triggers", eventKind: "Events", sequenceKind: "Sequences",
 	objectIndexKind: "Indexes", synonymKind: "Synonyms", packageKind: "Packages", packageBodyKind: "Package bodies",
 	typeObjectKind: "Types", columnDetail: "Columns", foreignKeyDetail: "Foreign Keys", constraintDetail: "Constraints",
+	collectionKind: "Collections",
 }
 
 func databaseNodes(at target, databases []treeDatabase) []*treeNode {

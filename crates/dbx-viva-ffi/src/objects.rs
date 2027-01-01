@@ -2,6 +2,7 @@
 //! batches run.
 
 use dbx_core::db::{DatabaseInfo, ObjectInfo, ObjectStatistics, QueryResult};
+use dbx_core::models::connection::DatabaseType;
 use dbx_core::query::execute_sql_statement;
 use dbx_core::schema;
 use dbx_core::transfer::sort_tables_by_fk_dependency;
@@ -38,6 +39,12 @@ impl From<ObjectInfo> for BrowserObject {
     }
 }
 
+impl From<TreeObject> for BrowserObject {
+    fn from(object: TreeObject) -> Self {
+        Self { object, parent_schema: None, created_at: None, updated_at: None }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Batch {
     objects: Vec<AlterRequest>,
@@ -60,6 +67,9 @@ impl Session {
 
     /// All objects of a schema in the order of their names.
     pub(crate) fn browser_objects(&self, target: Target) -> Result<Vec<BrowserObject>, String> {
+        if self.connection(&target.connection_id)?.db_type == DatabaseType::MongoDb {
+            return Ok(self.mongo_collections(target)?.objects.into_iter().map(Into::into).collect());
+        }
         let schema = self.browser_schema(&target)?;
         let objects = self.run(move |state| async move {
             schema::list_objects_core(

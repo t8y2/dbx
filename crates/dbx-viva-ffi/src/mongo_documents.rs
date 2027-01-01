@@ -1,5 +1,6 @@
 //! Reading the documents of a collection and writing changes to them.
 
+use dbx_core::db::document_result::DocumentQueryResult;
 use dbx_core::document_ops::{self, DocumentDeleteId};
 use dbx_core::models::connection::ConnectionConfig;
 use dbx_core::mongo_ops;
@@ -16,7 +17,16 @@ use crate::session::{Session, Target, configured};
 pub(crate) struct PageRequest {
     #[serde(flatten)]
     target: Target,
-    name: String,
+    #[serde(flatten)]
+    conditions: Conditions,
+    skip: u64,
+    limit: i64,
+}
+
+/// Which documents of a collection are read.
+#[derive(Deserialize)]
+pub(crate) struct Conditions {
+    pub(crate) name: String,
     /// As they are typed.
     filter: String,
     sort: String,
@@ -24,16 +34,27 @@ pub(crate) struct PageRequest {
     filters: bool,
     #[serde(default)]
     structured: Value,
-    skip: u64,
-    limit: i64,
+}
+
+impl Conditions {
+    pub(crate) fn query(&self, skip: u64, limit: i64) -> Result<Query, String> {
+        mongo_script::call(
+            "query",
+            &json!({
+                "collection": self.name, "filter": self.filter, "filters": self.filters, "structured": self.structured,
+                "sort": self.sort, "skip": skip, "limit": limit,
+            }),
+        )
+        .map_err(unreadable)
+    }
 }
 
 /// A query as the core takes it, and as the shell writes it.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Query {
-    filter: Option<String>,
-    sort: Option<String>,
+pub(crate) struct Query {
+    pub(crate) filter: Option<String>,
+    pub(crate) sort: Option<String>,
     preview: String,
     sorted_by: Option<Value>,
 }
@@ -53,11 +74,27 @@ pub(crate) struct Page {
     milliseconds: f64,
 }
 
-#[derive(Serialize)]
-struct Source {
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Source {
     documents: Vec<Value>,
     /// The same with every BSON type written out, when the server's driver does that.
     typed: Option<Vec<Value>>,
+}
+
+impl Source {
+    pub(crate) fn new(documents: Vec<Value>, typed: Option<Vec<Value>>) -> Self {
+        Self { typed: typed.filter(|typed| typed.len() == documents.len()), documents }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.documents.len()
+    }
+}
+
+impl From<DocumentQueryResult> for Source {
+    fn from(found: DocumentQueryResult) -> Self {
+        Self::new(found.documents, found.extended_documents)
+    }
 }
 
 #[derive(Deserialize)]
@@ -140,14 +177,7 @@ fn unreadable(error: String) -> String {
 impl Session {
     pub(crate) fn mongo_page(&self, request: PageRequest) -> Result<Page, String> {
         let started = std::time::Instant::now();
-        let query: Query = mongo_script::call(
-            "query",
-            &json!({
-                "collection": request.name, "filter": request.filter, "filters": request.filters, "structured": request.structured,
-                "sort": request.sort, "skip": request.skip, "limit": request.limit,
-            }),
-        )
-        .map_err(unreadable)?;
+        let query = request.conditions.query(request.skip, request.limit)?;
         let (filter, sort) = (query.filter.clone(), query.sort.clone());
         let found = self.run(move |state| async move {
             let Target { connection_id: id, database, .. } = request.target;
@@ -156,7 +186,7 @@ impl Session {
                 &state,
                 &id,
                 &database,
-                &request.name,
+                &request.conditions.name,
                 request.skip,
                 request.limit,
                 filter,
@@ -169,10 +199,10 @@ impl Session {
             .await
         })?;
         let milliseconds = started.elapsed().as_secs_f64() * 1000.0;
-        let typed = found.extended_documents.filter(|typed| typed.len() == found.documents.len());
-        let source = Source { documents: found.documents, typed };
+        let (total, exact) = (found.total, found.total_is_exact);
+        let source = Source::from(found);
         let grid = mongo_script::call("page", &source)?;
-        Ok(Page { query, grid, source, total: found.total, exact: found.total_is_exact, milliseconds })
+        Ok(Page { query, grid, source, total, exact, milliseconds })
     }
 
     pub(crate) fn mongo_count(&self, request: CountRequest) -> Result<u64, String> {

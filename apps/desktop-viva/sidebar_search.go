@@ -202,17 +202,24 @@ type treeRow struct {
 // rows are the visible rows of the tree.
 func (t *sidebarTree) rows(roots []*treeNode, search *sidebarSearch, folded map[*treeNode]bool) []treeRow {
 	if search.query == "" {
-		return appendRows(nil, roots, 0)
+		return t.appendRows(nil, roots, 0)
 	}
-	return appendMatches(nil, search.matches(roots), 0, folded)
+	return t.appendMatches(nil, search.matches(roots), 0, folded)
 }
 
-func appendRows(rows []treeRow, nodes []*treeNode, depth int) []treeRow {
+func (t *sidebarTree) rowsIn(n *treeNode) []*treeNode {
+	if t.below == nil {
+		return n.children
+	}
+	return t.below(n)
+}
+
+func (t *sidebarTree) appendRows(rows []treeRow, nodes []*treeNode, depth int) []treeRow {
 	for _, node := range nodes {
 		open := node.expanded && node.loaded
 		rows = append(rows, treeRow{node: node, depth: depth, expanded: open && len(node.children) > 0})
 		if open {
-			rows = appendRows(rows, node.children, depth+1)
+			rows = t.appendRows(rows, t.rowsIn(node), depth+1)
 		}
 	}
 	return rows
@@ -271,16 +278,16 @@ func (n *treeNode) keepsContents() bool {
 	return false
 }
 
-func appendMatches(rows []treeRow, matches []searchMatch, depth int, folded map[*treeNode]bool) []treeRow {
+func (t *sidebarTree) appendMatches(rows []treeRow, matches []searchMatch, depth int, folded map[*treeNode]bool) []treeRow {
 	for _, match := range matches {
 		node := match.node
 		has := len(match.matches) > 0 || match.whole && node.loaded && len(node.children) > 0
 		row := treeRow{node: node, depth: depth, expanded: has && !folded[node], found: has}
 		rows = append(rows, row)
 		if row.expanded && match.whole {
-			rows = appendRows(rows, node.children, depth+1)
+			rows = t.appendRows(rows, t.rowsIn(node), depth+1)
 		} else if row.expanded {
-			rows = appendMatches(rows, match.matches, depth+1, folded)
+			rows = t.appendMatches(rows, match.matches, depth+1, folded)
 		}
 	}
 	return rows

@@ -70,7 +70,7 @@ func (d *dataTransfer) declareSide(w *workspace, name string, tint gfx.Color, si
 	ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(12).Children(func() {
 		ui.Text(tr(name)).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(tint)
 		field := func(label string, declare func()) { titled(tr(name+" "+label), declare).FillWidth() }
-		field("Connection", func() { w.connectionChoice(tr(name+" Connection"), &at.ConnectionID, (*connection).hasTables) })
+		field("Connection", func() { w.connectionChoice(tr(name+" Connection"), &at.ConnectionID, (*connection).transfers) })
 		field("Database", func() {
 			choice(tr(name+" Database"), "Select database", &at.Database, side.databases, itself).Disabled(len(side.databases) == 0)
 		})

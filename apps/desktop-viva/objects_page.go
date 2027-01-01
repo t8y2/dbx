@@ -76,6 +76,10 @@ func (p *objectsPage) columnsKey() string {
 
 func (p *objectsPage) icon() (gfx.Icon, gfx.Color) { return lucide.Table, amber500 }
 
+// collections reports whether the page is of MongoDB. There is nothing to show beside its
+// rows then, and nothing to do with several of them.
+func (p *objectsPage) collections() bool { return p.workspace.databaseType(p.at) == "mongodb" }
+
 func (p *objectsPage) refresh() {
 	p.load()
 	p.panel.reload()
@@ -128,8 +132,10 @@ func (p *objectsPage) take(rows []*objectRow) {
 		}
 	}
 	p.batch = batch
-	if !p.kindChosen && p.count(tableKind) > 0 {
-		p.view.kind = tableKind
+	for _, kind := range []objectKind{tableKind, collectionKind} {
+		if !p.kindChosen && p.count(kind) > 0 {
+			p.view.kind = kind
+		}
 	}
 }
 
@@ -197,7 +203,7 @@ func (p *objectsPage) kindLabel(kind objectKind) string {
 	if kind != "" {
 		name = groupLabels[kind]
 	}
-	return fmt.Sprintf("%s %d", name, p.count(kind))
+	return fmt.Sprintf("%s %d", tr(name), p.count(kind))
 }
 
 func (p *objectsPage) useKind(kind objectKind) {
@@ -455,6 +461,10 @@ const clickPause = 250 * time.Millisecond // for a second click
 // click opens it. With Shift or Control it chooses rows instead.
 func (p *objectsPage) clicked(row *objectRow, modifiers gfx.Modifiers, double bool) {
 	p.selected = row.id
+	if row.Kind == collectionKind {
+		ui.After(func() { p.openData(row) })
+		return
+	}
 	switch {
 	case modifiers&gfx.ModifierShift != 0:
 		from, to := p.rowPlace(p.anchor), p.rowPlace(row.id)

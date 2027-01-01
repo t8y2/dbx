@@ -39,9 +39,6 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 	if n.kind == connectionNode || !s.isMongo(n) {
 		return false
 	}
-	if n.kind == gridFSNode {
-		return true // what the web client offers there is only for other nodes
-	}
 	w := s.workspace
 	writes := !w.connection(n.at.ConnectionID).ReadOnly
 	ui.ContextMenu(row, func(menu *ui.MenuItems) {
@@ -62,15 +59,22 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 			item("Copy Name", lucide.Copy, func() { _ = ui.SetClipboardText(n.copyName()) }).Keys(ui.Primary, "c")
 		}
 		refresh := func() { item("Refresh", lucide.RefreshCw, func() { s.refresh(n) }).Keys(0, "f5") }
+		s.pinItem(menu, n)
 		switch {
+		case n.kind == gridFSNode:
 		case n.kind == databaseNode:
 			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
 			if writes {
 				item("Create Collection", lucide.Plus, func() { w.createCollection(n.at) })
 			}
+			item("Browse Objects", lucide.TableProperties, func() { w.openObjects(n.at, "") })
+			s.defaultItem(menu, n)
 			menu.Separator()
+			item("Data Transfer", lucide.ArrowRightLeft, func() { w.transferFrom(n.at) })
 			item("Dump database...", lucide.Upload, func() { w.dumpMongo(n.at, false) })
 			item("Restore database...", lucide.Download, func() { w.dumpMongo(n.at, true) })
+			menu.Separator()
+			s.moveItem(menu, n)
 			refresh()
 			if writes {
 				menu.Separator()
@@ -299,17 +303,66 @@ func (w *workspace) changedCollections(at target, message string, err error) {
 
 func (w *workspace) createMongoDatabase(connectionID string) {
 	form := &w.admin.name
-	*form = nameForm{open: true, title: "Create Database", hint: "Database name", action: "Create Database", width: 400, submit: func(name string) {
-		change := mongoChange{target: target{ConnectionID: connectionID, Database: name}, Action: "createDatabase"}
-		changeMongo(w, change, func(_ any, err error) {
-			if err != nil {
-				form.failure = err.Error()
-				return
-			}
-			form.open = false
-			w.changedCollections(target{ConnectionID: connectionID}, trf(`Database "%s" created`, name), nil)
-		})
+	*form = nameForm{open: true, title: "Create Database", hint: "Database name", action: "Preview SQL", width: 400, submit: func(name string) {
+		form.open = false
+		review := &w.mongo.database
+		*review = databaseReview{open: true, change: mongoChange{target: target{ConnectionID: connectionID, Database: name}, Action: "createDatabase"}}
+		review.preview.show(dialectFor("mongodb"), review.change.shell())
 	}}
+}
+
+// databaseReview shows how a database is created before that is done.
+type databaseReview struct {
+	open, running bool
+	change        mongoChange
+	preview       sqlPreview
+	failure       string
+}
+
+func (r *databaseReview) declare(w *workspace) {
+	if !r.open {
+		return
+	}
+	ui.Key("create database")
+	cancel, agreed := false, false
+	dismissed, closed := dialog{title: tr("Create Database SQL Preview"), width: 720, fills: true}.declare(func() {
+		ui.Column().FillWidth().Gap(12).Children(func() {
+			r.preview.declareBox(true, 360)
+			if r.failure != "" {
+				ui.Wrap(r.failure).FontSize(12).LineHeight(16).Color(danger).FillWidth()
+			}
+		})
+	}, func() {
+		ui.Spacer()
+		cancel = enabled(textButton(tr("Cancel"), outlineButton, nil), !r.running).Clicked()
+		agreed = enabled(textButton(tr("Create and Grant"), primaryButton, nil), !r.running).Clicked()
+	})
+	switch {
+	case r.running:
+	case agreed:
+		ui.After(func() { r.create(w) })
+	case cancel || dismissed || closed:
+		r.open, w.admin.name.open = false, true // with the name to correct it
+	}
+}
+
+func (r *databaseReview) create(w *workspace) {
+	change := r.change
+	w.guardMongo(change.target, fromSidebar, change.shell(), func() {
+		r.running, r.failure = true, ""
+		w.background.run(func() func() {
+			err := w.core.call("mongo.change", change, new(any))
+			return func() {
+				if r.running = false; err != nil {
+					r.failure = err.Error()
+					return
+				}
+				r.open = false
+				w.metadata.forget(change.ConnectionID)
+				w.changedCollections(target{ConnectionID: change.ConnectionID}, trf(`Database "%s" created`, change.Database), nil)
+			}
+		})
+	})
 }
 
 func (w *workspace) dropMongoDatabase(at target) {
@@ -449,6 +502,7 @@ func (s *sidebar) indexesChanged(at target, collection string) {
 // mongoParts is what the window has for MongoDB.
 type mongoParts struct {
 	question   mongoQuestion
+	database   databaseReview
 	collection collectionForm
 	indexes    indexManager
 	reading    mongoImport
@@ -460,5 +514,6 @@ func (m *mongoParts) declare(w *workspace) {
 	m.indexes.declare(w)
 	m.reading.declare(w)
 	m.dump.declare(w)
+	m.database.declare(w)
 	m.question.declare() // which the others ask
 }

@@ -28,6 +28,12 @@ pub(crate) struct ConnectionId {
     id: String,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct DefaultDatabase {
+    id: String,
+    database: Option<String>,
+}
+
 /// What a list of connections shows. It has no secrets.
 #[derive(Serialize)]
 pub(crate) struct ConnectionSummary {
@@ -368,9 +374,23 @@ impl Session {
         })
     }
 
+    /// Change only the database a connection opens.
+    pub(crate) fn set_default_database(&self, request: DefaultDatabase) -> Result<ConnectionSummary, String> {
+        self.run(move |state| async move {
+            let _guard = EDITOR_SETTINGS.lock().await;
+            let mut saved = state.storage.load_connections().await?;
+            saved.retain(|config| config.id == request.id);
+            let config = saved.first_mut().ok_or("Connection config not found")?;
+            config.database = request.database;
+            store(&state, &saved).await?;
+            Ok(ConnectionSummary::from(&saved[0]))
+        })
+    }
+
     pub(crate) fn delete_connection(&self, request: ConnectionId) -> Result<(), String> {
         self.run(move |state| async move {
             state.storage.delete_connections(std::slice::from_ref(&request.id)).await?;
+            state.storage.delete_table_vgroups_for_connection(&request.id).await?;
             state.configs.write().await.remove(&request.id);
             state.session_credentials.clear_connection(&request.id);
             state.remove_connection_pools_detached_checked(&request.id).await

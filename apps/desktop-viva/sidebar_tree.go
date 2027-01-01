@@ -22,6 +22,8 @@ type sidebarTree struct {
 	// reached is called when a connection was opened or closed.
 	reached func()
 	known   []connection // those the roots were made for
+	// below has the rows in a node as the user arranged them, or is nil.
+	below func(n *treeNode) []*treeNode
 }
 
 func newSidebarTree(call treeCaller, run func(func() func()), settled, reached func()) *sidebarTree {
@@ -55,6 +57,15 @@ func (t *sidebarTree) follow(connections []connection) bool {
 	t.roots, t.known = roots, slices.Clone(connections)
 	t.number(t.roots)
 	return true
+}
+
+// accept takes up a change of a connection after which what was read of it is still so.
+func (t *sidebarTree) accept(changed connection) {
+	for i := range t.known {
+		if t.known[i].ID == changed.ID {
+			t.known[i] = changed
+		}
+	}
 }
 
 func (t *sidebarTree) number(nodes []*treeNode) {

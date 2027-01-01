@@ -27,6 +27,10 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.declareQueryMenu(row, n)
 		return
 	}
+	if n.kind == databaseGroupNode {
+		s.declareDatabaseGroupMenu(row, n)
+		return
+	}
 	if s.declareMongoMenu(row, n) {
 		return
 	}
@@ -41,6 +45,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			if menu.Item(tr(name)).Icon(icon).Clicked() {
 				ui.After(act)
 			}
+		}
+		if _, ok := s.pinOf(n); ok {
+			s.pinItem(menu, n)
 		}
 		s.browseItems(n, item)
 		s.triggerItems(n, menu)
@@ -114,6 +121,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				}
 			}
 		}).Icon(lucide.Clipboard)
+		if n.kind == databaseNode {
+			s.moveItem(menu, n)
+		}
 		if n.kind == connectionNode {
 			menu.Sub(tr("Connection management"), func(manage *ui.MenuItems) { s.declareManagement(manage, n) }).Icon(lucide.Settings2)
 		}

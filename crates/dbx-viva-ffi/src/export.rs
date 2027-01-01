@@ -18,6 +18,7 @@ use dbx_core::xlsx_export::{XlsxWorksheetData, build_xlsx_workbook_multi_with_fo
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::mongo_export::{Found, Pages, Shown};
 use crate::query::{query_error, statement_error};
 use crate::safety::writes;
 use crate::session::{Session, Target};
@@ -30,11 +31,11 @@ const TSV_NULL: &str = "\\N";
 /// Rows read at a time, the web client's default.
 const BATCH_ROWS: usize = 2_000;
 
-const CANCELLED: &str = "Export cancelled.";
+pub(crate) const CANCELLED: &str = "Export cancelled.";
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-enum Format {
+pub(crate) enum Format {
     Csv,
     Xlsx,
     Json,
@@ -54,6 +55,12 @@ pub(crate) struct ExportRequest {
     /// The statement of the result. It runs again when there are no `rows`.
     sql: String,
     rows: Option<Vec<Vec<Value>>>,
+    /// What the `rows` of a result of MongoDB were made of.
+    #[serde(default)]
+    shown: Option<Shown>,
+    /// Of MongoDB, instead of the statement.
+    #[serde(default)]
+    documents: Option<Found>,
     columns: Vec<String>,
     column_types: Vec<String>,
     /// The title of an HTML page, and the table of INSERT statements.
@@ -120,12 +127,17 @@ struct ExportProgress {
 impl Session {
     /// Write a result to a file, as a task that reports how many rows are in it. Nothing is
     /// left at the path when it fails.
-    pub(crate) fn export(&self, request: ExportRequest) -> Result<String, String> {
+    pub(crate) fn export(&self, mut request: ExportRequest) -> Result<String, String> {
         let database_type = self.database_type(&request.target.connection_id)?;
         self.start(move |state, task| async move {
             let stage = StagedExportTarget::new(&request.path)?;
-            let rows = if request.rows.is_some() {
+            let rows = if let Some(rows) = &mut request.rows {
+                if let Some(shown) = request.shown.take() {
+                    shown.fill(rows, &request.columns, request.format)?;
+                }
                 write_rows(request, stage.path(), database_type)?
+            } else if let Some(found) = request.documents.take() {
+                write_documents(&state, request, &found, stage.path(), &task).await?
             } else if writes(&request.sql, database_type) {
                 return Err("This statement changes data. It does not run again for an export.".into());
             } else if matches!(request.format, Format::Markdown | Format::Html) {
@@ -143,6 +155,55 @@ impl Session {
             Ok(())
         })
     }
+}
+
+/// Read the documents of a result again and write them. Texts are written while they
+/// arrive; other files are made as a whole.
+async fn write_documents(
+    state: &AppState,
+    mut request: ExportRequest,
+    found: &Found,
+    path: &Path,
+    task: &Task,
+) -> Result<u64, String> {
+    let (target, columns) = (request.target.clone(), request.columns.clone());
+    let progress = |rows| task.report(&ExportProgress { rows });
+    if !matches!(request.format, Format::Csv | Format::Txt | Format::Json) {
+        let mut rows = Vec::new();
+        let add = |page| {
+            rows.extend(page);
+            Ok(())
+        };
+        found.write(state, &target, &columns, request.format, BATCH_ROWS, task, add, progress).await?;
+        request.rows = Some(rows);
+        return write_rows(request, path, DatabaseType::MongoDb);
+    }
+    let mut pages = Pages::new(path, request.format, text_of(request.format, &columns, &[])?)?;
+    let add = |page: Vec<_>| pages.add(&text_of(request.format, &columns, &page)?);
+    let count = found.write(state, &target, &columns, request.format, BATCH_ROWS, task, add, progress).await?;
+    pages.finish()?;
+    Ok(count)
+}
+
+/// Rows in one of the formats that are plain text.
+fn text_of(format: Format, columns: &[String], rows: &[Vec<Value>]) -> Result<String, String> {
+    Ok(match format {
+        Format::Csv => {
+            // Excel takes a file without the mark for the encoding of the system.
+            format!("\u{FEFF}{}", format_query_result_csv_with_options(columns, rows, CsvQuoteMode::All, None))
+        }
+        Format::Txt => {
+            let mut lines = format_tsv(columns, &[]);
+            for (index, row) in rows.iter().enumerate() {
+                if index > 0 {
+                    lines.push('\n');
+                }
+                push_tsv_row(&mut lines, row, Some(TSV_NULL));
+            }
+            lines
+        }
+        _ => format_json(&QueryResultTextExportData { title: None, columns: columns.to_vec(), rows: rows.to_vec() })?,
+    })
 }
 
 /// Run the statement again for all of its rows.
@@ -230,24 +291,9 @@ fn write_rows(request: ExportRequest, path: &Path, database_type: DatabaseType) 
     let columns = request.columns;
     let text = |rows| QueryResultTextExportData { title: Some(request.table.clone()), columns: columns.clone(), rows };
     let content = match request.format {
-        Format::Csv => {
-            // Excel takes a file without the mark for the encoding of the system.
-            let csv = format_query_result_csv_with_options(&columns, &rows, CsvQuoteMode::All, None);
-            format!("\u{FEFF}{csv}").into_bytes()
-        }
-        Format::Json => format_json(&text(rows))?.into_bytes(),
+        Format::Csv | Format::Json | Format::Txt => text_of(request.format, &columns, &rows)?.into_bytes(),
         Format::Markdown => format_markdown(&text(rows)).into_bytes(),
         Format::Html => format_html(&text(rows)).into_bytes(),
-        Format::Txt => {
-            let mut lines = format_tsv(&columns, &[]);
-            for (index, row) in rows.iter().enumerate() {
-                if index > 0 {
-                    lines.push('\n');
-                }
-                push_tsv_row(&mut lines, row, Some(TSV_NULL));
-            }
-            lines.into_bytes()
-        }
         Format::Xlsx => {
             let mut sheets = vec![XlsxWorksheetData {
                 column_types: request.column_types,
@@ -294,4 +340,28 @@ fn write_rows(request: ExportRequest, path: &Path, database_type: DatabaseType) 
     };
     std::fs::write(path, content).map_err(|error| error.to_string())?;
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_make_the_file_that_all_rows_would() {
+        let columns = ["a", "b"].map(String::from);
+        let rows: Vec<Vec<Value>> = (0..5).map(|n| vec![json!(n), json!(format!("x\n\"{n}\""))]).collect();
+        let place = std::env::temp_dir().join(format!("dbx-viva-pages-{}", std::process::id()));
+        for format in [Format::Csv, Format::Txt, Format::Json] {
+            for rows in [&rows[..], &rows[..0]] {
+                let mut pages = Pages::new(&place, format, text_of(format, &columns, &[]).unwrap()).unwrap();
+                for page in rows.chunks(2).chain([&rows[..0]]) {
+                    pages.add(&text_of(format, &columns, page).unwrap()).unwrap();
+                }
+                pages.finish().unwrap();
+                let written = std::fs::read_to_string(&place).unwrap();
+                assert_eq!(written, text_of(format, &columns, rows).unwrap());
+            }
+        }
+        std::fs::remove_file(place).unwrap();
+    }
 }

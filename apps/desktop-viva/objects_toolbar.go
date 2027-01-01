@@ -53,7 +53,7 @@ func (p *objectsPage) room(width float32, kinds []objectKind) barRoom {
 	if len(kinds) > 1 {
 		need += 8 + 6
 		for _, kind := range kinds {
-			need += text(tr(p.kindLabel(kind)), 0) + 16
+			need += text(p.kindLabel(kind), 0) + 16
 		}
 	}
 	switch {
@@ -230,7 +230,11 @@ func (p *objectsPage) declareToolbar() {
 		if p.at.Schema != "" && fits != narrowToolbar {
 			browserChip(p.at.Database, true)
 		}
-		browserSearch(&p.search, "Search tables, views, functions, sequences, or procedures...", &p.searching)
+		hint := "Search tables, views, functions, sequences, or procedures..."
+		if p.collections() {
+			hint = "Search collections..."
+		}
+		browserSearch(&p.search, hint, &p.searching)
 		if fits != narrowToolbar {
 			switch {
 			case filters:
@@ -256,15 +260,17 @@ func (p *objectsPage) declareToolbar() {
 			if prefs.ObjectView == listView {
 				p.declareColumnsButton(browserButton("Configure columns", lucide.Settings2, mutedInk))
 			}
-			icon, tint := lucide.Square, ink
-			if prefs.ObjectChecks {
-				icon, tint = lucide.SquareCheckBig, primaryInk
-			}
-			if browserButton("Toggle multi-select", icon, tint).Clicked() {
-				p.toggleChecks()
-			}
-			if browserButton(p.panelLabel(), lucide.PanelRight, ink).Clicked() {
-				ui.After(p.togglePanel)
+			if !p.collections() {
+				icon, tint := lucide.Square, ink
+				if prefs.ObjectChecks {
+					icon, tint = lucide.SquareCheckBig, primaryInk
+				}
+				if browserButton("Toggle multi-select", icon, tint).Clicked() {
+					p.toggleChecks()
+				}
+				if browserButton(p.panelLabel(), lucide.PanelRight, ink).Clicked() {
+					ui.After(p.togglePanel)
+				}
 			}
 		}
 		refresh := browserButton(trf("Refresh (%s)", "F5"), lucide.RefreshCw, ink)
@@ -395,14 +401,16 @@ func (p *objectsPage) declareOverflow(fits barRoom, kinds []objectKind, filters 
 		if prefs.ObjectView == listView && menu.Item(tr("Configure columns")).Icon(lucide.Settings2).Clicked() {
 			ui.After(func() { p.columnsOpen = true })
 		}
-		if menu.Item(tr("Toggle multi-select")).Icon(lucide.Square).Checked(prefs.ObjectChecks).Clicked() {
-			p.toggleChecks()
-		}
-		if menu.Item(tr(p.panelLabel())).Icon(lucide.PanelRight).Clicked() {
-			ui.After(p.togglePanel)
-		}
-		if menu.Item(tr("Auto-open detail panel")).Checked(prefs.ObjectDetails).Clicked() {
-			w.keepPreferences(func(p *preferences) { p.ObjectDetails = !p.ObjectDetails })
+		if !p.collections() {
+			if menu.Item(tr("Toggle multi-select")).Icon(lucide.Square).Checked(prefs.ObjectChecks).Clicked() {
+				p.toggleChecks()
+			}
+			if menu.Item(tr(p.panelLabel())).Icon(lucide.PanelRight).Clicked() {
+				ui.After(p.togglePanel)
+			}
+			if menu.Item(tr("Auto-open detail panel")).Checked(prefs.ObjectDetails).Clicked() {
+				w.keepPreferences(func(p *preferences) { p.ObjectDetails = !p.ObjectDetails })
+			}
 		}
 		if fits != narrowToolbar || len(kinds) == 0 {
 			return

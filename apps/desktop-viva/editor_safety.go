@@ -303,10 +303,6 @@ func (p *sqlPreview) declare() {
 
 // declareText shows the SQL alone, scrolled when it is higher than most.
 func (p *sqlPreview) declareText(wrap bool, most float32) {
-	p.view.Snapshot.Wrap = wrap
-	p.style = codeStyle
-	p.style.ScrollPastEnd, p.style.GutterBorder, p.style.CurrentLine, p.style.TextInset = false, ui.Color{}, ui.Color{}, 0
-	p.style.LineHeight, p.style.Background = previewLineHeight, muted
 	rows := 0
 	for line := range strings.SplitSeq(p.view.Document.String(), "\n") {
 		if rows++; wrap {
@@ -316,7 +312,15 @@ func (p *sqlPreview) declareText(wrap bool, most float32) {
 			break
 		}
 	}
-	ui.Column().FillWidth().Height(min(float32(rows)*previewLineHeight+24, most)).Pad(12).Radius(4).Background(muted).Children(func() {
+	p.declareBox(wrap, min(float32(rows)*previewLineHeight+24, most))
+}
+
+func (p *sqlPreview) declareBox(wrap bool, height float32) {
+	p.view.Snapshot.Wrap = wrap
+	p.style = codeStyle
+	p.style.ScrollPastEnd, p.style.GutterBorder, p.style.CurrentLine, p.style.TextInset = false, ui.Color{}, ui.Color{}, 0
+	p.style.LineHeight, p.style.Background = previewLineHeight, muted
+	ui.Column().FillWidth().Height(height).Pad(12).Radius(4).Background(muted).Children(func() {
 		codeeditor.View("SQL", p.view).Fill()
 	})
 }

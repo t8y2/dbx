@@ -4,16 +4,17 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
 import ObjectSearchHistory from "../ObjectSearchHistory.vue";
 
-function mountHistory(disabled = ref(false)) {
+function mountHistory(disabled = ref(false), scope: "sidebar" | "editor" = "sidebar") {
   const key = "dbx-object-search-history:sidebar";
   localStorage.setItem(key, JSON.stringify(["order_detail", "payment"]));
   const host = document.body.appendChild(document.createElement("div"));
   const onSelect = vi.fn();
+  const history = ref<InstanceType<typeof ObjectSearchHistory>>();
   const app = createApp({
     render: () =>
       h(
         ObjectSearchHistory,
-        { scope: "sidebar", onSelect, disabled: disabled.value },
+        { ref: history, scope, onSelect, disabled: disabled.value },
         {
           default: ({ inputProps }: { inputProps: Record<string, unknown> }) => h("input", inputProps),
         },
@@ -27,7 +28,7 @@ function mountHistory(disabled = ref(false)) {
   });
   const input = host.querySelector("input")!;
   const press = (key: string) => input.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
-  return { input, press, onSelect };
+  return { input, press, onSelect, record: (term: string) => history.value!.record(term) };
 }
 
 it("dismisses history while typing even when the text matches a recent query", async () => {
@@ -75,4 +76,45 @@ it("yields the focused input and arrows to quick locate and resumes history on e
   expect(press("ArrowDown")).toBe(false);
   expect(press("Enter")).toBe(false);
   expect(onSelect).toHaveBeenCalledWith("order_detail");
+});
+
+it("recalls exact editor searches in a second file without persisting them or mixing in sidebar terms", async () => {
+  const first = mountHistory(ref(false), "editor");
+  first.record("  item  ");
+  first.record("  item  ");
+  first.record("   ");
+  first.record("x".repeat(501));
+  const second = mountHistory(ref(false), "editor");
+  second.press("ArrowDown");
+  await nextTick();
+  const options = document.querySelectorAll('[role="option"]');
+  expect(options).toHaveLength(2);
+  expect(second.press("Enter")).toBe(false);
+  expect(second.onSelect).toHaveBeenCalledWith("  item  ");
+  expect(localStorage.getItem("dbx-object-search-history:editor")).toBeNull();
+
+  second.press("ArrowDown");
+  second.press("ArrowDown");
+  second.press("Enter");
+  await nextTick();
+  expect(first.press("ArrowDown")).toBe(true);
+  expect(localStorage.getItem("dbx-object-search-history:sidebar")).toBe(JSON.stringify(["order_detail", "payment"]));
+});
+
+it("keeps the last twelve explicit editor searches and can clear them inside a source dialog", async () => {
+  const { record, input, press } = mountHistory(ref(false), "editor");
+  input.parentElement!.dataset.slot = "dialog-content";
+  for (let i = 0; i < 14; i++) record(`metric_${i}`);
+  input.focus();
+  await nextTick();
+  expect(document.querySelector('[role="listbox"]')).toBeNull();
+  press("ArrowDown");
+  await nextTick();
+  const options = input.parentElement!.querySelectorAll<HTMLElement>('[role="option"]');
+  expect(options).toHaveLength(13);
+  expect(options[0]?.title).toBe("metric_13");
+  expect(options[11]?.title).toBe("metric_2");
+  options[12]!.click();
+  await nextTick();
+  expect(press("ArrowDown")).toBe(true);
 });

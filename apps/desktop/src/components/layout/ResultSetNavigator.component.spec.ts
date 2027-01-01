@@ -109,10 +109,75 @@ it("scopes the header checkbox to search matches while counting all selected row
     panel.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.click();
     await nextTick();
     expect(panel.textContent).toContain("其中 1 个需要重新查询");
-    Array.from(panel.querySelectorAll("button"))
-      .find((button) => button.textContent?.trim() === "复制为 SQL")!
-      .click();
+    const copyTrigger = Array.from(panel.querySelectorAll("button")).find((button) => button.textContent?.trim() === "复制")!;
+    expect(copyTrigger.disabled).toBe(false);
+    copyTrigger.click();
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+    const menuItems = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    expect(menuItems.map((item) => item.textContent?.trim())).toEqual(["复制查询 SQL", "复制为 SQL"]);
+    menuItems.find((item) => item.textContent?.trim() === "复制为 SQL")!.click();
+    await nextTick();
     expect(onCopySql).toHaveBeenCalledWith([items[0], items[2]]);
+  } finally {
+    app.unmount();
+    host.remove();
+  }
+});
+
+it("groups footer actions, drops duplicate select-all/clear and explains why compare is disabled", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const items = tabularResultItems([page, { ...page, rows: [[1]] }, { ...page, rows: [] }]).map((item) => ({ ...item, incomplete: item.index === 0 }));
+  const onCompare = vi.fn();
+  const onCopyQuerySql = vi.fn();
+  const onCopySql = vi.fn();
+  const app = createApp(ResultSetNavigator, { items, activeIndex: 0, active: true, canExportXlsx: true, canCompare: true, onCompare, onCopyQuerySql, onCopySql });
+  const zh = zhMessages as { tabs: Record<string, string> };
+  app.use(createI18n({ legacy: false, locale: "zh", messages: { zh: { tabs: zh.tabs } } }));
+  app.mount(host);
+  try {
+    host.querySelector<HTMLButtonElement>('button[title="批量操作"]')!.click();
+    await vi.waitFor(() => expect(document.querySelector('[data-slot="popover-content"]')).toBeTruthy());
+    const panel = document.querySelector<HTMLElement>('[data-slot="popover-content"]')!;
+    const footer = panel.lastElementChild as HTMLElement;
+    const footerButtons = Array.from(footer.querySelectorAll("button"));
+    expect(footerButtons.map((button) => button.textContent?.trim())).toEqual(["复制", "对比所选结果", "导出 XLSX"]);
+    expect(footer.querySelector('input[type="checkbox"]')).toBeNull();
+
+    const compareButton = footerButtons.find((button) => button.textContent?.trim() === "对比所选结果")!;
+    // The disabled button is pointer-events-none, so the tooltip hangs off a hoverable wrapper.
+    const compareWrapper = compareButton.parentElement!;
+    expect(compareWrapper.tagName).toBe("SPAN");
+    expect(compareButton.disabled).toBe(false);
+    const checks = panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    checks[2]!.click();
+    checks[3]!.click();
+    await nextTick();
+    expect(compareButton.disabled).toBe(true);
+    vi.spyOn(compareWrapper, "matches").mockImplementation((selector) => selector === ":hover");
+    compareWrapper.parentElement!.dispatchEvent(new MouseEvent("mouseenter"));
+    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("请至少选择 2 个可对比的结果集"));
+    checks[2]!.click();
+    await nextTick();
+    expect(compareButton.disabled).toBe(false);
+    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')).toBeNull());
+    compareButton.click();
+    expect(onCompare).toHaveBeenCalledWith([items[0], items[1]]);
+    await vi.waitFor(() => expect(document.querySelector('[data-slot="popover-content"]')).toBeNull());
+
+    host.querySelector<HTMLButtonElement>('button[title="批量操作"]')!.click();
+    await vi.waitFor(() => expect(document.querySelector('[data-slot="popover-content"]')).toBeTruthy());
+    const reopened = document.querySelector<HTMLElement>('[data-slot="popover-content"]')!;
+    Array.from(reopened.querySelectorAll("button"))
+      .find((button) => button.textContent?.trim() === "复制")!
+      .click();
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const queryItem = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')).find((item) => item.textContent?.trim() === "复制查询 SQL")!;
+    queryItem.click();
+    await nextTick();
+    expect(onCopyQuerySql).toHaveBeenCalledWith(items);
+    expect(onCopySql).not.toHaveBeenCalled();
   } finally {
     app.unmount();
     host.remove();

@@ -46,9 +46,10 @@ const MAX_CALLBACK_REQUEST_BYTES: usize = 16 * 1024;
 /// `refresh_token` = offline access (survives session expiry), `api` = data
 /// access. Users can narrow permissions per Connected App policy.
 const OAUTH_SCOPES: &str = "refresh_token api";
-/// Salesforce's device-flow grant type (it predates RFC 8628 and uses its own
-/// string for both the initial request and the poll).
-const DEVICE_GRANT_TYPE: &str = "device_code";
+/// Salesforce's device flow predates RFC 8628: a code is asked for with a response type, and
+/// the poll has a grant type of its own.
+const DEVICE_RESPONSE_TYPE: &str = "device_code";
+const DEVICE_GRANT_TYPE: &str = "device";
 /// Poll floor; Salesforce recommends 5s and answers `slow_down` otherwise.
 const MIN_DEVICE_POLL_INTERVAL_SECS: u64 = 5;
 
@@ -274,7 +275,8 @@ async fn write_callback_response(stream: &mut tokio::net::TcpStream, success: bo
 
 #[derive(Debug)]
 struct AuthorizationCallback {
-    code: String,
+    /// The code, or why the user or Salesforce refused one.
+    outcome: Result<String, String>,
     state: String,
 }
 
@@ -298,10 +300,11 @@ fn parse_callback_target(target: &str) -> Result<AuthorizationCallback, String> 
     }
     if let Some(error) = provider_error {
         let detail = provider_error_description.map(|description| format!(": {description}")).unwrap_or_default();
-        return Err(format!("Salesforce returned {error}{detail}"));
+        let state = state.unwrap_or_default();
+        return Ok(AuthorizationCallback { outcome: Err(format!("Salesforce returned {error}{detail}")), state });
     }
     Ok(AuthorizationCallback {
-        code: code.ok_or_else(|| "callback did not include an authorization code".to_string())?,
+        outcome: Ok(code.ok_or_else(|| "callback did not include an authorization code".to_string())?),
         state: state.ok_or_else(|| "callback did not include state".to_string())?,
     })
 }
@@ -351,8 +354,9 @@ async fn wait_for_callback(listener: TcpListener, expected_state: &str) -> Resul
             write_callback_response(&mut stream, false).await;
             continue;
         }
-        write_callback_response(&mut stream, true).await;
-        return Ok(callback.code);
+        // Only the page this flow opened knows the state, so a refusal with it is the end.
+        write_callback_response(&mut stream, callback.outcome.is_ok()).await;
+        return callback.outcome.map_err(oauth_error);
     }
 }
 
@@ -366,6 +370,8 @@ async fn post_token_form(
     let endpoint = policy.parse_url(&token_endpoint(&base), "token endpoint").map_err(TokenEndpointError::Other)?;
     let client = reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
+        // Token requests can carry credentials in the body. Send them only to this endpoint.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|err| TokenEndpointError::Other(oauth_error(format!("failed to create HTTP client: {err}"))))?;
     let response = client
@@ -485,7 +491,8 @@ async fn device_authorization_request_policy(
     params: &SfOauthParams,
     policy: EndpointPolicy,
 ) -> Result<SfDeviceAuthorization, String> {
-    let form = [("grant_type", DEVICE_GRANT_TYPE), ("client_id", params.client_id.trim()), ("scope", OAUTH_SCOPES)];
+    // Salesforce uses the scopes configured for the app when this request omits scope.
+    let form = [("response_type", DEVICE_RESPONSE_TYPE), ("client_id", params.client_id.trim())];
     let value = post_token_form(params, &form, policy).await.map_err(token_error_to_string)?;
     let required = |key: &str| {
         value
@@ -830,12 +837,27 @@ mod tests {
     #[test]
     fn callback_requires_code_and_state() {
         let callback = parse_callback_target("/callback?code=abc&state=xyz").unwrap();
-        assert_eq!(callback.code, "abc");
+        assert_eq!(callback.outcome.as_deref(), Ok("abc"));
         assert_eq!(callback.state, "xyz");
         assert!(parse_callback_target("/redirect?code=abc&state=xyz").is_err());
-        assert!(parse_callback_target("/callback?error=access_denied&error_description=user+cancelled")
-            .unwrap_err()
-            .contains("access_denied: user cancelled"));
+        let refused =
+            parse_callback_target("/callback?error=access_denied&error_description=user+cancelled&state=xyz").unwrap();
+        assert_eq!(refused.state, "xyz");
+        assert!(refused.outcome.unwrap_err().contains("access_denied: user cancelled"));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_with_the_state_ends_the_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let waiting = tokio::spawn(async move { wait_for_callback(listener, "expected").await });
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(b"GET /callback?error=access_denied&state=expected HTTP/1.1\r\n\r\n").await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.contains("Authorization failed"));
+        let error = tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap().unwrap_err();
+        assert!(error.contains("access_denied"), "{error}");
     }
 
     #[tokio::test]
@@ -947,6 +969,7 @@ mod tests {
             r#"{"error":"access_denied","error_description":"user said no"}"#.to_string(),
             r#"{"error":"expired_token"}"#.to_string(),
             r#"{"access_token":"device-token","refresh_token":"device-refresh","instance_url":"https://acme.my.salesforce.com"}"#.to_string(),
+            r#"{"access_token":"api-only-token","instance_url":"https://acme.my.salesforce.com"}"#.to_string(),
         ])
         .await;
         let p = params(&base);
@@ -978,10 +1001,18 @@ mod tests {
             }
             other => panic!("expected success, got {other:?}"),
         }
+        match device_poll_policy(&p, "dev-code", 5, policy).await.unwrap() {
+            SfDevicePoll::Success { token } => {
+                assert_eq!(token.access_token, "api-only-token");
+                assert!(token.refresh_token.is_none());
+            }
+            other => panic!("expected success, got {other:?}"),
+        }
         server.abort();
-        // device grant uses Salesforce's own grant_type string on both calls
         let recorded = requests.lock().unwrap();
-        assert!(recorded[0].contains("grant_type=device_code"));
+        assert!(recorded[0].contains("response_type=device_code") && !recorded[0].contains("grant_type"));
+        assert!(!recorded[0].contains("scope="));
+        assert!(recorded[1].contains("grant_type=device&"));
         assert!(recorded[1].contains("code=dev-code"));
     }
 

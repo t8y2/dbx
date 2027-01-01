@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
@@ -591,6 +592,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
 
     private static final class OperationDeadline {
         private final long deadlineNanos;
+        private CompletableFuture<Connection> pendingCheckout;
 
         private OperationDeadline(long timeoutMillis) {
             this(timeoutMillis, Long.MAX_VALUE);
@@ -1255,6 +1257,12 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                     attempt.complete(AttemptDisposition.CAPACITY, error);
                 } else {
                     attempt.complete(AttemptDisposition.KNOWN_FAILURE, error);
+                    if (AgentRpcError.isExpiredLogin(error)) {
+                        // 此连接池共享同一身份。过期后只结束在途借用，后续显式重连仍可使用该池。
+                        for (OperationDeadline waiter : checkoutDeadlines) {
+                            if (waiter.pendingCheckout != null) waiter.pendingCheckout.completeExceptionally(error);
+                        }
+                    }
                 }
                 throw error;
             } catch (Exception error) {
@@ -1476,6 +1484,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
         private OperationDeadline currentCheckoutDeadline() throws SQLException {
             OperationDeadline earliest = null;
             for (OperationDeadline deadline : checkoutDeadlines) {
+                if (deadline.pendingCheckout != null && deadline.pendingCheckout.isDone()) continue;
                 if (earliest == null || deadline.deadlineNanos < earliest.deadlineNanos) {
                     earliest = deadline;
                 }
@@ -1558,10 +1567,12 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             OperationDeadline deadline
         ) throws SQLException {
             CompletableFuture<Connection> outcome = new CompletableFuture<>();
+            deadline.pendingCheckout = outcome;
             long attemptBaseline = factoryDataSource.latestCompletedAttemptGeneration();
             try (ConnectionFactoryDataSource.DeadlineRegistration ignored = factoryDataSource.registerCheckout(deadline)) {
+                Future<?> checkout;
                 try {
-                    executor.execute(() -> completeCheckout(
+                    checkout = executor.submit(() -> completeCheckout(
                         dataSource,
                         factoryDataSource,
                         attemptBaseline,
@@ -1581,6 +1592,9 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                     Thread.currentThread().interrupt();
                     return abandonCheckout(outcome, factoryDataSource, error);
                 } catch (ExecutionException error) {
+                    if (error.getCause() instanceof SQLException sql && AgentRpcError.isExpiredLogin(sql)) {
+                        checkout.cancel(true);
+                    }
                     throwCheckoutFailure(error.getCause());
                     throw new IllegalStateException("unreachable");
                 }
@@ -1606,6 +1620,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                     );
                 }
             } catch (SQLException error) {
+                if (outcome.isDone()) return;
                 outcome.completeExceptionally(
                     factoryDataSource.classifyCheckoutFailure(error, attemptBaseline, deadline)
                 );

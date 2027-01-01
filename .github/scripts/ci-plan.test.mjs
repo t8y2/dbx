@@ -70,6 +70,7 @@ const routedJobs = {
   "windows-standard-check": "windows_standard",
   "windows-win7-bundle": "windows_win7_bundle",
   "duckdb-windows-driver": "duckdb_windows",
+  "oracle-oci-windows": "oracle_oci_windows",
   jdbc: "jdbc",
   "offline-jdbc-release": "offline_jdbc",
   "nix-packaging": "nix",
@@ -636,7 +637,7 @@ test("coverage audit rejects lost features, omitted packages, and overlapping gr
 
 test("GitHub-native gate rejects missing or invalid Windows routing and skipped selected jobs", () => {
   const needs = results(["docs/README.md"]);
-  const windowsJobs = ["windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver"];
+  const windowsJobs = ["windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver", "oracle-oci-windows"];
   for (const job of windowsJobs) {
     needs[job] = { result: "skipped" };
     needs.changes.outputs[routedJobs[job]] = "false";

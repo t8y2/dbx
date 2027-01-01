@@ -295,6 +295,28 @@ pub struct NamespaceConfig {
 // Topic
 // ---------------------------------------------------------------------------
 
+/// An explicit snapshot. Offsets cross the JavaScript boundary as decimal
+/// strings so 64-bit offsets cannot be rounded into a different deletion.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaDeleteRecords {
+    /// Checked by DBX before dispatch, not a Kafka broker parameter.
+    #[serde(skip_serializing)]
+    pub connection_generation: String,
+    pub topic: String,
+    pub topic_id: String,
+    pub partition_count: u32,
+    pub ranges: Vec<KafkaDeleteRange>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaDeleteRange {
+    pub partition: u32,
+    pub begin_offset: String,
+    pub before_offset: String,
+}
+
 /// A fully-qualified topic reference.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

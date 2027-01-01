@@ -55,6 +55,9 @@ pub trait MessageQueueAdmin: Send + Sync {
 
     async fn create_topic(&self, topic: &TopicRef, partitions: Option<u32>) -> Result<(), String>;
     async fn delete_topic(&self, topic: &TopicRef, force: bool) -> Result<(), String>;
+    async fn delete_kafka_records(&self, _request: KafkaDeleteRecords) -> Result<(), String> {
+        Err("Deleting Kafka records is not supported by this MQ system".into())
+    }
     async fn update_partitions(&self, topic: &TopicRef, partitions: u32) -> Result<(), String>;
     async fn get_topic_stats(&self, topic: &TopicRef) -> Result<TopicStats, String>;
     async fn get_topic_message_counts(

@@ -3602,6 +3602,8 @@ pub fn run() {
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_delete_topic,
             #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_delete_kafka_records,
+            #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_update_partitions,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_stats,

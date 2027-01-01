@@ -141,6 +141,14 @@ export interface NamespaceConfig {
 }
 
 // Topic
+export interface KafkaDeleteRecords {
+  connectionGeneration: string;
+  topic: string;
+  topicId: string;
+  partitionCount: number;
+  ranges: { partition: number; beginOffset: string; beforeOffset: string }[];
+}
+
 export interface TopicRef {
   tenant: string;
   namespace: string;

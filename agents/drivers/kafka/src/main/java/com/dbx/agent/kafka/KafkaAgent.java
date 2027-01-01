@@ -172,6 +172,7 @@ public final class KafkaAgent {
             case "mq_get_topic_message_counts" -> getTopicMessageCounts(params);
             case "mq_create_topic" -> createTopic(params);
             case "mq_delete_topic" -> deleteTopic(params);
+            case "mq_delete_kafka_records" -> deleteKafkaRecords(requireAdmin(), params);
             case "mq_update_partitions" -> updatePartitions(params);
             case "mq_get_topic_stats" -> getTopicStats(params);
             case "mq_get_topic_config" -> getTopicConfig(params);
@@ -952,23 +953,78 @@ public final class KafkaAgent {
         }
     }
 
-    private static Object modernTopicStats(AdminClient admin, String name, int timeout) throws Exception {
-        TopicDescription desc = admin.describeTopics(Collections.singletonList(name))
-            .allTopicNames().get(timeout, TimeUnit.MILLISECONDS).get(name);
+    private static TopicDescription describeTopic(Admin admin, String name, long deadline) throws Exception {
+        TopicDescription desc = admin.describeTopics(List.of(name),
+            new DescribeTopicsOptions().timeoutMs((int) remainingMillis(deadline)))
+            .allTopicNames().get(remainingMillis(deadline), TimeUnit.MILLISECONDS).get(name);
         if (desc == null) {
             throw new UnknownTopicOrPartitionException("Kafka topic does not exist: " + name);
         }
+        return desc;
+    }
 
-        // Collect offsets for size estimation
-        Map<TopicPartition, ListOffsetsResult.ListOffsetsResultInfo> endOffsets = new LinkedHashMap<>();
-        Map<TopicPartition, ListOffsetsResult.ListOffsetsResultInfo> beginOffsets = new LinkedHashMap<>();
-        for (TopicPartitionInfo pi : desc.partitions()) {
-            TopicPartition tp = new TopicPartition(name, pi.partition());
-            endOffsets.put(tp, admin.listOffsets(Collections.singletonMap(tp, OffsetSpec.latest()))
-                .all().get(timeout, TimeUnit.MILLISECONDS).get(tp));
-            beginOffsets.put(tp, admin.listOffsets(Collections.singletonMap(tp, OffsetSpec.earliest()))
-                .all().get(timeout, TimeUnit.MILLISECONDS).get(tp));
+    private static Map<TopicPartition, ListOffsetsResult.ListOffsetsResultInfo> topicOffsets(
+        Admin admin, Collection<TopicPartition> partitions, OffsetSpec spec, long deadline
+    ) throws Exception {
+        Map<TopicPartition, OffsetSpec> offsets = new LinkedHashMap<>();
+        for (TopicPartition partition : partitions) offsets.put(partition, spec);
+        return admin.listOffsets(offsets, new ListOffsetsOptions().timeoutMs((int) remainingMillis(deadline)))
+            .all().get(remainingMillis(deadline), TimeUnit.MILLISECONDS);
+    }
+
+    // Only use explicit cutoffs reviewed by the user. Kafka's special -1
+    // ("latest at execution") would also remove records sent after preview.
+    static Object deleteKafkaRecords(Admin admin, JsonObject params) throws Exception {
+        long deadline = System.currentTimeMillis() + requestTimeout(params);
+        String name = stringOrEmpty(params, "topic");
+        String topicId = stringOrEmpty(params, "topicId");
+        int count = Integer.parseInt(stringOrEmpty(params, "partitionCount"));
+        JsonArray ranges = params.getAsJsonArray("ranges");
+        if (name.isBlank() || topicId.isBlank() || ranges == null || ranges.isEmpty() || ranges.size() > count) {
+            throw new IllegalArgumentException("Expected a Kafka topic and the reviewed partition ranges");
         }
+
+        Map<TopicPartition, Long> starts = new LinkedHashMap<>();
+        Map<TopicPartition, RecordsToDelete> records = new LinkedHashMap<>();
+        for (JsonElement element : ranges) {
+            JsonObject range = element.getAsJsonObject();
+            int partition = Integer.parseInt(stringOrEmpty(range, "partition"));
+            long begin = Long.parseLong(stringOrEmpty(range, "beginOffset"));
+            long before = Long.parseLong(stringOrEmpty(range, "beforeOffset"));
+            TopicPartition key = new TopicPartition(name, partition);
+            if (partition < 0 || partition >= count || starts.containsKey(key) || begin < 0 || before <= begin) {
+                throw new IllegalArgumentException("Invalid Kafka delete range for " + key);
+            }
+            starts.put(key, begin);
+            records.put(key, RecordsToDelete.beforeOffset(before));
+        }
+
+        var earliest = topicOffsets(admin, records.keySet(), OffsetSpec.earliest(), deadline);
+        var latest = topicOffsets(admin, records.keySet(), OffsetSpec.latest(), deadline);
+        for (TopicPartition key : records.keySet()) {
+            if (earliest.get(key).offset() != starts.get(key) || latest.get(key).offset() < records.get(key).beforeOffset()) {
+                throw new IllegalStateException("Offsets changed for " + key + ". Review the ranges again.");
+            }
+        }
+        // DeleteRecords is addressed by name. Recheck the broker-assigned ID
+        // immediately before dispatch so a recreated topic cannot reuse a preview.
+        TopicDescription desc = describeTopic(admin, name, deadline);
+        if (desc.isInternal() || Uuid.ZERO_UUID.equals(desc.topicId()) || !topicId.equals(desc.topicId().toString())
+                || desc.partitions().size() != count) {
+            throw new IllegalStateException("Kafka topic is internal or has changed. Review the topic again.");
+        }
+        if (System.currentTimeMillis() >= deadline) throw new TimeoutException("Kafka record deletion preview expired");
+        var deleted = admin.deleteRecords(records, new DeleteRecordsOptions().timeoutMs((int) remainingMillis(deadline)));
+        deleted.all().get(remainingMillis(deadline), TimeUnit.MILLISECONDS);
+        return Map.of("ok", true);
+    }
+
+    private static Object modernTopicStats(Admin admin, String name, int timeout) throws Exception {
+        long deadline = System.currentTimeMillis() + timeout;
+        TopicDescription desc = describeTopic(admin, name, deadline);
+        var partitions = desc.partitions().stream().map(p -> new TopicPartition(name, p.partition())).toList();
+        var endOffsets = topicOffsets(admin, partitions, OffsetSpec.latest(), deadline);
+        var beginOffsets = topicOffsets(admin, partitions, OffsetSpec.earliest(), deadline);
 
         long totalMessages = 0;
         List<Map<String, Object>> partitionStats = new ArrayList<>();
@@ -984,14 +1040,18 @@ public final class KafkaAgent {
             ps.put("leader", pi.leader() != null ? pi.leader().id() : -1);
             ps.put("replicas", pi.replicas().stream().map(Node::id).collect(Collectors.toList()));
             ps.put("isr", pi.isr().stream().map(Node::id).collect(Collectors.toList()));
-            ps.put("beginOffset", begin);
-            ps.put("endOffset", end);
+            // Preserve the exact preview boundary beyond Number.MAX_SAFE_INTEGER.
+            ps.put("beginOffset", begin > 9_007_199_254_740_991L ? Long.toString(begin) : begin);
+            ps.put("endOffset", end > 9_007_199_254_740_991L ? Long.toString(end) : end);
             ps.put("messageCount", count);
             partitionStats.add(ps);
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("name", name);
+        if (!desc.isInternal() && !Uuid.ZERO_UUID.equals(desc.topicId())) {
+            result.put("topicId", desc.topicId().toString());
+        }
         result.put("partitions", desc.partitions().size());
         result.put("replicationFactor", desc.partitions().isEmpty() ? 0
             : desc.partitions().get(0).replicas().size());

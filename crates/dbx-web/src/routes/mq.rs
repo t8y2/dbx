@@ -652,6 +652,27 @@ pub async fn delete_topic(
     Ok(Json(()))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeleteKafkaRecordsReq {
+    connection_id: String,
+    request: dbx_core::mq::KafkaDeleteRecords,
+}
+
+pub async fn delete_kafka_records(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(req): Json<DeleteKafkaRecordsReq>,
+) -> Result<Json<()>, AppError> {
+    let operation = "Delete Kafka records";
+    super::mcp_policy::ensure_dangerous_write(&state, &headers, &req.connection_id, "", operation).await?;
+    ensure_writable(&state.app, &req.connection_id, operation).await?;
+    dbx_core::mq::service::mq_delete_kafka_records_core(&state.app, &req.connection_id, req.request)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(()))
+}
+
 pub async fn update_partitions(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,

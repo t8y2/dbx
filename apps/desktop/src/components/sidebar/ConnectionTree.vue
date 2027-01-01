@@ -1176,9 +1176,18 @@ function toggleConnectionPanes() {
 }
 
 function chooseConnection(node: TreeNode) {
+  // 大树切换到普通列表时，旧容器会留下滚动快照。先归零，避免遮住新连接的根节点。
+  const scroller = currentTreeScroller();
+  if (scroller) {
+    scroller.scrollTop = 0;
+    scroller.scrollLeft = 0;
+    updateSidebarScrollMetrics();
+  }
   splitConnectionId.value = node.id;
   locateSidebarObject(node.id);
-  if (store.connectedIds.has(node.id) && !node.isExpanded && !isTreeSearchFiltering.value) sidebarTreeRuntime.toggleNode(node);
+  if (!store.connectedIds.has(node.id)) return;
+  store.activeConnectionId = node.id;
+  if (!node.isExpanded && !isTreeSearchFiltering.value) sidebarTreeRuntime.toggleNode(node);
 }
 
 const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {

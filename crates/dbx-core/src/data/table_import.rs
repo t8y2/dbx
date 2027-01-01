@@ -9732,7 +9732,7 @@ where
                 TableImportStatus::Done,
                 TableImportPhase::Done,
                 rows_imported,
-                rows_imported,
+                sequence_offset,
                 true,
                 total_bytes,
                 total_bytes,
@@ -9746,7 +9746,7 @@ where
         return Ok(import_summary_with_failures(
             &request.import_id,
             rows_imported,
-            rows_imported,
+            sequence_offset,
             started_at,
             &import_failures,
         ));
@@ -10588,7 +10588,7 @@ where
     rows_imported = rows_imported.saturating_add(flushed_rows).min(total_rows_cap);
 
     // 流式脚本到 EOF 才能确认总行数；写入全部成功时它就是已导入的行数。
-    let reported_total_rows = if total_rows_exact { total_rows } else { rows_imported };
+    let reported_total_rows = if total_rows_exact { total_rows } else { sequence_offset };
     progress_callback(with_import_failures(
         import_progress(
             &request.import_id,

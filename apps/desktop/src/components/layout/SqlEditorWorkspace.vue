@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, useAttrs, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowReactive, useAttrs, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { FocusScope } from "reka-ui";
 import { Splitpanes, Pane } from "splitpanes";
@@ -16,7 +16,7 @@ import { beginPanelResize, endPanelResize } from "@/lib/app/panelResizeState";
 import { Button } from "@/components/ui/button";
 import EditorGroup from "./EditorGroup.vue";
 import QueryResultSurface from "./QueryResultSurface.vue";
-import { createContentSurfaceEventForwarders } from "@/lib/tabs/contentSurfaceEvents";
+import { createContentSurfaceEventForwarders, type ContentSurfaceEventForwarders } from "@/lib/tabs/contentSurfaceEvents";
 import type { ContentAreaSurfaceEmits, ContentAreaSurfaceProps, StatementRange } from "./querySurfaces";
 import type { QueryTab, TableInfoTab } from "@/types/database";
 import type { AiConversationBinding } from "@/lib/ai/aiConversationBinding";
@@ -69,9 +69,8 @@ defineExpose({
   focusActiveTabSurface,
   focusSearch: (target: Element | null = null) => {
     const element = commandTargetElement(target);
-    if (sharedResultOwnsTarget(element)) {
-      return resultSurfaceRef.value?.focusSearch(element) ?? false;
-    }
+    const result = resultSurfaceForElement(element);
+    if (result) return result.focusSearch(element);
     const group = groupForElement(element) ?? activeEditorGroup();
     return group?.focusSearch(element) ?? false;
   },
@@ -85,18 +84,19 @@ defineExpose({
   copyResultColumn: (column: number) => activeEditorGroup()?.copyResultColumn(column) ?? false,
   refreshData: (target: Element | null = null) => {
     const element = commandTargetElement(target);
-    if (element?.closest("[data-shared-result-surface]")) {
-      return resultSurfaceRef.value?.refreshData() ?? false;
-    }
+    const result = resultSurfaceForElement(element);
+    if (result) return result.refreshData();
     const group = groupForElement(element) ?? activeEditorGroup();
-    return group?.refreshData() ?? resultSurfaceRef.value?.refreshData() ?? false;
+    return group?.refreshData() ?? resultSurfaceForTab(sharedResultTab.value)?.refreshData() ?? false;
   },
-  toggleResultsPane: () => (sharedResultTab.value ? toggleSharedResultsPane() : (activeEditorGroup()?.toggleResultsPane() ?? false)),
+  toggleResultsPane: () => {
+    const tab = usesSideBySideResults.value ? activeQueryTab.value : sharedResultTab.value;
+    return tab ? toggleResultsForTab(tab) : (activeEditorGroup()?.toggleResultsPane() ?? false);
+  },
   refreshQueryEditorCompletionCache: () => activeEditorGroup()?.refreshQueryEditorCompletionCache() ?? false,
   handleModRTarget: (target: Element) => {
-    if (sharedResultOwnsTarget(target)) {
-      return resultSurfaceRef.value?.handleModRTarget(target) ?? false;
-    }
+    const result = resultSurfaceForElement(target);
+    if (result) return result.handleModRTarget(target);
     const group = groupForElement(target) ?? activeEditorGroup();
     return group?.handleModRTarget(target) ?? false;
   },
@@ -122,6 +122,7 @@ defineExpose({
 
 const { t } = useI18n();
 const queryStore = useQueryStore();
+const connectionStore = useConnectionStore();
 const settingsStore = useSettingsStore();
 const isVerticalTabLayout = computed(() => settingsStore.editorSettings.tabPlacement === "left" || settingsStore.editorSettings.tabPlacement === "right");
 const verticalTabsWithSuppressedContent = computed(() => props.contentSuppressed && isVerticalTabLayout.value);
@@ -155,37 +156,75 @@ watch(
   { immediate: true, flush: "sync" },
 );
 
+const usesSideBySideResults = computed(() => queryStore.groups.length > 1 && queryStore.orientation === "vertical");
+const groupQueryTabs = computed(() => {
+  if (!usesSideBySideResults.value) return new Map<string, QueryTab>();
+  const tabsById = new Map(queryStore.tabs.map((tab) => [tab.id, tab]));
+  const visibleQueries = new Map<string, QueryTab>();
+  for (const group of queryStore.groups) {
+    const tab = group.activeTabId ? tabsById.get(group.activeTabId) : undefined;
+    if (tab?.mode === "query") visibleQueries.set(group.id, tab);
+  }
+  return visibleQueries;
+});
+const SHARED_RESULT_HOST = "shared";
+const resultTargets = shallowReactive(new Map<string, HTMLElement>());
+const resultSurfaces = new Map<string, InstanceType<typeof QueryResultSurface>>();
+const localResultPaneSizes = shallowReactive(new Map<string, number>());
+
 const sharedResultTab = computed<QueryTab | undefined>(() => {
+  if (usesSideBySideResults.value) return undefined;
   if (activeQueryTab.value) return activeQueryTab.value;
   if (focusedTab.value?.mode !== "data" || queryStore.groups.length < 2) return undefined;
   const visibleTabIds = new Set(queryStore.groups.map((group) => group.activeTabId));
   const queries = queryStore.tabs.filter((tab) => tab.mode === "query" && visibleTabIds.has(tab.id) && hasQueryOutput(tab) && !isObjectDependencySection(tab));
   return queries.find((tab) => tab.id === lastFocusedQueryTabId.value) ?? queries[0];
 });
-const sharedResultConnection = computed<ContentAreaSurfaceProps["activeConnection"]>(() => {
-  const tab: QueryTab | undefined = sharedResultTab.value;
-  if (!tab) return undefined;
-  return tab.id === queryStore.activeTabId ? props.activeConnection : useConnectionStore().getConfig(tab.connectionId);
-});
-const sharedResultOutputView = computed<ContentAreaSurfaceProps["activeOutputView"]>(() => (activeQueryTab.value ? props.activeOutputView : (sharedResultTab.value?.uiState?.activeOutputView ?? "result")));
-const resultSurfaceBindings = computed(() => ({
-  ...surfaceProps.value,
-  ...contentEmits,
-  activeTab: sharedResultTab.value!,
-  activeConnection: sharedResultConnection.value,
-  activeOutputView: sharedResultOutputView.value,
-}));
-const hasSharedOutput = computed(() => hasQueryOutput(sharedResultTab.value));
-
-function focusSharedResultOwner() {
-  const tab = sharedResultTab.value;
-  if (tab && tab.id !== queryStore.activeTabId) queryStore.activateTab(tab.id);
+function resultSurfaceBindings(tab: QueryTab): ContentAreaSurfaceProps & ContentSurfaceEventForwarders {
+  const focused = tab.id === queryStore.activeTabId;
+  return {
+    ...surfaceProps.value,
+    ...contentEmits,
+    activeTab: tab,
+    activeConnection: focused ? props.activeConnection : connectionStore.getConfig(tab.connectionId),
+    activeOutputView: focused ? props.activeOutputView : (tab.uiState?.activeOutputView ?? "result"),
+  };
 }
 
-function sharedResultOwnsTarget(target: Element | null): boolean {
-  // A cell-detail editor is portaled to the body. Its originating grid had
-  // focus when it opened, so the focused tab disambiguates the two grids.
-  return !!target?.closest("[data-shared-result-surface]") || (!!activeQueryTab.value && !!target?.closest("[data-cell-detail-editor-root]"));
+const resultHosts = computed<Array<{ key: string; tab: QueryTab; target: HTMLElement | undefined }>>(() => {
+  if (props.contentSuppressed) return [];
+  if (usesSideBySideResults.value) {
+    return Array.from(groupQueryTabs.value, ([key, tab]) => ({ key, tab, target: resultTargets.get(key) }));
+  }
+  const tab = sharedResultTab.value;
+  return tab ? [{ key: SHARED_RESULT_HOST, tab, target: resultTargets.get(SHARED_RESULT_HOST) }] : [];
+});
+
+function setResultTarget(key: string, target: unknown) {
+  if (target instanceof HTMLElement) resultTargets.set(key, target);
+  else resultTargets.delete(key);
+}
+
+function setResultSurface(key: string, surface: unknown) {
+  if (surface) resultSurfaces.set(key, surface as InstanceType<typeof QueryResultSurface>);
+  else resultSurfaces.delete(key);
+}
+
+function resultSurfaceForTab(tab: QueryTab | undefined) {
+  const host = tab && resultHosts.value.find((entry) => entry.tab.id === tab.id);
+  return host ? resultSurfaces.get(host.key) : undefined;
+}
+
+function resultSurfaceForElement(target: Element | null) {
+  const host = target?.closest<HTMLElement>("[data-workspace-result-host]")?.dataset.workspaceResultHost;
+  if (host) return resultSurfaces.get(host);
+  // A portaled cell editor belongs to the result whose group was focused when
+  // it opened, even though its DOM lives beside the workspace.
+  if (target?.closest("[data-cell-detail-editor-root]")) return resultSurfaceForTab(activeQueryTab.value);
+}
+
+function focusResultOwner(tab: QueryTab) {
+  if (tab.id !== queryStore.activeTabId) queryStore.activateTab(tab.id);
 }
 
 const SHARED_RESULT_PANE_MIN_SIZE = 12;
@@ -194,71 +233,92 @@ const SHARED_RESULT_PANE_DEFAULT_SIZE = 32;
 const SHARED_RESULT_PANE_STORAGE_KEY = "dbx-shared-results-pane-size";
 const storedResultPaneSize = Number(safeLocalStorageGet(SHARED_RESULT_PANE_STORAGE_KEY));
 const resultPaneSize = ref(Number.isFinite(storedResultPaneSize) && storedResultPaneSize >= SHARED_RESULT_PANE_MIN_SIZE && storedResultPaneSize <= SHARED_RESULT_PANE_MAX_SIZE ? storedResultPaneSize : SHARED_RESULT_PANE_DEFAULT_SIZE);
-const showResultPane = computed({
-  get: () => sharedResultTab.value?.uiState?.resultPaneOpen ?? true,
-  set: (open: boolean) => {
-    const tab = sharedResultTab.value;
-    if (tab) queryStore.updateTabUiState(tab.id, { resultPaneOpen: open });
-  },
-});
-const isResultPaneVisible = computed(() => hasSharedOutput.value && showResultPane.value && !isObjectDependencySection(sharedResultTab.value!));
-const resultFullscreen = ref(false);
+
+function resultPaneAvailable(tab?: QueryTab): tab is QueryTab {
+  return !!tab && hasQueryOutput(tab) && !isObjectDependencySection(tab);
+}
+
+function resultPaneVisible(tab?: QueryTab): boolean {
+  return resultPaneAvailable(tab) && tab.uiState?.resultPaneOpen !== false;
+}
+
+function toggleResultsForTab(tab: QueryTab): boolean {
+  if (!resultPaneAvailable(tab)) return false;
+  queryStore.updateTabUiState(tab.id, { resultPaneOpen: !resultPaneVisible(tab) });
+  return true;
+}
+
+const fullscreenResultTabId = ref<string>();
 provide(
   QUERY_SEARCH_SCOPE,
-  createQuerySearchScope((tabId) => !props.contentSuppressed && isResultPaneVisible.value && !resultFullscreen.value && sharedResultTab.value?.id === tabId),
+  createQuerySearchScope((tabId) => fullscreenResultTabId.value === undefined && resultHosts.value.some(({ tab }) => tab.id === tabId && resultPaneVisible(tab))),
 );
 let resultFullscreenButton: HTMLElement | undefined;
 
 function closeResultFullscreen(restoreFocus = false) {
-  resultFullscreen.value = false;
+  fullscreenResultTabId.value = undefined;
   const button = resultFullscreenButton;
   resultFullscreenButton = undefined;
   if (restoreFocus) void nextTick(() => button?.focus({ preventScroll: true }));
 }
 
-function toggleResultFullscreen(button: HTMLElement) {
-  if (resultFullscreen.value) {
+function toggleResultFullscreen(tab: QueryTab, button: HTMLElement) {
+  if (fullscreenResultTabId.value === tab.id) {
     closeResultFullscreen(true);
-  } else if (isResultPaneVisible.value) {
+  } else if (resultPaneVisible(tab)) {
     resultFullscreenButton = button;
-    resultFullscreen.value = true;
+    fullscreenResultTabId.value = tab.id;
     void nextTick(() => button.focus({ preventScroll: true }));
   }
 }
 
 function onResultEscape(event: KeyboardEvent) {
-  if (!resultFullscreen.value || event.defaultPrevented) return;
+  if (!fullscreenResultTabId.value || event.defaultPrevented) return;
   event.preventDefault();
   event.stopPropagation();
   closeResultFullscreen(true);
 }
 
 function withResultFullscreenClosed(action: () => boolean): boolean {
-  if (!resultFullscreen.value) return action();
+  if (!fullscreenResultTabId.value) return action();
   closeResultFullscreen();
   void nextTick(action);
   return true;
 }
 
-watch([() => sharedResultTab.value?.id, isResultPaneVisible, () => props.contentSuppressed], () => closeResultFullscreen());
+watch(
+  () => {
+    const tabId = fullscreenResultTabId.value;
+    if (!tabId) return true;
+    const host = resultHosts.value.find(({ tab }) => tab.id === tabId);
+    return queryStore.activeTabId === tabId && !!host && resultPaneVisible(host.tab);
+  },
+  (stillVisible) => {
+    if (!stillVisible) closeResultFullscreen();
+  },
+);
 
-// Keep the pane mounted, but apply its target size immediately so available
-// results never wait for an expansion animation before becoming visible.
-const resultPaneTargetSize = computed(() => (isResultPaneVisible.value ? resultPaneSize.value : 0));
+const resultPaneTargetSize = computed(() => (resultPaneVisible(sharedResultTab.value) ? resultPaneSize.value : 0));
 const editorPaneSize = computed(() => 100 - resultPaneTargetSize.value);
 
-/**
- * Single toggle entry point for the shared result pane. Reached from the
- * keyboard shortcut (exposed toggleResultsPane) and from the shared surface's
- * "hide results" chevron, which bubbles a toggleResultsPane event up through
- * ContentArea → QueryResultSurface. Non-query tabs (data etc.) render a plain
- * ContentArea and keep their own per-tab resultsPaneOpen collapse behavior.
- */
-function toggleSharedResultsPane(): boolean {
-  if (!hasSharedOutput.value) return false;
-  showResultPane.value = !showResultPane.value;
-  return true;
+function localResultPaneSize(groupId: string): number {
+  if (!resultPaneVisible(groupQueryTabs.value.get(groupId))) return 0;
+  return localResultPaneSizes.get(groupId) ?? resultPaneSize.value;
 }
+
+function onLocalResultResized(groupId: string, payload: { panes: { size: number }[] }) {
+  const paneSize = payload.panes[1]?.size;
+  if (paneSize != null && paneSize >= SHARED_RESULT_PANE_MIN_SIZE && paneSize <= SHARED_RESULT_PANE_MAX_SIZE) {
+    localResultPaneSizes.set(groupId, paneSize);
+  }
+}
+
+watch(
+  () => queryStore.groups.map((group) => group.id),
+  (ids) => {
+    for (const key of localResultPaneSizes.keys()) if (!ids.includes(key)) localResultPaneSizes.delete(key);
+  },
+);
 
 let copyRequest = 0;
 function copyActiveResult(): boolean {
@@ -270,9 +330,9 @@ function copyActiveResult(): boolean {
   const isValid = () => request === copyRequest && !props.contentSuppressed && activeQueryTab.value?.id === tab.id && activeQueryTab.value.result === result && activeQueryTab.value.resultViewGeneration === generation;
   // A collapsed pane is unmounted. Restore it without focusing the grid or
   // synthesizing a selection in either the editor or the result table.
-  showResultPane.value = true;
+  queryStore.updateTabUiState(tab.id, { resultPaneOpen: true });
   void nextTick(() => {
-    if (isValid()) resultSurfaceRef.value?.copyActiveResult(isValid);
+    if (isValid()) resultSurfaceForTab(tab)?.copyActiveResult(isValid);
   });
   return true;
 }
@@ -285,10 +345,10 @@ function focusResultGrid(): boolean {
   if (props.contentSuppressed || !tab || !hasFocusableQueryResult(tab) || isObjectDependencySection(tab)) return false;
   const request = ++focusRequest;
   const result = tab.result;
-  showResultPane.value = true;
+  queryStore.updateTabUiState(tab.id, { resultPaneOpen: true });
   void nextTick(() => {
-    if (request === focusRequest && activeQueryTab.value?.id === tab.id && activeQueryTab.value.result === result && isResultPaneVisible.value) {
-      resultSurfaceRef.value?.focusResultGrid();
+    if (request === focusRequest && activeQueryTab.value?.id === tab.id && activeQueryTab.value.result === result && resultPaneVisible(tab)) {
+      resultSurfaceForTab(tab)?.focusResultGrid();
     }
   });
   return true;
@@ -297,24 +357,27 @@ function focusResultGrid(): boolean {
 function focusSqlEditor(): boolean {
   if (props.contentSuppressed) return false;
   ++focusRequest;
-  resultSurfaceRef.value?.cancelResultGridFocus();
+  resultSurfaceForTab(activeQueryTab.value)?.cancelResultGridFocus();
   return withResultFullscreenClosed(() => activeEditorGroup()?.focusSqlEditor() ?? false);
 }
 
 function focusActiveTabSurface(tabId: string): boolean {
   if (props.contentSuppressed || queryStore.activeTabId !== tabId) return false;
   ++focusRequest;
-  resultSurfaceRef.value?.cancelResultGridFocus();
+  resultSurfaceForTab(activeQueryTab.value)?.cancelResultGridFocus();
   return withResultFullscreenClosed(() => queryStore.activeTabId === tabId && (activeEditorGroup()?.focusActiveSurface() ?? false));
 }
 
-// Restores the pre-split "running a query re-expands the results pane"
-// behavior (see issue #6193): a collapsed shared pane comes back when the
-// active tab starts executing.
+// Executing a query reopens the pane belonging to that query (#6193).
 watch(
-  () => [sharedResultTab.value?.id, sharedResultTab.value?.isExecuting, sharedResultTab.value?.isExplaining] as const,
-  ([, isExecuting, isExplaining]) => {
-    if (isExecuting || isExplaining) showResultPane.value = true;
+  () => resultHosts.value.map(({ tab }) => [tab.id, tab.isExecuting, tab.isExplaining] as const),
+  (current, previous) => {
+    for (const [id, isExecuting, isExplaining] of current) {
+      const prior = previous.find(([priorId]) => priorId === id);
+      if ((isExecuting && !prior?.[1]) || (isExplaining && !prior?.[2])) {
+        queryStore.updateTabUiState(id, { resultPaneOpen: true });
+      }
+    }
   },
 );
 // Entrance choreography is hydration-gated: groups present at first render
@@ -383,7 +446,6 @@ function onSharedResultResized(payload: { panes: { size: number }[] }) {
   }
 }
 const groupRefs = new Map<string, InstanceType<typeof EditorGroup>>();
-const resultSurfaceRef = ref<InstanceType<typeof QueryResultSurface> | null>(null);
 function setGroupRef(groupId: string, el: unknown) {
   if (el) {
     groupRefs.set(groupId, el as InstanceType<typeof EditorGroup>);
@@ -498,71 +560,94 @@ function handleFocusErrorOffset(tabId: string, offset: number): boolean {
             "
           >
             <Pane v-for="group in queryStore.groups" :key="group.id" :size="queryStore.sizes[queryStore.groups.indexOf(group)] ?? undefined" :min-size="10" class="min-h-0 min-w-0" :class="paneEnterClass(group.id)">
-              <EditorGroup
-                :ref="(el: unknown) => setGroupRef(group.id, el)"
-                :group-id="group.id"
-                :tab-ids="group.tabIds"
-                :active-tab-id="group.activeTabId"
-                :show-tab-navigation="showTabNavigation"
-                :tab-bar-width="tabBarWidth"
-                :tab-bar-collapsed="tabBarCollapsed"
-                :can-detach-tabs="canDetachTabs"
-                :detached-drop-target="detachedDropTarget"
-                class="h-full"
-                v-bind="editorGroupBindings"
-                @focus-group="queryStore.focusGroup($event)"
-                @activate-tab="queryStore.activateTabInGroup(group.id, $event)"
-                @toggle-zen-mode="emit('toggle-zen-mode')"
-                @start-resize="emit('start-resize', $event)"
-                @toggle-collapse="emit('toggle-collapse')"
-                @detach-tab="emit('detach-tab', $event)"
-              >
-                <template #empty><slot name="empty" /></template>
-              </EditorGroup>
+              <Splitpanes horizontal class="sql-editor-workspace-split h-full min-h-0" :class="{ 'result-pane-collapsed': localResultPaneSize(group.id) === 0 }" @resized="(event) => onLocalResultResized(group.id, event)">
+                <Pane class="relative min-h-0 min-w-0" :size="100 - localResultPaneSize(group.id)" :min-size="100 - SHARED_RESULT_PANE_MAX_SIZE">
+                  <EditorGroup
+                    :ref="(el: unknown) => setGroupRef(group.id, el)"
+                    :group-id="group.id"
+                    :tab-ids="group.tabIds"
+                    :active-tab-id="group.activeTabId"
+                    :show-tab-navigation="showTabNavigation"
+                    :tab-bar-width="tabBarWidth"
+                    :tab-bar-collapsed="tabBarCollapsed"
+                    :can-detach-tabs="canDetachTabs"
+                    :detached-drop-target="detachedDropTarget"
+                    class="h-full"
+                    v-bind="editorGroupBindings"
+                    @focus-group="queryStore.focusGroup($event)"
+                    @activate-tab="queryStore.activateTabInGroup(group.id, $event)"
+                    @toggle-zen-mode="emit('toggle-zen-mode')"
+                    @start-resize="emit('start-resize', $event)"
+                    @toggle-collapse="emit('toggle-collapse')"
+                    @detach-tab="emit('detach-tab', $event)"
+                  >
+                    <template #empty><slot name="empty" /></template>
+                  </EditorGroup>
+                  <Button
+                    v-if="resultPaneAvailable(groupQueryTabs.get(group.id)) && localResultPaneSize(group.id) === 0"
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    class="absolute bottom-3 right-3 z-20 h-7 gap-1.5 rounded-full border bg-background/95 px-3 text-xs shadow-lg hover:bg-accent"
+                    :title="t('editor.showResultsPane')"
+                    :aria-label="t('editor.showResultsPane')"
+                    @click="toggleResultsForTab(groupQueryTabs.get(group.id)!)"
+                  >
+                    {{ t("editor.showResultsPane") }}
+                  </Button>
+                </Pane>
+                <Pane v-if="usesSideBySideResults" class="min-h-0" :size="localResultPaneSize(group.id)" :min-size="localResultPaneSize(group.id) > 0 ? SHARED_RESULT_PANE_MIN_SIZE : 0" :max-size="SHARED_RESULT_PANE_MAX_SIZE">
+                  <div :ref="(target) => setResultTarget(group.id, target)" class="h-full min-h-0" />
+                </Pane>
+              </Splitpanes>
             </Pane>
           </Splitpanes>
         </Pane>
         <Pane class="min-h-0 min-w-0" :size="resultPaneTargetSize" :min-size="resultPaneTargetSize > 0 ? SHARED_RESULT_PANE_MIN_SIZE : 0" :max-size="SHARED_RESULT_PANE_MAX_SIZE">
-          <Teleport v-if="isResultPaneVisible" to="body" :disabled="!resultFullscreen">
-            <FocusScope as-child :present="resultFullscreen" :trapped="resultFullscreen" :loop="resultFullscreen" @mount-auto-focus.prevent @unmount-auto-focus.prevent>
-              <div
-                data-shared-result-surface
-                class="h-full min-h-0 overflow-hidden"
-                :class="resultFullscreen ? 'fixed inset-0 z-40 bg-background' : undefined"
-                :role="resultFullscreen ? 'dialog' : undefined"
-                :aria-modal="resultFullscreen || undefined"
-                :aria-label="resultFullscreen ? t('editor.fullscreenResultsPane') : undefined"
-                @pointerdown.capture="focusSharedResultOwner"
-                @focusin="focusSharedResultOwner"
-                @keydown.esc="onResultEscape"
-              >
-                <QueryResultSurface
-                  ref="resultSurfaceRef"
-                  v-bind="resultSurfaceBindings"
-                  :fullscreen="resultFullscreen"
-                  class="h-full"
-                  @toggle-results-pane="toggleSharedResultsPane"
-                  @toggle-result-fullscreen="toggleResultFullscreen"
-                  @preview-statement="(tabId, range) => handlePreviewStatement(tabId, range)"
-                  @focus-statement="(tabId, range) => withResultFullscreenClosed(() => handleFocusStatement(tabId, range))"
-                  @focus-error-offset="(tabId, offset) => withResultFullscreenClosed(() => handleFocusErrorOffset(tabId, offset))"
-                />
-              </div>
-            </FocusScope>
-          </Teleport>
+          <div :ref="(target) => setResultTarget(SHARED_RESULT_HOST, target)" class="h-full min-h-0" />
         </Pane>
       </Splitpanes>
+      <template v-for="host in resultHosts" :key="host.key">
+        <Teleport v-if="host.target && resultPaneVisible(host.tab)" :to="fullscreenResultTabId === host.tab.id ? 'body' : host.target">
+          <FocusScope as-child :present="fullscreenResultTabId === host.tab.id" :trapped="fullscreenResultTabId === host.tab.id" :loop="fullscreenResultTabId === host.tab.id" @mount-auto-focus.prevent @unmount-auto-focus.prevent>
+            <div
+              :data-workspace-result-host="host.key"
+              :data-shared-result-surface="host.key === SHARED_RESULT_HOST ? '' : undefined"
+              class="h-full min-h-0 overflow-hidden"
+              :class="fullscreenResultTabId === host.tab.id ? 'fixed inset-0 z-40 bg-background' : undefined"
+              :role="fullscreenResultTabId === host.tab.id ? 'dialog' : undefined"
+              :aria-modal="fullscreenResultTabId === host.tab.id || undefined"
+              :aria-label="fullscreenResultTabId === host.tab.id ? t('editor.fullscreenResultsPane') : undefined"
+              @pointerdown.capture="focusResultOwner(host.tab)"
+              @focusin="focusResultOwner(host.tab)"
+              @keydown.esc="onResultEscape"
+            >
+              <QueryResultSurface
+                :ref="(surface) => setResultSurface(host.key, surface)"
+                v-bind="resultSurfaceBindings(host.tab)"
+                :fullscreen="fullscreenResultTabId === host.tab.id"
+                class="h-full"
+                @toggle-results-pane="toggleResultsForTab(host.tab)"
+                @toggle-result-fullscreen="(button) => toggleResultFullscreen(host.tab, button)"
+                @preview-statement="(tabId, range) => handlePreviewStatement(tabId, range)"
+                @focus-statement="(tabId, range) => withResultFullscreenClosed(() => handleFocusStatement(tabId, range))"
+                @focus-error-offset="(tabId, offset) => withResultFullscreenClosed(() => handleFocusErrorOffset(tabId, offset))"
+              />
+            </div>
+          </FocusScope>
+        </Teleport>
+      </template>
       <!-- The shared surface unmounts when collapsed, so the mouse re-show
          affordance lives here, outside the collapsible pane. -->
       <Button
-        v-if="hasSharedOutput && !showResultPane"
+        v-if="resultPaneAvailable(sharedResultTab) && !resultPaneVisible(sharedResultTab)"
         type="button"
         variant="secondary"
         size="sm"
         class="absolute bottom-3 right-3 z-20 h-7 gap-1.5 rounded-full border bg-background/95 px-3 text-xs shadow-lg hover:bg-accent"
         :title="t('editor.showResultsPane')"
         :aria-label="t('editor.showResultsPane')"
-        @click="showResultPane = true"
+        @click="toggleResultsForTab(sharedResultTab!)"
       >
         {{ t("editor.showResultsPane") }}
       </Button>

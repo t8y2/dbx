@@ -2791,9 +2791,9 @@ body.dbx-is-resizing *,
 }
 
 body.dbx-is-resizing .cm-editor,
-body.dbx-is-resizing [data-shared-result-surface],
+body.dbx-is-resizing [data-workspace-result-host],
 .splitpanes--dragging .cm-editor,
-.splitpanes--dragging [data-shared-result-surface] {
+.splitpanes--dragging [data-workspace-result-host] {
   pointer-events: none !important;
 }
 

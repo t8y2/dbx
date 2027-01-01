@@ -23,28 +23,30 @@ export const workspacePatches = [
   patch(group, "shell-cache-query-toolbar-end",
     '        @clear-default-database="activeTab && toolbar.clearDefaultDatabase(activeTab.id)"\n      />',
     '        @clear-default-database="activeTab && toolbar.clearDefaultDatabase(activeTab.id)"\n      />\n      </KeepAlive>'),
-  // Keep just the last result surface across non-SQL tabs. An explicit
-  // collapse, result eviction or closing its owner must still release it.
-  patch(workspace, "shell-cache-result-owner", "const resultFullscreen = ref(false);",
-    `const resultFullscreen = ref(false);
-const retainResultPane = computed(() => {
-  if (isResultPaneVisible.value) return true;
-  if (sharedResultTab.value || !lastFocusedQueryTabId.value) return false;
-  const owner = queryStore.tabs.find(tab => tab.id === lastFocusedQueryTabId.value);
-  return owner?.mode === "query" && !owner.resultEvicted && owner.uiState?.resultPaneOpen !== false && hasQueryOutput(owner);
-});`),
-  patch(workspace, "shell-retain-result-container",
-    '<Teleport v-if="isResultPaneVisible" to="body"',
-    '<Teleport v-if="retainResultPane" to="body"'),
+  // Retain the last shared result across non-SQL tabs on Kylin. Split results
+  // still follow their own host. Explicit collapse, eviction and close release
+  // the retained surface.
+  patch(workspace, "shell-cache-result-owner",
+    "  const tab = sharedResultTab.value;\n  return tab ? [{ key: SHARED_RESULT_HOST, tab, target: resultTargets.get(SHARED_RESULT_HOST) }] : [];",
+    `  const owner = sharedResultTab.value ? undefined : queryStore.tabs.find(tab => tab.id === lastFocusedQueryTabId.value);
+  const tab = sharedResultTab.value ?? (owner?.mode === "query" && !owner.resultEvicted && resultPaneVisible(owner) ? owner : undefined);
+  return tab ? [{ key: SHARED_RESULT_HOST, tab, target: resultTargets.get(SHARED_RESULT_HOST) }] : [];`),
+  patch(workspace, "shell-result-visibility",
+    "function setResultTarget(key: string, target: unknown) {",
+    `function showKylinResultHost(host: (typeof resultHosts.value)[number]): boolean {
+  return host.key !== SHARED_RESULT_HOST || sharedResultTab.value?.id === host.tab.id;
+}
+
+function setResultTarget(key: string, target: unknown) {`),
   patch(workspace, "shell-hide-inactive-result",
-    '                data-shared-result-surface',
-    '                v-show="isResultPaneVisible"\n                :data-shared-result-surface="isResultPaneVisible ? true : undefined"'),
+    '              :data-workspace-result-host="host.key"\n              :data-shared-result-surface="host.key === SHARED_RESULT_HOST ? \'\' : undefined"',
+    '              v-show="showKylinResultHost(host)"\n              :data-workspace-result-host="showKylinResultHost(host) ? host.key : undefined"\n              :data-shared-result-surface="host.key === SHARED_RESULT_HOST && showKylinResultHost(host) ? \'\' : undefined"'),
   patch(workspace, "shell-cache-result-start",
-    '                <QueryResultSurface\n',
-    '                <KeepAlive :max="1">\n                <QueryResultSurface v-if="isResultPaneVisible"\n'),
+    '              <QueryResultSurface\n                :ref="(surface) => setResultSurface(host.key, surface)"',
+    '              <KeepAlive :max="1">\n              <QueryResultSurface v-if="showKylinResultHost(host)"\n                :ref="(surface) => setResultSurface(host.key, surface)"'),
   patch(workspace, "shell-cache-result-end",
-    '                />\n              </div>\n            </FocusScope>',
-    '                />\n                </KeepAlive>\n              </div>\n            </FocusScope>'),
+    '              />\n            </div>\n          </FocusScope>\n        </Teleport>',
+    '              />\n              </KeepAlive>\n            </div>\n          </FocusScope>\n        </Teleport>'),
   // On Kylin WebKitGTK 2.38, closing a modal can leave descendants of an
   // inline-size container inheriting pointer-events:none after body unlocks.
   // Use the measured viewport for row tints and search, keeping modal locks intact.

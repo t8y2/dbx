@@ -12050,6 +12050,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "ทางลัด Editor ไม่ถูกต้อง: {shortcut}",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "ทางลัด Editor ซ้ำ: {shortcut}",
     sqlFormatterConfigErrorInvalidConfig: "การตั้งค่าตัวจัดรูปแบบไม่ถูกต้อง",
+    generalTab: "ทั่วไป",
     appearanceTab: "รูปลักษณ์",
     navigationTab: "การนำทาง",
     dataTab: "ข้อมูล",

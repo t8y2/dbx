@@ -11485,6 +11485,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "编辑器快捷键无效：{shortcut}。",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "编辑器快捷键重复：{shortcut}。",
     sqlFormatterConfigErrorInvalidConfig: "格式化配置无效。",
+    generalTab: "常规",
     appearanceTab: "外观",
     navigationTab: "导航",
     dataTab: "数据",

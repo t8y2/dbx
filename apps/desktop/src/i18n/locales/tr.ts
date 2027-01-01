@@ -8612,6 +8612,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "Geçersiz düzenleyici kısayolu: {shortcut}.",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "Yinelenen düzenleyici kısayolu: {shortcut}.",
     sqlFormatterConfigErrorInvalidConfig: "Geçersiz biçimlendirici yapılandırması.",
+    generalTab: "Genel",
     appearanceTab: "Görünüm",
     navigationTab: "Gezinme",
     dataTab: "Veri",

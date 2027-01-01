@@ -10445,6 +10445,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "Atalho de editor inválido: {shortcut}.",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "Atalho de editor duplicado: {shortcut}.",
     sqlFormatterConfigErrorInvalidConfig: "Configuração do formatador inválida.",
+    generalTab: "Geral",
     appearanceTab: "Aparência",
     navigationTab: "Navegação",
     dataTab: "Dados",

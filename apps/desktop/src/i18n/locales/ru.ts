@@ -11675,6 +11675,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "Неверное сочетание клавиш редактора: {shortcut}.",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "Дублирующееся сочетание клавиш редактора: {shortcut}.",
     sqlFormatterConfigErrorInvalidConfig: "Неверная конфигурация форматировщика.",
+    generalTab: "Общие",
     appearanceTab: "Внешний вид",
     navigationTab: "Навигация",
     dataTab: "Данные",

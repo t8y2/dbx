@@ -8727,6 +8727,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "Yanlış redaktor qısayolu: {shortcut}.",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "Təkrarlanan redaktor qısayolu: {shortcut}.",
     sqlFormatterConfigErrorInvalidConfig: "Yanlış formatlayıcı konfiqurasiyası.",
+    generalTab: "Ümumi",
     appearanceTab: "Görünüş",
     navigationTab: "Naviqasiya",
     dataTab: "Verilənlər",

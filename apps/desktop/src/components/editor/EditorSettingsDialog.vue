@@ -3446,6 +3446,12 @@ function resetDefaultsForTab(tab: SettingsCategory) {
   } else if (tab === "formatter") {
     editSqlFormatter.value = normalizeSqlFormatterSettings(DEFAULT_EDITOR_SETTINGS.sqlFormatter);
     sqlFormatterConfigValid.value = true;
+  } else if (tab === "general") {
+    editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
+    editMinimizeToTrayOnStart.value = DEFAULT_DESKTOP_SETTINGS.minimize_to_tray_on_start;
+    editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
+    desktopCloseBehaviorResetPending.value = true;
+    editDebugLoggingEnabled.value = DEFAULT_DESKTOP_SETTINGS.debug_logging_enabled;
   } else if (tab === "appearance") {
     editToolbarItems.value = { ...DEFAULT_EDITOR_SETTINGS.toolbarItems };
     editToolbarItemOrder.value = [...DEFAULT_EDITOR_SETTINGS.toolbarItemOrder];
@@ -3478,13 +3484,8 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
     editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
     editAllowSmallMainWindow.value = DEFAULT_EDITOR_SETTINGS.allowSmallMainWindow;
-    editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
-    editMinimizeToTrayOnStart.value = DEFAULT_DESKTOP_SETTINGS.minimize_to_tray_on_start;
     editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
-    editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
-    desktopCloseBehaviorResetPending.value = true;
     editIconTheme.value = DEFAULT_DESKTOP_SETTINGS.icon_theme;
-    editDebugLoggingEnabled.value = DEFAULT_DESKTOP_SETTINGS.debug_logging_enabled;
     editMetadataCacheMaxMemoryMb.value = DEFAULT_DESKTOP_SETTINGS.metadata_cache_max_memory_mb;
   } else if (tab === "navigation") {
     editSidebarTablePageSize.value = DEFAULT_SIDEBAR_TABLE_PAGE_SIZE;
@@ -4553,6 +4554,7 @@ const appSupportInfoRows = computed(() => {
   });
 });
 const settingsCategoryNav = computed<{ value: SettingsCategory; label: string }[]>(() => [
+  { value: "general", label: t("settings.generalTab") },
   { value: "appearance", label: t("settings.appearanceTab") },
   { value: "editor", label: t("settings.editorTab") },
   { value: "formatter", label: t("settings.sqlFormatterTab") },
@@ -4569,7 +4571,7 @@ const settingsCategoryNav = computed<{ value: SettingsCategory; label: string }[
   ...(isWeb ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),
   { value: "about", label: t("settings.aboutTab") },
 ]);
-const settingsTabsWithApplyFooter = new Set<SettingsCategory>(["editor", "formatter", "appearance", "navigation", "data", "shortcuts", "snippets", "updates"]);
+const settingsTabsWithApplyFooter = new Set<SettingsCategory>(["general", "editor", "formatter", "appearance", "navigation", "data", "shortcuts", "snippets", "updates"]);
 
 function hasSettingsApplyFooter(value: SettingsCategory): boolean {
   return settingsTabsWithApplyFooter.has(value);
@@ -10703,6 +10705,70 @@ onUnmounted(() => {
               <SqlFormatterSettingsPanel v-model="editSqlFormatter" v-model:mode="formatterMode" @validity-change="(value: boolean) => (sqlFormatterConfigValid = value)" />
             </section>
 
+            <section v-else-if="activeSettingsTab === 'general'" class="flex flex-col gap-4 py-2">
+              <div v-if="!isWeb" data-settings-search-id="general-tray" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('general-tray')]">
+                <div class="space-y-1">
+                  <Label for="show-tray-icon">{{ t("settings.showTrayIcon") }}</Label>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("settings.showTrayIconDescription") }}
+                  </p>
+                </div>
+                <Switch id="show-tray-icon" v-model="editShowTrayIcon" />
+              </div>
+
+              <div v-if="!isWeb" data-settings-search-id="general-start-minimized" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('general-start-minimized')]">
+                <div class="space-y-1">
+                  <Label for="minimize-to-tray-on-start">{{ t("settings.minimizeToTrayOnStart") }}</Label>
+                  <p id="minimize-to-tray-on-start-description" class="text-xs text-muted-foreground">{{ t("settings.minimizeToTrayOnStartDescription") }}</p>
+                </div>
+                <Switch id="minimize-to-tray-on-start" v-model="editMinimizeToTrayOnStart" :disabled="!editShowTrayIcon" aria-describedby="minimize-to-tray-on-start-description" />
+              </div>
+
+              <div v-if="!isWeb" data-settings-search-id="general-quit" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('general-quit')]">
+                <div class="space-y-1">
+                  <Label for="quit-on-close">{{ t("settings.quitOnClose") }}</Label>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("settings.quitOnCloseDescription") }}
+                  </p>
+                </div>
+                <Switch id="quit-on-close" v-model="editQuitOnClose" />
+              </div>
+
+              <div v-if="!isWeb" data-settings-search-id="general-debug-logs" :class="['settings-item flex flex-col gap-3 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('general-debug-logs')]">
+                <div class="flex items-center justify-between gap-4">
+                  <div class="space-y-1">
+                    <Label for="debug-logging-enabled">{{ t("settings.debugLoggingEnabled") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.debugLoggingEnabledDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="debug-logging-enabled" v-model="editDebugLoggingEnabled" />
+                </div>
+                <div class="flex justify-end gap-2">
+                  <Button type="button" variant="outline" size="sm" @click="clearDebugLogs">
+                    {{ t("settings.debugLogsClear") }}
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" @click="copyDebugLogs">
+                    {{ debugLogCopied ? t("settings.debugLogsCopied") : t("settings.debugLogsCopy") }}
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" @click="exportDebugLogs">
+                    {{ debugLogDownloaded ? t("settings.debugLogsDownloaded") : t("settings.debugLogsDownload") }}
+                  </Button>
+                </div>
+              </div>
+
+              <div data-settings-search-id="general-transfer" :class="settingsSearchTargetClass('general-transfer')">
+                <SettingsTransferPanel
+                  :has-unapplied-changes="hasChanges"
+                  :build-saved-export-payload="buildSettingsExportPayload"
+                  :build-applied-export-payload="buildAppliedExportPayload"
+                  :apply-imported-settings="applyImportedEditorSettings"
+                  :apply-imported-extras="applyImportedExtras"
+                  :get-draft-conflict-categories="getDraftConflictCategories"
+                />
+              </div>
+            </section>
+
             <section v-else-if="activeSettingsTab === 'appearance'" class="settings-appearance-section flex flex-col gap-4 py-2" data-settings-search-id="appearance" :class="settingsSearchTargetClass('appearance')">
               <div class="settings-appearance-top-grid">
                 <div class="settings-appearance-field min-w-0">
@@ -11169,34 +11235,6 @@ onUnmounted(() => {
                   </p>
                 </div>
                 <Switch id="linux-floating-frame" v-model="editLinuxFloatingFrameEnabled" />
-              </div>
-
-              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <div class="space-y-1">
-                  <Label for="show-tray-icon">{{ t("settings.showTrayIcon") }}</Label>
-                  <p class="text-xs text-muted-foreground">
-                    {{ t("settings.showTrayIconDescription") }}
-                  </p>
-                </div>
-                <Switch id="show-tray-icon" v-model="editShowTrayIcon" />
-              </div>
-
-              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <div class="space-y-1">
-                  <Label for="minimize-to-tray-on-start">{{ t("settings.minimizeToTrayOnStart") }}</Label>
-                  <p id="minimize-to-tray-on-start-description" class="text-xs text-muted-foreground">{{ t("settings.minimizeToTrayOnStartDescription") }}</p>
-                </div>
-                <Switch id="minimize-to-tray-on-start" v-model="editMinimizeToTrayOnStart" :disabled="!editShowTrayIcon" aria-describedby="minimize-to-tray-on-start-description" />
-              </div>
-
-              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <div class="space-y-1">
-                  <Label for="quit-on-close">{{ t("settings.quitOnClose") }}</Label>
-                  <p class="text-xs text-muted-foreground">
-                    {{ t("settings.quitOnCloseDescription") }}
-                  </p>
-                </div>
-                <Switch id="quit-on-close" v-model="editQuitOnClose" />
               </div>
 
               <div v-if="!isWeb" data-settings-search-id="appearance-disconnect-on-exit" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-disconnect-on-exit')]">
@@ -16267,38 +16305,6 @@ LIMIT 100;</pre>
                 </p>
               </div>
 
-              <SettingsTransferPanel
-                :has-unapplied-changes="hasChanges"
-                :build-saved-export-payload="buildSettingsExportPayload"
-                :build-applied-export-payload="buildAppliedExportPayload"
-                :apply-imported-settings="applyImportedEditorSettings"
-                :apply-imported-extras="applyImportedExtras"
-                :get-draft-conflict-categories="getDraftConflictCategories"
-              />
-
-              <div v-if="!isWeb" class="settings-item flex flex-col gap-3 rounded-md border bg-muted/20 px-3 py-2">
-                <div class="flex items-center justify-between gap-4">
-                  <div class="space-y-1">
-                    <Label for="debug-logging-enabled">{{ t("settings.debugLoggingEnabled") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.debugLoggingEnabledDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="debug-logging-enabled" v-model="editDebugLoggingEnabled" />
-                </div>
-                <div class="flex justify-end gap-2">
-                  <Button type="button" variant="outline" size="sm" @click="clearDebugLogs">
-                    {{ t("settings.debugLogsClear") }}
-                  </Button>
-                  <Button type="button" variant="outline" size="sm" @click="copyDebugLogs">
-                    {{ debugLogCopied ? t("settings.debugLogsCopied") : t("settings.debugLogsCopy") }}
-                  </Button>
-                  <Button type="button" variant="outline" size="sm" @click="exportDebugLogs">
-                    {{ debugLogDownloaded ? t("settings.debugLogsDownloaded") : t("settings.debugLogsDownload") }}
-                  </Button>
-                </div>
-              </div>
-
               <div class="grid gap-3 sm:grid-cols-3">
                 <button type="button" class="rounded-lg border p-4 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" @click="openExternalUrl('https://qm.qq.com/cgi-bin/qm/qr?k=&group_code=244975070')">
                   <div class="flex items-center gap-2 text-sm font-medium">
@@ -16383,7 +16389,7 @@ LIMIT 100;</pre>
        * 恢复默认/关闭/应用/应用并关闭 无法点击）。
        -->
       <DialogFooter v-if="hasSettingsApplyFooter(activeSettingsTab as SettingsCategory)" class="shrink-0 mx-0 mb-0 flex-row flex-wrap items-center justify-end gap-2 rounded-none border-t border-border/60 bg-transparent px-0 pb-0 pt-3 sm:flex-row sm:gap-2 [&>button]:w-auto [&>button]:shrink-0">
-        <Button variant="outline" @click="resetDefaultsForTab(activeSettingsTab as SettingsCategory)">
+        <Button v-if="activeSettingsTab !== 'general' || !isWeb" variant="outline" @click="resetDefaultsForTab(activeSettingsTab as SettingsCategory)">
           {{ t("settings.resetDefaults") }}
         </Button>
         <!-- 行内冲突说明收进浮层后，“应用为何被禁用”需要一处常驻解释。 -->

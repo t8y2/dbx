@@ -9479,6 +9479,7 @@ export default withEnglishFallback({
     sqlFormatterConfigErrorInvalidEditorShortcut: "Pintasan editor tidak valid: {shortcut}.",
     sqlFormatterConfigErrorDuplicateEditorShortcut: "Pintasan editor duplikat: {shortcut}.",
     sqlFormatterConfigErrorInvalidConfig: "Konfigurasi formatter tidak valid.",
+    generalTab: "Umum",
     appearanceTab: "Tampilan",
     navigationTab: "Navigasi",
     dataTab: "Data",

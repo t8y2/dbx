@@ -4122,8 +4122,12 @@ export async function copyFilePathsToClipboard(paths: string[]): Promise<void> {
   return invoke("copy_file_paths_to_clipboard", { paths });
 }
 
-export async function saveSidebarLayout(layout: import("@/types/database").SidebarLayout): Promise<void> {
-  return invoke("save_sidebar_layout", { layout });
+export async function saveSidebarLayout(layout: import("@/types/database").SidebarLayout, expected?: import("@/types/database").SidebarLayout | null): Promise<boolean> {
+  if (expected === undefined) {
+    await invoke("save_sidebar_layout", { layout });
+    return true;
+  }
+  return invoke("save_sidebar_layout_if_unchanged", { layout, expected });
 }
 
 export async function loadSidebarLayout(): Promise<import("@/types/database").SidebarLayout | null> {

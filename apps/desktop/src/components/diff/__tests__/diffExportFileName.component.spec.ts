@@ -10,6 +10,7 @@ import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { DEFAULT_MYSQL_OPTIONS } from "@/types/schemaDiff";
+import { useCompareSyncHistory, finishSyncRun } from "../compareSyncHistory";
 import DataCompareDialog from "../DataCompareDialog.vue";
 import SchemaDiffDdlPanel from "../SchemaDiffDdlPanel.vue";
 import SchemaDiffDeployStep from "../SchemaDiffDeployStep.vue";
@@ -378,4 +379,26 @@ it("tracks a data batch while running, then reports a manual rollback separately
   button(en.toolbar.rollback).click();
   await vi.waitFor(() => expect(row.dataset.status).toBe("rolledBack"));
   expect(rollback).toHaveBeenCalledOnce();
+});
+
+it("retains unresolved entries through the rolling window and clear without crossing app instances", () => {
+  const pinia = createPinia();
+  const history = useCompareSyncHistory(pinia);
+  const endpoints = { source: "orders", target: "reports" };
+  const active = history.start("data", endpoints, 10);
+  const pending = history.start("data", endpoints, 1);
+  pending.state = "pendingCommit";
+  for (let i = 0; i < 55; i++) finishSyncRun(history.start("schema", endpoints), "done");
+  expect(history.runs).toHaveLength(52);
+  history.clear();
+  expect(history.runs.map((r) => r.state)).toEqual(["pendingCommit", "running"]);
+  finishSyncRun(active, "failed");
+  finishSyncRun(pending, "committed");
+  const other = createPinia();
+  expect(useCompareSyncHistory(other).runs).toHaveLength(0);
+  history.clear();
+  expect(history.runs).toEqual([]);
+  disposePinia(pinia);
+  disposePinia(other);
+  setActivePinia(undefined);
 });

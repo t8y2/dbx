@@ -28,6 +28,8 @@ Protocol compatibility covers only connection and selected dialect behavior. Ver
 
 A self-hosted libSQL server (`sqld`) uses the Turso profile. Enter the server URL as the host, for example `http://127.0.0.1:8080`, and leave **Auth Token** empty unless the server checks JWTs (`--auth-jwt-key-file`). An `http://` URL stays plain HTTP while SSL is off; `libsql://` URLs and bare host names use HTTPS.
 
+DBX bundles multiple H2 JDBC driver versions. In an H2 connection, the **Driver** row offers Auto, H2 1.x, H2 2.0–2.1, H2 2.2+, and Custom JAR. Choose H2 1.x to open 1.4.x database files; connections with an incompatible driver version now include a hint pointing to this selector.
+
 Desktop file paths belong to the local computer. Docker/Web paths belong to the server container or mounted host storage; a path on the browser computer is not mapped automatically.
 
 ### Specialized Data Models and Services

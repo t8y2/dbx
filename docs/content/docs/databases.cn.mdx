@@ -28,6 +28,8 @@ DBX 的新建连接窗口提供 100+ 数据库和服务 profile。Profile 决定
 
 自托管的 libSQL 服务器（`sqld`）使用 Turso 配置。主机填写服务器地址，例如 `http://127.0.0.1:8080`；除非服务器校验 JWT（`--auth-jwt-key-file`），否则 **Auth Token** 留空。未开启 SSL 时，`http://` 地址保持明文 HTTP；`libsql://` 地址和只填主机名时使用 HTTPS。
 
+DBX 内置多个 H2 JDBC 驱动版本。H2 连接表单的 **Driver** 一行提供 Auto、H2 1.x、H2 2.0–2.1、H2 2.2+ 和 Custom JAR；打开 1.4.x 数据库文件请选择 H2 1.x。驱动版本与数据库文件不兼容时，连接错误提示现在会引导用户切换到对应的 H2 驱动版本。
+
 Desktop 的文件路径属于本机。Docker/Web 的文件路径属于服务器容器或宿主机挂载目录；浏览器电脑上的路径不会自动映射到服务器。
 
 ### 专用数据模型和服务

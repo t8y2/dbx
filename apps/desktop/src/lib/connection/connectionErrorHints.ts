@@ -113,6 +113,11 @@ export function isJdbcMissingRuntimeDependencyError(message: string): boolean {
   return /Missing Java class|NoClassDefFoundError|ClassNotFoundException/i.test(message);
 }
 
+export function isH2FileVersionMismatchFailure(config: ConnectionConfig | undefined, message: string): boolean {
+  if (!config || config.db_type !== "h2") return false;
+  return /Unsupported database file version|UnsupportedFileFormatException|\[90048(?:-\d+)?\]/i.test(message);
+}
+
 function appendHint(message: string, hint: string): string {
   return message.includes(hint) ? message : `${message}\n\n${hint}`;
 }
@@ -170,6 +175,9 @@ function appendDriverErrorHints(config: ConnectionConfig, message: string, t: Tr
   let result = message;
   if (config.db_type === "jdbc" && isJdbcMissingRuntimeDependencyError(message)) {
     result = appendHint(result, t("connection.jdbcMissingRuntimeDependencyHint"));
+  }
+  if (isH2FileVersionMismatchFailure(config, result)) {
+    result = appendHint(result, t("connection.h2DriverVersionMismatchHint"));
   }
   if (config.db_type === "oracle" && isOraclePasswordExpiredFailure(config, result)) {
     return appendHint(result, t("connection.oraclePasswordExpiredHint"));

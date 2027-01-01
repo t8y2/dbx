@@ -30,6 +30,10 @@ A self-hosted libSQL server (`sqld`) uses the Turso profile. Enter the server UR
 
 Desktop file paths belong to the local computer. Docker/Web paths belong to the server container or mounted host storage; a path on the browser computer is not mapped automatically.
 
+In DBX Desktop, right-click a connected DuckDB connection or database and choose **Query a local CSV or Parquet file…**. DBX opens an editable query limited to 1,000 rows. It reads the data only when you run the query.
+
+File and directory names must be free of `*`, `?`, `[`, `]`, `{`, and `}`. For example, DuckDB may interpret `Data [2026]/orders.csv` as a pattern and read `Data 2/orders.csv` instead. To query such a file, copy it to a path without these characters and select the copy.
+
 ### Specialized Data Models and Services
 
 - Redis, MongoDB, and Apache CouchDB

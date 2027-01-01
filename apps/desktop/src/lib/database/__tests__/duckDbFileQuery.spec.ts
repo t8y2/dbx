@@ -12,6 +12,9 @@ it.each([
   expect(assessment.risk).toBe("read");
   expect(assessment.statements).toHaveLength(1);
 });
-it.each(["demo.csv", "s3://data/file.csv", "//host/share/file.csv", "/tmp/*/source.parquet", "/data/file[2].csv", "/data/?.csv", "/data/a\0b.csv", "/data/x.CSV.sql", "/data/a\nb.csv"])("rejects a non-local, ambiguous, or unsupported selection %#", (path) => {
-  expect(duckDbFileQuery(path)).toBeNull();
-});
+it.each(["demo.csv", "s3://data/file.csv", "//host/share/file.csv", "/tmp/*/source.parquet", "/data/file[2].csv", "C:\\Data [2026]\\orders.csv", "/tmp/report{1}.csv", "/data/batch{a,b}/report.parquet", "/data/?.csv", "/data/a\0b.csv", "/data/x.CSV.sql", "/data/a\nb.csv"])(
+  "rejects a non-local, ambiguous, or unsupported selection %#",
+  (path) => {
+    expect(duckDbFileQuery(path)).toBeNull();
+  },
+);

@@ -23,6 +23,7 @@ import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { sanitizeTabPageUiState } from "@/lib/tabs/tabUiState";
+import { assignTabWorkspace, tabWorkspace } from "@/lib/tabs/tabWorkspace";
 import { mapPersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
 import { flushSqlDocumentBookmarks, markSqlDocumentBookmarksChanged, queueSqlDocumentBookmarks, restoreSqlDocumentBookmarks } from "@/lib/editor/sqlDocumentBookmarks";
 import { nativeJobAdminEngine, nativeJobAdminSelection, nativeJobAdminSupported, type NativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
@@ -1687,16 +1688,20 @@ export const useQueryStore = defineStore("query", () => {
    * pushing to `tabs` and writing `activeTabId` separately, which used to leave
    * the new tab ownerless until a post-flush watcher repaired the groups.
    */
-  function registerOpenTab(tab: QueryTab, options: { activate?: boolean; insertAfterTabId?: string } = {}): string {
+  function registerOpenTab(tab: QueryTab, options: { activate?: boolean; insertAfterTabId?: string; inheritWorkspace?: boolean } = {}): string {
     assertUpdateAllowsInteraction();
     initializeResultAutoSave(tab);
+    const group = focusedGroup() ?? groups.value[0];
+    if (options.inheritWorkspace !== false && group?.activeTabId && !tab.uiState?.page?.tabWorkspace) {
+      const workspace = tabWorkspace(tabs.value.find((item) => item.id === group.activeTabId));
+      if (workspace) assignTabWorkspace(tab, workspace);
+    }
     const anchorIndex = options.insertAfterTabId ? tabs.value.findIndex((item) => item.id === options.insertAfterTabId) : -1;
     if (anchorIndex >= 0) {
       tabs.value.splice(anchorIndex + 1, 0, tab);
     } else {
       tabs.value.push(tab);
     }
-    const group = focusedGroup() ?? groups.value[0];
     if (group && !group.tabIds.includes(tab.id)) {
       const groupAnchorIndex = options.insertAfterTabId ? group.tabIds.indexOf(options.insertAfterTabId) : -1;
       if (groupAnchorIndex >= 0) {
@@ -2482,7 +2487,7 @@ export const useQueryStore = defineStore("query", () => {
       tab.schema = connectionObjectTreeNodeSchema(connection, tab.database, tab.schema);
     }
 
-    registerOpenTab(tab);
+    registerOpenTab(tab, { inheritWorkspace: false });
     tabs.value = orderPinnedFirst(tabs.value, (item) => !!item.pinned);
     return tab.id;
   }
@@ -2930,11 +2935,15 @@ export const useQueryStore = defineStore("query", () => {
     return true;
   }
 
+  const focusedTabWorkspace = computed(() => tabWorkspace(tabs.value.find((tab) => tab.id === activeTabId.value)));
+
   function findTabByIdentity(connectionId: string, database: string, title: string, mode: QueryTab["mode"], schema?: string, catalog?: string) {
     if (mode === "meilisearch-system") {
       return tabs.value.find((tab) => tab.connectionId === connectionId && tab.mode === mode);
     }
-    return tabs.value.find((tab) => tab.connectionId === connectionId && tab.database === database && tab.title === title && tab.mode === mode && (tab.schema || "") === (schema || "") && (tab.catalog || "") === (catalog || ""));
+    return tabs.value.find(
+      (tab) => tab.connectionId === connectionId && tab.database === database && tab.title === title && tab.mode === mode && (mode !== "query" || tabWorkspace(tab) === focusedTabWorkspace.value) && (tab.schema || "") === (schema || "") && (tab.catalog || "") === (catalog || ""),
+    );
   }
 
   function createTab(
@@ -2962,7 +2971,10 @@ export const useQueryStore = defineStore("query", () => {
       // repeated clicks (and on the click that precedes every dblclick).
       // Saved SQL, external SQL files, and object-source tabs are documents
       // in their own right and never take over the activation slot.
-      const existing = tabs.value.find((tab) => tab.mode === "query" && !tab.savedSqlId && !tab.externalSqlPath && !tab.objectSource && tab.connectionId === connectionId && tab.database === database && (tab.schema || "") === (schema || "") && (tab.catalog || "") === (catalog || ""));
+      const existing = tabs.value.find(
+        (tab) =>
+          tab.mode === "query" && !tab.savedSqlId && !tab.externalSqlPath && !tab.objectSource && tabWorkspace(tab) === focusedTabWorkspace.value && tab.connectionId === connectionId && tab.database === database && (tab.schema || "") === (schema || "") && (tab.catalog || "") === (catalog || ""),
+      );
       if (existing) {
         if (options.schemaQualifiesSql && existing.schema) existing.schemaQualifiesSql = true;
         switchTab(existing.id);
@@ -5473,7 +5485,12 @@ export const useQueryStore = defineStore("query", () => {
       owner.tabIds = owner.tabIds.filter((tabId) => tabId !== id);
       if (wasOwnerActive) {
         const groupHistory = activeTabHistory.value.filter((tabId) => tabId !== id && owner.tabIds.includes(tabId));
-        owner.activeTabId = groupHistory[groupHistory.length - 1] ?? owner.tabIds[Math.min(ownerIndexInGroup, owner.tabIds.length - 1)] ?? null;
+        const name = tabWorkspace(tab);
+        const sameWorkspace = new Set(tabs.value.filter((item) => tabWorkspace(item) === name).map((item) => item.id));
+        const nearby = owner.tabIds[Math.min(ownerIndexInGroup, owner.tabIds.length - 1)];
+        const recent = groupHistory.reverse().find((tabId) => sameWorkspace.has(tabId));
+        const sibling = nearby && sameWorkspace.has(nearby) ? nearby : owner.tabIds.find((tabId) => sameWorkspace.has(tabId));
+        owner.activeTabId = recent ?? sibling ?? groupHistory[0] ?? nearby ?? null;
       }
       if (owner.tabIds.length === 0 && groups.value.length > 1) {
         const removedIndex = groups.value.findIndex((group) => group.id === owner.id);
@@ -5631,7 +5648,7 @@ export const useQueryStore = defineStore("query", () => {
     if (!group || !target) return;
     const ids = group.tabIds.filter((tabId) => {
       const tab = tabs.value.find((item) => item.id === tabId);
-      return tab && tabId !== id && Boolean(tab.pinned) === Boolean(target.pinned);
+      return tab && tabId !== id && Boolean(tab.pinned) === Boolean(target.pinned) && tabWorkspace(tab) === tabWorkspace(target);
     });
     beginBatchClose(ids, id);
   }
@@ -5642,7 +5659,7 @@ export const useQueryStore = defineStore("query", () => {
     if (!group || !target) return;
     const ids = group.tabIds.filter((tabId) => {
       const tab = tabs.value.find((item) => item.id === tabId);
-      return tab && Boolean(tab.pinned) === Boolean(target.pinned);
+      return tab && Boolean(tab.pinned) === Boolean(target.pinned) && tabWorkspace(tab) === tabWorkspace(target);
     });
     if (ids.length === 0) return;
     const finalActiveTabId = group.activeTabId && !ids.includes(group.activeTabId) ? group.activeTabId : id;
@@ -5697,7 +5714,9 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function closeRegularTabs() {
-    const ids = tabs.value.filter((tab) => !tab.pinned).map((tab) => tab.id);
+    const scoped = tabs.value.some((tab) => tabWorkspace(tab));
+    const currentPane = scoped ? new Set(focusedGroup()?.tabIds) : undefined;
+    const ids = tabs.value.filter((tab) => !tab.pinned && (!currentPane || (currentPane.has(tab.id) && tabWorkspace(tab) === focusedTabWorkspace.value))).map((tab) => tab.id);
     beginBatchClose(ids, finalActiveTabAfterClosing(ids));
   }
 
@@ -5842,6 +5861,7 @@ export const useQueryStore = defineStore("query", () => {
       whereInput: original.whereInput,
       previewSql: original.previewSql,
     };
+    assignTabWorkspace(newTab, tabWorkspace(original));
     initializeResultAutoSave(newTab);
     if (newTab.mode === "data") {
       // Seed builder state before the new grid mounts; the combined WHERE alone

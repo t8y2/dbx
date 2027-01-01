@@ -3330,6 +3330,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名作为横轴",
   },
   grid: {
+    saveInVariable: "将选中列存为临时 IN 变量",
+    invalidInVariable: "仅支持完整的数字、文本和 NULL。请检查截断、转义符或长度。",
+    savedInVariable: "已保存 {count} 项。查询使用 IN (:ids)，在参数窗口选择引用。",
+    inVariable: "临时变量 · {column}（{count} 项）",
+    clearInVariable: "清除临时变量",
+    useInVariable: "引用临时变量",
     insertFileTargetHint: "只影响本次导出的 INSERT。请分别填写不带引号的名称，模式留空时只写表名。",
     formatterEnumMapping: "枚举映射",
     formatterEnumMappingInvalid: "请输入 JSON 对象，标签须为非空文本。",

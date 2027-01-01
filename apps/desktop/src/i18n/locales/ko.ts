@@ -3012,6 +3012,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "열 이름을 X축에 표시",
   },
   grid: {
+    saveInVariable: "선택한 열을 임시 IN 변수로 저장",
+    invalidInVariable: "온전한 숫자, 텍스트 및 NULL만 지원합니다. 잘림, 이스케이프 문자와 길이를 확인하세요.",
+    savedInVariable: "{count}개 저장됨. IN (:ids)를 사용하고 매개변수 창에서 변수를 선택하세요.",
+    inVariable: "임시 변수 · {column} ({count}개)",
+    clearInVariable: "변수 지우기",
+    useInVariable: "변수 사용",
     insertFileTargetHint: "이번 INSERT 내보내기에만 적용됩니다. 따옴표 없이 이름을 입력하세요. 스키마를 비우면 테이블 이름만 사용합니다.",
     formatterEnumMapping: "열거 값 매핑",
     formatterEnumMappingInvalid: "비어 있지 않은 텍스트 레이블을 가진 JSON 객체를 입력하세요.",

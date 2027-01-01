@@ -2370,6 +2370,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "X ekseninde sütun adları",
   },
   grid: {
+    saveInVariable: "Seçili sütunu geçici IN değişkeni olarak kaydet",
+    invalidInVariable: "Yalnızca eksiksiz sayı, metin ve NULL. Kesilme, kaçış ve uzunluğu kontrol edin.",
+    savedInVariable: "{count} değer kaydedildi. IN (:ids) kullanıp parametre penceresinde değişkeni seçin.",
+    inVariable: "Geçici değişken · {column} ({count} değer)",
+    clearInVariable: "Değişkeni temizle",
+    useInVariable: "Değişkeni kullan",
     insertFileTargetHint: "Yalnızca bu INSERT dışa aktarımı için geçerlidir. Adları tırnaksız yazın. Sadece tablo adı için şemayı boş bırakın.",
     formatterEnumMapping: "Değer eşleme",
     formatterEnumMappingInvalid: "Etiketleri boş olmayan metinlerden oluşan bir JSON nesnesi girin.",

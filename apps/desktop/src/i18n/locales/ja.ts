@@ -3281,6 +3281,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名を横軸に表示",
   },
   grid: {
+    saveInVariable: "選択した列を一時 IN 変数に保存",
+    invalidInVariable: "完全な数値、テキスト、NULL のみ使用できます。切り捨て、エスケープ、長さを確認してください。",
+    savedInVariable: "{count} 件を保存しました。IN (:ids) を使い、パラメーター画面で変数を選択してください。",
+    inVariable: "一時変数 · {column}（{count} 件）",
+    clearInVariable: "変数をクリア",
+    useInVariable: "変数を使用",
     insertFileTargetHint: "今回の INSERT 出力にのみ適用します。名前は引用符なしで入力し、表名のみの場合はスキーマを空欄にします。",
     formatterEnumMapping: "列挙値のマッピング",
     formatterEnumMappingInvalid: "空でない文字列をラベルに持つ JSON オブジェクトを入力してください。",

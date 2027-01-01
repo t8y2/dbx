@@ -2373,6 +2373,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "X oxunda sütun adları",
   },
   grid: {
+    saveInVariable: "Seçilmiş sütunu müvəqqəti IN dəyişəni kimi saxla",
+    invalidInVariable: "Yalnız tam saxlanmış rəqəmlər, mətn və NULL. Kəsilmə, qaçış işarələri və uzunluğu yoxlayın.",
+    savedInVariable: "{count} dəyər saxlanıldı. IN (:ids) yazın və parametrlərdə dəyişəni seçin.",
+    inVariable: "Müvəqqəti dəyişən · {column} ({count} dəyər)",
+    clearInVariable: "Dəyişəni təmizlə",
+    useInVariable: "Dəyişəni işlət",
     insertFileTargetHint: "Yalnız bu INSERT ixracına aiddir. Adları dırnaqsız daxil edin. Yalnız cədvəl adı üçün sxemi boş saxlayın.",
     formatterEnumMapping: "Sadalanan dəyərlərin xəritəsi",
     formatterEnumMappingInvalid: "Dəyərləri boş olmayan mətnlərdən ibarət JSON obyekti daxil edin.",

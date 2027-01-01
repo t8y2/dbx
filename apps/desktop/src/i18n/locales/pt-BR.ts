@@ -3106,6 +3106,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nomes das colunas no eixo X",
   },
   grid: {
+    saveInVariable: "Salvar coluna selecionada como variável IN temporária",
+    invalidInVariable: "Apenas números, texto e NULL completos. Confira truncamento, escapes e tamanho.",
+    savedInVariable: "{count} valores salvos. Use IN (:ids) e selecione a variável nos parâmetros.",
+    inVariable: "Variável temporária · {column} ({count} valores)",
+    clearInVariable: "Limpar variável",
+    useInVariable: "Usar variável",
     insertFileTargetHint: "Apenas para esta exportação INSERT. Insira os nomes sem aspas. Deixe o esquema vazio para usar apenas o nome da tabela.",
     formatterEnumMapping: "Mapeamento de valores",
     formatterEnumMappingInvalid: "Insira um objeto JSON com rótulos de texto não vazios.",

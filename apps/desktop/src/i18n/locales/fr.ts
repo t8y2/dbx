@@ -3028,6 +3028,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "Noms des colonnes sur l'axe X",
   },
   grid: {
+    saveInVariable: "Enregistrer la colonne comme variable IN temporaire",
+    invalidInVariable: "Nombres, texte ou NULL complets uniquement. Vérifiez la longueur et les échappements.",
+    savedInVariable: "{count} valeurs enregistrées. Utilisez IN (:ids) et choisissez la variable dans les paramètres.",
+    inVariable: "Variable temporaire · {column} ({count} valeurs)",
+    clearInVariable: "Effacer la variable",
+    useInVariable: "Utiliser la variable",
     insertFileTargetHint: "Pour cet export INSERT uniquement. Saisissez les noms sans guillemets. Laissez le schéma vide pour utiliser le nom de table seul.",
     paginationFailed: "Impossible de charger davantage de lignes. Les lignes déjà chargées restent disponibles. {message}",
     paginationSessionLost: "La session de résultats n’est plus disponible. Relancez la requête pour charger davantage de lignes.",

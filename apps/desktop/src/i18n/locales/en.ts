@@ -3405,6 +3405,12 @@ export default {
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {
+    saveInVariable: "Save selected column as a temporary IN variable",
+    invalidInVariable: "Use complete numbers, text or NULL. Check for truncation, escapes or excessive length.",
+    savedInVariable: "Saved {count} values. Use IN (:ids) and select the variable in the parameter dialog.",
+    inVariable: "Temporary variable · {column} ({count} values)",
+    clearInVariable: "Clear variable",
+    useInVariable: "Use variable",
     insertFileTargetHint: "Applies only to this INSERT export. Enter names without quotes. Leave the schema blank for just the table name.",
     formatterEnumMapping: "Enum Mapping",
     formatterEnumMappingInvalid: "Enter a JSON object with non-empty text labels.",

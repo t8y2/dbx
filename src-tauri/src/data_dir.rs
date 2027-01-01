@@ -119,6 +119,10 @@ pub fn alternative_data_dir(resolution: &DataDirResolution) -> Option<PathBuf> {
     }
 }
 
+pub fn is_portable_mode() -> bool {
+    resolve_data_dir_with_mode(PathBuf::new()).is_portable_mode()
+}
+
 pub fn is_portable_executable() -> bool {
     resolve_data_dir_with_mode(PathBuf::new()).is_portable_executable()
 }

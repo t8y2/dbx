@@ -15674,14 +15674,7 @@ LIMIT 100;</pre>
                             </Button>
                           </div>
                         </div>
-                        <DbxCliInstallPanel
-                          v-if="!isWeb"
-                          data-settings-search-id="dbx-cli-install"
-                          :class="settingsSearchTargetClass('dbx-cli-install')"
-                          :copied="mcpCopied"
-                          @copy="copyMcpText"
-                          @releases="openExternalUrl('https://github.com/t8y2/dbx/releases?q=packages-v')"
-                        />
+                        <DbxCliInstallPanel v-if="!isWeb" data-settings-search-id="dbx-cli-install" :class="settingsSearchTargetClass('dbx-cli-install')" :copied="mcpCopied" @copy="copyMcpText" @releases="openExternalUrl('https://github.com/t8y2/dbx/releases?q=packages-v')" />
                       </TabsContent>
                     </Tabs>
                   </div>

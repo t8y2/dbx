@@ -34,6 +34,7 @@ type dock struct {
 	width     float32 // of the open panel
 	split     ui.SplitterState
 	history   historyPanel
+	bookmarks bookmarkPanel
 }
 
 // toggleDock opens a panel in place of another, or closes it.
@@ -57,6 +58,8 @@ func (w *workspace) openDock(panel dockPanel) {
 	} else if panel == libraryDock {
 		d.width = cmp.Or(w.panes.layout.LibraryWidth, libraryWidth)
 		w.loadLibrary() // another client may have changed it
+	} else if panel == bookmarksDock {
+		d.width = libraryWidth
 	} else if panel == aiDock {
 		d.width = cmp.Or(w.panes.layout.AIWidth, aiWidth)
 		w.ai.panel.focus = true
@@ -128,6 +131,8 @@ func (d *dock) declarePanel(w *workspace) {
 		w.library.panel.declare(w)
 	case aiDock:
 		w.ai.panel.declare(w)
+	case bookmarksDock:
+		d.bookmarks.declare(w)
 	}
 }
 

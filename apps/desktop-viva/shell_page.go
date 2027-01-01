@@ -102,6 +102,7 @@ type savedTab struct {
 	// and down.
 	Selection [2]int     `json:"editorSelection"`
 	Scroll    [2]float32 `json:"editorViewport"`
+	Bookmarks []int      `json:"editorBookmarks,omitempty"` // lines, from one
 	// State is what only the tab's own kind knows.
 	State json.RawMessage `json:"state,omitempty"`
 

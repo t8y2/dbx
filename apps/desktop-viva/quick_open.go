@@ -243,6 +243,10 @@ func (w *workspace) quickHome(scope string) []quickItem {
 			plugin := w.plugins.plugin(recent.Plugin)
 			gone = plugin == nil || plugin.contribution("command", recent.Command) == nil
 		}
+		if recent.Kind == quickWorkbench {
+			plugin := w.plugins.plugin(recent.Plugin)
+			gone = plugin == nil || plugin.contribution("workbench", recent.Contribution) == nil
+		}
 		if !gone && recent.Kind != quickConnection {
 			add(recent)
 		}
@@ -257,7 +261,7 @@ func (w *workspace) quickHome(scope string) []quickItem {
 	if page := w.page(); page != nil {
 		near := 0
 		for _, item := range known {
-			if item.Kind != quickConnection && item.Kind != quickSaved && item.Kind != quickCommand && item.ConnectionID == page.place().ConnectionID && near < 8 {
+			if item.Kind != quickConnection && item.Kind != quickSaved && item.Kind.category() != quickCommands && item.ConnectionID == page.place().ConnectionID && near < 8 {
 				near++
 				add(item)
 			}
@@ -266,8 +270,9 @@ func (w *workspace) quickHome(scope string) []quickItem {
 	return home
 }
 
-// openQuickItem goes to an item and remembers it for the next time.
-func (w *workspace) openQuickItem(item quickItem) {
+// openQuickItem goes to an item and remembers it for the next time. other takes the second
+// way there, which is the primary key with Enter.
+func (w *workspace) openQuickItem(item quickItem, other bool) {
 	w.quick.close()
 	if item.Kind == quickProcedure && item.Remote {
 		item.Comment = "" // a part of its source, which is not to be kept
@@ -279,6 +284,8 @@ func (w *workspace) openQuickItem(item quickItem) {
 	switch item.Kind {
 	case quickCommand:
 		w.runs(item.Plugin, item.Command)
+	case quickWorkbench:
+		w.openPluginView("", pluginPlace{Plugin: item.Plugin, Contribution: item.Contribution, Context: map[string]any{"workbenchId": randomID()}, Title: item.Name}, false)
 	case quickSaved:
 		if file := w.library.file(item.FileID); file != nil {
 			w.openSaved(*file, false)
@@ -297,7 +304,14 @@ func (w *workspace) openQuickItem(item quickItem) {
 			}
 		}
 		n := &treeNode{kind: objectNode, of: of, label: name, at: item.place(), object: treeObject{Name: name, Kind: of, Schema: item.Schema, Signature: item.Signature}}
-		if of.opensData() {
+		// A column leads to its place in the structure, and a table to its rows.
+		structure := w.changesTables(n.at) && (item.Kind == quickColumn && !other || (item.Kind == quickTable || item.Kind == quickView) && other)
+		if structure {
+			w.openStructure(n.request())
+			if tab := w.tab(); item.Kind == quickColumn && tab != nil && tab.table != nil && tab.table.structure != nil {
+				tab.table.structure.locateColumn(item.Name)
+			}
+		} else if of.opensData() {
 			w.sidebar.openData(n, false)
 		} else if of.hasSource() {
 			w.sidebar.openSource(n)

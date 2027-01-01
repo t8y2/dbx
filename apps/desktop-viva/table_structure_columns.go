@@ -83,9 +83,27 @@ func (s *tableStructure) declareColumns() {
 	} else {
 		columns = slices.Delete(columns, draftCharset, draftCollation+1)
 	}
+	s.revealColumn(shown)
 	s.declareTable(columns, 41, len(shown), func(i int, cell func(int) ui.Box) {
 		s.declareColumn(shown[i], cell)
 	})
+}
+
+// revealColumn scrolls to the column that was asked for, once the rows were laid out.
+func (s *tableStructure) revealColumn(shown []*columnDraft) {
+	if s.reveal == 0 {
+		return
+	}
+	area := s.scrolls[structureColumns]
+	if area == nil || area.Content < float32(len(shown))*structureRowHeight {
+		ui.Canvas().RequestFrame()
+		return
+	}
+	if i := slices.IndexFunc(shown, func(c *columnDraft) bool { return c.number == s.reveal }); i >= 0 {
+		area.ScrollTo(float32(i)*structureRowHeight - (area.Viewport-structureRowHeight)/2)
+		ui.Canvas().RequestFrame()
+	}
+	s.reveal = 0
 }
 
 func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {

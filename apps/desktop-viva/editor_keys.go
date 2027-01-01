@@ -74,6 +74,9 @@ var editorActions = map[shortcutID]func(*sqlEditor){
 	"find":                          (*sqlEditor).openFind,
 	"gotoLine":                      (*sqlEditor).openGoToLine,
 	"replace":                       func(e *sqlEditor) { e.find.replacing = true; e.openFind() },
+	"toggleBookmark":                (*sqlEditor).toggleBookmark,
+	"nextBookmark":                  func(e *sqlEditor) { e.goToBookmark(1) },
+	"previousBookmark":              func(e *sqlEditor) { e.goToBookmark(-1) },
 	"refreshData":                   func(e *sqlEditor) { e.tab.refreshResults() },
 	"triggerCompletion":             (*sqlEditor).startCompletion,
 }

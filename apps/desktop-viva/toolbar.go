@@ -128,6 +128,7 @@ func (w *workspace) declareMoreTools() {
 				ui.After(act)
 			}
 		}
+		item("Bookmarks", lucide.Bookmark, true, func() { w.toggleDock(bookmarksDock) })
 		if len(w.closed) > 0 {
 			item("Recently Closed Tabs", lucide.History, true, func() { w.recents.start(closedTabs) })
 		}

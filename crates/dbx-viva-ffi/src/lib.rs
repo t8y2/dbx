@@ -12,6 +12,7 @@ mod ai_search;
 mod ai_templates;
 mod attached;
 mod backups;
+mod bookmarks;
 mod bundles;
 mod compare;
 mod connections;

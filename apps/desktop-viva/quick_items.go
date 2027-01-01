@@ -28,11 +28,12 @@ const (
 	quickPackageBody  quickKind = "package-body"
 	quickSaved        quickKind = "sql_library_file"
 	quickCommand      quickKind = "plugin_command"
+	quickWorkbench    quickKind = "plugin_workbench" // a page of a plugin that no connection leads to
 )
 
 // quickKinds are the kinds in the order that decides between equal matches.
 var quickKinds = []quickKind{
-	quickConnection, quickDatabase, quickSchema, quickTable, quickColumn, quickView, quickMaterialized,
+	quickConnection, quickWorkbench, quickDatabase, quickSchema, quickTable, quickColumn, quickView, quickMaterialized,
 	quickProcedure, quickFunction, quickSequence, quickPackage, quickPackageBody, quickSaved, quickCommand,
 }
 
@@ -40,7 +41,7 @@ var quickKindLabels = map[quickKind]string{
 	quickConnection: "Connection", quickDatabase: "Database", quickSchema: "Schema", quickTable: "Table", quickColumn: "Column",
 	quickView: "View", quickMaterialized: "Materialized View", quickProcedure: "Procedure", quickFunction: "Function",
 	quickSequence: "Sequence", quickPackage: "Package", quickPackageBody: "Package Body", quickSaved: "SQL Library",
-	quickCommand: "Command",
+	quickCommand: "Command", quickWorkbench: "Plugin",
 }
 
 // quickObjectKinds are the kinds that the tree has as objects.
@@ -59,7 +60,7 @@ func (k quickKind) icon() gfx.Icon {
 		return lucide.Layers
 	case quickSaved:
 		return lucide.FileText
-	case quickCommand:
+	case quickCommand, quickWorkbench:
 		return lucide.Terminal
 	}
 	return lucide.Table2
@@ -89,7 +90,7 @@ func (k quickKind) category() quickCategory {
 		return quickFields
 	case quickSaved:
 		return quickFiles
-	case quickCommand:
+	case quickCommand, quickWorkbench:
 		return quickCommands
 	}
 	return quickObjects
@@ -117,12 +118,13 @@ type quickItem struct {
 	FileID       string    `json:"sqlFileId,omitempty"`
 	Plugin       string    `json:"pluginId,omitempty"`
 	Command      string    `json:"commandId,omitempty"`
-	Remote       bool      `json:"remote,omitempty"` // the server was asked, and not the tree
+	Contribution string    `json:"contributionId,omitempty"` // the page of a workbench
+	Remote       bool      `json:"remote,omitempty"`         // the server was asked, and not the tree
 }
 
 // key is the same for what is the same, wherever it was found.
 func (item *quickItem) key() string {
-	return strings.Join([]string{string(item.Kind), item.ConnectionID, item.Database, item.Schema, item.Object, item.Name, item.Signature, item.FileID, item.Plugin, item.Command}, "\x00")
+	return strings.Join([]string{string(item.Kind), item.ConnectionID, item.Database, item.Schema, item.Object, item.Name, item.Signature, item.FileID, item.Plugin, item.Command, item.Contribution}, "\x00")
 }
 
 func (item *quickItem) place() target {
@@ -141,7 +143,7 @@ func (item *quickItem) path(w *workspace, last bool) string {
 // description is the line under the name.
 func (item *quickItem) description(w *workspace) string {
 	switch item.Kind {
-	case quickCommand:
+	case quickCommand, quickWorkbench:
 		return item.Comment
 	case quickConnection:
 		return w.connectionName(item.ConnectionID)
@@ -167,7 +169,7 @@ func (item *quickItem) source() string {
 	switch {
 	case item.Kind == quickSaved:
 		return "file"
-	case item.Kind == quickCommand:
+	case item.Kind.category() == quickCommands:
 		return "plugin"
 	case item.Remote:
 		return "remote"
@@ -193,7 +195,7 @@ func (item *quickItem) passes(w *workspace, q quickQuery) bool {
 		switch filter.key {
 		case "kind":
 			ok = filter.value == string(item.Kind) || filter.value == "file" && item.Kind == quickSaved || filter.value == "command" && item.Kind == quickCommand ||
-				filter.value == "object" && item.Kind != quickSaved && item.Kind != quickCommand
+				filter.value == "object" && item.Kind != quickSaved && item.Kind.category() != quickCommands
 		case "database":
 			ok = has(item.Database, filter.value)
 		case "schema":
@@ -207,8 +209,8 @@ func (item *quickItem) passes(w *workspace, q quickQuery) bool {
 		case "source":
 			ok = item.source() == filter.value
 		case "category":
-			ok = filter.value == "files" && item.Kind == quickSaved || filter.value == "commands" && item.Kind == quickCommand ||
-				filter.value == "objects" && item.Kind != quickSaved && item.Kind != quickCommand
+			ok = filter.value == "files" && item.Kind == quickSaved || filter.value == "commands" && item.Kind.category() == quickCommands ||
+				filter.value == "objects" && item.Kind != quickSaved && item.Kind.category() != quickCommands
 		}
 		if !ok {
 			return false
@@ -236,6 +238,9 @@ func rankQuickItems(w *workspace, items []quickItem, q quickQuery) []quickResult
 		match := matchName(q.text, item.Name)
 		if match.score == noQuickMatch {
 			context := item.path(w, true)
+			if plugin := w.plugins.plugin(item.Plugin); plugin != nil {
+				context = plugin.Manifest.Name
+			}
 			score := min(matchText(q.text, item.Comment), matchText(q.text, strings.ReplaceAll(context, " / ", " ")))
 			if score == noQuickMatch {
 				continue
@@ -267,6 +272,9 @@ func (w *workspace) quickItems() []quickItem {
 	}
 	for _, c := range w.plugins.commands(inPalette) {
 		items = append(items, quickItem{Kind: quickCommand, Name: c.Label, Comment: cmp.Or(c.Description, c.plugin.Manifest.Name), Plugin: c.plugin.Manifest.ID, Command: c.ID})
+	}
+	for _, page := range w.plugins.workbenches() {
+		items = append(items, quickItem{Kind: quickWorkbench, Name: page.Label, Comment: page.plugin.Manifest.Name, Plugin: page.plugin.Manifest.ID, Contribution: page.ID})
 	}
 	return items
 }
@@ -304,14 +312,18 @@ func (item *quickItem) table() string {
 	return ""
 }
 
-// action is what opening the item does.
-func (item *quickItem) action() string {
+// action is what opening the item does. structure reports that the structure of its table
+// can be shown.
+func (item *quickItem) action(structure bool) string {
 	switch item.Kind {
 	case quickConnection:
 		return "Connect and open"
 	case quickTable, quickView, quickMaterialized:
 		return "Open data"
 	case quickColumn:
+		if structure {
+			return "Open structure and locate field"
+		}
 		return "Open table data"
 	case quickProcedure, quickFunction, quickPackage, quickPackageBody:
 		return "Open source"
@@ -321,4 +333,18 @@ func (item *quickItem) action() string {
 		return "Execute command"
 	}
 	return "Open"
+}
+
+// other is what opening the item with the primary key does, or "" when there is no second
+// way.
+func (item *quickItem) other(structure bool) string {
+	switch {
+	case !structure:
+		return ""
+	case item.Kind == quickColumn:
+		return "Open table data"
+	case item.Kind == quickTable || item.Kind == quickView:
+		return "Open structure"
+	}
+	return ""
 }

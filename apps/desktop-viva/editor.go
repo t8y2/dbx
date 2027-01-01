@@ -23,6 +23,7 @@ type sqlEditor struct {
 	document    *textedit.Editor
 	view        codeeditor.Editor
 	hints       columnHints
+	marks       bookmarks
 	input       window.TextInput
 	tab         *queryTab // the tab it was last declared for, which its keys act on
 	dialect     *dialect
@@ -196,6 +197,9 @@ func (e *sqlEditor) present() {
 		}
 	}
 	snapshot.Inlays = e.hints.find(e, sql)
+	e.marks.follow(sql)
+	e.marks.keep(e.tab, sql)
+	snapshot.Bookmarks, snapshot.BookmarkIcon = e.marks.lines, &bookmarkIcon
 	snapshot.Decorations = e.outcome.decorations(sql)
 	if e.problems.follow(e, sql); snapshot.Decorations == nil {
 		snapshot.Decorations = e.problems.decorations()
@@ -247,7 +251,7 @@ func (e *sqlEditor) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonPrimary {
 		return gfx.EventResult{}
 	}
-	if e.pressFold(event) {
+	if e.pressBookmark(event) || e.pressFold(event) {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	for i := range e.script.statements {

@@ -77,3 +77,41 @@ func TestQuickResultsAreRankedAndListedOnce(t *testing.T) {
 		}
 	}
 }
+
+// QuickOpenDialog.vue: what Enter and the primary key with Enter do.
+func TestTheTwoWaysToAnItem(t *testing.T) {
+	for _, test := range []struct {
+		kind           quickKind
+		structure      bool
+		action, second string
+	}{
+		{quickColumn, true, "Open structure and locate field", "Open table data"},
+		{quickColumn, false, "Open table data", ""},
+		{quickTable, true, "Open data", "Open structure"},
+		{quickView, true, "Open data", "Open structure"},
+		{quickMaterialized, true, "Open data", ""},
+		{quickTable, false, "Open data", ""},
+		{quickProcedure, true, "Open source", ""},
+		{quickWorkbench, true, "Open", ""},
+	} {
+		item := quickItem{Kind: test.kind}
+		if action, second := item.action(test.structure), item.other(test.structure); action != test.action || second != test.second {
+			t.Errorf("%s with structure %t: %q and %q, want %q and %q", test.kind, test.structure, action, second, test.action, test.second)
+		}
+	}
+}
+
+func TestAWorkbenchOfAConnectionIsNotListedByItself(t *testing.T) {
+	plugin := &plugin{}
+	plugin.Compatibility.Compatible = true
+	plugin.Manifest.Contributions = []pluginContribution{
+		{Type: "connection-provider", ID: "provider", Workbench: "claimed"},
+		{Type: "workbench", ID: "claimed"},
+		{Type: "workbench", ID: "alone"},
+	}
+	store := pluginStore{}
+	store.installed = append(store.installed, plugin)
+	if found := store.workbenches(); len(found) != 1 || found[0].ID != "alone" {
+		t.Errorf("%d workbenches", len(found))
+	}
+}

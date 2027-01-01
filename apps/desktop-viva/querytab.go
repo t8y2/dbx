@@ -143,6 +143,7 @@ func (tab *queryTab) snapshot() savedTab {
 	if tab.source != nil {
 		saved.State = tab.source.state()
 	}
+	saved.Bookmarks = tab.editor.marks.saved()
 	if tab.mongo.sql {
 		saved.Language = "sql"
 	}
@@ -161,6 +162,7 @@ func (w *workspace) reopenQuery(saved savedTab) *queryTab {
 	tab.editor.view.Code.SetScrollX(saved.Scroll[0])
 	tab.editor.view.Code.SetScrollY(saved.Scroll[1])
 	tab.savedID, tab.editor.path = saved.SavedID, saved.Path
+	tab.editor.marks.restore(saved.Bookmarks, saved.SQL)
 	tab.mongo.sql = saved.Language == "sql"
 	w.sidebar.remember(tab, saved.Object)
 	if saved.Kind == queryKind {

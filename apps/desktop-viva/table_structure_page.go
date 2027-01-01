@@ -378,11 +378,13 @@ func drawCellLines(d *ui.DrawContext) {
 	d.Canvas.Fill(gfx.Rect{X: r.X, Y: r.Y + r.Height - 1, Width: r.Width, Height: 1}, hairline)
 }
 
+const structureRowHeight = 33
+
 // structureRow is a row of one of the tables, marked by its key on the left and by what
 // happens to it.
 func (s *tableStructure) structureRow(number int, key keyOf, dropped bool) ui.Box {
 	ui.KeyInt(number)
-	row := ui.Row().Height(33).Shrink(0)
+	row := ui.Row().Height(structureRowHeight).Shrink(0)
 	chosen := s.chosen == number
 	if dropped {
 		row.Background(danger.WithAlpha(0.05)).Opacity(0.6)

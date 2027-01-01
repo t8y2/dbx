@@ -42,9 +42,11 @@ type tableStructure struct {
 
 	tab       structureTab
 	search    ui.Field
-	made      int // numbers the drafts
-	chosen    int // the draft whose row is selected, by its number
-	focus     int // the draft whose name takes the keyboard next
+	made      int    // numbers the drafts
+	chosen    int    // the draft whose row is selected, by its number
+	focus     int    // the draft whose name takes the keyboard next
+	locate    string // the column to select once the table is read
+	reveal    int    // the column to bring into view, by its number
 	lists     lists
 	scrolls   [structureIndexes + 1]*ui.ScrollState
 	drag      ui.DragState
@@ -260,6 +262,24 @@ func (w *workspace) changesTables(at target) bool {
 
 func (t *tablePage) changeStructure() { t.structure = &tableStructure{page: t, lists: lists{font: 11}} }
 
+// locateColumn selects the column with a name and brings it into view, once the table was
+// read.
+func (s *tableStructure) locateColumn(name string) {
+	s.tab, s.locate = structureColumns, name
+	s.search.SetText("") // which may leave the column out
+	s.showLocated()
+}
+
+func (s *tableStructure) showLocated() {
+	if s.locate == "" || s.was == nil {
+		return
+	}
+	if i := slices.IndexFunc(s.columns, func(c *columnDraft) bool { return c.Name == s.locate }); i >= 0 {
+		s.chosen, s.reveal = s.columns[i].number, s.columns[i].number
+	}
+	s.locate = ""
+}
+
 // load reads the structure of the table, and drops the drafts.
 func (s *tableStructure) load() {
 	s.loading = true
@@ -319,6 +339,7 @@ func (s *tableStructure) take(info *structureInfo) {
 		s.addKeyColumn()
 	}
 	s.showPlan()
+	s.showLocated()
 }
 
 func (s *tableStructure) number() int {

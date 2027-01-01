@@ -55,12 +55,13 @@ func (q *quickOpen) declare(w *workspace) {
 	ui.Part("close")
 	closing := ui.ID()
 	var picked *quickItem
+	var other bool // the second way to it
 	box := ui.Dialog(ui.DialogSpec{
 		Title: "Quick open", Bare: true, Width: min(1152, frame.Width-32), Top: top, Backdrop: scrim,
 		Scope: scope, DismissID: dismiss, CloseID: closing,
 	})
 	box.Body(func() {
-		if q.declareField(w, len(items)) && len(items) > 0 {
+		if q.declareField(w, items) && len(items) > 0 {
 			picked = &items[q.at].quickItem
 		}
 		if q.source.on {
@@ -85,8 +86,8 @@ func (q *quickOpen) declare(w *workspace) {
 				}
 			})
 			if frame.Width >= 1024 {
-				if q.declarePreview(w, items) {
-					picked = &items[q.at].quickItem
+				if pressed, second := q.declarePreview(w, items); pressed || second {
+					picked, other = &items[q.at].quickItem, second
 				}
 			}
 		})
@@ -99,7 +100,7 @@ func (q *quickOpen) declare(w *workspace) {
 	switch {
 	case picked != nil:
 		item := *picked
-		ui.After(func() { w.openQuickItem(item) })
+		ui.After(func() { w.openQuickItem(item, other) })
 	case canvas.Clicked(dismiss) || canvas.Clicked(closing):
 		q.close()
 	}
@@ -113,7 +114,10 @@ func (q *quickOpen) height(items []quickResult) float32 {
 	return 28 + float32(len(items))*quickRowHeight
 }
 
-func (q *quickOpen) declareField(w *workspace, count int) (submitted bool) {
+// declareField reports Enter. Enter with the primary key takes the second way at once: it
+// is a key the field does not know.
+func (q *quickOpen) declareField(w *workspace, items []quickResult) (submitted bool) {
+	count := len(items)
 	ui.Row().FillWidth().Height(56).Shrink(0).PadX(16).Gap(12).Items(ui.Center).PadBottom(1).Draw(drawLineBelow).Children(func() {
 		ui.Icon(lucide.Command).Size(20, 20).Color(mutedInk)
 		hint := "Search objects, fields, comments, SQL files, or commands…"
@@ -125,7 +129,16 @@ func (q *quickOpen) declareField(w *workspace, count int) (submitted bool) {
 			field.RequestFocus()
 			q.source.typing = false
 		}
-		field.OnKey(listKeys(func(step int) { q.at, q.reveal = min(max(q.at+step, 0), max(count-1, 0)), true }))
+		move := listKeys(func(step int) { q.at, q.reveal = min(max(q.at+step, 0), max(count-1, 0)), true })
+		field.OnKey(func(event gfx.KeyEvent) gfx.EventResult {
+			if event.Key == gfx.KeyEnter && event.Modifiers == ui.Primary && !event.Release {
+				if q.at < count {
+					w.openQuickItem(items[q.at].quickItem, true)
+				}
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+			return move(event)
+		})
 		for i := range quickCategories {
 			if field.Shortcut(ui.Primary, strconv.Itoa(int(i)+1)) {
 				ui.After(func() { q.choose(i) })
@@ -322,8 +335,10 @@ func (q *quickOpen) declareHome(w *workspace, items []quickResult, picked *quick
 			}{
 				{"Connections", func(k quickKind) bool { return k == quickConnection }},
 				{"Recent files", func(k quickKind) bool { return k == quickSaved }},
-				{"Recent objects", func(k quickKind) bool { return k != quickConnection && k != quickSaved && k != quickCommand }},
-				{"Recent commands", func(k quickKind) bool { return k == quickCommand }},
+				{"Recent objects", func(k quickKind) bool {
+					return k != quickConnection && k != quickSaved && k.category() != quickCommands
+				}},
+				{"Recent commands", func(k quickKind) bool { return k.category() == quickCommands }},
 			} {
 				var places []int
 				for at := range items {
@@ -524,7 +539,7 @@ func declareMarked(name string, marks []int) {
 }
 
 // declarePreview describes the chosen entry and reports a press on its button.
-func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bool) {
+func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked, other bool) {
 	side := ui.Column().Width(290).Shrink(0).FillHeight().PadSides(16, 16, 16, 17).Draw(func(d *ui.DrawContext) {
 		d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: 1, Height: d.Rect.Height}, hairline)
 	})
@@ -534,9 +549,10 @@ func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bo
 			ui.Text(tr("Select a result to inspect its database context")).FontSize(12).LineHeight(16).Color(mutedInk).MarginTop(12)
 			ui.Text(tr("The preview shows what Enter will open")).FontSize(12).LineHeight(16).Color(mutedInk.WithAlpha(0.7)).MarginTop(4)
 		})
-		return false
+		return false, false
 	}
 	item := &items[q.at]
+	structure := w.changesTables(item.place())
 	side.Children(func() {
 		ui.Row().Height(16).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.Table2).Size(14, 14).Color(mutedInk)
@@ -578,16 +594,28 @@ func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bo
 				ui.Text(tr(quickSourceLabels[item.source()])).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink)
 			})
 		})
-		button := ui.ButtonBase(tr(item.action())).FillWidth().Height(32).MarginTop(16).PadX(12).Items(ui.Center).Radius(6).Background(ink).Hover(ui.Look{}.Background(ink.WithAlpha(0.9)))
+		action := tr(item.action(structure))
+		button := ui.ButtonBase(action).FillWidth().Height(32).MarginTop(16).PadX(12).Items(ui.Center).Radius(6).Background(ink).Hover(ui.Look{}.Background(ink.WithAlpha(0.9)))
 		button.Children(func() {
-			ui.Text(tr(item.action())).FontSize(12).Weight(gfx.WeightMedium).Color(paper)
+			ui.Text(action).FontSize(12).Weight(gfx.WeightMedium).Color(paper)
 			ui.Spacer()
 			ui.Icon(lucide.ChevronRight).Size(14, 14).Color(paper)
 		})
 		picked = button.Clicked()
-		ui.Text(tr("Enter to run the default action")).FontSize(10).LineHeight(14).Color(mutedInk).FillWidth().TextCenter().MarginTop(8)
+		hint := tr("Enter to run the default action")
+		if second := tr(item.other(structure)); second != "" {
+			keys := keyHint("Mod+Enter")
+			button := ui.ButtonBase(second).FillWidth().Height(34).MarginTop(8).Gap(8).Center().Radius(6).Border(1, hairline).Hover(ui.Look{}.Background(muted))
+			button.Children(func() {
+				ui.Text(second).FontSize(12).Color(mutedInk)
+				ui.Text(keys).FontSize(10).Color(mutedInk.WithAlpha(0.7))
+			})
+			other = button.Clicked()
+			hint = keys + " " + second
+		}
+		ui.Text(hint).FontSize(10).LineHeight(14).Color(mutedInk).FillWidth().TextCenter().MarginTop(8)
 	})
-	return picked
+	return picked, other
 }
 
 func (q *quickOpen) declareFooter(w *workspace, count int) {

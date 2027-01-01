@@ -99,6 +99,29 @@ func (s *pluginStore) commands(location string) []pluginCommand {
 	return found
 }
 
+// workbenches are the pages of the plugins that no type of connection claims. One that a
+// type claims is opened through its connection.
+func (s *pluginStore) workbenches() []pluginCommand {
+	var found []pluginCommand
+	for _, plugin := range s.installed {
+		if !plugin.Compatibility.Compatible {
+			continue
+		}
+		claimed := map[string]bool{}
+		for _, of := range plugin.Manifest.Contributions {
+			if of.Type == "connection-provider" && of.Workbench != "" {
+				claimed[of.Workbench] = true
+			}
+		}
+		for i := range plugin.Manifest.Contributions {
+			if of := &plugin.Manifest.Contributions[i]; of.Type == "workbench" && !claimed[of.ID] {
+				found = append(found, pluginCommand{plugin: plugin, pluginContribution: of})
+			}
+		}
+	}
+	return found
+}
+
 func (p *plugin) contribution(kind, id string) *pluginContribution {
 	for i := range p.Manifest.Contributions {
 		if of := &p.Manifest.Contributions[i]; of.Type == kind && of.ID == id {

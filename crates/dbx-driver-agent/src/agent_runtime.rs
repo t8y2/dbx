@@ -906,6 +906,20 @@ for line in sys.stdin:
         assert_eq!(shared_runtime_key("oracle", &with_nls), shared_runtime_key("oracle", &with_nls.clone()));
     }
 
+    #[test]
+    fn switching_preinstalled_oracle_clients_changes_the_shared_runtime_key() {
+        use crate::oracle_oci::{oracle_client_lib_path_var, prepend_oracle_client_dir};
+
+        let inherited = std::env::join_paths(["client_12", "client_21"]).unwrap();
+        let runtime_key = |directory| {
+            let path = prepend_oracle_client_dir(inherited.to_str(), directory);
+            let launch = crate::db::agent_driver::AgentLaunchSpec::new(PathBuf::from("oracle-agent"))
+                .with_env([(oracle_client_lib_path_var().to_string(), path)]);
+            shared_runtime_key("oracle", &launch)
+        };
+        assert_ne!(runtime_key("client_12"), runtime_key("client_21"));
+    }
+
     #[tokio::test]
     async fn shared_connection_entry_applies_each_database_exact_identity_result() {
         use crate::db::agent_driver::AgentCapability;

@@ -13,6 +13,7 @@ const MONGO_INTEGER_PATTERN = /^-?\d+$/;
 // before entering the grid and restored before being saved.
 const MONGO_DOCUMENT_GRID_PREFIX = "\u0000dbx:mongo-document-grid:";
 const MONGO_DOCUMENT_GRID_ESCAPED_STRING_PREFIX = `${MONGO_DOCUMENT_GRID_PREFIX}string:`;
+const MONGO_DOCUMENT_GRID_DATE_PREFIX = `${MONGO_DOCUMENT_GRID_PREFIX}date:`;
 const MONGO_DOCUMENT_GRID_JSON_PREFIX = `${MONGO_DOCUMENT_GRID_PREFIX}json:`;
 export const MONGO_DOCUMENT_GRID_NULL = `${MONGO_DOCUMENT_GRID_PREFIX}null`;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -153,7 +154,7 @@ export function parseMongoDocumentInputValue(raw: MongoInputValue): unknown {
   if (raw === null || typeof raw === "number" || typeof raw === "boolean") return raw;
   if (typeof raw !== "string") return raw;
 
-  const trimmed = raw.trim();
+  const trimmed = (mongoDocumentGridDateLiteral(raw) ?? raw).trim();
   if (trimmed === "NULL") return null;
   if (/^true$/i.test(trimmed)) return true;
   if (/^false$/i.test(trimmed)) return false;
@@ -250,7 +251,12 @@ function mongoShellWrapperDisplayText(object: Record<string, unknown>): string |
 }
 
 function mongoShellDateWrapperDisplayText(inner: unknown): string | undefined {
-  if (typeof inner === "string") return `ISODate(${JSON.stringify(inner)})`;
+  const iso = mongoDateWrapperText(inner);
+  return iso === undefined ? undefined : `ISODate(${JSON.stringify(iso)})`;
+}
+
+function mongoDateWrapperText(inner: unknown): string | undefined {
+  if (typeof inner === "string") return inner;
   if (inner && typeof inner === "object" && !Array.isArray(inner)) {
     const long = (inner as Record<string, unknown>).$numberLong;
     if (typeof long === "string" && /^-?\d+$/.test(long)) {
@@ -258,7 +264,7 @@ function mongoShellDateWrapperDisplayText(inner: unknown): string | undefined {
       // Dates beyond the JS Date range cannot round-trip through toISOString();
       // fall back to the raw wrapper instead of throwing past the grid formatter.
       if (Number.isFinite(millis) && Math.abs(millis) <= 8.64e15) {
-        return `ISODate(${JSON.stringify(new Date(millis).toISOString())})`;
+        return new Date(millis).toISOString();
       }
     }
   }
@@ -302,11 +308,17 @@ export function formatMongoPageJson(documents: Iterable<unknown>, limit = Infini
  * represents a field that does not exist. The grid formatter renders that
  * sentinel as NULL, while a literal "NULL" remains ordinary string data.
  */
-export function mongoDocumentGridValue(value: unknown): unknown {
+export function mongoDocumentGridValue(value: unknown, typedValue?: unknown): unknown {
   if (value === null) return MONGO_DOCUMENT_GRID_NULL;
   if (typeof value === "string" && value.startsWith(MONGO_DOCUMENT_GRID_PREFIX)) return `${MONGO_DOCUMENT_GRID_ESCAPED_STRING_PREFIX}${value}`;
+  // 集合接口里 Date 和普通字符串都可能是 ISODate 文本，只有同一字段的 Extended JSON 能确认类型。
+  if (typeof value === "string" && mongoExtendedJsonDateValue(typedValue) !== undefined && MONGO_SHELL_DATE_PATTERN.test(value)) return `${MONGO_DOCUMENT_GRID_DATE_PREFIX}${value}`;
   const displayValue = mongoDocumentDisplayValue(value);
   return displayValue && typeof displayValue === "object" ? `${MONGO_DOCUMENT_GRID_JSON_PREFIX}${JSON.stringify(displayValue)}` : displayValue;
+}
+
+function mongoDocumentGridDateLiteral(value: unknown): string | undefined {
+  return typeof value === "string" && value.startsWith(MONGO_DOCUMENT_GRID_DATE_PREFIX) ? value.slice(MONGO_DOCUMENT_GRID_DATE_PREFIX.length) : undefined;
 }
 
 function mongoDocumentGridEscapedString(value: unknown): string | undefined {
@@ -322,9 +334,7 @@ export function mongoDocumentGridEditorText(value: unknown): string | undefined 
   // An existing BSON null is represented as NULL in the grid, but editing it
   // starts with an empty input. The private marker must never be user-facing.
   if (value === MONGO_DOCUMENT_GRID_NULL) return "";
-  const json = mongoDocumentGridJson(value);
-  if (json !== undefined) return json;
-  return mongoDocumentGridEscapedString(value);
+  return mongoDocumentGridJson(value) ?? mongoDocumentGridDateLiteral(value) ?? mongoDocumentGridEscapedString(value);
 }
 
 /** Returns the text used when copying a collection-grid cell. */
@@ -336,6 +346,12 @@ export function mongoDocumentGridClipboardText(value: unknown): string | undefin
 /** Returns the custom display text required by collection-grid BSON values. */
 export function mongoDocumentGridDisplayText(value: unknown, formatter?: ColumnFormatterConfig): string | undefined {
   if (value === MONGO_DOCUMENT_GRID_NULL) return "NULL";
+  const dateLiteral = mongoDocumentGridDateLiteral(value);
+  if (dateLiteral !== undefined) {
+    const iso = MONGO_SHELL_DATE_PATTERN.exec(dateLiteral)?.[2];
+    if (!iso || !MONGO_RFC3339_DATE_PATTERN.test(iso) || Number.isNaN(Date.parse(iso))) return dateLiteral;
+    return formatter?.kind === "datetime" && validMongoDisplayTimeZone(formatter.timezone) ? applyColumnFormatter(iso, formatter) : iso;
+  }
   const escapedString = mongoDocumentGridEscapedString(value);
   if (escapedString !== undefined) return JSON.stringify(escapedString);
   const json = mongoDocumentGridJson(value);
@@ -353,6 +369,12 @@ function formatMongoDocumentGridJson(json: string, formatter: ColumnFormatterCon
   if (formatter?.kind === "datetime" && validMongoDisplayTimeZone(formatter.timezone)) {
     const transformed = formatMongoDocumentDates(value, formatter);
     if (transformed.changed) return typeof transformed.value === "string" ? transformed.value : mongoDocumentDisplayText(transformed.value);
+  }
+  // 仅简化独立的 BSON 标量，嵌套值保留类型以便区分同形的字符串。
+  if (isMongoExtendedJsonId(value) && typeof value.$oid === "string" && MONGO_OBJECT_ID_PATTERN.test(value.$oid)) return value.$oid;
+  if (mongoExtendedJsonDateValue(value) !== undefined) {
+    const iso = mongoDateWrapperText((value as Record<string, unknown>).$date);
+    if (iso && MONGO_RFC3339_DATE_PATTERN.test(iso) && !Number.isNaN(Date.parse(iso))) return iso;
   }
   // Shell-style structure text keeps BSON types inside arrays/subdocuments
   // readable (`[ObjectId("…"), ISODate("…")]`) instead of raw JSON wrappers.
@@ -408,10 +430,7 @@ function formatMongoDocumentDates(value: unknown, formatter: MongoDateTimeFormat
 /** Restores a collection-grid value before it leaves the grid externally. */
 export function mongoDocumentGridExternalValue(value: CellValue): CellValue {
   if (value === MONGO_DOCUMENT_GRID_NULL) return null;
-  const json = mongoDocumentGridJson(value);
-  if (json !== undefined) return json;
-  const escapedString = mongoDocumentGridEscapedString(value);
-  return escapedString === undefined ? value : escapedString;
+  return mongoDocumentGridEditorText(value) ?? value;
 }
 
 /** Preserves encoded grid clipboard values and escapes other reserved input. */
@@ -428,6 +447,7 @@ function parseMongoExistingFieldInputValue(raw: Exclude<MongoInputValue, null>, 
   // The collection grid's private sentinel represents an explicit BSON null.
   // A literal "NULL" remains a normal string, including in Mongo query results.
   if (raw === MONGO_DOCUMENT_GRID_NULL) return null;
+  raw = mongoDocumentGridDateLiteral(raw) ?? raw;
   const escapedString = mongoDocumentGridEscapedString(raw);
   if (escapedString !== undefined) return escapedString;
   if (typeof originalValue === "string") {

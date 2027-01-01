@@ -2,6 +2,7 @@
 import { Compartment } from "@codemirror/state";
 import { keymap as codeMirrorKeymap } from "@codemirror/view";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { ddlTextPreferencesFrom, resolveInitialDdlDisplayMode, type DdlDisplayMode, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from "vue";
@@ -22,7 +23,8 @@ import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHigh
 import { copyToClipboard } from "@/lib/common/clipboard";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { ddlFormatDialectFor, ddlQuoteFoldingDialectFor, formatDdlForDisplay, mysqlDdlWithoutAutoIncrementValue } from "@/lib/sql/ddlDisplay";
-import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
+import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
+import type { DdlViewerColumn } from "@/types/database";
 import { useQueryStore } from "@/stores/queryStore";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -42,6 +44,7 @@ const props = withDefaults(
     catalog?: string;
     schema?: string;
     tableName: string;
+    column?: DdlViewerColumn;
     objectType?: ObjectSourceKind;
     /** Effective database type selects database-specific syntax rules; older callers can still rely on the dialect fallback. */
     databaseType?: DatabaseType;
@@ -63,6 +66,7 @@ const { isDark, themePalette, activeCustomUiColors } = useTheme();
 const settingsStore = useSettingsStore();
 const connectionStore = useConnectionStore();
 
+const ddlObjectLabel = computed(() => (props.column ? `${props.tableName}.${props.column.name}` : props.tableName));
 const originalDdlContent = ref("");
 const formattedDdlContent = ref<string | undefined>(undefined);
 // #16698: the dialog keeps its own copy of the three switches instead of sharing the
@@ -71,7 +75,13 @@ const ddlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(settingsSt
 // #16751: seeded from the editor default on open; toggling stays local to this dialog.
 const ddlDisplayMode = ref<DdlDisplayMode>(resolveInitialDdlDisplayMode(settingsStore.editorSettings.ddlDisplayMode, props.databaseType));
 const ddlFormatting = ref(false);
-const ddlContent = computed(() => applyDdlTextPreferences(ddlDisplayMode.value === "formatted" ? (formattedDdlContent.value ?? "") : originalDdlContent.value, props.databaseType, ddlPreferences.value));
+const ddlSchemaContext = computed(() => ({
+  dialect: ddlFormatDialectFor({ formatDialect: props.formatDialect, databaseType: props.databaseType, highlightDialect: props.dialect }),
+  schema: props.schema || undefined,
+  quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+  identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+}));
+const ddlContent = computed(() => applyDdlTextPreferences(ddlDisplayMode.value === "formatted" ? (formattedDdlContent.value ?? "") : originalDdlContent.value, props.databaseType, ddlPreferences.value, ddlSchemaContext.value));
 const ddlWithoutAutoIncrement = computed(() => {
   const databaseType = props.databaseType ?? connectionStore.getConfig(props.connectionId)?.db_type;
   if (databaseType === "mysql" && !props.objectType) return mysqlDdlWithoutAutoIncrementValue(ddlContent.value);
@@ -323,7 +333,7 @@ async function loadDdl(force = false) {
   formattedDdlContent.value = undefined;
   if (force) destroyDdlEditor();
   try {
-    const { ddl } = await loadObjectDdl(request, { force });
+    const ddl = await loadDdlViewerSource(request, { force, column: props.column });
     if (requestId !== ddlRequestId || !props.open) return;
     if (ddlDisplayMode.value === "formatted") {
       const formatted = await formatDialogDdl(ddl);
@@ -356,7 +366,11 @@ function formatDialogDdl(ddl: string) {
       databaseType: props.databaseType,
       database: props.database,
       catalog: props.catalog,
-      includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      schema: props.schema || undefined,
+      identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+      // Schema-aware engines keep qualifiers in the formatted baseline so the
+      // dialog's local "Include schema" switch can toggle them without reloading.
+      includeDatabaseName: supportsDdlSchemaPreference(props.databaseType) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       quoteFoldingDialect,
     },
@@ -410,12 +424,16 @@ watch(
   { immediate: true },
 );
 
-watch([() => props.connectionId, () => props.database, () => props.schema, () => props.tableName, () => props.objectType, () => props.catalog, () => props.databaseType, () => props.dialect, () => props.formatDialect, () => ddlPreferences.value.separateDdlIndexes], (current, previous) => {
-  if (previous && current[6] !== previous[6]) {
-    ddlDisplayMode.value = resolveInitialDdlDisplayMode(settingsStore.editorSettings.ddlDisplayMode, props.databaseType);
-  }
-  if (props.open && settingsStore.editorSettings.ddlOpenMode !== "tab") void loadDdl();
-});
+watch(
+  [() => props.open, () => props.databaseType, () => props.connectionId, () => props.database, () => props.schema, () => props.tableName, () => props.objectType, () => props.catalog, () => props.dialect, () => props.formatDialect, () => ddlPreferences.value.separateDdlIndexes, () => props.column],
+  ([open, databaseType], [wasOpen, previousDatabaseType]) => {
+    if (databaseType !== previousDatabaseType) {
+      ddlDisplayMode.value = resolveInitialDdlDisplayMode(settingsStore.editorSettings.ddlDisplayMode, props.databaseType);
+    }
+    // The open watcher already loads the target when both props change together.
+    if (open && wasOpen && settingsStore.editorSettings.ddlOpenMode !== "tab") void loadDdl();
+  },
+);
 
 /**
  * Restores focus through CodeMirror's own `EditorView.focus()` instead of the browser default.
@@ -545,7 +563,7 @@ function copyDdlContent(content = ddlContent.value) {
  */
 function createDdlViewerTab(ddl: string, pending: boolean) {
   const queryStore = useQueryStore();
-  const tabId = queryStore.createTab(props.connectionId, props.database, `${t("contextMenu.viewDdl")} - ${props.tableName}`, "query", props.schema, ddl, props.catalog, { forceNew: true, sourceView: true });
+  const tabId = queryStore.createTab(props.connectionId, props.database, `${t("contextMenu.viewDdl")} - ${ddlObjectLabel.value}`, "query", props.schema, ddl, props.catalog, { forceNew: true, sourceView: true });
   const tab = queryStore.tabs.find((item) => item.id === tabId);
   if (tab) {
     const displaySource = ddlDisplayMode.value === "formatted" ? (formattedDdlContent.value ?? originalDdlContent.value) : originalDdlContent.value;
@@ -553,6 +571,7 @@ function createDdlViewerTab(ddl: string, pending: boolean) {
       schema: props.schema || props.database,
       explicitOwner: props.schema || undefined,
       tableName: props.tableName,
+      column: props.column,
       objectType: props.objectType,
       formatDialect: ddlFormatDialectFor({ formatDialect: props.formatDialect, databaseType: props.databaseType, highlightDialect: props.dialect }),
       preferences: { ...ddlPreferences.value },
@@ -641,7 +660,7 @@ function onClose() {
   <Dialog :open="props.open" @update:open="onClose">
     <DialogContent :style="dialogContentStyle" class="dbx-ddl-view-dialog flex min-h-0 flex-col overflow-hidden sm:max-w-190" @close-auto-focus="onDdlDialogCloseAutoFocus">
       <DialogHeader class="min-h-8 w-full shrink-0 cursor-move select-none" @pointerdown="onDialogHeaderPointerDown" @pointermove="moveDialogDrag" @pointerup="endDialogDrag" @pointercancel="endDialogDrag">
-        <DialogTitle>DDL - {{ props.tableName }}</DialogTitle>
+        <DialogTitle>DDL - {{ ddlObjectLabel }}</DialogTitle>
       </DialogHeader>
       <Button variant="ghost" size="icon-sm" class="absolute top-2 right-10 z-10" :title="t(isMaximized ? 'diff.restore' : 'diff.maximize')" @pointerdown.stop @click.stop="toggleDialogMaximized">
         <Minimize2 v-if="isMaximized" class="h-4 w-4" />

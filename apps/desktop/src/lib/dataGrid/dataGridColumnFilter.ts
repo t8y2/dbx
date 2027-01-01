@@ -351,7 +351,7 @@ export function isBooleanType(dataType: string, databaseType?: DatabaseType): bo
   return dataType.split(/[^a-z0-9]+/).some((part) => part === "bool" || part === "boolean" || (part === "bit" && databaseType !== "postgres"));
 }
 
-function isNumericLiteral(text: string): boolean {
+export function isNumericLiteral(text: string): boolean {
   if (!text || text.trim() !== text) return false;
   return Number.isFinite(Number(text)) && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(text);
 }

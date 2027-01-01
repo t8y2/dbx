@@ -111,6 +111,11 @@ persists the outcome before shutdown; allow the configured grace period.
 - Hourly schedules use elapsed time. Daily and weekly schedules use the saved
   zone. A repeated autumn time runs once at its first occurrence; a missing
   spring-forward time runs at the first valid minute after the gap.
+- To restart a saved hourly schedule at a specific time, edit the schedule,
+  enable it, and choose the next start time in the saved time zone. The preview
+  shows the next occurrence. This sets one start time and keeps the interval.
+  Leave it blank to keep the usual scheduling behavior. The quick enable
+  switch still schedules the next run one interval from now.
 - After downtime, one catch-up job is queued, rather than replaying every missed
   interval. An already active schedule is never queued again.
 - Only connection IDs are stored in backup plans. Every job reloads saved

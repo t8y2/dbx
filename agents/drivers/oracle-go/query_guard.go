@@ -114,11 +114,22 @@ func oracleConnPoisoned(conn *sql.Conn) bool {
 // invoked a function with side effects. The original panic remains diagnostic.
 func (c *oracleQueryConnection) IsValid() bool { return c.failed == nil }
 
-func (c *oracleQueryConnection) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+func (c *oracleQueryConnection) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (result driver.Result, err error) {
 	if c.failed != nil {
 		return nil, c.unusableError()
 	}
-	return c.oracleThinConnection.ExecContext(ctx, query, args)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			c.failed = oracleDriverPanicError{value: recovered}
+			result, err = nil, c.unusableError()
+		}
+	}()
+	result, err = c.oracleThinConnection.ExecContext(ctx, query, args)
+	if isOracleProtocolDecodeFailure(err) {
+		c.failed = oracleProtocolDecodeError{err: err}
+		return nil, c.failed
+	}
+	return result, err
 }
 
 func (c *oracleQueryConnection) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {

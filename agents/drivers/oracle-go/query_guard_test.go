@@ -44,6 +44,7 @@ func (c *oracleGuardTestConn) CheckNamedValue(*driver.NamedValue) error { return
 type oracleGuardFaultDriver struct {
 	oracleManualTxDriver
 	queryCalls int
+	execCalls  int
 	closed     int
 	blocked    chan struct{}
 }
@@ -71,6 +72,14 @@ func (c *oracleGuardFaultConn) QueryContext(ctx context.Context, q string, args 
 		panic("injected query decode failure")
 	}
 	return c.oracleManualTxConn.QueryContext(ctx, q, args)
+}
+
+func (c *oracleGuardFaultConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	if q == "INSERT INTO DBX_TEST_TRG_DST (ID, VAL) SELECT ID, VAL FROM DBX_TEST_TRG_SRC" {
+		c.fault.execCalls++
+		panic("injected exec decode failure")
+	}
+	return c.oracleManualTxConn.ExecContext(ctx, q, args)
 }
 
 type oracleGuardBlockedRows struct {
@@ -258,6 +267,94 @@ func TestOracleQueryPanicAllowsManualTransactionCleanup(t *testing.T) {
 	}
 }
 
+type oracleGuardRecordingConnector struct {
+	oracleQueryConnector
+	connected []*oracleQueryConnection
+}
+
+func (c *oracleGuardRecordingConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.oracleQueryConnector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if qc, ok := conn.(*oracleQueryConnection); ok {
+		c.connected = append(c.connected, qc)
+	}
+	return conn, err
+}
+
+func TestOracleExecPanicRetiresConnectionWithoutPanickingRuntime(t *testing.T) {
+	drv := &oracleGuardFaultDriver{}
+	connector := &oracleGuardRecordingConnector{oracleQueryConnector: oracleQueryConnector{oracleGuardTestConnector{drv}}}
+	db := sql.OpenDB(connector)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.Close() })
+	s := newServer()
+	s.db = db
+	runtime := newRuntimeServer()
+	runtime.sessions["a"] = &agentSession{server: s}
+
+	resp, _ := runtime.handleLine(`{"id":1,"method":"execute_query","params":{"agentSessionId":"a","sql":"INSERT INTO DBX_TEST_TRG_DST (ID, VAL) SELECT ID, VAL FROM DBX_TEST_TRG_SRC","timeoutSecs":1}}`)
+	if resp.Error == nil {
+		t.Fatalf("expected exec panic error response, got %+v", resp)
+	}
+	message := resp.Error.Message
+	if !strings.Contains(message, "unusable after a driver panic") || !strings.Contains(message, "injected exec decode failure") {
+		t.Fatalf("lost exec panic diagnostic: %s", message)
+	}
+	if strings.Contains(message, "agent request panic") {
+		t.Fatalf("exec panic escaped to runtime recovery: %s", message)
+	}
+	if drv.execCalls != 1 {
+		t.Fatalf("statement was implicitly replayed: exec calls=%d", drv.execCalls)
+	}
+	if len(connector.connected) != 1 || connector.connected[0].failed == nil || connector.connected[0].IsValid() {
+		t.Fatalf("poisoned exec connection was not retired: %+v", connector.connected)
+	}
+	if drv.closed != 1 {
+		t.Fatalf("poisoned connection was not closed: %d", drv.closed)
+	}
+
+	followUp, _ := runtime.handleLine(`{"id":2,"method":"execute_query","params":{"agentSessionId":"a","sql":"SELECT 1 FROM DUAL","timeoutSecs":1}}`)
+	if followUp.Error != nil {
+		t.Fatalf("new connection after exec panic failed: %v", followUp.Error)
+	}
+	if len(connector.connected) != 2 || connector.connected[1].failed != nil || !connector.connected[1].IsValid() {
+		t.Fatalf("expected a healthy replacement connection: %+v", connector.connected)
+	}
+}
+
+func TestOracleExecDecodeErrorRetiresConnectionButServerErrorDoesNot(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     error
+		retired bool
+	}{
+		{"ttc", errors.New("TTC error: received code 112 during response reading"), true},
+		{"server", errors.New("ORA-20001: dbx test trigger reject"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &oracleQueryConnection{oracleThinConnection: oracleGuardErrorConn{err: tc.err}}
+			_, err := conn.ExecContext(context.Background(), "INSERT INTO DBX_TEST_TRG_DST (ID, VAL) SELECT ID, VAL FROM DBX_TEST_TRG_SRC", nil)
+			if err == nil || err.Error() != tc.err.Error() {
+				t.Fatalf("expected the driver message %q, got %v", tc.err, err)
+			}
+			var decodeErr oracleProtocolDecodeError
+			if errors.As(err, &decodeErr) != tc.retired || conn.IsValid() == tc.retired {
+				t.Fatalf("retired=%v, want %v (err %T)", !conn.IsValid(), tc.retired, err)
+			}
+			if !tc.retired {
+				return
+			}
+			_, next := conn.ExecContext(context.Background(), "INSERT INTO DBX_TEST_TRG_DST (ID, VAL) SELECT ID, VAL FROM DBX_TEST_TRG_SRC", nil)
+			if next == nil || !strings.Contains(next.Error(), "unusable after a response decode error") {
+				t.Fatalf("a retired session must not run the next statement, got %v", next)
+			}
+		})
+	}
+}
+
 func TestOracleQueryDecodeErrorRetiresConnectionButServerErrorDoesNot(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -300,5 +397,9 @@ type oracleGuardErrorConn struct {
 }
 
 func (c oracleGuardErrorConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return nil, c.err
+}
+
+func (c oracleGuardErrorConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
 	return nil, c.err
 }

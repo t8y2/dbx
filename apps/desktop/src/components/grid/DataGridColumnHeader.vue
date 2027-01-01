@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import type { CSSProperties, HTMLAttributes } from "vue";
+import { computed, type CSSProperties, type HTMLAttributes } from "vue";
 import { Copy, KeyRound, Hash, Highlighter, Filter } from "@lucide/vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { columnIndexColorClass, type ColumnIndexKind } from "@/lib/dataGrid/dataGridColumnIndexIcon";
+import { useUiShell } from "@/composables/useUiShell";
 
 const props = defineProps<{
   name: string;
@@ -62,6 +63,9 @@ function columnIndexText(kind: ColumnIndexKind): string {
   if (kind === "index") return props.columnRegularIndexLabel;
   return "";
 }
+
+const { isNavicatShell } = useUiShell();
+const navicatInlineComment = computed(() => (props.showCommentLine ? (props.columnComment || "").trim() : ""));
 
 const emit = defineEmits<{
   pointerdown: [event: PointerEvent];
@@ -156,10 +160,26 @@ const emit = defineEmits<{
       <span data-column-header-actions class="contents"><slot name="actions" /></span>
     </span>
 
-    <span v-if="showTypeLine" data-grid-header-type-line class="data-grid-header-metadata relative block truncate font-normal" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType }}</span>
-    <span v-if="showCommentLine" data-grid-header-comment-line class="data-grid-header-metadata relative block truncate font-normal text-foreground/75" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{
-      columnComment
-    }}</span>
+    <span v-if="showTypeLine || showCommentLine" class="relative min-w-0" :class="isNavicatShell ? 'flex h-3.5 items-center gap-1 overflow-hidden' : 'block'">
+      <span
+        v-if="showTypeLine && (!isNavicatShell || columnType || !navicatInlineComment)"
+        data-grid-header-type-line
+        class="relative block font-normal"
+        :class="[isNavicatShell ? (navicatInlineComment ? 'shrink-0 max-w-[65%] truncate text-[10px] leading-3.5' : 'min-w-0 flex-1 truncate text-[10px] leading-3.5') : 'data-grid-header-metadata truncate', typeClass, { invisible: !columnType }]"
+        :title="columnType || undefined"
+        :aria-hidden="columnType ? undefined : true"
+        >{{ columnType }}</span
+      >
+      <span
+        v-if="showCommentLine"
+        data-grid-header-comment-line
+        class="relative block truncate font-normal"
+        :class="[isNavicatShell ? 'min-w-0 flex-1 text-[10px] leading-3.5 text-muted-foreground opacity-85' : 'data-grid-header-metadata text-foreground/75', { invisible: !columnComment }]"
+        :title="columnComment || undefined"
+        :aria-hidden="columnComment ? undefined : true"
+        >{{ columnComment }}</span
+      >
+    </span>
     <div data-column-resize-handle class="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/30" @mousedown.stop="emit('resizeStart', $event)" @click.stop.prevent @dblclick.stop="emit('autoFit')" />
   </div>
 </template>

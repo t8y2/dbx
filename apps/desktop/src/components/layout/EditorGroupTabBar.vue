@@ -100,6 +100,7 @@ import { TAB_WINDOW_TRANSFER } from "@/composables/useTabWindowTransfer";
 import { canSerializeOpenTab } from "@/lib/app/openTabsPersistence";
 import { useTabTitleTruncation } from "@/composables/useTabTitleTruncation";
 import { useToast } from "@/composables/useToast";
+import { useUiShell } from "@/composables/useUiShell";
 import { hexToRgba } from "@/lib/common/color";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { redisDatabaseLabel } from "@/lib/redis/redisDatabaseAlias";
@@ -197,7 +198,8 @@ const openTabTooltipId = ref<string | null>(null);
 // pointerup, so the flag is consumed by the click instead of being cleared
 // with the drag state. A fresh pointerdown always resets it.
 const suppressNextTabClick = ref(false);
-const isClassicLayout = computed(() => settingsStore.editorSettings.appLayout === "classic");
+const { isNavicatShell } = useUiShell();
+const isClassicLayout = computed(() => settingsStore.editorSettings.appLayout === "classic" || isNavicatShell.value);
 // Special pages append to the focused group's strip only: one instance at a
 // time, in the pane the user is working in (v0.6.2 kept them in the single strip).
 const showSpecialPageTabs = computed(() => {

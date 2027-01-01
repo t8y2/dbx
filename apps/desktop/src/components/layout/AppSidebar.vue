@@ -25,6 +25,7 @@ defineProps<{
   sidebarWidth: number;
   classicLayout?: boolean;
   resizeEnabled?: boolean;
+  hideEndpoint?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -347,7 +348,7 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
           @open-dependency-object="(context, target) => emit('open-dependency-object', context, target)"
         />
       </div>
-      <div v-if="activeConnectionEndpoint" data-sidebar-connection-endpoint class="flex shrink-0 items-center gap-1.5 border-t border-border/60 px-2.5 py-1.5 text-[11px] leading-none text-muted-foreground" :title="activeWindowConnection?.name">
+      <div v-if="activeConnectionEndpoint && !hideEndpoint" data-sidebar-connection-endpoint class="flex shrink-0 items-center gap-1.5 border-t border-border/60 px-2.5 py-1.5 text-[11px] leading-none text-muted-foreground" :title="activeWindowConnection?.name">
         <Server class="h-3 w-3 shrink-0" />
         <span class="min-w-0 truncate font-mono">{{ activeConnectionEndpoint }}</span>
       </div>

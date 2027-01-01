@@ -111,11 +111,13 @@ export function useWindowControls() {
   }
 
   async function minimize() {
+    if (!isDesktop) return;
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     await getCurrentWindow().minimize();
   }
 
   async function toggleMaximize() {
+    if (!isDesktop) return;
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     await getCurrentWindow().toggleMaximize();
     setTimeout(updateWindowState, 50);

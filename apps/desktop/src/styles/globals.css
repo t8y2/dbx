@@ -75,6 +75,7 @@
  * emits none of them.
  */
 @import "./tokens.css";
+@import "./navicat.css";
 
 :root {
   --dbx-dialog-top-z-index: 50;

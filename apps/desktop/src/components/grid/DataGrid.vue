@@ -498,6 +498,7 @@ import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import { useCellDetailEditor, type UseCellDetailEditorReturn } from "@/composables/useCellDetailEditor";
 import { useDataGridCellDetailEdit } from "@/composables/useDataGridCellDetailEdit";
 import { useTheme } from "@/composables/useTheme";
+import { useUiShell } from "@/composables/useUiShell";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { TABLE_FONT_SIZE_DEFAULT, useSettingsStore } from "@/stores/settingsStore";
@@ -628,7 +629,8 @@ const cellDetailButtonEnabled = computed(() => settingsStore.editorSettings.data
 const cellDetailDialogDefault = computed(() => settingsStore.editorSettings.dataGridCellDetailDialogDefault);
 const dataGridCrosshairHighlight = computed(() => settingsStore.editorSettings.dataGridCrosshairHighlight);
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
-const gridRowHeight = computed(() => dataGridRowHeight(tableFontSize.value, settingsStore.editorSettings.dataGridRowPadding));
+const { isNavicatShell } = useUiShell();
+const gridRowHeight = computed(() => (isNavicatShell.value ? Math.max(24, Math.ceil(tableFontSize.value * 1.15) + 6) : dataGridRowHeight(tableFontSize.value, settingsStore.editorSettings.dataGridRowPadding)));
 const rowNumberWidth = ref(DATA_GRID_ROW_NUM_WIDTH);
 const largeValueResolutionVersion = ref(0);
 // Direct table browsing uses a byte-budgeted preview. Keep that fast path, but
@@ -10940,6 +10942,7 @@ function drawCanvasGrid() {
     crosshairRowBg: settingsStore.editorSettings.dataGridCrosshairRowBg,
     crosshairColBg: settingsStore.editorSettings.dataGridCrosshairColBg,
     rowNumberMode: dataGridRowNumberMode.value,
+    navicatStyle: isNavicatShell.value,
   });
   if (!drawn) return;
   if (needsSurfaceSwap) flipCanvasSurface();
@@ -10975,6 +10978,7 @@ watch(booleanCellValueStyle, () => {
 watch(flatteningMultiLineEnabled, () => scheduleCanvasDraw());
 watch(showWhitespaceEnabled, () => scheduleCanvasDraw());
 watch(dataGridStripedRows, () => scheduleCanvasDraw());
+watch(isNavicatShell, () => scheduleCanvasDraw());
 watch(colorizeDataGridCellTypes, () => scheduleCanvasDraw());
 watch(
   [

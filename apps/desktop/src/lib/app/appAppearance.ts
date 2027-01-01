@@ -44,6 +44,7 @@ function validThemePalette(value: unknown): value is AppThemePalette {
     value === "sage" ||
     value === "amber" ||
     value === "blush" ||
+    value === "navicat" ||
     value === "vscode" ||
     value === "idea" ||
     value === "xcode" ||

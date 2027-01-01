@@ -61,3 +61,23 @@ it("exposes access errors without falling back to another source", async () => {
   expect(read).toHaveBeenCalledOnce();
   expect(document.querySelector<HTMLButtonElement>("[data-copy-log]")!.disabled).toBe(true);
 });
+
+it("only polls on request and stops on the first failed background read", async () => {
+  read.mockResolvedValueOnce({ rows: [] }).mockRejectedValueOnce(new Error("permission denied"));
+  mount();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(read).toHaveBeenCalledOnce();
+  const auto = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  auto.click();
+  await nextTick();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(connect).toHaveBeenLastCalledWith("first", { passive: true, skipIfClosedByUser: true });
+  expect(auto.checked).toBe(false);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(read).toHaveBeenCalledTimes(2);
+});

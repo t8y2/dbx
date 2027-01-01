@@ -92,6 +92,10 @@ export function reconnectFailureKind(error: unknown): "database" | "capacity" | 
   const backendError = normalizeBackendError(error);
   const message = (backendError?.detail ?? staleConnectionMessage(error)).toLowerCase();
   const matches = (code: number) => backendError?.diagnostics?.vendorCode === code || hasMysqlErrorCode(message, code);
+  // TDS 的登录错误正文随服务端语言变化，按驱动附带的编号区分登录拒绝与默认库不可用。
+  const sqlServerCode = /sql server connection(?: on routed address `[^`\r\n]+`)? failed:/.test(message) ? /\(code:\s*(\d+),\s*state:\s*\d+,\s*class:\s*\d+\)/.exec(message)?.[1] : undefined;
+  if (sqlServerCode === "4060") return "database";
+  if (sqlServerCode && [18452, 18456, 18470, 18486, 18487, 18488, 18489].includes(Number(sqlServerCode))) return "auth";
   if (matches(1044) || (message.includes("access denied for user") && message.includes(" to database "))) return "database";
   if ([1040, 1203, 1226].some(matches) || CONNECTION_CAPACITY_PATTERNS.some((pattern) => message.includes(pattern))) return "capacity";
   if (NON_RETRYABLE_MYSQL_AUTH_ACCESS_CODES.some(matches)) return "auth";

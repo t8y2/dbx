@@ -656,6 +656,7 @@ fn clickhouse_index_from_skipping_row(row: &[serde_json::Value]) -> IndexInfo {
         column_opclasses: vec![],
         key_options: Vec::new(),
         constraint_backed: false,
+        primary_key_constraint_name: None,
     }
 }
 
@@ -937,6 +938,7 @@ pub async fn list_indexes(client: &ChClient, database: &str, table: &str) -> Res
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
     }
 

@@ -5,7 +5,7 @@ import type { QueryResult, DatabaseType } from "@/types/database";
 import type { DataGridExtractRequest, DataGridExtractorOptions } from "@/lib/dataGrid/dataGridCopyExtractor";
 
 /** A display source label is insufficient to authorize an INSERT target. */
-export function batchResultInsertRequest(result: QueryResult, metadata: QueryMetadataPatch | undefined, databaseType: DatabaseType | undefined, identifierQuote: string | undefined, options: DataGridExtractorOptions, compatibilityMode?: string): DataGridExtractRequest | undefined {
+export function batchResultInsertTarget(result: QueryResult, metadata: QueryMetadataPatch | undefined, databaseType: DatabaseType | undefined) {
   if (result.execution_error || result.server_message || !result.sourceStatement || !databaseType || result.large_value_cells?.length) return undefined;
   const structure = analyzeSelectStructureForDisplay(result.sourceStatement);
   if (!structure || structure.multiSource || structure.distinct || structure.groupByColumns !== undefined || structure.hasHavingClause || structure.hasWindowClause) return undefined;
@@ -18,6 +18,13 @@ export function batchResultInsertRequest(result: QueryResult, metadata: QueryMet
   const hidden = new Set(result.hidden_column_indexes ?? []);
   const indexes = result.columns.map((_, index) => index).filter((index) => !hidden.has(index));
   if (!indexes.length || indexes.some((index) => !mapping[index])) return undefined;
+  return { tableMeta, mapping, indexes };
+}
+
+export function batchResultInsertRequest(result: QueryResult, metadata: QueryMetadataPatch | undefined, databaseType: DatabaseType | undefined, identifierQuote: string | undefined, options: DataGridExtractorOptions, compatibilityMode?: string): DataGridExtractRequest | undefined {
+  const target = batchResultInsertTarget(result, metadata, databaseType);
+  if (!target) return undefined;
+  const { tableMeta, mapping, indexes } = target;
   const targetIndexBySource = new Map(indexes.map((sourceIndex, targetIndex) => [sourceIndex, targetIndex]));
   const spatialColumns = result.spatial_columns?.flatMap((col) => {
     const targetIndex = targetIndexBySource.get(col.column_index);

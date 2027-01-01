@@ -13,8 +13,9 @@ pub struct ConsulExportedService {
     pub namespace: String,
     #[serde(default)]
     pub partition: String,
+    /// Peers and partitions, each a list of names.
     #[serde(default)]
-    pub consumers: Vec<serde_json::Value>,
+    pub consumers: serde_json::Value,
 }
 
 pub async fn consul_mesh_exported_services_list_core(
@@ -39,4 +40,17 @@ pub async fn consul_mesh_exported_services_apply_core(
         ConsulConfigEntryApply { kind: "exported-services".into(), name: name.into(), expected_modify_index, raw },
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exported_service_tells_who_gets_it() {
+        let services: Vec<ConsulExportedService> =
+            serde_json::from_value(serde_json::json!([{"Service": "orders", "Consumers": {"Peers": ["dc-two"]}}]))
+                .unwrap();
+        assert_eq!(services[0].consumers["Peers"][0], "dc-two");
+    }
 }

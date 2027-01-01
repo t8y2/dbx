@@ -147,6 +147,7 @@ function persistExportOptions() {
 // db_type == mysql, which also covers MariaDB / TiDB / OceanBase-MySQL-mode).
 const isMysqlFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "mysql");
 const supportsOmitDatabaseQualifier = computed(() => ["mysql", "goldendb", "doris", "starrocks"].includes(store.getConfig(connectionId.value)?.db_type ?? ""));
+const canOmitDatabaseQualifier = computed(() => supportsOmitDatabaseQualifier.value && (includeData.value || includeObjects.value));
 const canDropIfExists = computed(() => includeStructure.value || (isMysqlFamily.value && includeObjects.value));
 const isPostgresFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres");
 const isPostgresAllSchemas = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres" && schema.value === POSTGRES_ALL_SCHEMAS);
@@ -169,7 +170,7 @@ const sqlRequestOptions = computed(() => ({
   includeCreateDatabase: isMysqlFamily.value && includeCreateDatabase.value,
   dropTableIfExists: canDropIfExists.value && dropTableIfExists.value,
   omitAutoIncrement: includeStructure.value && isMysqlFamily.value && omitAutoIncrement.value,
-  omitDatabaseQualifier: includeData.value && supportsOmitDatabaseQualifier.value && omitDatabaseQualifier.value,
+  omitDatabaseQualifier: canOmitDatabaseQualifier.value && omitDatabaseQualifier.value,
   preserveOriginalLanguage: includeData.value && preserveOriginalLanguage.value,
   insertDialect: includeData.value ? insertDialect.value : undefined,
   insertMode: includeData.value ? insertMode.value : undefined,
@@ -1435,11 +1436,11 @@ watch(
               v-if="supportsOmitDatabaseQualifier"
               type="button"
               class="flex w-full cursor-pointer items-center gap-2 text-left text-xs disabled:cursor-not-allowed disabled:text-muted-foreground/50"
-              :disabled="!includeData"
-              :aria-pressed="includeData && omitDatabaseQualifier"
+              :disabled="!canOmitDatabaseQualifier"
+              :aria-pressed="canOmitDatabaseQualifier && omitDatabaseQualifier"
               @click="omitDatabaseQualifier = !omitDatabaseQualifier"
             >
-              <CheckSquare v-if="includeData && omitDatabaseQualifier" class="w-3.5 h-3.5 text-primary shrink-0" />
+              <CheckSquare v-if="canOmitDatabaseQualifier && omitDatabaseQualifier" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 shrink-0" />
               {{ t("databaseExport.omitDatabaseQualifier") }}
             </button>

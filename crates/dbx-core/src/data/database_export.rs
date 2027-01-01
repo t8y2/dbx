@@ -1,6 +1,7 @@
 use super::iotdb_export;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::{BufRead, BufWriter, Read, Seek, Write};
@@ -155,7 +156,7 @@ pub struct DatabaseExportRequest {
     #[serde(default)]
     pub drop_table_if_exists: bool,
     /// Omit the database qualifier from MySQL-family table references in the
-    /// exported SQL (INSERT targets keep plain `table` names; the `USE`
+    /// exported SQL (INSERT targets and views keep plain `table` names; the `USE`
     /// preamble stays the authority for the database). Defaults to `false`
     /// (preserve `db`.`table`) for callers that import into a different
     /// database than the one named by the dump (issue #13509).
@@ -1078,6 +1079,10 @@ fn format_standard_sql_literal(
     if value.is_null() {
         return "NULL".to_string();
     }
+    // bytea 的十六进制前缀在旧会话中会被当作字符串转义，沿用源方言的字节解码。
+    if is_postgres_bytea_export_column(database_type, column_type) {
+        return format_postgres_bytea_export_literal(value);
+    }
     if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
@@ -1099,7 +1104,7 @@ fn format_standard_sql_literal(
         }
     }
 
-    let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    let text = value.as_str().map_or_else(|| Cow::Owned(value.to_string()), Cow::Borrowed);
     if is_mysql_compatible_export_literal_target(database_type) {
         return quote_mysql_compatible_export_sql_string(&text);
     }
@@ -1122,7 +1127,7 @@ fn format_export_sql_literal_for_database(value: &Value, database_type: Option<D
     if let Some(arr) = value.as_array() {
         return format_pg_array_sql_literal(arr);
     }
-    let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    let text = value.as_str().map_or_else(|| Cow::Owned(value.to_string()), Cow::Borrowed);
     quote_export_sql_string_for_database(&text, database_type)
 }
 
@@ -1414,15 +1419,8 @@ fn quote_mysql_compatible_export_sql_string(text: &str) -> String {
 }
 
 fn quote_backslash_escaped_export_sql_string(text: &str, sub_control: SubControlEscape) -> String {
-    format!("'{}'", escape_backslash_escaped_export_sql_string(text, sub_control))
-}
-
-fn escape_mysql_compatible_export_sql_string(text: &str) -> String {
-    escape_backslash_escaped_export_sql_string(text, SubControlEscape::BackslashZ)
-}
-
-fn escape_backslash_escaped_export_sql_string(text: &str, sub_control: SubControlEscape) -> String {
-    let mut escaped = String::with_capacity(text.len());
+    let mut escaped = String::with_capacity(text.len() + 2);
+    escaped.push('\'');
     for ch in text.chars() {
         match ch {
             // Keep control characters out of the physical script layout while
@@ -1442,6 +1440,7 @@ fn escape_backslash_escaped_export_sql_string(text: &str, sub_control: SubContro
             _ => escaped.push(ch),
         }
     }
+    escaped.push('\'');
     escaped
 }
 
@@ -1726,7 +1725,7 @@ fn format_mysql_bit_literal(value: &Value) -> String {
             if !trimmed.is_empty() && trimmed.bytes().all(|byte| byte == b'0' || byte == b'1') {
                 return format!("b'{trimmed}'");
             }
-            format!("b'{}'", escape_mysql_compatible_export_sql_string(value))
+            format!("b{}", quote_mysql_compatible_export_sql_string(value))
         }
         other => format_export_sql_literal(other),
     }
@@ -2041,26 +2040,27 @@ fn format_mysql_binary_export_literal_text(text: &str) -> Option<String> {
 }
 
 fn is_export_numeric_type(column_type: &str) -> bool {
-    let lower = column_type.to_ascii_lowercase();
-    [
-        "int",
-        "integer",
-        "bigint",
-        "smallint",
-        "tinyint",
-        "mediumint",
-        "serial",
-        "number",
-        "numeric",
-        "decimal",
-        "dec",
-        "fixed",
-        "float",
-        "double",
-        "real",
-    ]
-    .iter()
-    .any(|part| lower.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|token| token == *part))
+    // 每个字段值都走类型判断；按完整词元扫描一次，避免对非数值列反复切分类型名。
+    column_type.to_ascii_lowercase().split(|ch: char| !ch.is_ascii_alphanumeric()).any(|token| {
+        matches!(
+            token,
+            "int"
+                | "integer"
+                | "bigint"
+                | "smallint"
+                | "tinyint"
+                | "mediumint"
+                | "serial"
+                | "number"
+                | "numeric"
+                | "decimal"
+                | "dec"
+                | "fixed"
+                | "float"
+                | "double"
+                | "real"
+        )
+    })
 }
 
 fn format_export_numeric_literal(value: &Value) -> Option<String> {
@@ -7429,6 +7429,11 @@ async fn export_database_sql_core_inner_with_phases(
                         request.drop_table_if_exists,
                         identifier_quote,
                     );
+                    let source = if request.omit_database_qualifier && supports_database_qualifier_omission(&db_type) {
+                        mysql_view_without_database(&source, &request.schema)
+                    } else {
+                        source
+                    };
                     let source = if db_type == DatabaseType::Postgres && !source.is_empty() {
                         let result = await_export_operation(
                             &request.export_id,
@@ -7729,6 +7734,35 @@ fn drop_table_if_exists_sql(
         "DROP TABLE IF EXISTS {};",
         qualified_table_with_explicit_quote(table_name, schema, db_type, None, identifier_quote)
     )
+}
+
+/// Takes the exported database out of the definition of a MySQL view, so that the script can
+/// be restored into a database of another name. MySQL writes it before every table, unless it
+/// is the current one: `db`.`table`.`column`. A table may also have the alias `db`.
+fn mysql_view_without_database(definition: &str, database: &str) -> String {
+    // The quotes depend on `ANSI_QUOTES` in the SQL mode of the session.
+    let quote = definition.chars().find(|character| matches!(character, '`' | '"')).unwrap_or('`');
+    let database = format!("{quote}{}{quote}", database.replace(quote, &format!("{quote}{quote}")));
+    let between_names = format!("{quote}.{quote}");
+    let name = format!("{quote}(?:{quote}{quote}|[^{quote}])*{quote}");
+    let parts = regex::Regex::new(&format!(r"'(?:''|\\.|[^'\\])*'|{name}(?:\.{name})*")).expect("valid pattern");
+    // After a table or a subquery, or as the name of a common table expression.
+    let aliased = regex::Regex::new(&format!(
+        r"[{quote})]\s+{0}(?:[^.]|$)|{0}\s*(?:\([^)]*\)\s*)?as\s*\(",
+        regex::escape(&database)
+    ))
+    .expect("valid pattern");
+    let aliased = aliased.is_match(definition);
+    parts
+        .replace_all(definition, |found: &regex::Captures<'_>| {
+            let text = &found[0];
+            match text.strip_prefix(&database).and_then(|rest| rest.strip_prefix('.')) {
+                // Two names may be a column of that alias.
+                Some(rest) if !aliased || rest.contains(&between_names) => rest.to_string(),
+                _ => text.to_string(),
+            }
+        })
+        .into_owned()
 }
 
 /// 构建写入导出文件的对象 DDL。
@@ -12376,6 +12410,23 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn mysql_backup_numeric_types_match_whole_tokens_and_keep_text_values_quoted() {
+        for name in ["int", "SMALLINT(6)", "unsigned BIGINT", "DeCiMaL(20, 4)", "DOUBLE PRECISION", "自定义.NUMERIC"]
+        {
+            assert!(super::is_export_numeric_type(name), "{name}");
+        }
+        for name in ["", "point", "interval", "varchar(80)", "INT4", "fixedstring", "longtext"] {
+            assert!(!super::is_export_numeric_type(name), "{name}");
+        }
+        let render = |ty, text: &str| {
+            super::format_export_sql_literal_typed(&json!(text), Some(DatabaseType::Mysql), Some(ty), false)
+        };
+        assert_eq!(render("decimal(14,4)", "12345.6700"), "12345.6700");
+        assert_eq!(render("varchar(80)", "00001234"), "'00001234'");
+        assert_eq!(render("TEXT", "中😀文\\n\n\r\t\0\x1a'"), "'中😀文\\\\n\\n\\r\\t\\0\\Z'''");
+    }
+
+    #[test]
     fn mysql_export_uses_typed_literals_for_numeric_and_blob_columns() {
         let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
             database_type: Some(DatabaseType::Mysql),
@@ -12872,6 +12923,33 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn postgres_database_export_preserves_bytea_in_standard_insert_batches() {
+        let mut output = Vec::new();
+        write_database_export_rows(
+            &mut output,
+            &[
+                vec![json!("0x00ff"), json!("0x00ff")],
+                vec![json!(r"\x00ff"), json!(r"\x00ff")],
+                vec![json!("0x"), Value::Null],
+                vec![Value::Null, json!("0x")],
+            ],
+            &["payload".into(), "note".into()],
+            &[Some("bytea".into()), Some("text".into())],
+            &[],
+            "binary_probe",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Standard,
+        )
+        .unwrap();
+        let sql = String::from_utf8(output).unwrap();
+        assert!(sql.contains(r"(decode('00ff','hex'), '0x00ff')"), "{sql}");
+        assert!(sql.contains(r"(decode('00ff','hex'), '\x00ff')"), "{sql}");
+        assert!(sql.contains(r"(decode('','hex'), NULL)"), "{sql}");
+        assert!(sql.contains("(NULL, '0x')"), "{sql}");
+    }
+
+    #[test]
     fn standard_sql_insert_writes_postgres_arrays_as_array_literals() {
         let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
             "databaseType": "postgres",
@@ -13095,10 +13173,21 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn postgres_standard_bytea_only_converts_complete_hex_with_known_type() {
+        let pg = Some(DatabaseType::Postgres);
+        let bytea = Some("pg_catalog.bytea");
+        assert_eq!(format_standard_sql_literal(&json!("0X00Ff"), pg, bytea), "decode('00Ff','hex')");
+        assert_eq!(format_standard_sql_literal(&json!("0xabc"), pg, bytea), "'0xabc'");
+        assert_eq!(format_standard_sql_literal(&json!("0xg1"), pg, bytea), "'0xg1'");
+        assert_eq!(format_standard_sql_literal(&json!("0x00ff"), pg, None), "'0x00ff'");
+        assert_eq!(format_standard_sql_literal(&json!("0x00ff"), pg, Some("text")), "'0x00ff'");
+    }
+
+    #[test]
     fn standard_sql_insert_binary_guards_text_unknown_types_and_other_targets() {
         assert_eq!(
             format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Postgres), Some("bytea")),
-            "'0x00ff'"
+            "decode('00ff','hex')"
         );
         assert_eq!(format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Mysql), None), "'0x00ff'");
         assert_eq!(
@@ -14681,6 +14770,30 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         assert_eq!(directory_identity, file_identity);
 
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_view_can_be_restored_into_a_database_of_another_name() {
+        for (definition, expected) in [
+            (
+                "CREATE VIEW `src`.`v` AS select `src`.`t`.`n` AS `n`,'`src`.`x`' AS `s` from (`src`.`t` join `other`.`u`)",
+                "CREATE VIEW `v` AS select `t`.`n` AS `n`,'`src`.`x`' AS `s` from (`t` join `other`.`u`)",
+            ),
+            ("CREATE VIEW `src`.`v` AS select `src`.`src`.`n` AS `n` from `src`.`src`", "CREATE VIEW `v` AS select `src`.`n` AS `n` from `src`"),
+            ("select `src`.`f`(`a`.`n`) AS `n` from `src`.`t` `a`", "select `f`(`a`.`n`) AS `n` from `t` `a`"),
+            ("select `s`.`n` from (select `src`.`t`.`n` from `src`.`t`) `s`", "select `s`.`n` from (select `t`.`n` from `t`) `s`"),
+            // `src` is a name of something else here, and its column must stay that.
+            ("select `src`.`n` from (select `src`.`t`.`n` from `src`.`t`) `src`", "select `src`.`n` from (select `t`.`n` from `src`.`t`) `src`"),
+            ("with `src` as (select 1 AS `n`) select `src`.`n` from `src`", "with `src` as (select 1 AS `n`) select `src`.`n` from `src`"),
+            ("select `src`.`n` AS `n`,`src`.`u`.`n` from `src`.`t` `src`", "select `src`.`n` AS `n`,`u`.`n` from `src`.`t` `src`"),
+        ] {
+            assert_eq!(crate::database_export::mysql_view_without_database(definition, "src"), expected);
+            // The same with `ANSI_QUOTES` in the SQL mode.
+            assert_eq!(
+                crate::database_export::mysql_view_without_database(&definition.replace('`', "\""), "src"),
+                expected.replace('`', "\"")
+            );
+        }
     }
 
     // #14007 review: `omit_database_qualifier` only strips the `db.` qualifier

@@ -275,10 +275,21 @@ async fn list_database_storage_once(
             .take(MAX_DATABASE_STORAGE_NAMES)
             .cloned()
             .collect::<Vec<_>>();
-        let pool = state.pool_handle(connection_id).await;
-        if let Some(PoolKind::Mysql(pool, MysqlMode::Normal | MysqlMode::Bare)) = pool {
-            let budget = mysql_browser_explicit_budget(config.as_ref().expect("native mysql config verified above"));
-            return db::mysql::list_database_storage_with_budget(&pool, &requested, budget).await;
+        let Some(database) = requested.first() else { return Ok(Vec::new()) };
+        let config = config.as_ref().expect("native mysql config verified above");
+        let key = if mysql_browser_can_share_database_list_pool(config) && !state.mysql_admin_pool(connection_id).await
+        {
+            connection_id.to_string()
+        } else {
+            state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?
+        };
+        if let Some(PoolKind::Mysql(pool, MysqlMode::Normal | MysqlMode::Bare)) = state.pool_handle(&key).await {
+            let budget = mysql_browser_explicit_budget(config);
+            let names = requested.as_slice();
+            return read_mysql_browser(state, connection_id, database, &key, &pool, |pool| async move {
+                db::mysql::list_database_storage_with_budget(&pool, names, budget).await
+            })
+            .await;
         }
         return Ok(Vec::new());
     }
@@ -869,7 +880,13 @@ async fn list_database_metadata_once(state: &AppState, connection_id: &str) -> R
         return if mode == MysqlMode::OceanBaseOracle {
             db::ob_oracle::list_databases(&pool).await
         } else if config.as_ref().is_some_and(is_native_mysql_browser_config) {
-            db::mysql::list_database_attributes(&pool).await
+            if pool.admin_only() || !config.as_ref().is_some_and(mysql_browser_can_share_database_list_pool) {
+                return db::mysql::list_databases_show(&pool).await;
+            }
+            match db::mysql::list_database_attributes(&pool).await {
+                Err(error) if pool.record_admin_rejection(&error) => db::mysql::list_databases_show(&pool).await,
+                result => result,
+            }
         } else {
             db::mysql::list_database_metadata(&pool).await
         };
@@ -1540,10 +1557,9 @@ async fn get_table_comment_core_with_pool_key(
                     .await?;
                 return single_table_comment_from_query_result(result);
             }
-            if db_config
-                .as_ref()
-                .is_some_and(|config| matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Sundb))
-            {
+            if db_config.as_ref().is_some_and(|config| {
+                matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Sundb | DatabaseType::Dameng)
+            }) {
                 let timeout = agent_metadata_timeout(db_config.as_ref());
                 let mut client = client.lock().await;
                 return client.get_table_comment::<Option<String>>(database, schema, table, timeout).await;
@@ -3330,15 +3346,19 @@ async fn list_tables_once(
                     .await
                     .map(|tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter))
             } else {
-                db::mysql::list_tables_filtered(
-                    p,
-                    mysql_table_metadata_catalog(database, schema),
-                    filter,
-                    limit,
-                    offset,
-                    object_types,
-                    table_name_filter,
-                )
+                let catalog = mysql_table_metadata_catalog(database, schema);
+                read_mysql_browser(state, connection_id, catalog, &pool_key, p, |pool| async move {
+                    db::mysql::list_tables_filtered(
+                        &pool,
+                        catalog,
+                        filter,
+                        limit,
+                        offset,
+                        object_types,
+                        table_name_filter,
+                    )
+                    .await
+                })
                 .await
                 .map(|tables| filter_table_infos(tables, None, None, None, object_types, None))
             }
@@ -3958,6 +3978,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let mut filtered = index("uq_active_code", &["active_code"], true, false);
         filtered.filter = Some("active = true".to_string());
@@ -6588,6 +6609,20 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn mysql_browser_only_retries_the_admin_connection_restriction() {
+        assert!(db::mysql::is_admin_database_rejection(
+            "Server error: ERROR 1314 (HY000): Only <CREATE DATABASE> or <SHOW DATABASES> are allowed through ADMIN database connection."
+        ));
+        for error in [
+            "ERROR 1314 (HY000): statement is not allowed in stored procedures",
+            "ERROR 1044 (42000): Access denied",
+            "timed out",
+        ] {
+            assert!(!db::mysql::is_admin_database_rejection(error));
+        }
+    }
+
+    #[test]
     fn mysql_browser_loading_policy_excludes_other_dialects_and_proxies() {
         assert!(super::is_native_mysql_browser_config(&test_connection_config(DatabaseType::Mysql)));
         for profile in ["", " ", "mysql", " MYSQL "] {
@@ -6612,13 +6647,22 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn mysql_table_partitions_policy_allows_native_mysql_and_tdsql_only() {
+    fn mysql_table_partitions_policy_allows_native_mysql_mariadb_and_tdsql() {
         assert!(super::supports_mysql_table_partitions(&test_connection_config(DatabaseType::Mysql)));
         for profile in ["", " ", "mysql", " MYSQL ", "tdsql", "TDSQL", " tdsql "] {
             let mut config = test_connection_config(DatabaseType::Mysql);
             config.driver_profile = Some(profile.to_string());
             assert!(super::supports_mysql_table_partitions(&config), "expected partition support for {profile:?}");
         }
+        for profile in ["mariadb", " MariaDB "] {
+            let mut maria = test_connection_config(DatabaseType::Mysql);
+            maria.driver_profile = Some(profile.to_string());
+            assert!(super::supports_mysql_table_partitions(&maria));
+            assert!(!super::is_native_mysql_browser_config(&maria));
+            maria.db_type = DatabaseType::Jdbc;
+            assert!(!super::supports_mysql_table_partitions(&maria));
+        }
+
         // TDSQL must remain outside the lightweight browser loading path.
         let mut tdsql = test_connection_config(DatabaseType::Mysql);
         tdsql.driver_profile = Some("tdsql".to_string());
@@ -6635,6 +6679,8 @@ for line in sys.stdin:
         for (profile, version) in [
             (None, "5.6.29-mycat-1.6"),
             (None, "8.0.36-MySQL Community Server - ShardingSphere-Proxy 5.5.2"),
+            (Some("mariadb"), "5.6.29-mycat-1.6"),
+            (Some("mariadb"), "5.7-ShardingSphere-Proxy"),
             (Some("tdsql"), "5.6.29-mycat-1.6"),
             (Some("tdsql"), "5.7-ShardingSphere-Proxy"),
         ] {
@@ -8849,6 +8895,33 @@ fn mysql_browser_interactive_budget(config: Option<&ConnectionConfig>) -> Durati
     mysql_browser_explicit_budget(config).max(Duration::from_secs(5))
 }
 
+async fn read_mysql_browser<T, F: Future<Output = Result<T, String>> + Send>(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    pool_key: &str,
+    pool: &db::mysql::MySqlPool,
+    read: impl Fn(db::mysql::MySqlPool) -> F,
+) -> Result<T, String> {
+    let error = match read(pool.clone()).await {
+        Err(error) if pool_key == connection_id && !database.is_empty() && pool.record_admin_rejection(&error) => error,
+        result => return result,
+    };
+    // 首次展开可能早于版本信息写回，只对明确拒绝 ADMIN 会话的元数据读取换库重试一次。
+    if !connection_config(state, connection_id)
+        .await
+        .is_some_and(|config| is_native_mysql_browser_config(&config) && config.mysql_connection_limit == 0)
+    {
+        return Err(error);
+    }
+    let key = Box::pin(state.get_or_create_pool(connection_id, Some(database))).await?;
+    let Some(PoolKind::Mysql(scoped, MysqlMode::Normal | MysqlMode::Bare)) = clone_metadata_pool(state, &key).await
+    else {
+        return Err(error);
+    };
+    read(scoped).await
+}
+
 fn mysql_object_statistics_budget(config: Option<&ConnectionConfig>) -> Option<Duration> {
     config.filter(|config| is_native_mysql_browser_config(config)).map(mysql_browser_explicit_budget)
 }
@@ -8864,13 +8937,24 @@ pub(crate) fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool 
         && mysql_table_list_source_for_config(Some(config)) != MysqlTableListSource::ShowFullTables
 }
 
+pub(crate) fn mysql_browser_can_share_database_list_pool(config: &ConnectionConfig) -> bool {
+    // mysql-ads 的无库连接是 ADMIN 会话，只能列库或建库，读取表时需要在握手阶段选库。
+    let version = config.database_info.as_ref().and_then(|info| info.product_version.as_deref());
+    is_native_mysql_browser_config(config)
+        && (config.mysql_connection_limit > 0
+            || !version.is_some_and(|value| value.trim().to_ascii_lowercase().ends_with("-mysql-ads")))
+}
+
 /// Keep in sync with frontend `supportsMysqlTablePartitions`.
 /// TDSQL uses `SHOW FULL TABLES` for logical table listing (so it stays off
 /// `is_native_mysql_browser_config`), but still exposes MySQL-compatible
 /// `information_schema.PARTITIONS` metadata.
 fn supports_mysql_table_partitions(config: &ConnectionConfig) -> bool {
+    // MariaDB 档案沿用 MySQL 分区目录，不改变其他元数据的加载策略。
+    let mariadb = config.db_type == DatabaseType::Mysql
+        && config.driver_profile.as_deref().is_some_and(|profile| profile.trim().eq_ignore_ascii_case("mariadb"));
     is_native_mysql_browser_config(config)
-        || (db::tdsql_mysql::is_config(config)
+        || ((db::tdsql_mysql::is_config(config) || mariadb)
             && !db::mysql_compatible::uses_show_metadata(config)
             && !is_mycat_config(config)
             && !is_shardingsphere_proxy_config(config))
@@ -8912,16 +8996,19 @@ pub async fn list_objects_core_with_loading_options(
                 };
                 let can_page = filter.is_none_or(|value| value.trim().is_empty())
                     && table_name_filter.is_none_or(|filter| filter.is_empty());
-                let result = db::mysql::list_objects_for_browser(
-                    &pool,
-                    database,
-                    object_types,
-                    if can_page { limit } else { None },
-                    if can_page { offset } else { None },
-                    lightweight,
-                    lightweight_comment,
-                    budget,
-                )
+                let result = read_mysql_browser(state, connection_id, database, &pool_key, &pool, |pool| async move {
+                    db::mysql::list_objects_for_browser(
+                        &pool,
+                        database,
+                        object_types,
+                        if can_page { limit } else { None },
+                        if can_page { offset } else { None },
+                        lightweight,
+                        lightweight_comment,
+                        budget,
+                    )
+                    .await
+                })
                 .await?;
                 Ok(filter_object_infos(
                     result.objects,
@@ -9932,9 +10019,11 @@ async fn list_objects_once(
                     .await
                     .map(|result| ObjectListOutcome { objects: result.objects, paging_applied: result.paging_applied })
             } else {
-                db::mysql::list_objects(p, database, object_types, mysql_limit, mysql_offset)
-                    .await
-                    .map(|result| ObjectListOutcome { objects: result.objects, paging_applied: result.paging_applied })
+                read_mysql_browser(state, connection_id, database, &pool_key, p, |pool| async move {
+                    db::mysql::list_objects(&pool, database, object_types, mysql_limit, mysql_offset).await
+                })
+                .await
+                .map(|result| ObjectListOutcome { objects: result.objects, paging_applied: result.paging_applied })
             }
         }
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_questdb_config) => {
@@ -13219,6 +13308,7 @@ async fn get_table_ddl_core_with_options(
                     schema,
                     table,
                     &ddl,
+                    database_type,
                     client_session_id,
                     pool_key.as_deref(),
                 )
@@ -13362,6 +13452,7 @@ async fn get_table_ddl_core_with_options(
                 schema,
                 table,
                 &ddl,
+                db_config.as_ref().map(|config| config.db_type),
                 client_session_id,
                 pool_key.as_deref(),
             )
@@ -14237,6 +14328,7 @@ async fn external_driver_gaussdb_m_indexes(
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 });
             }
             // Start new index
@@ -14313,6 +14405,7 @@ async fn external_driver_gaussdb_m_indexes(
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
     }
 
@@ -16375,6 +16468,18 @@ fn append_oracle_comments_to_ddl(
     table_comment: Option<&str>,
     columns: &[db::ColumnInfo],
 ) -> String {
+    append_oracle_style_comments_to_ddl(ddl, "TABLE", schema, table, table_comment, columns)
+}
+
+/// `comment_target` is `TABLE`, or `VIEW` for a Dameng view. Oracle comments on both as `TABLE`.
+fn append_oracle_style_comments_to_ddl(
+    ddl: &str,
+    comment_target: &str,
+    schema: &str,
+    table: &str,
+    table_comment: Option<&str>,
+    columns: &[db::ColumnInfo],
+) -> String {
     let mut result = crate::object_source_sql::ensure_oracle_ddl_terminated(ddl);
     if result.trim().is_empty() {
         return result;
@@ -16387,9 +16492,9 @@ fn append_oracle_comments_to_ddl(
         format!("{}.{}", oracle_ident(schema), oracle_ident(table))
     };
 
-    if !existing_ddl_upper.contains("COMMENT ON TABLE") {
+    if !existing_ddl_upper.contains(&format!("COMMENT ON {comment_target}")) {
         if let Some(comment) = table_comment.map(str::trim).filter(|comment| !comment.is_empty()) {
-            result.push_str(&format!("\nCOMMENT ON TABLE {table_ref} IS {};", sql_string(comment)));
+            result.push_str(&format!("\nCOMMENT ON {comment_target} {table_ref} IS {};", sql_string(comment)));
         }
     }
     if !existing_ddl_upper.contains("COMMENT ON COLUMN") {
@@ -16474,6 +16579,14 @@ fn should_append_oracle_style_comment_ddl(config: Option<&ConnectionConfig>) -> 
     })
 }
 
+fn oracle_style_comment_target(database_type: Option<DatabaseType>, ddl: &str) -> &'static str {
+    if database_type == Some(DatabaseType::Dameng) && crate::object_source_sql::oracle_style_ddl_creates_view(ddl) {
+        "VIEW"
+    } else {
+        "TABLE"
+    }
+}
+
 /// Enrich display DDL with dictionary comments for Oracle-family engines.
 /// Failures are logged and the original DDL is returned unchanged.
 async fn enrich_ddl_with_oracle_style_comments(
@@ -16483,15 +16596,17 @@ async fn enrich_ddl_with_oracle_style_comments(
     schema: &str,
     table: &str,
     ddl: &str,
+    database_type: Option<DatabaseType>,
     client_session_id: Option<&str>,
     existing_pool_key: Option<&str>,
 ) -> String {
     if ddl.trim().is_empty() {
         return String::new();
     }
+    let comment_target = oracle_style_comment_target(database_type, ddl);
     let existing_ddl_upper = ddl.to_ascii_uppercase();
     let needs_column_comments = !existing_ddl_upper.contains("COMMENT ON COLUMN");
-    let needs_table_comment = !existing_ddl_upper.contains("COMMENT ON TABLE");
+    let needs_table_comment = !existing_ddl_upper.contains(&format!("COMMENT ON {comment_target}"));
     if !needs_column_comments && !needs_table_comment {
         return crate::object_source_sql::ensure_oracle_ddl_terminated(ddl);
     }
@@ -16561,7 +16676,7 @@ async fn enrich_ddl_with_oracle_style_comments(
         }
     };
 
-    append_oracle_comments_to_ddl(ddl, schema, table, table_comment.as_deref(), &columns)
+    append_oracle_style_comments_to_ddl(ddl, comment_target, schema, table, table_comment.as_deref(), &columns)
 }
 
 async fn external_driver_oracle_table_comment(
@@ -17833,6 +17948,21 @@ mod object_source_tests {
     }
 
     #[test]
+    fn dameng_view_ddl_comments_on_the_view() {
+        let ddl = append_oracle_style_comments_to_ddl(
+            "CREATE VIEW \"APP\".\"ACTIVE\" AS SELECT 1 AS ID;",
+            "VIEW",
+            "APP",
+            "ACTIVE",
+            Some("Active orders"),
+            &[],
+        );
+        assert!(ddl.ends_with("\nCOMMENT ON VIEW \"APP\".\"ACTIVE\" IS 'Active orders';"), "{ddl}");
+        let again = append_oracle_style_comments_to_ddl(&ddl, "VIEW", "APP", "ACTIVE", Some("Active orders"), &[]);
+        assert_eq!(again, ddl);
+    }
+
+    #[test]
     fn appends_oracle_comments_to_view_ddl() {
         let column = db::ColumnInfo {
             name: "STATUS".to_string(),
@@ -17894,11 +18024,22 @@ mod object_source_tests {
                     assert_eq!(ddl, expected_base, "{database_type:?}: {source}");
                     for table_comment in [None, Some("View's comment")] {
                         for columns in [&[][..], std::slice::from_ref(&column)] {
-                            let enriched =
-                                append_oracle_comments_to_ddl(&ddl, "HR", "ACTIVE_ORDERS", table_comment, columns);
+                            let comment_target = oracle_style_comment_target(Some(database_type), &ddl);
+                            let enriched = append_oracle_style_comments_to_ddl(
+                                &ddl,
+                                comment_target,
+                                "HR",
+                                "ACTIVE_ORDERS",
+                                table_comment,
+                                columns,
+                            );
                             let mut expected = expected_base.clone();
                             if table_comment.is_some() {
-                                expected.push_str("\nCOMMENT ON TABLE \"HR\".\"ACTIVE_ORDERS\" IS 'View''s comment';");
+                                let expected_target =
+                                    if database_type == DatabaseType::Dameng { "VIEW" } else { "TABLE" };
+                                expected.push_str(&format!(
+                                    "\nCOMMENT ON {expected_target} \"HR\".\"ACTIVE_ORDERS\" IS 'View''s comment';"
+                                ));
                             }
                             if !columns.is_empty() {
                                 expected.push_str(
@@ -18218,6 +18359,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: true,
+                primary_key_constraint_name: None,
             },
             db::IndexInfo {
                 owner: None,
@@ -18236,6 +18378,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: true,
+                primary_key_constraint_name: None,
             },
             db::IndexInfo {
                 owner: None,
@@ -18254,6 +18397,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
         ];
         let constraints = vec![
@@ -18482,6 +18626,7 @@ mod ddl_tests {
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let ddl = render_postgres_table_ddl("public", "users", &[id], &indexes, &[], None);
@@ -18512,6 +18657,7 @@ mod ddl_tests {
             column_opclasses: vec![None, None],
             key_options: vec![0, 3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let ddl = render_postgres_table_ddl("public", "users", &[id], &indexes, &[], None);
@@ -18540,6 +18686,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: true,
+            primary_key_constraint_name: None,
         }
     }
 
@@ -18804,6 +18951,7 @@ mod ddl_tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let partition_info = db::postgres::PostgresTablePartitionInfo {
             is_partition: true,
@@ -18859,6 +19007,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: true,
+            primary_key_constraint_name: None,
         }];
         let constraints = vec![db::ConstraintInfo {
             name: "events_2026_code_key".to_string(),
@@ -18928,6 +19077,7 @@ mod ddl_tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let partition_info = db::postgres::PostgresTablePartitionInfo {
             is_partition: true,
@@ -19534,6 +19684,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
@@ -19564,6 +19715,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
@@ -19596,6 +19748,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "orders", &columns, &[primary], &[], None);

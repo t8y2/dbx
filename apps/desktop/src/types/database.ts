@@ -1646,6 +1646,8 @@ export interface IndexInfo {
    * Dameng only accepts `ALTER TABLE ... ADD/DROP CONSTRAINT` for those indexes.
    */
   constraint_backed?: boolean | null;
+  /** Name of the persisted primary-key constraint when distinct from its index. */
+  primary_key_constraint_name?: string | null;
 }
 
 export interface ReferenceKeyInfo {
@@ -1979,6 +1981,8 @@ export interface QueryResult {
   has_more?: boolean;
   /** Frontend-only SQL page lookahead, independent of the driver's cursor has_more. */
   page_has_more?: boolean;
+  /** From a statement that changes data. It does not run again, so these rows are all there is. */
+  changes_data?: boolean;
   /** Frontend-only page state, owned by the result rather than the active tab. */
   sqlPage?: {
     sql: string;
@@ -2196,7 +2200,15 @@ export interface LegacyResultSort {
   resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
 }
 
+export interface ResultOutputState {
+  statementCount?: number;
+  selectedViewWhileRunning?: TabOutputView;
+  autoSwitchedToMessages?: boolean;
+}
+
 export interface ResultViewState extends LegacyResultSort {
+  /** Output routing for the execution that owns this result. */
+  resultOutput?: ResultOutputState;
   resultBaseSql?: string;
   /** Fingerprint of the complete editor document when the displayed result started. */
   resultEditorFingerprint?: string;
@@ -2847,8 +2859,6 @@ export interface TabUiState {
   redisResultViewMode?: RedisResultViewMode;
   resultTransposeEnabled?: boolean;
   resultPaneOpen?: boolean;
-  /** Tracks whether the active output view was auto-switched to "messages" by live server output during execution. */
-  autoSwitchedToMessagesDuringExecution?: boolean;
   /**
    * Execution id whose batch run already auto-switched the output view to the
    * summary. Keying the switch by run keeps it to once per execution, so a user

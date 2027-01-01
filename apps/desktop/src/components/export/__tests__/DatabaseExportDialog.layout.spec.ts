@@ -270,11 +270,12 @@ it("keeps saved row settings out of a structure-only request", async () => {
   sort.dispatchEvent(new Event("input", { bubbles: true }));
   await nextTick();
   option(host, "includeData").click();
+  option(host, "includeObjects").click();
   await nextTick();
   option(host, "export").click();
   await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledOnce());
   const request = mocks.exportDatabaseSql.mock.calls[0]![0];
-  expect(request).toMatchObject({ includeData: false, includeStructure: true, outputCompression: "zipByTable" });
+  expect(request).toMatchObject({ includeData: false, includeStructure: true, includeObjects: false, outputCompression: "zipByTable" });
   expect(request.rowLimitPerTable).toBeUndefined();
   expect(request.rowLimitSortColumn).toBeUndefined();
   expect(request.rowLimitSortDescending).toBeUndefined();
@@ -309,7 +310,7 @@ it.each([
   expect(mocks.exportDatabaseSql.mock.calls[0]![0]).toMatchObject({ includeStructure: false, includeData: false, includeObjects: true, selectedObjects: prefillObjects, dropTableIfExists: enabled });
 });
 
-it.each(["mysql", "goldendb", "doris", "starrocks"] as const)("preserves the saved INSERT qualifier setting only for %s data", async (db_type) => {
+it.each(["mysql", "goldendb", "doris", "starrocks"] as const)("preserves the saved qualifier setting for %s data or views", async (db_type) => {
   mockWebExport();
   mocks.connections = [{ ...mysqlConnection, db_type }];
   localStorage.setItem(DATABASE_EXPORT_OPTIONS_STORAGE_KEY, JSON.stringify({ omitDatabaseQualifier: true }));
@@ -318,6 +319,10 @@ it.each(["mysql", "goldendb", "doris", "starrocks"] as const)("preserves the sav
   expect(omit.getAttribute("aria-pressed")).toBe("true");
   option(host, "includeData").click();
   await nextTick();
+  expect(omit.hasAttribute("disabled")).toBe(false);
+  expect(omit.getAttribute("aria-pressed")).toBe("true");
+  option(host, "includeObjects").click();
+  await nextTick();
   expect(omit.hasAttribute("disabled")).toBe(true);
   expect(omit.getAttribute("aria-pressed")).toBe("false");
   option(host, "includeData").click();
@@ -325,4 +330,16 @@ it.each(["mysql", "goldendb", "doris", "starrocks"] as const)("preserves the sav
   option(host, "export").click();
   await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledOnce());
   expect(mocks.exportDatabaseSql.mock.calls[0]![0]).toMatchObject({ includeData: true, omitDatabaseQualifier: true });
+});
+
+it.each(["mysql", "goldendb", "doris", "starrocks"] as const)("passes the saved qualifier setting when exporting only a %s view", async (db_type) => {
+  mockWebExport();
+  mocks.connections = [{ ...mysqlConnection, db_type }];
+  localStorage.setItem(DATABASE_EXPORT_OPTIONS_STORAGE_KEY, JSON.stringify({ includeStructure: false, includeData: false, omitDatabaseQualifier: true }));
+  const prefillObjects = [{ objectType: "VIEW", name: "order_summary" }];
+  const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillObjects });
+  expect(option(host, "omitDatabaseQualifier").getAttribute("aria-pressed")).toBe("true");
+  option(host, "export").click();
+  await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledOnce());
+  expect(mocks.exportDatabaseSql.mock.calls[0]![0]).toMatchObject({ includeStructure: false, includeData: false, includeObjects: true, selectedObjects: prefillObjects, omitDatabaseQualifier: true });
 });

@@ -18,10 +18,16 @@ vi.mock("@/lib/sql/sqlHighlighter", async (original) => ({
 vi.mock("@/lib/backend/api", async (original) => ({
   ...(await original<typeof import("@/lib/backend/api")>()),
   listDataTypes: vi.fn(async () => []),
+  getTableOwner: vi.fn(async () => "owner"),
   getTablePartitionStatus: vi.fn(async () => ({ isPartitionedParent: false, isPartition: false, isForeign: false })),
   buildTableStructureChangeSql: vi.fn(async () => ({ statements: [], warnings: [] })),
   executeBatch: vi.fn(),
-  executeQuery: vi.fn(),
+  executeQuery: vi.fn(async () => ({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 })),
+}));
+
+vi.mock("@/lib/metadata/objectMetadataCache", async (original) => ({
+  ...(await original<typeof import("@/lib/metadata/objectMetadataCache")>()),
+  loadObjectMetadataFacet: async (_request: unknown, _facet: string, load: () => Promise<unknown>) => ({ value: await load(), cacheStatus: "remote" }),
 }));
 
 async function mount(activeTab: "constraints" | "indexes" = "constraints", schema = 'Sales."East"') {
@@ -70,7 +76,7 @@ it("creates a schema-qualified restrictive draft without running a constraint ch
   actions[0].click();
   expect(query.tabs).toHaveLength(1);
   expect(query.tabs[0]).toMatchObject({ connectionId: "pg", database: "shop", schema: 'Sales."East"', sql: 'ALTER TABLE ONLY "Sales.""East"""."Order.Items" DROP CONSTRAINT "ck""positive" RESTRICT;' });
-  expect(api.executeQuery).not.toHaveBeenCalled();
+  expect(vi.mocked(api.executeQuery).mock.calls.every(([, , sql]) => sql.includes("pg_catalog.pg_roles"))).toBe(true);
   expect(api.executeBatch).not.toHaveBeenCalled();
 });
 
@@ -78,8 +84,26 @@ it("routes a backing index to the constraints tab without changing the ordinary 
   const { host, query } = await mount("indexes");
   const button = host.querySelector<HTMLButtonElement>("[data-postgres-index-constraint]")!;
   expect(button).toBeTruthy();
+  const independent = host.querySelector<HTMLTableRowElement>('[data-index-row-id="existing:idx"]');
+  expect(independent?.querySelector<HTMLButtonElement>("td:last-child button")?.disabled).toBe(false);
+  expect(independent?.querySelector("[data-postgres-index-constraint]")).toBeNull();
   button.click();
   await vi.waitFor(() => expect(host.querySelector('[data-postgres-constraint-draft="uq_id"]')).toBeTruthy());
   expect(query.tabs).toHaveLength(0);
   expect(api.executeBatch).not.toHaveBeenCalled();
+});
+
+it("doesn't open a stale removal draft after read-only is enabled", async () => {
+  const { host, store, query } = await mount();
+  const action = host.querySelector<HTMLButtonElement>("[data-postgres-constraint-draft]")!;
+  store.connections[0].read_only = true;
+  action.click();
+  await nextTick();
+  expect(host.querySelector("[data-postgres-constraint-draft]")).toBeNull();
+  expect(query.tabs).toHaveLength(0);
+});
+
+it.each(["pg_catalog", "information_schema", ""])("never guesses a writable target in schema %s", async (schema) => {
+  const { host } = await mount("constraints", schema);
+  expect(host.querySelector("[data-postgres-constraint-draft]")).toBeNull();
 });

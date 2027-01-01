@@ -571,10 +571,14 @@ const MongoCreateCollectionDialog = defineAsyncComponent(() => import("./MongoCr
 const SqlServerBackupDialog = defineAsyncComponent(() => import("./SqlServerBackupDialog.vue"));
 const backupNode = shallowRef<TreeNode>();
 
+function canOpenSqlServerBackup(node: TreeNode | undefined): node is TreeNode & { connectionId: string } {
+  return !!node?.connectionId && canPlanSqlServerBackup(node, connectionStore.getConfig(node.connectionId));
+}
+
 function openSqlServerDraft(sql: string) {
   const node = backupNode.value;
   backupNode.value = undefined;
-  if (!node?.connectionId || !canPlanSqlServerBackup(node, connectionStore.getConfig(node.connectionId))) return;
+  if (!canOpenSqlServerBackup(node)) return;
   queryStore.createTab(node.connectionId, "master", t("sqlServerBackup.title"), "query", undefined, sql, undefined, { forceNew: true });
 }
 
@@ -8956,11 +8960,12 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ sidebarActionId: "diff.title", label: t("diff.title"), action: openSchemaDiff, icon: ArrowRightLeft });
     items.push({ sidebarActionId: "dataCompare.title", label: t("dataCompare.title"), action: openDataCompare, icon: ArrowRightLeft });
     items.push({ sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: openDatabaseExport, icon: objectContextMenuIcons.exportDatabase });
-    if (node.connectionId && canPlanSqlServerBackup(node, connectionStore.getConfig(node.connectionId))) {
+    if (canOpenSqlServerBackup(node)) {
       items.push({
         sidebarActionId: "sqlServerBackup.title",
         label: t("sqlServerBackup.title"),
         action: () => {
+          if (!canOpenSqlServerBackup(node)) return;
           backupNode.value = { ...node };
         },
         icon: Package,

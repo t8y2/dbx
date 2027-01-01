@@ -1,17 +1,22 @@
 import { SQLSERVER_NATIVE_DRIVER_PROFILE } from "@/lib/connection/sqlServerLegacyCompatibility";
 import { quoteSqlString } from "@/lib/database/databaseUserAdmin";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { isSqlServerLinkedNode, quoteSqlServerIdentifier } from "@/lib/database/sqlServerLinkedServers";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 
 type BackupNode = Pick<TreeNode, "type" | "connectionId" | "database" | "linkedServer" | "linkedCatalog" | "linkedSchema" | "schema">;
-type BackupConnection = Pick<ConnectionConfig, "db_type" | "driver_profile" | "read_only">;
+type BackupConnection = Pick<ConnectionConfig, "db_type" | "driver_profile" | "read_only"> & Partial<Pick<ConnectionConfig, "id">>;
 
 export function canPlanSqlServerBackup(node: BackupNode, connection?: BackupConnection): boolean {
-  return !!(node.type === "database" && node.connectionId && node.database && !isSqlServerLinkedNode(node) && connection?.db_type === "sqlserver" && !connection.read_only && (!connection.driver_profile || connection.driver_profile === SQLSERVER_NATIVE_DRIVER_PROFILE) && userDatabase(node.database));
+  if (node.type !== "database" || !node.connectionId || !node.database || isSqlServerLinkedNode(node) || !userDatabase(node.database)) return false;
+  if (connection?.db_type !== "sqlserver" || (connection.id && connection.id !== node.connectionId)) return false;
+  return (!connection.driver_profile || connection.driver_profile === SQLSERVER_NATIVE_DRIVER_PROFILE) && !connectionIsEffectivelyReadOnly(connection);
 }
 
+const controlCharacters = /[\p{Cc}\u2028\u2029]/u;
+
 function validName(value: string): boolean {
-  return !!value && value.length <= 128 && value.trim() === value && !/[\r\n\0]/.test(value);
+  return !!value && value.length <= 128 && value.trim() === value && !controlCharacters.test(value);
 }
 
 function userDatabase(value: string): boolean {
@@ -19,13 +24,20 @@ function userDatabase(value: string): boolean {
 }
 
 function serverPath(value: string): boolean {
-  if (value !== value.trim() || /[\r\n\0]/.test(value)) return false;
-  const prefix = /^(?:[a-z]:[\\/]|\/)/i.exec(value);
-  if (!prefix) return false;
-  return value
-    .slice(prefix[0].length)
-    .split(/[\\/]/)
-    .every((part) => part && part !== "." && part !== ".." && !part.includes(":"));
+  if (value !== value.trim() || controlCharacters.test(value) || /'\s*(?:[;+]|--|\/\*)/.test(value)) return false;
+  // Linux文件名允许冒号，Windows路径中的冒号只能出现在盘符后。
+  if (value.startsWith("/")) {
+    const parts = value.slice(1).split("/");
+    return !value.includes("\\") && parts.every((part) => part && part !== "." && part !== "..");
+  }
+
+  const unc = value.startsWith("\\\\");
+  if (!unc && !/^[a-z]:[\\/]/i.test(value)) return false;
+  const parts = value.slice(unc ? 2 : 3).split(/[\\/]/);
+  // UNC需要主机、共享名和文件，命名管道和设备不能用作磁盘文件。
+  if (unc && (parts.length < 3 || /\s/.test(parts[0]!) || /^(?:pipe|mailslot|ipc\$)$/i.test(parts[1]!))) return false;
+  const deviceName = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i;
+  return parts.every((part) => part && !/[<>:"|?*]|[. ]$/.test(part) && !deviceName.test(part));
 }
 
 export type BackupAction = "backup" | "header" | "files" | "verify" | "restore";

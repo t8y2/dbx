@@ -88,6 +88,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabMaxWidth",
   "tabDoubleClickAction",
   "tabGroupRows",
+  "showQueryTabDatabaseIcon",
   "mainWindowTitle",
   "tabGroupFollowsSidebar",
   "allowSmallMainWindow",

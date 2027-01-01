@@ -122,7 +122,7 @@ function classifyModules(versions, options) {
     .filter(({ module }) => module);
 }
 
-export function evaluateAgentVersionBump({ versions, prevVersions = versions, changedFiles, legacyStandaloneModules = new Set(), moduleExists = existsSync, readModuleFile = (path) => readFileSync(path, "utf8"), skipBump = false, previousReleaseMissing = false, manualVersionsChanged = changedFiles.includes(VERSIONS_PATH) }) {
+export function evaluateAgentVersionBump({ versions, prevVersions = versions, changedFiles, legacyStandaloneModules = new Set(), moduleExists = existsSync, readModuleFile = (path) => readFileSync(path, "utf8"), skipBump = false, previousReleaseMissing = false, recovering = false, manualVersionsChanged = changedFiles.includes(VERSIONS_PATH) }) {
   const nextVersions = { ...versions };
   const logs = [];
   let changed = false;
@@ -132,7 +132,7 @@ export function evaluateAgentVersionBump({ versions, prevVersions = versions, ch
   const reusedModules = [];
   const resolvedModules = classifyModules(versions, { legacyStandaloneModules, moduleExists, readModuleFile });
 
-  if (manualVersionsChanged && !skipBump) {
+  if (manualVersionsChanged && !skipBump && !recovering) {
     logs.push("Manual agents/versions.json changes detected; preserving manually changed module versions and auto-bumping the rest.");
   }
 
@@ -173,8 +173,11 @@ export function evaluateAgentVersionBump({ versions, prevVersions = versions, ch
     const nativePackagingAffectsModule = nativeReleasePackagingChanged && module.nativeBuild;
     const oldVersion = nextVersions[moduleName] ?? "0.1.0";
     const prevVersion = prevVersions[moduleName] ?? "";
-    const manuallyVersioned = manualVersionsChanged && (!prevVersion || prevVersion !== oldVersion);
-    const moduleNeedsBuild = moduleChanged || commonAffectsModule || nativePackagingAffectsModule || manuallyVersioned;
+    const manuallyVersioned = !recovering && manualVersionsChanged && prevVersion !== oldVersion;
+    // A failed candidate can have reserved version numbers on main or uploaded
+    // some versioned assets. Give any replacement build a fresh version.
+    const unpublishedVersion = recovering && prevVersion !== oldVersion;
+    const moduleNeedsBuild = moduleChanged || commonAffectsModule || nativePackagingAffectsModule || manuallyVersioned || unpublishedVersion;
 
     if (!moduleNeedsBuild) {
       logs.push(`  ${moduleName}: no changes`);
@@ -267,6 +270,7 @@ function parseArgs(argv) {
     migratedFirstRelease: false,
     prevTag: "",
     prevVersionsFile: "",
+    publishedRegistryFile: "",
     skipBump: false,
     previousReleaseMissing: false,
     write: false,
@@ -282,6 +286,8 @@ function parseArgs(argv) {
       options.prevTag = argv[++index] ?? "";
     } else if (arg === "--prev-versions-file") {
       options.prevVersionsFile = argv[++index] ?? "";
+    } else if (arg === "--published-registry") {
+      options.publishedRegistryFile = argv[++index] ?? "";
     } else if (arg === "--migrated-first-release") {
       options.migratedFirstRelease = (argv[++index] ?? "") === "true";
     } else if (arg === "--previous-release-missing") {
@@ -320,16 +326,28 @@ function outputStepValues(result, baseline, migratedFirstRelease, buildJre) {
   );
 }
 
+function readPublishedVersions(path) {
+  const { drivers } = JSON.parse(readFileSync(path, "utf8"));
+  const entries = Object.entries(drivers ?? {});
+  if (entries.length === 0 || entries.some(([, driver]) => typeof driver?.version !== "string" || !driver.version)) {
+    throw new Error("The published agent registry does not contain valid driver versions.");
+  }
+  return Object.fromEntries(entries.map(([name, driver]) => [name, driver.version]));
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2));
   const versions = JSON.parse(readFileSync(VERSIONS_PATH, "utf8"));
   const legacyStandaloneModules = parseLegacyStandaloneProjects(readFileSync("agents/build.gradle", "utf8"));
-  const baseline = options.prevVersionsFile
+  const recovering = Boolean(options.publishedRegistryFile);
+  const baseline = options.prevVersionsFile || recovering
     ? {
         prevTag: options.prevTag,
         versionsRef: options.prevTag,
         syncCommit: "",
-        versions: JSON.parse(readFileSync(options.prevVersionsFile, "utf8")),
+        versions: recovering
+          ? readPublishedVersions(options.publishedRegistryFile)
+          : JSON.parse(readFileSync(options.prevVersionsFile, "utf8")),
         changedFiles: lines(git(["diff", "--name-only", `${options.prevTag}..HEAD`])),
       }
     : resolveAgentReleaseBaseline({ prevTag: options.prevTag });
@@ -344,6 +362,7 @@ function main() {
     legacyStandaloneModules,
     skipBump: options.skipBump,
     previousReleaseMissing: options.previousReleaseMissing,
+    recovering,
     manualVersionsChanged,
   });
 

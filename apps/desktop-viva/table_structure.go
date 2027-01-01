@@ -17,9 +17,12 @@ import (
 // happens to the table before the statements are applied.
 type tableStructure struct {
 	page        *tablePage
-	creating    bool           // there is no such table yet
-	applied     func()         // the statements ran; nil where the page goes on with the table
-	was         *structureInfo // nil until it was read
+	creating    bool            // there is no such table yet
+	applied     func()          // the statements ran; nil where the page goes on with the table
+	keep        func()          // keeps the drafts for later; nil where they can only be applied
+	resumed     json.RawMessage // the drafts that were kept before, which it starts from
+	restored    string          // the draft as it was then
+	was         *structureInfo  // nil until it was read
 	columns     []*columnDraft
 	indexes     []*indexDraft
 	foreignKeys []*foreignKeyDraft
@@ -269,6 +272,9 @@ func (s *tableStructure) take(info *structureInfo) {
 	s.was, s.columns, s.indexes, s.foreignKeys, s.comment = info, info.Columns, info.Indexes, info.ForeignKeys, info.Comment
 	s.options, s.triggers = info.Options, info.Triggers
 	s.plan, s.chosen, s.lists.open = changePlan{}, 0, ""
+	if s.resumed != nil && !s.restore(s.resumed) {
+		s.resumed, s.problem = nil, trf(changedSinceDraft, s.page.object.Name)
+	}
 	for _, c := range s.columns {
 		c.number = s.number()
 		c.readLength(s)
@@ -284,8 +290,11 @@ func (s *tableStructure) take(info *structureInfo) {
 		trigger.number = s.number()
 	}
 	s.page.drawer.forget()
-	if s.planned = s.draft(); s.creating {
-		s.planned = "" // it needs statements as it is
+	switch s.planned = s.draft(); {
+	case s.resumed != nil:
+		s.restored, s.planned = s.planned, "" // it needs statements as it is
+	case s.creating:
+		s.planned = ""
 		s.addKeyColumn()
 	}
 	s.showPlan()

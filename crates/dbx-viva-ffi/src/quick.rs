@@ -16,22 +16,22 @@ use crate::session::{Session, Target, configured};
 #[derive(Deserialize)]
 pub(crate) struct Search {
     #[serde(flatten)]
-    target: Target,
-    term: String,
+    pub(crate) target: Target,
+    pub(crate) term: String,
     /// How many tables are returned, and how many tables and columns by their comments.
-    limit: usize,
+    pub(crate) limit: usize,
 }
 
-/// A table, or a column of one.
+/// A table, a column of one, or a procedure.
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct Found {
-    schema: String,
-    table: String,
+    pub(crate) schema: String,
+    pub(crate) table: String,
     /// `TABLE`, `VIEW` or `MATERIALIZED_VIEW`.
-    kind: String,
+    pub(crate) kind: String,
     /// Empty for the table itself.
-    column: String,
-    comment: String,
+    pub(crate) column: String,
+    pub(crate) comment: String,
 }
 
 impl Session {

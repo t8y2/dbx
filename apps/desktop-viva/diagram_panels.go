@@ -309,6 +309,9 @@ func (d *schemaDiagram) declareTable(w *workspace, table *diagramTable) {
 							ui.Icon(lucide.KeyRound).Size(12, 12).Shrink(0).Color(amber500)
 						}
 						ui.Text(column.Name).FontSize(12).Mono().Basis(0).Grow(1).Ellipsis()
+						if column.dropped {
+							ui.Text(tr("Drop")).FontSize(10).Color(danger).Shrink(0)
+						}
 						null := "NOT NULL"
 						if column.Nullable {
 							null = "NULL"
@@ -338,13 +341,16 @@ func (d *schemaDiagram) declareTable(w *workspace, table *diagramTable) {
 		})
 	})
 	rule()
-	ui.Row().FillWidth().Pad(12).Gap(8).Children(func() {
-		if ui.Button(tr("Edit Structure")).Outline().Small().FontSize(12).Basis(0).Grow(1).Height(32).Disabled(!d.edits(w)).Clicked() {
-			d.editTable(w, table.Schema, table.Name)
-		}
-		if ui.Button(tr("View Data")).Outline().Small().FontSize(12).Basis(0).Grow(1).Height(32).Clicked() {
-			ui.After(func() { d.openTable(w, table.id) })
-		}
+	ui.Column().FillWidth().Pad(12).Gap(8).Children(func() {
+		ui.Row().FillWidth().Gap(8).Children(func() {
+			if ui.Button(tr("Edit Structure")).Outline().Small().FontSize(12).Basis(0).Grow(1).Height(32).Disabled(!d.edits(w) || table.goes()).Clicked() {
+				d.editTable(w, table.Schema, table.Name)
+			}
+			if ui.Button(tr("View Data")).Outline().Small().FontSize(12).Basis(0).Grow(1).Height(32).Disabled(table.waits != nil && table.waits.New).Clicked() {
+				ui.After(func() { d.openTable(w, table.id) })
+			}
+		})
+		d.declareDrafts(w, table)
 	})
 }
 

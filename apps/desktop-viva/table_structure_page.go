@@ -56,11 +56,18 @@ func (s *tableStructure) declare() {
 			ui.Column().FillWidth().Basis(0).Grow(1).PadTop(8).Children(s.declareTab)
 		})
 		s.declarePlan()
-		ui.Row().FillWidth().Height(structureControl).Shrink(0).Justify(ui.End).Children(func() {
+		ui.Row().FillWidth().Height(structureControl).Shrink(0).Gap(8).Justify(ui.End).Children(func() {
 			ready := s.ready() && !s.page.tab.editor.safety.asking
 			apply := "Apply Changes"
 			if s.creating {
 				apply = "Create Table"
+			}
+			if s.keep != nil {
+				keep := ui.ButtonBase(tr("Keep draft")).Height(structureControl).Shrink(0).PadX(8).Radius(6).Items(ui.Center).Border(1, hairline).Background(raised).Focus(focusLook()).Disabled(!ready)
+				keep.Children(func() { ui.Text(tr("Keep draft")).FontSize(11).Weight(gfx.WeightMedium).Color(faint(ink, ready)) })
+				if keep.Clicked() {
+					ui.After(s.keep)
+				}
 			}
 			if structureButton(apply, lucide.Save, ready).Clicked() {
 				s.apply(func(bool) {})

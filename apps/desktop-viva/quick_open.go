@@ -24,6 +24,7 @@ type quickOpen struct {
 	open     bool
 	field    ui.Field
 	category quickCategory
+	source   quickSource
 	scope    string // the ID of the only connection to search, or ""
 
 	at      int // the entry the keyboard is at
@@ -43,6 +44,7 @@ type quickShown struct {
 	typed         string
 	scope         string
 	remote        int
+	source        bool
 	tree, library int
 }
 
@@ -56,11 +58,15 @@ func (q *quickOpen) close() { *q = quickOpen{search: q.search + 1} }
 
 // home reports that nothing is looked for: the page of recent things is shown.
 func (q *quickOpen) home() bool {
-	return q.category == allQuick && strings.TrimSpace(q.field.Text()) == ""
+	return !q.source.on && q.category == allQuick && strings.TrimSpace(q.field.Text()) == ""
 }
 
 // update brings the results up to what is typed and what is known.
 func (q *quickOpen) update(w *workspace) {
+	if q.source.on {
+		q.updateSource(w)
+		return
+	}
 	shown := quickShown{typed: q.field.Text(), scope: q.scope, remote: len(q.remote), library: w.library.version}
 	if w.sidebar.contents != nil {
 		shown.tree = w.sidebar.contents.nextID
@@ -68,7 +74,7 @@ func (q *quickOpen) update(w *workspace) {
 	if shown == q.shown && q.results != nil {
 		return
 	}
-	if shown.typed != q.shown.typed || shown.scope != q.shown.scope {
+	if shown.typed != q.shown.typed || shown.scope != q.shown.scope || q.shown.source {
 		q.at, q.remote, shown.remote = 0, nil, 0
 		q.askServers(w)
 	}
@@ -259,6 +265,9 @@ func (w *workspace) quickHome(scope string) []quickItem {
 // openQuickItem goes to an item and remembers it for the next time.
 func (w *workspace) openQuickItem(item quickItem) {
 	w.quick.close()
+	if item.Kind == quickProcedure && item.Remote {
+		item.Comment = "" // a part of its source, which is not to be kept
+	}
 	recent := slices.DeleteFunc(slices.Clone(w.panes.layout.QuickRecent), func(other quickItem) bool { return other.key() == item.key() })
 	recent = slices.Insert(recent, 0, item)
 	w.keepLayout(func(l *layout) { l.QuickRecent = recent[:min(len(recent), quickMaxRecent)] })

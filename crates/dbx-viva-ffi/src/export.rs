@@ -120,8 +120,8 @@ pub(crate) fn write_sheets(request: SheetsRequest) -> Result<(), String> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ExportProgress {
-    rows: u64,
+pub(crate) struct ExportProgress {
+    pub(crate) rows: u64,
 }
 
 impl Session {
@@ -144,7 +144,7 @@ impl Session {
                 // These are laid out as a whole, so the core has no writer that streams them.
                 let rows = tokio::select! {
                     _ = task.cancellation.cancelled() => return Err(CANCELLED.into()),
-                    rows = read_all(&state, &request) => rows?,
+                    rows = read_all(&state, &request.target, &request.sql) => rows?,
                 };
                 write_rows(ExportRequest { rows: Some(rows), ..request }, stage.path(), database_type)?
             } else {
@@ -207,13 +207,13 @@ fn text_of(format: Format, columns: &[String], rows: &[Vec<Value>]) -> Result<St
 }
 
 /// Run the statement again for all of its rows.
-async fn read_all(state: &AppState, request: &ExportRequest) -> Result<Vec<Vec<Value>>, String> {
+pub(crate) async fn read_all(state: &AppState, target: &Target, sql: &str) -> Result<Vec<Vec<Value>>, String> {
     let results = execute_multi_core_with_options_for_client_typed(
         state,
-        &request.target.connection_id,
-        &request.target.database,
-        &request.sql,
-        request.target.schema.as_deref(),
+        &target.connection_id,
+        &target.database,
+        sql,
+        target.schema.as_deref(),
         None,
         QueryExecutionOptions::default(),
     )

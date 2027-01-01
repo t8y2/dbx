@@ -60,15 +60,19 @@ func (q *quickOpen) declare(w *workspace) {
 		Scope: scope, DismissID: dismiss, CloseID: closing,
 	})
 	box.Body(func() {
-		if q.declareField(len(items)) && len(items) > 0 {
+		if q.declareField(w, len(items)) && len(items) > 0 {
 			picked = &items[q.at].quickItem
 		}
-		q.declareHints()
+		if q.source.on {
+			q.declareSourceHint(w)
+		} else {
+			q.declareHints()
+		}
 		q.declareCategories()
 		// The page is as tall as what is found, up to the bottom of the window.
 		room := frame.Height - top - 24 - 56 - 46 - 39 - 2
 		height := min(max(q.height(items), 452), room)
-		if q.home() || len(parseQuickQuery(q.field.Text()).filters) > 0 {
+		if q.source.on || q.home() || len(parseQuickQuery(q.field.Text()).filters) > 0 {
 			height = min(height, room-33)
 		}
 		ui.Row().FillWidth().Height(height).Children(func() {
@@ -109,11 +113,18 @@ func (q *quickOpen) height(items []quickResult) float32 {
 	return 28 + float32(len(items))*quickRowHeight
 }
 
-func (q *quickOpen) declareField(count int) (submitted bool) {
+func (q *quickOpen) declareField(w *workspace, count int) (submitted bool) {
 	ui.Row().FillWidth().Height(56).Shrink(0).PadX(16).Gap(12).Items(ui.Center).PadBottom(1).Draw(drawLineBelow).Children(func() {
 		ui.Icon(lucide.Command).Size(20, 20).Color(mutedInk)
 		hint := "Search objects, fields, comments, SQL files, or commands…"
-		field := ui.TextFieldBase(&q.field, tr(hint), tr(hint)).AutoFocus().Basis(0).Grow(1).Height(32).MarginRight(36).FontSize(14).PlaceholderColor(mutedInk)
+		if q.source.on {
+			hint = "Procedure source"
+		}
+		field := ui.TextFieldBase(&q.field, tr(hint), tr(hint)).AutoFocus().Basis(0).Grow(1).Height(32).FontSize(14).PlaceholderColor(mutedInk)
+		if q.source.typing {
+			field.RequestFocus()
+			q.source.typing = false
+		}
 		field.OnKey(listKeys(func(step int) { q.at, q.reveal = min(max(q.at+step, 0), max(count-1, 0)), true }))
 		for i := range quickCategories {
 			if field.Shortcut(ui.Primary, strconv.Itoa(int(i)+1)) {
@@ -121,6 +132,11 @@ func (q *quickOpen) declareField(count int) (submitted bool) {
 			}
 		}
 		submitted = field.Submitted()
+		if _, offered := q.sourcePlace(w); offered {
+			q.declareSourceButton(w)
+		} else {
+			ui.Slot().Width(24) // the button that closes the dialog
+		}
 	})
 	return submitted
 }
@@ -241,6 +257,9 @@ func (q *quickOpen) declareScope(w *workspace) {
 			ui.Text(tr("No connections")).FontSize(12).Color(mutedInk).MarginLeft(4).MarginY(16)
 		}
 		ui.Slot().FillWidth().Height(1).Shrink(0).MarginTop(16).MarginBottom(12).Background(hairline)
+		if q.source.on {
+			return // it has none
+		}
 		quickHeading(tr("Quick filters")).MarginLeft(4).MarginBottom(8)
 		for _, token := range []string{"kind:column", "kind:table", "kind:file", "source:remote"} {
 			ui.Key(token)
@@ -256,7 +275,12 @@ func (q *quickOpen) declareScope(w *workspace) {
 func (w *workspace) inUse(id string) bool { return slices.Contains(w.open, id) }
 
 // choose shows one category. Do it between paints, as the list is of the one before.
-func (q *quickOpen) choose(category quickCategory) { q.category, q.at = category, 0 }
+func (q *quickOpen) choose(category quickCategory) {
+	if q.source.on && category != allQuick && category != quickObjects {
+		q.setSource(target{}, false)
+	}
+	q.category, q.at = category, 0
+}
 
 func (q *quickOpen) addToken(token string) {
 	text := strings.TrimSpace(q.field.Text() + " " + token)
@@ -398,6 +422,10 @@ func (q *quickOpen) declareHomeItem(w *workspace, item *quickItem, at int) bool 
 // declareResults is the list of what was found.
 func (q *quickOpen) declareResults(w *workspace, items []quickResult, picked *quickItem) *quickItem {
 	if len(items) == 0 {
+		if q.source.failed != "" {
+			ui.Wrap(q.source.failed).FontSize(14).LineHeight(20).Color(danger).FillWidth().Pad(16)
+			return picked
+		}
 		text := "No results found"
 		if q.searching > 0 && (q.category == allQuick || q.category == quickObjects || q.category == quickFields) {
 			text = "Searching database objects…"
@@ -515,6 +543,10 @@ func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bo
 		ui.Wrap(item.Name).FontSize(18).LineHeight(28).Bold().Color(ink).FillWidth().MarginTop(8)
 		ui.Wrap(item.path(w, true)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth().MarginTop(4)
 		ui.Column().FillWidth().MarginTop(16).Pad(13).Radius(8).Border(1, hairline).Background(paper.WithAlpha(0.7)).Children(func() {
+			if item.Kind == quickProcedure && item.Comment != "" && item.Remote {
+				ui.Wrap(item.Comment).FontSize(12).LineHeight(16).Mono().Color(ink).FillWidth().OverflowWrap(ui.OverflowWrapAnywhere)
+				ui.Slot().Height(8)
+			}
 			if item.Kind == quickColumn {
 				quickHeading("FIELD INFORMATION").FontSize(10)
 				ui.Wrap(item.Name).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).FillWidth().MarginTop(4)

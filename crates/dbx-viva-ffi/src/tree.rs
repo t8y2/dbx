@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 use dbx_core::db::{
     ColumnInfo, ConstraintInfo, CustomTypeDetails, EventTriggerInfo, ExtensionInfo, ForeignKeyInfo, IndexInfo,
-    ObjectInfo, ObjectSourceKind, SchemaInfo, TableInfo, TriggerInfo,
+    ObjectInfo, ObjectSourceKind, PartitionInfo, SchemaInfo, SubpartitionInfo, TableInfo, TriggerInfo,
 };
 use dbx_core::db_admin_sql::{
     DatabaseObjectType, DropObjectSqlOptions, DropTableChildObjectSqlOptions, TableAdminSqlOptions,
@@ -141,7 +141,9 @@ const PAGE_SIZE: usize = 1000;
 impl Session {
     pub(crate) fn tree_profile(&self, target: Target) -> Result<TreeProfile, String> {
         let config = self.connection(&target.connection_id)?;
-        Ok(profile(&database_type(&config)))
+        let mut profile = profile(&database_type(&config));
+        profile.table_groups.extend(partition_groups(&config));
+        Ok(profile)
     }
 
     pub(crate) fn tree_databases(&self, target: Target) -> Result<Vec<TreeDatabase>, String> {
@@ -283,6 +285,22 @@ impl Session {
         })?;
         constraints.retain(|constraint| !constraint.constraint_type.to_uppercase().contains("FOREIGN"));
         Ok(constraints)
+    }
+
+    pub(crate) fn tree_partitions(&self, request: ObjectRequest) -> Result<Vec<PartitionInfo>, String> {
+        let schema = self.query_schema(&request.target)?;
+        let ObjectRequest { target, name, .. } = request;
+        self.run(move |state| async move {
+            schema::list_partitions_core(&state, &target.connection_id, &target.database, &schema, &name).await
+        })
+    }
+
+    pub(crate) fn tree_subpartitions(&self, request: ObjectRequest) -> Result<Vec<SubpartitionInfo>, String> {
+        let schema = self.query_schema(&request.target)?;
+        let ObjectRequest { target, name, .. } = request;
+        self.run(move |state| async move {
+            schema::list_subpartitions_core(&state, &target.connection_id, &target.database, &schema, &name).await
+        })
     }
 
     pub(crate) fn tree_triggers(&self, request: ObjectRequest) -> Result<Vec<TriggerInfo>, String> {
@@ -668,6 +686,26 @@ fn has_trait(database_type: &str, name: &str) -> bool {
     traits.get(database_type).and_then(|traits| traits.get(name)).copied().unwrap_or_default()
 }
 
+/// The groups of partitions below a table, where these are no tables of their own. For MySQL
+/// it is `supports_mysql_table_partitions` of `dbx_core::schema`.
+fn partition_groups(config: &ConnectionConfig) -> &'static [&'static str] {
+    match database_type(config).as_str() {
+        "dameng" | "oceanbase-oracle" => return &["PARTITION", "SUBPARTITION"],
+        "mysql" => {}
+        _ => return &[],
+    }
+    let profile = config.driver_profile.as_deref().unwrap_or_default().trim().to_lowercase();
+    // A proxy tells nothing of the partitions of the servers behind it.
+    let proxy = config.database_info.as_ref().is_some_and(|info| {
+        let said = |text: &Option<String>| text.as_deref().unwrap_or_default().to_lowercase();
+        let version = said(&info.product_version);
+        version.contains("mycat")
+            || version.contains("shardingsphere-proxy")
+            || said(&info.server_comment).contains("mycat")
+    });
+    if proxy || !matches!(profile.as_str(), "" | "mysql" | "tdsql" | "mariadb") { &[] } else { &["PARTITION"] }
+}
+
 /// Servers whose partitions come with the page of their table.
 fn pages_table_roots(database_type: &str) -> bool {
     matches!(database_type, "postgres" | "redshift" | "gaussdb" | "kwdb" | "opengauss")
@@ -1002,6 +1040,22 @@ mod tests {
         {
             assert_eq!(like(pattern, name), matches, "{pattern} {name}");
         }
+    }
+
+    #[test]
+    fn partitions_are_listed_for_servers_that_tell_them() {
+        let groups = |json| partition_groups(&config(json));
+        for profile in ["", "mysql", "TDSQL", " MariaDB "] {
+            assert_eq!(groups(serde_json::json!({"db_type": "mysql", "driver_profile": profile})), ["PARTITION"]);
+        }
+        for json in [
+            serde_json::json!({"db_type": "mysql", "driver_profile": "tidb"}),
+            serde_json::json!({"db_type": "mysql", "database_info": {"productVersion": "5.6.29-mycat-1.6"}}),
+            serde_json::json!({"db_type": "postgres"}),
+        ] {
+            assert!(groups(json).is_empty());
+        }
+        assert_eq!(groups(serde_json::json!({"db_type": "dameng"})), ["PARTITION", "SUBPARTITION"]);
     }
 
     #[test]

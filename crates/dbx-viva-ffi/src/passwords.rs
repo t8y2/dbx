@@ -64,6 +64,7 @@ const OPENING: &[&str] = &[
 /// Methods that start a task which opens one. The task tells its errors when this call is
 /// long over, so the connection is opened before it starts.
 const STARTING: &[&str] = &[
+    "export.inserts",
     "export.run",
     "export.table",
     "export.databases",
@@ -80,7 +81,8 @@ const STARTING: &[&str] = &[
 
 /// Methods that would open one on their own, to complete what is typed. A method that
 /// opens one is passive too when its caller is, which sets `passive`.
-const PASSIVE: &[&str] = &["editor.objects", "editor.columns", "quick.tables", "quick.columns", "mongo.suggest"];
+const PASSIVE: &[&str] =
+    &["editor.objects", "editor.columns", "quick.tables", "quick.columns", "quick.sources", "mongo.suggest"];
 
 #[derive(Default)]
 pub(crate) struct Passwords {

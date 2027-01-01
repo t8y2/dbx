@@ -254,6 +254,14 @@ func (t *sidebarTree) fetchDetails(group *treeNode, databaseType string) ([]*tre
 		var constraints []treeConstraint
 		err := t.call("tree.constraints", table, &constraints)
 		return constraintNodes(group, constraints), err
+	case partitionDetail, subpartitionDetail:
+		method := "tree.partitions"
+		if group.of == subpartitionDetail {
+			method = "tree.subpartitions"
+		}
+		var partitions []treePartition
+		err := t.call(method, table, &partitions)
+		return partitionNodes(group, partitions), err
 	default:
 		var triggers []treeTrigger
 		err := t.call("tree.triggers", table, &triggers)
@@ -299,6 +307,14 @@ func (t *sidebarTree) loadMore(more *treeNode) {
 					node.parent = group
 				}
 				group.children = append(rest, nodes...)
+				// The server has an order of its own, in which a later page can begin before the
+				// end of this one.
+				slices.SortStableFunc(group.children, func(a, b *treeNode) int {
+					if more := a.kind == moreNode; more != (b.kind == moreNode) {
+						return map[bool]int{true: 1, false: -1}[more]
+					}
+					return compareNatural(a.object.Name, b.object.Name)
+				})
 				t.number(group.children)
 			}
 			t.settled()

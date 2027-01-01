@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/gfx"
 )
@@ -119,7 +120,8 @@ func (w *workspace) shownTabs() (shown []tabPage) {
 	return shown
 }
 
-// compareNatural orders text without regard to case, and runs of digits by value.
+// compareNatural orders text without regard to case, and runs of digits by value: as
+// natural_order in tree.rs, with punctuation before digits before letters.
 func compareNatural(a, b string) int {
 	a, b = strings.ToLower(a), strings.ToLower(b)
 	for a != "" && b != "" {
@@ -133,7 +135,16 @@ func compareNatural(a, b string) int {
 			continue
 		}
 		if a[0] != b[0] {
-			return int(a[0]) - int(b[0])
+			rank := func(c byte) int {
+				switch {
+				case c >= '0' && c <= '9':
+					return 1
+				case c >= 'a' || c >= utf8.RuneSelf:
+					return 2
+				}
+				return 0
+			}
+			return cmp.Or(rank(a[0])-rank(b[0]), int(a[0])-int(b[0]))
 		}
 		a, b = a[1:], b[1:]
 	}

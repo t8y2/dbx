@@ -28,6 +28,7 @@ var headerModes = []string{
 // exportOptions is the dialog of the formats that have options.
 type exportOptions struct {
 	open bool
+	all  bool // for all results of the run, which only have to be written in one of the modes
 	job  exportJob
 
 	loaded       bool // export the rows that are loaded, although there are more
@@ -170,7 +171,7 @@ func (p *resultPane) declareExportOptions() {
 	}, func() {
 		ui.Spacer()
 		cancelled = textButton(tr("Cancel"), outlineButton, nil).Clicked()
-		ready := !sql || slices.Contains(o.chosen, true) && (o.source == nil || o.target().valid(*o.source))
+		ready := !sql || o.all || slices.Contains(o.chosen, true) && (o.source == nil || o.target().valid(*o.source))
 		confirmed = enabled(textButton(tr("Confirm"), primaryButton, nil).Hit(question.focus, tr("Confirm")), ready).Clicked()
 	})
 	if confirmed {
@@ -179,7 +180,11 @@ func (p *resultPane) declareExportOptions() {
 			job.again = false
 		}
 		request := o.request()
-		ui.After(func() { p.saveExport(job, request) })
+		if o.all {
+			ui.After(func() { p.exportInserts(job, request.InsertMode) })
+		} else {
+			ui.After(func() { p.saveExport(job, request) })
+		}
 	}
 	if confirmed || cancelled || dismissed || closed {
 		o.open = false
@@ -234,6 +239,9 @@ func (o *exportOptions) declareInsert() {
 		}
 		mode(false, "Batch append", "Combine multiple rows into each INSERT statement for smaller files and faster execution.")
 		mode(true, "One row per statement", "Write one complete INSERT statement per row for easier individual execution and troubleshooting.")
+		if o.all {
+			return
+		}
 		if o.source != nil {
 			ui.Row().FillWidth().Gap(12).Children(func() {
 				name := func(label string, value *string) {

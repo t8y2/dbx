@@ -93,7 +93,7 @@ var detailGroupIcons = map[objectKind]nodeIcon{
 
 var detailIcons = map[objectKind]nodeIcon{
 	objectIndexKind: {&lucide.Key, amber400}, foreignKeyDetail: {&lucide.Link, blue300},
-	triggerKind: {&lucide.Zap, orange300},
+	triggerKind: {&lucide.Zap, orange300}, partitionDetail: {&lucide.TableProperties, green400}, subpartitionDetail: {&lucide.TableProperties, green400},
 }
 
 func iconOf(n *treeNode, expanded bool) nodeIcon {
@@ -122,6 +122,9 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 	case groupNode, objectNode:
 		return objectIcons[n.of]
 	case detailGroupNode:
+		if n.of == partitionDetail || n.of == subpartitionDetail {
+			return folder(green400)
+		}
 		return detailGroupIcons[n.of]
 	case detailNode:
 		if n.of == constraintDetail {

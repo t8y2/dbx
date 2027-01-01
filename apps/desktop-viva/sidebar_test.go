@@ -220,18 +220,36 @@ func TestEndpoints(t *testing.T) {
 	}
 }
 
+func TestPartitionsOfMySQLAreBelowTheirTable(t *testing.T) {
+	core, tree := newFakeTree()
+	core.answers["tree.profile"] = `{"groups":["TABLE"],"tableGroups":["COLUMN","PARTITION"]}`
+	core.answers["tree.objects dbx..TABLE"] = `{"objects":[{"name":"sales","kind":"TABLE"}]}`
+	core.answers["tree.partitions dbx..sales"] = `[{"name":"p1","position":1,"value":"2025","partition_type":"RANGE","partition_key":"year(sold)","estimated_rows":7},{"name":"p2","position":2,"value":"","partition_type":"","partition_key":""}]`
+	partitions := openPath(core, tree, "dbx", "Tables", "sales", "Partitions")
+	if partitions.count() != 2 || partitions.children[0].label != "p1 (RANGE: 2025)" || partitions.children[0].note != "~7 rows" || partitions.children[0].copyName() != "p1" || partitions.children[1].label != "p2" {
+		t.Fatalf("%+v", partitions.children)
+	}
+}
+
 func TestMorePagesFollowTheFirst(t *testing.T) {
 	core, tree := newFakeTree()
-	core.answers["tree.objects dbx.journey.TABLE"] = `{"objects":[{"name":"a","kind":"TABLE"}],"nextOffset":1000}`
-	core.answers["tree.objects dbx.journey.TABLE+1000"] = `{"objects":[{"name":"b","kind":"TABLE"}]}`
+	core.answers["tree.objects dbx.journey.TABLE"] = `{"objects":[{"name":"a","kind":"TABLE"},{"name":"a10","kind":"TABLE"}],"nextOffset":1000}`
+	core.answers["tree.objects dbx.journey.TABLE+1000"] = `{"objects":[{"name":"a2","kind":"TABLE"},{"name":"a_2","kind":"TABLE"}],"nextOffset":2000}`
 	tables := openPath(core, tree, "dbx", "journey", "Tables")
-	if tables.count() != 1 || tables.children[1].kind != moreNode {
+	if tables.count() != 2 || tables.children[2].kind != moreNode {
 		t.Fatalf("the first page is %v", tables.children)
 	}
-	tree.loadMore(tables.children[1])
+	tree.loadMore(tables.children[2])
 	core.deliver()
-	if tables.count() != 2 || tables.children[1].label != "b" || tables.children[1].parent != tables || tables.children[1].id == 0 {
-		t.Fatalf("with the second page the group has %d", tables.count())
+	var labels []string
+	for _, child := range tables.children {
+		labels = append(labels, child.label)
+		if child.parent != tables || child.id == 0 {
+			t.Fatalf("%s is not in the group", child.label)
+		}
+	}
+	if got := strings.Join(labels, " "); got != "a a_2 a2 a10 Load more..." {
+		t.Fatal("with the second page the group has", got)
 	}
 }
 

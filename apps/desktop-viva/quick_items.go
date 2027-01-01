@@ -136,6 +136,10 @@ func (item *quickItem) description(w *workspace) string {
 			path += " · " + item.Comment
 		}
 		return path
+	case quickProcedure:
+		if item.Remote && item.Comment != "" { // where the source has what was looked for
+			return item.Comment
+		}
 	}
 	return item.path(w, false)
 }
@@ -266,7 +270,7 @@ func appendQuickNodes(items []quickItem, nodes []*treeNode) []quickItem {
 
 // table is the table that the item is, or is in.
 func (item *quickItem) table() string {
-	if item.Kind == quickTable || item.Kind == quickColumn || item.Remote {
+	if item.Kind == quickTable || item.Kind == quickColumn || item.Remote && item.Kind != quickProcedure {
 		return item.Object
 	}
 	return ""

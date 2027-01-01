@@ -106,11 +106,18 @@ func (d *schemaDiagram) dbmlRequest() dbmlRequest {
 		}
 		return &table.Schema
 	}
+	known := func(table *diagramTable) bool { return table.waits == nil || !table.waits.New } // to the snapshot
 	for _, i := range d.shown {
+		if !known(&d.tables[i]) {
+			continue
+		}
 		request.Tables = append(request.Tables, [2]*string{schema(&d.tables[i]), &d.tables[i].Name})
 	}
 	for _, r := range d.relations {
 		from, to := d.table(r.From), d.table(r.To)
+		if !known(from) || !known(to) {
+			continue
+		}
 		request.Relations = append(request.Relations, dbmlRelation{
 			From: diagramField{schema(from), from.Name, r.FromColumn}, To: diagramField{schema(to), to.Name, r.ToColumn}, FromOne: r.FromOne, ToOne: r.ToOne,
 		})

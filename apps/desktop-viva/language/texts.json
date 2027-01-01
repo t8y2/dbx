@@ -995,6 +995,14 @@
     "Client private key": {
       "zh-CN": "客户端私钥",
       "zh-TW": "用戶端私密金鑰"
+    },
+    "{name} was changed in the database after its draft was made. Edit its structure again.": {
+      "zh-CN": "{name} 在草稿创建后已在数据库中发生更改，请重新编辑其结构。",
+      "zh-TW": "{name} 在草稿建立後已在資料庫中發生變更，請重新編輯其結構。"
+    },
+    "Draft": {
+      "zh-CN": "草稿",
+      "zh-TW": "草稿"
     }
   }
 }

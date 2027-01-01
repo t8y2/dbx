@@ -45,6 +45,7 @@ type preferences struct {
 
 	RestoreTabs string `json:"openTabsRestoreMode"`
 	WindowTitle string `json:"mainWindowTitle"`
+	SmallWindow bool   `json:"allowSmallMainWindow"` // read when the window opens
 
 	TablePageSize   int  `json:"tableOpenPageSize"`
 	PageSize        int  `json:"pageSize"`

@@ -171,7 +171,7 @@ var groupLabels = map[objectKind]string{
 	functionKind: "Functions", triggerKind: "Triggers", eventKind: "Events", sequenceKind: "Sequences",
 	objectIndexKind: "Indexes", synonymKind: "Synonyms", packageKind: "Packages", packageBodyKind: "Package bodies",
 	typeObjectKind: "Types", columnDetail: "Columns", foreignKeyDetail: "Foreign Keys", constraintDetail: "Constraints",
-	collectionKind: "Collections",
+	collectionKind: "Collections", partitionDetail: "Partitions", subpartitionDetail: "Subpartitions",
 }
 
 func databaseNodes(at target, databases []treeDatabase) []*treeNode {
@@ -348,6 +348,22 @@ func constraintNodes(group *treeNode, constraints []treeConstraint) []*treeNode 
 		node.label = constraints[i].Name + " (" + constraints[i].Type + ")"
 		if valid := constraints[i].Valid; valid != nil && !*valid {
 			node.label += " · INVALID"
+		}
+	})
+}
+
+func partitionNodes(group *treeNode, partitions []treePartition) []*treeNode {
+	return group.details(len(partitions), func(i int, node *treeNode) {
+		one := partitions[i]
+		about := one.Type
+		if about != "" && one.Value != "" {
+			about += ": "
+		}
+		if about += one.Value; about != "" {
+			about = " (" + about + ")"
+		}
+		if node.label = one.Name + about; one.Rows != nil {
+			node.note = "~" + trf("%d rows", *one.Rows)
 		}
 	})
 }

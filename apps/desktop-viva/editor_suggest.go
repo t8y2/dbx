@@ -259,37 +259,6 @@ func (s *suggester) columnsOf(table tableReference, qualifier string) {
 	}
 }
 
-// joinConditions offers what ON compares when a foreign key says it.
-func (s *suggester) joinConditions() {
-	if s.context.previous != "ON" || len(s.context.tables) < 2 {
-		return
-	}
-	last := s.context.tables[len(s.context.tables)-1]
-	for _, other := range s.context.tables[:len(s.context.tables)-1] {
-		s.joinCondition(other, last)
-		s.joinCondition(last, other)
-	}
-}
-
-func (s *suggester) joinCondition(from, to tableReference) {
-	object := s.index.table(from.schema, from.name, s.preferredSchema())
-	if object == nil {
-		return
-	}
-	called := func(table tableReference) string {
-		if table.alias != "" {
-			return table.alias
-		}
-		return table.name
-	}
-	for _, key := range s.workspace.metadata.tableColumns(s.workspace, s.at, object).ForeignKeys {
-		if strings.EqualFold(key.RefTable, to.name) {
-			condition := fmt.Sprintf("%s.%s = %s.%s", called(from), key.Column, called(to), key.RefColumn)
-			s.add(completion{kind: snippetCompletion, label: condition, detail: "JOIN condition from foreign key", apply: condition}, 6000)
-		}
-	}
-}
-
 func (s *suggester) functions() {
 	v := loadVocabulary()
 	boost := 300.0

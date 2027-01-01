@@ -20,24 +20,29 @@ import (
 
 // The parts of a snapshot of dbx_core::docs that a diagram shows.
 type diagramTable struct {
-	Schema  string `json:"schema"`
-	Name    string `json:"name"`
-	Comment string `json:"note"`
-	Columns []struct {
-		Name     string `json:"name"`
-		DataType string `json:"data_type"`
-		Key      bool   `json:"is_primary_key"`
-		Nullable bool   `json:"is_nullable"`
-		Comment  string `json:"comment"`
-	} `json:"columns"`
-	Indexes     []tableIndex `json:"indexes"`
+	Schema      string          `json:"schema"`
+	Name        string          `json:"name"`
+	Comment     string          `json:"note"`
+	Columns     []diagramColumn `json:"columns"`
+	Indexes     []tableIndex    `json:"indexes"`
 	ForeignKeys []struct {
 		Name      string `json:"name"`
 		Column    string `json:"column"`
 		RefTable  string `json:"ref_table"`
 		RefColumn string `json:"ref_column"`
 	} `json:"foreignKeys"`
-	id string // its name, with the schema where there are several
+	id    string         // its name, with the schema where there are several
+	waits *waitingChange // what the next sync does to it, or nil
+}
+
+type diagramColumn struct {
+	Name     string `json:"name"`
+	DataType string `json:"data_type"`
+	Key      bool   `json:"is_primary_key"`
+	Nullable bool   `json:"is_nullable"`
+	Comment  string `json:"comment"`
+
+	added, dropped bool // by the change that waits
 }
 
 type diagramField struct {
@@ -116,10 +121,12 @@ type arrangement struct {
 	Modeled []diagramRelation    `json:"modeled"`
 	Ignored []string             `json:"ignored"` // the ends of suggestions
 	Layers  []diagramLayer       `json:"layers"`
+	Waiting []waitingChange      `json:"waiting,omitempty"`
 }
 
 func (a arrangement) clone() arrangement {
 	a.Places, a.Modeled, a.Ignored, a.Layers = maps.Clone(a.Places), slices.Clone(a.Modeled), slices.Clone(a.Ignored), slices.Clone(a.Layers)
+	a.Waiting = slices.Clone(a.Waiting)
 	for i := range a.Layers {
 		a.Layers[i].Tables = slices.Clone(a.Layers[i].Tables)
 	}
@@ -178,7 +185,7 @@ const (
 )
 
 // schemaDiagram shows the tables of a schema as cards joined by their relations. It follows
-// SchemaDiagramDialog.vue. Designing tables in it is not part of this client.
+// SchemaDiagramDialog.vue.
 type schemaDiagram struct {
 	open, full bool
 	place      placeFields
@@ -193,6 +200,8 @@ type schemaDiagram struct {
 	stop                   context.CancelFunc
 
 	snapshot  json.RawMessage
+	facts     diagramFacts
+	several   bool // the tables are of more than one schema
 	tables    []diagramTable
 	keys      []diagramRelation // the foreign keys
 	suggested []diagramRelation
@@ -214,10 +223,12 @@ type schemaDiagram struct {
 	edges     []diagram.Edge
 	matches   int // suggestions the user has not turned down
 
-	opening string // the table whose rows are to be opened
-	panels  diagramPanels
-	edit    diagramEdit
-	reveal  [2]string // the schema and the name of a table to show once it is read
+	opening  string // the table whose rows are to be opened
+	panels   diagramPanels
+	edit     diagramEdit
+	sync     diagramSync
+	question resultDialog
+	reveal   [2]string // the schema and the name of a table to show once it is read
 }
 
 // key is what the arrangement is kept under.
@@ -264,6 +275,7 @@ func (d *schemaDiagram) read(w *workspace) {
 		d.stop()
 	}
 	d.tables, d.keys, d.suggested, d.snapshot, d.failure = nil, nil, nil, nil, ""
+	d.facts = diagramFacts{}
 	d.undo, d.redo, d.unfolded = nil, nil, map[string]bool{}
 	d.loaded, d.total, d.loading = 0, 0, false
 	d.arrangement = w.diagrams.all[d.key()].clone()
@@ -326,40 +338,28 @@ func (d *schemaDiagram) take(w *workspace, update diagramUpdate) {
 		w.report(err)
 		return
 	}
-	d.snapshot, d.tables, d.skipped = update.Diagram.Snapshot, snapshot.Tables, update.Diagram.Skipped
-	schemas := map[string]bool{}
-	for _, table := range d.tables {
-		schemas[table.Schema] = true
-	}
-	name := func(schema, table string) string {
-		if len(schemas) > 1 && schema != "" {
-			return schema + "." + table
-		}
-		return table
-	}
-	for i := range d.tables {
-		d.tables[i].id = name(d.tables[i].Schema, d.tables[i].Name)
-	}
-	relation := func(kind relationKind, title string, from, to diagramField, fromOne bool) diagramRelation {
+	d.snapshot, d.skipped = update.Diagram.Snapshot, update.Diagram.Skipped
+	fact := func(kind relationKind, title string, from, to diagramField, fromOne bool) relationFact {
 		schema := func(field diagramField) string {
 			if field.Schema == nil {
 				return ""
 			}
 			return *field.Schema
 		}
-		return diagramRelation{
-			kind: kind, Name: title, From: name(schema(from), from.Table), FromColumn: from.Column,
-			To: name(schema(to), to.Table), ToColumn: to.Column, FromOne: fromOne, ToOne: true,
-		}
+		return relationFact{diagramRelation{
+			kind: kind, Name: title, From: from.Table, FromColumn: from.Column, To: to.Table, ToColumn: to.Column, FromOne: fromOne, ToOne: true,
+		}, schema(from), schema(to)}
 	}
+	d.facts = diagramFacts{tables: snapshot.Tables}
 	for _, key := range snapshot.Relationships {
-		d.keys = append(d.keys, relation(keyRelation, key.Name, key.From, key.To, key.Cardinality == "ONE_TO_ONE"))
+		d.facts.keys = append(d.facts.keys, fact(keyRelation, key.Name, key.From, key.To, key.Cardinality == "ONE_TO_ONE"))
 	}
 	for _, one := range update.Diagram.Suggested {
-		found := relation(suggestedRelation, "", one.From, one.To, false)
-		found.exact = one.Exact
-		d.suggested = append(d.suggested, found)
+		found := fact(suggestedRelation, "", one.From, one.To, false)
+		found.relation.exact = one.Exact
+		d.facts.suggested = append(d.facts.suggested, found)
 	}
+	d.compose()
 	for i := range d.Modeled {
 		d.Modeled[i].kind = modeledRelation
 	}
@@ -370,11 +370,7 @@ func (d *schemaDiagram) take(w *workspace, update diagramUpdate) {
 		d.placeNew()
 	}
 	if d.view.Reset(); d.reveal[1] != "" {
-		for node, i := range d.shown {
-			if d.tables[i].Name == d.reveal[1] && (d.reveal[0] == "" || d.tables[i].Schema == d.reveal[0]) {
-				d.view.Choose(node)
-			}
-		}
+		d.show(d.reveal[0], d.reveal[1])
 		d.reveal = [2]string{}
 	}
 	if d.skipped > 0 {
@@ -444,7 +440,7 @@ func (d *schemaDiagram) arrange() {
 	}
 	for _, relation := range slices.Concat(d.keys, d.Modeled, d.suggested) {
 		from, to := d.table(relation.From), d.table(relation.To)
-		if said[relation.ends()] || from == nil || to == nil || !from.has(relation.FromColumn) || !to.has(relation.ToColumn) ||
+		if said[relation.ends()] || from == nil || to == nil || !from.has(relation.FromColumn) || !to.has(relation.ToColumn) || from.goes() || to.goes() ||
 			relation.kind == suggestedRelation && slices.Contains(d.Ignored, relation.ends()) {
 			continue
 		}
@@ -566,6 +562,7 @@ func (d *schemaDiagram) change(w *workspace, edit func()) {
 }
 
 func (d *schemaDiagram) settle(w *workspace) {
+	d.compose()
 	d.arrange()
 	w.diagrams.put(w, d.key(), d.arrangement)
 }
@@ -578,6 +575,7 @@ func (d *schemaDiagram) step(w *workspace, from, to *[]arrangement) {
 	*to = append(*to, d.arrangement.clone())
 	d.arrangement, *from = (*from)[last], (*from)[:last]
 	d.settle(w)
+	d.placeNew() // a table whose draft came back
 }
 
 // layOut places the tables that are shown so that their relations are short, those of a

@@ -68,6 +68,7 @@ func (p *settingsPage) reset() {
 	switch p.section {
 	case editorSettings:
 		// The editor has all of the settings but those of the other sections.
+		defaults.WindowTitle, defaults.SmallWindow = draft.WindowTitle, draft.SmallWindow
 		defaults.RestoreTabs, defaults.Formatter = draft.RestoreTabs, draft.Formatter
 		defaults.TablePageSize, defaults.PageSize = draft.TablePageSize, draft.PageSize
 		defaults.ColumnComments, defaults.ColumnTypes = draft.ColumnComments, draft.ColumnTypes
@@ -374,6 +375,7 @@ func (w *workspace) declareAppearanceSettings() {
 		settingLabel("Main window title (leave blank for DBX)")
 		ui.TextField(&w.settings.draft.WindowTitle, tr("Main window title (leave blank for DBX)"), tr("DBX")).Width(320).Height(32).FontSize(14)
 	})
+	switchCard("Allow window managers to resize the main window below 760 × 600", "Restart DBX for this change to take effect.", &w.settings.draft.SmallWindow)
 	ui.Column().Gap(8).Children(func() {
 		settingLabel("Theme")
 		ui.Row().Gap(8).Children(func() {

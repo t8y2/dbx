@@ -196,7 +196,7 @@ func (n *treeNode) copyName() string {
 	case detailGroupNode, partitionsNode:
 		return n.object.Name
 	case detailNode:
-		if n.of == columnDetail {
+		if n.of == columnDetail || n.of == partitionDetail || n.of == subpartitionDetail {
 			return n.columnName()
 		}
 	}

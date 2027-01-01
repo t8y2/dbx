@@ -43,6 +43,8 @@ func (w *workspace) declareDiagram() {
 		})
 	}, nil)
 	d.declareEditor(w)
+	d.declareSync(w)
+	d.question.declare()
 	before := d.place.at
 	d.place.follow(w, func() { d.choosePlace(w) })
 	if d.place.at != before { // another connection or database
@@ -197,11 +199,10 @@ func (d *schemaDiagram) declareToolbar(w *workspace) {
 			mode("Engineering ER", lucide.Network, true)
 		})
 		if tool("New table", lucide.Plus, false, idle && d.edits(w) && at.Database != "") {
-			schema := ""
-			if len(d.schemas) > 0 {
-				schema = d.schemas[0]
-			}
-			d.editTable(w, schema, "")
+			d.editTable(w, d.usualSchema(), "")
+		}
+		if d.edits(w) {
+			d.declareSyncButton(w, idle)
 		}
 		if tool("Model Relationships", lucide.Link2, d.panels.model, some) {
 			d.panels.model = !d.panels.model
@@ -395,6 +396,10 @@ func (d *schemaDiagram) openTable(w *workspace, id string) {
 	if table == nil {
 		return
 	}
+	if table.waits != nil && table.waits.New { // it has no rows yet
+		d.editTable(w, table.Schema, table.Name)
+		return
+	}
 	at := d.place.at
 	if at.Schema = table.Schema; len(d.place.schemas) == 0 {
 		at.Schema = ""
@@ -442,6 +447,15 @@ func (d *schemaDiagram) declareCard(node int, zoom float32) {
 		ui.Row().FillWidth().Height(cardHead * zoom).Shrink(0).PadX(12 * zoom).Gap(8 * zoom).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.4)).Children(func() {
 			ui.Icon(lucide.Table2).Size(16*zoom, 16*zoom).Shrink(0).Color(mutedInk)
 			text(table.id, 14).Weight(gfx.WeightMedium).Basis(0).Grow(1)
+			if badge := table.badge(); badge != "" {
+				tint := amber500
+				if table.goes() {
+					tint = danger
+				}
+				ui.Row().Height(18*zoom).Shrink(0).PadX(6*zoom).Radius(4*zoom).Items(ui.Center).Background(tint.WithAlpha(0.15)).Border(1, tint.WithAlpha(0.5)).Children(func() {
+					ui.Text(tr(badge)).FontSize(10 * zoom).Color(tint)
+				})
+			}
 			ui.Row().Height(20*zoom).Shrink(0).PadX(6*zoom).Radius(10*zoom).Border(1, hairline).Items(ui.Center).Children(func() {
 				ui.Textf("%d", len(table.Columns)).FontSize(10 * zoom).Weight(gfx.WeightMedium)
 			})
@@ -472,7 +486,14 @@ func (d *schemaDiagram) declareCard(node int, zoom float32) {
 				default:
 					ui.Row().Size(12*zoom, 12*zoom).Shrink(0)
 				}
-				text(column.Name, 12).Mono().Basis(0).Grow(1)
+				name := text(column.Name, 12).Mono().Basis(0).Grow(1)
+				switch {
+				case column.dropped:
+					name.Color(danger)
+					text(tr("Drop"), 10).Color(danger).Shrink(0)
+				case column.added:
+					name.Color(amber500)
+				}
 				text(column.DataType, 10).Color(mutedInk).Width(112 * zoom).Shrink(0).TextEnd()
 			})
 			if column.Comment != "" {

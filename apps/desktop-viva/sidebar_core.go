@@ -33,9 +33,11 @@ const (
 	packageBodyKind      objectKind = "PACKAGE_BODY"
 	typeObjectKind       objectKind = "TYPE"
 
-	columnDetail     objectKind = "COLUMN"
-	foreignKeyDetail objectKind = "FOREIGN_KEY"
-	constraintDetail objectKind = "CONSTRAINT"
+	columnDetail       objectKind = "COLUMN"
+	foreignKeyDetail   objectKind = "FOREIGN_KEY"
+	constraintDetail   objectKind = "CONSTRAINT"
+	partitionDetail    objectKind = "PARTITION"
+	subpartitionDetail objectKind = "SUBPARTITION"
 )
 
 // opensData reports whether a click on an object of the kind shows its rows.
@@ -99,6 +101,14 @@ type treeConstraint struct {
 	Name  string `json:"name"`
 	Type  string `json:"constraint_type"`
 	Valid *bool  `json:"valid"`
+}
+
+// treePartition is a partition that is no table of its own, or a part of one.
+type treePartition struct {
+	Name  string  `json:"name"`
+	Type  string  `json:"partition_type"`
+	Value string  `json:"value"`
+	Rows  *uint64 `json:"estimated_rows"`
 }
 
 type treeTrigger struct {

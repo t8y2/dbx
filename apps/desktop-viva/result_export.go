@@ -394,11 +394,15 @@ func (p *resultPane) saveExport(job exportJob, options exportRequest) {
 	if !ok {
 		return
 	}
-	toaster := &p.tab.workspace.toaster
+	p.follow("export.run", job.request(path, options), path, job.again)
+}
+
+// follow runs an export, and shows how far it is when it takes long.
+func (p *resultPane) follow(method string, request any, path string, long bool) {
 	w := p.tab.workspace
-	request := job.request(path, options)
+	toaster := &w.toaster
 	ctx, stop := context.WithCancel(context.Background())
-	run := &exportRun{open: job.again, stop: stop, path: path, started: time.Now()}
+	run := &exportRun{open: long, stop: stop, path: path, started: time.Now()}
 	p.exports.run = run
 	hear := func(updates []exportProgress) {
 		for _, update := range updates {
@@ -406,7 +410,7 @@ func (p *resultPane) saveExport(job exportJob, options exportRequest) {
 		}
 	}
 	w.background.run(func() func() {
-		news := followTask(ctx, w.core.call, "export.run", request, func(updates []exportProgress) {
+		news := followTask(ctx, w.core.call, method, request, func(updates []exportProgress) {
 			w.background.post(func() { hear(updates) })
 		})
 		took := time.Since(run.started)
@@ -478,6 +482,18 @@ func (p *resultPane) declareExports(r *statementResult) {
 				})
 			}
 		})
+		if places := p.tabular(); len(places) > 1 && p.tab.table == nil && r.grid.databaseType != "mongodb" {
+			rule()
+			label := tr("Export all results from this run to one SQL INSERT file")
+			all := ui.ButtonBase(label).FillWidth().MinHeight(36).PadX(8).PadY(4).MarginSides(4, 0, 4, 0).Gap(8).Radius(4).Items(ui.Center).Hover(ui.Look{}.Background(accent)).Children(func() {
+				ui.Wrap(label).FontSize(14).Basis(0).Grow(1)
+				ui.Icon(lucide.Download).Size(14, 14)
+			})
+			if all.Clicked() {
+				exports.open = false
+				ui.After(p.askInserts)
+			}
+		}
 		if !r.whole() && !r.Writes {
 			ui.Wrap(tr("All results re-executes the SQL query because only the current page is loaded. Load all rows or increase the page size to export directly from memory.")).
 				FontSize(12).LineHeight(19).Color(mutedInk).MarginSides(0, 8, 8, 8)

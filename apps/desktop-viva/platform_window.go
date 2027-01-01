@@ -25,6 +25,9 @@ var ownTitlebar = runtime.GOOS != "linux"
 
 func (w *workspace) window() (app.Config, ui.PageConfig) {
 	config := app.Config{Title: cmp.Or(prefs.WindowTitle, defaultTitle), Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit}
+	if !prefs.SmallWindow { // pages are made for no less, but a tiling window manager may know better
+		config.MinWidth, config.MinHeight = 760, 600
+	}
 	if ownTitlebar {
 		config.WindowMode, config.TitlebarHeight = app.WindowCustomTitlebar, barHeight
 		config.WindowControls = func() app.WindowControlsStyle {

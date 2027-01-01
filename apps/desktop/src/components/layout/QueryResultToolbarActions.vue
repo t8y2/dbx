@@ -35,11 +35,19 @@ const { t, locale: appLocale } = useI18n();
 
 const installedPlugins = ref<InstalledPlugin[]>([]);
 const resultViews = computed<PluginContributionEntry<PluginResultViewContribution>[]>(() => createFrontendPluginRegistry(installedPlugins.value, appLocale.value).listResultViews());
-const visibleResultViews = computed(() => (props.hasResult ? resultViews.value.slice(0, 4) : []));
+const singleView = computed(() => (props.hasResult && resultViews.value.length === 1 ? resultViews.value[0] : undefined));
+let registryRequest = 0;
+
+function openView(view: PluginContributionEntry<PluginResultViewContribution> | undefined) {
+  if (!view || !props.hasResult || !resultViews.value.includes(view)) return;
+  emit("openResultView", view.plugin.manifest.id, view.contribution.id, view.contribution.label);
+}
 
 async function refreshInstalledPlugins() {
+  const request = ++registryRequest;
   try {
     const plugins = await api.listPlugins();
+    if (request !== registryRequest) return;
     installedPlugins.value = plugins.filter((plugin) => plugin.compatibility.compatible);
   } catch {
     // Keep the previous list: an empty registry would drop live plugin result-view entries.
@@ -118,19 +126,36 @@ void refreshInstalledPlugins();
         <DropdownMenuItem @select="emit('exportArchive', true)">{{ t("tabs.exportCompactArchive") }}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    <LightTooltip v-for="view in visibleResultViews" :key="view.plugin.manifest.id + ':' + view.contribution.id" :text="t('pluginPlatform.openResultView', { label: view.contribution.label })" :disabled="!compact" side="bottom" :delay="0" :close-delay="0" nowrap>
+    <LightTooltip v-if="singleView" :text="t('pluginPlatform.openResultView', { label: singleView.contribution.label })" :disabled="!compact" side="bottom" :delay="0" :close-delay="0" nowrap>
       <Button
         variant="ghost"
         size="sm"
         class="h-5 shrink-0 text-xs leading-none text-muted-foreground hover:text-foreground"
         :class="compact ? 'w-6 gap-0 px-0' : 'gap-1 px-2'"
-        :title="t('pluginPlatform.openResultView', { label: view.contribution.label })"
-        :aria-label="t('pluginPlatform.openResultView', { label: view.contribution.label })"
-        @click="emit('openResultView', view.plugin.manifest.id, view.contribution.id, view.contribution.label)"
+        :title="t('pluginPlatform.openResultView', { label: singleView.contribution.label })"
+        :aria-label="t('pluginPlatform.openResultView', { label: singleView.contribution.label })"
+        @click="openView(singleView)"
       >
         <PlugZap class="block h-3.5 w-3.5 self-center" />
-        <span v-if="!compact" class="inline-flex h-4 items-center leading-none">{{ view.contribution.label }}</span>
+        <span v-if="!compact" class="inline-flex h-4 items-center leading-none">{{ singleView.contribution.label }}</span>
       </Button>
     </LightTooltip>
+    <DropdownMenu v-else-if="hasResult && resultViews.length > 1">
+      <DropdownMenuTrigger as-child>
+        <Button variant="ghost" size="sm" class="h-5 shrink-0 text-xs leading-none text-muted-foreground hover:text-foreground" :class="compact ? 'w-6 gap-0 px-0' : 'gap-1 px-2'" :title="t('pluginPlatform.shortcutsHeading')" :aria-label="t('pluginPlatform.shortcutsHeading')">
+          <PlugZap class="block h-3.5 w-3.5 self-center" />
+          <template v-if="!compact">
+            {{ t("pluginPlatform.shortcutsHeading") }}
+            <ChevronDown class="size-3" />
+          </template>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" class="w-64 max-w-[calc(100vw-1rem)]">
+        <DropdownMenuItem v-for="view in resultViews" :key="JSON.stringify([view.plugin.manifest.id, view.contribution.id])" class="flex-col items-start gap-0.5" :title="view.contribution.label + ' · ' + view.plugin.manifest.id + ' / ' + view.contribution.id" @select="openView(view)">
+          <span class="max-w-full truncate">{{ view.contribution.label }}</span>
+          <span class="max-w-full truncate text-xs text-muted-foreground">{{ view.plugin.manifest.id }} / {{ view.contribution.id }}</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   </div>
 </template>

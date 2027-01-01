@@ -160,7 +160,7 @@ import { appendIndexedResultCells, appendLargeValueCells, canUseTableDataLargeVa
 import { simpleDataGridOrderByReferencesMissingColumn } from "@/lib/dataGrid/dataGridSort";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { agentProtocolQueryResultMaxRows, capSinglePagePaginationLimit, effectiveQueryResultMaxRows, limitQueryPagination, normalizeQueryResultMaxRows, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows, resolveQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
-import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlServerResultBatchRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
+import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlServerResultBatchRanges, sqlServerStatementRunOrder, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
 import { hasUnsafeSqlServerBatchReplay, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble, sqlServerVariableBatchSources } from "@/lib/sql/sqlServerBatchPreamble";
@@ -645,6 +645,7 @@ function annotateQueryResultSources(
   const alignedExecutedStatements = executedStatements && executedStatements.length === statements.length ? executedStatements : undefined;
   const implicitNames = implicitBatch ? sqlServerQueryResultNames(sourceDocumentSql ?? sql) : undefined;
   const documentStatements = !implicitBatch && sourceDocumentSql && sourceOffset !== undefined ? (sourceOffset === 0 && sourceDocumentSql === sql ? statements : splitSqlStatementRanges(sourceDocumentSql, databaseType, parameterOptions)) : [];
+  const runOrder = databaseType === "sqlserver" ? sqlServerStatementRunOrder(sql, statements, dataResults.length) : undefined;
   let statementIndex = 0;
   for (const result of dataResults) {
     const explicitIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index : undefined;
@@ -660,8 +661,12 @@ function annotateQueryResultSources(
       continue;
     }
     delete result.sourceStatementAmbiguous;
-    const sourceIndex = sqlServerSources ? statementIndex : (explicitIndex ?? statementIndex);
-    statementIndex = Math.max(statementIndex, sourceIndex + 1);
+    // An explicit index names the source statement; `GO n` can run that statement several times.
+    // It counts all statements, so it does not apply to a list of result sources.
+    const resultIndex = sqlServerSources ? undefined : explicitIndex;
+    const runIndex = resultIndex === undefined ? statementIndex : runOrder ? runOrder.indexOf(resultIndex, statementIndex) : resultIndex;
+    statementIndex = Math.max(statementIndex, runIndex + 1);
+    const sourceIndex = resultIndex ?? (runOrder ? (runOrder[runIndex] ?? -1) : runIndex);
     const statement = statements[sourceIndex];
     if (!statement) continue;
     const statementDatabase = sqlServerSources ? sqlServerSources[sourceIndex]?.database : sourceDatabase;

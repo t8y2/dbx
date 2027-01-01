@@ -87,7 +87,7 @@ describe("defaultSqlVariableSyntaxToggles", () => {
   it("defaults substitution to false for generic, MySQL, PostgreSQL, etc.", () => {
     expect(defaultSqlVariableSyntaxToggles("mysql")).toEqual(DEFAULT_SQL_VARIABLE_SYNTAX_TOGGLES);
     expect(defaultSqlVariableSyntaxToggles("postgres")).toEqual(DEFAULT_SQL_VARIABLE_SYNTAX_TOGGLES);
-    expect(defaultSqlVariableSyntaxToggles("sqlserver")).toEqual(DEFAULT_SQL_VARIABLE_SYNTAX_TOGGLES);
+    expect(defaultSqlVariableSyntaxToggles("sqlserver")).toEqual({ ...DEFAULT_SQL_VARIABLE_SYNTAX_TOGGLES, template: true });
     expect(defaultSqlVariableSyntaxToggles(undefined)).toEqual(DEFAULT_SQL_VARIABLE_SYNTAX_TOGGLES);
   });
 
@@ -155,6 +155,7 @@ describe("resolveSqlVariableSyntaxToggles", () => {
       mybatis: true,
       sqlserver: false,
       substitution: false,
+      template: false,
       dollar: false,
       atSet: false,
     });
@@ -176,6 +177,7 @@ describe("resolveSqlVariableSyntaxToggles", () => {
       mybatis: false,
       sqlserver: false,
       substitution: false,
+      template: false,
       dollar: false,
       atSet: false,
     });
@@ -187,6 +189,7 @@ describe("resolveSqlVariableSyntaxToggles", () => {
       mybatis: false,
       sqlserver: false,
       substitution: false,
+      template: false,
       dollar: false,
       atSet: false,
     });
@@ -205,6 +208,7 @@ describe("resolveSqlVariableSyntaxToggles", () => {
       mybatis: true,
       sqlserver: true,
       substitution: false,
+      template: false,
       dollar: false,
       atSet: false,
     });
@@ -222,8 +226,8 @@ describe("enabledSqlParameterSyntaxes", () => {
     expect(enabledSqlParameterSyntaxes(DEFAULT_SQL_VARIABLE_SYNTAX_TOGGLES)).toEqual(["positional", "named", "shell", "bracketed-shell", "mybatis", "sqlserver"]);
   });
 
-  it("returns all seven placeholder syntaxes when substitution is enabled", () => {
-    expect(enabledSqlParameterSyntaxes({ ...DEFAULT_SQL_VARIABLE_SYNTAX_TOGGLES, substitution: true })).toEqual(["positional", "named", "shell", "bracketed-shell", "mybatis", "sqlserver", "substitution"]);
+  it("returns all eight placeholder syntaxes when substitution and templates are enabled", () => {
+    expect(enabledSqlParameterSyntaxes({ ...DEFAULT_SQL_VARIABLE_SYNTAX_TOGGLES, substitution: true, template: true })).toEqual(["positional", "named", "shell", "bracketed-shell", "mybatis", "sqlserver", "substitution", "template"]);
   });
 
   it("filters out disabled placeholder syntaxes", () => {

@@ -9,6 +9,28 @@ import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 type RoutineKind = "PROCEDURE" | "FUNCTION";
 
+/** Inspects a SQL Server script for "Save to database", or returns nothing when it defines no routine. */
+export function inspectSqlServerRoutineScript(sql: string): { suppressed: boolean } | undefined {
+  if (!/\b(?:procedure|proc|function)\b/i.test(sql)) return;
+  let defined = false;
+  let suppressing = false;
+  let suppressed = false;
+  for (const range of splitSqlStatementRanges(sql, "sqlserver")) {
+    if (routineDefinitionKind(range.sql, "sqlserver")) {
+      defined = true;
+      suppressed ||= suppressing;
+      continue;
+    }
+    const words = tokenizeSqlSemantic(range.sql, "sqlserver")
+      .filter((token) => token.kind !== "comment")
+      .map((token) => token.normalized);
+    const option = words.findIndex((word) => word === "noexec" || word === "parseonly");
+    if (words[0] === "set" && option > 0) suppressing = words.slice(option).find((word) => word === "on" || word === "off") === "on";
+  }
+  // `SET NOEXEC ON` or `PARSEONLY ON` over a definition: running the script would create nothing.
+  return defined ? { suppressed } : undefined;
+}
+
 /** Recognizes the leading definition only; execution uses the backend's complete statement boundary. */
 export function routineDefinitionKind(sql: string, databaseType?: DatabaseType): RoutineKind | undefined {
   if (!databaseType || !/\b(?:procedure|proc|function)\b/i.test(sql)) return;
@@ -40,7 +62,8 @@ export function routineDefinitionKind(sql: string, databaseType?: DatabaseType):
 
 export function canSaveRoutineToDatabase(tab: QueryTab, connection?: ConnectionConfig): boolean {
   if (tab.mode !== "query" || tab.objectSource || tab.sourceLoad || tab.sourceView || !connection || connection.id !== tab.connectionId) return false;
-  return !!routineDefinitionKind(tab.sql, kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection));
+  const databaseType = kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection);
+  return databaseType === "sqlserver" ? !!inspectSqlServerRoutineScript(tab.sql) : !!routineDefinitionKind(tab.sql, databaseType);
 }
 
 interface RoutineDefinitionSaveContext {
@@ -50,10 +73,15 @@ interface RoutineDefinitionSaveContext {
   isCurrent?: () => boolean;
 }
 
-/** Saves only the definition, preserving the ordinary execution guards, errors and metadata refresh. */
+/** Saves the routine definition of a tab (for SQL Server, the whole script around it), preserving the ordinary execution guards, errors and metadata refresh. */
 export async function saveRoutineDefinitionToDatabase(tab: QueryTab, sql: string, { connection, tabs, execute, isCurrent = () => true }: RoutineDefinitionSaveContext): Promise<SqlExecutionOutcome | undefined> {
   if (!isCurrent() || tab.isExecuting || tab.isCancelling || tab.isExplaining || !canSaveRoutineToDatabase({ ...tab, sql }, connection)) return;
   const databaseType = kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection);
+  if (databaseType === "sqlserver") {
+    // Scripts mix tables, routines and data; like SSMS, run them whole and in order.
+    if (inspectSqlServerRoutineScript(sql)?.suppressed) return;
+    return execute({ fullSql: sql, selectedSql: sql, cursorPos: 0, selectionFrom: 0, selectionTo: sql.length }, { tabId: tab.id });
+  }
   const kind = routineDefinitionKind(sql, databaseType);
   const { connectionId, database, schema, catalog } = tab;
   const statement = await api.findStatementAtCursor(sql, 0, databaseType);

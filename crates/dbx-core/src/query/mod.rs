@@ -52,7 +52,9 @@ use crate::db;
 use crate::db::agent_driver::{AgentCallError, AgentErrorStage, AgentOperationOutcome};
 use crate::models::connection::{ConnectionConfig, DatabaseType};
 use crate::query_execution_sql::{is_oracle_proven_read_only_statement, is_write_sql, strip_sql_comments_and_literals};
-use crate::sql::{split_sql_batches, split_sql_statements, starts_with_executable_sql_keyword_for_database};
+use crate::sql::{
+    split_sql_batch_runs, split_sql_batches, split_sql_statements, starts_with_executable_sql_keyword_for_database,
+};
 use crate::sql_dialect::{quote_iris_identifier, resolve_for_db, CAP_TRANSACTIONAL_DDL};
 use crate::sql_risk::{classify_sql_risk_for_database, SqlRisk};
 use dbx_types::models::observability::{cap_observation_text, KIND_QUERY_FINISHED, KIND_QUERY_STARTED};
@@ -1505,9 +1507,9 @@ pub fn statement_scope(sql: &str, db_type: Option<DatabaseType>) -> StatementSco
     if db_type == Some(DatabaseType::SqlServer) {
         // GO batches may contain transaction control followed by DML or DDL.
         // The risk classifier ranks transaction control above both.
-        let statements = split_sql_batches(sql)
+        let statements = split_sql_batch_runs(sql)
             .into_iter()
-            .flat_map(|batch| crate::sql::split_sql_statements_for_database(&batch, DatabaseType::SqlServer));
+            .flat_map(|(batch, _)| crate::sql::split_sql_statements_for_database(&batch, DatabaseType::SqlServer));
         return highest_statement_scope(statements, db_type);
     }
     single_statement_scope(sql, db_type)
@@ -2706,15 +2708,22 @@ async fn do_execute_typed(
             result
         }
         PoolKind::SqlServer(client) => {
-            let client = client.clone();
+            let shared_client = client.clone();
             let max_rows = options.max_rows;
             let execution_mode = options.execution_mode;
             let sql = sql_for_execution_context_with_identifier_quote(pool_db_type, sql, schema, Some("["));
             let (mut client, lock_wait_ms) =
-                match lock_shared_client_with_wait(&client, cancel_token.clone(), None).await {
+                match lock_shared_client_with_wait(&shared_client, cancel_token.clone(), None).await {
                     Ok(value) => value,
                     Err(err) => return Err(err.into()),
                 };
+            // A tab's session leaves the pool when a script could not return it to its own database.
+            if options.client_session_id.is_some() && !sqlserver_pool_is_current(state, pool_key, &shared_client).await
+            {
+                return Err("SQL Server connection was reset while waiting for the query lock; please retry."
+                    .to_string()
+                    .into());
+            }
             // A display-bound execution must not pay for the rows the caller
             // discards: the driver stops the TDS stream at `max_rows` and marks
             // the connection as abandoned, which then gets dropped instead of
@@ -3848,6 +3857,36 @@ async fn execute_sql_statement_with_options_typed_inner(
     }
 
     let mysql_dialect = connection_mysql_query_dialect(state, connection_id).await;
+    if sqlserver_statement_needs_private_session(state, &pool_key, sql, &options).await {
+        let mut retried = false;
+        loop {
+            let session = SqlServerPrivateSession::open(state, connection_id, pool_database)
+                .await
+                .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
+            let result = do_execute_typed(
+                state,
+                &session.pool_key,
+                mysql_dialect,
+                Some(database),
+                sql,
+                schema,
+                cancel_token.clone(),
+                options.clone(),
+                transaction_outcome,
+            )
+            .await;
+            session.close(state).await;
+            let reconnect = result.as_ref().err().is_some_and(|error| {
+                let replayed = sql_after_leading_use(sql);
+                matches!(query_execution_error_action(db_type, replayed, error), PoolErrorAction::ReconnectAndRetry)
+            });
+            if reconnect && !retried && !is_canceled(&cancel_token) {
+                retried = true;
+                continue;
+            }
+            return result.map_err(|error| error.with_omitted_sql_context(sql));
+        }
+    }
     let result = do_execute_typed(
         state,
         &pool_key,
@@ -4988,7 +5027,20 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     }
 
     if is_sqlserver {
-        return execute_multi_sqlserver(state, &pool_key, sql, schema, cancel_token, options).await.map_err(Into::into);
+        if !sqlserver_script_needs_private_session(sql, &options) {
+            return execute_multi_sqlserver(state, &pool_key, sql, schema, cancel_token, options)
+                .await
+                .map_err(Into::into);
+        }
+        let session = SqlServerPrivateSession::open(state, connection_id, pool_database)
+            .await
+            .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
+        if let Some(execution_id) = options.execution_id.as_deref() {
+            state.running_queries.set_pool_key(execution_id, session.pool_key.clone());
+        }
+        let result = execute_multi_sqlserver(state, &session.pool_key, sql, schema, cancel_token, options).await;
+        session.close(state).await;
+        return result.map_err(Into::into);
     }
 
     let is_http_sqlite = {
@@ -6370,6 +6422,81 @@ fn sqlserver_batch_results(results: Vec<db::sqlserver::SqlServerBatchResult>) ->
     results.into_iter().map(ExecuteMultiResult::from).collect()
 }
 
+/// Whether a script would leave `USE` or `SET` changes on a session that other callers share.
+///
+/// A session with an owner, such as a query tab, keeps its options on purpose.
+fn sqlserver_script_needs_private_session(sql: &str, options: &QueryExecutionOptions) -> bool {
+    options.client_session_id.is_none()
+        && options.execution_mode != QueryExecutionMode::Simple
+        && split_sql_batch_runs(sql).iter().any(|(batch, _)| {
+            db::sqlserver::batch_sets_session_options(batch)
+                || db::sqlserver::batch_toggles_plan_capture(batch)
+                || db::sqlserver::batch_switches_database(batch)
+        })
+}
+
+/// Like `sqlserver_script_needs_private_session` for a statement that runs on its own.
+///
+/// Plan capture is left on the shared session here, see `batch_toggles_plan_capture`.
+async fn sqlserver_statement_needs_private_session(
+    state: &AppState,
+    pool_key: &str,
+    sql: &str,
+    options: &QueryExecutionOptions,
+) -> bool {
+    options.client_session_id.is_none()
+        && options.execution_mode != QueryExecutionMode::Simple
+        && matches!(state.pool_handle(pool_key).await, Some(PoolKind::SqlServer(_)))
+        && (db::sqlserver::batch_sets_session_options(sql) || db::sqlserver::batch_switches_database(sql))
+}
+
+/// Like `sqlserver_statement_needs_private_session` for statements that run together on a shared pool.
+async fn sqlserver_statements_need_private_session(state: &AppState, pool_key: &str, statements: &[String]) -> bool {
+    statements
+        .iter()
+        .any(|sql| db::sqlserver::batch_sets_session_options(sql) || db::sqlserver::batch_switches_database(sql))
+        && matches!(state.pool_handle(pool_key).await, Some(PoolKind::SqlServer(_)))
+}
+
+/// The part of a statement that decides whether it may run again on a new private session.
+///
+/// The write classifier counts `USE` as a write, but it only changes the session, which is new as well.
+fn sql_after_leading_use(sql: &str) -> &str {
+    let Some(statement) = db::sqlserver::leading_use_statement(sql) else {
+        return sql;
+    };
+    // A comment in front can hold the same name. Then more text is left, which is the safe side.
+    let target = &statement["USE ".len()..];
+    sql.find(target).map_or(sql, |start| &sql[start + target.len()..])
+}
+
+/// A connection that serves one script and is closed after it, however the script ends.
+///
+/// Requests that already wait for the shared connection hold on to it even after it left the pool,
+/// so changing it and cleaning up later would still hand them the script's database or options.
+struct SqlServerPrivateSession {
+    pool_key: String,
+    /// Closes the connection when the caller drops the request before the script ends.
+    cleanup: Option<crate::connection::ClientSessionPoolCleanupGuard>,
+}
+
+impl SqlServerPrivateSession {
+    async fn open(state: &AppState, connection_id: &str, database: Option<&str>) -> Result<Self, String> {
+        let session_id = format!("sqlserver-script-{}", uuid::Uuid::new_v4().simple());
+        let cleanup = state.workload_session_pool_cleanup_guard(connection_id, database, &session_id).await;
+        let pool_key = state.get_or_create_pool_for_session(connection_id, database, Some(&session_id)).await?;
+        Ok(Self { pool_key, cleanup })
+    }
+
+    async fn close(mut self, state: &AppState) {
+        state.remove_pool_by_key(&self.pool_key).await;
+        if let Some(cleanup) = self.cleanup.as_mut() {
+            cleanup.disarm();
+        }
+    }
+}
+
+/// Runs a script on one session, which stays locked from the first batch until it is cleaned up.
 async fn execute_multi_sqlserver(
     state: &AppState,
     pool_key: &str,
@@ -6378,7 +6505,9 @@ async fn execute_multi_sqlserver(
     cancel_token: Option<CancellationToken>,
     options: QueryExecutionOptions,
 ) -> Result<Vec<ExecuteMultiResult>, String> {
-    let batches = split_sql_batches(sql);
+    // `GO n` repeats a batch without copying its text.
+    let (batches, run_counts): (Vec<String>, Vec<usize>) = split_sql_batch_runs(sql).into_iter().unzip();
+    let single_run = run_counts.iter().sum::<usize>() == 1;
 
     // Read-only check for SQL Server batch path
     check_read_only_for_connection_multi(state, pool_key, &batches).await?;
@@ -6393,61 +6522,66 @@ async fn execute_multi_sqlserver(
         )
     };
     let execution_mode = options.execution_mode;
+    // Set once a `USE` has moved a session with an owner, which gets back the database its pool is keyed by.
+    let mut original_database: Option<String> = None;
+    let has_owner = options.client_session_id.is_some();
+    let mut discard_session = false;
 
-    for batch in &batches {
+    let pool_handle = state.pool_handle(pool_key).await;
+    let client = match pool_handle.as_ref().ok_or("Connection not found")? {
+        PoolKind::SqlServer(client) => client.clone(),
+        _ => return Err("Expected SQL Server connection".to_string()),
+    };
+    let execution_error = |error: String| {
+        ExecuteMultiResult::execution_error_with_backend(
+            error_query_result(error.clone()),
+            None,
+            crate::backend_error::BackendError::from_legacy_backend(&error),
+        )
+    };
+    if is_canceled(&cancel_token) {
+        return Ok(vec![execution_error(canceled_error())]);
+    }
+    let lock_timeout = batches.first().and_then(|batch| {
+        statement_server_budget(statement_read_secs, statement_write_secs, Some(DatabaseType::SqlServer), batch)
+    });
+    let (mut client_guard, mut lock_wait_ms) =
+        match lock_shared_client_with_wait(&client, cancel_token.clone(), lock_timeout).await {
+            Ok(value) => value,
+            Err(error) => return Ok(vec![execution_error(error)]),
+        };
+    if !sqlserver_pool_is_current(state, pool_key, &client).await {
+        let error = "SQL Server connection was reset while waiting for the query lock; please retry.".to_string();
+        return Ok(vec![execution_error(error)]);
+    }
+
+    for batch in batches.iter().zip(run_counts).flat_map(|(batch, count)| std::iter::repeat_n(batch, count)) {
         if is_canceled(&cancel_token) {
-            let error = canceled_error();
-            all_results.push(ExecuteMultiResult::execution_error_with_backend(
-                error_query_result(error.clone()),
-                None,
-                crate::backend_error::BackendError::from_legacy_backend(&error),
-            ));
+            all_results.push(execution_error(canceled_error()));
             break;
         }
-
-        let pool_handle = state.pool_handle(pool_key).await;
-        let pool = pool_handle.as_ref().ok_or("Connection not found")?;
-        let client = match pool {
-            PoolKind::SqlServer(c) => c.clone(),
-            _ => return Err("Expected SQL Server connection".to_string()),
-        };
 
         let batch_timeout =
             statement_server_budget(statement_read_secs, statement_write_secs, Some(DatabaseType::SqlServer), batch);
-        let (mut client_guard, lock_wait_ms) =
-            match lock_shared_client_with_wait(&client, cancel_token.clone(), batch_timeout).await {
-                Ok(value) => value,
-                Err(err) => {
-                    all_results.push(ExecuteMultiResult::execution_error_with_backend(
-                        error_query_result(err.clone()),
-                        None,
-                        crate::backend_error::BackendError::from_legacy_backend(&err),
-                    ));
-                    break;
-                }
-            };
-
-        if !sqlserver_pool_is_current(state, pool_key, &client).await {
-            let error = "SQL Server connection was reset while waiting for the query lock; please retry.".to_string();
-            all_results.push(ExecuteMultiResult::execution_error_with_backend(
-                error_query_result(error.clone()),
-                None,
-                crate::backend_error::BackendError::from_legacy_backend(&error),
-            ));
-            break;
-        }
-
         let execution_sql =
             sql_for_execution_context_with_identifier_quote(Some(DatabaseType::SqlServer), batch, schema, Some("["));
         // Only a single-statement batch can abandon its stream early: a real
         // multi-statement script must keep draining so the later statements
         // still produce their own results. Session-pinned tabs keep draining
         // because the pooled connection carries their temporary objects.
-        let stop_at_row_limit = batches.len() == 1
-            && max_rows.is_some()
-            && options.client_session_id.is_none()
-            && !options.use_transaction.unwrap_or(false);
+        let stop_at_row_limit =
+            single_run && max_rows.is_some() && !has_owner && !options.use_transaction.unwrap_or(false);
         let execution = async {
+            if execution_mode != QueryExecutionMode::Simple {
+                if has_owner && original_database.is_none() && db::sqlserver::batch_switches_database(batch) {
+                    original_database = db::sqlserver::current_database(&mut client_guard).await?;
+                }
+                if let Some(use_statement) = db::sqlserver::leading_use_statement(batch) {
+                    // The batch repeats this `USE`, so it reports the message or the error itself.
+                    let _ = db::sqlserver::execute_simple_batch_with_max_rows(&mut client_guard, &use_statement, None)
+                        .await;
+                }
+            }
             if execution_mode == QueryExecutionMode::Simple {
                 db::sqlserver::execute_simple_batch_with_max_rows_metadata(&mut client_guard, &execution_sql, max_rows)
                     .await
@@ -6463,12 +6597,10 @@ async fn execute_multi_sqlserver(
             }
         };
         let result = wait_for_result_opt(cancel_token.clone(), batch_timeout, execution).await;
-        let abandoned = client_guard.take_abandoned_after_row_limit();
-        drop(client_guard);
-        if abandoned {
-            state.remove_pool_by_key(pool_key).await;
-        }
+        discard_session |= client_guard.take_abandoned_after_row_limit();
 
+        // Only the first batch waited for the session.
+        let lock_wait_ms = std::mem::take(&mut lock_wait_ms);
         match result {
             Ok(results) => all_results.extend(sqlserver_batch_results(results).into_iter().map(|mut item| {
                 item.result.execution_time_ms += lock_wait_ms;
@@ -6476,14 +6608,8 @@ async fn execute_multi_sqlserver(
             })),
             Err(e) => {
                 let action = pool_error_action(Some(DatabaseType::SqlServer), &e);
-                all_results.push(ExecuteMultiResult::execution_error_with_backend(
-                    error_query_result(e.clone()),
-                    None,
-                    crate::backend_error::BackendError::from_legacy_backend(&e),
-                ));
-                if matches!(action, PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry) {
-                    state.remove_pool_by_key(pool_key).await;
-                }
+                all_results.push(execution_error(e));
+                discard_session |= matches!(action, PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry);
                 if !should_continue_batch_after_error(options.continue_on_error, action) {
                     break;
                 }
@@ -6491,11 +6617,27 @@ async fn execute_multi_sqlserver(
         }
     }
 
+    // The next caller gets the lock only after this, so it cannot see the script's database.
+    if let Some(database) = original_database.filter(|_| !discard_session) {
+        discard_session = !restore_sqlserver_database(&mut client_guard, &database).await;
+    }
+    if discard_session {
+        state.remove_pool_by_key(pool_key).await;
+    }
+    drop(client_guard);
+
     if all_results.is_empty() {
         all_results.push(empty_query_result(0).into());
     }
 
     Ok(all_results)
+}
+
+/// Returns a session to its own database after a script switched it with `USE`.
+/// A session that cannot be returned must be dropped instead of serving the wrong database.
+async fn restore_sqlserver_database(client: &mut db::sqlserver::SqlServerClient, database: &str) -> bool {
+    let restore = db::sqlserver::change_database(client, database);
+    matches!(tokio::time::timeout(Duration::from_secs(5), restore).await, Ok(Ok(())))
 }
 
 async fn execute_multi_agent(
@@ -6670,13 +6812,56 @@ async fn execute_statements_inner(
             .await
             .map_err(|e| query_error_with_omitted_sql_context(&e, sql_ctx))?
     };
+    if !sqlserver_statements_need_private_session(state, &pool_key, statements).await {
+        return execute_statements_on_pool(
+            state,
+            &pool_key,
+            connection_id,
+            database,
+            statements,
+            schema,
+            timeout_secs,
+            false,
+        )
+        .await;
+    }
+    let session = SqlServerPrivateSession::open(state, connection_id, query_pool_database(database, None))
+        .await
+        .map_err(|e| query_error_with_omitted_sql_context(&e, sql_ctx))?;
+    let result = execute_statements_on_pool(
+        state,
+        &session.pool_key,
+        connection_id,
+        database,
+        statements,
+        schema,
+        timeout_secs,
+        true,
+    )
+    .await;
+    session.close(state).await;
+    result
+}
 
+/// Runs statements one by one. The caller closes a private session, so a lost one is not replaced here.
+#[allow(clippy::too_many_arguments)]
+async fn execute_statements_on_pool(
+    state: &AppState,
+    pool_key: &str,
+    connection_id: &str,
+    database: &str,
+    statements: &[String],
+    schema: Option<&str>,
+    timeout_secs: Option<u64>,
+    private_session: bool,
+) -> Result<db::QueryResult, String> {
+    let sql_ctx = statements.first().map(|s| s.as_str()).unwrap_or("");
     let mut total_affected: u64 = 0;
     let start = std::time::Instant::now();
     let mysql_dialect = connection_mysql_query_dialect(state, connection_id).await;
 
     let agent_client = {
-        let pool_handle = state.pool_handle(&pool_key).await;
+        let pool_handle = state.pool_handle(pool_key).await;
         match pool_handle.as_ref() {
             Some(PoolKind::Agent(client)) => Some(client.clone()),
             _ => None,
@@ -6684,8 +6869,8 @@ async fn execute_statements_inner(
     };
     if let Some(client) = agent_client {
         let source_client = client.clone();
-        check_read_only_for_connection_multi(state, &pool_key, statements).await?;
-        let db_type = connection_database_type_for_pool_key(state, &pool_key).await;
+        check_read_only_for_connection_multi(state, pool_key, statements).await?;
+        let db_type = connection_database_type_for_pool_key(state, pool_key).await;
         let execution_schema = schema_for_execution_context(db_type, schema);
         let rewritten_statements;
         let statements = if qualifies_unqualified_agent_relations(db_type) {
@@ -6720,7 +6905,7 @@ async fn execute_statements_inner(
                 } else {
                     discard_agent_pool_after_typed_error(
                         state,
-                        &pool_key,
+                        pool_key,
                         &source_client,
                         &err,
                         RecoveryScope::UserOperation,
@@ -6735,7 +6920,7 @@ async fn execute_statements_inner(
     for (i, sql) in statements.iter().enumerate() {
         match do_execute(
             state,
-            &pool_key,
+            pool_key,
             mysql_dialect,
             Some(database),
             sql,
@@ -6751,6 +6936,7 @@ async fn execute_statements_inner(
             Err(e) => {
                 let db_type = connection_database_type(state, connection_id).await;
                 match pool_error_action(db_type, &e) {
+                    _ if private_session => {}
                     PoolErrorAction::ReconnectAndRetry => {
                         let db_opt = if database.is_empty() { None } else { Some(database) };
                         let _ = state.reconnect_pool(connection_id, db_opt).await;
@@ -6758,7 +6944,7 @@ async fn execute_statements_inner(
                     PoolErrorAction::Discard
                         if !db_type.is_some_and(|db_type| database_capabilities::is_agent_type(&db_type)) =>
                     {
-                        let _ = state.remove_pool_by_key(&pool_key).await;
+                        let _ = state.remove_pool_by_key(pool_key).await;
                     }
                     PoolErrorAction::Discard | PoolErrorAction::Keep => {}
                 }
@@ -7064,9 +7250,19 @@ pub async fn execute_schema_diff_deploy(
         { state.pool_handle(&pool_key).await.as_ref().is_some_and(pool_kind_has_transactional_path) };
     let atomicity = classify_schema_diff_atomicity(db_type, &parsed, has_transactional_path);
 
-    match execute_statements_in_transaction_on_pool(state, &pool_key, connection_id, database, &parsed, schema, None)
-        .await
-    {
+    let result = execute_statements_in_transaction_on_shared_pool(
+        state,
+        &pool_key,
+        connection_id,
+        database,
+        &parsed,
+        schema,
+        None,
+        None,
+    )
+    .await
+    .map_err(QueryExecutionError::into_legacy_string);
+    match result {
         Ok(result) => SchemaDiffDeployResult {
             transaction_id: tx_id,
             status: crate::two_phase_commit::TransactionStatus::Committed.as_str().to_string(),
@@ -7149,7 +7345,7 @@ pub async fn execute_statements_in_transaction_typed(
         .await
         .map_err(|e| query_error_with_omitted_sql_context(&e, sql_ctx))?;
 
-    execute_statements_in_transaction_on_pool_typed(
+    execute_statements_in_transaction_on_shared_pool(
         state,
         &pool_key,
         connection_id,
@@ -7160,6 +7356,45 @@ pub async fn execute_statements_in_transaction_typed(
         timeout_secs,
     )
     .await
+}
+
+/// Runs a transaction for a caller without a session of its own.
+/// Statements that would change the shared SQL Server session run on a private one.
+#[allow(clippy::too_many_arguments)]
+async fn execute_statements_in_transaction_on_shared_pool(
+    state: &AppState,
+    pool_key: &str,
+    connection_id: &str,
+    database: &str,
+    statements: &[String],
+    schema: Option<&str>,
+    catalog: Option<&str>,
+    timeout_secs: Option<u64>,
+) -> Result<db::QueryResult, QueryExecutionError> {
+    let session = if sqlserver_statements_need_private_session(state, pool_key, statements).await {
+        let sql_ctx = statements.first().map(|s| s.as_str()).unwrap_or("");
+        let session = SqlServerPrivateSession::open(state, connection_id, query_pool_database(database, catalog))
+            .await
+            .map_err(|e| query_error_with_omitted_sql_context(&e, sql_ctx))?;
+        Some(session)
+    } else {
+        None
+    };
+    let result = execute_statements_in_transaction_on_pool_typed(
+        state,
+        session.as_ref().map_or(pool_key, |session| session.pool_key.as_str()),
+        connection_id,
+        database,
+        statements,
+        schema,
+        catalog,
+        timeout_secs,
+    )
+    .await;
+    if let Some(session) = session {
+        session.close(state).await;
+    }
+    result
 }
 
 /// Execute multiple SQL statements transactionally on an already-resolved pool.

@@ -76,7 +76,7 @@ import QueryEditorContextMenu, { type QueryEditorContextMenuState, type QueryEdi
 
 import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 
-import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
+import { executeModeForDatabase, isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
 import { resolveContextMenuExportSql, splitContextMenuExportStatements } from "@/lib/sql/contextMenuExportSql";
 import { splitSqlStatementRanges, supportsExecutionTargetPicker, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
@@ -2866,7 +2866,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
           return [transaction, { effects: codeMirrorRuntime.sqlLanguageComp.reconfigure(codeMirrorRuntime.buildSqlLanguageExtension()) }];
         }),
         EditorState.transactionFilter.of((transaction) => {
-          if (props.hideExecutionControls || settingsStore.editorSettings.executeMode !== "current" || queryEditorSelectionLanguage() !== "sql" || !supportsExecutionTargetPicker(props.databaseType)) return transaction;
+          if (props.hideExecutionControls || executeModeForDatabase(settingsStore.editorSettings, props.databaseType) !== "current" || queryEditorSelectionLanguage() !== "sql" || !supportsExecutionTargetPicker(props.databaseType)) return transaction;
           return keepQueryEditorPasteCaretOnLastContentLine(transaction);
         }),
         searchMatchSelection,

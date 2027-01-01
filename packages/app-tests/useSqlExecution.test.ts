@@ -93,3 +93,35 @@ test("TDengine runs a query without a selected database, like MySQL", () => {
   assert.equal(blocked("mysql"), false);
   assert.equal(blocked("clickhouse"), true);
 });
+
+test("SQL Server scripts confirm dangerous batches that have no semicolons", () => {
+  for (const statement of [
+    "DROP TABLE dbo.t",
+    "DELETE FROM dbo.t",
+    "IF OBJECT_ID(N'dbo.t') IS NOT NULL\n  DROP TABLE dbo.t",
+    "SET NOCOUNT ON DELETE FROM dbo.t",
+    "WITH c AS (SELECT 1 AS id) DELETE FROM c",
+    "INSERT INTO dbo.log (id) VALUES (1)\nDELETE FROM dbo.t",
+    "SELECT 1\nTRUNCATE TABLE dbo.t",
+    "GRANT SELECT ON dbo.t TO reader\nDROP TABLE dbo.t",
+    "GRANT SELECT ON dbo.t TO reader WITH GRANT OPTION\nDROP TABLE dbo.t",
+    "EXEC dbo.p\nUPDATE dbo.t SET id = 1",
+  ]) {
+    assert.equal(isDangerousSql(`CREATE TABLE dbo.n (id INT)\nGO\n${statement}\nGO\n`, "sqlserver"), true, statement);
+  }
+});
+
+test("SQL Server scripts that only create objects need no confirmation", () => {
+  const sql = "SET ANSI_NULLS ON\nGO\nIF OBJECT_ID(N'drop table') IS NULL\n  CREATE TABLE dbo.[delete] (id INT) -- drop\nGO\nCREATE TABLE dbo.c (id INT REFERENCES dbo.p(id) ON DELETE CASCADE)\nGO\nGRANT DELETE ON dbo.c TO reader\nGO\n";
+  assert.equal(isDangerousSql(sql, "sqlserver"), false);
+  for (const statement of [
+    "IF OBJECT_ID(N'dbo.c') IS NULL\n  CREATE TABLE dbo.c (id INT)",
+    "IF 1 = 1 CREATE TABLE dbo.c (id INT, CONSTRAINT fk FOREIGN KEY (id) REFERENCES dbo.p (id) ON DELETE CASCADE ON UPDATE NO ACTION)",
+    "GRANT SELECT, UPDATE, DELETE ON dbo.c TO reader",
+    "DECLARE c CURSOR FOR SELECT id FROM dbo.c FOR UPDATE OF id",
+    "SELECT a.id FROM dbo.a INNER MERGE JOIN dbo.b ON a.id = b.id",
+    "CREATE OR ALTER PROCEDURE dbo.p AS DELETE FROM dbo.t",
+  ]) {
+    assert.equal(isDangerousSql(statement, "sqlserver"), false, statement);
+  }
+});

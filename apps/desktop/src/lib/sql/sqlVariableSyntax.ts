@@ -1,12 +1,13 @@
 // Per-database-type configuration for SQL variable/placeholder substitution.
 //
 // DBX runs two client-side substitution systems before sending SQL to a backend:
-// the placeholder parameter dialog (`sqlParameters.ts`, seven syntaxes) and the
+// the placeholder parameter dialog (`sqlParameters.ts`, eight syntaxes) and the
 // `@set name = value;` expansion (`sqlVariables.ts`). This module lets users opt
 // out of individual syntaxes per database type. SQL syntaxes default to `true`,
 // except Neo4j's `:label` patterns, which are not named parameters, and Oracle
 // substitution variables (`&name`, `&&name`), which default to enabled only for
-// Oracle and Oracle-compatible dialects/modes.
+// Oracle and Oracle-compatible dialects/modes, and SSMS template placeholders
+// (`<name, type, default>`), which default to enabled only for SQL Server.
 //
 // Storage is sparse: only syntaxes that deviate from the database-specific defaults
 // are persisted, keyed by database type. Unset values use the database-specific defaults.
@@ -23,6 +24,7 @@ export interface SqlVariableSyntaxToggles {
   mybatis: boolean; // #{name}
   sqlserver: boolean; // @name
   substitution: boolean; // &name, &&name
+  template: boolean; // <name, type, default>
   dollar: boolean; // $name
   atSet: boolean; // @set name = value;  (expandSqlVariables)
 }
@@ -35,12 +37,13 @@ export const DEFAULT_SQL_VARIABLE_SYNTAX_TOGGLES: SqlVariableSyntaxToggles = {
   mybatis: true,
   sqlserver: true,
   substitution: false,
+  template: false,
   dollar: false,
   atSet: true,
 };
 
 // Fixed order for iterating the toggles in the settings UI.
-export const SQL_VARIABLE_SYNTAX_KEYS = ["positional", "named", "shell", "bracketedShell", "mybatis", "sqlserver", "substitution", "dollar", "atSet"] as const satisfies readonly (keyof SqlVariableSyntaxToggles)[];
+export const SQL_VARIABLE_SYNTAX_KEYS = ["positional", "named", "shell", "bracketedShell", "mybatis", "sqlserver", "substitution", "template", "dollar", "atSet"] as const satisfies readonly (keyof SqlVariableSyntaxToggles)[];
 
 // Display tokens (code symbols, not translated) shown next to each toggle.
 export const SQL_VARIABLE_SYNTAX_TOKENS: Record<keyof SqlVariableSyntaxToggles, string> = {
@@ -51,12 +54,13 @@ export const SQL_VARIABLE_SYNTAX_TOKENS: Record<keyof SqlVariableSyntaxToggles, 
   mybatis: "#{name}",
   sqlserver: "@name",
   substitution: "&name",
+  template: "<name, type, default>",
   dollar: "$name",
   atSet: "@set …;",
 };
 
-// The first seven toggles map one-to-one onto placeholder parameter syntaxes.
-const PARAMETER_SYNTAX_KEYS = ["positional", "named", "shell", "bracketed-shell", "mybatis", "sqlserver", "substitution"] as const satisfies readonly SqlParameterSyntax[];
+// The first eight toggles map one-to-one onto placeholder parameter syntaxes.
+const PARAMETER_SYNTAX_KEYS = ["positional", "named", "shell", "bracketed-shell", "mybatis", "sqlserver", "substitution", "template"] as const satisfies readonly SqlParameterSyntax[];
 
 export type SqlVariableSyntaxOverrides = Partial<Record<DatabaseType, Partial<SqlVariableSyntaxToggles>>>;
 
@@ -99,6 +103,7 @@ export function defaultSqlVariableSyntaxToggles(dbType?: DatabaseType, compatibi
     mybatis: true,
     sqlserver: true,
     substitution: isOracleSubstitutionDatabase(dbType, compatibilityMode),
+    template: dbType === "sqlserver",
     dollar: dbType === "duckdb",
     atSet: true,
   };
@@ -120,6 +125,7 @@ export function resolveSqlVariableSyntaxToggles(overrides: SqlVariableSyntaxOver
       mybatis: false,
       sqlserver: false,
       substitution: false,
+      template: false,
       dollar: false,
       atSet: false,
     };
@@ -134,6 +140,7 @@ export function resolveSqlVariableSyntaxToggles(overrides: SqlVariableSyntaxOver
     mybatis: partial?.mybatis ?? defaults.mybatis,
     sqlserver: partial?.sqlserver ?? defaults.sqlserver,
     substitution: partial?.substitution ?? defaults.substitution,
+    template: partial?.template ?? defaults.template,
     dollar: partial?.dollar ?? defaults.dollar,
     atSet: partial?.atSet ?? defaults.atSet,
   };

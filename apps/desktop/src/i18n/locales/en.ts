@@ -4839,6 +4839,10 @@ export default {
     loading: "Starting DBX…",
     loadFailed: "Unable to load DBX. Please try again.",
   },
+  sqlServerCreate: {
+    script: "Script",
+    secretsOmitted: "Passwords are not included in the script",
+  },
   common: {
     quickLocateByName: "Locate by name",
     quickLocatePlaceholder: "Locate in the current list",

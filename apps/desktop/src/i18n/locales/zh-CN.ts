@@ -4761,6 +4761,10 @@ export default withEnglishFallback({
     loading: "正在启动 DBX…",
     loadFailed: "无法加载 DBX，请重试。",
   },
+  sqlServerCreate: {
+    script: "脚本",
+    secretsOmitted: "脚本中不包含密码",
+  },
   common: {
     quickLocateByName: "按名称定位",
     quickLocatePlaceholder: "定位当前列表",

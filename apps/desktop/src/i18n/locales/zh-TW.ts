@@ -4367,6 +4367,10 @@ export default withEnglishFallback({
     legacy: "後端回傳了錯誤。",
     unknown: "發生未預期的後端錯誤。",
   },
+  sqlServerCreate: {
+    script: "指令碼",
+    secretsOmitted: "指令碼中不包含密碼",
+  },
   common: {
     quickLocateByName: "按名稱定位",
     quickLocatePlaceholder: "定位目前清單",

@@ -107,6 +107,22 @@ describe("mergeMultiSourceResults", () => {
     expect(merged.rows).toEqual([["ok", 7]]);
   });
 
+  it("counts padded and source cells against the final column union and skips unused totals", () => {
+    const inputs = [
+      { key: "a", label: "a", result: result(["id"], [[1], [2], [3]]) },
+      { key: "b", label: "b", result: result(["x", "y", "z"], [[4, 5, 6]]) },
+    ];
+    const preview = mergeMultiSourceResults(inputs, { sourceColumnLabel: "source", maxCells: 11, summarize: false });
+    expect(preview.rows).toEqual([
+      ["a", 1, null, null, null],
+      ["a", 2, null, null, null],
+    ]);
+    expect(preview.truncated).toBe(true);
+    expect(preview.summaries).toEqual([]);
+    expect(mergeMultiSourceResults(inputs, { sourceColumnLabel: "source", maxCells: 4 }).rows).toEqual([]);
+    expect(mergeMultiSourceResults(inputs, { sourceColumnLabel: "source", maxCells: 20 }).truncated).toBe(false);
+  });
+
   it("caps merged rows and reports truncation", () => {
     const rows = Array.from({ length: 5 }, (_, index) => [index]);
     const merged = mergeMultiSourceResults(

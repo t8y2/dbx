@@ -2293,6 +2293,8 @@ export default withEnglishFallback({
     compareQueryCounts: "Eşleşen {matched} · Yalnız burada {leftOnly} · Yalnız diğerinde {rightOnly}",
     compareQueryLimit: "Sonuçlar büyük veya eksik. Sorguyu daraltıp hassasiyeti kontrol edin.",
     compareResultsTitle: "Sonuç Kümesi Karşılaştırması",
+    compareResultsCellLimit: "Önizleme {count} hücreyle sınırlı. {rows} satır gösteriliyor.",
+    compareResultsUnknownSource: "Kaynağı bilinmeyen alanlar gizlendi.",
     compareResultsLoadedOnly: "Yalnızca yüklenen satırlar gösterilir.",
     batchIncompleteResult: "Tam yüklenmedi",
   },

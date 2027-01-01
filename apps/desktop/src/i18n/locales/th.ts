@@ -3111,6 +3111,8 @@ export default withEnglishFallback({
     compareQueryCounts: "ตรงกัน {matched} · เฉพาะแท็บนี้ {leftOnly} · เฉพาะอีกแท็บ {rightOnly}",
     compareQueryLimit: "ผลลัพธ์ใหญ่เกินไปหรือไม่ครบ โปรดจำกัดคิวรีและตรวจสอบความแม่นยำ",
     compareResultsTitle: "เปรียบเทียบชุดผลลัพธ์",
+    compareResultsCellLimit: "จำกัดตัวอย่างไว้ที่ {count} เซลล์ แสดง {rows} แถว",
+    compareResultsUnknownSource: "ซ่อนฟิลด์ที่ไม่ทราบแหล่งที่มา",
     compareResultsLoadedOnly: "แสดงเฉพาะแถวที่โหลดแล้ว",
   },
   databaseBrowser: {

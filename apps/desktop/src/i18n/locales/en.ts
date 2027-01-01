@@ -3179,6 +3179,8 @@ export default {
     compareQueryCounts: "Matched {matched} · This tab only {leftOnly} · Other tab only {rightOnly}",
     compareQueryLimit: "Results too large or incomplete. Narrow the query and check numeric precision.",
     compareResultsTitle: "Compare results",
+    compareResultsCellLimit: "Merged preview truncated at {count} cells. Showing {rows} rows.",
+    compareResultsUnknownSource: "Fields with unknown sources are hidden.",
     compareResultsLoadedOnly: "Only rows already loaded are shown.",
     batchResultActions: "Batch actions",
     batchSelectedCount: "{count}/{total} selected",

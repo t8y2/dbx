@@ -3104,6 +3104,8 @@ export default withEnglishFallback({
     compareQueryCounts: "匹配 {matched} 行 · 仅当前页 {leftOnly} 行 · 仅对方 {rightOnly} 行",
     compareQueryLimit: "结果过大或值不完整。请缩小查询范围并检查数值精度。",
     compareResultsTitle: "结果集对比",
+    compareResultsCellLimit: "合并预览已截断，最多 {count} 个单元格，显示 {rows} 行",
+    compareResultsUnknownSource: "已隐藏无法确认来源的字段",
     compareResultsLoadedOnly: "仅显示已加载的行。",
     batchResultActions: "批量操作",
     batchSelectedCount: "已选择 {count}/{total}",

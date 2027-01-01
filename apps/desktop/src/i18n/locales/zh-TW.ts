@@ -2857,6 +2857,8 @@ export default withEnglishFallback({
     compareQueryCounts: "相符 {matched} 列 · 僅目前頁 {leftOnly} 列 · 僅對方 {rightOnly} 列",
     compareQueryLimit: "結果過大或值不完整。請縮小查詢範圍並檢查數值精度。",
     compareResultsTitle: "結果集比較",
+    compareResultsCellLimit: "合併預覽已截斷，最多 {count} 個儲存格，顯示 {rows} 列",
+    compareResultsUnknownSource: "來源不明的欄位已隱藏",
     compareResultsLoadedOnly: "僅顯示已載入的資料列。",
     batchResultActions: "批次操作",
     batchSelectedCount: "已選取 {count}/{total}",

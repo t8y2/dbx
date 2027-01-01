@@ -2556,6 +2556,8 @@ export default withEnglishFallback({
     compareQueryCounts: "Cocok {matched} · Hanya di sini {leftOnly} · Hanya di sana {rightOnly}",
     compareQueryLimit: "Hasil terlalu besar atau tidak lengkap. Batasi kueri dan periksa presisi.",
     compareResultsTitle: "Perbandingan kumpulan hasil",
+    compareResultsCellLimit: "Pratinjau dibatasi hingga {count} sel. Menampilkan {rows} baris.",
+    compareResultsUnknownSource: "Kolom dengan sumber yang tidak diketahui disembunyikan.",
     compareResultsLoadedOnly: "Hanya menampilkan baris yang telah dimuat.",
     batchIncompleteResult: "Belum dimuat lengkap",
   },

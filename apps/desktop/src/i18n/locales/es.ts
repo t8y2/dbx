@@ -3051,6 +3051,8 @@ export default withEnglishFallback({
     compareQueryCounts: "Coinciden {matched} · Solo aquí {leftOnly} · Solo allí {rightOnly}",
     compareQueryLimit: "Resultados excesivos o incompletos. Reduce la consulta y revisa la precisión.",
     compareResultsTitle: "Comparación de conjuntos de resultados",
+    compareResultsCellLimit: "Vista limitada a {count} celdas. Se muestran {rows} filas.",
+    compareResultsUnknownSource: "Los campos de origen desconocido están ocultos.",
     compareResultsLoadedOnly: "Mostrar solo las filas cargadas.",
   },
   executionSummary: {

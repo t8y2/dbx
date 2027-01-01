@@ -2872,6 +2872,8 @@ export default withEnglishFallback({
     compareQueryCounts: "일치 {matched}행 · 현재 탭만 {leftOnly}행 · 다른 탭만 {rightOnly}행",
     compareQueryLimit: "결과가 너무 크거나 불완전합니다. 범위와 숫자 정밀도를 확인하세요.",
     compareResultsTitle: "결과 집합 비교",
+    compareResultsCellLimit: "미리보기가 {count}개 셀로 제한되어 {rows}개 행을 표시합니다.",
+    compareResultsUnknownSource: "출처를 확인할 수 없는 필드는 숨깁니다.",
     compareResultsLoadedOnly: "로드된 행만 표시합니다.",
   },
   databaseBrowser: {

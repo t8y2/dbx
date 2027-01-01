@@ -2961,6 +2961,8 @@ export default withEnglishFallback({
     compareQueryCounts: "Совпало {matched} · Только здесь {leftOnly} · Только там {rightOnly}",
     compareQueryLimit: "Результаты слишком велики или неполны. Сузьте запрос и проверьте точность.",
     compareResultsTitle: "Сравнение наборов результатов",
+    compareResultsCellLimit: "Предпросмотр ограничен до {count} ячеек. Отображается строк: {rows}.",
+    compareResultsUnknownSource: "Поля с неизвестным источником скрыты.",
     compareResultsLoadedOnly: "Отображаются только загруженные строки.",
   },
   databaseBrowser: {

@@ -3225,6 +3225,8 @@ export default withEnglishFallback({
     compareQueryCounts: "一致 {matched} 行 · このタブのみ {leftOnly} 行 · 他のタブのみ {rightOnly} 行",
     compareQueryLimit: "結果が大きすぎるか不完全です。範囲を絞り数値精度を確認してください。",
     compareResultsTitle: "結果セットの比較",
+    compareResultsCellLimit: "プレビューは {count} セルまでです。{rows} 行を表示しています。",
+    compareResultsUnknownSource: "出所が不明なフィールドは非表示です。",
     compareResultsLoadedOnly: "読み込み済みの行のみを表示します。",
   },
   executionSummary: {

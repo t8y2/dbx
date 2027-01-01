@@ -2296,6 +2296,8 @@ export default withEnglishFallback({
     compareQueryCounts: "Uyğun {matched} · Yalnız burada {leftOnly} · Yalnız digərində {rightOnly}",
     compareQueryLimit: "Nəticə böyük və ya natamamdır. Sorğunu daraldın və dəqiqliyi yoxlayın.",
     compareResultsTitle: "Nəticə dəsti müqayisəsi",
+    compareResultsCellLimit: "Önbaxış {count} xana ilə məhdudlaşıb. {rows} sətir göstərilir.",
+    compareResultsUnknownSource: "Mənbəyi məlum olmayan sahələr gizlədilib.",
     compareResultsLoadedOnly: "Yalnız yüklənmiş sətirlər göstərilir.",
     batchIncompleteResult: "Tam yüklənməyib",
   },

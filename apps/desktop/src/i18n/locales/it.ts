@@ -2951,6 +2951,8 @@ export default withEnglishFallback({
     compareQueryCounts: "Comuni {matched} · Solo qui {leftOnly} · Solo altra scheda {rightOnly}",
     compareQueryLimit: "Risultati troppo grandi o incompleti. Riduci la query e controlla la precisione.",
     compareResultsTitle: "Confronto set di risultati",
+    compareResultsCellLimit: "Anteprima limitata a {count} celle. Righe mostrate: {rows}.",
+    compareResultsUnknownSource: "I campi di origine sconosciuta sono nascosti.",
     compareResultsLoadedOnly: "Mostra solo le righe caricate.",
   },
   executionSummary: {

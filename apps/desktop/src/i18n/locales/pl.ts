@@ -2591,6 +2591,8 @@ export default withEnglishFallback({
     compareQueryCounts: "Wspólne {matched} · Tylko tutaj {leftOnly} · Tylko tam {rightOnly}",
     compareQueryLimit: "Wyniki za duże lub niepełne. Zawęź zapytanie i sprawdź precyzję.",
     compareResultsTitle: "Porównanie zestawów wyników",
+    compareResultsCellLimit: "Podgląd ograniczono do {count} komórek. Wyświetlono {rows} wierszy.",
+    compareResultsUnknownSource: "Ukryto pola o nieznanym źródle.",
     compareResultsLoadedOnly: "Wyświetlaj tylko załadowane wiersze.",
   },
   databaseBrowser: {

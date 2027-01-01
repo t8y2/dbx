@@ -24,12 +24,15 @@ export interface MultiSourceResultInput {
   /** Human label written into the injected source column for every row. */
   label: string;
   result: QueryResult | undefined;
+  transformCell?: (value: MultiSourceCellValue, sourceIndex: number) => MultiSourceCellValue;
 }
 
 export interface MultiSourceMergeOptions {
   /** Header of the injected first column; localized by the caller. */
   sourceColumnLabel: string;
   maxRows?: number;
+  maxCells?: number;
+  summarize?: boolean;
 }
 
 export interface MultiSourceColumnSummary {
@@ -174,18 +177,21 @@ export function mergeMultiSourceResults(inputs: readonly MultiSourceResultInput[
     plans.push({ input, result, targetIndexes });
   }
 
+  // 所有行都会补齐到列并集的宽度，包含第一列来源。先定宽，再分配允许显示的完整行。
+  const rowLimit = options.maxCells === undefined ? maxRows : Math.min(maxRows, Math.floor(options.maxCells / columns.length));
   const rows: MultiSourceCellValue[][] = [];
   let truncated = false;
   for (const plan of plans) {
     for (const sourceRow of plan.result.rows) {
-      if (rows.length >= maxRows) {
+      if (rows.length >= rowLimit) {
         truncated = true;
         break;
       }
       const row: MultiSourceCellValue[] = Array.from({ length: columns.length }, () => null);
       row[0] = plan.input.label;
       plan.targetIndexes.forEach((targetIndex, sourceIndex) => {
-        row[targetIndex] = sourceRow[sourceIndex] ?? null;
+        const value = sourceRow[sourceIndex] ?? null;
+        row[targetIndex] = plan.input.transformCell ? plan.input.transformCell(value, sourceIndex) : value;
       });
       rows.push(row);
     }
@@ -197,7 +203,7 @@ export function mergeMultiSourceResults(inputs: readonly MultiSourceResultInput[
     rows,
     // The injected provenance column is text by construction, but skip it
     // explicitly so a numeric-looking label can never become a total.
-    summaries: summarizeNumericColumns(columns, rows, { skipColumnIndexes: [0] }),
+    summaries: options.summarize === false ? [] : summarizeNumericColumns(columns, rows, { skipColumnIndexes: [0] }),
     sources: plans.map((plan) => ({
       key: plan.input.key,
       label: plan.input.label,

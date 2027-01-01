@@ -222,9 +222,7 @@ describe("TableImportDialog", () => {
     await click("Next");
     await click("Start Import");
     await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledTimes(3));
-    expect(backend.previewTableImportFile.mock.calls.map(([file]) => file.name)).toEqual([
-      "guarded_a.csv", "guarded_b.csv", "legacy.sql", "guarded_a.csv", "guarded_b.csv",
-    ]);
+    expect(backend.previewTableImportFile.mock.calls.map(([file]) => file.name)).toEqual(["guarded_a.csv", "guarded_b.csv", "legacy.sql", "guarded_a.csv", "guarded_b.csv"]);
     for (const [request] of backend.importTableFile.mock.calls) {
       const isSql = request.sourceFormat === "sql";
       expect(request.parseOptions.decodeFormulaGuard).toBe(isSql ? undefined : true);

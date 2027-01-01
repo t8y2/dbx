@@ -24,7 +24,9 @@ function mountHistory(disabled = ref(false), scope: "sidebar" | "editor" = "side
           default: ({ inputProps }: { inputProps: Record<string, unknown> }) => h("input", inputProps),
         },
       ),
-  }).use(pinia).use(i18n);
+  })
+    .use(pinia)
+    .use(i18n);
   app.mount(host);
   onTestFinished(() => {
     app.unmount();

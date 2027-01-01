@@ -91,6 +91,7 @@ fn columns_from_sample(result: &MongoDocumentResult) -> Result<Vec<ColumnInfo>, 
             character_set: None,
             collation: None,
             metadata_capabilities: None,
+            ..Default::default()
         })
         .collect())
 }

@@ -164,6 +164,35 @@ async fn live_mysql_query_result_export_reads_through_open_manual_transaction() 
             .await
             .result;
     let pinned_rows = csv_rows_with_value(&pinned_path, "42");
+    // The script leaves the session in another database. The export must read
+    // from the database its result came from, on the same physical session.
+    let switched = execute_multi_core_with_options_for_client(
+        &state,
+        &connection_id,
+        &database,
+        &format!("{}; USE information_schema; SELECT DATABASE()", pinned_request.sql),
+        None,
+        None,
+        QueryExecutionOptions { client_session_id: Some(source.clone()), ..Default::default() },
+    )
+    .await
+    .unwrap();
+    let switched_database = switched[2].result.rows[0][0].clone();
+    let switched_token = switched[0].mysql_source_session_token;
+    let switched_path = dir.join("switched.csv");
+    pinned_request.file_path = switched_path.to_string_lossy().into_owned();
+    let switched_result = export_query_result_with_cleanup(
+        &state,
+        &pinned_request,
+        None,
+        |_| {},
+        false,
+        Some(MySqlExportSource { client_session_id: &source, token: switched_token }),
+        None,
+    )
+    .await
+    .result;
+    let switched_rows = csv_rows_with_value(&switched_path, "42");
     state.close_client_session_pool(&connection_id, Some(&database), &source).await.unwrap();
     // Reusing the tab ID after reconnection must not make the old result exportable.
     execute_sql_statement_with_options(
@@ -198,6 +227,10 @@ async fn live_mysql_query_result_export_reads_through_open_manual_transaction() 
     assert_eq!(committed_after_rollback, "0", "export must not commit the manual transaction");
     pinned_result.unwrap();
     assert_eq!(pinned_rows, 1, "the export should use the tab's temporary table");
+    assert_eq!(switched_database, "information_schema");
+    assert_eq!(switched_token, Some(token), "USE must not change the session's identity");
+    switched_result.unwrap();
+    assert_eq!(switched_rows, 1, "the export should return to the result's database on the same session");
     assert!(lost_result.unwrap_err().starts_with("MYSQL_CLIENT_SESSION_LOST"));
     assert!(!lost_file_exists, "a lost source must not fall back to the permanent table");
 }

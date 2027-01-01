@@ -52,7 +52,7 @@ ORA-06512: at "MDSYS.SDO_UTIL", line 318`), want: false},
 }
 
 func TestOracleGeometryFunctionFallbackSQLKeepsOtherValueRewrites(t *testing.T) {
-	loadColumns := func(schema, table string) ([]oracleColumnMeta, error) {
+	loadColumns := func(schema, table, link string) ([]oracleColumnMeta, error) {
 		return []oracleColumnMeta{
 			{Name: "ID", DataType: "NUMBER"},
 			{Name: "GEOM", DataType: "SDO_GEOMETRY", DataTypeOwner: "MDSYS"},
@@ -94,7 +94,7 @@ func TestExecuteOracleSelectFallsBackWhenValueRewriteCannotConvertGeometry(t *te
 					return queryResult{Columns: []string{"ID", "GEOM"}, Rows: [][]any{{"1", "<SDO_GEOMETRY>"}}}, nil
 				}
 			},
-			func(string) (string, error) { return rewrittenSQL, nil },
+			func(string, error) (string, error) { return rewrittenSQL, nil },
 			func(sqlText string, err error) (string, bool) {
 				if sqlText != originalSQL || !errors.Is(err, spatialUnavailableErr) {
 					t.Fatalf("fallback(%q, %v): want the original SQL and the rewrite error", sqlText, err)
@@ -126,8 +126,8 @@ func sdoGeometryMetadataStep(schema string) oracleViewSourceQueryStep {
 	return oracleViewSourceQueryStep{
 		queryContains: "ALL_TAB_COLUMNS",
 		args:          []driver.Value{schema, "T_GEOM"},
-		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-		rows:          [][]driver.Value{{"ID", "NUMBER", nil}, {"GEOM", "SDO_GEOMETRY", "MDSYS"}},
+		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+		rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"GEOM", "SDO_GEOMETRY", "MDSYS", int64(2)}},
 	}
 }
 

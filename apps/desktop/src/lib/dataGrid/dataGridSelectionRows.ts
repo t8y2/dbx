@@ -64,7 +64,8 @@ function rowTokenKey(token: RowIdentityToken): string {
 // Compare one field at a time so repeated leading columns stay cheap.
 function matchesKey(row: readonly CellValue[], indexes: readonly number[], key: string) {
   let offset = 0;
-  for (const index of indexes) {
+  for (let i = 0; i < indexes.length; i++) {
+    const index = indexes[i]!;
     if (offset) {
       if (key[offset] !== "\u0000") return false;
       offset++;
@@ -87,9 +88,10 @@ function createRowMatcher(indexes: readonly number[], keys: ReadonlySet<string>)
   // Compare range endpoints directly. For arbitrary row/cell sets use
   // indexed membership so work per row never grows with selection size.
   if (keys.size <= 2) {
-    const endpoints = [...keys];
+    const [first, second] = keys;
     return (row: readonly CellValue[]) => {
-      for (const key of endpoints) if (matchesKey(row, indexes, key)) return key;
+      if (first !== undefined && matchesKey(row, indexes, first)) return first;
+      if (second !== undefined && matchesKey(row, indexes, second)) return second;
       return undefined;
     };
   }
@@ -130,6 +132,24 @@ export function captureRowTokens(rows: Data, indexes: readonly number[], sources
     end = Math.max(end, source + 1);
   }
   const tokens = new Map<number, RowIdentityToken>();
+  // For a cell or range the original rows are still available. Count
+  // preceding duplicates directly, without serializing every candidate.
+  if (requested.size <= 2) {
+    for (const [source, key] of [...requested].sort(([a], [b]) => a - b)) {
+      const target = indexes.map((index) => rows[source]![index] ?? null);
+      let occurrence = 0;
+      candidates: for (let i = 0; i < source; i++) {
+        const row = rows[i];
+        if (!row) continue;
+        for (let j = 0; j < indexes.length; j++) {
+          if (!Object.is(row[indexes[j]!] ?? null, target[j])) continue candidates;
+        }
+        occurrence++;
+      }
+      tokens.set(source, { key, occurrence });
+    }
+    return tokens;
+  }
   scanMatches(
     rows,
     indexes,

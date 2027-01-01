@@ -129,6 +129,14 @@ func TestLiveEtcdAgent(t *testing.T) {
 		t.Fatalf("preserveLease put failed: %v", err)
 	}
 	if _, err := state.put(paramsWith(map[string]json.RawMessage{
+		"key":                 jsonString(prefix + "leased"),
+		"value":               jsonValue("stale"),
+		"preserveLease":       json.RawMessage(`true`),
+		"expectedModRevision": jsonString(leasedMetadata["modRevision"].(string)),
+	})); err == nil || err.Error() != "ETCD_CAS_CONFLICT: key changed after it was loaded" {
+		t.Fatalf("expected preserveLease CAS conflict, got %v", err)
+	}
+	if _, err := state.put(paramsWith(map[string]json.RawMessage{
 		"key":           jsonString(prefix + "hello"),
 		"value":         jsonValue("nope"),
 		"preserveLease": json.RawMessage(`true`),

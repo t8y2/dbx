@@ -63,19 +63,21 @@ export class TreeNodeLoadRegistry {
   }
 
   /**
-   * User cancellation is stronger than ordinary invalidation: a load waiting for
-   * connection recovery must not reclaim ownership after its node was collapsed.
+   * Unlike ordinary invalidation, cancellation prevents a load waiting for
+   * connection recovery from reclaiming ownership. Leave descendants alone
+   * when only the parent listing has changed.
    */
+  cancel(nodeId: string): void {
+    this.cancellationGenerations.set(nodeId, (this.cancellationGenerations.get(nodeId) ?? 0) + 1);
+    this.generations.set(nodeId, (this.generations.get(nodeId) ?? 0) + 1);
+  }
+
   cancelPrefix(nodeId: string): void {
+    this.cancel(nodeId);
     const prefix = `${nodeId}:`;
-    const affectedIds = new Set<string>([nodeId]);
     for (const id of this.generations.keys()) {
-      if (id.startsWith(prefix)) affectedIds.add(id);
+      if (id.startsWith(prefix)) this.cancel(id);
     }
-    for (const id of affectedIds) {
-      this.cancellationGenerations.set(id, (this.cancellationGenerations.get(id) ?? 0) + 1);
-    }
-    this.invalidatePrefix(nodeId);
   }
 
   /** Bump recorded generations for descendants only (not the parent load itself). */

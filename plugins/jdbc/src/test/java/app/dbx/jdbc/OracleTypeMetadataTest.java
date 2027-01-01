@@ -14,6 +14,8 @@ import java.sql.DriverManager;
 import java.sql.DriverPropertyInfo;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
 
@@ -25,6 +27,86 @@ final class OracleTypeMetadataTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String OWNER = "Mixed Owner";
     private static final String NAME = "Mixed Type";
+
+    @Test
+    void listsRoutineDatesForTheRequestedOwnerAndStandaloneKind() throws Exception {
+        try (Fixture fixture = new Fixture("oracle"); var statement = fixture.catalog.createStatement()) {
+            statement.execute("ALTER TABLE all_objects ADD (subobject_name VARCHAR(128), created TIMESTAMP, last_ddl_time TIMESTAMP)");
+            statement.execute("""
+                INSERT INTO all_procedures VALUES
+                ('APP', 'Order Proc', 'PROCEDURE', NULL),
+                ('APP', 'Order Fn', 'FUNCTION', NULL),
+                ('APP', 'Hidden member', 'PROCEDURE', 'MEMBER')
+                """);
+            statement.execute("""
+                INSERT INTO all_objects VALUES
+                ('APP', 'Order Proc', 'PROCEDURE', NULL, TIMESTAMP '2024-03-09 08:07:06', TIMESTAMP '2025-01-10 12:34:56'),
+                ('APP', 'Order Fn', 'FUNCTION', NULL, TIMESTAMP '2024-01-11 01:02:03', NULL),
+                ('OTHER', 'Order Proc', 'PROCEDURE', NULL, NULL, NULL),
+                ('APP', 'Order Proc', 'FUNCTION', NULL, NULL, NULL),
+                ('APP', 'Order Proc', 'PROCEDURE', 'PART', NULL, NULL)
+                """);
+            JsonNode response = fixture.list("APP", "FUNCTION", "PROCEDURE");
+            assertFalse(response.has("error"), response.toString());
+            JsonNode rows = response.path("result");
+            assertEquals(2, rows.size());
+            assertEquals("Order Fn", rows.get(0).path("name").asText());
+            assertEquals("2024-01-11 01:02:03", rows.get(0).path("created_at").asText());
+            assertFalse(rows.get(0).hasNonNull("updated_at"));
+            assertEquals("Order Proc", rows.get(1).path("name").asText());
+            assertEquals("2024-03-09 08:07:06", rows.get(1).path("created_at").asText());
+            assertEquals("2025-01-10 12:34:56", rows.get(1).path("updated_at").asText());
+        }
+    }
+
+    @Test
+    void fetchesOnlyTheFilteredRoutinePageInBoundedBatches() throws Exception {
+        try (Fixture fixture = new Fixture("oracle"); var statement = fixture.catalog.createStatement()) {
+            statement.execute("ALTER TABLE all_objects ADD (subobject_name VARCHAR(128), created TIMESTAMP, last_ddl_time TIMESTAMP)");
+            statement.execute("INSERT INTO all_procedures SELECT 'APP', 'P' || X, 'PROCEDURE', NULL FROM SYSTEM_RANGE(1000, 1500)");
+            statement.execute("INSERT INTO all_objects SELECT owner, object_name, object_type, NULL, CURRENT_TIMESTAMP, NULL FROM all_procedures");
+            ObjectNode page = fixture.params("APP").put("filter", "P10").put("offset", 2).put("limit", 3);
+            page.putArray("object_types").add("PROCEDURE");
+            JsonNode rows = fixture.request("listObjects", page).path("result");
+            assertEquals(3, rows.size());
+            assertEquals("P1002", rows.get(0).path("name").asText());
+            assertTrue(rows.get(2).hasNonNull("created_at"));
+            assertEquals(List.of(3), fixture.routineBatches);
+            fixture.list("APP", "TABLE");
+            fixture.request("listObjects", page.put("offset", 501));
+            assertEquals(List.of(3), fixture.routineBatches);
+            JsonNode all = fixture.list("APP", "PROCEDURE").path("result");
+            assertEquals(501, all.size());
+            assertTrue(all.get(500).hasNonNull("created_at"));
+            assertEquals(List.of(3, 500, 1), fixture.routineBatches);
+        }
+    }
+
+    @Test
+    void keepsRoutineNamesOnCatalogDenialButReportsUnrelatedFailures() throws Exception {
+        try (Fixture fixture = new Fixture("oracle"); var statement = fixture.catalog.createStatement()) {
+            statement.execute("INSERT INTO all_procedures VALUES ('APP', 'P', 'PROCEDURE', NULL)");
+            fixture.timestampFailure = new SQLException("ORA-01031", "42000", 1031);
+            JsonNode row = fixture.list("APP", "PROCEDURE").path("result").path(0);
+            assertEquals("P", row.path("name").asText());
+            assertFalse(row.hasNonNull("created_at"));
+            fixture.timestampFailure = new SQLException("connection lost", "08006");
+            JsonNode response = fixture.list("APP", "PROCEDURE");
+            assertTrue(response.has("error"), response.toString());
+        }
+    }
+
+    @Test
+    void skipsOracleRoutineTimestampsForCompatibleDrivers() throws Exception {
+        for (String dialect : new String[] { "dm", "oceanbase-oracle" }) {
+            try (Fixture fixture = new Fixture(dialect); var statement = fixture.catalog.createStatement()) {
+                statement.execute("INSERT INTO all_procedures VALUES ('APP', 'P', 'PROCEDURE', NULL)");
+                JsonNode response = fixture.list("APP", "PROCEDURE");
+                assertEquals("P", response.path("result").path(0).path("name").asText(), response.toString());
+                assertTrue(fixture.routineBatches.isEmpty());
+            }
+        }
+    }
 
     @Test
     void listsTypesAndBodiesThroughTheRpcWithExactOwnerAndPaging() throws Exception {
@@ -194,6 +276,8 @@ final class OracleTypeMetadataTest {
         private final String h2Url;
         private final ObjectNode connection;
         final Connection catalog;
+        final List<Integer> routineBatches = new ArrayList<>();
+        SQLException timestampFailure;
 
         Fixture(String dialect) throws Exception {
             String id = UUID.randomUUID().toString().replace("-", "");
@@ -283,6 +367,12 @@ final class OracleTypeMetadataTest {
             if (!acceptsURL(candidate)) return null;
             Connection delegate = DriverManager.getConnection(h2Url, "sa", "");
             return (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] { Connection.class }, (proxy, method, args) -> {
+                if (method.getName().equals("prepareStatement") && args[0].toString().contains("last_ddl_time")) {
+                    if (timestampFailure != null) throw timestampFailure;
+                    PreparedStatement statement = delegate.prepareStatement(args[0].toString());
+                    routineBatches.add(statement.getParameterMetaData().getParameterCount() - 1);
+                    return statement;
+                }
                 if (method.getName().equals("prepareStatement") && args[0].equals("SELECT DBMS_METADATA.GET_DDL(?, ?, ?) FROM DUAL")) {
                     return delegate.prepareStatement("SELECT source FROM type_ddl WHERE ddl_type = ? AND ddl_name = ? AND ddl_owner = ?");
                 }

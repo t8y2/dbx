@@ -4,7 +4,7 @@ import { metadataLoadBudgetMs, waitForMetadata } from "./metadataLoadBudget";
 import type { ObjectSourceKind } from "@/types/database";
 import type { MetadataCacheInvalidation } from "./metadataResultCache";
 import { invalidateObjectMetadataCache } from "./objectMetadataCache";
-import { toObjectCacheInvalidationError, type ObjectCacheInvalidationOptions } from "./objectCacheInvalidationError";
+import { objectCacheInvalidationPrefix, toObjectCacheInvalidationError, type ObjectCacheInvalidationOptions } from "./objectCacheInvalidationError";
 import { getMetadataRuntimeCache, invalidateMetadataRuntimeCachePrefix, recordMetadataCacheL2Hit, recordMetadataCacheRemoteMiss, setMetadataRuntimeCache } from "./metadataRuntimeCache";
 
 const OBJECT_DDL_CACHE_PREFIX = "object-ddl:v1";
@@ -69,19 +69,6 @@ function cacheSegment(value: string | undefined): string {
 
 export function objectDdlCacheKey(request: ObjectDdlRequest): string {
   return `${[OBJECT_DDL_CACHE_PREFIX, cacheSegment(request.connectionId), cacheSegment(request.database), cacheSegment(request.schema), cacheSegment(request.tableName), cacheSegment(request.catalog), cacheSegment(request.objectType ?? "TABLE"), ...(request.exactIdentity ? ["exact-v1"] : []), ...(request.separateIndexes ? ["separate-indexes-v1"] : []), ...(request.separateIndexes && request.explicitOwner !== undefined ? ["owner-v1", cacheSegment(request.explicitOwner)] : [])].join(":")}:`;
-}
-
-function invalidationPrefix(match: MetadataCacheInvalidation): string {
-  const parts = [OBJECT_DDL_CACHE_PREFIX];
-  if (!match.connectionId) return `${OBJECT_DDL_CACHE_PREFIX}:`;
-  parts.push(cacheSegment(match.connectionId ?? undefined));
-  if (!match.database) return `${parts.join(":")}:`;
-  parts.push(cacheSegment(match.database ?? undefined));
-  if (!match.schema) return `${parts.join(":")}:`;
-  parts.push(cacheSegment(match.schema ?? undefined));
-  if (!match.tableName) return `${parts.join(":")}:`;
-  parts.push(cacheSegment(match.tableName));
-  return `${parts.join(":")}:`;
 }
 
 function sanitizeDdl(ddl: string): string {
@@ -243,7 +230,7 @@ async function loadObjectDdlInternal(request: ObjectDdlRequest, signal: AbortSig
 }
 
 export async function invalidateObjectDdlCache(match: MetadataCacheInvalidation, options?: ObjectCacheInvalidationOptions): Promise<void> {
-  const prefix = invalidationPrefix(match);
+  const prefix = objectCacheInvalidationPrefix(OBJECT_DDL_CACHE_PREFIX, match, options);
   activeCacheReads.invalidatePrefix(prefix);
   for (const cacheKey of [...remoteLoads.keys()]) if (cacheKey.startsWith(prefix)) invalidateRemoteLoad(cacheKey);
   invalidateMetadataRuntimeCachePrefix(prefix);

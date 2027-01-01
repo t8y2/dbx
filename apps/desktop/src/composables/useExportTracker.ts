@@ -62,6 +62,7 @@ export interface ExportTask {
   dataTransferLabel?: string;
   dataTransferOptions?: DataTransferTaskOptions;
   databaseExportSource?: DatabaseExportSource;
+  webQueryResultDownloadGeneration?: string;
   currentObject?: string;
   preparing?: boolean;
   objectIndex?: number;
@@ -913,6 +914,9 @@ export function useExportTracker() {
     task.totalRows = progress.totalRows;
     const nextStatus = normalizeExportStatus(progress.status);
     task.status = task.status === "Cancelling" && (nextStatus === "PreparingSnapshot" || nextStatus === "Running" || nextStatus === "Writing") ? "Cancelling" : nextStatus;
+    if (progress.status === "Done" && progress.webQueryResultDownloadGeneration) {
+      task.webQueryResultDownloadGeneration = progress.webQueryResultDownloadGeneration;
+    }
     task.errorMessage = progress.errorMessage || null;
     if (task.status === "Done" || task.status === "Error" || task.status === "Cancelled") finishExportTask(task);
   }

@@ -106,6 +106,7 @@ import {
   type DataTabReuseMode,
   type DataGridFilterEditorView,
   type DataGridToolbarLayout,
+  type NonTabularOutput,
   type MultiStatementDefaultView,
   type DefaultExplainView,
   type ResultTabNamingMode,
@@ -168,7 +169,7 @@ import { MAX_AGENT_TURNS_DEFAULT, MAX_AGENT_TURNS_MAX, MAX_AGENT_TURNS_MIN, maxA
 import type { DriverStoreTab } from "@/lib/connection/agentDriverInstallHint";
 import ThemeCustomizerDialog from "./ThemeCustomizerDialog.vue";
 import DataGridTypeColorSchemeDialog from "@/components/grid/DataGridTypeColorSchemeDialog.vue";
-import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, cloneDataGridTypeColorSchemes, type DataGridTypeColorScheme } from "@/lib/dataGrid/dataGridTypeColorScheme";
+import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, cloneDataGridTypeColorSchemes, type DataGridThemeTypeColorSchemeIds, type DataGridTypeColorScheme } from "@/lib/dataGrid/dataGridTypeColorScheme";
 import TunnelProfileManager from "@/components/connection/TunnelProfileManager.vue";
 import CloudSyncSelectionDialog from "@/components/editor/CloudSyncSelectionDialog.vue";
 import DangerConfirmDialog from "./DangerConfirmDialog.vue";
@@ -210,6 +211,8 @@ import {
   saveBackgroundImage,
   loadMaxAgentTurns,
   saveMaxAgentTurns,
+  loadWebSearchConfig,
+  saveWebSearchConfig,
   setShortcutRecording,
   loadMaxRetries,
   saveMaxRetries,
@@ -220,6 +223,7 @@ import {
   saveSnippetSavedToken,
   saveSnippetSavedPassphrase,
   saveSnippetSyncId,
+  initializeSnippetSyncId,
   retrySnippetLegacyCleanup,
   snippetSyncDownload,
   snippetSyncInspect,
@@ -269,13 +273,15 @@ import {
   type S3Config,
 } from "@/lib/backend/api";
 import type { DesktopSettings } from "@/lib/backend/tauri";
+import { prepareManualSnippetSync } from "@/composables/useSnippetAutoUpload";
 import {
   MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES,
+  isSnippetAutoUploadProtected,
   normalizedSnippetAutoUploadInterval,
   readSnippetAutoUploadConfig,
   readSnippetLastSuccessfulUpload,
   readSnippetRemoteContentHash,
-  snippetRemoteContentHashKey,
+  SNIPPET_VERSION_CHANGED_EVENT,
   SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT,
   SNIPPET_LAST_UPLOAD_CHANGED_EVENT,
   writeSnippetAutoUploadFields,
@@ -283,7 +289,6 @@ import {
   writeSnippetSyncSecretPreferences,
   writeSnippetLastSuccessfulUpload,
   writeSnippetAutoUploadSelection,
-  writeSnippetRemoteContentHash,
   withSnippetSyncLock,
 } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import { createModifierDoubleTapShortcutController } from "@/lib/editor/modifierDoubleTapShortcut";
@@ -319,7 +324,20 @@ import { buildQueryEditorLineNumbersExtension } from "@/lib/editor/queryEditorLi
 import { normalizeSqlFormatterSettings, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { prepareImportedAiConfigs, validateConfigName, generateId, type AiConfigItem, type ConfigNameValidationResult } from "@/lib/ai/aiConfigList";
 import { aiImportSelectableModels, createAiImportDrafts, normalizeAiImportSourceConfigs, selectedAiImportConfigs, type AiImportDraft } from "@/lib/ai/aiImportSelection";
-import type { CcSwitchImportSkipped } from "@/types/ai";
+import type { CcSwitchImportSkipped, DeepSeekWebSearchConfig, ExaMcpAuthMode, ExaMcpWebSearchConfig, SearXngWebSearchConfig, TavilyAuthMode, TavilyWebSearchConfig, WebSearchConfig, WebSearchLimits, WebSearchProviderKind, WebSearchToggleMode } from "@/types/ai";
+import {
+  DEFAULT_DEEPSEEK_ENDPOINT,
+  DEFAULT_EXA_MCP_ENDPOINT,
+  DEFAULT_SEARXNG_ENDPOINT_PLACEHOLDER,
+  DEFAULT_TAVILY_ENDPOINT,
+  defaultWebSearchConfig,
+  hasSensitiveWebSearchEndpointData,
+  isValidWebSearchEndpoint,
+  dispatchWebSearchConfigChanged,
+  isWebSearchProviderReady,
+  reconcileStickyWebSearchPreference,
+  resolveWebSearchToggleMode,
+} from "@/lib/ai/webSearchConfig";
 import { currentExecutableStatementRange, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableStatementRangeCacheForDoc, executableStatementRangeStartingAt, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
 import { EMPTY_TABLE_COLUMN_TEMPLATE_DATA_TYPE, normalizeHiddenCommonColumnNames, parseTableColumnTemplateFields, resolveHiddenCommonColumnNames, TABLE_COLUMN_TEMPLATE_DATABASE_TYPES, tableColumnTemplateRowsToSettings } from "@/lib/table/tableColumnTemplates";
@@ -390,6 +408,7 @@ import { DEFAULT_SQL_SNIPPETS } from "@/lib/sql/sqlCompletion";
 import AiProviderLogo from "@/components/icons/AiProviderLogo.vue";
 import AppLogo from "@/components/icons/AppLogo.vue";
 import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
+import ProductionScopeOverview from "@/components/settings/ProductionScopeOverview.vue";
 import WebLoginCaptchaSetting from "@/components/settings/WebLoginCaptchaSetting.vue";
 import SettingsTransferPanel from "@/components/settings/SettingsTransferPanel.vue";
 import McpInstallPanel from "@/components/settings/McpInstallPanel.vue";
@@ -400,7 +419,7 @@ import McpAccessTree from "@/components/settings/McpAccessTree.vue";
 import McpCallSafetyPanel from "@/components/settings/McpCallSafetyPanel.vue";
 import McpDefaultAccessPanel from "@/components/settings/McpDefaultAccessPanel.vue";
 import McpHttpClientConfigPanel from "@/components/settings/McpHttpClientConfigPanel.vue";
-import { buildMcpResourceTree } from "@/lib/mcp/mcpAccessTree";
+import { buildMcpResourceTree, selectMcpConnections } from "@/lib/mcp/mcpAccessTree";
 import ScheduledDatabaseBackupSettings from "@/components/backup/ScheduledDatabaseBackupSettings.vue";
 import SqlFormatterSettingsPanel from "./SqlFormatterSettingsPanel.vue";
 import { APP_CUSTOM_UI_COLOR_DEFS, APP_THEME_PALETTES, type AppCornerStyle, type AppCustomUiColors, type AppThemeAppearance, type AppThemeMode, type AppThemePalette } from "@/lib/app/appTheme";
@@ -851,6 +870,7 @@ const editCustomThemes = ref<CustomTheme[]>([...(settingsStore.editorSettings.cu
 const editActiveCustomThemeId = ref(settingsStore.editorSettings.activeCustomThemeId);
 const editDataGridTypeColorSchemes = ref<DataGridTypeColorScheme[]>(cloneDataGridTypeColorSchemes(settingsStore.editorSettings.dataGridTypeColorSchemes));
 const editActiveDataGridTypeColorSchemeId = ref(settingsStore.editorSettings.activeDataGridTypeColorSchemeId);
+const editDataGridThemeTypeColorSchemeIds = ref({ ...settingsStore.editorSettings.dataGridThemeTypeColorSchemeIds });
 const showThemeCustomizer = ref(false);
 const showDataGridTypeColorScheme = ref(false);
 const editExecuteMode = ref(settingsStore.editorSettings.executeMode);
@@ -874,6 +894,7 @@ const editShowStatementRunButtons = ref(settingsStore.editorSettings.showStateme
 const editLocateCursorOnGutterExecute = ref(settingsStore.editorSettings.locateCursorOnGutterExecute);
 const editNotifySlowQueryCompletion = ref(settingsStore.editorSettings.notifySlowQueryCompletion);
 const editShowLineNumbers = ref(settingsStore.editorSettings.showLineNumbers);
+const editShowStatementEndFoldMarkers = ref(settingsStore.editorSettings.showStatementEndFoldMarkers);
 const editShowCurrentStatementFrame = ref(settingsStore.editorSettings.showCurrentStatementFrame);
 const editShowInsertValueHints = ref(settingsStore.editorSettings.showInsertValueHints);
 const editShowConnectionGroupPath = ref(settingsStore.editorSettings.showConnectionGroupPath);
@@ -947,6 +968,7 @@ const editTabWrapMaxRows = ref(settingsStore.editorSettings.tabWrapMaxRows);
 const editCrossWindowTabDragPreviewEnabled = ref(settingsStore.editorSettings.crossWindowTabDragPreviewEnabled);
 const editTabPlacement = ref<TabPlacement>(settingsStore.editorSettings.tabPlacement);
 const editQueryResultsOnRight = ref(settingsStore.editorSettings.queryResultsOnRight);
+const editColorizeConnectionSidebar = ref(settingsStore.editorSettings.colorizeConnectionSidebar);
 const editColorizeConnectionTabs = ref(settingsStore.editorSettings.colorizeConnectionTabs);
 const editColorizeConnectionTabsScope = ref<ConnectionTabColorScope>(settingsStore.editorSettings.colorizeConnectionTabsScope);
 const editTabGroupMode = ref<TabGroupMode>(settingsStore.editorSettings.tabGroupMode);
@@ -954,7 +976,9 @@ const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMod
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
+const editMainWindowTitle = ref(settingsStore.editorSettings.mainWindowTitle);
 const editTabGroupFollowsSidebar = ref(settingsStore.editorSettings.tabGroupFollowsSidebar);
+const editAllowSmallMainWindow = ref(settingsStore.editorSettings.allowSmallMainWindow);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
 const LINUX_FLOATING_FRAME_UNAVAILABLE_KEYS: Record<string, string> = {
   dmabuf_disabled: "settings.linuxFloatingFrameUnavailableDmabuf",
@@ -969,6 +993,7 @@ const linuxFloatingFrameUnavailableHint = computed(() => {
   return key ? t(key) : null;
 });
 const editShowTrayIcon = ref(settingsStore.desktopSettings.show_tray_icon);
+const editMinimizeToTrayOnStart = ref(settingsStore.desktopSettings.minimize_to_tray_on_start);
 const editQuitOnClose = ref(settingsStore.desktopSettings.quit_on_close);
 const desktopCloseBehaviorResetPending = ref(false);
 const editIconTheme = ref<DesktopIconTheme>(settingsStore.desktopSettings.icon_theme);
@@ -996,6 +1021,7 @@ const editColorizeDataGridCellTypes = ref(settingsStore.editorSettings.colorizeD
 const editShowIndexIndicatorsInHeader = ref(settingsStore.editorSettings.showIndexIndicatorsInHeader);
 const editCompactColumnHeaderActions = ref(settingsStore.editorSettings.compactColumnHeaderActions);
 const editQueryResultHeaderClickOpensFilter = ref(settingsStore.editorSettings.queryResultHeaderClickOpensFilter);
+const editHideColumnHeaderActions = ref(settingsStore.editorSettings.hideColumnHeaderActions);
 const editDataGridQuickEntry = ref(settingsStore.editorSettings.dataGridQuickEntry);
 const editDataGridFilterEditorView = ref<DataGridFilterEditorView>(settingsStore.editorSettings.dataGridFilterEditorView);
 const editDataGridToolbarLayout = ref<DataGridToolbarLayout>(settingsStore.editorSettings.dataGridToolbarLayout);
@@ -1006,9 +1032,11 @@ const dataGridFilterViewPreviewExpanded = ref(true);
 const editDataGridTextFilterPanelHeight = ref(settingsStore.editorSettings.dataGridTextFilterPanelHeight);
 const editDefaultAutoKeepResults = ref(settingsStore.editorSettings.defaultAutoKeepResults);
 const editPinResultTabOnClick = ref(settingsStore.editorSettings.pinResultTabOnClick);
+const editNonTabularOutput = ref<NonTabularOutput>(settingsStore.editorSettings.nonTabularOutput);
 const editMultiStatementDefaultView = ref<MultiStatementDefaultView>(settingsStore.editorSettings.multiStatementDefaultView);
 const editDefaultExplainView = ref<DefaultExplainView>(settingsStore.editorSettings.defaultExplainView);
 const editDataGridAutoTransposeSingleRow = ref(settingsStore.editorSettings.dataGridAutoTransposeSingleRow);
+const editDataGridAutoLoadTableText = ref(settingsStore.editorSettings.dataGridAutoLoadTableText);
 const editDataGridCellDetailButtonVisible = ref(settingsStore.editorSettings.dataGridCellDetailButtonVisible);
 const editDataGridCellDetailDialogDefault = ref(settingsStore.editorSettings.dataGridCellDetailDialogDefault);
 const editDataGridSqlPreviewDialogDefault = ref(settingsStore.editorSettings.dataGridSqlPreviewDialogDefault);
@@ -1192,6 +1220,7 @@ const tableHoverLookupModeDescription = computed(() => {
 const editClickTableNavigationTarget = ref<ClickTableNavigationTarget>(settingsStore.editorSettings.clickTableNavigationTarget);
 const editObjectBrowserAutoOpenDetailPanel = ref(settingsStore.editorSettings.objectBrowserAutoOpenDetailPanel);
 const editAutoUpdateApp = ref(settingsStore.editorSettings.autoUpdateApp);
+const editDriverUpdateNotificationsEnabled = ref(settingsStore.editorSettings.driverUpdateNotificationsEnabled);
 const editAutoUpdateDrivers = ref(settingsStore.editorSettings.autoUpdateDrivers);
 const editAutoUpdateJdbc = ref(settingsStore.editorSettings.autoUpdateJdbc);
 const editAutoUpdateMcp = ref(settingsStore.editorSettings.autoUpdateMcp);
@@ -1501,6 +1530,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     locateCursorOnGutterExecute: editLocateCursorOnGutterExecute.value,
     notifySlowQueryCompletion: editNotifySlowQueryCompletion.value,
     showLineNumbers: editShowLineNumbers.value,
+    showStatementEndFoldMarkers: editShowStatementEndFoldMarkers.value,
     showCurrentStatementFrame: editShowCurrentStatementFrame.value,
     showInsertValueHints: editShowInsertValueHints.value,
     showConnectionGroupPath: editShowConnectionGroupPath.value,
@@ -1548,6 +1578,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled.value,
     tabPlacement: editTabPlacement.value,
     queryResultsOnRight: editQueryResultsOnRight.value,
+    colorizeConnectionSidebar: editColorizeConnectionSidebar.value,
     colorizeConnectionTabs: editColorizeConnectionTabs.value,
     colorizeConnectionTabsScope: editColorizeConnectionTabsScope.value,
     tabGroupMode: editTabGroupMode.value,
@@ -1555,7 +1586,9 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabMaxWidth: editTabMaxWidth.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
     tabGroupRows: editTabGroupRows.value,
+    mainWindowTitle: editMainWindowTitle.value,
     tabGroupFollowsSidebar: editTabGroupFollowsSidebar.value,
+    allowSmallMainWindow: editAllowSmallMainWindow.value,
     showColumnCommentsInHeader: editShowColumnCommentsInHeader.value,
     dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea.value,
     showColumnTypesInHeader: editShowColumnTypesInHeader.value,
@@ -1568,9 +1601,11 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     colorizeDataGridCellTypes: editColorizeDataGridCellTypes.value,
     dataGridTypeColorSchemes: editDataGridTypeColorSchemes.value,
     activeDataGridTypeColorSchemeId: editActiveDataGridTypeColorSchemeId.value,
+    dataGridThemeTypeColorSchemeIds: editDataGridThemeTypeColorSchemeIds.value,
     showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader.value,
     compactColumnHeaderActions: editCompactColumnHeaderActions.value,
     queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter.value,
+    hideColumnHeaderActions: editHideColumnHeaderActions.value,
     dataGridQuickEntry: editDataGridQuickEntry.value,
     dataGridFilterEditorView: editDataGridFilterEditorView.value,
     dataGridToolbarLayout: editDataGridToolbarLayout.value,
@@ -1580,9 +1615,11 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridTextFilterPanelHeight: editDataGridTextFilterPanelHeight.value,
     defaultAutoKeepResults: editDefaultAutoKeepResults.value,
     pinResultTabOnClick: editPinResultTabOnClick.value,
+    nonTabularOutput: editNonTabularOutput.value,
     multiStatementDefaultView: editMultiStatementDefaultView.value,
     defaultExplainView: editDefaultExplainView.value,
     dataGridAutoTransposeSingleRow: editDataGridAutoTransposeSingleRow.value,
+    dataGridAutoLoadTableText: editDataGridAutoLoadTableText.value,
     dataGridCellDetailButtonVisible: editDataGridCellDetailButtonVisible.value,
     dataGridCellDetailDialogDefault: editDataGridCellDetailDialogDefault.value,
     dataGridSqlPreviewDialogDefault: editDataGridSqlPreviewDialogDefault.value,
@@ -1651,6 +1688,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     updateNotificationsEnabled: editAutoUpdateApp.value,
     autoDownloadUpdates: editAutoUpdateApp.value,
     autoUpdateApp: editAutoUpdateApp.value,
+    driverUpdateNotificationsEnabled: editDriverUpdateNotificationsEnabled.value,
     autoUpdateDrivers: editAutoUpdateDrivers.value,
     autoUpdateJdbc: editAutoUpdateJdbc.value,
     autoUpdateMcp: editAutoUpdateMcp.value,
@@ -2396,6 +2434,7 @@ function syncEditorSettingsDraftFromStore() {
   editLocateCursorOnGutterExecute.value = settingsStore.editorSettings.locateCursorOnGutterExecute;
   editNotifySlowQueryCompletion.value = settingsStore.editorSettings.notifySlowQueryCompletion;
   editShowLineNumbers.value = settingsStore.editorSettings.showLineNumbers;
+  editShowStatementEndFoldMarkers.value = settingsStore.editorSettings.showStatementEndFoldMarkers;
   editShowCurrentStatementFrame.value = settingsStore.editorSettings.showCurrentStatementFrame;
   editShowInsertValueHints.value = settingsStore.editorSettings.showInsertValueHints;
   editShowConnectionGroupPath.value = settingsStore.editorSettings.showConnectionGroupPath;
@@ -2443,6 +2482,7 @@ function syncEditorSettingsDraftFromStore() {
   editCrossWindowTabDragPreviewEnabled.value = settingsStore.editorSettings.crossWindowTabDragPreviewEnabled;
   editTabPlacement.value = settingsStore.editorSettings.tabPlacement;
   editQueryResultsOnRight.value = settingsStore.editorSettings.queryResultsOnRight;
+  editColorizeConnectionSidebar.value = settingsStore.editorSettings.colorizeConnectionSidebar;
   editColorizeConnectionTabs.value = settingsStore.editorSettings.colorizeConnectionTabs;
   editColorizeConnectionTabsScope.value = settingsStore.editorSettings.colorizeConnectionTabsScope;
   editTabGroupMode.value = settingsStore.editorSettings.tabGroupMode;
@@ -2450,7 +2490,9 @@ function syncEditorSettingsDraftFromStore() {
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
+  editMainWindowTitle.value = settingsStore.editorSettings.mainWindowTitle;
   editTabGroupFollowsSidebar.value = settingsStore.editorSettings.tabGroupFollowsSidebar;
+  editAllowSmallMainWindow.value = settingsStore.editorSettings.allowSmallMainWindow;
   editShowColumnCommentsInHeader.value = settingsStore.editorSettings.showColumnCommentsInHeader;
   editDataGridColumnCommentsInInfoArea.value = settingsStore.editorSettings.dataGridColumnCommentsInInfoArea;
   editShowColumnTypesInHeader.value = settingsStore.editorSettings.showColumnTypesInHeader;
@@ -2463,9 +2505,11 @@ function syncEditorSettingsDraftFromStore() {
   editColorizeDataGridCellTypes.value = settingsStore.editorSettings.colorizeDataGridCellTypes;
   editDataGridTypeColorSchemes.value = cloneDataGridTypeColorSchemes(settingsStore.editorSettings.dataGridTypeColorSchemes);
   editActiveDataGridTypeColorSchemeId.value = settingsStore.editorSettings.activeDataGridTypeColorSchemeId;
+  editDataGridThemeTypeColorSchemeIds.value = { ...settingsStore.editorSettings.dataGridThemeTypeColorSchemeIds };
   editShowIndexIndicatorsInHeader.value = settingsStore.editorSettings.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = settingsStore.editorSettings.compactColumnHeaderActions;
   editQueryResultHeaderClickOpensFilter.value = settingsStore.editorSettings.queryResultHeaderClickOpensFilter;
+  editHideColumnHeaderActions.value = settingsStore.editorSettings.hideColumnHeaderActions;
   editDataGridQuickEntry.value = settingsStore.editorSettings.dataGridQuickEntry;
   editDataGridFilterEditorView.value = settingsStore.editorSettings.dataGridFilterEditorView;
   editDataGridToolbarLayout.value = settingsStore.editorSettings.dataGridToolbarLayout;
@@ -2475,9 +2519,11 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridTextFilterPanelHeight.value = settingsStore.editorSettings.dataGridTextFilterPanelHeight;
   editDefaultAutoKeepResults.value = settingsStore.editorSettings.defaultAutoKeepResults;
   editPinResultTabOnClick.value = settingsStore.editorSettings.pinResultTabOnClick;
+  editNonTabularOutput.value = settingsStore.editorSettings.nonTabularOutput;
   editMultiStatementDefaultView.value = settingsStore.editorSettings.multiStatementDefaultView;
   editDefaultExplainView.value = settingsStore.editorSettings.defaultExplainView;
   editDataGridAutoTransposeSingleRow.value = settingsStore.editorSettings.dataGridAutoTransposeSingleRow;
+  editDataGridAutoLoadTableText.value = settingsStore.editorSettings.dataGridAutoLoadTableText;
   editDataGridCellDetailButtonVisible.value = settingsStore.editorSettings.dataGridCellDetailButtonVisible;
   editDataGridCellDetailDialogDefault.value = settingsStore.editorSettings.dataGridCellDetailDialogDefault;
   editDataGridSqlPreviewDialogDefault.value = settingsStore.editorSettings.dataGridSqlPreviewDialogDefault;
@@ -2546,6 +2592,7 @@ function syncEditorSettingsDraftFromStore() {
   editTableHoverLookupMode.value = settingsStore.editorSettings.tableHoverLookupMode;
   editClickTableNavigationTarget.value = settingsStore.editorSettings.clickTableNavigationTarget;
   editAutoUpdateApp.value = settingsStore.editorSettings.autoUpdateApp;
+  editDriverUpdateNotificationsEnabled.value = settingsStore.editorSettings.driverUpdateNotificationsEnabled;
   editAutoUpdateDrivers.value = settingsStore.editorSettings.autoUpdateDrivers;
   editAutoUpdateJdbc.value = settingsStore.editorSettings.autoUpdateJdbc;
   editAutoUpdateMcp.value = settingsStore.editorSettings.autoUpdateMcp;
@@ -2628,6 +2675,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   locateCursorOnGutterExecute: editLocateCursorOnGutterExecute,
   notifySlowQueryCompletion: editNotifySlowQueryCompletion,
   showLineNumbers: editShowLineNumbers,
+  showStatementEndFoldMarkers: editShowStatementEndFoldMarkers,
   showCurrentStatementFrame: editShowCurrentStatementFrame,
   showInsertValueHints: editShowInsertValueHints,
   showConnectionGroupPath: editShowConnectionGroupPath,
@@ -2671,6 +2719,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled,
   tabPlacement: editTabPlacement,
   queryResultsOnRight: editQueryResultsOnRight,
+  colorizeConnectionSidebar: editColorizeConnectionSidebar,
   colorizeConnectionTabs: editColorizeConnectionTabs,
   colorizeConnectionTabsScope: editColorizeConnectionTabsScope,
   tabGroupMode: editTabGroupMode,
@@ -2678,7 +2727,9 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabMaxWidth: editTabMaxWidth,
   tabDoubleClickAction: editTabDoubleClickAction,
   tabGroupRows: editTabGroupRows,
+  mainWindowTitle: editMainWindowTitle,
   tabGroupFollowsSidebar: editTabGroupFollowsSidebar,
+  allowSmallMainWindow: editAllowSmallMainWindow,
   showColumnCommentsInHeader: editShowColumnCommentsInHeader,
   dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea,
   showColumnTypesInHeader: editShowColumnTypesInHeader,
@@ -2691,9 +2742,11 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   colorizeDataGridCellTypes: editColorizeDataGridCellTypes,
   dataGridTypeColorSchemes: editDataGridTypeColorSchemes,
   activeDataGridTypeColorSchemeId: editActiveDataGridTypeColorSchemeId,
+  dataGridThemeTypeColorSchemeIds: editDataGridThemeTypeColorSchemeIds,
   showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader,
   compactColumnHeaderActions: editCompactColumnHeaderActions,
   queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter,
+  hideColumnHeaderActions: editHideColumnHeaderActions,
   dataGridQuickEntry: editDataGridQuickEntry,
   dataGridFilterEditorView: editDataGridFilterEditorView,
   dataGridToolbarLayout: editDataGridToolbarLayout,
@@ -2703,9 +2756,11 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridTextFilterPanelHeight: editDataGridTextFilterPanelHeight,
   defaultAutoKeepResults: editDefaultAutoKeepResults,
   pinResultTabOnClick: editPinResultTabOnClick,
+  nonTabularOutput: editNonTabularOutput,
   multiStatementDefaultView: editMultiStatementDefaultView,
   defaultExplainView: editDefaultExplainView,
   dataGridAutoTransposeSingleRow: editDataGridAutoTransposeSingleRow,
+  dataGridAutoLoadTableText: editDataGridAutoLoadTableText,
   dataGridCellDetailButtonVisible: editDataGridCellDetailButtonVisible,
   dataGridCellDetailDialogDefault: editDataGridCellDetailDialogDefault,
   dataGridSqlPreviewDialogDefault: editDataGridSqlPreviewDialogDefault,
@@ -2770,6 +2825,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   updateNotificationsEnabled: editAutoUpdateApp,
   autoDownloadUpdates: editAutoUpdateApp,
   autoUpdateApp: editAutoUpdateApp,
+  driverUpdateNotificationsEnabled: editDriverUpdateNotificationsEnabled,
   autoUpdateDrivers: editAutoUpdateDrivers,
   autoUpdateJdbc: editAutoUpdateJdbc,
   autoUpdateMcp: editAutoUpdateMcp,
@@ -2867,6 +2923,7 @@ watch(
       void historyRetention.load();
       void mcpHistoryRetention.load();
       editShowTrayIcon.value = settingsStore.desktopSettings.show_tray_icon;
+      editMinimizeToTrayOnStart.value = settingsStore.desktopSettings.minimize_to_tray_on_start;
       editLinuxFloatingFrameEnabled.value = settingsStore.desktopSettings.linux_floating_frame_enabled ?? true;
       editQuitOnClose.value = settingsStore.desktopSettings.quit_on_close;
       editIconTheme.value = settingsStore.desktopSettings.icon_theme;
@@ -3166,6 +3223,7 @@ function hasChanges(): boolean {
     hasEditorDraftChanges.value ||
     editLinuxFloatingFrameEnabled.value !== (settingsStore.desktopSettings.linux_floating_frame_enabled ?? true) ||
     editShowTrayIcon.value !== settingsStore.desktopSettings.show_tray_icon ||
+    editMinimizeToTrayOnStart.value !== settingsStore.desktopSettings.minimize_to_tray_on_start ||
     editQuitOnClose.value !== settingsStore.desktopSettings.quit_on_close ||
     editIconTheme.value !== settingsStore.desktopSettings.icon_theme ||
     editDebugLoggingEnabled.value !== settingsStore.desktopSettings.debug_logging_enabled ||
@@ -3233,6 +3291,7 @@ async function persistSettings() {
   const metadataCacheMaxMemoryMb = normalizeMetadataCacheMemoryMb(editMetadataCacheMaxMemoryMb.value);
   await settingsStore.updateDesktopSettings({
     show_tray_icon: editShowTrayIcon.value,
+    minimize_to_tray_on_start: editMinimizeToTrayOnStart.value,
     linux_floating_frame_enabled: editLinuxFloatingFrameEnabled.value,
     quit_on_close: editQuitOnClose.value,
     close_action_prompted: desktopCloseBehaviorResetPending.value ? false : true,
@@ -3340,6 +3399,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
     editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
     editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
+    editShowStatementEndFoldMarkers.value = DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers;
     editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
     editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
     editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
@@ -3407,6 +3467,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editCrossWindowTabDragPreviewEnabled.value = DEFAULT_EDITOR_SETTINGS.crossWindowTabDragPreviewEnabled;
     editTabPlacement.value = DEFAULT_EDITOR_SETTINGS.tabPlacement;
     editQueryResultsOnRight.value = DEFAULT_EDITOR_SETTINGS.queryResultsOnRight;
+    editColorizeConnectionSidebar.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionSidebar;
     editColorizeConnectionTabs.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs;
     editColorizeConnectionTabsScope.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabsScope;
     editTabGroupMode.value = DEFAULT_EDITOR_SETTINGS.tabGroupMode;
@@ -3414,8 +3475,11 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
+    editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
     editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
+    editAllowSmallMainWindow.value = DEFAULT_EDITOR_SETTINGS.allowSmallMainWindow;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
+    editMinimizeToTrayOnStart.value = DEFAULT_DESKTOP_SETTINGS.minimize_to_tray_on_start;
     editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
     editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
     desktopCloseBehaviorResetPending.value = true;
@@ -3486,9 +3550,11 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editColorizeDataGridCellTypes.value = DEFAULT_EDITOR_SETTINGS.colorizeDataGridCellTypes;
     // Back to the built-in palette, but keep the user's saved schemes available.
     editActiveDataGridTypeColorSchemeId.value = DEFAULT_EDITOR_SETTINGS.activeDataGridTypeColorSchemeId;
+    editDataGridThemeTypeColorSchemeIds.value = { ...DEFAULT_EDITOR_SETTINGS.dataGridThemeTypeColorSchemeIds };
     editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
     editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
     editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
+    editHideColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.hideColumnHeaderActions;
     editDataGridQuickEntry.value = DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry;
     editDataGridFilterEditorView.value = DEFAULT_EDITOR_SETTINGS.dataGridFilterEditorView;
     editDataGridToolbarLayout.value = DEFAULT_EDITOR_SETTINGS.dataGridToolbarLayout;
@@ -3498,9 +3564,11 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridTextFilterPanelHeight.value = DEFAULT_EDITOR_SETTINGS.dataGridTextFilterPanelHeight;
     editDefaultAutoKeepResults.value = DEFAULT_EDITOR_SETTINGS.defaultAutoKeepResults;
     editPinResultTabOnClick.value = DEFAULT_EDITOR_SETTINGS.pinResultTabOnClick;
+    editNonTabularOutput.value = DEFAULT_EDITOR_SETTINGS.nonTabularOutput;
     editMultiStatementDefaultView.value = DEFAULT_EDITOR_SETTINGS.multiStatementDefaultView;
     editDefaultExplainView.value = DEFAULT_EDITOR_SETTINGS.defaultExplainView;
     editDataGridAutoTransposeSingleRow.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoTransposeSingleRow;
+    editDataGridAutoLoadTableText.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoLoadTableText;
     editDataGridCellDetailButtonVisible.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailButtonVisible;
     editDataGridCellDetailDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailDialogDefault;
     editDataGridSqlPreviewDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridSqlPreviewDialogDefault;
@@ -3560,6 +3628,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSnippetTriggerKey.value = DEFAULT_EDITOR_SETTINGS.snippetTriggerKey;
   } else if (tab === "updates") {
     editAutoUpdateApp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateApp;
+    editDriverUpdateNotificationsEnabled.value = DEFAULT_EDITOR_SETTINGS.driverUpdateNotificationsEnabled;
     editAutoUpdateDrivers.value = DEFAULT_EDITOR_SETTINGS.autoUpdateDrivers;
     editAutoUpdateJdbc.value = DEFAULT_EDITOR_SETTINGS.autoUpdateJdbc;
     editAutoUpdateMcp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateMcp;
@@ -3570,6 +3639,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
 }
 
 function resetAllDefaults() {
+  editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
   historyRetention.reset();
   mcpHistoryRetention.reset();
   // Same contract as resetDefaultsForTab: a full reset also exits any
@@ -3599,6 +3669,7 @@ function resetAllDefaults() {
   editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
   editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
   editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
+  editShowStatementEndFoldMarkers.value = DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers;
   editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
   editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
   editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
@@ -3641,6 +3712,7 @@ function resetAllDefaults() {
   editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
   editDisconnectConnectionsOnExit.value = DEFAULT_EDITOR_SETTINGS.disconnectConnectionsOnExit;
   editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
+  editMinimizeToTrayOnStart.value = DEFAULT_DESKTOP_SETTINGS.minimize_to_tray_on_start;
   editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
   editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
   desktopCloseBehaviorResetPending.value = true;
@@ -3659,9 +3731,11 @@ function resetAllDefaults() {
   editColorizeDataGridCellTypes.value = DEFAULT_EDITOR_SETTINGS.colorizeDataGridCellTypes;
   // Reset the selection only; saved schemes survive a full settings reset.
   editActiveDataGridTypeColorSchemeId.value = DEFAULT_EDITOR_SETTINGS.activeDataGridTypeColorSchemeId;
+  editDataGridThemeTypeColorSchemeIds.value = { ...DEFAULT_EDITOR_SETTINGS.dataGridThemeTypeColorSchemeIds };
   editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
   editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
+  editHideColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.hideColumnHeaderActions;
   editDataGridQuickEntry.value = DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry;
   editDataGridFilterEditorView.value = DEFAULT_EDITOR_SETTINGS.dataGridFilterEditorView;
   editDataGridToolbarLayout.value = DEFAULT_EDITOR_SETTINGS.dataGridToolbarLayout;
@@ -3671,9 +3745,11 @@ function resetAllDefaults() {
   editDataGridTextFilterPanelHeight.value = DEFAULT_EDITOR_SETTINGS.dataGridTextFilterPanelHeight;
   editDefaultAutoKeepResults.value = DEFAULT_EDITOR_SETTINGS.defaultAutoKeepResults;
   editPinResultTabOnClick.value = DEFAULT_EDITOR_SETTINGS.pinResultTabOnClick;
+  editNonTabularOutput.value = DEFAULT_EDITOR_SETTINGS.nonTabularOutput;
   editMultiStatementDefaultView.value = DEFAULT_EDITOR_SETTINGS.multiStatementDefaultView;
   editDefaultExplainView.value = DEFAULT_EDITOR_SETTINGS.defaultExplainView;
   editDataGridAutoTransposeSingleRow.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoTransposeSingleRow;
+  editDataGridAutoLoadTableText.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoLoadTableText;
   editDataGridCellDetailButtonVisible.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailButtonVisible;
   editDataGridCellDetailDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailDialogDefault;
   editDataGridSqlPreviewDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridSqlPreviewDialogDefault;
@@ -3741,6 +3817,7 @@ function resetAllDefaults() {
   editShowTableDdlHoverPreview.value = DEFAULT_EDITOR_SETTINGS.showTableDdlHoverPreview;
   editTableHoverLookupMode.value = DEFAULT_EDITOR_SETTINGS.tableHoverLookupMode;
   editAutoUpdateApp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateApp;
+  editDriverUpdateNotificationsEnabled.value = DEFAULT_EDITOR_SETTINGS.driverUpdateNotificationsEnabled;
   editAutoUpdateDrivers.value = DEFAULT_EDITOR_SETTINGS.autoUpdateDrivers;
   editAutoUpdateJdbc.value = DEFAULT_EDITOR_SETTINGS.autoUpdateJdbc;
   editAutoUpdateMcp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateMcp;
@@ -4074,9 +4151,10 @@ function handleThemeSave(updatedThemes: CustomTheme[], activeId: string) {
   showThemeCustomizer.value = false;
 }
 
-function handleDataGridTypeColorSchemeChange(schemes: DataGridTypeColorScheme[], activeId: string) {
+function handleDataGridTypeColorSchemeChange(schemes: DataGridTypeColorScheme[], activeId: string, themeSchemeIds: DataGridThemeTypeColorSchemeIds) {
   editDataGridTypeColorSchemes.value = cloneDataGridTypeColorSchemes(schemes);
   editActiveDataGridTypeColorSchemeId.value = activeId;
+  editDataGridThemeTypeColorSchemeIds.value = themeSchemeIds;
 }
 
 const activeDataGridTypeColorSchemeName = computed(() => {
@@ -4790,8 +4868,7 @@ async function refreshAppSupportInfo() {
       ...new Set(
         settingsStore.aiConfigs
           .filter((config) => {
-            const preset = getAiProviderPreset(config.provider, config.endpoint);
-            return config.endpoint.trim() && config.model.trim() && (!preset.requiresApiKey || config.apiKey.trim());
+            return config.endpoint.trim() && config.model.trim() && !isAiConfigMissingRequiredApiKey(config.apiKey, getAiConfigRequiresApiKey(config.provider, config.endpoint));
           })
           .map((config) => getAiProviderPreset(config.provider, config.endpoint).label),
       ),
@@ -4877,6 +4954,7 @@ function applyImportedEditorSettings(imported: EditorSettingsImportPatch) {
 function applyImportedDesktopSettings(desktop: Partial<TransferableDesktopSettings>) {
   if (isWeb) return;
   if (desktop.show_tray_icon !== undefined) editShowTrayIcon.value = desktop.show_tray_icon;
+  if (desktop.minimize_to_tray_on_start !== undefined) editMinimizeToTrayOnStart.value = desktop.minimize_to_tray_on_start;
   if (desktop.quit_on_close !== undefined) editQuitOnClose.value = desktop.quit_on_close;
   if (desktop.icon_theme !== undefined) editIconTheme.value = desktop.icon_theme;
   if (desktop.debug_logging_enabled !== undefined) editDebugLoggingEnabled.value = desktop.debug_logging_enabled;
@@ -4911,6 +4989,7 @@ function getDraftConflictCategories(imported: EditorSettingsImportPatch, extras?
 
 function importedDesktopKeysTouchDraft(desktop: Partial<TransferableDesktopSettings>): boolean {
   if (desktop.show_tray_icon !== undefined && editShowTrayIcon.value !== settingsStore.desktopSettings.show_tray_icon) return true;
+  if (desktop.minimize_to_tray_on_start !== undefined && editMinimizeToTrayOnStart.value !== settingsStore.desktopSettings.minimize_to_tray_on_start) return true;
   if (desktop.quit_on_close !== undefined && editQuitOnClose.value !== settingsStore.desktopSettings.quit_on_close) return true;
   if (desktop.icon_theme !== undefined && editIconTheme.value !== settingsStore.desktopSettings.icon_theme) return true;
   if (desktop.debug_logging_enabled !== undefined && editDebugLoggingEnabled.value !== settingsStore.desktopSettings.debug_logging_enabled) return true;
@@ -5087,7 +5166,7 @@ function stageMcpQueryTimeoutDraft() {
     queryTimeoutSecs: value,
   };
 }
-const mcpSelectableConnections = computed(() => connectionStore.connections);
+const mcpSelectableConnections = computed(() => selectMcpConnections(connectionStore.connections));
 const mcpGroupRows = computed(() => connectionGroupDestinationRows(connectionStore.sidebarLayout));
 const mcpConnectionGroupIdPaths = computed(() => buildConnectionGroupIdPathMap(connectionStore.sidebarLayout));
 const mcpPolicyControlsDisabled = computed(() =>
@@ -6209,7 +6288,7 @@ const snippetHasSavedToken = ref(false);
 const snippetPassphrase = ref("");
 const snippetRememberPassphrase = ref(localStorage.getItem(snippetPassphrasePreferenceKey()) === "true");
 const snippetHasSavedPassphrase = ref(false);
-const snippetRemoteContentHashCache = ref(new Map<string, string | null>());
+const snippetRemoteContentHash = ref<string>();
 const initialSnippetAutoUploadConfig = readSnippetAutoUploadConfig();
 const snippetAutoUploadEnabled = ref(initialSnippetAutoUploadConfig.enabled);
 const snippetAutoUploadIntervalMinutes = ref(initialSnippetAutoUploadConfig.intervalMinutes);
@@ -6249,6 +6328,9 @@ const snippetLastUploadDisplay = computed(() => {
   return t("settings.syncSnippetLastSuccessfulUpload", { time });
 });
 const legacySnippetId = ref("");
+watch(snippetId, (id) => {
+  if (id.trim() !== legacySnippetId.value) legacySnippetId.value = "";
+});
 const pendingLegacyCleanupId = ref("");
 const snippetSyncSettingsLoading = ref(true);
 
@@ -6291,20 +6373,29 @@ const snippetAutoUploadRequirements = computed(() => {
   if (!snippetHasSavedPassphrase.value) requirements.push(t("settings.syncSnippetAutoUploadMissingPassphrase"));
 
   const id = snippetId.value.trim();
-  if (!id) {
-    requirements.push(t("settings.syncSnippetAutoUploadMissingSnippet"));
-  } else {
-    const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-    const hashKey = snippetRemoteContentHashKey(snippetProvider.value, instanceUrl, id);
-    const hashCache = snippetRemoteContentHashCache.value;
-    const remoteContentHash = hashCache.has(hashKey) ? hashCache.get(hashKey) : readSnippetRemoteContentHash(snippetProvider.value, instanceUrl, id);
-    if (!remoteContentHash) requirements.push(t("settings.syncSnippetAutoUploadMissingBaseline"));
-  }
+  if (!id) requirements.push(t("settings.syncSnippetAutoUploadMissingSnippet"));
+  else if (!snippetRemoteContentHash.value) requirements.push(t("settings.syncSnippetAutoUploadMissingBaseline"));
   return requirements;
 });
-const snippetAutoUploadReady = computed(() => !snippetSyncSettingsLoading.value && snippetAutoUploadRequirements.value.length === 0);
+const snippetAutoUploadProtected = ref(false);
+function refreshSnippetProtection() {
+  const id = snippetId.value.trim();
+  snippetRemoteContentHash.value = id ? readSnippetRemoteContentHash(snippetProvider.value, activeSnippetInstanceUrl.value, id) : undefined;
+  snippetAutoUploadProtected.value = !!id && isSnippetAutoUploadProtected(snippetProvider.value, activeSnippetInstanceUrl.value, id);
+}
+watch([snippetProvider, activeSnippetInstanceUrl, snippetId], refreshSnippetProtection);
+// The instance switch may still belong to another snippet. Show the effective
+// state for this ID without writing to the switch on a failed ID recheck.
+const snippetAutoUploadChecked = computed({
+  get: () => snippetAutoUploadEnabled.value && !snippetAutoUploadProtected.value,
+  set: (value: boolean) => {
+    snippetAutoUploadEnabled.value = value;
+  },
+});
+const snippetAutoUploadReady = computed(() => !snippetSyncSettingsLoading.value && !snippetAutoUploadProtected.value && snippetAutoUploadRequirements.value.length === 0);
 const snippetAutoUploadSetupHint = computed(() => {
   if (snippetSyncSettingsLoading.value) return t("settings.syncSnippetAutoUploadChecking");
+  if (snippetAutoUploadProtected.value) return t("settings.syncSnippetAutoUploadProtected");
   return t("settings.syncSnippetAutoUploadNeedsSetup", {
     requirements: snippetAutoUploadRequirements.value.join(t("settings.syncSnippetAutoUploadRequirementSeparator")),
   });
@@ -6326,15 +6417,6 @@ function currentSnippetConfig(replaceLegacySnippet = false): SnippetSyncConfig {
 
 function currentSnippetAccountConfig(): SnippetSyncConfig {
   return { ...currentSnippetConfig(), token: undefined };
-}
-
-function persistSnippetRemoteContentHash(snippetId: string, remoteContentHash: string | undefined) {
-  const provider = snippetProvider.value;
-  const instanceUrl = provider === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-  writeSnippetRemoteContentHash(provider, instanceUrl, snippetId, remoteContentHash);
-  const cache = new Map(snippetRemoteContentHashCache.value);
-  cache.set(snippetRemoteContentHashKey(provider, instanceUrl, snippetId), remoteContentHash || null);
-  snippetRemoteContentHashCache.value = cache;
 }
 
 async function refreshSnippetTokenStatus() {
@@ -6373,8 +6455,16 @@ async function refreshSnippetSyncSettings(provider = snippetProvider.value, inst
     }
     const legacyId = provider === "gitlab" ? undefined : localStorage.getItem(`dbx-snippet-id-${provider}`)?.trim();
     if (legacyId) {
-      await saveSnippetSyncId(provider, legacyId);
+      const initialized = await initializeSnippetSyncId(provider, legacyId);
       localStorage.removeItem(`dbx-snippet-id-${provider}`);
+      if (!initialized) {
+        const current = await snippetSyncSettings(provider);
+        if (isCurrent()) {
+          snippetId.value = current.snippetId || "";
+          pendingLegacyCleanupId.value = current.legacyCleanupRequiredId || "";
+        }
+        return;
+      }
     }
     if (!isCurrent()) return;
     snippetId.value = legacyId || "";
@@ -6390,9 +6480,11 @@ async function refreshSnippetSyncSettings(provider = snippetProvider.value, inst
 
 async function persistSnippetSyncId() {
   const id = snippetId.value.trim();
-  const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-  await saveSnippetSyncId(snippetProvider.value, id || undefined, instanceUrl);
-  if (!id || !readSnippetRemoteContentHash(snippetProvider.value, instanceUrl, id)) snippetAutoUploadEnabled.value = false;
+  const provider = snippetProvider.value;
+  const instanceUrl = provider === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
+  await saveSnippetSyncId(provider, id || undefined, instanceUrl);
+  if (provider !== snippetProvider.value || (provider === "gitlab" && instanceUrl !== activeSnippetInstanceUrl.value) || id !== snippetId.value.trim()) return;
+  if (!id || !readSnippetRemoteContentHash(provider, instanceUrl, id) || isSnippetAutoUploadProtected(provider, instanceUrl, id)) snippetAutoUploadEnabled.value = false;
 }
 
 function commitSnippetInstance() {
@@ -6492,33 +6584,70 @@ async function clearSnippetSavedPassphrase() {
   }
 }
 
-function syncSnippetPreferences() {
+function syncSnippetAutoUploadState() {
+  refreshSnippetProtection();
   const config = readSnippetAutoUploadConfig();
+  const target = currentSnippetAccountConfig();
+  if (config.provider !== target.provider || config.instanceUrl !== target.instanceUrl) return;
   snippetAutoUploadEnabled.value = config.enabled;
   snippetAutoUploadIntervalMinutes.value = config.intervalMinutes;
+}
+
+function onSnippetAutoUploadStorage(event: StorageEvent) {
+  if (event.key !== null && !event.key.startsWith("dbx-snippet-auto-upload-")) return;
+  // Other windows update storage without emitting this window's config event.
+  syncSnippetAutoUploadState();
+}
+
+function syncSnippetPreferences() {
+  syncSnippetAutoUploadState();
   const secretPreferences = readSnippetSyncSecretPreferences(snippetProvider.value, activeSnippetInstanceUrl.value);
   snippetIncludeSecrets.value = secretPreferences.includeSecrets;
   snippetRestoreSecrets.value = secretPreferences.restoreSecrets;
 }
 
-async function runSnippetAction(kind: "test" | "upload" | "download" | "migrate" | "cleanup", action: () => Promise<string>, persistCurrentSnippetId = true) {
+function isCurrentSnippetTarget(target: SnippetSyncConfig) {
+  const current = currentSnippetAccountConfig();
+  return current.provider === target.provider && current.instanceUrl === target.instanceUrl && current.snippetId === target.snippetId;
+}
+
+function requireActiveSnippetAccount(target: SnippetSyncConfig) {
+  const active = readSnippetAutoUploadConfig();
+  if (active.provider !== target.provider || active.instanceUrl !== target.instanceUrl) {
+    throw new Error(t("settings.syncSnippetTargetChanged"));
+  }
+}
+
+async function runSnippetAction(kind: "test" | "upload" | "download" | "migrate" | "cleanup", action: () => Promise<string>, persistCurrentTarget = true) {
+  const target = currentSnippetAccountConfig();
+  const isCurrentTarget = () => isCurrentSnippetTarget(target);
   snippetBusy.value = kind;
   snippetMessage.value = "";
   snippetError.value = false;
   try {
     await withSnippetSyncLock(async () => {
-      localStorage.setItem("dbx-snippet-provider", snippetProvider.value);
+      if (!isCurrentTarget()) return;
+      if (kind === "migrate" || kind === "cleanup") requireActiveSnippetAccount(target);
       localStorage.setItem(snippetPreferenceKey(), String(snippetRememberToken.value));
-      if (persistCurrentSnippetId) await persistSnippetSyncId();
+      if (persistCurrentTarget) {
+        localStorage.setItem("dbx-snippet-provider", snippetProvider.value);
+        await persistSnippetSyncId();
+      }
+      if (!isCurrentTarget()) return;
       await applySnippetTokenPreference();
+      if (!isCurrentTarget()) return;
       await applySnippetPassphrasePreference();
+      if (!isCurrentTarget()) return;
       snippetMessage.value = await action();
     });
   } catch (e: any) {
-    snippetMessage.value = e?.message || String(e);
-    if (kind === "upload" && snippetMessage.value.includes("legacy unencrypted DBX snapshot")) {
-      legacySnippetId.value = snippetId.value.trim();
+    const message = e?.message || String(e);
+    if (kind === "upload" && message.includes("legacy unencrypted DBX snapshot")) {
+      // A late legacy error must never offer migration for another snippet.
+      if (!isCurrentTarget()) return;
+      legacySnippetId.value = target.snippetId || "";
     }
+    snippetMessage.value = message;
     snippetError.value = true;
   } finally {
     snippetBusy.value = "";
@@ -6546,20 +6675,42 @@ async function uploadSnippetSnapshot() {
   });
 }
 
+// The dialog has already saved the source ID. If another window changed or
+// cleared it, refresh the displayed target instead of submitting an old action.
+async function verifyLegacySnippetTarget(config: SnippetSyncConfig, cleanupId?: string) {
+  const saved = await snippetSyncSettings(config.provider, config.instanceUrl);
+  if (!isCurrentSnippetTarget(config)) return false;
+  requireActiveSnippetAccount(config);
+  const savedId = saved.snippetId?.trim() || "";
+  if (savedId === (config.snippetId ?? "") && (cleanupId ? saved.legacyCleanupRequiredId === cleanupId : !!savedId)) return true;
+  snippetId.value = savedId;
+  legacySnippetId.value = "";
+  pendingLegacyCleanupId.value = saved.legacyCleanupRequiredId || "";
+  throw new Error(t("settings.syncSnippetTargetChanged"));
+}
+
 async function migrateLegacySnippet() {
   const id = legacySnippetId.value;
-  if (!id || !window.confirm(t("settings.syncSnippetMigrateLegacyConfirm", { id }))) return;
+  if (!id || id !== snippetId.value.trim() || !window.confirm(t("settings.syncSnippetMigrateLegacyConfirm", { id }))) return;
   await runSnippetAction(
     "migrate",
     async () => {
       const config = currentSnippetConfig(true);
-      config.snippetId = id;
-      const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, snippetIncludeSecrets.value, snippetSecretsPassphrase.value || undefined);
+      if (!(await verifyLegacySnippetTarget(config)) || legacySnippetId.value !== id) return "";
+      const recordUpload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+      const includeSecrets = snippetIncludeSecrets.value;
+      const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, includeSecrets, snippetSecretsPassphrase.value || undefined);
+      if (!(await recordUpload(summary, includeSecrets))) {
+        // The server may have already created a replacement and removed the
+        // original. Preserve the receipt without changing the current selection.
+        if (!isCurrentSnippetTarget(config)) return "";
+        const created = summary.provider === config.provider && summary.snippetId && summary.snippetId !== config.snippetId;
+        const receipt = created ? t("settings.syncSnippetMigrateLegacyCreated", { id: summary.snippetId }) : "";
+        const cleanup = created && summary.legacyCleanupRequiredId === id ? t("settings.syncSnippetMigrateLegacyCleanupRequired", { id }) : "";
+        throw new Error([receipt, cleanup, t("settings.syncSnippetTargetChanged")].filter(Boolean).join(" "));
+      }
       snippetId.value = summary.snippetId;
-      await persistSnippetSyncId();
-      persistSnippetRemoteContentHash(summary.snippetId, summary.remoteContentHash);
-      const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-      writeSnippetLastSuccessfulUpload(snippetProvider.value, instanceUrl, summary.snippetId);
+      writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
       legacySnippetId.value = "";
       pendingLegacyCleanupId.value = summary.legacyCleanupRequiredId || "";
       if (!summary.legacyCleanupRequiredId) {
@@ -6574,15 +6725,25 @@ async function migrateLegacySnippet() {
 async function retryLegacySnippetCleanup() {
   const id = pendingLegacyCleanupId.value;
   if (!id) return;
-  await runSnippetAction("cleanup", async () => {
-    const settings = await retrySnippetLegacyCleanup(currentSnippetConfig());
-    if (settings.snippetId) snippetId.value = settings.snippetId;
-    pendingLegacyCleanupId.value = settings.legacyCleanupRequiredId || "";
-    if (settings.legacyCleanupRequiredId) {
-      throw new Error(t("settings.syncSnippetMigrateLegacyCleanupRequired", { id: settings.legacyCleanupRequiredId }));
-    }
-    return t("settings.syncSnippetLegacyCleanupSuccess", { id });
-  });
+  await runSnippetAction(
+    "cleanup",
+    async () => {
+      const config = currentSnippetConfig();
+      if (!(await verifyLegacySnippetTarget(config, id)) || pendingLegacyCleanupId.value !== id) return "";
+      const settings = await retrySnippetLegacyCleanup(config, id);
+      if (!isCurrentSnippetTarget(config)) return "";
+      requireActiveSnippetAccount(config);
+      if ((settings.snippetId?.trim() || undefined) !== config.snippetId || (settings.legacyCleanupRequiredId && settings.legacyCleanupRequiredId !== id)) {
+        throw new Error(t("settings.syncSnippetTargetChanged"));
+      }
+      pendingLegacyCleanupId.value = settings.legacyCleanupRequiredId || "";
+      if (settings.legacyCleanupRequiredId) {
+        throw new Error(t("settings.syncSnippetMigrateLegacyCleanupRequired", { id: settings.legacyCleanupRequiredId }));
+      }
+      return t("settings.syncSnippetLegacyCleanupSuccess", { id });
+    },
+    false,
+  );
 }
 
 async function downloadSnippetSnapshot() {
@@ -7037,35 +7198,57 @@ async function confirmSyncSelection(selection: SyncSelection) {
   }
 
   if (syncMethodTab.value === "snippet") {
+    // Opening the selection dialog already persisted this target. Repeating
+    // that write on confirmation would overwrite a newer choice in another window.
     if (syncSelectionMode.value === "upload") {
       snippetIncludeSecrets.value = selection.includeSecrets;
-      await runSnippetAction("upload", async () => {
-        const summary = await snippetSyncUpload(currentSnippetConfig(), settingsStore.editorSettings, snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
-        snippetId.value = summary.snippetId;
-        await persistSnippetSyncId();
-        const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-        writeSnippetAutoUploadSelection(snippetProvider.value, instanceUrl, selection);
-        persistSnippetRemoteContentHash(summary.snippetId, summary.remoteContentHash);
-        writeSnippetLastSuccessfulUpload(snippetProvider.value, instanceUrl, summary.snippetId);
-        return t("settings.syncSnippetUploadSuccess", { bytes: summary.bytes, id: summary.snippetId });
-      });
+      await runSnippetAction(
+        "upload",
+        async () => {
+          const config = currentSnippetConfig();
+          const recordUpload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+          const includeSecrets = selection.includeSecrets;
+          const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, includeSecrets, includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
+          const message = t("settings.syncSnippetUploadSuccess", { bytes: summary.bytes, id: summary.snippetId });
+          // The upload completed even if we could not verify the saved target.
+          // Keep the receipt (including a newly created ID) in the original dialog.
+          if (!(await recordUpload(summary, includeSecrets))) {
+            const sameUpload = summary.provider === config.provider && summary.snippetId && (!config.snippetId || config.snippetId === summary.snippetId);
+            return sameUpload && isCurrentSnippetTarget(config) ? message : "";
+          }
+          snippetId.value = summary.snippetId;
+          writeSnippetAutoUploadSelection(config.provider, config.instanceUrl, selection);
+          writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
+          return message;
+        },
+        false,
+      );
       return;
     }
     snippetRestoreSecrets.value = selection.includeSecrets;
-    await runSnippetAction("download", async () => {
-      const result = await snippetSyncDownload(currentSnippetConfig(), snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
-      persistSnippetRemoteContentHash(result.summary.snippetId, result.summary.remoteContentHash);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
-      await applySyncedDesktopSettings(result.desktopSettings);
-      await connectionStore.initFromDisk();
-      await savedSqlStore.reloadFromStorage();
-      await tunnelProfileStore.refresh();
-      await settingsStore.reloadAiConfigs();
-      let message = t("settings.syncSnippetDownloadSuccess", { bytes: result.summary.bytes, id: result.summary.snippetId });
-      if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsSkipped")}`;
-      if (result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsApplied")}`;
-      return message;
-    });
+    await runSnippetAction(
+      "download",
+      async () => {
+        const config = currentSnippetConfig();
+        const recordDownload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+        const result = await snippetSyncDownload(config, snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
+        const current = await recordDownload(result.summary, result.applySummary.encryptedSecretsPresent);
+        if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+        await applySyncedDesktopSettings(result.desktopSettings);
+        await connectionStore.initFromDisk();
+        await savedSqlStore.reloadFromStorage();
+        await tunnelProfileStore.refresh();
+        await settingsStore.reloadAiConfigs();
+        // The data is already applied. Keep the receipt and the secrets
+        // outcome in the original dialog even if the active account changed.
+        if (!current && (!isCurrentSnippetTarget(config) || result.summary.provider !== config.provider || result.summary.snippetId !== config.snippetId)) return "";
+        let message = t("settings.syncSnippetDownloadSuccess", { bytes: result.summary.bytes, id: result.summary.snippetId });
+        if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsSkipped")}`;
+        if (result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsApplied")}`;
+        return message;
+      },
+      false,
+    );
     return;
   }
 
@@ -7205,6 +7388,7 @@ watch(
       await settingsStore.initAiConfigs();
       await settingsStore.initDesktopSettings();
       editShowTrayIcon.value = settingsStore.desktopSettings.show_tray_icon;
+      editMinimizeToTrayOnStart.value = settingsStore.desktopSettings.minimize_to_tray_on_start;
       editLinuxFloatingFrameEnabled.value = settingsStore.desktopSettings.linux_floating_frame_enabled ?? true;
       editQuitOnClose.value = settingsStore.desktopSettings.quit_on_close;
       editIconTheme.value = settingsStore.desktopSettings.icon_theme;
@@ -7372,13 +7556,15 @@ watch(activeSettingsTab, async (tab) => {
   // 离开快捷键页签会卸载录入按钮，而被移除的焦点元素不会再收到 blur：不在这里
   // 复位的话，录入态会残留到下次回到该页签（届时按钮已不在焦点上，吞不掉快捷键）。
   if (tab !== "shortcuts") applyShortcutRecording(false);
-  void resetSettingsContentScroll();
+  // 搜索定位在渲染后滚动到目标行，切换分类时不能再把它滚回顶部。
+  if (!pendingSettingsSearchResult) void resetSettingsContentScroll();
   if (tab === "mcp" && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
   if (tab === "ai" && !isWeb) void refreshCcSwitchPluginAvailability();
   if (tab === "ai" && aiIsCliProvider.value) void ensureCliMcpStatus();
   if (tab === "ai") {
     void loadMaxAgentTurnsSetting();
     void loadMaxRetriesSetting();
+    void loadWebSearchSetting();
     // Await completion so we don't snapshot an empty default when the store
     // is still loading its first payload (init via App.vue is fire-and-forget).
     await promptTemplateStore.ensureLoaded();
@@ -7416,6 +7602,8 @@ watch(
 onMounted(() => {
   syncSnippetPreferences();
   window.addEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetPreferences);
+  window.addEventListener(SNIPPET_VERSION_CHANGED_EVENT, refreshSnippetProtection);
+  window.addEventListener("storage", onSnippetAutoUploadStorage);
   window.addEventListener("blur", modifierDoubleTapRecorder.reset);
   document.addEventListener("visibilitychange", modifierDoubleTapRecorder.reset);
   window.addEventListener("pointerdown", modifierDoubleTapRecorder.cancel, true);
@@ -7436,10 +7624,28 @@ onMounted(() => {
   checkLayoutDescTruncation();
   initTruncationObservers();
   void checkBackgroundImageFileExists();
+  // 设置页首次以指定页签挂载时，settingsVisible 的 immediate watch 在 setup 阶段
+  // 就把 activeSettingsTab 设成了初始页签（早于上面的 tab watcher 注册），因此不会再
+  // 触发这类按页签加载的数据；挂载后补跑一次，避免直接打开 AI 页签时联网检索等区块
+  // 永远停在未加载状态。
+  if (activeSettingsTab.value === "ai") {
+    void loadMaxAgentTurnsSetting();
+    void loadMaxRetriesSetting();
+    void loadWebSearchSetting();
+    void promptTemplateStore.ensureLoaded().then(() => {
+      if (activeSettingsTab.value === "ai" && !editGlobalInstructions.value) {
+        editGlobalInstructions.value = promptTemplateStore.globalInstructions;
+      }
+    });
+  } else if (activeSettingsTab.value === "data" && isWeb) {
+    void loadWebSqlFileUploadMaxMbSetting();
+  }
 });
 
 onUnmounted(() => {
   window.removeEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetPreferences);
+  window.removeEventListener(SNIPPET_VERSION_CHANGED_EVENT, refreshSnippetProtection);
+  window.removeEventListener("storage", onSnippetAutoUploadStorage);
   window.removeEventListener("blur", modifierDoubleTapRecorder.reset);
   document.removeEventListener("visibilitychange", modifierDoubleTapRecorder.reset);
   window.removeEventListener("pointerdown", modifierDoubleTapRecorder.cancel, true);
@@ -7672,6 +7878,276 @@ async function saveMaxAgentTurnsSetting() {
     toast(e?.message || String(e), 5000);
   } finally {
     maxAgentTurnsSaving.value = false;
+  }
+}
+
+// Web Search (global, independent from AI provider configs). The API key is
+// stored encrypted by the backend; this form only round-trips it.
+const editWebSearchEnabled = ref(false);
+const editWebSearchProvider = ref<WebSearchProviderKind>("tavily");
+const editWebSearchToggleMode = ref<WebSearchToggleMode>("per_message");
+const editWebSearchTavily = ref<TavilyWebSearchConfig>({ ...defaultWebSearchConfig().providers.tavily });
+const editWebSearchExaMcp = ref<ExaMcpWebSearchConfig>({ ...defaultWebSearchConfig().providers.exa_mcp });
+const editWebSearchDeepSeek = ref<DeepSeekWebSearchConfig>({ ...defaultWebSearchConfig().providers.deepseek });
+const editWebSearchSearXng = ref<SearXngWebSearchConfig>({ ...defaultWebSearchConfig().providers.searxng });
+const loadedWebSearchLimits = ref<WebSearchLimits>(defaultWebSearchConfig().limits);
+const webSearchLoaded = ref(false);
+const webSearchLoading = ref(false);
+const webSearchSaving = ref(false);
+const webSearchLoadError = ref("");
+
+const editWebSearchEndpoint = computed({
+  get: () => {
+    switch (editWebSearchProvider.value) {
+      case "exa_mcp":
+        return editWebSearchExaMcp.value.endpoint;
+      case "deepseek":
+        return editWebSearchDeepSeek.value.endpoint;
+      case "searxng":
+        return editWebSearchSearXng.value.endpoint;
+      default:
+        return editWebSearchTavily.value.endpoint;
+    }
+  },
+  set: (value: string) => {
+    switch (editWebSearchProvider.value) {
+      case "exa_mcp":
+        editWebSearchExaMcp.value.endpoint = value;
+        break;
+      case "deepseek":
+        editWebSearchDeepSeek.value.endpoint = value;
+        break;
+      case "searxng":
+        editWebSearchSearXng.value.endpoint = value;
+        break;
+      default:
+        editWebSearchTavily.value.endpoint = value;
+        break;
+    }
+  },
+});
+
+const editWebSearchAuthMode = computed<TavilyAuthMode | ExaMcpAuthMode>({
+  get: () => (editWebSearchProvider.value === "exa_mcp" ? editWebSearchExaMcp.value.authMode : editWebSearchTavily.value.authMode),
+  set: (value: TavilyAuthMode | ExaMcpAuthMode) => {
+    if (editWebSearchProvider.value === "exa_mcp") {
+      editWebSearchExaMcp.value.authMode = value as ExaMcpAuthMode;
+    } else if (editWebSearchProvider.value === "tavily") {
+      editWebSearchTavily.value.authMode = value as TavilyAuthMode;
+    }
+  },
+});
+
+const editWebSearchApiKey = computed({
+  get: () => {
+    switch (editWebSearchProvider.value) {
+      case "exa_mcp":
+        return editWebSearchExaMcp.value.apiKey;
+      case "deepseek":
+        return editWebSearchDeepSeek.value.apiKey;
+      case "searxng":
+        return "";
+      default:
+        return editWebSearchTavily.value.apiKey;
+    }
+  },
+  set: (value: string) => {
+    switch (editWebSearchProvider.value) {
+      case "exa_mcp":
+        editWebSearchExaMcp.value.apiKey = value;
+        break;
+      case "deepseek":
+        editWebSearchDeepSeek.value.apiKey = value;
+        break;
+      case "searxng":
+        break;
+      default:
+        editWebSearchTavily.value.apiKey = value;
+        break;
+    }
+  },
+});
+
+const webSearchSupportsAuth = computed(() => editWebSearchProvider.value === "tavily" || editWebSearchProvider.value === "exa_mcp");
+const webSearchRequiresApiKey = computed(() => {
+  switch (editWebSearchProvider.value) {
+    case "tavily":
+      return editWebSearchTavily.value.authMode === "api_key";
+    case "exa_mcp":
+      return editWebSearchExaMcp.value.authMode === "api_key";
+    case "deepseek":
+      return true;
+    default:
+      return false;
+  }
+});
+const webSearchShowApiKey = computed(() => webSearchRequiresApiKey.value);
+const webSearchProviderDescription = computed(() => {
+  switch (editWebSearchProvider.value) {
+    case "exa_mcp":
+      return t("ai.webSearchProviderExaMcpDescription");
+    case "deepseek":
+      return t("ai.webSearchProviderDeepSeekDescription");
+    case "searxng":
+      return t("ai.webSearchProviderSearXngDescription");
+    default:
+      return t("ai.webSearchProviderTavilyDescription");
+  }
+});
+const webSearchEndpointPlaceholder = computed(() => {
+  switch (editWebSearchProvider.value) {
+    case "exa_mcp":
+      return DEFAULT_EXA_MCP_ENDPOINT;
+    case "deepseek":
+      return DEFAULT_DEEPSEEK_ENDPOINT;
+    case "searxng":
+      return DEFAULT_SEARXNG_ENDPOINT_PLACEHOLDER;
+    default:
+      return DEFAULT_TAVILY_ENDPOINT;
+  }
+});
+const webSearchApiKeyPlaceholder = computed(() => {
+  switch (editWebSearchProvider.value) {
+    case "exa_mcp":
+      return "exa-...";
+    case "deepseek":
+      return "sk-...";
+    case "searxng":
+      return "";
+    default:
+      return t("ai.webSearchApiKeyPlaceholder");
+  }
+});
+
+async function loadWebSearchSetting() {
+  if (webSearchLoaded.value || webSearchLoading.value) return;
+  webSearchLoading.value = true;
+  webSearchLoadError.value = "";
+  try {
+    const config: WebSearchConfig = await loadWebSearchConfig();
+    const defaults = defaultWebSearchConfig();
+    editWebSearchEnabled.value = config.enabled;
+    editWebSearchProvider.value = config.activeProvider;
+    editWebSearchToggleMode.value = resolveWebSearchToggleMode(config.toggleMode ?? defaults.toggleMode);
+    editWebSearchTavily.value = {
+      authMode: config.providers?.tavily?.authMode ?? defaults.providers.tavily.authMode,
+      // Preserve an explicitly saved empty endpoint instead of silently
+      // rebinding a stored API key to the public default endpoint.
+      endpoint: config.providers?.tavily?.endpoint ?? DEFAULT_TAVILY_ENDPOINT,
+      apiKey: config.providers?.tavily?.apiKey ?? "",
+    };
+    editWebSearchExaMcp.value = {
+      authMode: config.providers?.exa_mcp?.authMode ?? defaults.providers.exa_mcp.authMode,
+      endpoint: config.providers?.exa_mcp?.endpoint ?? DEFAULT_EXA_MCP_ENDPOINT,
+      apiKey: config.providers?.exa_mcp?.apiKey ?? "",
+    };
+    editWebSearchDeepSeek.value = {
+      endpoint: config.providers?.deepseek?.endpoint ?? DEFAULT_DEEPSEEK_ENDPOINT,
+      apiKey: config.providers?.deepseek?.apiKey ?? "",
+    };
+    editWebSearchSearXng.value = {
+      endpoint: config.providers?.searxng?.endpoint ?? "",
+    };
+    // Limits have no UI here yet; preserve whatever is stored instead of
+    // overwriting it with defaults on save.
+    loadedWebSearchLimits.value = config.limits ?? defaults.limits;
+    webSearchLoaded.value = true;
+  } catch (e: any) {
+    webSearchLoadError.value = e?.message || String(e);
+    toast(webSearchLoadError.value, 5000);
+  } finally {
+    webSearchLoading.value = false;
+  }
+}
+
+function webSearchProviderLabel(provider: WebSearchProviderKind): string {
+  switch (provider) {
+    case "exa_mcp":
+      return t("ai.webSearchProviderExaMcp");
+    case "deepseek":
+      return t("ai.webSearchProviderDeepSeek");
+    case "searxng":
+      return t("ai.webSearchProviderSearXng");
+    default:
+      return t("ai.webSearchProviderTavily");
+  }
+}
+
+async function saveWebSearchSetting() {
+  if (!webSearchLoaded.value) return;
+  // Inactive provider endpoints are persisted to plaintext settings too, so
+  // reject embedded credentials across all providers before any validation or
+  // save can pass them through.
+  const providerEndpoints: Array<[WebSearchProviderKind, string]> = [
+    ["tavily", editWebSearchTavily.value.endpoint],
+    ["exa_mcp", editWebSearchExaMcp.value.endpoint],
+    ["deepseek", editWebSearchDeepSeek.value.endpoint],
+    ["searxng", editWebSearchSearXng.value.endpoint],
+  ];
+  for (const [provider, rawEndpoint] of providerEndpoints) {
+    if (rawEndpoint.trim() && hasSensitiveWebSearchEndpointData(rawEndpoint)) {
+      toast(t("ai.webSearchEndpointSensitive", { provider: webSearchProviderLabel(provider) }), 5000);
+      return;
+    }
+  }
+  const endpoint = editWebSearchEndpoint.value.trim();
+  if (!isValidWebSearchEndpoint(endpoint)) {
+    toast(t("ai.webSearchInvalidEndpoint"), 5000);
+    return;
+  }
+  if (webSearchRequiresApiKey.value && !editWebSearchApiKey.value.trim()) {
+    toast(t("ai.webSearchApiKeyRequired"), 5000);
+    return;
+  }
+  webSearchSaving.value = true;
+  try {
+    const tavilyAuthMode = editWebSearchTavily.value.authMode;
+    const exaAuthMode = editWebSearchExaMcp.value.authMode;
+    const providers = {
+      tavily: {
+        authMode: tavilyAuthMode,
+        endpoint: editWebSearchTavily.value.endpoint.trim(),
+        // Keyless never carries a key; the backend also clears it there.
+        apiKey: tavilyAuthMode === "api_key" ? editWebSearchTavily.value.apiKey.trim() : "",
+      },
+      exa_mcp: {
+        authMode: exaAuthMode,
+        endpoint: editWebSearchExaMcp.value.endpoint.trim(),
+        apiKey: exaAuthMode === "api_key" ? editWebSearchExaMcp.value.apiKey.trim() : "",
+      },
+      deepseek: {
+        endpoint: editWebSearchDeepSeek.value.endpoint.trim(),
+        apiKey: editWebSearchDeepSeek.value.apiKey.trim(),
+      },
+      searxng: {
+        endpoint: editWebSearchSearXng.value.endpoint.trim(),
+      },
+    };
+    const savedConfig: WebSearchConfig = {
+      version: 1,
+      enabled: editWebSearchEnabled.value,
+      activeProvider: editWebSearchProvider.value,
+      toggleMode: editWebSearchToggleMode.value,
+      providers,
+      limits: loadedWebSearchLimits.value,
+    };
+    await saveWebSearchConfig(savedConfig);
+    // The AI panel may be closed, so invalidate or keep the stored sticky
+    // opt-in right here at the save boundary using the same usability rules
+    // as the composer. A failed save throws above and leaves it untouched.
+    reconcileStickyWebSearchPreference(isWebSearchProviderReady(savedConfig), savedConfig.toggleMode);
+    // Reflect the normalized payload in the drafts so the form matches what
+    // was persisted (and cleared secrets are not resubmitted later).
+    editWebSearchTavily.value = { ...providers.tavily };
+    editWebSearchExaMcp.value = { ...providers.exa_mcp };
+    editWebSearchDeepSeek.value = { ...providers.deepseek };
+    editWebSearchSearXng.value = { ...providers.searxng };
+    toast(t("ai.webSearchSaved"));
+    dispatchWebSearchConfigChanged(isWebSearchProviderReady(savedConfig), savedConfig.toggleMode);
+  } catch (e: any) {
+    toast(e?.message || String(e), 5000);
+  } finally {
+    webSearchSaving.value = false;
   }
 }
 
@@ -8430,7 +8906,18 @@ async function aiSaveConfig() {
     toast(aiHeadersValidationError.value, 3000);
     return;
   }
-  if (isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+  if (!aiIsCliProvider.value && !aiEditEndpoint.value.trim()) {
+    const raw = "[network] Endpoint is required";
+    aiTestResult.value = "error";
+    aiTestError.value = aiTestErrorText(raw);
+    toast(aiTestErrorPresentationOf(raw, (key) => t(key)).summary || "Endpoint is required", 4000);
+    return;
+  }
+  if (!aiIsCliProvider.value && isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    aiTestLatency.value = null;
+    aiTestErrorCopied.value = false;
+    aiTestResult.value = "error";
+    aiTestError.value = t("ai.apiKeyRequired");
     toast(t("ai.apiKeyRequired"), 3000);
     return;
   }
@@ -8654,7 +9141,14 @@ async function aiImportMagpieConfigs() {
 }
 
 async function aiTestConn() {
-  if ((aiRequiresApiKey.value && !aiEditApiKey.value.trim()) || (!aiIsCliProvider.value && !aiEditEndpoint.value.trim())) return;
+  if (!aiIsCliProvider.value && !aiEditEndpoint.value.trim()) return;
+  if (!aiIsCliProvider.value && isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    aiTestLatency.value = null;
+    aiTestErrorCopied.value = false;
+    aiTestResult.value = "error";
+    aiTestError.value = t("ai.apiKeyRequired");
+    return;
+  }
   if (aiHeadersValidationError.value) {
     aiTestResult.value = "error";
     aiTestError.value = aiHeadersValidationError.value;
@@ -9337,6 +9831,16 @@ onUnmounted(() => {
 
                 <div class="settings-item flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/20 px-2 py-1.5">
                   <div class="flex min-w-0 items-center gap-1">
+                    <Label for="editor-show-statement-end-fold-markers" class="truncate text-xs">{{ t("settings.showStatementEndFoldMarkers") }}</Label>
+                    <HelpTooltip :label="t('settings.showStatementEndFoldMarkers')" trigger-class="[&_svg]:h-3 [&_svg]:w-3" content-class="max-w-64">
+                      {{ t("settings.showStatementEndFoldMarkersDescription") }}
+                    </HelpTooltip>
+                  </div>
+                  <Switch id="editor-show-statement-end-fold-markers" v-model="editShowStatementEndFoldMarkers" size="sm" />
+                </div>
+
+                <div class="settings-item flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/20 px-2 py-1.5">
+                  <div class="flex min-w-0 items-center gap-1">
                     <Label for="editor-show-current-statement-frame" class="truncate text-xs">{{ t("settings.showCurrentStatementFrame") }}</Label>
                     <HelpTooltip :label="t('settings.showCurrentStatementFrame')" trigger-class="[&_svg]:h-3 [&_svg]:w-3" content-class="max-w-64">
                       {{ t("settings.showCurrentStatementFrameDescription") }}
@@ -9971,6 +10475,8 @@ onUnmounted(() => {
                   </div>
                 </div>
 
+                <ProductionScopeOverview />
+
                 <div data-editor-dangerous-operations-guard data-settings-search-id="editor-block-ddl-execution" class="settings-item rounded-md border bg-muted/20 p-3 md:col-span-2">
                   <div class="flex min-w-0 items-start justify-between gap-4">
                     <div class="min-w-0 space-y-1">
@@ -10511,6 +11017,14 @@ onUnmounted(() => {
                 <Switch id="cross-window-tab-drag-preview" v-model="editCrossWindowTabDragPreviewEnabled" />
               </div>
 
+              <div data-settings-search-id="appearance-connection-sidebar-colors" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-connection-sidebar-colors')]">
+                <div class="min-w-0 space-y-1">
+                  <Label for="colorize-connection-sidebar">{{ t("settings.colorizeConnectionSidebar") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.colorizeConnectionSidebarDescription") }}</p>
+                </div>
+                <Switch id="colorize-connection-sidebar" v-model="editColorizeConnectionSidebar" />
+              </div>
+
               <div class="settings-item rounded-md border bg-muted/20 px-3 py-2">
                 <div :class="editColorizeConnectionTabs ? 'grid gap-4 md:grid-cols-2' : ''">
                   <div class="flex min-w-0 items-start justify-between gap-4">
@@ -10626,6 +11140,10 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4">
+                <Label for="allow-small-window">{{ t("settings.allowSmallMainWindow") }}</Label>
+                <Switch id="allow-small-window" v-model="editAllowSmallMainWindow" />
+              </div>
               <div v-if="!isWeb && !isMacOS()" data-settings-search-id="appearance-window-controls-style" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-window-controls-style')]">
                 <div class="space-y-1">
                   <Label for="window-controls-style">{{ t("settings.windowControlsStyle") }}</Label>
@@ -10661,6 +11179,14 @@ onUnmounted(() => {
                   </p>
                 </div>
                 <Switch id="show-tray-icon" v-model="editShowTrayIcon" />
+              </div>
+
+              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="space-y-1">
+                  <Label for="minimize-to-tray-on-start">{{ t("settings.minimizeToTrayOnStart") }}</Label>
+                  <p id="minimize-to-tray-on-start-description" class="text-xs text-muted-foreground">{{ t("settings.minimizeToTrayOnStartDescription") }}</p>
+                </div>
+                <Switch id="minimize-to-tray-on-start" v-model="editMinimizeToTrayOnStart" :disabled="!editShowTrayIcon" aria-describedby="minimize-to-tray-on-start-description" />
               </div>
 
               <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -10722,6 +11248,10 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <div v-if="!isWeb" class="settings-item space-y-2">
+                <Label for="main-window-title">{{ t("settings.mainWindowTitle") }}</Label>
+                <Input id="main-window-title" v-model="editMainWindowTitle" placeholder="DBX" maxlength="96" />
+              </div>
               <div class="settings-appearance-group" data-icon-theme-settings>
                 <Label>{{ t("settings.iconTheme") }}</Label>
                 <div class="settings-appearance-choice-grid settings-icon-theme-grid">
@@ -11097,6 +11627,7 @@ onUnmounted(() => {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="data">{{ t("contextMenu.viewData") }}</SelectItem>
+                      <SelectItem value="structure">{{ t("contextMenu.editStructure") }}</SelectItem>
                       <SelectItem value="ddl">{{ t("contextMenu.viewDdl") }}</SelectItem>
                       <SelectItem value="sidebar">{{ t("sidebar.locateActiveTab") }}</SelectItem>
                     </SelectContent>
@@ -11355,6 +11886,7 @@ onUnmounted(() => {
                     <SelectItem value="comment-inline">{{ t("settings.sidebarObjectInfoModeCommentInline") }}</SelectItem>
                     <SelectItem value="comment-aligned">{{ t("settings.sidebarObjectInfoModeCommentAligned") }}</SelectItem>
                     <SelectItem value="comment-right">{{ t("settings.sidebarObjectInfoModeCommentRight") }}</SelectItem>
+                    <SelectItem value="comment-below">{{ t("settings.sidebarObjectInfoModeCommentBelow") }}</SelectItem>
                     <SelectItem value="size">{{ t("settings.sidebarObjectInfoModeSize") }}</SelectItem>
                     <SelectItem value="comment-and-size">{{ t("settings.sidebarObjectInfoModeCommentAndSize") }}</SelectItem>
                     <SelectItem value="hidden">{{ t("settings.sidebarObjectInfoModeHidden") }}</SelectItem>
@@ -11939,6 +12471,22 @@ onUnmounted(() => {
                   </div>
                   <Switch id="pin-result-tab-on-click" v-model="editPinResultTabOnClick" :aria-label="t('settings.pinResultTabOnClick')" />
                 </div>
+                <div data-settings-search-id="non-tabular-output" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('non-tabular-output')]">
+                  <div class="min-w-0 space-y-1">
+                    <Label for="non-tabular-output">{{ t("settings.nonTabularOutput") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.nonTabularOutputDescription") }}</p>
+                  </div>
+                  <Select v-model="editNonTabularOutput">
+                    <SelectTrigger id="non-tabular-output" class="h-8 w-32 shrink-0">
+                      <SelectValue :placeholder="t('settings.nonTabularOutput')" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">{{ t("settings.nonTabularAuto") }}</SelectItem>
+                      <SelectItem value="summary">{{ t("tabs.executionSummary") }}</SelectItem>
+                      <SelectItem value="messages">{{ t("tabs.messages") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
                 <div data-settings-search-id="multi-statement-default-view" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('multi-statement-default-view')]">
                   <div class="min-w-0 space-y-1">
                     <Label for="multi-statement-default-view">{{ t("settings.multiStatementDefaultView") }}</Label>
@@ -12146,7 +12694,14 @@ onUnmounted(() => {
                       {{ t("settings.compactColumnHeaderActionsDescription") }}
                     </p>
                   </div>
-                  <Switch id="compact-column-header-actions" v-model="editCompactColumnHeaderActions" />
+                  <Switch id="compact-column-header-actions" v-model="editCompactColumnHeaderActions" :disabled="editHideColumnHeaderActions" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="hide-column-header-actions">{{ t("settings.hideColumnHeaderActions") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.hideColumnHeaderActionsDescription") }}</p>
+                  </div>
+                  <Switch id="hide-column-header-actions" v-model="editHideColumnHeaderActions" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
@@ -12176,6 +12731,17 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="data-grid-auto-transpose-single-row" v-model="editDataGridAutoTransposeSingleRow" />
+                </div>
+                <div data-settings-search-id="data-grid-auto-load-table-text" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-auto-load-table-text">
+                      {{ t("settings.dataGridAutoLoadTableText") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.dataGridAutoLoadTableTextDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="data-grid-auto-load-table-text" v-model="editDataGridAutoLoadTableText" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
@@ -13291,10 +13857,10 @@ LIMIT 100;</pre>
 
             <section v-else-if="activeSettingsTab === 'sync'" data-settings-search-id="sync" :class="['py-2', settingsSearchTargetClass('sync')]">
               <Tabs v-model="syncMethodTab" class="w-full">
-                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-2' : 'grid-cols-4']">
+                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-3' : 'grid-cols-4']">
                   <TabsTrigger value="webdav">WebDAV</TabsTrigger>
                   <TabsTrigger value="s3">S3</TabsTrigger>
-                  <TabsTrigger v-if="!isWeb" value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
+                  <TabsTrigger value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
                   <TabsTrigger v-if="!isWeb" value="local">{{ t("settings.localBackupTitle") }}</TabsTrigger>
                 </TabsList>
 
@@ -13588,7 +14154,7 @@ LIMIT 100;</pre>
                       </div>
                       <label class="flex items-center gap-2 text-xs text-muted-foreground">
                         <input v-model="snippetRememberToken" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                        <span>{{ t("settings.syncSnippetRememberToken") }}</span>
+                        <span>{{ isWeb ? t("settings.syncSnippetRememberTokenWeb") : t("settings.syncSnippetRememberToken") }}</span>
                       </label>
                       <p class="text-xs text-muted-foreground">
                         {{ t("settings.syncSnippetTokenDescription") }}
@@ -13600,7 +14166,7 @@ LIMIT 100;</pre>
                       <div class="flex items-center justify-between gap-3">
                         <label class="flex items-center gap-2 text-xs text-muted-foreground">
                           <input v-model="snippetRememberPassphrase" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                          <span>{{ t("settings.syncSnippetRememberPassphrase") }}</span>
+                          <span>{{ isWeb ? t("settings.syncSnippetRememberPassphraseWeb") : t("settings.syncSnippetRememberPassphrase") }}</span>
                         </label>
                         <Button v-if="snippetHasSavedPassphrase" type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :title="t('settings.syncClearSavedPassword')" @click="clearSnippetSavedPassphrase">
                           <X class="mr-1 size-3.5" />
@@ -13611,20 +14177,20 @@ LIMIT 100;</pre>
                         {{ t("settings.syncSnippetPassphraseDescription") }}
                       </p>
                       <p class="text-xs text-muted-foreground">
-                        {{ t("settings.syncSnippetRememberPassphraseDescription") }}
+                        {{ isWeb ? t("settings.syncSnippetRememberPassphraseDescriptionWeb") : t("settings.syncSnippetRememberPassphraseDescription") }}
                       </p>
                     </div>
-                    <div class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
+                    <div v-if="!isWeb" class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
                       <label class="flex items-center gap-2 text-xs">
-                        <input v-model="snippetAutoUploadEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :disabled="!snippetAutoUploadReady && !snippetAutoUploadEnabled" />
+                        <input v-model="snippetAutoUploadChecked" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :disabled="!snippetAutoUploadReady && !snippetAutoUploadChecked" />
                         <span class="font-medium">{{ t("settings.syncSnippetAutoUpload") }}</span>
                       </label>
                       <div class="flex items-center gap-2">
                         <Label for="snippet-auto-upload-interval" class="text-xs text-muted-foreground">{{ t("settings.syncSnippetAutoUploadInterval") }}</Label>
-                        <Input id="snippet-auto-upload-interval" v-model.number="snippetAutoUploadIntervalMinutes" type="number" min="1" :max="MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!snippetAutoUploadEnabled" />
+                        <Input id="snippet-auto-upload-interval" v-model.number="snippetAutoUploadIntervalMinutes" type="number" min="1" :max="MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!snippetAutoUploadChecked" />
                         <span class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadMinutes") }}</span>
                       </div>
-                      <p class="text-xs text-muted-foreground" aria-live="polite">
+                      <p v-if="!snippetAutoUploadProtected" class="text-xs text-muted-foreground" aria-live="polite">
                         {{ snippetAutoUploadIntervalHint }}
                       </p>
                       <p class="text-xs text-muted-foreground">
@@ -13945,6 +14511,101 @@ LIMIT 100;</pre>
                   </Button>
                   <Button type="button" size="sm" :disabled="!maxAgentTurnsLoaded || maxAgentTurnsSaving || maxAgentTurnsOutOfRange(editMaxAgentTurns)" @click="saveMaxAgentTurnsSetting">
                     {{ maxAgentTurnsSaving ? t("common.processing") : t("common.save") }}
+                  </Button>
+                </div>
+              </div>
+
+              <!-- Web Search (list mode, global) -->
+              <div v-if="aiConfigListMode === 'list'" :class="['space-y-3', settingsSearchTargetClass('ai-web-search')]" data-settings-search-id="ai-web-search">
+                <Separator />
+                <div>
+                  <h3 class="text-sm font-medium">
+                    {{ t("ai.webSearchTitle") }}
+                  </h3>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("ai.webSearchDescription") }}
+                  </p>
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="ai-web-search-enabled">
+                      {{ t("ai.webSearchEnabled") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("ai.webSearchEnabledDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="ai-web-search-enabled" :model-value="editWebSearchEnabled" :disabled="!webSearchLoaded || webSearchLoading || webSearchSaving" @update:model-value="(value) => (editWebSearchEnabled = Boolean(value))" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="ai-web-search-toggle-mode">
+                      {{ t("ai.webSearchToggleMode") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("ai.webSearchToggleModeDescription") }}
+                    </p>
+                  </div>
+                  <Select :model-value="editWebSearchToggleMode" :disabled="!webSearchLoaded || webSearchSaving" @update:model-value="(value) => (editWebSearchToggleMode = resolveWebSearchToggleMode(value))">
+                    <SelectTrigger id="ai-web-search-toggle-mode" class="h-8 w-48 shrink-0 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="per_message">{{ t("ai.webSearchToggleModePerMessage") }}</SelectItem>
+                      <SelectItem value="sticky">{{ t("ai.webSearchToggleModeSticky") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <div class="space-y-1.5">
+                    <Label for="ai-web-search-provider">{{ t("ai.webSearchProvider") }}</Label>
+                    <Select :model-value="editWebSearchProvider" :disabled="!webSearchLoaded || webSearchSaving" @update:model-value="(value) => (editWebSearchProvider = value as WebSearchProviderKind)">
+                      <SelectTrigger id="ai-web-search-provider" class="h-8 w-full text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="tavily">{{ t("ai.webSearchProviderTavily") }}</SelectItem>
+                        <SelectItem value="exa_mcp">{{ t("ai.webSearchProviderExaMcp") }}</SelectItem>
+                        <SelectItem value="deepseek">{{ t("ai.webSearchProviderDeepSeek") }}</SelectItem>
+                        <SelectItem value="searxng">{{ t("ai.webSearchProviderSearXng") }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p class="text-[11px] text-muted-foreground">{{ webSearchProviderDescription }}</p>
+                  </div>
+                  <div v-if="webSearchSupportsAuth" class="space-y-1.5">
+                    <Label for="ai-web-search-auth">{{ t("ai.webSearchAuthMode") }}</Label>
+                    <Select :model-value="editWebSearchAuthMode" :disabled="!webSearchLoaded || webSearchSaving" @update:model-value="(value) => (editWebSearchAuthMode = value as TavilyAuthMode | ExaMcpAuthMode)">
+                      <SelectTrigger id="ai-web-search-auth" class="h-8 w-full text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <template v-if="editWebSearchProvider === 'tavily'">
+                          <SelectItem value="keyless">{{ t("ai.webSearchAuthKeyless") }}</SelectItem>
+                          <SelectItem value="api_key">{{ t("ai.webSearchAuthApiKey") }}</SelectItem>
+                        </template>
+                        <template v-else>
+                          <SelectItem value="anonymous">{{ t("ai.webSearchAuthAnonymous") }}</SelectItem>
+                          <SelectItem value="api_key">{{ t("ai.webSearchAuthApiKey") }}</SelectItem>
+                        </template>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div class="space-y-1.5 sm:col-span-2">
+                    <Label for="ai-web-search-endpoint">{{ t("ai.webSearchEndpoint") }}</Label>
+                    <Input id="ai-web-search-endpoint" v-model="editWebSearchEndpoint" class="h-8 text-xs" :placeholder="webSearchEndpointPlaceholder" :disabled="!webSearchLoaded || webSearchSaving" />
+                  </div>
+                  <div v-if="webSearchShowApiKey" class="space-y-1.5 sm:col-span-2">
+                    <Label for="ai-web-search-api-key">{{ t("ai.webSearchApiKey") }}</Label>
+                    <Input id="ai-web-search-api-key" v-model="editWebSearchApiKey" type="password" autocomplete="off" class="h-8 text-xs" :placeholder="webSearchApiKeyPlaceholder" :disabled="!webSearchLoaded || webSearchSaving" />
+                  </div>
+                </div>
+                <p class="text-[11px] text-muted-foreground">{{ t("ai.webSearchPrivacyNote") }}</p>
+                <div class="flex items-center justify-end gap-2">
+                  <Button v-if="webSearchLoadError" type="button" size="sm" variant="outline" :disabled="webSearchLoading" @click="loadWebSearchSetting">
+                    {{ t("common.retry") }}
+                  </Button>
+                  <Button type="button" size="sm" :disabled="!webSearchLoaded || webSearchSaving" @click="saveWebSearchSetting">
+                    {{ webSearchSaving ? t("common.processing") : t("common.save") }}
                   </Button>
                 </div>
               </div>
@@ -15088,6 +15749,7 @@ LIMIT 100;</pre>
                   </div>
                   <McpDefaultAccessPanel v-if="!mcpAccessPolicyError" data-settings-search-id="mcp-overrides" :mode="mcpExecutionMode" :disabled="mcpPolicyControlsDisabled" @set:mode="onMcpExecutionModeChange" />
                   <section v-if="!mcpAccessPolicyError" data-settings-search-id="mcp-connections" class="rounded-md border bg-background p-3 sm:p-4">
+                    <p v-if="mcpSelectableConnections.length < connectionStore.connections.length" class="mb-3 text-xs text-muted-foreground">{{ t("settings.mcpAccessTreeOneTimeHint") }}</p>
                     <McpAccessTree
                       :policy="mcpPolicyDraft"
                       :layout="connectionStore.sidebarLayout"
@@ -15482,6 +16144,14 @@ LIMIT 100;</pre>
                 <p class="border-t pt-3 text-xs text-muted-foreground">{{ t("settings.updateRestartHint") }}</p>
               </div>
 
+              <div data-settings-search-id="updates-driver-reminders" :class="['flex items-center justify-between gap-4 rounded-lg border p-4', settingsSearchTargetClass('updates-driver-reminders')]">
+                <div class="min-w-0 space-y-1">
+                  <Label for="driver-update-notifications">{{ t("settings.driverUpdateNotifications") }}</Label>
+                  <p class="text-sm text-muted-foreground">{{ t("settings.driverUpdateNotificationsDescription") }}</p>
+                </div>
+                <Switch id="driver-update-notifications" v-model="editDriverUpdateNotificationsEnabled" />
+              </div>
+
               <div class="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div class="min-w-0 space-y-1">
                   <Label>{{ t("settings.updateChannel") }}</Label>
@@ -15745,7 +16415,7 @@ LIMIT 100;</pre>
           </template>
           <template v-else>
             <div class="flex min-w-0 flex-1 items-center gap-2">
-              <Button size="sm" variant="outline" :disabled="aiTesting || !!aiCliValidationError || !!aiHeadersValidationError || (aiRequiresApiKey && !aiEditApiKey?.trim()) || (!aiIsCliProvider && !aiEditEndpoint?.trim())" @click="aiTestConn">
+              <Button size="sm" variant="outline" :disabled="aiTesting || !!aiCliValidationError || !!aiHeadersValidationError || (!aiIsCliProvider && !aiEditEndpoint?.trim())" @click="aiTestConn">
                 <Loader2 v-if="aiTesting" class="h-3 w-3 animate-spin mr-1" />
                 {{ t("connection.test") }}
               </Button>
@@ -15865,7 +16535,7 @@ LIMIT 100;</pre>
 
     <!-- Theme Customizer Dialog -->
     <ThemeCustomizerDialog v-model:open="showThemeCustomizer" :themes="editCustomThemes" :active-theme-id="editActiveCustomThemeId" @save="handleThemeSave" />
-    <DataGridTypeColorSchemeDialog v-model:open="showDataGridTypeColorScheme" :schemes="editDataGridTypeColorSchemes" :active-scheme-id="editActiveDataGridTypeColorSchemeId" @change="handleDataGridTypeColorSchemeChange" />
+    <DataGridTypeColorSchemeDialog v-model:open="showDataGridTypeColorScheme" :schemes="editDataGridTypeColorSchemes" :active-scheme-id="editActiveDataGridTypeColorSchemeId" :theme-scheme-ids="editDataGridThemeTypeColorSchemeIds" @change="handleDataGridTypeColorSchemeChange" />
 
     <!-- Snippet Add/Edit Dialog -->
     <Dialog :open="snippetDialogOpen" @update:open="snippetDialogOpen = $event">

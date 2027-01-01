@@ -1679,6 +1679,18 @@ fn leading_sql_statement_start(source: &str) -> usize {
     }
 }
 
+fn oracle_create_view_prefix() -> &'static Regex {
+    static PREFIX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)^CREATE\s+(?:OR\s+REPLACE\s+)?((?:(?:NO)?FORCE\s+)?(?:(?:NON)?EDITIONABLE\s+)?VIEW\s+)")
+            .expect("valid Oracle-style view prefix")
+    });
+    &PREFIX
+}
+
+pub fn oracle_style_ddl_creates_view(source: &str) -> bool {
+    oracle_create_view_prefix().is_match(&source[leading_sql_statement_start(source)..])
+}
+
 fn executable_oracle_view_ddl(schema: Option<&str>, name: &str, source: &str) -> String {
     let trimmed = source.trim();
     let statement_start = leading_sql_statement_start(trimmed);
@@ -1689,9 +1701,8 @@ fn executable_oracle_view_ddl(schema: Option<&str>, name: &str, source: &str) ->
         return ensure_semicolon(trimmed);
     }
 
-    let create_view = Regex::new(r"(?i)^CREATE\s+((?:(?:NO)?FORCE\s+)?(?:(?:NON)?EDITIONABLE\s+)?VIEW\s+)").unwrap();
-    if create_view.is_match(executable) {
-        let replaced = create_view.replace(executable, "CREATE OR REPLACE $1");
+    if oracle_create_view_prefix().is_match(executable) {
+        let replaced = oracle_create_view_prefix().replace(executable, "CREATE OR REPLACE $1");
         return ensure_semicolon(&format!("{}{}", &trimmed[..statement_start], replaced));
     }
 
@@ -2464,20 +2475,20 @@ fn rewrite_oracle_routine_self_references(
 /// Built once per text so that mapping every token of a source stays linear. Scanning from
 /// the start for each token made fingerprinting a 40K-character package body quadratic:
 /// comparing a saved package with its readback took about ten seconds of pure CPU.
-struct RoutineSourceLocator<'a> {
+pub(crate) struct RoutineSourceLocator<'a> {
     source: &'a str,
     line_starts: Vec<usize>,
 }
 
 impl<'a> RoutineSourceLocator<'a> {
-    fn new(source: &'a str) -> Self {
+    pub(crate) fn new(source: &'a str) -> Self {
         let mut line_starts = vec![0];
         // `\n` is never part of a multi-byte UTF-8 sequence, so a byte scan is exact.
         line_starts.extend(source.bytes().enumerate().filter(|(_, byte)| *byte == b'\n').map(|(offset, _)| offset + 1));
         Self { source, line_starts }
     }
 
-    fn offset(&self, location: sqlparser::tokenizer::Location) -> Option<usize> {
+    pub(crate) fn offset(&self, location: sqlparser::tokenizer::Location) -> Option<usize> {
         let line = usize::try_from(location.line).ok()?.checked_sub(1)?;
         let column = usize::try_from(location.column).ok()?;
         let start = *self.line_starts.get(line)?;

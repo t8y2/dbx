@@ -134,6 +134,84 @@ test("data reload executes before slow metadata refresh completes", async () => 
   }
 });
 
+test.each(["invalidated", "expired", "reconnected", "different key", "changed while preparing", "switched table", "pending edit"] as const)("explicit quick refresh reuses only current table metadata: %s", async (scenario) => {
+  const restoreStorage = installMemoryStorage();
+  const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
+  const { loadTableMetadata, tableMetadataToDataTabMeta, invalidateTableMetadataCache } = await import("../../apps/desktop/src/lib/metadata/tableMetadataCache.ts");
+  const api = await import("../../apps/desktop/src/lib/backend/api.ts");
+  const scope = { connectionId: "cached-refresh", database: "shop", schema: "shop", tableName: "orders", databaseType: "mysql", tableType: scenario === "expired" ? "TABLE" : "BASE TABLE" } as const;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(null);
+
+  try {
+    setActivePinia(createPinia());
+    useConnectionStore().addEphemeralConnection(conn(scope.connectionId));
+    const queryStore = useQueryStore();
+    const tabId = queryStore.createTab(scope.connectionId, scope.database, scope.tableName, "data");
+    const tab = queryStore.tabs.find((item) => item.id === tabId)!;
+    const id = { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: true, extra: null };
+    const columns = vi.spyOn(api, "getColumns").mockResolvedValue([id]);
+    const indexes = vi.spyOn(api, "listIndexes").mockResolvedValue([]);
+    const build = vi.spyOn(api, "buildTableSelectSql").mockResolvedValue("SELECT id FROM orders WHERE id > 10 ORDER BY id DESC LIMIT 50 OFFSET 100");
+    const execute = vi.spyOn(queryStore, "executeTabSql").mockImplementation(async () => {
+      queryStore.setExecuting(tabId, false);
+    });
+    const { metadata } = await loadTableMetadata(scope);
+    queryStore.setTableMeta(tabId, tableMetadataToDataTabMeta(metadata));
+    const actions = useDataGridActions(computed(() => tab));
+    columns.mockClear();
+    indexes.mockClear();
+    const reload = (intent: "refresh" | "cached-refresh") => actions.onReloadData(tabId, undefined, undefined, "id > 10", "id DESC", 50, 100, intent);
+    tab.hasPendingDataEditorDraft = true;
+    await reload("cached-refresh");
+    assert.equal(build.mock.calls.length, 0);
+    tab.hasPendingDataEditorDraft = false;
+    await reload("cached-refresh");
+    assert.equal(columns.mock.calls.length, 0);
+    assert.equal(indexes.mock.calls.length, 0);
+    assert.equal(execute.mock.calls.length, 1);
+    const options = build.mock.calls[0]![0];
+    assert.deepEqual(options.columns, ["id"]);
+    assert.deepEqual(options.primaryKeys, ["id"]);
+    assert.equal(options.whereInput, "id > 10");
+    assert.equal(options.orderBy, "id DESC");
+    assert.equal(options.limit, 50);
+    assert.equal(options.offset, 100);
+
+    if (scenario === "changed while preparing" || scenario === "switched table" || scenario === "pending edit") {
+      build.mockImplementationOnce(async () => {
+        if (scenario === "changed while preparing") invalidateTableMetadataCache(scope);
+        if (scenario === "switched table") queryStore.setTableMeta(tabId, { ...tab.tableMeta!, tableName: "invoices" });
+        if (scenario === "pending edit") tab.pendingDataChangeCount = 1;
+        return "SELECT id FROM orders";
+      });
+      await reload("cached-refresh");
+      assert.equal(build.mock.calls.length, 2);
+      assert.equal(execute.mock.calls.length, 1);
+      assert.equal(tab.isExecuting, false);
+      return;
+    }
+    if (scenario === "invalidated") invalidateTableMetadataCache(scope);
+    if (scenario === "expired") tab.tableMetaUpdatedAt = Date.now() - 60_000;
+    if (scenario === "reconnected") tab.tableMetaGeneration = -1;
+    if (scenario === "different key") tab.tableMeta!.primaryKeys = [];
+    columns.mockResolvedValue([id, { ...id, name: "amount", is_primary_key: false }]);
+    await reload("cached-refresh");
+    assert.equal(columns.mock.calls.length, 1);
+    assert.deepEqual(build.mock.calls[1]![0].columns, ["id", "amount"]);
+    assert.equal(execute.mock.calls.length, 2);
+
+    await reload("refresh");
+    assert.equal(columns.mock.calls.length, 2);
+    assert.equal(execute.mock.calls.length, 3);
+  } finally {
+    invalidateTableMetadataCache(scope);
+    vi.restoreAllMocks();
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test("data reload preserves current page offset instead of resetting to page 1", async () => {
   // Verifies the fix: onReloadData called with offset=400 (page 5, pageSize=100)
   // should pass offset=400 to build-table-select-sql and store it in resultPageOffset,
@@ -236,8 +314,92 @@ test("explicit load-all pagination fetches and appends only the missing table se
   }
 });
 
+/** Answers the core's plan of a statement, which says whether it changes data. */
+function mockStatementPlans(changesData = false) {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input, init) => {
+    assert.match(String(input), /\/api\/query\/prepare-pagination-plan$/);
+    const { options } = JSON.parse(String(init?.body));
+    return Response.json({ sqlToExecute: options.sql, useAgentResultSession: false, changesData });
+  }) as typeof fetch;
+  return () => (globalThis.fetch = original);
+}
+
+test("a statement that changes data runs again only after a question", async () => {
+  const restoreStorage = installMemoryStorage();
+  const restoreFetch = mockStatementPlans(true);
+  const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
+  try {
+    setActivePinia(createPinia());
+    useConnectionStore().addEphemeralConnection(conn("mysql-1"));
+    const queryStore = useQueryStore();
+    const id = queryStore.createTab("mysql-1", "app", "query", "query");
+    const tab = queryStore.tabs.find((item) => item.id === id)!;
+    const sql = "WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone";
+    tab.resultBaseSql = sql;
+    tab.result = { columns: ["id"], rows: [[2], [1]], affected_rows: 0, execution_time_ms: 1 };
+    const execute = vi.spyOn(queryStore, "executeTabSql").mockResolvedValue(true);
+    let agreed = false;
+    const ask = vi.fn(async () => agreed);
+    const actions = useDataGridActions(computed(() => tab), { confirmRepeatedStatement: ask });
+    const reload = (intent: "refresh" | "auto-refresh") => actions.onReloadData(id, sql, undefined, undefined, undefined, 100, 0, intent);
+
+    await reload("auto-refresh");
+    assert.equal(ask.mock.calls.length, 0);
+    await reload("refresh");
+    assert.deepEqual(ask.mock.calls[0]?.slice(0, 1), [sql]);
+    assert.equal(tab.isExecuting, false);
+
+    await actions.onSort(id, "id", 0, "asc");
+    assert.equal(tab.resultSortMode, "local");
+    assert.deepEqual(tab.result?.rows, [[1], [2]]);
+    assert.equal(execute.mock.calls.length, 0);
+
+    agreed = true;
+    await reload("refresh");
+    assert.equal(execute.mock.calls.length, 1);
+    assert.equal(execute.mock.calls[0]?.[2]?.repeatConfirmed, true);
+  } finally {
+    restoreFetch();
+    restoreStorage();
+  }
+});
+
+test("another page or page size does not run a statement that changes data again", async () => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
+  const { resultPaginationFailures } = await import("../../apps/desktop/src/lib/query/queryResultError.ts");
+  const requested: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const { pathname } = new URL(String(input), "http://localhost");
+    requested.push(pathname);
+    if (pathname !== "/api/query/prepare-pagination-plan") return Response.json(null);
+    return Response.json({ sqlToExecute: JSON.parse(String(init?.body)).options.sql, useAgentResultSession: false, changesData: true });
+  }) as typeof fetch;
+  try {
+    setActivePinia(createPinia());
+    useConnectionStore().addEphemeralConnection(conn("mysql-1"));
+    const queryStore = useQueryStore();
+    const id = queryStore.createTab("mysql-1", "app", "query", "query");
+    const tab = queryStore.tabs.find((item) => item.id === id)!;
+    tab.resultBaseSql = "WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone";
+    tab.result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    await useDataGridActions(computed(() => tab)).onPaginate(id, 0, 500);
+
+    assert.deepEqual(tab.result?.rows, [[1]]);
+    assert.match(String(resultPaginationFailures.get(tab.result!)?.errorResult.rows[0]?.[0]), /changes data/);
+    assert.ok(requested.includes("/api/query/prepare-pagination-plan"));
+    assert.ok(!requested.some((path) => path.startsWith("/api/query/execute")), requested.join());
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test("query toolbar refresh reruns the complete multi-result SQL and keeps the active result", async () => {
   const restoreStorage = installMemoryStorage();
+  const restoreFetch = mockStatementPlans();
   const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
 
   try {
@@ -288,6 +450,7 @@ test("query toolbar refresh reruns the complete multi-result SQL and keeps the a
         preserveResultDuringExecution: true,
         preserveActiveResultIndex: true,
         refreshActiveResultRun: true,
+        repeatConfirmed: true,
         publicationOrigin: "refresh",
       });
     }
@@ -295,6 +458,7 @@ test("query toolbar refresh reruns the complete multi-result SQL and keeps the a
     assert.equal(tab.activeResultIndex, 1);
     assert.deepEqual(tab.result, refreshedResults[1]);
   } finally {
+    restoreFetch();
     restoreStorage();
   }
 });
@@ -626,3 +790,34 @@ describe("multi-result preservation after submit", () => {
   });
 });
 
+
+test("parallel result reads leave server sort state intact until the execution slot is free", async () => {
+  const restoreStorage = installMemoryStorage();
+  const restoreFetch = mockStatementPlans();
+  try {
+    setActivePinia(createPinia());
+    const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
+    const queryStore = useQueryStore();
+    useConnectionStore().addEphemeralConnection(conn("mysql-1"));
+    const id = queryStore.createTab("mysql-1", "app");
+    const tab = queryStore.getExecutionTab(id)!;
+    tab.result = { columns: ["id"], rows: [[2], [1]], affected_rows: 0, execution_time_ms: 1 };
+    tab.resultBaseSql = "SELECT id FROM users";
+    tab.resultSortColumn = "id";
+    tab.resultSortDirection = "desc";
+    tab.resultSortMode = "database";
+    tab.parallelResultRuns = [{ id: "worker", sequence: 2, title: "Run 2", createdAt: 1, sql: "SELECT 2" }];
+    const execute = vi.spyOn(queryStore, "executeTabSql").mockResolvedValue(true);
+    const actions = useDataGridActions(computed(() => tab));
+    await actions.onSort(id, "id", 0, null);
+    assert.equal(tab.resultSortDirection, "desc");
+    assert.equal(execute.mock.calls.length, 0);
+    tab.parallelResultRuns = undefined;
+    await actions.onSort(id, "id", 0, null);
+    assert.equal(tab.resultSortDirection, undefined);
+    assert.equal(execute.mock.calls.length, 1);
+  } finally {
+    restoreFetch();
+    restoreStorage();
+  }
+});

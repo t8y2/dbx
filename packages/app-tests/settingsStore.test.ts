@@ -12,6 +12,7 @@ import {
   DEFAULT_EDITOR_SETTINGS,
   EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
   SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
+  aiConfigRequiresApiKey,
   getAiProviderPreset,
   getAiProviderPresetId,
   normalizeAiConfig,
@@ -403,6 +404,12 @@ test("defaults statement run buttons to enabled and preserves saved booleans", (
   assert.equal(normalizeEditorSettings({}).showStatementRunButtons, true);
   assert.equal(normalizeEditorSettings({ showStatementRunButtons: false }).showStatementRunButtons, false);
   assert.equal(normalizeEditorSettings({ showStatementRunButtons: "nope" as any }).showStatementRunButtons, true);
+});
+
+test("preserves the existing end fold markers for unset or invalid settings", () => {
+  assert.equal(normalizeEditorSettings({}).showStatementEndFoldMarkers, true);
+  assert.equal(normalizeEditorSettings({ showStatementEndFoldMarkers: false }).showStatementEndFoldMarkers, false);
+  assert.equal(normalizeEditorSettings({ showStatementEndFoldMarkers: "false" as any }).showStatementEndFoldMarkers, true);
 });
 
 test("normalizes SQL snippet enabled state", () => {
@@ -1391,6 +1398,27 @@ test("normalizes tabMenuPreferences allowing closeAll promotion and reordering w
   });
 });
 
+test("defaults legacy DDL preferences to qualified names and persists an explicit opt-out (#15020)", async () => {
+  const defaults = normalizeEditorSettings({});
+  assert.equal(defaults.includeDdlStorage, false);
+  assert.equal(defaults.compactDdlSql, true);
+  assert.equal(defaults.separateDdlIndexes, false);
+  assert.equal(defaults.includeDdlSchema, true);
+  assert.equal(normalizeEditorSettings({ includeDdlSchema: false }).includeDdlSchema, false);
+  assert.equal(normalizeEditorSettings({ includeDdlSchema: "false" as unknown as boolean }).includeDdlSchema, true);
+  await withMockLocalStorage({}, async () => {
+    setActivePinia(createPinia());
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+    store.updateEditorSettings({ includeDdlSchema: false });
+    await store.persistEditorSettings();
+    setActivePinia(createPinia());
+    const reloaded = useSettingsStore();
+    await reloaded.initEditorSettings();
+    assert.equal(reloaded.editorSettings.includeDdlSchema, false);
+  });
+});
+
 test("normalizes and updates the default DDL display mode (#16751)", () => {
   assert.equal(DEFAULT_EDITOR_SETTINGS.ddlDisplayMode, "formatted");
   assert.equal(normalizeEditorSettings({}).ddlDisplayMode, "formatted");
@@ -1403,6 +1431,50 @@ test("normalizes and updates the default DDL display mode (#16751)", () => {
   assert.equal(store.editorSettings.ddlDisplayMode, "original");
   store.updateEditorSettings({ ddlDisplayMode: "formatted" });
   assert.equal(store.editorSettings.ddlDisplayMode, "formatted");
+});
+
+test("requires an API key only for official cloud and partner hosts, allowing keyless custom endpoints (#17136)", () => {
+  assert.equal(aiConfigRequiresApiKey("openai", "https://api.openai.com/v1/chat/completions"), true);
+  assert.equal(aiConfigRequiresApiKey("openai", "https://API.OPENAI.COM/v1"), true);
+  assert.equal(aiConfigRequiresApiKey("openai", ""), true);
+  assert.equal(aiConfigRequiresApiKey("openai", "http://localhost:8080/v1/chat/completions"), false);
+  assert.equal(aiConfigRequiresApiKey("openai", "http://127.0.0.1:18090/v1/chat/completions"), false);
+  assert.equal(aiConfigRequiresApiKey("claude", "https://api.anthropic.com/v1/messages"), true);
+  assert.equal(aiConfigRequiresApiKey("claude", "http://127.0.0.1:8080/v1/messages"), false);
+  assert.equal(aiConfigRequiresApiKey("kimi", "https://api.kimi.com/coding/"), true);
+  assert.equal(aiConfigRequiresApiKey("zhipu", "https://api.z.ai/api/coding/paas/v4"), true);
+  assert.equal(aiConfigRequiresApiKey("minimax", "https://api.minimaxi.com/v1"), true);
+  assert.equal(aiConfigRequiresApiKey("openai-compatible", "https://www.packyapi.ai/v1"), true);
+  assert.equal(aiConfigRequiresApiKey("openai-compatible", "http://localhost:8080/v1"), false);
+
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  store.aiConfigs = [
+    {
+      id: "custom-openai",
+      name: "Local OpenAI",
+      provider: "openai",
+      apiKey: "",
+      authMethod: "bearer",
+      endpoint: "http://127.0.0.1:18090/v1/chat/completions",
+      model: "qwen-local",
+      apiStyle: "completions",
+    },
+    {
+      id: "official-openai",
+      name: "Official OpenAI",
+      provider: "openai",
+      apiKey: "",
+      authMethod: "bearer",
+      endpoint: "https://api.openai.com/v1/chat/completions",
+      model: "gpt-4o-mini",
+      apiStyle: "completions",
+    },
+  ];
+  store.activeModel = { configId: "custom-openai", modelId: "qwen-local" };
+  assert.equal(store.isConfigured, true);
+  store.activeModel = { configId: "official-openai", modelId: "gpt-4o-mini" };
+  assert.equal(store.isConfigured, false);
 });
 
 test("normalizes, updates, and persists duplicateTabTitleMode including none (#17440)", async () => {

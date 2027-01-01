@@ -146,14 +146,33 @@ export function buildOrderedGridRows(sourceIndices: readonly number[], newRowMet
   return order;
 }
 
-// The natural source order is implicit. Keep only anchor rows, the row
-// immediately before each anchor (to distinguish gaps before "above"
-// inserts), and the last row (to locate appends). The existing placement
-// algorithm still resolves token chains, siblings and missing anchors.
-export function naturalGridInserts(count: number, meta: readonly GridNewRowMeta[], newRowCount: number) {
+// Placement needs only anchor positions, their predecessors (to distinguish
+// gaps before "above" inserts), and the last position for appends. Resolve
+// explicit source IDs before status filtering can hide an anchor.
+export function gridInserts(source: number | readonly number[], meta: readonly GridNewRowMeta[], newRowCount: number) {
+  const count = typeof source === "number" ? source : source.length;
   const anchors = new Set<number>();
   if (count > 0) anchors.add(count - 1);
-  for (const row of meta) {
+  let placements = meta;
+  if (typeof source !== "number") {
+    const wanted = new Set<number>();
+    for (const row of meta) {
+      const id = row?.placement?.anchorId;
+      if (id !== undefined && id >= 0) wanted.add(id);
+    }
+    const sourcePositions = new Map<number, number>();
+    for (let i = 0; i < count && wanted.size; i++) {
+      const id = source[i]!;
+      if (wanted.delete(id)) sourcePositions.set(id, i);
+    }
+    placements = meta.map((row) => {
+      const placement = row?.placement;
+      if (!placement || placement.anchorId < 0) return row;
+      const anchorId = sourcePositions.get(placement.anchorId);
+      return { ...row, placement: anchorId === undefined ? null : { ...placement, anchorId } };
+    });
+  }
+  for (const row of placements) {
     const id = row?.placement?.anchorId;
     if (id === undefined || id < 0 || id >= count || !Number.isInteger(id)) continue;
     anchors.add(id);
@@ -161,7 +180,7 @@ export function naturalGridInserts(count: number, meta: readonly GridNewRowMeta[
   }
   const entries = buildOrderedGridRows(
     [...anchors].sort((a, b) => a - b),
-    meta,
+    placements,
     newRowCount,
   );
   const offsets: number[] = [];
@@ -182,11 +201,28 @@ export function naturalGridInserts(count: number, meta: readonly GridNewRowMeta[
     byNewIndex[entry.newIndex] = position;
   }
   return {
-    // RecycleScroller requests all IDs. Merge once instead of doing a
-    // binary search per source row.
-    ids() {
+    pendingIds(editingRowId?: number) {
+      if (editingRowId === undefined || editingRowId < 0) return ids;
+      const index = typeof source === "number" ? editingRowId : source.indexOf(editingRowId);
+      if (!Number.isInteger(index) || index < 0 || index >= count) return ids;
+      const result = ids.slice();
+      result.splice(lowerBound(offsets, index + 1), 0, editingRowId);
+      return result;
+    },
+    // Stream the merge into the final ID list. A hidden source row still
+    // determines placement, but needs no node or reverse-map entry.
+    ids(visible?: (id: number) => boolean) {
+      const result: number[] = [];
+      if (!visible) result.length = count + ids.length;
+      let written = 0;
       let next = 0;
-      return Array.from({ length: count + ids.length }, (_, index) => (positions[next] === index ? ids[next++] : index - next));
+      for (let i = 0; i < count; i++) {
+        while (offsets[next] === i) result[written++] = ids[next++]!;
+        const id = typeof source === "number" ? i : source[i]!;
+        if (!visible || visible(id)) result[written++] = id;
+      }
+      while (next < ids.length) result[written++] = ids[next++]!;
+      return result;
     },
     idAt(index: number) {
       const prior = lowerBound(positions, index);

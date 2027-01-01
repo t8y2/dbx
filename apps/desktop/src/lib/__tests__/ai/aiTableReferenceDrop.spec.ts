@@ -45,6 +45,18 @@ describe("ai table reference drop", () => {
     expect(aiTableMentionFromTableReference(payload)).toBeNull();
   });
 
+  it("ignores schema references", () => {
+    const payload = createTableReferencePayload({
+      connectionId: "conn-1",
+      database: "app-db",
+      schema: "analytics",
+      referenceType: "schema",
+      databaseType: "postgres",
+    });
+
+    expect(aiTableMentionFromTableReference(payload)).toBeNull();
+  });
+
   it("ignores column references", () => {
     const payload = createTableReferencePayload({
       connectionId: "conn-1",

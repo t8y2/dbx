@@ -8,6 +8,7 @@ pub mod docs;
 mod duckdb_export;
 pub mod export_runtime;
 pub mod grid_clipboard_guard;
+mod iotdb_export;
 pub mod mongodb_dump;
 pub mod mongodb_import_export;
 pub mod navicat_nb3;

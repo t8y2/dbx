@@ -68,6 +68,14 @@ describe("prepareBatchQueryPagination", () => {
     expect(result!.sql).toContain("SELECT b FROM t2");
   });
 
+  it("keeps repeat protection for a non-paged statement beside a paged result", async () => {
+    const prepare = vi.fn(async (request: QueryPaginationExecutionPlanOptions) => (request.sql.includes("t1") ? { sqlToExecute: request.sql, useAgentResultSession: false, changesData: true } : plan()));
+    const result = await prepareBatchQueryPagination(options(), prepare);
+    expect(result?.statements[0]?.changesData).toBe(true);
+    expect(result?.sql).toBe("SELECT a FROM t1; SELECT id FROM t LIMIT 20 OFFSET 0");
+    expect(result?.statements[1]?.pageLimit).toBe(20);
+  });
+
   it("uses the probe SQL for mysql statements so page trimming stays possible", async () => {
     const prepare = vi.fn().mockResolvedValue(plan());
     const result = await prepareBatchQueryPagination(options({ databaseType: "mysql" }), prepare);

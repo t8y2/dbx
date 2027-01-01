@@ -25,6 +25,7 @@ export interface SqlVariableExpansion {
 export interface SqlVariableExpansionOptions {
   declarationSql?: string;
   databaseType?: DatabaseType;
+  dollarReferencesEnabled?: boolean;
 }
 
 interface DeclarationSpan {
@@ -60,7 +61,8 @@ export function expandSqlVariables(sql: string, options: SqlVariableExpansionOpt
     result = stripDeclaration(result, declaration.start, declaration.end);
   }
 
-  result = replaceReferences(result, values, options.databaseType);
+  const dollarReferencesEnabled = options.dollarReferencesEnabled ?? options.databaseType === "duckdb";
+  result = replaceReferences(result, values, options.databaseType, dollarReferencesEnabled);
   return { sql: result, expanded: result !== sql };
 }
 
@@ -242,7 +244,7 @@ function readValueEnd(sql: string, start: number, databaseType?: DatabaseType, i
   return sql.length;
 }
 
-function replaceReferences(sql: string, values: Map<string, string>, databaseType?: DatabaseType): string {
+function replaceReferences(sql: string, values: Map<string, string>, databaseType?: DatabaseType, dollarReferencesEnabled = false): string {
   // 声明移除后再计算位置，保护与 @set 同名的 DBLink，只展开真正的变量引用。
   const databaseLinkStarts = collectSqlDatabaseLinkStarts(sql, databaseType);
   let result = "";
@@ -302,6 +304,17 @@ function replaceReferences(sql: string, values: Map<string, string>, databaseTyp
           if (value !== undefined) {
             result += value;
             i = end + 1;
+            continue;
+          }
+        }
+      }
+      if (dollarReferencesEnabled) {
+        const name = readVariableName(sql, i + 1);
+        if (name) {
+          const value = values.get(name.toLowerCase());
+          if (value !== undefined) {
+            result += value;
+            i += 1 + name.length;
             continue;
           }
         }

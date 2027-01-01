@@ -8,6 +8,7 @@ services:
       - DBX_PASSWORD=${PANEL_DB_PASSWORD}
     volumes:
       - ./data:/app/data
+      - ./dbx-backups:/app/backups
     restart: unless-stopped
     networks:
       - 1panel-network

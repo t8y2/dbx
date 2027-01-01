@@ -1,5 +1,6 @@
 import type { AstNode, ClauseNode, LimitClauseNode, ParenthesisNode, SetOperationNode, StatementNode } from "sql-formatter/dist/esm/parser/ast.js";
 import { createTableLayout, isCreateTable } from "./ddl";
+import { shouldBreakCaseBranchResult } from "./internals";
 import { hasRuleLineBreak, ruleCommaPosition, ruleListLayout, ruleLogicalNewline, supportsSqlRules } from "./rules";
 import { firstKeywordAnchorWidth, firstKeywordWordLength, padTabularRightFirstKeyword } from "./tabularFirstKeyword";
 import {
@@ -379,34 +380,60 @@ function printRuleElement(writer: Writer, nodes: AstNode[], baseColumn: number, 
       index += 1;
     } else if (node.type === "case_expression") {
       writer.space();
-      printRuleComments(writer, node.leadingComments, writer.column, ctx);
+      printRuleComments(writer, node.leadingComments, baseColumn, ctx);
       const caseCtx: SqlLayoutContext = { ...ctx, listKind: "general", logicalContext: "expression", logicalKeywordBaseColumn: undefined };
-      const inlineCase = ruleListLayout(ctx) === "singleLine" && !hasRuleLineBreak(ctx, [node]);
-      writer.write(keywordText(node.caseKw, ctx));
+      const inlineCase = ctx.options.caseWhenLayout === "auto" && ruleListLayout(ctx) === "singleLine" && !hasRuleLineBreak(ctx, [node]);
+      printRuleComments(writer, node.caseKw.leadingComments, baseColumn, caseCtx);
+      const caseKeyword = keywordText(node.caseKw, ctx);
+      writer.write(caseKeyword);
+      const caseColumn = writer.column - caseKeyword.length;
+      const branchColumn = caseColumn + ctx.options.indentWidth;
+      const resultColumn = caseColumn + ctx.options.indentWidth * 2;
+      printRuleComments(writer, node.caseKw.trailingComments, inlineCase ? caseColumn : branchColumn, caseCtx);
       if (node.expr.length) {
         writer.space();
-        printRuleElement(writer, node.expr, baseColumn, caseCtx);
+        printRuleElement(writer, node.expr, caseColumn, caseCtx);
       }
       for (const branch of node.clauses) {
         if (inlineCase) writer.space();
-        else writer.newline(baseColumn + ctx.options.indentWidth);
-        printRuleComments(writer, branch.leadingComments, writer.column, ctx);
+        else writer.newline(branchColumn);
+        printRuleComments(writer, branch.leadingComments, writer.column, caseCtx);
+        const branchKw = branch.type === "case_when" ? branch.thenKw : branch.elseKw;
         if (branch.type === "case_when") {
+          printRuleComments(writer, branch.whenKw.leadingComments, branchColumn, caseCtx);
           writer.write(keywordText(branch.whenKw, ctx));
+          printRuleComments(writer, branch.whenKw.trailingComments, branchColumn, caseCtx);
           writer.space();
-          printRuleElement(writer, branch.condition, baseColumn + ctx.options.indentWidth, caseCtx);
+          printRuleElement(writer, branch.condition, branchColumn, caseCtx);
           writer.space();
+          printRuleComments(writer, branch.thenKw.leadingComments, branchColumn, caseCtx);
           writer.write(keywordText(branch.thenKw, ctx));
-        } else writer.write(keywordText(branch.elseKw, ctx));
-        if (inlineCase) writer.space();
-        else writer.newline(baseColumn + ctx.options.indentWidth * 2);
-        printRuleElement(writer, branch.result, inlineCase ? baseColumn : baseColumn + ctx.options.indentWidth * 2, caseCtx);
-        printRuleComments(writer, branch.trailingComments, writer.column, ctx);
+        } else {
+          printRuleComments(writer, branch.elseKw.leadingComments, branchColumn, caseCtx);
+          writer.write(keywordText(branch.elseKw, ctx));
+        }
+        const inlineBranchResult = !inlineCase && ctx.options.caseWhenLayout === "inline" && !shouldBreakCaseBranchResult(ctx.options.caseWhenLayout, branchKw, branch.result);
+        if (inlineCase) {
+          printRuleComments(writer, branchKw.trailingComments, caseColumn, caseCtx);
+          writer.space();
+          printRuleElement(writer, branch.result, caseColumn, caseCtx);
+        } else if (inlineBranchResult) {
+          printRuleComments(writer, branchKw.trailingComments, branchColumn, caseCtx);
+          writer.space();
+          printRuleElement(writer, branch.result, branchColumn, caseCtx);
+        } else {
+          printRuleComments(writer, branchKw.trailingComments, resultColumn, caseCtx);
+          writer.newline(resultColumn);
+          printRuleElement(writer, branch.result, resultColumn, caseCtx);
+        }
+        printRuleComments(writer, branch.trailingComments, writer.column, caseCtx);
       }
       if (inlineCase) writer.space();
-      else writer.newline(baseColumn);
+      else writer.newline(caseColumn);
+      printRuleComments(writer, node.endKw.leadingComments, caseColumn, caseCtx);
       writer.write(keywordText(node.endKw, ctx));
-      printRuleComments(writer, node.trailingComments, writer.column, ctx);
+      printRuleComments(writer, node.endKw.trailingComments, caseColumn, caseCtx);
+      printRuleComments(writer, node.trailingComments, writer.column, caseCtx);
       index += 1;
     } else {
       let end = index + 1;

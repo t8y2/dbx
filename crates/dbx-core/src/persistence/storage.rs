@@ -71,6 +71,11 @@ const URL_PARAMS_SECRET_KEY: &str = "url_params";
 const AI_SECRET_NAMESPACE_PREFIX: &str = "ai_config.";
 const TUNNEL_SECRET_NAMESPACE_PREFIX: &str = "tunnel_profile.";
 const CONFIG_SECRET_BLOB_KEY: &str = "config";
+const WEB_SEARCH_SETTINGS_KEY: &str = "web_search";
+const WEB_SEARCH_SECRET_NAMESPACE: &str = "web_search";
+const WEB_SEARCH_TAVILY_API_KEY_SECRET: &str = "tavily.api_key";
+const WEB_SEARCH_EXA_MCP_API_KEY_SECRET: &str = "exa_mcp.api_key";
+const WEB_SEARCH_DEEPSEEK_API_KEY_SECRET: &str = "deepseek.api_key";
 pub(crate) const GLOBAL_SECRET_NAMESPACE: &str = "dbx.global";
 const STORAGE_DB_FILE_NAME: &str = "dbx.db";
 static DATA_MIGRATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -617,6 +622,8 @@ pub struct TabRuntimeCachePruneResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopSettings {
     pub show_tray_icon: bool,
+    #[serde(default)]
+    pub minimize_to_tray_on_start: bool,
     /// Exposed to sync snapshots. The value is stored with app appearance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_theme_mode: Option<String>,
@@ -1253,6 +1260,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             show_tray_icon: true,
+            minimize_to_tray_on_start: false,
             app_theme_mode: None,
             linux_floating_frame_enabled: true,
             icon_theme: DesktopIconTheme::Default,
@@ -3433,6 +3441,42 @@ fn open_read_only_sqlite(path: &Path) -> Result<Connection, String> {
         .map_err(|e| format!("Failed to open db read-only: {e}"))
 }
 
+fn desktop_show_tray_icon(settings: &serde_json::Map<String, serde_json::Value>) -> bool {
+    settings
+        .get("show_tray_icon")
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| settings.get("run_in_background").and_then(serde_json::Value::as_bool))
+        .unwrap_or_else(|| DesktopSettings::default().show_tray_icon)
+}
+
+/// Read the opt-in before the window would otherwise become visible.
+pub fn prefers_start_minimized_to_tray(path: &Path) -> bool {
+    let read_preference = || -> Result<bool, String> {
+        let conn = open_read_only_sqlite(path)?;
+        conn.busy_timeout(std::time::Duration::ZERO).map_err(|error| error.to_string())?;
+        let settings = app_settings_map_from_conn(&conn)?;
+        Ok(settings.get("minimize_to_tray_on_start").and_then(serde_json::Value::as_bool) == Some(true)
+            && desktop_show_tray_icon(&settings))
+    };
+    read_preference().unwrap_or(false)
+}
+
+/// Read the window preference before desktop storage opens and the main window is shown.
+/// Missing, locked or unmigrated profiles keep the default minimum.
+pub fn prefers_small_main_window(path: &Path) -> bool {
+    let read = || -> Option<bool> {
+        let conn = open_read_only_sqlite(path).ok()?;
+        conn.busy_timeout(std::time::Duration::ZERO).ok()?;
+        let json: String = conn
+            .query_row("SELECT value_json FROM app_state WHERE key = ?1", [APP_STATE_EDITOR_SETTINGS_KEY], |row| {
+                row.get(0)
+            })
+            .ok()?;
+        serde_json::from_str::<serde_json::Value>(&json).ok()?.get("allowSmallMainWindow")?.as_bool()
+    };
+    read().unwrap_or(false)
+}
+
 fn sqlite_db_has_user_data(conn: &Connection) -> Result<bool, String> {
     for table_name in USER_DATA_TABLES {
         if sqlite_table_has_rows(conn, table_name)? {
@@ -4974,6 +5018,161 @@ impl Storage {
         Ok(Some(config))
     }
 
+    /// Loads web search settings. The API key lives in the encrypted secret
+    /// store and is merged back here; the settings JSON never carries it.
+    /// Both rows are read in one connection snapshot so a concurrent save can
+    /// never pair a new endpoint/mode with the previous API key.
+    pub async fn load_web_search_config(&self) -> Result<crate::ai::web_search::WebSearchConfig, String> {
+        // One SELECT keeps every row in a single SQLite snapshot even when
+        // another process writes to the shared database file concurrently.
+        let (settings_json, tavily_secret_row, exa_mcp_secret_row, deepseek_secret_row) = self
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT \
+                         (SELECT settings_json FROM app_settings WHERE id = 1), \
+                         (SELECT secret FROM connection_secrets WHERE connection_id = ?1 AND key = ?2), \
+                         (SELECT secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = ?2), \
+                         (SELECT secret FROM connection_secrets WHERE connection_id = ?1 AND key = ?3), \
+                         (SELECT secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = ?3), \
+                         (SELECT secret FROM connection_secrets WHERE connection_id = ?1 AND key = ?4), \
+                         (SELECT secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = ?4)",
+                    params![
+                        WEB_SEARCH_SECRET_NAMESPACE,
+                        WEB_SEARCH_TAVILY_API_KEY_SECRET,
+                        WEB_SEARCH_EXA_MCP_API_KEY_SECRET,
+                        WEB_SEARCH_DEEPSEEK_API_KEY_SECRET
+                    ],
+                    |row| {
+                        let settings_json: Option<String> = row.get(0)?;
+                        let secret_row = |legacy: Option<String>, encrypted: Option<String>| match (legacy, encrypted) {
+                            (_, Some(encrypted)) if !encrypted.is_empty() => Some((String::new(), Some(encrypted))),
+                            (Some(legacy), _) if !legacy.is_empty() => Some((legacy, None)),
+                            _ => None,
+                        };
+                        let legacy: Option<String> = row.get(1)?;
+                        let encrypted: Option<String> = row.get(2)?;
+                        let tavily = secret_row(legacy, encrypted);
+                        let legacy: Option<String> = row.get(3)?;
+                        let encrypted: Option<String> = row.get(4)?;
+                        let exa_mcp = secret_row(legacy, encrypted);
+                        let legacy: Option<String> = row.get(5)?;
+                        let encrypted: Option<String> = row.get(6)?;
+                        let deepseek = secret_row(legacy, encrypted);
+                        Ok((settings_json, tavily, exa_mcp, deepseek))
+                    },
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await?;
+        let raw_settings = settings_json.and_then(|json| match serde_json::from_str::<serde_json::Value>(&json) {
+            Ok(serde_json::Value::Object(map)) => map.get(WEB_SEARCH_SETTINGS_KEY).cloned(),
+            _ => None,
+        });
+        let (mut config, merge_tavily, merge_exa_mcp, merge_deepseek) = match raw_settings {
+            Some(value) => {
+                let providers = value.get("providers").and_then(serde_json::Value::as_object);
+                let has_tavily = providers.is_some_and(|providers| providers.contains_key("tavily"));
+                let has_exa_mcp = providers.is_some_and(|providers| providers.contains_key("exa_mcp"));
+                let has_deepseek = providers.is_some_and(|providers| providers.contains_key("deepseek"));
+                match serde_json::from_value::<crate::ai::web_search::WebSearchConfig>(value) {
+                    Ok(config) => (config, has_tavily, has_exa_mcp, has_deepseek),
+                    Err(error) => {
+                        log::warn!("Ignoring invalid stored web search settings: {error}");
+                        (crate::ai::web_search::WebSearchConfig::default(), false, false, false)
+                    }
+                }
+            }
+            None => (crate::ai::web_search::WebSearchConfig::default(), false, false, false),
+        };
+        let decrypt = |key: &str, row: Option<(String, Option<String>)>| -> Result<Option<String>, String> {
+            if let Some((legacy, encrypted)) = row {
+                if let Some(encrypted) = encrypted.filter(|value| !value.is_empty()) {
+                    let api_key = self.secret_codec(false)?.decrypt(WEB_SEARCH_SECRET_NAMESPACE, key, &encrypted)?;
+                    return Ok(Some(api_key));
+                }
+                if !legacy.is_empty() {
+                    return Ok(Some(legacy));
+                }
+            }
+            Ok(None)
+        };
+        // Only bind a stored secret when the persisted settings explicitly
+        // define that provider object. Missing/corrupt provider entries fall
+        // back to default public endpoints, which must never be paired with an
+        // old key; legacy configs that contain `tavily` keep working.
+        if merge_tavily {
+            if let Some(api_key) = decrypt(WEB_SEARCH_TAVILY_API_KEY_SECRET, tavily_secret_row)? {
+                config.providers.tavily.api_key = api_key;
+            }
+        }
+        if merge_exa_mcp {
+            if let Some(api_key) = decrypt(WEB_SEARCH_EXA_MCP_API_KEY_SECRET, exa_mcp_secret_row)? {
+                config.providers.exa_mcp.api_key = api_key;
+            }
+        }
+        if merge_deepseek {
+            if let Some(api_key) = decrypt(WEB_SEARCH_DEEPSEEK_API_KEY_SECRET, deepseek_secret_row)? {
+                config.providers.deepseek.api_key = api_key;
+            }
+        }
+        Ok(config.normalized())
+    }
+
+    /// Secret-free status used by the chat panel to decide whether the web
+    /// search toggle can be shown.
+    pub async fn load_web_search_status(&self) -> Result<crate::ai::web_search::WebSearchStatus, String> {
+        let config = self.load_web_search_config().await?;
+        Ok(crate::ai::web_search::WebSearchStatus::from_config(&config))
+    }
+
+    /// Validates and persists web search settings, keeping the API key only in
+    /// the encrypted secret store. Non-secret fields go to `app_settings`.
+    /// Settings and key are written in one transaction so a failure or a
+    /// concurrent reader never sees a new key paired with an old endpoint.
+    pub async fn save_web_search_config(&self, config: &crate::ai::web_search::WebSearchConfig) -> Result<(), String> {
+        // Validate the user-supplied values before normalization: an invalid
+        // endpoint must be rejected here, not silently rewritten to default.
+        // Inactive providers are not usability-validated, but every endpoint
+        // is persisted to plaintext settings so credentials embedded in them
+        // must be rejected before normalization or any write happens.
+        config.validate_endpoint_credential_safety()?;
+        config.validate()?;
+        let mut normalized = config.normalized();
+        let tavily_api_key = std::mem::take(&mut normalized.providers.tavily.api_key);
+        let exa_mcp_api_key = std::mem::take(&mut normalized.providers.exa_mcp.api_key);
+        let deepseek_api_key = std::mem::take(&mut normalized.providers.deepseek.api_key);
+        let has_secret = !tavily_api_key.is_empty() || !exa_mcp_api_key.is_empty() || !deepseek_api_key.is_empty();
+        let settings_value = serde_json::to_value(&normalized).map_err(|error| error.to_string())?;
+        let codec = self.secret_codec_for_write(has_secret).await?;
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            update_app_settings_key_in_tx(&tx, WEB_SEARCH_SETTINGS_KEY, settings_value)?;
+            persist_secret_in_tx(
+                &tx,
+                &codec,
+                WEB_SEARCH_SECRET_NAMESPACE,
+                WEB_SEARCH_TAVILY_API_KEY_SECRET,
+                &tavily_api_key,
+            )?;
+            persist_secret_in_tx(
+                &tx,
+                &codec,
+                WEB_SEARCH_SECRET_NAMESPACE,
+                WEB_SEARCH_EXA_MCP_API_KEY_SECRET,
+                &exa_mcp_api_key,
+            )?;
+            persist_secret_in_tx(
+                &tx,
+                &codec,
+                WEB_SEARCH_SECRET_NAMESPACE,
+                WEB_SEARCH_DEEPSEEK_API_KEY_SECRET,
+                &deepseek_api_key,
+            )?;
+            tx.commit().map_err(|e| e.to_string())
+        })
+        .await
+    }
+
     pub async fn save_ai_provider_config(&self, provider: &str, config: &AiConfig) -> Result<(), String> {
         let parsed_provider = ai_provider_from_key(provider)?;
         let (mut config, secrets) = split_ai_config_secrets(config)?;
@@ -5640,17 +5839,25 @@ impl Storage {
     ) -> Result<(), String> {
         let mut settings = settings.clone();
         self.with_conn(move |conn| {
+            // Read-merge-write in one immediate transaction: another process
+            // sharing dbx.db must not interleave a dedicated-key save between
+            // our snapshot read and the rewrite, or it would be rolled back to
+            // the stale snapshot while its own secret row stays committed.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
             // Dedicated writers are the only owners of these keys. Keep their
             // latest values across overlapping legacy settings saves.
-            let current: Option<String> = conn
+            let current: Option<String> = tx
                 .query_row("SELECT settings_json FROM app_settings WHERE id = 1", [], |row| row.get(0))
                 .optional()
                 .map_err(|e| e.to_string())?;
             let dedicated_keys = [
+                SNIPPET_SYNC_IDS_KEY,
+                SNIPPET_PENDING_CLEANUPS_KEY,
                 APP_APPEARANCE_SETTINGS_KEY,
                 MCP_GLOBAL_POLICY_KEY,
                 MCP_ACCESS_POLICY_KEY,
                 WEB_MCP_SETTINGS_KEY,
+                WEB_SEARCH_SETTINGS_KEY,
                 MAX_RETRIES_KEY,
                 SQL_FILE_UPLOAD_MAX_MB_KEY,
                 HISTORY_RETENTION_LIMIT_KEY,
@@ -5672,9 +5879,10 @@ impl Storage {
                 }
             }
             let json = serde_json::Value::Object(settings).to_string();
-            conn.execute("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?1)", [json])
+            tx.execute("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?1)", [json])
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
         })
         .await
     }
@@ -6180,6 +6388,10 @@ impl Storage {
         settings.remove("run_in_background");
         settings.insert("show_tray_icon".to_string(), serde_json::Value::Bool(desktop_settings.show_tray_icon));
         settings.insert(
+            "minimize_to_tray_on_start".to_string(),
+            serde_json::Value::Bool(desktop_settings.minimize_to_tray_on_start),
+        );
+        settings.insert(
             "icon_theme".to_string(),
             serde_json::to_value(desktop_settings.icon_theme).map_err(|e| e.to_string())?,
         );
@@ -6276,11 +6488,11 @@ impl Storage {
                 .get("linux_floating_frame_enabled")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true),
-            show_tray_icon: settings
-                .get("show_tray_icon")
-                .and_then(|value| value.as_bool())
-                .or_else(|| settings.get("run_in_background").and_then(|value| value.as_bool()))
-                .unwrap_or_else(|| DesktopSettings::default().show_tray_icon),
+            show_tray_icon: desktop_show_tray_icon(&settings),
+            minimize_to_tray_on_start: settings
+                .get("minimize_to_tray_on_start")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             icon_theme: DesktopIconTheme::from_settings_value(settings.get("icon_theme")),
             quit_on_close: settings
                 .get("quit_on_close")
@@ -6765,20 +6977,63 @@ impl Storage {
         self.save_app_settings_json(&settings).await
     }
 
+    // Read and write the two per-provider maps in one transaction. A late
+    // cleanup must not restore an ID changed by another settings window.
+    async fn update_snippet_settings<T, F>(&self, provider: &str, update: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut SnippetSyncState) -> Result<T, String> + Send + 'static,
+    {
+        let provider = provider.to_string();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let mut settings = app_settings_map_from_conn(&tx)?;
+            let mut state = Self::snippet_state_from_settings(&settings, &provider)?;
+            let result = update(&mut state)?;
+            let cleanup = state.pending_cleanup.map(serde_json::to_value).transpose().map_err(|e| e.to_string())?;
+            for (key, value) in [
+                (SNIPPET_SYNC_IDS_KEY, state.snippet_id.map(serde_json::Value::String)),
+                (SNIPPET_PENDING_CLEANUPS_KEY, cleanup),
+            ] {
+                let entries = settings
+                    .entry(key)
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+                    .as_object_mut()
+                    .ok_or_else(|| format!("invalid snippet settings: {key}"))?;
+                if let Some(value) = value {
+                    entries.insert(provider.clone(), value);
+                } else {
+                    entries.remove(&provider);
+                }
+            }
+            write_app_settings_map(&tx, &settings)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(result)
+        })
+        .await
+    }
+
     pub async fn save_snippet_sync_id(&self, provider: &str, snippet_id: Option<&str>) -> Result<(), String> {
-        let mut settings = self.load_app_settings_json().await?;
-        let mut ids =
-            settings.remove(SNIPPET_SYNC_IDS_KEY).and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        match snippet_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(id) => {
-                ids.insert(provider.to_string(), serde_json::Value::String(id.to_string()));
+        let id = snippet_id.map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned);
+        self.update_snippet_settings(provider, move |state| {
+            state.snippet_id = id;
+            Ok(())
+        })
+        .await
+    }
+
+    /// A first upload can finish after another window has selected a target.
+    /// Check for an empty slot inside the same transaction that fills it.
+    pub async fn initialize_snippet_sync_id(&self, provider: &str, snippet_id: &str) -> Result<bool, String> {
+        let id = required_snippet_state_value(snippet_id, "snippet id")?.to_owned();
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id.is_some() {
+                return Ok(false);
             }
-            None => {
-                ids.remove(provider);
-            }
-        }
-        settings.insert(SNIPPET_SYNC_IDS_KEY.to_string(), serde_json::Value::Object(ids));
-        self.save_app_settings_json(&settings).await
+            state.snippet_id = Some(id);
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn load_snippet_sync_id(&self, provider: &str) -> Result<Option<String>, String> {
@@ -6791,34 +7046,36 @@ impl Storage {
         replacement_snippet_id: &str,
         legacy_snippet_id: &str,
         expected_content_hash: &str,
+        expected_saved_id: Option<&str>,
     ) -> Result<(), String> {
-        let replacement_snippet_id = required_snippet_state_value(replacement_snippet_id, "replacement snippet id")?;
-        let legacy_snippet_id = required_snippet_state_value(legacy_snippet_id, "legacy snippet id")?;
-        let expected_content_hash = required_snippet_state_value(expected_content_hash, "legacy content hash")?;
-        let mut settings = self.load_app_settings_json().await?;
-        let mut ids =
-            settings.remove(SNIPPET_SYNC_IDS_KEY).and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        ids.insert(provider.to_string(), serde_json::Value::String(replacement_snippet_id.to_string()));
-        settings.insert(SNIPPET_SYNC_IDS_KEY.to_string(), serde_json::Value::Object(ids));
-
-        let mut pending_cleanups = settings
-            .remove(SNIPPET_PENDING_CLEANUPS_KEY)
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        pending_cleanups.insert(
-            provider.to_string(),
-            serde_json::to_value(SnippetPendingCleanup {
-                snippet_id: legacy_snippet_id.to_string(),
-                expected_content_hash: expected_content_hash.to_string(),
-            })
-            .map_err(|e| e.to_string())?,
-        );
-        settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-        self.save_app_settings_json(&settings).await
+        let replacement = required_snippet_state_value(replacement_snippet_id, "replacement snippet id")?.to_string();
+        let pending = validate_snippet_pending_cleanup(SnippetPendingCleanup {
+            snippet_id: legacy_snippet_id.to_string(),
+            expected_content_hash: expected_content_hash.to_string(),
+        })?;
+        let expected = expected_saved_id.map(str::to_owned);
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id != expected {
+                return Err(format!(
+                    "The saved snippet changed during migration. Encrypted snippet {replacement} was created, but the saved ID was not replaced and legacy snippet {} was not deleted.",
+                    pending.snippet_id
+                ));
+            }
+            state.snippet_id = Some(replacement);
+            state.pending_cleanup = Some(pending);
+            Ok(())
+        })
+        .await
     }
 
     pub async fn load_snippet_sync_state(&self, provider: &str) -> Result<SnippetSyncState, String> {
-        let settings = self.load_app_settings_json().await?;
+        Self::snippet_state_from_settings(&self.load_app_settings_json().await?, provider)
+    }
+
+    fn snippet_state_from_settings(
+        settings: &serde_json::Map<String, serde_json::Value>,
+        provider: &str,
+    ) -> Result<SnippetSyncState, String> {
         let snippet_id = settings
             .get(SNIPPET_SYNC_IDS_KEY)
             .and_then(serde_json::Value::as_object)
@@ -6845,31 +7102,15 @@ impl Storage {
         provider: &str,
         expected: &SnippetPendingCleanup,
     ) -> Result<bool, String> {
-        let mut settings = self.load_app_settings_json().await?;
-        let mut pending_cleanups = settings
-            .remove(SNIPPET_PENDING_CLEANUPS_KEY)
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        let Some(current) = pending_cleanups
-            .get(provider)
-            .cloned()
-            .map(serde_json::from_value::<SnippetPendingCleanup>)
-            .transpose()
-            .map_err(|e| format!("invalid pending snippet cleanup state: {e}"))?
-            .map(validate_snippet_pending_cleanup)
-            .transpose()?
-        else {
-            settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-            return Ok(false);
-        };
-        if current != *expected {
-            settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-            return Ok(false);
-        }
-        pending_cleanups.remove(provider);
-        settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-        self.save_app_settings_json(&settings).await?;
-        Ok(true)
+        let expected = expected.clone();
+        self.update_snippet_settings(provider, move |state| {
+            if state.pending_cleanup.as_ref() != Some(&expected) {
+                return Ok(false);
+            }
+            state.pending_cleanup = None;
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn save_max_agent_turns(&self, max_agent_turns: u32) -> Result<(), String> {
@@ -8221,25 +8462,33 @@ fn delete_unreferenced_connection_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     retained_ids: &[String],
 ) -> Result<(), String> {
+    // web_search is a synthetic connection_id namespace holding the encrypted
+    // Tavily API key, not a saved connection; pruning must never drop it or
+    // stored web search settings become unusable after sync/metadata updates.
     if retained_ids.is_empty() {
         tx.execute(
             "DELETE FROM connection_secrets
              WHERE connection_id NOT LIKE 'ai_config.%'
                AND connection_id NOT LIKE 'tunnel_profile.%'
-               AND connection_id != 'dbx.global'",
-            [],
+               AND connection_id != 'dbx.global'
+               AND connection_id != ?1",
+            params![WEB_SEARCH_SECRET_NAMESPACE],
         )
         .map_err(|e| e.to_string())?;
     } else {
         let placeholders = vec!["?"; retained_ids.len()].join(",");
+        let web_search_namespace = WEB_SEARCH_SECRET_NAMESPACE.to_string();
+        let web_search_param = retained_ids.len() + 1;
         let sql = format!(
             "DELETE FROM connection_secrets
              WHERE connection_id NOT IN ({placeholders})
                AND connection_id NOT LIKE 'ai_config.%'
                AND connection_id NOT LIKE 'tunnel_profile.%'
-               AND connection_id != 'dbx.global'"
+               AND connection_id != 'dbx.global'
+               AND connection_id != ?{web_search_param}"
         );
-        let ids = retained_ids.iter().map(|id| id as &dyn ToSql);
+        let mut ids = retained_ids.iter().map(|id| id as &dyn ToSql).collect::<Vec<_>>();
+        ids.push(&web_search_namespace);
         tx.execute(&sql, params_from_iter(ids)).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -11136,6 +11385,7 @@ fn apply_desktop_settings_in_tx(
         serde_json::Value::Bool(settings.linux_floating_frame_enabled),
     );
     values.insert("show_tray_icon".to_string(), serde_json::Value::Bool(settings.show_tray_icon));
+    values.insert("minimize_to_tray_on_start".to_string(), serde_json::Value::Bool(settings.minimize_to_tray_on_start));
     values.insert("icon_theme".to_string(), serde_json::to_value(settings.icon_theme).map_err(|e| e.to_string())?);
     values.insert("quit_on_close".to_string(), serde_json::Value::Bool(settings.quit_on_close));
     values.insert("close_action_prompted".to_string(), serde_json::Value::Bool(settings.close_action_prompted));
@@ -16453,6 +16703,7 @@ mod tests {
         storage
             .save_desktop_settings(&DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -16479,6 +16730,7 @@ mod tests {
             storage.load_desktop_settings().await.unwrap(),
             DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -18474,10 +18726,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_app_settings_and_cleanup_cannot_undo_a_snippet_selection() {
+        let db = temp_db_path("snippet-target-race");
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let stale = storage.load_app_settings_json().await.unwrap();
+        storage.save_snippet_migration_state("github", "replacement", "legacy", "hash", None).await.unwrap();
+        storage.save_app_settings_json(&stale).await.unwrap();
+        let migrated = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(migrated.snippet_id.as_deref(), Some("replacement"));
+        let pending = migrated.pending_cleanup.unwrap();
+        let stale = storage.load_app_settings_json().await.unwrap();
+        storage.save_snippet_sync_id("github", Some("other")).await.unwrap();
+        assert!(storage.clear_snippet_pending_cleanup_if_matches("github", &pending).await.unwrap());
+        storage.save_app_settings_json(&stale).await.unwrap();
+        drop(storage);
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let current = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(current.snippet_id.as_deref(), Some("other"));
+        assert!(current.pending_cleanup.is_none());
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[tokio::test]
     async fn pending_snippet_cleanup_survives_restart_and_clears_only_when_matched() {
         let db = temp_db_path("snippet-cleanup-restart");
         let storage = crate::persistence::test_storage::open(&db).await.unwrap();
-        storage.save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash").await.unwrap();
+        storage
+            .save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash", None)
+            .await
+            .unwrap();
         drop(storage);
 
         let storage = crate::persistence::test_storage::open(&db).await.unwrap();

@@ -1082,6 +1082,15 @@ describe("query execution ownership", () => {
     expect(tab.resultRuns?.map((run) => run.result?.rows)).toEqual([[[1]], [[2]]]);
   });
 
+  it("uses CodeMirror line offsets for a parameterized selection in a CRLF file", async () => {
+    const { store, id, tab } = setupSql();
+    tab.sql = "SELECT 1;\r\nSELECT 2;\r\nSELECT :id";
+    const sourceOffset = "SELECT 1;\nSELECT 2;\n".length;
+    vi.spyOn(api, "executeMulti").mockResolvedValue([emptyResult()]);
+    await store.executeCurrentSql("SELECT 3", { tabId: id, sourceOffset, parameterTemplate: "SELECT :id" });
+    expect(statementExecutionMarkers(tab.sql, tab.results, "mysql", "SELECT 3", undefined, tab.batchSqlExecution)).toMatchObject([{ from: sourceOffset, status: "success" }]);
+  });
+
   it("anchors parameterized progress to the selected template while keeping the submitted SQL for retries", async () => {
     const { store, id, tab } = setupSql();
     const prefix = "SELECT 0;\n";

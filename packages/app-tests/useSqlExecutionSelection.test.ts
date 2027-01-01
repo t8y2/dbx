@@ -124,6 +124,30 @@ test("keeps the selected parameter template separate from SQL sent to the store"
   assert.equal(run.mock.calls[0]![1]!.parameterTemplate, selectedSql);
 });
 
+test("a parameterized write waits for the existing danger confirmation and keeps its marker source", async () => {
+  const config = connection();
+  const sql = "UPDATE stock SET qty = :qty";
+  const store = useQueryStore();
+  const id = store.createTab(config.id, "app", "Stock", "query", undefined, sql);
+  vi.spyOn(useConnectionStore(), "getConfig").mockReturnValue(config as any);
+  const run = vi.spyOn(store, "executeCurrentSql").mockResolvedValue(undefined);
+  useSettingsStore().editorSettings.confirmDangerousSqlExecution = true;
+  const execution = useSqlExecution({
+    activeTab: computed(() => store.tabs.find((tab) => tab.id === id)),
+    activeConnection: computed(() => config as any),
+    executableSql: computed(() => sql),
+    activeOutputView: ref("result"),
+  });
+  await execution.tryExecute();
+  await execution.onSqlParametersConfirm("UPDATE stock SET qty = 3");
+  assert.equal(execution.showDangerDialog.value, true);
+  assert.equal(run.mock.calls.length, 0);
+  await execution.onDangerConfirm();
+  assert.equal(run.mock.calls.length, 1);
+  assert.equal(run.mock.calls[0]![0], "UPDATE stock SET qty = 3");
+  assert.equal(run.mock.calls[0]![1]!.parameterTemplate, sql);
+});
+
 test("a cursor/target snapshot without manualSelection keeps document comment naming", async () => {
   const fullSql = "-- SELECT * FROM commented_out_table\nSELECT * FROM orders;";
   const selectionFrom = fullSql.indexOf("SELECT * FROM orders");

@@ -173,7 +173,7 @@ import { beginClosingBrowserState, restoreDocumentBrowserState, saveDocumentBrow
 import { clearDataGridStructuredFilterStatesForTab, copyDataGridStructuredFilterStatesForTab } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { clearDataGridSearchStatesForTab } from "@/lib/dataGrid/dataGridSearchStatePersistence";
 import { buildTabResultSnapshot, deleteTabResultSnapshot, pruneTabResultSnapshots, readTabResultSnapshot, tabResultCacheKey, writeTabResultSnapshot } from "@/lib/tabs/tabResultCache";
-import { queryResultBaseSql, queryResultExecutionSql, queryResultHasAmbiguousSource, resultGroupGridInstanceKeys, syncTabTitleNumbers, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
+import { parameterMarkerLineOffsets, queryResultBaseSql, queryResultExecutionSql, queryResultHasAmbiguousSource, resultGroupGridInstanceKeys, syncTabTitleNumbers, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
 import { isLegacyOracleMissingCursorPage, isQueryExecutionErrorResult, isQueryPaginationConnectionLost, isQueryResultSessionLost, queryResultFailure, resultPaginationFailures } from "@/lib/query/queryResultError";
 import { batchSqlRecoverySql, batchSqlRecoveryState, mergeBatchQueryResults, offsetBatchQueryResultIndexes, prepareBatchSqlRecovery, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
 import { decodeQueryResultArchive, type DecodedQueryResultArchive } from "@/lib/query/queryResultArchive";
@@ -765,17 +765,7 @@ function createBatchSqlExecution(
   if (statements.length === 0) return undefined;
   if (statements.length > 1 && databaseType && NON_STREAMING_BATCH_DATABASE_TYPES.has(databaseType)) return undefined;
   const offset = sourceOffset ?? 0;
-  // 只把可定位的整篇或连续选区映射回编辑器。重试、错误定位仍使用提交后的文本和区间。
-  let parameterMarkerOffsets: number[] | undefined;
-  if (parameterTemplate && parameterTemplate !== submittedSql) {
-    parameterMarkerOffsets = [];
-    const start = sourceOffset ?? editorSql.length - editorSql.trimStart().length;
-    const matches = sourceOffset === undefined ? editorSql.trim() === parameterTemplate.trim() : editorSql.startsWith(parameterTemplate, start);
-    if (matches && databaseType !== "mongodb") {
-      const original = splitSqlStatementRanges(sourceOffset === undefined ? parameterTemplate.trim() : parameterTemplate, databaseType, parameterOptions);
-      if (original.length === statements.length) parameterMarkerOffsets = original.map((statement) => start + statement.from);
-    }
-  }
+  const parameterMarkerOffsets = parameterTemplate && parameterTemplate !== submittedSql ? parameterMarkerLineOffsets(editorSql, parameterTemplate, sourceOffset, statements.length, databaseType, parameterOptions) : undefined;
   return {
     executionId,
     submittedSql,

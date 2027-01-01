@@ -1075,7 +1075,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
   }
 
   function updateEligibleRows(): RowItem[] {
-    return targetedRows().filter((item) => !item.isNew && !item.isDraft && !item.isDeleted);
+    const matrix = selectedCellMatrix.value;
+    const rows = !hasRowSelection.value && matrix ? matrix.rowIndexes.map((rowIndex) => displayItems.value[rowIndex]) : targetedRows();
+    return rows.filter((item): item is RowItem => !!item && !item.isNew && !item.isDraft && !item.isDeleted);
   }
 
   function insertableCopyColumnCount(primaryKeyMode: DataGridPrimaryKeyMode, copyColumns = effectiveColumns(sourceColumns.value, columns.value), extractorOptions?: DataGridExtractorOptions): number {
@@ -1102,16 +1104,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return buildCopyInsertStatement(rowLimit === undefined ? data : { ...data, rows: data.rows.slice(0, rowLimit) }, extractorOptions.sql.primaryKeyMode, extractorOptions.sql.insertMode);
   }
 
-  function mongoUpdateColumnIndexes(request: DataGridExtractRequest): number[] {
-    const selectedColumns = new Set(
-      request.selectedColumnIndexes
-        .map((index) => request.columns[index]?.sourceName ?? request.columns[index]?.displayName)
-        .filter((column): column is string => !!column)
-        .map(normalizeColumnName),
-    );
-    return effectiveColumns(sourceColumns.value, columns.value)
-      .map((column, index) => (column && selectedColumns.has(normalizeColumnName(column)) ? index : -1))
-      .filter((index) => index >= 0);
+  function mongoUpdateColumns(request: DataGridExtractRequest) {
+    const selected = new Set(request.selectedColumnIndexes.map((index) => request.columns[index]?.sourceName ?? request.columns[index]?.displayName));
+    return columns.value.map((displayName, index) => ({ name: sourceColumns.value?.[index] ?? displayName, index })).filter(({ name }) => name && selected.has(name));
   }
 
   async function buildMongoExtractorUpdate(request: DataGridExtractRequest, rowLimit?: number, allRows?: RowItem[]): Promise<string | undefined> {
@@ -1121,9 +1116,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const rows = allRows ?? updateEligibleRows();
     if (rows.length === 0) return undefined;
     const limitedRows = rowLimit === undefined ? rows : rows.slice(0, rowLimit);
-    const allCopyColumns = effectiveColumns(sourceColumns.value, columns.value).map((column) => column ?? "");
-    const selectedColumnIndexes = mongoUpdateColumnIndexes(request);
-    const copyColumns = selectedColumnIndexes.map((index) => allCopyColumns[index]);
+    const selectedColumns = mongoUpdateColumns(request);
+    const copyColumns = selectedColumns.map(({ name }) => name);
     await yieldToMainThread();
     const statements: string[] = [];
     for (const item of limitedRows) {
@@ -1133,9 +1127,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       const source = originalDocument as Record<string, unknown>;
       if (!Object.prototype.hasOwnProperty.call(source, target.idColumn)) continue;
       const update = buildMongoCopyUpdateDocument(
-        selectedColumnIndexes.map((index) => item.data[index]) as MongoInputValue[],
+        selectedColumns.map(({ index }) => item.data[index]) as MongoInputValue[],
         copyColumns,
-        selectedColumnIndexes.map((index) => item.isDirtyCol[index] ?? false),
+        selectedColumns.map(({ index }) => item.isDirtyCol[index] ?? false),
         originalDocument,
         target.idColumn,
       );
@@ -1152,9 +1146,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const rows = allRows ?? updateEligibleRows();
     if (!target || !documents || rows.length === 0) return false;
 
-    const normalizedIdColumn = normalizeColumnName(target.idColumn);
-    const copyColumns = mongoUpdateColumnIndexes(request).map((index) => effectiveColumns(sourceColumns.value, columns.value)[index] ?? "");
-    if (!copyColumns.some((column) => column && normalizeColumnName(column) !== normalizedIdColumn)) return false;
+    if (!mongoUpdateColumns(request).some(({ name }) => name !== target.idColumn)) return false;
 
     return rows.every((item) => {
       if (item.sourceIndex === undefined) return false;
@@ -1247,7 +1239,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         rowLimit,
         displayItems.value.filter((item) => !item.isDraft),
       ),
-    buildMongoUpdate: (request, rowLimit) => buildMongoExtractorUpdate(request, rowLimit, allVisibleUpdateRows()),
+    captureMongoUpdateRows: allVisibleUpdateRows,
     canBuildMongoUpdate: (request) => canBuildMongoExtractorUpdate(request, allVisibleUpdateRows()),
     copyText: (text, gridCopy, richHtml) => copyText(text, gridCopy, richHtml, false),
     onCopied: (result) => toast(t("grid.copiedRows", { count: result.rowCount })),

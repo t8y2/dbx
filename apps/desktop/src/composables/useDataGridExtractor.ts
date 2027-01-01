@@ -404,6 +404,8 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
   }
 
   async function resolveRequestSourceValues(request: DataGridExtractRequest, rowLimit?: number): Promise<DataGridExtractRequest> {
+    // The Mongo update uses the captured rows and their original BSON documents.
+    if (request.databaseType === "mongodb" && request.extractor === "sql-updates") return request;
     const source = requestSources.get(request);
     if (!source) {
       if (rowLimit === undefined) return request;

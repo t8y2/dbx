@@ -296,6 +296,12 @@ impl Session {
         // MariaDB keeps its sequences among the tables, and they are no group of its tree.
         let known = |object: &TreeObject| !tables || object.kind != "SEQUENCE";
         page.objects.retain(|object| !object.name.trim().is_empty() && known(object));
+        // The web client opens packages and types of Oracle to what is in them.
+        if matches!(config.db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
+            page.objects
+                .iter_mut()
+                .for_each(|object| object.has_members |= matches!(&*object.kind, "PACKAGE" | "TYPE"));
+        }
         page.objects.sort_by(|a, b| natural_order(&a.name, &b.name));
         Ok(page)
     }

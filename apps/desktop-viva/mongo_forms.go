@@ -128,7 +128,7 @@ func (f *collectionForm) declare(w *workspace) {
 				ui.Text(tr("Collection name")).FontSize(12).Weight(gfx.WeightMedium)
 				create = ui.TextField(&f.fields.Name, tr("Collection name"), tr("Collection name")).Basis(0).Grow(1).Height(32).AutoFocus().Submitted()
 			})
-			ui.Row().Height(36).Pad(3).Radius(8).Background(muted).Children(func() {
+			ui.Row().Self(ui.Start).Height(36).Pad(3).Radius(8).Background(muted).Children(func() {
 				for _, page := range []string{"Options", "Validator", "Collation"} {
 					tab := ui.ButtonBase(tr(page)).FillHeight().PadX(8).Radius(6).Center().Focus(focusLook())
 					color := mutedInk
@@ -445,29 +445,35 @@ func (m *indexManager) declare(w *workspace) {
 	if m.alone {
 		title = trf("Create Index: \"%s\"", m.object.Name)
 	}
-	spec := dialog{name: "indexes", title: title, width: 760, stays: m.writing}
+	spec := dialog{name: "indexes", title: title, width: 760, stays: m.writing, flush: !m.alone}
 	if m.alone {
 		spec.width = 560
 	} else if !m.writing {
 		footer = nil
 	}
 	dismissed, closed := spec.declare(func() {
-		ui.Column().FillWidth().PadBottom(16).Gap(12).Children(func() {
-			ui.Text(m.object.Database + " / " + m.object.Name).FontSize(12).Mono().Color(mutedInk)
-			if m.alone {
+		path := func() { ui.Text(m.object.Database + " / " + m.object.Name).FontSize(12).Mono().Color(mutedInk) }
+		if m.alone {
+			ui.Column().FillWidth().PadBottom(16).Gap(12).Children(func() {
+				path()
 				m.declareForm()
-				return
-			}
-			m.declareCommands(w)
+			})
+			return
+		}
+		ui.Column().FillWidth().Children(func() {
+			ui.Row().FillWidth().PadX(20).PadBottom(16).DrawOver(drawLowerEdge).Children(path)
+			ui.Column().FillWidth().PadX(20).PadY(8).DrawOver(drawLowerEdge).Children(func() { m.declareCommands(w) })
 			m.declareList()
-			switch index := m.current(); {
-			case m.writing:
-				m.declareForm()
-			case index == nil:
-				hint(tr("Select an index to see its properties."))
-			default:
-				index.declare()
-			}
+			ui.Column().FillWidth().PadX(20).PadY(16).Gap(12).Radius(9).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
+				switch index := m.current(); {
+				case m.writing:
+					m.declareForm()
+				case index == nil:
+					hint(tr("Select an index to see its properties."))
+				default:
+					index.declare()
+				}
+			})
 		})
 	}, footer)
 	if (dismissed || closed) && !m.busy {
@@ -484,7 +490,12 @@ func (m *indexManager) declareCommands(w *workspace) {
 		if enabled(textButton("Edit Index", outlineButton, &lucide.Pencil).Height(28), idle && index != nil && !index.Protected && index.Complete).Clicked() {
 			ui.After(func() { m.write(w, m.current()) })
 		}
-		if enabled(textButton("Drop Index", dangerButton, &lucide.Trash2).Height(28), idle && index != nil && !index.Protected).Clicked() {
+		drop := ui.ButtonBase(tr("Drop Index")).Height(28).Shrink(0).PadX(10).Gap(10).Items(ui.Center).Radius(6).Border(1, hairline).Background(raised).
+			Hover(ui.Look{}.Background(danger.WithAlpha(0.1))).Focus(focusLook()).Children(func() {
+			ui.Icon(lucide.Trash2).Size(14, 14).Color(danger)
+			ui.Text(tr("Drop Index")).FontSize(14).Weight(gfx.WeightMedium).Color(danger)
+		})
+		if enabled(drop, idle && index != nil && !index.Protected).Clicked() {
 			name := index.Name
 			ui.After(func() { w.dropMongoIndex(m.object, name) })
 		}
@@ -496,12 +507,12 @@ func (m *indexManager) declareCommands(w *workspace) {
 }
 
 func (m *indexManager) declareList() {
-	ui.Column().FillWidth().Radius(6).Border(1, hairline).Clip().Children(func() {
-		ui.Row().FillWidth().Height(29).PadX(12).Gap(8).Items(ui.Center).Background(barFill).DrawOver(drawLowerEdge).Children(func() {
+	ui.Column().FillWidth().DrawOver(drawLowerEdge).Children(func() {
+		ui.Row().FillWidth().Height(29).PadX(20).Gap(8).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.4)).DrawOver(drawLowerEdge).Children(func() {
 			ui.Text(tr("Index")).FontSize(12).Color(mutedInk).Basis(0).Grow(1)
 			ui.Text(tr("Keys")).FontSize(12).Color(mutedInk).Basis(0).Grow(1)
 		})
-		ui.Scroll().FillWidth().Height(160).Children(func() {
+		ui.Scroll().FillWidth().Height(200).Children(func() {
 			switch {
 			case m.loading && len(m.indexes) == 0:
 				ui.Row().FillWidth().Pad(24).Justify(ui.Center).Children(func() { ui.Text(tr("Loading...")).FontSize(14).Color(mutedInk) })
@@ -515,7 +526,7 @@ func (m *indexManager) declareList() {
 			for i := range m.indexes {
 				index := &m.indexes[i]
 				ui.KeyInt(i)
-				row := ui.ButtonBase(index.Name).FillWidth().Height(32).PadX(12).Gap(8).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(muted)).Disabled(m.writing)
+				row := ui.ButtonBase(index.Name).FillWidth().Height(32).PadX(20).Gap(8).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(muted)).Disabled(m.writing)
 				if index.Name == m.selected {
 					row.Background(accent)
 				}
@@ -541,7 +552,7 @@ func (i *mongoIndex) declare() {
 	}
 	flag := func(name string, on bool) {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			ui.Switch(&on, "").Label(tr(name)).Size(32, 18).Disabled(true)
+			readOnlySwitch(tr(name), on)
 			ui.Text(tr(name)).FontSize(14).Color(mutedInk)
 		})
 	}
@@ -579,6 +590,20 @@ func (i *mongoIndex) declare() {
 	hint(tr("MongoDB cannot alter an existing index. Drop it and create a new one to change its properties."))
 }
 
+// readOnlySwitch is a switch at half its strength, as the web client shows one that cannot
+// be pressed; opacity does not reach what is drawn by hand.
+func readOnlySwitch(label string, on bool) {
+	ui.SwitchBase(&on, label).Size(32, 18).Shrink(0).Disabled(true).Draw(func(d *ui.DrawContext) {
+		r, track := d.Rect, fieldLine
+		x := r.X + 1
+		if on {
+			track, x = primaryInk, r.X+r.Width-r.Height+1
+		}
+		d.Canvas.Rounded(r, r.Height/2, track.WithAlpha(track.Alpha*0.5))
+		d.Canvas.Rounded(gfx.Rect{X: x, Y: r.Y + 1, Width: r.Height - 2, Height: r.Height - 2}, r.Height/2-1, paper.WithAlpha(0.5).Over(raised))
+	})
+}
+
 var mongoIndexTypes = []string{"1", "-1", "text", "hashed", "2dsphere", "2d"}
 
 func mongoIndexType(kind string) string {
@@ -594,7 +619,7 @@ func mongoIndexType(kind string) string {
 func (m *indexManager) declareForm() {
 	flag := func(name string, on *bool) {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			ui.Switch(on, "").Label(tr(name)).Size(32, 18)
+			settingSwitch(name, on, 32, 18)
 			ui.Text(tr(name)).FontSize(14)
 		})
 	}

@@ -23,6 +23,9 @@ type sqlEditor struct {
 	document    *textedit.Editor
 	view        codeeditor.Editor
 	hints       columnHints
+	rename      renamePanel
+	aliases     aliasMarks
+	intentions  intentionPopup
 	marks       bookmarks
 	input       window.TextInput
 	tab         *queryTab // the tab it was last declared for, which its keys act on
@@ -37,7 +40,7 @@ type sqlEditor struct {
 	foldCaret   int              // where the caret was when what it is in was last unfolded
 	markers     []components.CodeEditorGutterMarker
 	frames      [1]components.CodeEditorFrame
-	layers      [2]components.CodeEditorMarkLayer
+	layers      [5]components.CodeEditorMarkLayer
 	pairs       insertPairs
 	completion  completionList
 	find        findBar
@@ -130,11 +133,16 @@ func (e *sqlEditor) declare(tab *queryTab) {
 		if ui.Canvas().Focused() == box.N().ID && pressed("executeSql") {
 			e.runCurrent()
 		}
+		if ui.Canvas().Focused() == box.N().ID && pressed("sqlIntentionActions") {
+			e.showIntentions()
+		}
 		e.declareLetterKeys(box)
 		e.declareCompletion()
 		e.declareHover(box)
 		e.problems.declare(e)
 		e.declareGoToLine()
+		e.declareRename()
+		e.declareIntentions()
 		e.declareSelectionCount()
 		e.parameters.declare()
 		e.safety.declare()
@@ -169,7 +177,7 @@ func (e *sqlEditor) present() {
 	}
 	snapshot.FontSize, snapshot.LineNumbers, snapshot.MarkerGutter = prefs.FontSize, prefs.LineNumbers, prefs.RunButtons
 	e.cell = ui.Canvas().MonoAdvance(snapshot.FontSize, snapshot.MonoFace)
-	e.input.EnterRouting = len(e.completion.items) > 0
+	e.input.EnterRouting = len(e.completion.items) > 0 || e.intentions.open
 	snapshot.Wrap, snapshot.CaretColor = prefs.WordWrap, caretInk
 	snapshot.CurrentLine = true
 	snapshot.GutterMarkers = e.gutterMarkers(sql)
@@ -188,6 +196,12 @@ func (e *sqlEditor) present() {
 		Spans: e.matches.find(sql, e.selection()), Color: matchFill, Outline: matchLine,
 	}
 	e.layers[1] = components.CodeEditorMarkLayer{Spans: e.pairs.find(e), Color: pairFill}
+	e.layers[2] = components.CodeEditorMarkLayer{Spans: e.rename.marks, Color: renameFill, Outline: renameLine}
+	e.layers[3] = components.CodeEditorMarkLayer{}
+	if len(e.rename.marks) > 0 {
+		e.layers[3] = components.CodeEditorMarkLayer{Spans: e.rename.active[:], Color: renameActiveFill, Outline: renameActiveLine}
+	}
+	e.layers[4] = components.CodeEditorMarkLayer{Spans: e.aliases.find(e, sql), Color: aliasFill, Outline: aliasLine}
 	snapshot.MarkLayers = e.layers[:]
 	snapshot.Marks, snapshot.CurrentMark = nil, textedit.Span{}
 	if e.find.open {
@@ -243,6 +257,9 @@ const runMarkerPart = 16
 func (e *sqlEditor) pointer(event gfx.PointerEvent) gfx.EventResult {
 	if e.pressCursor(event) {
 		return gfx.EventResult{Repaint: true}
+	}
+	if event.Kind == gfx.PointerDown {
+		e.intentions.open = false
 	}
 	told := e.problems.pointAt(e, event)
 	if e.pointAt(event) || told {

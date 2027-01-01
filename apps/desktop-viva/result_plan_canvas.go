@@ -75,7 +75,13 @@ func (p *planPane) declareCanvas() {
 			p.declareLegend()
 		})
 		ui.Row().Width(1).FillHeight().Background(hairline).Shrink(0)
-		ui.Column().Width(287).Shrink(0).FillHeight().Children(func() { p.declareInspector(&p.placed.places[chosen]) })
+		ui.Column().Width(287).Shrink(0).FillHeight().Children(func() {
+			if len(p.placed.places) == 0 { // a plan that is only text, as that of DuckDB
+				centered("Select a node")
+				return
+			}
+			p.declareInspector(&p.placed.places[chosen])
+		})
 	})
 }
 

@@ -95,7 +95,11 @@ func structureButton(label string, icon gfx.Icon, enabled bool) ui.Box {
 
 func (s *tableStructure) declareHeading() {
 	object := s.page.object
-	path := []string{object.ConnectionID, object.Database, object.Schema, object.Name}
+	schema := object.Schema
+	if schema == object.Database { // the users of Oracle are both
+		schema = ""
+	}
+	path := []string{object.ConnectionID, object.Database, schema, object.Name}
 	if connection := s.page.tab.workspace.connection(object.ConnectionID); connection != nil {
 		path[0] = connection.Name
 	}
@@ -241,7 +245,8 @@ func (s *tableStructure) declareBar() {
 	bar().Children(func() {
 		ui.Row().Height(32).Shrink(0).Pad(3).Radius(6).Background(muted).Children(func() {
 			for _, tab := range structureTabOrder {
-				if tab == structureConstraints && !s.limits().constraints || s.creating && (tab == structureConstraints || tab == structureDDL) {
+				keys := tab == structureForeignKeys || tab == structureTriggers
+				if tab == structureConstraints && !s.limits().constraints || s.limits().noIndexing && keys || s.creating && (tab == structureConstraints || tab == structureDDL) {
 					continue
 				}
 				about := structureTabs[tab]
@@ -278,8 +283,11 @@ func (s *tableStructure) declareBarTools() {
 		})
 	}
 	able := s.tab != structureForeignKeys || s.limits().foreignKeys
-	if s.tab == structureTriggers {
+	switch s.tab {
+	case structureTriggers:
 		able = s.limits().triggers
+	case structureIndexes:
+		able = !s.limits().noIndexing
 	}
 	if about.add != "" && structureButton(about.add, lucide.Plus, s.was != nil && !s.saving && able).Clicked() {
 		s.search.SetText("")

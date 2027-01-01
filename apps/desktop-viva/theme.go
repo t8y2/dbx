@@ -38,8 +38,9 @@ func paintWith(pick shades) {
 	fieldLine = pick(gfx.RGB(229, 229, 229), gfx.RGBA(111, 111, 114, 0.34))
 	ring = pick(gfx.RGB(161, 161, 161), gfx.RGB(133, 134, 139))
 	danger = pick(gfx.RGB(231, 0, 11), gfx.RGB(243, 98, 95))
-	jsonNameInk, jsonTextInk = pick(gfx.RGB(37, 99, 235), gfx.RGB(96, 165, 250)), pick(gfx.RGB(22, 163, 74), gfx.RGB(74, 222, 128))
-	jsonNumberInk, jsonFlagInk = pick(gfx.RGB(217, 119, 6), gfx.RGB(251, 191, 36)), jsonNameInk
+	jsonNameInk, jsonTextInk = pick(gfx.RGB(0, 114, 213), gfx.RGB(147, 197, 253)), pick(gfx.RGB(3, 161, 74), gfx.RGB(134, 239, 172))
+	jsonNumberInk, jsonFlagInk = pick(gfx.RGB(217, 139, 9), gfx.RGB(251, 191, 36)), pick(gfx.RGB(16, 50, 80), gfx.RGB(196, 181, 253))
+	otherTabInk = pick(gfx.RGB(21, 93, 252), gfx.RGB(81, 162, 255))
 	success = pick(gfx.RGB(0, 166, 62), gfx.RGB(5, 223, 114))
 	warning = gfx.RGB(254, 154, 0)
 }

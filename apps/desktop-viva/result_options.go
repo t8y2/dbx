@@ -68,7 +68,7 @@ type tabComparison struct {
 // comparable reports whether the pane shows rows of a query that can be compared.
 func (p *resultPane) comparable() bool {
 	current := p.current()
-	return p.tab.table == nil && !p.busy() && current != nil && current.hasRows()
+	return p.tab.table == nil && p.tab.documents == nil && !p.busy() && current != nil && current.hasRows()
 }
 
 // otherResults are the other query tabs with rows.

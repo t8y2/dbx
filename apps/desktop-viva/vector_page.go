@@ -186,9 +186,25 @@ func (p *vectorPage) send(text string, changes bool) {
 				return
 			}
 			pane.show(at, text, reply)
+			wholeNumbers(pane.current())
 			pane.view, p.done = tableData, changes
 		}
 	})
+}
+
+// wholeNumbers writes the numbers of a result as the web client reads them, which has no
+// 3.0. The server's are floats where its fields are.
+func wholeNumbers(shown *statementResult) {
+	if shown == nil {
+		return
+	}
+	for _, row := range shown.result.Rows {
+		for i := range row {
+			if row[i].kind == numberValue {
+				row[i].text = strings.TrimSuffix(row[i].text, ".0")
+			}
+		}
+	}
 }
 
 // vectorState is what the session keeps.

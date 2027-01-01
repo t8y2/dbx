@@ -86,6 +86,15 @@ func (s *sidebar) openData(n *treeNode, another bool) {
 	s.keepOpened(n, s.workspace.openTable(n.request(), ""))
 }
 
+// readsSource reports whether the statement that creates an object can be shown. That
+// of a type only Oracle and those like it have.
+func (s *sidebar) readsSource(n *treeNode) bool {
+	if n.of == typeObjectKind || n.of == "TYPE_BODY" {
+		return slices.Contains([]string{"oracle", "oceanbase-oracle", "dameng", "xugu"}, s.workspace.databaseType(n.at))
+	}
+	return n.of.hasSource()
+}
+
 func (s *sidebar) openSource(n *treeNode) {
 	if n.of != tableKind {
 		s.workspace.openSource(n.request(), n.label)

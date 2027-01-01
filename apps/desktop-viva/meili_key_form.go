@@ -156,7 +156,8 @@ func (f *meiliKeyForm) declareFields(indexes []string) {
 				at = at.Local()
 			}
 			day := at
-			f.picker.Labels(calendarWords()).Layout("2006-01-02").Placeholder(tr("Select date")).View(tr("Open date and time picker"), &day).Size(140, 32).FontSize(12).PadX(8)
+			// A button with the icon alone, as in the web client.
+			f.picker.Labels(calendarWords()).Layout("2006-01-02").Placeholder(" ").View(tr("Open date and time picker"), &day).Size(32, 32).FontSize(1).PadX(8)
 			if f.picker.Changed() { // the time of the day stays
 				f.expires = time.Date(day.Year(), day.Month(), day.Day(), at.Hour(), at.Minute(), at.Second(), 0, time.Local).Format(time.RFC3339)
 			}

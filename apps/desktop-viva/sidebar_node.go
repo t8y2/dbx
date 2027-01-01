@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -16,7 +18,7 @@ const (
 	partitionsNode  // the partitions of a table
 	detailGroupNode // the columns of a table, its indexes and so on
 	detailNode
-	memberNode // of a type
+	memberNode // of a type or a package
 	extensionsNode
 	extensionNode
 	eventTriggersNode
@@ -86,7 +88,7 @@ func (n *treeNode) branch() bool {
 	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, overviewNode, systemNode, namespaceNode, nacosAccessNode, indexFilterNode:
 		return false
 	case objectNode:
-		return n.of.opensData() && !n.object.isSearchIndex() && !n.object.holdsVectors() && !n.object.isItems() || n.of == typeObjectKind && n.object.HasMembers
+		return n.of.opensData() && !n.object.isSearchIndex() && !n.object.holdsVectors() && !n.object.isItems() || (n.of == typeObjectKind || n.of == packageKind) && n.object.HasMembers
 	}
 	return true
 }
@@ -405,6 +407,22 @@ func triggerNodes(group *treeNode, triggers []treeTrigger) []*treeNode {
 // memberNodes are the fields of a composite type or the values of an enum.
 func memberNodes(parent *treeNode, details treeType) []*treeNode {
 	var nodes []*treeNode
+	if details.Oracle != nil {
+		for _, attribute := range details.Oracle.Attributes {
+			parts := []string{attribute.TypeOwner, attribute.TypeName, attribute.TypeModifier}
+			note := cmp.Or(strings.Join(slices.DeleteFunc(parts, func(part string) bool { return part == "" }), "."), "—")
+			switch {
+			case attribute.Precision != nil && attribute.Scale != nil:
+				note = fmt.Sprintf("%s(%d, %d)", note, *attribute.Precision, *attribute.Scale)
+			case attribute.Precision != nil:
+				note = fmt.Sprintf("%s(%d)", note, *attribute.Precision)
+			case attribute.Length != nil:
+				note = fmt.Sprintf("%s(%d)", note, *attribute.Length)
+			}
+			nodes = append(nodes, &treeNode{kind: memberNode, label: attribute.Name, note: note, at: parent.at, object: parent.object})
+		}
+		return nodes
+	}
 	for _, member := range details.Members {
 		node := &treeNode{kind: memberNode, label: member.Name, note: member.DataType, at: parent.at, object: parent.object}
 		if details.Kind == "enum" {

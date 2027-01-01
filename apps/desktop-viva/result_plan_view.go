@@ -407,6 +407,7 @@ func (p *planPane) declareRaw(pane *resultPane) {
 type jsonView struct {
 	sqlView
 	style components.CodeEditorStyle
+	folds jsonFolding
 }
 
 var jsonGutter = components.CodeEditorGutter{LineNumberPadding: 8, Fold: 16, FoldLast: true}
@@ -414,10 +415,15 @@ var jsonGutter = components.CodeEditorGutter{LineNumberPadding: 8, Fold: 16, Fol
 func (v *jsonView) declare(label, text string) ui.Box {
 	v.style = codeStyle
 	v.style.Background, v.style.CurrentLine, v.style.ScrollPastEnd = barFill, muted.WithAlpha(muted.Alpha*0.5), false
-	return v.show(label, text, components.CodeEditorSnapshot{
+	box := v.show(label, text, components.CodeEditorSnapshot{
 		FontSize: 13, TabWidth: 2, Style: &v.style, HighlightLine: highlightJSON, Gutter: &jsonGutter,
 		LineNumbers: true, FoldGutter: true, CurrentLine: true, ScrollbarID: codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown,
 	})
+	if v.view.Pointer == nil {
+		v.view.Pointer = func(event gfx.PointerEvent) gfx.EventResult { return v.folds.press(&v.view, event) }
+	}
+	v.folds.present(&v.view, v.document)
+	return box
 }
 
 var jsonParts = regexp.MustCompile(`("(?:[^"\\]|\\.)*"\s*:)|("(?:[^"\\]|\\.)*")|(-?\d[\d.eE+-]*)|(true|false|null)`)

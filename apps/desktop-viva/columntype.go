@@ -129,6 +129,8 @@ var postgresNames = map[string]string{
 var headingNames = map[string]string{
 	"integer": "int", "smallint": "int2", "character varying": "varchar", "character": "char",
 	"boolean": "bool", "double precision": "double", "real": "float4",
+	"timestamp without time zone": "timestamp", "timestamp with time zone": "timestamptz",
+	"time without time zone": "time", "time with time zone": "timetz",
 }
 
 var (
@@ -143,11 +145,6 @@ func postgresTypeName(typeName string) string {
 	if element, ok := strings.CutSuffix(typeName, "[]"); ok {
 		return postgresTypeName(element) + "[]"
 	}
-	return shortTypeName(typeName, postgresNames)
-}
-
-// shortTypeName is a type by its name in names, and without "time zone" spelled out.
-func shortTypeName(typeName string, names map[string]string) string {
 	if zoned := zonedType.FindStringSubmatch(typeName); zoned != nil {
 		name := strings.ToLower(zoned[1])
 		if strings.EqualFold(zoned[3], "with") {
@@ -155,6 +152,11 @@ func shortTypeName(typeName string, names map[string]string) string {
 		}
 		return name + strings.ReplaceAll(zoned[2], " ", "")
 	}
+	return shortTypeName(typeName, postgresNames)
+}
+
+// shortTypeName is a type by its name in names, whose length stays where it was.
+func shortTypeName(typeName string, names map[string]string) string {
 	parts := modifiedType.FindStringSubmatch(typeName)
 	if short, ok := names[strings.ToLower(strings.TrimSpace(parts[1]))]; ok {
 		return short + parts[2]

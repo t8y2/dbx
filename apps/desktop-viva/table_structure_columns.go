@@ -83,6 +83,9 @@ func (s *tableStructure) declareColumns() {
 	} else {
 		columns = slices.Delete(columns, draftCharset, draftCollation+1)
 	}
+	if s.limits().noExtended {
+		columns = columns[:len(columns)-1]
+	}
 	s.revealColumn(shown)
 	s.declareTable(columns, 41, len(shown), func(i int, cell func(int) ui.Box) {
 		s.declareColumn(shown[i], cell)
@@ -109,6 +112,7 @@ func (s *tableStructure) revealColumn(shown []*columnDraft) {
 func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 	key, enabled := s.keyOf(c), !c.Dropped && !s.saving
 	free := enabled && (c.Original == nil || s.limits().columns)
+	typed := enabled && (c.Original == nil || !s.limits().fixedTypes)
 	name := func(part string) string { return part + strconv.Itoa(c.number) }
 	row, movable := s.structureRow(c.number, key, c.Dropped), s.limits().moves && s.search.Text() == ""
 	if movable {
@@ -153,14 +157,14 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 			}
 			s.follow(field, c)
 		})
-		cell(draftType).Children(func() { s.declareType(c, name("type"), enabled) })
+		cell(draftType).Children(func() { s.declareType(c, name("type"), typed) })
 		cell(draftLength).Children(func() {
 			if c.isEnum() {
-				s.declareEnum(c, name("values"), enabled)
+				s.declareEnum(c, name("values"), typed)
 				return
 			}
 			base, _ := splitType(c.DataType)
-			field := structureField(&c.length, "Length", "", enabled && s.takesLength(base))
+			field := structureField(&c.length, "Length", "", typed && s.takesLength(base))
 			if s.follow(field, c); field.Changed() {
 				c.setLength()
 			}
@@ -171,7 +175,7 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 			}
 		})
 		cell(draftKey).Justify(ui.Center).Children(func() {
-			if structureCheck(&c.Key, "Primary Key", enabled && s.limits().columns) && c.Key {
+			if structureCheck(&c.Key, "Primary Key", enabled && (s.limits().columns || s.creating)) && c.Key {
 				c.Nullable = false
 			}
 		})
@@ -182,6 +186,9 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 			s.declareCharset(c, name, enabled, cell)
 		} else {
 			extended = draftCharset // which are left out
+		}
+		if s.limits().noExtended {
+			return
 		}
 		cell(extended).Gap(4).Children(func() {
 			switch s.page.tab.databaseType() {
@@ -260,6 +267,8 @@ var defaultPresets = [][2]string{
 
 // timePresets are those of MySQL and SQLite.
 var timePresets = append(slices.Clone(defaultPresets[:6]), [2]string{"CURRENT_TIME", "time"})
+
+var clickhousePresets = append(slices.Clone(defaultPresets[:4]), [2]string{"now()", "timestamp"}, [2]string{"today()", "date"})
 
 var oraclePresets = append(slices.Clone(defaultPresets[:4]), [2]string{"SYSDATE", "date"}, [2]string{"SYSTIMESTAMP", "timestamp"}, defaultPresets[4])
 

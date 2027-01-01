@@ -75,7 +75,16 @@ impl Session {
         self.run(move |state| async move {
             let CollectionRequest { target, id } = request;
             let (connection, database) = (&target.connection_id, &target.database);
-            let collection = schema::get_vector_collection_detail_core(&state, connection, database, &id).await?;
+            let collection = match schema::get_vector_collection_detail_core(&state, connection, database, &id).await {
+                Ok(collection) => collection,
+                // ChromaDB only finds a collection by its name. What the list has about it is what
+                // the web client shows, which keeps it in the sidebar.
+                Err(error) => schema::list_vector_collections_core(&state, connection, database)
+                    .await?
+                    .into_iter()
+                    .find(|collection| collection.id == id)
+                    .ok_or(error)?,
+            };
             Ok(CollectionFacts { collection, tenant })
         })
     }

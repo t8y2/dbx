@@ -76,7 +76,6 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 			item("Restore database...", lucide.Download, func() { w.dumpMongo(n.at, true) })
 			menu.Separator()
 			s.moveItem(menu, n)
-			refresh()
 			if writes {
 				menu.Separator()
 				item("Drop Database", lucide.Trash2, func() { s.drop(n) }).Keys(0, "delete").Destructive()
@@ -105,7 +104,6 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 					}
 				}
 			}).Icon(lucide.Upload)
-			refresh()
 			if writes {
 				menu.Separator()
 				menu.Sub(tr("More"), func(more *ui.MenuItems) {

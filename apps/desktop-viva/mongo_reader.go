@@ -316,7 +316,7 @@ func (r *documentReader) declare() {
 					})
 				}
 			}
-			if failure := cmp.Or(r.failure, pane.err); failure != "" {
+			if failure := cmp.Or(r.failure, p.problem, pane.err); failure != "" {
 				ui.Column().FillWidth().Shrink(0).PadX(12).PadY(8).Background(danger.WithAlpha(0.05)).Children(func() {
 					ui.Wrap(failure).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 				})
@@ -368,7 +368,7 @@ func (r *documentReader) declareHeading() {
 			if glyphButton("Copy", 24, lucide.Copy, 14).Clicked() {
 				r.page.workspace.copyText(r.text.Edited)
 			}
-			if r.page.writable() && resultButton("Edit", lucide.Pencil, ink).Clicked() {
+			if r.page.writable() && plainAction("Edit", true) {
 				r.edit()
 			}
 			return
@@ -387,7 +387,7 @@ func (r *documentReader) declareHeading() {
 		if r.fields.on && resultButton("Add Field", lucide.Plus, ink).Disabled(r.saving).Clicked() {
 			r.fields.add(nil)
 		}
-		if resultButton("Discard", lucide.X, ink).Disabled(r.saving).Clicked() {
+		if plainAction("Discard", !r.saving) {
 			if r.adding {
 				r.close()
 			} else {
@@ -434,6 +434,12 @@ func primaryAction(label string, icon gfx.Icon, on bool) bool {
 	}).Clicked()
 }
 
+// plainAction is a command of a document that has no icon.
+func plainAction(label string, on bool) bool {
+	return ui.ButtonBase(tr(label)).Height(24).Shrink(0).PadX(10).Radius(6).Center().Disabled(!on).Hover(ui.Look{}.Background(accent)).
+		Children(func() { ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(faint(ink, on)) }).Clicked()
+}
+
 func (r *documentReader) declareEditor() {
 	if r.fields.on {
 		ui.Column().FillWidth().Basis(0).Grow(1).Background(barFill).Children(func() { r.fields.declare(r.saving) })
@@ -455,6 +461,7 @@ type jsonEditor struct {
 	view  codeeditor.Editor
 	input window.TextInput
 	style components.CodeEditorStyle
+	folds jsonFolding
 }
 
 func (e *jsonEditor) set(text string) {
@@ -493,6 +500,7 @@ func (e *jsonEditor) key(event gfx.KeyEvent) gfx.EventResult {
 func (e *jsonEditor) declare(label string, busy bool) ui.Box {
 	if e.view.Snapshot.Style == nil {
 		e.view.Key = e.key
+		e.view.Pointer = func(event gfx.PointerEvent) gfx.EventResult { return e.folds.press(&e.view, event) }
 		e.input.OnEvent = func(event window.TextEvent) (window.TextState, error) {
 			event.Apply(e.view.Document)
 			return app.TextStateOf(e.view.Document), nil
@@ -508,7 +516,9 @@ func (e *jsonEditor) declare(label string, busy bool) ui.Box {
 	}
 	e.style = codeStyle
 	e.view.Snapshot.FontSize, e.view.Snapshot.CaretColor, e.view.Snapshot.ReadOnly = prefs.FontSize, caretInk, busy
-	return codeeditor.View(label, &e.view).FillWidth().Basis(0).Grow(1)
+	box := codeeditor.View(label, &e.view).FillWidth().Basis(0).Grow(1)
+	e.folds.present(&e.view, e.view.Document)
+	return box
 }
 
 // pageText is the page of documents as JSON.

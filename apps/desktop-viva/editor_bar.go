@@ -106,7 +106,13 @@ func (e *sqlEditor) declareBar() {
 			color: planInk, disabled: busy || empty}).clicked() {
 			e.explain()
 		}
+		_, _, previewable := e.previewed()
 		narrow := e.narrowness()
+		if previewable && narrow == 0 {
+			if (toolButton{icon: &lucide.Eye, label: "Preview changes", tip: trIn("editor.previewChanges", "Preview changes"), color: previewInk, disabled: busy}).clicked() {
+				e.previewChanges()
+			}
+		}
 		if name := analyzes(e.tab.databaseType()); name != "" && narrow < 3 {
 			e.declareAnalyze(name, busy)
 		}
@@ -240,6 +246,28 @@ func (e *sqlEditor) declareRareTools(idle bool) {
 	if wrap.clicked() {
 		e.toggleWordWrap()
 	}
+	check := toolButton{icon: &diagnosticsIcon, label: "SQL semantic diagnostics: Off (click to enable)", color: faded(mutedInk, 0.5), hover: muted}
+	if prefs.Diagnostics != diagnosticsOff {
+		check = toolButton{icon: &diagnosticsIcon, label: "SQL semantic diagnostics: On (click to disable)", color: labelsInk, background: faded(labelsTint, 0.1), hover: faded(labelsTint, 0.2)}
+	}
+	check.tip = tr(check.label)
+	if check.clicked() {
+		e.tab.workspace.keepPreferences(func(p *preferences) {
+			if p.Diagnostics == diagnosticsOff {
+				p.Diagnostics = "enabled"
+			} else {
+				p.Diagnostics = diagnosticsOff
+			}
+		})
+	}
+	hints := toolButton{icon: &insertHintsIcon, label: "INSERT column hints: Off (click to enable)", color: faded(mutedInk, 0.5), hover: muted}
+	if prefs.InsertHints {
+		hints = toolButton{icon: &insertHintsIcon, label: "INSERT column hints: On (click to disable)", color: openInk, background: faded(skyTint, 0.1), hover: faded(skyTint, 0.2)}
+	}
+	hints.tip = tr(hints.label)
+	if hints.clicked() {
+		e.tab.workspace.keepPreferences(func(p *preferences) { p.InsertHints = !p.InsertHints })
+	}
 }
 
 // declareMoreTools is the menu with the tools that have no room.
@@ -252,6 +280,9 @@ func (e *sqlEditor) declareMoreTools(idle bool, narrow int) {
 	ui.Menu(more, &e.more, func(menu *ui.MenuItems) {
 		if name := analyzes(e.tab.databaseType()); name != "" && narrow > 2 && menu.Item(tr(name)).Checked(e.analyze).Clicked() {
 			e.analyze = !e.analyze
+		}
+		if _, _, previewable := e.previewed(); previewable && menu.Item(trIn("editor.previewChanges", "Preview changes")).Icon(lucide.Eye).Disabled(e.tab.busy).Clicked() {
+			ui.After(e.previewChanges)
 		}
 		if narrow > 1 && menu.Item(tr("Format SQL")).Icon(EditorAlignLeft).Disabled(idle).Clicked() {
 			ui.After(e.format)

@@ -195,7 +195,7 @@ func (k *meiliKey) until() string { return firstText(k.Expires, tr("Never")) }
 
 const meiliKeyPage = 20
 
-var meiliKeyColumns = []meiliColumn{{"name", "Name", 1}, {"key", "Key", 1}, {"uid", "UID", 1.3}, {"actions", "Actions", 1.2}, {"indexes", "Indexes", 1}, {"expiresAt", "Expires at", 1}}
+var meiliKeyColumns = []meiliColumn{{"name", "Name", 2.7}, {"key", "Key", 1.5}, {"uid", "UID", 3.2}, {"actions", "Actions", 0.9}, {"indexes", "Indexes", 0.9}, {"expiresAt", "Expires at", 1}}
 
 func (k *meiliKeys) init(w *workspace, connectionID string) {
 	k.workspace, k.connectionID, k.list.Passive = w, connectionID, true

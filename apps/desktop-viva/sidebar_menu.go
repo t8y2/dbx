@@ -111,7 +111,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		case n.kind == objectNode && n.of == eventKind:
 			item("Edit Object", lucide.Pencil, func() { s.workspace.openEvent(n.at, n.object.Name, false) })
 			item("View", lucide.Eye, func() { s.workspace.openEvent(n.at, n.object.Name, true) })
-		case n.kind == objectNode && n.of.hasSource():
+		case n.kind == objectNode && s.readsSource(n):
 			if n.of == procedureKind || n.of == functionKind {
 				item("Edit Object", lucide.Pencil, func() { s.openSource(n) }) // the same tab, as in the web client
 			}

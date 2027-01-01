@@ -1,5 +1,6 @@
 //! What the SQL editor asks of the core.
 
+use dbx_core::dml_preview_sql::{DmlChangePreviewSqlOptions, DmlChangePreviewSqlResult, build_dml_change_preview_sql};
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::schema::{get_columns_core, list_foreign_keys_core, list_tables_core};
 use dbx_core::sql_dialect::quote_table_identifier;
@@ -26,6 +27,14 @@ pub(crate) struct Table {
     #[serde(flatten)]
     target: Target,
     table: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Change {
+    #[serde(flatten)]
+    target: Target,
+    /// One statement that changes rows.
+    sql: String,
 }
 
 /// How many relations of one schema are offered. A schema with more is searched by typing
@@ -149,11 +158,19 @@ pub(crate) fn applied_name(database_type: DatabaseType, name: &str) -> String {
         "window",
         "with",
     ];
-    // An unquoted name with capitals is another name where the server folds the case.
-    let folds = !matches!(database_type, DatabaseType::Mysql | DatabaseType::SqlServer | DatabaseType::Sqlite);
-    let plain = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !(folds && name.contains(|c: char| c.is_ascii_uppercase()));
+    use DatabaseType::*;
+    // These fold a bare name to capitals, so one with small letters has to be quoted.
+    let upper = matches!(database_type, Oracle | OceanbaseOracle | Yashandb | Oscar | Xugu | Dameng | Db2 | Snowflake);
+    // An unquoted name with capitals is another name where the server folds to small letters.
+    let folds = !matches!(database_type, Mysql | SqlServer | Sqlite);
+    let plain = if upper {
+        name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || "_$#".contains(c))
+    } else {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !(folds && name.contains(|c: char| c.is_ascii_uppercase()))
+    };
     if plain && !RESERVED.contains(&name.to_ascii_lowercase().as_str()) {
         name.to_string()
     } else {
@@ -209,6 +226,32 @@ impl Session {
     }
 
     /// The statement that creates a table or view, for the card of a name under the pointer.
+    /// The SELECT that shows what an UPDATE, INSERT or DELETE would change.
+    pub(crate) fn preview_changes(&self, request: Change) -> Result<DmlChangePreviewSqlResult, String> {
+        let database_type = self.database_type(&request.target.connection_id)?;
+        let mut options = DmlChangePreviewSqlOptions {
+            sql: request.sql,
+            database_type: serde_json::to_value(database_type).ok().and_then(|name| name.as_str().map(str::to_string)),
+            identifier_quote: None,
+            columns: None,
+        };
+        let preview = build_dml_change_preview_sql(options.clone())?;
+        // With the columns of the one table, each new value goes beside the old one.
+        let [table] = preview.tables.as_slice() else { return Ok(preview) };
+        let (Some(name), false) = (table.table.clone(), request.target.database.is_empty()) else { return Ok(preview) };
+        let schema = table.schema.clone().unwrap_or_default();
+        let Target { connection_id, database, .. } = request.target;
+        let columns = self
+            .run(move |state| async move { get_columns_core(&state, &connection_id, &database, &schema, &name).await });
+        match columns {
+            Ok(columns) if !columns.is_empty() => {
+                options.columns = Some(columns.into_iter().map(|column| column.name).collect());
+                build_dml_change_preview_sql(options)
+            }
+            _ => Ok(preview),
+        }
+    }
+
     pub(crate) fn table_columns(&self, request: Table) -> Result<TableColumns, String> {
         let database_type = self.database_type(&request.target.connection_id)?;
         let (columns, foreign_keys) = self.run(move |state| async move {
@@ -236,5 +279,26 @@ impl Session {
             ref_column: key.ref_column,
         });
         Ok(TableColumns { columns: columns.collect(), foreign_keys: foreign_keys.collect() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_quoted_where_the_bare_one_is_another() {
+        use DatabaseType::*;
+        for (database_type, name, applied) in [
+            (Oracle, "CUSTOMERS", "CUSTOMERS"),
+            (Oracle, "A$1#_B", "A$1#_B"),
+            (Dameng, "customers", "\"customers\""),
+            (Oracle, "ORDER", "\"ORDER\""),
+            (Postgres, "customers", "customers"),
+            (Postgres, "Customers", "\"Customers\""),
+            (Mysql, "Customers", "Customers"),
+        ] {
+            assert_eq!(applied_name(database_type, name), applied, "{database_type:?} {name}");
+        }
     }
 }

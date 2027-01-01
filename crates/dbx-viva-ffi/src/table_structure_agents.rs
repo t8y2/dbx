@@ -1,4 +1,4 @@
-//! What the structure of a table of Dameng and KingbaseES has of its own.
+//! What the structure of a table of Oracle, Dameng and KingbaseES has of its own.
 
 use dbx_core::connection::AppState;
 use dbx_core::db::ColumnInfo;
@@ -76,6 +76,50 @@ pub(crate) fn dameng_length(name: &str) -> Option<&'static str> {
         "decimal" | "numeric" | "number" => "10,0",
         "char" | "character" | "binary" | "bit" => "1",
         "varchar" | "varchar2" | "varbinary" => "255",
+        _ => "",
+    })
+}
+
+/// The types of Oracle, in the order of the web client.
+pub(crate) const ORACLE_TYPES: &[&str] = &[
+    "number",
+    "integer",
+    "float",
+    "binary_float",
+    "binary_double",
+    "char",
+    "nchar",
+    "varchar2",
+    "nvarchar2",
+    "clob",
+    "nclob",
+    "long",
+    "date",
+    "timestamp",
+    "timestamp with time zone",
+    "timestamp with local time zone",
+    "interval year to month",
+    "interval day to second",
+    "raw",
+    "long raw",
+    "blob",
+    "bfile",
+    "boolean",
+    "json",
+    "vector",
+    "rowid",
+    "urowid",
+    "xmltype",
+    "sdo_geometry",
+];
+
+/// The length a type of Oracle starts with, as `getDefaultLengthForType` of the web client.
+pub(crate) fn oracle_length(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "number" => "10,0",
+        "integer" => "11",
+        "char" | "nchar" => "1",
+        "varchar2" | "nvarchar2" => "255",
         _ => "",
     })
 }

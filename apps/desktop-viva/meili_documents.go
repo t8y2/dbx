@@ -491,7 +491,7 @@ func (d *meiliDocuments) declareQuery() {
 					ui.Key(label)
 					ui.Row().Gap(6).Items(ui.Center).Children(func() {
 						ui.Text(tr(label)).FontSize(12).Color(mutedInk)
-						ui.Switch(on, "").Label(tr(label)).Size(32, 18)
+						settingSwitch(label, on, 32, 18)
 					})
 				}
 				flip("Ranking score", &q.scores)
@@ -611,7 +611,7 @@ func (d *meiliDocuments) declareHybrid() {
 			ui.Row().FillWidth().Items(ui.Center).Children(func() {
 				fieldLabel(tr("Hybrid search"))
 				ui.Spacer()
-				ui.Switch(&q.hybrid, "").Label(tr("Hybrid search")).Size(32, 18)
+				settingSwitch("Hybrid search", &q.hybrid, 32, 18)
 			})
 			ui.Column().FillWidth().Gap(4).Children(func() {
 				ui.Text(tr("Embedder")).FontSize(12).LineHeight(16).Color(mutedInk)
@@ -680,7 +680,7 @@ func (d *meiliDocuments) declareViews() {
 
 // declareTransfers are the ways to and from a file, and how much was found.
 func (d *meiliDocuments) declareTransfers() {
-	export := quietAction("Export results", &lucide.Download, d.transfer == "export").Disabled(d.transfer != "" || d.loading)
+	export := quietAction("Export results", &lucide.Download, d.transfer == "export", func() { ui.Icon(ChevronDown).Size(12, 12).Color(mutedInk) }).Disabled(d.transfer != "" || d.loading)
 	if export.Clicked() {
 		d.exportOpen = !d.exportOpen
 	}
@@ -703,7 +703,7 @@ func (d *meiliDocuments) declareTransfers() {
 }
 
 // quietAction is a small button without a frame.
-func quietAction(label string, icon *gfx.Icon, busy bool) ui.Box {
+func quietAction(label string, icon *gfx.Icon, busy bool, after ...func()) ui.Box {
 	button := ui.ButtonBase(tr(label)).Height(24).Shrink(0).PadX(8).Gap(4).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 	return button.Children(func() {
 		if busy {
@@ -712,6 +712,9 @@ func quietAction(label string, icon *gfx.Icon, busy bool) ui.Box {
 			ui.Icon(*icon).Size(14, 14).Color(mutedInk)
 		}
 		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+		for _, more := range after {
+			more()
+		}
 	})
 }
 

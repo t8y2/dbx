@@ -49,6 +49,13 @@ interface View {
   query?: string;
 }
 
+// byName is localeCompare as a browser has it, which takes no account of case first; the
+// engine here compares codes.
+function byName(a: string, b: string): number {
+  const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+  return x < y ? -1 : x > y ? 1 : a < b ? 1 : a > b ? -1 : 0;
+}
+
 const CORES = "/admin/cores?action=STATUS";
 
 /** What a view asks for. The first answer is the one that is shown as it is. */
@@ -101,10 +108,10 @@ export function solrShown({ view, field, answers }: View & { answers: (string | 
       return { system, outdated: (solrReleaseAgeDays(system.solrImpl) ?? 0) > 365 };
     }
     case "javaProps":
-      return { properties: Object.entries(object(object(body)["system.properties"])).map(([name, value]) => [name, text(value)]).sort(([a], [b]) => a!.localeCompare(b!)) };
+      return { properties: Object.entries(object(object(body)["system.properties"])).map(([name, value]) => [name, text(value)]).sort(([a], [b]) => byName(a!, b!)) };
     case "logging": {
       const loggers = object(body).loggers;
-      return { loggers: (Array.isArray(loggers) ? loggers : []).map(object).map(({ name, level, set }) => ({ name: text(name), level: text(level), set: set === true })).sort((a, b) => a.name.localeCompare(b.name)) };
+      return { loggers: (Array.isArray(loggers) ? loggers : []).map(object).map(({ name, level, set }) => ({ name: text(name), level: text(level), set: set === true })).sort((a, b) => byName(a.name, b.name)) };
     }
     case "cores":
     case "coreAdmin":
@@ -128,7 +135,7 @@ export function solrShown({ view, field, answers }: View & { answers: (string | 
         segments: Object.entries(object(object(body).segments))
           .map(([name, value]) => [name, object(value)] as const)
           .map(([name, info]) => ({ name, docs: text(info.numDocs), deleted: text(info.delDocs ?? info.deletedDocs), size: Number(info.sizeInBytes ?? info.size ?? NaN) || null, age: text(info.age), source: text(info.source) }))
-          .sort((a, b) => b.name.localeCompare(a.name)),
+          .sort((a, b) => byName(b.name, a.name)),
       };
   }
   return {};

@@ -55,11 +55,13 @@ var editorActions = map[shortcutID]func(*sqlEditor){
 	"uppercaseSelection":            func(e *sqlEditor) { e.changeCase(strings.ToUpper) },
 	"lowercaseSelection":            func(e *sqlEditor) { e.changeCase(strings.ToLower) },
 	"toggleCaseSelection":           (*sqlEditor).toggleCase,
+	"convertNamingStyle":            (*sqlEditor).toggleNamingStyle,
 	"scrollLineUp":                  func(e *sqlEditor) { e.view.Code.ScrollBy(0, -codeStyle.LineHeight) },
 	"scrollLineDown":                func(e *sqlEditor) { e.view.Code.ScrollBy(0, codeStyle.LineHeight) },
 	"explainSql":                    (*sqlEditor).explain,
 	"executeSqlInNewResultTab":      (*sqlEditor).runApart,
 	"expandSelectStar":              (*sqlEditor).expandStar,
+	"renameSqlAlias":                (*sqlEditor).renameAlias,
 	"extendSelection":               (*sqlEditor).extendSelection,
 	"addNextSelectionOccurrence":    (*sqlEditor).addNextOccurrence,
 	"selectAllSelectionOccurrences": (*sqlEditor).selectOccurrences,
@@ -162,7 +164,7 @@ func (e *sqlEditor) key(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	e.gesture = cursorGesture{}
-	if e.completionKey(event) {
+	if e.intentionKey(event) || e.completionKey(event) {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	keys := shortcut{modifiers: event.Modifiers, key: event.Key}

@@ -315,6 +315,7 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 				tab.results.showAgain(shown)
 			}
 			tab.editor.ran(sql, reply.anyFailure())
+			tab.editor.stoppedAt(sql, reply.Statements)
 			current := tab.results.current()
 			if !current.hasRows() {
 				tab.busy = false

@@ -175,6 +175,9 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 		}
 		return nodeIcon{&lucide.Columns3, mutedInk}
 	case memberNode:
+		if icon, ok := objectIcons[n.of]; ok { // a procedure or function of a package
+			return icon
+		}
 		return nodeIcon{&lucide.Columns3, mutedInk}
 	case queriesNode:
 		return folder(blue500)

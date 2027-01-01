@@ -33,10 +33,16 @@ type ddlChoices struct {
 	Schema   bool `json:"includeDdlSchema"`
 }
 
+// ddlChoices are those the settings of the editor have.
+func (w *workspace) ddlChoices() ddlChoices {
+	choices := ddlChoices{Compact: true, Schema: true}
+	_ = json.Unmarshal(w.settings.stored.Editor, &choices) // one that is none of these leaves the defaults
+	return choices
+}
+
 func (w *workspace) exportStructure(nodes []*treeNode) {
 	e := &w.tableForms.structure
-	*e = structureExport{open: true, nodes: nodes, choices: ddlChoices{Compact: true, Schema: true}, loads: e.loads}
-	_ = json.Unmarshal(w.settings.stored.Editor, &e.choices) // one that is none of these leaves the defaults
+	*e = structureExport{open: true, nodes: nodes, choices: w.ddlChoices(), loads: e.loads}
 	e.load(w)
 }
 

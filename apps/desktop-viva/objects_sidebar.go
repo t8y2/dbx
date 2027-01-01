@@ -24,7 +24,7 @@ func (n *treeNode) browsable() bool {
 // hasDatabases reports whether a connection has databases to browse.
 func (s *sidebar) hasDatabases(n *treeNode) bool {
 	kind := s.workspace.databaseType(n.at)
-	return !speaksElastic(kind) && !s.workspace.isQueue(n.at) && !s.isNacos(n) && !s.hasVectors(n) && kind != pluginDatabase && !slices.Contains(otherStores, kind) &&
+	return !s.isMongo(n) && !speaksElastic(kind) && !s.workspace.isQueue(n.at) && !s.isNacos(n) && !s.hasVectors(n) && kind != pluginDatabase && !slices.Contains(otherStores, kind) &&
 		!slices.Contains([]string{meiliStore, hbaseStore, "consul", "etcd", "zookeeper"}, kind)
 }
 

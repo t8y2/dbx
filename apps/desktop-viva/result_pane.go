@@ -47,6 +47,7 @@ type resultPane struct {
 	detail    cellDetail
 	exports   exports
 	columns   columnPanels
+	beside    *tablePage // the drawer of the table a result reads
 	changes   changeDialog
 	record    recordDialog
 	details   ui.TextSelectionState
@@ -149,7 +150,12 @@ func (p *resultPane) finish() {
 	}
 }
 
-func (p *resultPane) running() { p.loading = true }
+func (p *resultPane) running() {
+	p.loading = true
+	if p.beside != nil {
+		p.beside.drawer.forget() // the statements may change the table it shows
+	}
+}
 
 // fail shows why the query failed in place of its result.
 func (p *resultPane) fail(err error) {
@@ -275,6 +281,8 @@ func (p *resultPane) describe(source resultSource, err error) {
 		current.grid.describe(source)
 		// A save reads the rows again, which would run the statement again.
 		current.grid.set.editable = current.grid.set.editable && !current.Writes
+		// As in the web client, what a command of the shell found is changed and not added to.
+		current.grid.set.full = current.grid.set.full || current.Cells != nil
 	}
 }
 
@@ -302,7 +310,7 @@ func (p *resultPane) declare(*queryTab) {
 			if !p.response.open || !p.showsResponse(p.current()) {
 				p.declareToolbar() // the answer of a search has a way back in its own bar
 			}
-			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
+			p.declareResult()
 		}
 		if p.tab.asker == nil { // which shows it above
 			p.declareProblem()

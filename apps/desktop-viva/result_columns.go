@@ -115,7 +115,9 @@ func (view *resultGrid) hideIdenticalItem(menu *ui.MenuItems) {
 
 // declareColumnButtons are at the right end of the tabs of the results.
 func (p *resultPane) declareColumnButtons(view *resultGrid) {
-	p.declareCopyFormat()
+	if p.tab.documents == nil { // whose heading in the web client has none
+		p.declareCopyFormat()
+	}
 	panels, shown, all := &p.columns, view.set.width(), len(view.set.result.Columns)
 	label := trIn("grid.columnVisibility", "Columns")
 	if shown < all {
@@ -132,7 +134,11 @@ func (p *resultPane) declareColumnButtons(view *resultGrid) {
 	ui.Popover(trigger, &panels.open, ui.PopoverSpec{Width: 352, Align: ui.End, NoPadding: true}, func() {
 		ui.Column().FillWidth().Children(func() { panels.declareList(view) }) // closer together than a popover sets its content
 	})
-	find := p.actionButton("Go to column", lucide.Columns3, ink)
+	named := p.actionButton
+	if p.tab.documents != nil { // which the web client shows as an icon in their heading
+		named = bareButton
+	}
+	find := named("Go to column", lucide.Columns3, ink)
 	if panels.finding {
 		find.Background(accent)
 	}
@@ -140,11 +146,13 @@ func (p *resultPane) declareColumnButtons(view *resultGrid) {
 		panels.finding = !panels.finding
 		panels.find.SetText("")
 	}
-	if source := view.set.source; source != nil && p.tab.kind() == queryKind {
-		if p.actionButton("DDL", lucide.Table2, ink).Tooltip(tr("View DDL")).Clicked() {
-			at := view.at
-			at.Database = firstText(source.Database, at.Database)
-			p.tab.workspace.openDDL(at, databaseObject{Name: source.Name, Schema: source.Schema, Kind: "table"})
+	if view.set.source != nil && p.tab.kind() == queryKind && p.tab.documents == nil && p.tab.asker == nil {
+		ddl := p.actionButton("DDL", lucide.Table2, ink).Tooltip(tr("View DDL"))
+		if p.beside != nil && p.beside.drawer.open && p.beside.drawer.tab == ddlTab {
+			ddl.Background(accent)
+		}
+		if ddl.Clicked() {
+			ui.After(func() { p.toggleDDL(p.current()) })
 		}
 	}
 }

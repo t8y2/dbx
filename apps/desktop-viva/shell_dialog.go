@@ -29,7 +29,9 @@ type dialog struct {
 	compact bool    // the title has a small icon of its color, or none
 	foot    float32 // the height of the band with the buttons, 66 when zero
 	stays   bool    // a press beside it does not close it
-	flush   bool    // a body with a height reaches the sides and the bottom
+	// flush has the body reach the sides, and the bottom when it has a height. Else it
+	// follows the title closely.
+	flush bool
 }
 
 // dialogPart is the identity of a part of a dialog. It has the dialog's name in it,
@@ -81,6 +83,13 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 			page.FillHeight()
 			head, top, inset = 20, 14, 15
 		}
+		sides := float32(17)
+		if d.flush {
+			sides = 0
+			if d.height == 0 {
+				inset = 8
+			}
+		}
 		page.Children(func() {
 			ui.Row().Height(head).Shrink(0).MarginSides(top, 48, 0, 17).Gap(8).Items(ui.Center).Children(func() {
 				if d.marker != nil {
@@ -96,11 +105,7 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 				top += 47
 			}
 			if d.height > 0 {
-				side := float32(17)
-				if d.flush {
-					side = 0
-				}
-				ui.Column().FillWidth().PadX(side).MarginTop(inset).Basis(0).Grow(1).MinHeight(0).Children(body)
+				ui.Column().FillWidth().PadX(sides).MarginTop(inset).Basis(0).Grow(1).MinHeight(0).Children(body)
 			} else {
 				// What is taller than the window scrolls, so that the buttons stay in it.
 				room := ui.PageBounds().Height - 32 - top - head - inset
@@ -108,7 +113,7 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 					room -= 16 + cmp.Or(d.foot, 66)
 				}
 				ui.Scroll().FillWidth().MarginTop(inset).MaxHeight(max(room, 80)).Children(func() {
-					ui.Column().FillWidth().PadX(17).Children(body)
+					ui.Column().FillWidth().PadX(sides).Children(body)
 				})
 			}
 			if footer != nil {

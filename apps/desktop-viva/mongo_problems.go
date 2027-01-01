@@ -32,12 +32,15 @@ type shellProblems struct {
 	visit int
 	shown bool
 	line  gfx.Rect
+
+	labels labelCheck
 }
 
 // follow looks for problems once the text was left alone for a moment.
 func (p *shellProblems) follow(e *sqlEditor, text string) {
 	if !e.shell() && !e.tab.requests() {
-		text = ""
+		p.followLabels(e, text)
+		return
 	}
 	if text == p.text {
 		return
@@ -57,6 +60,25 @@ func (p *shellProblems) follow(e *sqlEditor, text string) {
 			}
 		}
 	})
+}
+
+// followLabels looks at SQL for column names a result would have twice.
+func (p *shellProblems) followLabels(e *sqlEditor, text string) {
+	if prefs.Diagnostics == diagnosticsOff || e.tab.speaksRedis() || e.dialect.language != nil {
+		text = ""
+	} else if e.script.text != text {
+		return // a long script is still being split
+	}
+	if text == p.text {
+		return
+	}
+	p.asks++
+	p.text = text
+	var found []shellProblem
+	if text != "" {
+		found = p.labels.problems(e.tab.databaseType(), text, e.script.statements)
+	}
+	p.take(e, found)
 }
 
 func (p *shellProblems) ask(e *sqlEditor) {

@@ -307,7 +307,7 @@ func (*bucketsPage) kind() tabKind { return bucketsKind }
 
 func (p *bucketsPage) baseTitle() string { return cmp.Or(p.title, "GridFS") }
 
-func (*bucketsPage) icon() (gfx.Icon, gfx.Color) { return lucide.Archive, cyan500 }
+func (*bucketsPage) icon() (gfx.Icon, gfx.Color) { return lucide.CodeXml, otherTabInk }
 
 func (p *bucketsPage) facts() [][2]string {
 	return append(p.serverPage.facts()[:2], [2]string{"GridFS:", tr("GridFS")})

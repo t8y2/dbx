@@ -162,7 +162,7 @@ func (p *hbasePage) read(then func()) {
 
 func (p *hbasePage) show(rows *hbaseRows) {
 	pane := &p.rows.results
-	set := queryResult{Columns: rows.Columns, ColumnTypes: rows.Types, Rows: rows.Rows}
+	set := queryResult{Columns: rows.Columns, ColumnTypes: rows.Types, Rows: rows.Rows, ExecutionMS: -1} // which the web client does not tell
 	pane.problem.message = ""
 	p.shown = rows
 	if result := pane.current(); result != nil && slices.Equal(result.result.Columns, set.Columns) {
@@ -176,6 +176,9 @@ func (p *hbasePage) show(rows *hbaseRows) {
 	}
 	result := pane.current()
 	result.counted, result.total, result.estimate = !rows.Truncated, len(rows.Rows), 0
+	if rows.Truncated {
+		result.estimate = len(rows.Rows) // at least, which nothing counts
+	}
 	source := documentSource(objectRequest{target: p.at, Name: p.table}, &set, nil)
 	source.Addressed = true // the keys of the rows are not only in the cells
 	source.Table.Columns[0].fixed = true
@@ -357,7 +360,9 @@ func (p *hbasePage) declareSchema() {
 		return
 	}
 	dismissed, closed := dialog{title: trf("Schema: %s", hbaseName(p.at, p.table)), width: 672}.declare(func() {
-		ui.Column().FillWidth().PadBottom(16).Gap(12).Children(func() {
+		// With the title it takes at most four fifths of the window, as in the web client.
+		scroll := ui.Scroll().FillWidth().MaxHeight(0.8*ui.PageBounds().Height - 57)
+		list := func() {
 			if p.schema == nil {
 				if p.learning {
 					meiliLoading()
@@ -381,7 +386,8 @@ func (p *hbasePage) declareSchema() {
 					}
 				})
 			}
-		})
+		}
+		scroll.Children(func() { ui.Column().FillWidth().PadBottom(16).Gap(12).Children(list) })
 	}, nil)
 	if dismissed || closed {
 		p.details = false
@@ -572,6 +578,7 @@ func (s *sidebar) declareHBaseMenu(row ui.Box, n *treeNode) bool {
 		}
 		if n.kind == objectNode {
 			s.pinItem(menu, n)
+			menu.Separator()
 		}
 		if n.kind != objectNode && writes {
 			item("Create table", lucide.Plus, func() { w.hbase.ask(n.at) })
@@ -582,11 +589,11 @@ func (s *sidebar) declareHBaseMenu(row ui.Box, n *treeNode) bool {
 			item("Refresh", lucide.RefreshCw, func() { s.refresh(n) }).Keys(0, "f5")
 			return
 		}
-		menu.Separator()
+		s.moveItem(menu, n)
 		item("View Data", lucide.TableProperties, func() { s.openData(n, false) })
 		item("View in New Tab", lucide.PanelTop, func() { s.openData(n, true) })
+		item("Refresh", lucide.RefreshCw, func() { s.refresh(n) }).Keys(0, "f5")
 		if writes {
-			menu.Separator()
 			item("Delete table", lucide.Trash2, func() { w.dropHBase(n.at, n.object.Name) }).Keys(0, "delete").Destructive()
 		}
 	})

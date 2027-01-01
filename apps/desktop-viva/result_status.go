@@ -91,6 +91,9 @@ func duration(ms float64) string {
 
 // declareTotal is the size of the whole result, which a press counts.
 func (p *resultPane) declareTotal(r *statementResult) {
+	if r.CountSQL == "" && r.estimate > 0 && !r.counted { // a lower bound that nothing counts
+		ui.Text(trf("(at least %d total)", r.estimate)).FontSize(12).Color(mutedInk)
+	}
 	if r.CountSQL == "" || !r.countable() && !r.counted {
 		return
 	}
@@ -266,6 +269,9 @@ func (p *resultPane) declareLocalPages(r *statementResult) {
 }
 
 func (p *resultPane) declareLoadAll(r *statementResult) {
+	if p.tab.documents != nil { // documents are only read a page at a time
+		return
+	}
 	if stepButton("Load all", lucide.ChevronsDown, r.canLoadAll() && !p.loading && !p.saving).Tooltip(tr("Load all")).Clicked() {
 		p.loadAll()
 	}

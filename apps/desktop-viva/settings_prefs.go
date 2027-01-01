@@ -21,6 +21,7 @@ type preferences struct {
 	LineNumbers    bool    `json:"showLineNumbers"`
 	StatementFrame bool    `json:"showCurrentStatementFrame"`
 	InsertHints    bool    `json:"showInsertValueHints"`
+	Diagnostics    string  `json:"sqlSemanticDiagnosticsMode"`
 	WordWrap       bool    `json:"wordWrap"`
 	AutoClose      bool    `json:"autoCloseBrackets"`
 

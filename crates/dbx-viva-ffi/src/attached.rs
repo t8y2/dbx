@@ -95,8 +95,10 @@ impl Session {
 fn name_of(path: &str, otherwise: &str) -> String {
     let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    let words: Vec<_> = stem.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
-    if words.is_empty() { otherwise.into() } else { words.join("_") }
+    let words: Vec<_> =
+        stem.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|word| !word.is_empty()).collect();
+    let name = words.join("_").trim_matches('_').to_string();
+    if name.is_empty() { otherwise.into() } else { name }
 }
 
 fn free_name(name: String, taken: &[String]) -> String {
@@ -117,6 +119,7 @@ mod tests {
             ("/data/商店 shop-2.v1.db", "商店_shop_2_v1"),
             ("C:\\files\\a.sqlite", "a"),
             ("/data/--.db", "sqlite_database"),
+            ("/data/_a__b_.db", "a__b"),
         ] {
             assert_eq!(name_of(path, "sqlite_database"), name);
         }

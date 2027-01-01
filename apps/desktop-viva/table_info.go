@@ -61,6 +61,7 @@ type tableDrawer struct {
 	constraints []tableConstraint
 	triggers    []treeTrigger
 	ddl         ddlView
+	choices     *ddlChoices // what the DDL is written with, or nil where there is one way
 
 	columnSort   infoColumn
 	columnOrder  sortOrder
@@ -139,6 +140,16 @@ func (d *tableDrawer) read(t *tablePage, tab infoTab) {
 	}
 	part.loading, part.failure = true, ""
 	part.reads++
+	var choices *ddlChoices
+	if tab == ddlTab && hasStorageAttributes(t.tab.databaseType()) {
+		if d.choices == nil {
+			initial := t.tab.workspace.ddlChoices()
+			d.choices = &initial
+		}
+		copied := *d.choices
+		choices = &copied
+	}
+	settings := t.tab.workspace.editorSettings()
 	read, core, object := part.reads, t.tab.workspace.core, t.object
 	t.tab.workspace.background.run(func() func() {
 		var found tableDrawer
@@ -147,7 +158,11 @@ func (d *tableDrawer) read(t *tablePage, tab infoTab) {
 		case overviewTab:
 			err = core.call("table.overview", object, &found.overview)
 		case ddlTab:
-			err = core.call("table.ddl", object, &found.ddl.sql)
+			if choices == nil {
+				err = core.call("table.ddl", object, &found.ddl.sql)
+			} else {
+				found.ddl.sql, err = paneDDL(core, object, settings, *choices)
+			}
 		case indexesTab:
 			err = core.call("tree.indexes", object, &found.indexes)
 		case foreignKeysTab:
@@ -192,8 +207,12 @@ func (t *tablePage) declareBeside(rows func()) {
 		ui.Column().FillWidth().Basis(0).Grow(1).Children(rows)
 	}
 	row := ui.Row().FillWidth().Basis(0).Grow(1).DrawOver(func(draw *ui.DrawContext) { d.area = draw.Rect })
-	if !d.open || t.info == nil {
+	// A width that is clamped to room which is not yet measured would be kept.
+	if !d.open || t.info == nil || d.area.Width == 0 {
 		row.Children(func() { ui.Column().Basis(0).Grow(1).FillHeight().Children(body) })
+		if d.open {
+			ui.Canvas().RequestFrame()
+		}
 		return
 	}
 	d.load(t)
@@ -345,7 +364,7 @@ func (d *tableDrawer) declareSearch(t *tablePage) {
 		refresh := ui.ButtonBase(tr("Refresh Structure")).Size(28, 28).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Tooltip(tr("Refresh Structure")).Disabled(loading)
 		refresh.Children(func() { ui.Icon(lucide.RefreshCw).Size(16, 16).Color(faint(ink, !loading)) })
 		if refresh.Clicked() {
-			if d.tab == columnsTab {
+			if d.tab == columnsTab && t.tab.table == t { // beside a result the columns are the result's
 				t.refresh()
 			}
 			d.parts[d.tab].loaded = false
@@ -364,6 +383,7 @@ func (d *tableDrawer) declarePart(t *tablePage) {
 	}
 	switch d.tab {
 	case ddlTab:
+		d.declareDDLSwitches()
 		d.ddl.declare(d.search.Text())
 	case columnsTab:
 		d.declareColumns(t, finds)

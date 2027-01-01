@@ -30,6 +30,7 @@ func (d *schemaDiagram) editTable(w *workspace, schema, name string) {
 	page.changeStructure()
 	structure, change := page.structure, d.waiting(schema, name)
 	structure.creating = name == "" || change != nil && change.New
+	structure.keyed = true
 	if change != nil && !change.Drop {
 		structure.resumed = change.Draft
 	}

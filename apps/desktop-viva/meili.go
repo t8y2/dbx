@@ -120,7 +120,7 @@ func (w *workspace) newMeiliPage(at target, index string) *meiliPage {
 }
 
 func (*meiliPage) kind() tabKind               { return meiliKind }
-func (*meiliPage) icon() (gfx.Icon, gfx.Color) { return lucide.Table, green400 }
+func (*meiliPage) icon() (gfx.Icon, gfx.Color) { return lucide.CodeXml, otherTabInk }
 func (p *meiliPage) baseTitle() string         { return cmp.Or(p.title, p.index) }
 func (p *meiliPage) closed()                   { p.tasks.gone = true }
 func (p *meiliPage) facts() [][2]string {
@@ -217,13 +217,13 @@ func (p *meiliPage) declareAbout() {
 				}
 				p.fact(trIn("meilisearch.documentCountLabel", "Documents"), count, false)
 				if about.Size != nil {
-					p.fact("Document size", formatBytes(about.Size), false)
+					p.fact("Document size", meiliSize(about.Size), false)
 				}
 				switch {
 				case about.Average != nil:
-					p.fact("Average document size", formatBytes(about.Average), false)
+					p.fact("Average document size", meiliSize(about.Average), false)
 				case about.Database != nil: // of all indexes, where the server tells no more
-					p.fact("Instance database size", formatBytes(about.Database), false)
+					p.fact("Instance database size", meiliSize(about.Database), false)
 				}
 			})
 			ui.Row().FillWidth().PadX(4).Children(rule)
@@ -417,7 +417,7 @@ func (w *workspace) newMeiliServerPage(at target) *meiliServerPage {
 }
 
 func (*meiliServerPage) kind() tabKind               { return meiliSysKind }
-func (*meiliServerPage) icon() (gfx.Icon, gfx.Color) { return lucide.Gauge, emerald }
+func (*meiliServerPage) icon() (gfx.Icon, gfx.Color) { return lucide.CodeXml, otherTabInk }
 func (p *meiliServerPage) baseTitle() string         { return cmp.Or(p.title, tr("System management")) }
 func (p *meiliServerPage) closed()                   { p.tasks.gone = true }
 func (p *meiliServerPage) facts() [][2]string        { return p.serverPage.facts()[:1] }
@@ -611,8 +611,8 @@ func (p *meiliServerPage) declareDetails() {
 				return
 			}
 			ui.Row().FillWidth().Gap(12).Children(func() {
-				fact("Database size", firstText(formatBytes(stats.Size), "-"))
-				fact("Used database size", firstText(formatBytes(stats.Used), "-"))
+				fact("Database size", firstText(meiliSize(stats.Size), "-"))
+				fact("Used database size", firstText(meiliSize(stats.Used), "-"))
 			})
 			ui.Row().FillWidth().Children(func() { fact(trIn("meilisearch.lastUpdate", "Last update"), localMoment(stats.Updated)) })
 		})
@@ -625,13 +625,26 @@ func (p *meiliServerPage) declareDetails() {
 				for _, state := range slices.Sorted(maps.Keys(*s.Tasks.Data)) {
 					ui.Key(state)
 					ui.Column().Width(128).PadX(8).PadY(8).Gap(4).Radius(4).Border(1, hairline).Children(func() {
-						ui.Text(tr(taskStates[state])).FontSize(12).LineHeight(16).Color(mutedInk)
+						ui.Text(state).FontSize(12).LineHeight(16).Color(mutedInk)
 						ui.Text(strconv.FormatInt((*s.Tasks.Data)[state], 10)).FontSize(16).LineHeight(24).Weight(gfx.WeightSemibold).Color(ink)
 					})
 				}
 			})
 		})
 	})
+}
+
+// meiliSize is formatBytes of the web client, which writes one decimal.
+func meiliSize(bytes *int64) string {
+	if bytes == nil {
+		return ""
+	}
+	size, unit, digits := float64(max(*bytes, 0)), 0, 0
+	units := []string{"B", "KB", "MB", "GB", "TB"}
+	for ; size >= 1024 && unit < len(units)-1; unit++ {
+		size, digits = size/1024, 1
+	}
+	return trf("%.*f %s", digits, size, tr(units[unit]))
 }
 
 // A table whose columns share its width in proportion.

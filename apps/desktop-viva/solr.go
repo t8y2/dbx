@@ -236,7 +236,7 @@ func (w *workspace) newSolrPage(at target) *solrPage {
 }
 
 func (*solrPage) kind() tabKind               { return solrKind }
-func (*solrPage) icon() (gfx.Icon, gfx.Color) { return lucide.Gauge, orange400 }
+func (*solrPage) icon() (gfx.Icon, gfx.Color) { return lucide.CodeXml, otherTabInk }
 func (p *solrPage) closed()                   { p.loads++; p.query.rows.closed() }
 func (p *solrPage) baseTitle() string {
 	return cmp.Or(p.title, p.workspace.connectionName(p.at.ConnectionID)+" - "+tr("Solr Admin"))

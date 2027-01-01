@@ -96,6 +96,9 @@ func (s *sidebar) init(w *workspace) {
 	s.contents.failed = func(n *treeNode, err error) {
 		if strings.TrimSpace(s.field.Text()) == "" { // a search opens what the user did not ask for
 			w.reportConnection(n.at.ConnectionID, err)
+			if n.kind == connectionNode {
+				w.offerDriver(n.at.ConnectionID, err.Error())
+			}
 		}
 	}
 	s.folded, s.stale = map[*treeNode]bool{}, true
@@ -553,8 +556,12 @@ func (s *sidebar) activate(row treeRow, again bool) {
 		s.openData(n, false)
 	case n.kind == objectNode && n.of == eventKind:
 		s.workspace.openEvent(n.at, n.object.Name, false)
-	case n.kind == objectNode && n.of.hasSource():
+	case n.kind == objectNode && (n.of == packageKind || n.of == typeObjectKind) && n.branch():
+		s.toggle(row)
+	case n.kind == objectNode && s.readsSource(n):
 		s.openSource(n)
+	case n.kind == memberNode && n.object.ParentName != "":
+		s.workspace.openPackageMember(n)
 	case n.kind == detailNode && n.of == triggerKind:
 		trigger, _ := n.trigger()
 		s.workspace.openSource(trigger, n.label)

@@ -161,6 +161,8 @@ pub(crate) struct MongoRun {
     cells: Vec<Value>,
     /// The database it ran on, which the ones before it may have changed.
     database: String,
+    /// The collection the command is about, which names its result.
+    collection: Option<String>,
     /// The documents, when they can be changed where they are shown.
     documents: Option<Documents>,
     /// How many documents there are on all pages, and whether they were counted.
@@ -473,6 +475,8 @@ impl Session {
             _ => None,
         };
         let collection = shows_documents(&command).filter(|_| alone).map(str::to_string);
+        let about =
+            serde_json::to_value(&command).ok().and_then(|value| value["collection"].as_str().map(str::to_string));
         let (id, place) = (id.to_string(), database.clone());
         let answer = self.run(move |state| async move {
             if command.is_mutating()
@@ -490,7 +494,7 @@ impl Session {
             Answer::Values { field, values } => (json!({ "documents": values, "field": field }), false, None),
         };
         let (documents, typed) = match answer {
-            Answer::Result(result) => return Ok((*result, MongoRun::default())),
+            Answer::Result(result) => return Ok((*result, MongoRun { collection: about, ..MongoRun::default() })),
             Answer::Documents { documents, typed, .. } => (documents, typed),
             Answer::Values { values, .. } => (values, None),
         };
@@ -505,6 +509,7 @@ impl Session {
         };
         let named = result.columns.iter().any(|column| column == "_id");
         let mongo = MongoRun {
+            collection: about,
             cells: grid.rows,
             documents: collection.filter(|_| named).map(|collection| Documents {
                 database: place,

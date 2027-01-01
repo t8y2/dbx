@@ -137,6 +137,7 @@ func solrScroll(body func()) {
 
 // declareTree is the answer alone, as what the page knows nothing else of.
 func (p *solrPage) declareTree() {
+	p.tree.size = 16
 	if p.shown.Body == "" {
 		ui.Text(tr("Empty response body.")).FontSize(14).Color(mutedInk).Margin(16)
 		return
@@ -148,6 +149,7 @@ func (p *solrPage) declareTree() {
 
 // declareBelow is the answer under what is made of it.
 func (p *solrPage) declareBelow() {
+	p.tree.size = 16
 	if p.shown.Body != "" {
 		p.tree.declare("Response").FillWidth().Height(p.tree.height(480)).MarginTop(16)
 	}
@@ -223,6 +225,7 @@ func (p *solrPage) pair(left, right func()) {
 type solrColumn struct {
 	name  string
 	width float32
+	share float32 // of a wide window, in place of the width
 }
 
 func solrTable(columns []solrColumn, rows int, cell func(row, column int)) {
@@ -239,7 +242,9 @@ func solrTable(columns []solrColumn, rows int, cell func(row, column int)) {
 				}
 				ui.KeyInt(i)
 				box := ui.Row().PadRight(12).MinWidth(0).Gap(4).Items(ui.Center)
-				if column.width != 0 {
+				if column.share > 0 && !narrow {
+					box = box.Basis(0).Grow(column.share)
+				} else if column.width != 0 {
 					box = box.Width(max(column.width, -column.width)).Shrink(0)
 				} else {
 					box = box.Basis(0).Grow(1)
@@ -294,8 +299,9 @@ func (p *solrPage) declareDashboard(shown *solrView) {
 			if shown.Outdated {
 				rule()
 				ui.Row().FillWidth().PadX(12).PadY(8).Gap(8).Items(ui.Center).Children(func() {
-					ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(amberStrong).Shrink(0)
-					ui.Wrap(tr("This Solr release is more than a year old. Consider upgrading.")).FontSize(12).LineHeight(16).Color(amberStrong).Basis(0).Grow(1)
+					amber := gfx.RGB(225, 113, 0) // in both themes, as in the web client
+					ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(amber).Shrink(0)
+					ui.Wrap(tr("This Solr release is more than a year old. Consider upgrading.")).FontSize(12).LineHeight(16).Color(amber).Basis(0).Grow(1)
 				})
 			}
 		})
@@ -346,7 +352,7 @@ func solrGauge(name string, percent *float64, used, most string, heading bool) {
 func (p *solrPage) declareProperties(shown *solrView) {
 	for i, property := range shown.Properties {
 		ui.KeyInt(i)
-		line := ui.Row().FillWidth().PadY(4).Gap(16)
+		line := ui.Row().FillWidth().PadY(4).PadBottom(5).Gap(16)
 		if i < len(shown.Properties)-1 {
 			line = line.DrawOver(drawLowerEdge)
 		}
@@ -360,12 +366,12 @@ func (p *solrPage) declareProperties(shown *solrView) {
 }
 
 func (p *solrPage) declareLoggers(shown *solrView) {
-	solrTable([]solrColumn{{tr("Logger"), 0}, {tr("Level"), 96}, {tr("Set"), 96}}, len(shown.Loggers), func(row, column int) {
+	solrTable([]solrColumn{{name: tr("Logger")}, {name: tr("Level"), width: 96}, {name: tr("Set"), width: 96}}, len(shown.Loggers), func(row, column int) {
 		switch logger := shown.Loggers[row]; {
 		case column == 0:
 			solrCell(logger.Name)
 		case column == 1:
-			solrBadge(firstText(logger.Level, "-"), false)
+			solrBadge(firstText(logger.Level, "-"), false).MarginY(4)
 		case logger.Set:
 			ui.Icon(lucide.Check).Size(14, 14).Color(mutedInk).Label(tr("Set"))
 		}
@@ -379,7 +385,7 @@ func (p *solrPage) declareCores(shown *solrView) {
 			p.actions = solrActions{creating: true, set: "_default"}
 		}
 	})
-	solrTable([]solrColumn{{trIn("solrAdmin.core.name", "Core"), 0}, {tr("Docs"), 120}, {tr("Size"), -100}, {tr("Segs"), -70}, {tr("Uptime"), -110}, {tr("Actions"), 168}}, len(shown.Cores), func(row, column int) {
+	solrTable([]solrColumn{{trIn("solrAdmin.core.name", "Core"), 0, 150}, {tr("Docs"), 120, 148}, {tr("Size"), -100, 133}, {tr("Segs"), -70, 86}, {tr("Uptime"), -110, 119}, {tr("Actions"), 168, 298}}, len(shown.Cores), func(row, column int) {
 		core := &shown.Cores[row]
 		switch column {
 		case 0:
@@ -428,7 +434,7 @@ func (r *solrReplication) rows() [][4]string {
 
 func (r *solrReplication) declare(heading string) {
 	rows := r.rows()
-	solrTable([]solrColumn{{heading, 0}, {tr("Version"), 130}, {tr("Gen"), 60}, {tr("Size"), 76}}, len(rows), func(row, column int) {
+	solrTable([]solrColumn{{name: heading}, {name: tr("Version"), width: 130}, {name: tr("Gen"), width: 60}, {name: tr("Size"), width: 76}}, len(rows), func(row, column int) {
 		if column > 0 {
 			solrCell(rows[row][column])
 			return
@@ -465,6 +471,11 @@ func (p *solrPage) declareOverview(shown *solrView) {
 			solrFacts(160, []solrFact{{tr("Last Modified"), solrAgo(s.Modified, time.Now()), false}, {tr("Num Docs"), solrCount(s.Documents), false}, {tr("Max Doc"), solrCount(s.Most), false},
 				{tr("Deleted Docs"), solrCount(s.Deleted), false}, {tr("Version"), solrCount(s.Version), false}, {tr("Segment Count"), solrCount(s.Segments), false}, {tr("Current"), current, true}})
 		})
+	}, func() {
+		solrCard("Instance", func() { solrFacts(160, instance) })
+	})
+	ui.Column().Height(12).Shrink(0)
+	p.pair(func() {
 		solrCard("Replication", func() {
 			if shown.Replication.rows() == nil {
 				ui.Wrap(tr("No leader replication details for this core.")).FontSize(12).LineHeight(16).Color(mutedInk).PadX(12).PadY(8)
@@ -473,7 +484,6 @@ func (p *solrPage) declareOverview(shown *solrView) {
 			ui.Column().FillWidth().PadX(12).Children(func() { shown.Replication.declare("") })
 		})
 	}, func() {
-		solrCard("Instance", func() { solrFacts(160, instance) })
 		solrCard("Healthcheck", func() {
 			ui.Row().FillWidth().PadX(12).PadY(8).Children(func() {
 				if shown.Ping == "OK" {
@@ -482,7 +492,7 @@ func (p *solrPage) declareOverview(shown *solrView) {
 				}
 				ui.Wrap(firstText(shown.Ping, tr("Ping request handler is not configured with a healthcheck file."))).FontSize(12).LineHeight(16).Color(mutedInk).Basis(0).Grow(1)
 			})
-		})
+		}).Grow(1)
 	})
 }
 
@@ -506,13 +516,13 @@ func (p *solrPage) declareSchema(shown *solrView) {
 		solrBadge(fmt.Sprintf("%d %s", len(s.Dynamic), tr("dynamic fields")), false)
 		solrBadge(fmt.Sprintf("%d %s", s.Types, tr("field types")), false)
 	})
-	solrTable([]solrColumn{{tr("Name"), 0}, {tr("Type"), 160}, {tr("Flags"), 90}}, len(s.Fields), func(row, column int) {
+	solrTable([]solrColumn{{name: tr("Name")}, {name: tr("Type"), width: 128}, {name: tr("Flags"), width: 80}}, len(s.Fields), func(row, column int) {
 		field := &s.Fields[row]
 		switch column {
 		case 0:
 			solrCell(field.Name)
 			if field.Name == s.Key {
-				ui.Row().Height(16).PadX(4).Radius(4).Background(primaryInk).Items(ui.Center).Children(func() { ui.Text("PK").FontSize(10).Color(onPrimary) })
+				ui.Row().Height(18).PadX(5).Radius(9).Background(primaryInk).Items(ui.Center).Children(func() { ui.Text("PK").FontSize(10).Color(onPrimary) })
 			}
 		case 1:
 			solrCell(field.Type)
@@ -578,7 +588,7 @@ func (p *solrPage) declareReplication(shown *solrView) {
 }
 
 func (p *solrPage) declareSegments(shown *solrView) {
-	solrTable([]solrColumn{{tr("Segment"), 0}, {tr("Docs"), 100}, {tr("Deleted"), -100}, {tr("Size"), 100}, {tr("Age"), -220}, {tr("Source"), -100}}, len(shown.Segments), func(row, column int) {
+	solrTable([]solrColumn{{name: tr("Segment"), width: 0}, {name: tr("Docs"), width: 100}, {name: tr("Deleted"), width: -100}, {name: tr("Size"), width: 100}, {name: tr("Age"), width: -220}, {name: tr("Source"), width: -100}}, len(shown.Segments), func(row, column int) {
 		s := &shown.Segments[row]
 		text := []string{s.Name, s.Documents, s.Deleted, solrSize(s.Size), s.Age, s.Source}[column]
 		solrCell(firstText(text, "-"))

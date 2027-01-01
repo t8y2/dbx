@@ -312,3 +312,16 @@ func TestParametersRememberTheirLastValues(t *testing.T) {
 		t.Errorf("the history is %v, want %s", got, want)
 	}
 }
+
+func TestAnErrorWithoutAPlaceMarksItsStatement(t *testing.T) {
+	sql := "select 1;\nselect nope;\nselect 2"
+	statements := []statement{{Start: 0, Delimited: 9}, {Start: 10, Delimited: 22}, {Start: 23, Delimited: 31}}
+	e := &sqlEditor{script: script{text: sql, statements: statements}}
+	e.outcome = outcome{script: sql, sql: sql, at: -1, result: failed}
+	e.stoppedAt(sql, []statementRun{{}, {failure: errors.New("no column")}, {}})
+	for i, want := range []result{succeeded, failed, unknown} {
+		if got := e.outcome.of(sql, statements[i]); got != want {
+			t.Errorf("statement %d is %d, want %d", i, got, want)
+		}
+	}
+}

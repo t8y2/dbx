@@ -3,7 +3,7 @@
 //!
 //! `dbx-core` makes the statements. How a column becomes a draft follows
 //! `tableStructureEditorState.ts`; change both sides together. PostgreSQL, MySQL,
-//! SQLite, Dameng, KingbaseES and SQL Server.
+//! SQLite, DuckDB, Oracle, Dameng, KingbaseES, SQL Server and ClickHouse.
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -14,7 +14,7 @@ use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::query::execute_statements_with_transaction_option;
 use dbx_core::schema::{
     get_columns_core, get_table_comment_core, get_table_owner_core, list_data_types_core, list_foreign_keys_core,
-    list_indexes_core, list_invalid_indexes_core, list_triggers_core, table_partition_status_core,
+    list_indexes_core, list_invalid_indexes_core, list_tables_core, list_triggers_core, table_partition_status_core,
 };
 use dbx_core::table_structure_sql::{
     ColumnExtra, ColumnIdentity, CreateTableDialectOptions, EditableStructureColumn, EditableStructureForeignKey,
@@ -113,7 +113,7 @@ pub(crate) struct AlterTableRequest {
 
 fn changes(database_type: DatabaseType) -> bool {
     use DatabaseType::*;
-    matches!(database_type, Postgres | Mysql | Sqlite | Dameng | Kingbase | SqlServer)
+    matches!(database_type, Postgres | Mysql | Sqlite | Oracle | Dameng | Kingbase | SqlServer | ClickHouse | DuckDb)
 }
 
 impl Session {
@@ -131,7 +131,13 @@ impl Session {
             let indexes = list_indexes_core(&state, id, database, &schema, &name).await?;
             let foreign_keys = list_foreign_keys_core(&state, id, database, &schema, &name).await?;
             let comment = match get_table_comment_core(&state, id, database, &schema, &name).await {
-                Err(_) if database_type == DatabaseType::Sqlite => None, // it has none
+                Err(_) if matches!(database_type, DatabaseType::Sqlite | DatabaseType::DuckDb) => None, // they have none
+                // It has no lookup of its own; the web client takes the one of the table list.
+                Err(_) if database_type == DatabaseType::ClickHouse => {
+                    let tables =
+                        list_tables_core(&state, id, database, &schema, Some(&name), None, None, None, None).await?;
+                    tables.into_iter().find(|table| table.name == name).and_then(|table| table.comment)
+                }
                 comment => comment?,
             };
             let owner = get_table_owner_core(&state, id, database, &schema, &name).await.ok().flatten();
@@ -416,7 +422,9 @@ fn column_draft(
         ColumnExtra { auto_increment: Some(counts), ..Default::default() }
     } else if database_type == DatabaseType::SqlServer {
         mssql::read_column(&mut column)
-    } else if database_type == DatabaseType::Dameng {
+    } else if database_type == DatabaseType::ClickHouse {
+        ColumnExtra::default() // its types and defaults are what they say
+    } else if matches!(database_type, DatabaseType::Oracle | DatabaseType::Dameng) {
         agents::counted(column.extra.as_deref())
     } else if database_type == DatabaseType::Kingbase {
         match identity(column.extra.as_deref()) {
@@ -428,7 +436,10 @@ fn column_draft(
             column.column_default.map(|default| without_text_cast(&default, &column.data_type).to_string());
         ColumnExtra { identity: identity(column.extra.as_deref()), ..Default::default() }
     };
-    if matches!(database_type, DatabaseType::Dameng | DatabaseType::Kingbase | DatabaseType::SqlServer) {
+    if matches!(
+        database_type,
+        DatabaseType::Oracle | DatabaseType::Dameng | DatabaseType::Kingbase | DatabaseType::SqlServer
+    ) {
         column.data_type = agents::whole_type(database_type, &column); // also what a change is told from
     }
     Ok(EditableStructureColumn {
@@ -663,6 +674,9 @@ fn data_types(database_type: DatabaseType, listed: Vec<String>) -> Vec<DataType>
         return names.into_iter().map(|name| DataType { name: name.into(), length: Some("") }).collect();
     }
     let own: Option<(&[&str], StartingLength)> = match database_type {
+        DatabaseType::DuckDb => Some((DUCKDB_TYPES, duckdb_length)),
+        DatabaseType::ClickHouse => Some((CLICKHOUSE_TYPES, |name| Some(if name == "decimal" { "10,0" } else { "" }))),
+        DatabaseType::Oracle => Some((agents::ORACLE_TYPES, agents::oracle_length)),
         DatabaseType::Dameng => Some((agents::DAMENG_TYPES, agents::dameng_length)),
         DatabaseType::SqlServer => Some((mssql::TYPES, mssql::starting_length)),
         _ => None,
@@ -688,6 +702,90 @@ fn data_types(database_type: DatabaseType, listed: Vec<String>) -> Vec<DataType>
         .map(|name| DataType { length: starting_length(&name.to_lowercase()), name })
         .collect()
 }
+
+/// The types of DuckDB, in the order of the web client.
+const DUCKDB_TYPES: &[&str] = &[
+    "BOOLEAN",
+    "TINYINT",
+    "SMALLINT",
+    "INTEGER",
+    "BIGINT",
+    "HUGEINT",
+    "UTINYINT",
+    "USMALLINT",
+    "UINTEGER",
+    "UBIGINT",
+    "FLOAT",
+    "DOUBLE",
+    "DECIMAL",
+    "VARCHAR",
+    "TEXT",
+    "BLOB",
+    "DATE",
+    "TIME",
+    "TIMESTAMP",
+    "TIMESTAMPTZ",
+    "INTERVAL",
+    "UUID",
+    "JSON",
+];
+
+fn duckdb_length(name: &str) -> Option<&'static str> {
+    match name {
+        "decimal" => Some("10,0"),
+        "varchar" => Some("255"),
+        _ => None,
+    }
+}
+
+/// The types of ClickHouse, in the order of the web client.
+const CLICKHOUSE_TYPES: &[&str] = &[
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "Int128",
+    "Int256",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "UInt128",
+    "UInt256",
+    "Float16",
+    "Float32",
+    "Float64",
+    "Decimal",
+    "Decimal32",
+    "Decimal64",
+    "Decimal128",
+    "Decimal256",
+    "Bool",
+    "String",
+    "FixedString",
+    "Date",
+    "Date32",
+    "DateTime",
+    "DateTime64",
+    "UUID",
+    "IPv4",
+    "IPv6",
+    "Enum8",
+    "Enum16",
+    "Array",
+    "Map",
+    "Tuple",
+    "Nested",
+    "Nullable",
+    "LowCardinality",
+    "SimpleAggregateFunction",
+    "AggregateFunction",
+    "Point",
+    "Ring",
+    "Polygon",
+    "MultiPolygon",
+    "JSON",
+];
 
 fn starting_length(name: &str) -> Option<&'static str> {
     if name.ends_with("[]") || WITHOUT_LENGTH.contains(&name) {

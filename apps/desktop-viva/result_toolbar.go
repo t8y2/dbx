@@ -67,6 +67,9 @@ func (r *statementResult) title(index int) string {
 	if r.Documents != nil {
 		return r.Documents.Database + "." + r.Documents.Collection
 	}
+	if r.Named != "" {
+		return r.RanOn + "." + r.Named
+	}
 	if table := tableReadBy(r.SQL); table != "" {
 		if speaksElastic(r.grid.databaseType) {
 			return fmt.Sprintf("default.%s", table)
@@ -176,7 +179,7 @@ func (p *resultPane) declareToolbar() {
 				return
 			}
 			set := &current.grid.set
-			if set.editable {
+			if current.grid.filtersRows() {
 				ui.Row().Width(1).FillHeight().Background(hairline)
 				ui.Row().FillHeight().PadX(8).Items(ui.Center).Children(func() { declareRowFilter(set) })
 				ui.Row().Width(1).FillHeight().Background(hairline)
@@ -329,7 +332,7 @@ func (p *resultPane) declareActions(current *statementResult) {
 	view := &current.grid
 	set := &view.set
 	idle := !p.loading && !p.saving
-	if !set.editable && current.source != nil && p.tab.table == nil && !current.ofRequest() {
+	if !set.editable && current.source != nil && p.tab.table == nil && !current.ofRequest() && current.Cells == nil {
 		ui.Row().Height(20).PadX(6).Radius(6).Border(1, hairline).Background(accent).Items(ui.Center).Children(func() {
 			ui.Text(tr("Read-only result")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		})
@@ -371,20 +374,21 @@ func (p *resultPane) declareActions(current *statementResult) {
 			p.togglePreview()
 		}
 	}
-	p.declareCommit(pending, idle)
-	if p.actionButton("Rollback", lucide.RotateCcw, faint(ink, pending > 0 && idle)).Border(1, hairline).Disabled(pending == 0 || !idle).Clicked() {
+	save, discard, _ := view.saveWords()
+	p.declareCommit(save, pending, idle)
+	if p.actionButton(discard, lucide.RotateCcw, faint(ink, pending > 0 && idle)).Border(1, hairline).Disabled(pending == 0 || !idle).Clicked() {
 		p.rollback()
 	}
 }
 
-func (p *resultPane) declareCommit(pending int, idle bool) {
+func (p *resultPane) declareCommit(word string, pending int, idle bool) {
 	enabled := pending > 0 && idle
 	fill := primaryInk
 	if !enabled {
 		fill.Alpha = 0.5
 	}
-	commit := ui.ButtonBase(tr("Commit")).Height(20).Shrink(0).MarginLeft(8).PadX(6).Gap(4).Radius(6).Items(ui.Center).
-		Background(fill).Disabled(!enabled).Tooltip(trf("Commit (%s)", keyWords("Mod+S"))).Children(func() {
+	commit := ui.ButtonBase(tr(word)).Height(20).Shrink(0).MarginLeft(8).PadX(6).Gap(4).Radius(6).Items(ui.Center).
+		Background(fill).Disabled(!enabled).Tooltip(fmt.Sprintf("%s (%s)", tr(word), keyWords("Mod+S"))).Children(func() {
 		if pending > 0 {
 			ui.Row().Height(14).MinWidth(14).PadX(4).Radius(7).Items(ui.Center).Justify(ui.Center).Background(pendingFill).Children(func() {
 				ui.Text(strconv.Itoa(pending)).FontSize(9).Weight(gfx.WeightSemibold).Color(pendingInk)
@@ -393,7 +397,7 @@ func (p *resultPane) declareCommit(pending int, idle bool) {
 			ui.Icon(lucide.Save).Size(12, 12).Color(onPrimary)
 		}
 		if !p.tight {
-			ui.Text(tr("Commit")).FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
+			ui.Text(tr(word)).FontSize(12).Weight(gfx.WeightMedium).Color(onPrimary)
 		}
 	})
 	if commit.Clicked() {

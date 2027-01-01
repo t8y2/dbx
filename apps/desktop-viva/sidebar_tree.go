@@ -217,6 +217,9 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		}
 		var databases []treeDatabase
 		err := t.call("tree.databases", n.at, &databases)
+		if databaseType == "duckdb" && err == nil {
+			return t.fetchDuckDB(n.at, databases)
+		}
 		nodes := databaseNodes(n.at, databases)
 		for _, node := range nodes {
 			node.vectors = databaseType == "milvus"
@@ -273,6 +276,11 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		}
 		return nodes, err
 	case objectNode:
+		if n.of == packageKind {
+			var members []packageMember
+			err := t.call("tree.members", n.request(), &members)
+			return packageMemberNodes(n, members), err
+		}
 		if n.of == typeObjectKind {
 			var details treeType
 			err := t.call("tree.type", n.request(), &details)
@@ -293,6 +301,22 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		return namedNodes(kind, n.at, entries), err
 	}
 	return nil, errors.New("nothing to load")
+}
+
+// fetchDuckDB lists the schemas of the file of a DuckDB connection, which its driver calls
+// main, and then the attached files, as buildDuckDbConnectionTreeNodes of the web client.
+func (t *sidebarTree) fetchDuckDB(at target, databases []treeDatabase) ([]*treeNode, error) {
+	isMain := func(database treeDatabase) bool { return database.Name == "main" }
+	var schemas []treeSchema
+	var err error
+	if slices.ContainsFunc(databases, isMain) { // it is not among the visible ones otherwise
+		of := at
+		of.Database = "main"
+		err = t.call("tree.schemas", of, &schemas)
+		at.Database = "main"
+	}
+	nodes := schemaNodes(at, schemas, false)
+	return append(nodes, databaseNodes(at, slices.DeleteFunc(databases, isMain))...), err
 }
 
 // look is what the tree shows of the connection a node is in. It is asked in the background.

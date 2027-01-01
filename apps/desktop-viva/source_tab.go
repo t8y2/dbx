@@ -24,9 +24,14 @@ type sourceTab struct {
 
 // openSource shows the source of an object in the tab that has it, or in a new one.
 func (w *workspace) openSource(object objectRequest, label string) {
+	w.openSourceThen(object, label, func(*queryTab) {})
+}
+
+func (w *workspace) openSourceThen(object objectRequest, label string, then func(*queryTab)) {
 	for _, tab := range w.queryTabs() {
 		if tab.source != nil && !tab.source.draft && tab.source.object == object {
 			w.activate(tab)
+			then(tab)
 			return
 		}
 	}
@@ -37,6 +42,7 @@ func (w *workspace) openSource(object objectRequest, label string) {
 		}
 		tab := w.openQuery(trf("Source - %s", label), object.target, source.Source)
 		tab.source = &sourceTab{workspace: w, object: object, label: label, editable: source.Editable}
+		then(tab)
 	})
 }
 

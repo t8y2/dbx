@@ -65,6 +65,8 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 		menu.Sub(tr("More"), func(menu *ui.MenuItems) {
 			size(menu)
 			item(menu, "Execute all SQL", EditorFastForward, boundChords["executeAllSql"], !empty && !busy, e.runAll)
+			_, _, previewable := e.previewed()
+			item(menu, "Preview changes", lucide.Eye, chord{}, previewable && !busy, e.previewChanges)
 			if table := e.tableAtCaret(); table != nil {
 				item(menu, "View Data", lucide.Table, chord{}, true, func() {
 					at := e.tab.at
@@ -81,7 +83,10 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 			item(menu, "Fold all", lucide.FoldVertical, boundChords["foldAll"], !empty, e.foldAll)
 			item(menu, "Unfold all", lucide.UnfoldVertical, boundChords["unfoldAll"], !empty, e.unfoldAll)
 			item(menu, "Toggle case", EditorArrowDownUp, boundChords["toggleCaseSelection"], selected, e.toggleCase)
+			item(menu, "Toggle naming style", EditorCaseUpper, boundChords["convertNamingStyle"], selected, e.toggleNamingStyle)
 			item(menu, "Expand * to columns", lucide.Table2, boundChords["expandSelectStar"], !empty, e.expandStar)
+			renameable, _, _ := e.renameable()
+			item(menu, "Rename alias", lucide.Pencil, boundChords["renameSqlAlias"], renameable != nil, e.renameAlias)
 			item(menu, "Extend selection", EditorTextSelect, boundChords["extendSelection"], !empty, e.extendSelection)
 			item(menu, "Add next occurrence", EditorTextSelect, boundChords["addNextSelectionOccurrence"], !empty, e.addNextOccurrence)
 			item(menu, "Select all occurrences", EditorTextSelect, boundChords["selectAllSelectionOccurrences"], !empty, e.selectOccurrences)

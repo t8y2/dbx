@@ -28,15 +28,20 @@ func writtenTables(nodes []*treeNode) []writtenTable {
 	return tables
 }
 
+// editorSettings are the settings of the editor as a script of the web client takes them.
+func (w *workspace) editorSettings() any {
+	if settings := w.settings.stored.Editor; len(settings) > 0 && string(settings) != "null" {
+		return settings
+	}
+	return struct{}{}
+}
+
 // writeTables has the web client's code write something about tables of one connection, and
 // hands it to then, or why it could not.
 func writeTables[R any](w *workspace, action string, tables []writtenTable, more map[string]any, then func(R, error)) {
-	settings := w.settings.stored.Editor
+	settings := w.editorSettings()
 	w.background.run(func() func() {
-		request := map[string]any{"connectionId": tables[0].ConnectionID, "action": action, "tables": tables, "settings": struct{}{}}
-		if len(settings) > 0 && string(settings) != "null" {
-			request["settings"] = settings
-		}
+		request := map[string]any{"connectionId": tables[0].ConnectionID, "action": action, "tables": tables, "settings": settings}
 		for name, value := range more {
 			request[name] = value
 		}

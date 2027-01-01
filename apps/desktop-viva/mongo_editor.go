@@ -41,6 +41,7 @@ type mongoRun struct {
 	Cells [][]mongoCell `json:"cells"` // the rows, nil for a statement of another database
 	// RanOn is the database it ran on.
 	RanOn     string          `json:"database"`
+	Named     string          `json:"collection"` // which the command is about
 	Documents *shownDocuments `json:"documents"`
 	Total     *int            `json:"total"`
 	Exact     bool            `json:"exact"`

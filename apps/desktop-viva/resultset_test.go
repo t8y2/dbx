@@ -73,7 +73,7 @@ func TestTypes(t *testing.T) {
 	if status.typeLabel("mysql") != status.DataType || status.headingLabel("mysql") != "enum" {
 		t.Error("the values of an enum belong in the list of the columns, not in the heading")
 	}
-	for name, want := range map[string]string{"INTEGER": "int", "real": "float4", "decimal(10,2)": "decimal(10,2)", "varchar(40)": "varchar(40)", "DATETIME": "DATETIME"} {
+	for name, want := range map[string]string{"INTEGER": "int", "real": "float4", "decimal(10,2)": "decimal(10,2)", "varchar(40)": "varchar(40)", "DATETIME": "DATETIME", "timestamp with time zone": "timestamptz", "TIMESTAMP(6) WITH TIME ZONE": "TIMESTAMP(6) WITH TIME ZONE"} {
 		if got := (tableColumn{DataType: name}).headingLabel("sqlite"); got != want {
 			t.Errorf("the heading shows %s as %s, want %s", name, got, want)
 		}

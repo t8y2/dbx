@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/ui"
@@ -130,6 +131,30 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 // before changes that cannot be taken back.
 func (view *resultGrid) writesOneByOne() bool {
 	return view.set.fixed || view.databaseType == "salesforce"
+}
+
+// oneByOneTypes are those whose changes are not written together, as the capabilities
+// of the web client have it.
+var oneByOneTypes = []string{
+	"argo", "clickhouse", "cnosdb", "databend", "duckdb", "hive", "impala", "influxdb", "jdbc", "kyuubi",
+	"manticoresearch", "salesforce", "spark", "tdengine", "trino", "victoriametrics",
+}
+
+// saveWords are what the buttons that write and drop the drafts say, as
+// dataGridSaveActionMode of the web client. It also reports whether the changes are
+// written in a transaction.
+func (view *resultGrid) saveWords() (save, discard string, transaction bool) {
+	if slices.Contains(oneByOneTypes, view.databaseType) {
+		return "Save", "Discard", false
+	}
+	return "Commit", "Rollback", true
+}
+
+// filtersRows reports whether the rows can be narrowed down to those with drafts. The
+// web client offers that where the drafts are written in a transaction.
+func (view *resultGrid) filtersRows() bool {
+	_, _, transaction := view.saveWords()
+	return view.set.editable && transaction
 }
 
 // saver is what writes the drafts of a result to the database. It runs in the background.

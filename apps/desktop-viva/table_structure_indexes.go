@@ -189,7 +189,7 @@ func (s *tableStructure) declareIndexes() {
 }
 
 func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) {
-	enabled := !index.Dropped && !index.Primary && !s.saving
+	enabled := !index.Dropped && !index.Primary && !s.saving && !s.limits().noIndexing
 	limits := s.limits()
 	whole := enabled && limits.indexExtras
 	name := func(part string) string { return part + strconv.Itoa(index.number) }

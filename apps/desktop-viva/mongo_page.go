@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -51,6 +50,7 @@ type documentsPage struct {
 	pageText pageText
 	// The menus of what the page opens with and of the ways to add a document.
 	defaulting, adding bool
+	problem            string // why the last read failed, when the documents before it stay
 }
 
 // openDocuments shows the tab of a collection, or opens one. another opens a second.
@@ -186,6 +186,7 @@ func (p *documentsPage) read(query mongoQuery, page resultPage, then func()) {
 	if !p.mongo() {
 		fetch = p.fetchIndex(query, page)
 	}
+	p.problem = ""
 	pane.load(func() func() {
 		documents, page, err := fetch()
 		var indexes []treeIndex
@@ -208,7 +209,7 @@ func (p *documentsPage) read(query mongoQuery, page resultPage, then func()) {
 func (p *documentsPage) fail(query mongoQuery, err error) {
 	pane := &p.rows.results
 	if pane.current() != nil { // which stay, as they are what the next page is of
-		pane.report("Query Error", err)
+		p.problem = err.Error()
 		return
 	}
 	pane.fail(err)
@@ -224,7 +225,7 @@ func (p *documentsPage) show(query mongoQuery, page resultPage, documents *mongo
 		p.takeIndex(documents)
 	}
 	result, set := pane.current(), documents.result()
-	set.ExecutionMS = 0 // the web client does not tell
+	set.ExecutionMS = -1 // the web client does not tell
 	same := query == p.query
 	if indexes != nil {
 		p.reader.indexes = indexes
@@ -322,7 +323,7 @@ func (p *documentsPage) sorts(by *columnSort) bool {
 	order := ""
 	if by != nil {
 		if problem := p.sortable(set.result.Columns[by.column]); problem != "" {
-			p.rows.results.report("Query Error", errors.New(problem))
+			p.problem = problem
 			return true
 		}
 		direction := 1
@@ -389,6 +390,9 @@ func (p *documentsPage) declare() {
 		if p.elastic() {
 			p.declareSearch()
 		}
+		if p.problem != "" && (p.view == documentGrid || p.view == documentJSON) {
+			p.declareProblem()
+		}
 		switch p.view {
 		case documentGrid:
 			p.rows.results.declare(p.rows)
@@ -396,6 +400,18 @@ func (p *documentsPage) declare() {
 			p.pageText.declare(p)
 		default:
 			p.reader.declare()
+		}
+	})
+}
+
+// declareProblem tells why a read failed over the documents that stay.
+func (p *documentsPage) declareProblem() {
+	rule()
+	ui.Row().FillWidth().Shrink(0).PadX(12).PadY(6).Gap(8).Items(ui.Center).Background(danger.WithAlpha(0.1)).Children(func() {
+		ui.Wrap(p.problem).FontSize(12).LineHeight(16).Color(danger).Basis(0).Grow(1)
+		copying := ui.ButtonBase(tr("Copy")).Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Focus(focusLook())
+		if copying.Children(func() { ui.Icon(lucide.Copy).Size(12, 12).Color(danger.WithAlpha(0.7)) }).Clicked() {
+			p.workspace.copyText(p.problem)
 		}
 	})
 }
@@ -448,6 +464,7 @@ func (p *documentsPage) declareHeading() {
 		switch {
 		case p.view == documentGrid && current != nil && current.hasRows():
 			pane.declareColumnButtons(&current.grid)
+			pane.declareViewOptions()
 		case p.view == documentJSON && p.shown != nil:
 			if headingButton("Copy JSON · Current page", lucide.Copy).Clicked() {
 				p.pageText.copy(p)
@@ -549,7 +566,6 @@ func (p *documentsPage) declareConditions() {
 		narrow += documentButtons
 	}
 	tight := p.room < narrow
-	pane.tight = tight
 	bar := ui.Row().FillWidth().Height(11 + max(p.find.height(), p.order.height())).Shrink(0).Items(ui.Start).Clip().Background(barFill)
 	bar.DrawOver(func(d *ui.DrawContext) {
 		before := p.room
@@ -575,12 +591,14 @@ func (p *documentsPage) declareConditions() {
 		})
 		ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
 		ui.Row().FillHeight().Shrink(0).PadX(4).Gap(4).Items(ui.Center).Children(func() {
+			pane.tight = tight
 			if current != nil {
 				current.grid.declareConditions()
 				pane.declareActions(current)
 			} else if pane.actionButton("Refresh", lucide.RefreshCcw, faint(ink, !pane.loading)).Disabled(pane.loading).Clicked() {
 				pane.refresh()
 			}
+			pane.tight = p.room < narrowBar // the heading and the status have the whole width
 		})
 	})
 	rule()

@@ -85,6 +85,27 @@ func TestEveryViewOfAPlanIsDrawn(t *testing.T) {
 	}
 }
 
+func TestAPlanThatIsOnlyTextIsDrawn(t *testing.T) {
+	w := testWorkspace()
+	tab := w.openQuery("", target{ConnectionID: "a"}, "")
+	tab.results.view = explainPlan
+	plan := &tab.results.plan
+	plan.database = "duckdb"
+	plan.take(planReply{Raw: "PROJECTION"})
+	page := ui.NewPage(ui.PageConfig{Theme: &controls, View: func() { tab.results.declare(tab) }})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Width: 900, Height: 500}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	for _, view := range []planView{planCanvas, planTree, planSummary, planRaw} {
+		plan.view = view
+		if err := driver.Paint(); err != nil {
+			t.Fatalf("%v: %v", view, err)
+		}
+	}
+}
+
 func TestAPlanThatRunsTheStatementIsAskedAbout(t *testing.T) {
 	core := &recordedCore{replies: map[string]string{
 		"explain.sql": `{"sql":"EXPLAIN (ANALYZE) SELECT nextval('s')"}`, "editor.questions": `{"dangerous":true}`,

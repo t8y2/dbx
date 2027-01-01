@@ -216,13 +216,16 @@ func solrInput(label string, value *string, example string) {
 }
 
 func solrValue(label string, value *string, example string) ui.Box {
-	return ui.TextField(value, label, example).FillWidth().Height(32).Mono().FontSize(12)
+	return ui.TextField(value, label, example).FillWidth().Height(32).Mono().FontSize(14)
 }
 
 func solrChoice(label string, value *string, choices []string, none string) {
 	solrPart(label).Children(func() {
 		fieldLabel(label)
-		ui.Select(value, choices, func(choice string) string { return firstText(choice, none) }).Label(label).FillWidth().Height(32).FontSize(12)
+		chosen := ui.Select(value, choices, func(choice string) string { return firstText(choice, none) }).Label(label).FillWidth().Height(32).FontSize(12)
+		if *value == "" {
+			chosen.Color(mutedInk)
+		}
 	})
 }
 
@@ -470,6 +473,7 @@ func (q *solrQuery) declareResult() {
 		}
 	})
 	if q.raw {
+		q.tree.size = 14
 		q.tree.declare("Raw JSON").FillWidth().Height(q.tree.height(480))
 		return
 	}

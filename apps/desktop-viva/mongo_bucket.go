@@ -70,7 +70,7 @@ func newBucketPage(w *workspace, at target, bucket string) *bucketPage {
 
 func (*bucketPage) kind() tabKind               { return bucketKind }
 func (p *bucketPage) baseTitle() string         { return cmp.Or(p.title, p.bucket) }
-func (*bucketPage) icon() (gfx.Icon, gfx.Color) { return lucide.Archive, cyan400 }
+func (*bucketPage) icon() (gfx.Icon, gfx.Color) { return lucide.CodeXml, otherTabInk }
 func (p *bucketPage) facts() [][2]string {
 	return append(p.serverPage.facts()[:2], [2]string{"GridFS:", p.bucket})
 }

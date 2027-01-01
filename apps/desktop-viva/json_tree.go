@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -17,8 +18,9 @@ type jsonTree struct {
 	depth int // of the branches that are open at first
 	lines []jsonLine
 	list  ui.ListState
-	mono  bool // in the letters of code
-	marks bool // texts have marks; see markedText
+	mono  bool    // in the letters of code
+	size  float32 // of its letters, 13 when zero
+	marks bool    // texts have marks; see markedText
 }
 
 // jsonBranch is a value with what it is called in the one it is in.
@@ -38,7 +40,7 @@ type jsonLine struct {
 	end    bool // the bracket that closes it
 }
 
-var jsonNameInk, jsonTextInk, jsonNumberInk, jsonFlagInk gfx.Color
+var jsonNameInk, jsonTextInk, jsonNumberInk, jsonFlagInk, otherTabInk gfx.Color
 
 // show takes another text. What is no JSON is shown as it is.
 func (t *jsonTree) show(text string, depth int) {
@@ -148,7 +150,8 @@ func (t *jsonTree) declareLine(i int, wraps bool) {
 		}
 		return text
 	}
-	bracket := func(text string) { code(ui.Text(text).FontSize(13).Bold().Color(ink)).Shrink(0) }
+	size := cmp.Or(t.size, 13)
+	bracket := func(text string) { code(ui.Text(text).FontSize(size).Bold().Color(ink)).Shrink(0) }
 	box := ui.Row().FillWidth().MinHeight(jsonLineHeight).PadLeft(float32(line.level) * 16).Gap(4).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.5)))
 	box.Children(func() {
 		switch {
@@ -172,8 +175,8 @@ func (t *jsonTree) declareLine(i int, wraps bool) {
 			if b.name[0] != '"' {
 				tint = mutedInk // a place in a list
 			}
-			code(ui.Text(b.name).FontSize(13).Color(tint)).Shrink(0)
-			ui.Text(":").FontSize(13).Color(mutedInk).Shrink(0)
+			code(ui.Text(b.name).FontSize(size).Color(tint)).Shrink(0)
+			ui.Text(":").FontSize(size).Color(mutedInk).Shrink(0)
 		}
 		switch {
 		case b.holds:
@@ -181,10 +184,10 @@ func (t *jsonTree) declareLine(i int, wraps bool) {
 			markedText(b.scalar, 12, *b.tint, wraps).Basis(0).Grow(1).MinWidth(0)
 			return
 		case wraps:
-			code(ui.Wrap(b.scalar).FontSize(13).LineHeight(20).Color(*b.tint)).OverflowWrap(ui.OverflowWrapAnywhere).Basis(0).Grow(1)
+			code(ui.Wrap(b.scalar).FontSize(size).LineHeight(20).Color(*b.tint)).OverflowWrap(ui.OverflowWrapAnywhere).Basis(0).Grow(1)
 			return
 		default:
-			code(ui.Text(b.scalar).FontSize(13).Color(*b.tint)).Ellipsis().EllipsisTooltip(true).Basis(0).Grow(1)
+			code(ui.Text(b.scalar).FontSize(size).Color(*b.tint)).Ellipsis().EllipsisTooltip(true).Basis(0).Grow(1)
 			return
 		}
 		if bracket(first); !b.open {
@@ -192,7 +195,7 @@ func (t *jsonTree) declareLine(i int, wraps bool) {
 			if b.list {
 				kind = "Array"
 			}
-			ui.Text(fmt.Sprintf("%s(%d)", kind, len(b.children))).FontSize(13).Color(mutedInk).Shrink(0)
+			ui.Text(fmt.Sprintf("%s(%d)", kind, len(b.children))).FontSize(size).Color(mutedInk).Shrink(0)
 			bracket(last)
 		}
 	})

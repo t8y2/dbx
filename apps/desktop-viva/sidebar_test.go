@@ -366,3 +366,19 @@ func TestLogos(t *testing.T) {
 		t.Error("an unknown type has a logo")
 	}
 }
+
+func TestTheSchemasOfADuckDBFileAreAtTheTop(t *testing.T) {
+	core, tree := newFakeTree()
+	core.answers["tree.schemas"] = `[{"name":"hr"},{"name":"main"}]`
+	nodes, err := tree.fetchDuckDB(target{ConnectionID: "c"}, []treeDatabase{{Name: "main"}, {Name: "attached"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, node := range nodes {
+		got = append(got, fmt.Sprintf("%s %t %s.%s", node.label, node.kind == schemaNode, node.at.Database, node.at.Schema))
+	}
+	if want := []string{"hr true main.hr", "main true main.main", "attached false attached."}; !slices.Equal(got, want) {
+		t.Errorf("the nodes are %q, want %q", got, want)
+	}
+}

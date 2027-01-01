@@ -51,7 +51,8 @@ func (kind objectKind) opensData() bool {
 
 // hasSource reports whether the core returns the statement that creates the object.
 func (kind objectKind) hasSource() bool {
-	return kind.opensData() || kind == procedureKind || kind == functionKind || kind == sequenceKind || kind == triggerKind || kind == eventKind
+	return kind.opensData() || kind == procedureKind || kind == functionKind || kind == sequenceKind || kind == triggerKind || kind == eventKind ||
+		kind == synonymKind || kind == packageKind || kind == packageBodyKind
 }
 
 type treeDatabase struct {
@@ -130,6 +131,18 @@ type treeType struct {
 		DataType  string `json:"dataType"`
 		EnumValue string `json:"enumValue"`
 	} `json:"members"`
+	// Oracle is what Oracle and those like it say of a type instead of members.
+	Oracle *struct {
+		Attributes []struct {
+			Name         string `json:"name"`
+			TypeOwner    string `json:"typeOwner"`
+			TypeName     string `json:"typeName"`
+			TypeModifier string `json:"typeModifier"`
+			Length       *int   `json:"length"`
+			Precision    *int   `json:"precision"`
+			Scale        *int   `json:"scale"`
+		} `json:"attributes"`
+	} `json:"oracleMetadata"`
 }
 
 // objectRequest names an object of a schema for the methods that take one.

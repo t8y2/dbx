@@ -343,7 +343,7 @@ func (t *tablePage) declareConditions() {
 		return ui.Row().FillWidth().Height(31).Shrink(0).Items(ui.Center).Clip().Background(barFill)
 	}
 	bar().DrawOver(t.measure).Children(func() {
-		if current != nil && current.grid.set.editable {
+		if current != nil && current.grid.filtersRows() {
 			ui.Row().FillHeight().Shrink(0).PadX(8).Items(ui.Center).Children(func() { declareRowFilter(&current.grid.set) })
 			ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
 		}

@@ -18,6 +18,7 @@ import (
 type tableStructure struct {
 	page        *tablePage
 	creating    bool            // there is no such table yet
+	keyed       bool            // a new table starts with a key column
 	applied     func()          // the statements ran; nil where the page goes on with the table
 	keep        func()          // keeps the drafts for later; nil where they can only be applied
 	resumed     json.RawMessage // the drafts that were kept before, which it starts from
@@ -134,12 +135,21 @@ type structureLimits struct {
 	column      string      // the type a new column has, when it is not varchar(255)
 	presets     [][2]string // for the default of a column
 	noRestrict  bool        // a foreign key has no RESTRICT
+	noExtended  bool        // a column has no extended properties
+	noIndexing  bool        // its indexes are only listed, and it has no foreign keys and triggers
+	fixedTypes  bool        // a column that is there keeps its type
 	timings     []string    // of a trigger, when they are not BEFORE and AFTER
 }
 
 var limitsOf = map[string]*structureLimits{
 	"postgres": {name: "PostgreSQL", columns: true, comments: true, foreignKeys: true, constraints: true, indexTypes: indexTypes, indexExtras: true, concurrent: true, indexFilter: true, presets: defaultPresets},
 	"mysql":    {name: "MySQL", columns: true, comments: true, moves: true, foreignKeys: true, triggers: true, indexTypes: mysqlIndexTypes, presets: timePresets},
+	"oracle": {name: "Oracle", columns: true, comments: true, constraints: true, indexTypes: oracleIndexTypes, presets: oraclePresets, column: "varchar2(255)",
+		noExtended: true},
+	"clickhouse": {name: "ClickHouse", columns: true, comments: true, moves: true, presets: clickhousePresets, column: "String",
+		noExtended: true, noIndexing: true},
+	"duckdb": {name: "DuckDB", indexTypes: []string{"BTREE"}, presets: defaultPresets[:6], column: "TEXT",
+		noExtended: true, fixedTypes: true},
 	"dameng":   {name: "Dameng", columns: true, comments: true, indexTypes: oracleIndexTypes, presets: oraclePresets, column: "varchar2(255)"},
 	"kingbase": {name: "KingbaseES", columns: true, comments: true, foreignKeys: true, constraints: true, indexTypes: indexTypes, indexExtras: true, indexFilter: true, presets: defaultPresets},
 	"sqlserver": {name: "SQL Server", columns: true, comments: true, foreignKeys: true, triggers: true, constraints: true, indexTypes: mssqlIndexTypes, indexExtras: true, indexFilter: true, presets: mssqlPresets, column: "nvarchar(255)",
@@ -335,8 +345,11 @@ func (s *tableStructure) take(info *structureInfo) {
 	case s.resumed != nil:
 		s.restored, s.planned = s.planned, "" // it needs statements as it is
 	case s.creating:
-		s.planned = ""
-		s.addKeyColumn()
+		s.planned = "" // it needs statements as it is
+		s.focus = theTableName
+		if s.keyed {
+			s.addKeyColumn()
+		}
 	}
 	s.showPlan()
 	s.showLocated()
@@ -500,11 +513,17 @@ func (w *workspace) tableChanged(object objectRequest) {
 // theTableName is where the keyboard goes when it is not to a draft.
 const theTableName = -1
 
-// addKeyColumn starts a new table with a number that tells its rows apart.
+// addKeyColumn starts a new table of a diagram with a number that tells its rows apart, as
+// createDefaultIdColumn of the web client.
 func (s *tableStructure) addKeyColumn() {
 	c := &columnDraft{Name: "id", DataType: "bigint", Key: true}
-	if s.page.tab.databaseType() == "sqlite" {
+	switch s.page.tab.databaseType() {
+	case "sqlite":
 		c.DataType = "INTEGER" // the type that counts up by itself there
+	case "oracle":
+		c.DataType = "NUMBER"
+	case "clickhouse":
+		c.DataType = "UInt64"
 	}
 	s.insertColumn(0, c)
 	s.focus = theTableName // it comes first

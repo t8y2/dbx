@@ -162,6 +162,17 @@ func driverForFailure(message string, c *connectionConfig) (tab driverTab, drive
 	return agentTab, driverKey(c), lacks
 }
 
+// offerDriver shows the driver manager when that has what a connection of the sidebar lacks.
+func (w *workspace) offerDriver(connectionID, message string) {
+	c := w.connection(connectionID)
+	if c == nil {
+		return
+	}
+	if tab, driver, ok := driverForFailure(message, &connectionConfig{DatabaseType: c.DatabaseType, DriverProfile: c.DriverProfile}); ok {
+		w.openDrivers(tab, driver)
+	}
+}
+
 // driverKey is the name of the driver of a connection in the driver manager, as
 // agentDriverInstallKey has it.
 func driverKey(c *connectionConfig) string {

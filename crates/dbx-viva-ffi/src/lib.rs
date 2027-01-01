@@ -61,6 +61,7 @@ mod mq_script;
 mod mqtt;
 mod nacos;
 mod objects;
+mod package_members;
 mod partiql;
 mod passwords;
 mod plugin_ai;

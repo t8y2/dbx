@@ -1,5 +1,6 @@
 import type { DatabaseDependencyProvider, DependencyTreeNode } from "@/lib/database/databaseObjectDependencies";
 import { quoteSqlString } from "@/lib/database/databaseUserAdmin";
+import { isKnownBaseTableType } from "@/lib/table/tableEditing";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
 
 const objectTypes = {
@@ -12,8 +13,9 @@ const objectTypes = {
 type ObjectType = keyof typeof objectTypes;
 
 export function sqlServerTarget(schema: string | undefined, name: string, type: string) {
-  if (!schema || !name || isSqlServerLinkedNode({ schema }) || !Object.prototype.hasOwnProperty.call(objectTypes, type)) return null;
-  return { schema, name, type: type as ObjectType };
+  const kind = isKnownBaseTableType(type.replaceAll("_", " ")) ? "TABLE" : type;
+  if (!schema || !name || isSqlServerLinkedNode({ schema }) || !Object.prototype.hasOwnProperty.call(objectTypes, kind)) return null;
+  return { schema, name, type: kind as ObjectType };
 }
 
 export function sqlServerTreeTarget(node: DependencyTreeNode) {

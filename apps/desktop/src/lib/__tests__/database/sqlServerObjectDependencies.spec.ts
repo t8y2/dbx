@@ -25,6 +25,14 @@ describe("SQL Server object dependencies", () => {
     }
   });
 
+  it.each(["BASE TABLE", "BASE_TABLE"])("opens the table dependency query from SQL Server grid metadata %s", (objectType) => {
+    const target = objectDependencyTarget({ ...details, objectType }, "sqlserver");
+    expect(target?.objectType).toBe("TABLE");
+    expect(objectDependencySql(target!)).toBe(databaseDependencyProviderFor("sqlserver")!.buildQuery({ ...view, type: "table" }));
+    expect(objectDependencyTarget({ ...details, objectType, schema: "" }, "sqlserver")).toBeUndefined();
+    expect(objectDependencyTarget({ ...details, objectType }, "oracle")).toBeUndefined();
+  });
+
   it("does not route linked objects, missing owners or unsupported kinds to a local namesake", () => {
     const schema = encodeSqlServerLinkedSchema({ server: "remote", catalog: "reports", schema: "dbo" });
     for (const node of [

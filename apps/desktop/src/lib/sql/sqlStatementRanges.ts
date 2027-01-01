@@ -477,6 +477,9 @@ export function splitSqlStatementRanges(
   let postgresDollarQuotedRoutine = false;
   let sqlServerModuleBatch = false;
   let oraclePlSqlStatementEnd: number | null | undefined;
+  // Start of the current inner statement of a PostgreSQL `BEGIN ATOMIC` routine body.
+  // `null` when the statement is not such a routine, `undefined` before its first `;`.
+  let atomicRoutinePartStart: number | null | undefined;
   let i = 0;
 
   // Incremental cache for the MySQL routine-block check below: without it, every
@@ -579,6 +582,7 @@ export function splitSqlStatementRanges(
       postgresDollarQuotedRoutine = false;
       sqlServerModuleBatch = false;
       oraclePlSqlStatementEnd = undefined;
+      atomicRoutinePartStart = undefined;
       return;
     }
     const trimmedTo = trimRangeEnd(sql, statementStart, to);
@@ -593,6 +597,7 @@ export function splitSqlStatementRanges(
     postgresDollarQuotedRoutine = false;
     sqlServerModuleBatch = false;
     oraclePlSqlStatementEnd = undefined;
+    atomicRoutinePartStart = undefined;
     mysqlRoutineScan = null;
     db2RoutineScan = null;
     db2RoutineBlockStart = null;
@@ -813,6 +818,15 @@ export function splitSqlStatementRanges(
         i += 1;
         continue;
       }
+      if (atomicRoutinePartStart === undefined && statementStart !== -1 && supportsAtomicRoutineBodies(databaseType, parameterOptions)) {
+        atomicRoutinePartStart = startsWithAtomicRoutineBody(sql.slice(statementStart, i)) ? statementStart : null;
+      }
+      if (typeof atomicRoutinePartStart === "number" && !endsAtomicRoutineBody(sql.slice(atomicRoutinePartStart, i))) {
+        markContent(i);
+        i += 1;
+        atomicRoutinePartStart = i;
+        continue;
+      }
       const routineTokensBeforeSemicolon = isMysqlRoutineBlockDatabase(databaseType) && statementStart !== -1 ? mysqlRoutineTokensUpTo(i) : null;
       const isMysqlRoutineBlock = routineTokensBeforeSemicolon !== null && isMysqlRoutineDdlStartFromWords(mysqlRoutineDdlStartWords(routineTokensBeforeSemicolon)) && mysqlRoutineTokensContainBegin(routineTokensBeforeSemicolon);
       if (isMysqlRoutineBlock) {
@@ -825,7 +839,7 @@ export function splitSqlStatementRanges(
         // Internal semicolons remain part of the routine body.
         flush();
       } else {
-        if (oraclePlSqlStatementEnd === undefined && !postgresDollarQuotedRoutine && statementStart !== -1 && keepsOracleStyleBlockTogether(sql.slice(statementStart, i), databaseType, parameterOptions)) {
+        if (oraclePlSqlStatementEnd === undefined && typeof atomicRoutinePartStart !== "number" && !postgresDollarQuotedRoutine && statementStart !== -1 && keepsOracleStyleBlockTogether(sql.slice(statementStart, i), databaseType, parameterOptions)) {
           const statementSoFar = sql.slice(statementStart, i);
           oraclePlSqlStatementEnd = startsWithOraclePlSqlBlock(statementSoFar, databaseType) ? statementStart + (oraclePlSqlBlockEnd(sql.slice(statementStart), databaseType) ?? sql.length - statementStart) : null;
         }
@@ -2595,18 +2609,23 @@ function isPostgresFamilyDatabase(databaseType?: DatabaseType): boolean {
   return !!databaseType && POSTGRES_FAMILY_DATABASES.has(databaseType);
 }
 
+function supportsAtomicRoutineBodies(databaseType?: DatabaseType, options?: SqlParameterOptions): boolean {
+  return isPostgresFamilyDatabase(statementParsingDatabaseType(databaseType, options)) && !isOracleLikeDatabase(databaseType, options);
+}
+
 function isOracleStyleRoutineDatabase(databaseType?: DatabaseType): boolean {
   return isPostgresFamilyDatabase(databaseType) || databaseType === "jdbc" || databaseType === "hive";
 }
 
 /**
  * Whether a statement must stay a single statement instead of being cut at its inner semicolons:
- * Oracle PL/SQL blocks on Oracle-like dialects, and the Oracle-style routine bodies that a
- * PostgreSQL-family connection reaches on a GaussDB/openGauss Oracle-compatibility server,
- * as well as generic JDBC and Hive drivers reaching ArgoDB/Inceptor procedure bodies (#12321).
+ * Oracle PL/SQL blocks on Oracle-like dialects, PostgreSQL `BEGIN ATOMIC` routine bodies, and the
+ * Oracle-style routine bodies that a PostgreSQL-family connection reaches on a GaussDB/openGauss
+ * Oracle-compatibility server, as well as generic JDBC and Hive drivers reaching ArgoDB/Inceptor procedure bodies (#12321).
  */
 export function keepsOracleStyleBlockTogether(sql: string, databaseType?: DatabaseType, options?: SqlParameterOptions): boolean {
   if (isOraclePlSqlStatement(sql, databaseType, options)) return true;
+  if (supportsAtomicRoutineBodies(databaseType, options) && startsWithAtomicRoutineBody(sql)) return true;
   return isOracleStyleRoutineDatabase(databaseType) && startsWithOracleStyleRoutineBody(sql, databaseType);
 }
 
@@ -2916,7 +2935,7 @@ function startsWithOraclePlSqlBlockWords(words: readonly string[]): boolean {
  *
  * This is deliberately narrower than `startsWithOraclePlSqlBlock`: a PostgreSQL connection only
  * sees this shape when the server is a GaussDB/openGauss instance in Oracle (A) compatibility
- * mode, because PostgreSQL itself requires a dollar-quoted or string body (`AS $$ ... $$`,
+ * mode, because PostgreSQL itself requires a dollar-quoted or string body after `AS` (`AS $$ ... $$`,
  * `AS 'body'`) and has no `PACKAGE`/`TYPE BODY`.
  */
 function startsWithOracleStyleRoutineBody(sql: string, databaseType?: DatabaseType): boolean {
@@ -2927,6 +2946,44 @@ function startsWithOracleStyleRoutineBody(sql: string, databaseType?: DatabaseTy
   if ((words[index] === "PACKAGE" || words[index] === "TYPE") && words[index + 1] === "BODY") return true;
   if (words[index] !== "FUNCTION" && words[index] !== "PROCEDURE") return false;
   return routineBodyStartsAtPlsqlKeyword(sql, databaseType);
+}
+
+function postgresRoutineTokens(sql: string): SqlSemanticToken[] {
+  return tokenizeSqlSemantic(sql, "postgres", { bracketIdentifiers: false }).filter((token) => token.kind !== "comment");
+}
+
+function isTokenWord(token: SqlSemanticToken | undefined, ...words: string[]): boolean {
+  return token?.kind === "word" && words.includes(token.normalized);
+}
+
+/**
+ * Whether the statement is a routine with the SQL-standard body of PostgreSQL 14+:
+ * `CREATE FUNCTION|PROCEDURE ... BEGIN ATOMIC stmt; stmt; END`.
+ *
+ * Only words outside parentheses count, because a parameter may itself be called `begin`. `AS`/`IS`
+ * and `RETURN` introduce the other kinds of body, where `atomic` is an ordinary name.
+ */
+function startsWithAtomicRoutineBody(sql: string): boolean {
+  if (!/\batomic\b/i.test(sql)) return false;
+  const tokens = postgresRoutineTokens(sql).filter((token) => token.depth === 0);
+  const object = isTokenWord(tokens[1], "or") ? tokens[3] : tokens[1];
+  if (!isTokenWord(tokens[0], "create") || !isTokenWord(object, "function", "procedure")) return false;
+
+  const bodyStart = tokens.find((token, index) => isTokenWord(token, "as", "is", "return") || (isTokenWord(token, "begin") && isTokenWord(tokens[index + 1], "atomic")));
+  return isTokenWord(bodyStart, "begin");
+}
+
+/**
+ * Whether a `BEGIN ATOMIC` routine ends with `part`, the text between two of its `;`. PostgreSQL
+ * requires a `;` after each statement of the body, so the body's END stands alone, or directly
+ * follows `BEGIN ATOMIC` when the body is empty. Any other END closes a CASE or is a name, as in
+ * `SELECT 1 AS end`. A `;` can still be inside `part`: the splitter reads `1&gt;` as an XML entity.
+ */
+function endsAtomicRoutineBody(part: string): boolean {
+  const tokens = postgresRoutineTokens(part);
+  const last = tokens.length - 1;
+  if (!isTokenWord(tokens[last], "end")) return false;
+  return last === 0 || tokens[last - 1].text === ";" || (isTokenWord(tokens[last - 1], "atomic") && isTokenWord(tokens[last - 2], "begin"));
 }
 
 /**

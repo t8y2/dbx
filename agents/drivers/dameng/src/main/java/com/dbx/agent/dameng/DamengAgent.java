@@ -2766,8 +2766,9 @@ public final class DamengAgent extends AbstractJdbcAgent {
         final String schema = normalizeSchema(rawSchema);
         try {
             String comment = tableComment(schema, table);
-            if (notBlank(comment)) {
-                return comment;
+            if (comment != null) {
+                // The view has a row for every table, also for one without a comment.
+                return notBlank(comment) ? comment : null;
             }
         } catch (Exception ignored) {
         }
@@ -4518,6 +4519,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
         return indexType.contains("INNER") || indexType.contains("INTERNAL");
     }
 
+    /** The comment, empty when the table has none, or null when the table is not listed. */
     private String tableComment(String schema, String table) throws Exception {
         String sql = """
             SELECT /*+ PARALLEL(1) */ COMMENTS
@@ -4528,7 +4530,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
             stmt.setString(1, schema);
             stmt.setString(2, table);
             try (ResultSet rs = stmt.executeQuery()) {
-                return rs.next() ? rs.getString(1) : null;
+                return rs.next() ? coalesce(rs.getString(1)) : null;
             }
         }
     }

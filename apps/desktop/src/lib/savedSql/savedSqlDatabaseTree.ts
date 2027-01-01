@@ -52,7 +52,7 @@ export function savedSqlFilesForDatabase(source: SavedSqlDatabaseSource, scope: 
   return source.filter((file) => savedSqlDatabaseScopeKey(file) === savedSqlDatabaseScopeKey(scope)).sort(compareSavedSqlFiles);
 }
 
-function savedSqlFileNode(rootId: string, file: SavedSqlFile): TreeNode {
+export function savedSqlFileNode(rootId: string, file: SavedSqlFile): TreeNode {
   return {
     id: `${rootId}:file:${file.id}`,
     label: file.name,

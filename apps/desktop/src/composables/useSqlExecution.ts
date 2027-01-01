@@ -26,7 +26,7 @@ import { isDangerousCouchDbRequest } from "@/lib/couchdb/couchdbRequestRisk";
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { isElasticsearchRestRequestText, parseElasticsearchRestRequestTarget, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility } from "@/lib/sql/sqlStatementRanges";
 import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlParameterSyntax } from "@/lib/sql/sqlParameters";
-import { expandSqlVariables } from "@/lib/sql/sqlVariables";
+import { sqlVariableExpander } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
 import { connectionScriptStatementOptions, hasConnectionScript, scriptConnectionIdentity, splitConnectionScriptStatements } from "@/lib/sql/sqlConnectionDirectives";
 import { assessProductionSql } from "@/lib/database/productionSafety";
@@ -379,10 +379,8 @@ export function useSqlExecution(deps: {
   }
 
   async function resolvedExecutableSql(source: SqlExecutionOverride | undefined, context: SqlExecutionContext): Promise<{ sql: string; sourceOffset?: number; editorViewportRequestId?: number; manualSelection?: true }> {
-    const variableToggles = resolveSqlVariableSyntaxToggles(settingsStore.editorSettings.sqlVariableSyntaxOverrides, context.connection?.db_type, settingsStore.editorSettings.sqlVariableSubstitutionEnabled);
-    const atSetEnabled = variableToggles.atSet;
     const databaseType = kingbaseSqlDatabaseType(context.connection) ?? effectiveDatabaseTypeForConnection(context.connection) ?? context.connection?.db_type;
-    const expand = (sql: string, declarationSql?: string) => (atSetEnabled ? expandSqlVariables(sql, { declarationSql, databaseType, dollarReferencesEnabled: variableToggles.dollar }).sql : sql);
+    const expand = sqlVariableExpander(settingsStore.editorSettings, context.connection?.db_type, databaseType);
     if (typeof source === "string") return { sql: expand(source) };
 
     const resolved = deps.resolveExecutableSql ? await deps.resolveExecutableSql(source, resolveExecutionTab(context.tabId)) : isSqlExecutionSnapshot(source) ? resolveExecutableSql(source.fullSql, source.selectedSql, { cursorPos: source.cursorPos }) : deps.executableSql.value;

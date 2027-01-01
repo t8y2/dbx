@@ -11,6 +11,7 @@
 // reference is only expanded when a matching `@set` declaration exists; any
 // unresolved `${name}` or `@name` remains available to the parameter dialog.
 
+import { resolveSqlVariableSyntaxToggles, type SqlVariableSyntaxOverrides } from "@/lib/sql/sqlVariableSyntax";
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
 
@@ -26,6 +27,14 @@ export interface SqlVariableExpansionOptions {
   declarationSql?: string;
   databaseType?: DatabaseType;
   dollarReferencesEnabled?: boolean;
+}
+
+// Both the editor and the parameter manager must expand declarations before
+// extracting placeholders. Syntax overrides use the connection's driver while
+// parsing follows the actual SQL dialect (which can differ for JDBC).
+export function sqlVariableExpander(settings: { sqlVariableSyntaxOverrides?: SqlVariableSyntaxOverrides; sqlVariableSubstitutionEnabled?: boolean }, driver: DatabaseType | undefined, databaseType: DatabaseType | undefined) {
+  const toggles = resolveSqlVariableSyntaxToggles(settings.sqlVariableSyntaxOverrides, driver, settings.sqlVariableSubstitutionEnabled);
+  return (sql: string, declarationSql?: string) => (toggles.atSet ? expandSqlVariables(sql, { declarationSql, databaseType, dollarReferencesEnabled: toggles.dollar }).sql : sql);
 }
 
 interface DeclarationSpan {

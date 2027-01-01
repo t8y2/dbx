@@ -10,7 +10,7 @@ export type ActiveTabSidebarTarget =
   | {
       type: "management";
       connectionId: string;
-      nodeType: "user-admin" | "xugu-user-admin" | "dameng-users" | "dameng-roles" | "dameng-job-admin" | "database-job-admin";
+      nodeType: "user-admin" | "xugu-user-admin" | "dameng-users" | "dameng-roles" | "dameng-job-admin" | "database-job-admin" | "sqlserver-agent-jobs";
     }
   | {
       type: "table";
@@ -132,6 +132,7 @@ export function activeTabSidebarTarget(tab: QueryTab | undefined | null): Active
     "dameng-roles": "dameng-roles",
     "dameng-jobs": "dameng-job-admin",
     "database-jobs": "database-job-admin",
+    "sqlserver-agent-jobs": "sqlserver-agent-jobs",
   } as const;
   if (Object.prototype.hasOwnProperty.call(managementNodeTypes, tab.mode)) {
     if (!tab.connectionId) return null;

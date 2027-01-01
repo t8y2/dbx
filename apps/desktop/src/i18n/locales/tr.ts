@@ -1,3 +1,4 @@
+import { sqlServerAgentTr as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshTr as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteTr as tableColumnPaste } from "./tableColumnPaste";
@@ -3507,6 +3508,10 @@ export default withEnglishFallback({
     legacy: "Arka uç bir hata döndürdü.",
     unknown: "Beklenmeyen bir arka uç hatası oluştu.",
   },
+  sqlServerCreate: {
+    script: "Betik",
+    secretsOmitted: "Parolalar betiğe dahil edilmez",
+  },
   common: {
     fileNotFound: "Dosya mevcut değil: {path}",
     loading: "Yükleniyor...",
@@ -5221,6 +5226,7 @@ export default withEnglishFallback({
     copy: "Kopyala",
     copied: "Kopyalandı",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Sunucu Panosu",

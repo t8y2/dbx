@@ -170,6 +170,7 @@ describe("management page sidebar targets", () => {
     ["dameng-roles", "dameng-roles"],
     ["dameng-jobs", "dameng-job-admin"],
     ["database-jobs", "database-job-admin"],
+    ["sqlserver-agent-jobs", "sqlserver-agent-jobs"],
   ] as const)("locates %s at its dedicated %s node", (mode, nodeType) => {
     const target = activeTabSidebarTarget({ mode, connectionId: "conn" } as QueryTab);
     expect(target).toEqual({ type: "management", connectionId: "conn", nodeType });

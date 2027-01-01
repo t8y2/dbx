@@ -1,3 +1,4 @@
+import { sqlServerAgentRu as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshRu as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
@@ -4488,6 +4489,10 @@ export default withEnglishFallback({
     legacy: "Бэкенд вернул ошибку.",
     unknown: "Произошла непредвиденная ошибка бэкенда.",
   },
+  sqlServerCreate: {
+    script: "Скрипт",
+    secretsOmitted: "Пароли не включаются в скрипт",
+  },
   common: {
     fileNotFound: "Файл не существует: {path}",
     loading: "Загрузка...",
@@ -6609,6 +6614,7 @@ export default withEnglishFallback({
     copy: "Копировать",
     copied: "Скопировано",
   },
+  sqlServerAgent,
   sqlServerTrace: {
     title: "Трассировка активности SQL Server",
     start: "Запустить",

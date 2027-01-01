@@ -1,3 +1,4 @@
+import { sqlServerAgentId as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshId as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteId as tableColumnPaste } from "./tableColumnPaste";
@@ -3852,6 +3853,10 @@ export default withEnglishFallback({
     loading: "Memulai DBX…",
     loadFailed: "Tidak dapat memuat DBX. Silakan coba lagi.",
   },
+  sqlServerCreate: {
+    script: "Skrip",
+    secretsOmitted: "Kata sandi tidak disertakan dalam skrip",
+  },
   common: {
     fileNotFound: "File tidak ada: {path}",
     loading: "Memuat...",
@@ -5616,6 +5621,7 @@ export default withEnglishFallback({
     copy: "Salin",
     copied: "Disalin",
   },
+  sqlServerAgent,
   sqlServerTrace,
   consul,
   serverDashboard: {

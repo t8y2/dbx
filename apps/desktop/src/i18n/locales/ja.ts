@@ -1,3 +1,4 @@
+import { sqlServerAgentJa as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshJa as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteJa as tableColumnPaste } from "./tableColumnPaste";
@@ -4709,6 +4710,10 @@ export default withEnglishFallback({
     legacy: "バックエンドがエラーを返しました。",
     unknown: "予期しないバックエンドエラーが発生しました。",
   },
+  sqlServerCreate: {
+    script: "スクリプト",
+    secretsOmitted: "スクリプトにパスワードは含まれません",
+  },
   common: {
     fileNotFound: "ファイルが存在しません: {path}",
     loading: "読み込み中...",
@@ -6532,6 +6537,7 @@ export default withEnglishFallback({
     xuguUserPermissions: "Xugu ユーザーと権限",
   },
   consul,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "パスプレフィックス（例: /app/）",

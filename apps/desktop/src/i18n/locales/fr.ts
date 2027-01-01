@@ -1,3 +1,4 @@
+import { sqlServerAgentFr as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshFr as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
@@ -4421,6 +4422,10 @@ export default withEnglishFallback({
     loading: "Démarrage de DBX…",
     loadFailed: "Impossible de charger DBX. Veuillez réessayer.",
   },
+  sqlServerCreate: {
+    script: "Script",
+    secretsOmitted: "Le script n'inclut pas les mots de passe",
+  },
   common: {
     fileNotFound: "Le fichier n'existe pas : {path}",
     loading: "Chargement...",
@@ -6434,6 +6439,7 @@ export default withEnglishFallback({
     oracleTerminateUnknown: "Le résultat de la terminaison est inconnu. Actualisez la liste des sessions avant de décider de la suite ; ne renvoyez pas la demande pour l'instant.",
     oracleVersionUnknown: "Impossible de vérifier la version majeure d'Oracle ; la requête de session limitée par CON_ID est utilisée.",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Tableau de bord du serveur",

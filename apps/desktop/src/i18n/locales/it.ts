@@ -1,3 +1,4 @@
+import { sqlServerAgentIt as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshIt as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteIt as tableColumnPaste } from "./tableColumnPaste";
@@ -4382,6 +4383,10 @@ export default withEnglishFallback({
     legacy: "Il backend ha restituito un errore.",
     unknown: "Si è verificato un errore backend imprevisto.",
   },
+  sqlServerCreate: {
+    script: "Script",
+    secretsOmitted: "Lo script non include le password",
+  },
   common: {
     fileNotFound: "Il file non esiste: {path}",
     loading: "Caricamento...",
@@ -7869,6 +7874,7 @@ export default withEnglishFallback({
     selectedKeysWriteDenied: "La connessione di destinazione non dispone dell'autorizzazione per scrivere le Key selezionate; non è stata eseguita alcuna modifica.",
   },
   consul,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "Prefisso percorso, es. /app/",

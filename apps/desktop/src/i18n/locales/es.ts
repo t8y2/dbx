@@ -1,3 +1,4 @@
+import { sqlServerAgentEs as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshEs as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteEs as tableColumnPaste } from "./tableColumnPaste";
@@ -4541,6 +4542,10 @@ export default withEnglishFallback({
     loading: "Iniciando DBX…",
     loadFailed: "No se pudo cargar DBX. Inténtelo de nuevo.",
   },
+  sqlServerCreate: {
+    script: "Script",
+    secretsOmitted: "El script no incluye las contraseñas",
+  },
   common: {
     fileNotFound: "El archivo no existe: {path}",
     loading: "Cargando...",
@@ -8072,6 +8077,7 @@ export default withEnglishFallback({
   },
   consul,
   redisGrouping,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "Prefijo de ruta, ej. /app/",

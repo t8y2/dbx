@@ -1,3 +1,4 @@
+import { sqlServerAgentPl as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshPl as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPastePl as tableColumnPaste } from "./tableColumnPaste";
@@ -3896,6 +3897,10 @@ export default withEnglishFallback({
     loading: "Uruchamianie DBX…",
     loadFailed: "Nie można uruchomić DBX. Spróbuj ponownie.",
   },
+  sqlServerCreate: {
+    script: "Skrypt",
+    secretsOmitted: "Skrypt nie zawiera haseł",
+  },
   common: {
     fileNotFound: "Plik nie istnieje: {path}",
     loading: "Wczytywanie...",
@@ -5663,6 +5668,7 @@ export default withEnglishFallback({
     copy: "Kopiuj",
     copied: "Skopiowano",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Panel serwera",

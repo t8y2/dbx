@@ -54,7 +54,17 @@ export function sortSidebarTreeChildrenByNameKeepingTableVGroups(parent: Pick<Tr
 }
 
 function isBottomConnectionUtilityNode(child: TreeNode): boolean {
-  return child.type === "oracle-db-links" || child.type === "database-job-admin" || child.type === "user-admin" || child.type === "xugu-user-admin" || child.type === "dameng-users" || child.type === "dameng-roles" || child.type === "dameng-job-admin" || child.type === "group-tablespaces";
+  return (
+    child.type === "sqlserver-agent" ||
+    child.type === "oracle-db-links" ||
+    child.type === "database-job-admin" ||
+    child.type === "user-admin" ||
+    child.type === "xugu-user-admin" ||
+    child.type === "dameng-users" ||
+    child.type === "dameng-roles" ||
+    child.type === "dameng-job-admin" ||
+    child.type === "group-tablespaces"
+  );
 }
 
 function connectionChildSections(children: readonly TreeNode[]) {

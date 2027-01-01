@@ -1,3 +1,4 @@
+import { sqlServerAgentAz as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshAz as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteAz as tableColumnPaste } from "./tableColumnPaste";
@@ -3531,6 +3532,10 @@ export default withEnglishFallback({
     legacy: "Server tərəfi xəta qaytardı.",
     unknown: "Server tərəfində gözlənilməz xəta baş verdi.",
   },
+  sqlServerCreate: {
+    script: "Skript",
+    secretsOmitted: "Parollar skriptə daxil edilmir",
+  },
   common: {
     fileNotFound: "Fayl mövcud deyil: {path}",
     loading: "Yüklənir...",
@@ -5248,6 +5253,7 @@ export default withEnglishFallback({
     copy: "Kopyala",
     copied: "Kopyalandı",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Serverin idarəetmə paneli",

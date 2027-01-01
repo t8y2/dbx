@@ -1,3 +1,4 @@
+import { sqlServerAgentZhCN as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshZhCN as batchStructureRefresh } from "./batchStructureRefresh";
 import { redisTransferZhCN as redisTransfer } from "./redisTransfer";
 import { routineExecutionMessages } from "./routineExecution";
@@ -4761,6 +4762,10 @@ export default withEnglishFallback({
     loading: "正在启动 DBX…",
     loadFailed: "无法加载 DBX，请重试。",
   },
+  sqlServerCreate: {
+    script: "脚本",
+    secretsOmitted: "脚本中不包含密码",
+  },
   common: {
     quickLocateByName: "按名称定位",
     quickLocatePlaceholder: "定位当前列表",
@@ -6903,6 +6908,7 @@ export default withEnglishFallback({
     copy: "复制",
     copied: "已复制",
   },
+  sqlServerAgent,
   sqlServerTrace: {
     title: "SQL Server 活动跟踪",
     start: "开始",

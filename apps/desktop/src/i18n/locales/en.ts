@@ -1,3 +1,4 @@
+import { sqlServerAgentEn as sqlServerAgent } from "./sqlServerAgentMessages";
 import { batchStructureRefreshEn as batchStructureRefresh } from "./batchStructureRefresh";
 import { redisTransferEn as redisTransfer } from "./redisTransfer";
 import { routineExecutionMessages } from "./routineExecution";
@@ -4839,6 +4840,10 @@ export default {
     loading: "Starting DBX…",
     loadFailed: "Unable to load DBX. Please try again.",
   },
+  sqlServerCreate: {
+    script: "Script",
+    secretsOmitted: "Passwords are not included in the script",
+  },
   common: {
     quickLocateByName: "Locate by name",
     quickLocatePlaceholder: "Locate in the current list",
@@ -6997,6 +7002,7 @@ export default {
     copy: "Copy",
     copied: "Copied",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Server Dashboard",

@@ -89,7 +89,7 @@ const driverStoreTab = computed({
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { DriverStorePathInfo } from "@/lib/backend/api";
 import { driverRuntimeProtocolLabel } from "./driverRuntimeDisplay";
-import { showsInstalledJreRows } from "@/lib/driverStore/javaRuntimePanel";
+import { managedJreRows, showsInstalledJreRows } from "@/lib/driverStore/javaRuntimePanel";
 const settingsStore = useSettingsStore();
 
 type DriverStoreDirKind = "plugin" | "agent";
@@ -236,15 +236,7 @@ let unlisten: (() => void) | null = null;
 const lastAgentProgressPercent: Record<string, number> = {};
 const lastJdbcPluginProgressPercent = ref<number | null>(null);
 
-const installedJres = computed(() => {
-  const jreMap = new Map<string, boolean>();
-  for (const d of drivers.value) {
-    if (driverRequiresJavaRuntime(d) && d.jre && !jreMap.has(d.jre)) {
-      jreMap.set(d.jre, d.jre_installed);
-    }
-  }
-  return [...jreMap.entries()].map(([key, installed]) => ({ key, installed })).sort((a, b) => b.key.localeCompare(a.key));
-});
+const installedJres = computed(() => managedJreRows(drivers.value.filter(driverRequiresJavaRuntime), driverStoreUsage.value?.jres));
 
 function formatProgressText(p: DriverInstallProgress | null | undefined): string {
   return formatDriverInstallProgressText(p, t);

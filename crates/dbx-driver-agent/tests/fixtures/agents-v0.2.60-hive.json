@@ -1,0 +1,28 @@
+{
+  "jres": {
+    "21": {
+      "version": "21.0.12+kerberos.1",
+      "platforms": {
+        "linux-x64": {
+          "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.60/dbx-jre-21-linux-x64.tar.gz",
+          "sha256": "dbe8da69b9da44525f8cdea9222f00167635fdab506d674fe31425ec8364d6a8",
+          "size": 39297833
+        }
+      }
+    }
+  },
+  "drivers": {
+    "hive": {
+      "version": "0.1.33",
+      "label": "Apache Hive",
+      "min_app_version": "0.6.0",
+      "jre": "21",
+      "external_driver_required": false,
+      "jar": {
+        "url": "https://github.com/t8y2/dbx/releases/download/agents-v0.2.60/dbx-agent-hive-0.1.33.jar",
+        "sha256": "13a99bce56fecb40fb7b11fc3ac28112b7ceec579f6ccf2261ce5266b41d5f06",
+        "size": 43736132
+      }
+    }
+  }
+}

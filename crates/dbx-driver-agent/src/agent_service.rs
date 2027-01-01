@@ -487,8 +487,12 @@ pub fn build_agent_list(am: &AgentManager, registry: Option<&AgentRegistry>) -> 
             } else {
                 remote_requires_java_runtime
             };
-            let jre_key = remote
-                .map(|r| r.jre.clone())
+            // The latest manifest may advertise a native driver or a different Java
+            // runtime. Show and repair the actual installed historical dependency.
+            let jre_key = local
+                .filter(|l| requires_java_runtime && l.jre.starts_with(PINNED_JRE_PREFIX))
+                .map(|l| l.jre.clone())
+                .or_else(|| remote.map(|r| r.jre.clone()))
                 .or_else(|| local.map(|l| l.jre.clone()))
                 .unwrap_or_else(|| DEFAULT_JRE_KEY.to_string());
             let remote_jre_version = registry.and_then(|r| r.resolve_jre(&jre_key)).map(|j| &j.version);
@@ -616,9 +620,6 @@ fn release_runtime_compatible(installed: &str, required: &str) -> bool {
 
 fn pinned_runtime_ready(am: &AgentManager, registry: &AgentRegistry, jre_key: &str) -> bool {
     let state = am.load_state();
-    if state.java_runtime.mode != JavaRuntimeMode::Managed {
-        return true;
-    }
     am.is_jre_installed(jre_key)
         && registry.resolve_jre(jre_key).is_none_or(|runtime| {
             installed_jre_version(&state, jre_key).is_some_and(|v| release_runtime_compatible(v, &runtime.version))
@@ -889,16 +890,106 @@ pub async fn install_agent_release(
     progress: impl Fn(AgentProgressEvent),
     cancellation: &Arc<AgentInstallCancellation>,
 ) -> Result<(), String> {
+    let registry = fetch_release_registry(release, &[cancellation.as_ref()]).await?;
+    install_pinned_registry(am, registry, db_type, release, app_version, &progress, cancellation).await
+}
+
+async fn fetch_release_registry(release: &str, tokens: &[&AgentInstallCancellation]) -> Result<AgentRegistry, String> {
     let url = versioned_registry_url(release)?;
-    let tokens = [cancellation.as_ref()];
     let client =
         reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
-    let response = open_download_response(&client, &[url], "dbx-agent-manager", &tokens).await?;
-    let registry: AgentRegistry = tokio::select! {
-        result = response.json() => result.map_err(|err| format!("Invalid agent registry: {err}"))?,
-        _ = first_cancellation(&tokens) => return Err(AGENT_DOWNLOAD_CANCELED_ERROR.to_string()),
+    let response = open_download_response(&client, &[url], "dbx-agent-manager", tokens).await?;
+    tokio::select! {
+        result = response.json() => result.map_err(|err| format!("Invalid agent registry: {err}")),
+        _ = first_cancellation(tokens), if !tokens.is_empty() => Err(AGENT_DOWNLOAD_CANCELED_ERROR.to_string()),
+    }
+}
+
+const PINNED_JRE_PREFIX: &str = "pinned-";
+
+fn validate_release_asset(artifact: &ArtifactInfo, release: &str) -> Result<(), String> {
+    let prefix = format!("https://github.com/t8y2/dbx/releases/download/agents-v{release}/");
+    let valid_asset = artifact.url.strip_prefix(&prefix).is_some_and(|name| {
+        !matches!(name, "" | "." | "..") && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-+".contains(&c))
+    });
+    if !valid_asset
+        || artifact.size == 0
+        || !artifact.sha256.as_deref().is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(format!("Release {release} requires an official artifact and SHA-256"));
+    }
+    Ok(())
+}
+
+fn release_jre<'a>(
+    registry: &'a AgentRegistry,
+    release: &str,
+    key: &str,
+) -> Result<&'a crate::agent_manager::JreInfo, String> {
+    let platform = AgentManager::current_platform();
+    let hint = "Select compatible system or custom Java in Driver Manager and retry.";
+    let runtime =
+        registry.resolve_jre(key).ok_or_else(|| format!("Release {release} does not define JRE {key}. {hint}"))?;
+    let error = || format!("No verified JRE {key} {} for {platform} in release {release}. {hint}", runtime.version);
+    let artifact = runtime.platforms.get(platform).ok_or_else(error)?;
+    if runtime.version.trim().is_empty() || validate_release_asset(artifact, release).is_err() {
+        return Err(error());
+    }
+    Ok(runtime)
+}
+
+// Used by both the JRE reinstall button and lazy recovery of a missing JRE.
+// The normal registry has no entry for these release-specific keys.
+async fn runtime_registry(key: &str, source: DownloadSource) -> Result<(DownloadSource, AgentRegistry), String> {
+    let Some(id) = key.strip_prefix(PINNED_JRE_PREFIX) else {
+        return Ok((source, fetch_registry_from(source).await?));
     };
-    install_pinned_registry(am, registry, db_type, release, app_version, &progress, cancellation).await
+    let (release, original) = id.split_once('-').ok_or("Invalid historical JRE identifier")?;
+    validate_offline_identifier(original, "JRE")?;
+    let mut registry = fetch_release_registry(release, &[]).await?;
+    let runtime = release_jre(&registry, release, original)?.clone();
+    registry.jre = None;
+    registry.jres.clear();
+    registry.jres.insert(key.to_owned(), runtime);
+    Ok((DownloadSource::Official, registry))
+}
+
+// Use the same staged directory replacement as offline import. A damaged or
+// wrong-platform JRE must not destroy a working release-specific runtime.
+async fn install_release_jre_archive(
+    am: &AgentManager,
+    key: &str,
+    version: &str,
+    archive: &Path,
+    format: Option<ArtifactFormat>,
+    cancellations: &[&AgentInstallCancellation],
+) -> Result<(), String> {
+    let staging =
+        tempfile::Builder::new().prefix(".jre-pinned-").tempdir_in(am.base_dir()).map_err(|e| e.to_string())?;
+    let result = extract_jre_archive(archive, staging.path(), format);
+    std::fs::remove_file(archive).ok();
+    result?;
+    let executable = if cfg!(windows) { "java.exe" } else { "java" };
+    let java = ["bin", "Contents/Home/bin"]
+        .iter()
+        .map(|dir| staging.path().join(dir).join(executable))
+        .find(|path| path.is_file())
+        .ok_or_else(|| format!("Missing Java executable in JRE {key}"))?;
+    validate_native_agent_binary(&java).map_err(|_| format!("Incompatible Java executable in JRE {key}"))?;
+    mark_executable(&java)?;
+    if cancellations.iter().any(|token| token.is_cancelled()) {
+        return Err(AGENT_DOWNLOAD_CANCELED_ERROR.to_owned());
+    }
+    stop_jre_processes_before_replacement(am, key).await?;
+    let pending = replace_imported_jre_dir(staging.path(), &am.jre_dir(key))?;
+    am.mutate_state(|state| {
+        state.jre_versions.insert(key.into(), version.into());
+        if let Some(path) = pending {
+            state.pending_jre_cleanup.push(path);
+        }
+    })?;
+    cleanup_jre_download_cache_after_success(am, key);
+    Ok(())
 }
 
 async fn install_pinned_registry(
@@ -926,31 +1017,41 @@ async fn install_pinned_registry(
     }
     let artifact =
         driver_download_artifact(driver).ok_or_else(|| "Unsupported platform for this release".to_owned())?;
-    let prefix = format!("https://github.com/t8y2/dbx/releases/download/agents-v{release}/");
-    let valid_asset = artifact.url.strip_prefix(&prefix).is_some_and(|name| {
-        !matches!(name, "" | "." | "..") && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-+".contains(&c))
-    });
-    if !valid_asset
-        || artifact.size == 0
-        || !artifact.sha256.as_deref().is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
-        return Err(format!("Release {release} requires an official artifact and SHA-256"));
-    }
-    if !driver.native.contains_key(AgentManager::current_platform())
-        && !pinned_runtime_ready(am, &registry, &driver.jre)
-    {
-        let version = registry.resolve_jre(&driver.jre).map_or("", |jre| jre.version.as_str());
-        return Err(format!("Install the required Java runtime first: {} {version}", driver.jre));
-    }
-    // Only use the checked full asset. Never follow a secondary delta URL or
-    // install a different shared runtime from a historical registry.
-    if let Some(driver) = registry.drivers.get_mut(db_type) {
-        for entry in driver.jar.iter_mut().chain(driver.native.values_mut()) {
-            entry.delta = None;
+    validate_release_asset(artifact, release)?;
+    let isolated = if !driver.native.contains_key(AgentManager::current_platform()) {
+        validate_offline_identifier(&driver.jre, "JRE")?;
+        if pinned_runtime_ready(am, &registry, &driver.jre) {
+            None
+        } else {
+            // Isolate differing vendor builds even when the numeric Java version
+            // is identical. A verified historical archive must never replace the
+            // shared runtime used by unrelated drivers.
+            // System/custom Java is user-managed. Remember the isolated key
+            // for a later switch to managed Java, without claiming it is installed.
+            let runtime = if am.load_state().java_runtime.mode == JavaRuntimeMode::Managed {
+                Some(release_jre(&registry, release, &driver.jre)?.clone())
+            } else {
+                None
+            };
+            Some((format!("{PINNED_JRE_PREFIX}{release}-{}", driver.jre), runtime))
         }
-    }
+    } else {
+        None
+    };
+    // Never follow a secondary delta URL. Do not pass shared runtime metadata
+    // into the regular installer: it would reinstall Java on any version mismatch.
     registry.jres.clear();
     registry.jre = None;
+    let driver = registry.drivers.get_mut(db_type).ok_or("Driver unavailable in this release")?;
+    for entry in driver.jar.iter_mut().chain(driver.native.values_mut()) {
+        entry.delta = None;
+    }
+    if let Some((key, runtime)) = isolated {
+        driver.jre = key.clone();
+        if let Some(runtime) = runtime {
+            registry.jres.insert(key, runtime);
+        }
+    }
     install_agent_driver_from_registry(am, &registry, DownloadSource::Official, db_type, progress, None, None, &tokens)
         .await
 }
@@ -1038,16 +1139,15 @@ async fn ensure_agent_driver_ready_from(
         return Ok(());
     }
 
-    let registry = fetch_registry_from(source).await?;
     let progress = |_| {};
     if !am.is_driver_installed(db_type) {
+        let registry = fetch_registry_from(source).await?;
         install_agent_driver_from_registry(am, &registry, source, db_type, &progress, None, None, &[]).await?;
     } else if am.driver_requires_java_runtime(db_type) {
         let state = am.load_state();
-        let jre_key = state
-            .installed_drivers
-            .get(db_type)
-            .map(|driver| driver.jre.as_str())
+        let installed = state.installed_drivers.get(db_type).map(|driver| driver.jre.as_str());
+        let (source, registry) = runtime_registry(installed.unwrap_or(DEFAULT_JRE_KEY), source).await?;
+        let jre_key = installed
             .or_else(|| agent_registry_driver(&registry, db_type).map(|driver| driver.jre.as_str()))
             .unwrap_or(DEFAULT_JRE_KEY);
         ensure_jre_from_registry(am, &registry, source, jre_key, db_type, &progress, None, None, &[]).await?;
@@ -1344,7 +1444,7 @@ pub async fn reinstall_agent_jre_from(
     let _installation_guard = am.installation_operation_lock.write().await;
     let jre_lock = jre_operation_lock(am, jre_key);
     let _jre_guard = jre_lock.lock().await;
-    let registry = fetch_registry_from(source).await?;
+    let (source, registry) = runtime_registry(jre_key, source).await?;
     let jre_info = registry.resolve_jre(jre_key).ok_or_else(|| format!("No JRE definition for version: {jre_key}"))?;
     let platform = AgentManager::current_platform();
     let platform_jre = jre_info
@@ -1369,6 +1469,11 @@ pub async fn reinstall_agent_jre_from(
         &[],
     )
     .await?;
+    if jre_key.starts_with(PINNED_JRE_PREFIX) {
+        install_release_jre_archive(am, jre_key, &jre_info.version, &jre_archive, platform_jre.format, &[]).await?;
+        progress(AgentProgressEvent::step("done"));
+        return Ok(());
+    }
     let jre_dir = am.jre_dir(jre_key);
     // Stop daemons before deleting so java.exe processes release file
     // handles on Windows (Issue #1100). Falls back to a rename-stash if the
@@ -1660,6 +1765,17 @@ async fn ensure_jre_from_registry(
         return Err(AGENT_DOWNLOAD_CANCELED_ERROR.to_string());
     }
     progress(AgentProgressEvent::transfer("jre-extract", 0, 0).with_batch(Some(db_type), current, total_drivers));
+    if jre_key.starts_with(PINNED_JRE_PREFIX) {
+        return install_release_jre_archive(
+            am,
+            jre_key,
+            &jre_info.version,
+            &jre_archive,
+            platform_jre.format,
+            cancellations,
+        )
+        .await;
+    }
     let jre_dir = am.jre_dir(jre_key);
     // Stop only daemons that use this JRE before replacing its directory
     // (Windows ERROR_ACCESS_DENIED, Issue #1100).  In a concurrent
@@ -1957,57 +2073,107 @@ async fn install_agent_driver_from_registry(
         std::fs::remove_file(&download_path).ok();
         return Err(AGENT_DOWNLOAD_CANCELED_ERROR.to_string());
     }
+    // Raw JARs arrive in .staging. Validate before changing the retained delta
+    // base, stopping the running driver or touching its active file. Packaged
+    // drivers have the same check in install_driver_from_tar_zstd_package.
+    if !is_native_artifact && artifact.format.is_none() && !is_valid_agent_jar(&download_path) {
+        std::fs::remove_file(&download_path).ok();
+        return Err(format!(
+            "Downloaded driver jar is invalid or corrupt: {}{}",
+            download_path.display(),
+            AGENT_JAR_INVALID_HINT
+        ));
+    }
     // Retain the artifact bytes for future incremental updates before the
     // install consumes (and deletes) the staged download.
     retain_driver_delta_base(am, db_type, &driver.version, &download_path);
-    stop_driver_processes_before_replacement(am, db_type).await?;
+    let staging = tempfile::Builder::new()
+        .prefix(".agent-install-")
+        .tempdir_in(am.driver_dir(db_type))
+        .map_err(|err| err.to_string())?;
+    let staged = staging.path().join("driver");
     install_downloaded_driver_artifact(
         &download_path,
-        &target_path,
+        &staged,
         artifact.format,
         artifact_kind,
         db_type,
         &driver.version,
         is_native_artifact.then_some(AgentManager::current_platform()),
     )?;
-    // Some drivers publish both a native agent and a legacy JAR fallback. Only
-    // validate the artifact type that was actually installed.
     if is_native_artifact {
-        mark_executable(&target_path)?;
-        std::fs::remove_file(am.driver_jar_path(db_type)).ok();
-    } else {
-        if !am.is_driver_jar_valid(db_type) {
-            std::fs::remove_file(&target_path).ok();
-            return Err(format!(
-                "Downloaded driver jar is invalid or corrupt: {}{}",
-                target_path.display(),
-                AGENT_JAR_INVALID_HINT
-            ));
-        }
-        std::fs::remove_file(am.driver_native_path(db_type)).ok();
+        mark_executable(&staged)?;
     }
-
-    // The cancellation boundary is immediately before the staged artifact is
-    // committed above. After that atomic replacement, treating a newly arrived
-    // cancel as a rollback would delete a working driver and lose the prior
-    // installation, so this completed install must persist normally.
-    am.mutate_state(|state| {
-        if requires_java_runtime {
-            if let Some(jre_info) = registry.resolve_jre(jre_key) {
-                state.jre_versions.insert(jre_key.clone(), jre_info.version.clone());
+    if cancellations.iter().any(|token| token.is_cancelled()) {
+        return Err(AGENT_DOWNLOAD_CANCELED_ERROR.to_string());
+    }
+    stop_driver_processes_before_replacement(am, db_type).await?;
+    let alternate = if is_native_artifact { am.driver_jar_path(db_type) } else { am.driver_native_path(db_type) };
+    // Once replacement starts, persist the result even if a cancellation arrives.
+    commit_staged_driver(&staged, &target_path, &alternate, || {
+        am.mutate_state(|state| {
+            if requires_java_runtime {
+                if let Some(jre_info) = registry.resolve_jre(jre_key) {
+                    state.jre_versions.insert(jre_key.clone(), jre_info.version.clone());
+                }
             }
-        }
-        state.installed_drivers.insert(
-            db_type.to_string(),
-            InstalledDriver {
-                version: driver.version.clone(),
-                installed_at: chrono::Utc::now().to_rfc3339(),
-                jre: jre_key.clone(),
-            },
-        );
+            state.installed_drivers.insert(
+                db_type.to_string(),
+                InstalledDriver {
+                    version: driver.version.clone(),
+                    installed_at: chrono::Utc::now().to_rfc3339(),
+                    jre: jre_key.clone(),
+                },
+            );
+        })
     })?;
     cleanup_driver_download_cache_after_success(am, db_type);
     progress(AgentProgressEvent::step("done").with_batch(Some(db_type), current, total_drivers));
+    Ok(())
+}
+
+// The launcher prefers native binaries over JARs. A failed removal of
+// the previous binary would silently launch the wrong version. Hold both
+// old paths until the staged file and its metadata are committed together.
+fn commit_staged_driver(
+    staged: &Path,
+    target: &Path,
+    alternate: &Path,
+    persist: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut backups = Vec::new();
+    let mut installed = false;
+    let result = (|| {
+        for path in [alternate, target] {
+            if path.try_exists().map_err(|err| err.to_string())? {
+                if !path.is_file() {
+                    return Err(format!("Invalid driver path: {}", path.display()));
+                }
+                let backup = backup_path(path);
+                std::fs::rename(path, &backup).map_err(|err| format!("Failed to back up {}: {err}", path.display()))?;
+                backups.push((path, backup));
+            }
+        }
+        std::fs::rename(staged, target).map_err(|err| format!("Failed to install driver: {err}"))?;
+        installed = true;
+        persist()
+    })();
+    if let Err(mut error) = result {
+        if installed {
+            if let Err(err) = std::fs::remove_file(target) {
+                error.push_str(&format!(". Failed to remove new driver: {err}"));
+            }
+        }
+        for (path, backup) in backups.into_iter().rev() {
+            if let Err(err) = std::fs::rename(&backup, path) {
+                error.push_str(&format!(". Failed to restore {} from {}: {err}", path.display(), backup.display()));
+            }
+        }
+        return Err(error);
+    }
+    for (_, backup) in backups {
+        std::fs::remove_file(backup).ok();
+    }
     Ok(())
 }
 
@@ -5067,6 +5233,7 @@ mod agent_registry_install_tests {
         let path = manager.jre_java_path(DEFAULT_JRE_KEY);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"java").unwrap();
+        mark_executable(&path).unwrap();
         assert!(pinned_runtime_ready(&manager, &historical, DEFAULT_JRE_KEY));
         assert!(jre_needs_install(&manager, &historical, DEFAULT_JRE_KEY));
         for installed in ["21.0.12", "21.0.13", "21.0.12.1", "21.0.13+custom.1"] {
@@ -5235,6 +5402,243 @@ mod agent_registry_install_tests {
         registry
     }
 
+    fn historical_jre_archive(java: &[u8]) -> Vec<u8> {
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(java.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        let path = if cfg!(windows) { "runtime/bin/java.exe" } else { "runtime/bin/java" };
+        builder.append_data(&mut header, path, java).unwrap();
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    // Unmodified Hive and Linux x64 JRE entries from agent-registry.json in
+    // https://github.com/t8y2/dbx/releases/download/agents-v{release}/.
+    fn hive_registries() -> (AgentRegistry, AgentRegistry) {
+        let old: AgentRegistry =
+            serde_json::from_str(include_str!("../tests/fixtures/agents-v0.2.60-hive.json")).unwrap();
+        let current: AgentRegistry =
+            serde_json::from_str(include_str!("../tests/fixtures/agents-v0.2.181-hive.json")).unwrap();
+        assert_eq!(old.drivers["hive"].version, "0.1.33");
+        assert!(old.drivers["hive"].native.is_empty());
+        assert_eq!(old.jres["21"].version, "21.0.12+kerberos.1");
+        assert_eq!(current.jres["21"].version, "21.0.12+kerberos.ec.2");
+        assert!(!release_runtime_compatible(&current.jres["21"].version, &old.jres["21"].version));
+        validate_release_asset(&old.jres["21"].platforms["linux-x64"], "0.2.60").unwrap();
+        validate_release_asset(old.drivers["hive"].jar.as_ref().unwrap(), "0.2.60").unwrap();
+        (old, current)
+    }
+
+    fn cache_release_driver(
+        am: &AgentManager,
+        artifact: &mut ArtifactInfo,
+        db_type: &str,
+        version: &str,
+        bytes: &[u8],
+    ) {
+        artifact.size = bytes.len() as u64;
+        artifact.sha256 = Some(sha256_bytes(bytes));
+        let target =
+            if artifact.format.is_some() { am.driver_native_path(db_type) } else { am.driver_jar_path(db_type) };
+        let cache = cached_download_path(
+            am,
+            &artifact.url,
+            artifact.size,
+            artifact.sha256.as_deref(),
+            Some(CacheIdentity::Driver { db_type, version }),
+            &driver_artifact_download_path(&target, artifact.format),
+        );
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(cache, bytes).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pinned_hive_uses_its_own_kerberos_build_then_switches_back_to_native() {
+        let am = test_manager("pinned-hive");
+        let (mut old, mut current) = hive_registries();
+        let token = am.begin_install_cancellation("hive").await;
+        let platform = AgentManager::current_platform();
+        let isolated = "pinned-0.2.60-21";
+        install_jre(&am);
+        let mut state = am.load_state();
+        state.jre_versions.insert("21".into(), current.jres["21"].version.clone());
+        am.save_state(&state).unwrap();
+        assert!(!pinned_runtime_ready(&am, &old, "21"));
+
+        // Substitute small, platform-local payloads without relying on the network.
+        let jar = test_agent_jar();
+        let archive = historical_jre_archive(&current_platform_native_binary());
+        let runtime = old.jres.get_mut("21").unwrap();
+        let mut asset = runtime.platforms.remove("linux-x64").unwrap();
+        asset.size = archive.len() as u64;
+        asset.sha256 = Some(sha256_bytes(&archive));
+        write_cached_jre_download(
+            &am,
+            isolated,
+            &runtime.version,
+            &asset.url,
+            asset.format,
+            asset.sha256.as_deref(),
+            &archive,
+        );
+        runtime.platforms.insert(platform.into(), asset);
+        let hive = old.drivers.get_mut("hive").unwrap();
+        cache_release_driver(&am, hive.jar.as_mut().unwrap(), "hive", &hive.version, &jar);
+        install_pinned_registry(&am, old, "hive", "0.2.60", "1.0.0", &|_| {}, &token).await.unwrap();
+
+        let state = am.load_state();
+        assert_eq!(state.installed_drivers["hive"].jre, isolated);
+        assert_eq!(state.jre_versions[isolated], "21.0.12+kerberos.1");
+        assert_eq!(state.jre_versions["21"], "21.0.12+kerberos.ec.2");
+        assert_eq!(std::fs::read(am.jre_java_path("21")).unwrap(), b"java");
+        assert_eq!(am.resolve_java_runtime(&state, isolated).unwrap(), am.jre_java_path(isolated));
+        agent_driver_runtime_readiness(&am, "hive").unwrap();
+        let row = build_agent_list(&am, Some(&current)).into_iter().find(|d| d.db_type == "hive").unwrap();
+        assert_eq!(row.jre, isolated);
+        assert!(row.jre_installed && row.requires_java_runtime && row.update_available);
+        assert!(uninstall_agent_jre(&am, isolated).await.is_err());
+
+        let hive = current.drivers.get_mut("hive").unwrap();
+        let mut asset = hive.native.remove("linux-x64").unwrap();
+        let native = current_platform_native_binary();
+        let package = build_tar_zstd_driver_package("hive", &hive.version, DriverArtifactKind::Native, &native);
+        cache_release_driver(&am, &mut asset, "hive", &hive.version, &package);
+        hive.native.insert(platform.into(), asset);
+        install_agent_driver_from_registry(&am, &current, DownloadSource::Official, "hive", &|_| {}, None, None, &[])
+            .await
+            .unwrap();
+        assert_eq!(am.load_state().installed_drivers["hive"].jre, "21");
+        assert!(!am.driver_jar_path("hive").exists());
+        assert_eq!(std::fs::read(am.driver_native_path("hive")).unwrap(), native);
+        agent_driver_runtime_readiness(&am, "hive").unwrap();
+        uninstall_agent_jre(&am, isolated).await.unwrap();
+        assert_eq!(std::fs::read(am.jre_java_path("21")).unwrap(), b"java");
+    }
+
+    #[tokio::test]
+    async fn pinned_hive_rejects_missing_or_unverified_runtime_before_any_install() {
+        let am = test_manager("pinned-hive-unverified");
+        let token = am.begin_install_cancellation("hive").await;
+        let (mut old, current) = hive_registries();
+        let install = |reg| install_pinned_registry(&am, reg, "hive", "0.2.60", "1.0.0", &|_| {}, &token);
+        let platform = AgentManager::current_platform();
+        let mut assets = old.jres.get_mut("21").unwrap().platforms.remove("linux-x64").unwrap();
+        assert!(install(old.clone()).await.unwrap_err().contains("system or custom Java"));
+        old.jres
+            .get_mut("21")
+            .unwrap()
+            .platforms
+            .insert(platform.into(), current.jres["21"].platforms["linux-x64"].clone());
+        assert!(install(old.clone()).await.unwrap_err().contains("No verified JRE"));
+        assets.sha256 = None;
+        old.jres.get_mut("21").unwrap().platforms.insert(platform.into(), assets);
+        assert!(install(old).await.unwrap_err().contains("No verified JRE"));
+        assert!(am.load_state().jre_versions.is_empty());
+        assert!(!am.is_driver_installed("hive"));
+    }
+
+    #[tokio::test]
+    async fn pinned_hive_defers_its_isolated_runtime_while_using_system_java() {
+        let am = test_manager("pinned-hive-system-java");
+        let (mut old, current) = hive_registries();
+        let token = am.begin_install_cancellation("hive").await;
+        install_jre(&am);
+        am.mutate_state(|s| {
+            s.java_runtime.mode = JavaRuntimeMode::System;
+            s.jre_versions.insert("21".into(), current.jres["21"].version.clone());
+        })
+        .unwrap();
+        let hive = old.drivers.get_mut("hive").unwrap();
+        cache_release_driver(&am, hive.jar.as_mut().unwrap(), "hive", &hive.version, &test_agent_jar());
+        install_pinned_registry(&am, old, "hive", "0.2.60", "1.0.0", &|_| {}, &token).await.unwrap();
+        let key = "pinned-0.2.60-21";
+        let state = am.load_state();
+        assert_eq!(state.installed_drivers["hive"].jre, key);
+        assert!(!state.jre_versions.contains_key(key));
+        assert_eq!(state.java_runtime.mode, JavaRuntimeMode::System);
+        am.mutate_state(|s| s.java_runtime.mode = JavaRuntimeMode::Managed).unwrap();
+        assert!(agent_driver_runtime_readiness(&am, "hive").unwrap_err().contains(key));
+        let row = build_agent_list(&am, Some(&current)).into_iter().find(|d| d.db_type == "hive").unwrap();
+        assert_eq!(row.jre, key);
+        assert!(!row.jre_installed);
+    }
+
+    #[test]
+    fn pinned_driver_switch_restores_both_artifacts_when_metadata_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("new.jar");
+        let target = dir.path().join("driver.jar");
+        let alternate = dir.path().join("native");
+        std::fs::write(&staged, b"new").unwrap();
+        std::fs::write(&target, b"previous").unwrap();
+        std::fs::write(&alternate, b"native").unwrap();
+        let result = commit_staged_driver(&staged, &target, &alternate, || {
+            assert!(!alternate.exists());
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            Err("cannot save".into())
+        });
+        assert_eq!(result.unwrap_err(), "cannot save");
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+        assert_eq!(std::fs::read(&alternate).unwrap(), b"native");
+    }
+
+    #[tokio::test]
+    async fn pinned_jre_repair_validates_before_replacing_a_working_runtime() {
+        let am = test_manager("pinned-jre-repair");
+        let key = "pinned-0.2.60-21";
+        let target = am.jre_java_path(key);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"original").unwrap();
+        let archive = jre_archive_download_path(&am, key, None);
+        std::fs::write(&archive, historical_jre_archive(b"wrong format")).unwrap();
+        assert!(install_release_jre_archive(&am, key, "21", &archive, None, &[])
+            .await
+            .unwrap_err()
+            .contains("Incompatible Java"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!archive.exists());
+        assert!(am.load_state().jre_versions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pinned_invalid_raw_jar_leaves_the_active_driver_launchable() {
+        use std::io::Write;
+        let am = test_manager("pinned-invalid-jar");
+        let token = am.begin_install_cancellation("mongodb").await;
+        let target = am.driver_jar_path("mongodb");
+        let original = test_agent_jar();
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, &original).unwrap();
+        install_jre(&am);
+        record_driver(&am, "mongodb");
+        agent_driver_runtime_readiness(&am, "mongodb").unwrap();
+
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("META-INF/MANIFEST.MF", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"Manifest-Version: 1.0\nMain-Class: com.dbx.Missing\n").unwrap();
+        let manifest_only = zip.finish().unwrap().into_inner();
+        for invalid in [b"truncated".as_slice(), &manifest_only] {
+            let url = "https://github.com/t8y2/dbx/releases/download/agents-v1.2.3/driver.jar";
+            let mut reg = mongodb_registry_with_jre("0.4.0", url, invalid.len() as u64, "21.0.0", "", 0);
+            cache_release_driver(
+                &am,
+                reg.drivers.get_mut("mongodb").unwrap().jar.as_mut().unwrap(),
+                "mongodb",
+                "0.4.0",
+                invalid,
+            );
+            let error =
+                install_pinned_registry(&am, reg, "mongodb", "1.2.3", "1.0.0", &|_| {}, &token).await.unwrap_err();
+            assert!(error.contains("invalid or corrupt"), "{error}");
+            assert_eq!(std::fs::read(&target).unwrap(), original);
+            assert!(!driver_artifact_download_path(&target, None).exists());
+            assert_eq!(am.load_state().installed_drivers["mongodb"].version, "1.0.0");
+            agent_driver_runtime_readiness(&am, "mongodb").unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn pinned_install_requires_exact_release_digest_and_runtime_without_fallback() {
         let am = test_manager("pinned-release");
@@ -5263,6 +5667,7 @@ mod agent_registry_install_tests {
         let java = am.jre_java_path(DEFAULT_JRE_KEY);
         std::fs::create_dir_all(java.parent().unwrap()).unwrap();
         std::fs::write(&java, b"java").unwrap();
+        mark_executable(&java).unwrap();
         let mut state = am.load_state();
         state.jre_versions.insert(DEFAULT_JRE_KEY.into(), "21.0.1".into());
         am.save_state(&state).unwrap();
@@ -7558,8 +7963,7 @@ mod agent_jar_validation_tests {
         std::fs::remove_file(path).ok();
     }
 
-    /// The download path commits a raw jar before the health check runs, so that
-    /// check has to reject a manifest-only jar too (#15330).
+    /// An already installed jar can become corrupt on disk (#15330).
     #[test]
     fn installed_driver_health_check_rejects_a_jar_missing_its_main_class() {
         let temp = tempfile::tempdir().unwrap();

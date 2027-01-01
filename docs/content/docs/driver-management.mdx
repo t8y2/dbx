@@ -50,6 +50,14 @@ Open Driver Manager from the top toolbar (the button can be toggled under Settin
   </Step>
 </Steps>
 
+## Install a previous driver release
+
+On desktop, open **Built-in Drivers**, click **Choose release** beside the driver, and enter the official release number. For example, entering `0.2.60` for Hive installs driver `0.1.33` from `agents-v0.2.60`. The release must support your platform and DBX version. Its manifest must include the download URL within that release, size, and SHA-256. DBX checks the staged JAR before replacing the installed driver.
+
+With managed Java, DBX reuses a compatible JRE when available. If Hive requires `21.0.12+kerberos.1` and the shared runtime is `21.0.12+kerberos.ec.2`, DBX installs `pinned-0.2.60-21` separately from the selected release. Other drivers keep their shared JRE.
+
+To repair the isolated JRE, reinstall it in the **Java Runtime** section. If the release has no verifiable runtime for your platform, select compatible system or custom Java, save, and try again. This setting applies to all Java drivers. To return to the current release, update the driver. You can then uninstall an isolated JRE once no drivers use it.
+
 ## JRE Management
 
 JDBC agent drivers require a Java Runtime Environment. DBX includes JRE management:

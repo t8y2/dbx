@@ -7637,6 +7637,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server では、既存列の IDENTITY シードや増分を ALTER COLUMN で変更できません。",
     sqlServerIdentityReseedHint: "DBCC CHECKIDENT (..., RESEED, <値>) で現在の ID 値を再シードします。行が挿入されたことがあるテーブルでは、次の値は現在値 + 増分になります。",
     sqlServerIdentitySingleColumn: "SQL Server のテーブルに作成できる ID 列は 1 つだけです。",
+    sqlServerIdentityIntegerRange: "IDENTITY 列 {column} の初期値と増分には -9007199254740991 から 9007199254740991 までの整数を指定してください。範囲外の値には SQL エディターで DDL を記述してください。",
     sqlServerIdentityZeroIncrement: 'SQL Server の ID 列 "{column}" の増分は 0 にできません。',
     sqlServerIdentityReseedIntegerHint: 'SQL Server の ID 列 "{column}" の再シード値には整数を指定してください。',
     sqlServerIdentityExistingUnsupported: 'このエディターでは既存列 "{column}" の SQL Server IDENTITY 属性を変更できません。',

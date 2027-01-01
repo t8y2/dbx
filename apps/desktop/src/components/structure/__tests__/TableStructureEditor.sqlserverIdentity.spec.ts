@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   listDataTypes: vi.fn(),
   buildTableStructureChangeSql: vi.fn(),
   buildCreateTableSql: vi.fn(),
+  buildSingleColumnAlterSql: vi.fn(),
+  copyToClipboard: vi.fn(),
   buildMysqlAutoIncrementSql: vi.fn(),
   getMysqlTableAutoIncrement: vi.fn(),
   executeBatch: vi.fn(),
@@ -210,11 +212,16 @@ vi.mock("@/lib/metadata/objectDdlCache", () => ({
 }));
 vi.mock("@/lib/metadata/objectMetadataCache", () => ({ loadObjectMetadataFacet: mocks.loadObjectMetadataFacet, invalidateObjectMetadataCache: mocks.invalidateObjectMetadataCache }));
 vi.mock("@/lib/metadata/tableMetadataCache", () => ({ invalidateTableMetadataCache: mocks.invalidateTableMetadataCache }));
+vi.mock("@/lib/common/clipboard", async (original) => ({
+  ...(await original<typeof import("@/lib/common/clipboard")>()),
+  copyToClipboard: mocks.copyToClipboard,
+}));
 vi.mock("@/lib/backend/api", () => ({
   executeQuery: mocks.executeQuery,
   listDataTypes: mocks.listDataTypes,
   buildTableStructureChangeSql: mocks.buildTableStructureChangeSql,
   buildCreateTableSql: mocks.buildCreateTableSql,
+  buildSingleColumnAlterSql: mocks.buildSingleColumnAlterSql,
   buildMysqlAutoIncrementSql: mocks.buildMysqlAutoIncrementSql,
   getMysqlTableAutoIncrement: mocks.getMysqlTableAutoIncrement,
   executeBatch: mocks.executeBatch,
@@ -250,7 +257,7 @@ function sqlserverColumns(currentValue: string | null = "42"): ColumnInfo[] {
   ];
 }
 
-async function mountSqlServerEditor(columns: ColumnInfo[], createMode = false) {
+async function mountSqlServerEditor(columns: ColumnInfo[], createMode = false, newKeyType = "int") {
   mocks.ensureConnected.mockResolvedValue(undefined);
   mocks.listDataTypes.mockResolvedValue(["int", "bigint", "nvarchar(100)"]);
   mocks.buildTableStructureChangeSql.mockImplementation(async (options) => {
@@ -282,7 +289,7 @@ async function mountSqlServerEditor(columns: ColumnInfo[], createMode = false) {
       originalTableComment: "",
       columns: createMode
         ? [
-            { id: "new:1", name: "id", dataType: "int", isNullable: false, defaultValue: "", comment: "", isPrimaryKey: true, extra: {}, markedForDrop: false },
+            { id: "new:1", name: "id", dataType: newKeyType, isNullable: false, defaultValue: "", comment: "", isPrimaryKey: true, extra: {}, markedForDrop: false },
             { id: "new:2", name: "seq", dataType: "bigint", isNullable: false, defaultValue: "", comment: "", isPrimaryKey: false, extra: {}, markedForDrop: false },
           ]
         : createColumnDrafts(columns, "sqlserver"),
@@ -425,5 +432,94 @@ describe("TableStructureEditor SQL Server identity metadata and reseed", () => {
     expect(seedInput.disabled).toBe(false);
     expect(incrementInput.disabled).toBe(false);
     expect(root.querySelector("[data-sqlserver-identity-editor-trigger]")).toBeNull();
+  });
+
+  it.each(["seed", "increment"])("keeps the original SQL Server BIGINT %s and blocks rounded DDL", async (part) => {
+    const root = await mountSqlServerEditor([], true, "bigint");
+    const box = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-checkbox]")!;
+    box.checked = true;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextTick();
+    const input = root.querySelector<HTMLInputElement>(`[data-sqlserver-identity-${part}]`)!;
+    input.value = "9007199254740993";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    await vi.waitFor(() => expect(root.textContent?.includes("structureEditor.sqlServerIdentityIntegerRange") || mocks.buildCreateTableSql.mock.calls.length > 0).toBe(true));
+    expect(mocks.buildCreateTableSql).not.toHaveBeenCalled();
+    expect(root.textContent).toContain("structureEditor.sqlServerIdentityIntegerRange");
+    expect(input.value).toBe("9007199254740993");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps both invalid inputs separate, then builds the corrected primary key without draft markers", async () => {
+    const root = await mountSqlServerEditor([], true, "bigint");
+    const box = root.querySelector<HTMLInputElement>('[data-column-row-index="0"] [data-sqlserver-identity-checkbox]')!;
+    box.checked = true;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextTick();
+    const seed = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-seed]")!;
+    const increment = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-increment]")!;
+    function type(input: HTMLInputElement, text: string) {
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    type(seed, "-9007199254740993");
+    type(increment, "2.5");
+    await nextTick();
+    expect(seed.value).toBe("-9007199254740993");
+    expect(increment.value).toBe("2.5");
+    type(seed, "100");
+    await nextTick();
+    expect(increment.getAttribute("aria-invalid")).toBe("true");
+    type(increment, "5");
+    await vi.waitFor(() => expect(mocks.buildCreateTableSql).toHaveBeenCalled());
+    const key = mocks.buildCreateTableSql.mock.lastCall![0].columns[0];
+    expect(key).toMatchObject({ name: "id", isPrimaryKey: true, extra: { identity: { seed: 100, increment: 5 } } });
+    expect(key).not.toHaveProperty("invalidIdentity");
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+  });
+
+  it.each(["seed", "increment"])("blocks column DDL from the menu and keyboard while %s is invalid and restores the cleared default", async (part) => {
+    const root = await mountSqlServerEditor([], true, "bigint");
+    const row = root.querySelector<HTMLElement>('[data-column-row-index="0"]')!;
+    row.click();
+    row.querySelector<HTMLInputElement>("[data-sqlserver-identity-checkbox]")!.click();
+    await nextTick();
+    const input = row.querySelector<HTMLInputElement>(`[data-sqlserver-identity-${part}]`)!;
+    async function type(value: string) {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+    }
+    async function copyButton() {
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+      await nextTick();
+      return Array.from(document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.trim() === "grid.copyDdl")!;
+    }
+    const shortcut = () => row.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, key: "c" }));
+    mocks.buildSingleColumnAlterSql.mockImplementation(async ({ column }) => {
+      const { seed = 1, increment = 1 } = column.extra.identity;
+      return { statements: [`ALTER TABLE orders_new ADD id BIGINT IDENTITY(${seed}, ${increment})`], warnings: [] };
+    });
+    await type("37");
+    await type("9007199254740993");
+    expect((await copyButton()).disabled).toBe(true);
+    expect(shortcut()).toBe(true);
+    await nextTick();
+    expect(mocks.buildSingleColumnAlterSql).not.toHaveBeenCalled();
+    expect(mocks.copyToClipboard).not.toHaveBeenCalled();
+
+    await type("");
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    expect(input.value).toBe("1");
+    (await copyButton()).click();
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard.mock.lastCall![0]).toContain("IDENTITY(1, 1)");
+    await type("27");
+    expect(shortcut()).toBe(false);
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(2));
+    expect(mocks.copyToClipboard.mock.lastCall![0]).toContain(part === "seed" ? "IDENTITY(27, 1)" : "IDENTITY(1, 27)");
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
   });
 });

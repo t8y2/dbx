@@ -8515,6 +8515,7 @@ export default {
     sqlServerIdentityExistingReadonlyHint: "SQL Server does not support changing IDENTITY seed or increment on an existing column via ALTER COLUMN.",
     sqlServerIdentityReseedHint: "Reseeds the current identity value via DBCC CHECKIDENT (..., RESEED, <value>). On tables that already had rows inserted, the next value will be current value + increment.",
     sqlServerIdentitySingleColumn: "SQL Server tables can have only one identity column.",
+    sqlServerIdentityIntegerRange: "Enter integers between -9007199254740991 and 9007199254740991 for the seed and increment of identity column {column}. For larger magnitudes, write the DDL in the SQL editor.",
     sqlServerIdentityZeroIncrement: 'SQL Server identity column "{column}" increment cannot be 0.',
     sqlServerIdentityReseedIntegerHint: 'SQL Server identity column "{column}" reseed value must be an integer.',
     sqlServerIdentityExistingUnsupported: 'Changing SQL Server IDENTITY for existing column "{column}" is not supported from this editor.',

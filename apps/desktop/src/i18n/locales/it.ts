@@ -7243,6 +7243,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server non consente di modificare il valore iniziale o l'incremento IDENTITY di una colonna esistente tramite ALTER COLUMN.",
     sqlServerIdentityReseedHint: "Reimposta il valore identity corrente tramite DBCC CHECKIDENT (..., RESEED, <valore>). Nelle tabelle in cui sono già state inserite righe, il valore successivo sarà valore corrente + incremento.",
     sqlServerIdentitySingleColumn: "Le tabelle di SQL Server possono avere una sola colonna identity.",
+    sqlServerIdentityIntegerRange: "Il valore iniziale e l’incremento della colonna IDENTITY {column} devono essere interi tra -9007199254740991 e 9007199254740991. Per valori fuori intervallo, scrivi il DDL nell’editor SQL.",
     sqlServerIdentityZeroIncrement: 'L\'incremento della colonna identity di SQL Server "{column}" non può essere 0.',
     sqlServerIdentityReseedIntegerHint: 'Il valore di reimpostazione della colonna identity di SQL Server "{column}" deve essere un numero intero.',
     sqlServerIdentityExistingUnsupported: 'La modifica di SQL Server IDENTITY sulla colonna esistente "{column}" non è supportata in questo editor.',

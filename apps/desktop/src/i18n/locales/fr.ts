@@ -7697,6 +7697,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server ne permet pas de modifier la valeur initiale ou l'incrément IDENTITY d'une colonne existante via ALTER COLUMN.",
     sqlServerIdentityReseedHint: "Réinitialise la valeur d'identité actuelle via DBCC CHECKIDENT (..., RESEED, <valeur>). Pour les tables ayant déjà reçu des lignes, la valeur suivante sera valeur actuelle + incrément.",
     sqlServerIdentitySingleColumn: "Une table SQL Server ne peut contenir qu'une seule colonne d'identité.",
+    sqlServerIdentityIntegerRange: "Pour la colonne IDENTITY {column}, saisissez des entiers entre -9007199254740991 et 9007199254740991 pour la valeur initiale et l’incrément. Au-delà, écrivez le DDL dans l’éditeur SQL.",
     sqlServerIdentityZeroIncrement: "L'incrément de la colonne d'identité SQL Server « {column} » ne peut pas être 0.",
     sqlServerIdentityReseedIntegerHint: "La valeur de réinitialisation de la colonne d'identité SQL Server « {column} » doit être un entier.",
     sqlServerIdentityExistingUnsupported: "La modification de SQL Server IDENTITY sur la colonne existante « {column} » n'est pas prise en charge dans cet éditeur.",

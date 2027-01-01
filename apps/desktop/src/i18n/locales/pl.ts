@@ -6771,6 +6771,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server nie obsługuje zmiany wartości początkowej ani przyrostu IDENTITY w istniejącej kolumnie za pomocą ALTER COLUMN.",
     sqlServerIdentityReseedHint: "Resetuje bieżącą wartość tożsamości za pomocą DBCC CHECKIDENT (..., RESEED, <wartość>). W tabelach, do których wstawiono już wiersze, kolejna wartość będzie równa bieżąca wartość + przyrost.",
     sqlServerIdentitySingleColumn: "Tabela SQL Server może zawierać tylko jedną kolumnę IDENTITY.",
+    sqlServerIdentityIntegerRange: "Wartość początkowa i przyrost kolumny IDENTITY {column} muszą być liczbami całkowitymi od -9007199254740991 do 9007199254740991. Dla pozostałych wartości wpisz DDL w edytorze SQL.",
     sqlServerIdentityZeroIncrement: "Przyrost kolumny IDENTITY SQL Server „{column}” nie może wynosić 0.",
     sqlServerIdentityReseedIntegerHint: "Wartość resetowania kolumny IDENTITY SQL Server „{column}” musi być liczbą całkowitą.",
     sqlServerIdentityExistingUnsupported: "Zmiana SQL Server IDENTITY dla istniejącej kolumny „{column}” nie jest obsługiwana w tym edytorze.",

@@ -8479,6 +8479,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server不支持通过ALTER COLUMN修改已有列的标识种子或增量。",
     sqlServerIdentityReseedHint: "通过DBCC CHECKIDENT (..., RESEED, <值>)重置当前标识值。对于曾插入过数据的表，下一次插入将使用当前标识值 + 增量。",
     sqlServerIdentitySingleColumn: "SQL Server每张表只能有一个标识列。",
+    sqlServerIdentityIntegerRange: "标识列“{column}”的起始值和增量须为 -9007199254740991 到 9007199254740991 之间的整数。超出此范围请在 SQL 编辑器中编写 DDL。",
     sqlServerIdentityZeroIncrement: "SQL Server标识列“{column}”的增量不能为0。",
     sqlServerIdentityReseedIntegerHint: "SQL Server标识列“{column}”的重置值必须为整数。",
     sqlServerIdentityExistingUnsupported: "暂不支持在此编辑器中修改已有列“{column}”的SQL Server IDENTITY属性。",

@@ -8329,6 +8329,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server ไม่รองรับการเปลี่ยนค่าเริ่มต้น (Seed) หรือค่าเพิ่ม (Increment) ของคอลัมน์ IDENTITY ที่มีอยู่แล้วผ่าน ALTER COLUMN",
     sqlServerIdentityReseedHint: "รีเซ็ตค่า Identity ปัจจุบันด้วย DBCC CHECKIDENT (..., RESEED, <ค่า>) สำหรับตารางที่เคยเพิ่มแถวแล้ว ค่าถัดไปจะเป็น ค่าปัจจุบัน + ค่าเพิ่ม",
     sqlServerIdentitySingleColumn: "ตารางของ SQL Server สามารถมีคอลัมน์ Identity ได้เพียงคอลัมน์เดียว",
+    sqlServerIdentityIntegerRange: "ค่าเริ่มต้นและค่าที่เพิ่มของคอลัมน์ IDENTITY {column} ต้องเป็นจำนวนเต็มระหว่าง -9007199254740991 ถึง 9007199254740991 หากค่าอยู่นอกช่วงนี้ ให้เขียน DDL ในตัวแก้ไข SQL",
     sqlServerIdentityZeroIncrement: 'ค่าเพิ่มของคอลัมน์ Identity "{column}" ใน SQL Server ต้องไม่เป็น 0',
     sqlServerIdentityReseedIntegerHint: 'ค่ารีเซ็ตของคอลัมน์ Identity "{column}" ใน SQL Server ต้องเป็นจำนวนเต็ม',
     sqlServerIdentityExistingUnsupported: 'ยังไม่รองรับการแก้ไข SQL Server IDENTITY สำหรับคอลัมน์ที่มีอยู่แล้ว "{column}" จากตัวแก้ไขนี้',

@@ -171,7 +171,7 @@ import {
   type TablePartitionSqlOptions,
 } from "@/lib/table/tableStructureEditorSql";
 import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCounter, refreshMysqlAutoIncrementCounterDraft, translateMysqlAutoIncrementWarning } from "@/lib/table/mysqlAutoIncrementCounter";
-import { isSqlServerIdentityReseedInputValid, isSqlServerIdentityReseedModified, parseSqlServerIdentityInfo, translateSqlServerIdentityWarning } from "@/lib/table/sqlServerIdentity";
+import { isSqlServerIdentityReseedInputValid, isSqlServerIdentityReseedModified, normalizeSqlServerIdentityReseedValue, parseSqlServerIdentityInfo, translateSqlServerIdentityWarning } from "@/lib/table/sqlServerIdentity";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOptions, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 import { assertMysqlOrderPreview, formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlIndexForSql, mysqlOrderChanged, mysqlOrderContext, mysqlOrderEditable, originalMysqlDirections, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
@@ -4406,6 +4406,14 @@ async function refreshSqlPreview() {
     }
     return;
   }
+  if (databaseType.value === "sqlserver") {
+    const invalid = columns.value.find(hasInvalidSqlServerIdentity);
+    if (invalid) {
+      clearSqlPreviewState();
+      warnings.value = [t("structureEditor.sqlServerIdentityIntegerRange", { column: invalid.name })];
+      return;
+    }
+  }
   const indexWarnings = indexes.value
     .filter((index) => !index.markedForDrop && needsIndexColumnValidation(index))
     .flatMap((index) => {
@@ -6034,12 +6042,25 @@ function sqlServerIdentityCheckboxTitle(column: EditableStructureColumn): string
   return t("structureEditor.identity");
 }
 
-function sqlServerIdentitySeedDisplay(column: EditableStructureColumn): string {
-  return parseSqlServerIdentityInfo(column.original)?.seed ?? column.extra.identity?.seed?.toString() ?? "1";
+// 表结构请求只接受数值，未通过精度校验的原文仅保留在本地草稿中。
+type SqlServerIdentityDraft = EditableStructureColumn & { invalidIdentity?: { seed?: string; increment?: string } };
+
+function sqlServerIdentityInputInvalid(column: SqlServerIdentityDraft, key: "seed" | "increment") {
+  if (column.original || column.markedForDrop || !isSqlServerIdentityChecked(column) || isSqlServerComputedChecked(column)) return false;
+  const value = column.extra.identity?.[key];
+  return column.invalidIdentity?.[key] !== undefined || (value !== undefined && !Number.isSafeInteger(value));
 }
 
-function sqlServerIdentityIncrementDisplay(column: EditableStructureColumn): string {
-  return parseSqlServerIdentityInfo(column.original)?.increment ?? column.extra.identity?.increment?.toString() ?? "1";
+function hasInvalidSqlServerIdentity(column: SqlServerIdentityDraft) {
+  return sqlServerIdentityInputInvalid(column, "seed") || sqlServerIdentityInputInvalid(column, "increment");
+}
+
+function sqlServerIdentitySeedDisplay(column: SqlServerIdentityDraft): string {
+  return parseSqlServerIdentityInfo(column.original)?.seed ?? column.invalidIdentity?.seed ?? column.extra.identity?.seed?.toString() ?? "1";
+}
+
+function sqlServerIdentityIncrementDisplay(column: SqlServerIdentityDraft): string {
+  return parseSqlServerIdentityInfo(column.original)?.increment ?? column.invalidIdentity?.increment ?? column.extra.identity?.increment?.toString() ?? "1";
 }
 
 function sqlServerIdentityOriginalCurrent(column: EditableStructureColumn): string | null {
@@ -6093,7 +6114,8 @@ function resetSqlServerIdentityCurrentValue(column: EditableStructureColumn) {
   }
 }
 
-function clearSqlServerIdentity(column: EditableStructureColumn) {
+function clearSqlServerIdentity(column: SqlServerIdentityDraft) {
+  delete column.invalidIdentity;
   column.extra.autoIncrement = false;
   column.extra.identity = undefined;
 }
@@ -6131,16 +6153,20 @@ function parseOptionalNumberInput(value: string | number): number | undefined {
   return Number.isFinite(numeric) ? numeric : undefined;
 }
 
-function updateSqlServerIdentitySeed(column: EditableStructureColumn, value: string | number) {
+function updateSqlServerIdentityParameter(column: SqlServerIdentityDraft, key: "seed" | "increment", value: string | number) {
   if (!canEditSqlServerIdentity(column)) return;
+  const raw = String(value);
+  const normalized = raw.trim() ? normalizeSqlServerIdentityReseedValue(raw) : "1";
+  if (normalized === null || !Number.isSafeInteger(Number(normalized))) {
+    column.invalidIdentity = { ...column.invalidIdentity, [key]: raw };
+    return;
+  }
+  if (column.invalidIdentity) {
+    delete column.invalidIdentity[key];
+    if (Object.keys(column.invalidIdentity).length === 0) delete column.invalidIdentity;
+  }
   ensureSqlServerIdentity(column);
-  column.extra.identity!.seed = parseOptionalNumberInput(value);
-}
-
-function updateSqlServerIdentityIncrement(column: EditableStructureColumn, value: string | number) {
-  if (!canEditSqlServerIdentity(column)) return;
-  ensureSqlServerIdentity(column);
-  column.extra.identity!.increment = parseOptionalNumberInput(value);
+  column.extra.identity![key] = Number(normalized);
 }
 
 function isDamengIdentityChecked(column: EditableStructureColumn): boolean {
@@ -6626,6 +6652,7 @@ function dropOrRemoveColumns(targets: EditableStructureColumn[]) {
 }
 
 function canCopyColumnDdl(targets: EditableStructureColumn[]): boolean {
+  if (databaseType.value === "sqlserver" && targets.some(hasInvalidSqlServerIdentity)) return false;
   const tableName = isCreateMode.value ? newTableName.value : props.tableName;
   return canAddColumn.value && !!tableName.trim() && targets.length > 0 && targets.every((column) => !column.markedForDrop && !!column.name.trim() && !!column.dataType.trim());
 }
@@ -10954,27 +10981,33 @@ watch(
                                   <span class="min-w-0 truncate">{{ t("structureEditor.autoIncrement") }}</span>
                                 </label>
                                 <template v-if="isSqlServerIdentityChecked(column) && !isSqlServerComputedChecked(column)">
+                                  <span v-if="!column.original" class="ml-2 shrink-0 text-muted-foreground">{{ t("structureEditor.identitySeed") }}</span>
                                   <Input
                                     :model-value="sqlServerIdentitySeedDisplay(column)"
-                                    :type="column.original ? 'text' : 'number'"
-                                    :class="[structureControlClass, 'w-14 shrink-0 font-mono']"
+                                    type="text"
+                                    inputmode="numeric"
+                                    :aria-invalid="sqlServerIdentityInputInvalid(column, 'seed')"
+                                    :class="[structureControlClass, 'shrink-0 font-mono', column.original ? 'w-14' : 'w-40', sqlServerIdentityInputInvalid(column, 'seed') && 'text-destructive']"
                                     :placeholder="t('structureEditor.identitySeed')"
                                     :aria-label="t('structureEditor.identitySeed')"
                                     :title="column.original ? `${t('structureEditor.identitySeed')}: ${sqlServerIdentitySeedDisplay(column)} — ${t('structureEditor.sqlServerIdentityExistingReadonlyHint')}` : t('structureEditor.identitySeed')"
                                     :disabled="!canEditSqlServerIdentity(column)"
                                     data-sqlserver-identity-seed
-                                    @update:model-value="(v) => updateSqlServerIdentitySeed(column, v)"
+                                    @update:model-value="(v) => updateSqlServerIdentityParameter(column, 'seed', v)"
                                   />
+                                  <span v-if="!column.original" class="ml-2 shrink-0 text-muted-foreground">{{ t("structureEditor.identityIncrement") }}</span>
                                   <Input
                                     :model-value="sqlServerIdentityIncrementDisplay(column)"
-                                    :type="column.original ? 'text' : 'number'"
-                                    :class="[structureControlClass, 'w-14 shrink-0 font-mono']"
+                                    type="text"
+                                    inputmode="numeric"
+                                    :aria-invalid="sqlServerIdentityInputInvalid(column, 'increment')"
+                                    :class="[structureControlClass, 'shrink-0 font-mono', column.original ? 'w-14' : 'w-40', sqlServerIdentityInputInvalid(column, 'increment') && 'text-destructive']"
                                     :placeholder="t('structureEditor.identityIncrement')"
                                     :aria-label="t('structureEditor.identityIncrement')"
                                     :title="column.original ? `${t('structureEditor.identityIncrement')}: ${sqlServerIdentityIncrementDisplay(column)} — ${t('structureEditor.sqlServerIdentityExistingReadonlyHint')}` : t('structureEditor.identityIncrement')"
                                     :disabled="!canEditSqlServerIdentity(column)"
                                     data-sqlserver-identity-increment
-                                    @update:model-value="(v) => updateSqlServerIdentityIncrement(column, v)"
+                                    @update:model-value="(v) => updateSqlServerIdentityParameter(column, 'increment', v)"
                                   />
                                   <Popover v-if="column.original">
                                     <PopoverTrigger as-child>

@@ -6751,6 +6751,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server tidak mendukung perubahan nilai awal (seed) atau kenaikan (increment) IDENTITY pada kolom yang sudah ada melalui ALTER COLUMN.",
     sqlServerIdentityReseedHint: "Mengatur ulang nilai identity saat ini melalui DBCC CHECKIDENT (..., RESEED, <nilai>). Untuk tabel yang sudah pernah diisi baris, nilai berikutnya adalah nilai saat ini + kenaikan.",
     sqlServerIdentitySingleColumn: "Tabel SQL Server hanya dapat memiliki satu kolom identity.",
+    sqlServerIdentityIntegerRange: "Nilai awal dan kenaikan kolom IDENTITY {column} harus berupa bilangan bulat antara -9007199254740991 dan 9007199254740991. Untuk nilai di luar rentang ini, tulis DDL di editor SQL.",
     sqlServerIdentityZeroIncrement: 'Kenaikan kolom identity SQL Server "{column}" tidak boleh 0.',
     sqlServerIdentityReseedIntegerHint: 'Nilai reseed untuk kolom identity SQL Server "{column}" harus berupa bilangan bulat.',
     sqlServerIdentityExistingUnsupported: 'Mengubah SQL Server IDENTITY pada kolom yang sudah ada "{column}" tidak didukung dari editor ini.',

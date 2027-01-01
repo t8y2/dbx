@@ -8070,6 +8070,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server не поддерживает изменение начального значения или шага IDENTITY у существующего столбца через ALTER COLUMN.",
     sqlServerIdentityReseedHint: "Переустанавливает текущее значение идентификатора через DBCC CHECKIDENT (..., RESEED, <значение>). Для таблиц, в которые уже вставлялись строки, следующее значение будет равно текущее значение + шаг.",
     sqlServerIdentitySingleColumn: "В таблице SQL Server может быть только один столбец IDENTITY.",
+    sqlServerIdentityIntegerRange: "Начальное значение и шаг столбца IDENTITY {column} должны быть целыми числами от -9007199254740991 до 9007199254740991. Для значений вне диапазона напишите DDL в редакторе SQL.",
     sqlServerIdentityZeroIncrement: 'Шаг столбца IDENTITY SQL Server "{column}" не может быть равен 0.',
     sqlServerIdentityReseedIntegerHint: 'Значение сброса для столбца IDENTITY SQL Server "{column}" должно быть целым числом.',
     sqlServerIdentityExistingUnsupported: 'Изменение SQL Server IDENTITY для существующего столбца "{column}" не поддерживается в этом редакторе.',

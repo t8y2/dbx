@@ -6772,6 +6772,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server 不支援透過 ALTER COLUMN 修改既有欄位的識別種子或增量。",
     sqlServerIdentityReseedHint: "透過 DBCC CHECKIDENT (..., RESEED, <值>) 重設目前識別值。對於曾插入過資料的資料表，下一次插入將使用目前識別值 + 增量。",
     sqlServerIdentitySingleColumn: "SQL Server 每張資料表只能有一個識別欄位。",
+    sqlServerIdentityIntegerRange: "識別欄位「{column}」的起始值和增量須為 -9007199254740991 到 9007199254740991 之間的整數。超出此範圍請在 SQL 編輯器中撰寫 DDL。",
     sqlServerIdentityZeroIncrement: "SQL Server 識別欄位「{column}」的增量不能為 0。",
     sqlServerIdentityReseedIntegerHint: "SQL Server 識別欄位「{column}」的重設值必須為整數。",
     sqlServerIdentityExistingUnsupported: "暫不支援在此編輯器中修改既有欄位「{column}」的 SQL Server IDENTITY 屬性。",

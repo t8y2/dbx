@@ -7520,6 +7520,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server에서는 ALTER COLUMN으로 기존 열의 IDENTITY 시드나 증분 값을 변경할 수 없습니다.",
     sqlServerIdentityReseedHint: "DBCC CHECKIDENT (..., RESEED, <값>)로 현재 ID 값을 재설정합니다. 이미 행이 삽입된 테이블에서는 다음 값이 현재 값 + 증분이 됩니다.",
     sqlServerIdentitySingleColumn: "SQL Server 테이블에는 ID 열을 하나만 둘 수 있습니다.",
+    sqlServerIdentityIntegerRange: "IDENTITY 열 {column}의 시작값과 증가값은 -9007199254740991에서 9007199254740991 사이의 정수여야 합니다. 범위를 벗어나는 값은 SQL 편집기에서 DDL로 작성하세요.",
     sqlServerIdentityZeroIncrement: 'SQL Server ID 열 "{column}"의 증분 값은 0일 수 없습니다.',
     sqlServerIdentityReseedIntegerHint: 'SQL Server ID 열 "{column}"의 재설정 값은 정수여야 합니다.',
     sqlServerIdentityExistingUnsupported: '이 편집기에서는 기존 열 "{column}"의 SQL Server IDENTITY 속성을 변경할 수 없습니다.',

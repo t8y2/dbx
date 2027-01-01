@@ -279,11 +279,14 @@ import {
   createJdbcProductConnectionFieldsByMode,
   isJdbcProductDefaultDriverClass,
   isJdbcProductManagedMavenCoordinate,
-  isJdbcProductManagedMavenPath,
   jdbcProductConnectionDefaults,
+  jdbcProductConfiguredRuntime,
   jdbcProductManagedRuntimePaths,
   jdbcProductMode,
   jdbcProductRuntimeSelectionId,
+  visibleJdbcProductRuntimes,
+  selectJdbcProductRuntimePaths,
+  selectImportedJdbcProductPaths,
   rememberJdbcProductConnectionFields,
   type JdbcProductConnectionFieldsByMode,
 } from "@/lib/database/jdbcProductProfile";
@@ -1369,6 +1372,13 @@ const isPresetColor = (color: string | undefined) => colorOptions.some((c) => c.
 const customColorInput = ref("");
 const customColorOpen = ref(false);
 
+const visibleProductRuntimes = computed(() => {
+  const profile = activeJdbcProductProfile.value;
+  const mode = activeJdbcProductMode.value;
+  return profile && mode ? visibleJdbcProductRuntimes(profile, mode.id, installedPlugins.value) : [];
+});
+const optionalProductRuntimes = computed(() => visibleProductRuntimes.value.filter((runtime) => runtime.id));
+
 const jdbcDriverSelectItems = computed<JdbcDriverSelectItem[]>(() => {
   const localBundles = jdbcLocalBundles.value.map((bundle) => ({
     id: `local:${bundle.id}`,
@@ -1394,20 +1404,12 @@ const jdbcDriverSelectItems = computed<JdbcDriverSelectItem[]>(() => {
       paths: [driver.path],
       jdbcxRuntime: isJdbcxRuntimePath(driver.path),
     }));
-  const productPaths = productProfile && productMode ? jdbcProductManagedRuntimePaths(productProfile, jdbcMavenBundles.value, productMode.id) : [];
   const managedProductRuntime: JdbcDriverSelectItem[] =
-    productProfile && productMode && productPaths.length > 0
-      ? [
-          {
-            id: jdbcProductRuntimeSelectionId(productProfile, productMode.id),
-            label: t(productProfile.runtimeLabelKey, {
-              mode: t(productMode.labelKey),
-            }),
-            paths: productPaths,
-            jdbcxRuntime: false,
-            managedProductRuntime: true,
-          },
-        ]
+    productProfile && productMode
+      ? visibleProductRuntimes.value.flatMap((runtime) => {
+          const paths = jdbcProductManagedRuntimePaths(productProfile, jdbcMavenBundles.value, productMode.id, runtime.id);
+          return paths.length > 0 ? [{ id: jdbcProductRuntimeSelectionId(productProfile, productMode.id, runtime.id), label: t(runtime.labelKey, { mode: t(productMode.labelKey) }), paths, jdbcxRuntime: false, managedProductRuntime: true }] : [];
+        })
       : [];
   return [...managedProductRuntime, ...localBundles, ...bundles, ...manual].sort((left, right) => left.label.localeCompare(right.label));
 });
@@ -4593,7 +4595,16 @@ const shouldShowAgentDriverInstallHint = computed(() => {
   if (form.value.db_type === "sqlite" && sqliteUsesSsh.value) return false;
   return showAgentDriverInstallHint(form.value.db_type, agentDrivers.value, form.value.driver_profile, { ssh: sqliteUsesSsh.value });
 });
-const agentDriverFocus = computed<DriverStoreFocus>(() => ({ target: "driver", driver: agentDriverInstallKey(form.value.db_type, form.value.driver_profile, { ssh: sqliteUsesSsh.value }) }));
+const agentDriverFocus = computed<DriverStoreFocus>(() => {
+  const profile = activeJdbcProductProfile.value;
+  const mode = activeJdbcProductMode.value;
+  if (profile && mode) {
+    const configured = jdbcProductConfiguredRuntime(profile, mode.id, parsedJdbcDriverPaths());
+    if (!visibleProductRuntimes.value.some((runtime) => runtime.id === configured.id)) return { target: "tab", tab: "jdbc" };
+    return { target: "driver", driver: configured.managedDriverId };
+  }
+  return { target: "driver", driver: agentDriverInstallKey(form.value.db_type, form.value.driver_profile, { ssh: sqliteUsesSsh.value }) };
+});
 const h2DriverMissing = computed(() => form.value.db_type === "h2" && isH2FileMode.value && agentDrivers.value.find((d) => d.db_type === "h2")?.installed !== true);
 const canChooseVisibleNacosNamespaces = computed(() => form.value.db_type === "nacos");
 const isNacosV3AdminPlane = computed(() => nacosImplementation.value === "nacos" && nacosVersionMode.value === "v3" && nacosApiPlane.value === "admin");
@@ -8063,12 +8074,10 @@ function onJdbcDriverSelect(id: any) {
   const item = jdbcDriverSelectItemById.value.get(id);
   if (!item) return;
   selectedJdbcDriverPath.value = id;
-  if (item.managedProductRuntime && activeJdbcProductProfile.value) {
-    const existingPaths = jdbcDriverPathsInput.value
-      .split(/\r?\n/)
-      .map((path) => path.trim())
-      .filter((path) => path && !isJdbcProductManagedMavenPath(activeJdbcProductProfile.value!, path));
-    jdbcDriverPathsInput.value = Array.from(new Set([...existingPaths, ...item.paths])).join("\n");
+  const profile = activeJdbcProductProfile.value;
+  const mode = activeJdbcProductMode.value;
+  if (item.managedProductRuntime && profile && mode) {
+    jdbcDriverPathsInput.value = selectJdbcProductRuntimePaths(profile, mode.id, parsedJdbcDriverPaths(), item.paths).join("\n");
   } else if (isJdbcxConnection.value && item.jdbcxRuntime) {
     const installedJdbcxRuntimePaths = new Set(jdbcDriverSelectItems.value.filter((candidate) => candidate.jdbcxRuntime).flatMap((candidate) => candidate.paths));
     const existingPaths = jdbcDriverPathsInput.value
@@ -8076,6 +8085,8 @@ function onJdbcDriverSelect(id: any) {
       .map((path) => path.trim())
       .filter((path) => path && !installedJdbcxRuntimePaths.has(path));
     jdbcDriverPathsInput.value = Array.from(new Set([...existingPaths, ...item.paths])).join("\n");
+  } else if (profile && mode) {
+    jdbcDriverPathsInput.value = selectImportedJdbcProductPaths(profile, mode.id, parsedJdbcDriverPaths(), item.paths).join("\n");
   } else {
     addJdbcDriverPaths(item.paths);
   }
@@ -8544,6 +8555,10 @@ function openExternalUrl(url: string) {
                       <span />
                       <div class="col-span-3 space-y-1 text-xs text-muted-foreground">
                         <p>{{ t(activeJdbcProductMode.hintKey) }}</p>
+                        <p v-for="runtime in optionalProductRuntimes" :key="runtime.id">
+                          {{ t("connection.jdbcOptionalRuntime") }}
+                          <a class="underline cursor-pointer text-primary hover:text-primary/80" @click="emit('openDriverStore', { target: 'driver', driver: runtime.managedDriverId })">{{ t(runtime.labelKey) }}</a>
+                        </p>
                         <p>
                           {{ t(activeJdbcProductProfile.driverManagerHintPrefixKey) }}<a class="underline cursor-pointer text-primary hover:text-primary/80" @click="emit('openDriverStore', agentDriverFocus)">{{ t("toolbar.driverManager") }}</a
                           >{{ t(activeJdbcProductProfile.driverManagerHintSuffixKey) }}

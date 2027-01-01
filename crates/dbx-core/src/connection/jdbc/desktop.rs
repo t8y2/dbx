@@ -37,7 +37,12 @@ pub fn list_maven_bundles(root: &Path) -> Result<Vec<JdbcMavenBundleInfo>, Strin
             size: a.size,
             sha256: &a.sha256,
         });
-        resolve_paths(dir, &bundle.id, &mut bundle.path, jars)
+        resolve_paths(dir, &bundle.id, &mut bundle.path, jars)?;
+        // Validate catalog membership only after resolving a portable store's current paths.
+        if !super::compatibility::bundle_is_complete(&super::jdbc_maven_drivers_dir(root), bundle)? {
+            return Err("incomplete JDBC compatibility runtime".into());
+        }
+        Ok(())
     })?;
     bundles.sort_by(|a, b| a.coordinate.cmp(&b.coordinate));
     Ok(bundles)

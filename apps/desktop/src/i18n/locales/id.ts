@@ -6602,6 +6602,7 @@ export default withEnglishFallback({
         "Afinitas NUMERIC mencoba mengonversi teks numerik yang valid ke INTEGER terlebih dahulu, lalu REAL; ini bukan storage class SQLite yang terpisah. Deklarasi DATE, DATETIME, dan TIME juga memiliki afinitas NUMERIC; simpan secara konsisten sebagai TEXT ISO-8601, REAL Julian-day, atau INTEGER Unix-time.",
     },
     length: "Panjang",
+    lengthPrecision: "Panjang/Presisi",
     lengthUnit: "Satuan panjang",
     unitPlaceholder: "Satuan",
     geometryTypePlaceholder: "Pilih atau ketik tipe geometri",

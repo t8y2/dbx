@@ -5940,6 +5940,7 @@ export default withEnglishFallback({
         "NUMERIC növ meyli düzgün formatlanmış ədədi mətni əvvəlcə INTEGER, sonra REAL növünə çevirməyə çalışır; ayrıca SQLite saxlama sinfi deyil. DATE, DATETIME və TIME elanları da NUMERIC növ meylinə malikdir; ISO-8601 formatını TEXT, Yulian gününü REAL və ya Unix vaxtını INTEGER kimi ardıcıl qaydada saxlayın.",
     },
     length: "Uzunluq",
+    lengthPrecision: "Uzunluq/Dəqiqlik",
     lengthUnit: "Uzunluq vahidi",
     unitPlaceholder: "Vahid",
     geometryTypePlaceholder: "Həndəsi tipi seçin və ya daxil edin",

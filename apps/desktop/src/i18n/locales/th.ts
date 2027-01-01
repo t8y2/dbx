@@ -8183,6 +8183,7 @@ export default withEnglishFallback({
       numeric: "Affinity NUMERIC พยายามแปลง Text ตัวเลขรูปแบบถูกต้องเป็น INTEGER ก่อน แล้วเป็น REAL ไม่ใช่ SQLite Storage Class แยกต่างหาก Declaration DATE, DATETIME และ TIME ก็มี Affinity NUMERIC เก็บ ISO-8601 TEXT, Julian-day REAL หรือ Unix-time INTEGER อย่างสม่ำเสมอ",
     },
     length: "ความยาว",
+    lengthPrecision: "ความยาว/ความแม่นยำ",
     lengthUnit: "หน่วยความยาว",
     unitPlaceholder: "หน่วย",
     geometryTypePlaceholder: "เลือกหรือพิมพ์ Type Geometry",

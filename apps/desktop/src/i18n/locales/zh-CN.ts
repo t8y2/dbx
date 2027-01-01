@@ -8208,6 +8208,7 @@ export default withEnglishFallback({
     columnName: "字段名",
     dataType: "类型",
     length: "长度",
+    lengthPrecision: "长度/精度",
     lengthUnit: "长度单位",
     unitPlaceholder: "单位",
     geometryTypePlaceholder: "选择或输入几何类型",

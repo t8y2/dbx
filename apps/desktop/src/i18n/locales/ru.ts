@@ -7924,6 +7924,7 @@ export default withEnglishFallback({
         "Сродство NUMERIC пытается сначала преобразовать корректный числовой текст в INTEGER, затем в REAL; это не отдельный класс хранения SQLite. Объявления DATE, DATETIME и TIME также имеют сродство NUMERIC; последовательно храните TEXT в формате ISO-8601, REAL в юлианских днях или INTEGER в Unix-времени.",
     },
     length: "Длина",
+    lengthPrecision: "Длина/Точность",
     lengthUnit: "Единица длины",
     unitPlaceholder: "Единица",
     geometryTypePlaceholder: "Выберите или введите геометрический тип",

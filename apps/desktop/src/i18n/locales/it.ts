@@ -5335,7 +5335,7 @@ export default withEnglishFallback({
     maxRetriesSaved: "Tentativi massimi salvati",
     cliMcpRequiredTitle: "DBX MCP Server required",
     cliMcpRequiredDescription: "{provider} uses the DBX MCP Server to access database schema and query tools. Install it before using this provider in the AI assistant.",
-    qoderWindowsMcpScope: "Qui viene verificato solo DBX MCP Server su Windows. Le installazioni in WSL non vengono usate automaticamente. Installa Qoder CLI su Windows e accedi, installa MCP in locale e ripeti la verifica.",
+    qoderWindowsMcpScope: "Lo stato riguarda solo DBX MCP Server su Windows. Le installazioni in WSL non vengono usate automaticamente. Qoder CLI e MCP devono essere installati su Windows. Puoi ricontrollare MCP dopo l’accesso a Qoder CLI.",
     cliPath: "{provider} Path",
     cliPathHint: "Leave empty to use {command} from PATH. Sign in separately with {loginCommand}.",
     cliPathEnvError: "{provider} path should contain only the executable path. Add environment variables below.",

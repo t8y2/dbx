@@ -5273,7 +5273,7 @@ export default withEnglishFallback({
     modelListUnsupported: "このプロバイダーはモデル一覧の取得をサポートしていません。",
     cliMcpRequiredTitle: "DBX MCP Serverが必要です",
     cliMcpRequiredDescription: "{provider} はDBX MCP Serverを使ってデータベースのスキーマやクエリツールにアクセスします。AIアシスタントでこのプロバイダーを使用する前にインストールしてください。",
-    qoderWindowsMcpScope: "ここでは Windows 上の DBX MCP Server のみを確認します。WSL 内のインストールは自動で使用されません。Windows に Qoder CLI をインストールしてログインし、ローカルに MCP をインストールしてから再確認してください。",
+    qoderWindowsMcpScope: "ここに表示されるのは Windows 上の DBX MCP Server の状態のみです。WSL 内のインストールは自動で使用されません。Qoder CLI と MCP はどちらも Windows にインストールする必要があります。Qoder CLI へのログイン後、MCP を再確認できます。",
     cliPath: "{provider} のパス",
     cliPathHint: "空欄の場合はPATH内の {command} を使用します。{loginCommand} で別途サインインしてください。",
     cliPathEnvError: "{provider} のパスには実行ファイルのパスのみを指定してください。環境変数は以下に追加してください。",

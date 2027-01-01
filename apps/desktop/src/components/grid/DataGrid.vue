@@ -153,7 +153,10 @@ import {
   mongoDocumentGridEditorText,
   mongoDocumentGridExternalValue,
   mongoDocumentGridInputValue,
+  mongoDocumentGridJson,
   mongoDocumentGridNumericValue,
+  mongoExtendedJsonValueType,
+  parseMongoDocumentInputValue,
   mongoDocumentRelaxedExtendedJson,
 } from "@/lib/mongo/mongoDocumentValues";
 import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
@@ -581,6 +584,7 @@ const DataGridBulkEditDialog = defineAsyncComponent(() => import("@/components/g
 const DataGridCopyColumnNamesDialog = defineAsyncComponent(() => import("@/components/grid/DataGridCopyColumnNamesDialog.vue"));
 const DataGridResultStatisticsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridResultStatisticsDialog.vue"));
 const DataGridInsertRowsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridInsertRowsDialog.vue"));
+const JsonTree = defineAsyncComponent(() => import("@/components/common/JsonTree.vue"));
 const DataGridJsonDocumentDialog = defineAsyncComponent(() => import("@/components/grid/DataGridJsonDocumentDialog.vue"));
 const ExportProgressDialog = defineAsyncComponent(() => import("@/components/export/ExportProgressDialog.vue"));
 const FORMATTED_JSON_EDIT_WARNING_COUNT_STORAGE_KEY = "dbx-cell-detail-formatted-json-edit-warning-count";
@@ -6155,7 +6159,35 @@ function escapeReadonlyCellTextSelection() {
   closeReadonlyCellTextSelection(true);
 }
 
+const mongoCellDocument = shallowRef<{ rowId: number; columnIndex: number; raw: CellValue; value: object }>();
+
+function openMongoCellDocument(item: RowItem, columnIndex: number): boolean {
+  if (!usesMongoDocumentGridValues.value) return false;
+  const raw = item.data[columnIndex];
+  const json = mongoDocumentGridJson(raw);
+  if (json === undefined) return false;
+  if (resolvedColumnFormatters.value[columnIndex]?.kind === "mask") return true;
+
+  // 仅解析网格标记的容器，保留同形文本与 Extended JSON 标量原有的双击行为。
+  const value = parseMongoDocumentInputValue(json);
+  if (!value || typeof value !== "object" || mongoExtendedJsonValueType(value)) return false;
+  mongoCellDocument.value = { rowId: item.id, columnIndex, raw, value };
+  return true;
+}
+
+function closeMongoCellDocument() {
+  mongoCellDocument.value = undefined;
+}
+
+function editMongoCellDocument() {
+  const cell = mongoCellDocument.value;
+  if (!cell || !canEditCellItem(getRowItem(cell.rowId), cell.columnIndex)) return;
+  closeMongoCellDocument();
+  void startCellEdit(cell.rowId, cell.columnIndex, true);
+}
+
 async function onDomCellDblClick(item: RowItem, actualColIdx: number, event: MouseEvent) {
+  if (openMongoCellDocument(item, actualColIdx)) return;
   if (booleanCellsUseCheckbox.value && isBooleanGridCell(item, actualColIdx) && canEditCellItem(item, actualColIdx)) return;
   if (!canEditCellItem(item, actualColIdx)) {
     const displayText = formatCellCached(item.data[actualColIdx], actualColIdx);
@@ -10652,6 +10684,7 @@ async function onCanvasDblClick(event: MouseEvent) {
   const item = displayItemAt(hit.rowIndex);
   const actualColIdx = visibleColumnIndexes.value[hit.visibleColIdx];
   if (!item || actualColIdx === undefined) return;
+  if (openMongoCellDocument(item, actualColIdx)) return;
   if (!canEditCellItem(item, actualColIdx)) {
     await startReadonlyCellTextSelection(item.id, actualColIdx, formatCellCached(item.data[actualColIdx], actualColIdx), canvasCellContentOverflows(item, actualColIdx, hit.visibleColIdx));
     return;
@@ -12082,6 +12115,7 @@ async function onTransposeCellDblClick(rowIndex: number, actualColIdx: number, d
   const target = event.currentTarget;
   const item = displayItemAt(rowIndex);
   if (!item) return;
+  if (openMongoCellDocument(item, actualColIdx)) return;
   if (!canEditCellItem(item, actualColIdx)) {
     await startReadonlyCellTextSelection(item.id, actualColIdx, displayText, cellEditContentNeedsExpandedEditor({ displayText, editText: cellEditorTextForValue(item.data[actualColIdx], actualColIdx), target }));
     return;
@@ -16749,6 +16783,13 @@ watch(
   },
 );
 
+const mongoCellDocumentInvalid = computed(() => {
+  const cell = mongoCellDocument.value;
+  return !!cell && (resolvedColumnFormatters.value[cell.columnIndex]?.kind === "mask" || getRowItem(cell.rowId)?.data[cell.columnIndex] !== cell.raw);
+});
+watch([() => props.result, () => props.viewGeneration, () => props.connectionId, () => props.database, currentForeignKeyTableIdentity, () => queryStore.activeTabId, mongoCellDocumentInvalid], closeMongoCellDocument);
+onDeactivated(closeMongoCellDocument);
+
 const cellLookup = shallowRef<{ columnIndex: number; dialog: { connectionId: string; database: string; columnName: string; value: CellValue } }>();
 const cellLookupMasked = computed(() => !!cellLookup.value && resolvedColumnFormatters.value[cellLookup.value.columnIndex]?.kind === "mask");
 watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId, cellLookupMasked], () => {
@@ -20670,6 +20711,20 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       :column-kinds="allColumnTypeVisualKinds"
     />
     <DataGridInsertRowsDialog v-if="insertRowsDialogMounted" v-model:open="insertRowsDialogOpen" :can-place-at-selection="canPlaceInsertAtSelection" :initial-position="insertPosition" :max-rows="availableInsertRows" @insert="insertRows" />
+    <Dialog v-if="mongoCellDocument" open @update:open="closeMongoCellDocument">
+      <DialogContent data-grid-mongo-cell class="flex h-[70vh] flex-col sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle class="truncate pr-8">{{ t("grid.mongoJsonPreview") }} · {{ props.result.columns[mongoCellDocument.columnIndex] }}</DialogTitle>
+        </DialogHeader>
+        <div class="min-h-0 flex-1 overflow-hidden rounded-md border bg-muted/20">
+          <JsonTree :value="mongoCellDocument.value" :initial-expanded-depth="2" class="p-3 font-mono text-xs" virtualized />
+        </div>
+        <DialogFooter>
+          <Button v-if="canEditCellItem(getRowItem(mongoCellDocument.rowId), mongoCellDocument.columnIndex)" variant="outline" @click="editMongoCellDocument">{{ t("common.edit") }}</Button>
+          <Button @click="closeMongoCellDocument">{{ t("common.close") }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <DataGridJsonDocumentDialog v-if="jsonDocumentDialogMounted && jsonDocumentDialog" v-model:open="jsonDocumentDialogOpen" :mode="jsonDocumentDialog.mode" :initial-text="jsonDocumentDialog.initialText" :breadcrumb="jsonDocumentDialog.breadcrumb" :submit="submitJsonDocumentDialog" />
     <Dialog :open="rowPreparationProgress !== null" @update:open="onRowPreparationOpenChange">
       <DialogContent data-grid-row-preparation class="sm:max-w-[420px]" :show-close-button="false" @interact-outside.prevent>

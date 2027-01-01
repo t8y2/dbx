@@ -5952,6 +5952,7 @@ export default withEnglishFallback({
     removeEnumValue: "Sadalanan dəyəri çıxar",
     enumValuePlaceholder: "Dəyər (boş ola bilər)",
     nullable: "NULL ola bilər",
+    notNull: "NULL deyil",
     primaryKey: "Əsas açar",
     defaultValue: "Standart",
     defaultValuePresets: "Əvvəlcədən təyin edilmiş standart dəyərlər",

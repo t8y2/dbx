@@ -114,6 +114,7 @@ function labels(): DictionaryTabularLabels {
     scale: t("dataDictionary.scale"),
     primaryKey: t("dataDictionary.primaryKey"),
     nullable: t("dataDictionary.nullable"),
+    notNull: t("structureEditor.notNull"),
     unique: t("dataDictionary.unique"),
     defaultValue: t("dataDictionary.defaultValue"),
     extra: t("dataDictionary.extra"),

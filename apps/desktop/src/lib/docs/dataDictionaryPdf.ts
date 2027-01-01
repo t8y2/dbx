@@ -223,7 +223,7 @@ function orangeHeading(commands: string[], x: number, y: number, width: number, 
     commands.push(`${ORANGE} RG 1.4 w ${num(x + textW + 8)} ${num(lineY)} m ${num(x + width - 6)} ${num(lineY)} l S`);
     commands.push(`${ORANGE} rg ${num(x + width - 3.5)} ${num(lineY)} 3.2 0 360 arc f`);
   }
-  return y - size - 8;
+  return y - size - (rule ? 8 : 3);
 }
 
 function flowLines(lines: string[], page: { width: number; height: number }, margin: number, body: number, heading = ""): Page[] {
@@ -271,40 +271,45 @@ function flowObjects(tables: DictionaryTable[], labels: DataDictionaryLabels, la
   };
   cursor.y = top();
   if (tables.length === 0) return { pages: [{ commands: [] }], placed };
+  const width = page.width - margin * 2;
+  const fieldWidths = tableWidths(width, [0.55, 1.6, 1.3, 0.9, 1.8]);
   for (const table of tables) {
     const title = `${kindLabel(table, labels)}: ${table.name}`;
-    ensure(layout.headingSize + 20);
+    // 表标题、字段小标题与首行一同预留空间，避免标题孤悬在页尾。
+    const rows = columnRows(table, labels);
+    const noteLines = table.note ? wrap(table.note, layout.bodySize, width) : [];
+    const noteHeight = noteLines.length ? noteLines.length * (layout.bodySize + 4) + 8 : 0;
+    const firstRowsHeight = rows.slice(0, 2).reduce((height, row) => height + measureRow(row, layout.bodySize, fieldWidths).height, 0);
+    ensure(layout.headingSize + 3 + noteHeight + layout.bodySize + 8 + firstRowsHeight);
     if (!cursor.bookmark) cursor.bookmark = qualifiedObjectName(table);
     placed.push({ table, page: pages.length });
     cursor.y = orangeHeading(cursor.commands, margin, cursor.y, page.width - margin * 2, title, layout.headingSize, false);
-    cursor.y -= 6;
-    if (table.note) {
-      for (const line of wrap(table.note, layout.bodySize, page.width - margin * 2)) {
+    if (noteLines.length) {
+      for (const line of noteLines) {
         cursor.commands.push(textOp(margin, cursor.y, layout.bodySize, line, MUTED));
         cursor.y -= layout.bodySize + 4;
       }
       cursor.y -= 8;
     }
-    cursor.commands.push(textOp(margin, cursor.y, layout.bodySize, labels.column, INK));
-    cursor.y -= layout.bodySize + 6;
-    cursor.y = drawTable(cursor, columnRows(table, labels), margin, page.width - margin * 2, layout.bodySize, bottom, nextPage, ensure, [0.55, 1.6, 1.3, 0.9, 1.8]);
+    cursor.y = quietLabel(cursor, labels.indexColumns, margin, layout.bodySize, ensure, 0);
+    cursor.y = drawTable(cursor, rows, margin, width, layout.bodySize, bottom, nextPage, ensure, fieldWidths);
     if (layout.includeIndexesAndForeignKeys && table.indexes.length > 0) {
       cursor.y = quietLabel(cursor, labels.indexesHeading, margin, layout.bodySize, ensure);
-      cursor.y = drawTable(cursor, indexRows(table, labels), margin, page.width - margin * 2, layout.bodySize, bottom, nextPage, ensure, [1.8, 1.3, 0.7, 0.7, 0.9, 1.6]);
+      cursor.y = drawTable(cursor, indexRows(table, labels), margin, width, layout.bodySize, bottom, nextPage, ensure, tableWidths(width, [1.8, 1.3, 0.7, 0.7, 0.9, 1.6]));
     }
     if (layout.includeIndexesAndForeignKeys && table.foreignKeys.length > 0) {
       cursor.y = quietLabel(cursor, labels.foreignKeysHeading, margin, layout.bodySize, ensure);
-      cursor.y = drawTable(cursor, foreignKeyRows(table, labels), margin, page.width - margin * 2, layout.bodySize, bottom, nextPage, ensure, [1.7, 1.2, 1.1, 1.2, 1, 0.9, 1]);
+      cursor.y = drawTable(cursor, foreignKeyRows(table, labels), margin, width, layout.bodySize, bottom, nextPage, ensure, tableWidths(width, [1.7, 1.2, 1.1, 1.2, 1, 0.9, 1]));
     }
-    cursor.y -= 16;
+    cursor.y -= layout.headingSize + layout.bodySize + 4;
   }
   flush();
   return { pages, placed };
 }
 
-function quietLabel(cursor: { commands: string[]; y: number }, title: string, x: number, size: number, ensure: (height: number) => void): number {
-  ensure(size + 28);
-  const y = cursor.y - 20;
+function quietLabel(cursor: { commands: string[]; y: number }, title: string, x: number, size: number, ensure: (height: number) => void, gap = 20): number {
+  ensure(gap + size * 2 + 19);
+  const y = cursor.y - gap;
   cursor.commands.push(fill(x, y - 1, 18, 2, ORANGE));
   cursor.commands.push(textOp(x + 24, y - size * 0.2, size, title, ORANGE));
   return y - size - 8;
@@ -318,8 +323,8 @@ function kindLabel(table: DictionaryTable, labels: DataDictionaryLabels): string
 
 function columnRows(table: DictionaryTable, labels: DataDictionaryLabels): string[][] {
   return [
-    ["#", labels.column, labels.type, labels.nullable, labels.comment],
-    ...table.columns.map((column, index) => [String(index + 1), column.name, typeLabel(column), column.is_nullable ? CHECK : "", [column.extra, columnComment(table, column)].filter((part) => part && part.trim() !== "").join(" ")]),
+    ["#", labels.column, labels.type, labels.notNull, labels.comment],
+    ...table.columns.map((column, index) => [String(index + 1), column.name, typeLabel(column), column.is_nullable ? "" : CHECK, [column.extra, columnComment(table, column)].filter((part) => part && part.trim() !== "").join(" ")]),
   ];
 }
 
@@ -352,18 +357,20 @@ export function rowTextFirstBaseline(boxBottom: number, rowHeight: number, lineC
   return boxBottom + (rowHeight - block) / 2 + size * 0.22 + (lineCount - 1) * linePitch;
 }
 
-function drawTable(cursor: { commands: string[]; y: number }, rows: string[][], x: number, width: number, size: number, bottom: number, nextPage: () => void, ensure: (height: number) => void, weights?: number[]): number {
+function tableWidths(width: number, weights: number[]): number[] {
+  const weightSum = weights.reduce((sum, weight) => sum + weight, 0);
+  return weights.map((weight) => (width * weight) / weightSum);
+}
+
+function measureRow(row: string[], size: number, widths: number[]) {
+  const wrapped = row.map((cell, index) => wrap(cell, size, Math.max(8, widths[index]! - 8)));
+  return { wrapped, height: Math.max(1, ...wrapped.map((item) => item.length)) * (size + 3) + 8 };
+}
+
+function drawTable(cursor: { commands: string[]; y: number }, rows: string[][], x: number, width: number, size: number, bottom: number, nextPage: () => void, ensure: (height: number) => void, widths: number[]): number {
   if (rows.length === 0 || !rows[0]) return cursor.y;
-  const header = rows[0];
-  const used = weights && weights.length === header.length ? weights : header.map((_, index) => (index === header.length - 1 ? 2.2 : 1));
-  const weightSum = used.reduce((sum, weight) => sum + weight, 0);
-  const widths = used.map((weight) => (width * weight) / weightSum);
-  const rowHeight = (row: string[]) => {
-    const wrapped = row.map((cell, index) => wrap(cell, size, Math.max(8, widths[index]! - 8)));
-    return { wrapped, height: Math.max(1, ...wrapped.map((item) => item.length)) * (size + 3) + 8 };
-  };
-  const paint = (row: string[], headerRow: boolean, zebra: boolean) => {
-    const painted = rowHeight(row);
+  const header = measureRow(rows[0], size, widths);
+  const paint = (painted: ReturnType<typeof measureRow>, headerRow: boolean, zebra: boolean) => {
     ensure(painted.height);
     const top = cursor.y;
     const boxY = top - painted.height;
@@ -395,11 +402,12 @@ function drawTable(cursor: { commands: string[]; y: number }, rows: string[][], 
   };
   paint(header, true, false);
   rows.slice(1).forEach((row, index) => {
-    if (cursor.y - rowHeight(row).height < bottom) {
+    const measured = measureRow(row, size, widths);
+    if (cursor.y - measured.height < bottom) {
       nextPage();
       paint(header, true, false);
     }
-    paint(row, false, index % 2 === 1);
+    paint(measured, false, index % 2 === 1);
   });
   return cursor.y;
 }

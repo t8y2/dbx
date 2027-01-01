@@ -26,6 +26,7 @@ export interface DataDictionaryLabels {
   scale: string;
   primaryKey: string;
   nullable: string;
+  notNull: string;
   unique: string;
   defaultValue: string;
   extra: string;

@@ -98,6 +98,11 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
     }
 
     Lease borrow(String identity, JdbcSessionRole role, String connectionTestQuery, ConnectionFactory connectionFactory) throws Exception {
+        return borrow(identity, role, connectionTestQuery, 0L, connectionFactory);
+    }
+
+    Lease borrow(String identity, JdbcSessionRole role, String connectionTestQuery, long loginTimeoutMillis,
+                 ConnectionFactory connectionFactory) throws Exception {
         String key = digest(identity);
         while (true) {
             if (closed.get()) {
@@ -109,7 +114,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             }
             PoolEntry entry;
             try {
-                entry = pools.computeIfAbsent(key, ignored -> createPoolEntry(key, connectionTestQuery, connectionFactory));
+                entry = pools.computeIfAbsent(key, ignored -> createPoolEntry(key, connectionTestQuery, loginTimeoutMillis, connectionFactory));
             } catch (PoolCreationException error) {
                 throw error.unwrap();
             }
@@ -200,7 +205,8 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
         return entry == null ? -1L : entry.keepaliveTimeMillis();
     }
 
-    private PoolEntry createPoolEntry(String key, String connectionTestQuery, ConnectionFactory connectionFactory) {
+    private PoolEntry createPoolEntry(String key, String connectionTestQuery, long loginTimeoutMillis,
+                                      ConnectionFactory connectionFactory) {
         try {
             ConnectionFactoryDataSource factoryDataSource = new ConnectionFactoryDataSource(
                 connectionFactory,
@@ -214,7 +220,10 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             config.setDataSource(factoryDataSource);
             config.setMaximumPoolSize(settings.maximumPoolSize);
             config.setMinimumIdle(settings.minimumIdle);
-            config.setConnectionTimeout(settings.connectionTimeoutMillis);
+            // 套接字登录超时后，Hikari 不能继续按更长的池等待时限反复打开物理连接。
+            config.setConnectionTimeout(loginTimeoutMillis > 0
+                ? Math.min(loginTimeoutMillis, settings.connectionTimeoutMillis)
+                : settings.connectionTimeoutMillis);
             config.setValidationTimeout(settings.validationTimeoutMillis);
             if (connectionTestQuery != null && !connectionTestQuery.isBlank()) {
                 config.setConnectionTestQuery(connectionTestQuery);

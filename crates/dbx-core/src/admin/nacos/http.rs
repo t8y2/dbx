@@ -1609,6 +1609,39 @@ impl NacosOpenApiAdmin {
         Ok(deduplicate_management_instances(instances, namespace, query.group_name.as_deref(), &query.service_name))
     }
 
+    /// The v1 API replaces an instance: a weight alone would bring an offline instance online,
+    /// and anything else would reset the weight to 1.
+    async fn complete_v1_instance_update(
+        &self,
+        req: NacosInstanceUpdateRequest,
+    ) -> Result<NacosInstanceUpdateRequest, String> {
+        // r-nacos keeps the fields that an update leaves out.
+        if self.is_rnacos_compatible() {
+            return Ok(req);
+        }
+        let target = &req.target;
+        let cluster = |name: &Option<String>| name.clone().filter(|name| !name.is_empty()).unwrap_or("DEFAULT".into());
+        let query = NacosInstanceQuery {
+            namespace: target.namespace.clone(),
+            service_name: target.service_name.clone(),
+            group_name: target.group_name.clone(),
+            clusters: target.cluster_name.clone(),
+        };
+        let instances = self
+            .list_instances(query)
+            .await
+            .map_err(|error| format!("Failed to read the Nacos instance before its update: {error}"))?;
+        let instance = instances.into_iter().find(|instance| {
+            instance.ip == target.ip
+                && instance.port == target.port
+                && cluster(&instance.cluster_name) == cluster(&target.cluster_name)
+        });
+        match instance {
+            Some(instance) => Ok(complete_instance_update(req, instance)),
+            None => Err(format!("Nacos instance {}:{} was not found", target.ip, target.port)),
+        }
+    }
+
     async fn list_v3_admin_instances(
         &self,
         query: &NacosInstanceQuery,
@@ -3556,6 +3589,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
         if !self.api_path_allowed("/v1/ns/instance") {
             return Err("Failed to update Nacos instance: no compatible management endpoint is available".to_string());
         }
+        let req = self.complete_v1_instance_update(req).await?;
         let namespace = self.namespace(req.target.namespace.as_deref());
         let form = instance_update_form(namespace, req);
         let response = self.request(reqwest::Method::PUT, "/v1/ns/instance", Vec::new(), Some(form), None).await?;
@@ -4748,6 +4782,18 @@ fn parse_service_detail(value: Value) -> NacosServiceDetail {
         selector: data.get("selector").cloned().filter(|value| !value.is_null()),
         ephemeral: data.get("ephemeral").and_then(Value::as_bool),
     }
+}
+
+/// Fills what an update leaves out from the instance as it is.
+fn complete_instance_update(
+    mut req: NacosInstanceUpdateRequest,
+    instance: NacosInstanceInfo,
+) -> NacosInstanceUpdateRequest {
+    req.target.ephemeral = req.target.ephemeral.or(instance.ephemeral);
+    req.patch.enabled = req.patch.enabled.or(instance.enabled);
+    req.patch.weight = req.patch.weight.or(instance.weight);
+    req.patch.metadata = req.patch.metadata.or(Some(instance.metadata).filter(Value::is_object));
+    req
 }
 
 fn instance_ref_form(namespace: String, target: NacosInstanceRef) -> Vec<(String, String)> {
@@ -6167,15 +6213,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v2_instance_update_uses_v1_naming_api() {
+    async fn v2_instance_update_sends_the_whole_instance() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
+            let instances = r#"{"count":1,"list":[{"ip":"127.0.0.1","port":19001,"clusterName":"blue","weight":1.5,"enabled":false,"healthy":true,"ephemeral":false,"metadata":{"zone":"a"}},{"ip":"127.0.0.2","port":19001,"clusterName":"blue","weight":9.0,"enabled":true}]}"#;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request.starts_with("GET /nacos/v1/ns/catalog/instances?"), "{request}");
+            write_json_response(&mut socket, instances).await;
             let (mut socket, _) = listener.accept().await.unwrap();
             let request = read_http_request(&mut socket).await;
             assert!(request.starts_with("PUT /nacos/v1/ns/instance HTTP/1.1"));
-            assert!(request.contains("weight=2.5"));
-            assert!(request.contains("ephemeral=false"));
+            for field in ["weight=2.5", "enabled=false", "metadata=%7B%22zone%22%3A%22a%22%7D", "ephemeral=false"] {
+                assert!(request.contains(field), "{field}: {request}");
+            }
+            // The server checks the health itself.
+            assert!(!request.contains("healthy="), "{request}");
             write_json_response(&mut socket, r#"{"code":200,"message":"ok"}"#).await;
         });
         let mut config = test_admin_config(format!("http://{address}"));
@@ -6198,6 +6252,44 @@ mod tests {
             })
             .await
             .unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn v2_update_of_a_missing_instance_writes_nothing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_http_request(&mut socket).await;
+            write_json_response(&mut socket, r#"{"count":0,"list":[]}"#).await;
+        });
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.context_path = "/nacos".to_string();
+        config.version_mode = Some(NacosVersionMode::V2);
+        let error = NacosOpenApiAdmin::new(config)
+            .unwrap()
+            .update_instance(NacosInstanceUpdateRequest {
+                target: NacosInstanceRef {
+                    namespace: None,
+                    service_name: "gone".to_string(),
+                    ip: "127.0.0.1".to_string(),
+                    port: 1,
+                    group_name: None,
+                    cluster_name: None,
+                    ephemeral: Some(false),
+                },
+                // Also when the request itself holds every field.
+                patch: NacosInstancePatch {
+                    enabled: Some(true),
+                    weight: Some(1.0),
+                    metadata: Some(serde_json::json!({})),
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap_err();
+        assert!(error.contains("127.0.0.1:1 was not found"), "{error}");
         server.await.unwrap();
     }
 

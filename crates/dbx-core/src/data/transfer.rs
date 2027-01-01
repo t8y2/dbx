@@ -30,6 +30,7 @@ mod iris_tests;
 
 mod db2;
 mod ddl_plan;
+mod mongo_fields;
 mod mysql_batch;
 mod mysql_binary;
 mod mysql_dameng;
@@ -4607,7 +4608,27 @@ fn postgres_column_type_sql(
     source_db: &DatabaseType,
     target_db: &DatabaseType,
 ) -> String {
-    if let Some(mapped_type) = clickhouse_temporal_column_type(column, source_db, target_db) {
+    let mapped_type = mapped_column_type_sql(column, source_schema, target_schema, source_db, target_db);
+    // A ClickHouse column takes no NULL unless its type says so: it would store 0, an empty text
+    // or the year 1970 instead. Types from ClickHouse already encode their nullability.
+    let needs_nullable = *target_db == DatabaseType::ClickHouse && source_db != target_db;
+    if needs_nullable && column.is_nullable {
+        format!("Nullable({mapped_type})")
+    } else {
+        mapped_type
+    }
+}
+
+fn mapped_column_type_sql(
+    column: &db::ColumnInfo,
+    source_schema: &str,
+    target_schema: &str,
+    source_db: &DatabaseType,
+    target_db: &DatabaseType,
+) -> String {
+    let clickhouse_type = clickhouse_temporal_column_type(column, source_db, target_db)
+        .or_else(|| clickhouse_numeric_column_type(column, source_db, target_db));
+    if let Some(mapped_type) = clickhouse_type {
         return mapped_type;
     }
     if is_postgres_compat_transfer(source_db, target_db) {
@@ -4662,7 +4683,83 @@ fn clickhouse_temporal_column_type(
     let scale = clickhouse_datetime64_scale(column);
     // ClickHouse DateTime stores whole seconds, and older versions reject
     // fractional timestamp strings such as Dameng's TIMESTAMP(6) output.
-    Some(format!("DateTime64({scale})"))
+    // A point in time reads the same everywhere only if the column names its zone.
+    let zone = if is_time_with_zone_type(source_type) { ", 'UTC'" } else { "" };
+    Some(format!("DateTime64({scale}{zone})"))
+}
+
+/// The number types that hold every value of the source column. In ClickHouse `NUMERIC` has no
+/// decimals, and a value outside the range of an integer type becomes another number.
+fn clickhouse_numeric_column_type(
+    column: &db::ColumnInfo,
+    source_db: &DatabaseType,
+    target_db: &DatabaseType,
+) -> Option<String> {
+    let source_type = column.data_type.trim().to_ascii_lowercase();
+    if *target_db != DatabaseType::ClickHouse || source_db == target_db || is_postgres_array_type(&source_type) {
+        return None;
+    }
+    let base = source_type.split(['(', ' ']).next().unwrap_or_default();
+    let integer = match base {
+        // SQLite's precision and scale are part of its affinity declaration, not constraints.
+        "decimal" | "numeric" | "number" if is_sqlite_transfer_dialect(source_db) => {
+            return Some(target_text_type(target_db).into());
+        }
+        "decimal" | "numeric" | "number" => return Some(clickhouse_decimal_type(column, &source_type)),
+        "real" | "float" if is_sqlite_transfer_dialect(source_db) => return Some("Float64".into()),
+        "tinyint" => "UInt8",
+        "smallint" => "UInt16",
+        "mediumint" | "int" | "integer" => "UInt32",
+        "bigint" => "UInt64",
+        _ => return None,
+    };
+    // SQLite's declared type only selects affinity and does not imply an unsigned range.
+    (is_mysql_family_target(source_db) && source_type.split_ascii_whitespace().any(|part| part == "unsigned"))
+        .then(|| integer.to_string())
+}
+
+fn apply_sqlite_clickhouse_numeric_write_types(
+    source_db: &DatabaseType,
+    source_columns: &[db::ColumnInfo],
+    write_names: &[String],
+    write_types: &mut [Option<String>],
+    existing_target_columns: Option<&[db::ColumnInfo]>,
+) {
+    let text_type = target_text_type(&DatabaseType::ClickHouse);
+    for ((column, name), write_type) in source_columns.iter().zip(write_names).zip(write_types) {
+        let mapped_type = clickhouse_numeric_column_type(column, source_db, &DatabaseType::ClickHouse);
+        if mapped_type.as_deref() == Some(text_type)
+            && existing_target_columns.is_none_or(|columns| {
+                transfer_target_column(columns, name)
+                    .is_some_and(|target| matches!(target.data_type.as_str(), "String" | "Nullable(String)"))
+            })
+        {
+            *write_type = mapped_type;
+        }
+    }
+}
+
+fn clickhouse_decimal_type(column: &db::ColumnInfo, source_type: &str) -> String {
+    const MAX_DIGITS: i32 = 76;
+    let parameters = source_type.split_once('(').and_then(|(_, rest)| rest.split_once(')')).map(|(text, _)| text);
+    let mut parameters = parameters.into_iter().flat_map(|text| text.split(',')).map(|text| text.trim().parse().ok());
+    let bounds = match parameters.next().flatten() {
+        Some(precision) => Some((precision, parameters.next().flatten().unwrap_or(0))),
+        None => column.numeric_precision.zip(column.numeric_scale),
+    };
+    match bounds.filter(|(precision, _)| *precision > 0) {
+        // A negative scale adds zeros before the point; a scale beyond the precision only after it.
+        Some((precision, scale)) => {
+            let (digits, scale) = (precision.saturating_sub(scale.min(0)).max(scale), scale.max(0));
+            if digits <= MAX_DIGITS {
+                format!("Decimal({digits}, {scale})")
+            } else {
+                target_text_type(&DatabaseType::ClickHouse).to_string()
+            }
+        }
+        // A fixed scale can silently truncate an unconstrained source value.
+        None => target_text_type(&DatabaseType::ClickHouse).to_string(),
+    }
 }
 
 fn clickhouse_datetime64_scale(column: &db::ColumnInfo) -> u8 {
@@ -6151,6 +6248,12 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
                 }
             }
         },
+        serde_json::Value::Number(n)
+            if *db_type == DatabaseType::ClickHouse
+                && column_type.is_some_and(|kind| kind.eq_ignore_ascii_case(target_text_type(db_type))) =>
+        {
+            format!("'{n}'")
+        }
         serde_json::Value::Number(n) => {
             if *db_type == DatabaseType::Db2 {
                 return db2::numeric_literal(&n.to_string(), column_type);
@@ -6286,6 +6389,13 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             escape_value_typed(&serde_json::Value::String(s), db_type, None)
         }
     }
+}
+
+/// `timestamptz(3)` or `timestamp(3) with time zone`.
+fn is_time_with_zone_type(column_type: &str) -> bool {
+    let column_type = column_type.trim().to_ascii_lowercase();
+    !is_postgres_array_type(&column_type)
+        && (column_type.starts_with("timestamptz") || column_type.contains("with time zone"))
 }
 
 fn is_json_type(column_type: &str) -> bool {
@@ -6989,7 +7099,9 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
     // `CHAR(1)` — every transferred value was blank-padded to the declared width and
     // anything longer than a single character was rejected outright. A real `char`
     // column still reports `character`, so it keeps taking the CHAR arm.
-    if is_postgres_transfer_dialect(source_db) && *target_db == DatabaseType::Mysql {
+    if (is_postgres_transfer_dialect(source_db) || is_mongodb_transfer_type(source_db))
+        && *target_db == DatabaseType::Mysql
+    {
         // MySQL keeps no decimals of a number and no fraction of a second unless the type says so.
         let digits = t.split(['(', ')']).nth(1).and_then(|digits| digits.trim().parse::<u8>().ok()).unwrap_or(6);
         match base.split(' ').next().unwrap_or(base) {
@@ -7191,6 +7303,10 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
             _ => "DATETIME".into(),
         },
         "timestamp" | "timestamptz" | "timestamp with time zone" | "timestamp without time zone" => match target_db {
+            // A MongoDB date is a moment, not a local time.
+            target_db if is_mongodb_transfer_type(source_db) && is_postgres_transfer_dialect(target_db) => {
+                "TIMESTAMPTZ".into()
+            }
             DatabaseType::Mysql => "DATETIME".into(),
             DatabaseType::SqlServer => "DATETIME2".into(),
             DatabaseType::ClickHouse => "DateTime64(6)".into(),
@@ -7603,6 +7719,9 @@ fn generate_create_table_ddl_with_source_profile(
             ddl.push_str(" ENGINE = MergeTree() ORDER BY tuple()");
         } else {
             ddl.push_str(&format!(" ENGINE = MergeTree() ORDER BY ({})", pks.join(", ")));
+            if columns.iter().any(|column| column.is_primary_key && column.is_nullable) {
+                ddl.push_str(" SETTINGS allow_nullable_key = 1");
+            }
         }
     }
 
@@ -9598,8 +9717,25 @@ fn generate_insert_typed_sql_batches_for_transfer(
         return Ok(rows.iter().map(|_| (format!("INSERT INTO {target} DEFAULT VALUES"), 1)).collect());
     }
 
-    let value_rows = value_rows_sql(rows, column_types, db_type, mysql_spatial_markers);
-    generate_insert_sql_batches_from_value_rows(
+    let has_zone =
+        |index: usize| column_types.get(index).and_then(Option::as_deref).is_some_and(is_time_with_zone_type);
+    // By default ClickHouse reads no time with an offset: it fails, or stores NULL. The setting
+    // that lets it is fast, but moves a fraction of a second before 1970 by up to two seconds.
+    let reads_offsets = *db_type == DatabaseType::ClickHouse && (0..columns.len()).any(has_zone);
+    let early_fraction = reads_offsets && rows.iter().flatten().any(is_fractional_time_before_1970);
+    let value_rows = if early_fraction {
+        let literal = |(index, value): (usize, &serde_json::Value)| {
+            let exact = has_zone(index).then(|| clickhouse_time_expression(value)).flatten();
+            exact.unwrap_or_else(|| {
+                escape_value_typed(value, db_type, column_types.get(index).and_then(Option::as_deref))
+            })
+        };
+        let row_values = |row: &Vec<_>| row.iter().enumerate().map(literal).collect::<Vec<_>>().join(", ");
+        rows.iter().map(|row| format!("({})", row_values(row))).collect()
+    } else {
+        value_rows_sql(rows, column_types, db_type, mysql_spatial_markers)
+    };
+    let mut statements = generate_insert_sql_batches_from_value_rows(
         columns,
         &value_rows,
         table,
@@ -9610,7 +9746,29 @@ fn generate_insert_typed_sql_batches_for_transfer(
         overrides_postgres_system_values,
         quote_target_column_names,
         identifier_quote,
-    )
+    )?;
+    if reads_offsets && !early_fraction {
+        for (sql, _) in &mut statements {
+            *sql = sql.replacen(" VALUES\n", " SETTINGS date_time_input_format = 'best_effort' VALUES\n", 1);
+        }
+    }
+    Ok(statements)
+}
+
+fn is_fractional_time_before_1970(value: &serde_json::Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        text.contains('.')
+            && text
+                .get(..5)
+                .is_some_and(|start| start.ends_with('-') && start[..4].parse::<u16>().is_ok_and(|year| year <= 1970))
+    })
+}
+
+/// A time with an offset as an expression, which ClickHouse reads exactly but slowly.
+fn clickhouse_time_expression(value: &serde_json::Value) -> Option<String> {
+    let text = value.as_str()?.trim().replacen('T', " ", 1).replace('Z', "+00");
+    let time = chrono::DateTime::parse_from_str(&text, "%Y-%m-%d %H:%M:%S%.f%#z").ok()?.naive_utc();
+    Some(format!("toDateTime64('{}', 9, 'UTC')", time.format("%Y-%m-%d %H:%M:%S%.f")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -11063,26 +11221,11 @@ fn is_mongodb_transfer_type(db_type: &DatabaseType) -> bool {
     matches!(db_type, DatabaseType::MongoDb)
 }
 
-fn mongo_transfer_document_fields(documents: &[serde_json::Value]) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut seen = HashSet::new();
-    for document in documents {
-        let Some(object) = document.as_object() else {
-            continue;
-        };
-        for key in object.keys() {
-            if seen.insert(key.clone()) {
-                fields.push(key.clone());
-            }
-        }
-    }
-    fields
-}
-
 fn mongo_documents_to_rows(
     documents: &[serde_json::Value],
     columns: &[String],
     column_types: &[Option<String>],
+    target_db_type: &DatabaseType,
 ) -> Vec<Vec<serde_json::Value>> {
     documents
         .iter()
@@ -11093,14 +11236,8 @@ fn mongo_documents_to_rows(
                 .enumerate()
                 .map(|(index, column)| {
                     let value = object.and_then(|values| values.get(column)).cloned().unwrap_or_default();
-                    let is_scalar = !matches!(value, serde_json::Value::Null)
-                        && !matches!(value, serde_json::Value::Array(_) | serde_json::Value::Object(_));
-                    // A text or number next to arrays in the same field is JSON too.
-                    if is_scalar && column_types.get(index).and_then(Option::as_deref).is_some_and(is_json_type) {
-                        serde_json::Value::String(value.to_string())
-                    } else {
-                        value
-                    }
+                    let column_type = column_types.get(index).and_then(Option::as_deref);
+                    mongo_fields::sql_value(value, column_type, target_db_type)
                 })
                 .collect()
         })
@@ -11187,46 +11324,6 @@ async fn overwrite_mongo_collection_for_transfer(
     crate::mongo_ops::mongo_delete_documents_core(state, connection_id, database, collection, "{}", true)
         .await
         .map(|_| ())
-}
-
-fn mongo_value_column_type(value: Option<&serde_json::Value>) -> String {
-    match value {
-        Some(serde_json::Value::Bool(_)) => "boolean".to_string(),
-        Some(serde_json::Value::Number(number)) if number.is_i64() || number.is_u64() => "bigint".to_string(),
-        Some(serde_json::Value::Number(_)) => "double".to_string(),
-        Some(serde_json::Value::Array(_) | serde_json::Value::Object(_)) => "json".to_string(),
-        _ => "text".to_string(),
-    }
-}
-
-fn mongo_columns_from_documents(documents: &[serde_json::Value]) -> Vec<db::ColumnInfo> {
-    mongo_transfer_document_fields(documents)
-        .into_iter()
-        .map(|name| {
-            let values = || {
-                documents
-                    .iter()
-                    .filter_map(|document| document.as_object()?.get(&name))
-                    .filter(|value| !value.is_null())
-            };
-            // One array or object makes the field JSON; only JSON also holds the other values.
-            let sample = values().find(|value| value.is_array() || value.is_object()).or_else(|| values().next());
-            db::ColumnInfo {
-                name,
-                data_type: mongo_value_column_type(sample),
-                is_nullable: true,
-                column_default: None,
-                is_primary_key: false,
-                extra: None,
-                comment: None,
-                numeric_precision: None,
-                numeric_scale: None,
-                character_maximum_length: None,
-                enum_values: None,
-                ..Default::default()
-            }
-        })
-        .collect()
 }
 
 pub async fn execute_on_pool(state: &AppState, pool_key: &str, sql: &str) -> Result<db::QueryResult, String> {
@@ -12390,7 +12487,7 @@ pub async fn get_columns_for_transfer(
         }
         PoolKind::Sqlite(p) => {
             let p = p.clone();
-            db::sqlite::get_columns(&p, &schema, &table).await
+            db::sqlite::get_columns_with_effective_nullability(&p, &schema, &table).await
         }
         PoolKind::Turso(client) => db::turso_driver::get_columns(client, &schema, &table).await,
         _ => Err("Unsupported database type".to_string()),
@@ -15637,7 +15734,18 @@ where
             .map_err(|e| format!("Insert failed for MongoDB collection '{target_table}' at offset {offset}: {e}"))?;
         } else {
             if !sql_target_prepared {
-                let mut sql_target_columns = mongo_columns_from_documents(&documents);
+                let fields = mongo_fields::read_mongo_fields(
+                    state,
+                    &request.source_connection_id,
+                    &request.source_database,
+                    table,
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    log::warn!("[transfer] {table}: column types come from the first documents only: {error}");
+                    mongo_fields::mongo_fields_from_documents(&documents)
+                });
+                let mut sql_target_columns = mongo_fields::sql_columns(&fields, target_db_type);
                 if sql_target_columns.is_empty() {
                     sql_target_columns.push(db::ColumnInfo {
                         name: "document".to_string(),
@@ -15765,7 +15873,7 @@ where
             let rows = if sql_target_column_names.len() == 1 && sql_target_column_names[0] == "document" {
                 documents.iter().map(|document| vec![document.clone()]).collect::<Vec<_>>()
             } else {
-                mongo_documents_to_rows(&documents, &sql_target_column_names, &sql_target_column_types)
+                mongo_documents_to_rows(&documents, &sql_target_column_names, &sql_target_column_types, target_db_type)
             };
             let write_hard_limit = transfer_write_mysql_hard_limit(state, target_pool_key).await;
             let write_statements = generate_transfer_write_sql_batches_with_column_quoting(
@@ -17318,6 +17426,15 @@ where
 
     if *target_db_type == DatabaseType::SqlServer {
         apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
+    }
+    if *target_db_type == DatabaseType::ClickHouse && is_sqlite_transfer_dialect(source_db_type) {
+        apply_sqlite_clickhouse_numeric_write_types(
+            source_db_type,
+            &writable_columns,
+            &write_col_names,
+            &mut col_types,
+            target_table_preexisting.then_some(target_columns.as_slice()),
+        );
     }
 
     // PostgreSQL and KingbaseES compute generated expressions at the target. Filter the
@@ -25206,7 +25323,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             None,
         );
 
-        assert!(ddl.contains("`created_at` DateTime64(6)"), "ddl: {ddl}");
+        assert!(ddl.contains("`created_at` Nullable(DateTime64(6))"), "ddl: {ddl}");
     }
 
     #[test]
@@ -26250,18 +26367,12 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
-    fn mongo_transfer_document_fields_preserve_first_seen_order() {
-        let documents = vec![json!({"b": 1}), json!({"a": 2, "c": 3}), json!({"b": 4, "d": 5})];
-
-        assert_eq!(mongo_transfer_document_fields(&documents), vec!["b", "a", "c", "d"]);
-    }
-
-    #[test]
     fn mongo_transfer_rows_fill_missing_fields_with_null() {
         let rows = mongo_documents_to_rows(
             &[json!({"id": 1, "name": "Ada"}), json!({"id": 2})],
             &[String::from("id"), String::from("name")],
             &[Some(String::from("bigint")), Some(String::from("text"))],
+            &DatabaseType::Mysql,
         );
 
         assert_eq!(rows, vec![vec![json!(1), json!("Ada")], vec![json!(2), serde_json::Value::Null]]);
@@ -26273,13 +26384,14 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             json!({"tags": "none", "addr": {"city": "o'x \"y\" \\z\n", "no": 9_007_199_254_740_993_i64}}),
             json!({"tags": ["a", "q\"uote", "back\\slash", {"k": [1]}], "addr": null}),
         ];
-        let columns = mongo_columns_from_documents(&documents);
+        let fields = mongo_fields::mongo_fields_from_documents(&documents);
+        let columns = mongo_fields::sql_columns(&fields, &DatabaseType::Mysql);
         let names = columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
         let types = columns.iter().map(|column| Some(column.data_type.clone())).collect::<Vec<_>>();
         let json = Some("json".to_string());
         assert_eq!(types, [json.clone(), json]);
 
-        let rows = mongo_documents_to_rows(&documents, &names, &types);
+        let rows = mongo_documents_to_rows(&documents, &names, &types, &DatabaseType::Mysql);
         let literals = |db: DatabaseType| {
             rows.iter()
                 .flat_map(|row| {
@@ -26346,7 +26458,12 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         );
         assert_eq!(types, ["integer[]", "jsonb", "bigint"].map(|kind| Some(kind.to_string())));
         assert_eq!(
-            mongo_documents_to_rows(&[json!({"doc": 5, "count": 5})], &["doc".into(), "count".into()], &types[1..]),
+            mongo_documents_to_rows(
+                &[json!({"doc": 5, "count": 5})],
+                &["doc".into(), "count".into()],
+                &types[1..],
+                &DatabaseType::Postgres
+            ),
             [[json!("5"), json!(5)]]
         );
     }
@@ -26384,22 +26501,235 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
-    fn mongo_transfer_keeps_browser_documents_for_sql_targets() {
-        let result = MongoDocumentResult {
-            documents: vec![json!({"gmtModified": "ISODate(\"2026-08-31T10:14:01.105Z\")"})],
-            raw_documents: None,
-            extended_documents: Some(vec![json!({
-                "gmtModified": {"$date": {"$numberLong": "1788161641105"}}
-            })]),
-            total: 1,
-            total_is_exact: true,
-            next_cursor: None,
+    fn mongo_dates_and_object_ids_get_column_types_of_the_target() {
+        use DatabaseType::*;
+        for (target, time, id) in [
+            (Postgres, "TIMESTAMPTZ", "VARCHAR(24)"),
+            (Mysql, "DATETIME(3)", "VARCHAR(24)"),
+            (Sqlite, "TIMESTAMP", "VARCHAR(24)"),
+        ] {
+            assert_eq!(map_column_type("timestamp(3)", &MongoDb, &target), time, "{target:?}");
+            assert_eq!(map_column_type("varchar(24)", &MongoDb, &target), id, "{target:?}");
+        }
+        let column = test_column("t", "timestamptz(3)");
+        assert_eq!(postgres_column_type_sql(&column, "", "", &MongoDb, &ClickHouse), "Nullable(DateTime64(3, 'UTC'))");
+        let count = test_column("n", "bigint");
+        assert_eq!(postgres_column_type_sql(&count, "", "", &MongoDb, &ClickHouse), "Nullable(BIGINT)");
+    }
+
+    #[test]
+    fn clickhouse_columns_hold_every_number_of_the_source() {
+        use DatabaseType::*;
+        for (source, source_type, expected) in [
+            (Postgres, "numeric(10,2)", "Decimal(10, 2)"),
+            (Mysql, "decimal(65,30)", "Decimal(65, 30)"),
+            (Mysql, "decimal(10,2) unsigned", "Decimal(10, 2)"),
+            (Postgres, "numeric", "TEXT"),
+            (Oracle, "NUMBER", "TEXT"),
+            (Oracle, "NUMBER(5)", "Decimal(5, 0)"),
+            (Oracle, "NUMBER(5,-2)", "Decimal(7, 0)"),
+            (Postgres, "numeric(3,5)", "Decimal(5, 5)"),
+            (Postgres, "numeric(100,2)", "TEXT"),
+            (Postgres, "numeric(10,2)[]", "TEXT"),
+            (Mysql, "tinyint unsigned", "UInt8"),
+            (Mysql, "smallint(5) unsigned", "UInt16"),
+            (Mysql, "mediumint unsigned", "UInt32"),
+            (Mysql, "int(10) unsigned zerofill", "UInt32"),
+            (Mysql, "bigint(20) unsigned", "UInt64"),
+            (Mysql, "bigint", "BIGINT"),
+            (Mysql, "float", "FLOAT"),
+            (Sqlite, "REAL", "Float64"),
+            (Sqlite, "DECIMAL(5,2)", "TEXT"),
+            (Rqlite, "NUMERIC(5,2)", "TEXT"),
+            (Turso, "NUMBER(5,2)", "TEXT"),
+            (CloudflareD1, "DECIMAL(5,2)", "TEXT"),
+            (Sqlite, "int unsigned", "BIGINT"),
+            (Sqlite, "bigint unsigned", "BIGINT"),
+        ] {
+            let column = db::ColumnInfo { is_nullable: false, ..test_column("c", source_type) };
+            assert_eq!(postgres_column_type_sql(&column, "", "", &source, &ClickHouse), expected, "{source_type}");
+        }
+        let column = db::ColumnInfo {
+            numeric_precision: Some(12),
+            numeric_scale: Some(4),
+            is_nullable: false,
+            ..test_column("c", "NUMBER")
         };
+        assert_eq!(postgres_column_type_sql(&column, "", "", &Oracle, &ClickHouse), "Decimal(12, 4)");
+        let unspecified_scale = db::ColumnInfo { numeric_scale: None, ..column };
+        assert_eq!(postgres_column_type_sql(&unspecified_scale, "", "", &Oracle, &ClickHouse), "TEXT");
+    }
+
+    #[tokio::test]
+    async fn clickhouse_preserves_sqlite_numbers_outside_declared_precision_and_scale() {
+        use DatabaseType::{ClickHouse, Sqlite};
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE amounts (value DECIMAL(5,2));
+             INSERT INTO amounts VALUES (123456789), (1.2345), ('not numeric'), (NULL);",
+        )
+        .await
+        .unwrap();
+        let source_columns = db::sqlite::get_columns(&pool, "main", "amounts").await.unwrap();
+        assert_eq!(clickhouse_numeric_column_type(&source_columns[0], &Sqlite, &ClickHouse).as_deref(), Some("TEXT"));
+        let result = db::sqlite::execute_query(&pool, "SELECT value FROM amounts ORDER BY rowid").await.unwrap();
+        let names = ["value".into()];
+        let text_target = [test_column("value", "Nullable(String)")];
+        for target in [None, Some(text_target.as_slice())] {
+            let mut write_types = [Some(source_columns[0].data_type.clone())];
+            apply_sqlite_clickhouse_numeric_write_types(&Sqlite, &source_columns, &names, &mut write_types, target);
+            assert_eq!(
+                value_rows_sql(&result.rows, &write_types, &ClickHouse, false),
+                ["('123456789')", "('1.2345')", "('not numeric')", "(NULL)"]
+            );
+        }
+
+        let mut write_types = [Some(source_columns[0].data_type.clone())];
+        let numeric_target = [test_column("value", "Decimal(20,4)")];
+        apply_sqlite_clickhouse_numeric_write_types(
+            &Sqlite,
+            &source_columns,
+            &names,
+            &mut write_types,
+            Some(&numeric_target),
+        );
+        assert_eq!(value_rows_sql(&result.rows[..2], &write_types, &ClickHouse, false), ["(123456789)", "(1.2345)"]);
+    }
+
+    #[test]
+    fn clickhouse_quotes_unconstrained_postgres_numeric_without_rounding() {
+        // The PostgreSQL driver supplies numeric values as strings.
+        let fractional_value = format!("0.{}1", "0".repeat(38));
+        for value in [fractional_value.as_str(), "10000000000000000000000000000000000000000", "NaN"] {
+            let literal = escape_value_typed(&json!(value), &DatabaseType::ClickHouse, Some("numeric"));
+            assert_eq!(literal, format!("'{value}'"));
+        }
+    }
+
+    #[test]
+    fn clickhouse_reads_the_offset_of_a_time_with_zone() {
+        let insert_value = |value: &str, column_type: &str, target: DatabaseType| {
+            let rows = [vec![json!(value)]];
+            let limits = SqlBatchLimits { max_rows: 10, target_sql_bytes: 1000, hard_sql_bytes: None };
+            generate_insert_typed_sql_batches_for_transfer(
+                &["t".into()],
+                &[Some(column_type.into())],
+                &rows,
+                "events",
+                "",
+                &target,
+                None,
+                limits,
+                false,
+                false,
+                true,
+                None,
+            )
+            .unwrap()[0]
+                .0
+                .clone()
+        };
+        let insert = |column_type, target| insert_value("2026-01-02T03:04:05+00:00", column_type, target);
+        let plain = "INSERT INTO `events` (`t`) VALUES\n('2026-01-02T03:04:05+00:00')";
+        let with_offset = "INSERT INTO `events` (`t`) SETTINGS date_time_input_format = 'best_effort' VALUES\n('2026-01-02T03:04:05+00:00')";
+        assert_eq!(insert("timestamp(3) with time zone", DatabaseType::ClickHouse), with_offset);
+        assert_eq!(insert("timestamptz", DatabaseType::ClickHouse), with_offset);
+        assert_eq!(insert("timestamp without time zone", DatabaseType::ClickHouse), plain);
+        assert_eq!(insert("timestamptz", DatabaseType::Mysql), plain);
 
         assert_eq!(
-            mongo_documents_for_transfer(result, false),
-            vec![json!({"gmtModified": "ISODate(\"2026-08-31T10:14:01.105Z\")"})]
+            insert_value("1969-12-31 23:59:59.5-01", "timestamptz", DatabaseType::ClickHouse),
+            "INSERT INTO `events` (`t`) VALUES\n(toDateTime64('1970-01-01 00:59:59.500', 9, 'UTC'))"
         );
+
+        let zoned = test_column("t", "timestamp(3) with time zone");
+        let ddl_type =
+            |column| clickhouse_temporal_column_type(column, &DatabaseType::Postgres, &DatabaseType::ClickHouse);
+        assert_eq!(ddl_type(&zoned).as_deref(), Some("DateTime64(3, 'UTC')"));
+        assert_eq!(ddl_type(&test_column("t", "timestamp(3)")).as_deref(), Some("DateTime64(3)"));
+    }
+
+    #[test]
+    fn only_columns_that_can_be_null_are_nullable_in_clickhouse() {
+        use DatabaseType::*;
+        let column = |data_type: &str, is_nullable: bool, is_primary_key: bool| db::ColumnInfo {
+            is_nullable,
+            is_primary_key,
+            ..test_column("c", data_type)
+        };
+        for (source, column, expected) in [
+            (Postgres, column("integer", true, false), "Nullable(INTEGER)"),
+            (Postgres, column("integer", false, false), "INTEGER"),
+            (Sqlite, column("text", true, true), "Nullable(TEXT)"),
+            (Mysql, column("datetime(3)", true, false), "Nullable(DateTime64(3))"),
+            (Postgres, column("integer[]", true, false), "Nullable(TEXT)"),
+            (ClickHouse, column("Array(Int32)", true, false), "Array(Int32)"),
+            (ClickHouse, column("Nullable(Int32)", true, false), "Nullable(Int32)"),
+        ] {
+            assert_eq!(postgres_column_type_sql(&column, "", "", &source, &ClickHouse), expected, "{source:?}");
+        }
+        assert_eq!(postgres_column_type_sql(&column("integer", true, false), "", "", &Postgres, &Mysql), "INT");
+    }
+
+    #[tokio::test]
+    async fn clickhouse_ddl_keeps_sqlite_nullable_sorting_keys() {
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE nullable_key (id TEXT PRIMARY KEY);
+             CREATE TABLE indexed_integer_key (id INTEGER PRIMARY KEY DESC);
+             CREATE TABLE rowid_key (id INTEGER PRIMARY KEY);
+             CREATE TABLE required_key (id TEXT NOT NULL PRIMARY KEY);",
+        )
+        .await
+        .unwrap();
+
+        for (table, nullable) in
+            [("nullable_key", true), ("indexed_integer_key", true), ("rowid_key", false), ("required_key", false)]
+        {
+            let columns = db::sqlite::get_columns_with_effective_nullability(&pool, "main", table).await.unwrap();
+            assert_eq!(columns[0].is_nullable, nullable, "{table}");
+            let ddl = generate_create_table_ddl(
+                &columns,
+                table,
+                "",
+                "",
+                &DatabaseType::ClickHouse,
+                &DatabaseType::Sqlite,
+                None,
+                None,
+            );
+            assert_eq!(ddl.contains("Nullable("), nullable, "{ddl}");
+            assert_eq!(ddl.contains("SETTINGS allow_nullable_key = 1"), nullable, "{ddl}");
+        }
+    }
+
+    #[tokio::test]
+    async fn transfer_accepts_omitted_sqlite_rowid_alias_but_requires_indexed_keys() {
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE rowid_key (id INTEGER NOT NULL PRIMARY KEY, value TEXT);
+             CREATE TABLE indexed_key (id INTEGER PRIMARY KEY DESC NOT NULL, value TEXT);
+             CREATE TABLE without_rowid (id INTEGER PRIMARY KEY, value TEXT) WITHOUT ROWID;",
+        )
+        .await
+        .unwrap();
+
+        for (table, generated) in [("rowid_key", true), ("indexed_key", false), ("without_rowid", false)] {
+            let columns = db::sqlite::get_columns_with_effective_nullability(&pool, "main", table).await.unwrap();
+            assert!(!columns[0].is_nullable, "{table}");
+            assert_eq!(column_is_auto_increment(&columns[0]), generated, "{table}");
+            let validation =
+                validate_preexisting_target_columns(&columns, &["value".into()], &DatabaseType::Sqlite, true, table);
+            assert_eq!(validation.is_ok(), generated, "{table}: {validation:?}");
+        }
+
+        let result = db::sqlite::execute_query(&pool, "INSERT INTO rowid_key (value) VALUES ('copied') RETURNING id;")
+            .await
+            .unwrap();
+        assert_eq!(result.rows, vec![vec![serde_json::json!(1)]]);
     }
 
     #[test]

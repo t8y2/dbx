@@ -1624,7 +1624,7 @@ pub async fn find_documents_extended_json(
     .await
 }
 
-/// SQL transfers use BSON integers directly while the driver still knows their type.
+/// SQL transfers use BSON integers and dates directly while the driver still knows their type.
 pub async fn find_documents_for_sql_transfer(
     client: &Client,
     database: &str,
@@ -3063,6 +3063,9 @@ fn bson_document_field_to_json(key: &str, bson: &Bson) -> serde_json::Value {
 fn bson_to_json_view(bson: &Bson, sql_transfer: bool) -> serde_json::Value {
     match bson {
         Bson::Int64(value) if sql_transfer => (*value).into(),
+        Bson::DateTime(value) if sql_transfer => {
+            serde_json::json!({ "$date": { "$numberLong": value.timestamp_millis().to_string() } })
+        }
         Bson::Int64(value) if !(-9_007_199_254_740_991..=9_007_199_254_740_991).contains(value) => {
             serde_json::json!({ "$numberLong": value.to_string() })
         }
@@ -4392,6 +4395,13 @@ mod tests {
         let json = bson_to_json_view(&value, true);
         assert_eq!(json["nested"][0], serde_json::json!(9_007_199_254_740_993_i64));
         assert_eq!(json["nested"][1], serde_json::json!({ "$numberLong": "9007199254740993" }));
+
+        let text = "ISODate(\"1970-01-01T00:00:01Z\")";
+        let value = Bson::Document(doc! { "at": DateTime::from_millis(1000), "text": text });
+        assert_eq!(
+            bson_to_json_view(&value, true),
+            serde_json::json!({ "at": { "$date": { "$numberLong": "1000" } }, "text": text })
+        );
     }
 
     #[test]

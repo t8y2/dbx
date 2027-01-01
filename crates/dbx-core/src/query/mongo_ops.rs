@@ -581,9 +581,16 @@ pub(crate) async fn mongo_find_documents_for_transfer(
                 params["sql_transfer"] = serde_json::Value::Bool(true);
             }
             match client.mongo_find_documents_extended_json(params.clone()).await {
+                Ok(result) if sql_transfer => Ok(sql_transfer_result_of_agent(result)),
                 Ok(result) => Ok(result),
                 Err(error) if is_unknown_agent_method_error(&error, "find_documents_extended_json") => {
-                    client.mongo_find_documents(params).await
+                    client.mongo_find_documents(params).await.map(|mut result: MongoDocumentResult| {
+                        if sql_transfer {
+                            result.documents.iter_mut().for_each(unwrap_long_integers);
+                            result.documents.iter_mut().for_each(wrap_date_texts);
+                        }
+                        result
+                    })
                 }
                 Err(error) => Err(error),
             }
@@ -595,6 +602,49 @@ pub(crate) async fn mongo_find_documents_for_transfer(
         ensure_collection_exists_for_query(state, connection_id, database, collection).await?;
     }
     Ok(result)
+}
+
+/// An agent from before `sql_transfer` ignores it: it also returns the Extended JSON, and wraps
+/// the integers that JavaScript cannot hold.
+fn sql_transfer_result_of_agent(mut result: MongoDocumentResult) -> MongoDocumentResult {
+    if result.extended_documents.take().is_some() {
+        result.documents.iter_mut().for_each(unwrap_long_integers);
+    }
+    result.documents.iter_mut().for_each(unwrap_decimals);
+    result
+}
+
+fn for_each_value(value: &mut serde_json::Value, change: fn(&serde_json::Value) -> Option<serde_json::Value>) {
+    if let Some(changed) = change(value) {
+        *value = changed;
+        return;
+    }
+    match value {
+        serde_json::Value::Array(values) => values.iter_mut().for_each(|value| for_each_value(value, change)),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(|value| for_each_value(value, change)),
+        _ => {}
+    }
+}
+
+fn wrapped_text<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value.as_object().filter(|fields| fields.len() == 1)?.get(key)?.as_str()
+}
+
+/// The driver writes a Decimal128 as its digits.
+fn unwrap_decimals(value: &mut serde_json::Value) {
+    for_each_value(value, |value| wrapped_text(value, "$numberDecimal").map(Into::into));
+}
+
+/// The oldest agents write a date only as the text of its constructor.
+fn wrap_date_texts(value: &mut serde_json::Value) {
+    for_each_value(value, |value| {
+        let time = value.as_str()?.strip_prefix("ISODate(\"")?.strip_suffix("\")")?;
+        chrono::DateTime::parse_from_rfc3339(time).ok().map(|_| serde_json::json!({ "$date": time }))
+    });
+}
+
+fn unwrap_long_integers(value: &mut serde_json::Value) {
+    for_each_value(value, |value| wrapped_text(value, "$numberLong")?.parse::<i64>().ok().map(Into::into));
 }
 
 pub(crate) fn is_unknown_agent_method_error(error: &str, method: &str) -> bool {
@@ -1670,6 +1720,32 @@ mod tests {
         assert_eq!(bounded_mongo_find_limit(0, 0), 1);
         assert_eq!(bounded_mongo_find_limit(100, 7), 7);
         assert_eq!(bounded_mongo_find_limit(-100, 7), 7);
+    }
+
+    #[test]
+    fn documents_of_legacy_agents_are_read_for_a_sql_transfer() {
+        let wrapped =
+            serde_json::json!({"n": {"$numberLong": "9007199254740993"}, "in": [{"$numberLong": "-9007199254740993"}]});
+        let result = |extended_documents| MongoDocumentResult {
+            documents: vec![wrapped.clone()],
+            extended_documents,
+            raw_documents: None,
+            total: 1,
+            total_is_exact: true,
+            next_cursor: None,
+        };
+        let older = sql_transfer_result_of_agent(result(Some(vec![wrapped.clone()])));
+        assert_eq!(
+            older.documents,
+            [serde_json::json!({"n": 9_007_199_254_740_993_i64, "in": [-9_007_199_254_740_993_i64]})]
+        );
+        let mut value =
+            serde_json::json!({"d": {"$numberDecimal": "1.50"}, "t": ["ISODate(\"2026-01-02T03:04:05Z\")", "x"]});
+        unwrap_decimals(&mut value);
+        wrap_date_texts(&mut value);
+        assert_eq!(value, serde_json::json!({"d": "1.50", "t": [{"$date": "2026-01-02T03:04:05Z"}, "x"]}));
+        // The current agent writes such integers as numbers, so this is a document of the user.
+        assert_eq!(sql_transfer_result_of_agent(result(None)).documents, [wrapped]);
     }
 
     #[test]

@@ -3,7 +3,9 @@ import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmou
 import { Switch } from "@/components/ui/switch";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { ScanSearch, Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
+import { Columns2, ScanSearch, Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
+import ConnectionPickerIcon from "@/components/icons/ConnectionPickerIcon.vue";
+import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useReadOnlyUnlockStore } from "@/stores/readOnlyUnlockStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -181,6 +183,9 @@ const regexMode = ref(false);
 const searchMatchMode = computed(() => settingsStore.editorSettings.sidebarSearchMatchMode);
 store.sidebarSearchQuery = "";
 const showConnectedConnectionsOnly = ref(false);
+const splitConnectionsKey = "dbx-sidebar-split-connections";
+const splitConnections = ref(safeLocalStorageGet(splitConnectionsKey) === "1");
+const splitConnectionId = ref<string>();
 const pinnedObjectsOpen = ref(false);
 const openingPinnedObjectKey = ref<string | null>(null);
 const { openData: openPinnedTableData } = useSidebarDataOpenRuntime();
@@ -1130,7 +1135,54 @@ const sidebarSearchHighlightResolver = computed(() => {
   };
 });
 
+const connectionPaneRows = computed(() => {
+  const rows: { node: TreeNode; group: string }[] = [];
+  // 只沿分组收集连接。对象仍由原树按需展开，不遍历已加载的库和表。
+  function collect(nodes: TreeNode[], group = "") {
+    for (const node of nodes) {
+      if (node.type === "connection" && node.connectionId) rows.push({ node, group });
+      if (node.type === "connection-group" && node.children) collect(node.children, [group, node.label].filter(Boolean).join(" / "));
+    }
+  }
+  if (splitConnections.value) collect(navigationNodes.value);
+  return rows;
+});
+const splitRoot = computed(() => connectionPaneRows.value.find(({ node }) => node.id === splitConnectionId.value)?.node);
+
+watch(
+  connectionPaneRows,
+  (rows) => {
+    if (splitConnectionId.value || !rows.length) return;
+    splitConnectionId.value = rows.find(({ node }) => node.id === store.activeConnectionId)?.node.id ?? rows[0]!.node.id;
+  },
+  { immediate: true },
+);
+
+watch(
+  () => splitRoot.value?.id,
+  (id, previous) => {
+    if (!splitConnections.value || !previous || id === previous) return;
+    sidebarContextMenuRef.value?.close();
+    if (!id) clearSidebarSelection();
+  },
+);
+
+function toggleConnectionPanes() {
+  const selected = store.selectedTreeNodeId ? flatTreeIndex.value.nodeById.get(store.selectedTreeNodeId) : undefined;
+  splitConnectionId.value = selected?.connectionId;
+  splitConnections.value = !splitConnections.value;
+  safeLocalStorageSet(splitConnectionsKey, splitConnections.value ? "1" : "0");
+  if (store.connectionMultiSelectActive || store.selectedTreeNodeIds.length > 1 || selected?.type === "connection-group") clearSidebarSelection();
+}
+
+function chooseConnection(node: TreeNode) {
+  splitConnectionId.value = node.id;
+  locateSidebarObject(node.id);
+  if (store.connectedIds.has(node.id) && !node.isExpanded && !isTreeSearchFiltering.value) sidebarTreeRuntime.toggleNode(node);
+}
+
 const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
+  if (splitConnections.value) return new Set(splitRoot.value ? [splitRoot.value.id] : []);
   if (!isRootListPartial.value && !deferredSearchQuery.value) return null;
   const connectionIds = new Set<string>();
   const visit = (nodes: readonly TreeNode[]) => {
@@ -1144,7 +1196,8 @@ const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
 });
 
 const flatNodes = computed<FlatTreeNode[]>(() => {
-  const nodes = insertSidebarTableSearchControls(flattenTree(navigationNodes.value), {
+  const roots = splitConnections.value ? (splitRoot.value ? [splitRoot.value] : []) : navigationNodes.value;
+  const nodes = insertSidebarTableSearchControls(flattenTree(roots), {
     enabled: shouldRenderSidebarTableSearchControls(),
     sidebarObjectDisplay: settingsStore.editorSettings.sidebarObjectDisplay,
     activeQueries: store.sidebarTableSearchQueries,
@@ -2284,6 +2337,7 @@ async function createNewGroup() {
 }
 
 async function startRenamingCreatedGroup(groupId: string) {
+  if (splitConnections.value) toggleConnectionPanes();
   pendingRenameNodeId.value = groupId;
   store.selectedTreeNodeId = groupId;
   if (isRootListPartial.value) {
@@ -2306,6 +2360,7 @@ async function startRenamingSavedSqlNode(nodeId: string) {
 }
 
 async function startRenamingConnectionNode(connectionId: string) {
+  if (splitConnections.value) splitConnectionId.value = connectionId;
   pendingRenameNodeId.value = connectionId;
   store.selectedTreeNodeId = connectionId;
   store.selectedTreeNodeIds = [connectionId];
@@ -2314,6 +2369,7 @@ async function startRenamingConnectionNode(connectionId: string) {
 }
 
 function expandSidebarNodePath(nodePath: TreeNode[]): void {
+  if (splitConnections.value) splitConnectionId.value = nodePath.find((node) => node.type === "connection")?.id;
   expandSidebarLocatePath(nodePath, store.canUseLoadedTreeNodeToggle);
 
   // 表分组行同样是投影出的合成节点（不登记已加载子节点，上面的守卫会跳过），
@@ -3975,6 +4031,19 @@ defineExpose({
             </LightDropdown>
           </span>
         </LightTooltip>
+        <LightTooltip :text="t('sidebar.splitConnections')" side="top" :delay="300" nowrap>
+          <button
+            type="button"
+            data-split-connections
+            class="grid size-6 shrink-0 place-items-center rounded border hover:bg-accent"
+            :class="splitConnections ? 'text-primary bg-primary/10 border-primary/30' : 'text-muted-foreground'"
+            :aria-label="t('sidebar.splitConnections')"
+            :aria-pressed="splitConnections"
+            @click="toggleConnectionPanes"
+          >
+            <Columns2 class="size-3.5" />
+          </button>
+        </LightTooltip>
         <ActiveConnectionFilterButton :active-connection-count="store.connectedIds.size" :pressed="showConnectedConnectionsOnly" @toggle="showConnectedConnectionsOnly = !showConnectedConnectionsOnly" />
       </div>
     </div>
@@ -4005,154 +4074,177 @@ defineExpose({
         </li>
       </ul>
     </section>
-    <CustomContextMenu ref="sidebarContextMenuRef" :items="sidebarContextMenuItems" v-slot="contextMenuSlot" @close="clearSidebarContextMenu">
-      <div v-if="flatNodes.length > 0 && useVirtualTree" ref="treeScrollShellRef" class="connection-tree-scroll-shell relative min-h-0 flex-1" :class="{ 'connection-tree-scroll-shell--horizontal-overflow': hasSidebarHorizontalOverflow }">
-        <!-- NOTE: flow-mode is intentionally NOT used here. vue-virtual-scroller
+    <div :class="splitConnections ? 'flex min-h-0 flex-1' : 'contents'">
+      <nav v-if="splitConnections" :aria-label="t('sidebar.splitConnections')" class="w-[38%] max-w-56 shrink-0 overflow-y-auto border-r bg-muted/20 p-1">
+        <button
+          v-for="{ node, group } in connectionPaneRows"
+          :key="node.id"
+          type="button"
+          :data-split-connection="node.id"
+          :title="[group, node.label].filter(Boolean).join(' / ')"
+          :aria-pressed="splitRoot?.id === node.id"
+          class="flex w-full items-center gap-1.5 rounded px-1 py-1.5 text-left hover:bg-accent"
+          :class="splitRoot?.id === node.id && 'bg-primary/10 text-primary'"
+          @click="chooseConnection(node)"
+        >
+          <ConnectionPickerIcon class="size-4" :connection="store.getConfig(node.id)" />
+          <span class="min-w-0 flex-1">
+            <span v-if="group" class="block truncate text-[0.85em] text-muted-foreground">{{ group }}</span>
+            <span class="block truncate">{{ node.label }}</span>
+          </span>
+          <ProductionContextBadge v-if="showSidebarRowProductionBadge(node, store.getConfig(node.id))" marker />
+        </button>
+      </nav>
+      <div v-if="splitConnections && !splitRoot" class="flex-1 px-2 py-3 text-xs text-muted-foreground">{{ connectionPaneRows.length ? t("sidebar.pickConnection") : t("common.noResults") }}</div>
+      <CustomContextMenu ref="sidebarContextMenuRef" :items="sidebarContextMenuItems" v-slot="contextMenuSlot" @close="clearSidebarContextMenu">
+        <div v-if="flatNodes.length > 0 && useVirtualTree" ref="treeScrollShellRef" class="connection-tree-scroll-shell relative min-h-0 min-w-0 flex-1" :class="{ 'connection-tree-scroll-shell--horizontal-overflow': hasSidebarHorizontalOverflow }">
+          <!-- NOTE: flow-mode is intentionally NOT used here. vue-virtual-scroller
              v3.0.4's flow-mode view-pool bookkeeping produces an internally
              inconsistent DOM in this app (window/spacers updated but pool views
              never materialized -> blank band). Tree rows are fixed 28px (labels
              truncate), so the standard absolute-positioning mode is safe and
              keeps the materialized window in sync with the viewport. -->
-        <RecycleScroller
-          ref="treeScrollerRef"
-          class="sidebar-tree connection-tree-scroller h-full overflow-y-auto"
-          :class="sidebarTreeOverflowClass"
-          :style="sidebarTreeScrollerStyle"
-          @click="clearSidebarSelection"
-          @wheel="onTreeWheel"
-          :items="flatNodes"
-          :item-size="flatNodes[0]?.size === undefined ? sidebarTreeRowHeight : null"
-          :min-item-size="sidebarTreeRowHeight"
-          :buffer="SIDEBAR_TREE_SCROLL_BUFFER"
-          :prerender="SIDEBAR_TREE_PRERENDER_COUNT"
-          :skip-hover="true"
-          key-field="renderKey"
-          type-field="poolType"
-          list-class="connection-tree-content"
-        >
-          <template #default="{ item }">
-            <TreeItem
-              :node="item.node"
-              :depth="item.depth"
-              :reorder-disabled="isRootListPartial"
-              :move-to-group-only="isConnectionListAlphabeticallySorted"
-              :pending-rename="pendingRenameNodeId === item.node.id"
-              :highlighted="highlightedNodeId === item.node.id"
-              :comment-label-width="sidebarCommentLabelWidths.get(item.node.id)"
-              :row-size="item.size"
-              @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
-              @rename-started="pendingRenameNodeId = null"
-              @group-created="startRenamingCreatedGroup"
-            />
-          </template>
-        </RecycleScroller>
-        <div v-if="stickyConnection" class="sticky-connection-header absolute inset-x-0 top-0 z-[7]" :style="stickyConnectionStyle">
-          <div ref="stickyConnectionRowRef">
-            <TreeItem :key="stickyConnection.renderKey" :node="stickyConnection.node" :depth="stickyConnection.depth" :reorder-disabled="true" :reference-drag-disabled="true" @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)" />
+          <RecycleScroller
+            ref="treeScrollerRef"
+            class="sidebar-tree connection-tree-scroller h-full overflow-y-auto"
+            :class="sidebarTreeOverflowClass"
+            :style="sidebarTreeScrollerStyle"
+            @click="clearSidebarSelection"
+            @wheel="onTreeWheel"
+            :items="flatNodes"
+            :item-size="flatNodes[0]?.size === undefined ? sidebarTreeRowHeight : null"
+            :min-item-size="sidebarTreeRowHeight"
+            :buffer="SIDEBAR_TREE_SCROLL_BUFFER"
+            :prerender="SIDEBAR_TREE_PRERENDER_COUNT"
+            :skip-hover="true"
+            key-field="renderKey"
+            type-field="poolType"
+            list-class="connection-tree-content"
+          >
+            <template #default="{ item }">
+              <TreeItem
+                :node="item.node"
+                :depth="item.depth"
+                :reorder-disabled="isRootListPartial || splitConnections"
+                :move-to-group-only="isConnectionListAlphabeticallySorted"
+                :pending-rename="pendingRenameNodeId === item.node.id"
+                :highlighted="highlightedNodeId === item.node.id"
+                :comment-label-width="sidebarCommentLabelWidths.get(item.node.id)"
+                :row-size="item.size"
+                @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
+                @rename-started="pendingRenameNodeId = null"
+                @group-created="startRenamingCreatedGroup"
+              />
+            </template>
+          </RecycleScroller>
+          <div v-if="stickyConnection" class="sticky-connection-header absolute inset-x-0 top-0 z-[7]" :style="stickyConnectionStyle">
+            <div ref="stickyConnectionRowRef">
+              <TreeItem :key="stickyConnection.renderKey" :node="stickyConnection.node" :depth="stickyConnection.depth" :reorder-disabled="true" :reference-drag-disabled="true" @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)" />
+            </div>
+          </div>
+          <div v-if="stickyNode" class="pointer-events-none absolute inset-x-0 z-[5] overflow-clip" :style="{ top: `${stickyConnectionHeight}px` }">
+            <div class="sticky-database-header pointer-events-auto" :style="stickyContainerStyle">
+              <div ref="stickyRowRef">
+                <TreeItem
+                  :node="stickyNode.node"
+                  :depth="stickyNode.depth"
+                  :reorder-disabled="true"
+                  :reference-drag-disabled="true"
+                  :comment-label-width="sidebarCommentLabelWidths.get(stickyNode.node.id)"
+                  :is-sticky-context="stickyProductionContext"
+                  @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
+                />
+              </div>
+              <TreeItem v-if="stickyTableSearchNode" :key="stickyTableSearchNode.renderKey" :node="stickyTableSearchNode.node" :depth="stickyTableSearchNode.depth" :reorder-disabled="true" :reference-drag-disabled="true" />
+            </div>
+          </div>
+          <div v-if="stickyProductionContext" class="sidebar-sticky-production" :style="{ top: `${stickyConnectionHeight}px`, height: `${sidebarTreeRowHeight}px` }">
+            <ProductionContextBadge compact />
+          </div>
+          <div
+            v-if="hasSidebarVerticalOverflow"
+            ref="sidebarScrollbarTrackRef"
+            class="sidebar-tree-scrollbar"
+            :class="{ 'sidebar-tree-scrollbar--scrolling': isScrollingSidebar, 'sidebar-tree-scrollbar--dragging': isDraggingSidebarScrollbar, 'sidebar-tree-scrollbar--with-horizontal': hasSidebarHorizontalOverflow }"
+            @pointerdown="onSidebarScrollbarTrackPointerDown"
+          >
+            <div class="sidebar-tree-scrollbar__thumb" :style="sidebarScrollbarThumbStyle" @pointerdown.stop="onSidebarScrollbarThumbPointerDown" />
+          </div>
+          <div
+            v-if="hasSidebarHorizontalOverflow"
+            ref="sidebarHorizontalScrollbarTrackRef"
+            class="sidebar-tree-horizontal-scrollbar"
+            :class="{ 'sidebar-tree-horizontal-scrollbar--with-vertical': hasSidebarVerticalOverflow, 'sidebar-tree-horizontal-scrollbar--dragging': isDraggingSidebarHorizontalScrollbar }"
+            @pointerdown="onSidebarHorizontalScrollbarTrackPointerDown"
+          >
+            <div class="sidebar-tree-horizontal-scrollbar__thumb" :style="sidebarHorizontalScrollbarThumbStyle" @pointerdown.stop="onSidebarHorizontalScrollbarThumbPointerDown" />
           </div>
         </div>
-        <div v-if="stickyNode" class="pointer-events-none absolute inset-x-0 z-[5] overflow-clip" :style="{ top: `${stickyConnectionHeight}px` }">
-          <div class="sticky-database-header pointer-events-auto" :style="stickyContainerStyle">
-            <div ref="stickyRowRef">
+        <div v-else-if="flatNodes.length > 0" ref="treeScrollShellRef" class="connection-tree-scroll-shell relative min-h-0 min-w-0 flex-1" :class="{ 'connection-tree-scroll-shell--horizontal-overflow': hasSidebarHorizontalOverflow }">
+          <div ref="plainTreeScrollerRef" class="sidebar-tree connection-tree-scroller h-full overflow-y-auto" :class="sidebarTreeOverflowClass" :style="sidebarTreeScrollerStyle" @click="clearSidebarSelection" @wheel="onTreeWheel" @scroll.passive="onTreeScroll">
+            <div class="connection-tree-content">
               <TreeItem
-                :node="stickyNode.node"
-                :depth="stickyNode.depth"
-                :reorder-disabled="true"
-                :reference-drag-disabled="true"
-                :comment-label-width="sidebarCommentLabelWidths.get(stickyNode.node.id)"
-                :is-sticky-context="stickyProductionContext"
+                v-for="item in flatNodes"
+                :key="item.renderKey"
+                :node="item.node"
+                :depth="item.depth"
+                :reorder-disabled="isRootListPartial || splitConnections"
+                :move-to-group-only="isConnectionListAlphabeticallySorted"
+                :pending-rename="pendingRenameNodeId === item.node.id"
+                :highlighted="highlightedNodeId === item.id"
+                :comment-label-width="sidebarCommentLabelWidths.get(item.node.id)"
+                :row-size="item.size"
                 @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
+                @rename-started="pendingRenameNodeId = null"
+                @group-created="startRenamingCreatedGroup"
               />
             </div>
-            <TreeItem v-if="stickyTableSearchNode" :key="stickyTableSearchNode.renderKey" :node="stickyTableSearchNode.node" :depth="stickyTableSearchNode.depth" :reorder-disabled="true" :reference-drag-disabled="true" />
           </div>
-        </div>
-        <div v-if="stickyProductionContext" class="sidebar-sticky-production" :style="{ top: `${stickyConnectionHeight}px`, height: `${sidebarTreeRowHeight}px` }">
-          <ProductionContextBadge compact />
-        </div>
-        <div
-          v-if="hasSidebarVerticalOverflow"
-          ref="sidebarScrollbarTrackRef"
-          class="sidebar-tree-scrollbar"
-          :class="{ 'sidebar-tree-scrollbar--scrolling': isScrollingSidebar, 'sidebar-tree-scrollbar--dragging': isDraggingSidebarScrollbar, 'sidebar-tree-scrollbar--with-horizontal': hasSidebarHorizontalOverflow }"
-          @pointerdown="onSidebarScrollbarTrackPointerDown"
-        >
-          <div class="sidebar-tree-scrollbar__thumb" :style="sidebarScrollbarThumbStyle" @pointerdown.stop="onSidebarScrollbarThumbPointerDown" />
-        </div>
-        <div
-          v-if="hasSidebarHorizontalOverflow"
-          ref="sidebarHorizontalScrollbarTrackRef"
-          class="sidebar-tree-horizontal-scrollbar"
-          :class="{ 'sidebar-tree-horizontal-scrollbar--with-vertical': hasSidebarVerticalOverflow, 'sidebar-tree-horizontal-scrollbar--dragging': isDraggingSidebarHorizontalScrollbar }"
-          @pointerdown="onSidebarHorizontalScrollbarTrackPointerDown"
-        >
-          <div class="sidebar-tree-horizontal-scrollbar__thumb" :style="sidebarHorizontalScrollbarThumbStyle" @pointerdown.stop="onSidebarHorizontalScrollbarThumbPointerDown" />
-        </div>
-      </div>
-      <div v-else-if="flatNodes.length > 0" ref="treeScrollShellRef" class="connection-tree-scroll-shell relative min-h-0 flex-1" :class="{ 'connection-tree-scroll-shell--horizontal-overflow': hasSidebarHorizontalOverflow }">
-        <div ref="plainTreeScrollerRef" class="sidebar-tree connection-tree-scroller h-full overflow-y-auto" :class="sidebarTreeOverflowClass" :style="sidebarTreeScrollerStyle" @click="clearSidebarSelection" @wheel="onTreeWheel" @scroll.passive="onTreeScroll">
-          <div class="connection-tree-content">
-            <TreeItem
-              v-for="item in flatNodes"
-              :key="item.renderKey"
-              :node="item.node"
-              :depth="item.depth"
-              :reorder-disabled="isRootListPartial"
-              :move-to-group-only="isConnectionListAlphabeticallySorted"
-              :pending-rename="pendingRenameNodeId === item.node.id"
-              :highlighted="highlightedNodeId === item.id"
-              :comment-label-width="sidebarCommentLabelWidths.get(item.node.id)"
-              :row-size="item.size"
-              @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
-              @rename-started="pendingRenameNodeId = null"
-              @group-created="startRenamingCreatedGroup"
-            />
-          </div>
-        </div>
-        <div v-if="stickyConnection" class="sticky-connection-header absolute inset-x-0 top-0 z-[7]" :style="stickyConnectionStyle">
-          <div ref="stickyConnectionRowRef">
-            <TreeItem :key="stickyConnection.renderKey" :node="stickyConnection.node" :depth="stickyConnection.depth" :reorder-disabled="true" :reference-drag-disabled="true" @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)" />
-          </div>
-        </div>
-        <div v-if="stickyNode" class="pointer-events-none absolute inset-x-0 z-[5] overflow-clip" :style="{ top: `${stickyConnectionHeight}px` }">
-          <div class="sticky-database-header pointer-events-auto" :style="stickyContainerStyle">
-            <div ref="stickyRowRef">
-              <TreeItem
-                :node="stickyNode.node"
-                :depth="stickyNode.depth"
-                :reorder-disabled="true"
-                :reference-drag-disabled="true"
-                :comment-label-width="sidebarCommentLabelWidths.get(stickyNode.node.id)"
-                :is-sticky-context="stickyProductionContext"
-                @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
-              />
+          <div v-if="stickyConnection" class="sticky-connection-header absolute inset-x-0 top-0 z-[7]" :style="stickyConnectionStyle">
+            <div ref="stickyConnectionRowRef">
+              <TreeItem :key="stickyConnection.renderKey" :node="stickyConnection.node" :depth="stickyConnection.depth" :reorder-disabled="true" :reference-drag-disabled="true" @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)" />
             </div>
-            <TreeItem v-if="stickyTableSearchNode" :key="stickyTableSearchNode.renderKey" :node="stickyTableSearchNode.node" :depth="stickyTableSearchNode.depth" :reorder-disabled="true" :reference-drag-disabled="true" />
+          </div>
+          <div v-if="stickyNode" class="pointer-events-none absolute inset-x-0 z-[5] overflow-clip" :style="{ top: `${stickyConnectionHeight}px` }">
+            <div class="sticky-database-header pointer-events-auto" :style="stickyContainerStyle">
+              <div ref="stickyRowRef">
+                <TreeItem
+                  :node="stickyNode.node"
+                  :depth="stickyNode.depth"
+                  :reorder-disabled="true"
+                  :reference-drag-disabled="true"
+                  :comment-label-width="sidebarCommentLabelWidths.get(stickyNode.node.id)"
+                  :is-sticky-context="stickyProductionContext"
+                  @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
+                />
+              </div>
+              <TreeItem v-if="stickyTableSearchNode" :key="stickyTableSearchNode.renderKey" :node="stickyTableSearchNode.node" :depth="stickyTableSearchNode.depth" :reorder-disabled="true" :reference-drag-disabled="true" />
+            </div>
+          </div>
+          <div v-if="stickyProductionContext" class="sidebar-sticky-production" :style="{ top: `${stickyConnectionHeight}px`, height: `${sidebarTreeRowHeight}px` }">
+            <ProductionContextBadge compact />
+          </div>
+          <div
+            v-if="hasSidebarVerticalOverflow"
+            ref="sidebarScrollbarTrackRef"
+            class="sidebar-tree-scrollbar"
+            :class="{ 'sidebar-tree-scrollbar--scrolling': isScrollingSidebar, 'sidebar-tree-scrollbar--dragging': isDraggingSidebarScrollbar, 'sidebar-tree-scrollbar--with-horizontal': hasSidebarHorizontalOverflow }"
+            @pointerdown="onSidebarScrollbarTrackPointerDown"
+          >
+            <div class="sidebar-tree-scrollbar__thumb" :style="sidebarScrollbarThumbStyle" @pointerdown.stop="onSidebarScrollbarThumbPointerDown" />
+          </div>
+          <div
+            v-if="hasSidebarHorizontalOverflow"
+            ref="sidebarHorizontalScrollbarTrackRef"
+            class="sidebar-tree-horizontal-scrollbar"
+            :class="{ 'sidebar-tree-horizontal-scrollbar--with-vertical': hasSidebarVerticalOverflow, 'sidebar-tree-horizontal-scrollbar--dragging': isDraggingSidebarHorizontalScrollbar }"
+            @pointerdown="onSidebarHorizontalScrollbarTrackPointerDown"
+          >
+            <div class="sidebar-tree-horizontal-scrollbar__thumb" :style="sidebarHorizontalScrollbarThumbStyle" @pointerdown.stop="onSidebarHorizontalScrollbarThumbPointerDown" />
           </div>
         </div>
-        <div v-if="stickyProductionContext" class="sidebar-sticky-production" :style="{ top: `${stickyConnectionHeight}px`, height: `${sidebarTreeRowHeight}px` }">
-          <ProductionContextBadge compact />
-        </div>
-        <div
-          v-if="hasSidebarVerticalOverflow"
-          ref="sidebarScrollbarTrackRef"
-          class="sidebar-tree-scrollbar"
-          :class="{ 'sidebar-tree-scrollbar--scrolling': isScrollingSidebar, 'sidebar-tree-scrollbar--dragging': isDraggingSidebarScrollbar, 'sidebar-tree-scrollbar--with-horizontal': hasSidebarHorizontalOverflow }"
-          @pointerdown="onSidebarScrollbarTrackPointerDown"
-        >
-          <div class="sidebar-tree-scrollbar__thumb" :style="sidebarScrollbarThumbStyle" @pointerdown.stop="onSidebarScrollbarThumbPointerDown" />
-        </div>
-        <div
-          v-if="hasSidebarHorizontalOverflow"
-          ref="sidebarHorizontalScrollbarTrackRef"
-          class="sidebar-tree-horizontal-scrollbar"
-          :class="{ 'sidebar-tree-horizontal-scrollbar--with-vertical': hasSidebarVerticalOverflow, 'sidebar-tree-horizontal-scrollbar--dragging': isDraggingSidebarHorizontalScrollbar }"
-          @pointerdown="onSidebarHorizontalScrollbarTrackPointerDown"
-        >
-          <div class="sidebar-tree-horizontal-scrollbar__thumb" :style="sidebarHorizontalScrollbarThumbStyle" @pointerdown.stop="onSidebarHorizontalScrollbarThumbPointerDown" />
-        </div>
-      </div>
-    </CustomContextMenu>
+      </CustomContextMenu>
+    </div>
 
     <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" :scope="sidebarMenuPreferences.scope" :items="sidebarMenuPreferences.items" />
     <div v-if="showConnectedConnectionsOnly && store.connectedIds.size > 0" class="shrink-0 border-t border-border bg-background px-2 py-2">

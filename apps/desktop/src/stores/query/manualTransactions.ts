@@ -42,7 +42,10 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab || !canToggleSmartTransaction(tab)) return;
     if (isSmartTransaction(tab)) exitSmartTransaction(tab);
-    else smartTransactionDefaults.set(tab, tab.autoCommit !== false);
+    else {
+      smartTransactionDefaults.set(tab, tab.autoCommit !== false);
+      tab.autoCommit = true;
+    }
   }
 
   function exitSmartTransaction(tab: QueryTab) {
@@ -50,6 +53,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     if (previous !== undefined) {
       smartTransactionDefaults.delete(tab);
       tab.autoCommit = previous;
+      if (!tab.txnSessionId && !tab.autoCommitOpenTransaction && (tab.txnStatus === "unknown" || tab.txnStatus === "lost")) tab.txnStatus = undefined;
     }
   }
 
@@ -268,9 +272,17 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     return tab !== undefined && pendingManualTransactionFinishes.has(tab);
   }
 
+  function clearCompletedTransaction(tab: QueryTab, epoch: number) {
+    clearManualTransactionSession(tab);
+    if (manualTransactionTargetEpoch(tab) !== epoch) return;
+    if (isSmartTransaction(tab)) tab.autoCommit = true;
+    tab.txnNotice = undefined;
+  }
+
   function finishTrackedManualTransaction(tab: QueryTab, sessionId: string, commit: boolean): Promise<void> {
     const pending = pendingManualTransactionFinishes.get(tab);
     if (pending?.sessionId === sessionId) return pending.promise;
+    const epoch = manualTransactionTargetEpoch(tab);
     const routine = tab.mode === "pl-routine";
     const routineStore = routine && !commit ? useRoutineExecutionStore() : undefined;
     const originalWorkspace = routineStore?.workspaces[tab.id];
@@ -284,6 +296,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     const entry = { sessionId, promise };
     pendingManualTransactionFinishes.set(tab, entry);
     void (async () => {
+      let succeeded = false;
       let keepSession = false;
       let unresolvedNotice: string | undefined;
       try {
@@ -296,6 +309,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
             routineStore.acknowledgeTransactionRollback(tab.id, originalExecutionId, sessionId);
           }
         }
+        succeeded = true;
       } catch (error) {
         if (routine || isSmartTransaction(tab)) {
           const backend = normalizeBackendError(error);
@@ -309,7 +323,8 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
       } finally {
         // A mode or target switch may have started a replacement transaction.
         if (!keepSession && tab.txnSessionId === sessionId) {
-          clearManualTransactionSession(tab);
+          if (succeeded && isSmartTransaction(tab)) clearCompletedTransaction(tab, epoch);
+          else clearManualTransactionSession(tab);
           if (unresolvedNotice) {
             tab.txnStatus = "unknown";
             tab.txnNotice = unresolvedNotice;
@@ -342,8 +357,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
           await api.commitManualTransaction(sessionId);
           if (tab.txnSessionId === sessionId) {
             flushTransactionIndexRefresh(tab);
-            clearManualTransactionSession(tab);
-            if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
+            clearCompletedTransaction(tab, epoch);
           }
         } catch (error) {
           if (tab.txnSessionId === sessionId) {
@@ -391,10 +405,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
           }
           if (tab.txnSessionId !== sessionId) return;
           await api.rollbackManualTransaction(sessionId);
-          if (tab.txnSessionId === sessionId) {
-            clearManualTransactionSession(tab);
-            if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
-          }
+          if (tab.txnSessionId === sessionId) clearCompletedTransaction(tab, epoch);
         } catch (error) {
           if (tab.txnSessionId === sessionId) {
             if (manualTransactionTargetEpoch(tab) === epoch) reportSqlServerTransactionError(tab, error);

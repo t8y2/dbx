@@ -7166,6 +7166,7 @@ export const useQueryStore = defineStore("query", () => {
     // 同一批次共用一个会话。锁定读取和序列操作保留人工结束事务的机会。
     const text = sqlSafetyText(sql, dialect);
     if (/\b(?:for\s+(?:(?:no\s+)?key\s+)?(?:update|share)|lock\s+in\s+share\s+mode|updlock|xlock|holdlock|into|nextval|setval|next\s+value\s+for)\b/i.test(text)) return false;
+    if (dialect === "sqlserver" && /\b(?:tablockx|serializable|repeatableread)\b/i.test(text)) return false;
     // T-SQL 后续写入可以不带分号，不能只检查批次开头。
     if (dialect === "sqlserver") return !tokenizeSqlForRisk(text).some(({ normalized }) => SQL_PRIMARY_STATEMENT_KEYWORDS.has(normalized) && !["select", "with", "desc", "values", "table", "replace"].includes(normalized));
     return true;
@@ -7293,23 +7294,7 @@ export const useQueryStore = defineStore("query", () => {
     const tab = tabs.value.find((item) => item.id === executionTabId);
     if (tab && pendingResultRunPreparations.has(tab)) return false;
     if (tab?.isExecuting) return options?.openInNewResultTab ? executeParallelRead(tab, sql, options) : false;
-    if (tab && isSmartTransaction(tab)) {
-      if (pendingTransactionEnd(tab) || tab.txnStatus === "unknown" || tab.txnStatus === "lost") return false;
-      if (!tab.txnSessionId && !tab.autoCommitOpenTransaction) {
-        if (!canToggleSmartTransaction(tab)) return false;
-        const dialect = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
-        if (!dialect) return false;
-        tab.autoCommit = smartTransactionRead(sql, dialect);
-      }
-    }
     const previousGridKeys = tab ? resultGroupGridInstanceKeys(tab) : [];
-    if (tab?.mode === "query") {
-      tab.resultSortColumn = undefined;
-      tab.resultSortColumnIndex = undefined;
-      tab.resultSortDirection = undefined;
-      tab.resultSortMode = undefined;
-      tab.resultSortedSql = undefined;
-    }
     const editorRead: EditorRead = {};
     const producedResult = await executeTabSql(executionTabId, sql, { resultBaseSql: sql, resultSortedSql: undefined, editorRead, ...options });
     if (editorRead.parallel) return producedResult && editorRead.output ? editorRead.output : false;
@@ -8609,6 +8594,34 @@ export const useQueryStore = defineStore("query", () => {
     if (tab.typeManagementDraft || isOracleFamilyTypeSource(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)), tab.objectSource?.objectType)) throw new Error(t("objects.typeManagementUseSave"));
     if (pendingResultRunPreparations.has(tab)) return false;
 
+    const batchResume = options?.batchResume;
+    const resumedExecutionTarget = batchResume?.batch.executionTarget;
+    const executionConnectionId = resumedExecutionTarget?.connectionId ?? options?.executionTarget?.connectionId ?? tab.connectionId;
+    // 编辑器、结果重查和批次续跑都按本次提交的 SQL 判断，已有事务保持在原会话。
+    let smartSessionId: string | undefined;
+    if (isSmartTransaction(tab)) {
+      if (pendingTransactionEnd(tab) || tab.txnStatus === "unknown" || tab.txnStatus === "lost") return false;
+      if (tab.txnSessionId || tab.autoCommitOpenTransaction) {
+        if (executionConnectionId !== tab.connectionId) return false;
+        smartSessionId = tab.txnSessionId;
+      } else {
+        if (!canToggleSmartTransaction(tab)) return false;
+        const dialect = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(executionConnectionId));
+        if (!dialect) return false;
+        const read = smartTransactionRead(sql, dialect);
+        // 手动事务只能在标签所属的连接上开启。
+        if (!read && executionConnectionId !== tab.connectionId) return false;
+        tab.autoCommit = read;
+      }
+    }
+    if (tab.mode === "query" && options?.editorRead && !options.editorRead.parallel) {
+      tab.resultSortColumn = undefined;
+      tab.resultSortColumnIndex = undefined;
+      tab.resultSortDirection = undefined;
+      tab.resultSortMode = undefined;
+      tab.resultSortedSql = undefined;
+    }
+
     const previousMultiResults = tab.results;
     const replacedMultiResultGridKeys = tab.mode === "query" && options?.refreshActiveResultRun === true && options?.replaceActiveResultInGroup !== true && (previousMultiResults?.length ?? 0) > 1 ? resultGroupGridInstanceKeys(tab) : [];
 
@@ -8671,7 +8684,6 @@ export const useQueryStore = defineStore("query", () => {
     const traceId = executionId.slice(0, 8);
     const startedAt = performance.now();
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
-    const batchResume = options?.batchResume;
     const continueOnBatchError = options?.stopOnStatementError ? false : (batchResume?.continueOnError ?? options?.continueOnError ?? settingsStore.editorSettings.continueOnErrorOnBatch);
     // Keep the last query result mounted while a replacement query is running.
     // Clearing it first unmounts DataGrid and its toolbar, so a slow query makes
@@ -8726,8 +8738,6 @@ export const useQueryStore = defineStore("query", () => {
     }
 
     const updateActiveResultRun = !!tab.activeResultRunId && preserveResultDuringExecution;
-    const resumedExecutionTarget = batchResume?.batch.executionTarget;
-    const executionConnectionId = resumedExecutionTarget?.connectionId ?? options?.executionTarget?.connectionId ?? tab.connectionId;
     resultSelection.invalidate(tab);
     const cancelPage = (error: unknown = new Error("Query canceled")) => {
       if (!paginationResult || tab.result !== paginationResult || !(tab.resultSessionId || paginationResult.session_id)) return;
@@ -8939,6 +8949,7 @@ export const useQueryStore = defineStore("query", () => {
         sqlToExecute = stripMysqlClientDisplayCommand(sqlToExecute);
       }
       if (tab.autoCommit === false && !supportsTransaction(conn?.db_type)) {
+        if (isSmartTransaction(tab)) return false;
         tab.autoCommit = true;
       }
       const targetContext = options?.targetContext;
@@ -10101,6 +10112,8 @@ export const useQueryStore = defineStore("query", () => {
         return request.then((results) => bindLargeValueContext(results));
       };
 
+      // 准备 SQL 期间原事务可能已结束，不能把待执行的语句改发到自动提交连接。
+      if (smartSessionId && (tab.txnSessionId !== smartSessionId || pendingTransactionEnd(tab))) return false;
       let executionPromise: Promise<QueryResult[]>;
       if (tab.autoCommit === false) {
         // A session ID stays visible while COMMIT or SQL Server ROLLBACK
@@ -10847,7 +10860,10 @@ export const useQueryStore = defineStore("query", () => {
       if (String(e?.message ?? e).includes("MYSQL_CLIENT_SESSION_LOST")) clearAutoCommitOpenTransaction(tab);
       // Handle manual transaction auto-rollback (idle timeout only for the banner;
       // other statement failures still clear the session without the 5-minute notice).
-      if (tab.autoCommit === false && isSqlServerTransactionTab(tab)) {
+      // 重放校验或 SQL 准备失败不代表事务丢失，开会话失败由 ensureManualTransactionSession 上报。
+      if (!executionDispatched && isSmartTransaction(tab)) {
+        if (!tab.txnSessionId && !tab.txnStatus) tab.autoCommit = true;
+      } else if (tab.autoCommit === false && isSqlServerTransactionTab(tab)) {
         // A local write wait expiry does not end the manual session. Its
         // in-flight request will update the session state when it settles.
         if (!writeWaitExpired) reportSqlServerTransactionError(tab, e);

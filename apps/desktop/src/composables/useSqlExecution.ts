@@ -518,9 +518,10 @@ export function useSqlExecution(deps: {
 
   async function executeSelectedReads(context: SqlExecutionContext, tab: QueryTab, snapshot: SqlExecutionSnapshot, sql: string, sourceOffset: number | undefined, options: SqlExecutionOptions): Promise<SqlExecutionOutcome> {
     const plan = queryStore.planParallelSelection(tab, sql);
+    const parameterOptions = sqlParameterExecutionOptions(context.connection, tab);
     const source = normalizeQueryEditorPasteText(tab.sql);
     const validSelection = options.manualSelection && !snapshot.disjointSelection && source === snapshot.fullSql && snapshot.selectedSql === source.slice(snapshot.selectionFrom, snapshot.selectionTo) && snapshot.selectedSql.trim() === sql;
-    if (!plan || !validSelection || !options.openInNewResultTab || plan.statements.some((part) => extractSqlParameterDescriptors(part.sql, { databaseType: context.connection?.db_type }).length || assessSqlDangerGuard(part.sql, context.connection).action !== "allow")) {
+    if (!plan || !validSelection || !options.openInNewResultTab || plan.statements.some((part) => extractSqlParameterDescriptors(part.sql, parameterOptions).length || assessSqlDangerGuard(part.sql, context.connection).action !== "allow")) {
       toast(t("editor.contextMenu.parallelReadsUnavailable"), 5000);
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("blocked", tab.id);
@@ -655,15 +656,19 @@ export function useSqlExecution(deps: {
     return tab.connectionId === target.connectionId && tab.catalog === target.catalog && tab.database === target.database && tab.schema === target.schema;
   }
 
-  function prepareSqlParameterDialog(sql: string, sourceOffset?: number, options: SqlExecutionOptions = {}, continuation?: (sql: string, sourceOffset?: number) => Promise<void> | void): SqlParameterPromptOutcome {
-    const connection = resolveExecutionConnection(options.tabId);
+  function sqlParameterExecutionOptions(connection: ConnectionConfig | undefined, tab: QueryTab | undefined) {
     const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
-    const tab = resolveExecutionTab(options.tabId);
     const compatibilityMode = databaseType === "opengauss" ? (tab ? connectionStore.databaseCompatibilityMode(tab.connectionId, tab.database) : undefined) : databaseType === "kingbase" ? connection?.database_info?.compatibilityMode : undefined;
     const toggles = resolveSqlVariableSyntaxToggles(settingsStore.editorSettings.sqlVariableSyntaxOverrides, databaseType, settingsStore.editorSettings.sqlVariableSubstitutionEnabled, compatibilityMode);
     const enabledSyntaxes = enabledSqlParameterSyntaxes(toggles);
-    const parameterDatabaseType = kingbaseSqlDatabaseType(connection) ?? databaseType;
-    const parameters = extractSqlParameterDescriptors(sql, { databaseType: parameterDatabaseType, compatibilityMode, enabledSyntaxes });
+    return { databaseType: kingbaseSqlDatabaseType(connection) ?? databaseType, compatibilityMode, enabledSyntaxes };
+  }
+
+  function prepareSqlParameterDialog(sql: string, sourceOffset?: number, options: SqlExecutionOptions = {}, continuation?: (sql: string, sourceOffset?: number) => Promise<void> | void): SqlParameterPromptOutcome {
+    const connection = resolveExecutionConnection(options.tabId);
+    const tab = resolveExecutionTab(options.tabId);
+    const parameterOptions = sqlParameterExecutionOptions(connection, tab);
+    const parameters = extractSqlParameterDescriptors(sql, parameterOptions);
     if (!parameters.length) {
       return "skip";
     }
@@ -679,8 +684,8 @@ export function useSqlExecution(deps: {
     }
     sqlParameterSourceSql.value = sql;
     sqlParameterNames.value = parameters;
-    sqlParameterDatabaseType.value = parameterDatabaseType;
-    sqlParameterEnabledSyntaxes.value = enabledSyntaxes;
+    sqlParameterDatabaseType.value = parameterOptions.databaseType;
+    sqlParameterEnabledSyntaxes.value = parameterOptions.enabledSyntaxes;
     pendingSourceOffset.value = sourceOffset;
     pendingManualSelection.value = options.manualSelection;
     pendingSqlParameterOpenInNewResultTab.value = options.openInNewResultTab === true;

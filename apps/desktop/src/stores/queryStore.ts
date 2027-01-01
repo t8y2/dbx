@@ -7175,7 +7175,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function planParallelSelection(tab: QueryTab, sql: string) {
-    const dialect = useConnectionStore().getConfig(tab.connectionId)?.db_type;
+    const dialect = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
     if (dialect !== "mysql" && dialect !== "oracle") return;
     if (tab.isExecuting || pendingResultRunPreparations.has(tab) || ambiguousSessionSql(sql, dialect)) return;
     const statements = splitSqlStatementRanges(sql, dialect);

@@ -186,6 +186,7 @@ import { formatBytes } from "@/lib/database/serverMetrics";
 import { hasTableStructureRefreshWork, unloadedTableStructureRefreshScope, visibleTableStructureRefreshScope, type TableStructureRefreshScope } from "@/lib/table/tableStructureMetadataLoading";
 import {
   canAddTableStructureColumn,
+  foreignKeyActions,
   getTableStructureCapabilities,
   hasLocalTableColumnOrderChange,
   hasTableStructureDatabaseContext,
@@ -229,6 +230,7 @@ import {
   combineDataTypeForDatabaseWithLengthUnit,
   createCopiedColumnDrafts,
   createColumnDrafts,
+  canReplaceDamengForeignKey,
   createForeignKeyDrafts,
   createIndexDrafts,
   createTriggerDrafts,
@@ -2749,7 +2751,7 @@ const filteredIndexRowIds = computed(() => {
   return new Set(displayedIndexes.value.filter((index) => indexMatchesSearch(index, query)).map((index) => index.id));
 });
 const indexSearchMatchCount = computed(() => (indexSearchText.value.trim() ? filteredIndexRowIds.value.size : 0));
-const foreignKeyActionOptions = computed(() => (structureDialect.value === "sqlserver" ? ["", "CASCADE", "SET NULL", "NO ACTION"] : ["", "CASCADE", "SET NULL", "RESTRICT", "NO ACTION"]));
+const foreignKeyActionOptions = computed(() => foreignKeyActions(databaseType.value, structureDialect.value));
 const triggerTimingOptions = computed(() => (databaseType.value === "sqlserver" ? ["AFTER", "INSTEAD OF"] : ["BEFORE", "AFTER"]));
 const triggerEventOptions = ["INSERT", "UPDATE", "DELETE"];
 const metadataSchema = computed(() => (props.exactIdentity ? (props.schema ?? "") : connectionObjectTreeQuerySchema(connection.value, props.database, props.schema)));
@@ -7345,7 +7347,7 @@ function addForeignKey() {
     id: `new:${uuid()}`,
     name: generatedForeignKeyName(),
     column: "",
-    refSchema: "",
+    refSchema: databaseType.value === "dameng" ? (metadataSchema.value ?? "") : "",
     refTable: "",
     refColumn: "",
     ...(isOracleForeignKeyEditor.value ? { columns: [""], refColumns: [""], oracleState: { enabled: true, validated: true, deferrable: false, initiallyDeferred: false, rely: false } } : {}),
@@ -7366,6 +7368,7 @@ function toggleDropForeignKey(foreignKey: EditableStructureForeignKey) {
 }
 
 function canEditForeignKeyDraft(foreignKey: EditableStructureForeignKey): boolean {
+  if (databaseType.value === "dameng" && !canReplaceDamengForeignKey(foreignKey)) return false;
   if (isOracleForeignKeyEditor.value) return !foreignKeysLoading.value && !foreignKeyDefinitionBusy.value && !saving.value && !foreignKey.markedForDrop && (!foreignKey.original || !!foreignKey.oracleOriginal);
   return !foreignKeysLoading.value && canEditForeignKeys.value && !foreignKey.markedForDrop;
 }

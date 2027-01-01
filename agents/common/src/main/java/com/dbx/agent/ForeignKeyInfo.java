@@ -9,6 +9,7 @@ public final class ForeignKeyInfo {
     private String ref_column;
     private String ref_schema;
     private String on_delete;
+    private String on_update;
 
     public ForeignKeyInfo() {
         this("", "", "", "");
@@ -20,6 +21,12 @@ public final class ForeignKeyInfo {
 
     public ForeignKeyInfo(String name, String column, String ref_table, String ref_column,
                           String ref_schema, String on_delete) {
+        this(name, column, ref_table, ref_column, ref_schema, on_delete, null);
+    }
+
+    public ForeignKeyInfo(String name, String column, String ref_table, String ref_column,
+                          String ref_schema, String on_delete, String on_update) {
+        this.on_update = on_update;
         this.name = name;
         this.column = column;
         this.ref_table = ref_table;
@@ -30,6 +37,10 @@ public final class ForeignKeyInfo {
 
     public String getRef_schema() {
         return ref_schema;
+    }
+
+    public String getOn_update() {
+        return on_update;
     }
 
     public String getOn_delete() {
@@ -78,12 +89,13 @@ public final class ForeignKeyInfo {
             && Objects.equals(ref_table, that.ref_table)
             && Objects.equals(ref_column, that.ref_column)
             && Objects.equals(ref_schema, that.ref_schema)
-            && Objects.equals(on_delete, that.on_delete);
+            && Objects.equals(on_delete, that.on_delete)
+            && Objects.equals(on_update, that.on_update);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(name, column, ref_table, ref_column, ref_schema, on_delete);
+        return Objects.hash(name, column, ref_table, ref_column, ref_schema, on_delete, on_update);
     }
 
     @Override

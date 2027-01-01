@@ -10586,6 +10586,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
     shortcutGoToObjectDefinition: "Obyekt tərifinə keç",
+    dataTabShowTableComment: "Məlumat nişanında cədvəl şərhini göstər",
+    dataTabShowTableCommentDescription: "Məlum cədvəl şərhlərini məlumat nişanının başlığı altında göstər; tam şərhi görmək üçün üzərinə gətirin.",
     syncSnippetRememberTokenWeb: "Cari DBX serverində şifrələnərək saxlanılır",
     syncSnippetRememberPassphraseWeb: "Cari DBX serverində şifrələnmiş parolu saxlayın",
     syncSnippetRememberPassphraseDescriptionWeb: "Parol serverdə şifrələnərək saxlanılacaq və snapshot-a yazılmayacaq.",

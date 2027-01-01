@@ -12190,6 +12190,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
     shortcutGoToObjectDefinition: "개체 정의로 이동",
+    dataTabShowTableComment: "데이터 탭에 테이블 주석 표시",
+    dataTabShowTableCommentDescription: "데이터 탭 제목 아래에 알려진 테이블 주석을 표시하며, 마우스를 올리면 전체 주석을 볼 수 있습니다.",
     syncSnippetRememberTokenWeb: "현재 DBX 서버에 암호화되어 저장됩니다",
     syncSnippetRememberPassphraseWeb: "현재 DBX 서버에 암호화된 비밀번호 저장",
     syncSnippetRememberPassphraseDescriptionWeb: "비밀번호는 서버에 암호화되어 저장되며, 스냅샷에 기록되지 않습니다.",

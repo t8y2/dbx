@@ -974,6 +974,7 @@ const editColorizeConnectionTabsScope = ref<ConnectionTabColorScope>(settingsSto
 const editTabGroupMode = ref<TabGroupMode>(settingsStore.editorSettings.tabGroupMode);
 const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMode);
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
+const editDataTabShowTableComment = ref(settingsStore.editorSettings.dataTabShowTableComment);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
 const editMainWindowTitle = ref(settingsStore.editorSettings.mainWindowTitle);
@@ -1584,6 +1585,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabGroupMode: editTabGroupMode.value,
     tabSortMode: editTabSortMode.value,
     tabMaxWidth: editTabMaxWidth.value,
+    dataTabShowTableComment: editDataTabShowTableComment.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
     tabGroupRows: editTabGroupRows.value,
     mainWindowTitle: editMainWindowTitle.value,
@@ -2488,6 +2490,7 @@ function syncEditorSettingsDraftFromStore() {
   editTabGroupMode.value = settingsStore.editorSettings.tabGroupMode;
   editTabSortMode.value = settingsStore.editorSettings.tabSortMode;
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
+  editDataTabShowTableComment.value = settingsStore.editorSettings.dataTabShowTableComment;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
   editMainWindowTitle.value = settingsStore.editorSettings.mainWindowTitle;
@@ -2725,6 +2728,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabGroupMode: editTabGroupMode,
   tabSortMode: editTabSortMode,
   tabMaxWidth: editTabMaxWidth,
+  dataTabShowTableComment: editDataTabShowTableComment,
   tabDoubleClickAction: editTabDoubleClickAction,
   tabGroupRows: editTabGroupRows,
   mainWindowTitle: editMainWindowTitle,
@@ -3473,6 +3477,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabGroupMode.value = DEFAULT_EDITOR_SETTINGS.tabGroupMode;
     editTabSortMode.value = DEFAULT_EDITOR_SETTINGS.tabSortMode;
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
+    editDataTabShowTableComment.value = DEFAULT_EDITOR_SETTINGS.dataTabShowTableComment;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
     editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
@@ -3652,6 +3657,7 @@ function resetAllDefaults() {
   editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
   editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
   editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
+  editDataTabShowTableComment.value = DEFAULT_EDITOR_SETTINGS.dataTabShowTableComment;
   editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
   editCustomThemes.value = [...DEFAULT_EDITOR_SETTINGS.customThemes];
   editActiveCustomThemeId.value = DEFAULT_EDITOR_SETTINGS.activeCustomThemeId;
@@ -11158,6 +11164,14 @@ onUnmounted(() => {
                     <SelectItem value="traffic-lights">{{ t("settings.windowControlsStyleTrafficLights") }}</SelectItem>
                   </SelectContent>
                 </Select>
+              </div>
+
+              <div data-settings-search-id="data-tab-show-table-comment" :class="['settings-item flex items-center justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('data-tab-show-table-comment')]">
+                <div class="min-w-0 space-y-1">
+                  <Label for="data-tab-show-table-comment">{{ t("settings.dataTabShowTableComment") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.dataTabShowTableCommentDescription") }}</p>
+                </div>
+                <Switch id="data-tab-show-table-comment" v-model="editDataTabShowTableComment" />
               </div>
 
               <div v-if="!isWeb && getPlatform() === 'linux'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

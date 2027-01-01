@@ -98,6 +98,7 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   tabGroupOrders: "appearance",
   tabSortMode: "appearance",
   tabMaxWidth: "appearance",
+  dataTabShowTableComment: "appearance",
   compactTabTitle: "appearance",
   executeModeDefaultVersion: "editor",
   globalConnectTimeoutSecs: "editor",

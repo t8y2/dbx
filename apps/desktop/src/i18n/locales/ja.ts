@@ -12501,6 +12501,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "クエリ結果を右側に表示",
     queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
     shortcutGoToObjectDefinition: "オブジェクト定義へ移動",
+    dataTabShowTableComment: "データタブにテーブルコメントを表示",
+    dataTabShowTableCommentDescription: "データタブのタイトルの下に既知のテーブルコメントを表示します。ホバーすると完全なコメントを確認できます。",
     syncSnippetRememberTokenWeb: "現在の DBX サーバー側に暗号化して保存",
     syncSnippetRememberPassphraseWeb: "現在の DBX サーバー側に暗号化されたパスワードを保存",
     syncSnippetRememberPassphraseDescriptionWeb: "パスワードはサーバー側で暗号化して保存され、スナップショットには書き込まれません。",

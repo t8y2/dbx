@@ -10481,6 +10481,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "Sorgu sonuçlarını sağ tarafta göster",
     queryResultsOnRightDescription: "Sorgu sonuçlarını SQL düzenleyicisinin sağ tarafında gösterir. Kapatıldığında düzenleyicinin altında gösterilir.",
     shortcutGoToObjectDefinition: "Nesne tanımına git",
+    dataTabShowTableComment: "Veri sekmesinde tablo açıklamalarını göster",
+    dataTabShowTableCommentDescription: "Bilinen tablo açıklamalarını veri sekmesi başlığının altında gösterir; tam açıklamayı görüntülemek için üzerine gelin.",
     syncSnippetRememberTokenWeb: "Mevcut DBX sunucusunda şifrelenmiş olarak saklanır",
     syncSnippetRememberPassphraseWeb: "Şifrelenmiş parolayı mevcut DBX sunucusunda sakla",
     syncSnippetRememberPassphraseDescriptionWeb: "Parola sunucuda şifrelenerek saklanır ve anlık görüntüye yazılmaz.",

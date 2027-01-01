@@ -12364,6 +12364,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "Mostrar los resultados de la consulta a la derecha",
     queryResultsOnRightDescription: "Muestra los resultados de la consulta a la derecha del editor SQL. Si se desactiva, se muestran debajo del editor.",
     shortcutGoToObjectDefinition: "Ir a la definición del objeto",
+    dataTabShowTableComment: "Mostrar comentarios de tabla en la pestaña Datos",
+    dataTabShowTableCommentDescription: "Muestra los comentarios de tabla conocidos debajo del encabezado de la pestaña Datos; pasa el cursor para ver el comentario completo.",
     syncSnippetRememberTokenWeb: "Se guarda cifrado en el servidor DBX actual",
     syncSnippetRememberPassphraseWeb: "Guardar la contraseña cifrada en el servidor DBX actual",
     syncSnippetRememberPassphraseDescriptionWeb: "La contraseña se guarda cifrada en el servidor y no se incluye en la instantánea.",

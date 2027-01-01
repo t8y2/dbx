@@ -14047,6 +14047,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
     shortcutGoToObjectDefinition: "ไปยังคำจำกัดความของอ็อบเจ็กต์",
+    dataTabShowTableComment: "แสดงคอมเมนต์ของตารางในแท็บข้อมูล",
+    dataTabShowTableCommentDescription: "แสดงคอมเมนต์ของตารางที่ทราบแล้วใต้ชื่อแท็บข้อมูล วางเมาส์เพื่อดูคอมเมนต์ทั้งหมด",
     syncSnippetRememberTokenWeb: "เข้ารหัสและบันทึกไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseWeb: "บันทึกรหัสผ่านที่เข้ารหัสไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseDescriptionWeb: "รหัสผ่านจะถูกเข้ารหัสและบันทึกไว้ที่เซิร์ฟเวอร์ และจะไม่ถูกเขียนลงในสแนปช็อต",

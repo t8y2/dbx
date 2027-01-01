@@ -11171,6 +11171,8 @@ export default withEnglishFallback({
     toolbarPinItem: "將{item}釘選到工具列",
     completionAutoActivationDelay: "補全自動啟用延遲（毫秒）",
     completionAutoActivationDelayDescription: "輸入後延遲多久彈出補全候選，預設 50 毫秒；調大可避免連續輸入時補全頻繁彈出干擾編輯，0 表示立即彈出。",
+    dataTabShowTableComment: "資料分頁顯示資料表註解",
+    dataTabShowTableCommentDescription: "在資料分頁標題下方顯示已知的資料表註解，將滑鼠游標移至上方可查看完整註解。",
     shortcutGoToLastEditLocation: "跳轉到上次編輯位置",
     shortcutGoToObjectDefinition: "跳轉到物件定義",
     mcpToolQuery: "執行唯讀 SQL 查詢",

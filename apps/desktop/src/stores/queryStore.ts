@@ -3768,10 +3768,22 @@ export const useQueryStore = defineStore("query", () => {
     });
   }
 
-  function openExternalSqlFile(connectionId: string, database: string, path: string, sql: string, version?: QueryTab["externalSqlFileVersion"], catalog?: string, schema?: string, reveal?: { line: number; column?: number }, encoding: QueryTab["externalSqlEncoding"] = "auto") {
+  function openExternalSqlFile(
+    connectionId: string,
+    database: string,
+    path: string,
+    sql: string,
+    version?: QueryTab["externalSqlFileVersion"],
+    catalog?: string,
+    schema?: string,
+    reveal?: { line: number; column?: number },
+    encoding: QueryTab["externalSqlEncoding"] = "auto",
+    folderEntry?: QueryTab["externalSqlFolderEntry"],
+  ) {
     const normalizedPath = normalizeExternalSqlPath(path);
     const existing = tabs.value.find((tab) => tab.mode === "query" && tab.externalSqlPath && normalizeExternalSqlPath(tab.externalSqlPath) === normalizedPath);
     if (existing) {
+      if (folderEntry) existing.externalSqlFolderEntry = folderEntry;
       if (reveal) existing.editorRevealRequest = { id: ++contentRevealSeq, line: reveal.line, column: reveal.column };
       switchTab(existing.id);
       return existing.id;
@@ -3795,6 +3807,7 @@ export const useQueryStore = defineStore("query", () => {
       sql,
       originalSql: sql,
       externalSqlPath: path,
+      externalSqlFolderEntry: folderEntry,
       externalSqlEncoding: encoding,
       externalSqlFileVersion: version,
       editorRevealRequest: reveal ? { id: ++contentRevealSeq, line: reveal.line, column: reveal.column } : undefined,
@@ -4972,12 +4985,40 @@ export const useQueryStore = defineStore("query", () => {
     tab.externalSqlFileMissing = true;
   }
 
+  function updateExternalSqlFolderEntryPath(tab: QueryTab, previousPath: string, nextPath: string) {
+    const entry = tab.externalSqlFolderEntry;
+    if (!entry) return;
+    const previous = normalizeExternalSqlPath(previousPath);
+    const next = normalizeExternalSqlPath(nextPath);
+    const relative = entry.relativePath
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
+    if (!previous || !next || !relative) return;
+    const suffix = `/${relative}`;
+    if (!previous.endsWith(suffix)) return;
+    const root = previous.slice(0, -suffix.length);
+    if (root && next !== root && !next.startsWith(`${root}/`)) {
+      entry.blocked = true;
+      return;
+    }
+    const relocated = root ? next.slice(root.length).replace(/^\/+/, "") : next.replace(/^\/+/, "");
+    if (relocated) {
+      entry.relativePath = relocated;
+      entry.blocked = false;
+    } else {
+      entry.blocked = true;
+    }
+    return;
+  }
+
   function relocateExternalSqlFilePath(previousPath: string, nextPath: string, version?: QueryTab["externalSqlFileVersion"]) {
     const previous = normalizeExternalSqlPath(previousPath);
     if (!previous) return;
     for (const tab of tabs.value) {
       if (tab.mode !== "query" || !tab.externalSqlPath || normalizeExternalSqlPath(tab.externalSqlPath) !== previous) continue;
       tab.externalSqlPath = nextPath;
+      updateExternalSqlFolderEntryPath(tab, previousPath, nextPath);
       if (version) tab.externalSqlFileVersion = version;
       tab.externalSqlIgnoredFileVersion = undefined;
       tab.externalSqlFileMissing = undefined;
@@ -4992,7 +5033,11 @@ export const useQueryStore = defineStore("query", () => {
     for (const tab of tabs.value) {
       if (tab.mode !== "query" || !tab.externalSqlPath) continue;
       const relocated = relocateExternalSqlPathWithinFolder(tab.externalSqlPath, previousPath, nextPath);
-      if (relocated) tab.externalSqlPath = relocated;
+      if (relocated) {
+        const previousFilePath = tab.externalSqlPath;
+        tab.externalSqlPath = relocated;
+        updateExternalSqlFolderEntryPath(tab, previousFilePath, relocated);
+      }
     }
     refreshExternalSqlFileTitles();
   }
@@ -6634,6 +6679,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.savedSqlId = savedSqlId;
     tab.isDefaultQuery = useSavedSqlStore().getFile(savedSqlId)?.isDefaultQuery === true;
     tab.externalSqlPath = undefined;
+    tab.externalSqlFolderEntry = undefined;
     tab.externalSqlCustomTitle = undefined;
     tab.externalSqlEncoding = undefined;
     tab.externalSqlFileVersion = undefined;
@@ -6653,6 +6699,7 @@ export const useQueryStore = defineStore("query", () => {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
     tab.externalSqlPath = path;
+    tab.externalSqlFolderEntry = undefined;
     tab.externalSqlEncoding = encoding;
     tab.externalSqlFileVersion = version;
     tab.externalSqlIgnoredFileVersion = undefined;

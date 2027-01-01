@@ -774,6 +774,15 @@ export default withEnglishFallback({
     sortByInstalls: "Installations",
     updateBlockedByNewerDbx: "Cette version de plugin requiert {requirement} (installé : {current}).",
     upgradeDbx: "Mettre à jour DBX",
+    folderGrants: {
+      title: "Répertoire du projet",
+      description: "Répertoires auxquels ce plugin a été autorisé à accéder en lecture et en écriture. Après révocation, le plugin devra demander à nouveau l'autorisation.",
+      none: "Aucun répertoire enregistré",
+      revoke: "Révoquer l'accès au répertoire",
+      revokeFailed: "Échec de la révocation de l'accès au répertoire : {message}",
+      needsConfirmation: "Nécessite une nouvelle confirmation",
+      revokeNotPersisted: "L'enregistrement d'autorisation n'a pas pu être supprimé du disque ; il est toujours actif actuellement.",
+    },
   },
   auth: {
     rateLimited: "Veuillez réessayer dans {seconds} s",

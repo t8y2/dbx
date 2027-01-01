@@ -598,6 +598,9 @@ export const readExternalSqlFile = forward("readExternalSqlFile");
 export const readExternalSqlFileSnapshot = forward("readExternalSqlFileSnapshot");
 export const inspectExternalSqlFile = forward("inspectExternalSqlFile");
 export const writeExternalSqlFile = forward("writeExternalSqlFile");
+export const readPluginLocalFolderEditorEntry = forward("readPluginLocalFolderEditorEntry");
+export const inspectPluginLocalFolderEditorEntry = forward("inspectPluginLocalFolderEditorEntry");
+export const writePluginLocalFolderEditorEntry = forward("writePluginLocalFolderEditorEntry");
 export const saveExternalSqlFile = forward("saveExternalSqlFile");
 export const listSqlFilesInFolder = forward("listSqlFilesInFolder");
 export const searchSqlFileContents = forward("searchSqlFileContents");
@@ -1356,3 +1359,7 @@ export const mqttDeleteMessage = forward("mqttDeleteMessage");
 
 export const migrationPrepareCredentialReset = forward("migrationPrepareCredentialReset");
 export const migrationResetCredentials = forward("migrationResetCredentials");
+
+// Plugin folder grants
+export const recentPluginLocalFolders = forward("recentPluginLocalFolders");
+export const forgetPluginLocalFolderGrant = forward("forgetPluginLocalFolderGrant");

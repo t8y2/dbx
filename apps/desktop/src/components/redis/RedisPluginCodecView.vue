@@ -24,6 +24,7 @@ const selectedCodec = computed(() => codecs.value.find((codec) => codec.key === 
 
 const preferenceKey = computed(() => `dbx-redis-plugin-codec:${props.connectionId}`);
 const remembered = ref("");
+const preferenceSaveFailed = ref(false);
 const pinned = computed(() => !!remembered.value && (!selected.value || remembered.value === selected.value));
 
 function restorePreference() {
@@ -36,11 +37,12 @@ function togglePreference() {
   if (next) safeLocalStorageSet(preferenceKey.value, next);
   else safeLocalStorageRemove(preferenceKey.value);
   remembered.value = safeLocalStorageGet(preferenceKey.value) ?? "";
-  if (remembered.value !== next) error.value = t("redis.pluginCodecSaveFailed");
+  preferenceSaveFailed.value = remembered.value !== next;
 }
 
 function clearPreview() {
   revision++;
+  preferenceSaveFailed.value = false;
   result.value = null;
   error.value = "";
   loading.value = false;
@@ -129,6 +131,7 @@ onBeforeUnmount(() => {
       <Button variant="ghost" size="sm" :disabled="!result || loading" @click="copyResult">{{ t("redis.pluginCodecCopy") }}</Button>
       <span class="text-muted-foreground">{{ t("redis.pluginCodecReadOnly") }}</span>
     </div>
+    <p v-if="preferenceSaveFailed" role="alert" class="shrink-0 whitespace-pre-wrap break-words border-b p-4 text-sm text-destructive">{{ t("redis.pluginCodecSaveFailed") }}</p>
     <p v-if="error" role="alert" class="shrink-0 whitespace-pre-wrap break-words border-b p-4 text-sm text-destructive">{{ error }}</p>
     <p v-if="loading || discovering" role="status" class="p-4 text-sm text-muted-foreground">{{ t("redis.pluginCodecLoading") }}</p>
     <div v-else-if="result" class="min-h-0 flex-1 overflow-auto p-4 text-sm">

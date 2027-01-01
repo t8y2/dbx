@@ -62,7 +62,7 @@ function filterLiteral(value: string, dialect: BuilderDialect) {
   return (dialect === "sqlserver" ? "N" : "") + sqlParameterLiteral({ kind: "string", value });
 }
 
-export function buildVisualSelect(draft: SelectDraft, dialect: BuilderDialect, quoteIdentifiers: boolean) {
+export function buildVisualSelect(draft: SelectDraft, dialect: BuilderDialect, quoteIdentifiers: boolean, includeDatabaseName = false) {
   const invalid = (error: string) => ({ sql: "", error });
   const quote = (name: string) => (!quoteIdentifiers && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? quoteTableIdentifierIfNeeded(dialect, name) : quoteTableIdentifier(dialect, name));
   const fields = new Map(selectFields(draft.tables).map((field) => [field.key, { ...field, sql: `t${field.table.id}.${quote(field.column.name)}` }]));
@@ -83,7 +83,8 @@ export function buildVisualSelect(draft: SelectDraft, dialect: BuilderDialect, q
   const lines = [`SELECT${top} ${projections.join(", ")}`];
   const available = new Set<SelectTable>();
   for (const table of draft.tables) {
-    const name = [table.schema, table.name].filter(Boolean).map(quote).join(".") + ` AS t${table.id}`;
+    const qualifier = dialect === "mysql" && !includeDatabaseName ? "" : table.schema;
+    const name = [qualifier, table.name].filter(Boolean).map(quote).join(".") + ` AS t${table.id}`;
     if (!available.size) lines.push("FROM " + name);
     else {
       if (!table.on.length) return invalid("join");

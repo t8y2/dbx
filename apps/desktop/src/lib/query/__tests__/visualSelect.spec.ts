@@ -86,6 +86,19 @@ describe("visual SELECT composer", () => {
     expect(preview.error).toBeTruthy();
   });
 
+  it("matches MySQL keys against the selected database even if SQL omits that prefix", () => {
+    const draft = example();
+    const [orders, clients] = draft.tables;
+    orders!.schema = clients!.schema = "shop";
+    orders!.foreignKeys.forEach((key) => (key.ref_schema = "shop"));
+    clients!.on = suggestedJoin([orders!], clients!);
+    expect(clients!.on).toHaveLength(2);
+    expect(buildVisualSelect(draft, "mysql", true, false).sql).toContain("FROM `Orders` AS t1");
+    expect(buildVisualSelect(draft, "mysql", true, true).sql).toContain("FROM `shop`.`Orders` AS t1");
+    orders!.foreignKeys.forEach((key) => (key.ref_schema = "archive"));
+    expect(suggestedJoin([orders!], clients!)).toEqual([]);
+  });
+
   it("quotes literal values by dialect and places SQL Server TOP before the projection", () => {
     const draft = example();
     draft.filters[0]!.value = "a\\' OR 1=1 --";

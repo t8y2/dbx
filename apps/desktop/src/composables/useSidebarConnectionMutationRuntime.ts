@@ -32,6 +32,7 @@ interface SidebarConnectionMutationRuntimeOptions {
   connectionStore: ReturnType<typeof useConnectionStore>;
   queryStore: ReturnType<typeof useQueryStore>;
   requestGroupRename: (groupId: string) => void;
+  onRootGroupCreated?: (groupId: string) => void;
   openVisibleDatabases: (node: TreeNode) => void;
   openVisibleSchemas: (node: TreeNode) => void;
 }
@@ -522,6 +523,7 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     const groupId = connectionStore.createConnectionGroup(normalizedName);
     for (const target of targets) connectionStore.moveConnectionToGroup(target.connectionId, groupId);
     for (const target of targets) releaseConnectionFromMultiSelection(connectionStore, target.connectionId);
+    options.onRootGroupCreated?.(groupId);
     return true;
   }
 

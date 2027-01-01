@@ -643,6 +643,7 @@ const emit = defineEmits<{
   "rename-started": [];
   "request-connection-rename": [connectionId: string];
   "request-group-rename": [groupId: string];
+  "root-group-created": [groupId: string];
   "request-saved-sql-rename": [nodeId: string];
   "node-toggled": [node: TreeNode, expanded: boolean];
   "search-toggle": [node: TreeNode];
@@ -736,6 +737,7 @@ const {
   connectionStore,
   queryStore,
   requestGroupRename: (groupId) => emit("request-group-rename", groupId),
+  onRootGroupCreated: (groupId) => emit("root-group-created", groupId),
   openVisibleDatabases: (node) => emit("open-visible-databases", node),
   openVisibleSchemas: (node) => emit("open-visible-schemas", node),
 });

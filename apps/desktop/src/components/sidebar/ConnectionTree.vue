@@ -220,6 +220,7 @@ const sidebarContextMenuRef = ref<InstanceType<typeof CustomContextMenu> | null>
 const sidebarContextMenuItems = shallowRef<ContextMenuItem[]>([]);
 const { presentMenu, SidebarMenuPreferencesDialog, sidebarMenuPreferencesOpen, sidebarMenuPreferences } = useSidebarMenuPresentation();
 const emit = defineEmits<{
+  "show-all-projects": [];
   "open-settings": [initialTab: string];
   "open-connection-settings": [connectionId: string];
   "add-to-ai": [nodes: TreeNode | TreeNode[]];
@@ -2294,12 +2295,22 @@ function clearSidebarSelection() {
 
 async function createNewGroup() {
   const groupId = store.createConnectionGroup(t("connectionGroup.newGroupDefault"));
-  await startRenamingCreatedGroup(groupId);
+  await revealCreatedRootGroup(groupId, true);
+}
+
+function revealCreatedRootGroup(groupId: string, rename = false) {
+  if (props.project) emit("show-all-projects");
+  return rename ? startRenamingCreatedGroup(groupId) : revealGroup(groupId, "smart");
 }
 
 async function startRenamingCreatedGroup(groupId: string) {
   pendingRenameNodeId.value = groupId;
   store.selectedTreeNodeId = groupId;
+  await revealGroup(groupId);
+  store.selectedTreeNodeId = groupId;
+}
+
+async function revealGroup(groupId: string, align?: SidebarNodeScrollAlign) {
   if (isRootListPartial.value) {
     searchQuery.value = "";
     deferredSearchQuery.value = "";
@@ -2307,8 +2318,10 @@ async function startRenamingCreatedGroup(groupId: string) {
     clearSearchScopeFilter();
   }
 
-  await scrollToSidebarNode(groupId);
-  store.selectedTreeNodeId = groupId;
+  // 恢复全部项目可能切换到虚拟列表，等列表挂载并恢复原滚动位置后再定位。
+  await nextTick();
+  if (useVirtualTree.value) await waitForSidebarRenderFrame();
+  await scrollToSidebarNode(groupId, { align });
 }
 
 async function startRenamingSavedSqlNode(nodeId: string) {
@@ -3866,6 +3879,7 @@ onUnmounted(() => {
 defineExpose({
   focusSearch,
   createNewGroup,
+  revealCreatedRootGroup,
   collapseAllTreeNodes,
   locateTabInSidebar,
   disconnectAllActiveConnections,
@@ -3902,6 +3916,7 @@ defineExpose({
       @add-to-ai="(nodes) => emit('add-to-ai', nodes)"
       @request-connection-rename="startRenamingConnectionNode"
       @request-group-rename="startRenamingCreatedGroup"
+      @root-group-created="revealCreatedRootGroup"
       @request-saved-sql-rename="startRenamingSavedSqlNode"
       @open-danger-dialog="openSidebarDangerDialog"
       @open-dialog-controller="updateSidebarTreeItemDialogController"

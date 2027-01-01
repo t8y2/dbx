@@ -95,12 +95,14 @@ const currentProjectLabel = computed(() => projectItems.value.find((item) => ite
 watch(projects, (groups) => {
   if (projectId.value && !groups.some((group) => group.id === projectId.value)) projectId.value = UNGROUPED_GROUP_VALUE;
 });
-const project = computed(() => {
+const project = computed<{ id: string; ids: ReadonlySet<string> } | undefined>((previous) => {
   if (!projectId.value) return undefined;
   const layout = connectionStore.sidebarLayout;
   // 一级分组是项目，未分组的连接在各项目共用，不另存连接副本。
   const ids = new Set(connectionIdsUnderGroup(layout, projectId.value));
   for (const item of layout.order) if (item.type === "connection") ids.add(item.id);
+  // 折叠、改名和排序不改变项目成员，保留搜索范围以免重新请求索引。
+  if (previous?.id === projectId.value && previous.ids.size === ids.size && [...ids].every((id) => previous.ids.has(id))) return previous;
   return { id: projectId.value, ids };
 });
 const allConnectionIds = computed(() => connectionStore.connections.map((connection) => connection.id).filter((id) => !project.value || project.value.ids.has(id)));
@@ -136,7 +138,7 @@ async function refreshTree() {
 }
 
 function createNewGroup() {
-  void connectionTreeRef.value?.createNewGroup();
+  return connectionTreeRef.value?.createNewGroup();
 }
 
 function selectImportSource(source: string) {
@@ -242,6 +244,7 @@ function confirmCreateSelectedGroup() {
   }
   clearConnectionMultiSelection();
   showCreateSelectedGroupDialog.value = false;
+  void connectionTreeRef.value?.revealCreatedRootGroup(groupId);
 }
 
 function openTableStructureForSelection(): boolean {
@@ -379,6 +382,7 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
         <ConnectionTree
           ref="connectionTreeRef"
           :project="project"
+          @show-all-projects="projectId = ''"
           @open-settings="(initialTab) => emit('open-settings', initialTab)"
           @open-connection-settings="(connectionId) => emit('open-connection-settings', connectionId)"
           @add-to-ai="(nodes) => emit('add-to-ai', nodes)"

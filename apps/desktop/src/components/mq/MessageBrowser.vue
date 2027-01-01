@@ -18,6 +18,7 @@ import type { KafkaProtobufSchema } from "@/composables/useKafkaProtobufPreview"
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import KafkaMessageResults from "./KafkaMessageResults.vue";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import MqSearchInput from "@/components/mq/shared/MqSearchInput.vue";
 
 type MessageBrowserAppearance = "form" | "monitoring";
@@ -385,6 +386,7 @@ watch(kafkaStartPosition, () => {
 
     <div v-if="isKafka && messages.length" class="message-filter-row" data-testid="kafka-message-filter">
       <MqSearchInput v-model="messageSearchQuery" :placeholder="t('mqMessages.filterLoadedPlaceholder')" :aria-label="t('mqMessages.filterLoadedPlaceholder')" :disabled="loading" data-testid="kafka-message-filter-input" />
+      <HelpTooltip :label="t('mqMessages.filterLoadedHelp')" />
       <span class="mq-result-count" data-testid="kafka-message-filter-count" aria-live="polite">
         {{ t("mqMessages.filterLoadedCount", { matched: filteredMessages.length, loaded: messages.length }) }}
       </span>

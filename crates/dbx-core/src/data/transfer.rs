@@ -64,7 +64,7 @@ use crate::query::{
     should_discard_pool_after_query_timeout, wait_for_query_opt, PoolErrorAction, QueryExecutionOptions,
     StreamProgressClock, AGENT_PROTOCOL_MAX_ROWS,
 };
-use crate::sql::{split_sql_statements, split_sql_statements_for_database};
+use crate::sql::{split_sql_batches, split_sql_statements, split_sql_statements_for_database};
 use crate::sql_dialect::ddl_profile::{profile_for, AutoIncSyntax};
 use crate::sql_dialect::type_rewrite::{
     apply_auto_inc_to_column_def, column_is_auto_increment, type_looks_integer, AutoIncColumnBuild,
@@ -9077,6 +9077,8 @@ fn rewrite_sqlserver_bracketed_schema_qualifier(ddl: &str, source_schema: &str, 
             && has_argument("@name", "N'MS_Description'")
             && has_argument("@level0type", "N'SCHEMA'")
             && has_argument("@level1type", "N'TABLE'");
+        // The alias type guard names the type in a literal: `TYPE_ID(N'[src].[Phone]')`.
+        let literal_prefix = format!("N'{}.", source_identifier.replace('\'', "''"));
 
         for (index, token) in statement.iter().enumerate() {
             let replacement = if token_text(token) == source_identifier
@@ -9090,6 +9092,15 @@ fn rewrite_sqlserver_bracketed_schema_qualifier(ddl: &str, source_schema: &str, 
                 && token_text(&statement[index - 1]) == "="
             {
                 &target_literal
+            } else if token_text(token).starts_with(&literal_prefix)
+                && index >= 2
+                && token_text(&statement[index - 1]) == "("
+                && token_text(&statement[index - 2]).eq_ignore_ascii_case("TYPE_ID")
+            {
+                output.push_str(&ddl[previous..token.0]);
+                output.push_str(&format!("N'{}.", target_identifier.replace('\'', "''")));
+                previous = token.0 + literal_prefix.len();
+                continue;
             } else {
                 continue;
             };
@@ -11458,6 +11469,9 @@ fn transfer_ddl_statements(sql: &str, db_type: &DatabaseType) -> Vec<String> {
         } else {
             statements.into_iter().filter(|statement| !is_oracle_trigger_statement(statement)).collect()
         }
+    } else if matches!(db_type, DatabaseType::SqlServer) {
+        // The source DDL creates the alias types a table needs in a batch of their own.
+        split_sql_batches(sql)
     } else {
         vec![sql.to_string()]
     }
@@ -25745,6 +25759,22 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         )
         .unwrap();
         assert_eq!(rewritten, "CREATE TABLE [plain].[t] ([id] int);");
+    }
+
+    #[test]
+    fn sqlserver_transfer_moves_alias_types_and_runs_batches_apart() {
+        let ddl = "IF TYPE_ID(N'[src].[Phone]') IS NULL CREATE TYPE [src].[Phone] FROM nvarchar(20) NULL;\nGO\n\
+                   CREATE TABLE [src].[t] ([phone] [src].[Phone] NULL, [code] [other].[Code] NULL, [s] varchar(9) DEFAULT N'src.x');";
+
+        let rewritten = rewrite_sqlserver_bracketed_schema_qualifier(ddl, "src", "dst");
+
+        assert_eq!(
+            transfer_ddl_statements(&rewritten, &DatabaseType::SqlServer),
+            [
+                "IF TYPE_ID(N'[dst].[Phone]') IS NULL CREATE TYPE [dst].[Phone] FROM nvarchar(20) NULL;",
+                "CREATE TABLE [dst].[t] ([phone] [dst].[Phone] NULL, [code] [other].[Code] NULL, [s] varchar(9) DEFAULT N'src.x');",
+            ]
+        );
     }
 
     #[test]

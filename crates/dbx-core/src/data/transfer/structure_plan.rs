@@ -277,11 +277,14 @@ pub(super) async fn build_structure_preview(
     }
     if !deferred_fk_alters.is_empty() {
         // MySQL-family targets defer foreign keys so creation order never has to satisfy
-        // them; the create pass flushes these after every table exists.
-        sections.push(format!(
-            "-- Foreign keys added after every table exists, so creation order never has to satisfy them\n{}",
-            statement_block(&deferred_fk_alters)
-        ));
+        // them, and SQL Server checks that rows may break follow the data. The create
+        // pass flushes these after every table exists.
+        let note = if matches!(target_db_type, DatabaseType::SqlServer) {
+            "-- Check constraints added after the data, so that existing rows do not stop the copy"
+        } else {
+            "-- Foreign keys added after every table exists, so creation order never has to satisfy them"
+        };
+        sections.push(format!("{note}\n{}", statement_block(&deferred_fk_alters)));
     }
     operations.extend(deferred_fk_operations);
     if let Some(sql) = schema_object_preview {
@@ -559,7 +562,12 @@ async fn plan_table_structure(
     // PostgreSQL script spans several statements, has its inline foreign keys stripped, and
     // drops the post-table index/foreign-key statements that are re-applied from structured
     // metadata below. A statement the create pass filters out must never appear here.
-    statements.extend(transfer_ddl_statements(&ddl, target_db_type));
+    if matches!(target_db_type, DatabaseType::SqlServer) {
+        // Keeps the `GO` lines between the batches, so that the preview can be run as it is.
+        statements.push(ddl.clone());
+    } else {
+        statements.extend(transfer_ddl_statements(&ddl, target_db_type));
+    }
     if let Some(stage) = prepared.staged_table {
         for index in stage.indexes {
             operations.push(TransferStructureOperation::object(

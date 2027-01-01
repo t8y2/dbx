@@ -1024,7 +1024,10 @@ async fn live_sqlserver_database_export_replays_composite_foreign_keys() {
 
         // Replay: this is the step that used to fail with 8168.
         let mut target_client = sqlserver_connect(&target_db).await;
-        for statement in script.split(";\n").map(str::trim).filter(|statement| !statement.is_empty()) {
+        let batches = dbx_core::sql::split_sql_batches(&script);
+        for statement in
+            batches.iter().flat_map(|batch| batch.split(";\n")).map(str::trim).filter(|sql| !sql.is_empty())
+        {
             dbx_core::db::sqlserver::execute_batch(&mut target_client, statement)
                 .await
                 .map_err(|error| format!("replay failed on `{statement}`: {error}"))?;

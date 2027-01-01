@@ -1187,8 +1187,10 @@ fn format_export_sql_literal_typed(
     if let Some(literal) = format_export_temporal_literal(value, database_type, column_type) {
         return literal;
     }
-    if sqlserver_unicode_string {
-        if let Some(text) = value.as_str() {
+    if let Some(text) = value.as_str() {
+        // SQL Server reads a literal without `N` in the code page of the database. The type
+        // name does not tell that a column is Unicode when it is an alias type.
+        if sqlserver_unicode_string || (database_type == Some(DatabaseType::SqlServer) && !text.is_ascii()) {
             return format!("N{}", quote_standard_export_sql_string(text));
         }
     }
@@ -4178,6 +4180,13 @@ fn database_export_driver_row_limit(stream_limit: Option<usize>, server_bounded:
     }
 }
 
+fn write_sqlserver_batch_end<W: Write>(file: &mut W, db_type: DatabaseType) -> Result<(), String> {
+    if db_type == DatabaseType::SqlServer {
+        writeln!(file, "GO\n").map_err(|e| format!("Failed to write file: {e}"))?;
+    }
+    Ok(())
+}
+
 fn write_row_limit_sort_fallback_comment<W: Write>(
     file: &mut W,
     request: &DatabaseExportRequest,
@@ -6737,6 +6746,14 @@ async fn export_database_sql_core_inner_with_phases(
                     } else {
                         ddl
                     };
+                    // Checks that existing rows may break follow the data, like deferred foreign keys.
+                    let ddl = if db_type == DatabaseType::SqlServer {
+                        let (ddl, after_data) = crate::schema::split_sqlserver_after_data_ddl(&ddl);
+                        deferred_foreign_keys.extend(after_data);
+                        ddl
+                    } else {
+                        ddl
+                    };
                     let ddl = if db_type == DatabaseType::Iotdb {
                         iotdb_export::structure_ddl(&ddl, request.drop_table_if_exists)
                     } else {
@@ -6753,6 +6770,8 @@ async fn export_database_sql_core_inner_with_phases(
                         .filter(|_| matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss));
                     let ddl = crate::transfer::opengauss::quote_postgres_ddl(&ddl, pg_quote);
                     writeln!(file, "{ddl}").map_err(|e| format!("Failed to write file: {e}"))?;
+                    // One batch per table: a table that fails must not take the others with it.
+                    write_sqlserver_batch_end(&mut file, db_type)?;
                     if let Some(phases) = phases.as_deref_mut() {
                         if !ddl.trim().is_empty() {
                             phases.table_structures.push(PostgresExportRelation {
@@ -7351,6 +7370,9 @@ async fn export_database_sql_core_inner_with_phases(
             }
         }
 
+        if request.include_data {
+            write_sqlserver_batch_end(&mut file, db_type)?;
+        }
         object_index += 1;
     }
 
@@ -7460,6 +7482,31 @@ async fn export_database_sql_core_inner_with_phases(
                     } else {
                         source
                     };
+                    let mut source = source;
+                    if db_type == DatabaseType::SqlServer && !source.is_empty() {
+                        match crate::schema::list_indexes_core(
+                            state,
+                            &request.connection_id,
+                            &request.database,
+                            &request.schema,
+                            view_name,
+                        )
+                        .await
+                        {
+                            Ok(indexes) if !indexes.is_empty() => {
+                                let indexes =
+                                    crate::schema::render_sqlserver_view_indexes(&request.schema, view_name, &indexes);
+                                source.push_str(&format!("\n{indexes}\nGO"));
+                            }
+                            Ok(_) => {}
+                            Err(e) => record_export_error(
+                                &mut file,
+                                request.fail_on_error,
+                                format!("exporting indexes of view {view_name}: {e}"),
+                                &mut lenient_errors,
+                            )?,
+                        }
+                    }
                     if is_export_cancelled(&request.export_id).await {
                         return Err("Export cancelled".to_string());
                     }
@@ -7675,6 +7722,7 @@ async fn export_database_sql_core_inner_with_phases(
     // Deferred foreign keys (PostgreSQL & Dameng) come after every table and
     // row exists, so the script replays into an empty database no matter what
     // order (or cycle) the schema's foreign key graph has (issues #10575, #17256).
+    // SQL Server's disabled and untrusted checks follow the rows for the same reason.
     for statement in deferred_foreign_keys {
         writeln!(file, "{}\n", crate::transfer::opengauss::quote_postgres_ddl(&statement, identifier_quote))
             .map_err(|e| format!("Failed to write file: {e}"))?;
@@ -11929,7 +11977,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
 
         assert_eq!(
             statements,
-            vec!["INSERT INTO [VersionValue] ([jsonValues]) VALUES ('{\"clientBoqItemName\":\"Ống gió thẳng\"}');"]
+            vec!["INSERT INTO [VersionValue] ([jsonValues]) VALUES (N'{\"clientBoqItemName\":\"Ống gió thẳng\"}');"]
         );
     }
 

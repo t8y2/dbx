@@ -3,6 +3,8 @@ import { encodeSpreadsheetTsvCell } from "@/lib/common/spreadsheetTsv";
 /** Historical advanced-metadata cells kept in English `YES`/`NO` for backward compatibility. */
 const LEGACY_NULLABLE_YES = "YES";
 const LEGACY_NULLABLE_NO = "NO";
+/** Raw shortcut spec rendered by CustomContextMenu via shortcutDisplayKeys(). */
+export const ADVANCED_COLUMN_COPY_SHORTCUT = "Mod+Shift+C";
 
 export interface AdvancedColumnInfoCopyRow {
   /**

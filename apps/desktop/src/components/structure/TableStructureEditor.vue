@@ -286,7 +286,7 @@ import {
   columnLengthPrecisionForColumn,
   columnLengthPrecisionForCopy,
 } from "@/lib/table/tableStructureEditorState";
-import { buildAdvancedColumnInfoCopyTextForColumns } from "@/lib/table/columnAdvancedInfoCopy";
+import { ADVANCED_COLUMN_COPY_SHORTCUT, buildAdvancedColumnInfoCopyTextForColumns } from "@/lib/table/columnAdvancedInfoCopy";
 import { adoptPrimaryKeyOrderOnBaselineChange, createPrimaryKeyColumnIdMapper, movePrimaryKeyOrderId, orderedPrimaryKeyColumns, originalPrimaryKeyOrderIds, reconcilePrimaryKeyOrderIds, sameColumnIdList } from "@/lib/table/tableStructurePrimaryKeyOrder";
 import { CREATE_DATABASE_CHARSET_OPTIONS, createDatabaseCollationOptionsForCharset, normalizeCreateDatabaseCharsetKey, parseCreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import type { CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
@@ -1636,7 +1636,7 @@ const STRUCTURE_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-column-widths
 const STRUCTURE_INDEX_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-index-column-widths";
 const STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY = "dbx-structure-editor-sql-preview-collapsed";
 const FIELD_SHORTCUT_TOOLTIP_DELAY_MS = 500;
-const COPY_COLUMNS_SHORTCUT = "Mod+Shift+C";
+const COPY_COLUMNS_SHORTCUT = ADVANCED_COLUMN_COPY_SHORTCUT;
 const addColumnShortcutLabel = computed(() => formatShortcutDisplay("Shift+Enter"));
 const copyColumnsShortcutLabel = computed(() => formatShortcutDisplay(COPY_COLUMNS_SHORTCUT));
 const COLUMN_GRID_SHORTCUT_NATIVE_TEXT_SELECTOR = "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='combobox']";
@@ -6671,13 +6671,24 @@ function displayStructureColumnType(dataType: string): string {
   return displayColumnDataType(databaseType.value, gaussdbMDataTypeDisplayName(dataType));
 }
 
+const columnDraftIndexById = computed(() => new Map(columns.value.map((column, index) => [column.id, index] as const)));
+
+function structureColumnDefaultDisplayValue(column: EditableStructureColumn): string {
+  const originalDefault = column.original?.column_default;
+  if (column.original && typeof originalDefault === "string" && column.defaultValue === originalDefault) {
+    // Keep the existing metadata default's exact expression (including an empty string).
+    return tableColumnDefaultDisplayValue(originalDefault);
+  }
+  return tableColumnDefaultDisplayValue(column.defaultValue === "" ? null : column.defaultValue);
+}
+
 function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
-  // The grid renders every row's draft index from columns; hidden/filtered rows
-  // keep the same index, so this single map covers visible and hidden targets.
-  const draftIndexById = new Map(columns.value.map((column, index) => [column.id, index] as const));
   const dbType = databaseType.value;
   return targets.flatMap((column) => {
-    const draftIndex = draftIndexById.get(column.id);
+    // The grid renders every row (including dropped ones) with its draft index
+    // from columns; hidden/filtered rows keep the same index, so this matches the
+    // displayed row number for visible and hidden targets alike.
+    const draftIndex = columnDraftIndexById.value.get(column.id);
     if (draftIndex === undefined) return [];
     const displayType = displayStructureColumnType(column.dataType);
     return [
@@ -6686,7 +6697,7 @@ function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
         name: column.name,
         type: displayType,
         nullable: column.isNullable,
-        defaultValue: column.original ? tableColumnDefaultDisplayValue(column.original.column_default) : tableColumnDefaultDisplayValue(column.defaultValue === "" ? null : column.defaultValue),
+        defaultValue: structureColumnDefaultDisplayValue(column),
         comment: column.comment,
         lengthPrecision: column.original ? columnLengthPrecisionForColumn(column.original, dbType) : columnLengthPrecisionForCopy(dbType, column.dataType),
         primaryKey: column.isPrimaryKey,
@@ -6697,12 +6708,8 @@ function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
 
 async function copyColumnAdvancedInfo(targets: EditableStructureColumn[]) {
   const rows = structureColumnAdvancedInfoRows(targets);
-  if (rows.length === 0) {
-    toast(t("structureEditor.copyColumnsNoFields"), 3000);
-    return;
-  }
+  if (rows.length === 0) return;
   const text = buildAdvancedColumnInfoCopyTextForColumns(rows, (key) => t(key));
-  if (!text) return;
   try {
     await copyToClipboard(text);
     toast(t("contextMenu.copyAdvancedInfo"), 2000);
@@ -6714,10 +6721,11 @@ async function copyColumnAdvancedInfo(targets: EditableStructureColumn[]) {
 function onColumnGridKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || eventTargetUsesNativeClipboard(event)) return;
   // With selected rows, Ctrl/Cmd+Shift+C copies advanced column info; without
-  // a selection it bubbles to the editor shortcut that opens the
-  // copy-fields-from-another-table picker (#13719). Column field inputs are
-  // excluded by the native-clipboard guard above and keep the window-level
-  // dialog shortcut for that input focus case.
+  // an eligible selection (empty, or every selected row hidden/marked for drop)
+  // it bubbles to the editor shortcut that opens the copy-fields-from-another-
+  // table picker (#13719). Column field inputs are excluded by the native-
+  // clipboard guard above and keep the window-level dialog shortcut for that
+  // input focus case.
   const advancedTargets = columnGridAdvancedCopyTargets(event);
   if (advancedTargets.length > 0) {
     event.preventDefault();
@@ -6771,6 +6779,9 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
     {
       label: t("contextMenu.copyAdvancedInfo"),
       icon: ClipboardList,
+      // The grid shortcut acts on the current selection, so only advertise it
+      // when this right-clicked row belongs to that selection; single-row menus
+      // on an unselected row omit the hint to avoid implying a different target.
       shortcut: selectedColumnIds.value.has(column.id) ? COPY_COLUMNS_SHORTCUT : undefined,
       disabled: advancedRows.length === 0,
       action: () => void copyColumnAdvancedInfo(targets),

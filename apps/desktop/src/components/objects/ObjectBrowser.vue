@@ -254,7 +254,7 @@ import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import { COLUMN_NAME_COPY_SEPARATOR_VALUES } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { buildTableStructureCopyText, type TableStructureCopyFormat } from "@/lib/table/tableStructureCopy";
-import { buildAdvancedColumnInfoCopyTextForColumns } from "@/lib/table/columnAdvancedInfoCopy";
+import { ADVANCED_COLUMN_COPY_SHORTCUT, buildAdvancedColumnInfoCopyTextForColumns } from "@/lib/table/columnAdvancedInfoCopy";
 import { columnLengthPrecisionForColumn } from "@/lib/table/tableStructureEditorState";
 import { batchTableEmptyFeedback, buildBatchTableEmptyPlan, runBatchTableEmpty, type BatchTableEmptyPlanItem } from "@/lib/sidebar/batchTableEmpty";
 import { orderObjectBrowserDropRows, runBatchTableDrop } from "@/lib/table/batchTableDrop";
@@ -1992,14 +1992,13 @@ function copyTableInfoColumnDetails() {
   );
   if (rows.length === 0) return;
   const text = buildAdvancedColumnInfoCopyTextForColumns(rows, (key) => t(key));
-  if (!text) return;
   void copyToClipboard(text)
     .then(() => toast(t("contextMenu.copyAdvancedInfo"), 2000))
     .catch((error) => toast(t("grid.copyFailed", { message: error?.message || String(error) }), 5000));
 }
 
 function tableInfoColumnContextMenuItems(): ContextMenuItem[] {
-  return [{ label: t("contextMenu.copyAdvancedInfo"), icon: Copy, shortcut: "Mod+Shift+C", action: copyTableInfoColumnDetails }];
+  return [{ label: t("contextMenu.copyAdvancedInfo"), icon: Copy, shortcut: ADVANCED_COLUMN_COPY_SHORTCUT, action: copyTableInfoColumnDetails }];
 }
 
 function onTableInfoColumnsCopy(event: ClipboardEvent) {

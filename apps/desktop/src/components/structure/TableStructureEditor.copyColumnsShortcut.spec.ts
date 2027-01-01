@@ -232,7 +232,7 @@ import TableStructureEditor from "@/components/structure/TableStructureEditor.vu
 
 const mountedApps: App[] = [];
 
-function makeDraft() {
+function makeDraft(): TableStructureEditorDraft {
   return {
     initialized: true,
     activeTab: "columns" as const,
@@ -609,7 +609,7 @@ describe("TableStructureEditor advanced column info copy", () => {
       dataType: "varchar(10)",
       defaultValue: "''",
       original: {
-        ...source.original,
+        ...source.original!,
         data_type: "varchar(10)",
         column_default: "''",
       },
@@ -623,5 +623,21 @@ describe("TableStructureEditor advanced column info copy", () => {
     scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
     expect(mocks.copyToClipboard).toHaveBeenLastCalledWith([expectedHeader, "1\tid\tvarchar(10)\tNO\t''\t\t10\tstructureEditor.yes"].join("\n"));
+  });
+
+  it("copies the current draft default after an existing column's default is edited", async () => {
+    mocks.connection.db_type = "mysql";
+    const draft = makeDraft();
+    const source = draft.columns[0]!;
+    draft.columns[0] = { ...source, defaultValue: "CURRENT_TIMESTAMP", original: { ...source.original!, column_default: null } };
+    const root = await mountEditor({ draft });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="existing:id"]');
+    if (!row) throw new Error("Missing row");
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    const scroller = root.querySelector<HTMLElement>("[data-column-shortcut-grid]");
+    if (!scroller) throw new Error("Missing column grid");
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenLastCalledWith([expectedHeader, "1\tid\tINT\tNO\tCURRENT_TIMESTAMP\t\t\tstructureEditor.yes"].join("\n"));
   });
 });

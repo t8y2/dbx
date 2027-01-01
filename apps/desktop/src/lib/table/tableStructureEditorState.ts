@@ -1396,7 +1396,7 @@ const INTERVAL_TYPE_PATTERN = /^interval(?:\s*\(\s*(\d+)\s*\))?(?:\s+(?:year|mon
  * (metadata-enriched via `columnDataTypeWithMetadata`, or a draft's
  * `dataType`), not a bare base name without its length metadata. For metadata
  * columns prefer `columnLengthPrecisionForColumn()`, which accepts the
- * `ColumnInfo` directly and can apply the tab's display-type normalization.
+ * `ColumnInfo` directly.
  */
 export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefined, rawDataType: string): string {
   const intervalPrecision = intervalLengthPrecisionForCopy(rawDataType);
@@ -1414,9 +1414,9 @@ export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefi
   }
   if (!isCopyLengthPrecisionParams(trimmedParams, databaseType, baseType)) return "";
   if (ARRAY_SUFFIX_PATTERN.test(rawDataType) || ARRAY_SUFFIX_PATTERN.test(parsed.baseType)) {
-    const elementType = parsed.baseType.replace(ARRAY_SUFFIX_PATTERN, "").trim();
+    const elementType = parsed.baseType.replace(ARRAY_SUFFIX_PATTERN, "").trim().toLowerCase();
     if (isDataTypeLengthDisabled(databaseType, elementType)) return "";
-    if (!isCopyLengthPrecisionParams(trimmedParams, databaseType, elementType.toLowerCase())) return "";
+    if (!isCopyLengthPrecisionParams(trimmedParams, databaseType, elementType)) return "";
     return normalizeDataTypeParams(databaseType, elementType, trimmedParams);
   }
   if (isDataTypeLengthDisabled(databaseType, baseType)) return "";
@@ -1434,6 +1434,8 @@ function isCopyLengthPrecisionParams(value: string, databaseType: DatabaseType |
  * with length/enum information before extracting length/precision. It keeps
  * the canonical metadata-enriched type rather than the display-normalized
  * label so dialect mappings (for example GaussDB M) cannot drop parameters.
+ * MySQL enum literals produced here are handled by the shared enum/set guard
+ * inside `columnLengthPrecisionForCopy` (and gbase-like profiles likewise).
  */
 export function columnLengthPrecisionForColumn(column: ColumnInfo, databaseType?: DatabaseType): string {
   return columnLengthPrecisionForCopy(databaseType, columnDataTypeWithMetadata(column, databaseType));
@@ -1443,7 +1445,10 @@ export function columnLengthPrecisionForColumn(column: ColumnInfo, databaseType?
  * Return the interval's leading-field and fractional-second precisions.
  * `undefined` means the declaration is not a recognized interval form, so the
  * generic parser can still handle it; an empty string means a valid interval
- * declaration without explicit precision.
+ * declaration without explicit precision. When only one endpoint is explicit
+ * (for example `INTERVAL DAY TO SECOND(6)` → `6` or `INTERVAL DAY(2) TO HOUR`
+ * → `2`) only that numeric precision is returned; when both are explicit the
+ * cell is `leading,fractional` (for example `2,6`).
  */
 function intervalLengthPrecisionForCopy(rawDataType: string): string | undefined {
   const trimmed = rawDataType.trim();

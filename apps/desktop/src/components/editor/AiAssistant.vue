@@ -5348,10 +5348,10 @@ async function send() {
         if (msg && requestedMode === "agent") msg.agentSteps = [...(msg.agentSteps ?? []), ...buildAiAgentStepItems(agentPlan)];
         if (agentPlan.handoffSql) emit("requestAutoExecuteSql", agentPlan.handoffSql, runBinding);
         // 只处理当前对话刚完成的普通问答。历史消息、工具调用和后台会话不能弹出执行请求。
+        const reviewTarget = reviewConnection && runBinding.connectionId ? connectionStore.getConfig(runBinding.connectionId) : undefined;
         if (
-          reviewConnection &&
-          boundConnection.value &&
-          connectionConfigFingerprint(boundConnection.value) === reviewConnection &&
+          reviewTarget &&
+          connectionConfigFingerprint(reviewTarget) === reviewConnection &&
           !msg.failed &&
           !msg.kind &&
           generationCanContinue() &&

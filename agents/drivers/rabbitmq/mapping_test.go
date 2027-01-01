@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -80,6 +81,18 @@ func TestUserPermissionPolicyMappings(t *testing.T) {
 	user := userInfoFromJSON(mustObject(t, `{"name":"admin","tags":"administrator, management"}`))
 	if user["name"] != "admin" || len(user["tags"].([]string)) != 2 {
 		t.Fatalf("unexpected user %#v", user)
+	}
+	for tags, want := range map[string]string{
+		`["monitoring","management"]`: "monitoring|management",
+		`["with space"]`:              "with space",
+		`[]`:                          "",
+		`""`:                          "",
+		`null`:                        "",
+	} {
+		user := userInfoFromJSON(mustObject(t, `{"name":"u","tags":`+tags+`}`))
+		if got := strings.Join(user["tags"].([]string), "|"); got != want || user["tags"] == nil {
+			t.Fatalf("tags %s became %q", tags, got)
+		}
 	}
 	permission := permissionInfoFromJSON(mustObject(t, `{"user":"dbx","vhost":"/","configure":".*","write":"^orders","read":".*"}`))
 	if permission["write"] != "^orders" || permission["vhost"] != "/" {

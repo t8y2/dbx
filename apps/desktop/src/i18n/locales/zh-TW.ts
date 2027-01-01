@@ -8001,6 +8001,7 @@ export default withEnglishFallback({
     tableRenameSave: "儲存",
   },
   tableImport: {
+    uppercaseOracleNames: "所有新建 Oracle 資料表的一般表名和欄名轉為大寫",
     previewImportWriteSql: "預覽匯入 SQL",
     copyImportWriteSql: "複製 SQL",
     openImportWriteSql: "在新查詢中開啟",

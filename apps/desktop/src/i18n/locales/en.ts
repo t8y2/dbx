@@ -10209,6 +10209,7 @@ export default {
     },
   },
   tableImport: {
+    uppercaseOracleNames: "Uppercase simple table and column names for all new Oracle tables",
     previewImportWriteSql: "Preview import SQL",
     copyImportWriteSql: "Copy SQL",
     openImportWriteSql: "Open in a new query",

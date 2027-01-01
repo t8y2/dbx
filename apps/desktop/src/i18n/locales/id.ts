@@ -8303,6 +8303,7 @@ export default withEnglishFallback({
   },
 
   tableImport: {
+    uppercaseOracleNames: "Gunakan huruf besar untuk nama tabel dan kolom sederhana di semua tabel Oracle baru",
     title: "Impor Data Tabel",
     titleDatabase: "Impor Data",
     minimize: "Perkecil impor",

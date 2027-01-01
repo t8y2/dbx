@@ -7629,6 +7629,7 @@ export default withEnglishFallback({
     batchSizeAuto: "Avtomatik",
   },
   tableImport: {
+    uppercaseOracleNames: "Bütün yeni Oracle cədvəllərində sadə cədvəl və sütun adlarını böyük hərflərə çevir",
     title: "Cədvəl məlumatlarını idxal et",
     titleDatabase: "Məlumatları idxal et",
     target: "Hədəf cədvəl",

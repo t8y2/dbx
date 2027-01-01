@@ -10720,6 +10720,7 @@ export default withEnglishFallback({
     batchSizeAuto: "อัตโนมัติ",
   },
   tableImport: {
+    uppercaseOracleNames: "แปลงชื่อตารางและคอลัมน์แบบทั่วไปเป็นตัวพิมพ์ใหญ่สำหรับตาราง Oracle ใหม่ทั้งหมด",
     title: "นำเข้าข้อมูล Table",
     titleDatabase: "นำเข้าข้อมูล",
     minimize: "ย่อการนำเข้า",

@@ -8336,6 +8336,7 @@ export default withEnglishFallback({
     batchSizeAuto: "Automatycznie",
   },
   tableImport: {
+    uppercaseOracleNames: "Zamień proste nazwy tabel i kolumn na wielkie litery we wszystkich nowych tabelach Oracle",
     title: "Aktualizacja zabezpieczeń danych",
     titleDatabase: "Importuj dane",
     minimize: "Minimalizuj import",

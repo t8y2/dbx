@@ -10391,6 +10391,7 @@ export default withEnglishFallback({
     batchSizeAuto: "Авто",
   },
   tableImport: {
+    uppercaseOracleNames: "Переводить простые имена таблиц и столбцов в верхний регистр для всех новых таблиц Oracle",
     title: "Импорт данных таблицы",
     titleDatabase: "Импорт данных",
     minimize: "Свернуть окно импорта",

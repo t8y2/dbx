@@ -9276,6 +9276,7 @@ export default withEnglishFallback({
     batchSizeAuto: "自動",
   },
   tableImport: {
+    uppercaseOracleNames: "新規 Oracle テーブルすべての通常のテーブル名と列名を大文字にする",
     title: "テーブルデータをインポート",
     titleDatabase: "データをインポート",
     minimize: "インポート画面を最小化",

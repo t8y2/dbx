@@ -8946,6 +8946,7 @@ export default withEnglishFallback({
     batchSizeAuto: "자동",
   },
   tableImport: {
+    uppercaseOracleNames: "새 Oracle 테이블의 일반 테이블 이름과 열 이름을 모두 대문자로 변환",
     title: "테이블 데이터 가져오기",
     titleDatabase: "데이터 가져오기",
     minimize: "가져오기 창 최소화",

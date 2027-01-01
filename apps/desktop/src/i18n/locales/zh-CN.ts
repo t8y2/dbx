@@ -10164,6 +10164,7 @@ export default withEnglishFallback({
     },
   },
   tableImport: {
+    uppercaseOracleNames: "所有新建 Oracle 表的普通表名和列名转为大写",
     previewImportWriteSql: "预览导入 SQL",
     copyImportWriteSql: "复制 SQL",
     openImportWriteSql: "在新查询中打开",

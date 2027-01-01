@@ -42,7 +42,7 @@ import {
 } from "@/lib/table/tableImport";
 import { applyImportMappingTemplate, readImportMappingTemplates, withImportMappingTemplate, withoutImportMappingTemplate, writeImportMappingTemplates, type ImportMappingTemplate } from "@/lib/table/importMappingTemplates";
 import { importPreviewInput, importSourceDisplayName, uploadedImportSourceFromPreview } from "@/lib/import/importSource";
-import { getDataTypeOptions, isDataTypeLengthDisabled, splitDataType, combineDataTypeForDatabase } from "@/lib/table/tableStructureEditorState";
+import { foldCreatedTableName, getDataTypeOptions, isDataTypeLengthDisabled, splitDataType, combineDataTypeForDatabase } from "@/lib/table/tableStructureEditorState";
 import { uniqueKeyModelColumns } from "@/lib/table/tableEditing";
 import { connectionObjectTreeNodeSchema, metadataSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
@@ -143,6 +143,7 @@ const existingTableNames = ref<string[]>([]);
 const selectedExistingTable = ref(props.prefillTable || "");
 const targetMode = ref<ImportTargetMode>(defaultTargetMode());
 const newTableName = ref("");
+const uppercaseOracleNames = ref(false);
 const selectedSource = ref<string | File | null>(null);
 const batchTasks = ref<BatchImportTask[]>([]);
 const activeTaskIndex = ref(0);
@@ -268,7 +269,15 @@ const targetSchema = computed(() => {
 });
 const dataTypeOptions = computed(() => mergeDataTypeOptions(dynamicDataTypeOptions.value, getDataTypeOptions(structureDatabaseType.value), Object.values(columnDataTypes.value)));
 const hasExistingTarget = computed(() => !!props.prefillTable || loadingExistingTables.value || existingTableNames.value.length > 0);
-const targetTableName = computed(() => (targetMode.value === "create" ? newTableName.value.trim() : selectedExistingTable.value));
+const canUppercaseOracleNames = computed(() => targetMode.value === "create" && structureDatabaseType.value === "oracle");
+
+function importTargetName(name: string): string {
+  // 只转换目标名，源文件映射和用户输入保留原样，取消勾选后可恢复。Oracle 列名不能为大写 ROWID。
+  if (!canUppercaseOracleNames.value || !uppercaseOracleNames.value || name !== name.trim() || /^rowid$/i.test(name)) return name;
+  return foldCreatedTableName(name, structureDatabaseType.value);
+}
+
+const targetTableName = computed(() => (targetMode.value === "create" ? importTargetName(newTableName.value.trim()) : selectedExistingTable.value));
 const existingTargetMetadataReady = computed(() => targetMode.value !== "existing" || (!loadingTarget.value && !!selectedExistingTable.value && loadedTargetTableName.value === selectedExistingTable.value));
 const targetColumnNames = computed(() => targetColumns.value.map((column) => column.name));
 const mappedColumns = computed<api.TableImportColumnMapping[]>(() => {
@@ -281,7 +290,7 @@ const mappedColumns = computed<api.TableImportColumnMapping[]>(() => {
       const targetDataType = targetMode.value === "create" ? String(columnDataTypes.value[sourceColumn] ?? "").trim() : undefined;
       return {
         sourceColumn,
-        targetColumn,
+        targetColumn: importTargetName(targetColumn),
         ...(generator ? { generator } : {}),
         ...(targetMode.value === "create" ? { targetDataType } : {}),
       };
@@ -296,7 +305,7 @@ const mappedColumns = computed<api.TableImportColumnMapping[]>(() => {
       const targetDataType = targetMode.value === "create" ? String(item.targetDataType || suggestDataTypeForGenerator(generator, structureDatabaseType.value)).trim() : undefined;
       return {
         sourceColumn: "",
-        targetColumn,
+        targetColumn: importTargetName(targetColumn),
         generator,
         ...(targetMode.value === "create" ? { targetDataType } : {}),
       };
@@ -341,7 +350,7 @@ const isBatchImport = computed(() => targetMode.value === "create" && batchTasks
 const dialogTitle = computed(() => (props.prefillTable ? t("tableImport.title") : t("tableImport.titleDatabase")));
 const selectedBatchTasks = computed(() => batchTasks.value.filter((task) => task.selected));
 const batchTargetNamesValid = computed(() => {
-  const tableNames = selectedBatchTasks.value.map((task) => task.tableName.trim().toLowerCase());
+  const tableNames = selectedBatchTasks.value.map((task) => importTargetName(task.tableName.trim()).toLowerCase());
   return tableNames.length > 0 && tableNames.every(Boolean) && new Set(tableNames).size === tableNames.length;
 });
 const canImport = computed(() => {
@@ -352,7 +361,7 @@ const canImport = computed(() => {
     const sourceMappings = task.preview.columns
       .map((sourceColumn) => ({
         sourceColumn,
-        targetColumn: task.columnMapping[sourceColumn] ?? "",
+        targetColumn: importTargetName(task.columnMapping[sourceColumn] ?? ""),
         generator: task.columnGenerators?.[sourceColumn] || undefined,
         targetDataType: task.columnDataTypes[sourceColumn] ?? "",
       }))
@@ -361,7 +370,7 @@ const canImport = computed(() => {
       .filter((item) => item.targetColumn && item.targetColumn.trim())
       .map((item) => ({
         sourceColumn: "",
-        targetColumn: item.targetColumn.trim(),
+        targetColumn: importTargetName(item.targetColumn.trim()),
         generator: item.generator || "uuid",
         targetDataType: item.targetDataType || suggestDataTypeForGenerator(item.generator, structureDatabaseType.value),
       }));
@@ -653,6 +662,7 @@ function resetState() {
   selectedExistingTable.value = props.prefillTable || "";
   targetMode.value = defaultTargetMode();
   newTableName.value = "";
+  uppercaseOracleNames.value = false;
   selectedSource.value = null;
   batchTasks.value = [];
   activeTaskIndex.value = 0;
@@ -1970,7 +1980,7 @@ async function startBatchImport() {
   progress.value = { importId: importId.value, status: "running", phase: "preparing", rowsImported: 0, totalRows, totalRowsExact, bytesRead: 0, totalBytes, elapsedMs: 0 };
 
   try {
-    const tableNames = tasks.map(({ task }) => task.tableName.trim().toLowerCase());
+    const tableNames = tasks.map(({ task }) => importTargetName(task.tableName.trim()).toLowerCase());
     if (new Set(tableNames).size !== tableNames.length) throw new Error("Target table names must be unique");
     for (const [queueIndex, { task, index }] of tasks.entries()) {
       activeTaskIndex.value = index;
@@ -1979,7 +1989,7 @@ async function startBatchImport() {
       const sourceMappings = task.preview.columns
         .map((sourceColumn) => ({
           sourceColumn,
-          targetColumn: task.columnMapping[sourceColumn] ?? "",
+          targetColumn: importTargetName(task.columnMapping[sourceColumn] ?? ""),
           generator: task.columnGenerators?.[sourceColumn] || undefined,
           targetDataType: String(task.columnDataTypes[sourceColumn] ?? "").trim(),
         }))
@@ -1988,7 +1998,7 @@ async function startBatchImport() {
         .filter((item) => item.targetColumn && item.targetColumn.trim())
         .map((item) => ({
           sourceColumn: "",
-          targetColumn: item.targetColumn.trim(),
+          targetColumn: importTargetName(item.targetColumn.trim()),
           generator: item.generator || "uuid",
           targetDataType: item.targetDataType || suggestDataTypeForGenerator(item.generator, structureDatabaseType.value),
         }));
@@ -1998,7 +2008,7 @@ async function startBatchImport() {
         throw new Error(validation.errors[0] || "Target table name is required");
       }
 
-      const target = { connectionId: props.prefillConnectionId, database: props.prefillDatabase || "", schema: targetSchema.value, table: task.tableName };
+      const target = { connectionId: props.prefillConnectionId, database: props.prefillDatabase || "", schema: targetSchema.value, table: importTargetName(task.tableName) };
       const summary = await importTableFileAndRefresh(
         {
           importId: importId.value,
@@ -2311,7 +2321,7 @@ watch(rawProgressPercent, (percent) => {
           </div>
           <div class="flex max-h-32 flex-wrap gap-1.5 overflow-auto p-2">
             <div v-for="(task, index) in batchTasks" :key="task.id" class="flex max-w-[260px] items-center gap-1.5 rounded-md border pl-2 text-xs transition-colors" :class="index === activeTaskIndex ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted/60'">
-              <input v-model="task.selected" type="checkbox" class="h-3.5 w-3.5 shrink-0 accent-primary" :aria-label="t('tableImport.selectTask', { name: task.tableName })" :disabled="running || !task.preview.rows.length" />
+              <input v-model="task.selected" type="checkbox" class="h-3.5 w-3.5 shrink-0 accent-primary" :aria-label="t('tableImport.selectTask', { name: importTargetName(task.tableName) })" :disabled="running || !task.preview.rows.length" />
               <button
                 type="button"
                 class="flex min-w-0 items-center gap-1.5 py-1 pr-2"
@@ -2326,7 +2336,7 @@ watch(rawProgressPercent, (percent) => {
                 <AlertTriangle v-else-if="task.status === 'error'" class="h-3.5 w-3.5 shrink-0 text-destructive" />
                 <FileSpreadsheet v-else-if="task.format === 'excel'" class="h-3.5 w-3.5 shrink-0" />
                 <FileText v-else class="h-3.5 w-3.5 shrink-0" />
-                <span class="truncate">{{ task.tableName }}</span>
+                <span class="truncate">{{ importTargetName(task.tableName) }}</span>
                 <span v-if="!task.preview.rows.length" class="shrink-0 text-muted-foreground">{{ t("tableImport.rows") }}: 0</span>
                 <span v-else-if="task.rowsFailed > 0" class="shrink-0 text-amber-600 dark:text-amber-400">{{ t("tableImport.failedRows", { count: task.rowsFailed }) }}</span>
               </button>
@@ -2461,7 +2471,13 @@ watch(rawProgressPercent, (percent) => {
             </div>
             <div class="space-y-1.5">
               <Label class="text-xs">{{ t("tableImport.targetTableName") }}</Label>
-              <Input v-if="targetMode === 'create'" v-model="newTableName" class="h-8 text-xs font-mono" />
+              <template v-if="targetMode === 'create'">
+                <Input v-model="newTableName" class="h-8 text-xs font-mono" />
+                <label v-if="canUppercaseOracleNames" class="flex items-center gap-2 text-xs">
+                  <input v-model="uppercaseOracleNames" type="checkbox" data-oracle-upper-names class="size-3.5 shrink-0 accent-primary" />
+                  {{ t("tableImport.uppercaseOracleNames") }}
+                </label>
+              </template>
               <div v-else-if="props.prefillTable" class="flex h-8 items-center rounded-md border px-2 text-xs">
                 <span class="truncate">{{ props.prefillTable }}</span>
               </div>

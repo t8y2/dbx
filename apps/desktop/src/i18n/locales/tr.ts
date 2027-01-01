@@ -7516,6 +7516,7 @@ export default withEnglishFallback({
     batchSizeAuto: "Otomatik",
   },
   tableImport: {
+    uppercaseOracleNames: "Tüm yeni Oracle tablolarında basit tablo ve sütun adlarını büyük harfe dönüştür",
     title: "Tablo Verisi İçe Aktar",
     titleDatabase: "Veri İçe Aktar",
     target: "Hedef tablo",

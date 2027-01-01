@@ -30,6 +30,11 @@ const SQLITE_DATABASE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 // Probe the common modern and legacy sizes first, then the remaining supported powers of two.
 #[cfg(feature = "sqlite-multiple-ciphers")]
 const SQLITE_LEGACY_PAGE_SIZES: &[i64] = &[4096, 1024, 512, 2048, 8192, 16384, 32768, 65536];
+// SQLite3MC / wxSQLite3 cipher names, tried after SQLCipher compatibility modes.
+#[cfg(feature = "sqlite-multiple-ciphers")]
+const SQLITE3MC_CIPHERS: &[&str] = &["aes256cbc", "aes128cbc", "chacha20"];
+#[cfg(feature = "sqlite-multiple-ciphers")]
+const SQLITE3MC_LEGACY_CIPHERS: &[&str] = &["aes256cbc", "aes128cbc"];
 
 #[derive(Clone)]
 pub struct SqliteHandle {
@@ -278,6 +283,14 @@ fn open_sqlite_handle(
         #[cfg(feature = "sqlite-multiple-ciphers")]
         let attempts = {
             let mut attempts = attempts;
+            for cipher in SQLITE3MC_CIPHERS {
+                attempts.push(SqliteCipherAttempt::Sqlite3Mc(cipher));
+            }
+            for cipher in SQLITE3MC_LEGACY_CIPHERS {
+                for page_size in SQLITE_LEGACY_PAGE_SIZES {
+                    attempts.push(SqliteCipherAttempt::Sqlite3McLegacy { cipher, page_size: *page_size });
+                }
+            }
             attempts.extend(SQLITE_LEGACY_PAGE_SIZES.iter().copied().map(SqliteCipherAttempt::Rc4Legacy));
             attempts
         };
@@ -320,6 +333,13 @@ enum SqliteCipherAttempt {
     SqlCipher(i64),
     #[cfg(feature = "sqlite-multiple-ciphers")]
     Rc4Legacy(i64),
+    #[cfg(feature = "sqlite-multiple-ciphers")]
+    Sqlite3Mc(&'static str),
+    #[cfg(feature = "sqlite-multiple-ciphers")]
+    Sqlite3McLegacy {
+        cipher: &'static str,
+        page_size: i64,
+    },
 }
 
 fn open_sqlite_connection(path: &str, create_if_missing: bool, is_wal: bool) -> Result<Connection, String> {
@@ -414,6 +434,15 @@ fn apply_sqlite_cipher_key(
             conn.pragma_update(None, "legacy", 1).map_err(|e| format!("RC4 compatibility setup failed: {e}"))?;
             conn.pragma_update(None, "legacy_page_size", page_size)
                 .map_err(|e| format!("RC4 legacy page size setup failed: {e}"))?;
+        }
+        SqliteCipherAttempt::Sqlite3Mc(cipher) => {
+            conn.pragma_update(None, "cipher", cipher).map_err(|e| format!("SQLite cipher setup failed: {e}"))?;
+        }
+        SqliteCipherAttempt::Sqlite3McLegacy { cipher, page_size } => {
+            conn.pragma_update(None, "cipher", cipher).map_err(|e| format!("SQLite cipher setup failed: {e}"))?;
+            conn.pragma_update(None, "legacy", 1).map_err(|e| format!("SQLite3MC legacy setup failed: {e}"))?;
+            conn.pragma_update(None, "legacy_page_size", page_size)
+                .map_err(|e| format!("SQLite3MC legacy page size setup failed: {e}"))?;
         }
     }
     conn.pragma_update(None, "key", cipher_key).map_err(|e| format!("SQLite encryption key setup failed: {e}"))?;
@@ -1334,6 +1363,73 @@ mod tests {
         assert_eq!(reopened_page_size, page_size);
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0)).expect("verify RC4 writes");
         assert_eq!(count, 2);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(feature = "sqlite-multiple-ciphers")]
+    #[tokio::test]
+    async fn sqlite3mc_ciphers_open_wxsqlite3_encrypted_databases() {
+        let key = "wxsqlite3-password";
+        for cipher in ["aes256cbc", "aes128cbc", "chacha20"] {
+            let path = std::env::temp_dir().join(format!("dbx-sqlite3mc-{cipher}-{}.db", uuid::Uuid::new_v4()));
+            {
+                let conn = Connection::open_with_flags(
+                    &path,
+                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+                )
+                .expect("create SQLite3MC encrypted sqlite");
+                conn.pragma_update(None, "cipher", cipher).expect("select SQLite3MC cipher");
+                conn.pragma_update(None, "key", key).expect("set SQLite3MC key");
+                conn.execute_batch("CREATE TABLE t (name TEXT); INSERT INTO t VALUES ('wxsqlite3');")
+                    .expect("write SQLite3MC encrypted sqlite");
+            }
+            assert!(!path_has_sqlite_header(&path).expect("inspect SQLite3MC header"), "{cipher}");
+
+            let reopened = connect_path_with_cipher_key_and_extensions(path.to_str().unwrap(), key, Vec::new())
+                .await
+                .unwrap_or_else(|err| panic!("open SQLite3MC {cipher} database: {err}"));
+            let result = execute_query(&reopened, "SELECT name FROM t").await.expect("read SQLite3MC database");
+            assert_eq!(result.rows[0][0], serde_json::json!("wxsqlite3"), "{cipher}");
+
+            if cipher == "aes256cbc" {
+                let wrong_key =
+                    match connect_path_with_cipher_key_and_extensions(path.to_str().unwrap(), "wrong key", Vec::new())
+                        .await
+                    {
+                        Ok(_) => panic!("wrong key must fail for SQLite3MC {cipher}"),
+                        Err(err) => err,
+                    };
+                assert!(wrong_key.contains("Encrypted SQLite database unlock failed"), "{wrong_key}");
+            }
+
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[cfg(feature = "sqlite-multiple-ciphers")]
+    #[tokio::test]
+    async fn sqlite3mc_legacy_wxsqlite3_database_with_1024_page_size_opens() {
+        let path = std::env::temp_dir().join(format!("dbx-sqlite3mc-legacy-{}.db", uuid::Uuid::new_v4()));
+        let key = "wxsqlite3-legacy";
+        let page_size = 1024;
+        {
+            let conn =
+                Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+                    .expect("create legacy SQLite3MC encrypted sqlite");
+            conn.pragma_update(None, "cipher", "aes256cbc").expect("select SQLite3MC AES-256 cipher");
+            conn.pragma_update(None, "legacy", 1).expect("set SQLite3MC legacy mode");
+            conn.pragma_update(None, "legacy_page_size", page_size).expect("set SQLite3MC legacy page size");
+            conn.pragma_update(None, "key", key).expect("set SQLite3MC key");
+            conn.execute_batch("CREATE TABLE t (name TEXT); INSERT INTO t VALUES ('legacy-wxsqlite3');")
+                .expect("write legacy SQLite3MC encrypted sqlite");
+        }
+
+        let reopened = connect_path_with_cipher_key_and_extensions(path.to_str().unwrap(), key, Vec::new())
+            .await
+            .expect("open legacy SQLite3MC encrypted sqlite");
+        let result = execute_query(&reopened, "SELECT name FROM t").await.expect("read legacy SQLite3MC database");
+        assert_eq!(result.rows[0][0], serde_json::json!("legacy-wxsqlite3"));
 
         let _ = std::fs::remove_file(path);
     }

@@ -289,4 +289,21 @@ describe("TableImportDialog", () => {
     await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledOnce());
     expect(backend.importTableFile.mock.calls[0]?.[0]).toMatchObject({ table: existing || "incoming", mappings: [{ sourceColumn: "id", targetColumn: "id" }] });
   });
+
+  it.each([{ connection_string: "jdbc:oracle:thin:@//localhost:1521/demo" }, { connection_string: "__DBX_SAVED_CREDENTIAL__:demo", jdbc_dialect: "oracle" }])("uses the JDBC Oracle dialect and preserves mixed-case RowId (%#)", async (config) => {
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "jdbc", ...config });
+    backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv();
+    const uppercase = dialog()!.querySelector<HTMLInputElement>("[data-oracle-upper-names]");
+    expect(uppercase?.checked).toBe(false);
+    uppercase!.click();
+    await click("Next");
+    const column = dialog()!.querySelector<HTMLInputElement>('[title="id"] + input')!;
+    column.value = "RowId";
+    column.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledOnce());
+    expect(backend.importTableFile.mock.calls[0]?.[0]).toMatchObject({ table: "INCOMING", mappings: [{ sourceColumn: "id", targetColumn: "RowId" }] });
+  });
 });

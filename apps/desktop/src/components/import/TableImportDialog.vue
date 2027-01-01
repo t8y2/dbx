@@ -268,12 +268,12 @@ const targetSchema = computed(() => {
 });
 const dataTypeOptions = computed(() => mergeDataTypeOptions(dynamicDataTypeOptions.value, getDataTypeOptions(structureDatabaseType.value), Object.values(columnDataTypes.value)));
 const hasExistingTarget = computed(() => !!props.prefillTable || loadingExistingTables.value || existingTableNames.value.length > 0);
-const canUppercaseOracleNames = computed(() => targetMode.value === "create" && selectedConnection.value?.db_type === "oracle");
+const canUppercaseOracleNames = computed(() => targetMode.value === "create" && structureDatabaseType.value === "oracle");
 
 function importTargetName(name: string): string {
   // 只转换目标名，源文件映射和用户输入保留原样，取消勾选后可恢复。Oracle 列名不能为大写 ROWID。
   if (!canUppercaseOracleNames.value || !uppercaseOracleNames.value || name !== name.trim() || /^rowid$/i.test(name)) return name;
-  return foldCreatedTableName(name, "oracle");
+  return foldCreatedTableName(name, structureDatabaseType.value);
 }
 
 const targetTableName = computed(() => (targetMode.value === "create" ? importTargetName(newTableName.value.trim()) : selectedExistingTable.value));

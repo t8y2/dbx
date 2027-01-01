@@ -71,6 +71,24 @@ beforeEach(() => {
 });
 
 describe("queryStore batch structure sync for open views", () => {
+  it("closes only the dropped catalog's structure tab and keeps a same-named draft", async () => {
+    const { useQueryStore } = await import("../queryStore");
+    const store = useQueryStore();
+    const internal = store.openTableStructure("pg-1", "app", undefined, "users");
+    const external = store.openTableStructure("pg-1", "app", undefined, "users", undefined, undefined, "iceberg");
+    const other = store.openTableStructure("pg-1", "app", undefined, "users", undefined, undefined, "warehouse");
+    const data = store.createTab("pg-1", "app", "users", "data");
+    store.tabs.find((tab) => tab.id === data)!.tableMeta = { tableName: "users", catalog: "iceberg", primaryKeys: [], columns: [] };
+    store.tabs.find((tab) => tab.id === internal)!.structureDraft = makeDraft({ dirty: true });
+
+    store.closeDroppedTableObjectTabs({ connectionId: "pg-1", database: "app", catalog: "iceberg", name: "users" });
+
+    expect(store.tabs.find((tab) => tab.id === external)).toBeUndefined();
+    expect(store.tabs.find((tab) => tab.id === data)).toBeUndefined();
+    expect(store.tabs.find((tab) => tab.id === internal)?.structureDraft?.dirty).toBe(true);
+    expect(store.tabs.some((tab) => tab.id === other)).toBe(true);
+  });
+
   it("syncs clean structure and DDL tabs while safely skipping dirty Table Structure tabs", async () => {
     const { useQueryStore } = await import("../queryStore");
     const store = useQueryStore();

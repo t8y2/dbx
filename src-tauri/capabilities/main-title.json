@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-title",
+  "description": "Allow the main window to display a custom taskbar title",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-set-title"]
+}

@@ -41,6 +41,7 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
   const { toast } = useToast();
   const { activeNode, selectedTreeNodesInVisibleOrder, connectionStore, queryStore } = options;
   const deletingConnectionGroups = ref(false);
+  const cloningConnectionGroup = ref(false);
 
   async function setNodeAsDefaultDatabase() {
     const node = activeNode.value;
@@ -459,6 +460,22 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     connectionStore.startCreatingConnectionInGroup(activeNode.value.id);
   }
 
+  async function cloneConnectionGroup() {
+    const node = activeNode.value;
+    if (node.type !== "connection-group" || cloningConnectionGroup.value) return;
+    cloningConnectionGroup.value = true;
+    try {
+      const groupId = await connectionStore.cloneConnectionGroup(node.id);
+      if (!groupId) return;
+      const count = connectionStore.connectionIdsInGroups([groupId]).length;
+      toast(t("connectionGroup.cloned", { count }), 2000);
+    } catch (error) {
+      toast(t("connection.saveFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+    } finally {
+      cloningConnectionGroup.value = false;
+    }
+  }
+
   function newSubgroup() {
     const groupId = connectionStore.createConnectionGroup(t("connectionGroup.newGroupDefault"), activeNode.value.id);
     options.requestGroupRename(groupId);
@@ -563,6 +580,8 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     deleteConnectionGroup,
     newConnectionInGroup,
     newSubgroup,
+    cloneConnectionGroup,
+    cloningConnectionGroup,
     confirmDeleteGroup,
     deletingConnectionGroups,
     moveToGroup,

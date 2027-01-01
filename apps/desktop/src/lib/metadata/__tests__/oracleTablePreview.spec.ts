@@ -3,24 +3,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ColumnInfo, IndexInfo, QueryTab } from "@/types/database";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRuntime";
-import { canPreviewOracleTable, clearTableMetadataCache, getCachedTableMetadata } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewNativeTable, clearTableMetadataCache, getCachedTableMetadata } from "@/lib/metadata/tableMetadataCache";
 
 const mocks = vi.hoisted(() => ({
   generation: 1,
+  driver: "oracle",
   tabs: [] as QueryTab[],
   getColumns: vi.fn(),
+  executeQuery: vi.fn(),
   listIndexes: vi.fn(),
   buildTableSelectSql: vi.fn(async (_options: unknown) => "SELECT ..."),
   execute: vi.fn(),
 }));
 
-vi.mock("@/lib/backend/api", () => ({ getColumns: mocks.getColumns, listIndexes: mocks.listIndexes, buildTableSelectSql: mocks.buildTableSelectSql }));
+vi.mock("@/lib/backend/api", () => ({ executeQuery: mocks.executeQuery, getColumns: mocks.getColumns, listIndexes: mocks.listIndexes, buildTableSelectSql: mocks.buildTableSelectSql }));
 vi.mock("@/lib/backend/debugLog", () => ({ isDebugLoggingEnabled: () => false, appendDebugLog: vi.fn() }));
 vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: { dataTabReuseMode: "always-new", tableOpenSortMode: "none", tableOpenPageSize: 100 } }) }));
 vi.mock("@/stores/tunnelProfileStore", () => ({ useTunnelProfileStore: () => ({}) }));
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
-    getConfig: () => ({ id: "conn", db_type: "oracle", driver_profile: "oracle", username: "HR" }),
+    getConfig: () => ({ id: "conn", db_type: mocks.driver, driver_profile: mocks.driver, username: "HR" }),
     metadataGenerationFor: () => mocks.generation,
     ensureConnected: async () => {},
     warmConnection: vi.fn(),
@@ -59,6 +61,7 @@ const openers = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.driver = "oracle";
   mocks.tabs.length = 0;
   clearTableMetadataCache();
   mocks.getColumns.mockResolvedValue([id, clob]);
@@ -137,11 +140,67 @@ describe.each(Object.entries(openers))("Oracle %s", (_, open) => {
 
 it("keeps compatibility profiles, views, defaults and proxy dialects on the full load", () => {
   const oracle = { db_type: "oracle" };
-  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none")).toBe(true);
-  for (const driver_profile of ["oci", "oracle-legacy", "oracle-10g"]) expect(canPreviewOracleTable({ ...oracle, driver_profile }, "oracle", "TABLE", "none")).toBe(false);
-  expect(canPreviewOracleTable({ db_type: "jdbc" }, "oracle", "TABLE", "none")).toBe(false);
-  expect(canPreviewOracleTable(oracle, "oracle", "VIEW", "none")).toBe(false);
-  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "database")).toBe(false);
-  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none", "ID=1")).toBe(false);
-  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none", undefined, "ID DESC")).toBe(false);
+  expect(canPreviewNativeTable(oracle, "oracle", "TABLE", "none")).toBe(true);
+  for (const driver_profile of ["oci", "oracle-legacy", "oracle-10g"]) expect(canPreviewNativeTable({ ...oracle, driver_profile }, "oracle", "TABLE", "none")).toBe(false);
+  expect(canPreviewNativeTable({ db_type: "jdbc" }, "oracle", "TABLE", "none")).toBe(false);
+  expect(canPreviewNativeTable(oracle, "oracle", "VIEW", "none")).toBe(false);
+  expect(canPreviewNativeTable(oracle, "oracle", "TABLE", "database")).toBe(false);
+  expect(canPreviewNativeTable(oracle, "oracle", "TABLE", "none", "ID=1")).toBe(false);
+  expect(canPreviewNativeTable(oracle, "oracle", "TABLE", "none", undefined, "ID DESC")).toBe(false);
+});
+
+describe.each(Object.entries(openers))("PostgreSQL %s", (_, open) => {
+  const key = { ...id, data_type: "int4" };
+  const payload = { ...clob, data_type: "text" };
+  beforeEach(() => {
+    mocks.driver = "postgres";
+    mocks.getColumns.mockResolvedValue([key, payload]);
+  });
+
+  it("starts a single read-only first page while indexes are still pending", async () => {
+    let finish!: (indexes: IndexInfo[]) => void;
+    mocks.listIndexes.mockReturnValue(
+      new Promise<IndexInfo[]>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const opened = open();
+    try {
+      await vi.waitFor(() => expect(mocks.execute).toHaveBeenCalledOnce());
+      expect(mocks.listIndexes).toHaveBeenCalledOnce();
+      expect(mocks.tabs[0]?.tableMetaPending).toBe(true);
+      expect(mocks.tabs[0]?.tableMeta?.columns).toEqual([]);
+      expect(mocks.execute.mock.calls[0]?.[2].tablePreviewMetadata).toEqual({ columns: [key, payload], primaryKeys: ["ID"] });
+      expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ primaryKeys: ["ID"], includeRowId: false, columns: ["ID", "TXT"] }));
+      expect(mocks.executeQuery).not.toHaveBeenCalled();
+    } finally {
+      finish([primary]);
+      await opened;
+    }
+    await vi.waitFor(() => expect(mocks.tabs[0]?.tableMetaPending).toBe(false));
+    expect(mocks.tabs[0]?.tableMeta?.primaryKeys).toEqual(["ID"]);
+    expect(mocks.execute).toHaveBeenCalledOnce();
+  });
+
+  it("waits for the access method and relation type without a declared key", async () => {
+    mocks.getColumns.mockResolvedValue([payload]);
+    mocks.listIndexes.mockResolvedValue([]);
+    mocks.executeQuery.mockResolvedValue({ rows: [["heap", "f"]] });
+    await open();
+    expect(mocks.executeQuery).toHaveBeenCalledOnce();
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ includeRowId: false }));
+    expect(mocks.execute.mock.calls[0]?.[2].tablePreviewMetadata).toBeUndefined();
+  });
+});
+
+it("only previews unfiltered native PostgreSQL tables with no requested sort", () => {
+  const postgres = { db_type: "postgres" };
+  expect(canPreviewNativeTable(postgres, "postgres", "TABLE", "none")).toBe(true);
+  expect(canPreviewNativeTable({ ...postgres, driver_profile: "opengauss" }, "postgres", "TABLE", "none")).toBe(false);
+  expect(canPreviewNativeTable({ db_type: "jdbc" }, "postgres", "TABLE", "none")).toBe(false);
+  expect(canPreviewNativeTable(postgres, "kingbase", "TABLE", "none")).toBe(false);
+  expect(canPreviewNativeTable(postgres, "postgres", "VIEW", "none")).toBe(false);
+  expect(canPreviewNativeTable(postgres, "postgres", "TABLE", "database")).toBe(false);
+  expect(canPreviewNativeTable(postgres, "postgres", "TABLE", "none", "id > 0")).toBe(false);
+  expect(canPreviewNativeTable(postgres, "postgres", "TABLE", "none", undefined, "id DESC")).toBe(false);
 });

@@ -10,7 +10,7 @@ import type { TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { effectiveDatabaseTypeForConnection, connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
-import { canPreviewOracleTable, createTablePreview, type TablePreviewMetadata, getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewNativeTable, createTablePreview, type TablePreviewMetadata, getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, dataTabMetadataNeedsRefresh, findExistingDataTabCandidate, isDataTabMetadataLifecycleStale, type DataTabOpenMode, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -118,7 +118,7 @@ export function useSidebarDataOpenRuntime() {
         dataTabTarget,
         request?.signal,
       );
-    const refreshTableMetaInBackground = async (targetTabId: string, ensureConnected = false, onColumnsReady?: TableMetadataRequest["onColumnsReady"]) => {
+    const refreshTableMetaInBackground = async (targetTabId: string, ensureConnected = false, onColumnsReady?: TableMetadataRequest["onColumnsReady"], batchMysqlMetadata = false) => {
       if (!config) return;
       const metadataStartedAt = performance.now();
       openDataLog("info", "metadata:start", {
@@ -134,6 +134,7 @@ export function useSidebarDataOpenRuntime() {
         const metadataGenerationAtStart = connectionStore.metadataGenerationFor(node.connectionId, node.database);
         const initialMeta = queryStore.tabs.find((item) => item.id === targetTabId)?.tableMeta;
         const loadedMetadata = await loadTableMetadata({
+          batchMysqlMetadata,
           connectionId: node.connectionId,
           database: node.database,
           schema: querySchema,
@@ -428,9 +429,9 @@ export function useSidebarDataOpenRuntime() {
       }
 
       const mysqlPreview = config?.db_type === "mysql" && effectiveDbType === "mysql" && tableType === "TABLE" && !deferTableMetaRefresh && defaultSortMode === "none";
-      const oraclePreview = canPreviewOracleTable(config, effectiveDbType, tableType, defaultSortMode, savedQuery?.whereInput, savedQuery?.orderBy);
-      const preview = shouldRefreshTableMeta && (mysqlPreview || oraclePreview) ? createTablePreview(effectiveDbType, isActive) : undefined;
-      const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh ? refreshTableMetaInBackground(tabId, false, preview?.onColumnsReady) : undefined;
+      const nativePreview = canPreviewNativeTable(config, effectiveDbType, tableType, defaultSortMode, savedQuery?.whereInput, savedQuery?.orderBy);
+      const preview = shouldRefreshTableMeta && (mysqlPreview || nativePreview) ? createTablePreview(effectiveDbType, isActive) : undefined;
+      const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh ? refreshTableMetaInBackground(tabId, false, preview?.onColumnsReady, sharedMysqlRead && !config.mysql_connection_limit) : undefined;
       let firstPageMetadata: TablePreviewMetadata | undefined;
       if (!cachedTableMeta && (requiresEagerTableMetadataForDataOpen(effectiveDbType) || defaultSortMode !== "none")) {
         if (effectiveDbType === "dameng") await refreshTableMetaInBackground(tabId);
@@ -482,7 +483,6 @@ export function useSidebarDataOpenRuntime() {
       let finalExecutedSql = sql;
       // SQL 构建是异步后端调用：期间更晚的导航（openData/openTableTarget）
       // 接管会替换 executionId，旧流程不得再覆盖 SQL/启动查询
-      if (sharedMysqlRead) await connectionStore.pendingConnectionWarmup(node.connectionId, { database: node.database, catalog: node.catalog });
       if (!isActive()) {
         logPhase("superseded-after-build-sql", { tabId });
         return;

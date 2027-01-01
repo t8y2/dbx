@@ -40,10 +40,14 @@ const columns = names.map((name) => ({ name, data_type: "NUMBER", is_nullable: f
 const pk = { name: "PK_ITEMS", constraint_type: "PRIMARY KEY", columns: names, definition: "", ref_columns: [] };
 
 afterEach(() => {
-  vi.clearAllMocks();
+  vi.useRealTimers();
+  // Restore the default non-partitioned status after the Dameng fixture, even when tests are shuffled.
+  vi.resetAllMocks();
 });
 
 async function mountEditor(existingPrimaryKey?: TableStructureEditorDraft["existingPrimaryKey"]) {
+  // The debounced SQL preview also loads constraints. Keep it independent of the action under test.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.mocked(api.getColumns).mockResolvedValue(columns);
   vi.mocked(api.listConstraints).mockResolvedValue([pk]);
   const host = document.createElement("div");
@@ -110,6 +114,8 @@ it("loads primary key metadata just once when opening a drop from the columns ta
     expect(editor.drop().disabled).toBe(false);
     editor.drop().click();
     await vi.waitFor(() => expect(editor.host.querySelector('[data-test="existing-primary-key-apply"]')).toBeTruthy());
+    expect(api.getTablePartitionStatus).toHaveBeenCalledWith("conn", "db", "APP", "ITEMS");
+    expect([...editor.host.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent?.trim() === i18n.global.t("structureEditor.partitions"))).toBe(false);
     expect(api.listConstraints).toHaveBeenCalledOnce();
     expect(api.listIndexes).toHaveBeenCalledOnce();
     expect(api.getColumns).toHaveBeenCalledOnce();

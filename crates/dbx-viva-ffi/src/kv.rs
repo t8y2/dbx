@@ -1,0 +1,157 @@
+//! The keys of etcd and ZooKeeper, as `etcd.rs` and `zookeeper.rs` of the web server have them.
+
+use dbx_core::agent_kv::{
+    KvDeleteOptions, KvDeleteResponse, KvGetOptions, KvGetResponse, KvHistoryRequest, KvHistoryResponse,
+    KvListPrefixResponse, KvPutOptions, KvPutResponse, KvRangeOptions, KvRenameRequest, KvRenameResponse, KvValue,
+    kv_delete_core, kv_delete_core_with_options, kv_get_core, kv_get_core_with_options, kv_history_core,
+    kv_list_prefix_core_with_options, kv_list_prefix_core_with_range_options, kv_put_core_with_options, kv_rename_core,
+    kv_supports_ttl_core,
+};
+use dbx_core::connection::AppState;
+use dbx_core::models::connection::DatabaseType;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+use crate::methods::with;
+use crate::session::{Session, configured};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct List {
+    connection_id: String,
+    prefix: String,
+    limit: usize,
+    continuation: Option<String>,
+    #[serde(flatten)]
+    range: KvRangeOptions,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Get {
+    connection_id: String,
+    key: String,
+    #[serde(flatten)]
+    options: KvGetOptions,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Put {
+    connection_id: String,
+    key: String,
+    value: KvValue,
+    options: KvPutOptions,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Delete {
+    connection_id: String,
+    key: String,
+    #[serde(flatten)]
+    options: KvDeleteOptions,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Rename {
+    connection_id: String,
+    #[serde(flatten)]
+    request: KvRenameRequest,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct History {
+    connection_id: String,
+    #[serde(flatten)]
+    request: KvHistoryRequest,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Connection {
+    connection_id: String,
+}
+
+pub(crate) fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, String> {
+    match method {
+        "kv.list" => with(params, |request| session.kv_list(request)),
+        "kv.get" => with(params, |request| session.kv_get(request)),
+        "kv.put" => with(params, |request| session.kv_put(request)),
+        "kv.delete" => with(params, |request| session.kv_delete(request)),
+        "kv.rename" => with(params, |request| session.kv_rename(request)),
+        "kv.history" => with(params, |request| session.kv_history(request)),
+        "kv.supportsTtl" => with(params, |request| session.kv_supports_ttl(request)),
+        _ => Err(format!("Unknown DBX method: {method}")),
+    }
+}
+
+/// Whether the keys are nodes of a tree, which the server lists level by level.
+async fn is_tree(state: &AppState, id: &str) -> Result<bool, String> {
+    Ok(configured(state, id).await?.db_type == DatabaseType::ZooKeeper)
+}
+
+async fn ensure_writable(state: &AppState, id: &str, action: &str) -> Result<(), String> {
+    match dbx_core::query::connection_readonly_name(state, id).await {
+        Some(name) => {
+            Err(format!("Read-only mode: connection '{name}' has read-only protection enabled. {action} blocked."))
+        }
+        None => Ok(()),
+    }
+}
+
+impl Session {
+    fn kv_list(&self, list: List) -> Result<KvListPrefixResponse, String> {
+        self.run(move |state| async move {
+            let List { connection_id: id, prefix, limit, continuation, range } = list;
+            let continuation = continuation.as_deref();
+            if is_tree(&state, &id).await? {
+                return kv_list_prefix_core_with_options(&state, &id, &prefix, limit, continuation, Some(false)).await;
+            }
+            kv_list_prefix_core_with_range_options(&state, &id, &prefix, limit, continuation, range).await
+        })
+    }
+
+    fn kv_get(&self, get: Get) -> Result<KvGetResponse, String> {
+        self.run(move |state| async move {
+            if is_tree(&state, &get.connection_id).await? {
+                return kv_get_core(&state, &get.connection_id, &get.key).await;
+            }
+            kv_get_core_with_options(&state, &get.connection_id, &get.key, get.options).await
+        })
+    }
+
+    fn kv_put(&self, put: Put) -> Result<KvPutResponse, String> {
+        self.run(move |state| async move {
+            ensure_writable(&state, &put.connection_id, "Put").await?;
+            kv_put_core_with_options(&state, &put.connection_id, &put.key, put.value, put.options).await
+        })
+    }
+
+    fn kv_delete(&self, delete: Delete) -> Result<KvDeleteResponse, String> {
+        self.run(move |state| async move {
+            ensure_writable(&state, &delete.connection_id, "Delete").await?;
+            if is_tree(&state, &delete.connection_id).await? {
+                return kv_delete_core(&state, &delete.connection_id, &delete.key).await;
+            }
+            kv_delete_core_with_options(&state, &delete.connection_id, &delete.key, delete.options).await
+        })
+    }
+
+    fn kv_rename(&self, rename: Rename) -> Result<KvRenameResponse, String> {
+        self.run(move |state| async move {
+            ensure_writable(&state, &rename.connection_id, "Rename").await?;
+            kv_rename_core(&state, &rename.connection_id, rename.request).await
+        })
+    }
+
+    fn kv_history(&self, history: History) -> Result<KvHistoryResponse, String> {
+        self.run(move |state| async move { kv_history_core(&state, &history.connection_id, history.request).await })
+    }
+
+    fn kv_supports_ttl(&self, connection: Connection) -> Result<bool, String> {
+        self.run(move |state| async move { kv_supports_ttl_core(&state, &connection.connection_id).await })
+    }
+}

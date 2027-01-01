@@ -76,7 +76,7 @@ jobs:
 
       - name: Vet and test the client
         working-directory: apps/desktop-viva
-        run: go vet . && go test .
+        run: go vet ./... && go test ./...
 
       - name: Install NSIS
         if: matrix.system == 'windows'

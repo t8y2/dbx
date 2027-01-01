@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dbx_core::connection::AppState;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
@@ -11,6 +12,7 @@ use dbx_core::persistence::storage::Storage;
 use serde::Deserialize;
 use tokio::runtime::Runtime;
 
+use crate::compare::Comparisons;
 use crate::connections::{OWNER, runtime_config};
 use crate::mongo_shell::Names;
 use crate::passwords::Passwords;
@@ -48,6 +50,7 @@ pub struct Session {
     pub(crate) passwords: Passwords,
     pub(crate) scripts: ScriptTasks,
     pub(crate) tasks: Tasks,
+    pub(crate) comparisons: Arc<Comparisons>,
     pub(crate) mongo_names: Names,
 }
 
@@ -128,6 +131,7 @@ impl Session {
             std::fs::create_dir_all(&state_dir).map_err(|error| error.to_string())?;
             let drivers = driver_dir(&state_dir, &own_dir).to_path_buf();
             let storage = open_storage(&state_dir).await?;
+            dbx_core::db::sqlite_worker::enable_sqlite_ssh_runtime(dbx_version());
             let state = AppState::new_with_plugin_and_agent_dir_and_app_version(
                 storage,
                 drivers.join("plugins"),
@@ -152,6 +156,7 @@ impl Session {
             passwords: Passwords::default(),
             scripts: ScriptTasks::default(),
             tasks: Tasks::default(),
+            comparisons: Arc::default(),
             mongo_names: Names::default(),
         })
     }
@@ -178,14 +183,10 @@ impl Session {
         self.runtime.block_on(operation)
     }
 
+    /// End the session as the desktop client does. What a connection leaves on its server,
+    /// such as the program that reads a SQLite file there, is removed before this returns.
     pub(crate) fn close(self) {
-        let _ = self.run(|state| async move {
-            let ids: Vec<_> = state.configs.read().await.keys().cloned().collect();
-            for id in ids {
-                state.remove_connection_pools(&id).await;
-            }
-            Ok(())
-        });
+        self.wait(self.state.shutdown(Duration::from_secs(3)));
     }
 }
 

@@ -27,7 +27,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Context menu, copying, details of a row or column | `result_menu.go`, `result_copy.go`, `result_record.go` | `grid.extract` in `query.rs` |
 | Drafts and values | `resultset.go`, `result_change.go`, `value.go`, `columntype.go` | |
 | Panels on the right | `library_dock.go` | |
-| AI assistant and its providers | `ai_*.go`, `settings_ai.go` | `ai.*` in `ai.rs` and `ai_context.rs`, `js/web-ai.ts` |
+| AI assistant and its providers | `ai_*.go`, `settings_ai.go` | `ai.*` in `ai.rs`, `ai_context.rs` and `ai_history.rs`, `js/web-ai.ts` |
 | History of what ran | `history_*.go` | `history.*` in `history.rs` |
 | SQL library: saved queries | `library_*.go` | `library.*` in `library.rs` |
 | Object and database browsers | `objects_*.go` | `objects.*` in `objects.rs` |
@@ -37,13 +37,17 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Creating, changing and dropping databases, schemas, extensions, sequences | `admin_*.go` | `admin.*` in `admin.rs`, `sequence.*` in `sequence.rs` |
 | Users and privileges | `admin_users.go`, `admin_grants.go` for those on a table | `roles.*` in `roles.rs` |
 | PostgreSQL dashboard, sessions of a server | `admin_dashboard.go`, `admin_sessions.go` | `server.*` in `server.rs` |
+| Comparing two schemas and deploying the difference | `compare_schemas*.go`, `compare_run.go`, `compare_result.go`, `compare_deploy.go` | `compare.*` in `compare.rs`, on `schema_compare.rs` of dbx-core |
+| Comparing the rows of tables and changing the target | `compare_data*.go` | `compare.*` in `compare.rs`, on `table_compare.rs` of dbx-core |
 | Redis: databases, keys, values, command line, messages, server information | `redis_*.go` | `redis.*` in `redis.rs`, `redis_editor.rs` |
+| Message queues: connections, topics, messages, consumer groups, brokers, permissions | `mq_*.go` | `mq.*` in `mq.rs`, `mq_script.rs` |
 | Settings | `settings_*.go` | `settings.*` in `settings.rs` |
 | Long operations and their list | `task_*.go` | `task.*` in `tasks.rs` |
 | Exporting tables and databases | `export_*.go` | `export.table`, `export.databases` in `export_tables.rs` |
 | Importing files into tables | `import_*.go` | `import.*` in `import.rs` |
 | Running SQL files | `import_script*.go` | `sqlFile.*` in `sql_file.rs` |
 | Data tools of the sidebar's menu | `transfer_menu.go` | |
+| etcd and ZooKeeper: keys as a tree, values, history | `kv_*.go`, `connection_kv.go` | `kv.*` in `kv.rs` |
 | MongoDB: its connection form, collections in the sidebar | `mongo_connection.go`, `mongo_sidebar.go` | `mongo.change` in `mongo.rs`, `tree.*` |
 | Documents of a collection | `mongo_page.go`, `mongo_field.go`, `mongo_reader.go`, `mongo_core.go` | `mongo.*` in `mongo_documents.rs` |
 | What differs between systems: keys, title bar, directories, start check | `platform_*.go`, `library_unix.go`, `library_windows.go` | `session.rs` |
@@ -69,6 +73,9 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - In a query tab of a Redis connection each line is a command. `redis_editor.rs` splits the text, asks about it and makes rows of the answers.
 - `redis_transfer.go` writes backups in the format of the web client: `DUMP` and the rest of the expiry of each key.
 - A tab of a Redis database reads keys with `SCAN`, never with `KEYS`. Opening a folder scans for its prefix, as its keys can be further on than the list is. What takes keys away asks with `workspace.redis.question`, which shows the commands. The groups of the user (`redis_groups.go`) only arrange what was read; `redis.run` leaves it to dbx-core which commands are blocked.
+- A connection to a message queue keeps all of its settings in `external_config`, which `mq_form.go` and `mq_mqtt_form.go` read and write. Its page (`mq_page.go`) makes a panel (`mqPanel`) when the user goes to a tab, and the panel reads what it shows. `mqAbilities` decides which tabs and buttons there are.
+- Whatever changes a message queue goes through `guardMq` in `mq_guard.go`, or through `mqPage.ask` when it takes something away. Both unlock a read-only connection first and ask once on a production connection.
+- The value of a Kafka message has the viewer of Redis (`valueText`), with its decoders. `mq_thrift.go` reads Thrift, and `js/mq.js` decodes Protocol Buffers with a schema: it is the web client's code, made with `js/build-mq.mjs`.
 - A menu or a form that changes a database asks with `workspace.changes.ask`, which shows the statements, asks once more on a production or read-only connection, and runs them with `runChange`.
 - `prefs` in `settings_prefs.go` are the settings in use, under the names and defaults of `settingsStore.ts`. They are stored as one JSON object that the desktop client shares; only what changed is written, over what is stored. A new setting is a field of `preferences`, a control in `settings_page.go` and the code that reads `prefs`. Show no setting that does nothing.
 - The connection dialog edits a `connectionConfig`, which has the field names of the core's `ConnectionConfig`. `connections.rs` puts it over the saved connection, so what the dialog does not have stays. A new setting is a field there and a control on one of the tabs. `connectionKinds` in `connection_kinds.go` are the database types it offers and the settings each has.
@@ -94,7 +101,9 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - `dialects.json` has the words the editor highlights and completes, by database type. `dialects.mjs` writes it from the web client's sources; run it after those change.
 - `js/web-sql.js` of the Rust library is the web client's SQL formatter and its parameters of a statement, which `script.rs` runs in QuickJS. `js/build.mjs` makes it from the web client's sources, with a lookahead for the parser of sql-formatter (`js/lookahead.js`) and sets for its word lists (`js/fast-words.js`), which change its speed and not its result. Its first lines have a hash of the sources: `cargo test -p dbx-viva-ffi` fails when one of them, or the version of sql-formatter, changed since. Then run `node crates/dbx-viva-ffi/js/build.mjs` and commit the result. A call has a deadline, a memory limit and a number to cancel it by (`scriptCall` in `editor_script.go`).
 - What a model is told is made by the web client's `ai.ts`: `js/web-ai.js`, built and checked like `web-sql.js`, makes the request, and `js/host.ts` stands in for the backend it asks. Such a question waits while `ai_context.rs` answers it, several at a time. Do not put a prompt together anywhere else. The loop of an agent and its tools are `run_agent_loop` of dbx-core, and `ai.ask` is a task that tells its events.
-- The keys of AI providers stay in the core. `ai.load` says only that there is one, `ai.saveConfig` keeps what the form did not change, and what a provider answers loses its secrets before it is shown. Nothing the assistant wants to write runs: `ai.ask` allows no write.
+- The keys of AI providers stay in the core. `ai.load` says only that there is one, `ai.saveConfig` keeps what the form did not change, and what a provider answers loses its secrets before it is shown.
+- A statement with which the assistant wants to change something comes as a proposal. `workspace.agree` in `ai_sql.go` is the only way to let it run: it asks the core what it would ask about typed SQL, refuses on a read-only connection, leaves SQL for a production database to the user, and sends the statement along as `confirmedSql`. The core runs that one and no other. What the user runs from a reply goes through `sqlEditor.runIn`, as typed SQL does.
+- A chat is an `aiChat` of its own, so its reply goes on while another is on screen; `assistant.running` has those. It is stored when a question is sent and when the reply has ended, in the store of the desktop client and with what that added to it. The text of an excerpt is not stored.
 - `js/mongo.js` is the web client's rules for documents: what a grid shows of a BSON value and what an edit of it means, how a filter is read and completed. `mongo_script.rs` keeps it in one engine. It is made by `js/build-mongo.mjs`, and `cargo test` tells when that has to run again, as for `web-sql.js`.
 - A `documentsPage` keeps the grid in a `queryTab` of its own that is not among the tabs of the window. The result area asks `tab.documents` where that is about documents and not SQL: for a page, a count, a sort and a save.
 - Documents come twice: as the web client shows them, where all numbers look alike, and with every type written out. A save goes by the second, so what was not edited keeps its type, also inside of an edited object. A document whose `_id` is an object, a date, a binary or a decimal is found by a condition; the web client does not find those to update.
@@ -111,7 +120,7 @@ The code is written in English, and `say.go` has what shows it in the language o
 - Never put `tr` around a name, a value, SQL or what a server says. A table can be called "Users". A helper that draws both takes texts that are translated already.
 - Write a sentence as one text: `trf("Failed to save SQL: %s", err)`, not two pieces and a `+`, because other languages have another order. `tr("Drop " + kind)` is fine when each of the results is a text of the web client. The keys of a command and what follows a colon need no text of their own: "Refresh (%s)" is found by "Refresh".
 - The words are those of the web client. Use its exact English, and they are there in 14 languages. `language/make.mjs` makes the tables in `language/tables` from its locale files; a test fails when one of them changed since. Then run `node apps/desktop-viva/language/make.mjs`, which needs no packages, also after a merge that has a conflict in a table.
-- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 248 texts in it are in English in the other languages.
+- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 266 texts in it are in English in the other languages.
 
 `language/mark` finds the texts that are drawn without `tr`, and puts it there:
 

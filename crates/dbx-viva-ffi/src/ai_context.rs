@@ -52,6 +52,15 @@ struct Answer {
 struct Script(Context);
 
 impl Script {
+    fn load() -> Result<Self, String> {
+        let runtime = Runtime::new().map_err(|error| error.to_string())?;
+        runtime.set_max_stack_size(1 << 20);
+        runtime.set_memory_limit(MEMORY);
+        let context = Context::full(&runtime).map_err(|error| error.to_string())?;
+        context.with(|ctx| ctx.eval::<(), _>(SOURCE).catch(&ctx).map_err(|error| error.to_string()))?;
+        Ok(Self(context))
+    }
+
     fn call<'a, A, R>(&self, function: &str, arguments: A) -> Result<R, String>
     where
         A: for<'js> IntoArgs<'js>,
@@ -97,12 +106,7 @@ pub(crate) async fn prepare(
     wanted.insert("timeZone".into(), time_zone().into());
     let wanted = Value::from(wanted).to_string();
 
-    let runtime = Runtime::new().map_err(|error| error.to_string())?;
-    runtime.set_max_stack_size(1 << 20);
-    runtime.set_memory_limit(MEMORY);
-    let context = Context::full(&runtime).map_err(|error| error.to_string())?;
-    context.with(|ctx| ctx.eval::<(), _>(SOURCE).catch(&ctx).map_err(|error| error.to_string()))?;
-    let script = Script(context);
+    let script = Script::load()?;
     script.call::<_, ()>("prepare", (wanted,))?;
     loop {
         if let Some(request) = script.prepared()? {
@@ -112,6 +116,20 @@ pub(crate) async fn prepare(
         let answers = join_all(asked.into_iter().map(|asked| answer(state, connection, asked))).await;
         script.call::<_, ()>("answer", (serde_json::to_string(&answers).map_err(|error| error.to_string())?,))?;
     }
+}
+
+/// What a reply asks the user to agree to: a statement, or nothing but to go on.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Proposal {
+    sql: String,
+}
+
+pub(crate) fn proposal(content: String, kind: Option<String>) -> Result<Option<Proposal>, String> {
+    read(Script::load()?.call("proposal", (content, kind))?)
+}
+
+pub(crate) fn exported(chat: Value) -> Result<Value, String> {
+    read(Script::load()?.call("exportChat", (chat.to_string(),))?)
 }
 
 /// The name of the time zone. The variable comes first, as for browsers.
@@ -162,4 +180,48 @@ async fn find(state: &AppState, connection: &ConnectionConfig, asked: &Asked) ->
         other => return Err(format!("Unknown question: {other}")),
     };
     found.map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{exported, proposal};
+
+    #[test]
+    fn a_reply_is_asked_about_when_it_names_one_statement() {
+        let asked = |text: &str, kind: Option<&str>| {
+            proposal(text.into(), kind.map(Into::into)).unwrap().map(|proposal| proposal.sql)
+        };
+        let write = "```sql\nDELETE FROM a\n```";
+        assert_eq!(asked(&format!("{write}\n\nShould I execute this SQL?"), None).as_deref(), Some("DELETE FROM a"));
+        assert_eq!(
+            asked(&format!("{write}\n\n执行一次？"), Some("writeSqlConfirmation")).as_deref(),
+            Some("DELETE FROM a")
+        );
+        assert_eq!(asked(&format!("{write}\n{write}\nShould I execute this SQL?"), None), None);
+        assert_eq!(asked("Should I query the remaining rows?", None).as_deref(), Some(""));
+        assert_eq!(asked("There are 19 rows.", None), None);
+    }
+
+    #[test]
+    fn a_chat_becomes_a_document() {
+        let chat = |format: &str| {
+            json!({
+                "connectionName": "Shop", "dateLabel": "today", "format": format,
+                "labels": {"analysisLabel": "Analysis", "userLabel": "User", "assistantLabel": "AI", "failedLabel": "Failed"},
+                "messages": [{"role": "user", "content": "why?"}, {"role": "assistant", "content": "**so** <script>x</script>"}],
+            })
+        };
+        let text = exported(chat("markdown")).unwrap();
+        assert!(text["content"].as_str().unwrap().contains("## AI\n\n**so** <script>"), "{text}");
+        assert!(text["defaultFileName"].as_str().unwrap().ends_with(".md"));
+        let page = exported(chat("html")).unwrap();
+        let page = page["content"].as_str().unwrap();
+        assert!(page.contains("<strong>so</strong>") && !page.contains("<script>"), "{page}");
+        let mut reply = chat("markdown");
+        reply["reply"] = "only this".into();
+        let reply = exported(reply).unwrap();
+        assert!(reply["content"].as_str().unwrap().ends_with("only this"), "{reply}");
+    }
 }

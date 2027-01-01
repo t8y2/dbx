@@ -28,7 +28,7 @@ static ENGINE: LazyLock<Sender<Call>> = LazyLock::new(|| {
     let (calls, waiting) = channel::<Call>();
     let run = move || {
         let until = Rc::new(Cell::new(Instant::now() + TIMEOUT));
-        let engine = Engine::new(until.clone());
+        let engine = Engine::new(SOURCE, "mongo", until.clone());
         for call in waiting {
             until.set(Instant::now() + TIMEOUT);
             let reply =
@@ -45,12 +45,14 @@ static ENGINE: LazyLock<Sender<Call>> = LazyLock::new(|| {
 });
 
 struct Engine {
+    /// The name the script declares its functions in.
+    script: &'static str,
     context: Context,
     _runtime: Runtime,
 }
 
 impl Engine {
-    fn new(until: Rc<Cell<Instant>>) -> Result<Self, String> {
+    fn new(source: &str, script: &'static str, until: Rc<Cell<Instant>>) -> Result<Self, String> {
         let runtime = Runtime::new().map_err(|error| error.to_string())?;
         runtime.set_max_stack_size(6 << 20);
         runtime.set_memory_limit(MEMORY);
@@ -58,15 +60,15 @@ impl Engine {
         let context = Context::full(&runtime).map_err(|error| error.to_string())?;
         context.with(|ctx| {
             // The bundle declares its name with var, which only shows outside of a module.
-            ctx.eval::<(), _>(SOURCE).catch(&ctx).map_err(|error| error.to_string())
+            ctx.eval::<(), _>(source).catch(&ctx).map_err(|error| error.to_string())
         })?;
-        Ok(Self { context, _runtime: runtime })
+        Ok(Self { script, context, _runtime: runtime })
     }
 
     fn call(&self, function: &str, request: String) -> Result<String, String> {
         self.context.with(|ctx| {
             let run = || {
-                let script: Object = ctx.globals().get("mongo")?;
+                let script: Object = ctx.globals().get(self.script)?;
                 let function: Function = script.get(function)?;
                 let request: rquickjs::Value = ctx.json_parse(request)?;
                 let reply: rquickjs::Value = function.call((request,))?;
@@ -83,11 +85,21 @@ impl Engine {
 /// Call a function of the script in an engine that nothing else uses: it runs code of the
 /// user, which may change what it finds there or never end.
 pub(crate) fn call_alone<T: DeserializeOwned>(function: &'static str, request: &impl Serialize) -> Result<T, String> {
+    call_alone_in(SOURCE, "mongo", function, request)
+}
+
+/// The same for another script.
+pub(crate) fn call_alone_in<T: DeserializeOwned>(
+    source: &'static str,
+    script: &'static str,
+    function: &'static str,
+    request: &impl Serialize,
+) -> Result<T, String> {
     const TIMEOUT: Duration = Duration::from_secs(5); // as the web client's MONGO_SCRIPT_TIMEOUT_MS
     let request = serde_json::to_string(request).map_err(|error| error.to_string())?;
     let run = move || {
         let until = Instant::now() + TIMEOUT;
-        let reply = Engine::new(Rc::new(Cell::new(until)))?.call(function, request);
+        let reply = Engine::new(source, script, Rc::new(Cell::new(until)))?.call(function, request);
         if Instant::now() >= until { Err("The script did not finish within 5 s.".into()) } else { reply }
     };
     let thread = std::thread::Builder::new().stack_size(8 << 20).spawn(run).map_err(|error| error.to_string())?;

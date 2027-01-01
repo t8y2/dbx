@@ -26,6 +26,8 @@ type cellDetail struct {
 	cell    datagrid.Cell // the cell in the field
 	version int           // of the drafts the field was filled from
 	filled  string        // what the field was filled with
+
+	transform transformView
 }
 
 func (d *cellDetail) declare(p *resultPane, current *statementResult) {
@@ -43,8 +45,15 @@ func (d *cellDetail) declare(p *resultPane, current *statementResult) {
 		d.commit()
 		ui.Canvas().RequestFrame()
 	}
+	if any {
+		d.transform.take(set, cell)
+	}
+	height := float32(240)
+	if d.transform.open {
+		height = max(height, min(300, ui.PageBounds().Height*0.4))
+	}
 	rule()
-	ui.Column().FillWidth().Height(240).Shrink(0).Background(paper).Children(func() {
+	ui.Column().FillWidth().Height(height).Shrink(0).Background(paper).Children(func() {
 		ui.Row().FillWidth().Height(38).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Background(barFill).Children(func() {
 			ui.Row().Basis(0).Grow(1).Height(26).Pad(2).Radius(6).Background(muted).Children(func() {
 				d.tab("Cell Details", false)
@@ -59,6 +68,8 @@ func (d *cellDetail) declare(p *resultPane, current *statementResult) {
 			ui.Column().FillWidth().Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
 				ui.Text(tr("Select a cell to view its value.")).FontSize(12).Color(mutedInk)
 			})
+		case d.transform.open:
+			d.transform.declare(p, view, cell)
 		case d.editor && set.canEdit(cell):
 			d.declareEditor(p, set, cell)
 		default:
@@ -116,6 +127,7 @@ func (d *cellDetail) declareDetails(p *resultPane, view *resultGrid, cell datagr
 		})
 	})
 	d.declareCommands(set, cell, func() {
+		d.declareTransform(p, set, cell)
 		if resultButton("Copy Column Name", lucide.Copy, ink).Clicked() {
 			_ = page.WriteClipboardText(column.Title)
 			p.say(tr("Copied"))
@@ -145,7 +157,16 @@ func (d *cellDetail) declareEditor(p *resultPane, set *resultSet, cell datagrid.
 		})
 	})
 	d.held = d.held || d.field.HasEditFocus()
-	d.declareCommands(set, cell, func() { d.declareEncode(p, set, cell) })
+	d.declareCommands(set, cell, func() {
+		d.declareTransform(p, set, cell)
+		d.declareEncode(p, set, cell)
+	})
+}
+
+func (d *cellDetail) declareTransform(p *resultPane, set *resultSet, cell datagrid.Cell) {
+	if offersTransform(set, cell) && resultButton("Convert preview", lucide.WandSparkles, ink).Clicked() {
+		d.transform.start(p.tab.workspace)
+	}
 }
 
 // mostEncoded is the most text that is made bytes in one cell.

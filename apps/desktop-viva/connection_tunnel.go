@@ -82,13 +82,13 @@ func (d *connectionDialog) selectedLayer() *transportLayer {
 
 // addLayer puts a layer where its type has to be: an HTTP tunnel is the first step.
 func (d *connectionDialog) addLayer(kind string) {
-	layer, layers := newLayer(kind), d.config.Layers
-	layer.Name = layer.defaultName(len(layers))
-	at := len(layers)
+	layer := newLayer(kind)
+	layer.Name = layer.defaultName(len(d.config.Layers))
 	if kind == httpLayer {
-		layer.Name, at = layer.defaultName(0), 0
+		layer.Name = layer.defaultName(0)
 	}
-	d.config.Layers, d.layer = slices.Insert(slices.Clone(layers), at, layer), layer.ID
+	d.config.insertLayer(layer)
+	d.layer = layer.ID
 }
 
 func (d *connectionDialog) moveLayer(from, to int) {
@@ -184,7 +184,7 @@ func (d *connectionDialog) declareLayerButtons() {
 	if compactButton("Proxy", &lucide.Plus).Clicked() {
 		d.addLayer(proxyLayer)
 	}
-	if compactButton("Add HTTP tunnel", &lucide.Plus).Clicked() {
+	if d.config.DatabaseType != "sqlite" && compactButton("Add HTTP tunnel", &lucide.Plus).Clicked() {
 		d.addLayer(httpLayer)
 	}
 	layer := d.selectedLayer()
@@ -197,7 +197,12 @@ func (d *connectionDialog) declareLayerButtons() {
 		if copied.Name != "" {
 			copied.Name += " copy"
 		}
-		d.config.Layers, d.layer = append(slices.Clone(d.config.Layers), copied), copied.ID
+		if copied.Type == httpLayer {
+			d.config.Layers = append(slices.Clone(d.config.Layers), copied) // as the web client does
+		} else {
+			d.config.insertLayer(copied)
+		}
+		d.layer = copied.ID
 	}
 	if compactButton("Delete", &lucide.Trash2).Clicked() {
 		id := layer.ID
@@ -216,6 +221,9 @@ func (w *workspace) declareLayer(layer *transportLayer) {
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				offered := options{{customLayer, tr("Custom (this connection only)")}}
 				for _, profile := range d.profiles {
+					if d.config.DatabaseType == "sqlite" && !profile.reachesFile() {
+						continue
+					}
 					offered = append(offered, struct{ value, name string }{profile.ID, profile.profileLabel()})
 				}
 				current := firstText(layer.ProfileID, customLayer)
@@ -252,6 +260,9 @@ func (w *workspace) declareLayer(layer *transportLayer) {
 	}
 	grid.row(tr("Type"), func() {
 		types := words{{sshLayer, "SSH"}, {proxyLayer, "Proxy"}, {httpLayer, "HTTP Tunnel"}}
+		if d.config.DatabaseType == "sqlite" {
+			types = types[:2]
+		}
 		chosen, box := choose("Type", layer.Type, types.options())
 		box.FillWidth()
 		if chosen != layer.Type {

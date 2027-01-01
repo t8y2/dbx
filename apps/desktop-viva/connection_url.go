@@ -30,7 +30,7 @@ var urlSchemes = map[string]string{
 	"questdb": "questdb", "rqlite": "rqlite", "databend": "databend", "oracle": "oracle", "db2": "db2", "dm": "dm", "dameng": "dm",
 	"kingbase": "kingbase", "kingbase8": "kingbase", "gaussdb": "gaussdb", "gbase": "gbase", "yashandb": "yashandb", "tdengine": "tdengine",
 	"taosws": "tdengine", "taoswss": "tdengine", "taos-ws": "tdengine", "taos-rs": "tdengine", "oscar": "oscar", "xugu": "xugu", "iotdb": "iotdb",
-	"iris": "iris", "cache": "cache", "redis": "redis", "rediss": "redis",
+	"iris": "iris", "cache": "cache", "etcd": "etcd", "zookeeper": "zookeeper", "redis": "redis", "rediss": "redis",
 }
 
 func kindByProfile(profile string) *connectionKind {
@@ -111,7 +111,14 @@ func parseConnectionURL(text string, chosen *connectionKind) (connectionURL, err
 		parsed.username, parsed.password = unescapeURL(user), unescapeURL(password)
 		rest = rest[at+1:]
 	}
-	if kind.isType("opengauss") && strings.Contains(rest, ",") {
+	if kind.isZooKeeper() {
+		parsed.connectionString = rest // with what all of them share
+		if path = strings.Trim(path, "/"); path != "" {
+			parsed.connectionString += "/" + path
+		}
+		_, parsed.host, parsed.port = parseEndpoint(strings.Split(rest, ",")[0], kind.port)
+		parsed.params, path = "", ""
+	} else if kind.isType("opengauss") && strings.Contains(rest, ",") {
 		parsed.host = rest // several servers, each with its port
 	} else if err := parsed.address(rest); err != nil {
 		return connectionURL{}, err
@@ -269,7 +276,7 @@ func generatedURL(c *connectionConfig, kind *connectionKind) string {
 // connectionURLText is that URL, with the password too when secret is set.
 func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) string {
 	host := strings.TrimSpace(c.Host)
-	if host == "" || kind.isFile() || kind.isType("turso", "bigquery", "spanner") || c.isH2File() {
+	if host == "" || kind.isFile() || kind.isType("turso", "bigquery", "spanner", "mq", "mqtt") || c.isH2File() {
 		return ""
 	}
 	if c.ConnectionString != "" && !kind.isMongo() {
@@ -320,6 +327,8 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 		}
 	case kind.isType("postgres", "redshift", "questdb", "kwdb"):
 		scheme, tls = "postgresql", "sslmode=require"
+	case kind.hasKeys():
+		return "" // the web client has none either
 	default:
 		return c.jdbcURL(kind, secret) // it has no other
 	}

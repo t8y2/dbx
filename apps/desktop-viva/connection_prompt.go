@@ -25,6 +25,7 @@ type serverQuestion struct {
 const (
 	unknownHostKey = "HostKeyVerify"
 	changedHostKey = "HostKeyChanged"
+	workerUpload   = "WorkerUploadConsent"
 )
 
 type serverNotice struct {
@@ -149,6 +150,23 @@ func (w *workspace) declareServerQuestion() {
 				w.answer(question, accepted(q.remember))
 			}
 		})
+	case workerUpload:
+		dismissed, closed = dialog{title: tr("Upload SQLite Worker"), asks: true, width: 510}.declare(func() {
+			ui.Column().FillWidth().Gap(12).Children(func() {
+				paragraph(trf("DBX needs to copy a short-lived SQLite worker onto %s:%d. This is a privileged action. Review the destination path and digest before allowing the upload.", question.Host, question.Port))
+				keyFrame(func() {
+					keyLine(tr("Worker digest"), question.Key)
+					keyLine(tr("Destination path"), question.Prompt)
+				})
+				q.declareRemember("Remember this file host and digest")
+			})
+		}, func() {
+			ui.Spacer()
+			reject = textButton("Cancel", outlineButton, nil).Clicked()
+			if textButton("Upload", primaryButton, nil).Clicked() {
+				w.answer(question, accepted(q.remember))
+			}
+		})
 	default:
 		dismissed, closed = dialog{title: tr("SSH Verification Required"), asks: true, width: 440}.declare(func() {
 			ui.Column().FillWidth().Gap(12).Children(func() {
@@ -176,32 +194,38 @@ func paragraph(text string) {
 	ui.Wrap(tr(text)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 }
 
+func keyLine(label, value string) {
+	ui.Column().FillWidth().Gap(4).Children(func() {
+		ui.Text(label).FontSize(12).Color(mutedInk)
+		ui.Wrap(value).FontSize(12).Mono().Color(ink).FillWidth()
+	})
+}
+
+func keyFrame(content func()) {
+	ui.Column().FillWidth().Pad(12).Gap(8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.4)).Children(content)
+}
+
+func (q *serverQuestions) declareRemember(label string) {
+	ui.Row().Gap(8).Items(ui.Center).Children(func() {
+		box := ui.Checkbox(&q.remember, tr(label)).Size(16, 16)
+		ui.Text(tr(label)).FontSize(14).Color(ink).LabelFor(box.N().ID)
+	})
+}
+
 func (q *serverQuestions) declareKey(question serverQuestion, changed bool) {
-	key := func(label, value string) {
-		ui.Column().FillWidth().Gap(4).Children(func() {
-			ui.Text(label).FontSize(12).Color(mutedInk)
-			ui.Wrap(value).FontSize(12).Mono().Color(ink).FillWidth()
-		})
-	}
-	frame := func(content func()) {
-		ui.Column().FillWidth().Pad(12).Gap(8).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.4)).Children(content)
-	}
 	if changed {
 		paragraph(trf("The saved fingerprint for %s does not match the current server.", question.Host))
-		frame(func() {
-			key(trf("%s fingerprint is SHA256:", question.KeyType), question.Key)
-			key(tr("Saved fingerprint"), question.KnownKey)
+		keyFrame(func() {
+			keyLine(trf("%s fingerprint is SHA256:", question.KeyType), question.Key)
+			keyLine(tr("Saved fingerprint"), question.KnownKey)
 		})
 		paragraph("Continue only if you are sure this host has actually changed.")
 		return
 	}
 	paragraph(trf("The authenticity of host '%s:%d' could not be established. To protect against man-in-the-middle attacks, verify the host key fingerprint with your server administrator before continuing.", question.Host, question.Port))
-	frame(func() {
-		key(tr("Key type"), question.KeyType)
-		key(tr("Fingerprint"), question.Key)
+	keyFrame(func() {
+		keyLine(tr("Key type"), question.KeyType)
+		keyLine(tr("Fingerprint"), question.Key)
 	})
-	ui.Row().Gap(8).Items(ui.Center).Children(func() {
-		box := ui.Checkbox(&q.remember, tr("Trust this host (remember this key for future connections)")).Size(16, 16)
-		ui.Text(tr("Trust this host (remember this key for future connections)")).FontSize(14).Color(ink).LabelFor(box.N().ID)
-	})
+	q.declareRemember("Trust this host (remember this key for future connections)")
 }

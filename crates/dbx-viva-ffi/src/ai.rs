@@ -12,7 +12,7 @@ use dbx_core::production_safety::is_production_database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::ai_context;
+use crate::ai_context::{self, Proposal};
 use crate::session::{Session, configured};
 use crate::settings::Nothing;
 use crate::tasks::Task;
@@ -222,10 +222,21 @@ impl Session {
         })
     }
 
+    pub(crate) fn ai_proposal(&self, reply: Reply) -> Result<Option<Proposal>, String> {
+        ai_context::proposal(reply.content, reply.kind)
+    }
+
     /// Start on a reply. The updates of the task are the events of the agent loop.
     pub(crate) fn ask_ai(&self, question: Question) -> Result<String, String> {
         self.start(move |state, task| async move { reply(state, task, question).await })
     }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Reply {
+    content: String,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 /// What the user asks, and where the chat is. See `prepare` in js/web-ai.ts for the rest.
@@ -238,6 +249,9 @@ pub(crate) struct Question {
     effort: Option<AiEffortSelection>,
     connection_id: String,
     mode: String,
+    /// The statement that changes something and that the user has agreed to, for this once.
+    #[serde(default)]
+    confirmed_sql: Option<String>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
@@ -271,6 +285,11 @@ async fn reply(state: Arc<AppState>, task: Arc<Task>, question: Question) -> Res
         () = task.cancellation.cancelled() => return Ok(()),
     };
 
+    let confirmed = question.confirmed_sql;
+    if confirmed.is_some() && connection.read_only && !state.write_unlock_windows.is_active(&connection.id).await {
+        return Err("This connection is read-only.".into());
+    }
+
     let session = uuid::Uuid::new_v4().to_string();
     let stop = ai::register_stream(&session).await;
     let context = AgentLoopContext {
@@ -283,8 +302,8 @@ async fn reply(state: Arc<AppState>, task: Arc<Task>, question: Question) -> Res
         cli_mcp_server_command: None,
         sql_permissions: confirmed_write_sql_permissions(
             is_production_database(&connection, &request.database),
-            false,
-            None,
+            confirmed.is_some(),
+            confirmed,
         ),
         database: request.database,
         max_agent_turns: state.storage.load_max_agent_turns().await?,

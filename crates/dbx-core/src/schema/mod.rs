@@ -13295,6 +13295,7 @@ async fn get_table_ddl_core_with_options(
         // Oracle-family comments live in dictionary tables, not inside CREATE VIEW.
         // Append COMMENT ON so table-properties DDL / hover match the structure editor.
         if append_oracle_comments {
+            let comment_target = if database_type == Some(DatabaseType::Dameng) { "VIEW" } else { "TABLE" };
             let pool_key = state
                 .get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id)
                 .await
@@ -13307,6 +13308,7 @@ async fn get_table_ddl_core_with_options(
                     schema,
                     table,
                     &ddl,
+                    comment_target,
                     client_session_id,
                     pool_key.as_deref(),
                 )
@@ -13450,6 +13452,7 @@ async fn get_table_ddl_core_with_options(
                 schema,
                 table,
                 &ddl,
+                "TABLE",
                 client_session_id,
                 pool_key.as_deref(),
             )
@@ -16463,6 +16466,18 @@ fn append_oracle_comments_to_ddl(
     table_comment: Option<&str>,
     columns: &[db::ColumnInfo],
 ) -> String {
+    append_oracle_style_comments_to_ddl(ddl, "TABLE", schema, table, table_comment, columns)
+}
+
+/// `comment_target` is `TABLE`, or `VIEW` for a Dameng view. Oracle comments on both as `TABLE`.
+fn append_oracle_style_comments_to_ddl(
+    ddl: &str,
+    comment_target: &str,
+    schema: &str,
+    table: &str,
+    table_comment: Option<&str>,
+    columns: &[db::ColumnInfo],
+) -> String {
     let mut result = crate::object_source_sql::ensure_oracle_ddl_terminated(ddl);
     if result.trim().is_empty() {
         return result;
@@ -16475,9 +16490,9 @@ fn append_oracle_comments_to_ddl(
         format!("{}.{}", oracle_ident(schema), oracle_ident(table))
     };
 
-    if !existing_ddl_upper.contains("COMMENT ON TABLE") {
+    if !existing_ddl_upper.contains(&format!("COMMENT ON {comment_target}")) {
         if let Some(comment) = table_comment.map(str::trim).filter(|comment| !comment.is_empty()) {
-            result.push_str(&format!("\nCOMMENT ON TABLE {table_ref} IS {};", sql_string(comment)));
+            result.push_str(&format!("\nCOMMENT ON {comment_target} {table_ref} IS {};", sql_string(comment)));
         }
     }
     if !existing_ddl_upper.contains("COMMENT ON COLUMN") {
@@ -16571,6 +16586,7 @@ async fn enrich_ddl_with_oracle_style_comments(
     schema: &str,
     table: &str,
     ddl: &str,
+    comment_target: &str,
     client_session_id: Option<&str>,
     existing_pool_key: Option<&str>,
 ) -> String {
@@ -16579,7 +16595,7 @@ async fn enrich_ddl_with_oracle_style_comments(
     }
     let existing_ddl_upper = ddl.to_ascii_uppercase();
     let needs_column_comments = !existing_ddl_upper.contains("COMMENT ON COLUMN");
-    let needs_table_comment = !existing_ddl_upper.contains("COMMENT ON TABLE");
+    let needs_table_comment = !existing_ddl_upper.contains(&format!("COMMENT ON {comment_target}"));
     if !needs_column_comments && !needs_table_comment {
         return crate::object_source_sql::ensure_oracle_ddl_terminated(ddl);
     }
@@ -16649,7 +16665,7 @@ async fn enrich_ddl_with_oracle_style_comments(
         }
     };
 
-    append_oracle_comments_to_ddl(ddl, schema, table, table_comment.as_deref(), &columns)
+    append_oracle_style_comments_to_ddl(ddl, comment_target, schema, table, table_comment.as_deref(), &columns)
 }
 
 async fn external_driver_oracle_table_comment(
@@ -17918,6 +17934,21 @@ mod object_source_tests {
         assert!(ddl.contains("COMMENT ON TABLE \"HR\".\"USERS\" IS 'User table';"));
         assert!(ddl.contains("COMMENT ON COLUMN \"HR\".\"USERS\".\"DISPLAY\"\"NAME\" IS 'User''s display name';"));
         assert!(!ddl.contains("EMPTY_COMMENT\" IS"));
+    }
+
+    #[test]
+    fn dameng_view_ddl_comments_on_the_view() {
+        let ddl = append_oracle_style_comments_to_ddl(
+            "CREATE VIEW \"APP\".\"ACTIVE\" AS SELECT 1 AS ID;",
+            "VIEW",
+            "APP",
+            "ACTIVE",
+            Some("Active orders"),
+            &[],
+        );
+        assert!(ddl.ends_with("\nCOMMENT ON VIEW \"APP\".\"ACTIVE\" IS 'Active orders';"), "{ddl}");
+        let again = append_oracle_style_comments_to_ddl(&ddl, "VIEW", "APP", "ACTIVE", Some("Active orders"), &[]);
+        assert_eq!(again, ddl);
     }
 
     #[test]

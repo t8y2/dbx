@@ -14,6 +14,7 @@ const source = path.join(here, "../../../apps/desktop/src");
 const modules = process.env.DIALECT_MODULES ?? path.join(here, "../../..");
 const { build } = createRequire(path.join(modules, "node_modules/.pnpm/x.js"))("esbuild"); // which the web client has through others
 const formatter = await realpath(path.join(modules, "node_modules/sql-formatter"));
+const markdown = await realpath(path.join(modules, "node_modules/marked")); // for the export of a chat
 const parser = createRequire(path.join(formatter, "x.js")).resolve("nearley");
 
 // What the AI code asks its backend for, Rust answers.
@@ -63,7 +64,10 @@ async function write(name, globalName, hosted) {
           // packages beside its sources. The package does not export the files in dist.
           build.onResolve({ filter: /^sql-formatter(\/dist\/|$)/ }, ({ path: name }) => ({ path: path.join(formatter, name === "sql-formatter" ? "dist/esm/index.js" : name.slice("sql-formatter/".length)) }));
           build.onResolve({ filter: /^nearley$/ }, () => ({ path: parser }));
-          if (hosted) build.onResolve({ filter: /^vue$/ }, () => ({ path: path.join(here, "vue.cjs") }));
+          if (hosted) {
+            build.onResolve({ filter: /^vue$/ }, () => ({ path: path.join(here, "vue.cjs") }));
+            build.onResolve({ filter: /^marked$/ }, () => ({ path: path.join(markdown, "lib/marked.esm.js") }));
+          }
           // What the sources around it use is left out with them.
           build.onResolve({ filter: /^[^./]/ }, ({ path: name, kind }) => (kind === "entry-point" || name.startsWith("@/") ? undefined : { path: name, external: true, sideEffects: false }));
         },
@@ -79,7 +83,7 @@ async function write(name, globalName, hosted) {
   const hash = createHash("sha256");
   for (const file of sources) hash.update(await readFile(path.join(root, file)));
   const { version } = JSON.parse(await readFile(path.join(formatter, "package.json"), "utf8"));
-  const header = [name === "web-sql" ? "Made by build.mjs. Includes sql-formatter and nearley, both under the MIT license." : "Made by build.mjs.", ...(name === "web-sql" ? [`sql-formatter ${version}`] : []), `sha256 ${hash.digest("hex")}`, ...sources];
+  const header = [`Made by build.mjs. Includes ${name === "web-sql" ? "sql-formatter and nearley, both" : "marked,"} under the MIT license.`, ...(name === "web-sql" ? [`sql-formatter ${version}`] : []), `sha256 ${hash.digest("hex")}`, ...sources];
   await writeFile(path.join(here, `${name}.js`), `${header.map((line) => `// ${line}\n`).join("")}${bundle.outputFiles[0].text}`);
 }
 

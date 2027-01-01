@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,7 +47,12 @@ type aiMessage struct {
 	input     int // tokens
 	output    int
 
-	look messageLook
+	kept     storedMessage // what else the store has of it
+	omitted  bool          // it had excerpts that were not stored
+	at       target        // which database the reply is about
+	excerpts []aiExcerpt   // what the user added from elsewhere
+	proposal *aiProposal   // what the reply asks for, if anything
+	look     messageLook
 }
 
 // aiStep is a tool that the model used.
@@ -73,14 +80,28 @@ type aiRun struct {
 	ended    bool // the model is done, if not the core
 }
 
-// aiChat is the chat on screen.
+// aiPick is the mode and the action as the user chose them, or nothing.
+type aiPick struct {
+	mode   aiMode
+	action string
+}
+
+// aiChat is a chat. A reply to it goes on while another is on screen.
 type aiChat struct {
+	id      string // in the store
+	name    string // that it was stored with
+	created string
+	plugins json.RawMessage
+	queued  string
+	picked  aiPick
+
 	messages []*aiMessage
 	at       target
 	chosen   bool // the user chose at, or has asked something there
 	mode     aiMode
 	action   string
 	prompt   ui.Field
+	excerpts []aiExcerpt // for the next question
 	run      *aiRun
 }
 
@@ -88,40 +109,53 @@ type aiChat struct {
 type assistant struct {
 	settings aiSettings
 	loaded   bool
-	chat     aiChat
+	chat     *aiChat
+	running  []*aiChat // that wait for a reply
+	past     chatList
 	panel    aiPanel
 }
 
-func (a *assistant) take(settings aiSettings) {
+func newAIChat(mode aiMode) *aiChat {
+	if mode != agentMode {
+		mode = askMode
+	}
+	return &aiChat{mode: mode, action: generalAction}
+}
+
+// chat is the one on screen.
+func (w *workspace) chat() *aiChat {
+	if w.ai.chat == nil {
+		w.ai.chat = newAIChat(w.ai.settings.Selection.DefaultMode)
+	}
+	return w.ai.chat
+}
+
+func (a *assistant) take(w *workspace, settings aiSettings) {
 	a.settings = settings
 	if a.loaded {
 		return
 	}
 	a.loaded = true
-	a.chat.reset(settings.Selection.DefaultMode)
-}
-
-func (c *aiChat) reset(mode aiMode) {
-	c.close()
-	if mode != agentMode {
-		mode = askMode
-	}
-	*c = aiChat{mode: mode, action: generalAction}
-}
-
-// close gives up the reply that is on its way. Nobody hears of it any more.
-func (c *aiChat) close() {
-	if c.run != nil {
-		c.run.stop()
-		c.run = nil
+	if c := w.chat(); len(c.messages) == 0 {
+		a.chat = nil // it was begun without the settings
+		if settings.Selection.RestoreLast {
+			w.restoreChat()
+		}
 	}
 }
 
 func (c *aiChat) title() string {
+	if c.name != "" {
+		return c.name
+	}
 	for _, message := range c.messages {
 		if message.user && message.kind != summaryKind {
-			title := []rune(message.text)
-			return string(title[:min(len(title), 30)])
+			var title string
+			for _, excerpt := range message.excerpts {
+				title += excerpt.name() + " "
+			}
+			runes := []rune(strings.TrimSpace(title + message.text))
+			return string(runes[:min(len(runes), 50)])
 		}
 	}
 	return tr("New Chat")
@@ -134,23 +168,32 @@ func (c *aiChat) follow(tab *queryTab) {
 	}
 }
 
+// aiRequest is a question on its way out.
+type aiRequest struct {
+	text      string
+	at        target
+	excerpts  []aiExcerpt
+	confirmed string // a statement that changes something and that the user agreed to
+}
+
 // ask sends what the user typed.
 func (w *workspace) ask() {
-	c := &w.ai.chat
+	c := w.chat()
 	text := strings.TrimSpace(c.prompt.Text())
-	if text == "" || c.run != nil {
+	if text == "" && len(c.excerpts) == 0 || c.run != nil {
 		return
 	}
-	if w.sendToAI(text) {
+	if w.sendToAI(aiRequest{text: text, at: c.at, excerpts: c.excerpts}) {
 		c.prompt.SetText("")
+		c.excerpts = nil
 	}
 }
 
-// sendToAI sends text as the user's and waits for the reply. It reports false when there is
-// nobody to send it to.
-func (w *workspace) sendToAI(text string) bool {
-	c, settings := &w.ai.chat, &w.ai.settings
-	if w.connection(c.at.ConnectionID) == nil {
+// sendToAI sends a question and waits for the reply. It reports false when there is nobody
+// to send it to.
+func (w *workspace) sendToAI(request aiRequest) bool {
+	c, settings, text, at := w.chat(), &w.ai.settings, request.text, request.at
+	if w.connection(at.ConnectionID) == nil {
 		w.toaster.Show(tr("Select connection"), "", ui.ToastDefault)
 		return false
 	}
@@ -161,24 +204,26 @@ func (w *workspace) sendToAI(text string) bool {
 	}
 	c.chosen = true
 	question := aiQuestion{
-		ConfigID: config.ID, Model: model, ConnectionID: c.at.ConnectionID, Mode: c.mode, Action: c.action, Locale: language.Code(),
-		Text: text, Messages: c.history(), Target: aiContext{ConnectionID: c.at.ConnectionID, Database: c.at.Database, Schema: c.at.Schema},
-		Databases: []string{}, WithResult: settings.Selection.WithResult,
+		ConfigID: config.ID, Model: model, ConnectionID: at.ConnectionID, Mode: c.mode, Action: c.action, Locale: language.Code(),
+		Text: text, Messages: c.history(), Target: aiContext{ConnectionID: at.ConnectionID, Database: at.Database, Schema: at.Schema},
+		Databases: []string{}, WithResult: settings.Selection.WithResult, Selections: request.excerpts, Confirmed: request.confirmed,
 	}
-	if c.at.Database != "" {
-		question.Databases = append(question.Databases, c.at.Database)
+	if at.Database != "" {
+		question.Databases = append(question.Databases, at.Database)
 	}
-	if tab := w.tab(); tab != nil && tab.at == c.at {
+	if tab := w.tab(); tab != nil && tab.at == at {
 		question.look(tab)
 	}
 
-	reply := &aiMessage{}
-	c.messages = append(c.messages, &aiMessage{user: true, text: text}, reply)
+	reply := &aiMessage{at: at}
+	c.messages = append(c.messages, &aiMessage{user: true, text: text, excerpts: request.excerpts}, reply)
 	ctx, stop := context.WithCancel(context.Background())
 	now := time.Now()
 	run := &aiRun{stop: stop, message: reply, started: now}
 	c.run = run
+	w.ai.running = append(w.ai.running, c)
 	w.ai.panel.toEnd = true
+	w.keepChat(c)
 	w.background.run(func() func() {
 		news := followTask(ctx, w.core.call, "ai.ask", question, func(events []aiEvent) {
 			w.background.post(func() { c.hear(run, events) })
@@ -186,7 +231,11 @@ func (w *workspace) sendToAI(text string) bool {
 		stop()
 		return func() {
 			c.hear(run, news.Updates)
-			c.finish(run, news)
+			if c.finish(run, news) {
+				w.ai.running = slices.DeleteFunc(w.ai.running, func(other *aiChat) bool { return other == c })
+				w.keepChat(c)
+				w.weigh(c)
+			}
 		}
 	})
 	return true
@@ -226,7 +275,7 @@ func failedResult(message string) *aiResult {
 func (c *aiChat) history() []aiTurn {
 	turns := []aiTurn{}
 	for _, message := range c.messages {
-		turn := aiTurn{Role: "assistant", Kind: message.kind, Content: message.text}
+		turn := aiTurn{Role: "assistant", Kind: message.kind, Content: message.text, Selections: message.excerpts, Omitted: message.omitted}
 		if message.user {
 			turn.Role = "user"
 		}
@@ -235,7 +284,7 @@ func (c *aiChat) history() []aiTurn {
 	return turns
 }
 
-// hear takes in news of a reply, unless the chat has gone on without it.
+// hear takes in news of a reply, unless it has ended.
 func (c *aiChat) hear(run *aiRun, events []aiEvent) {
 	if c.run != run {
 		return
@@ -286,15 +335,18 @@ func (c *aiChat) hear(run *aiRun, events []aiEvent) {
 	}
 }
 
-func sqlBlock(sql string) string { return "\n\n```sql\n" + strings.TrimSpace(sql) + "\n```\n\n" }
+const sqlFence = "\n\n```sql\n%s\n```\n\n"
+
+func sqlBlock(sql string) string { return fmt.Sprintf(sqlFence, strings.TrimSpace(sql)) }
 
 func (c *aiChat) fail(reply *aiMessage, message string) {
 	reply.text, reply.failed = tr("AI request failed")+"\n\n"+message, true
 }
 
-func (c *aiChat) finish(run *aiRun, news taskNews[aiEvent]) {
+// finish ends a reply. It reports false when the chat has gone on without it.
+func (c *aiChat) finish(run *aiRun, news taskNews[aiEvent]) bool {
 	if c.run != run {
-		return
+		return false
 	}
 	c.run = nil
 	if news.State == taskFailed {
@@ -303,6 +355,7 @@ func (c *aiChat) finish(run *aiRun, news taskNews[aiEvent]) {
 	if run.message.text == "" && len(run.message.steps) == 0 {
 		run.message.text = tr("Request cancelled")
 	}
+	return true
 }
 
 // stop asks the core to end the reply. What has come of it stays.
@@ -315,13 +368,13 @@ func (c *aiChat) stop() {
 
 // askAgain sends one of the user's messages another time, in place of all after it.
 func (w *workspace) askAgain(at int) {
-	c := &w.ai.chat
+	c := w.chat()
 	if c.run != nil {
 		return
 	}
-	text, messages := c.messages[at].text, c.messages
+	question, messages := c.messages[at], c.messages
 	c.messages = messages[:at:at]
-	if !w.sendToAI(text) {
+	if !w.sendToAI(aiRequest{text: question.text, at: c.at, excerpts: question.excerpts}) {
 		c.messages = messages
 	}
 }

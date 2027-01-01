@@ -26,15 +26,18 @@ import (
 // SQL, and what is translated where it is made.
 var keptInEnglish = []string{
 	"connection_copy.go name", "connection_copy.go driver", "connection_copy.go jdbc:%s://%s/%s%s", "connection_failure.go route", "connection_driver.go projects/%s/instances/%s/databases/%s",
-	"connection_driver_form.go SQL Server", "connection_driver_form.go SQL Server legacy compatibility component", "driver_agents.go → v", "driver_jdbc.go → v",
+	"connection_driver_form.go SQL Server", "connection_gaussdb.go GaussDB", "connection_driver_form.go SQL Server legacy compatibility component", "driver_agents.go → v", "driver_jdbc.go → v",
+	"connection_kv.go v2 (etcd 2.x)", "connection_kv.go v3 (etcd 3.x)", "connection_kv.go zookeeperExample", "kv_page.go row[0]",
 	"connection_kinds.go label", "connection_kinds.go urlExample", "connection_kinds.go defaultDatabase", "connection_kinds.go Custom",
 	"connection_kinds.go name", "connection_params.go name", "connection_params.go fallback",
 	"diagram_sync.go %s (DROP TABLE)", "diagram_sync.go %s (ALTER)", "diagram_sync.go %s (%d cols, CREATE)", "diagram_sync.go %s (%s cols, ALTER)", // as the web client writes them
+	"result_binary.go text + \" \" + name", "result_binary.go name", "result_binary.go %d bytes", "result_transform_view.go why", "result_transform_view.go problem", "result_transform.go extension", "result_transform_view.go kind.extension", "result_transform_view.go file.kind.extension",
 	"sidebar_node.go label",
 	"table_structure.go after", "table_structure.go column", "table_structure.go enum(%s)", "table_structure_columns.go preset[0]",
 	"redis_console.go db%d>", "redis_form.go insecure", "redis_sidebar.go label",
 	"mongo_field.go f.name", "mongo_gridfs.go field.label", "mongo_gridfs.go units[unit]", "mongo_gridfs.go about",
-	"table_suggest.go label",
+	"table_suggest.go label", "ai_chat.go \n\n```sql\n%s\n```\n\n", "ai_message.go ↑%s ↓%s tokens", "kv_dialogs.go Blob (Base64)", "settings_ai.go X-Tenant-ID",
+	"mq_browser.go problem", "mq_browser.go text", "mq_clients.go rate", "mq_core.go units[unit]", "mq_form.go sample", "mq_form.go Authorization", "mq_page.go text", "mq_page.go name", "mq_page.go message", "mq_policies.go text", "mq_policies.go note", "mq_records.go Protobuf", "mq_send.go {\"key\": \"value\"}",
 }
 
 // sameEverywhere are texts that are written so in every language. Texts without a small
@@ -50,7 +53,9 @@ var sameEverywhere = []string{
 	"Apache Hive", "Apache Kylin", "ArgoDB (Transwarp)", "Dameng", "DuckDB 1.5.6", "DuckDB 2.0.1", "GBase 8a", "GBase 8c", "GBase 8s", "Ignite 2.x", "Ignite 3.x",
 	"KingbaseES", "Maven Central", "南大通用 GBase 8a",
 	"redis-1:6379\nredis-2:6379", "sentinel-1:26379\nsentinel-2:26379", "Redis Pub/Sub",
-	"DbUnit", "Deflate", "Msgpack", "PHP Serialize", "Pickle", "Protobuf", "Stream", "Zlib", "GitHub", "JSON Lines", "Markdown", "MongoDB", "MySQL", "Oracle", "PostgreSQL", "PostgreSQL %s", "SQLite", "npx @dbx-app/mcp-server",
+	"DbUnit", "tenant-a", "Deflate", "Msgpack", "PHP Serialize", "Pickle", "Protobuf", "Stream", "Zlib", "GitHub", "JSON Lines", "Markdown", "MongoDB", "MySQL", "Oracle", "PostgreSQL", "PostgreSQL %s", "SQLite", "npx @dbx-app/mcp-server",
+	"AMQP %s",
+	"v2 (etcd 2.x)", "v3 (etcd 3.x)",
 }
 
 func main() {

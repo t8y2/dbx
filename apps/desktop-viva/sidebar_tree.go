@@ -155,10 +155,20 @@ func (t *sidebarTree) tableGroups(connection string) []objectKind {
 func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType string) ([]*treeNode, error) {
 	switch n.kind {
 	case connectionNode:
+		if databaseType == "etcd" || databaseType == "zookeeper" {
+			label := "Keys"
+			if databaseType == "zookeeper" {
+				label = "/"
+			}
+			return []*treeNode{{kind: keysNode, label: label, at: n.at}}, t.call("connections.connect", connectionRef{n.at.ConnectionID}, new(any))
+		}
 		if databaseType == "redis" {
 			var databases []redisDatabase
 			err := t.call("redis.databases", n.at, &databases)
 			return redisNodes(n.at, databases), err
+		}
+		if databaseType == "mq" {
+			return t.fetchMq(n.at)
 		}
 		if profile.RootSchemas {
 			var schemas []treeSchema

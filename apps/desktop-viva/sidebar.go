@@ -438,6 +438,10 @@ func (s *sidebar) shortcuts(area ui.Box) {
 // that search only.
 func (s *sidebar) toggle(row treeRow) {
 	s.stale = true
+	if row.node.kind == keysNode {
+		s.workspace.openKeys(row.node.at.ConnectionID)
+		return
+	}
 	if row.node.kind == redisNode { // nothing is in it, but the web client has the arrow too
 		s.workspace.openRedis(row.node.at)
 		return
@@ -462,7 +466,7 @@ func (s *sidebar) toggle(row treeRow) {
 func (s *sidebar) activate(row treeRow, again bool) {
 	n := row.node
 	group := n.countsChildren() || n.kind == connectionGroupNode || n.kind == databaseGroupNode || n.kind == extensionsNode || n.kind == eventTriggersNode
-	if again && n.kind == connectionNode {
+	if again && n.kind == connectionNode && !s.workspace.isQueue(n.at) {
 		s.workspace.openDatabases(n.at.ConnectionID)
 		return
 	}
@@ -475,6 +479,10 @@ func (s *sidebar) activate(row treeRow, again bool) {
 		s.stale = true
 	case n.kind == queryNode:
 		s.openQuery(n)
+	case n.kind == mqNode:
+		s.workspace.openMqNode(n)
+	case n.kind == keysNode:
+		s.workspace.openKeys(n.at.ConnectionID)
 	case n.kind == redisNode:
 		s.workspace.openRedis(n.at)
 	case n.kind == objectNode && n.of.opensData():
@@ -514,7 +522,7 @@ func (s *sidebar) refresh(n *treeNode) {
 		}
 		return
 	}
-	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode {
+	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode || n.kind == mqNode || n.kind == keysNode {
 		n = n.parent
 	}
 	s.workspace.metadata.forget(n.at.ConnectionID) // completion reads the names again too

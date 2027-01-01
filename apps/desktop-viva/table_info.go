@@ -147,7 +147,7 @@ func (d *tableDrawer) read(t *tablePage, tab infoTab) {
 		case overviewTab:
 			err = core.call("table.overview", object, &found.overview)
 		case ddlTab:
-			err = core.call("tree.ddl", object, &found.ddl.sql)
+			err = core.call("table.ddl", object, &found.ddl.sql)
 		case indexesTab:
 			err = core.call("tree.indexes", object, &found.indexes)
 		case foreignKeysTab:

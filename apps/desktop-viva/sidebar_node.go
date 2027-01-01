@@ -27,7 +27,9 @@ const (
 	usersNode           // the users of a server
 	connectionGroupNode // connections the user put together
 	redisNode           // a database of Redis
+	keysNode            // the keys of etcd or ZooKeeper
 	gridFSNode          // the buckets of a database of MongoDB
+	mqNode              // a tenant of a message queue, or all of its topics
 	databaseGroupNode   // databases the user put together
 )
 
@@ -68,7 +70,7 @@ func (n *treeNode) branch() bool {
 		return false
 	}
 	switch n.kind {
-	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode:
+	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode:
 		return false
 	case objectNode:
 		return n.of.opensData() || n.of == typeObjectKind && n.object.HasMembers

@@ -147,13 +147,16 @@ func (e *sqlEditor) runAll() {
 }
 
 // run executes the part of the script that starts at start, when the user agrees to it.
-func (e *sqlEditor) run(sql string, start int) {
+func (e *sqlEditor) run(sql string, start int) { e.runIn(e.text(), sql, start) }
+
+// runIn is run for a part of a script that need not be the one in the editor.
+func (e *sqlEditor) runIn(script, sql string, start int) {
 	if sql == "" || e.tab.busy || e.parameters.asking || e.safety.asking {
 		return
 	}
 	e.focus = true
 	e.closeCompletion()
-	script, at := e.text(), e.tab.at
+	at := e.tab.at
 	run := func(filled string) {
 		e.safety.ask(e.tab, at, filled, func() {
 			e.outcome = outcome{script: script, sql: filled, start: start, at: -1}

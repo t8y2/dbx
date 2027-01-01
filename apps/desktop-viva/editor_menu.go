@@ -49,6 +49,7 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 		item(menu, "Undo", EditorUndo2, primary, "z", e.doc().CanUndo(), func() { e.doc().Undo() })
 		item(menu, "Redo", EditorRedo2, primary|shift, "z", e.doc().CanRedo(), func() { e.doc().Redo() })
 		item(menu, "Copy selection", lucide.Copy, primary, "c", selected, func() { e.copySpan(selection) })
+		item(menu, "Send to AI", lucide.Bot, primary|shift, "a", selected, e.sendToChat)
 		item(menu, "Cut selection", EditorScissors, primary, "x", selected, func() {
 			if e.copySpan(selection) {
 				e.replace(selection, "")

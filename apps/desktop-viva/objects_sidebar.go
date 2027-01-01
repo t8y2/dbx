@@ -23,7 +23,7 @@ func (n *treeNode) browsable() bool {
 
 // browseItems are the entries of the menu of a node that open a browser.
 func (s *sidebar) browseItems(n *treeNode, item func(name string, icon gfx.Icon, act func())) {
-	if n.kind == connectionNode && s.connected(n) {
+	if n.kind == connectionNode && s.connected(n) && !s.workspace.isQueue(n.at) {
 		item("Browse Databases", lucide.Database, func() { s.workspace.openDatabases(n.at.ConnectionID) })
 	}
 	browse := n.browsable() || n.kind == databaseNode && !s.contents.profiles[n.at.ConnectionID].Schemas

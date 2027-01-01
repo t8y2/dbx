@@ -26,11 +26,13 @@ type messageLook struct {
 // messagePart is text in Markdown, or the code between two fences.
 type messagePart struct {
 	code     bool
+	open     bool // its end has not come yet, so nobody should run it
 	language string
 	source   string
 
 	text markdown.State
 	view codeView
+	use  blockRun
 }
 
 // messageParts splits a reply at its code. Code that has no end yet, as the reply is still
@@ -44,25 +46,27 @@ func messageParts(source string) []*messagePart {
 		}
 	}
 	text, code := messagePart{}, messagePart{}
-	fence := ""
+	fence, indent := "", 0
 	for line := range strings.Lines(source) {
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case fence == "" && strings.HasPrefix(trimmed, "```"):
 			name := strings.TrimLeft(trimmed, "`")
-			fence = trimmed[:len(trimmed)-len(name)]
+			fence, indent = trimmed[:len(trimmed)-len(name)], len(line)-len(strings.TrimLeft(line, " "))
 			add(text)
 			text, code = messagePart{}, messagePart{code: true, language: strings.ToLower(strings.TrimSpace(name))}
 		case fence != "" && trimmed == fence:
 			add(code)
 			fence = ""
 		case fence != "":
-			code.source += line
+			// The code of an item of a list is as far to the right as the item.
+			code.source += line[min(indent, len(line)-len(strings.TrimLeft(line, " "))):]
 		default:
 			text.source += line
 		}
 	}
 	if fence != "" {
+		code.open = true
 		add(code)
 	}
 	add(text)
@@ -79,7 +83,7 @@ func (l *messageLook) update(source string) {
 	parts := messageParts(source)
 	for i, part := range parts {
 		if i < len(l.parts) && l.parts[i].code == part.code && l.parts[i].language == part.language {
-			l.parts[i].source = part.source
+			l.parts[i].source, l.parts[i].open = part.source, part.open
 			parts[i] = l.parts[i]
 		}
 	}
@@ -89,11 +93,17 @@ func (l *messageLook) update(source string) {
 const aiFont, aiLine = 12, 19.5
 
 func (w *workspace) declareQuestion(at int) {
-	c := &w.ai.chat
+	c := w.chat()
 	message := c.messages[at]
 	ui.Column().FillWidth().Items(ui.End).Gap(6).Children(func() {
-		ui.Column().MaxWidth(0.9 * w.dock.messageRoom()).PadX(12).PadY(8).Radius(10).Background(primaryInk).Children(func() {
-			ui.Wrap(message.text).FontSize(aiFont).LineHeight(16).Color(onPrimary)
+		ui.Column().MaxWidth(0.9 * w.dock.messageRoom()).PadX(12).PadY(8).Gap(6).Radius(10).Background(primaryInk).Children(func() {
+			for i := range message.excerpts {
+				ui.KeyInt(i)
+				message.excerpts[i].declare(onPrimary, false)
+			}
+			if message.text != "" {
+				ui.Wrap(message.text).FontSize(aiFont).LineHeight(16).Color(onPrimary)
+			}
 		})
 		ui.Row().Gap(8).Children(func() {
 			if c.run == nil && replyButton("Resend this message", lucide.RefreshCw) {
@@ -161,6 +171,7 @@ func (w *workspace) declareReply(message *aiMessage) {
 			if message.kind == truncatedKind {
 				ui.Wrap(tr("Output reached the model limit and is incomplete. Continue to generate the rest.")).FontSize(11).LineHeight(16).Color(warning).FillWidth()
 			}
+			w.declareProposal(message)
 		})
 		ui.Row().Width(0.95 * w.dock.messageRoom()).Gap(8).Items(ui.Center).Children(func() {
 			if message.input+message.output > 0 {
@@ -169,6 +180,9 @@ func (w *workspace) declareReply(message *aiMessage) {
 			ui.Spacer()
 			if message.text != "" {
 				look.copied.declare("Copy message", message.text)
+				if replyButton("Export as Markdown", lucide.FileDown) {
+					ui.After(func() { w.exportChat("markdown", &message.text) })
+				}
 			}
 		})
 	})
@@ -272,6 +286,8 @@ type codeView struct {
 	highlight highlighter
 	style     components.CodeEditorStyle
 	source    string
+	breaks    []int   // where its lines are wrapped
+	room      float32 // for which width they are
 	copied    bool
 }
 
@@ -290,16 +306,16 @@ func (p *messagePart) declareCode(w *workspace) {
 		name = "SQL"
 	}
 	if v.editor == nil || v.source != p.source {
-		v.source, v.copied = p.source, false
+		v.source, v.copied, v.room = p.source, false, 0
 		v.editor = codeeditor.New(textedit.NewEditor(p.source))
 		v.editor.Document.SetSelection(textedit.Range{})
 		v.editor.Snapshot = components.CodeEditorSnapshot{
-			Style: &v.style, Gutter: &components.CodeEditorGutter{}, FontSize: aiFont, ReadOnly: true,
+			Style: &v.style, Gutter: &components.CodeEditorGutter{}, FontSize: aiFont, ReadOnly: true, Wrap: true,
 			ScrollbarID: codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown,
 		}
 		if speaksSQL(p.language) {
 			databaseType := ""
-			if connection := w.connection(w.ai.chat.at.ConnectionID); connection != nil {
+			if connection := w.connection(w.chat().at.ConnectionID); connection != nil {
 				databaseType = connection.DatabaseType
 			}
 			v.highlight.update(dialectFor(databaseType), p.source)
@@ -314,6 +330,19 @@ func (p *messagePart) declareCode(w *workspace) {
 			ui.Icon(lucide.Database).Size(12, 12).Color(mutedInk)
 			ui.Text(name).FontSize(10).Weight(gfx.WeightMedium).Color(mutedInk)
 			ui.Spacer()
+			redis := w.databaseType(w.chat().at) == "redis"
+			if sql := p.source; !p.open && (redis || speaksSQL(p.language)) {
+				use := &p.use
+				if !redis && replyButton("Run without modifying editor", lucide.FlaskConical) {
+					ui.After(func() { w.runBlock(use, sql, false) })
+				}
+				if replyButton("Execute SQL", lucide.Play) {
+					ui.After(func() { w.runBlock(use, sql, true) })
+				}
+				if replyButton("Apply to Editor", lucide.ArrowDownToLine) {
+					ui.After(func() { w.applyBlock(use, sql) })
+				}
+			}
 			icon, label := lucide.Copy, "Copy Code"
 			if speaksSQL(p.language) {
 				label = "Copy SQL"
@@ -326,9 +355,16 @@ func (p *messagePart) declareCode(w *workspace) {
 			}
 		})
 		rule()
-		rows := strings.Count(p.source, "\n") + 1
+		// How the lines break is known one frame after the code got its width.
+		v.breaks = v.editor.Code.SoftWrapOffsets(v.breaks)
+		if room := w.dock.messageRoom(); v.room != room {
+			v.room = room
+			ui.Canvas().RequestFrame()
+		}
+		rows := strings.Count(p.source, "\n") + 1 + len(v.breaks)
 		ui.Column().FillWidth().PadX(12).PadY(8).Height(float32(rows)*aiLine + 24).Children(func() {
 			codeeditor.View(name, v.editor).Fill()
 		})
+		p.use.declare()
 	})
 }

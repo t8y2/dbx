@@ -24,9 +24,11 @@ const (
 	lightweight kindCategory = "Lightweight"
 	documents   kindCategory = "Docs/Cache/Search"
 	timeSeries  kindCategory = "Time series"
+	registries  kindCategory = "Registry/Config"
+	queues      kindCategory = "Message queues"
 )
 
-var kindCategories = []kindCategory{relational, analytics, chinese, lightweight, documents, timeSeries}
+var kindCategories = []kindCategory{relational, analytics, chinese, lightweight, documents, timeSeries, registries, queues}
 
 const (
 	mysqlURL    = "mysql://user:password@host:port/database"
@@ -112,6 +114,8 @@ var connectionKinds = []connectionKind{
 	{"access", "Microsoft Access", "access", lightweight, 0, "", "", "jdbc:ucanaccess:///absolute/path/to/database.accdb"},
 	{"h2", "H2", "h2", lightweight, 9092, "sa", "", "jdbc:h2:tcp://host:9092/database"},
 
+	{"etcd", "etcd", "etcd", registries, 2379, "", "", "http://user:password@host:2379"},
+	{"zookeeper", "ZooKeeper", "zookeeper", registries, 2181, "", "", "zookeeper://zk-1:2181,zk-2:2181/app"},
 	{"redis", "Redis", "redis", documents, 6379, "", "", "redis://:password@host:port/0"},
 	{"mongodb", "MongoDB", "mongodb", documents, 27017, "", "", "mongodb://user:password@host:port/database"},
 	{"manticoresearch", "Manticore Search", "manticoresearch", documents, 9306, "root", "", mysqlURL},
@@ -122,13 +126,26 @@ var connectionKinds = []connectionKind{
 	{"cnosdb", "CnosDB", "cnosdb", timeSeries, 8902, "root", "", postgresURL},
 	{"iotdb", "Apache IoTDB", "iotdb", timeSeries, 6667, "root", "", "iotdb://user:password@host:6667/root.test"},
 
+	{"pulsar", "Apache Pulsar", "mq", queues, 8080, "", "", ""},
+	{"kafka", "Apache Kafka", "mq", queues, 9092, "", "", ""},
+	{"rocketmq", "Apache RocketMQ", "mq", queues, 9876, "", "", ""},
+	{"rabbitmq", "RabbitMQ", "mq", queues, 5672, "", "", ""},
+	{"mqtt", "MQTT", "mqtt", queues, 1883, "", "", ""},
+
 	// The web client has a form for it, which only the connections there are get.
 	{"jdbc", "JDBC", "jdbc", "", 0, "", "", jdbcExample},
 }
 
+// withoutPages are the message queues that cannot be opened yet. The dialog does not offer
+// them, and does not edit them. A queue leaves this list when its pages work.
+var withoutPages = []string{"pulsar", "rocketmq", "rabbitmq", "mqtt"}
+
 // kindOf is the kind of a stored connection, or nil when this client has no form for it.
 // The profile can also name one of the drivers of a type, so that it does not have to be known.
 func kindOf(databaseType, profile string) *connectionKind {
+	if slices.Contains(withoutPages, profile) || slices.Contains(withoutPages, databaseType) {
+		return nil
+	}
 	for _, same := range []func(k connectionKind) bool{
 		func(k connectionKind) bool { return k.profile == profile && k.databaseType == databaseType },
 		func(k connectionKind) bool { return k.profile == databaseType && k.databaseType == databaseType },
@@ -219,7 +236,7 @@ func (k *connectionKind) hasPostgresTLS() bool {
 }
 
 func (k *connectionKind) hasPlainTLS() bool {
-	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine")
+	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper")
 }
 
 func (k *connectionKind) hasTLS() bool {
@@ -232,21 +249,21 @@ func (k *connectionKind) hasClearPassword() bool {
 }
 
 func (k *connectionKind) hasParameters() bool {
-	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis")
+	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis", "mq", "mqtt", "etcd", "zookeeper")
 }
 
 // hasDatabase reports whether the form asks for a database.
 func (k *connectionKind) hasDatabase() bool {
-	return !k.isFile() && !k.isType("turso", "jdbc", "spanner")
+	return !k.isFile() && !k.isType("turso", "jdbc", "spanner", "mq", "mqtt", "etcd", "zookeeper")
 }
 
 // singleDatabase reports whether a connection is to one database.
 func (k *connectionKind) singleDatabase() bool {
-	return k.isType("sqlite", "rqlite", "turso", "questdb", "oracle", "dameng", "firebird", "oceanbase-oracle", "access")
+	return k.isType("sqlite", "rqlite", "turso", "questdb", "oracle", "dameng", "firebird", "oceanbase-oracle", "access", "mq", "mqtt", "etcd", "zookeeper")
 }
 
 func (k *connectionKind) hasSchemas() bool {
-	return !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb")
+	return !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper")
 }
 
 // hidesSystem reports whether what belongs to the server can be shown.
@@ -286,4 +303,6 @@ func (k *connectionKind) hasIdleTimeout() bool {
 	return k.isType("mysql", "manticoresearch", "mongodb")
 }
 
-func (k *connectionKind) choosesDatabases() bool { return !k.isType("turso") }
+func (k *connectionKind) choosesDatabases() bool {
+	return !k.isType("turso", "mq", "mqtt", "etcd", "zookeeper")
+}

@@ -1723,6 +1723,24 @@ async fn ensure_agent_kv_pool(state: &AppState, connection_id: &str) -> Result<(
     state.get_or_create_pool(connection_id, None).await.map(|_| ())
 }
 
+/// The 64-bit numbers of a request as JSON numbers. `KvInt64` writes text for JavaScript, and
+/// released etcd agents take a text for a missing value: they write without comparing the
+/// revision, and without the lease.
+fn with_numbers(mut params: serde_json::Value) -> serde_json::Value {
+    const NUMBERS: [&str; 7] =
+        ["revision", "startRevision", "endRevision", "expectedModRevision", "expectedCreateRevision", "lease", "id"];
+    if let Some(fields) = params.as_object_mut() {
+        for name in NUMBERS {
+            if let Some(field) = fields.get_mut(name) {
+                if let Some(number) = field.as_str().and_then(|text| text.parse::<i64>().ok()) {
+                    *field = number.into();
+                }
+            }
+        }
+    }
+    params
+}
+
 async fn call_agent_kv<T: serde::de::DeserializeOwned + Send + 'static>(
     state: &AppState,
     connection_id: &str,
@@ -1730,6 +1748,7 @@ async fn call_agent_kv<T: serde::de::DeserializeOwned + Send + 'static>(
     params: serde_json::Value,
     required_capabilities: Vec<AgentCapability>,
 ) -> Result<T, String> {
+    let params = with_numbers(params);
     let create_only_write = method == AgentKvMethod::Put
         && params
             .get("expectedCreateRevision")
@@ -1913,6 +1932,27 @@ fn strip_agent_rpc_error_prefix(error: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_get_the_numbers_of_a_request_as_numbers() {
+        let params = kv_put_params_with_options(
+            "/app/42",
+            KvValue { encoding: KvValueEncoding::Utf8, data: "7".into() },
+            KvPutOptions {
+                lease: Some(KvInt64(i64::MAX.to_string())),
+                expected_mod_revision: Some(43.into()),
+                expected_create_revision: Some(0.into()),
+                ..KvPutOptions::default()
+            },
+        );
+        assert_eq!(params["expectedModRevision"], "43");
+        let sent = with_numbers(params);
+        assert_eq!(sent["expectedModRevision"], 43);
+        assert_eq!(sent["expectedCreateRevision"], 0);
+        assert_eq!(sent["lease"], i64::MAX);
+        assert_eq!(sent["key"], "/app/42");
+        assert_eq!(sent["value"]["data"], "7");
+    }
 
     #[test]
     fn serializes_kv_list_prefix_params() {

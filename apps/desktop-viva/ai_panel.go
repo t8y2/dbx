@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -18,11 +19,12 @@ type aiPanel struct {
 	choosing                     bool // the menu of modes and actions is open
 	models                       bool // and the one of the models
 	search                       ui.Field
+	export                       bool
 	keys                         func(gfx.KeyEvent) gfx.EventResult
 }
 
 func (p *aiPanel) declare(w *workspace) {
-	c := &w.ai.chat
+	c := w.chat()
 	c.follow(w.tab())
 	p.declareHeader(w)
 	p.declareMessages(w)
@@ -30,14 +32,16 @@ func (p *aiPanel) declare(w *workspace) {
 }
 
 func (p *aiPanel) declareHeader(w *workspace) {
-	d, c := &w.dock, &w.ai.chat
+	d, c := &w.dock, w.chat()
 	ui.Row().FillWidth().Height(35).Shrink(0).PadLeft(12).PadRight(8).Gap(8).Items(ui.Center).Children(func() {
 		ui.Text(c.title()).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis().Basis(0).Grow(1)
+		p.declareExport(w)
 		if aiButton("New Chat", lucide.MessageSquarePlus) {
-			ui.After(func() { w.newChat() })
+			ui.After(w.newChat)
 		}
+		w.ai.past.declare(w)
 		if aiButton("Clear Chat", lucide.Trash2) {
-			ui.After(func() { w.newChat() })
+			ui.After(w.newChat)
 		}
 		size, icon := "Maximize", lucide.Maximize2
 		if d.maximized {
@@ -53,6 +57,18 @@ func (p *aiPanel) declareHeader(w *workspace) {
 	rule()
 }
 
+func (p *aiPanel) declareExport(w *workspace) {
+	button := ui.ButtonBase(tr("Export conversation")).Size(24, 24).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr("Export conversation"))
+	button.Children(func() { ui.Icon(lucide.FileDown).Size(16, 16).Color(ink) })
+	ui.Menu(button, &p.export, func(menu *ui.MenuItems) {
+		for _, kind := range [][2]string{{"Export as Markdown", "markdown"}, {"Export as HTML", "html"}} {
+			if menu.Item(tr(kind[0])).Clicked() {
+				ui.After(func() { w.exportChat(kind[1], nil) })
+			}
+		}
+	})
+}
+
 func aiButton(label string, icon gfx.Icon) bool {
 	button := ui.ButtonBase(tr(label)).Size(24, 24).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(label))
 	button.Children(func() { ui.Icon(icon).Size(16, 16).Color(ink) })
@@ -61,12 +77,12 @@ func aiButton(label string, icon gfx.Icon) bool {
 
 // newChat begins another chat, on what the user works with.
 func (w *workspace) newChat() {
-	w.ai.chat.reset(w.ai.settings.Selection.DefaultMode)
+	w.ai.chat = newAIChat(w.ai.settings.Selection.DefaultMode)
 	w.ai.panel.focus = true
 }
 
 func (p *aiPanel) declareMessages(w *workspace) {
-	c := &w.ai.chat
+	c := w.chat()
 	if len(c.messages) == 0 {
 		ui.Column().FillWidth().Basis(0).Grow(1).Center().Gap(12).Children(func() {
 			ui.Icon(lucide.Bot).Size(40, 40).Color(mutedInk.WithAlpha(mutedInk.Alpha * 0.3))
@@ -155,7 +171,7 @@ func (c *aiChat) doing() aiAction {
 }
 
 func (p *aiPanel) declareComposer(w *workspace) {
-	c := &w.ai.chat
+	c := w.chat()
 	if p.keys == nil {
 		p.keys = func(event gfx.KeyEvent) gfx.EventResult {
 			if event.Key != gfx.KeyEnter || event.Modifiers != 0 || event.Release {
@@ -168,6 +184,20 @@ func (p *aiPanel) declareComposer(w *workspace) {
 	ui.Column().FillWidth().Shrink(0).PadSides(0, 8, 8, 8).Children(func() {
 		ui.Column().FillWidth().Pad(4).Gap(4).Radius(10).Border(1, hairline).Background(paper).Children(func() {
 			ui.Row().FillWidth().Height(24).Gap(2).Items(ui.Center).Children(func() { p.declareTarget(w) })
+			if len(c.excerpts) > 0 {
+				ui.Flow().FillWidth().PadX(4).Gap(4).Children(func() {
+					gone := -1
+					for i := range c.excerpts {
+						ui.KeyInt(i)
+						if c.excerpts[i].declare(mutedInk, true) {
+							gone = i
+						}
+					}
+					if gone >= 0 {
+						c.excerpts = slices.Delete(c.excerpts, gone, gone+1)
+					}
+				})
+			}
 			ui.Key("prompt")
 			field := ui.TextArea(&c.prompt, tr("Ask a question"), tr(c.doing().placeholder)).Border(0, gfx.Color{}).Shadow(gfx.ShadowNone).FillWidth().Height(84).PadX(4).FontSize(12).EnterRouting(true).OnKey(p.keys)
 			if p.focus {
@@ -186,7 +216,7 @@ func (p *aiPanel) declareComposer(w *workspace) {
 
 // declareTarget chooses the database that the chat is about.
 func (p *aiPanel) declareTarget(w *workspace) {
-	c := &w.ai.chat
+	c := w.chat()
 	retarget := func(at target) { c.at, c.chosen = at, true }
 	name, brand := tr("Select connection"), ""
 	names := make([]string, len(w.connections))
@@ -242,7 +272,7 @@ func menuChip(label string, mark func()) ui.Box {
 }
 
 func (p *aiPanel) declareAction(w *workspace) {
-	c := &w.ai.chat
+	c := w.chat()
 	doing := c.doing()
 	icon := lucide.MessageSquarePlus
 	if c.mode == agentMode {
@@ -269,7 +299,7 @@ func (p *aiPanel) declareAction(w *workspace) {
 					ui.Text(mode.label()).FontSize(12).Weight(gfx.WeightMedium).Color(color)
 				})
 				if tab.Clicked() && mode != c.mode {
-					c.mode, c.action = mode, generalAction
+					c.mode, c.action, c.picked = mode, generalAction, aiPick{mode, generalAction}
 				}
 			}
 		})
@@ -278,7 +308,7 @@ func (p *aiPanel) declareAction(w *workspace) {
 			for _, action := range aiActions[c.mode] {
 				ui.Key(action.id)
 				if choiceRow(tr(action.label), action.id == c.action, func() { ui.Icon(action.icon).Size(14, 14).Color(mutedInk) }) {
-					c.action, p.choosing, p.focus = action.id, false, true
+					c.action, c.picked, p.choosing, p.focus = action.id, aiPick{c.mode, action.id}, false, true
 				}
 			}
 		})
@@ -364,14 +394,14 @@ func (p *aiPanel) declareModels(w *workspace) {
 }
 
 func (p *aiPanel) declareSend(w *workspace) {
-	c := &w.ai.chat
+	c := w.chat()
 	label, icon, fill, tint := "Send", lucide.ArrowUp, primaryInk, onPrimary
 	if c.run != nil {
 		label, icon, fill, tint = "Stop generating", lucide.Square, danger, gfx.RGB(255, 255, 255)
 	}
 	button := ui.ButtonBase(tr(label)).Size(28, 28).Shrink(0).Radius(14).Center().Background(fill).Focus(focusLook()).Tooltip(tr(label))
 	button.Children(func() { ui.Icon(icon).Size(16, 16).Color(tint) })
-	on := c.prompt.Text() != ""
+	on := c.prompt.Text() != "" || len(c.excerpts) > 0
 	if c.run != nil {
 		on = !c.run.stopping
 	}

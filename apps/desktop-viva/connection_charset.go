@@ -26,7 +26,7 @@ func (d *connectionDialog) declareSQLiteEncoding() {
 			return
 		}
 		value := strings.ToUpper(strings.TrimSpace(queryParameter(config.URLParams, name)))
-		choices := options{{"", tr("Default")}}
+		choices := options{{"", trf("Default (%s)", "UTF-8")}}
 		for _, encoding := range sqliteEncodings {
 			choices = append(choices, struct{ value, name string }{encoding, encoding})
 		}

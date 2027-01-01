@@ -23,7 +23,7 @@ type connectionText struct {
 // texts are the ways a connection can be written that differ from one another.
 func (c *connectionConfig) texts() []connectionText {
 	kind := kindOf(c.DatabaseType, c.DriverProfile)
-	if kind == nil || kind.isFile() || kind.isType("turso", "bigquery", "spanner") || c.isH2File() {
+	if kind == nil || kind.isFile() || kind.isType("turso", "bigquery", "spanner", "mq", "mqtt") || c.isH2File() {
 		return nil
 	}
 	if c.ConnectionString != "" && !kind.isMongo() {

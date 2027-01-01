@@ -43,6 +43,8 @@ pub use data::csv_export;
 pub use data::dameng_dump;
 pub use data::data_compare;
 pub use data::database_export;
+pub use data::schema_compare;
+pub use data::table_compare;
 pub use dbx_drivers::database_capabilities;
 pub use dbx_sql::data_grid_extractors;
 pub use dbx_sql::data_grid_sql;

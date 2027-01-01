@@ -51,6 +51,7 @@ type connectionDialog struct {
 	showsInfo bool   // the information about the server is shown in full
 
 	needs    neededDriver
+	hosts    hostList          // of a cluster
 	away     bool              // while the driver manager is shown in its place
 	asked    bool              // for the JDBC drivers there are
 	manual   bool              // the files of the driver are shown
@@ -58,6 +59,9 @@ type connectionDialog struct {
 	spanner  string            // how the database is named
 	urls     map[string]string // of the other modes of a product
 	builder  urlBuilder
+
+	mq   mqSettings // what the form of a message queue edits
+	mqtt mqttSettings
 
 	deleting     []connection // asked about
 	redisPreview *string      // the limit as it is typed, nil until the field was there
@@ -134,8 +138,9 @@ func (w *workspace) fillDialog(id string) {
 func (d *connectionDialog) begin(kind *connectionKind, config connectionConfig) {
 	d.kind, d.config, d.tab = kind, config, basicTab
 	d.byURL = config.ConnectionString != ""
+	d.beginMq()
 	d.fieldStates, d.custom, d.urls = newFieldStates(), new(ui.ColorPickerState), map[string]string{}
-	d.tested, d.showNotes = config.tested(), prefs.ConnectionNotes
+	d.tested, d.showNotes = d.config.tested(), prefs.ConnectionNotes
 	d.protects = config.Production || len(config.ProductionDatabases) > 0
 	if len(config.Layers) > 0 {
 		d.layer = config.Layers[0].ID
@@ -156,6 +161,7 @@ func (d *connectionDialog) choose(kind *connectionKind) {
 	if d.kind != kind {
 		d.kind = kind
 		d.config.become(kind)
+		d.beginMq()
 		d.fieldStates, d.urls, d.builder = newFieldStates(), map[string]string{}, urlBuilder{}
 		d.manual, d.kerberos, d.spanner = false, false, ""
 		d.forget()
@@ -183,6 +189,9 @@ func (d *connectionDialog) outdated() bool {
 // ready is the connection as it is entered, checked and complete.
 func (d *connectionDialog) ready() (connectionDraft, error) {
 	if err := d.takeURL(); err != nil {
+		return connectionDraft{}, err
+	}
+	if err := d.takeMq(); err != nil {
 		return connectionDraft{}, err
 	}
 	config := d.config
@@ -338,10 +347,9 @@ func (d *connectionDialog) tabs() []connectionTab {
 	return append(tabs, advancedTab)
 }
 
-// hasTunnels reports whether the server can be behind others. A SQLite file on another
-// machine is reached with a driver, which the web client shows in its own part of the form.
+// hasTunnels reports whether the server can be behind others.
 func (d *connectionDialog) hasTunnels() bool {
-	return !d.kind.isFile() && !d.config.isH2File() && !(d.kind.isType("oracle") && d.config.oracleMode() == oracleTNS)
+	return !d.kind.isType("duckdb", "access") && !d.config.isH2File() && !(d.kind.isType("oracle") && d.config.oracleMode() == oracleTNS)
 }
 
 func (w *workspace) declareConnectionForm() (dismissed, closed bool) {

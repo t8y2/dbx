@@ -20,11 +20,12 @@ func TestReplySplitsAtItsCode(t *testing.T) {
 		return strings.Join(shown, "|")
 	}
 	for source, want := range map[string]string{
-		"only text":                             "only text",
-		"before\n```SQL\nSELECT 1;\n```\nafter": "before|sql:SELECT 1;|after",
-		"```sql\nSELECT":                        "sql:SELECT", // still coming
-		"````md\n```sql\nx\n```\n````":          "md:```sql\nx\n```",
-		"```\na\n```\n\n```\nb\n```":            ":a|:b",
+		"only text":                                 "only text",
+		"before\n```SQL\nSELECT 1;\n```\nafter":     "before|sql:SELECT 1;|after",
+		"```sql\nSELECT":                            "sql:SELECT", // still coming
+		"````md\n```sql\nx\n```\n````":              "md:```sql\nx\n```",
+		"- one\n  ```sql\n  a\n    b\n  ```\n- two": "- one|sql:a\n  b|- two",
+		"```\na\n```\n\n```\nb\n```":                ":a|:b",
 	} {
 		if got := show(source); got != want {
 			t.Errorf("%q: got %q, want %q", source, got, want)
@@ -170,6 +171,60 @@ func TestFailureSaysWhatToLookAt(t *testing.T) {
 	for _, as := range []string{"[other] text", "plain"} {
 		if got := explained(as); got != as {
 			t.Errorf("got %q, want %q", got, as)
+		}
+	}
+}
+
+func TestChatIsStoredWithoutItsExcerpts(t *testing.T) {
+	at := target{ConnectionID: "c", Database: "d", Schema: "s"}
+	chat := newAIChat(agentMode)
+	chat.id, chat.at, chat.picked = "a", at, aiPick{askMode, "fix"}
+	chat.messages = []*aiMessage{
+		{user: true, text: "why", excerpts: []aiExcerpt{{Source: editorExcerpt, Label: "tab", Content: "SELECT 1"}}},
+		{text: "so", reasoning: "hm", at: target{ConnectionID: "other"}, input: 5},
+	}
+	data, err := json.Marshal(chat.stored("Shop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "SELECT 1") {
+		t.Errorf("the excerpt is in the store: %s", data)
+	}
+	var stored storedChat
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Title != "tab why" {
+		t.Errorf("got title %q", stored.Title)
+	}
+	again := stored.restored(agentMode)
+	if again.at != at || !again.chosen || again.mode != askMode || again.action != "fix" || again.title() != "tab why" {
+		t.Errorf("got %+v", again)
+	}
+	question, reply := again.messages[0], again.messages[1]
+	if !question.user || !question.omitted || reply.text != "so" || reply.reasoning != "hm" || reply.at.ConnectionID != "other" {
+		t.Errorf("got %+v and %+v", question, reply)
+	}
+	if !again.stored("Shop").Messages[0].Omitted {
+		t.Error("that there was an excerpt is forgotten the second time")
+	}
+}
+
+func TestStoredChatKeepsWhatOtherClientsAdded(t *testing.T) {
+	const source = `{"id":"a","title":"t","pluginConnectionIds":["p"],"assistantMode":"agent","assistantAction":"auto","createdAt":"then","updatedAt":"now",` +
+		`"messages":[{"role":"user","content":"x","mentions":[{"kind":"table"}]},{"role":"assistant","content":"y","loadedSkillIds":["k"]}]}`
+	var stored storedChat
+	if err := json.Unmarshal([]byte(source), &stored); err != nil {
+		t.Fatal(err)
+	}
+	chat := stored.restored(askMode)
+	if chat.mode != agentMode || chat.action != generalAction {
+		t.Errorf("got %s %s", chat.mode, chat.action)
+	}
+	data, _ := json.Marshal(chat.stored("c"))
+	for _, want := range []string{`"pluginConnectionIds":["p"]`, `"assistantAction":"auto"`, `"mentions":[{"kind":"table"}]`, `"loadedSkillIds":["k"]`, `"createdAt":"then"`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("%s is not in %s", want, data)
 		}
 	}
 }

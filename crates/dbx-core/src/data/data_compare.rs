@@ -438,10 +438,16 @@ pub async fn prepare_data_compare_from_tables(
     // is capped: the degradation thresholds decide the level, the budget bounds the fetch.
     let row_budget = rows_read_budget(&degradation_level, &threshold);
 
+    // Drivers do not agree on how a value of one kind reaches JSON.
+    let align = |source: &mut Vec<Vec<Value>>, target: &mut Vec<Vec<Value>>| {
+        if source_database_type != target_database_type {
+            align_integers(source, target, options.columns.len());
+        }
+    };
     let (source_rows, target_rows, sampling_rate, verification_method, source_truncated, target_truncated) =
         match &degradation_level {
             DegradationLevel::Full => {
-                let (src, tgt) = tokio::try_join!(
+                let (mut src, mut tgt) = tokio::try_join!(
                     fetch_compare_rows(
                         state,
                         &options.source_connection_id,
@@ -469,12 +475,13 @@ pub async fn prepare_data_compare_from_tables(
                         target_row_count,
                     )
                 )?;
+                align(&mut src, &mut tgt);
                 let source_truncated = source_row_count > row_budget as u64;
                 let target_truncated = target_row_count > row_budget as u64;
                 (src, tgt, 1.0, "full_compare".to_string(), source_truncated, target_truncated)
             }
             DegradationLevel::Sample => {
-                let (src, tgt) = tokio::try_join!(
+                let (mut src, mut tgt) = tokio::try_join!(
                     fetch_sampled_compare_rows(
                         state,
                         &options.source_connection_id,
@@ -500,6 +507,7 @@ pub async fn prepare_data_compare_from_tables(
                         threshold.sample_size,
                     )
                 )?;
+                align(&mut src, &mut tgt);
                 let column_indexes = column_index_map(&options.columns);
                 let (src, tgt) = retain_shared_sample_rows_by_key(src, tgt, |row| {
                     key_for_row(row, &options.key_columns, &column_indexes)
@@ -1001,6 +1009,32 @@ fn value_for(row: &HashMap<String, Value>, column: &str) -> Value {
 
 fn row_value(row: &[Value], index: usize) -> &Value {
     row.get(index).unwrap_or(&NULL_VALUE)
+}
+
+/// Makes integers of two kinds of databases comparable. One driver hands a `bigint` over as
+/// a number and another as text, so equal rows would otherwise look like one that is missing
+/// and one too many, and the script would delete what it cannot insert. Only a column that
+/// has numbers on one side is touched, and only text that is exactly an integer.
+fn align_integers(source: &mut [Vec<Value>], target: &mut [Vec<Value>], columns: usize) {
+    for column in 0..columns {
+        let numeric = |rows: &[Vec<Value>]| rows.iter().any(|row| matches!(row.get(column), Some(Value::Number(_))));
+        let (from, to) = (numeric(source), numeric(target));
+        for (rows, other_is_numeric) in [(&mut *source, to), (&mut *target, from)] {
+            if !other_is_numeric {
+                continue;
+            }
+            for value in rows.iter_mut().filter_map(|row| row.get_mut(column)) {
+                let Value::String(text) = &*value else { continue };
+                let number = text.parse::<i64>().map(Value::from).or_else(|_| text.parse::<u64>().map(Value::from));
+                if let Ok(number) = number {
+                    let written = number.to_string();
+                    if written == *text {
+                        *value = number;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn normalize_row_len(mut row: Vec<Value>, column_len: usize) -> Vec<Value> {
@@ -3496,6 +3530,17 @@ mod tests {
         .expect_err("missing key columns should fail");
 
         assert!(err.contains("At least one key column"));
+    }
+
+    #[test]
+    fn integers_of_two_drivers_are_the_same_rows() {
+        let mut source = vec![vec![json!(1), json!("007"), json!("1")], vec![json!(u64::MAX), json!("x"), json!("2")]];
+        let mut target =
+            vec![vec![json!("1"), json!(7), json!("1")], vec![json!(u64::MAX.to_string()), json!(null), json!("2")]];
+        align_integers(&mut source, &mut target, 3);
+        assert_eq!([&source[0][0], &source[1][0]], [&target[0][0], &target[1][0]]);
+        assert_eq!(source[0][1], json!("007"), "it is not how the number is written");
+        assert_eq!(source[0][2], json!("1"), "both sides have text");
     }
 
     #[test]

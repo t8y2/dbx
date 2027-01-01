@@ -18,7 +18,7 @@ use crate::session::{Session, configured};
 /// The error of a call whose question the user dismissed.
 const CANCELLED: &str = "Connection attempt cancelled";
 
-/// Methods that open a connection the user is looking at, as those of Redis do.
+/// Methods that open a connection the user is looking at, as those of Redis and of message queues do.
 const OPENING: &[&str] = &[
     "query.run",
     "query.count",
@@ -59,6 +59,11 @@ const OPENING: &[&str] = &[
     "mongo.save",
     "server.status",
     "server.sessions",
+    "compare.version",
+    "compare.names",
+    "compare.columns",
+    "compare.definitions",
+    "compare.deploy",
 ];
 
 /// Methods that start a task which opens one. The task tells its errors when this call is
@@ -76,7 +81,11 @@ const STARTING: &[&str] = &[
     "mongo.uploadFile",
     "mongo.downloadFiles",
     "sqlFile.run",
+    "result.transfer",
     "transfer.run",
+    "compare.schemas",
+    "compare.data",
+    "compare.sync",
 ];
 
 /// Methods that would open one on their own, to complete what is typed. A method that
@@ -143,7 +152,8 @@ fn connections(params: &Value) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for request in requests {
         let named = ["connectionId", "sourceConnectionId", "targetConnectionId"].map(|name| request[name].as_str());
-        let named: Vec<_> = named.into_iter().flatten().collect();
+        let sides = ["source", "target"].map(|side| request[side]["connectionId"].as_str());
+        let named: Vec<_> = named.into_iter().chain(sides).flatten().collect();
         let named = if named.is_empty() { request["id"].as_str().into_iter().collect() } else { named };
         for id in named {
             if !ids.iter().any(|known| known == id) {
@@ -241,7 +251,10 @@ impl Session {
         params: &str,
         run: impl Fn() -> Result<T, String>,
     ) -> Result<T, String> {
-        let (opening, passive) = (OPENING.contains(&method) || method.starts_with("redis."), PASSIVE.contains(&method));
+        let (opening, passive) = (
+            OPENING.contains(&method) || method.starts_with("redis.") || method.starts_with("mq."),
+            PASSIVE.contains(&method),
+        );
         let starting = STARTING.contains(&method);
         let read = || serde_json::from_str::<Value>(params).unwrap_or_default();
         if method == "tree.disconnect" {

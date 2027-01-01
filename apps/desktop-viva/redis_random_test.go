@@ -100,6 +100,14 @@ func pressRedisAtRandom(t *testing.T, library string, seed uint64) (alive bool) 
 			fillViewer(v, []string{"hash", "list", "set", "zset", "string", "stream", "json"}[random.IntN(7)])
 		}
 	}
+	pressPageAtRandom(t, w, random, &path, fill)
+	t.Logf("%d: %q", seed, path)
+	return true
+}
+
+// pressPageAtRandom presses what is right of the sidebar. fill gives the page something to show
+// before each press. It panics as the window would.
+func pressPageAtRandom(t *testing.T, w *workspace, random *rand.Rand, path *[]string, fill func()) {
 	canvas := &gfx.Canvas{}
 	driver := openWindow(t, w, canvas)
 	do := func(err error) {
@@ -114,7 +122,7 @@ func pressRedisAtRandom(t *testing.T, library string, seed uint64) (alive bool) 
 		do(driver.Advance(200 * time.Millisecond))
 		var hits []gfx.Hit
 		for _, hit := range canvas.Hits() {
-			if hit.Bounds.X >= 262 && hit.Bounds.Y >= 76 || len(path) > 0 && random.IntN(20) == 0 {
+			if hit.Bounds.X >= 262 && hit.Bounds.Y >= 76 || len(*path) > 0 && random.IntN(20) == 0 {
 				hits = append(hits, hit)
 			}
 		}
@@ -129,26 +137,24 @@ func pressRedisAtRandom(t *testing.T, library string, seed uint64) (alive bool) 
 		do(driver.Move(x, y))
 		switch random.IntN(9) {
 		case 0:
-			path = append(path, name+" (menu)")
+			*path = append(*path, name+" (menu)")
 			do(driver.ClickButton(x, y, gfx.PointerButtonSecondary))
 		case 1:
-			path = append(path, name+" (double)")
+			*path = append(*path, name+" (double)")
 			do(driver.DoubleClick(x, y))
 		case 2:
-			path = append(path, name+" (drag)")
+			*path = append(*path, name+" (drag)")
 			do(driver.Press(x, y, gfx.PointerButtonPrimary))
 			do(driver.Move(x+20, y+70))
 			do(driver.Release(x+20, y+70, gfx.PointerButtonPrimary))
 		case 3:
-			path = append(path, "Escape")
+			*path = append(*path, "Escape")
 			do(driver.Key(gfx.KeyEscape, 0))
 		default:
-			path = append(path, name)
+			*path = append(*path, name)
 			do(driver.Click(x, y))
 		}
 	}
-	t.Logf("%d: %q", seed, path)
-	return true
 }
 
 // fillViewer shows a value of a kind that no server sent.

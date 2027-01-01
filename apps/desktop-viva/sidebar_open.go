@@ -175,7 +175,7 @@ func (s *sidebar) locateIn(n *treeNode, at target, object treeObject) {
 		}
 		return nil
 	}
-	if n.kind == redisNode || n.kind == objectNode || n.kind == databaseNode && at.Schema == "" && object.Name == "" || n.kind == schemaNode && object.Name == "" {
+	if n.kind == redisNode || n.kind == keysNode || n.kind == objectNode || n.kind == databaseNode && at.Schema == "" && object.Name == "" || n.kind == schemaNode && object.Name == "" {
 		return
 	}
 	s.contents.open(n, func() {

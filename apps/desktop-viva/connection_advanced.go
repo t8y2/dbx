@@ -76,6 +76,9 @@ func section(title string, content func()) {
 
 func (w *workspace) declareAdvanced() {
 	d := &w.dialog
+	if d.kind.isType("gaussdb") {
+		w.declareGaussDB()
+	}
 	section("Connection behavior", d.declareBehavior)
 	section("Access and protection", func() {
 		advancedGrid.explained(tr("Read Only"), "Read-only mode directly blocks writes on this connection. You must temporarily unlock writes before changing data.", ui.Center, func() {
@@ -132,6 +135,9 @@ func (d *connectionDialog) declareBehavior() {
 		limit(l)
 	}
 	d.declareLegacyCharset()
+	if d.kind.isEtcd() {
+		d.declareMessageSize()
+	}
 }
 
 func (d *connectionDialog) effective(name string) int {
@@ -192,8 +198,8 @@ func (d *connectionDialog) declareLimit(limit timeLimit) {
 }
 
 // radioDot is one of a few choices.
-func radioDot[T comparable](value *T, option T, label string) {
-	ui.RadioBase(value, option, label).Size(14, 14).Shrink(0).Radius(7).Focus(focusLook()).Draw(func(d *ui.DrawContext) {
+func radioDot[T comparable](value *T, option T, label string) ui.Box {
+	return ui.RadioBase(value, option, label).Size(14, 14).Shrink(0).Radius(7).Focus(focusLook()).Draw(func(d *ui.DrawContext) {
 		r := d.Rect
 		if *value == option {
 			d.Canvas.RoundedBorder(r, 7, 1.5, primaryInk, raised)

@@ -56,10 +56,11 @@ type connectionConfig struct {
 	IdleTimeout        int `json:"idle_timeout_secs"`
 	TransactionTimeout int `json:"manual_transaction_timeout_secs"`
 
-	SSL        bool   `json:"ssl"`
-	CACert     string `json:"ca_cert_path"`
-	ClientCert string `json:"client_cert_path"`
-	ClientKey  string `json:"client_key_path"`
+	SSL           bool   `json:"ssl"`
+	CACert        string `json:"ca_cert_path"`
+	EtcdEndpoints string `json:"etcd_endpoints"`
+	ClientCert    string `json:"client_cert_path"`
+	ClientKey     string `json:"client_key_path"`
 
 	ReadOnly            bool     `json:"read_only"`
 	Production          bool     `json:"is_production"`
@@ -316,6 +317,9 @@ func (c *connectionConfig) complete() error {
 	}
 	if err := c.completeRedis(); err != nil {
 		return err
+	}
+	if problem := c.fileRouteProblem(); problem != "" {
+		return errors.New(problem)
 	}
 	last := -1
 	for i, layer := range c.Layers {

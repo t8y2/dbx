@@ -16,7 +16,7 @@ use dbx_core::agent_offline_export::{
     AgentOfflineExportPreview, AgentOfflineExportResult, export_agents_offline, preview_agent_offline_export,
 };
 use dbx_core::agent_service::{self, AgentProgressEvent};
-use dbx_core::connection::{AppState, sqlserver_uses_legacy_driver};
+use dbx_core::connection::{AppState, GAUSSDB_M_JDBC_DRIVER_PROFILE, sqlserver_uses_legacy_driver};
 use dbx_core::driver_runtime::{self, DriverRuntimeSummary};
 use dbx_core::jdbc::{
     self, JdbcDriverInfo, JdbcLocalBundleInfo, JdbcMavenBundleInfo, JdbcMavenInstallRequest, JdbcPluginStatus,
@@ -224,6 +224,11 @@ async fn cancellable<T>(
 }
 
 async fn install(state: &AppState, task: &Task, driver: &str) -> Result<(), String> {
+    if driver == JDBC_PLUGIN {
+        return jdbc::install_jdbc_plugin_with_progress(state.plugins.root_dir(), |event| task.report(&event))
+            .await
+            .map(drop);
+    }
     if let Some(driver) = managed_jdbc(driver) {
         return install_managed_jdbc(state, task, driver).await;
     }
@@ -263,6 +268,9 @@ async fn install_from_maven(state: &AppState, coordinate: &str, repository: &str
     jdbc::install_jdbc_driver_from_maven(state.plugins.root_dir(), request, environment).await.map(drop)
 }
 
+/// What runs the JDBC drivers of the user's own, as a driver that can be missing.
+const JDBC_PLUGIN: &str = "jdbc-plugin";
+
 /// The key of the driver that a connection cannot do without, if it needs one. This is
 /// `agentDriverInstallKey.ts`, with the engine of DuckDB, which the web client installs
 /// when a file is opened.
@@ -273,6 +281,8 @@ fn required_driver(config: &ConnectionConfig) -> Option<String> {
             let ssh = |layer: &TransportLayerConfig| matches!(layer, TransportLayerConfig::Ssh(ssh) if ssh.enabled);
             return config.transport_layers.iter().any(ssh).then(|| "sqlite-worker".into());
         }
+        // The JDBC driver of its vendor runs in the plugin.
+        DatabaseType::Gaussdb => return (profile == Some(GAUSSDB_M_JDBC_DRIVER_PROFILE)).then(|| JDBC_PLUGIN.into()),
         DatabaseType::DuckDb => profile.filter(|profile| *profile == "duckdb-2").unwrap_or("duckdb"),
         DatabaseType::SqlServer => return sqlserver_uses_legacy_driver(config).then(|| "sqlserver-legacy".into()),
         // The core speaks to MongoDB itself, except to servers of long ago.
@@ -280,6 +290,7 @@ fn required_driver(config: &ConnectionConfig) -> Option<String> {
             let legacy = ["mongodb-legacy", "mongodb_legacy", "legacy"];
             return profile.filter(|profile| legacy.contains(profile)).map(|_| "mongodb".into());
         }
+        DatabaseType::MessageQueue => return agent_catalog::agent_key(&config.db_type, profile).map(Into::into),
         // The JARs of the user's own take the place of the managed ones.
         DatabaseType::PrestoSql if config.jdbc_driver_paths.is_empty() => "prestosql",
         DatabaseType::Jdbc if profile == Some("phoenix") && config.jdbc_driver_paths.is_empty() => "phoenix",
@@ -311,6 +322,12 @@ pub(crate) fn use_managed_jars(state: &AppState, config: &mut ConnectionConfig) 
 
 async fn missing_driver(state: &AppState, config: &ConnectionConfig) -> Result<Option<MissingDriver>, String> {
     let Some(driver) = required_driver(config) else { return Ok(None) };
+    if driver == JDBC_PLUGIN {
+        // Without an answer the connection finds out itself.
+        let Ok(plugin) = jdbc::get_jdbc_plugin_status(state.plugins.root_dir()).await else { return Ok(None) };
+        let label = config.driver_label.clone().unwrap_or_else(|| "JDBC".into());
+        return Ok((!plugin.installed || !plugin.compatible).then_some(MissingDriver { driver, label }));
+    }
     let label = match managed_jdbc(&driver) {
         Some(managed) => {
             let root = state.plugins.root_dir();
@@ -620,6 +637,8 @@ mod tests {
             (json!({ "db_type": "prestosql", "jdbc_driver_paths": ["/own.jar"] }), None),
             (json!({ "db_type": "jdbc", "driver_profile": "phoenix" }), Some("phoenix")),
             (json!({ "db_type": "jdbc", "driver_profile": "jdbc" }), None),
+            (json!({ "db_type": "gaussdb", "driver_profile": "gaussdb" }), None),
+            (json!({ "db_type": "gaussdb", "driver_profile": "gaussdb-m" }), Some("jdbc-plugin")),
         ] {
             assert_eq!(driver(fields.clone()).as_deref(), wanted, "{fields}");
         }

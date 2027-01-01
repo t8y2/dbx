@@ -265,3 +265,16 @@ func (s *etcd2Session) watchBufferedBytesSnapshot() int64 {
 	defer s.watchesMu.Unlock()
 	return s.watchBufferedBytes
 }
+
+func TestNumbersCanBeText(t *testing.T) {
+	params := map[string]json.RawMessage{"text": json.RawMessage(`"9223372036854775807"`), "number": json.RawMessage(`0`), "word": json.RawMessage(`"x"`)}
+	if value := longOrNull(params, "text"); value == nil || *value != 9223372036854775807 {
+		t.Fatalf("the text was not read: %v", value)
+	}
+	if value := longOrNull(params, "number"); value == nil || *value != 0 {
+		t.Fatalf("the number was not read: %v", value)
+	}
+	if longOrNull(params, "word") != nil || longOrNull(params, "none") != nil {
+		t.Fatal("that is no number")
+	}
+}

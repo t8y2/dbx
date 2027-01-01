@@ -5,6 +5,23 @@ package lucide
 
 import "github.com/vivaui/viva/gfx"
 
+// arrow-down-to-line is a compiled vector icon.
+var ArrowDownToLine = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(12.0, 17.0),
+		gfx.LineTo(12.0, 3.0),
+		gfx.MoveTo(6.0, 11.0),
+		gfx.LineTo(12.0, 17.0),
+		gfx.LineTo(18.0, 11.0),
+		gfx.MoveTo(19.0, 21.0),
+		gfx.LineTo(5.0, 21.0),
+	},
+}
+
 // bot is a compiled vector icon.
 var Bot = gfx.Icon{
 	ViewBox: 24.0,
@@ -32,6 +49,50 @@ var Bot = gfx.Icon{
 		gfx.LineTo(15.0, 15.0),
 		gfx.MoveTo(9.0, 13.0),
 		gfx.LineTo(9.0, 15.0),
+	},
+}
+
+// circle-slash is a compiled vector icon.
+var CircleSlash = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(22.0, 12.0),
+		gfx.CubicTo(22.0, 17.5228, 17.5228, 22.0, 12.0, 22.0),
+		gfx.CubicTo(6.47715, 22.0, 2.0, 17.5228, 2.0, 12.0),
+		gfx.CubicTo(2.0, 6.47715, 6.47715, 2.0, 12.0, 2.0),
+		gfx.CubicTo(17.5228, 2.0, 22.0, 6.47715, 22.0, 12.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(9.0, 15.0),
+		gfx.LineTo(15.0, 9.0),
+	},
+}
+
+// flask-conical is a compiled vector icon.
+var FlaskConical = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(14.0, 2.0),
+		gfx.LineTo(14.0, 8.0),
+		gfx.CubicTo(13.9999, 8.33548, 14.0841, 8.66561, 14.245, 8.96),
+		gfx.LineTo(19.755, 19.04),
+		gfx.CubicTo(20.0941, 19.6597, 20.0811, 20.4124, 19.7208, 21.02),
+		gfx.CubicTo(19.3605, 21.6276, 18.7064, 22.0002, 18.0, 22.0),
+		gfx.LineTo(6.0, 22.0),
+		gfx.CubicTo(5.29358, 22.0002, 4.63947, 21.6276, 4.27919, 21.02),
+		gfx.CubicTo(3.91891, 20.4124, 3.90592, 19.6597, 4.245, 19.04),
+		gfx.LineTo(9.755, 8.96),
+		gfx.CubicTo(9.91589, 8.66561, 10.0001, 8.33548, 10.0, 8.0),
+		gfx.LineTo(10.0, 2.0),
+		gfx.MoveTo(6.453, 15.0),
+		gfx.LineTo(17.547, 15.0),
+		gfx.MoveTo(8.5, 2.0),
+		gfx.LineTo(15.5, 2.0),
 	},
 }
 

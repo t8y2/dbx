@@ -58,6 +58,7 @@ var editorShortcuts = map[shortcut]func(*sqlEditor){
 	{control, gfx.KeyDown, ""}:         func(e *sqlEditor) { e.view.Code.ScrollBy(0, codeStyle.LineHeight) },
 	{primary, 0, "e"}:                  (*sqlEditor).explain,
 	{primary | shift, 0, "f"}:          (*sqlEditor).format,
+	{primary | shift, 0, "a"}:          (*sqlEditor).sendToChat,
 	{primary, 0, "s"}:                  (*sqlEditor).save,
 	{primary, 0, "f"}:                  (*sqlEditor).openFind,
 	{goToLineKeys(), 0, "g"}:           (*sqlEditor).openGoToLine,

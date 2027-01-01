@@ -1,11 +1,14 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 	"strconv"
+	"strings"
 
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
@@ -38,9 +41,72 @@ func (d *connectionDialog) declareTLS() {
 		if d.kind.isType("clickhouse", "tdengine") {
 			grid.row(tr("CA Certificate"), func() { d.path(&config.CACert, "CA Certificate", "Optional, e.g. ~/.yandex/RootCA.crt", config.SSL) })
 		}
+		if d.kind.isType("cassandra") {
+			d.declareStores()
+		}
+		if d.kind.hasKeys() {
+			d.declareKeyServerTLS()
+		}
 		if d.kind.isRedis() {
 			d.declareRedisTLS()
 		}
+	}
+}
+
+// tlsStores are the key stores of a Cassandra connection.
+type tlsStores struct {
+	TrustPath     string `json:"truststore_path"`
+	TrustPassword string `json:"truststore_password"`
+	KeyPath       string `json:"keystore_path"`
+	KeyPassword   string `json:"keystore_password"`
+}
+
+func (c *connectionConfig) stores() (stores tlsStores) {
+	written, _ := json.Marshal(c.external()["tls"])
+	_ = json.Unmarshal(written, &stores)
+	return stores
+}
+
+func (c *connectionConfig) completeCassandra() error {
+	stores := c.stores()
+	stores.TrustPath, stores.KeyPath = strings.TrimSpace(stores.TrustPath), strings.TrimSpace(stores.KeyPath)
+	switch {
+	case stores.TrustPassword != "" && stores.TrustPath == "":
+		return errors.New(tr("Select a Cassandra truststore before entering its password."))
+	case stores.KeyPassword != "" && stores.KeyPath == "":
+		return errors.New(tr("Select a Cassandra client keystore before entering its password."))
+	}
+	if c.External = nil; stores != (tlsStores{}) {
+		c.setExternal("tls", stores)
+	}
+	return nil
+}
+
+func (d *connectionDialog) declareStores() {
+	config := &d.config
+	stores := config.stores()
+	before := stores
+	store := func(label, example, pick, secret, about string, path, password *string) {
+		basicGrid.tall(label, func() {
+			ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
+				field := ui.TextField(path, tr(label), example).Basis(0).Grow(1)
+				if !config.SSL {
+					field.Disabled(true)
+				}
+				d.browse(path, tr(pick), config.SSL)
+			})
+			if field := d.secret(password, secret, secret); !config.SSL {
+				field.Disabled(true)
+			}
+			hint(tr(about))
+		})
+	}
+	store("Truststore", "/path/to/client.truststore", "Choose Cassandra truststore", "Truststore password",
+		"JKS or PKCS#12 truststore used to verify Cassandra server certificates.", &stores.TrustPath, &stores.TrustPassword)
+	store("Client Keystore", "/path/to/client.keystore", "Choose Cassandra client keystore", "Keystore password",
+		"Optional JKS or PKCS#12 keystore for client certificate authentication.", &stores.KeyPath, &stores.KeyPassword)
+	if stores != before {
+		config.setExternal("tls", stores)
 	}
 }
 

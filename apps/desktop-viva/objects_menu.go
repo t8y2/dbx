@@ -100,6 +100,15 @@ func (p *objectsPage) declareMenu(element ui.Box, row *objectRow) {
 			}
 			item(tools, label, lucide.FileCode, show)
 		}).Icon(lucide.ListTree)
+		w := p.workspace
+		w.comparable.ask(w)
+		if c := w.connection(p.at.ConnectionID); c != nil && row.Kind == tableKind && w.comparesData(c) {
+			menu.Sub(tr("Data tools"), func(tools *ui.MenuItems) {
+				tools.RowHeight(24)
+				tools.FontSize(13)
+				item(tools, tr("Compare Data"), lucide.ArrowRightLeft, func() { w.compareDataFrom(p.at, row.Name) })
+			}).Icon(lucide.ArrowRightLeft)
+		}
 		menu.Sub(tr("Copy"), func(copies *ui.MenuItems) {
 			copies.RowHeight(24)
 			copies.FontSize(13)

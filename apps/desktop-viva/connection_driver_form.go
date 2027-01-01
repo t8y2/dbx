@@ -26,12 +26,17 @@ type neededDriver struct {
 func (w *workspace) readNeededDriver() {
 	d := &w.dialog
 	of := d.config.DatabaseType + " " + d.config.DriverProfile
+	if d.config.DatabaseType == "sqlite" {
+		of = "sqlite over SSH"
+	}
 	if d.needs.of == of || !d.limits.loaded {
 		return
 	}
 	d.needs = neededDriver{of: of}
 	config := d.config
-	config.Layers, config.ProductionDatabases = []transportLayer{}, []string{}
+	config.Layers, config.ProductionDatabases = slices.DeleteFunc(slices.Clone(config.Layers), func(l transportLayer) bool {
+		return config.DatabaseType != "sqlite" || l.Type != sshLayer // which is what a file needs a driver for
+	}), []string{}
 	config.DriverPaths, config.JavaOptions = []string{}, []string{}
 	draft, err := d.limits.draft(&config)
 	if err != nil {
@@ -231,12 +236,16 @@ func (w *workspace) declareAddress() {
 	if kind.isType("oracle") && config.oracleMode() == oracleTNS {
 		return
 	}
-	grid.row(tr("Host"), func() {
-		ui.Row().FillWidth().Gap(16).Children(func() {
-			ui.TextField(&config.Host, tr("Host"), "").Basis(0).Grow(2.11)
-			d.number("port", "Port", &config.Port).Basis(0).Grow(1)
+	if kind.hasHosts() {
+		d.declareHosts()
+	} else {
+		grid.row(tr("Host"), func() {
+			ui.Row().FillWidth().Gap(16).Children(func() {
+				ui.TextField(&config.Host, tr("Host"), "").Basis(0).Grow(2.11)
+				d.number("port", "Port", &config.Port).Basis(0).Grow(1)
+			})
 		})
-	})
+	}
 	if !config.customDriver() || kind.isType("h2") {
 		return
 	}
@@ -368,7 +377,7 @@ func (f *fieldStates) text(name, value string) *string {
 func (d *connectionDialog) multiline(of *[]string, label, placeholder string, height float32) ui.Box {
 	text := strings.Join(*of, "\n")
 	before := text
-	area := ui.TextArea(&text, tr(label), placeholder).FillWidth().Height(height)
+	area := ui.TextArea(&text, tr(label), tr(placeholder)).FillWidth().Height(height)
 	if text != before {
 		if *of = strings.Split(text, "\n"); text == "" {
 			*of = nil
@@ -756,13 +765,17 @@ func (w *workspace) declareJDBCDriver() {
 
 // declareJARs chooses the driver of the user's own: one that was imported, or its files.
 func (w *workspace) declareJARs() {
+	w.declareJARsIn(basicGrid, "Driver JARs", "/path/to/driver.jar\n/path/to/another-driver.jar")
+}
+
+func (w *workspace) declareJARsIn(grid formGrid, label, example string) {
 	d, store := &w.dialog, &w.drivers.jdbc
 	config := &d.config
 	if !d.asked {
 		d.asked = true
 		w.readJDBC(false)
 	}
-	basicGrid.tall("Driver JARs", func() {
+	grid.tall(label, func() {
 		ui.Column().FillWidth().Gap(8).Children(func() {
 			if choices := store.classpaths(); len(choices) > 0 {
 				from := options{{"", tr("Choose imported driver")}}
@@ -790,7 +803,7 @@ func (w *workspace) declareJARs() {
 					}
 				})
 			}
-			custom := config.customDriver()
+			custom := config.customDriver() || d.kind.isType("gaussdb")
 			ui.Row().FillWidth().Height(36).PadX(12).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 				ui.Text(tr("Manual classpath")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 				ui.Row().Height(20).PadX(7).Items(ui.Center).Radius(10).Border(1, hairline).Children(func() {
@@ -807,7 +820,7 @@ func (w *workspace) declareJARs() {
 			}
 			d.manual = true
 			ui.Row().FillWidth().Gap(4).Children(func() {
-				d.multiline(&config.DriverPaths, "Driver JARs", "/path/to/driver.jar\n/path/to/another-driver.jar", 52).Basis(0).Grow(1)
+				d.multiline(&config.DriverPaths, label, example, 52).Basis(0).Grow(1)
 				if squareButton(tr("Choose JDBC driver JAR"), lucide.FolderOpen).Clicked() {
 					paths, err := app.OpenFiles(app.OpenFileOptions{Title: "Choose JDBC driver JAR", AllowMultiple: true, Filters: []app.FileFilter{{Name: "JDBC Driver", Pattern: "*.jar"}}})
 					if _, ok := w.picked(paths, err); ok {

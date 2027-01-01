@@ -60,10 +60,6 @@
       "zh-CN": "向服务端报告的应用名称。",
       "zh-TW": "向伺服器回報的應用程式名稱。"
     },
-    "Ask a question": {
-      "zh-CN": "提问",
-      "zh-TW": "提問"
-    },
     "Auth Token": {
       "zh-CN": "认证令牌",
       "zh-TW": "認證權杖"
@@ -192,10 +188,6 @@
       "zh-CN": "多会话 · {count} 个会话",
       "zh-TW": "多工作階段 · {count} 個工作階段"
     },
-    "only in the DBX desktop client": {
-      "zh-CN": "仅限 DBX 桌面客户端",
-      "zh-TW": "僅限 DBX 桌面客戶端"
-    },
     "Optional, defaults to ORCL": {
       "zh-CN": "可选，默认为 ORCL",
       "zh-TW": "選填，預設為 ORCL"
@@ -219,10 +211,6 @@
     "Root CA certificate path.": {
       "zh-CN": "根 CA 证书路径。",
       "zh-TW": "根 CA 憑證路徑。"
-    },
-    "Saved. Type to replace it.": {
-      "zh-CN": "已保存，输入可替换。",
-      "zh-TW": "已儲存，輸入可取代。"
     },
     "Server startup options, such as -c search_path=app,public.": {
       "zh-CN": "服务端启动选项，例如 -c search_path=app,public。",
@@ -816,14 +804,6 @@
       "zh-CN": "浏览键",
       "zh-TW": "瀏覽鍵"
     },
-    "Newest first": {
-      "zh-CN": "最新在前",
-      "zh-TW": "最新在前"
-    },
-    "Oldest first": {
-      "zh-CN": "最旧在前",
-      "zh-TW": "最舊在前"
-    },
     "Open {name}": {
       "zh-CN": "打开 {name}",
       "zh-TW": "開啟 {name}"
@@ -1008,6 +988,46 @@
       "zh-CN": "客户端私钥",
       "zh-TW": "用戶端私密金鑰"
     },
+    "Probe /admin/v2/brokers/version and use the default 3.1.x profile if probing fails.": {
+      "zh-CN": "探测 /admin/v2/brokers/version，探测失败时使用默认的 3.1.x 配置。",
+      "zh-TW": "探測 /admin/v2/brokers/version，探測失敗時使用預設的 3.1.x 設定。"
+    },
+    "Supported Pulsar 3.x admin API profile, compatible with the 3.0/3.1 LTS line.": {
+      "zh-CN": "支持的 Pulsar 3.x 管理 API 配置，兼容 3.0/3.1 LTS 系列。",
+      "zh-TW": "支援的 Pulsar 3.x 管理 API 設定，相容 3.0/3.1 LTS 系列。"
+    },
+    "Ask a question": {
+      "zh-CN": "提问",
+      "zh-TW": "提問"
+    },
+    "Blob (Base64)": {
+      "zh-CN": "二进制 (Base64)",
+      "zh-TW": "二進位 (Base64)"
+    },
+    "Client key": {
+      "zh-CN": "客户端私钥",
+      "zh-TW": "用戶端私密金鑰"
+    },
+    "Invalid Base64 data": {
+      "zh-CN": "Base64 数据无效",
+      "zh-TW": "Base64 資料無效"
+    },
+    "only in the DBX desktop client": {
+      "zh-CN": "仅限 DBX 桌面客户端",
+      "zh-TW": "僅限 DBX 桌面客戶端"
+    },
+    "Positive integer": {
+      "zh-CN": "正整数",
+      "zh-TW": "正整數"
+    },
+    "Saved. Type to replace it.": {
+      "zh-CN": "已保存，输入可替换。",
+      "zh-TW": "已儲存，輸入可取代。"
+    },
+    "TTL must be a positive integer": {
+      "zh-CN": "TTL 必须是正整数",
+      "zh-TW": "TTL 必須是正整數"
+    },
     "{name} was changed in the database after its draft was made. Edit its structure again.": {
       "zh-CN": "{name} 在草稿创建后已在数据库中发生更改，请重新编辑其结构。",
       "zh-TW": "{name} 在草稿建立後已在資料庫中發生變更，請重新編輯其結構。"
@@ -1015,6 +1035,58 @@
     "Draft": {
       "zh-CN": "草稿",
       "zh-TW": "草稿"
+    },
+    "Uncommitted changes": {
+      "zh-CN": "未提交的更改",
+      "zh-TW": "未提交的變更"
+    },
+    "{different} of {count} tables differ": {
+      "zh-CN": "{count} 个表中有 {different} 个不同",
+      "zh-TW": "{count} 個資料表中有 {different} 個不同"
+    },
+    "{done}/{count} statements": {
+      "zh-CN": "{done}/{count} 条语句",
+      "zh-TW": "{done}/{count} 條陳述式"
+    },
+    "Resize the script": {
+      "zh-CN": "调整脚本大小",
+      "zh-TW": "調整指令碼大小"
+    },
+    "Resize the definitions": {
+      "zh-CN": "调整定义大小",
+      "zh-TW": "調整定義大小"
+    },
+    "Waiting for the comparison before this one...": {
+      "zh-CN": "正在等待前一个对比完成...",
+      "zh-TW": "正在等待前一個比對完成..."
+    },
+    "Definitions": {
+      "zh-CN": "定义",
+      "zh-TW": "定義"
+    },
+    "{count} differences": {
+      "zh-CN": "{count} 处差异",
+      "zh-TW": "{count} 處差異"
+    },
+    "The deploy script has unsaved changes that will be lost.": {
+      "zh-CN": "部署脚本有未保存的更改，这些更改将会丢失。",
+      "zh-TW": "部署指令碼有未儲存的變更，這些變更將會遺失。"
+    },
+    "Source and target are the same schema.": {
+      "zh-CN": "源和目标是同一个 Schema。",
+      "zh-TW": "來源和目標是同一個 Schema。"
+    },
+    "Target of {name}": {
+      "zh-CN": "{name} 的目标",
+      "zh-TW": "{name} 的目標"
+    },
+    "Delete {name}": {
+      "zh-CN": "删除 {name}",
+      "zh-TW": "刪除 {name}"
+    },
+    "Matches full table names. Do not type /.../.\nBlank include means all tables. Blank skip means no exclusions.\n^user_ means starts with user_; _bak$ means ends with _bak; a|b means a or b. Separate skip rules with commas; escape a literal comma as \\,.": {
+      "zh-CN": "匹配完整表名，不用写 /.../。\n只比较为空表示全部表；跳过为空表示不排除。\n^user_ 表示 user_ 开头；_bak$ 表示 _bak 结尾；a|b 表示 a 或 b。多个跳过规则用逗号分隔，匹配逗号本身请写 \\,。",
+      "zh-TW": "比對完整資料表名稱，不用寫 /.../。\n只比較為空表示全部資料表；跳過為空表示不排除。\n^user_ 表示 user_ 開頭；_bak$ 表示 _bak 結尾；a|b 表示 a 或 b。多個跳過規則用逗號分隔，比對逗號本身請寫 \\,。"
     }
   }
 }

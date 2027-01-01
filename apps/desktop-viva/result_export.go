@@ -482,6 +482,10 @@ func (p *resultPane) declareExports(r *statementResult) {
 				})
 			}
 		})
+		if p.tab.table == nil && p.tab.documents == nil {
+			rule()
+			ui.Column().FillWidth().PadX(4).PadTop(4).Children(p.transferRow)
+		}
 		if places := p.tabular(); len(places) > 1 && p.tab.table == nil && r.grid.databaseType != "mongodb" {
 			rule()
 			label := tr("Export all results from this run to one SQL INSERT file")

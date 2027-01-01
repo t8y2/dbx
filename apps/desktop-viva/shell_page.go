@@ -129,10 +129,14 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		if tab = w.reopenStored(saved); tab == nil {
 			return nil
 		}
+	case keysKind:
+		tab = w.reopenKeys(saved)
 	case redisKind:
 		tab = w.reopenRedis(saved)
 	case redisDashboardKind:
 		tab = w.reopenRedisDashboard(saved)
+	case mqKind:
+		tab = w.reopenMq(saved)
 	case objectsKind, databasesKind, usersKind, sessionsKind, dashboardKind:
 		tab = w.reopenPage(saved)
 	default:
@@ -182,6 +186,8 @@ func kindIcon(kind tabKind) gfx.Icon {
 		return lucide.Search
 	case bucketsKind, bucketKind:
 		return lucide.Archive
+	case keysKind:
+		return lucide.KeyRound
 	case redisKind:
 		return lucide.Database
 	}
@@ -204,6 +210,8 @@ func kindLabel(kind tabKind) string {
 		return "Search Database"
 	case bucketsKind, bucketKind:
 		return "GridFS"
+	case keysKind:
+		return "Keys"
 	case redisKind:
 		return "Redis"
 	}

@@ -911,12 +911,12 @@ async fn sundb_table_comment_uses_the_agent_metadata_endpoint() {
 }
 
 #[tokio::test]
-async fn dameng_table_comment_reads_the_dictionary_through_agent_query() {
+async fn dameng_table_comment_reads_the_dictionary_view() {
     let fixture = AgentFixture::new(DatabaseType::Dameng).await;
 
     let comment = get_table_comment_core(&fixture.state, "conn", "configured", "APP", "ORDERS").await.unwrap();
 
-    // The fixture answers with the first cell: the name in its list of comments.
+    // The fixture answers Dameng queries with a first string cell of `ORDERS`.
     assert_eq!(comment.as_deref(), Some("ORDERS"));
     let queries = fixture.requests("execute_query");
     assert_eq!(queries.len(), 1);

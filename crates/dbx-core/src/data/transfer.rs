@@ -2560,7 +2560,7 @@ fn is_postgres_identity_extra(extra: Option<&str>) -> bool {
     })
 }
 
-pub(crate) fn is_postgres_generated_always_identity_extra(extra: Option<&str>) -> bool {
+pub fn is_postgres_generated_always_identity_extra(extra: Option<&str>) -> bool {
     extra.is_some_and(|value| {
         let mut parts = value.split_whitespace();
         parts.next().is_some_and(|part| part.eq_ignore_ascii_case("generated"))
@@ -2570,7 +2570,7 @@ pub(crate) fn is_postgres_generated_always_identity_extra(extra: Option<&str>) -
     })
 }
 
-pub(crate) fn is_identity_column_extra(extra: Option<&str>) -> bool {
+pub fn is_identity_column_extra(extra: Option<&str>) -> bool {
     extra.is_some_and(|value| {
         let normalized = value.trim().to_ascii_lowercase();
         normalized.contains("identity")
@@ -2579,7 +2579,7 @@ pub(crate) fn is_identity_column_extra(extra: Option<&str>) -> bool {
     })
 }
 
-pub(crate) fn is_mysql_generated_column_extra(extra: Option<&str>) -> bool {
+pub fn is_mysql_generated_column_extra(extra: Option<&str>) -> bool {
     extra.is_some_and(|value| {
         let mut parts = value.split_whitespace();
         let Some(first) = parts.next() else {
@@ -2668,7 +2668,7 @@ fn writable_transfer_columns(
 /// PostgreSQL `GENERATED ALWAYS AS (...) STORED/VIRTUAL` columns are computed by the
 /// engine and cannot be inserted into. Identity columns (`GENERATED ALWAYS AS IDENTITY`)
 /// declare no expression and stay writable with `OVERRIDING SYSTEM VALUE`.
-pub(crate) fn is_postgres_generated_column_extra(extra: Option<&str>) -> bool {
+pub fn is_postgres_generated_column_extra(extra: Option<&str>) -> bool {
     extra.is_some_and(|value| {
         let mut parts = value.split_whitespace();
         parts.next().is_some_and(|part| part.eq_ignore_ascii_case("generated"))
@@ -5375,7 +5375,7 @@ pub(crate) fn postgres_sequence_sync_statement(full_table: &str, column: &str) -
 /// and only restarts on the sequence's increment grid when the table has caught up or
 /// passed it. An empty table (NULL edge) or an unowned column is a no-op. The outer
 /// `DO` block picks a dollar-quote tag that cannot occur in the generated body.
-pub(crate) fn kingbase_sequence_sync_statement(full_table: &str, column: &str) -> String {
+pub fn kingbase_sequence_sync_statement(full_table: &str, column: &str) -> String {
     let quoted_column = quote_identifier(column, &DatabaseType::Kingbase);
     let body = format!(
         r#"DECLARE

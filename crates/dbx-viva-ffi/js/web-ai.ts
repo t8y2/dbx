@@ -1,7 +1,11 @@
 // The entry of web-ai.js: what the web client sends to a model, made by its own code.
 import { buildAgentRequest, buildAiContext, formatSelectionDataLines, resolveAiNamespaceSelection, type AiContextTarget } from "@/lib/ai/ai";
 import { buildAiModelInstruction, priorSelectionHistoryNote } from "@/lib/ai/aiAttachments";
+import { isActionableWriteProposalMessage, looksLikeActionProposal, looksLikeWriteSqlProposal } from "@/lib/ai/aiProposalDetect";
+import { extractSingleSqlCodeBlock } from "@/lib/ai/aiSqlExecutionPolicy";
 import { parseAiTableMentions } from "@/lib/ai/aiTableMentions";
+import { buildAiAnalysisExport } from "@/lib/export/aiAnalysisExport";
+import { buildAiConversationExport } from "@/lib/export/aiConversationExport";
 import { locate, tableReads } from "./host";
 
 export { answer, questions } from "./host";
@@ -42,4 +46,19 @@ async function make({ locale, timeZone, connection, target, table, databases, te
   const instruction = buildAiModelInstruction({ tableMentionRaws: [], sqlFileMentionRaws: [], userText: text });
   const made = buildAgentRequest({ config, action, mode, instruction, taskContractUserRequest: text, context }, history(messages), { globalInstructions: instructions, activeTemplates: templates });
   return JSON.stringify({ ...made, database: context.database, schema: context.schema, databaseType: context.databaseType, selectedDatabases: chosen });
+}
+
+/** What a reply asks the user to agree to, as JSON: proposalConfirmMessage of AiAssistant.vue. */
+export function proposal(content: string, kind?: any): string {
+  if (isActionableWriteProposalMessage({ role: "assistant", content, kind })) return JSON.stringify({ sql: extractSingleSqlCodeBlock(content) });
+  const asks = kind !== "outputTruncated" && looksLikeActionProposal(content) && !looksLikeWriteSqlProposal(content);
+  return JSON.stringify(asks ? { sql: "" } : null);
+}
+
+/** A chat as a document, or a reply alone when its text is given, as JSON with its file name. */
+export function exportChat(json: string): string {
+  const { reply, ...chat } = JSON.parse(json);
+  if (reply === undefined) return JSON.stringify(buildAiConversationExport(chat));
+  const made = buildAiAnalysisExport({ connectionName: chat.connectionName, content: reply, analysisLabel: chat.labels.analysisLabel, dateLabel: chat.dateLabel });
+  return JSON.stringify(made && { content: made.markdown, defaultFileName: made.defaultFileName });
 }

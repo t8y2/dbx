@@ -1,6 +1,6 @@
 // Made by build.mjs. Includes sql-formatter and nearley, both under the MIT license.
 // sql-formatter 15.9.0
-// sha256 a8f2a6ee4767ac5e6d36389bb95b161878affa10308f29bdb8a5dd24542e22d9
+// sha256 dff3b95e47826c4c33f81d6d85b90aa8dcbe4fdd489625c48607518a1502ada7
 // apps/desktop/src/lib/backend/tauriRuntime.ts
 // apps/desktop/src/lib/common/safeJsonFormat.ts
 // apps/desktop/src/lib/common/xmlFormat.ts

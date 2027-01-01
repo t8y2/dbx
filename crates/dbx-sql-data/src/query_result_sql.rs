@@ -380,6 +380,7 @@ pub fn build_query_pagination_execution_plan(
         {
             plan.pagination_row_number_column = single_selectable_statement(&options.sql, options.database_type)
                 .ok()
+                .filter(|statement| !dameng_page_needs_limit(statement, options.database_type))
                 .map(|statement| rownum_pagination_column_name(&statement));
         }
         if options.use_agent_cursor
@@ -482,6 +483,10 @@ fn build_paginated_query_sql_with_server_info(
                 {
                     return err("unsupported");
                 }
+            }
+            if dameng_page_needs_limit(&statement, options.database_type) {
+                let offset = if safe_offset > 0 { format!(" OFFSET {safe_offset}") } else { String::new() };
+                return ok(append_sql_suffix(&statement, &format!("LIMIT {safe_limit}{offset};")));
             }
             ok(add_rownum_limit(&statement, safe_limit, safe_offset))
         }
@@ -3481,6 +3486,57 @@ fn rownum_wrapper_projection_is_safe(statement: &str) -> bool {
         }
     }
     safe_projection(&query.body)
+}
+
+/// Whether a page of a Dameng query has to be read with `LIMIT` instead of the ROWNUM wrapper.
+///
+/// DM8 rejects every derived table whose columns share a name ("Ambiguous column name"), so
+/// `SELECT a.id, b.id` cannot be wrapped. It takes `LIMIT n OFFSET m` at the end of any query
+/// that does not limit itself. Other queries keep the wrapper.
+fn dameng_page_needs_limit(statement: &str, database_type: Option<DatabaseType>) -> bool {
+    database_type == Some(DatabaseType::Dameng)
+        && may_repeat_column_names(statement)
+        && !has_top_level_rownum(statement)
+        && !has_top_level_limit(statement)
+        && !has_top_level_top(statement)
+        && !has_top_level_fetch_first(statement)
+        && !has_top_level_offset_fetch_next(statement, false)
+}
+
+/// Whether two columns of a result can have the same name. A wildcard is only known to have
+/// different names when it is alone and reads one table.
+fn may_repeat_column_names(statement: &str) -> bool {
+    fn repeats(body: &SetExpr) -> bool {
+        match body {
+            SetExpr::Query(query) => repeats(&query.body),
+            SetExpr::SetOperation { left, .. } => repeats(left),
+            SetExpr::Select(select) => {
+                let one_table = matches!(select.from.as_slice(), [table] if table.joins.is_empty());
+                let mut names = HashSet::new();
+                select.projection.iter().any(|item| {
+                    let name = match item {
+                        SelectItem::ExprWithAlias { alias, .. } => alias,
+                        SelectItem::UnnamedExpr(Expr::Identifier(name)) => name,
+                        SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => match parts.last() {
+                            Some(name) => name,
+                            None => return false,
+                        },
+                        SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _) => {
+                            return !one_table || select.projection.len() > 1;
+                        }
+                        // An expression is named after its text.
+                        other => return !names.insert(other.to_string().to_uppercase()),
+                    };
+                    !names.insert(name.value.to_uppercase())
+                })
+            }
+            _ => false,
+        }
+    }
+    let Ok(statements) = Parser::parse_sql(&GenericDialect {}, statement) else {
+        return false;
+    };
+    matches!(statements.as_slice(), [Statement::Query(query)] if repeats(&query.body))
 }
 
 fn references_sequence_pseudocolumn(statement: &Statement) -> bool {
@@ -10018,6 +10074,41 @@ WHERE u.id = picked.id;
             let sql = result.sql.unwrap();
             assert!(sql.contains("ORDER BY"), "{original} -> {sql}");
         }
+    }
+
+    #[test]
+    fn dameng_pages_of_repeated_column_names_use_limit() {
+        let page = |sql: &str, offset: usize| {
+            build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Dameng),
+                limit: 100,
+                offset,
+            })
+            .sql
+            .unwrap()
+        };
+        for sql in [
+            "SELECT id, ID FROM t",
+            "SELECT a.id, b.id FROM a JOIN b ON b.a_id = a.id ORDER BY a.id",
+            "SELECT t.id, t.* FROM t",
+            "SELECT * FROM a JOIN b ON b.a_id = a.id",
+            "SELECT COUNT(*), count(*) FROM t GROUP BY id",
+            "SELECT id, id FROM t UNION ALL SELECT id, id FROM u",
+        ] {
+            assert_eq!(page(sql, 0), format!("{sql} LIMIT 100;"));
+            assert_eq!(page(sql, 100), format!("{sql} LIMIT 100 OFFSET 100;"));
+        }
+        for sql in [
+            "SELECT * FROM t",
+            "SELECT id, name FROM t",
+            "SELECT a.id, b.id AS b_id FROM a JOIN b ON b.a_id = a.id",
+            "SELECT id, id FROM t LIMIT 500",
+            "SELECT TOP 500 id, id FROM t",
+        ] {
+            assert!(page(sql, 100).contains("ROWNUM AS \"__dbx_row_num\""), "{sql}");
+        }
+        assert!(page("SELECT id, name FROM t", 0).contains("ROWNUM <= 100"));
     }
 
     #[test]

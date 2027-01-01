@@ -337,18 +337,32 @@ impl Session {
         Ok(build_table_data_select_sql_with_database(select_options(&config, request), false))
     }
 
+    /// The DDL of a table or a view with its comments, for reading.
+    pub(crate) fn table_ddl(&self, request: ObjectRequest) -> Result<String, String> {
+        let schema = self.query_schema(&request.target)?;
+        let ObjectRequest { target, name, kind, .. } = request;
+        let kind = match kind.as_str() {
+            "VIEW" => Some(ObjectSourceKind::View),
+            "MATERIALIZED_VIEW" => Some(ObjectSourceKind::MaterializedView),
+            _ => None,
+        };
+        self.run(move |state| async move {
+            let (id, database) = (&target.connection_id, &target.database);
+            schema::get_table_display_ddl_core(&state, id, database, &schema, &name, kind).await
+        })
+    }
+
+    /// The source of an object as the database keeps it, or the DDL of a table.
     pub(crate) fn tree_ddl(&self, request: ObjectRequest) -> Result<String, String> {
+        if matches!(request.kind.as_str(), "TABLE" | "MATERIALIZED_VIEW") {
+            return self.table_ddl(request);
+        }
         let schema = self.query_schema(&request.target)?;
         let ObjectRequest { target, name, kind, signature, .. } = request;
         self.run(move |state| async move {
             let (id, database) = (&target.connection_id, &target.database);
             let source = match kind.as_str() {
-                "TABLE" => return schema::get_table_display_ddl_core(&state, id, database, &schema, &name, None).await,
                 "VIEW" => ObjectSourceKind::View,
-                "MATERIALIZED_VIEW" => {
-                    let kind = Some(ObjectSourceKind::MaterializedView);
-                    return schema::get_table_display_ddl_core(&state, id, database, &schema, &name, kind).await;
-                }
                 "PROCEDURE" => ObjectSourceKind::Procedure,
                 "FUNCTION" => ObjectSourceKind::Function,
                 "SEQUENCE" => ObjectSourceKind::Sequence,
@@ -371,6 +385,7 @@ impl Session {
     pub(crate) fn disconnect(&self, target: Target) -> Result<(), String> {
         self.run(move |state| async move {
             state.remove_connection_pools(&target.connection_id).await;
+            crate::mq::forget(&state, &target.connection_id).await;
             Ok(())
         })
     }

@@ -15,7 +15,7 @@ import (
 func (core *coreSession) ddl(at target, object databaseObject) (string, error) {
 	at.Schema = object.Schema
 	var ddl string
-	err := core.call("tree.ddl", objectRequest{target: at, Name: object.Name, Kind: object.treeKind()}, &ddl)
+	err := core.call("table.ddl", objectRequest{target: at, Name: object.Name, Kind: object.treeKind()}, &ddl)
 	return ddl, err
 }
 

@@ -291,6 +291,11 @@ func (w *workspace) declareAISettings() {
 			w.changeAI(aiSettingsPatch{Selection: map[string]any{"defaultMode": mode}})
 		}
 	}).Shrink(0)
+	settingCard("Restore last AI conversation", "When enabled, opening the AI assistant loads the most recently updated conversation instead of a blank one.", func() {
+		if settingSwitch("Restore last AI conversation", &settings.Selection.RestoreLast, 32, 18).Changed() {
+			w.changeAI(aiSettingsPatch{Selection: map[string]any{"restoreLastConversation": settings.Selection.RestoreLast}})
+		}
+	}).Shrink(0)
 	settingCard("Send query results to AI", "When enabled, includes a preview of the first 5 rows of query results in AI conversation context. Disabled by default to protect sensitive row data.", func() {
 		if settingSwitch("Send query results to AI", &settings.Selection.WithResult, 32, 18).Changed() {
 			w.changeAI(aiSettingsPatch{Selection: map[string]any{"includeQueryResult": settings.Selection.WithResult, "excludeQueryResult": !settings.Selection.WithResult}})
@@ -555,7 +560,7 @@ func (f *aiForm) declareHeaders() {
 		ui.KeyInt(i)
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.TextField(&header.name, tr("Custom Headers"), "X-Tenant-ID").Basis(0).Grow(2).Height(32).FontSize(12)
-			hint := "tenant-a"
+			hint := tr("tenant-a")
 			if header.stored {
 				hint = tr("Saved. Type to replace it.")
 			}

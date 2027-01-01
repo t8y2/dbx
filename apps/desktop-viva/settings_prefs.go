@@ -41,6 +41,7 @@ type preferences struct {
 	Variables    rawSetting `json:"sqlVariableSyntaxOverrides"`
 
 	SavedTarget  string `json:"savedSqlOpenTargetMode"`
+	AssistantTab string `json:"aiSqlApplyTargetMode"`
 	ConfirmClose bool   `json:"confirmUnsavedSqlClose"`
 
 	RestoreTabs string `json:"openTabsRestoreMode"`
@@ -93,7 +94,7 @@ const (
 var defaultPreferences = preferences{
 	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
-	ConfirmDangerous: true, BlockRedis: true, RedisPreview: 1024, Substitution: true, SavedTarget: savedTarget, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
+	ConfirmDangerous: true, BlockRedis: true, RedisPreview: 1024, Substitution: true, SavedTarget: savedTarget, AssistantTab: currentTab, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
 	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, EmptyOutput: autoOutput, PlanView: string(planCanvas),
 	ObjectView: listView, ObjectDetails: true,
 }
@@ -117,6 +118,9 @@ func (p preferences) normal() preferences {
 	}
 	if p.SavedTarget != currentTarget {
 		p.SavedTarget = savedTarget
+	}
+	if p.AssistantTab != firstTab && p.AssistantTab != anotherTab {
+		p.AssistantTab = currentTab
 	}
 	if p.RestoreTabs != restorePinned && p.RestoreTabs != restoreNone {
 		p.RestoreTabs = restoreAll

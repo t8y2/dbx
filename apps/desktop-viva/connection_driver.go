@@ -31,6 +31,12 @@ func (c *connectionConfig) completeDriver(kind *connectionKind) error {
 		}
 	case "dameng":
 		return c.completeDameng()
+	case "etcd", "zookeeper":
+		return c.completeKeyServer()
+	case "gaussdb":
+		return c.completeGaussDB()
+	case "cassandra":
+		return c.completeCassandra()
 	case "goldendb":
 		if !c.customDriver() {
 			c.ConnectionString, c.DriverClass, c.DriverPaths = "", "", []string{}

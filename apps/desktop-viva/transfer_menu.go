@@ -56,6 +56,11 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 				ui.After(func() { w.transferFrom(n.at) })
 			}
 		}
+		if (n.kind == databaseNode || n.kind == schemaNode || table && n.of == tableKind) && w.comparesData(c) {
+			if tools.Item(tr("Compare Data")).Icon(lucide.ArrowRightLeft).Clicked() {
+				ui.After(func() { w.compareDataFrom(n.at, n.object.Name) })
+			}
+		}
 		if n.kind == connectionNode && tools.Item(tr("Export All Databases")).Icon(lucide.Upload).Clicked() {
 			ui.After(func() { w.exportDatabases(n.at.ConnectionID) })
 		}

@@ -56,6 +56,8 @@ pub(crate) struct ConnectionSummary {
     production_badge_scope: Option<String>,
     /// How the keys of a Redis connection are shown, as JSON.
     redis: Option<String>,
+    /// What kind of message queue it is, as JSON.
+    mq: Option<String>,
     /// Which databases and schemas are shown, in one word that changes when they do.
     shown: String,
 }
@@ -120,6 +122,7 @@ impl From<&ConnectionConfig> for ConnectionSummary {
                 .production_badge_scope
                 .and_then(|scope| serde_json::to_value(scope).ok()?.as_str().map(str::to_owned)),
             redis: crate::redis::look(config),
+            mq: crate::mq::look(config),
             shown: json!([
                 config.visible_databases,
                 config.visible_database_patterns,
@@ -284,6 +287,7 @@ pub(crate) async fn store(state: &AppState, configs: &[ConnectionConfig]) -> Res
     drop(current);
     for id in changed {
         state.remove_connection_pools_detached_checked(&id).await?;
+        crate::mq::forget(state, &id).await;
     }
     Ok(())
 }
@@ -393,6 +397,7 @@ impl Session {
             state.storage.delete_table_vgroups_for_connection(&request.id).await?;
             state.configs.write().await.remove(&request.id);
             state.session_credentials.clear_connection(&request.id);
+            crate::mq::forget(&state, &request.id).await;
             state.remove_connection_pools_detached_checked(&request.id).await
         })
     }
@@ -405,6 +410,7 @@ impl Session {
     pub(crate) fn reconnect(&self, request: ConnectionId) -> Result<(), String> {
         self.run(move |state| async move {
             state.remove_connection_pools_detached_checked(&request.id).await?;
+            crate::mq::forget(&state, &request.id).await;
             state.get_or_create_pool(&request.id, None).await.map(|_| ())
         })
     }
@@ -477,6 +483,7 @@ async fn probe<T>(
     state.configs.write().await.insert(id.clone(), config.clone());
     let result = work(state, &id).await;
     state.remove_connection_pools(&id).await;
+    crate::mq::forget(state, &id).await;
     state.reset_connection_transport_for_config(&id, &config).await;
     state.configs.write().await.remove(&id);
     state.session_credentials.clear_connection(&id);

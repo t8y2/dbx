@@ -52,6 +52,9 @@ func (p *resultPane) declareError(message string) {
 			p.declareLocate(func(label string, icon gfx.Icon, ink gfx.Color) ui.Box {
 				return outlined(resultButton(label, icon, ink))
 			})
+			if outlined(resultButton("Fix with AI", lucide.Bot, ink)).Clicked() {
+				ui.After(func() { p.fixWithAI(message) })
+			}
 		})
 	})
 }

@@ -38,7 +38,7 @@ func (d *connectionDialog) applyURL() {
 func (w *workspace) declareBasics() {
 	d := &w.dialog
 	config, kind, grid := &d.config, d.kind, basicGrid
-	if !kind.isType("jdbc") { // which has the URL below
+	if !kind.isType("jdbc", "mq", "mqtt") { // which has the URL below, or none
 		d.declareURL()
 	}
 
@@ -59,17 +59,26 @@ func (w *workspace) declareBasics() {
 	case kind.isType("duckdb", "access"):
 		w.declareFileDatabase()
 	case kind.isFile():
-		d.declareFile()
+		w.declareFile()
 	case kind.isType("turso"):
 		d.declareTurso()
 	case kind.isMongo():
 		d.declareMongo()
+	case kind.hasKeys():
+		w.declareKeyServer()
 	case kind.isRedis():
 		d.declareRedis()
+	case kind.isMq():
+		d.declareMq()
+		w.declareNeededDriver()
+	case kind.isMqtt():
+		d.declareMqtt()
 	default:
 		w.declareServer()
 	}
-	d.declareInfo()
+	if !d.kind.hasKeys() {
+		d.declareInfo()
+	}
 	grid.tall("Notes", func() {
 		ui.Row().FillWidth().Gap(12).Items(ui.Start).Children(func() {
 			ui.TextArea(&config.Note, tr("Notes"), tr("Do not store passwords in plaintext in notes")).Basis(0).Grow(1).MinHeight(32).MaxHeight(160)
@@ -152,8 +161,13 @@ func (w *workspace) declareServer() {
 	w.declareOwn()
 }
 
-func (d *connectionDialog) declareFile() {
+func (w *workspace) declareFile() {
+	d := &w.dialog
 	config, grid := &d.config, basicGrid
+	if config.usesSSH() {
+		w.declareRemoteFile()
+		return
+	}
 	grid.row(tr("File Path"), func() {
 		ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
 			ui.TextField(&config.Host, tr("File Path"), tr("/path/to/database.db or :memory:")).Basis(0).Grow(1)

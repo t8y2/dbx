@@ -52,7 +52,7 @@ var leavesTheWindow = []string{
 	"Install", "Reinstall", "Install JDBC plugin", "Install from Maven", "Local install", "Import JAR", "Import local driver file",
 	"Import offline package", "Offline driver downloads", "View JDBC docs", "View Phoenix docs", "Choose JDBC driver JAR",
 	"Create DuckDB file", "Create SQLite file", "Select the TNS_ADMIN directory", "Select certificate directory",
-	"Export SVG", "Export PNG", "Export JSON", "Export DBML", "Export Mermaid",
+	"Export SVG", "Export PNG", "Export JSON", "Export DBML", "Export Mermaid", "Export .sql", "Export Diffs (XLSX)",
 }
 
 // prepare opens what is pressed on, with the connections there are.

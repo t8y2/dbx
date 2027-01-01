@@ -67,6 +67,7 @@ type aiSelection struct {
 	Active      *aiChoice `json:"active"`
 	DefaultMode aiMode    `json:"defaultMode"`
 	WithResult  bool      `json:"includeQueryResult"`
+	RestoreLast bool      `json:"restoreLastConversation"`
 }
 
 type aiSettings struct {
@@ -128,25 +129,29 @@ type aiTest struct {
 
 // aiQuestion is a turn of the chat for the core, with all that a model is told.
 type aiQuestion struct {
-	ConfigID     string    `json:"configId"`
-	Model        string    `json:"model"`
-	ConnectionID string    `json:"connectionId"`
-	Mode         aiMode    `json:"mode"`
-	Action       string    `json:"action"`
-	Locale       string    `json:"locale"`
-	Text         string    `json:"text"`
-	Messages     []aiTurn  `json:"messages"`
-	Target       aiContext `json:"target"`
-	Table        *aiTable  `json:"table,omitempty"`
-	Databases    []string  `json:"databases"`
-	WithResult   bool      `json:"includeQueryResult"`
+	ConfigID     string      `json:"configId"`
+	Model        string      `json:"model"`
+	ConnectionID string      `json:"connectionId"`
+	Mode         aiMode      `json:"mode"`
+	Action       string      `json:"action"`
+	Locale       string      `json:"locale"`
+	Text         string      `json:"text"`
+	Messages     []aiTurn    `json:"messages"`
+	Target       aiContext   `json:"target"`
+	Table        *aiTable    `json:"table,omitempty"`
+	Databases    []string    `json:"databases"`
+	WithResult   bool        `json:"includeQueryResult"`
+	Selections   []aiExcerpt `json:"selections"`
+	Confirmed    string      `json:"confirmedSql,omitempty"`
 }
 
 // aiTurn is a message before the question.
 type aiTurn struct {
-	Role    string `json:"role"`
-	Kind    string `json:"kind,omitempty"`
-	Content string `json:"content"`
+	Role       string      `json:"role"`
+	Kind       string      `json:"kind,omitempty"`
+	Content    string      `json:"content"`
+	Selections []aiExcerpt `json:"selections,omitempty"`
+	Omitted    bool        `json:"selectionsOmitted,omitempty"`
 }
 
 // aiContext is what the user looks at: AiContextTarget of ai.ts.
@@ -197,7 +202,7 @@ func (w *workspace) loadAI() {
 				w.report(err)
 				return
 			}
-			w.ai.take(settings)
+			w.ai.take(w, settings)
 		}
 	})
 }

@@ -13,11 +13,22 @@ import (
 // declareMenu is the context menu of a row. Its entries are those of the web client
 // that this client can do.
 func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
-	if n.kind == moreNode {
+	if n.kind == moreNode || n.kind == mqNode { // the web client has no menu for the last
 		return
 	}
 	if n.kind == connectionGroupNode {
 		s.declareGroupMenu(row, n)
+		return
+	}
+	if n.kind == keysNode {
+		ui.ContextMenu(row, func(menu *ui.MenuItems) {
+			s.selected, s.used = n, true
+			menu.RowHeight(24)
+			menu.FontSize(13)
+			if menu.Item(tr("Browse Keys")).Icon(lucide.KeyRound).Clicked() {
+				ui.After(func() { s.workspace.openKeys(n.at.ConnectionID) })
+			}
+		})
 		return
 	}
 	if n.kind == redisNode {
@@ -73,7 +84,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		case n.kind == objectNode && n.of.hasSource():
 			item("View Source", lucide.FileCode, func() { s.openSource(n) })
 		}
-		if n.kind == connectionNode || n.kind == databaseNode || n.kind == schemaNode || data {
+		if n.kind == connectionNode && s.workspace.queryable(n.at) || n.kind == databaseNode || n.kind == schemaNode || data {
 			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
 		}
 		if n.kind == connectionNode {
@@ -92,10 +103,14 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.databaseExportMenu(n, item)
 		s.adminItems(n, menu)
 		menu.Separator()
-		if data || s.hasDiagram(n) {
+		compares := s.comparesSchema(n)
+		if data || compares || s.hasDiagram(n) {
 			menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) {
 				tools.RowHeight(24)
 				tools.FontSize(13)
+				if compares {
+					s.compareMenu(tools, n)
+				}
 				if s.hasDiagram(n) && tools.Item(tr("View Diagram")).Icon(lucide.Workflow).Clicked() {
 					ui.After(func() { s.openDiagram(n) })
 				}

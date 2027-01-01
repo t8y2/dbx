@@ -449,6 +449,15 @@ func (w *workspace) declareEditorSettings() {
 			settingSelect("Default target for saved SQL", 144, &d.SavedTarget, []string{savedTarget, currentTarget},
 				map[string]string{savedTarget: tr("Saved target"), currentTarget: tr("Current tab")})
 		})
+		about = map[string]string{
+			currentTab: "Prioritize the currently active editor when its connection, database, and schema match; otherwise reuse the first matching editor or create a new tab.",
+			firstTab:   "Always apply to the first query editor matching the connection and database; create a new tab if none exists.",
+			anotherTab: "Always open and apply AI-generated SQL in a newly created query tab.",
+		}[d.AssistantTab]
+		settingCard("Target editor for AI-generated SQL", tr(about), func() {
+			settingSelect("Target editor for AI-generated SQL", 192, &d.AssistantTab, []string{currentTab, firstTab, anotherTab},
+				map[string]string{currentTab: tr("Current editor (Recommended)"), firstTab: tr("First matching editor"), anotherTab: tr("Always new tab")})
+		})
 		switchCard("Confirm before closing unsaved SQL", "When disabled, SQL tabs with unsaved edits close or quit without the save confirmation dialog.", &d.ConfirmClose)
 	})
 	w.declareProductionScopes()

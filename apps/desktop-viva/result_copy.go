@@ -346,6 +346,12 @@ func (set *resultSet) recordsJSON(rows []int) (string, error) {
 func (view *resultGrid) exportItems(menu *ui.MenuItems) {
 	pane := view.pane
 	scopes := view.scopes()
+	if pane.tab.table == nil && pane.tab.documents == nil {
+		if menu.Item(tr("Export to Database")).Icon(lucide.ArrowRightLeft).Clicked() {
+			ui.After(pane.transfer)
+		}
+		menu.Separator()
+	}
 	for _, scope := range []exportScope{allResults, scopes[0]} {
 		if scope == currentPage {
 			continue

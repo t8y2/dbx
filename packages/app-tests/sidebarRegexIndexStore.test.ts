@@ -390,6 +390,54 @@ test("Oracle local table search skips cached owners excluded by the service sche
   }
 });
 
+test("a stale Oracle branch cannot backfill or rebuild an index for a hidden owner", async () => {
+  const restoreStorage = installMemoryStorage();
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    store.addEphemeralConnection({ ...conn("conn-1"), db_type: "oracle", visible_schemas: { "": ["SALES"] } });
+    const old: TreeNode = { id: "conn-1:ARCHIVE:ARCHIVE", type: "schema", label: "ARCHIVE", connectionId: "conn-1", database: "ARCHIVE", schema: "ARCHIVE", children: [] };
+    store.treeNodes = [{ id: "conn-1", label: "demo", type: "connection", connectionId: "conn-1", children: [old] }];
+
+    assert.equal(await store.loadSidebarTableSearchIndex(old.id), null);
+    assert.equal(await store.ensureSidebarTableSearchIndex(old.id, "ORDERS", undefined, { refresh: true }), null);
+    assert.equal(await store.refreshSidebarTableSearchIndex(old.id), null);
+    assert.equal(loadSchemaCacheMock.mock.calls.length, 0);
+    assert.equal(listTablesMock.mock.calls.length, 0);
+    assert.equal(checkConnectionHealthMock.mock.calls.length, 0);
+  } finally {
+    restoreStorage();
+  }
+});
+
+test("changing Oracle visibility during a cache read does not publish an older owner", async () => {
+  const restoreStorage = installMemoryStorage();
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    store.addEphemeralConnection({ ...conn("conn-1"), db_type: "oracle", database: "PDB", visible_schemas: { PDB: ["OPS"] } });
+    const manifest = [manifestScope("old", "conn-1:OPS:__tables", { database: "OPS" }), manifestScope("next", "conn-1:PUBLIC:__tables", { database: "PUBLIC" })];
+    persistedCache.set(MANIFEST_CACHE_KEY, encodeTableSearchIndexManifest(manifest));
+    persistedCache.set("old", indexEnvelope([{ name: "LEDGER", tableType: "TABLE" }]));
+    loadSchemaCacheMock.mockImplementation(async (key: string) => {
+      if (key === "old") store.getConfig("conn-1")!.visible_schemas = { PDB: [] };
+      return persistedCache.get(key) ?? null;
+    });
+
+    assert.deepEqual(await store.loadSidebarTableSearchIndexScopes(), []);
+    assert.deepEqual(
+      loadSchemaCacheMock.mock.calls.map(([key]) => key),
+      [MANIFEST_CACHE_KEY, "old"],
+    );
+    store.getConfig("conn-1")!.visible_schemas = { PDB: ["OPS", "PUBLIC"] };
+    assert.equal((await store.loadSidebarTableSearchIndexScopes((scope) => scope.database === "OPS")).length, 1);
+    assert.equal(saveSchemaCacheMock.mock.calls.length, 0);
+    assert.equal(deleteSchemaCachePrefixMock.mock.calls.length, 0);
+  } finally {
+    restoreStorage();
+  }
+});
+
 test("loadSidebarTableSearchIndexScopes reads only the local schema cache", async () => {
   const restoreStorage = installMemoryStorage();
   try {

@@ -2739,6 +2739,7 @@ export default withEnglishFallback({
       },
     },
     contextMenu: {
+      procedureTemplates: "Modelos de procedimentos armazenados",
       executeSelection: "Executar seleção",
       executeCurrent: "Executar SQL",
       export: "Exportar",

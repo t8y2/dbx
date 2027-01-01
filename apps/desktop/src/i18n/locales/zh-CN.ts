@@ -2905,6 +2905,7 @@ export default withEnglishFallback({
       invalidSelection: "请选择起止位置在字面量和注释之外的行，避免只跨过已有代码块的一侧边界。",
     },
     contextMenu: {
+      procedureTemplates: "存储过程语句模板",
       executeSelection: "执行选中 SQL",
       executeCurrent: "执行 SQL",
       executeScriptFromHere: "从此处执行 SQL 脚本",

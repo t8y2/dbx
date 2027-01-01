@@ -2580,6 +2580,7 @@ export default withEnglishFallback({
       },
     },
     contextMenu: {
+      procedureTemplates: "저장 프로시저 템플릿",
       executeSelection: "선택 영역 실행",
       executeCurrent: "SQL 실행",
       export: "내보내기",

@@ -2045,6 +2045,7 @@ export default withEnglishFallback({
     previewChangesFailed: "Dəyişikliklərə önbaxış uğursuz oldu.",
     previewChangesNoStatement: "Dəyişikliklərə önbaxış üçün UPDATE / INSERT / DELETE ifadəsini seçin və ya kursoru onun üzərinə yerləşdirin.",
     contextMenu: {
+      procedureTemplates: "Saxlanılan prosedur şablonları",
       executeSelection: "Seçimi icra et",
       executeCurrent: "SQL-i icra et",
       export: "İxrac et",

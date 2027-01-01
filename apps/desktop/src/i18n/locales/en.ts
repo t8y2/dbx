@@ -2978,6 +2978,7 @@ export default {
       invalidSelection: "Select complete lines whose boundaries are outside literals and comments and do not cross an existing code block.",
     },
     contextMenu: {
+      procedureTemplates: "Procedure templates",
       executeSelection: "Execute selection",
       executeCurrent: "Execute SQL",
       executeScriptFromHere: "Execute Script from Here",

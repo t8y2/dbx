@@ -2604,6 +2604,7 @@ export default withEnglishFallback({
     previewChangesFailed: "Échec de l'aperçu des modifications.",
     previewChangesNoStatement: "Sélectionnez une instruction UPDATE / INSERT / DELETE ou placez le curseur dessus pour prévisualiser ses modifications.",
     contextMenu: {
+      procedureTemplates: "Modèles de procédures stockées",
       executeSelection: "Exécuter la sélection",
       executeCurrent: "Exécuter le SQL",
       export: "Exporter",

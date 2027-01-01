@@ -2911,6 +2911,7 @@ export default withEnglishFallback({
       },
     },
     contextMenu: {
+      procedureTemplates: "ストアドプロシージャのテンプレート",
       executeSelection: "選択範囲を実行",
       executeCurrent: "SQLを実行",
       export: "エクスポート",

@@ -2659,6 +2659,7 @@ export default withEnglishFallback({
     previewChangesFailed: "Не удалось выполнить предпросмотр изменений.",
     previewChangesNoStatement: "Выделите оператор UPDATE / INSERT / DELETE или установите на него курсор, чтобы увидеть предпросмотр изменений.",
     contextMenu: {
+      procedureTemplates: "Шаблоны хранимых процедур",
       executeSelection: "Выполнить выделенное",
       executeCurrent: "Выполнить SQL",
       export: "Экспорт",

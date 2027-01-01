@@ -714,6 +714,8 @@ function toggleTableDdlWordWrap() {
   });
 }
 
+const tableStructureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(props.connection) ?? props.connection.db_type);
+
 function tableInfoColumnType(dataType: string): string {
   if (isGaussdbM.value) {
     return gaussdbMTypeDisplayName(dataType);
@@ -722,7 +724,6 @@ function tableInfoColumnType(dataType: string): string {
   // (udt_name) so the column list agrees with query-result types (#15861).
   return displayColumnDataType(tableStructureDatabaseType.value, dataType);
 }
-const tableStructureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(props.connection) ?? props.connection.db_type);
 const sourceEditableText = ref("");
 const sourceDraft = ref("");
 const sourceSaving = ref(false);

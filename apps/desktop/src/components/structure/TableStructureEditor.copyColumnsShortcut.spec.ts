@@ -599,4 +599,29 @@ describe("TableStructureEditor advanced column info copy", () => {
     expect(mocks.copyToClipboard).not.toHaveBeenCalled();
     expect(root.querySelector('[data-testid="open-dialog"]')).not.toBeNull();
   });
+
+  it("keeps an existing empty-string default expression instead of the absent placeholder", async () => {
+    mocks.connection.db_type = "mysql";
+    const draft = makeDraft();
+    const source = draft.columns[0]!;
+    draft.columns[0] = {
+      ...source,
+      dataType: "varchar(10)",
+      defaultValue: "''",
+      original: {
+        ...source.original,
+        data_type: "varchar(10)",
+        column_default: "''",
+      },
+    };
+    const root = await mountEditor({ draft });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="existing:id"]');
+    if (!row) throw new Error("Missing row");
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    const scroller = root.querySelector<HTMLElement>("[data-column-shortcut-grid]");
+    if (!scroller) throw new Error("Missing column grid");
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenLastCalledWith([expectedHeader, "1\tid\tvarchar(10)\tNO\t''\t\t10\tstructureEditor.yes"].join("\n"));
+  });
 });

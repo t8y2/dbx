@@ -6672,11 +6672,9 @@ function displayStructureColumnType(dataType: string): string {
 }
 
 function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
-  const draftIndexById = new Map<string, number>();
-  for (const { column, index } of visibleColumnEntries.value) draftIndexById.set(column.id, index);
-  for (const [index, column] of columns.value.entries()) {
-    if (!draftIndexById.has(column.id)) draftIndexById.set(column.id, index);
-  }
+  // The grid renders every row's draft index from columns; hidden/filtered rows
+  // keep the same index, so this single map covers visible and hidden targets.
+  const draftIndexById = new Map(columns.value.map((column, index) => [column.id, index] as const));
   const dbType = databaseType.value;
   return targets.flatMap((column) => {
     const draftIndex = draftIndexById.get(column.id);
@@ -6688,9 +6686,9 @@ function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
         name: column.name,
         type: displayType,
         nullable: column.isNullable,
-        defaultValue: tableColumnDefaultDisplayValue(column.defaultValue === "" ? null : column.defaultValue),
+        defaultValue: column.original ? tableColumnDefaultDisplayValue(column.original.column_default) : tableColumnDefaultDisplayValue(column.defaultValue === "" ? null : column.defaultValue),
         comment: column.comment,
-        lengthPrecision: column.original ? columnLengthPrecisionForColumn(column.original, dbType) : columnLengthPrecisionForCopy(dbType, displayType),
+        lengthPrecision: column.original ? columnLengthPrecisionForColumn(column.original, dbType) : columnLengthPrecisionForCopy(dbType, column.dataType),
         primaryKey: column.isPrimaryKey,
       },
     ];

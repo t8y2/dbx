@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OracleCatalogComparison from "@/components/diff/OracleCatalogComparison.vue";
 import ObjectIcon from "@/components/icons/ObjectIcon.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -965,6 +966,12 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
       </div>
     </div>
 
+    <OracleCatalogComparison
+      v-if="schemaDiffEngineDatabaseType(sourceConfig) === 'oracle' && schemaDiffEngineDatabaseType(targetConfig) === 'oracle'"
+      :source="{ connectionId: sourceConnectionId, database: sourceDatabase, schema: sourceSchema }"
+      :target="{ connectionId: targetConnectionId, database: targetDatabase, schema: targetSchema }"
+      :disabled="loading"
+    />
     <!-- Additional Schemas -->
     <div v-if="additionalSchemaOptions.length" class="space-y-1.5 rounded-lg border bg-muted/20 p-3">
       <TableMultiSelect object-kind="SCHEMA" :tables="additionalSchemaOptions" :model-value="additionalSchemas ?? []" :title="t('diff.additionalSchemas')" @update:model-value="$emit('update:additionalSchemas', $event)" />

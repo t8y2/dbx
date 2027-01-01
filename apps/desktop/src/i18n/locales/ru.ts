@@ -4322,6 +4322,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Выберите роль",
     postgresTablePrivilegesDirect: "Видимые прямые предоставления прав",
     postgresTablePrivilegesReview: "Подтвердите изменения привилегий, которые будут применены к текущей таблице.",
+    exportDuckDbTableParquet: "Экспортировать данные таблицы в Parquet",
     copyExtractorMultiColumnFormat: "Многоколоночный формат умного копирования",
     loadedViewPage: "Локально {page}/{pages}",
     loadedViewPages: "Переход к загруженным строкам представления без запроса к базе данных",

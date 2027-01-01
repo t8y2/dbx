@@ -4499,6 +4499,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "เลือกบทบาท",
     postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
     postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
+    exportDuckDbTableParquet: "ส่งออกข้อมูลตารางเป็น Parquet",
     copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
     loadedViewPage: "ในเครื่อง {page}/{pages}",
     loadedViewPages: "ระบุตำแหน่งแถวของมุมมองที่โหลดแล้ว โดยไม่ต้องสืบค้นฐานข้อมูล",

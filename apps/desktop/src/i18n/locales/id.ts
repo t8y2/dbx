@@ -3700,6 +3700,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Pilih peran",
     postgresTablePrivilegesDirect: "Pemberian langsung yang terlihat",
     postgresTablePrivilegesReview: "Harap konfirmasi perubahan hak akses yang akan dilakukan pada tabel saat ini.",
+    exportDuckDbTableParquet: "Ekspor data tabel sebagai Parquet",
     copyExtractorMultiColumnFormat: "Format multi-kolom salin cerdas",
     loadedViewPage: "Lokal {page}/{pages}",
     loadedViewPages: "Lokasikan baris tampilan yang sudah dimuat, tanpa mengkueri database lagi",

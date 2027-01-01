@@ -7390,7 +7390,7 @@ export interface TableExportRequest {
   identifierQuote?: string;
   tableName: string;
   filePath: string;
-  format: "csv" | "xlsx" | "json" | "markdown" | "sql" | "txt";
+  format: "csv" | "xlsx" | "json" | "markdown" | "sql" | "txt" | "parquet";
   insertMode?: SqlInsertMode;
   insertDialect?: SqlInsertDialect;
   csvWithoutBom?: boolean;

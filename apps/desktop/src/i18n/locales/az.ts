@@ -3383,6 +3383,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Rol seçin",
     postgresTablePrivilegesDirect: "Görünən birbaşa icazələr",
     postgresTablePrivilegesReview: "Cari cədvələ tətbiq ediləcək icazə dəyişikliklərini təsdiqləyin.",
+    exportDuckDbTableParquet: "Cədvəl məlumatlarını Parquet formatında ixrac edin",
     copyExtractorMultiColumnFormat: "Ağıllı kopyalama üçün çoxsütunlu format",
     loadedViewPage: "Yerli {page}/{pages}",
     loadedViewPages: "Yüklənmiş görünüş sətirlərini müəyyənləşdirir, verilənlər bazasına yenidən sorğu göndərmir",

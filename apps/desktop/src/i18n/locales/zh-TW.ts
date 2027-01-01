@@ -3206,6 +3206,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "匯出目前結果集全部資料 HTML",
     exportCurrentResultSql: "匯出目前結果集全部資料 SQL INSERT",
     exportCurrentResultTxt: "匯出目前結果集全部資料 TXT",
+    exportDuckDbTableParquet: "匯出資料表資料為 Parquet",
     exportSqlInvalidResult: "無法為「{name}」產生SQL INSERT，請檢查查詢是否成功、欄位名稱是否完整且唯一。",
     exportSqlDatabaseTargetUnavailable: "無法在同一個 SQL 檔案中明確指定「{name}」的目標資料庫和資料表，請分別匯出各結果。",
     exportSqlResultsChanged: "結果或連線已變更，請重新匯出。",

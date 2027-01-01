@@ -4192,6 +4192,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "역할 선택",
     postgresTablePrivilegesDirect: "표시되는 직접 권한 부여",
     postgresTablePrivilegesReview: "현재 테이블에 적용할 권한 변경 사항을 확인하세요.",
+    exportDuckDbTableParquet: "테이블 데이터를 Parquet로 내보내기",
     copyExtractorMultiColumnFormat: "스마트 복사 다중 열 형식",
     loadedViewPage: "로컬 {page}/{pages}",
     loadedViewPages: "이미 로드된 뷰 행으로 이동하며 데이터베이스를 다시 쿼리하지 않습니다",

@@ -558,6 +558,7 @@ pub(crate) async fn export_file_response(export_file: WebExportFile) -> Result<R
         "js" => "text/javascript; charset=utf-8",
         "bson.gz" | "archive.gz" => "application/gzip",
         "bson" => "application/bson",
+        "parquet" => "application/vnd.apache.parquet",
         _ => "application/octet-stream",
     };
     let download = ExportDownloadStream {

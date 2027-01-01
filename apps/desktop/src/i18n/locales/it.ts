@@ -4233,6 +4233,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Seleziona ruolo",
     postgresTablePrivilegesDirect: "Autorizzazioni dirette visibili",
     postgresTablePrivilegesReview: "Conferma le modifiche ai privilegi da applicare alla tabella corrente.",
+    exportDuckDbTableParquet: "Esporta i dati della tabella in Parquet",
     copyExtractorMultiColumnFormat: "Formato multicolonna di copia intelligente",
     loadedViewPage: "Locale {page}/{pages}",
     loadedViewPages: "Individua le righe della vista già caricate, senza interrogare nuovamente il database",

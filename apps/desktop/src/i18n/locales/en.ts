@@ -3754,6 +3754,7 @@ export default {
     exportCurrentResultHtml: "Export Current Result Set All Data as HTML",
     exportCurrentResultSql: "Export Current Result Set All Data as SQL INSERT",
     exportCurrentResultTxt: "Export Current Result Set All Data as TXT",
+    exportDuckDbTableParquet: "Export Table Data as Parquet",
     exportSqlInvalidResult: "Cannot generate SQL INSERT for {name}. Check that the query succeeded and each column has a unique name.",
     exportSqlDatabaseTargetUnavailable: "Cannot identify the target table and database for {name} in one SQL file. Export the results separately.",
     exportSqlResultsChanged: "The results or connection changed. Start the export again.",

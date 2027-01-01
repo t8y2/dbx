@@ -4543,6 +4543,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "ロールを選択",
     postgresTablePrivilegesDirect: "表示される直接付与",
     postgresTablePrivilegesReview: "現在のテーブルに実行する権限変更を確認してください。",
+    exportDuckDbTableParquet: "テーブルデータを Parquet としてエクスポート",
     copyExtractorMultiColumnFormat: "スマート コピーの複数列形式",
     loadedViewPage: "ローカル {page}/{pages}",
     loadedViewPages: "読み込み済みのビュー行を特定し、データベースへの再クエリは行いません",

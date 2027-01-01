@@ -96,7 +96,7 @@ fn export_error_progress(export_id: &str, rows_exported: u64, error: String) -> 
     }
 }
 
-fn finalize_staged_export(
+pub(super) fn finalize_staged_export(
     target: StagedExportTarget,
     export_id: &str,
     result: Result<(), String>,

@@ -459,6 +459,7 @@ import {
 import { SETTINGS_SEARCH_DEFINITIONS, TOOLBAR_VISIBILITY_ITEMS, createShortcutSettingsSearchDefinitions, resolveSettingsCategory, resolveSettingsSearchEntries, searchSettings, visibleToolbarVisibilityItems, type SettingsCategory, type SettingsSearchEntry } from "@/lib/settings/settingsSearch";
 import { findSettingsSearchHighlightTarget } from "@/lib/settings/settingsSearchHighlight";
 import { LOCALE_OPTIONS } from "@/lib/app/localeOptions";
+import { MAX_PERSISTED_TAB_SQL_CHARS } from "@/lib/app/openTabsPersistence";
 import {
   DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
   DEFAULT_WEB_DAV_REMOTE_PATH,
@@ -10448,6 +10449,7 @@ onUnmounted(() => {
                   <div class="min-w-0 space-y-1">
                     <Label for="editor-save-draft-before-run">{{ t("settings.saveDraftBeforeRun") }}</Label>
                     <p class="text-xs text-muted-foreground">{{ t("settings.saveDraftBeforeRunDescription") }}</p>
+                    <p v-if="isWeb && editSaveDraftBeforeRun" class="text-xs text-muted-foreground">{{ t("settings.saveDraftBeforeRunWebLimit", { limit: MAX_PERSISTED_TAB_SQL_CHARS }) }}</p>
                   </div>
                   <Switch id="editor-save-draft-before-run" v-model="editSaveDraftBeforeRun" class="mt-0.5" />
                 </div>

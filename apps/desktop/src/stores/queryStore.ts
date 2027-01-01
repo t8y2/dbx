@@ -72,7 +72,7 @@ import {
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
-import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, canSerializeOpenTab, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
+import { ACTIVE_TAB_STORAGE_KEY, MAX_PERSISTED_TAB_SQL_CHARS, OPEN_TABS_STORAGE_KEY, canSerializeOpenTab, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { createSqlRecoveryWriter } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
@@ -8639,6 +8639,10 @@ export const useQueryStore = defineStore("query", () => {
         if (saveDraft) {
           // 持久化编辑器原文，执行参数已替换的 sql 可能只是一个选区。
           const original = draft.sql;
+          if (!isTauriRuntime() && original.length > MAX_PERSISTED_TAB_SQL_CHARS) {
+            useToast().toast(i18n.global.t("settings.saveDraftBeforeRunWebLimit", { limit: MAX_PERSISTED_TAB_SQL_CHARS }), 10000);
+            return false;
+          }
           const sameTarget = createExecutionTargetGuard(draft.id);
           try {
             await saveWorkspaceTabs(draft.id);

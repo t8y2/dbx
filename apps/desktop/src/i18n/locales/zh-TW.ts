@@ -9999,6 +9999,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatchDescription: "開啟後，多條 SQL 批次執行時遇到錯誤將繼續執行後續語句，而非中斷。",
     saveDraftBeforeRun: "執行查詢前儲存 SQL 草稿",
     saveDraftBeforeRunDescription: "執行前將編輯器的完整原文儲存至工作區，不改寫外部檔案或 SQL 庫。儲存失敗時不執行。",
+    saveDraftBeforeRunWebLimit: "Web 版無法完整儲存超過 {limit} 個 UTF-16 程式碼單元的草稿。啟用此選項時，過長的草稿不會執行。請先另存全文，再縮短指令碼或關閉此選項。",
     saveDraftBeforeRunFailed: "無法完整儲存工作區草稿，查詢未執行。請檢查儲存空間或手動儲存。",
     confirmUnsavedSqlClose: "關閉未儲存 SQL 前彈出確認",
     confirmUnsavedSqlCloseDescription: "關閉後，有未儲存內容的 SQL 分頁會直接關閉或結束，不再彈出儲存確認。",

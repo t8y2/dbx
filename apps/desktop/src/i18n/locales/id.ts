@@ -10338,6 +10338,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatchDescription: "Jika diaktifkan, eksekusi multi-pernyataan tetap berlanjut setelah galat alih-alih berhenti pada kegagalan pertama.",
     saveDraftBeforeRun: "Simpan draf SQL sebelum menjalankan kueri",
     saveDraftBeforeRunDescription: "Simpan seluruh teks editor ke ruang kerja tanpa mengubah berkas eksternal atau pustaka SQL. Jika penyimpanan gagal, kueri tidak dijalankan.",
+    saveDraftBeforeRunWebLimit: "Versi Web tidak dapat menyimpan draf di atas {limit} unit kode UTF-16 secara utuh. Opsi ini memblokir eksekusi draf tersebut. Simpan salinan lengkap terlebih dahulu, lalu persingkat skrip atau nonaktifkan opsi ini.",
     saveDraftBeforeRunFailed: "Draf lengkap tidak dapat disimpan. Kueri tidak dijalankan. Periksa ruang penyimpanan atau simpan secara manual.",
     confirmUnsavedSqlClose: "Konfirmasi sebelum menutup SQL yang belum disimpan",
     confirmUnsavedSqlCloseDescription: "Jika dinonaktifkan, tab SQL dengan perubahan yang belum disimpan akan ditutup atau keluar tanpa dialog konfirmasi simpan.",

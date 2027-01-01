@@ -11085,6 +11085,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatchDescription: "활성화하면 다중 구문 실행이 첫 번째 실패에서 중지하는 대신 오류 후에도 계속됩니다.",
     saveDraftBeforeRun: "쿼리 실행 전 SQL 초안 저장",
     saveDraftBeforeRunDescription: "외부 파일과 SQL 라이브러리를 변경하지 않고 편집기의 전체 텍스트를 작업 공간에 저장합니다. 저장에 실패하면 실행을 중단합니다.",
+    saveDraftBeforeRunWebLimit: "웹 버전에서는 UTF-16 코드 단위 {limit}개를 초과하는 초안을 완전히 저장할 수 없습니다. 이 옵션을 켜면 긴 초안의 실행이 차단됩니다. 먼저 전체 사본을 저장한 후 스크립트를 줄이거나 이 옵션을 끄세요.",
     saveDraftBeforeRunFailed: "초안 전체를 저장할 수 없어 쿼리를 실행하지 않았습니다. 저장 공간을 확인하거나 직접 저장하세요.",
     confirmUnsavedSqlClose: "저장되지 않은 SQL 닫기 전 확인",
     confirmUnsavedSqlCloseDescription: "비활성화하면 저장되지 않은 편집이 있는 SQL 탭이 저장 확인 대화상자 없이 닫히거나 종료됩니다.",

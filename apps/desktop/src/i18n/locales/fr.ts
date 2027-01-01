@@ -11393,6 +11393,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatchDescription: "Si activé, l’exécution de plusieurs instructions se poursuit après une erreur au lieu de s’arrêter au premier échec.",
     saveDraftBeforeRun: "Enregistrer le brouillon SQL avant exécution",
     saveDraftBeforeRunDescription: "Enregistre tout le texte de l’éditeur dans l’espace de travail sans modifier les fichiers externes ni la bibliothèque SQL. Un échec bloque l’exécution.",
+    saveDraftBeforeRunWebLimit: "La version Web ne peut pas enregistrer en entier les brouillons de plus de {limit} unités de code UTF-16. Cette option bloque leur exécution. Enregistrez une copie complète avant de raccourcir le script ou de désactiver cette option.",
     saveDraftBeforeRunFailed: "Le brouillon complet n’a pas pu être enregistré. La requête n’a pas été exécutée. Vérifiez l’espace disponible ou enregistrez manuellement.",
     confirmUnsavedSqlClose: "Confirmer avant de fermer du SQL non enregistré",
     confirmUnsavedSqlCloseDescription: "Si désactivé, les onglets SQL contenant des modifications non enregistrées se ferment ou quittent sans boîte de dialogue de confirmation d’enregistrement.",

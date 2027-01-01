@@ -11249,6 +11249,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatchDescription: "有効にすると、複数SQL文の実行時にエラーが発生しても、最初の失敗で停止せずに後続の文を実行し続けます。",
     saveDraftBeforeRun: "クエリ実行前に SQL の下書きを保存",
     saveDraftBeforeRunDescription: "エディターの全文をワークスペースに保存します。外部ファイルや SQL ライブラリは変更しません。保存に失敗した場合は実行を中止します。",
+    saveDraftBeforeRunWebLimit: "Web 版では {limit} UTF-16 コード単位を超える下書きは全文を保存できません。この設定が有効な場合、長すぎる下書きは実行されません。まず全文を別に保存し、スクリプトを短くするか、この設定をオフにしてください。",
     saveDraftBeforeRunFailed: "下書きの全文を保存できなかったため、クエリを実行しませんでした。空き容量を確認するか、手動で保存してください。",
     confirmUnsavedSqlClose: "未保存のSQLを閉じる前に確認",
     confirmUnsavedSqlCloseDescription: "無効時、未保存の編集があるSQLタブは保存確認ダイアログなしで閉じるか終了します。",

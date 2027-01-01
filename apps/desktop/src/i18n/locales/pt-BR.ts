@@ -11269,6 +11269,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatchDescription: "Quando ativado, a execução de múltiplas instruções continua após um erro em vez de parar na primeira falha.",
     saveDraftBeforeRun: "Salvar rascunho SQL antes de executar",
     saveDraftBeforeRunDescription: "Salva todo o texto do editor na área de trabalho sem alterar arquivos externos ou a biblioteca SQL. Se falhar, a execução será cancelada.",
+    saveDraftBeforeRunWebLimit: "A versão Web não salva na íntegra rascunhos com mais de {limit} unidades de código UTF-16. Esta opção bloqueia a execução desses rascunhos. Salve uma cópia completa antes de encurtar o script ou desativar esta opção.",
     saveDraftBeforeRunFailed: "Não foi possível salvar o rascunho completo. A consulta não foi executada. Verifique o espaço livre ou salve manualmente.",
     confirmUnsavedSqlClose: "Confirmar antes de fechar SQL não salvo",
     confirmUnsavedSqlCloseDescription: "Quando desativado, abas SQL com edições não salvas são fechadas ou o app é encerrado sem a caixa de diálogo de confirmação de salvamento.",

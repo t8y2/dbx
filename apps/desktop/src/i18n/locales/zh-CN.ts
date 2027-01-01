@@ -12443,6 +12443,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatchDescription: "开启后，多条 SQL 批量执行时遇到错误将继续执行后续语句，而非中断。",
     saveDraftBeforeRun: "执行查询前保存 SQL 草稿",
     saveDraftBeforeRunDescription: "执行前将完整的编辑器原文保存到工作区，不改写外部文件或 SQL 库。保存失败时不执行。",
+    saveDraftBeforeRunWebLimit: "Web 版无法完整保存超过 {limit} 个 UTF-16 代码单元的草稿。开启此选项时，超长草稿不会执行。请先另存全文，再缩短脚本或关闭此选项。",
     saveDraftBeforeRunFailed: "未能完整保存工作区草稿，查询未执行。请检查存储空间或手动保存。",
     confirmUnsavedSqlClose: "关闭未保存 SQL 前弹出确认",
     confirmUnsavedSqlCloseDescription: "关闭后，有未保存内容的 SQL 标签页会直接关闭或退出，不再弹出保存确认。",

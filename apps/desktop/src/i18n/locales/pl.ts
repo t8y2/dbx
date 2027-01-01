@@ -10736,6 +10736,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatchDescription: "Gdy włączone, wykonywanie wielu instrukcji jest kontynuowane po wystąpieniu błędu, zamiast przerywać przy pierwszej awarii.",
     saveDraftBeforeRun: "Zapisz szkic SQL przed wykonaniem zapytania",
     saveDraftBeforeRunDescription: "Zapisuje pełny tekst edytora w obszarze roboczym bez zmian w plikach zewnętrznych ani bibliotece SQL. Błąd zapisu zatrzymuje wykonanie.",
+    saveDraftBeforeRunWebLimit: "Wersja internetowa nie zapisze w całości szkiców dłuższych niż {limit} jednostek kodowych UTF-16. Ta opcja blokuje ich wykonanie. Zapisz pełną kopię, a potem skróć skrypt lub wyłącz tę opcję.",
     saveDraftBeforeRunFailed: "Nie udało się zapisać całego szkicu. Nie wykonano zapytania. Sprawdź wolne miejsce lub zapisz ręcznie.",
     confirmUnsavedSqlClose: "Potwierdzaj przed zamknięciem niezapisanego SQL",
     confirmUnsavedSqlCloseDescription: "Gdy wyłączone, karty SQL z niezapisanymi zmianami zamykają się bez okna dialogowego z pytaniem o zapis.",

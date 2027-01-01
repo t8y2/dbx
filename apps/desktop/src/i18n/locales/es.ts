@@ -11175,6 +11175,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatchDescription: "Cuando está habilitado, la ejecución de múltiples sentencias continúa después de un error en lugar de detenerse en el primer fallo.",
     saveDraftBeforeRun: "Guardar el borrador SQL antes de ejecutar",
     saveDraftBeforeRunDescription: "Guarda todo el texto del editor en el espacio de trabajo sin modificar los archivos externos ni la biblioteca SQL. Si falla, se cancela la ejecución.",
+    saveDraftBeforeRunWebLimit: "La versión web no puede guardar completos los borradores de más de {limit} unidades de código UTF-16. Esta opción bloquea su ejecución. Guarda una copia completa y después acorta el script o desactiva esta opción.",
     saveDraftBeforeRunFailed: "No se pudo guardar el borrador completo. La consulta no se ejecutó. Comprueba el espacio disponible o guarda manualmente.",
     confirmUnsavedSqlClose: "Confirmar antes de cerrar SQL sin guardar",
     confirmUnsavedSqlCloseDescription: "Cuando se desactiva, las pestañas SQL con ediciones sin guardar se cierran o salen sin el diálogo de confirmación de guardado.",

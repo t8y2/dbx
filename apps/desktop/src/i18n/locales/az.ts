@@ -9519,6 +9519,7 @@ export default withEnglishFallback({
     continueOnErrorOnBatchDescription: "Aktiv olduqda çoxəmrli icra ilk xətada dayanmaq əvəzinə xətadan sonra davam edir.",
     saveDraftBeforeRun: "Sorğunu icra etməzdən əvvəl SQL qaralamasını saxla",
     saveDraftBeforeRunDescription: "Redaktorun bütün mətnini xarici faylları və SQL kitabxanasını dəyişmədən iş sahəsində saxlayır. Saxlama alınmasa, sorğu icra edilmir.",
+    saveDraftBeforeRunWebLimit: "Veb versiyası {limit} UTF-16 kod vahidindən uzun qaralamaları tam saxlaya bilmir. Bu seçim onların icrasını bloklayır. Əvvəlcə tam surəti saxlayın, sonra skripti qısaldın və ya bu seçimi söndürün.",
     saveDraftBeforeRunFailed: "Qaralamanı tam saxlamaq olmadı. Sorğu icra edilmədi. Boş yeri yoxlayın və ya əl ilə saxlayın.",
     confirmUnsavedSqlClose: "Yadda saxlanılmamış SQL-i bağlamazdan əvvəl təsdiq et",
     confirmUnsavedSqlCloseDescription: "Deaktiv olduqda yadda saxlanılmamış dəyişiklikləri olan SQL vərəqləri yadda saxlama təsdiqi dialoqu olmadan bağlanır və ya tətbiqdən çıxılır.",

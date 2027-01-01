@@ -1362,6 +1362,8 @@ pub enum QueryExecutionMode {
 
 #[derive(Clone, Debug, Default)]
 pub struct QueryExecutionOptions {
+    /// Read MySQL text exactly as the server holds it, for a copy instead of a display.
+    pub exact_text: bool,
     pub defer_lobs: bool,
     pub max_rows: Option<usize>,
     pub fetch_size: Option<usize>,
@@ -2493,7 +2495,7 @@ async fn do_execute_typed(
                     &options.result_key_columns,
                     mysql_dialect,
                     options.execution_id.as_deref(),
-                    p.data_charset(),
+                    db::mysql::MySqlTextReading { charset: p.data_charset(), exact: options.exact_text },
                 ),
             )
             .await
@@ -8437,6 +8439,8 @@ pub async fn execute_in_manual_transaction(
 
 #[derive(Clone, Debug, Default)]
 pub struct ManualTransactionExecutionOptions {
+    /// See `QueryExecutionOptions::exact_text`.
+    pub exact_text: bool,
     pub defer_lobs: bool,
     pub bound_statements: Option<Vec<dbx_types::types::BlobBoundStatement>>,
     pub max_rows: Option<usize>,
@@ -8497,6 +8501,7 @@ pub(crate) async fn execute_in_manual_transaction_with_cancel(
         let session = sessions.get(txn_session_id).ok_or(MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR)?;
         (session.pool_key.clone(), session.connection_id.clone(), session.mysql_data_charset)
     };
+    let mysql_text = db::mysql::MySqlTextReading { charset: mysql_data_charset, exact: options.exact_text };
 
     let db_type = connection_database_type(state, &connection_id).await;
     // Keep the registration alive across PREPARE, EXECUTE and the rest of
@@ -8687,7 +8692,7 @@ pub(crate) async fn execute_in_manual_transaction_with_cancel(
                     let kill = mysql_kill_timeout
                         .map(|timeout| db::mysql::kill_query_with_opts(conn.opts().clone(), conn.id(), timeout));
                     let dispatched = await_mysql_manual_statement(
-                        execute_manual_txn_mysql_statement(conn, statement, row_limit, mysql_data_charset),
+                        execute_manual_txn_mysql_statement(conn, statement, row_limit, mysql_text),
                         token,
                         kill,
                     )
@@ -8720,7 +8725,7 @@ pub(crate) async fn execute_in_manual_transaction_with_cancel(
                     }
                     result
                 } else {
-                    execute_manual_txn_mysql_statement(conn, statement, row_limit, mysql_data_charset).await
+                    execute_manual_txn_mysql_statement(conn, statement, row_limit, mysql_text).await
                 }
             }
             TxnConnection::Agent { client, .. } => {
@@ -9027,7 +9032,7 @@ where
                                         db::mysql::mysql_value_to_json_with_data_charset(
                                             &row,
                                             index,
-                                            mysql_data_charset,
+                                            db::mysql::MySqlTextReading::exact(mysql_data_charset),
                                         )
                                     })
                                     .collect(),
@@ -9506,9 +9511,9 @@ async fn execute_manual_txn_mysql_statement(
     conn: &mut mysql_async::Conn,
     sql: &str,
     row_limit: usize,
-    data_charset: Option<db::mysql::MySqlDataCharset>,
+    text: db::mysql::MySqlTextReading,
 ) -> Result<db::QueryResult, String> {
-    if data_charset.is_some() {
+    if text.charset.is_some() {
         return db::mysql::execute_query_on_conn_with_limits_with_data_charset(
             conn,
             sql,
@@ -9518,7 +9523,7 @@ async fn execute_manual_txn_mysql_statement(
             &[],
             db::mysql::MySqlQueryDialect::default(),
             None,
-            data_charset,
+            text,
         )
         .await
         .map(|result| result.result);
@@ -9569,9 +9574,7 @@ async fn execute_manual_txn_mysql_statement(
             }
             let row = row.map_err(|e| format!("Query failed: {e}"))?;
             data.push(
-                (0..row.len())
-                    .map(|i| db::mysql::mysql_value_to_json_with_data_charset(&row, i, data_charset))
-                    .collect(),
+                (0..row.len()).map(|i| db::mysql::mysql_value_to_json_with_data_charset(&row, i, text)).collect(),
             );
         }
         Ok(db::QueryResult {
@@ -9945,8 +9948,9 @@ mod tests {
         let url = format!("mysql://test:secret@127.0.0.1:{port}/dbx_test?max_allowed_packet=65536&wait_timeout=60");
         let opts = mysql_async::Opts::from_url(&url).expect("mock MySQL URL");
         let mut conn = mysql_async::Conn::new(opts).await.expect("connect to mock MySQL server");
-        let result =
-            execute_manual_txn_mysql_statement(&mut conn, "UPDATE t SET v = 1", 10, None).await.expect("DML statement");
+        let result = execute_manual_txn_mysql_statement(&mut conn, "UPDATE t SET v = 1", 10, None.into())
+            .await
+            .expect("DML statement");
         assert_eq!(result.affected_rows, 1);
         assert!(
             result.execution_time_ms >= 50,

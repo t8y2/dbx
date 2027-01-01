@@ -13071,6 +13071,8 @@ struct TableDdlOptions {
     include_partitions: bool,
     portable_oracle: bool,
     include_sqlserver_temporal: bool,
+    /// Repair MySQL comments that look wrongly encoded. Only for what is shown.
+    repair_comments: bool,
 }
 
 impl TableDdlOptions {
@@ -13079,30 +13081,35 @@ impl TableDdlOptions {
         include_partitions: false,
         portable_oracle: false,
         include_sqlserver_temporal: false,
+        repair_comments: true,
     };
     const RELATION_EXPORT: Self = Self {
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        repair_comments: false,
     };
     const TRANSFER: Self = Self {
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        repair_comments: false,
     };
     const EXPORT: Self = Self {
         include_postgres_access: false,
         include_partitions: true,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        repair_comments: false,
     };
     const DISPLAY: Self = Self {
         include_postgres_access: true,
         include_partitions: true,
         portable_oracle: false,
         include_sqlserver_temporal: true,
+        repair_comments: true,
     };
 }
 
@@ -13706,7 +13713,14 @@ async fn get_table_ddl_once(
     let pool = clone_metadata_pool(state, &pool_key).await.ok_or("Pool not found")?;
 
     match &pool {
-        PoolKind::Mysql(p, _) => mysql_ddl(p, mysql_table_metadata_catalog(database, schema), table).await,
+        PoolKind::Mysql(p, _) => {
+            let catalog = mysql_table_metadata_catalog(database, schema);
+            if options.repair_comments {
+                mysql_ddl(p, catalog, table).await
+            } else {
+                mysql_exact_ddl(p, catalog, table).await
+            }
+        }
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_opengauss_family_config) => {
             match opengauss_table_ddl(p, schema, table).await {
                 Ok(ddl) => Ok(ddl),
@@ -20076,6 +20090,14 @@ COMMENT ON COLUMN "app"."orders"."a.b" IS 'catalog';"#
         );
     }
 
+    async fn mysql_ddl_with_executor(
+        executor: &mut impl MysqlDdlQueryExecutor,
+        database: &str,
+        table: &str,
+    ) -> Result<String, String> {
+        mysql_exact_ddl_with_executor(executor, database, table).await.map(normalize_mysql_display_ddl)
+    }
+
     #[tokio::test]
     async fn mysql_ddl_uses_one_qualified_query_on_success() {
         let mut executor = FakeMysqlDdlExecutor {
@@ -20382,14 +20404,15 @@ impl MysqlDdlQueryExecutor for MysqlDdlConnection<'_> {
     }
 }
 
-async fn mysql_ddl_with_executor(
+/// The definition as the server returns it.
+async fn mysql_exact_ddl_with_executor(
     executor: &mut impl MysqlDdlQueryExecutor,
     database: &str,
     table: &str,
 ) -> Result<String, String> {
     let sql = format!("SHOW CREATE TABLE {}", mysql_qualified_name(database, table));
     let qualified_error = match executor.execute(&sql).await {
-        Ok(ddl) => return Ok(normalize_mysql_display_ddl(ddl)),
+        Ok(ddl) => return Ok(ensure_display_ddl_terminated(ddl)),
         Err(error) => error,
     };
     if qualified_error.is_materialized_view_ddl_refusal() {
@@ -20416,7 +20439,7 @@ async fn mysql_ddl_with_executor(
         executor.execute_isolated(database, &fallback_sql).await
     };
     match retry {
-        Ok(ddl) => Ok(normalize_mysql_display_ddl(ddl)),
+        Ok(ddl) => Ok(ensure_display_ddl_terminated(ddl)),
         Err(_) => Err(qualified_error.to_string()),
     }
 }
@@ -20435,19 +20458,23 @@ async fn mysql_materialized_view_ddl(
 ) -> Result<String, String> {
     let sql = format!("SHOW CREATE MATERIALIZED VIEW {qualified_name}");
     match executor.execute(&sql).await {
-        Ok(ddl) => Ok(normalize_mysql_display_ddl(ddl)),
+        Ok(ddl) => Ok(ensure_display_ddl_terminated(ddl)),
         Err(_) => Err(original_error.to_string()),
     }
 }
 
 pub async fn mysql_ddl(pool: &db::mysql::MySqlPool, database: &str, table: &str) -> Result<String, String> {
+    mysql_exact_ddl(pool, database, table).await.map(normalize_mysql_display_ddl)
+}
+
+async fn mysql_exact_ddl(pool: &db::mysql::MySqlPool, database: &str, table: &str) -> Result<String, String> {
     // Use the health-checked getter so a stale pooled connection (server closed
     // it after an idle timeout, NAT/firewall dropped the TCP state, etc.) is
     // detected and replaced before issuing the query. Without this, the first
     // DDL request after a period of inactivity could surface a low-level
     // connection error that a manual refresh would have masked.
     let mut conn = db::mysql::get_conn_with_health_check(pool).await?;
-    mysql_ddl_with_executor(&mut MysqlDdlConnection { conn: &mut conn }, database, table).await
+    mysql_exact_ddl_with_executor(&mut MysqlDdlConnection { conn: &mut conn }, database, table).await
 }
 
 async fn external_driver_mysql_ddl(

@@ -57,6 +57,13 @@ describe("MCP update compatibility", () => {
     expect(canInstallCliMcp(status({ windows_native_platform: platform, update_available: false }))).toBe(false);
   });
 
+  it("keeps an unknown desktop status disabled and preserves the npm fallback", () => {
+    expect(canInstallCliMcp(null)).toBe(false);
+    expect(canInstallCliMcp(status({ windows_native_platform: null }))).toBe(false);
+    expect(canInstallCliMcp(status({ npm_available: true, installation_source: "npm" }))).toBe(true);
+    expect(canInstallCliMcp(status({ npm_available: true, update_available: false }))).toBe(false);
+  });
+
   it("distinguishes offline or legacy versions from confirmed no-update states", () => {
     expect(mcpUpdateAvailability(status({ latest_version: null, update_available: false }))).toBeNull();
     expect(mcpUpdateAvailability(status({ current_version: null }))).toBeNull();

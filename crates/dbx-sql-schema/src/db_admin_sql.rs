@@ -4113,6 +4113,38 @@ mod tests {
     }
 
     #[test]
+    fn doris_rename_alters_only_the_selected_table() {
+        let rename = |object_type, old: &str, new: &str| {
+            build_rename_object_sql(RenameObjectSqlOptions {
+                database_type: Some(DatabaseType::Doris),
+                object_type,
+                schema: None,
+                old_name: old.to_string(),
+                new_name: new.to_string(),
+                identifier_quote: None,
+            })
+        };
+        assert_eq!(
+            rename(DatabaseObjectType::Table, "jc_jyxmbz", "s_lims_jc_jyxmbz").unwrap(),
+            "ALTER TABLE `jc_jyxmbz` RENAME `s_lims_jc_jyxmbz`;"
+        );
+        assert_eq!(
+            rename(DatabaseObjectType::Table, "order`items", "next`items").unwrap(),
+            "ALTER TABLE `order``items` RENAME `next``items`;"
+        );
+        for object_type in [
+            DatabaseObjectType::View,
+            DatabaseObjectType::MaterializedView,
+            DatabaseObjectType::Procedure,
+            DatabaseObjectType::Function,
+            DatabaseObjectType::Event,
+        ] {
+            assert!(rename(object_type, "old", "new").is_err());
+        }
+        assert!(!supports_database_rename(Some(DatabaseType::Doris)));
+    }
+
+    #[test]
     fn builds_saphana_table_rename_sql() {
         let options = RenameObjectSqlOptions {
             database_type: Some(DatabaseType::SapHana),

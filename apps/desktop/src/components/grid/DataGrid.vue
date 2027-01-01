@@ -939,6 +939,9 @@ const transposeRowIndex = ref<number | null>(null);
 const showTranspose = ref(false);
 // Capture the scope once: editing a cell must not collapse a multi-record view.
 const transposeSelectedRowIds = ref<Set<number> | null>(null);
+// Source IDs follow records through sorting and virtualization. Pins never
+// participate in selection, so actions still target only the current selection.
+const transposePinnedHighlights = ref(new Set<number>());
 const preserveTransposeOnNextResult = ref(false);
 let preservedTransposeScopeOnNextResult: { selection: PersistedDataGridSelection | null } | null = null;
 let preservedSelectionOnNextResult: {
@@ -14679,7 +14682,10 @@ watch(
   showTranspose,
   (open) => {
     if (open) captureTransposeSelection();
-    else transposeSelectedRowIds.value = null;
+    else {
+      transposeSelectedRowIds.value = null;
+      transposePinnedHighlights.value.clear();
+    }
   },
   { flush: "sync" },
 );
@@ -15126,9 +15132,46 @@ function transposeRecordUsesSelectionVisual(rowIndex: number): boolean {
   return hasRowSelection.value && transposeRecordIsSelected(rowIndex);
 }
 
-function transposeRecordUsesActiveHighlight(rowIndex: number): boolean {
-  return transposeRowIndex.value === rowIndex;
+function transposeHighlightKey(rowIndex: number): number | undefined {
+  const item = activeTransposeItems.value.get(rowIndex);
+  if (!item?.isNew) return item?.id;
+  // Pending IDs are buffer indexes and shift when an earlier row is removed.
+  // Use the same stable token as insert-above/below anchors.
+  const meta = item.newIndex === undefined ? undefined : editorNewRowMeta.value[item.newIndex];
+  return meta ? -meta.token : undefined;
 }
+
+function transposeHighlightPinned(rowIndex: number): boolean {
+  const key = transposeHighlightKey(rowIndex);
+  return key !== undefined && transposePinnedHighlights.value.has(key);
+}
+
+function toggleTransposeHighlight(rowIndex: number) {
+  const key = transposeHighlightKey(rowIndex);
+  if (key === undefined) return;
+  const pins = transposePinnedHighlights.value;
+  if (!pins.delete(key)) pins.add(key);
+}
+
+function transposeRecordUsesActiveHighlight(rowIndex: number): boolean {
+  return transposeRowIndex.value === rowIndex || transposeHighlightPinned(rowIndex);
+}
+
+watch(
+  [editorNewRowMeta, showQuickEntryDraftRow],
+  ([rows, showDraft]) => {
+    const pins = transposePinnedHighlights.value;
+    if (![...pins].some((key) => key < 0)) return;
+    // Filters can temporarily hide both source and pending rows.
+    const pending = new Set(rows.map((meta) => -meta.token));
+    if (showDraft) pending.add(quickEntryDraftRowId);
+    for (const key of pins) {
+      if (key < 0 && !pending.has(key)) pins.delete(key);
+    }
+  },
+  // Undo can release a token and another insertion can reuse it in the same tick.
+  { flush: "sync" },
+);
 
 function transposeRecordUsesFramedHeader(rowIndex: number): boolean {
   return hasRowSelection.value && transposeRecordIsSelected(rowIndex) && !hasCellSelection.value;
@@ -15262,6 +15305,7 @@ watch(
       return;
     }
     transposeSelectedRowIds.value = null;
+    transposePinnedHighlights.value.clear();
     resetDistinctValueCache();
     filterValueSuggestionLoader.reset({ clearCache: true });
     // A non-append result replaces the whole data set, so a running "load all" is over.
@@ -18750,7 +18794,21 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       @click="selectTransposeRecord(recordIndex, $event)"
                       @contextmenu="onTransposeRecordContext(recordIndex)"
                     >
-                      {{ rowNumberText(activeTransposeItems.get(recordIndex)!) }}
+                      <span class="block truncate pr-5">{{ rowNumberText(activeTransposeItems.get(recordIndex)!) }}</span>
+                      <button
+                        v-if="transposeScopeRecordIndexes.length > 1 && transposeHighlightKey(recordIndex) !== undefined"
+                        data-grid-transpose-pin-highlight
+                        type="button"
+                        class="absolute top-1/2 right-2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:text-primary"
+                        :title="transposeHighlightPinned(recordIndex) ? t('grid.unpinRecordHighlight') : t('grid.pinRecordHighlight')"
+                        :aria-label="transposeHighlightPinned(recordIndex) ? t('grid.unpinRecordHighlight') : t('grid.pinRecordHighlight')"
+                        :aria-pressed="transposeHighlightPinned(recordIndex)"
+                        @mousedown.stop
+                        @keydown.stop
+                        @click.stop="toggleTransposeHighlight(recordIndex)"
+                      >
+                        <Pin class="h-3 w-3" :class="{ 'fill-current': transposeHighlightPinned(recordIndex) }" />
+                      </button>
                       <div data-grid-transpose-record-resize-handle class="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/30" @mousedown.stop="onTransposeRecordResizeStart(recordIndex, $event)" @dblclick.stop="autoFitTransposeRecord(recordIndex)" />
                     </div>
                     <div class="shrink-0" :style="{ width: `${transposeAfterSpacerWidth}px` }" />
@@ -18801,13 +18859,25 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             <span data-grid-transpose-field-name class="min-w-0 flex-1 truncate font-medium leading-4">{{ item.column }}</span>
                           </span>
                           <template v-if="showTransposeFieldMetadata && showColumnTypesInHeader && item.type">
-                            <span data-grid-transpose-type-line class="h-3 min-w-0 truncate text-[10px] font-normal leading-3 select-none" :class="typeColorClass(item.type)" :title="item.type">
+                            <span data-grid-transpose-type-line class="h-3 min-w-0 max-w-full truncate text-[10px] font-normal leading-3 select-text" :class="typeColorClass(item.type)" :title="item.type">
                               {{ item.type }}
                             </span>
                           </template>
                           <template v-if="showTransposeFieldMetadata && showTransposeColumnComments && item.comment">
-                            <span data-grid-transpose-comment-line class="h-3 min-w-0 truncate text-[10px] font-normal leading-3 text-muted-foreground select-none" :title="item.comment">
-                              {{ item.comment }}
+                            <span class="flex h-3.5 w-full min-w-0 items-center gap-1">
+                              <span data-grid-transpose-comment-line class="min-w-0 truncate text-[10px] font-normal leading-3 text-muted-foreground select-text" :title="item.comment">{{ item.comment }}</span>
+                              <button
+                                type="button"
+                                data-grid-transpose-copy-comment
+                                class="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                                :title="columnHeaderLabels.copyColumnComment"
+                                :aria-label="columnHeaderLabels.copyColumnComment"
+                                @mousedown.stop
+                                @keydown.stop
+                                @click.stop="copyColumnHeaderComment(item.column, item.columnIndex)"
+                              >
+                                <Copy class="h-2.5 w-2.5" />
+                              </button>
                             </span>
                           </template>
                         </div>
@@ -18997,6 +19067,19 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       <div class="shrink-0" :style="{ width: `${transposeAfterSpacerWidth}px` }" />
                       <div v-if="transposeMetadataInInfoColumn" data-grid-transpose-column-info class="flex shrink-0 items-center overflow-hidden border-r border-border/70 px-3 text-muted-foreground" :style="{ width: `${transposeInfoWidth}px` }" :title="columnInfoText(item.columnIndex, false)">
                         <span class="min-w-0 truncate select-text">{{ columnInfoText(item.columnIndex, false) }}</span>
+                        <button
+                          v-if="item.comment"
+                          type="button"
+                          data-grid-transpose-copy-comment
+                          class="ml-1 flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-accent hover:text-foreground"
+                          :title="columnHeaderLabels.copyColumnComment"
+                          :aria-label="columnHeaderLabels.copyColumnComment"
+                          @mousedown.stop
+                          @keydown.stop
+                          @click.stop="copyColumnHeaderComment(item.column, item.columnIndex)"
+                        >
+                          <Copy class="h-2.5 w-2.5" />
+                        </button>
                       </div>
                     </div>
                   </template>

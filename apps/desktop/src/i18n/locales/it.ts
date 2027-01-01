@@ -3903,6 +3903,8 @@ export default withEnglishFallback({
     tableOwnerUnavailable: "Non disponibile",
     tableInfoNoResults: "Nessun risultato",
     goToColumn: "Vai alla colonna",
+    pinRecordHighlight: "Fissa l’evidenziazione del record",
+    unpinRecordHighlight: "Rimuovi l’evidenziazione fissa del record",
     pinGoToColumn: "Fissa pannello ricerca colonne",
     unpinGoToColumn: "Sblocca pannello ricerca colonne",
     columnWidth: "Larghezza colonna",

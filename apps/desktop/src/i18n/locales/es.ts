@@ -3976,6 +3976,8 @@ export default withEnglishFallback({
     tableOwnerUnavailable: "No disponible",
     tableInfoNoResults: "Sin resultados",
     goToColumn: "Ir a la columna",
+    pinRecordHighlight: "Fijar el resaltado del registro",
+    unpinRecordHighlight: "Dejar de fijar el resaltado del registro",
     pinGoToColumn: "Fijar el panel de búsqueda de columnas",
     unpinGoToColumn: "Desfijar el panel de búsqueda de columnas",
     columnWidth: "Ancho de columna",

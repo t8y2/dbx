@@ -4168,6 +4168,8 @@ export default withEnglishFallback({
     tableOwnerUnavailable: "Недоступно",
     tableInfoNoResults: "Нет результатов",
     goToColumn: "Перейти к столбцу",
+    pinRecordHighlight: "Закрепить подсветку записи",
+    unpinRecordHighlight: "Открепить подсветку записи",
     pinGoToColumn: "Закрепить панель поиска столбцов",
     unpinGoToColumn: "Открепить панель поиска столбцов",
     columnWidth: "Ширина столбца",

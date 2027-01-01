@@ -4596,6 +4596,8 @@ export default {
     tableOwnerUnavailable: "Unavailable",
     tableInfoNoResults: "No results",
     goToColumn: "Go to column",
+    pinRecordHighlight: "Pin record highlight",
+    unpinRecordHighlight: "Unpin record highlight",
     pinGoToColumn: "Pin column lookup panel",
     unpinGoToColumn: "Unpin column lookup panel",
     columnWidth: "Column Width",

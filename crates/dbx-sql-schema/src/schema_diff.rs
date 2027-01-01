@@ -8232,7 +8232,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                                     let full_obj_path =
                                         format!("{target_table}.{}", quote_id(&target_col.name, db_type));
                                     standalone_statements.push(format!(
-                                        "EXEC sp_rename '{}', '{}', 'COLUMN';",
+                                        "EXEC sp_rename N'{}', N'{}', 'COLUMN';",
                                         full_obj_path.replace('\'', "''"),
                                         column.name.replace('\'', "''")
                                     ));

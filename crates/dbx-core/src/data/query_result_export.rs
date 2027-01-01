@@ -37,7 +37,7 @@ use crate::query_result_sql::{
     QueryPagination, QueryPaginationExecutionPlan, QueryPaginationExecutionPlanOptions,
 };
 use crate::table_export::TableExportProgress;
-use crate::transfer::keyset_pagination_sql_with_identifier_quote;
+use crate::transfer::{export_keyset_columns_supported, keyset_pagination_sql_with_column_metadata};
 use crate::types::SpatialColumn;
 use crate::xlsx_export::{
     finish_streaming_xlsx_workbook, start_streaming_xlsx_workbook_with_options, StreamingXlsxWriter, XlsxWorksheetData,
@@ -1183,6 +1183,7 @@ struct SafeKeysetCandidate {
 
 struct KeysetPlan {
     columns: Vec<String>,
+    sqlserver_columns: Vec<crate::db::ColumnInfo>,
     primary_keys: Vec<String>,
     pk_indices: Vec<usize>,
     schema: String,
@@ -1191,7 +1192,7 @@ struct KeysetPlan {
 }
 
 fn build_keyset_export_sql(plan: &KeysetPlan, request: &QueryResultExportRequest, limit: usize) -> String {
-    keyset_pagination_sql_with_identifier_quote(
+    keyset_pagination_sql_with_column_metadata(
         &plan.columns,
         &plan.table,
         &plan.schema,
@@ -1200,6 +1201,7 @@ fn build_keyset_export_sql(plan: &KeysetPlan, request: &QueryResultExportRequest
         &plan.last_pk_values,
         limit,
         request.identifier_quote.as_deref(),
+        &plan.sqlserver_columns,
     )
 }
 
@@ -1275,7 +1277,10 @@ async fn build_keyset_plan(state: &AppState, request: &QueryResultExportRequest)
     let col_names: Vec<String> = columns.iter().map(|column| column.name.clone()).collect();
     let primary_keys: Vec<String> =
         columns.iter().filter(|column| column.is_primary_key).map(|column| column.name.clone()).collect();
-    if col_names.is_empty() || primary_keys.is_empty() {
+    if col_names.is_empty()
+        || primary_keys.is_empty()
+        || !export_keyset_columns_supported(request.database_type, &primary_keys, &columns)
+    {
         return None;
     }
     let pk_indices: Vec<usize> = primary_keys
@@ -1287,6 +1292,7 @@ async fn build_keyset_plan(state: &AppState, request: &QueryResultExportRequest)
     }
     Some(KeysetPlan {
         columns: col_names,
+        sqlserver_columns: if request.database_type == DatabaseType::SqlServer { columns } else { Vec::new() },
         primary_keys,
         pk_indices,
         schema,
@@ -4500,6 +4506,7 @@ mod tests {
         export_request.identifier_quote = Some("`".to_string());
         let plan = KeysetPlan {
             columns: vec!["id".to_string(), "name".to_string()],
+            sqlserver_columns: Vec::new(),
             primary_keys: vec!["id".to_string()],
             pk_indices: vec![0],
             schema: "app".to_string(),

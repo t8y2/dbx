@@ -154,7 +154,7 @@ fn postgres_family_columns_sql(schema: Option<&str>, table: Option<&str>, resolv
 
 fn sqlserver_columns_sql(schema: Option<&str>) -> String {
     let schema_filter = match schema.filter(|value| !value.trim().is_empty()) {
-        Some(schema) => format!("c.TABLE_SCHEMA = {}", sql_string_literal(schema)),
+        Some(schema) => format!("c.TABLE_SCHEMA = N{}", sql_string_literal(schema)),
         None => "c.TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA')".to_string(),
     };
     format!(
@@ -313,7 +313,7 @@ mod tests {
             table_name: None,
         })
         .unwrap();
-        assert!(with_schema.sql.contains("c.TABLE_SCHEMA = 'dbo'"));
+        assert!(with_schema.sql.contains("c.TABLE_SCHEMA = N'dbo'"));
     }
 
     #[test]

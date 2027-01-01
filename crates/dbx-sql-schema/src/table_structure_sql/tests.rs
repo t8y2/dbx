@@ -5440,7 +5440,7 @@ fn sqlserver_rename_and_nullability_change_restores_default_on_new_column_name()
 
     assert_eq!(result.warnings, Vec::<String>::new());
     assert_eq!(result.statements.len(), 2);
-    assert_eq!(result.statements[0], "EXEC sp_rename '[dbo].[settings].[enabled]', 'is_enabled', 'COLUMN';");
+    assert_eq!(result.statements[0], "EXEC sp_rename N'[dbo].[settings].[enabled]', N'is_enabled', 'COLUMN';");
     assert!(result.statements[1].contains("N'is_enabled', 'ColumnId'"));
     assert!(result.statements[1].contains("ALTER COLUMN [is_enabled] bit NOT NULL"));
     assert!(result.statements[1].contains("FOR [is_enabled]"));
@@ -16343,7 +16343,7 @@ fn sqlserver_unchanged_computed_column_and_rename_or_comment_do_not_drop() {
     ));
     assert!(res.warnings.is_empty(), "{:?}", res.warnings);
     assert_eq!(res.statements.len(), 2);
-    assert_eq!(res.statements[0], "EXEC sp_rename '[dbo].[COPTH].[TOTAL_AMOUNT]', 'LINE_TOTAL', 'COLUMN';");
+    assert_eq!(res.statements[0], "EXEC sp_rename N'[dbo].[COPTH].[TOTAL_AMOUNT]', N'LINE_TOTAL', 'COLUMN';");
     assert!(res.statements[1].contains("MS_Description") && res.statements[1].contains("Line subtotal"));
     assert!(!res.statements.iter().any(|s| s.contains("DROP COLUMN")));
 }

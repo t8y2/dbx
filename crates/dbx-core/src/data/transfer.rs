@@ -7601,7 +7601,7 @@ fn generate_create_table_ddl_with_source_profile(
 
     let mut ddl = match target_db {
         DatabaseType::SqlServer => {
-            format!("IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = '{table}')\n")
+            format!("IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = N'{table}')\n")
         }
         _ => String::new(),
     };
@@ -10358,6 +10358,31 @@ pub fn keyset_pagination_sql_with_identifier_quote(
     limit: usize,
     identifier_quote: Option<&str>,
 ) -> String {
+    keyset_pagination_sql_with_column_metadata(
+        columns,
+        table,
+        schema,
+        db_type,
+        primary_keys,
+        last_pk_values,
+        limit,
+        identifier_quote,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn keyset_pagination_sql_with_column_metadata(
+    columns: &[String],
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    primary_keys: &[String],
+    last_pk_values: &[serde_json::Value],
+    limit: usize,
+    identifier_quote: Option<&str>,
+    column_metadata: &[db::ColumnInfo],
+) -> String {
     let col_list = columns
         .iter()
         .map(|c| quote_identifier_with_identifier_quote(c, db_type, identifier_quote))
@@ -10372,6 +10397,7 @@ pub fn keyset_pagination_sql_with_identifier_quote(
         last_pk_values,
         limit,
         identifier_quote,
+        column_metadata,
     )
 }
 
@@ -10385,6 +10411,7 @@ fn keyset_page_sql_from_projection(
     last_pk_values: &[serde_json::Value],
     limit: usize,
     identifier_quote: Option<&str>,
+    column_metadata: &[db::ColumnInfo],
 ) -> String {
     let full_table = qualified_table_with_identifier_quote(table, schema, db_type, None, identifier_quote);
     let order = primary_keys
@@ -10393,7 +10420,7 @@ fn keyset_page_sql_from_projection(
         .collect::<Vec<_>>()
         .join(", ");
 
-    let where_clause = keyset_where_clause(primary_keys, last_pk_values, db_type, identifier_quote);
+    let where_clause = keyset_where_clause(primary_keys, last_pk_values, db_type, identifier_quote, column_metadata);
 
     match db_type {
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => {
@@ -10428,6 +10455,7 @@ fn keyset_where_clause(
     last_pk_values: &[serde_json::Value],
     db_type: &DatabaseType,
     identifier_quote: Option<&str>,
+    column_metadata: &[db::ColumnInfo],
 ) -> String {
     if primary_keys.is_empty() || last_pk_values.is_empty() {
         return String::new();
@@ -10437,7 +10465,17 @@ fn keyset_where_clause(
         .iter()
         .map(|pk| quote_identifier_with_identifier_quote(pk, db_type, identifier_quote))
         .collect::<Vec<_>>();
-    let literals = last_pk_values.iter().map(|v| value_to_sql_literal(v, db_type)).collect::<Vec<_>>();
+    let literals = primary_keys
+        .iter()
+        .zip(last_pk_values)
+        .map(|(key, value)| {
+            if *db_type == DatabaseType::SqlServer {
+                let column = column_metadata.iter().find(|column| column.name == *key);
+                return sqlserver_keyset_value_to_sql_literal(value, column);
+            }
+            value_to_sql_literal(value, db_type)
+        })
+        .collect::<Vec<_>>();
     let comparison_count = quoted_keys.len().min(literals.len());
     if comparison_count == 0 {
         return String::new();
@@ -10475,6 +10513,8 @@ fn value_to_sql_literal(value: &serde_json::Value, db_type: &DatabaseType) -> St
             }
         }
         serde_json::Value::Number(n) => n.to_string(),
+        // Without `N` SQL Server would compare a key in the database's code page and page past or before it.
+        serde_json::Value::String(s) if *db_type == DatabaseType::SqlServer => format!("N{}", quote_string_literal(s)),
         serde_json::Value::String(s) => quote_string_literal(s),
         // A SQLite export tags BLOB keys; their bytes, not their text, bound the next page.
         _ => crate::data_grid_sql::format_sqlite_export_literal(value, Some(*db_type), None)
@@ -10587,9 +10627,66 @@ fn sqlite_keyset_column_type_supported(data_type: &str) -> bool {
     SUPPORTED.iter().any(|prefix| base.starts_with(prefix))
 }
 
+fn sqlserver_keyset_base_type(data_type: &str) -> String {
+    let base = data_type.split('(').next().unwrap_or_default().trim().to_ascii_lowercase();
+    match base.as_str() {
+        "integer" => "int".into(),
+        "character" => "char".into(),
+        "character varying" => "varchar".into(),
+        "national char" | "national character" => "nchar".into(),
+        "national char varying" | "national character varying" => "nvarchar".into(),
+        _ => base,
+    }
+}
+
+fn sqlserver_keyset_legacy_character_type(column: &db::ColumnInfo) -> Option<(&'static str, i32, &str)> {
+    let kind = match sqlserver_keyset_base_type(&column.data_type).as_str() {
+        "char" => "char",
+        "varchar" => "varchar",
+        _ => return None,
+    };
+    let length = column.character_maximum_length.filter(|length| (1..=8000).contains(length))?;
+    let collation = column.collation.as_deref().filter(|name| {
+        !name.is_empty() && name.bytes().all(|character| character.is_ascii_alphanumeric() || character == b'_')
+    })?;
+    Some((kind, length, collation))
+}
+
+fn sqlserver_keyset_value_to_sql_literal(value: &serde_json::Value, column: Option<&db::ColumnInfo>) -> String {
+    let Some(text) = value.as_str() else { return value_to_sql_literal(value, &DatabaseType::SqlServer) };
+    let literal = quote_string_literal(text);
+    let Some(column) = column else { return literal };
+    if let Some((kind, length, collation)) = sqlserver_keyset_legacy_character_type(column) {
+        // Converting the key column to NVARCHAR can change the sort order of a SQL collation.
+        // Cast the Unicode value so it uses the column's code page and comparison rules.
+        return format!("CONVERT({kind}({length}), N{literal} COLLATE {collation})");
+    }
+    match sqlserver_keyset_base_type(&column.data_type).as_str() {
+        "nchar" | "nvarchar" => format!("N{literal}"),
+        _ => literal,
+    }
+}
+
+fn sqlserver_keyset_column_supported(column: &db::ColumnInfo) -> bool {
+    if matches!(sqlserver_keyset_base_type(&column.data_type).as_str(), "char" | "varchar") {
+        return sqlserver_keyset_legacy_character_type(column).is_some();
+    }
+    sqlserver_keyset_column_type_supported(&column.data_type)
+}
+
+pub(crate) fn export_keyset_columns_supported(
+    db_type: DatabaseType,
+    keys: &[String],
+    columns: &[db::ColumnInfo],
+) -> bool {
+    db_type != DatabaseType::SqlServer
+        || keys
+            .iter()
+            .all(|key| columns.iter().any(|column| column.name == *key && sqlserver_keyset_column_supported(column)))
+}
+
 fn sqlserver_keyset_column_type_supported(data_type: &str) -> bool {
-    let base = data_type.trim().to_ascii_lowercase();
-    let base = base.split('(').next().unwrap_or("").trim();
+    let base = sqlserver_keyset_base_type(data_type);
     const SUPPORTED: &[&str] = &[
         "int",
         "bigint",
@@ -10610,7 +10707,7 @@ fn sqlserver_keyset_column_type_supported(data_type: &str) -> bool {
         "money",
         "smallmoney",
     ];
-    SUPPORTED.iter().any(|prefix| base.starts_with(prefix))
+    SUPPORTED.contains(&base.as_str())
 }
 
 /// Resolves the source primary key columns to their positions in the selected
@@ -10630,7 +10727,13 @@ fn transfer_keyset_column_indexes(
         .iter()
         .map(|pk| {
             let index = columns.iter().position(|column| column.name == *pk)?;
-            keyset_column_type_supported(db_type, &columns[index].data_type).then_some(index)
+            let column = &columns[index];
+            let supported = if *db_type == DatabaseType::SqlServer {
+                sqlserver_keyset_column_supported(column)
+            } else {
+                keyset_column_type_supported(db_type, &column.data_type)
+            };
+            supported.then_some(index)
         })
         .collect()
 }
@@ -15625,6 +15728,7 @@ where
                     &keyset_cursor,
                     batch_size,
                     source_quote,
+                    &columns,
                 )
             } else {
                 transfer_offset_page_sql_from_projection(
@@ -16307,13 +16411,13 @@ async fn get_sqlserver_backup_object_names(
     };
     let sql = format!(
         "SELECT name, CAST(0 AS int) AS kind FROM sys.objects \
-         WHERE parent_object_id = OBJECT_ID('{object}') AND type IN ('PK','UQ') \
+         WHERE parent_object_id = OBJECT_ID(N'{object}') AND type IN ('PK','UQ') \
          UNION ALL \
          SELECT name, CAST(1 AS int) AS kind FROM sys.objects \
-         WHERE parent_object_id = OBJECT_ID('{object}') AND type IN ('F','D','C') \
+         WHERE parent_object_id = OBJECT_ID(N'{object}') AND type IN ('F','D','C') \
          UNION ALL \
          SELECT i.name, CAST(2 AS int) AS kind FROM sys.indexes i \
-         WHERE i.object_id = OBJECT_ID('{object}') \
+         WHERE i.object_id = OBJECT_ID(N'{object}') \
            AND i.is_primary_key = 0 AND i.is_unique_constraint = 0 AND i.name IS NOT NULL",
     );
     let result = execute_read_on_pool(state, pool_key, &sql).await?;
@@ -17965,7 +18069,7 @@ where
                         row_limit_clause(Some(*source_db_type), batch_size, Some(offset))
                     )
                 } else if keyset_indexes.is_some() {
-                    keyset_pagination_sql_with_identifier_quote(
+                    keyset_pagination_sql_with_column_metadata(
                         &col_names,
                         table,
                         &request.source_schema,
@@ -17974,6 +18078,7 @@ where
                         &keyset_cursor,
                         batch_size,
                         source_quote,
+                        &writable_columns,
                     )
                 } else {
                     transfer_offset_page_sql(
@@ -18180,7 +18285,7 @@ where
             // Keep it in this task so failure drops the pending read before cleanup
             // and database task-local policies remain in scope.
             let inserted = if compressed_reader.is_some() && keyset_indexes.is_some() && row_count == batch_size {
-                let sql = keyset_pagination_sql_with_identifier_quote(
+                let sql = keyset_pagination_sql_with_column_metadata(
                     &col_names,
                     table,
                     &request.source_schema,
@@ -18189,6 +18294,7 @@ where
                     &keyset_cursor,
                     batch_size,
                     source_quote,
+                    &writable_columns,
                 );
                 let (sql, spatial_markers) =
                     mysql_spatial_transfer_select_sql(sql, &col_names, col_types, source_db_type, target_db_type);
@@ -23982,7 +24088,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         );
 
         assert!(ddl.starts_with(
-            "IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'items')\nCREATE TABLE [dbo].[items] (\n"
+            "IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = N'items')\nCREATE TABLE [dbo].[items] (\n"
         ));
         assert!(!ddl.contains("CREATE TABLE IF NOT EXISTS"));
     }
@@ -24165,6 +24271,36 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
 
     #[test]
+    fn sqlserver_keyset_preserves_each_character_key_type_and_collation() {
+        let keys = ["legacy".to_string(), "unicode".to_string()];
+        let mut columns = [test_column("legacy", "varchar(32)"), test_column("unicode", "nvarchar(40)")];
+        columns[0].collation = Some("SQL_Latin1_General_CP1_CI_AS".to_string());
+        columns[0].character_maximum_length = Some(32);
+        assert!(export_keyset_columns_supported(DatabaseType::SqlServer, &keys, &columns));
+        let sql = keyset_pagination_sql_with_column_metadata(
+            &keys,
+            "t",
+            "dbo",
+            &DatabaseType::SqlServer,
+            &keys,
+            &[json!("a-c"), json!("甲's")],
+            2,
+            None,
+            &columns,
+        );
+        let legacy = "CONVERT(varchar(32), N'a-c' COLLATE SQL_Latin1_General_CP1_CI_AS)";
+        assert!(
+            sql.contains(&format!("WHERE ([legacy] > {legacy} OR ([legacy] = {legacy} AND [unicode] > N'甲''s'))")),
+            "{sql}"
+        );
+        assert!(sql.ends_with("ORDER BY [legacy] ASC, [unicode] ASC"), "{sql}");
+
+        columns[0].collation = None;
+        assert!(!export_keyset_columns_supported(DatabaseType::SqlServer, &keys, &columns));
+        assert_eq!(transfer_keyset_column_indexes(&columns, &keys, &DatabaseType::SqlServer), None);
+    }
+
+    #[test]
     fn dameng_create_table_omits_if_not_exists_without_changing_other_prefixes() {
         let cols = vec![test_column("id", "int")];
 
@@ -24216,7 +24352,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         assert!(postgres.starts_with("CREATE TABLE IF NOT EXISTS \"public\".\"users\" ("), "ddl: {postgres}");
         assert!(
             sqlserver.starts_with(
-                "IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'users')\nCREATE TABLE [dbo].[users] ("
+                "IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = N'users')\nCREATE TABLE [dbo].[users] ("
             ),
             "ddl: {sqlserver}"
         );

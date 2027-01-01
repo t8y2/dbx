@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { oracleRoutineOperationVerified } from "@/lib/table/oracleRoutineWrite";
+import CompareSyncHistory from "./CompareSyncHistory.vue";
+import { finishSyncRun, useCompareSyncHistory, type CompareSyncRun } from "./compareSyncHistory";
 import { computed, reactive, ref, watch, onBeforeUnmount, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogHeader, DialogTitle, DialogFooter, DialogContent } from "@/components/ui/dialog";
@@ -122,6 +125,7 @@ const step = ref<"config" | "compare" | "result" | "deploy-review">("config");
 const showConfirmDialog = ref(false);
 
 // Source/Target selections
+const syncHistory = useCompareSyncHistory();
 const sourceConnectionId = ref("");
 const sourceDatabase = ref("");
 const sourceSchema = ref("");
@@ -1446,6 +1450,7 @@ async function handleExecuteScript() {
 }
 
 async function executeDeploySql() {
+  const endpoints = comparisonEndpoints.value;
   if (isOracleRoutineDeploy.value && routineDeployment.value) {
     const state = routineDeployment.value;
     if (!routineTargetIsCurrent.value) return;
@@ -1455,7 +1460,16 @@ async function executeDeploySql() {
         database: state.target.endpoint.database,
         sql,
         source: t("production.sourceSchemaDiff"),
-        execute,
+        execute: async () => {
+          const steps = (state.recoveryPlan ?? state.plan)!.steps;
+          const run = syncHistory.start("schema", endpoints, steps.length);
+          try {
+            await execute();
+          } finally {
+            run.processed = steps.filter((step) => step.operation && oracleRoutineOperationVerified(step.operation)).length;
+            finishSyncRun(run, run.processed === steps.length ? "done" : "unknown");
+          }
+        },
       }),
     );
     return;
@@ -1467,6 +1481,7 @@ async function executeDeploySql() {
     return !!connection && confirmed.connectionId === targetConnectionId.value && confirmed.database === targetDatabase.value && confirmed.schema === targetSchema.value && confirmed.mode === deploySqlMode.value && connectionConfigFingerprint(connection) === confirmed.connectionFingerprint;
   };
   confirmedDeploy = null;
+  let run: CompareSyncRun | undefined;
   executing.value = true;
   try {
     if (!targetIsCurrent()) throw new Error(t("processList.oracleConnectionChanged"));
@@ -1477,12 +1492,15 @@ async function executeDeploySql() {
       source: t("production.sourceSchemaDiff"),
       execute: async () => {
         if (!targetIsCurrent()) throw new Error(t("processList.oracleConnectionChanged"));
+        run = syncHistory.start(confirmed.mode === "rollback" ? "rollback" : "schema", endpoints);
         if (confirmed.continueOnError || confirmed.connection?.db_type === "clickhouse") {
           const results = await api.executeMulti(confirmed.connectionId, confirmed.database, confirmed.sql, confirmed.schema || undefined, undefined, {
             continueOnError: confirmed.continueOnError,
             maxRows: 1,
           });
           const log = buildContinueOnErrorDeployLog(results);
+          run.processed = results.length;
+          run.failures = log.metadata.failures.length;
           if (!confirmed.continueOnError && log.error) {
             const failed = log.metadata.failures.length;
             throw new Error(`${t("diff.syncSummary", { success: results.length - failed, failed })}\n${log.error}`);
@@ -1495,7 +1513,15 @@ async function executeDeploySql() {
     });
     if (failed === undefined) return;
     showDeployTxResult(failed);
+    const result = deployResult.value;
+    if (run && result) {
+      run.processed = result.executedCount;
+      run.total = result.statementCount;
+      run.failures = result.failedCount;
+      finishSyncRun(run, result.status === "rolled_back" ? "rolledBack" : result.success ? "done" : result.status === "completed_with_errors" ? "failed" : "unknown");
+    }
   } catch (e: any) {
+    if (run) finishSyncRun(run, run.failures ? "failed" : "unknown");
     deployResult.value = {
       success: false,
       message: e?.message || String(e),
@@ -1850,6 +1876,7 @@ const targetConnectionInfo = computed(() => {
         <DialogTitle class="flex items-center gap-2">
           <GitCompareArrows class="w-4 h-4" />
           {{ t("diff.title") }}
+          <CompareSyncHistory />
         </DialogTitle>
       </DialogHeader>
 

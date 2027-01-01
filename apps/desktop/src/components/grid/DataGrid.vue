@@ -6163,6 +6163,7 @@ const mongoCellDocument = shallowRef<{ rowId: number; columnIndex: number; raw: 
 
 function openMongoCellDocument(item: RowItem, columnIndex: number): boolean {
   if (!usesMongoDocumentGridValues.value) return false;
+  if (editingCell.value?.rowId === item.id && editingCell.value.col === columnIndex) return true;
   const raw = item.data[columnIndex];
   const json = mongoDocumentGridJson(raw);
   if (json === undefined) return false;

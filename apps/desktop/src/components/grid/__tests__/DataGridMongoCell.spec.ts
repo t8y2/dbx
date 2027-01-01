@@ -122,7 +122,11 @@ it("keeps editing explicit on an editable collection and preserves the original 
   const button = Array.from(dialog()!.querySelectorAll("button")).find((node) => node.textContent?.trim() === i18n.global.t("common.edit"));
   button!.click();
   await vi.waitFor(() => expect(cell().querySelector<HTMLTextAreaElement>("[data-expanded-cell-editor]")?.value).toBe(JSON.stringify(value)));
+  const editor = cell().querySelector<HTMLTextAreaElement>("[data-expanded-cell-editor]")!;
+  editor.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(dialog()).toBeNull();
+  expect(editor.value).toBe(JSON.stringify(value));
   expect(save).not.toHaveBeenCalled();
 });
 

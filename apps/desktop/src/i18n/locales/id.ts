@@ -646,6 +646,8 @@ export default withEnglishFallback({
     logoutConfirm: "Apakah Anda yakin ingin keluar?",
   },
   toolbar: {
+    smartTransaction: "Transaksi cerdas",
+    smartTransactionHint: "Hanya tab ini. Pembacaan biasa memakai komit otomatis. Penulisan dan pembacaan terkunci memulai transaksi manual hingga Anda melakukan komit atau rollback.",
     fileEncoding: "Pengodean berkas",
     encodingAuto: "Otomatis",
     commitOutcomeUnknown: "Hasil commit tidak diketahui dan sesi sudah tidak ada lagi. Verifikasi data sebelum menjalankan SQL ini lagi.",

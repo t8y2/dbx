@@ -945,6 +945,8 @@ export default withEnglishFallback({
     logoutConfirm: "Tem certeza de que deseja sair?",
   },
   toolbar: {
+    smartTransaction: "Transações inteligentes",
+    smartTransactionHint: "Somente nesta aba. Leituras comuns usam confirmação automática. Gravações e leituras com bloqueio iniciam uma transação manual mantida até confirmar ou reverter.",
     independentWindow: "Janela independente",
     fileEncoding: "Codificação do arquivo",
     encodingAuto: "Automática",

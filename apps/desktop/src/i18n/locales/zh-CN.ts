@@ -1088,6 +1088,8 @@ export default withEnglishFallback({
     logoutConfirm: "确定要退出登录吗？",
   },
   toolbar: {
+    smartTransaction: "智能事务",
+    smartTransactionHint: "智能事务仅在当前查询页生效。普通查询自动提交，修改和锁定读取使用手动事务。事务内的后续查询沿用该事务，请手动提交或回滚。",
     independentWindow: "独立窗口",
     fileEncoding: "文件编码",
     encodingAuto: "自动",

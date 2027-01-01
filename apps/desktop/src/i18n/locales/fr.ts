@@ -804,6 +804,8 @@ export default withEnglishFallback({
     captchaRefresh: "Cliquez sur l'image pour actualiser",
   },
   toolbar: {
+    smartTransaction: "Transactions intelligentes",
+    smartTransactionHint: "Onglet actuel uniquement. Lecture ordinaire en validation automatique. Écriture ou lecture avec verrou en transaction manuelle, conservée pour les lectures suivantes jusqu’à validation ou annulation.",
     fileEncoding: "Encodage du fichier",
     encodingAuto: "Auto",
     immediateSync: "Synchroniser maintenant",

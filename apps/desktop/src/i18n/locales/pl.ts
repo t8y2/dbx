@@ -708,6 +708,8 @@ export default withEnglishFallback({
     logoutConfirm: "Czy na pewno chcesz się wylogować?",
   },
   toolbar: {
+    smartTransaction: "Inteligentne transakcje",
+    smartTransactionHint: "Tylko na tej karcie. Zwykłe odczyty zatwierdzane są automatycznie. Zapis i odczyt z blokadą rozpoczynają ręczną transakcję trwającą do zatwierdzenia lub wycofania.",
     fileEncoding: "Kodowanie pliku",
     encodingAuto: "Automatycznie",
     immediateSync: "Synchronizuj teraz",

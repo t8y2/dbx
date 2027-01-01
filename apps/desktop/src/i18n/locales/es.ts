@@ -944,6 +944,8 @@ export default withEnglishFallback({
     logoutConfirm: "¿Seguro que deseas cerrar sesión?",
   },
   toolbar: {
+    smartTransaction: "Transacciones inteligentes",
+    smartTransactionHint: "Solo esta pestaña. Las lecturas ordinarias usan confirmación automática. Las escrituras y lecturas con bloqueo inician una transacción manual que se mantiene hasta confirmar o revertir.",
     independentWindow: "Ventana independiente",
     fileEncoding: "Codificación del archivo",
     encodingAuto: "Automática",

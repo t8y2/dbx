@@ -919,6 +919,8 @@ export default withEnglishFallback({
     logoutConfirm: "Вы действительно хотите выйти?",
   },
   toolbar: {
+    smartTransaction: "Умные транзакции",
+    smartTransactionHint: "Только на этой вкладке. Для обычного чтения используется автофиксация. Запись и чтение с блокировкой открывают ручную транзакцию до фиксации или отката.",
     fileEncoding: "Кодировка файла",
     encodingAuto: "Автоматически",
     immediateSync: "Синхронизировать сейчас",

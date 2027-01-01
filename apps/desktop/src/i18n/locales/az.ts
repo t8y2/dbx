@@ -498,6 +498,8 @@ export default withEnglishFallback({
     logoutConfirm: "Çıxış etmək istədiyinizdən əminsiniz?",
   },
   toolbar: {
+    smartTransaction: "Ağıllı tranzaksiyalar",
+    smartTransactionHint: "Yalnız bu sorğu vərəqində. Adi oxuma avtomatik təsdiqlənir. Yazma və kilidli oxuma əl ilə təsdiq və ya ləğv edilənədək açıq qalan tranzaksiya başladır.",
     fileEncoding: "Fayl kodlaşdırması",
     encodingAuto: "Avtomatik",
     commitOutcomeUnknown: "Təsdiqləmə nəticəsi məlum deyil və sessiya artıq mövcud deyil. SQL-i yenidən icra etməzdən əvvəl məlumatları yoxlayın.",

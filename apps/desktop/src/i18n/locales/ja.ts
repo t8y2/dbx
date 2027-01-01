@@ -1118,6 +1118,8 @@ export default withEnglishFallback({
     logoutConfirm: "ログアウトしてもよろしいですか？",
   },
   toolbar: {
+    smartTransaction: "スマートトランザクション",
+    smartTransactionHint: "現在のクエリタブのみ有効です。通常の読み取りは自動コミット、更新とロックを伴う読み取りは手動です。以後のクエリはコミットまたはロールバックするまで同じトランザクションを使います。",
     independentWindow: "独立ウィンドウ",
     fileEncoding: "ファイルの文字コード",
     encodingAuto: "自動",

@@ -1012,6 +1012,8 @@ export default withEnglishFallback({
     logoutConfirm: "คุณแน่ใจหรือไม่ว่าต้องการออกจากระบบ?",
   },
   toolbar: {
+    smartTransaction: "ธุรกรรมอัจฉริยะ",
+    smartTransactionHint: "เฉพาะแท็บนี้ การอ่านทั่วไปใช้การคอมมิตอัตโนมัติ การเขียนและการอ่านแบบล็อกเริ่มธุรกรรมที่ใช้ต่อเนื่องจนกว่าจะคอมมิตหรือย้อนกลับเอง",
     fileEncoding: "การเข้ารหัสไฟล์",
     encodingAuto: "อัตโนมัติ",
     immediateSync: "ซิงก์ตอนนี้",

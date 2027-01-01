@@ -938,6 +938,8 @@ export default withEnglishFallback({
     logoutConfirm: "Sei sicuro di voler uscire?",
   },
   toolbar: {
+    smartTransaction: "Transazioni intelligenti",
+    smartTransactionHint: "Solo nella scheda corrente. Letture normali con commit automatico. Scritture e letture con blocco avviano una transazione manuale mantenuta fino al commit o rollback.",
     independentWindow: "Finestra indipendente",
     fileEncoding: "Codifica del file",
     encodingAuto: "Automatica",

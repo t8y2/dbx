@@ -1154,6 +1154,8 @@ export default {
     logoutConfirm: "Are you sure you want to log out?",
   },
   toolbar: {
+    smartTransaction: "Smart transactions",
+    smartTransactionHint: "This query tab only. Ordinary reads use auto-commit. Writes and locking reads start a manual transaction. Subsequent reads stay in it until you commit or roll back.",
     independentWindow: "Separate Window",
     fileEncoding: "File encoding",
     encodingAuto: "Auto",

@@ -498,6 +498,8 @@ export default withEnglishFallback({
     logoutConfirm: "Çıkış yapmak istediğinizden emin misiniz?",
   },
   toolbar: {
+    smartTransaction: "Akıllı işlemler",
+    smartTransactionHint: "Yalnızca bu sorgu sekmesinde. Normal okumalar otomatik kaydedilir. Yazma ve kilitli okumalar elle kaydedilene veya geri alınana kadar açık kalan bir işlem başlatır.",
     fileEncoding: "Dosya kodlaması",
     encodingAuto: "Otomatik",
     commitOutcomeUnknown: "Onaylama sonucu bilinmiyor ve oturum artık mevcut değil. SQL'i yeniden çalıştırmadan önce verileri doğrulayın.",

@@ -86,7 +86,7 @@ import {
 } from "@/lib/editor/queryEditorTableDrop";
 import { AI_ASSISTANT_TABLE_DROP_ROOT_SELECTOR } from "@/lib/ai/aiTableReferenceDrop";
 import { beginTableReferenceDragFeedback, isOverSqlEditorTarget, type TableReferenceDragFeedback } from "@/lib/editor/tableReferenceDragFeedback";
-import { formatSidebarObjectStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
+import { formatSidebarTableStatistics } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { dataTabOpenModeFromTreeClick } from "@/lib/sidebar/dataTabOpenPolicy";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isDatabaseVGroupMember, isTableVGroupGroupableRowType, selectedTableVGroupMoveTargets, tableVGroupIdFromNodeId } from "@/lib/table/tableVGroup";
@@ -983,7 +983,7 @@ function refreshTrailingCommentMeasurement() {
 function formattedObjectStorage(): string {
   const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
   if ((mode !== "size" && mode !== "comment-and-size") || (activeNode.value.type !== "database" && activeNode.value.type !== "table" && activeNode.value.type !== "materialized_view")) return "";
-  return formatSidebarObjectStorage(connectionStore.sidebarTableSizeBytes(activeNode.value));
+  return formatSidebarTableStatistics(connectionStore.sidebarTableStorage(activeNode.value), (count) => t("grid.rows", { count }));
 }
 
 // 连接节点不参与 aligned 对齐：顶层连接各自独立，按同层最大 label 宽对齐只会让短连接名

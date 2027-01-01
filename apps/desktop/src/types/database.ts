@@ -2559,6 +2559,7 @@ export interface TreeNode {
   comment?: string | null;
   valid?: boolean | null;
   sizeBytes?: number | null;
+  estimatedRows?: number | null;
   xuguTablespace?: XuguTablespaceInfo;
   xuguDatafile?: XuguDatafileInfo;
   xuguDatafilePath?: string;

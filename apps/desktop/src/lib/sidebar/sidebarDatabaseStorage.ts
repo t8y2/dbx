@@ -55,21 +55,24 @@ export function sidebarTableStorageScopes(nodes: readonly TreeNode[]): SidebarTa
   return [...scopes.values()];
 }
 
-export function indexSidebarTableStorage(scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[]): Map<string, number | null> {
-  return new Map(statistics.filter((item) => !scope.schema || !item.schema || item.schema === scope.schema).map((item) => [item.name, item.total_bytes ?? null] as const));
+type TableStatistics = Pick<TreeNode, "sizeBytes" | "estimatedRows">;
+
+export function indexSidebarTableStorage(scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[]): Map<string, TableStatistics> {
+  return new Map(statistics.filter((item) => !scope.schema || !item.schema || item.schema === scope.schema).map((item) => [item.name, { sizeBytes: item.total_bytes ?? null, estimatedRows: item.estimated_rows ?? null }] as const));
 }
 
-export function applySidebarTableStorage(nodes: readonly TreeNode[] | undefined, scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[] | Map<string, number | null>): boolean {
+export function applySidebarTableStorage(nodes: readonly TreeNode[] | undefined, scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[] | Map<string, TableStatistics>): boolean {
   if (!nodes?.length) return false;
-  const sizeByName = statistics instanceof Map ? statistics : indexSidebarTableStorage(scope, statistics);
-  if (!sizeByName.size) return false;
+  const statsByName = statistics instanceof Map ? statistics : indexSidebarTableStorage(scope, statistics);
+  if (!statsByName.size) return false;
   let changed = false;
   const visit = (items: readonly TreeNode[]) => {
     for (const node of items) {
-      if ((node.type === "table" || node.type === "materialized_view") && !node.catalog && node.connectionId === scope.connectionId && node.database === scope.database && (node.schema || "") === scope.schema && sizeByName.has(node.label)) {
-        const sizeBytes = sizeByName.get(node.label) ?? null;
-        if (node.sizeBytes !== sizeBytes) {
-          node.sizeBytes = sizeBytes;
+      if ((node.type === "table" || node.type === "materialized_view") && !node.catalog && node.connectionId === scope.connectionId && node.database === scope.database && (node.schema || "") === scope.schema) {
+        const stats = statsByName.get(node.label);
+        if (stats && (node.sizeBytes !== stats.sizeBytes || node.estimatedRows !== stats.estimatedRows)) {
+          node.sizeBytes = stats.sizeBytes;
+          node.estimatedRows = stats.estimatedRows;
           changed = true;
         }
       }
@@ -94,4 +97,12 @@ export function formatSidebarObjectStorage(value: number | null | undefined): st
   const rounded = size.toFixed(fractionDigits);
   const displaySize = rounded.includes(".") ? rounded.replace(/0+$/, "").replace(/\.$/, "") : rounded;
   return `${displaySize} ${units[unitIndex]}`;
+}
+
+export function formatSidebarTableStatistics(stats: TableStatistics | undefined, formatRows: (count: number) => string): string {
+  const size = formatSidebarObjectStorage(stats?.sizeBytes);
+  const count = stats?.estimatedRows;
+  if (typeof count !== "number" || !Number.isFinite(count) || count < 0) return size;
+  const rows = `≈${formatRows(count)}`;
+  return size ? `${rows} · ${size}` : rows;
 }

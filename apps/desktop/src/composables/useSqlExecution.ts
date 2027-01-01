@@ -1459,7 +1459,7 @@ export function useSqlExecution(deps: {
     }
   }
 
-  async function onSqlParametersConfirm(sql: string) {
+  async function onSqlParametersConfirm(sql: string, hasRaw = false) {
     const openInNewResultTab = pendingSqlParameterOpenInNewResultTab.value;
     const editorViewportRequestId = pendingSqlParameterEditorViewportRequestId.value;
     const syntaxDialect = pendingSqlParameterSyntaxDialect.value;
@@ -1475,7 +1475,7 @@ export function useSqlExecution(deps: {
       showSqlParameterDialog.value = false;
       return;
     }
-    const parameterTemplate = sqlParameterSourceSql.value;
+    const parameterTemplate = hasRaw ? undefined : sqlParameterSourceSql.value;
     showSqlParameterDialog.value = false;
     sqlParameterSourceSql.value = "";
     sqlParameterNames.value = [];

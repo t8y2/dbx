@@ -98,7 +98,7 @@ test.each([
   assert.equal(executeCurrentSql.mock.calls[0]![1]!.manualSelection, true);
 });
 
-test("keeps the selected parameter template separate from SQL sent to the store", async () => {
+test.each([false, true])("keeps marker sources only for bound values in a selection (raw=%s)", async (raw) => {
   const config = connection();
   const prefix = "SELECT 1;\n";
   const selectedSql = "SELECT :amount";
@@ -117,11 +117,12 @@ test("keeps the selected parameter template separate from SQL sent to the store"
   await execution.tryExecute({ fullSql, selectedSql, cursorPos: prefix.length, selectionFrom: prefix.length, selectionTo: fullSql.length, manualSelection: true });
   assert.equal(execution.showSqlParameterDialog.value, true);
   assert.equal(run.mock.calls.length, 0);
-  await execution.onSqlParametersConfirm("SELECT 17");
+  const sql = raw ? "SELECT 17; SELECT 3 --" : "SELECT 17";
+  await execution.onSqlParametersConfirm(sql, raw);
   assert.equal(run.mock.calls.length, 1);
-  assert.equal(run.mock.calls[0]![0], "SELECT 17");
+  assert.equal(run.mock.calls[0]![0], sql);
   assert.equal(run.mock.calls[0]![1]!.sourceOffset, prefix.length);
-  assert.equal(run.mock.calls[0]![1]!.parameterTemplate, selectedSql);
+  assert.equal(run.mock.calls[0]![1]!.parameterTemplate, raw ? undefined : selectedSql);
 });
 
 test("a parameterized write waits for the existing danger confirmation and keeps its marker source", async () => {

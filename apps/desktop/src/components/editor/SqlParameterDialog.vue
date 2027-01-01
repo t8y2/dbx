@@ -31,7 +31,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  execute: [sql: string];
+  execute: [sql: string, hasRaw?: boolean];
 }>();
 
 const values = ref<Record<string, SqlParameterInput>>({});
@@ -164,7 +164,12 @@ function execute() {
   const usedValues = Object.fromEntries(activeParameters.value.flatMap(({ key }) => (values.value[key] ? [[key, values.value[key]]] : [])));
   histories.value = { ...histories.value, ...rememberSqlParameterValues(usedValues) };
   open.value = false;
-  emit("execute", resolvedSql.value);
+  // 原始 SQL 可改变语句边界，不能按替换前的条目顺序推断执行位置。
+  emit(
+    "execute",
+    resolvedSql.value,
+    Object.values(usedValues).some((input) => input.kind === "raw"),
+  );
 }
 
 async function copyResolvedSql() {

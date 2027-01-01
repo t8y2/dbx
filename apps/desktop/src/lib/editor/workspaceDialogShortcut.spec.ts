@@ -19,11 +19,11 @@ it("retains separate bindings and detects existing and new global conflicts", ()
   expect(findShortcutConflict("openDataTransfer", "", shortcuts)).toBeNull();
 });
 
-function dispatch(target: HTMLElement, key: string, overrides: KeyboardEventInit = {}) {
+function dispatch(target: HTMLElement, key: string, overrides: KeyboardEventInit = {}, hasConnections = true) {
   const shortcuts = normalizeShortcutSettings({ newConnection: "Shift+Alt+F7", openDataTransfer: "Shift+Alt+F8", openDataCompare: "Shift+Alt+F9" });
   const event = new KeyboardEvent("keydown", { key, shiftKey: true, altKey: true, ...overrides });
   let action: string | undefined;
-  target.addEventListener("keydown", (e) => (action = workspaceDialogShortcut(e, shortcuts)), { once: true });
+  target.addEventListener("keydown", (e) => (action = workspaceDialogShortcut(e, shortcuts, hasConnections)), { once: true });
   target.dispatchEvent(event);
   return action;
 }
@@ -41,4 +41,10 @@ it("resolves the configured entry only once outside modal and editing surfaces",
 it.each(["<textarea></textarea>", "<input>", "<select></select>", '<div contenteditable="true"></div>', '<button data-shortcut-input="newConnection"></button>', '<button role="combobox"></button>'])("leaves %s in control of input", (html) => {
   document.body.innerHTML = html;
   expect(dispatch(document.body.firstElementChild as HTMLElement, "F8")).toBeUndefined();
+});
+
+it("honors the toolbar prerequisite for transfer and compare on an empty workspace", () => {
+  expect(dispatch(document.body, "F7", {}, false)).toBe("newConnection");
+  expect(dispatch(document.body, "F8", {}, false)).toBeUndefined();
+  expect(dispatch(document.body, "F9", {}, false)).toBeUndefined();
 });

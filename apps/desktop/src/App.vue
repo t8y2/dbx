@@ -5690,7 +5690,7 @@ async function handleKeydown(e: KeyboardEvent) {
     }
     return;
   }
-  const dialogAction = workspaceDialogShortcut(e, shortcuts);
+  const dialogAction = workspaceDialogShortcut(e, shortcuts, connectionStore.connections.length > 0);
   if (dialogAction && appReady.value && workspaceRendered() && !showConnectionDialog.value && !dialogs.showTransferDialog.value && !dialogs.showDataCompareDialog.value) {
     e.preventDefault();
     e.stopPropagation();

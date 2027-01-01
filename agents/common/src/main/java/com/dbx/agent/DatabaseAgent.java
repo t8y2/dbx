@@ -124,6 +124,10 @@ public interface DatabaseAgent {
         throw new UnsupportedOperationException("Object source is not supported");
     }
 
+    default ObjectSource getObjectSource(String schema, String name, String objectType, String signature) {
+        return getObjectSource(schema, name, objectType);
+    }
+
     default ObjectSource getObjectSource(String schema, String name, String objectType, MetadataReadOptions options) {
         return getObjectSource(schema, name, objectType);
     }

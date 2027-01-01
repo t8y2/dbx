@@ -2870,6 +2870,27 @@ fn apply_sqlserver_write_types(
     }
 }
 
+// `b'00001010'` is the byte 0x0A to a text column of MySQL, so a bit string is written there as text.
+fn apply_mysql_bit_string_write_types(
+    write_names: &[String],
+    write_types: &mut [Option<String>],
+    target_columns: &[db::ColumnInfo],
+    source_db: &DatabaseType,
+) {
+    for (name, data_type) in write_names.iter().zip(write_types) {
+        let Some(source_type) = data_type.as_deref().filter(|data_type| is_mysql_bit_type(data_type)) else {
+            continue;
+        };
+        let target = transfer_target_column(target_columns, name)
+            .map(|column| column.data_type.clone())
+            .unwrap_or_else(|| map_column_type(source_type, source_db, &DatabaseType::Mysql));
+        let base = target.split(['(', ' ']).next().unwrap_or_default().to_ascii_lowercase();
+        if matches!(base.as_str(), "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext") {
+            *data_type = Some(target);
+        }
+    }
+}
+
 fn apply_postgres_json_and_array_write_types(
     write_names: &[String],
     write_types: &mut [Option<String>],
@@ -4869,9 +4890,12 @@ fn postgres_to_mysql_default(value: &str, target_type: &str, expression_defaults
     });
     let (base, precision) =
         target_type.strip_suffix(')').and_then(|kind| kind.split_once('(')).unwrap_or((target_type, "0"));
+    // A bit string constant is reported as `B'0101'::"bit"`.
+    let value = value.strip_prefix('B').filter(|rest| rest.starts_with('\'')).unwrap_or(value);
     let constant = CONSTANT.captures(value).map(|found| found[1].to_string());
     match base.trim().to_ascii_uppercase().as_str() {
         "BLOB" | "LONGBLOB" => None,
+        "BIT" => constant.map(|value| format!("b{value}")).filter(|value| is_mysql_bit_literal(value)),
         "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "JSON" => {
             constant.filter(|_| expression_defaults).as_deref().and_then(postgres_mysql_text_default)
         }
@@ -7037,6 +7061,7 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
             "numeric" | "decimal" if !t.contains('(') => return "DECIMAL(65,30)".into(),
             "timestamp" | "timestamptz" if digits > 0 => return format!("DATETIME({digits})"),
             "time" | "timetz" if digits > 0 => return format!("TIME({digits})"),
+            "bit" => return postgres_bit_string_type_for_mysql(&t),
             _ => {}
         }
     }
@@ -7296,6 +7321,18 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
             _ => "BIT".into(),
         },
         _ => target_text_type(target_db).into(),
+    }
+}
+
+/// MySQL's BIT holds up to 64 bits and pads a shorter value, so it only fits a fixed length.
+/// Any other bit string is kept as text.
+fn postgres_bit_string_type_for_mysql(source_type: &str) -> String {
+    let length = source_type.split(['(', ')']).nth(1).and_then(|length| length.trim().parse::<u32>().ok());
+    match length {
+        Some(length @ 1..=64) if !source_type.contains("varying") => format!("BIT({length})"),
+        // The longest VARCHAR that InnoDB can index whole in utf8mb4.
+        Some(length @ 1..=768) => format!("VARCHAR({length})"),
+        _ => "LONGTEXT".into(),
     }
 }
 
@@ -17469,6 +17506,9 @@ where
 
     if *target_db_type == DatabaseType::SqlServer {
         apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
+    }
+    if is_postgres_transfer_dialect(source_db_type) && *target_db_type == DatabaseType::Mysql {
+        apply_mysql_bit_string_write_types(&write_col_names, &mut col_types, &target_columns, source_db_type);
     }
 
     // The target computes its generated expressions. Filter the resolved target names so a computed source
@@ -32838,7 +32878,38 @@ SELECT 1 FROM dual"#
 
         // PostgreSQL-family targets pass the spelling through; other targets keep BIT.
         assert_eq!(map_column_type("bit(8)", &DatabaseType::Postgres, &DatabaseType::Postgres), "bit(8)");
-        assert_eq!(map_column_type("bit(8)", &DatabaseType::Postgres, &DatabaseType::Mysql), "BIT");
+        assert_eq!(map_column_type("bit(8)", &DatabaseType::Postgres, &DatabaseType::SqlServer), "BIT");
+    }
+
+    #[test]
+    fn postgres_bit_strings_keep_every_bit_in_mysql() {
+        let (postgres, mysql) = (DatabaseType::Postgres, DatabaseType::Mysql);
+        for (source, expected) in [
+            ("bit(1)", "BIT(1)"),
+            ("bit(64)", "BIT(64)"),
+            ("bit(65)", "VARCHAR(65)"),
+            ("bit varying(8)", "VARCHAR(8)"),
+            ("bit varying(769)", "LONGTEXT"),
+            ("bit varying", "LONGTEXT"),
+        ] {
+            assert_eq!(map_column_type(source, &postgres, &mysql), expected);
+        }
+
+        let names = ["a", "b", "c", "d"].map(String::from);
+        let sources = ["bit(8)", "bit varying(8)", "bit(8)", "text"].map(|kind| Some(kind.to_string()));
+        let written = |target: &[db::ColumnInfo]| {
+            let mut types = sources.to_vec();
+            apply_mysql_bit_string_write_types(&names, &mut types, target, &postgres);
+            types.iter().map(|kind| escape_value_typed(&json!("00001010"), &mysql, kind.as_deref())).collect::<Vec<_>>()
+        };
+        assert_eq!(written(&[]), ["b'00001010'", "'00001010'", "b'00001010'", "'00001010'"]);
+        let existing = [test_column("a", "varchar(8)"), test_column("b", "bit(8)"), test_column("C", "int")];
+        assert_eq!(written(&existing), ["'00001010'", "b'00001010'", "b'00001010'", "'00001010'"]);
+
+        let default = |target| postgres_to_mysql_default("B'0101'::\"bit\"", target, true);
+        assert_eq!(default("BIT(4)").as_deref(), Some("b'0101'"));
+        assert_eq!(default("VARCHAR(4)").as_deref(), Some("'0101'"));
+        assert_eq!(default("LONGTEXT").as_deref(), Some("('0101')"));
     }
 
     #[test]

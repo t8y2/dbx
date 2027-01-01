@@ -37,10 +37,13 @@ async fn live_postgres_values_arrive_unchanged_in_mysql() {
         run("source", "postgres", &format!("CREATE SCHEMA {name}")).await?;
         let table = "id serial PRIMARY KEY, bytes bytea, amount numeric DEFAULT 0.5, at timestamp DEFAULT now(), \
                      note varchar(20) DEFAULT 'new', extra jsonb DEFAULT '{}', active boolean DEFAULT true, \
-                     remark text DEFAULT 'it''s \\ new' NOT NULL";
+                     remark text DEFAULT 'it''s \\ new' NOT NULL, flags bit(12) DEFAULT B'000000000101', \
+                     trail bit varying(12) DEFAULT B'0011', path bit varying, wide bit(70)";
         run("source", "postgres", &format!("CREATE TABLE {name}.boats ({table})")).await?;
         let row = r"decode('00ff10', 'hex'), 1234.5678, '2024-02-29 12:34:56.123456', 'it''s \ 5%', '{}', false";
-        let insert = format!("INSERT INTO {name}.boats (bytes, amount, at, note, extra, active) VALUES ({row})");
+        let bits = "B'000011110000', B'00001010', B'0', B'01'::bit(70)";
+        let columns = "bytes, amount, at, note, extra, active, flags, trail, path, wide";
+        let insert = format!("INSERT INTO {name}.boats ({columns}) VALUES ({row}, {bits})");
         run("source", "postgres", &insert).await?;
         run("target", "", &format!("CREATE DATABASE {name}")).await?;
 
@@ -59,7 +62,8 @@ async fn live_postgres_values_arrive_unchanged_in_mysql() {
         }
 
         run("target", &name, "INSERT INTO boats (id) VALUES (2)").await?;
-        let columns = "HEX(bytes), CAST(amount + 0 AS CHAR), CAST(at AS CHAR), note, CAST(active AS CHAR), remark, CAST(extra AS CHAR)";
+        let columns = "HEX(bytes), CAST(amount + 0 AS CHAR), CAST(at AS CHAR), note, CAST(active AS CHAR), remark, CAST(extra AS CHAR), \
+                       BIN(flags), trail, path, wide";
         Ok::<_, String>(run("target", &name, &format!("SELECT {columns} FROM boats ORDER BY id")).await?.rows)
     }
     .await;
@@ -68,9 +72,23 @@ async fn live_postgres_values_arrive_unchanged_in_mysql() {
 
     let rows = outcome.unwrap();
     let texts: Vec<_> = rows[0].iter().map(|value| value.as_str().unwrap_or_default()).collect();
+    let wide = format!("01{}", "0".repeat(68));
     assert_eq!(texts[0], "00FF10");
     assert!(texts[1].starts_with("1234.5678"), "{texts:?}");
-    assert_eq!(&texts[2..], ["2024-02-29 12:34:56.123456", r"it's \ 5%", "0", r"it's \ new", "{}"]);
+    assert_eq!(
+        &texts[2..],
+        [
+            "2024-02-29 12:34:56.123456",
+            r"it's \ 5%",
+            "0",
+            r"it's \ new",
+            "{}",
+            "11110000",
+            "00001010",
+            "0",
+            wide.as_str()
+        ]
+    );
     let defaults: Vec<_> = rows[1].iter().map(|value| value.as_str().unwrap_or_default()).collect();
-    assert_eq!(&defaults[3..], ["new", "1", r"it's \ new", "{}"]);
+    assert_eq!(&defaults[3..], ["new", "1", r"it's \ new", "{}", "101", "0011", "", ""]);
 }

@@ -5034,6 +5034,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gzip_sql_file_preflight_rejects_a_corrupt_later_member() {
+        let path = temporary_gzip_sql_file(b"INSERT INTO t VALUES (1);\n").await;
+        let second = temporary_gzip_sql_file(b"INSERT INTO t VALUES (2);\n").await;
+        let mut bytes = tokio::fs::read(&path).await.unwrap();
+        bytes.extend(tokio::fs::read(&second).await.unwrap());
+
+        let token = CancellationToken::new();
+        tokio::fs::write(&path, &bytes).await.unwrap();
+        assert!(preflight_connection_directives(&[&path], SqlFileEncoding::Auto, None, true, false, &token)
+            .await
+            .is_ok());
+
+        // The footer begins with the CRC32 of the second member's contents.
+        let crc = bytes.len() - 8;
+        bytes[crc] ^= 1;
+        tokio::fs::write(&path, bytes).await.unwrap();
+        let result = preflight_connection_directives(&[&path], SqlFileEncoding::Auto, None, true, false, &token).await;
+
+        tokio::fs::remove_file(path).await.unwrap();
+        tokio::fs::remove_file(second).await.unwrap();
+        assert!(matches!(result, Err(error) if error.contains("Failed to read compressed SQL file")));
+    }
+
+    #[tokio::test]
     async fn mysql_target_decoder_preserves_utf16le_bom_files() {
         let mut bytes = vec![0xFF, 0xFE];
         for unit in "SELECT _binary 'abc', '中文';".encode_utf16() {

@@ -4,16 +4,21 @@ import { createApp, h, nextTick, ref } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import i18n from "@/i18n";
+import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { TabOutputView } from "@/types/database";
 import ContentArea from "../ContentArea.vue";
 
-async function mountResult(parallel: boolean, initial: TabOutputView = "result") {
+async function mountResult(parallel: boolean, initial: TabOutputView = "result", dbType: "oracle" | "redis" | "elasticsearch" = "oracle") {
+  const installedPlugins = vi.spyOn(api, "listPlugins").mockResolvedValue([]);
+  onTestFinished(() => {
+    installedPlugins.mockRestore();
+  });
   const pinia = createPinia();
   const store = useConnectionStore(pinia);
-  store.connections = [{ id: "demo", name: "Oracle", db_type: "oracle", database: "sales", host: "localhost", port: 1521, username: "", password: "" }];
+  store.connections = [{ id: "demo", name: dbType, db_type: dbType, database: "sales", host: "localhost", port: 1521, username: "", password: "" }];
   const query = useQueryStore(pinia);
   useSettingsStore(pinia).editorSettings.nonTabularOutput = "messages";
   const id = query.createTab("demo", "sales", "monthly report", "query", "APP");
@@ -91,4 +96,25 @@ it("uses the summary when the selected result has neither rows nor messages", as
   tab.isExecuting = false;
   await nextTick();
   expect(view.value).toBe("summary");
+});
+
+it("keeps a Redis console response visible even when it has no grid columns", async () => {
+  const { root, tab, result, view, select } = await mountResult(false, "result", "redis");
+  tab.uiState = { ...tab.uiState, redisResultViewMode: "console" };
+  tab.sql = "PING";
+  tab.result = { ...result, redis_console_output: "PONG", sourceStatement: tab.sql };
+  tab.isExecuting = false;
+  await vi.waitFor(() => expect(root.querySelector("[data-redis-query-console]")?.textContent).toContain("PONG"));
+  expect(view.value).toBe("result");
+  expect(select).not.toHaveBeenCalledWith(tab.id, "messages");
+});
+
+it("keeps an Elasticsearch REST response in its JSON panel", async () => {
+  const { root, tab, result, view, select } = await mountResult(false, "result", "elasticsearch");
+  tab.sql = "GET /_cluster/health";
+  tab.result = { ...result, columns: ["status", "response"], rows: [[200, '{"status":"green"}']], sourceStatement: tab.sql };
+  tab.isExecuting = false;
+  await vi.waitFor(() => expect(root.querySelector("[data-elasticsearch-json-response-root]")?.textContent).toContain("HTTP 200"));
+  expect(view.value).toBe("result");
+  expect(select).not.toHaveBeenCalledWith(tab.id, "messages");
 });

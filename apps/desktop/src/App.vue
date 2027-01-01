@@ -2990,17 +2990,10 @@ async function writeExternalSqlTab(tab: QueryTab, options: { closeAfterSave?: bo
     }
     const content = await formattedSqlForSave(tab);
     const result = tab.externalSqlFolderEntry
-      ? await api.writePluginLocalFolderEditorEntry(
-          tab.externalSqlFolderEntry.pluginId,
-          tab.externalSqlFolderEntry.folderHandleId,
-          tab.externalSqlFolderEntry.relativePath,
-          content,
-          tab.externalSqlEncoding ?? "auto",
-          {
-            expectedContentHash: options.expectedContentHash,
-            expectedMissing: options.expectedMissing,
-          },
-        )
+      ? await api.writePluginLocalFolderEditorEntry(tab.externalSqlFolderEntry.pluginId, tab.externalSqlFolderEntry.folderHandleId, tab.externalSqlFolderEntry.relativePath, content, tab.externalSqlEncoding ?? "auto", {
+          expectedContentHash: options.expectedContentHash,
+          expectedMissing: options.expectedMissing,
+        })
       : await api.writeExternalSqlFile(tab.externalSqlPath, content, {
           expectedContentHash: options.expectedContentHash,
           expectedMissing: options.expectedMissing,

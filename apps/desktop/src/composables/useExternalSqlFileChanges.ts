@@ -79,14 +79,7 @@ export function useExternalSqlFileChanges(options: UseExternalSqlFileChangesOpti
   let recheckActive = false;
   const isCurrentFile = (tab: QueryTab, path: string) => !disposed && tab.externalSqlPath === path && queryStore.tabs.some((candidate) => candidate.id === tab.id && candidate.externalSqlPath === path);
   const isCurrentFolderEntry = (tab: QueryTab, target: NonNullable<QueryTab["externalSqlFolderEntry"]>) =>
-    !disposed &&
-    queryStore.tabs.some(
-      (candidate) =>
-        candidate.id === tab.id &&
-        candidate.externalSqlFolderEntry?.pluginId === target.pluginId &&
-        candidate.externalSqlFolderEntry.folderHandleId === target.folderHandleId &&
-        candidate.externalSqlFolderEntry.relativePath === target.relativePath,
-    );
+    !disposed && queryStore.tabs.some((candidate) => candidate.id === tab.id && candidate.externalSqlFolderEntry?.pluginId === target.pluginId && candidate.externalSqlFolderEntry.folderHandleId === target.folderHandleId && candidate.externalSqlFolderEntry.relativePath === target.relativePath);
   const isCurrentChange = (tab: QueryTab, path: string) => (tab.externalSqlFolderEntry ? isCurrentFolderEntry(tab, tab.externalSqlFolderEntry) : isCurrentFile(tab, path));
 
   const promptOpen = computed(() => pendingPrompt.value !== null);

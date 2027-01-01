@@ -160,13 +160,7 @@ async function changeExternalSqlEncoding(encoding: NonNullable<QueryTab["externa
   const stillCurrent = () => request === encodingRequest && queryStore.tabs.includes(tab) && tab.externalSqlPath === path && tab.sql === sql && tab.externalSqlFileVersion === version;
   try {
     const snapshot = tab.externalSqlFolderEntry
-      ? await api.readPluginLocalFolderEditorEntry(
-          tab.externalSqlFolderEntry.pluginId,
-          tab.externalSqlFolderEntry.folderHandleId,
-          tab.externalSqlFolderEntry.relativePath,
-          externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb),
-          encoding,
-        )
+      ? await api.readPluginLocalFolderEditorEntry(tab.externalSqlFolderEntry.pluginId, tab.externalSqlFolderEntry.folderHandleId, tab.externalSqlFolderEntry.relativePath, externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb), encoding)
       : await api.readExternalSqlFileSnapshot(tab.externalSqlPath, externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb), encoding);
     if (!stillCurrent()) return;
     queryStore.applyExternalSqlFileSnapshot(tab.id, snapshot.content, snapshot.version);

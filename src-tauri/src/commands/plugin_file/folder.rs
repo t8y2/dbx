@@ -2047,7 +2047,7 @@ pub(super) fn folder_write_editor_entry(
     } else {
         encoding
     };
-    let bytes = encode_sql_file_text(content, &effective_encoding)?;
+    let bytes = encode_sql_file_text(content, effective_encoding)?;
     let written_hash = external_sql::content_hash(&bytes);
     write_atomic_in_dir(&directory, &bytes)?;
 

@@ -3762,7 +3762,18 @@ export const useQueryStore = defineStore("query", () => {
     });
   }
 
-  function openExternalSqlFile(connectionId: string, database: string, path: string, sql: string, version?: QueryTab["externalSqlFileVersion"], catalog?: string, schema?: string, reveal?: { line: number; column?: number }, encoding: QueryTab["externalSqlEncoding"] = "auto", folderEntry?: QueryTab["externalSqlFolderEntry"]) {
+  function openExternalSqlFile(
+    connectionId: string,
+    database: string,
+    path: string,
+    sql: string,
+    version?: QueryTab["externalSqlFileVersion"],
+    catalog?: string,
+    schema?: string,
+    reveal?: { line: number; column?: number },
+    encoding: QueryTab["externalSqlEncoding"] = "auto",
+    folderEntry?: QueryTab["externalSqlFolderEntry"],
+  ) {
     const normalizedPath = normalizeExternalSqlPath(path);
     const existing = tabs.value.find((tab) => tab.mode === "query" && tab.externalSqlPath && normalizeExternalSqlPath(tab.externalSqlPath) === normalizedPath);
     if (existing) {
@@ -4973,7 +4984,10 @@ export const useQueryStore = defineStore("query", () => {
     if (!entry) return;
     const previous = normalizeExternalSqlPath(previousPath);
     const next = normalizeExternalSqlPath(nextPath);
-    const relative = entry.relativePath.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const relative = entry.relativePath
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
     if (!previous || !next || !relative) return;
     const suffix = `/${relative}`;
     if (!previous.endsWith(suffix)) return;

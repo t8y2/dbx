@@ -3705,14 +3705,7 @@ export async function writePluginLocalFolderText(pluginId: string, folderHandleI
   return invoke("plugin_file_folder_write_text", { pluginId, folderHandleId, relativePath, content, create });
 }
 
-export async function writePluginLocalFolderEditorEntry(
-  pluginId: string,
-  folderHandleId: string,
-  relativePath: string,
-  content: string,
-  encoding = "auto",
-  options: { expectedContentHash?: string; expectedMissing?: boolean } = {},
-): Promise<ExternalSqlFileWriteResult> {
+export async function writePluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string, content: string, encoding = "auto", options: { expectedContentHash?: string; expectedMissing?: boolean } = {}): Promise<ExternalSqlFileWriteResult> {
   return invoke("plugin_file_folder_write_editor_entry", {
     pluginId,
     folderHandleId,

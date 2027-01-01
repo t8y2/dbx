@@ -748,3 +748,47 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
     expect(remounted.editor.canRevertSavedChange.value).toBe(false);
   });
 });
+
+describe("keyless single-row update counts", () => {
+  function editKeylessRow() {
+    const update = "UPDATE `logs` SET `note` = 'after' WHERE BINARY `note` = 'before';";
+    const guard = "SELECT COUNT(*) AS dbx_keyless_row_matches FROM `logs` WHERE BINARY `note` = 'before'";
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: [update],
+      rollbackStatements: [],
+      rollbackUnavailableReason: "missing_primary_key",
+      keylessGuards: [{ sql: guard, maxMatchedRows: 1, message: "ambiguous" }],
+    });
+    const grid = createTestEditor({ primaryKeys: [], tableName: "logs", columns: [{ name: "note", data_type: "TEXT", is_nullable: true, is_primary_key: false }], rows: [["before"], ["second"]] });
+    grid.editor.applyCellValue(0, 0, "after");
+    return grid;
+  }
+
+  it.each([0, 2])("warns on %i affected rows, records the actual count and never replays a completed UPDATE", async (count) => {
+    const { editor, emit, result, onSaveConflict } = editKeylessRow();
+    mocks.executeBatch.mockResolvedValueOnce({ affected_rows: count });
+    await editor.saveChanges();
+    expect(onSaveConflict).toHaveBeenCalledExactlyOnceWith(i18n.global.t("grid.keylessUpdateCount", { count }));
+    expect(mocks.addHistory).toHaveBeenCalledWith(expect.objectContaining({ success: true, affected_rows: count }));
+    expect(emit.mock.calls.filter(([event]) => event === "reload")).toHaveLength(1);
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(editor.saveError.value).toBe("");
+    if (count === 0) expect(result.value.rows[0]).toEqual(["before"]);
+    await editor.saveChanges();
+    expect(mocks.executeBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps edits made during the write and defers the reload", async () => {
+    const { editor, emit, onSaveConflict } = editKeylessRow();
+    mocks.executeBatch.mockImplementationOnce(async () => {
+      editor.applyCellValue(1, 0, "draft");
+      return { affected_rows: 2 };
+    });
+    await editor.saveChanges();
+    expect(onSaveConflict).toHaveBeenCalledOnce();
+    expect(editor.dirtyRows.value.get(1)?.get(0)).toBe("draft");
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(emit.mock.calls.some(([event]) => event === "reload")).toBe(false);
+    expect(mocks.executeBatch).toHaveBeenCalledOnce();
+  });
+});

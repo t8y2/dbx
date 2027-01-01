@@ -406,6 +406,12 @@ test("defaults statement run buttons to enabled and preserves saved booleans", (
   assert.equal(normalizeEditorSettings({ showStatementRunButtons: "nope" as any }).showStatementRunButtons, true);
 });
 
+test("preserves the existing end fold markers for unset or invalid settings", () => {
+  assert.equal(normalizeEditorSettings({}).showStatementEndFoldMarkers, true);
+  assert.equal(normalizeEditorSettings({ showStatementEndFoldMarkers: false }).showStatementEndFoldMarkers, false);
+  assert.equal(normalizeEditorSettings({ showStatementEndFoldMarkers: "false" as any }).showStatementEndFoldMarkers, true);
+});
+
 test("normalizes SQL snippet enabled state", () => {
   const settings = normalizeEditorSettings({
     snippets: [

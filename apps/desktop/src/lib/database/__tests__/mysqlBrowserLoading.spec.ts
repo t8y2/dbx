@@ -17,6 +17,12 @@ describe("native MySQL browser loading policy", () => {
 });
 
 describe("MySQL table partitions policy", () => {
+  it.each(["mariadb", " MariaDB "])("shows partitions but keeps %s off the lightweight table path", (driver_profile) => {
+    const maria = { db_type: "mysql" as const, driver_profile };
+    expect(supportsMysqlTablePartitions(maria)).toBe(true);
+    expect(usesLightweightMysqlBrowser(maria)).toBe(false);
+    expect(supportsMysqlTablePartitions({ db_type: "jdbc", driver_profile })).toBe(false);
+  });
   it.each([undefined, "", "   ", "mysql", " MYSQL ", "tdsql", "TDSQL", " tdsql "])("allows MySQL and TDSQL profile %s", (driver_profile) => {
     expect(supportsMysqlTablePartitions({ db_type: "mysql", driver_profile, database_info: { productVersion: "8.0.30-TXSQL", serverComment: "TDSQL" } })).toBe(true);
   });
@@ -27,6 +33,8 @@ describe("MySQL table partitions policy", () => {
     { driver_profile: undefined, database_info: { productVersion: "5.6-MyCat" } },
     { driver_profile: undefined, database_info: { serverComment: "MYCAT server" } },
     { driver_profile: undefined, database_info: { productVersion: "5.7-ShardingSphere-Proxy" } },
+    { driver_profile: "mariadb", database_info: { serverComment: "MYCAT server" } },
+    { driver_profile: "mariadb", database_info: { productVersion: "5.7-ShardingSphere-Proxy" } },
     { driver_profile: "tdsql", database_info: { productVersion: "5.6-MyCat" } },
     { driver_profile: "tdsql", database_info: { productVersion: "5.7-ShardingSphere-Proxy" } },
   ])("excludes detected proxy %j", ({ driver_profile, database_info }) => {

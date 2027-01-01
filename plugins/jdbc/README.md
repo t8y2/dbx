@@ -36,6 +36,20 @@ lib/dbx-jdbc-plugin.jar
 
 DBX does not bundle Java or JDBC drivers. Install Java locally and add database-specific driver JAR paths in the DBX JDBC connection form.
 
+## Install a JDBC driver from a local Maven repository
+
+In the desktop driver store, open **JDBC Drivers**, enter the Maven coordinate
+(e.g. `org.postgresql:postgresql:42.7.7`), select **Maven Local (~/.m2)**, and
+choose **Install from Maven**. This uses `~/.m2/repository`. For a different
+repository, select **Custom** and enter its absolute directory path on the machine
+running the resolver. DBX does not read Maven settings or server credentials.
+
+The JDBC plugin supplied with this version resolves a single absolute directory
+offline. The directory must contain the driver, its runtime dependencies and
+their POMs. Missing files cause installation to fail. DBX keeps a managed copy
+of the resolved JARs so the driver remains available after local Maven cleanup,
+without creating an additional copy in the DBX Maven download cache.
+
 ## MySQL-compatible cursor fetching
 
 DBX uses standard JDBC result-set paging, but does not automatically set Connector/J's `useCursorFetch` property.

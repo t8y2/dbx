@@ -910,6 +910,7 @@ const jdbcMavenRepositoryOptions = [
   { label: "Aliyun", value: "https://maven.aliyun.com/repository/public" },
   { label: "Huawei Cloud", value: "https://repo.huaweicloud.com/repository/maven" },
   { label: "Tencent Cloud", value: "https://mirrors.cloud.tencent.com/nexus/repository/maven-public" },
+  ...(isWeb ? [] : [{ label: "Maven Local (~/.m2)", value: "local" }]),
   { label: "Custom", value: "custom" },
 ];
 
@@ -1388,10 +1389,14 @@ async function importJdbcDriverPathInput() {
 
 async function installJdbcMavenDriver() {
   const coordinate = jdbcMavenCoordinateInput.value.trim();
-  const repository = jdbcMavenRepository.value === "custom" ? customJdbcMavenRepository.value.trim() : jdbcMavenRepository.value;
+  let repository = jdbcMavenRepository.value === "custom" ? customJdbcMavenRepository.value.trim() : jdbcMavenRepository.value;
   if (!coordinate || !repository || isInstallingJdbcMavenDriver.value) return;
   isInstallingJdbcMavenDriver.value = true;
   try {
+    if (jdbcMavenRepository.value === "local") {
+      const { homeDir, join } = await import("@tauri-apps/api/path");
+      repository = await join(await homeDir(), ".m2", "repository");
+    }
     jdbcDrivers.value = await api.installJdbcDriverFromMaven(coordinate, [repository]);
     jdbcMavenBundles.value = await api.listJdbcMavenBundles();
     jdbcMavenCoordinateInput.value = "";

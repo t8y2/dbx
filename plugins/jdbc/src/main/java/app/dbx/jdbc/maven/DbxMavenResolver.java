@@ -3,6 +3,7 @@ package app.dbx.jdbc.maven;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -25,6 +26,7 @@ import org.eclipse.aether.supplier.RepositorySystemSupplier;
 import org.eclipse.aether.supplier.SessionBuilderSupplier;
 import org.eclipse.aether.util.artifact.JavaScopes;
 import org.eclipse.aether.util.filter.DependencyFilterUtils;
+import org.eclipse.aether.util.repository.SimpleArtifactDescriptorPolicy;
 
 public final class DbxMavenResolver {
     private static final String DEFAULT_REPOSITORY = "https://repo.maven.apache.org/maven2/";
@@ -35,8 +37,7 @@ public final class DbxMavenResolver {
 
     public static void main(String[] args) throws Exception {
         try {
-            ResolverOptions options = ResolverOptions.parse(args);
-            ResolveResult result = resolve(options);
+            ResolveResult result = resolve(args);
             JSON.writeValue(System.out, result);
             System.out.println();
         } catch (Throwable err) {
@@ -57,20 +58,29 @@ public final class DbxMavenResolver {
         return cause.getMessage() == null ? cause.toString() : cause.getMessage();
     }
 
-    private static ResolveResult resolve(ResolverOptions options) throws Exception {
+    static ResolveResult resolve(String[] args) throws Exception {
+        ResolverOptions options = ResolverOptions.parse(args);
         RepositorySystem system = new RepositorySystemSupplier().get();
-        RepositorySystemSession session = new SessionBuilderSupplier(system)
-            .get()
-            .withLocalRepositories(new LocalRepository(options.localRepository))
+        var builder = new SessionBuilderSupplier(system).get()
             .setRepositoryListener(null)
-            .setTransferListener(null)
-            .build();
+            .setTransferListener(null);
+        Path localSource = options.localSource();
+        if (localSource == null) {
+            builder.withLocalRepositories(new LocalRepository(options.localRepository));
+        } else {
+            // 本地仓库可能由不同的镜像写入，不能要求来源标记与 DBX 的 repo-0 相同。
+            builder.withLocalRepositories(new LocalRepository(localSource, "simple"))
+                .setOffline(true)
+                .setIgnoreArtifactDescriptorRepositories(true)
+                .setArtifactDescriptorPolicy(new SimpleArtifactDescriptorPolicy(false, false));
+        }
+        RepositorySystemSession session = builder.build();
 
         Artifact rootArtifact = parseCoordinate(options.coordinate);
         Dependency root = new Dependency(rootArtifact, options.scope);
         CollectRequest collect = new CollectRequest();
         collect.setRoot(root);
-        for (int index = 0; index < options.repositories.size(); index++) {
+        for (int index = 0; localSource == null && index < options.repositories.size(); index++) {
             collect.addRepository(new RemoteRepository.Builder("repo-" + index, "default", options.repositories.get(index)).build());
         }
 
@@ -137,6 +147,17 @@ public final class DbxMavenResolver {
         private String scope = JavaScopes.RUNTIME;
         private Path localRepository = Path.of(System.getProperty("user.home"), ".dbx", "maven");
         private final List<String> repositories = new ArrayList<>();
+
+        private Path localSource() {
+            if (repositories.size() != 1) return null;
+            File source = new File(repositories.get(0));
+            if (!source.isAbsolute()) return null;
+            Path path = source.toPath();
+            if (!Files.isDirectory(path) || !Files.isReadable(path)) {
+                throw new IllegalArgumentException("Maven local repository is not a readable directory");
+            }
+            return path;
+        }
 
         private static ResolverOptions parse(String[] args) {
             ResolverOptions options = new ResolverOptions();

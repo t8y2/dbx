@@ -293,7 +293,7 @@ async fn imported_navicat_archives_record_their_source_and_web_imports_stay_in_t
 }
 
 #[test]
-fn a_complete_file_gets_its_name_without_replacing_another() {
+fn backup_publication_keeps_an_existing_destination() {
     let dir = tempfile::tempdir().unwrap();
     let (partial, path) = (dir.path().join("app.sql.partial"), dir.path().join("app.sql"));
     std::fs::write(&partial, "SELECT 1;").unwrap();
@@ -303,6 +303,41 @@ fn a_complete_file_gets_its_name_without_replacing_another() {
     std::fs::write(&partial, "SELECT 2;").unwrap();
     assert!(super::engine::publish_backup_file(&partial, &path).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;");
+    assert_eq!(std::fs::read_to_string(&partial).unwrap(), "SELECT 2;");
+}
+
+#[tokio::test]
+async fn backup_publication_records_the_final_path_even_if_the_worker_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("backups");
+    std::fs::create_dir(&root).unwrap();
+    let service = service(dir.path(), None).await;
+    let partial = root.join("app.sql.partial");
+    let final_path = root.join("app.sql");
+    std::fs::write(&partial, "SELECT 1;").unwrap();
+    let mut run = service.store.enqueue(request(schedule(&root).config)).await.unwrap();
+    service.store.claim(false).await.unwrap();
+    let file = BackupFile {
+        database: "app".into(),
+        schema: "app".into(),
+        display_name: "app".into(),
+        file_path: partial.to_string_lossy().into_owned(),
+        owned: true,
+    };
+    run.files =
+        vec![file.clone(), BackupFile { file_path: final_path.to_string_lossy().into_owned(), owned: false, ..file }];
+    service.store.progress(run.clone()).await.unwrap();
+    super::engine::publish_backup_file(&partial, &final_path).unwrap();
+
+    service.store.recover().await.unwrap();
+
+    let recovered = service.store.snapshot().await.unwrap().runs.pop().unwrap();
+    assert_eq!(recovered.status, "failed");
+    assert_eq!(std::path::Path::new(&recovered.files[1].file_path), final_path);
+    assert!(!recovered.files[1].owned);
+    assert!(service.file(&run.id, 1).await.is_err());
+    assert!(service.delete_runs(vec![run.id]).await.is_err());
+    assert_eq!(std::fs::read_to_string(final_path).unwrap(), "SELECT 1;");
 }
 
 #[tokio::test]

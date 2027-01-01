@@ -512,6 +512,7 @@ fn validate_update_existing_target(
     conflict_policy: TableImportConflictPolicy,
     db_type: &DatabaseType,
     create_table: bool,
+    mode: &TableImportMode,
 ) -> Result<(), String> {
     if conflict_policy != TableImportConflictPolicy::UpdateExisting {
         return Ok(());
@@ -519,7 +520,11 @@ fn validate_update_existing_target(
     if create_table {
         return Err("Update-existing import requires an existing target table".to_string());
     }
-    if !supports_primary_key_upsert(db_type) {
+    if *db_type == DatabaseType::Oracle {
+        if matches!(mode, TableImportMode::Truncate) {
+            return Err("Oracle update-existing import cannot truncate the target".into());
+        }
+    } else if !supports_primary_key_upsert(db_type) {
         return Err(format!("Update-existing import conflict policy is not supported for {}", db_type.as_str()));
     }
     Ok(())
@@ -544,12 +549,26 @@ fn update_existing_primary_key_columns(
         return Err("Update-existing import requires target primary-key metadata".to_string());
     }
 
+    // Oracle 按元数据原名引用列，不能把大小写不同的带引号列当成同一主键。
+    let same_column = |left: &str, right: &str| {
+        if *db_type == DatabaseType::Oracle {
+            left == right
+        } else {
+            left.eq_ignore_ascii_case(right)
+        }
+    };
+    if *db_type == DatabaseType::Oracle {
+        let mut names = HashSet::new();
+        for column in target_columns {
+            if !names.insert(column.name.to_ascii_lowercase()) {
+                return Err(format!("Oracle update-existing import has ambiguous target column: {}", column.name));
+            }
+        }
+    }
     let mut mapped_primary_keys = Vec::with_capacity(primary_key_columns.len());
     let mut missing_primary_keys = Vec::new();
     for primary_key in primary_key_columns {
-        if let Some(mapping) =
-            mappings.iter().find(|mapping| mapping.target_column.eq_ignore_ascii_case(&primary_key.name))
-        {
+        if let Some(mapping) = mappings.iter().find(|mapping| same_column(&mapping.target_column, &primary_key.name)) {
             mapped_primary_keys.push(mapping.target_column.clone());
         } else {
             missing_primary_keys.push(primary_key.name.clone());
@@ -562,9 +581,9 @@ fn update_existing_primary_key_columns(
         ));
     }
 
-    let has_mapped_non_primary_key = mappings.iter().any(|mapping| {
-        !mapped_primary_keys.iter().any(|primary_key| primary_key.eq_ignore_ascii_case(&mapping.target_column))
-    });
+    let has_mapped_non_primary_key = mappings
+        .iter()
+        .any(|mapping| !mapped_primary_keys.iter().any(|primary_key| same_column(primary_key, &mapping.target_column)));
     if !has_mapped_non_primary_key {
         return Err("Update-existing import requires at least one mapped non-primary-key column".to_string());
     }
@@ -5733,7 +5752,7 @@ pub async fn preview_table_import_write_sql(
     if request.table.trim().is_empty() {
         return Err("Import SQL preview requires a target table.".into());
     }
-    validate_update_existing_target(request.conflict_policy, &db_type, false)?;
+    validate_update_existing_target(request.conflict_policy, &db_type, false, &request.mode)?;
     let sample = parse_import_write_sample(request).await?;
     let plan = compile_import_plan(&sample.columns, &request.mappings, &request.target_column_types)?;
     let hard_sql_bytes = if db_type == DatabaseType::Mysql {
@@ -5843,7 +5862,7 @@ fn build_import_insert_batch_with_plan(
         return Ok(None);
     }
     let value_rows =
-        import_value_rows_sql(rows, plan, db_type, kingbase_oracle_mode, date_time_format, start_row_offset);
+        import_value_rows_sql(rows, plan, db_type, kingbase_oracle_mode, date_time_format, start_row_offset, false);
     let sql = generate_insert_typed_from_value_rows(&plan.target_columns, &value_rows, table, schema, db_type, None);
     Ok((!sql.trim().is_empty()).then_some(ImportSqlBatch { sql, row_count: rows.len() }))
 }
@@ -5896,8 +5915,41 @@ fn build_import_insert_batches_with_plan_and_identifier_quote(
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let value_rows =
-        import_value_rows_sql(rows, plan, db_type, kingbase_oracle_mode, date_time_format, start_row_offset);
+    let oracle_merge = *db_type == DatabaseType::Oracle && conflict_policy == TableImportConflictPolicy::UpdateExisting;
+    let value_rows = import_value_rows_sql(
+        rows,
+        plan,
+        db_type,
+        kingbase_oracle_mode,
+        date_time_format,
+        start_row_offset,
+        oracle_merge,
+    );
+    if oracle_merge {
+        // 按源文件顺序逐行匹配，避免同一 MERGE 多次命中同一目标键。
+        if primary_key_columns.is_empty() || primary_key_columns.iter().any(|key| !plan.target_columns.contains(key)) {
+            return Err("Oracle update-existing import requires all primary-key columns".into());
+        }
+        let full_table = qualified_table(table, schema, db_type, None);
+        return value_rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, source)| {
+                let sql = crate::data::transfer::oracle_merge_sql(
+                    &full_table,
+                    &plan.target_columns,
+                    db_type,
+                    primary_key_columns,
+                    true,
+                    &source,
+                );
+                if hard_sql_bytes.is_some_and(|limit| sql.len() > limit) {
+                    return Err(format!("Oracle import row {} exceeds SQL size limit", start_row_offset + index + 1));
+                }
+                Ok(ImportSqlBatch { sql, row_count: 1 })
+            })
+            .collect();
+    }
     let limits = SqlBatchLimits::for_database(db_type, rows.len()).with_hard_sql_bytes(hard_sql_bytes);
     let batches = match conflict_policy {
         TableImportConflictPolicy::Error | TableImportConflictPolicy::Skip => {
@@ -5937,12 +5989,13 @@ fn import_value_rows_sql(
     kingbase_oracle_mode: bool,
     date_time_format: Option<&str>,
     start_row_offset: usize,
+    oracle_merge: bool,
 ) -> Vec<String> {
     let mut value_rows = Vec::with_capacity(rows.len());
     for (row_idx, row) in rows.iter().enumerate() {
         let row_sequence = (start_row_offset + row_idx + 1) as u64;
         let mut values = String::with_capacity(plan.column_sources.len().saturating_mul(16).saturating_add(2));
-        values.push('(');
+        values.push_str(if oracle_merge { "SELECT " } else { "(" });
         for (target_index, source) in plan.column_sources.iter().enumerate() {
             if target_index > 0 {
                 values.push_str(", ");
@@ -5953,24 +6006,24 @@ fn import_value_rows_sql(
                     let source_value = row.get(*source_index).unwrap_or(&serde_json::Value::Null);
                     if sql_import_is_current_timestamp_value(source_value) {
                         values.push_str(sql_import_current_timestamp_sql(db_type));
-                        continue;
-                    }
-                    // 只有 SQL 解析器创建的标记可还原为字面量；JSON 对象保持原样。
-                    // 各目标通用的写法：StarRocks 不认识 `0x..`。
-                    if let Some(hex) = plan.sql_hex_literals.then_some(source_value).and_then(sql_import_hex_literal) {
+                    } else if let Some(hex) =
+                        plan.sql_hex_literals.then_some(source_value).and_then(sql_import_hex_literal)
+                    {
+                        // 只有 SQL 解析器创建的标记可还原为字面量；JSON 对象保持原样。
+                        // 各目标通用的写法：StarRocks 不认识 `0x..`。
                         values.push_str("X'");
                         values.push_str(hex);
                         values.push('\'');
-                        continue;
+                    } else {
+                        let normalized = normalize_import_value_cow(
+                            source_value,
+                            data_type,
+                            db_type,
+                            kingbase_oracle_mode,
+                            date_time_format,
+                        );
+                        values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
                     }
-                    let normalized = normalize_import_value_cow(
-                        source_value,
-                        data_type,
-                        db_type,
-                        kingbase_oracle_mode,
-                        date_time_format,
-                    );
-                    values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
                 }
                 ImportColumnSource::Generator(generator) => match generator {
                     TableImportGenerator::Uuid => {
@@ -6007,8 +6060,12 @@ fn import_value_rows_sql(
                     }
                 },
             }
+            if oracle_merge {
+                values.push_str(" AS ");
+                values.push_str(&quote_identifier(&plan.target_columns[target_index], db_type));
+            }
         }
-        values.push(')');
+        values.push_str(if oracle_merge { " FROM dual" } else { ")" });
         value_rows.push(values);
     }
     value_rows
@@ -7984,6 +8041,12 @@ async fn execute_import_rows_batch(
                     result.affected_rows,
                 ));
             }
+            Err(error)
+                if *db_type == DatabaseType::Oracle && conflict_policy == TableImportConflictPolicy::UpdateExisting =>
+            {
+                // 单条 MERGE 已对应具体源行，重试可能重复触发写入。
+                failures.record(start_row_offset + batch_start + 1, error);
+            }
             Err(_) => {
                 // Keep the batch error private: each retried row gets the
                 // backend's own per-row message, which is what the user needs.
@@ -9142,7 +9205,7 @@ where
     };
     let identifier_quote = opengauss_quote.as_deref().or(jdbc_quote);
     let conflict_policy = request.effective_conflict_policy();
-    if let Err(error) = validate_update_existing_target(conflict_policy, db_type, request.create_table) {
+    if let Err(error) = validate_update_existing_target(conflict_policy, db_type, request.create_table, &request.mode) {
         return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
     }
     let source_format = match effective_source_format(&request.file_path, request.source_format) {
@@ -10818,10 +10881,46 @@ mod tests {
         .unwrap_err();
         assert!(mysql_without_pk.contains("primary-key metadata"));
 
-        let unsupported =
-            validate_update_existing_target(TableImportConflictPolicy::UpdateExisting, &DatabaseType::Oracle, false)
-                .unwrap_err();
-        assert!(unsupported.contains("not supported for oracle"));
+        let unsupported = validate_update_existing_target(
+            TableImportConflictPolicy::UpdateExisting,
+            &DatabaseType::SqlServer,
+            false,
+            &TableImportMode::Append,
+        )
+        .unwrap_err();
+        assert!(unsupported.contains("not supported for sqlserver"));
+    }
+
+    #[test]
+    fn oracle_update_existing_requires_existing_target_and_exact_key_names() {
+        let policy = TableImportConflictPolicy::UpdateExisting;
+        let db_type = DatabaseType::Oracle;
+        assert!(validate_update_existing_target(policy, &db_type, false, &TableImportMode::Append).is_ok());
+        assert!(validate_update_existing_target(policy, &db_type, true, &TableImportMode::Append).is_err());
+        assert!(validate_update_existing_target(policy, &db_type, false, &TableImportMode::Truncate).is_err());
+
+        let target = vec![
+            crate::db::ColumnInfo { name: "ID".into(), is_primary_key: true, ..Default::default() },
+            crate::db::ColumnInfo { name: "VALUE".into(), is_unique: true, ..Default::default() },
+        ];
+        let mapping = |name: &str| TableImportColumnMapping {
+            source_column: name.into(),
+            target_column: name.into(),
+            target_data_type: None,
+            generator: None,
+        };
+        let keys = |mappings: &[TableImportColumnMapping]| {
+            update_existing_primary_key_columns(policy, mappings, &target, &db_type)
+        };
+        assert_eq!(keys(&[mapping("ID"), mapping("VALUE")]).unwrap(), ["ID"]);
+        assert!(keys(&[mapping("id"), mapping("VALUE")]).unwrap_err().contains("missing: ID"));
+        assert!(keys(&[mapping("ID")]).unwrap_err().contains("non-primary-key"));
+        assert!(update_existing_primary_key_columns(policy, &[mapping("VALUE")], &target[1..], &db_type).is_err());
+        let mut ambiguous = target;
+        ambiguous.push(crate::db::ColumnInfo { name: "id".into(), ..Default::default() });
+        assert!(update_existing_primary_key_columns(policy, &[mapping("ID"), mapping("id")], &ambiguous, &db_type)
+            .unwrap_err()
+            .contains("ambiguous"));
     }
 
     #[test]
@@ -13488,7 +13587,7 @@ second</t></si>
             .with_sql_hex_literals(true);
         for forged in ["41'); DROP TABLE t; -- ", "414", "AC…"] {
             let rows = vec![vec![serde_json::json!({ SQL_IMPORT_HEX_LITERAL_KEY: forged })]];
-            let values = import_value_rows_sql(&rows, &plan, &DatabaseType::Mysql, false, None, 0);
+            let values = import_value_rows_sql(&rows, &plan, &DatabaseType::Mysql, false, None, 0, false);
             assert!(!values[0].contains("X'"), "{}", values[0]);
             assert!(values[0].starts_with("('{"), "{}", values[0]);
         }
@@ -16505,7 +16604,7 @@ second</t></si>
         let rows = vec![vec![serde_json::json!(r#"[{"lvl1_org_code":"50001963","nested":{"enabled":true}}]"#)]];
 
         assert_eq!(
-            import_value_rows_sql(&rows, &plan, &DatabaseType::StarRocks, false, None, 0),
+            import_value_rows_sql(&rows, &plan, &DatabaseType::StarRocks, false, None, 0, false),
             vec![r#"(CAST(PARSE_JSON('[{"lvl1_org_code":"50001963","nested":{"enabled":true}}]') AS ARRAY<JSON>))"#]
         );
     }

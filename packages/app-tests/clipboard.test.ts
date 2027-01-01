@@ -1,6 +1,16 @@
 import { strict as assert } from "node:assert";
 import { test, vi } from "vitest";
-import { copyToClipboard, eventTargetAllowsAppClipboardShortcut, eventTargetAllowsNativeClipboard, eventTargetUsesNativeClipboard, hasNativeClipboardSelection, isPlainClipboardShortcut, readTextFromClipboard, shouldBlockAppNativeSelectAll, type ClipboardEnvironment } from "../../apps/desktop/src/lib/common/clipboard.ts";
+import {
+  copyToClipboard,
+  eventTargetAllowsAppClipboardShortcut,
+  eventTargetAllowsNativeClipboard,
+  eventTargetUsesNativeClipboard,
+  hasNativeClipboardSelection,
+  isPlainClipboardShortcut,
+  readTextFromClipboard,
+  shouldBlockAppNativeSelectAll,
+  type ClipboardEnvironment,
+} from "../../apps/desktop/src/lib/common/clipboard.ts";
 
 const tauriClipboardMock = vi.hoisted(() => ({
   writeText: vi.fn<(text: string) => Promise<void>>(),
@@ -157,6 +167,8 @@ test("app native select-all is blocked outside editable controls", () => {
   assert.equal(shouldBlockAppNativeSelectAll({ key: "A", ctrlKey: true, target: containerTarget }), true);
   assert.equal(shouldBlockAppNativeSelectAll({ key: "a", metaKey: true, target: inputTarget }), false);
   assert.equal(shouldBlockAppNativeSelectAll({ key: "a", metaKey: true, target: dataGridTarget }), false);
+  const sqlLibraryTarget = { closest: (selector: string) => (selector.includes("data-sql-library-select-all") ? {} : null) } as unknown as EventTarget;
+  assert.equal(shouldBlockAppNativeSelectAll({ key: "a", ctrlKey: true, target: sqlLibraryTarget }), false);
   assert.equal(shouldBlockAppNativeSelectAll({ key: "a", metaKey: true, shiftKey: true, target: containerTarget }), false);
 });
 

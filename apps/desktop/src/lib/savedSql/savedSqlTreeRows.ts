@@ -140,3 +140,10 @@ export function buildSavedSqlTreeRows(folders: readonly SavedSqlFolder[], files:
   appendItems("", 0);
   return rows;
 }
+
+/** Select only visible SQL files sharing the focused row's immediate parent. */
+export function savedSqlSiblingFileIds(rows: readonly SavedSqlTreeRow[], anchor: SavedSqlTreeRow, groupByConnection: boolean): string[] {
+  const parentId = (anchor.type === "file" ? anchor.file.folderId : anchor.folder.parentFolderId) || "";
+  const connectionId = anchor.type === "file" ? anchor.file.connectionId : anchor.folder.connectionId;
+  return rows.filter((row): row is SavedSqlTreeFileRow => row.type === "file" && (row.file.folderId || "") === parentId && (!groupByConnection || row.file.connectionId === connectionId)).map((row) => row.file.id);
+}

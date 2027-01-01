@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSavedSqlTreeRows } from "@/lib/savedSql/savedSqlTreeRows";
+import { buildSavedSqlTreeRows, savedSqlSiblingFileIds } from "@/lib/savedSql/savedSqlTreeRows";
 import type { SavedSqlFile, SavedSqlFolder } from "@/types/database";
 
 function folder(overrides: Partial<SavedSqlFolder> & Pick<SavedSqlFolder, "id" | "name">): SavedSqlFolder {
@@ -114,5 +114,37 @@ describe("buildSavedSqlTreeRows", () => {
     });
     expect(collapsed.map((row) => (row.type === "folder" ? row.folder.id : row.file.id))).toEqual(["root", "child", "unmatched-root"]);
     expect(collapsed.map((row) => row.depth)).toEqual([0, 1, 0]);
+  });
+});
+
+describe("savedSqlSiblingFileIds", () => {
+  const folders = [folder({ id: "root", name: "Root" }), folder({ id: "nested", name: "Nested", parentFolderId: "root" }), folder({ id: "other", name: "Other" })];
+  const files = [
+    file({ id: "root-one", name: "root-one.sql" }),
+    file({ id: "root-two", name: "root-two.sql", connectionId: "other-connection" }),
+    file({ id: "one", name: "one.sql", folderId: "root" }),
+    file({ id: "two", name: "two.sql", folderId: "root" }),
+    file({ id: "deep", name: "deep.sql", folderId: "nested" }),
+    file({ id: "other-file", name: "other.sql", folderId: "other" }),
+  ];
+  const rows = buildSavedSqlTreeRows(folders, files, { mode: "folder" });
+
+  it("selects direct sibling files from either a file or folder anchor, never descendants or other branches", () => {
+    const fileAnchor = rows.find((row) => row.type === "file" && row.file.id === "one")!;
+    const folderAnchor = rows.find((row) => row.type === "folder" && row.folder.id === "nested")!;
+    expect(savedSqlSiblingFileIds(rows, fileAnchor, false)).toEqual(["one", "two"]);
+    expect(savedSqlSiblingFileIds(rows, folderAnchor, false)).toEqual(["one", "two"]);
+  });
+
+  it("respects connection groups at root and allows mixed connections in folder view", () => {
+    const anchor = rows.find((row) => row.type === "file" && row.file.id === "root-one")!;
+    expect(savedSqlSiblingFileIds(rows, anchor, false)).toEqual(["root-one", "root-two"]);
+    expect(savedSqlSiblingFileIds(rows, anchor, true)).toEqual(["root-one"]);
+  });
+
+  it("never includes hidden search results", () => {
+    const filtered = buildSavedSqlTreeRows(folders, files, { mode: "folder", folderMatches: () => false, fileMatches: (item) => item.id === "one" });
+    const anchor = filtered.find((row) => row.type === "file")!;
+    expect(savedSqlSiblingFileIds(filtered, anchor, false)).toEqual(["one"]);
   });
 });

@@ -97,7 +97,7 @@ interface NativeClipboardSelectionEnvironment {
 
 const EDITABLE_CLIPBOARD_TARGET_SELECTOR = "input, textarea, [contenteditable='true'], [role='textbox']";
 const NATIVE_CLIPBOARD_REGION_SELECTOR = "[data-native-clipboard]";
-const APP_SELECT_ALL_TARGET_SELECTOR = "[data-grid-root], [data-object-browser-select-all]";
+const APP_SELECT_ALL_TARGET_SELECTOR = "[data-grid-root], [data-object-browser-select-all], [data-sql-library-select-all]";
 let clipboardWriteRevision = 0;
 
 export function getClipboardWriteRevision(): number {

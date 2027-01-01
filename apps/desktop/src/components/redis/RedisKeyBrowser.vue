@@ -77,7 +77,7 @@ import { filterRedisKeyTemplates, resolveRedisKeyTemplates } from "@/lib/redis/r
 import { forgetRedisKeySearchHistory, loadRedisKeySearchHistory, rememberRedisKeySearchHistory, type RedisKeySearchHistoryScope } from "@/lib/redis/redisKeySearchHistory";
 import { REDIS_SCAN_PAGE_SIZE_DEFAULT } from "@/lib/redis/redisKeyPattern";
 import type { RedisValueScanProgress } from "@/lib/backend/redisValueScan";
-import { REDIS_FETCH_ALL_SCAN_COUNT, redisFetchAllShouldInlineMetadata, trimRedisMetadataBackfillQueue } from "@/lib/redis/redisKeyMetadata";
+import { REDIS_FETCH_ALL_SCAN_COUNT, redisFetchAllShouldInlineMetadata, redisKeyTypeLabel, trimRedisMetadataBackfillQueue } from "@/lib/redis/redisKeyMetadata";
 import { chunkRedisKeyRaws, collectUniqueRedisKeys } from "@/lib/redis/redisKeyBatch";
 import { filterSelectableRedisKeyRaws, formatSelectedRedisKeyNamesForCopy, isRedisSearchSelectionContextActive, nextRedisLoadedSelectionAction, summarizeRedisKeySelection } from "@/lib/redis/redisKeySelection";
 import { getRedisCreateKeyTypeHelp, redisCreateKeyTypeHelpOptionOnOpen, shouldActivateRedisCreateKeyTypeHelpOnFocus } from "@/lib/redis/redisCreateKeyTypeHelp";
@@ -833,7 +833,7 @@ function redisRowKeyInfo(node: RedisKeyTreeNode): RedisKeyInfo | null {
 }
 
 function redisRowKeyType(node: RedisKeyTreeNode): string {
-  return redisRowKeyInfo(node)?.key_type ?? "";
+  return redisKeyTypeLabel(redisRowKeyInfo(node)?.key_type);
 }
 
 function redisRowTtl(node: RedisKeyTreeNode): number {
@@ -3493,6 +3493,7 @@ function typeColor(type: string): string {
     case "zset":
       return "text-amber-500";
     case "hash":
+    case "TairHash":
       return "text-orange-500";
     case "stream":
       return "text-teal-500";
@@ -3738,6 +3739,7 @@ function keyTypeFilterLabel(type: RedisKeyTypeFilter): string {
   if (type === "all") return t("redis.allKeyTypes");
   if (type === "zset") return t("redis.sortedSetKeyType");
   if (type === "timeseries") return t("redis.timeSeriesKeyType");
+  if (type === "tairhash") return "TairHash";
   if (type === "json") return "JSON";
   return type[0].toUpperCase() + type.slice(1);
 }

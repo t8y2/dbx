@@ -1,4 +1,5 @@
 import type { RedisKeyInfo } from "@/lib/backend/api";
+import { isTairHashType } from "./redisKeyMetadata";
 
 // A hierarchy duplicates key metadata and indexes; above this limit keep
 // fuzzy results virtualized as flat rows instead of exhausting desktop memory.
@@ -27,11 +28,12 @@ export function redisKeyPassesNoExpiryFilter(key: Pick<RedisKeyInfo, "ttl">): bo
   return ttl === -1 || ttl === -2;
 }
 
-export const REDIS_KEY_TYPE_FILTER_OPTIONS = ["all", "string", "hash", "list", "set", "zset", "json", "stream", "timeseries"] as const;
+export const REDIS_KEY_TYPE_FILTER_OPTIONS = ["all", "string", "hash", "tairhash", "list", "set", "zset", "json", "stream", "timeseries"] as const;
 export type RedisKeyTypeFilter = (typeof REDIS_KEY_TYPE_FILTER_OPTIONS)[number];
 
 export function redisKeyMatchesType(keyType: string | undefined, filter: RedisKeyTypeFilter): boolean {
   if (filter === "all") return true;
+  if (filter === "tairhash") return isTairHashType(keyType ?? "");
   const type = keyType?.toLowerCase();
   if (filter === "json") return type === "json" || type === "rejson-rl";
   if (filter === "timeseries") return type === "timeseries" || type === "tsdb-type" || type === "tdis-type";

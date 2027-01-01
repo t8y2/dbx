@@ -397,7 +397,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "globalKeepaliveIntervalSecs",
   ],
   shortcuts: ["shortcuts", "sqlShortcuts"],
-  snippets: ["snippets", "snippetTriggerKey"],
+  snippets: ["snippets", "snippetTriggerKey", "snippetSuggestions"],
   other: ["updateDownloadSource", "updateChannel", "updateNotificationsEnabled", "autoDownloadUpdates", "autoUpdateApp", "driverUpdateNotificationsEnabled", "autoUpdateDrivers", "autoUpdateJdbc", "autoUpdateMcp", "autoUpdatePlugins"],
 };
 

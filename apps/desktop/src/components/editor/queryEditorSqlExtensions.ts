@@ -13,6 +13,7 @@ import { buildSqlProcedureSignatureHelp, getSqlFunctionSignatureHelp } from "@/l
 import { shellLineCommentTheme, sqlSemanticHighlightTheme } from "@/lib/editor/editorThemes";
 import { createStatementGutterMarkerDom, type StatementGutterMarkerKind } from "@/lib/editor/codemirrorStatementGutter";
 import { compareSqlCompletions } from "@/lib/editor/sqlCompletionPresentation";
+import { createSnippetMenuState } from "@/lib/editor/queryEditorSnippetMenu";
 import { currentStatementFrameLayer } from "@/lib/editor/codemirrorCurrentStatementFrameLayer";
 import { createSqlAliasHighlights } from "@/lib/editor/codemirrorSqlAliasHighlights";
 import { createSqlAliasRenameHighlightExtension } from "@/lib/editor/codemirrorSqlAliasRename";
@@ -434,6 +435,11 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     return [procedureCall, procedureSignatures, procedureLookup, tooltip];
   };
 
+  // The explicit snippet menu (Ctrl+Alt+Space) steers the shared completion
+  // source from editor state; completionStatus is resolved lazily because the
+  // runtime fills its module bindings asynchronously.
+  codeMirrorRuntime.snippetMenu = createSnippetMenuState({ StateEffect, StateField }, (state) => codeMirrorRuntime.codeMirrorCompletionStatus?.(state) ?? null);
+
   const completionTooltipInstanceClass = `cm-dbx-completion-${++completionTooltipInstanceSeq}`;
   const COMPLETION_LOADING_DELAY_MS = 150;
 
@@ -641,7 +647,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       ],
       override: [async (context: CompletionContext) => provideSqlCompletions(context)],
     });
-    return [completionExtension, completionLoading, completionLoadingPlugin, completionLoadingTheme];
+    return [codeMirrorRuntime.snippetMenu?.extensions ?? [], completionExtension, completionLoading, completionLoadingPlugin, completionLoadingTheme];
   };
 
   const shellLineCommentHighlightPlugin = createShellLineCommentHighlight({ ViewPlugin, Decoration, highlightingFor, syntaxTree });

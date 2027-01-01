@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildSnippetItemsForTest, buildSqlCompletionItems } from "@/lib/sql/sqlCompletion";
+import { buildSnippetItemsForTest, buildSnippetMenuItems, buildSqlCompletionItems } from "@/lib/sql/sqlCompletion";
 import { DEFAULT_SQL_SNIPPETS, MANTICORESEARCH_SQL_SNIPPETS } from "@/lib/sql/sqlSnippetTemplates";
 import type { DatabaseType, SqlSnippet } from "@/types/database";
 
@@ -425,6 +425,71 @@ describe("buildSnippetItems", () => {
 
     // $1/$2 are valid PostgreSQL bind parameters, not tabstops; \$0 is escaped.
     expect(items[0].apply).toBe("EXECUTE stmt($1, $2) -- \\$0 stays");
+  });
+});
+
+describe("buildSnippetMenuItems", () => {
+  // The explicit snippet menu (Ctrl+Alt+Space) has no typed prefix to match:
+  // it lists everything enabled and lets CodeMirror filter as the user types.
+  it("lists every enabled snippet ungated by a typed prefix", () => {
+    const items = buildSnippetMenuItems(TEST_SNIPPETS);
+
+    expect(items.map((item) => item.label)).toEqual(["select all", "insert row"]);
+    expect(items[0]).toEqual(expect.objectContaining({ filterText: "sel", type: "snippet", apply: "SELECT *\nFROM my_table;" }));
+  });
+
+  it("drops disabled snippets and falls back to the built-ins when none are configured", () => {
+    expect(buildSnippetMenuItems([{ ...TEST_SNIPPETS[0], enabled: false }])).toEqual([]);
+
+    const defaults = buildSnippetMenuItems(undefined);
+    expect(defaults).toHaveLength(DEFAULT_SQL_SNIPPETS.length);
+    expect(defaults.every((item) => item.type === "snippet")).toBe(true);
+  });
+
+  it("applies built-in placeholders and database syntax in the menu items", () => {
+    const items = buildSnippetMenuItems([BUILTIN_SELECT], undefined, "oracle");
+
+    expect(items[0].detail).toBe("SELECT *\nFROM table\nWHERE ROWNUM <= 100;");
+    expect(items[0].apply).toBe("SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;");
+  });
+
+  it("boosts the snippet whose full trigger is typed above longer-trigger siblings", () => {
+    const snippets: SqlSnippet[] = [
+      { id: "scgb", label: "Select Customer Group By", prefix: "scgb", body: "GROUP BY customer;" },
+      { id: "sc", label: "Select Customers", prefix: "sc", body: "SELECT *\nFROM customers;" },
+    ];
+
+    const items = buildSnippetMenuItems(snippets, undefined, undefined, "sc");
+
+    expect(items.find((item) => item.filterText === "sc")?.boost).toBeGreaterThan(0);
+    expect(items.find((item) => item.filterText === "scgb")?.boost).toBe(0);
+  });
+
+  it("matches the exact trigger case-insensitively", () => {
+    const items = buildSnippetMenuItems([{ id: "case", label: "Case Snippet", prefix: "SC1001", body: "SELECT 1001;" }], undefined, undefined, "sc1001");
+
+    expect(items[0].boost).toBeGreaterThan(0);
+  });
+
+  // The label is the text the menu shows and the user imitates; a snippet can
+  // carry an empty or descriptive trigger, so the exact-match boost must fire
+  // on the label too, not just the trigger.
+  it("boosts a label-only exact match when the trigger is empty", () => {
+    const items = buildSnippetMenuItems([{ id: "sc", label: "sc", prefix: "", body: "SELECT * FROM customers;" }], undefined, undefined, "SC");
+
+    expect(items.find((item) => item.label === "sc")?.boost).toBeGreaterThan(0);
+  });
+
+  it("boosts a label exact match even when the trigger differs", () => {
+    const items = buildSnippetMenuItems([{ id: "sc", label: "sc", prefix: "customers", body: "SELECT * FROM customers;" }], undefined, undefined, "sc");
+
+    expect(items.find((item) => item.label === "sc")?.boost).toBeGreaterThan(0);
+  });
+
+  it("keeps ranking neutral while the typed word is not a full trigger", () => {
+    const items = buildSnippetMenuItems(TEST_SNIPPETS, undefined, undefined, "se");
+
+    expect(items.every((item) => item.boost === 0)).toBe(true);
   });
 });
 

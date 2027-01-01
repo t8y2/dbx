@@ -1,7 +1,7 @@
 import { hasParallelReads } from "@/lib/sql/queryExecutionState";
 import { captureLocalResultSort, clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
-import { type ComputedRef } from "vue";
+import { type ComputedRef, toRaw } from "vue";
 import { useI18n } from "vue-i18n";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -10,7 +10,7 @@ import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/table
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { tableDataLargeValuePreviewOptions, tableDataPreviewRowBudget } from "@/lib/dataGrid/dataGridLargeValues";
 import { elasticsearchCursorPageJumpRequestCount } from "@/lib/dataGrid/dataGridPagination";
-import { DBX_ROWID_COLUMN, editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { DBX_ROWID_COLUMN, editablePrimaryKeys, isKnownBaseTableType, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { resultPaginationFailures } from "@/lib/query/queryResultError";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
@@ -21,7 +21,7 @@ import { useToast } from "@/composables/useToast";
 import { dataGridPendingChangesState } from "@/composables/useDataGridEditor";
 import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
 import { effectiveDatabaseTypeForConnection, metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
-import { invalidateTableMetadataCache, loadTableColumns, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS } from "@/lib/metadata/tableMetadataCache";
+import { getCachedTableMetadata, invalidateTableMetadataCache, loadTableColumns, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS } from "@/lib/metadata/tableMetadataCache";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
 import { applyMongoFindSort } from "@/lib/mongo/mongoShellCommand";
 import { uuid } from "@/lib/common/utils";
@@ -366,14 +366,35 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     await queryStore.executeTabSql(tab.id, sql, executeOptions);
   }
 
+  function canReuseRefreshMetadata(tab: QueryTab) {
+    const meta = tab.tableMeta;
+    if (tab.mode !== "data" || !meta || !isKnownBaseTableType(meta.tableType) || !meta.columns.length || tab.tableMetaPending) return false;
+    const config = connectionStore.getConfig(tab.connectionId);
+    const database = meta.database ?? tab.database;
+    const cached = getCachedTableMetadata({
+      connectionId: tab.connectionId,
+      database,
+      schema: metadataSchemaForConnection(config, database, meta.schema),
+      tableName: meta.tableName,
+      tableType: meta.tableType,
+      catalog: meta.catalog,
+      databaseType: effectiveDatabaseTypeForConnection(config) ?? config?.db_type ?? "",
+      driverProfile: config?.driver_profile || config?.db_type,
+    });
+    // 只复用同一次加载的列和相同的行标识，避免另一标签更新结构后仍按旧列查询。
+    return cached?.cacheStatus === "hit" && cached.metadata.columns === toRaw(meta.columns) && cached.metadata.primaryKeys.length === meta.primaryKeys.length && cached.metadata.primaryKeys.every((key, index) => key === meta.primaryKeys[index]);
+  }
+
   async function onReloadData(tabId: string | undefined, sql?: string, _searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent) {
     const tab = resolveActionTab(tabId);
     if (!tab || hasParallelReads(tab)) return;
     const traceId = uuid().slice(0, 8);
     const startedAt = performance.now();
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
+    const cachedRefresh = intent === "cached-refresh";
+    if (cachedRefresh && (tab.mode !== "data" || !isKnownBaseTableType(tab.tableMeta?.tableType) || tab.isExecuting || tab.pendingDataChangeCount || tab.hasPendingDataEditorDraft)) return;
     if (tab.mode === "data" && tableMetaForDataTab(tab)) {
-      if (intent === "auto-refresh" && dataGridPendingChangesState(tab.id, tab.id, tab.resultViewGeneration)) return;
+      if ((intent === "auto-refresh" || cachedRefresh) && dataGridPendingChangesState(tab.id, tab.id, tab.resultViewGeneration)) return;
       if (pendingDataReloads.has(tab)) return;
       pendingDataReloads.add(tab);
       const registered = queryStore.tabs.includes(tab);
@@ -384,6 +405,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         const meta = tableMetaForDataTab(tab);
         return (
           currentTab() === tab &&
+          (!cachedRefresh || (!tab.pendingDataChangeCount && !tab.hasPendingDataEditorDraft && !dataGridPendingChangesState(tab.id, tab.id, tab.resultViewGeneration))) &&
           tab.mode === "data" &&
           tab.connectionId === target.connectionId &&
           tab.database === target.database &&
@@ -441,6 +463,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         const connectionGeneration = connectionStore.metadataGenerationFor(tab.connectionId, tab.database);
         const lifecycleStale = isDataTabMetadataLifecycleStale(tab, connectionGeneration);
         const shouldRefreshMetadata = lifecycleStale || tab.tableMetaPending || !hasRealTableMetaColumns || metadataAgeMs > DATA_TAB_METADATA_TTL_MS;
+        if (cachedRefresh && (shouldRefreshMetadata || !canReuseRefreshMetadata(tab))) intent = "refresh";
         const effectiveDbType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId));
         // Dameng 元数据必须与数据查询串行（同 useSidebarDataOpenRuntime），
         // 延后到查询完成后再启动。主动刷新和跨生命周期重建除外：必须先拿到新列再
@@ -558,7 +581,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
           console.info("[DBX][reloadData:build-sql:start]", { traceId, elapsed: elapsed() });
           const nextSql = await buildTableSql(tab, { whereInput, orderBy: incomingSortMissing ? undefined : orderBy, limit: pageLimit, offset: pageOffset });
           console.info("[DBX][reloadData:build-sql:done]", { traceId, elapsed: elapsed() });
-          if (!stillCurrent() || connectionStore.metadataGenerationFor(tab.connectionId, tab.database) !== connectionGeneration) {
+          if (!stillCurrent() || connectionStore.metadataGenerationFor(tab.connectionId, tab.database) !== connectionGeneration || (intent === "cached-refresh" && !canReuseRefreshMetadata(tab))) {
             stopPreparing();
             return;
           }
@@ -568,6 +591,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
             pagination: { limit: pageLimit, offset: pageOffset },
             preserveResultDuringExecution: true,
             reapplyLocalSort: !whereChanged && !orderBy?.trim() ? captureLocalResultSort(tab) : undefined,
+            ...(cachedRefresh ? { skipPublishIfPendingChanges: true } : {}),
           };
           // 不带定位器的加载保持原执行路径；只有定位器加载才走降级包装（#12647）。
           if (nextSql.includes("__DBX_ROWID")) {

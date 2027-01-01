@@ -109,6 +109,7 @@ pub enum MySqlMultiStatementProbe {
 /// when pre-seeded for Doris).
 #[derive(Debug, Default)]
 struct MySqlMetadataCapabilities {
+    admin_only: AtomicBool,
     omit_completion_escape: AtomicBool,
     separate_table_metadata: AtomicBool,
     routine_use_dtd_identifier: AtomicBool,
@@ -284,6 +285,19 @@ impl MySqlPool {
     /// survives across executions in the same tab.
     pub fn is_client_session_pool(&self) -> bool {
         self.max_connections == 1 && !self.stateless_http_tunnel && !self.shared_across_tabs
+    }
+
+    // ADMIN 限制属于当前池，重连或切换服务端时不能沿用旧会话的判断。
+    pub fn admin_only(&self) -> bool {
+        self.metadata_capabilities.admin_only.load(Ordering::Relaxed)
+    }
+
+    pub fn record_admin_rejection(&self, error: &str) -> bool {
+        if !is_admin_database_rejection(error) {
+            return false;
+        }
+        self.metadata_capabilities.admin_only.store(true, Ordering::Relaxed);
+        true
     }
 
     pub fn shared_across_tabs(&self) -> bool {
@@ -998,12 +1012,26 @@ fn nonblank(value: String) -> Option<String> {
     }
 }
 
-async fn query_first_nonblank_string(conn: &mut mysql_async::Conn, sql: &str) -> Option<String> {
+pub fn is_admin_database_rejection(error: &str) -> bool {
+    error.contains("ERROR 1314 (HY000)") && error.contains("allowed through ADMIN database connection")
+}
+
+async fn query_first_nonblank_string(
+    pool: Option<&MySqlPool>,
+    conn: &mut mysql_async::Conn,
+    sql: &str,
+) -> Option<String> {
+    if pool.is_some_and(MySqlPool::admin_only) {
+        return None;
+    }
     // MySQL reports nullable metadata such as `@@version_comment` as NULL.
     // Reading it as String makes mysql_async panic during row conversion.
     match query_first_column::<String>(conn, sql).await {
         Ok(value) => value.and_then(nonblank),
         Err(error) => {
+            if let Some(pool) = pool {
+                pool.record_admin_rejection(&error.to_string());
+            }
             log::debug!("Failed to read optional MySQL database information with `{sql}`: {error}");
             None
         }
@@ -1017,9 +1045,9 @@ pub async fn database_connection_info(
     let product_name = nonblank(product_name.into()).unwrap_or_else(|| "MySQL".to_string());
     let mut conn = get_conn_with_health_check(pool).await?;
 
-    let server_comment = query_first_nonblank_string(&mut conn, "SELECT @@version_comment").await;
+    let server_comment = query_first_nonblank_string(Some(pool), &mut conn, "SELECT @@version_comment").await;
     let version_sql = database_product_version_query(&product_name, server_comment.as_deref());
-    let mut product_version = query_first_nonblank_string(&mut conn, version_sql).await;
+    let mut product_version = query_first_nonblank_string(Some(pool), &mut conn, version_sql).await;
     if product_version.is_none() && version_sql == "SELECT current_version()" {
         // VERSION() reports MySQL compatibility (often 5.1.0), not StarRocks.
         product_version = server_comment.clone();
@@ -1027,10 +1055,10 @@ pub async fn database_connection_info(
     Ok(DatabaseConnectionInfo {
         product_name: Some(product_name),
         product_version,
-        current_database: query_first_nonblank_string(&mut conn, "SELECT COALESCE(DATABASE(), '')").await,
+        current_database: query_first_nonblank_string(Some(pool), &mut conn, "SELECT COALESCE(DATABASE(), '')").await,
         server_comment,
-        server_charset: query_first_nonblank_string(&mut conn, "SELECT @@character_set_server").await,
-        server_collation: query_first_nonblank_string(&mut conn, "SELECT @@collation_server").await,
+        server_charset: query_first_nonblank_string(Some(pool), &mut conn, "SELECT @@character_set_server").await,
+        server_collation: query_first_nonblank_string(Some(pool), &mut conn, "SELECT @@collation_server").await,
         ..DatabaseConnectionInfo::default()
     })
 }
@@ -4999,6 +5027,7 @@ pub async fn list_tables_filtered(
         match conn.query_iter(&sql).await {
             Ok(result) => break result.collect_and_drop().await.map_err(|e| e.to_string())?,
             Err(err) if err.is_fatal() => return Err(err.to_string()),
+            Err(err) if pool.record_admin_rejection(&err.to_string()) => return Err(err.to_string()),
             Err(err) if compatibility.retry_after(&err, false) => {
                 pool.metadata_capabilities.record_completion_compatibility(compatibility);
                 log::debug!("Retrying information_schema.TABLES for database `{database}` without LIKE ESCAPE: {err}");
@@ -6984,7 +7013,7 @@ where
     // Always probe `SELECT VERSION()` rather than trusting `conn.server_version()`
     // from the handshake: proxies such as ProxySQL advertise a MySQL handshake
     // version (e.g. 8.0.11) even when forwarding queries to a MariaDB backend.
-    let Some(version) = query_first_nonblank_string(conn, "SELECT VERSION()").await else {
+    let Some(version) = query_first_nonblank_string(None, conn, "SELECT VERSION()").await else {
         return false;
     };
     let is_mariadb = is_mariadb_quoted_defaults_version(&version);
@@ -10079,6 +10108,7 @@ pub async fn table_open_metadata(
         );
         match read_table_metadata_sets(&mut conn, sql).await {
             Ok(Some(results)) => paired = Some(results),
+            Err(error) if pool.record_admin_rejection(&error.to_string()) => return Err(error.to_string()),
             Ok(None) | Err(mysql_async::Error::Server(_)) => {
                 // Gateways may reject a batch or silently return one result.
                 // Never interpret a missing result as an empty index list.
@@ -10438,6 +10468,20 @@ pub async fn list_triggers(pool: &MySqlPool, database: &str, table: &str) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn admin_restriction_follows_only_clones_of_the_rejected_mysql_pool() {
+        let pool = super::MySqlPool::new("mysql://root@127.0.0.1:3306", 1);
+        let metadata = pool.clone();
+        assert!(!metadata.record_admin_rejection("ERROR 1314 (HY000): statement is not allowed in stored procedures"));
+        assert!(!metadata.record_admin_rejection("ERROR 1044 (42000): Access denied"));
+        assert!(!pool.admin_only());
+        assert!(metadata.record_admin_rejection(
+            "ERROR 1314 (HY000): Only <CREATE DATABASE> or <SHOW DATABASES> are allowed through ADMIN database connection."
+        ));
+        assert!(pool.admin_only());
+        assert!(!super::MySqlPool::new("mysql://root@127.0.0.1:3306", 1).admin_only());
+    }
+
     #[test]
     fn stateless_http_pool_does_not_claim_a_persistent_client_session() {
         let mut pool = super::MySqlPool::new("mysql://root@127.0.0.1:3306", 1);

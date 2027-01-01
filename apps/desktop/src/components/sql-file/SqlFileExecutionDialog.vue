@@ -2173,7 +2173,7 @@ watch(
 
 <template>
   <Dialog :open="open" @update:open="handleOpenChange">
-    <DialogScrollContent class="flex max-h-[calc(var(--dbx-viewport-height)-6rem)] min-h-0 min-w-0 flex-col overflow-hidden sm:max-w-[860px]" :trap-focus="false" @interact-outside.prevent>
+    <DialogScrollContent class="dbx-sql-file-dialog my-0 flex max-w-none resize flex-col overflow-x-hidden overflow-y-auto" :trap-focus="false" @interact-outside.prevent>
       <DialogHeader class="shrink-0">
         <DialogTitle class="flex items-center gap-2">
           <FileCode class="w-4 h-4" />
@@ -2676,7 +2676,7 @@ watch(
         </div>
       </div>
 
-      <DialogFooter class="shrink-0">
+      <DialogFooter class="shrink-0 flex-row flex-wrap justify-end">
         <template v-if="running">
           <p v-if="manualTransaction" class="mr-auto text-xs text-muted-foreground">{{ t("sqlFile.manualCancelHint") }}</p>
           <Button v-else variant="outline" size="sm" @click="handleOpenChange(false)">
@@ -2707,3 +2707,13 @@ watch(
     </DialogScrollContent>
   </Dialog>
 </template>
+
+<style>
+[data-slot="dialog-content"].dbx-sql-file-dialog {
+  width: min(860px, calc(100vw - 2rem));
+  min-width: min(440px, calc(100vw - 2rem));
+  min-height: min(320px, calc(var(--dbx-viewport-height) - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: calc(var(--dbx-viewport-height) - 2rem);
+}
+</style>

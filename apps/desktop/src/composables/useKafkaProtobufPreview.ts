@@ -9,7 +9,11 @@ export interface KafkaProtobufSchema {
 export function useKafkaProtobufPreview(schema: Ref<KafkaProtobufSchema | undefined>, payload: Ref<string | undefined>) {
   // WebKit can read a selected file here but fail to read its clone inside a worker.
   // The lazy read runs after the size check and is shared across row changes.
-  const source = computed(() => schema.value?.file.text());
+  const source = computed(() => {
+    const file = schema.value?.file;
+    if (!file) return;
+    return /\.(?:protoset|desc|pb|bin)$/i.test(file.name) ? file.arrayBuffer().then((buffer) => new Uint8Array(buffer)) : file.text();
+  });
   const preview = shallowRef<KafkaProtobufPreview>();
   watch(
     [schema, payload],

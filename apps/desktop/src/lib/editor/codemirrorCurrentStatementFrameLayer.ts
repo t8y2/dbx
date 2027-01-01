@@ -9,7 +9,7 @@ export interface StatementFrameRequest {
 
 export type StatementFrameResolver = (view: EditorView) => StatementFrameRequest | null;
 
-/** Breathing room between the measured text bounds and the frame border (pixels). */
+/** Horizontal breathing room between the measured text bounds and the frame border (pixels). */
 export const FRAME_INSET_PX = 2;
 
 export interface FrameRect {
@@ -20,6 +20,8 @@ export interface FrameRect {
 }
 
 type Viewish = Pick<EditorView, "coordsAtPos" | "scaleX" | "defaultCharacterWidth" | "defaultLineHeight"> & {
+  scaleY?: number;
+  documentTop?: number;
   state: Pick<EditorView["state"], "doc">;
   lineBlockAt: (pos: number) => Pick<ReturnType<EditorView["lineBlockAt"]>, "top" | "bottom" | "height">;
   scrollDOM: Pick<HTMLElement, "scrollLeft" | "scrollTop" | "getBoundingClientRect">;
@@ -34,6 +36,30 @@ function spansVisualRows(start: PositionRect, end: PositionRect): boolean {
   const startHeight = start.bottom - start.top;
   const endHeight = end.bottom - end.top;
   return Math.abs(startMid - endMid) > Math.max(2, Math.min(startHeight, endHeight) / 2);
+}
+
+/**
+ * Resolve the line-box vertical bounds for the visual row containing `coords`.
+ *
+ * `coordsAtPos` returns the inline glyph rect (whose height stays constant
+ * regardless of CSS `line-height`), whereas `.cm-line` / `.cm-activeLine` span
+ * the full line box (`lineBlockAt`). Using the line block directly for
+ * unwrapped lines — and snapping wrapped lines to the visual row that contains
+ * `coords` — keeps the statement frame aligned with line boxes across custom
+ * line-height settings and avoids vertical jumps when scrolling off-viewport.
+ */
+function visualRowVerticalBounds(coords: PositionRect | null, blockTop: number, blockBottom: number, defaultLineHeight: number, topOffset: number): { top: number; bottom: number } {
+  const blockHeight = blockBottom - blockTop;
+  if (!coords || defaultLineHeight <= 0 || blockHeight <= defaultLineHeight * 1.5) {
+    return { top: blockTop, bottom: blockBottom };
+  }
+  const rowCount = Math.max(1, Math.round(blockHeight / defaultLineHeight));
+  const rowHeight = blockHeight / rowCount;
+  const coordsMid = (coords.top + coords.bottom) / 2 - topOffset;
+  const rowIndex = Math.min(rowCount - 1, Math.max(0, Math.floor((coordsMid - blockTop) / rowHeight)));
+  const top = blockTop + rowIndex * rowHeight;
+  const bottom = rowIndex === rowCount - 1 ? blockBottom : top + rowHeight;
+  return { top, bottom };
 }
 
 /**
@@ -54,8 +80,10 @@ export const MAX_FRAME_STATEMENT_LINES = 500;
  * statement character, spans every statement line (blank and comment lines
  * included), and ends at the widest line.
  *
- * **Vertical bounds**: use `lineBlockAt` (document-level coordinates,
- * always reliable regardless of viewport position).
+ * **Vertical bounds**: align with the line box (`lineBlockAt`), using
+ * `coordsAtPos` only to pick the visual row within a soft-wrapped logical line.
+ * This keeps top/bottom edges flush with `.cm-activeLine` across custom line
+ * heights and consistent between on-viewport and off-viewport lines.
  *
  * **Horizontal bounds**: use `coordsAtPos` for visible lines (exact on tabs,
  * CJK/fullwidth glyphs and non-monospaced fonts). A soft-wrapped logical line
@@ -65,7 +93,9 @@ export const MAX_FRAME_STATEMENT_LINES = 500;
  * This keeps measurement O(logical lines) with a constant number of geometry
  * probes per line, independent of statement length and visual-row count.
  *
- * All four sides get a symmetric `FRAME_INSET_PX` breathing room.
+ * Left and right sides get symmetric `FRAME_INSET_PX` breathing room inside
+ * `.cm-line`'s horizontal padding; top and bottom stay flush with the line box
+ * so the 1px border neither clips at line 1 nor encroaches into adjacent lines.
  */
 export function currentStatementFrameRect(view: Viewish, from: number, to: number): FrameRect | null {
   const doc = view.state.doc;
@@ -75,17 +105,17 @@ export function currentStatementFrameRect(view: Viewish, from: number, to: numbe
   const endLine = doc.lineAt(to);
   if (endLine.number - startLine.number > MAX_FRAME_STATEMENT_LINES) return null;
   const base = view.scrollDOM.getBoundingClientRect();
+  const scaleY = view.scaleY ?? 1;
+  const topOffset = base.top - view.scrollDOM.scrollTop * scaleY;
+  const blockOffset = typeof view.documentTop === "number" ? view.documentTop - topOffset : 0;
 
-  // Vertical bounds: convert screen coords to content-layer coords.
-  // Primary: coordsAtPos (CodeMirror extrapolates for off-viewport lines).
-  // Fallback: lineBlockAt — returns content-layer coords directly (no
-  // scrollTop adjustment needed; the layer scrolls with the content).
-
+  const startBlock = view.lineBlockAt(from);
+  const endBlock = view.lineBlockAt(to);
   const startCoords = view.coordsAtPos(from, 1);
-  const top = startCoords ? startCoords.top - base.top + view.scrollDOM.scrollTop : view.lineBlockAt(from).top;
+  const top = visualRowVerticalBounds(startCoords, startBlock.top + blockOffset, startBlock.bottom + blockOffset, view.defaultLineHeight, topOffset).top;
 
   const endCoords = view.coordsAtPos(to, -1);
-  const bottom = endCoords ? endCoords.bottom - base.top + view.scrollDOM.scrollTop : view.lineBlockAt(to).bottom;
+  const bottom = visualRowVerticalBounds(endCoords, endBlock.top + blockOffset, endBlock.bottom + blockOffset, view.defaultLineHeight, topOffset).bottom;
 
   if (bottom - top <= 0) return null;
 
@@ -101,8 +131,8 @@ export function currentStatementFrameRect(view: Viewish, from: number, to: numbe
     const line = doc.line(lineNumber);
     const anchorFrom = lineNumber === startLine.number ? from : line.from;
     const anchorTo = Math.min(line.to, to);
-    const lineLeft = view.coordsAtPos(anchorFrom, 1);
-    const lineRight = view.coordsAtPos(anchorTo, -1);
+    const lineLeft = lineNumber === startLine.number ? startCoords : view.coordsAtPos(anchorFrom, 1);
+    const lineRight = lineNumber === endLine.number ? endCoords : view.coordsAtPos(anchorTo, -1);
 
     if (lineLeft) {
       left = Math.min(left, lineLeft.left);
@@ -134,9 +164,9 @@ export function currentStatementFrameRect(view: Viewish, from: number, to: numbe
 
   return {
     left: left - leftOffset - FRAME_INSET_PX,
-    top: top - FRAME_INSET_PX,
+    top,
     width: right - left + FRAME_INSET_PX * 2,
-    height: bottom - top + FRAME_INSET_PX * 2,
+    height: bottom - top,
   };
 }
 
@@ -161,7 +191,9 @@ type FrameGeometryView = Viewish & { viewport?: { from: number; to: number } };
 function frameGeometrySignature(view: FrameGeometryView, from: number, to: number): string {
   const first = view.lineBlockAt(from);
   const last = view.lineBlockAt(to);
-  return [view.scaleX, view.defaultCharacterWidth, view.defaultLineHeight, view.viewport?.from, view.viewport?.to, first.top, first.height, last.top, last.height, view.contentDOM.getBoundingClientRect().width].join("|");
+  const scaleY = view.scaleY ?? 1;
+  const blockOffset = typeof view.documentTop === "number" ? Math.round((view.documentTop - (view.scrollDOM.getBoundingClientRect().top - view.scrollDOM.scrollTop * scaleY)) * 100) : 0;
+  return [view.scaleX, scaleY, blockOffset, view.defaultCharacterWidth, view.defaultLineHeight, view.viewport?.from, view.viewport?.to, first.top, first.height, last.top, last.height, view.contentDOM.getBoundingClientRect().width].join("|");
 }
 
 interface MeasuredFrame {

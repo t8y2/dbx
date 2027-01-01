@@ -22,6 +22,7 @@ interface ViewLike {
   coordsAtPos: (pos: number, side?: -1 | 1) => CoordRect | null;
   contentDOM: { getBoundingClientRect(): DOMRect };
   defaultLineHeight: number;
+  documentTop?: number;
   lineBlockAt: (pos: number) => LineBlock;
   defaultCharacterWidth: number;
   state: { doc: ReturnType<typeof Text.of> };
@@ -37,17 +38,26 @@ const BASE_TOP = 112; // typical editor top on screen
 interface BuildViewOptions {
   wrapAtColumns?: number;
   viewportColumns?: number;
+  lineHeight?: number;
+  glyphHeight?: number;
+  scaleY?: number;
+  documentPaddingTop?: number;
 }
 
 function buildView(lines: string[], scrollTop = 0, coordsAtPosNull: ((pos: number, side: -1 | 1) => boolean) | null = null, options: BuildViewOptions = {}): ViewLike {
   const doc = Text.of(lines);
+  const lineHeight = options.lineHeight ?? LINE_HEIGHT;
+  const glyphHeight = options.glyphHeight ?? lineHeight;
+  const halfLeading = (lineHeight - glyphHeight) / 2;
+  const scaleY = options.scaleY ?? 1;
+  const documentPaddingTop = options.documentPaddingTop ?? 0;
   const wrapAtColumns = options.wrapAtColumns;
   const visualRows = lines.map((line) => (wrapAtColumns ? Math.max(1, Math.ceil(line.length / wrapAtColumns)) : 1));
   const lineTops: number[] = [];
   let nextLineTop = 0;
   for (const rows of visualRows) {
     lineTops.push(nextLineTop);
-    nextLineTop += rows * LINE_HEIGHT;
+    nextLineTop += rows * lineHeight;
   }
   const viewportWidth = options.viewportColumns ? options.viewportColumns * CHAR_WIDTH : 1000;
   const lineTop = (pos: number) => {
@@ -56,19 +66,20 @@ function buildView(lines: string[], scrollTop = 0, coordsAtPosNull: ((pos: numbe
   };
   return {
     contentDOM: {
-      getBoundingClientRect: () => ({ left: 0, top: BASE_TOP, right: viewportWidth, bottom: 1000, width: viewportWidth, height: 1000 }) as DOMRect,
+      getBoundingClientRect: () => ({ left: 0, top: BASE_TOP - scrollTop * scaleY, right: viewportWidth, bottom: 1000, width: viewportWidth, height: 1000 }) as DOMRect,
     },
     defaultCharacterWidth: CHAR_WIDTH,
-    defaultLineHeight: LINE_HEIGHT,
+    defaultLineHeight: lineHeight,
+    documentTop: BASE_TOP - scrollTop * scaleY + documentPaddingTop,
     lineBlockAt(pos: number): LineBlock {
       const top = lineTop(pos);
       const line = doc.lineAt(pos);
-      const height = visualRows[line.number - 1] * LINE_HEIGHT;
+      const height = visualRows[line.number - 1] * lineHeight;
       return { from: line.from, length: line.length, top, bottom: top + height, height };
     },
     state: { doc },
     scaleX: 1,
-    scaleY: 1,
+    scaleY,
     scrollDOM: {
       scrollLeft: 0,
       scrollTop,
@@ -82,9 +93,10 @@ function buildView(lines: string[], scrollTop = 0, coordsAtPosNull: ((pos: numbe
       const visualRow = wrapAtColumns ? Math.floor(characterOffset / wrapAtColumns) : 0;
       const col = wrapAtColumns ? characterOffset % wrapAtColumns : characterOffset;
       const left = col * CHAR_WIDTH;
-      const top = lineTop(pos) + visualRow * LINE_HEIGHT;
-      // Screen coords = content pos - scrollTop + baseTop
-      return { left, right: left + CHAR_WIDTH, top: top - scrollTop + BASE_TOP, bottom: top + LINE_HEIGHT - scrollTop + BASE_TOP, height: LINE_HEIGHT };
+      const rowTop = documentPaddingTop + lineTop(pos) + visualRow * lineHeight;
+      const glyphTop = rowTop + halfLeading;
+      // Screen coords = content pos - scrollTop * scaleY + baseTop
+      return { left, right: left + CHAR_WIDTH, top: glyphTop - scrollTop * scaleY + BASE_TOP, bottom: glyphTop + glyphHeight - scrollTop * scaleY + BASE_TOP, height: glyphHeight };
     },
   };
 }
@@ -98,14 +110,48 @@ describe("currentStatementFrameRect", () => {
     expect(currentStatementFrameRect(view, 4, 8)).not.toBeNull();
   });
 
-  it("uses coordsAtPos for vertical bounds", () => {
+  it("aligns vertical bounds flush with the line box", () => {
     const view = buildView(["SELECT 1"]);
     const rect = currentStatementFrameRect(view, 0, 8);
     expect(rect).not.toBeNull();
     expect(rect!.left).toBe(0 - FRAME_INSET_PX);
     expect(rect!.width).toBe(8 * CHAR_WIDTH + FRAME_INSET_PX * 2);
-    expect(rect!.top).toBe(0 - FRAME_INSET_PX);
-    expect(rect!.height).toBe(LINE_HEIGHT + FRAME_INSET_PX * 2);
+    expect(rect!.top).toBe(0);
+    expect(rect!.height).toBe(LINE_HEIGHT);
+  });
+
+  it("matches full line-box height at tall custom line heights instead of shrinking to glyph bounds", () => {
+    const lineHeight = 31.2; // 13px * 2.4
+    const glyphHeight = 16;
+    const singleView = buildView(["SELECT 1;"], 0, null, { lineHeight, glyphHeight });
+    const singleRect = currentStatementFrameRect(singleView, 0, 9);
+    expect(singleRect).not.toBeNull();
+    expect(singleRect!.top).toBe(0);
+    expect(singleRect!.height).toBeCloseTo(lineHeight, 5);
+
+    const multiSql = ["SELECT psr_id,", "  name,", "  start_station", "FROM stations;"];
+    const multiView = buildView(multiSql, 0, null, { lineHeight, glyphHeight });
+    const multiRect = currentStatementFrameRect(multiView, 0, multiView.state.doc.length);
+    expect(multiRect).not.toBeNull();
+    expect(multiRect!.top).toBe(0);
+    expect(multiRect!.height).toBeCloseTo(4 * lineHeight, 5);
+  });
+
+  it("stays flush inside the line box at tight custom line heights even when glyph height exceeds line height", () => {
+    const lineHeight = 15.6; // 13px * 1.2
+    const glyphHeight = 17.2; // taller font glyph box than line-height
+    const view = buildView(["SELECT 1;", "SELECT 2;"], 0, null, { lineHeight, glyphHeight });
+
+    const first = currentStatementFrameRect(view, 0, 9);
+    expect(first).not.toBeNull();
+    expect(first!.top).toBe(0);
+    expect(first!.height).toBeCloseTo(lineHeight, 5);
+
+    const secondLine = view.state.doc.line(2);
+    const second = currentStatementFrameRect(view, secondLine.from, secondLine.to);
+    expect(second).not.toBeNull();
+    expect(second!.top).toBeCloseTo(lineHeight, 5);
+    expect(second!.height).toBeCloseTo(lineHeight, 5);
   });
 
   it("spans a multi-line statement as one continuous rectangle", () => {
@@ -113,8 +159,8 @@ describe("currentStatementFrameRect", () => {
     const to = "SELECT a,\nb\nFROM t".length;
     const rect = currentStatementFrameRect(view, 0, to);
     expect(rect).not.toBeNull();
-    expect(rect!.top).toBe(0 - FRAME_INSET_PX);
-    expect(rect!.height).toBe(3 * LINE_HEIGHT + FRAME_INSET_PX * 2);
+    expect(rect!.top).toBe(0);
+    expect(rect!.height).toBe(3 * LINE_HEIGHT);
     expect(rect!.width).toBe(9 * CHAR_WIDTH + FRAME_INSET_PX * 2);
   });
 
@@ -126,18 +172,34 @@ describe("currentStatementFrameRect", () => {
 
     expect(rect).not.toBeNull();
     expect(rect!.width).toBe(10 * CHAR_WIDTH + FRAME_INSET_PX * 2);
-    expect(rect!.height).toBe(3 * LINE_HEIGHT + FRAME_INSET_PX * 2);
+    expect(rect!.height).toBe(3 * LINE_HEIGHT);
   });
 
   it("does not widen a short statement that stays on one visual row of a wrapped logical line", () => {
     const statement = "SELECT 1;";
-    const view = buildView([`${statement} ${"x".repeat(20)}`], 0, null, { wrapAtColumns: 10, viewportColumns: 10 });
+    const view = buildView([`${statement} ${"x".repeat(20)}`], 0, null, { wrapAtColumns: 10, viewportColumns: 10, lineHeight: 31.2, glyphHeight: 16 });
 
     const rect = currentStatementFrameRect(view, 0, statement.length);
 
     expect(rect).not.toBeNull();
+    expect(rect!.left).toBe(0 - FRAME_INSET_PX);
     expect(rect!.width).toBe(statement.length * CHAR_WIDTH + FRAME_INSET_PX * 2);
-    expect(rect!.height).toBe(LINE_HEIGHT + FRAME_INSET_PX * 2);
+    expect(rect!.top).toBe(0);
+    expect(rect!.height).toBeCloseTo(31.2, 5);
+  });
+
+  it("aligns a statement starting on an inner visual row of a soft-wrapped line", () => {
+    const prefix = "SELECT 1; "; // 10 chars -> visual row 0
+    const secondStatement = "SELECT 2; "; // 10 chars -> visual row 1
+    const suffix = "SELECT 3;"; // 9 chars -> visual row 2
+    const lineHeight = 31.2;
+    const view = buildView([`${prefix}${secondStatement}${suffix}`], 0, null, { wrapAtColumns: 10, viewportColumns: 10, lineHeight, glyphHeight: 16 });
+
+    const rect = currentStatementFrameRect(view, prefix.length, prefix.length + secondStatement.length - 1);
+
+    expect(rect).not.toBeNull();
+    expect(rect!.top).toBeCloseTo(lineHeight, 5);
+    expect(rect!.height).toBeCloseTo(lineHeight, 5);
   });
 
   it("uses the visual viewport width when one logical line in a multi-line statement wraps", () => {
@@ -148,7 +210,7 @@ describe("currentStatementFrameRect", () => {
 
     expect(rect).not.toBeNull();
     expect(rect!.width).toBe(10 * CHAR_WIDTH + FRAME_INSET_PX * 2);
-    expect(rect!.height).toBe(5 * LINE_HEIGHT + FRAME_INSET_PX * 2);
+    expect(rect!.height).toBe(5 * LINE_HEIGHT);
   });
 
   it("keeps soft-wrapped frame probes constant for a very long logical line", () => {
@@ -162,7 +224,7 @@ describe("currentStatementFrameRect", () => {
     const rect = currentStatementFrameRect(longView, 0, longSql.length);
 
     expect(rect?.width).toBe(100 * CHAR_WIDTH + FRAME_INSET_PX * 2);
-    expect(rect?.height).toBe(Math.ceil(longSql.length / 100) * LINE_HEIGHT + FRAME_INSET_PX * 2);
+    expect(rect?.height).toBe(Math.ceil(longSql.length / 100) * LINE_HEIGHT);
     expect(longCoords).toHaveBeenCalledTimes(shortCoords.mock.calls.length);
     expect(longCoords.mock.calls.length).toBeLessThanOrEqual(6);
   });
@@ -171,51 +233,55 @@ describe("currentStatementFrameRect", () => {
     const view = buildView(["SELECT a", "", "FROM t"]);
     const rect = currentStatementFrameRect(view, 0, view.state.doc.length);
     expect(rect).not.toBeNull();
-    expect(rect!.top).toBe(0 - FRAME_INSET_PX);
-    expect(rect!.height).toBe(3 * LINE_HEIGHT + FRAME_INSET_PX * 2);
+    expect(rect!.top).toBe(0);
+    expect(rect!.height).toBe(3 * LINE_HEIGHT);
   });
 
   it("bottoms at the last statement line, not the next line", () => {
     const view = buildView(["SELECT 1;", "SELECT 2"]);
     const rect = currentStatementFrameRect(view, 0, 9);
     expect(rect).not.toBeNull();
-    expect(rect!.height).toBe(LINE_HEIGHT + FRAME_INSET_PX * 2);
+    expect(rect!.height).toBe(LINE_HEIGHT);
   });
 
-  it("produces the same frame regardless of scroll position", () => {
+  it("produces the same frame regardless of scroll position, including under non-unit scaleY and content top padding", () => {
     const lines = ["-- header", "SELECT a,", "b,", "c,", "FROM t;"];
     const from = Text.of(lines).line(2).from;
     const to = Text.of(lines).line(5).to;
 
     // No scroll
-    const view1 = buildView(lines, 0);
+    const view1 = buildView(lines, 0, null, { lineHeight: 30, glyphHeight: 16, scaleY: 1.5, documentPaddingTop: 4 });
     const rect1 = currentStatementFrameRect(view1, from, to);
     expect(rect1).not.toBeNull();
-    expect(rect1!.top + FRAME_INSET_PX).toBe(LINE_HEIGHT);
-    expect(rect1!.height).toBe(4 * LINE_HEIGHT + FRAME_INSET_PX * 2);
+    expect(rect1!.top).toBe(34);
+    expect(rect1!.height).toBe(4 * 30);
 
     // Scrolled down 200px
-    const view2 = buildView(lines, 200);
+    const view2 = buildView(lines, 200, null, { lineHeight: 30, glyphHeight: 16, scaleY: 1.5, documentPaddingTop: 4 });
     const rect2 = currentStatementFrameRect(view2, from, to);
     expect(rect2).not.toBeNull();
     expect(rect2!.top).toBe(rect1!.top);
     expect(rect2!.height).toBe(rect1!.height);
   });
 
-  it("falls back to lineBlockAt when coordsAtPos returns null for off-viewport start", () => {
+  it("matches identically when coordsAtPos returns null for off-viewport start without a vertical jump", () => {
     // Statement spans lines 2-5. coordsAtPos returns null for the start (far off-screen above).
     const lines = ["-- header", "SELECT a,", "b,", "c,", "FROM t;"];
     const from = Text.of(lines).line(2).from;
     const to = Text.of(lines).line(5).to;
 
-    const view = buildView(lines, 200, (pos, side) => pos === from && side === 1);
+    const visibleView = buildView(lines, 0, null, { lineHeight: 31.2, glyphHeight: 16 });
+    const visibleRect = currentStatementFrameRect(visibleView, from, to);
 
-    const rect = currentStatementFrameRect(view, from, to);
-    expect(rect).not.toBeNull();
-    // Fallback: lineBlockAt(from).top = 1 * LINE_HEIGHT = 20
-    expect(rect!.top + FRAME_INSET_PX).toBe(LINE_HEIGHT);
-    // Bottom uses coordsAtPos: (4 * LINE_HEIGHT) - 200 + BASE_TOP - BASE_TOP + 200 = 4 * LINE_HEIGHT
-    expect(rect!.height).toBe(4 * LINE_HEIGHT + FRAME_INSET_PX * 2);
+    const scrolledView = buildView(lines, 200, (pos, side) => pos === from && side === 1, { lineHeight: 31.2, glyphHeight: 16 });
+    const scrolledRect = currentStatementFrameRect(scrolledView, from, to);
+
+    expect(visibleRect).not.toBeNull();
+    expect(scrolledRect).not.toBeNull();
+    expect(scrolledRect!.top).toBeCloseTo(31.2, 5);
+    expect(scrolledRect!.height).toBeCloseTo(4 * 31.2, 5);
+    expect(scrolledRect!.top).toBe(visibleRect!.top);
+    expect(scrolledRect!.height).toBe(visibleRect!.height);
   });
 
   it("keeps a wrapped line full-width when its coordinates are off-viewport", () => {
@@ -226,7 +292,7 @@ describe("currentStatementFrameRect", () => {
 
     expect(rect).not.toBeNull();
     expect(rect!.width).toBe(10 * CHAR_WIDTH + FRAME_INSET_PX * 2);
-    expect(rect!.height).toBe(3 * LINE_HEIGHT + FRAME_INSET_PX * 2);
+    expect(rect!.height).toBe(3 * LINE_HEIGHT);
   });
 
   it("handles both start and end off-viewport (deep scroll)", () => {
@@ -247,9 +313,9 @@ describe("currentStatementFrameRect", () => {
     const rect = currentStatementFrameRect(view, from, to);
     expect(rect).not.toBeNull();
     // top = lineBlockAt(48).top = 47 * LINE_HEIGHT
-    expect(rect!.top + FRAME_INSET_PX).toBe(47 * LINE_HEIGHT);
+    expect(rect!.top).toBe(47 * LINE_HEIGHT);
     // bottom = lineBlockAt(73).bottom = 73 * LINE_HEIGHT
-    const expectedHeight = (73 - 47) * LINE_HEIGHT + FRAME_INSET_PX * 2;
+    const expectedHeight = (73 - 47) * LINE_HEIGHT;
     expect(rect!.height).toBe(expectedHeight);
   });
 
@@ -399,6 +465,16 @@ describe("currentStatementFrameLayer", () => {
 
       probes = coords.mock.calls.length;
       config.markers({ ...view, defaultCharacterWidth: CHAR_WIDTH + 1 });
+      expect(coords.mock.calls.length).toBeGreaterThan(probes);
+
+      config.markers(view);
+      probes = coords.mock.calls.length;
+      config.markers({ ...view, scaleY: 1.5 });
+      expect(coords.mock.calls.length).toBeGreaterThan(probes);
+
+      config.markers(view);
+      probes = coords.mock.calls.length;
+      config.markers({ ...view, documentTop: (view.documentTop ?? BASE_TOP) + 4 });
       expect(coords.mock.calls.length).toBeGreaterThan(probes);
     });
 

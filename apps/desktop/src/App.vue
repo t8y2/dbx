@@ -65,6 +65,7 @@ import {
   type PendingComponentUpdatePlan,
 } from "@/lib/updates/componentUpdateOrchestration";
 import { isUpdatePreviewMockEnabled } from "@/lib/updates/updatePreviewMock";
+import { requestTaskAttention, watchBackgroundTaskCompletion } from "@/lib/app/backgroundTaskAttention";
 import { restoreExportTasksFromStorage, useExportTracker } from "@/composables/useExportTracker";
 import { useFileDrop } from "@/composables/useFileDrop";
 import { useSqlFilePicker } from "@/composables/useSqlFilePicker";
@@ -395,6 +396,15 @@ function handleSqlFormatError(tabId: string, detail?: SqlFormatErrorDetail) {
 }
 const { isDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
 const { activeCount: activeBackgroundTaskCount, tasks: backgroundTasks, cancelTask: cancelBackgroundTask } = useExportTracker();
+watchBackgroundTaskCompletion(
+  backgroundTasks,
+  () => settingsStore.editorSettings.notifyBackgroundTaskCompletion,
+  () => {
+    const message = t("settings.backgroundTaskFinished");
+    toast(message, { persistent: true });
+    void requestTaskAttention(message);
+  },
+);
 const tableCopyTasks = useTableCopyTaskStore();
 const trackedUpdateTaskCount = computed(() => countActiveUpdateBlockingTasks(activeBackgroundTaskCount.value, queryStore.tabs));
 const {

@@ -29,7 +29,7 @@ func (w *workspace) window() (app.Config, ui.PageConfig) {
 		w.webReady = true
 		w.background.invalidate.Invalidate()
 	}
-	config := app.Config{Title: cmp.Or(prefs.WindowTitle, defaultTitle), Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit, Web: &w.web}
+	config := app.Config{Title: cmp.Or(prefs.WindowTitle, defaultTitle), Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestClose, Web: &w.web}
 	place := &w.panes.layout.Window
 	if place.Width > 0 && place.Height > 0 {
 		config.Width, config.Height, config.Maximized = place.Width, place.Height, place.Maximized
@@ -72,12 +72,13 @@ func titlebarSpace() (left, right float32) {
 func (w *workspace) show(opened func(*app.Window)) error {
 	return app.RunApplication(func(application *app.Application) error {
 		// Command+Q and the Dock end the program without closing a window.
-		application.OnQuitRequest(w.requestQuit)
+		application.OnQuitRequest(w.quitShown)
 		window, page := w.window()
 		native, err := desktop.OpenWindow(application, window, page)
 		if err == nil {
 			w.native = native
 			opened(native)
+			w.openTray(application, native, w.asked)
 		}
 		return err
 	})

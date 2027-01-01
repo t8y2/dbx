@@ -33,6 +33,7 @@ mod explain_readers;
 mod export;
 mod export_inserts;
 mod export_tables;
+mod file_search;
 mod foreign;
 mod formats;
 mod graph;
@@ -115,6 +116,7 @@ mod tree;
 mod tunnels;
 mod updates;
 mod vectors;
+mod window_choices;
 
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};

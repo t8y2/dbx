@@ -25,7 +25,8 @@ type quickOpen struct {
 	field    ui.Field
 	category quickCategory
 	source   quickSource
-	scope    string // the ID of the only connection to search, or ""
+	content  quickContent // the category that looks into files
+	scope    string       // the ID of the only connection to search, or ""
 
 	at      int // the entry the keyboard is at
 	reveal  bool

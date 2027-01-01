@@ -92,6 +92,7 @@ pub use query::hbase_ops;
 pub use query::mongo_ops;
 pub use query::object_cache;
 pub use safety::production_safety;
+pub mod file_search;
 pub mod query;
 pub use connection::runtime_config;
 pub use data::query_result_export;

@@ -269,9 +269,9 @@
       "zh-CN": "已达到安全上限：一次扫描最多读取 {count} 个 Key。",
       "zh-TW": "已達到安全上限：一次掃描最多讀取 {count} 個 Key。"
     },
-    "Schedules run only while DBX is open. A run that was missed starts the next time DBX opens.": {
-      "zh-CN": "备份计划仅在 DBX 打开时运行。错过的备份会在下次打开 DBX 时执行。",
-      "zh-TW": "備份排程僅在 DBX 開啟時執行。錯過的備份會在下次開啟 DBX 時執行。"
+    "Show DBX": {
+      "zh-CN": "显示 DBX",
+      "zh-TW": "顯示 DBX"
     },
     "Server startup options, such as -c search_path=app,public.": {
       "zh-CN": "服务端启动选项，例如 -c search_path=app,public。",

@@ -58,6 +58,7 @@ func shortcutActions() []shortcutAction {
 		{"closeAllTabs", anywhere, "", trIn("contextMenu.closeAllTabs", "Close All Tabs")},
 		{"focusSearch", anywhere, "Mod+F", trIn("settings.shortcutFocusSearch", "Focus current view search")},
 		{"quickOpen", anywhere, "Mod+P", trIn("settings.shortcutQuickOpen", "Quick open (search all database objects)")},
+		{"globalSearch", anywhere, "Mod+Alt+F", trIn("settings.shortcutGlobalSearch", "Global file content search")},
 		{"openConnectionPicker", anywhere, "Mod+Alt+C", trIn("settings.shortcutOpenConnectionPicker", "Open connection picker")},
 		{"openDatabasePicker", anywhere, "Mod+Alt+D", trIn("settings.shortcutOpenDatabasePicker", "Open database picker")},
 		{"openSchemaPicker", anywhere, "Mod+Alt+S", trIn("settings.shortcutOpenSchemaPicker", "Open schema picker")},

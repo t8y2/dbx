@@ -62,6 +62,7 @@ func run() error {
 	checking := flag.Bool("check", false, "Start without a window and without your data, and exit: tells whether the client works on this system")
 	checkingPages := flag.Bool("check-pages", false, "Show the page of a test plugin in a window, without your data, and exit: tells whether the web engine of this system works for plugins")
 	printVersion := flag.Bool("version", false, "Print the version and exit")
+	backupWorker := flag.Bool(backupWorkerFlag, false, "Run the backups of -state-dir without a window, for as long as they are to go on in the background")
 	flag.Parse()
 	if *printVersion {
 		fmt.Println(version())
@@ -95,6 +96,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if *backupWorker {
+		return runBackupWorker(*library, stateDir)
+	}
 	var only onlyWindow
 	if !only.take(stateDir) {
 		return nil
@@ -112,6 +116,8 @@ func run() error {
 	defer core.close()
 
 	w := workspace{core: core, resultFile: *resultFile}
+	w.backups.background.args = backupWorkerArgs(stateDir, *library)
+	w.asked = len(given) > 0 || *initialSQL != ""
 	if err := w.restore(stateDir, given); err != nil {
 		return err
 	}
@@ -123,6 +129,7 @@ func run() error {
 		defer file.Close()
 		w.trace = newTrace(file)
 	}
+	w.loadWindowChoices()
 	if err := useInterfaceFonts(); err != nil {
 		return err
 	}
@@ -131,6 +138,7 @@ func run() error {
 	}
 	w.readPlugins(false)
 	w.listen()
+	w.resumeBackgroundBackups()
 	err = w.show(only.window.Store)
 	w.tasks.stop()
 	w.hangUp()

@@ -83,6 +83,7 @@ type backupRun struct {
 	Files          []backupFile `json:"files"`
 	Percent        float64      `json:"progressPercent"`
 	Error          string       `json:"error"`
+	InWindow       bool         `json:"desktopFallback"` // a window stands in for the worker
 }
 
 type backupStatus string
@@ -145,6 +146,7 @@ type backupSnapshot struct {
 	Schedules []backupSchedule `json:"schedules"`
 	Runs      []backupRun      `json:"runs"`
 	Queued    []string         `json:"queuedRunIds"`
+	Heartbeat *time.Time       `json:"heartbeat"`
 }
 
 // backupOrder runs a command of the core's backup service; see backups.rs.
@@ -162,6 +164,9 @@ type backups struct {
 	schedules []backupSchedule
 	failure   string
 	busy      bool // this process runs one, which closing the window would interrupt
+
+	background backgroundBackups
+	heartbeat  time.Time // the last sign of life of who takes the backups
 
 	reading, again bool // once more after the reply that is on its way
 	timed          bool
@@ -214,9 +219,15 @@ func (w *workspace) readBackups() {
 			switch {
 			case b.again:
 				w.readBackups()
-			case len(b.tasks) > 0 && !b.timed:
+			case (len(b.tasks) > 0 || b.background.enabled) && !b.timed:
+				// Once more while something runs, and now and then while another
+				// process may start something.
 				b.timed = true
-				time.AfterFunc(backupPause, func() {
+				pause := backupPause
+				if len(b.tasks) == 0 {
+					pause = backupStale
+				}
+				time.AfterFunc(pause, func() {
 					w.background.post(func() {
 						b.timed = false
 						w.readBackups()
@@ -230,7 +241,7 @@ func (w *workspace) readBackups() {
 // take compares the history with what was known of it: a run that is not over is among the
 // background tasks.
 func (b *backups) take(w *workspace, snapshot backupSnapshot) {
-	b.runs, b.schedules = snapshot.Runs, snapshot.Schedules
+	b.runs, b.schedules, b.heartbeat = snapshot.Runs, snapshot.Schedules, beat(snapshot.Heartbeat)
 	slices.SortStableFunc(b.runs, func(x, y backupRun) int { return y.Started.Compare(x.Started) })
 	known := map[string]bool{}
 	for i := range b.runs {

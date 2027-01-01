@@ -83,6 +83,8 @@ type workspace struct {
 	closed         []closedTab
 	closing        []tabPage // asked to close, waiting for an answer
 	quit           quitting
+	tray           trayState
+	asked          bool // this run was started with something to show
 	trace          *trace
 
 	look         appearance
@@ -280,6 +282,7 @@ func (w *workspace) view() {
 	w.declareCopyQuestion()
 	w.declareCloseQuestion()
 	w.declareBackupQuestion()
+	w.declareCloseChoice()
 	w.library.saving.declare(w)
 	w.library.panel.question.declare(w)
 	w.declareSettingsQuestion()

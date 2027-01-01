@@ -59,6 +59,7 @@ func (w *workspace) declareBackupSettings() {
 	ui.Column().FillWidth().Gap(24).Children(func() {
 		usable := slices.ContainsFunc(w.connections, func(c connection) bool { return c.backsUp() })
 		w.declareBackupHead(usable)
+		w.declareBackgroundRow()
 		if b.failure != "" {
 			ui.Wrap(b.failure).FontSize(14).LineHeight(20).Color(danger).FillWidth()
 		}
@@ -86,7 +87,7 @@ func (w *workspace) declareBackupHead(usable bool) {
 				w.declareBackupStarts(usable)
 			})
 		})
-		ui.Wrap(tr("Schedules run only while DBX is open. A run that was missed starts the next time DBX opens.")).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+		ui.Wrap(tr("Runs while you are signed in. The computer must remain awake.")).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 		if !usable {
 			smallText(tr("Create a MySQL or PostgreSQL connection before adding a backup schedule."))
 		}

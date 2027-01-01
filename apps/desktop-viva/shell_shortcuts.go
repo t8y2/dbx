@@ -16,6 +16,10 @@ func (w *workspace) declareShortcuts() {
 	if pressed("quickOpen") {
 		w.openQuick()
 	}
+	if pressed("globalSearch") {
+		w.openQuick()
+		w.quick.category = quickFileContent
+	}
 	if pressed("toggleSidebar") {
 		w.showSidebar(w.panes.layout.SidebarHidden)
 	}

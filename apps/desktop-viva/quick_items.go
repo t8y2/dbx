@@ -76,6 +76,7 @@ const (
 	quickObjects
 	quickFields
 	quickFiles
+	quickFileContent // matches in files, which are no items
 	quickCommands
 	quickCategories // how many there are
 )

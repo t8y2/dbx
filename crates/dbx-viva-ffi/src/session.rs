@@ -16,6 +16,7 @@ use tokio::runtime::Runtime;
 use crate::backups::Backups;
 use crate::compare::Comparisons;
 use crate::connections::{OWNER, runtime_config};
+use crate::file_search::FileSearches;
 use crate::mongo_shell::Names;
 use crate::passwords::Passwords;
 use crate::prompts::Prompts;
@@ -56,6 +57,8 @@ pub struct Session {
     pub(crate) comparisons: Arc<Comparisons>,
     pub(crate) mongo_names: Names,
     pub(crate) backups: Backups,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) file_searches: FileSearches,
     pub(crate) held: Mutex<Option<Held>>,
 }
 
@@ -171,6 +174,8 @@ impl Session {
             comparisons: Arc::default(),
             mongo_names: Names::default(),
             backups,
+            data_dir,
+            file_searches: FileSearches::default(),
             held: Mutex::default(),
         })
     }

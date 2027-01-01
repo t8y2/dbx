@@ -41,6 +41,7 @@ var settingsSections = []settingsSection{
 type settingsDraft struct {
 	preferences
 	retention, mcpRetention int
+	window                  windowChoices
 }
 
 // settingsPage is the settings in a tab of their own, as in the web client.
@@ -55,6 +56,7 @@ type settingsPage struct {
 	shown    settingsSection // the one that was scrolled into view
 	ai       aiPage
 	stored   storedSettings
+	window   windowChoices // those in use, as the page was opened
 	open     bool
 	front    bool // it is the tab on screen
 	section  settingsSection
@@ -69,7 +71,7 @@ type settingsPage struct {
 }
 
 func (p *settingsPage) current() settingsDraft {
-	return settingsDraft{prefs, p.stored.Retention, p.stored.MCPRetention}
+	return settingsDraft{prefs, p.stored.Retention, p.stored.MCPRetention, p.window}
 }
 
 func (p *settingsPage) changed() bool { return p.draft != p.current() }
@@ -133,6 +135,7 @@ func (w *workspace) openSettings() {
 		p.section = appearanceSettings
 	}
 	p.find, p.keys.search = settingsSearch{}, ""
+	p.window = w.tray.choices
 	p.edit(p.current())
 	w.loadAI()
 	w.background.run(func() func() {
@@ -175,6 +178,11 @@ func (w *workspace) applySettings() {
 	}
 	p.stored.Retention, p.stored.MCPRetention = draft.retention, draft.mcpRetention
 	w.usePreferences(draft.preferences)
+	if draft.window != p.window {
+		draft.window.CloseAsked = true
+		p.window = draft.window
+		w.chooseWindow(draft.window)
+	}
 	p.edit(draft)
 	w.background.run(func() func() {
 		err := w.core.updateSettings(patch)
@@ -441,6 +449,7 @@ func (w *workspace) declareAppearanceSettings() {
 			w.setLanguage(code)
 		}
 	})
+	w.declareWindowSettings()
 	ui.Column().Gap(8).Children(func() {
 		settingLabel("Main window title (leave blank for DBX)")
 		ui.TextField(&w.settings.draft.WindowTitle, tr("Main window title (leave blank for DBX)"), tr("DBX")).Width(320).Height(32).FontSize(14)

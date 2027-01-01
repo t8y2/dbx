@@ -27,7 +27,7 @@ var quickCategoryNames = [quickCategories]struct {
 	icon  gfx.Icon
 }{
 	{"All", lucide.Layers}, {"Connections", lucide.Cable}, {"Databases", lucide.Database},
-	{"Objects", lucide.Table2}, {"Fields", lucide.Layers}, {"SQL files", lucide.FileCode}, {"Commands", lucide.Terminal},
+	{"Objects", lucide.Table2}, {"Fields", lucide.Layers}, {"SQL files", lucide.FileCode}, {"File content", lucide.Search}, {"Commands", lucide.Terminal},
 }
 
 func (q *quickOpen) declare(w *workspace) {
@@ -36,14 +36,21 @@ func (q *quickOpen) declare(w *workspace) {
 	}
 	q.update(w)
 	var items []quickResult
-	if q.home() {
+	content := q.category == quickFileContent
+	if content {
+		q.updateContent(w)
+		q.counts[quickFileContent] = len(q.content.matches)
+		q.at = min(max(q.at, 0), max(len(q.content.matches)-1, 0))
+	} else if q.home() {
 		for _, item := range w.quickHome(q.scope) {
 			items = append(items, quickResult{quickItem: item})
 		}
 	} else {
 		items = q.matching()
 	}
-	q.at = min(max(q.at, 0), max(len(items)-1, 0))
+	if !content {
+		q.at = min(max(q.at, 0), max(len(items)-1, 0))
+	}
 
 	frame := ui.PageBounds()
 	top := max(24, (frame.Height-720)/2)
@@ -56,54 +63,87 @@ func (q *quickOpen) declare(w *workspace) {
 	closing := ui.ID()
 	var picked *quickItem
 	var other bool // the second way to it
+	var match *fileMatch
 	box := ui.Dialog(ui.DialogSpec{
 		Title: "Quick open", Bare: true, Width: min(1152, frame.Width-32), Top: top, Backdrop: scrim,
 		Scope: scope, DismissID: dismiss, CloseID: closing,
 	})
 	box.Body(func() {
-		if q.declareField(w, items) && len(items) > 0 {
-			picked = &items[q.at].quickItem
+		if q.content.setting {
+			q.declareSearchFolders(w, min(555, frame.Height-top-24-52-53))
+			q.declareClose(closing)
+			return
 		}
-		if q.source.on {
+		if q.declareField(w, items) {
+			if at, ok := q.contentMatch(); content && ok {
+				match = &at
+			} else if !content && len(items) > 0 {
+				picked = &items[q.at].quickItem
+			}
+		}
+		switch {
+		case q.source.on:
 			q.declareSourceHint(w)
-		} else {
+		case !content:
 			q.declareHints()
 		}
 		q.declareCategories()
 		// The page is as tall as what is found, up to the bottom of the window.
 		room := frame.Height - top - 24 - 56 - 46 - 39 - 2
 		height := min(max(q.height(items), 452), room)
-		if q.source.on || q.home() || len(parseQuickQuery(q.field.Text()).filters) > 0 {
+		if content {
+			height = min(452, room)
+			if len(q.content.matches) > 0 {
+				height = room
+			}
+		} else if q.source.on || q.home() || len(parseQuickQuery(q.field.Text()).filters) > 0 {
 			height = min(height, room-33)
 		}
 		ui.Row().FillWidth().Height(height).Children(func() {
 			q.declareScope(w)
 			ui.Column().Basis(0).Grow(1).MinWidth(0).FillHeight().Children(func() {
-				if q.home() {
+				if content {
+					if clicked := q.declareMatches(w); clicked != nil {
+						at := *clicked
+						match = &at
+					}
+				} else if q.home() {
 					picked = q.declareHome(w, items, picked)
 				} else {
 					picked = q.declareResults(w, items, picked)
 				}
 			})
-			if frame.Width >= 1024 {
+			if content && frame.Width >= 1024 && len(q.content.matches) > 0 {
+				q.declareFilePreview(w)
+			} else if frame.Width >= 1024 {
 				if pressed, second := q.declarePreview(w, items); pressed || second {
 					picked, other = &items[q.at].quickItem, second
 				}
 			}
 		})
 		q.declareFooter(w, len(items))
-		shut := ui.ButtonBase(tr("Close")).Hit(closing, tr("Close")).Absolute().Top(8).Right(8).Size(28, 28).Center().Radius(6).
-			Hover(ui.Look{}.Background(muted)).Focus(focusLook())
-		shut.Children(func() { ui.Icon(lucide.X).Size(16, 16).Color(ink) })
+		q.declareClose(closing)
 	})
 	canvas := ui.Canvas()
 	switch {
+	case match != nil:
+		at := *match
+		ui.After(func() { w.openMatch(at) })
+	case q.content.setting && canvas.Clicked(dismiss): // Escape
+		w.leaveSearchFolders()
 	case picked != nil:
 		item := *picked
 		ui.After(func() { w.openQuickItem(item, other) })
 	case canvas.Clicked(dismiss) || canvas.Clicked(closing):
 		q.close()
 	}
+}
+
+// declareClose is the button in the corner of the dialog.
+func (q *quickOpen) declareClose(closing gfx.ID) {
+	shut := ui.ButtonBase(tr("Close")).Hit(closing, tr("Close")).Absolute().Top(8).Right(8).Size(28, 28).Center().Radius(6).
+		Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+	shut.Children(func() { ui.Icon(lucide.X).Size(16, 16).Color(ink) })
 }
 
 // height is how tall the page would like to be.
@@ -118,11 +158,16 @@ func (q *quickOpen) height(items []quickResult) float32 {
 // is a key the field does not know.
 func (q *quickOpen) declareField(w *workspace, items []quickResult) (submitted bool) {
 	count := len(items)
+	if q.category == quickFileContent {
+		count = len(q.content.matches)
+	}
 	ui.Row().FillWidth().Height(56).Shrink(0).PadX(16).Gap(12).Items(ui.Center).PadBottom(1).Draw(drawLineBelow).Children(func() {
 		ui.Icon(lucide.Command).Size(20, 20).Color(mutedInk)
 		hint := "Search objects, fields, comments, SQL files, or commands…"
 		if q.source.on {
 			hint = "Procedure source"
+		} else if q.category == quickFileContent {
+			hint = "Search within file contents…"
 		}
 		field := ui.TextFieldBase(&q.field, tr(hint), tr(hint)).AutoFocus().Basis(0).Grow(1).Height(32).FontSize(14).PlaceholderColor(mutedInk)
 		if q.source.typing {
@@ -132,7 +177,7 @@ func (q *quickOpen) declareField(w *workspace, items []quickResult) (submitted b
 		move := listKeys(func(step int) { q.at, q.reveal = min(max(q.at+step, 0), max(count-1, 0)), true })
 		field.OnKey(func(event gfx.KeyEvent) gfx.EventResult {
 			if event.Key == gfx.KeyEnter && event.Modifiers == ui.Primary && !event.Release {
-				if q.at < count {
+				if q.at < len(items) {
 					w.openQuickItem(items[q.at].quickItem, true)
 				}
 				return gfx.EventResult{Handled: true, Repaint: true}
@@ -145,6 +190,7 @@ func (q *quickOpen) declareField(w *workspace, items []quickResult) (submitted b
 			}
 		}
 		submitted = field.Submitted()
+		q.declareModeButtons(w)
 		if _, offered := q.sourcePlace(w); offered {
 			q.declareSourceButton(w)
 		} else {
@@ -210,14 +256,17 @@ func (q *quickOpen) declareCategories() {
 }
 
 // quickHint is a key and what it does.
-func quickHint(key, does string, size float32) {
+func quickHint(key, does string, size float32) { keysHint(tr(key), does, size) }
+
+// keysHint is quickHint for keys that are written already, as those of a shortcut are.
+func keysHint(keys, does string, size float32) {
 	ui.Row().Gap(4).Shrink(0).Items(ui.Center).MarginLeft(8).Children(func() {
 		height, pad := float32(17), float32(6)
 		if size > 11 {
 			height, pad = 22, 8
 		}
 		ui.Row().Height(height).PadX(pad).Items(ui.Center).Radius(4).Background(muted).Children(func() {
-			ui.Text(tr(key)).FontSize(size).Mono().Color(mutedInk)
+			ui.Text(keys).FontSize(size).Mono().Color(mutedInk)
 		})
 		ui.Text(tr(does)).FontSize(size).Color(mutedInk)
 	})
@@ -242,12 +291,15 @@ func (q *quickOpen) declareScope(w *workspace) {
 		for _, c := range w.connections {
 			choices = append(choices, c.ID)
 		}
-		ui.Select(&q.scope, choices, func(id string) string {
-			if id == "" {
-				return tr("All connections")
-			}
-			return w.connectionName(id)
-		}).Label(tr("Search scope")).FillWidth().Height(32).FontSize(12).MarginTop(8)
+		content := q.category == quickFileContent // which no connection has a part in
+		if !content {
+			ui.Select(&q.scope, choices, func(id string) string {
+				if id == "" {
+					return tr("All connections")
+				}
+				return w.connectionName(id)
+			}).Label(tr("Search scope")).FillWidth().Height(32).FontSize(12).MarginTop(8)
+		}
 		quickHeading(tr("Current connections")).MarginLeft(4).MarginTop(12).MarginBottom(8)
 		for i, c := range w.connections[:min(len(w.connections), 8)] {
 			ui.KeyInt(i)
@@ -262,7 +314,7 @@ func (q *quickOpen) declareScope(w *workspace) {
 				ui.Text(c.Name).FontSize(12).Color(ink).Ellipsis().Basis(0).Grow(1)
 				ui.Icon(lucide.ChevronRight).Size(12, 12).Color(mutedInk)
 			})
-			if row.Clicked() {
+			if row.Clicked() && !content {
 				q.scope = c.ID
 			}
 		}
@@ -292,6 +344,9 @@ func (q *quickOpen) choose(category quickCategory) {
 	if q.source.on && category != allQuick && category != quickObjects {
 		q.setSource(target{}, false)
 	}
+	if category == quickFileContent || q.category == quickFileContent {
+		q.source.typing = true // a button of the mode has taken the keyboard
+	}
 	q.category, q.at = category, 0
 }
 
@@ -316,10 +371,14 @@ func (q *quickOpen) declareHome(w *workspace, items []quickResult, picked *quick
 				ui.Row().FillWidth().Gap(8).MarginBottom(8).Children(func() {
 					for i := row; i < row+2; i++ {
 						ui.KeyInt(i)
-						if i == len(quickCards) {
-							ui.Slot().Basis(0).Grow(1)
-						} else if declareQuickCard(i, 82-16*float32(row/2)) {
-							ui.After(func() { q.addToken(quickCards[i].token) })
+						if declareQuickCard(i, 82-16*float32(row/2)) {
+							ui.After(func() {
+								if token := quickCards[i].token; token != "" {
+									q.addToken(token)
+								} else {
+									q.choose(quickFileContent)
+								}
+							})
 						}
 					}
 				})
@@ -379,13 +438,14 @@ func (q *quickOpen) declareHome(w *workspace, items []quickResult, picked *quick
 	return picked
 }
 
-// quickCards are filters to start a search with.
+// quickCards are ways to start a search: with a filter, or in the files.
 var quickCards = []struct {
 	token, title, hint string
 	icon               gfx.Icon
 }{
 	{"kind:column", "Search fields and comments", "Find field names, table comments, and column comments", lucide.Layers},
 	{"kind:object", "Search database objects", "Tables, views, functions, and schemas", lucide.Table2},
+	{"", "Search file contents", "Locate code in SQL, Markdown, and text files", lucide.FileCode},
 	{"source:remote", "Search connected databases", "Only query databases with an active connection", lucide.Server},
 }
 
@@ -622,6 +682,9 @@ func (q *quickOpen) declareFooter(w *workspace, count int) {
 	if !q.home() {
 		count = q.counts[q.category]
 	}
+	if q.category == quickFileContent {
+		count = len(q.content.matches)
+	}
 	ui.Row().FillWidth().Height(39).Shrink(0).PadX(16).PadTop(1).Gap(8).Items(ui.Center).Draw(func(d *ui.DrawContext) {
 		d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, hairline)
 	}).Children(func() {
@@ -638,5 +701,8 @@ func (q *quickOpen) declareFooter(w *workspace, count int) {
 		quickHint("↑↓", "Navigate", 12)
 		quickHint("⏎", "Select", 12)
 		quickHint("ESC", "Close", 12)
+		if keys := boundKeys["globalSearch"]; keys != "" && ui.PageBounds().Width >= 1024 {
+			keysHint(keyHint(keys), "Global content search", 12)
+		}
 	})
 }

@@ -35,10 +35,12 @@ func (w *workspace) lostByQuitting() []tabPage {
 
 func (w *workspace) continueQuitting() {
 	if lost := w.lostByQuitting(); len(lost) > 0 {
+		w.tray.reveal() // the question is on the window, which may be hidden
 		w.activate(lost[0])
 		return
 	}
 	if w.backups.busy && !w.quit.interrupts {
+		w.tray.reveal()
 		w.quit.asking = true
 		return
 	}

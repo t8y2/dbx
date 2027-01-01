@@ -46,7 +46,7 @@ func TestChangedPreferencesAreAPatch(t *testing.T) {
 }
 
 func TestResetDraftsTheDefaultsOfItsSection(t *testing.T) {
-	changed := settingsDraft{defaultPreferences, 200, 5000}
+	changed := settingsDraft{defaultPreferences, 200, 5000, windowChoices{}}
 	changed.FontSize, changed.ConfirmClose, changed.PageSize, changed.StripedRows, changed.RestoreTabs = 20, false, 7, false, restoreNone
 	page := settingsPage{section: editorSettings}
 	page.edit(changed)
@@ -62,7 +62,7 @@ func TestResetDraftsTheDefaultsOfItsSection(t *testing.T) {
 	}
 	page.section = dataSettings
 	page.reset()
-	if want = (settingsDraft{defaultPreferences, defaultRetention, defaultRetention}); page.draft != want || page.queryRows != "100" {
+	if want = (settingsDraft{defaultPreferences, defaultRetention, defaultRetention, windowChoices{}}); page.draft != want || page.queryRows != "100" {
 		t.Errorf("data: got %+v, want %+v", page.draft, want)
 	}
 }

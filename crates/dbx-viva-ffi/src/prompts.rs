@@ -76,7 +76,7 @@ impl Prompts {
         self.own.clone()
     }
 
-    async fn next(&self) -> Event {
+    pub(crate) async fn next(&self) -> Event {
         let mut inbox = self.inbox.lock().await;
         let Inbox { questions, notices, own } = &mut *inbox;
         tokio::select! {
@@ -95,6 +95,15 @@ impl Prompts {
 }
 
 impl Session {
+    /// Leaves a question unanswered, for a process that has no user.
+    pub(crate) fn decline(&self, event: Event) {
+        match event {
+            Event::Question(question) => drop(self.prompts.unanswered.lock().unwrap().remove(&question.id)),
+            Event::Password(_) => self.dismiss_passwords(),
+            _ => {}
+        }
+    }
+
     /// Wait for the next question. It returns `End` once `end_prompts` was called.
     pub(crate) fn next_prompt(&self) -> Result<Event, String> {
         Ok(self.wait(self.prompts.next()))

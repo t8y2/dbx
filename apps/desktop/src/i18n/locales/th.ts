@@ -358,6 +358,7 @@ export default withEnglishFallback({
     notExecuted: "ยังไม่ได้ดำเนินการ",
   },
   sidebarMenu: {
+    viewCommentChanged: "มุมมองหรือความคิดเห็นเปลี่ยนแปลงหรือไม่สามารถตรวจสอบได้ โปรดรีเฟรชแล้วเปิดกล่องโต้ตอบอีกครั้ง",
     customize: "ปรับแต่งเมนูแบบจัดกลุ่ม…",
     customizeTitle: "ปรับแต่งเมนู {scope}",
     scopedDescription: "เลือกการทำงานหลักและจัดเรียงกลุ่มในเมนูแบบจัดกลุ่ม {scope} การเปลี่ยนแปลงมีผลเฉพาะเมนู {scope} เท่านั้น",

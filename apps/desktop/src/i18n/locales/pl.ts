@@ -65,6 +65,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sidebarMenu: { viewCommentChanged: "Widok lub komentarz zmienił się albo nie można go zweryfikować. Odśwież i otwórz okno ponownie." },
   batchStructureRefresh,
   plDebug: {
     breakpoints: {

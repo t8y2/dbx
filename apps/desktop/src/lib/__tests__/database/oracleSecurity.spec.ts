@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, QueryResult } from "@/types/database";
-import { loadOracleSecurity, oracleGrantSources, oracleObjectGrantSources, oracleSecurityObjectMatches, oracleWriteRejected, parseOracleErrorCode, supportsOracleSecurity, ORACLE_SECURITY_ROW_LIMIT } from "@/lib/database/oracleSecurity";
+import { loadOracleTablespaceQuotas, loadOracleSecurity, oracleGrantSources, oracleObjectGrantSources, oracleSecurityObjectMatches, oracleWriteRejected, parseOracleErrorCode, supportsOracleSecurity, ORACLE_SECURITY_ROW_LIMIT } from "@/lib/database/oracleSecurity";
 import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUserAdmin";
 
 const result = (columns: string[], rows: unknown[][] = []) => ({ columns, rows, affected_rows: 0, execution_time_ms: 0 }) as QueryResult;
@@ -280,5 +280,58 @@ describe("Oracle security dictionary reads", () => {
       expect(connectionSupportsDatabaseUserAdmin(config)).toBe(true);
     }
     expect(supportsOracleSecurity({ db_type: "mysql" } as ConnectionConfig)).toBe(false);
+  });
+});
+
+describe("Oracle user tablespace quotas", () => {
+  const quotaRows = result(
+    ["TABLESPACE_NAME", "USED_BYTES", "MAX_BYTES"],
+    [
+      ["ORDERS", "9007199254740993", "-1"],
+      ["EMPTY", "0", "0"],
+      ["UNKNOWN", null, null],
+    ],
+  );
+
+  it("reads only the selected user, keeping zero, unknown and unlimited amounts distinct", async () => {
+    const query = vi.fn(async (_sql: string) => quotaRows);
+    const quotas = await loadOracleTablespaceQuotas(query, "A'lice", "ALICE");
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0]).toContain("FROM SYS.DBA_TS_QUOTAS WHERE USERNAME = 'A''lice'");
+    expect(query.mock.calls[0][0]).toContain("DROPPED = 'NO'");
+    expect(quotas.rows).toEqual([
+      { tablespace: "ORDERS", used: "9007199254740993", limit: "-1" },
+      { tablespace: "EMPTY", used: "0", limit: "0" },
+      { tablespace: "UNKNOWN", used: "", limit: "" },
+    ]);
+  });
+
+  it.each(["ORA-01031", "ORA-00942"])("does not substitute the session user for a different user on %s", async (code) => {
+    const query = vi.fn(async () => {
+      throw new Error(code + ": unavailable");
+    });
+    const denied = await loadOracleTablespaceQuotas(query, "Reader", "READER");
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(denied.visibility).toBe("limited");
+    expect(denied.rows).toEqual([]);
+  });
+
+  it("only asks the self view for the verified current user, and reports limited results", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes("DBA_TS_QUOTAS")) throw new Error("ORA-01031: denied");
+      return { ...quotaRows, has_more: true };
+    });
+    const quotas = await loadOracleTablespaceQuotas(query, "Reader", "Reader");
+    expect(query.mock.calls[1][0]).toContain("FROM SYS.USER_TS_QUOTAS WHERE USER = 'Reader'");
+    expect(quotas).toMatchObject({ state: "ok", visibility: "limited", truncated: true });
+  });
+
+  it("never retries network errors", async () => {
+    const query = vi.fn(async () => {
+      throw new Error("connection reset");
+    });
+    const quotas = await loadOracleTablespaceQuotas(query, "Reader", "Reader");
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(quotas).toMatchObject({ state: "error", rows: [] });
   });
 });

@@ -36,6 +36,8 @@ Desktop can also invoke locally installed and authenticated:
 
 You can configure the executable path and additional environment variables. CLI Agents run on the Desktop computer and access the active database through DBX-scoped MCP tools. Docker/Web hides these local CLI providers because the server cannot assume the browser computer has the commands installed.
 
+Pi Coding Agent loads no Pi extensions by default. When your model providers are registered by extensions from `~/.pi/agent`, enable **Pi extensions** in the configuration. Extensions run with your user permissions, project-local extensions stay disabled, and Pi's built-in MCP support remains off so only the DBX-scoped bridge connects.
+
 ## Add a Configuration
 
 <Steps>

@@ -71,7 +71,7 @@ impl PiRpcProcess {
         let mut process = cli_command(&command.program);
         process
             .args(command.args.iter().map(String::as_str))
-            .args(pi_rpc_args(runtime))
+            .args(pi_rpc_args(runtime, config.pi_agent_cli_load_extensions))
             .args(if apply_selection { pi_selection_args(config)? } else { Vec::new() })
             .envs(pi_agent_process_env(config, &command).await?)
             .stdin(Stdio::piped())
@@ -189,18 +189,23 @@ impl PiRpcProcess {
     }
 }
 
-fn pi_rpc_args(runtime: Option<&PiIsolatedRuntime>) -> Vec<String> {
-    let mut args = vec![
-        "--mode".to_string(),
-        "rpc".to_string(),
-        "--no-session".to_string(),
-        "--no-extensions".to_string(),
+fn pi_rpc_args(runtime: Option<&PiIsolatedRuntime>, load_extensions: bool) -> Vec<String> {
+    let mut args = vec!["--mode".to_string(), "rpc".to_string(), "--no-session".to_string()];
+    if load_extensions {
+        // Discovery brings Pi's built-in MCP extension along; `--no-mcp` keeps
+        // ambient MCP servers out while still letting user extensions register
+        // providers and tools. `--no-approve` keeps project-local extensions off.
+        args.push("--no-mcp".to_string());
+    } else {
+        args.push("--no-extensions".to_string());
+    }
+    args.extend([
         "--no-skills".to_string(),
         "--no-prompt-templates".to_string(),
         "--no-context-files".to_string(),
         "--no-builtin-tools".to_string(),
         "--no-approve".to_string(),
-    ];
+    ]);
     if let Some(runtime) = runtime {
         args.extend(["-e".to_string(), runtime.extension_path.to_string_lossy().to_string()]);
     }
@@ -823,7 +828,7 @@ async fn spawn_pi_with_bridge(
     let mut process = cli_command(&command.program);
     process
         .args(command.args.iter().map(String::as_str))
-        .args(pi_rpc_args(Some(runtime)))
+        .args(pi_rpc_args(Some(runtime), config.pi_agent_cli_load_extensions))
         .args(pi_selection_args(config)?)
         .envs(pi_agent_process_env(config, &command).await?)
         .current_dir(&runtime.path)
@@ -875,6 +880,7 @@ mod tests {
             claude_code_cli_env: HashMap::new(),
             pi_agent_cli_path: None,
             pi_agent_cli_env: HashMap::new(),
+            pi_agent_cli_load_extensions: false,
             opencode_cli_path: None,
             opencode_cli_env: HashMap::new(),
             opencode_cli_version: None,
@@ -892,12 +898,30 @@ mod tests {
     #[test]
     fn rpc_arguments_disable_ambient_pi_features() {
         assert_eq!(
-            pi_rpc_args(None),
+            pi_rpc_args(None, false),
             [
                 "--mode",
                 "rpc",
                 "--no-session",
                 "--no-extensions",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-context-files",
+                "--no-builtin-tools",
+                "--no-approve",
+            ]
+        );
+    }
+
+    #[test]
+    fn rpc_arguments_load_user_extensions_without_ambient_mcp_or_project_approval() {
+        assert_eq!(
+            pi_rpc_args(None, true),
+            [
+                "--mode",
+                "rpc",
+                "--no-session",
+                "--no-mcp",
                 "--no-skills",
                 "--no-prompt-templates",
                 "--no-context-files",

@@ -73,6 +73,8 @@ export interface AiConfig {
   claudeCodeCliEnv?: Record<string, string>;
   piAgentCliPath?: string | null;
   piAgentCliEnv?: Record<string, string>;
+  /** Load Pi extensions discovered from ~/.pi/agent (default off). */
+  piAgentCliLoadExtensions?: boolean;
   opencodeCliPath?: string | null;
   opencodeCliEnv?: Record<string, string>;
   opencodeCliVersion?: string | null;

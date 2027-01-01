@@ -9003,6 +9003,8 @@ export default withEnglishFallback({
     dataStartRow: "데이터 시작 행",
     lastDataRow: "마지막 데이터 행 (끝까지면 0)",
     trimValues: "값 양끝 공백 제거",
+    decodeFormulaGuard: "DBX 스프레드시트 보호 해제",
+    decodeFormulaGuardHint: "DBX에서 내보낸 구분 텍스트 파일에만 사용하세요.",
     emptyStringAsNull: "빈 문자열을 NULL로",
     emptyStringAsNullHint: "체크하면 빈 필드를 NULL로 가져오고 \\N은 일반 텍스트가 됩니다. 해제하면 빈 필드는 빈 문자열로 유지되고 \\N은 NULL로 가져옵니다.",
     emptyStringAsNullExcelHint: "체크하면 빈 문자열을 NULL로 가져옵니다. 해제하면 빈 문자열로 유지됩니다.",

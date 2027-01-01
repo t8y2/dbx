@@ -14814,6 +14814,7 @@ export default withEnglishFallback({
     frequencyDaily: "毎日",
     frequencyWeekly: "毎週",
     intervalHours: "間隔（時間）",
+    hourlyStart: "次回の開始時刻（任意、スケジュールのタイムゾーンで次回のみ）",
     time: "実行時刻",
     weekday: "曜日",
     retention: "保持世代数",

@@ -11828,6 +11828,7 @@ export default withEnglishFallback({
     frequencyDaily: "Codziennie",
     frequencyWeekly: "Cotygodniowo",
     intervalHours: "Interwał (godziny)",
+    hourlyStart: "Godzina następnego uruchomienia (opcjonalnie, jednorazowo w strefie czasowej harmonogramu)",
     time: "Czas",
     weekday: "Dzień tygodnia",
     retention: "Zachowaj ostatnie uruchomienia",

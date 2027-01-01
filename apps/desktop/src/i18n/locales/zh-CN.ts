@@ -13878,6 +13878,7 @@ export default withEnglishFallback({
     frequencyDaily: "每天",
     frequencyWeekly: "每周",
     intervalHours: "间隔小时数",
+    hourlyStart: "下次启动时刻（可选，按计划时区，仅生效一次）",
     time: "执行时间",
     weekday: "星期",
     retention: "保留最近次数",

@@ -14403,6 +14403,7 @@ export default withEnglishFallback({
     frequencyDaily: "ทุกวัน",
     frequencyWeekly: "รายสัปดาห์",
     intervalHours: "ช่วงเวลา (ชั่วโมง)",
+    hourlyStart: "เวลาเริ่มครั้งถัดไป (ไม่บังคับ ใช้ครั้งเดียวตามเขตเวลาของกำหนดการ)",
     time: "เวลา",
     weekday: "วันในสัปดาห์",
     retention: "เก็บการเรียกใช้ล่าสุด",

@@ -14048,6 +14048,7 @@ export default withEnglishFallback({
     frequencyDaily: "Ежедневно",
     frequencyWeekly: "Еженедельно",
     intervalHours: "Интервал (часы)",
+    hourlyStart: "Время следующего запуска (необязательно, один раз в часовом поясе расписания)",
     time: "Время",
     weekday: "День недели",
     retention: "Хранить последние запуски",

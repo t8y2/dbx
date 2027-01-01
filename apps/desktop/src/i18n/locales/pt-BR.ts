@@ -14800,6 +14800,7 @@ export default withEnglishFallback({
     frequencyDaily: "Diariamente",
     frequencyWeekly: "Semanalmente",
     intervalHours: "Intervalo em horas",
+    hourlyStart: "Hora da próxima execução (opcional, uma vez no fuso horário do agendamento)",
     time: "Horário",
     weekday: "Dia da semana",
     retention: "Retenção",

@@ -268,6 +268,13 @@ function newScheduleDraft(connectionId = sqlConnections.value[0]?.id ?? ""): Dat
 }
 
 const draft = ref<DatabaseBackupSchedule>(newScheduleDraft());
+const editingHourlyPlan = computed(() => schedules.value.find((schedule) => schedule.id === editingScheduleId.value && schedule.frequency === "hourly"));
+const canSetHourlyStart = computed(() => !!editingHourlyPlan.value && draft.value.frequency === "hourly" && draft.value.enabled);
+const hourlyStart = ref("");
+const previewPending = ref(false);
+watch(canSetHourlyStart, (available) => {
+  if (!available) hourlyStart.value = "";
+});
 const previousPositiveRetention = ref(10);
 
 function togglePermanentRetention(forever: boolean) {
@@ -319,6 +326,8 @@ const canSave = computed(() => {
     hasDatabaseScope &&
     hasTableScope &&
     !saving.value &&
+    !previewPending.value &&
+    !previewError.value &&
     !loadingDatabases.value
   );
 });
@@ -326,14 +335,21 @@ const nextRunPreview = ref(new Date());
 const previewError = ref("");
 const previewZone = ref(draft.value.timeZone);
 watch(
-  () => [draft.value.frequency, draft.value.intervalHours, draft.value.timeOfDay, draft.value.weekday, draft.value.timeZone],
+  () => [draft.value.frequency, draft.value.intervalHours, draft.value.timeOfDay, draft.value.weekday, draft.value.timeZone, draft.value.enabled, hourlyStart.value],
   async (_, __, onCleanup) => {
     let current = true;
     onCleanup(() => {
       current = false;
     });
+    previewPending.value = true;
     try {
-      const time = await api.databaseBackupCommand<string>({ action: "preview", schedule: draft.value });
+      const plan = draft.value;
+      const saved = editingHourlyPlan.value;
+      // 仅首次启动借用每日计划的时区和夏令时计算，实际保存的频率仍为按小时。
+      const start = canSetHourlyStart.value && hourlyStart.value;
+      const schedule = start ? { ...plan, frequency: "daily" as const, timeOfDay: start } : plan;
+      const keepStart = !start && saved?.enabled && canSetHourlyStart.value && saved.intervalHours === plan.intervalHours && saved.timeZone === plan.timeZone && saved.timeOfDay === plan.timeOfDay && saved.weekday === plan.weekday;
+      const time = keepStart ? plan.nextRunAt : await api.databaseBackupCommand<string>({ action: "preview", schedule });
       if (current) {
         nextRunPreview.value = new Date(time);
         previewZone.value = draft.value.timeZone;
@@ -341,6 +357,8 @@ watch(
       }
     } catch (error) {
       if (current) previewError.value = String(error);
+    } finally {
+      if (current) previewPending.value = false;
     }
   },
   { immediate: true },
@@ -399,9 +417,9 @@ function runBackupMethodLabel(run: DatabaseBackupRun): string {
   return method === "scheduled" ? t("databaseBackup.scheduledTrigger") : t("databaseBackup.manualTrigger");
 }
 
-function formatDate(value?: string): string {
+function formatDate(value?: string, timeZone?: string): string {
   if (!value || !Number.isFinite(Date.parse(value))) return t("databaseBackup.never");
-  return new Intl.DateTimeFormat(locale.value, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  return new Intl.DateTimeFormat(locale.value, { dateStyle: "medium", timeStyle: "short", timeZone }).format(new Date(value));
 }
 
 function frequencyLabel(schedule: DatabaseBackupSchedule): string {
@@ -520,6 +538,7 @@ function resetDatabaseScope(targetDraft: DatabaseBackupExecutionConfig) {
 async function openCreateSchedule() {
   oneShotDialogOpen.value = false;
   editingScheduleId.value = "";
+  hourlyStart.value = "";
   const nextDraft = newScheduleDraft();
   draft.value = nextDraft;
   previousPositiveRetention.value = nextDraft.retentionCount > 0 ? nextDraft.retentionCount : 10;
@@ -531,6 +550,7 @@ async function openEditSchedule(schedule: DatabaseBackupSchedule) {
   scheduleTableSelectionState.value = { scopeKey: "", ready: false };
   oneShotDialogOpen.value = false;
   editingScheduleId.value = schedule.id;
+  hourlyStart.value = "";
   draft.value = { ...schedule, databases: [...schedule.databases], tablePatterns: [...schedule.tablePatterns] };
   previousPositiveRetention.value = schedule.retentionCount > 0 ? schedule.retentionCount : 10;
   allDatabases.value = schedule.databases.length === 0;
@@ -625,14 +645,16 @@ async function submitSchedule() {
   if (!canSave.value || previewError.value) return;
   saving.value = true;
   try {
-    if (desktop) await api.recordDatabaseExportDestination(draft.value.destinationDirectory);
-    if (desktop) setLastBackupDirectory(draft.value.destinationDirectory);
-    await saveSchedule({
+    const schedule = {
       ...draft.value,
+      nextRunAt: canSetHourlyStart.value && hourlyStart.value ? nextRunPreview.value.toISOString() : draft.value.nextRunAt,
       retentionCount: normalizeDatabaseBackupRetention(draft.value.retentionCount),
       databases: allDatabases.value ? [] : [...selectedDatabases.value],
       ...backupTablePayload(draft.value),
-    });
+    };
+    if (desktop) await api.recordDatabaseExportDestination(schedule.destinationDirectory);
+    if (desktop) setLastBackupDirectory(schedule.destinationDirectory);
+    await saveSchedule(schedule);
     scheduleDialogOpen.value = false;
     toast(t(editingScheduleId.value ? "databaseBackup.scheduleUpdated" : "databaseBackup.scheduleCreated"), 2500);
   } catch (error: any) {
@@ -1228,11 +1250,15 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
             <Input v-else disabled :model-value="t('databaseBackup.keepForever')" class="cursor-not-allowed bg-muted text-muted-foreground" />
           </div>
         </div>
+        <div v-if="canSetHourlyStart" class="space-y-2">
+          <Label for="backup-hourly-start">{{ t("databaseBackup.hourlyStart") }}</Label>
+          <Input id="backup-hourly-start" v-model="hourlyStart" type="time" />
+        </div>
         <div class="space-y-2">
           <Label>{{ t("databaseBackup.timeZone") }}</Label>
           <Input v-model="draft.timeZone" :aria-invalid="!!previewError" />
           <p v-if="previewError" class="text-xs text-destructive">{{ previewError }}</p>
-          <div v-else class="text-xs text-muted-foreground">{{ t("databaseBackup.nextRunPreview", { time: formatDate(nextRunPreview.toISOString()) }) }}</div>
+          <div v-else-if="!previewPending" class="text-xs text-muted-foreground">{{ t("databaseBackup.nextRunPreview", { time: formatDate(nextRunPreview.toISOString(), canSetHourlyStart ? previewZone : undefined) }) }}</div>
         </div>
 
         <div class="flex items-center justify-between gap-4 border-t border-border/70 pt-4">

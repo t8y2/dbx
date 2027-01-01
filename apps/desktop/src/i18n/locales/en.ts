@@ -13927,6 +13927,7 @@ export default {
     frequencyDaily: "Daily",
     frequencyWeekly: "Weekly",
     intervalHours: "Interval (hours)",
+    hourlyStart: "Next start time (optional, once in the schedule time zone)",
     time: "Time",
     weekday: "Day of week",
     retention: "Keep latest runs",

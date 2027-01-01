@@ -10823,6 +10823,7 @@ export default withEnglishFallback({
     frequencyDaily: "Günlük",
     frequencyWeekly: "Haftalık",
     intervalHours: "Aralık (saat)",
+    hourlyStart: "Sonraki başlangıç saati (isteğe bağlı, zamanlamanın saat diliminde bir kez)",
     time: "Süre",
     weekday: "Haftanın günü",
     retention: "Saklanacak son çalıştırma",

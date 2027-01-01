@@ -8948,6 +8948,8 @@ export default withEnglishFallback({
     keyColumnsResetAuto: "恢復自動（主鍵）",
     keyColumnsPerTableHint: "每張資料表使用各自的匹配欄位，預設自動使用主鍵。",
     keyColumnsSelectTableHint: "請先選擇來源資料表",
+    rowScope: "篩選差異與同步列（選填）",
+    rowScopeHint: "精確比對欄位值後才計算列數上限。修改列須兩側都符合。",
     keyColumnsTargetMissingHint: "目標端缺少同名資料表，無需匹配欄位",
     ignoredColumns: "忽略欄位",
     ignoredColumnsHint: "這些欄位的值差異不會計入修改結果",

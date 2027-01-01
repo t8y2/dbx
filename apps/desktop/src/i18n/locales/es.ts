@@ -10102,6 +10102,8 @@ export default withEnglishFallback({
     keyColumnsResetAuto: "Usar clave primaria",
     keyColumnsPerTableHint: "Cada tabla mantiene sus propias columnas de coincidencia; las claves primarias se usan de forma predeterminada.",
     keyColumnsSelectTableHint: "Seleccione primero las tablas de origen",
+    rowScope: "Filtrar diferencias y filas a sincronizar",
+    rowScopeHint: "El límite de filas se aplica a las coincidencias exactas. Las filas modificadas deben coincidir en ambos lados.",
     keyColumnsTargetMissingHint: "No hay tabla de destino con el mismo nombre, no se necesitan columnas de coincidencia",
     ignoredColumns: "Columnas ignoradas",
     ignoredColumnsHint: "Las diferencias de valores en estas columnas nunca marcan las filas como modificadas",

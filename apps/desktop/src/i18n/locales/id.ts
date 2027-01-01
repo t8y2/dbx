@@ -9321,6 +9321,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "Perbedaan diekspor: {path}",
     sideBySideDiff: "Perbandingan Berdampingan",
     noRowOnSide: "Tidak ada catatan",
+    rowScope: "Filter perbedaan dan baris yang akan disinkronkan (opsional)",
+    rowScopeHint: "Batas baris berlaku untuk kecocokan persis. Baris yang diubah harus cocok di kedua sisi.",
   },
   settings: {
     historyRetentionLimit: "Retensi riwayat kueri",

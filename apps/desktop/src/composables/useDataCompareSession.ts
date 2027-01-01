@@ -3,7 +3,19 @@ import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
 import { openDataCompareSession } from "@/composables/useDialogSources";
 import { useExportTracker } from "@/composables/useExportTracker";
-import { inferCompareKeyColumns, intersectCompareColumns, matchColumnNameIgnoreCase, normalizeKeyColumns, resolveEffectiveIgnoredColumns, type DataCompareFromTablesPreparation, type DataCompareResult, type DataCompareSyncPlan, type DataCompareSyncPlanTableOptions } from "@/lib/dataGrid/dataCompare";
+import {
+  filterDataCompareResult,
+  type DataCompareRowFilter,
+  inferCompareKeyColumns,
+  intersectCompareColumns,
+  matchColumnNameIgnoreCase,
+  normalizeKeyColumns,
+  resolveEffectiveIgnoredColumns,
+  type DataCompareFromTablesPreparation,
+  type DataCompareResult,
+  type DataCompareSyncPlan,
+  type DataCompareSyncPlanTableOptions,
+} from "@/lib/dataGrid/dataCompare";
 import { createDataCompareSelection, selectedCompareRows, type DataCompareSelection } from "@/lib/dataGrid/dataCompareSelection";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 
@@ -53,6 +65,7 @@ export interface DataCompareTableResult {
 }
 
 export interface DataCompareSessionConfig {
+  rowFilter?: DataCompareRowFilter;
   sourceConnectionId: string;
   sourceDatabase: string;
   sourceSchema: string;
@@ -93,7 +106,7 @@ export interface DataCompareSessionProgress {
 }
 
 export type DataCompareSessionStatus = "running" | "completed" | "failed";
-export type DataCompareSessionErrorKind = "noKeyColumns" | "missingKeyColumns" | "noCommonColumns";
+export type DataCompareSessionErrorKind = "noKeyColumns" | "missingKeyColumns" | "noCommonColumns" | "incomplete";
 
 export interface DataCompareSession {
   id: string;
@@ -178,6 +191,7 @@ function sessionError(error: unknown): string {
 
 function fallbackCompareErrorMessage(kind: DataCompareSessionErrorKind, columns?: string): string {
   if (kind === "missingKeyColumns") return `Missing key columns: ${columns ?? ""}`;
+  if (kind === "incomplete") return "A row filter requires a complete comparison";
   if (kind === "noCommonColumns") return "No common columns";
   return "No key columns available";
 }
@@ -390,7 +404,10 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
           if (missingKeys.length > 0) throw new Error(compareErrorMessage(dependencies, "missingKeyColumns", missingKeys.join(", ")));
           if (columns.length === 0) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
 
+          const filterColumn = input.rowFilter && matchColumnNameIgnoreCase(input.rowFilter.column, columns);
+          if (input.rowFilter && !filterColumn) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
           const preparation = await api.prepareDataCompareFromTables({
+            ...(input.rowFilter && filterColumn ? { rowFilter: { ...input.rowFilter, column: filterColumn } } : {}),
             sourceConnectionId: input.sourceConnectionId,
             sourceDatabase: input.sourceDatabase,
             sourceSchema: input.sourceSchema,
@@ -412,8 +429,11 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
             sourceColumns: matched.sourceColumns,
           });
           keyColumns = canonicalKeyColumns;
-          results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType));
+          const result = input.rowFilter && filterColumn ? filterDataCompareResult(preparation, { ...input.rowFilter, column: filterColumn }) : preparation.result;
+          if (!result) throw new Error(compareErrorMessage(dependencies, "incomplete"));
+          results.push(buildTableResult(task, { ...preparation, result }, canonicalKeyColumns, columns, columnInfo, databaseType));
         } else {
+          if (input.rowFilter) throw new Error(compareErrorMessage(dependencies, "noCommonColumns"));
           const sourceColumns = await loadColumnsWithCache(sourceColumnCache, input.sourceConnectionId, input.sourceDatabase, input.sourceSchema, task.sourceTable);
           const resolvedKeys = configuredTaskKeyColumns(input, task) ?? [];
           const sourceColumnNames = sourceColumns.map((column) => column.name);

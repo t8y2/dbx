@@ -10484,6 +10484,8 @@ export default withEnglishFallback({
     ignoredOnlySummary: "{count} lignes supplémentaires ne diffèrent que dans les colonnes ignorées et sont comptées comme identiques",
     sideBySideDiff: "Comparaison côte à côte",
     noRowOnSide: "Aucun enregistrement",
+    rowScope: "Filtrer les différences et les lignes à synchroniser (facultatif)",
+    rowScopeHint: "La limite de lignes s’applique aux correspondances exactes. Les lignes modifiées doivent correspondre des deux côtés.",
   },
   settings: {
     historyRetentionLimit: "Conservation de l'historique des requêtes",

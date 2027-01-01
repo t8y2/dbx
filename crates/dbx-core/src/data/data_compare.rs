@@ -1,3 +1,5 @@
+mod row_filter;
+pub use row_filter::CompareRowFilter;
 use std::collections::{HashMap, HashSet};
 
 use rayon::prelude::*;
@@ -77,6 +79,8 @@ pub struct DataComparePreparationOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataCompareFromTablesOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_filter: Option<CompareRowFilter>,
     pub source_connection_id: String,
     pub source_database: String,
     pub source_schema: String,
@@ -425,7 +429,11 @@ pub async fn prepare_data_compare_from_tables(
     let target_row_count = first_count(&target_count_result.rows)?;
 
     let threshold = options.degradation_threshold.clone().unwrap_or_default();
-    let degradation_level = should_degrade(source_row_count, target_row_count, &threshold);
+    let degradation_level = if options.row_filter.is_some() {
+        DegradationLevel::Full
+    } else {
+        should_degrade(source_row_count, target_row_count, &threshold)
+    };
     let sampling_strategy = options.sampling_strategy.clone().unwrap_or(SamplingStrategy::Hybrid);
     let enable_checksum = options.enable_checksum.unwrap_or(true);
 
@@ -439,82 +447,101 @@ pub async fn prepare_data_compare_from_tables(
     let row_budget = rows_read_budget(&degradation_level, &threshold);
 
     let (source_rows, target_rows, sampling_rate, verification_method, source_truncated, target_truncated) =
-        match &degradation_level {
-            DegradationLevel::Full => {
-                let (src, tgt) = tokio::try_join!(
-                    fetch_compare_rows(
-                        state,
-                        &options.source_connection_id,
-                        &options.source_database,
-                        &options.source_schema,
-                        &options.source_table,
-                        &source_column_names,
-                        &source_key_columns,
-                        source_database_type,
-                        fetch_batch_size,
-                        row_budget,
-                        source_row_count,
-                    ),
-                    fetch_compare_rows(
-                        state,
-                        &options.target_connection_id,
-                        &options.target_database,
-                        &options.target_schema,
-                        &options.target_table,
-                        &options.columns,
-                        &options.key_columns,
-                        target_database_type,
-                        fetch_batch_size,
-                        row_budget,
-                        target_row_count,
-                    )
-                )?;
-                let source_truncated = source_row_count > row_budget as u64;
-                let target_truncated = target_row_count > row_budget as u64;
-                (src, tgt, 1.0, "full_compare".to_string(), source_truncated, target_truncated)
-            }
-            DegradationLevel::Sample => {
-                let (src, tgt) = tokio::try_join!(
-                    fetch_sampled_compare_rows(
-                        state,
-                        &options.source_connection_id,
-                        &options.source_database,
-                        &options.source_schema,
-                        &options.source_table,
-                        &source_column_names,
-                        &source_key_columns,
-                        source_database_type,
-                        &sampling_strategy,
-                        threshold.sample_size,
-                    ),
-                    fetch_sampled_compare_rows(
-                        state,
-                        &options.target_connection_id,
-                        &options.target_database,
-                        &options.target_schema,
-                        &options.target_table,
-                        &options.columns,
-                        &options.key_columns,
-                        target_database_type,
-                        &sampling_strategy,
-                        threshold.sample_size,
-                    )
-                )?;
-                let column_indexes = column_index_map(&options.columns);
-                let (src, tgt) = retain_shared_sample_rows_by_key(src, tgt, |row| {
-                    key_for_row(row, &options.key_columns, &column_indexes)
-                });
-                let max_count = source_row_count.max(target_row_count);
-                let sample_rate = if max_count > 0 { threshold.sample_size as f64 / max_count as f64 } else { 1.0 };
-                let method = "paired_key_sample".to_string();
-                let source_truncated = source_row_count > src.len() as u64;
-                let target_truncated = target_row_count > tgt.len() as u64;
-                (src, tgt, sample_rate.min(1.0), method, source_truncated, target_truncated)
-            }
-            DegradationLevel::SkipWithRisk => {
-                (Vec::new(), Vec::new(), 0.0, "skipped".to_string(), source_row_count > 0, target_row_count > 0)
+        if let Some(filter) = &options.row_filter {
+            let (src, tgt) = row_filter::read(
+                state,
+                &options,
+                filter,
+                (source_database_type, target_database_type),
+                (source_row_count, target_row_count),
+                fetch_batch_size,
+                row_budget,
+            )
+            .await?;
+            (src, tgt, 1.0, "filtered_full_compare".to_string(), false, false)
+        } else {
+            match &degradation_level {
+                DegradationLevel::Full => {
+                    let (src, tgt) = tokio::try_join!(
+                        fetch_compare_rows(
+                            state,
+                            &options.source_connection_id,
+                            &options.source_database,
+                            &options.source_schema,
+                            &options.source_table,
+                            &source_column_names,
+                            &source_key_columns,
+                            source_database_type,
+                            fetch_batch_size,
+                            row_budget,
+                            source_row_count,
+                        ),
+                        fetch_compare_rows(
+                            state,
+                            &options.target_connection_id,
+                            &options.target_database,
+                            &options.target_schema,
+                            &options.target_table,
+                            &options.columns,
+                            &options.key_columns,
+                            target_database_type,
+                            fetch_batch_size,
+                            row_budget,
+                            target_row_count,
+                        )
+                    )?;
+                    let source_truncated = source_row_count > row_budget as u64;
+                    let target_truncated = target_row_count > row_budget as u64;
+                    (src, tgt, 1.0, "full_compare".to_string(), source_truncated, target_truncated)
+                }
+                DegradationLevel::Sample => {
+                    let (src, tgt) = tokio::try_join!(
+                        fetch_sampled_compare_rows(
+                            state,
+                            &options.source_connection_id,
+                            &options.source_database,
+                            &options.source_schema,
+                            &options.source_table,
+                            &source_column_names,
+                            &source_key_columns,
+                            source_database_type,
+                            &sampling_strategy,
+                            threshold.sample_size,
+                        ),
+                        fetch_sampled_compare_rows(
+                            state,
+                            &options.target_connection_id,
+                            &options.target_database,
+                            &options.target_schema,
+                            &options.target_table,
+                            &options.columns,
+                            &options.key_columns,
+                            target_database_type,
+                            &sampling_strategy,
+                            threshold.sample_size,
+                        )
+                    )?;
+                    let column_indexes = column_index_map(&options.columns);
+                    let (src, tgt) = retain_shared_sample_rows_by_key(src, tgt, |row| {
+                        key_for_row(row, &options.key_columns, &column_indexes)
+                    });
+                    let max_count = source_row_count.max(target_row_count);
+                    let sample_rate = if max_count > 0 { threshold.sample_size as f64 / max_count as f64 } else { 1.0 };
+                    let method = "paired_key_sample".to_string();
+                    let source_truncated = source_row_count > src.len() as u64;
+                    let target_truncated = target_row_count > tgt.len() as u64;
+                    (src, tgt, sample_rate.min(1.0), method, source_truncated, target_truncated)
+                }
+                DegradationLevel::SkipWithRisk => {
+                    (Vec::new(), Vec::new(), 0.0, "skipped".to_string(), source_row_count > 0, target_row_count > 0)
+                }
             }
         };
+    let (source_row_count, target_row_count) = if options.row_filter.is_some() {
+        (source_rows.len() as u64, target_rows.len() as u64)
+    } else {
+        (source_row_count, target_row_count)
+    };
 
     let sync_eligible = matches!(degradation_level, DegradationLevel::Full) && !source_truncated && !target_truncated;
 
@@ -1415,8 +1442,15 @@ fn build_data_compare_select_sql(
             // keeps the SQL valid if a keyless compare ever reaches this arm.
             let window = if order_by.is_empty() { "ORDER BY 1" } else { order_by.trim() };
             let end = offset + row_limit;
+            // Keep the paging ordinal out of the projected rows, including
+            // when a real column has the same name as our internal alias.
+            let mut ordinal = "__dbx_row_num".to_string();
+            while columns.iter().any(|column| column.eq_ignore_ascii_case(&ordinal)) {
+                ordinal.push('_');
+            }
+            let ordinal = quote_column(&ordinal);
             format!(
-                "SELECT * FROM (SELECT {select_columns}, ROW_NUMBER() OVER ({window}) AS \"__dbx_row_num\" FROM {table}) \"dbx_page\" WHERE \"__dbx_row_num\" > {offset} AND \"__dbx_row_num\" <= {end} ORDER BY \"__dbx_row_num\""
+                "SELECT {select_columns} FROM (SELECT {select_columns}, ROW_NUMBER() OVER ({window}) AS {ordinal} FROM {table}) \"dbx_page\" WHERE {ordinal} > {offset} AND {ordinal} <= {end} ORDER BY {ordinal}"
             )
         }
         TablePaginationStrategy::IrisTop => {
@@ -2308,6 +2342,7 @@ pub async fn verify_data(state: &AppState, options: VerifyDataOptions) -> Result
     let enable_checksum = options.enable_checksum.unwrap_or(true);
 
     let from_tables_options = DataCompareFromTablesOptions {
+        row_filter: None,
         source_connection_id: options.source_connection_id,
         source_database: options.source_database,
         source_schema: options.source_schema,
@@ -4082,8 +4117,68 @@ mod tests {
                 500,
                 500,
             ),
-            "SELECT * FROM (SELECT \"id\", \"name\", ROW_NUMBER() OVER (ORDER BY \"id\" ASC) AS \"__dbx_row_num\" FROM \"sales\".\"orders\") \"dbx_page\" WHERE \"__dbx_row_num\" > 500 AND \"__dbx_row_num\" <= 1000 ORDER BY \"__dbx_row_num\""
+            "SELECT \"id\", \"name\" FROM (SELECT \"id\", \"name\", ROW_NUMBER() OVER (ORDER BY \"id\" ASC) AS \"__dbx_row_num\" FROM \"sales\".\"orders\") \"dbx_page\" WHERE \"__dbx_row_num\" > 500 AND \"__dbx_row_num\" <= 1000 ORDER BY \"__dbx_row_num\""
         );
+    }
+
+    #[test]
+    fn teradata_offset_keeps_real_ordinal_columns_and_hides_the_paging_ordinal() {
+        let sql = build_data_compare_select_sql(
+            DatabaseType::Teradata,
+            "",
+            "items",
+            &["id".into(), "__DBX_ROW_NUM".into()],
+            &["id".into()],
+            2,
+            1,
+        );
+        assert!(sql.starts_with(r#"SELECT "id", "__DBX_ROW_NUM" FROM ("#), "{sql}");
+        assert!(sql.contains(r#"AS "__dbx_row_num_""#), "{sql}");
+        assert!(sql.ends_with(r#"ORDER BY "__dbx_row_num_""#), "{sql}");
+    }
+
+    #[tokio::test]
+    async fn filtered_pages_verify_crossing_keys_and_apply_budget_only_to_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::persistence::test_storage::open(&dir.path().join("state.db")).await.unwrap());
+        let path = dir.path().join("compare.sqlite");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE src (id INTEGER PRIMARY KEY, scope TEXT, payload TEXT);
+             CREATE TABLE dst (id INTEGER PRIMARY KEY, scope TEXT, payload TEXT);
+             INSERT INTO src VALUES (1,'no','a'),(2,'yes','b'),(3,'no','c'),(4,'yes','d'),(5,'yes','e');
+             INSERT INTO dst VALUES (1,'no','a'),(2,'no','b'),(3,'yes','c'),(4,'yes','changed'),(6,'yes','f');",
+            )
+            .unwrap();
+        let config = serde_json::from_value(json!({
+            "id": "compare", "name": "compare", "db_type": "sqlite", "host": path, "port": 0,
+            "username": "", "password": "", "database": null
+        }))
+        .unwrap();
+        state.configs.write().await.insert("compare".into(), config);
+        let pool = crate::db::sqlite::connect_path_create_if_missing(path.to_str().unwrap()).await.unwrap();
+        state
+            .update_connection_pools(|pools| {
+                pools.insert("compare".into(), crate::connection::PoolKind::Sqlite(pool));
+            })
+            .await;
+        let options: DataCompareFromTablesOptions = serde_json::from_value(json!({
+            "sourceConnectionId":"compare", "sourceDatabase":"", "sourceSchema":"", "sourceTable":"src",
+            "targetConnectionId":"compare", "targetDatabase":"", "targetSchema":"", "targetTable":"dst",
+            "columns":["id","scope","payload"], "keyColumns":["id"]
+        }))
+        .unwrap();
+        let filter = CompareRowFilter { column: "scope".into(), value: "yes".into() };
+        let types = (DatabaseType::Sqlite, DatabaseType::Sqlite);
+        let read = |budget, counts| Box::pin(row_filter::read(&state, &options, &filter, types, counts, 2, budget));
+        // IDs 2 and 3 exist on both sides, but only match on one. Neither
+        // should become an insert/delete. IDs 5 and 6 live on the last page.
+        let (left, right) = read(3, (5, 5)).await.unwrap();
+        assert_eq!(json!(left), json!([[4, "yes", "d"], [5, "yes", "e"]]));
+        assert_eq!(json!(right), json!([[4, "yes", "changed"], [6, "yes", "f"]]));
+        assert!(read(2, (5, 5)).await.unwrap_err().contains("row budget"));
+        assert!(read(3, (4, 5)).await.unwrap_err().contains("Table changed"));
     }
 
     #[test]

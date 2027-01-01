@@ -39,6 +39,34 @@ export interface DataCompareResult {
   ignoredOnlyCount?: number;
 }
 
+export interface DataCompareRowFilter {
+  column: string;
+  value: string;
+}
+
+/** Restrict the review and sync plan together. Never turn a modification crossing
+ * the filter boundary into an insert or delete. */
+export function filterDataCompareResult(preparation: Pick<DataCompareFromTablesPreparation, "result" | "verificationMethod" | "sourceTruncated" | "targetTruncated" | "syncEligible">, filter: DataCompareRowFilter): DataCompareResult | null {
+  if (preparation.sourceTruncated || preparation.targetTruncated || !preparation.syncEligible) return null;
+  const diff = preparation.result;
+  // Rust already scoped both sides before serializing the result. Repeating
+  // the comparison in JavaScript can drop BIGINTs rounded by JSON.parse.
+  if (preparation.verificationMethod === "filtered_full_compare") return diff;
+
+  // Legacy backends return the whole diff. Their ignored-only count covers
+  // rows outside this filter, so only keep the individual matching rows.
+  const matches = (values: DataCompareRow["values"], keys: DataCompareRow["keyValues"]) => {
+    const field = filter.column;
+    const cell = Object.prototype.hasOwnProperty.call(values, field) ? values[field] : Object.prototype.hasOwnProperty.call(keys, field) ? keys[field] : null;
+    return cell != null && typeof cell !== "object" && String(cell) === filter.value;
+  };
+  return {
+    added: diff.added.filter((row) => matches(row.values, row.keyValues)),
+    removed: diff.removed.filter((row) => matches(row.values, row.keyValues)),
+    modified: diff.modified.filter((row) => matches(row.sourceValues, row.keyValues) && matches(row.targetValues, row.keyValues)),
+  };
+}
+
 export interface DataComparePreparationOptions {
   tableName: string;
   schema?: string;
@@ -59,6 +87,7 @@ export interface DataComparePreparation {
 }
 
 export interface DataCompareFromTablesOptions {
+  rowFilter?: DataCompareRowFilter;
   sourceConnectionId: string;
   sourceDatabase: string;
   sourceSchema: string;
@@ -96,6 +125,7 @@ export interface DataCompareMissingTargetOptions {
 }
 
 export interface DataCompareFromTablesPreparation extends DataComparePreparation {
+  verificationMethod?: string;
   preSyncStatements: string[];
   sourceRowCount: number;
   targetRowCount: number;

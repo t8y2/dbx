@@ -8454,6 +8454,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "Farklar dışa aktarıldı: {path}",
     sideBySideDiff: "Yan yana karşılaştırma",
     noRowOnSide: "Kayıt yok",
+    rowScope: "Farkları ve eşitlenecek satırları filtrele (isteğe bağlı)",
+    rowScopeHint: "Satır sınırı tam eşleşmelere uygulanır. Değiştirilen satırlar her iki tarafta da eşleşmelidir.",
   },
   settings: {
     historyRetentionLimit: "Sorgu geçmişi saklama sınırı",

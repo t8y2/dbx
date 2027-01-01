@@ -11874,6 +11874,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "ส่งออกความแตกต่างแล้ว: {path}",
     sideBySideDiff: "เปรียบเทียบแบบเคียงข้าง",
     noRowOnSide: "ไม่มีเรกคอร์ด",
+    rowScope: "กรองความแตกต่างและแถวที่จะซิงค์ (ไม่บังคับ)",
+    rowScopeHint: "ใช้ขีดจำกัดแถวกับรายการที่ตรงกันทั้งหมด แถวที่แก้ไขต้องตรงกันทั้งสองฝั่ง",
   },
   settings: {
     snippetsImport: "นำเข้า",

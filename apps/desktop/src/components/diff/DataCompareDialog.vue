@@ -20,6 +20,7 @@ import { isSchemaAware } from "@/lib/database/databaseCapabilities";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import {
   auditColumnCandidates,
+  intersectCompareColumns,
   ignoredColumnsWithoutMatch,
   inferCompareKeyColumns,
   normalizeKeyColumns,
@@ -245,7 +246,30 @@ const keyColumnRows = computed<KeyColumnRow[]>(() =>
     };
   }),
 );
+const rowFilterColumn = ref("");
+const rowFilterValue = ref("");
 const singleKeyColumnRow = computed(() => (selectedSourceTableNames.value.length === 1 ? keyColumnRows.value[0] : undefined));
+const filterTargetColumns = shallowRef<CompareKeyColumnOption[]>([]);
+watch(
+  () => [targetConnectionId.value, targetDatabase.value, targetSchema.value, singleKeyColumnRow.value?.matched ? compareTasksPreview.value[0]?.targetTable : ""] as const,
+  async ([id, database, schema, table], _, onCleanup) => {
+    filterTargetColumns.value = [];
+    if (!id || !database || !schema || !table) return;
+    let stale = false;
+    onCleanup(() => {
+      stale = true;
+    });
+    try {
+      const columns = (await tableReads.getColumns(id, database, schema, table)) as CompareKeyColumnOption[];
+      if (!stale) filterTargetColumns.value = columns;
+    } catch {
+      // A metadata failure must not silently widen a restored comparison.
+      // Leave the stale scope visible and allow explicitly clearing it.
+    }
+  },
+  { immediate: true },
+);
+const filterColumns = computed(() => (singleKeyColumnRow.value?.matched ? intersectCompareColumns(columnsForTable(singleKeyColumnRow.value.table), filterTargetColumns.value).sourceColumns : []));
 /**
  * A single-table compare whose target table exists but whose match columns are
  * unknown: primary key inference found nothing and the user has not picked
@@ -269,6 +293,7 @@ const canCompare = computed(
     targetConnectionId.value &&
     targetDatabase.value &&
     targetSchema.value &&
+    (!rowFilterColumn.value || (filterColumns.value.includes(rowFilterColumn.value) && rowFilterValue.value.length > 0)) &&
     !singleTableNeedsKeyColumns.value,
 );
 const detailPreviewLimitNumber = computed(() => Number(detailPreviewLimit.value) || PREVIEW_LIMIT_OPTIONS[1]);
@@ -612,6 +637,8 @@ async function restoreDataCompareSession(session: DataCompareSession): Promise<v
     targetSchemas.value = [...config.targetSchemas];
     targetTables.value = [...config.targetTables];
     targetTable.value = config.targetTable;
+    rowFilterColumn.value = config.rowFilter?.column ?? "";
+    rowFilterValue.value = config.rowFilter?.value ?? "";
     // Restore the per-table match columns so a reopened session keeps every
     // table's own selection instead of collapsing back to one global list.
     keyColumnOverrides.value = normalizeKeyColumnOverrides(config.keyColumnsByTable);
@@ -644,6 +671,7 @@ function dataCompareConfigSnapshot(): DataCompareConfigSnapshot {
     targetSchema: targetSchema.value,
     targetTable: targetTable.value,
     detailPreviewLimit: detailPreviewLimit.value,
+    rowFilter: rowFilterColumn.value ? { column: rowFilterColumn.value, value: rowFilterValue.value } : undefined,
     keyColumnsByTable: buildSessionKeyColumnsByTable(),
     globalIgnoredColumns: [...globalIgnoredColumns.value],
     ignoredColumnsByTable: buildSessionIgnoredColumnsByTable(),
@@ -660,6 +688,8 @@ async function applyDataCompareConfig(config: DataCompareConfig): Promise<void> 
   if (comparing.value || executionLocked.value) return;
   const generation = ++initializingPrefillGeneration;
   initializingPrefill = true;
+  rowFilterColumn.value = config.rowFilter?.column ?? "";
+  rowFilterValue.value = config.rowFilter?.value ?? "";
   suppressConfigSave = true;
   clearResult();
   shownSessionError = "";
@@ -1120,6 +1150,7 @@ function startCompare(): void {
       targetTables: [...targetTables.value],
       targetTable: targetTable.value,
       keyColumnsByTable: buildSessionKeyColumnsByTable(),
+      rowFilter: rowFilterColumn.value ? { column: rowFilterColumn.value, value: rowFilterValue.value } : undefined,
       globalIgnoredColumns: [...globalIgnoredColumns.value],
       ignoredColumnsByTable: buildSessionIgnoredColumnsByTable(),
       label: `${comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, sourceSchema.value)} → ${comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, targetSchema.value)}`,
@@ -1129,6 +1160,7 @@ function startCompare(): void {
       ensureConnected: (connectionId) => store.ensureConnected(connectionId),
       getConfig: (connectionId) => store.getConfig(connectionId),
       formatError: (kind, columns) => {
+        if (kind === "incomplete") return t("dataCompare.truncatedTitle");
         if (kind === "missingKeyColumns") return t("dataCompare.missingKeyColumns", { columns: columns ?? "" });
         return kind === "noCommonColumns" ? t("dataCompare.noCommonColumns") : t("dataCompare.noKeyColumns");
       },
@@ -1383,8 +1415,21 @@ watch(targetSchema, () => {
   targetTable.value = "";
   if (targetSchema.value) loadTables("target").catch((e) => toast(String(e), 5000));
 });
+watch(
+  [rowFilterColumn, rowFilterValue],
+  () => {
+    if (initializingPrefill) return;
+    clearResult();
+    // A quick close or config switch must not lose the scope and reopen an unfiltered sync.
+    if (!suppressConfigSave && dataCompareConfigId.value) updateDataCompareConfig(dataCompareConfigId.value, dataCompareConfigSnapshot());
+  },
+  { flush: "sync" },
+);
+
 watch(selectedSourceTableNames, (tables, previous) => {
   if (initializingPrefill) return;
+  rowFilterColumn.value = "";
+  rowFilterValue.value = "";
   clearResult();
   // Drop the match columns and metadata of tables that are no longer compared,
   // so a table that is selected again starts from its own primary key.
@@ -1404,6 +1449,8 @@ watch(selectedSourceTableNames, (tables, previous) => {
 });
 watch(targetTable, () => {
   if (initializingPrefill) return;
+  rowFilterColumn.value = "";
+  rowFilterValue.value = "";
   clearResult();
 });
 // Keep the selected config in sync with the form so "saved" really means the
@@ -1447,6 +1494,8 @@ watch(
       // A prefill is an ad-hoc compare started from another screen; it must not
       // be silently written into whichever config happened to be selected.
       dataCompareConfigId.value = "";
+      rowFilterColumn.value = "";
+      rowFilterValue.value = "";
       suppressConfigSave = true;
       try {
         sourceConnectionId.value = props.prefillConnectionId;
@@ -1667,6 +1716,18 @@ onBeforeUnmount(() => {
               />
               <div class="text-[11px]" data-key-column-hint :class="singleKeyColumnRow.error || singleKeyColumnRow.status === 'missing' ? 'text-destructive' : 'text-muted-foreground'">
                 {{ singleKeyColumnRow.hint }}
+              </div>
+              <div v-if="singleKeyColumnRow.matched || rowFilterColumn" class="flex flex-wrap items-center gap-2 text-xs">
+                <select v-model="rowFilterColumn" class="h-7 rounded border bg-background" :disabled="comparing || executionLocked" :aria-label="t('dataCompare.rowScope')">
+                  <option value="">{{ t("dataCompare.rowScope") }}</option>
+                  <option v-if="rowFilterColumn && !filterColumns.includes(rowFilterColumn)" disabled :value="rowFilterColumn">{{ rowFilterColumn }} · {{ t("dataCompare.noCommonColumns") }}</option>
+                  <option v-for="column in filterColumns" :key="column" :value="column">{{ column }}</option>
+                </select>
+                <template v-if="rowFilterColumn">
+                  <span>=</span>
+                  <input v-model="rowFilterValue" :aria-label="rowFilterColumn" :disabled="comparing || executionLocked" class="h-7 min-w-0 flex-1 rounded border bg-background px-2" />
+                  <span class="w-full text-muted-foreground">{{ t("dataCompare.rowScopeHint") }}</span>
+                </template>
               </div>
             </div>
 

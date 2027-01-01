@@ -10246,6 +10246,8 @@ export default withEnglishFallback({
     keyColumnsResetAuto: "主キーに戻す",
     keyColumnsPerTableHint: "テーブルごとに照合列を保持します。既定では主キーを使用します。",
     keyColumnsSelectTableHint: "先にソーステーブルを選択してください",
+    rowScope: "差分と同期対象行の絞り込み",
+    rowScopeHint: "完全一致した行に上限を適用します。変更行は両側で一致する必要があります。",
     keyColumnsTargetMissingHint: "同名のターゲットテーブルがないため照合列は不要です",
     ignoredColumns: "無視する列",
     ignoredColumnsHint: "これらの列の値の差異は変更結果に反映されません",

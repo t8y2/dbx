@@ -2175,7 +2175,7 @@ watch(
 
 <template>
   <Dialog :open="open" @update:open="handleOpenChange">
-    <DialogScrollContent :class="['dbx-sql-file-dialog my-0 flex max-w-none flex-col overflow-x-hidden overflow-y-auto', isMaximized ? 'dbx-dialog-maximized' : 'resize']" :trap-focus="false" @interact-outside.prevent>
+    <DialogScrollContent :class="['dbx-sql-file-dialog my-0 flex max-w-none flex-col overflow-x-hidden overflow-y-auto md:w-[860px]', isMaximized ? 'dbx-dialog-maximized' : 'resize']" :trap-focus="false" @interact-outside.prevent>
       <DialogHeader class="shrink-0 pr-16">
         <DialogTitle class="flex items-center gap-2">
           <FileCode class="w-4 h-4" />
@@ -2716,6 +2716,7 @@ watch(
 </template>
 
 <style>
+html.dbx-legacy-webview [data-slot="dialog-content"].dbx-sql-file-dialog,
 [data-slot="dialog-content"].dbx-sql-file-dialog {
   width: min(860px, calc(100vw - 2rem));
   min-width: min(440px, calc(100vw - 2rem));

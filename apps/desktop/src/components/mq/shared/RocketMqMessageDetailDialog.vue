@@ -206,6 +206,7 @@ const { t } = useI18n();
 
 .dialog-header,
 .dialog-footer {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -227,6 +228,7 @@ const { t } = useI18n();
 }
 
 .dialog-body {
+  min-height: 0;
   padding: 16px;
   overflow: auto;
   display: flex;

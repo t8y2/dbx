@@ -1672,25 +1672,55 @@ async fn list_transfer_tables_isolated(
     task.await.map_err(|error| format!("Transfer table metadata task failed: {error}"))?
 }
 
-/// The table list repairs a MySQL comment for display; a copy takes it as the server holds it.
-async fn exact_table_comment(
-    state: &AppState,
+/// Source table comment, via the same fallback chain the create pass uses. A metadata read
+/// failure only drops the comment, exactly like execution.
+async fn source_table_comment(
+    state: &Arc<AppState>,
     request: &TransferRequest,
     table: &str,
+    source_db_type: &DatabaseType,
     source_pool_key: &str,
-    comment: Option<String>,
 ) -> Option<String> {
-    let displayed = comment?;
     if normalize_external_catalog_name(request.source_catalog.as_deref()).is_none() {
         if let Some(PoolKind::Mysql(pool, _)) = state.pool_handle(source_pool_key).await.as_ref() {
-            match db::mysql::get_exact_comments(pool, &request.source_schema, table).await {
-                Ok(exact) if exact.table.is_some() => return exact.table,
-                Ok(_) => {}
-                Err(error) => log::debug!("[transfer] exact comment of {table} unavailable: {error}"),
-            }
+            let database =
+                if request.source_schema.trim().is_empty() { &request.source_database } else { &request.source_schema };
+            return match db::mysql::get_table_comment_exact(pool, database, table).await {
+                Ok(comment) => comment,
+                Err(error) => {
+                    log::debug!("[transfer] exact comment of {table} unavailable: {error}");
+                    None
+                }
+            };
         }
     }
-    Some(displayed)
+    if *source_db_type == DatabaseType::Postgres {
+        get_transfer_table_comment_isolated(
+            state.clone(),
+            request.source_connection_id.clone(),
+            request.source_database.clone(),
+            request.source_schema.clone(),
+            table.to_string(),
+        )
+        .await
+        .unwrap_or_default()
+    } else {
+        list_transfer_tables_isolated(
+            state.clone(),
+            request.source_connection_id.clone(),
+            request.source_database.clone(),
+            request.source_schema.clone(),
+            request.source_catalog.clone(),
+            *source_db_type,
+            table.to_string(),
+            1,
+        )
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+        .and_then(|info| info.comment)
+    }
 }
 
 async fn get_transfer_table_comment_isolated(
@@ -12169,14 +12199,7 @@ pub async fn get_columns_for_transfer(
                 // Use 3-part qualified column lookup for Doris/StarRocks external catalogs
                 db::doris::get_catalog_columns(&p, &catalog, &schema, &table).await
             } else {
-                let mut columns = db::mysql::get_columns(&p, &schema, &table).await?;
-                if columns.iter().any(|column| column.comment.is_some()) {
-                    let mut exact = db::mysql::get_exact_comments(&p, &schema, &table).await?;
-                    for column in columns.iter_mut().filter(|column| column.comment.is_some()) {
-                        column.comment = exact.columns.remove(&column.name).or(column.comment.take());
-                    }
-                }
-                Ok(columns)
+                db::mysql::get_columns_exact_comments(&p, &schema, &table).await
             }
         }
         PoolKind::Postgres(p) => {
@@ -16701,38 +16724,7 @@ where
             ),
         };
 
-    // PostgreSQL's table list filter is fuzzy, so it cannot identify the
-    // requested table's comment when similarly named tables exist.
-    let table_comment = if *source_db_type == DatabaseType::Postgres {
-        get_transfer_table_comment_isolated(
-            state.clone(),
-            request.source_connection_id.clone(),
-            request.source_database.clone(),
-            request.source_schema.clone(),
-            table.to_string(),
-        )
-        .await
-        .unwrap_or_default()
-    } else {
-        // Keep the list-tables metadata chain on its own task stack, just like
-        // the target-table lookup above.
-        list_transfer_tables_isolated(
-            state.clone(),
-            request.source_connection_id.clone(),
-            request.source_database.clone(),
-            request.source_schema.clone(),
-            request.source_catalog.clone(),
-            *source_db_type,
-            table.to_string(),
-            1,
-        )
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .next()
-        .and_then(|table| table.comment)
-    };
-    let table_comment = exact_table_comment(state, request, table, source_pool_key, table_comment).await;
+    let table_comment = source_table_comment(state, request, table, source_db_type, source_pool_key).await;
 
     // Get source columns (deduplicate by name).
     //

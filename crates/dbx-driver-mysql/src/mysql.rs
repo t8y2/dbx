@@ -829,7 +829,7 @@ async fn resolve_doris_opaque_column_types(
     let mut ambiguous = HashSet::new();
     for source in sources {
         let Some(database) = source.database else { continue };
-        match fetch_columns_show(conn, &database, &source.table).await {
+        match fetch_columns_show(conn, &database, &source.table, false).await {
             Ok(columns) => {
                 for column in columns {
                     if is_opaque_aggregate_state_type(&column.data_type) {
@@ -5586,15 +5586,21 @@ fn table_comment_sql(database: &str, table: &str) -> String {
 }
 
 pub async fn get_table_comment(pool: &MySqlPool, database: &str, table: &str) -> Result<Option<String>, String> {
+    Ok(metadata_comment(get_table_comment_exact(pool, database, table).await?, false))
+}
+
+pub async fn get_table_comment_exact(pool: &MySqlPool, database: &str, table: &str) -> Result<Option<String>, String> {
     let sql = table_comment_sql(database, table);
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
     let result = conn.query_iter(&sql).await.map_err(|e| e.to_string())?;
     let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
-    Ok(rows
-        .first()
-        .and_then(|row| get_opt_str(row, "TABLE_COMMENT"))
-        .map(|s| fix_potential_double_encoding(&s))
-        .filter(|s| !s.is_empty()))
+    Ok(metadata_comment(rows.first().and_then(|row| get_opt_str(row, "TABLE_COMMENT")), true))
+}
+
+fn metadata_comment(comment: Option<String>, exact: bool) -> Option<String> {
+    comment
+        .map(|comment| if exact { comment } else { fix_potential_double_encoding(&comment) })
+        .filter(|comment| !comment.is_empty())
 }
 
 #[derive(Clone, Debug, Default)]
@@ -7178,34 +7184,27 @@ fn parse_mysql_enum_values(column_type: &str) -> Option<Vec<String>> {
     }
 }
 
-/// The comments of a table as the server holds them. The other metadata readers repair text
-/// for display, which a copy must not do.
-#[derive(Debug, Default)]
-pub struct ExactComments {
-    pub table: Option<String>,
-    pub columns: HashMap<String, String>,
-}
-
-pub async fn get_exact_comments<P>(pool: &P, database: &str, table: &str) -> Result<ExactComments, String>
+pub async fn get_columns<P>(pool: &P, database: &str, table: &str) -> Result<Vec<ColumnInfo>, String>
 where
     P: MySqlPoolAccess + ?Sized,
 {
-    let of_table = format!("TABLE_SCHEMA = {} AND TABLE_NAME = {}", quote_value(database), quote_value(table));
-    let mut conn = get_conn_with_health_check(pool).await?;
-    let table_sql = format!("SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE {of_table}");
-    let tables: Vec<mysql_async::Row> = conn.query(table_sql).await.map_err(|e| e.to_string())?;
-    let columns_sql = format!("SELECT COLUMN_NAME, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE {of_table}");
-    let columns: Vec<mysql_async::Row> = conn.query(columns_sql).await.map_err(|e| e.to_string())?;
-    Ok(ExactComments {
-        table: tables.first().and_then(|row| get_opt_str(row, "TABLE_COMMENT")),
-        columns: columns
-            .iter()
-            .filter_map(|row| Some((get_str_by_name(row, "COLUMN_NAME"), get_opt_str(row, "COLUMN_COMMENT")?)))
-            .collect(),
-    })
+    get_columns_with_comment_mode(pool, database, table, false).await
 }
 
-pub async fn get_columns<P>(pool: &P, database: &str, table: &str) -> Result<Vec<ColumnInfo>, String>
+/// Copies must keep the comments returned by both information_schema and SHOW FULL COLUMNS.
+pub async fn get_columns_exact_comments<P>(pool: &P, database: &str, table: &str) -> Result<Vec<ColumnInfo>, String>
+where
+    P: MySqlPoolAccess + ?Sized,
+{
+    get_columns_with_comment_mode(pool, database, table, true).await
+}
+
+async fn get_columns_with_comment_mode<P>(
+    pool: &P,
+    database: &str,
+    table: &str,
+    exact_comments: bool,
+) -> Result<Vec<ColumnInfo>, String>
 where
     P: MySqlPoolAccess + ?Sized,
 {
@@ -7225,13 +7224,14 @@ where
             // can exhaust a one-connection pool, and session-local tables need this connection.
             if error.is_fatal() {
                 drop(conn);
-                return get_columns_show(pool, database, table).await;
+                let mut conn = get_conn_with_health_check(pool).await?;
+                return get_columns_show_on_connection(&mut conn, database, table, exact_comments).await;
             }
-            return get_columns_show_on_connection(&mut conn, database, table).await;
+            return get_columns_show_on_connection(&mut conn, database, table, exact_comments).await;
         }
     };
 
-    decode_table_columns(pool, &mut conn, rows, database, table).await
+    decode_table_columns(pool, &mut conn, rows, database, table, exact_comments).await
 }
 
 async fn decode_table_columns<P: MySqlPoolAccess + ?Sized>(
@@ -7240,6 +7240,7 @@ async fn decode_table_columns<P: MySqlPoolAccess + ?Sized>(
     rows: Vec<mysql_async::Row>,
     database: &str,
     table: &str,
+    exact_comments: bool,
 ) -> Result<Vec<ColumnInfo>, String> {
     let mut columns: Vec<ColumnInfo> = rows
         .iter()
@@ -7266,9 +7267,7 @@ async fn decode_table_columns<P: MySqlPoolAccess + ?Sized>(
                 is_nullable: get_str_by_name(row, "IS_NULLABLE") == "YES",
                 column_default: get_opt_str(row, "COLUMN_DEFAULT"),
                 extra: get_opt_str(row, "EXTRA"),
-                comment: get_opt_str(row, "COLUMN_COMMENT")
-                    .map(|s| fix_potential_double_encoding(&s))
-                    .filter(|s| !s.is_empty()),
+                comment: metadata_comment(get_opt_str(row, "COLUMN_COMMENT"), exact_comments),
                 numeric_precision: get_opt_i32(row, "NUMERIC_PRECISION"),
                 numeric_scale: get_opt_i32(row, "NUMERIC_SCALE"),
                 character_maximum_length: get_opt_i32(row, "CHARACTER_MAXIMUM_LENGTH"),
@@ -7285,11 +7284,11 @@ async fn decode_table_columns<P: MySqlPoolAccess + ?Sized>(
         log::debug!(
             "Falling back to SHOW COLUMNS for `{database}`.`{table}` after information_schema.COLUMNS returned no named columns"
         );
-        return get_columns_show_on_connection(conn, database, table).await;
+        return get_columns_show_on_connection(conn, database, table, exact_comments).await;
     }
 
     if needs_mysql_column_type_enrichment(&columns) {
-        match fetch_columns_show(conn, database, table).await {
+        match fetch_columns_show(conn, database, table, exact_comments).await {
             Ok(show_columns) => enrich_unknown_mysql_column_types(&mut columns, &show_columns),
             Err(error) => {
                 log::debug!(
@@ -7312,15 +7311,16 @@ where
     P: MySqlPoolAccess + ?Sized,
 {
     let mut conn = get_conn_with_health_check(pool).await?;
-    get_columns_show_on_connection(&mut conn, database, table).await
+    get_columns_show_on_connection(&mut conn, database, table, false).await
 }
 
 async fn get_columns_show_on_connection(
     conn: &mut mysql_async::Conn,
     database: &str,
     table: &str,
+    exact_comments: bool,
 ) -> Result<Vec<ColumnInfo>, String> {
-    let mut columns = fetch_columns_show(conn, database, table).await?;
+    let mut columns = fetch_columns_show(conn, database, table, exact_comments).await?;
     enrich_mysql_generated_column_expressions(conn, database, table, &mut columns).await;
     Ok(columns)
 }
@@ -7329,6 +7329,7 @@ async fn fetch_columns_show(
     conn: &mut mysql_async::Conn,
     database: &str,
     table: &str,
+    exact_comments: bool,
 ) -> Result<Vec<ColumnInfo>, String> {
     let sql = show_columns_sql(database, table, true);
     let rows: Vec<mysql_async::Row> = match conn.query_iter(&sql).await {
@@ -7356,9 +7357,7 @@ async fn fetch_columns_show(
                 is_primary_key: key.eq_ignore_ascii_case("PRI"),
                 is_unique: key.eq_ignore_ascii_case("UNI"),
                 extra: get_opt_str(row, "Extra"),
-                comment: get_opt_str(row, "Comment")
-                    .map(|s| fix_potential_double_encoding(&s))
-                    .filter(|s| !s.is_empty()),
+                comment: metadata_comment(get_opt_str(row, "Comment"), exact_comments),
                 numeric_precision: None,
                 numeric_scale: None,
                 character_maximum_length: None,
@@ -10145,7 +10144,7 @@ pub async fn table_open_metadata(
         let rows = conn.query(columns_sql(database, table)).await.map_err(|e| e.to_string())?;
         (rows, indexes_on_connection(pool, &mut conn, database, table).await?)
     };
-    let columns = decode_table_columns(pool, &mut conn, rows, database, table).await?;
+    let columns = decode_table_columns(pool, &mut conn, rows, database, table, false).await?;
     Ok((columns, indexes))
 }
 
@@ -15038,7 +15037,26 @@ mod tests {
                     let sql = String::from_utf8_lossy(&command[1..]).to_string();
                     recorded_queries.push(sql.clone());
                     let upper = sql.to_ascii_uppercase();
-                    if upper.contains("INFORMATION_SCHEMA.COLUMNS") {
+                    if upper.contains("INFORMATION_SCHEMA.COLUMNS") && upper.contains("'COMMENT_FALLBACK'") {
+                        mysql_tls_test_write(&mut socket, 1, b"\xff\x72\x04#42000Metadata unavailable").await;
+                    } else if upper == "SHOW FULL COLUMNS FROM `APP`.`COMMENT_FALLBACK`" {
+                        mysql_test_write_result_set(
+                            &mut socket,
+                            deprecate_eof,
+                            &["Field", "Type", "Null", "Key", "Default", "Extra", "Collation", "Comment"],
+                            &[&[
+                                Some("value"),
+                                Some("varchar(50)"),
+                                Some("YES"),
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some("ä¸»é”®"),
+                            ]],
+                        )
+                        .await;
+                    } else if upper.contains("INFORMATION_SCHEMA.COLUMNS") {
                         let mut seq = 1u8;
                         mysql_tls_test_write(&mut socket, seq, &[COLUMN_NAMES.len() as u8]).await;
                         seq += 1;
@@ -15087,6 +15105,40 @@ mod tests {
             }
         }
         recorded_queries
+    }
+
+    #[tokio::test]
+    async fn mysql_exact_comments_keep_information_schema_and_show_fallback() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let rows = vec![[
+            Some("value"),
+            Some("varchar"),
+            Some("varchar(50)"),
+            Some("YES"),
+            None,
+            None,
+            Some("ä¸»é”®"),
+            None,
+            None,
+            None,
+            Some("50"),
+            Some("utf8mb4"),
+            Some("utf8mb4_general_ci"),
+        ]];
+        let server = tokio::spawn(mysql_columns_metadata_test_server(listener, "8.0.36", "8.0.36", rows));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        for table in ["comment_catalog", "comment_fallback"] {
+            let exact = get_columns_exact_comments(&pool, "app", table).await.unwrap();
+            let display = get_columns(&pool, "app", table).await.unwrap();
+            assert_eq!(exact[0].comment.as_deref(), Some("ä¸»é”®"));
+            assert_eq!(display[0].comment.as_deref(), Some("主键"));
+        }
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        assert_eq!(queries.iter().filter(|sql| sql.contains("information_schema.COLUMNS")).count(), 4);
+        assert_eq!(queries.iter().filter(|sql| sql.starts_with("SHOW FULL COLUMNS")).count(), 2);
     }
 
     #[tokio::test]

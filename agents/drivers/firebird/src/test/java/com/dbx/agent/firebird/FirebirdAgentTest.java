@@ -589,8 +589,31 @@ class FirebirdAgentTest {
         Assertions.assertEquals("TR_ORDERS_AD", triggers.get(1).getName());
         Assertions.assertEquals("DELETE", triggers.get(1).getEvent());
         Assertions.assertEquals("AFTER", triggers.get(1).getTiming());
-        Assertions.assertEquals(List.of("1=orders", "2=orders"), parameters);
-        Assertions.assertTrue(sql.get(0).contains("TRIM(TRAILING FROM RDB$RELATION_NAME) = ? OR TRIM(TRAILING FROM RDB$RELATION_NAME) = UPPER(?)"));
+        Assertions.assertEquals(List.of("1=orders", "2=orders", "3=orders"), parameters);
+        Assertions.assertTrue(sql.get(0).contains("RDB$RELATION_NAME IN (?, UPPER(?))"));
+        Assertions.assertTrue(sql.get(0).contains("ORDER BY CASE WHEN RDB$RELATION_NAME = ? THEN 0 ELSE 1 END"));
+    }
+
+    @Test
+    void listTriggersReturnsBodyWithoutRebuildingSqlOrLoadingSourcesOneByOne() {
+        String body = "AS\r\nBEGIN\r\n  NEW.NOTE = '原文';\r\nEND  ";
+        List<String> sql = new ArrayList<>();
+        List<String> parameters = new ArrayList<>();
+        FirebirdAgent agent = agentWithRows(
+            sql, parameters,
+            row("1", " UPPER", "2", 17, "3", body),
+            row("1", "EMPTY", "2", 2, "3", null)
+        );
+
+        List<TriggerInfo> triggers = agent.listTriggers(null, " MixedCase");
+        Assertions.assertEquals(2, triggers.size());
+        Assertions.assertEquals(" UPPER", triggers.get(0).getName());
+        Assertions.assertEquals("INSERT OR UPDATE", triggers.get(0).getEvent());
+        Assertions.assertEquals(body, triggers.get(0).getStatement());
+        Assertions.assertNull(triggers.get(1).getStatement());
+        Assertions.assertEquals(1, sql.size());
+        Assertions.assertTrue(sql.get(0).contains("RDB$TRIGGER_SOURCE"));
+        Assertions.assertEquals("1= MixedCase", parameters.get(0));
     }
 
     @Test

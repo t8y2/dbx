@@ -62,12 +62,7 @@ END;`,
     return {
       kind,
       titleKey: "contextMenu.createTrigger",
-      sql: `CREATE OR ALTER TRIGGER ${quoteFirebirdIdentifier(name)} FOR ${quoteFirebirdIdentifier(tableName)}
-ACTIVE BEFORE INSERT POSITION 0
-AS
-BEGIN
-  /* Trigger body */
-END;`,
+      sql: buildFirebirdTableTriggerSql(tableName, "create-or-alter"),
     };
   }
 
@@ -81,6 +76,17 @@ BEGIN
   /* Trigger body */
 END;`,
   };
+}
+
+// A new table trigger should fail on a name conflict, without replacing an
+// existing trigger. Sidebar templates retain the original upsert semantics.
+export function buildFirebirdTableTriggerSql(tableName: string, mode: "create" | "create-or-alter" = "create"): string {
+  return `${mode === "create-or-alter" ? "CREATE OR ALTER" : "CREATE"} TRIGGER ${quoteFirebirdIdentifier("new_trigger")} FOR ${quoteFirebirdIdentifier(tableName)}
+ACTIVE BEFORE INSERT POSITION 0
+AS
+BEGIN
+  /* Trigger body */
+END;`;
 }
 
 export function quoteFirebirdIdentifier(identifier: string): string {

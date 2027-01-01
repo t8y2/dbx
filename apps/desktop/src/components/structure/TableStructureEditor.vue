@@ -114,6 +114,8 @@ import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabase
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { detectBlockedDdl, isInteractiveDdlBlockingEnabled } from "@/lib/sql/ddlExecutionGuard";
+import { buildFirebirdTableTriggerSql } from "@/lib/sidebar/firebirdObjectTemplates";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { useQueryStore } from "@/stores/queryStore";
 import { useHistoryStore } from "@/stores/historyStore";
 import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
@@ -7318,6 +7320,9 @@ function schemaIndexWriteWarning(): string | undefined {
 const isOracleForeignKeyEditor = computed(() => databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle");
 const canEditForeignKeys = computed(() => (isOracleForeignKeyEditor.value ? true : structureCapabilities.value.foreignKey));
 const canEditTriggers = computed(() => structureDialect.value === "mysql" || structureDialect.value === "oracle" || structureDialect.value === "sqlserver");
+// Firebird PSQL belongs in a separate SQL draft. Existing triggers stay read-only.
+const canAddFirebirdTrigger = computed(() => databaseType.value === "firebird" && !!props.tableName?.trim() && (!props.tableType || props.tableType === "table") && !!props.connectionId && hasStructureDatabaseContext.value && !connectionIsEffectivelyReadOnly(connection.value));
+const canAddTrigger = computed(() => !triggersLoading.value && (canEditTriggers.value || canAddFirebirdTrigger.value));
 const isOracleTriggerEditor = computed(() => structureDialect.value === "oracle");
 const isSqlServerTriggerEditor = computed(() => structureDialect.value === "sqlserver");
 const supportsTriggerEnableToggle = computed(() => isOracleTriggerEditor.value || isSqlServerTriggerEditor.value);
@@ -7477,7 +7482,13 @@ function setOracleForeignKeyState(foreignKey: EditableStructureForeignKey, key: 
 }
 
 function addTrigger() {
-  if (!canEditTriggers.value || triggersLoading.value) return;
+  if (!canAddTrigger.value) return;
+  if (canAddFirebirdTrigger.value) {
+    const tabId = queryStore.createTab(props.connectionId, props.database, undefined, "query", metadataSchema.value || undefined, undefined, props.catalog, { forceNew: true, activate: false });
+    queryStore.updateSql(tabId, buildFirebirdTableTriggerSql(props.tableName));
+    queryStore.switchTab(tabId);
+    return;
+  }
   activeTab.value = "triggers";
   const draft: EditableStructureTrigger = {
     id: `new:${uuid()}`,
@@ -8808,7 +8819,7 @@ function addItemForActiveTab(): boolean {
     addForeignKey();
     return true;
   }
-  if (activeTab.value === "triggers" && canEditTriggers.value && !triggersLoading.value) {
+  if (activeTab.value === "triggers" && canAddTrigger.value) {
     addTrigger();
     return true;
   }
@@ -8936,6 +8947,11 @@ function onStructureEditorKeydown(event: KeyboardEvent) {
     return;
   }
   if (isPlainModShortcut(event, "n")) {
+    // Shortcuts listen on window. Only the focused Firebird editor should open a tab.
+    if (activeTab.value === "triggers" && databaseType.value === "firebird") {
+      const target = event.target;
+      if (event.repeat || !(target instanceof Element) || !rootRef.value?.contains(target) || target.closest('[role="dialog"], [role="alertdialog"]')) return;
+    }
     event.preventDefault();
     event.stopPropagation();
     addItemForActiveTab();
@@ -10151,7 +10167,7 @@ watch(
                   ><Plus :class="structureIconClass" /><span class="structure-toolbar-label">{{ t("structureEditor.addUniqueConstraint") }}</span></Button
                 >
               </template>
-              <Button v-if="activeTab === 'triggers'" size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canEditTriggers || triggersLoading" :title="t('structureEditor.addTrigger')" :aria-label="t('structureEditor.addTrigger')" @click="addTrigger">
+              <Button v-if="activeTab === 'triggers'" size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canAddTrigger" :title="t('structureEditor.addTrigger')" :aria-label="t('structureEditor.addTrigger')" @click="addTrigger">
                 <Plus :class="structureIconClass" />
                 <span class="structure-toolbar-label">{{ t("structureEditor.addTrigger") }}</span>
               </Button>

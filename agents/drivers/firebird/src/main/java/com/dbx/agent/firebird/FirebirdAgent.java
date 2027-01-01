@@ -95,13 +95,26 @@ public final class FirebirdAgent extends ConfiguredJdbcAgent {
         return unchecked(() -> {
             List<TriggerInfo> triggers = new ArrayList<>();
             try (PreparedStatement statement = requireConnection().prepareStatement(
-                "SELECT TRIM(TRAILING FROM RDB$TRIGGER_NAME), RDB$TRIGGER_TYPE FROM RDB$TRIGGERS WHERE (TRIM(TRAILING FROM RDB$RELATION_NAME) = ? OR TRIM(TRAILING FROM RDB$RELATION_NAME) = UPPER(?)) AND COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY RDB$TRIGGER_NAME")) {
+                """
+                SELECT TRIM(TRAILING FROM RDB$TRIGGER_NAME), RDB$TRIGGER_TYPE, RDB$TRIGGER_SOURCE
+                FROM RDB$TRIGGERS
+                WHERE RDB$RELATION_NAME = (
+                    SELECT FIRST 1 RDB$RELATION_NAME FROM RDB$RELATIONS
+                    WHERE RDB$RELATION_NAME IN (?, UPPER(?))
+                    ORDER BY CASE WHEN RDB$RELATION_NAME = ? THEN 0 ELSE 1 END
+                ) AND COALESCE(RDB$SYSTEM_FLAG, 0) = 0
+                ORDER BY RDB$TRIGGER_NAME
+                """)) {
+                // Prefer the exact table, even when only its upper-case namesake has triggers.
                 statement.setString(1, searchTable);
                 statement.setString(2, searchTable);
+                statement.setString(3, searchTable);
                 try (ResultSet result = statement.executeQuery()) {
                     while (result.next()) {
                         int type = result.getInt(2);
-                        triggers.add(new TriggerInfo(result.getString(1), triggerEvent(type), type % 2 == 1 ? "BEFORE" : "AFTER"));
+                        TriggerInfo trigger = new TriggerInfo(result.getString(1), triggerEvent(type), type % 2 == 1 ? "BEFORE" : "AFTER");
+                        trigger.setStatement(decodeLegacyText(result.getString(3)));
+                        triggers.add(trigger);
                     }
                 }
             }

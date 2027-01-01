@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createApp, h, nextTick } from "vue";
+import { createApp, h, nextTick, ref } from "vue";
 import { createPinia } from "pinia";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -9,10 +9,10 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { useQueryStore } from "@/stores/queryStore";
 import * as api from "@/lib/backend/api";
 import { createColumnDrafts } from "@/lib/table/tableStructureEditorState";
-import type { ConnectionConfig, TableStructureEditorDraft } from "@/types/database";
+import type { ConnectionConfig, TableStructureEditorDraft, TreeNode } from "@/types/database";
 import { sidebarTreeContextKey, type SidebarTreeContext } from "@/lib/sidebar/sidebarTreeContext";
 import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.vue";
-import { renameObjectName, renameObjectPreviewSql, showRenameObjectDialog, resetSidebarTreeDialogState } from "@/components/sidebar/sidebarTreeDialogState";
+import { renameObjectName, renameObjectPreviewSql, showRenameObjectDialog, resetSidebarTreeDialogState, sidebarFormTarget } from "@/components/sidebar/sidebarTreeDialogState";
 import TableStructureEditor from "../TableStructureEditor.vue";
 
 vi.mock("@/lib/backend/api", async (original) => ({
@@ -32,6 +32,7 @@ vi.mock("@/lib/backend/api", async (original) => ({
 
 async function mountEditor() {
   vi.clearAllMocks();
+  vi.mocked(api.executeQuery).mockReset();
   const pinia = createPinia();
   const store = useConnectionStore(pinia);
   store.connections = [{ id: "conn", name: "Local", db_type: "postgres", database: "db" } as ConnectionConfig];
@@ -40,7 +41,7 @@ async function mountEditor() {
   vi.spyOn(store, "refreshObjectListTreeNode").mockResolvedValue(undefined);
   const query = useQueryStore(pinia);
   const other = query.openTableStructure("conn", "db", "audit", "Orders");
-  const origin = query.openTableStructure("conn", "db", "sales", "Orders");
+  const origin = query.openTableStructure("conn", "db", "sales", "Orders", undefined, undefined, undefined, "table");
   const tab = query.tabs.find((t) => t.id === origin)!;
   const draft: TableStructureEditorDraft = {
     activeTab: "columns",
@@ -55,9 +56,11 @@ async function mountEditor() {
     loadedMetadataFacets: ["columns", "indexes", "comment"],
   };
   const node = { id: "other", connectionId: "conn", database: "db", schema: "audit", label: "Orders", type: "table" as const };
+  const runtime = ref<InstanceType<typeof SidebarTreeRuntimeHost>>();
   const onOpenDialogController = vi.fn();
   const host = document.createElement("div");
-  const app = createApp({ render: () => h(TooltipProvider, null, () => [h(SidebarTreeRuntimeHost, { node, depth: 0, onOpenDialogController }), h(TableStructureEditor, { connectionId: "conn", database: "db", schema: "sales", tableName: "Orders", originTabId: origin, draft })]) });
+  const editorProps = { connectionId: "conn", database: "db", schema: "sales", tableName: "Orders", originTabId: origin, draft };
+  const app = createApp({ render: () => h(TooltipProvider, null, () => [h(SidebarTreeRuntimeHost, { ref: runtime, node, depth: 0, onOpenDialogController }), h(TableStructureEditor, { ...editorProps, tableType: tab.structureTableType })]) });
   app
     .use(pinia)
     .use(i18n)
@@ -80,17 +83,20 @@ async function mountEditor() {
     expect(api.buildRenameObjectSql).toHaveBeenCalledWith(expect.objectContaining({ oldName: "Orders", newName: "Orders 2", schema: "sales", objectType: "TABLE" }));
     expect(api.executeQuery).not.toHaveBeenCalled();
   }
-  return { store, host, button, preview, tab, safety: useProductionSafetyStore(pinia), other: query.tabs.find((t) => t.id === other)!, confirm: () => onOpenDialogController.mock.lastCall![0].confirmRenameObject() };
+  return { store, host, button, preview, tab, query, runtime: runtime.value!, safety: useProductionSafetyStore(pinia), other: query.tabs.find((t) => t.id === other)!, confirm: () => onOpenDialogController.mock.lastCall![0].confirmRenameObject() };
 }
 
 it("uses the editor's schema rather than the selected sidebar node and follows the successful rename", async () => {
-  const { preview, confirm, tab, other } = await mountEditor();
+  const { preview, confirm, tab, other, store } = await mountEditor();
+  const replacePin = vi.spyOn(store, "replacePinnedTreeNode");
   await preview();
   await confirm();
   expect(api.executeQuery).toHaveBeenCalledExactlyOnceWith("conn", "db", 'ALTER TABLE "sales"."Orders" RENAME TO "Orders 2";', "sales", undefined, expect.anything());
   expect(tab.structureTableName).toBe("Orders 2");
   expect(tab.title).toContain("Orders 2");
   expect(other.structureTableName).toBe("Orders");
+  expect(store.refreshObjectListTreeNode).toHaveBeenCalledExactlyOnceWith("conn", "db", "sales");
+  expect(replacePin).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ schema: "sales", label: "Orders" }), expect.objectContaining({ schema: "sales", label: "Orders 2" }));
   expect(api.deleteSchemaCachePrefix).toHaveBeenCalledWith(expect.stringContaining(":sales:Orders:"));
   expect(api.deleteSchemaCachePrefix).toHaveBeenCalledWith(expect.stringContaining(":sales:Orders%202:"));
 });
@@ -162,4 +168,78 @@ it("ignores a repeated confirmation and stops when the proposed name changes whi
   await pending;
   expect(api.executeQuery).not.toHaveBeenCalled();
   expect(tab.structureTableName).toBe("Orders");
+});
+
+it.each(["view", "materialized_view", "table", undefined] as const)("checks the parent type %s when opening a column in a reused structure tab", async (type) => {
+  const { store, runtime, tab, button } = await mountEditor();
+  if (type === "table") tab.structureTableType = undefined;
+  const scope = { connectionId: "conn", database: "db", schema: "sales" };
+  const column: TreeNode = { ...scope, id: "orders.id", type: "column", label: "id", tableName: "Orders" };
+  store.treeNodes = type ? [{ ...scope, id: "orders", type, label: "Orders", children: [{ ...scope, id: "columns", type: "group-columns", label: "Columns", children: [column] }] }] : [];
+  expect(runtime.openStructureEditorForSelection(column)).toBe(true);
+  await nextTick();
+  expect(tab.structureInitialTarget).toEqual({ kind: "column", name: "id" });
+  expect(tab.structureTableType).toBe(type);
+  if (type === "table") expect(button()?.disabled).toBe(false);
+  else expect(button()).toBeNull();
+  expect(api.executeQuery).not.toHaveBeenCalled();
+});
+
+it.each(["table", "schema"] as const)("rejects a different %s routed into the dialog before confirmation", async (type) => {
+  const { preview, confirm, tab, store } = await mountEditor();
+  const replacePin = vi.spyOn(store, "replacePinnedTreeNode");
+  await preview();
+  const title = tab.title;
+  vi.mocked(api.executeQuery).mockRejectedValueOnce(new Error("unexpected dispatch"));
+  sidebarFormTarget.value = { id: "other", type, connectionId: "conn", database: "db", schema: "archive", label: type === "table" ? "Orders" : "archive" };
+  await nextTick();
+  expect(showRenameObjectDialog.value).toBe(false);
+  await confirm();
+  expect(api.executeQuery).not.toHaveBeenCalled();
+  expect(tab.structureTableName).toBe("Orders");
+  expect(tab.title).toBe(title);
+  expect(store.refreshObjectListTreeNode).not.toHaveBeenCalled();
+  expect(replacePin).not.toHaveBeenCalled();
+});
+
+it.each(["dialog", "tab", "connection"])("does not apply a completed rename after the %s changes", async (changed) => {
+  const { preview, confirm, tab, store } = await mountEditor();
+  const replacePin = vi.spyOn(store, "replacePinnedTreeNode");
+  await preview();
+  const title = tab.title;
+  vi.mocked(api.executeQuery).mockImplementationOnce(async () => {
+    if (changed === "dialog") sidebarFormTarget.value = { ...sidebarFormTarget.value!, schema: "audit" };
+    if (changed === "tab") tab.structureTableType = "view";
+    if (changed === "connection") vi.spyOn(store, "isCurrentConnectionStateRevision").mockReturnValue(false);
+    return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 };
+  });
+  await confirm();
+  expect(api.executeQuery).toHaveBeenCalledTimes(1);
+  expect(tab.title).toBe(title);
+  expect(tab.structureTableName).toBe("Orders");
+  expect(store.refreshObjectListTreeNode).not.toHaveBeenCalled();
+  expect(replacePin).not.toHaveBeenCalled();
+});
+
+it.each(["dialog", "tab"])("skips pin replacement when the %s changes during refresh", async (changed) => {
+  const { preview, confirm, store, tab } = await mountEditor();
+  const replacePin = vi.spyOn(store, "replacePinnedTreeNode");
+  await preview();
+  vi.mocked(store.refreshObjectListTreeNode).mockImplementationOnce(async () => {
+    if (changed === "dialog") sidebarFormTarget.value = { ...sidebarFormTarget.value!, schema: "audit" };
+    else tab.schema = "audit";
+  });
+  await confirm();
+  expect(store.refreshObjectListTreeNode).toHaveBeenCalledExactlyOnceWith("conn", "db", "sales");
+  expect(replacePin).not.toHaveBeenCalled();
+});
+
+it("forwards a column's explicit view parent and an ordinary table's type to new tabs", async () => {
+  const { runtime, query } = await mountEditor();
+  const scope = { connectionId: "conn", database: "db", schema: "sales" };
+  expect(runtime.openStructureEditorForSelection({ ...scope, id: "view.id", type: "column", parentType: "view", tableName: "OrderView", label: "id" })).toBe(true);
+  expect(query.tabs.find((item) => item.structureTableName === "OrderView")?.structureTableType).toBe("view");
+  expect(runtime.openStructureEditorForSelection({ ...scope, id: "products", type: "table", label: "Products" })).toBe(true);
+  expect(query.tabs.find((item) => item.structureTableName === "Products")?.structureTableType).toBe("table");
+  expect(api.executeQuery).not.toHaveBeenCalled();
 });

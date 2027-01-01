@@ -2924,7 +2924,7 @@ const hasExistingOraclePrimaryKey = computed(() => canQuickDropExistingPrimaryKe
 const isOracleConstraintEditor = canEditExistingPrimaryKey;
 const existingPrimaryKeyChanged = computed(() => !!existingPrimaryKeyDraft.value && JSON.stringify(existingPrimaryKeyDraft.value.columns) !== JSON.stringify(existingPrimaryKeyDraft.value.originalColumns));
 const showTableRename = computed(() => {
-  if (!openStructureTableRename.value || !props.originTabId || !props.database || isCreateMode.value || props.catalog || (props.tableType && props.tableType !== "table")) return false;
+  if (!openStructureTableRename.value || !props.originTabId || !props.database || isCreateMode.value || props.catalog || props.tableType !== "table") return false;
   if (!metadataSchema.value && !connectionUsesDatabaseObjectTreeMode(connection.value)) return false;
   return supportsObjectRename(effectiveDatabaseTypeForConnection(connection.value), "TABLE") && !connectionIsEffectivelyReadOnly(connection.value);
 });
@@ -2950,21 +2950,21 @@ function renameStructureTable() {
   const fingerprint = connectionConfigFingerprint(connection.value);
   const tab = queryStore.tabs.find((item) => item.id === originTabId);
   if (!tab) return;
-  const sameTab = () => queryStore.tabs.includes(tab) && tab.mode === "structure" && tab.connectionId === connectionId && tab.database === database && tab.schema === schema && !tab.catalog && tab.structureTableName === tableName && !tab.hasPendingNestedDraft && !queryStore.isTabDirty(tab);
+  const identity = draftTargetIdentity();
+  const exactIdentity = props.exactIdentity === true;
+  const isCurrent = (renamedName?: string) => {
+    const config = store.getConfig(connectionId);
+    if (!config || !store.isCurrentConnectionStateRevision(connectionId, revision) || connectionConfigFingerprint(config) !== fingerprint) return false;
+    if (!queryStore.tabs.includes(tab) || tab.id !== originTabId || tab.mode !== "structure" || tab.connectionId !== connectionId || tab.database !== database || tab.schema !== schema || tab.catalog) return false;
+    if (tab.structureTableType !== "table" || (tab.structureExactIdentity === true) !== exactIdentity || tab.structureTableName !== (renamedName ?? tableName)) return false;
+    // 改名后结构页会按新表名重新挂载，刷新完成时仍需核对原标签和连接。
+    return renamedName !== undefined || (!primaryKeyUnmounted && triggerStructureActive.value && props.originTabId === originTabId && draftTargetIdentity() === identity && canRenameTable.value && !tab.hasPendingNestedDraft && !queryStore.isTabDirty(tab));
+  };
   openStructureTableRename.value?.({
     node: { id: `structure:${originTabId}`, type: "table", label: tableName, tableName, connectionId, database, schema: metadataSchema.value || undefined },
-    isCurrent: () =>
-      !primaryKeyUnmounted &&
-      triggerStructureActive.value &&
-      props.originTabId === originTabId &&
-      props.tableName === tableName &&
-      sameTab() &&
-      canRenameTable.value &&
-      store.isCurrentConnectionStateRevision(connectionId, revision) &&
-      !!connection.value &&
-      connectionConfigFingerprint(connection.value) === fingerprint,
+    isCurrent,
     onRenamed: (name) => {
-      if (!sameTab()) return;
+      if (!isCurrent()) return;
       flushStructureScrollDraftSync();
       store.invalidateCompletionTableCache(connectionId, database, tableName, schema);
       store.invalidateCompletionTableCache(connectionId, database, name, schema);

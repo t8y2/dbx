@@ -185,6 +185,7 @@ const titleRow = ref(1);
 const dataStartRow = ref(2);
 const lastDataRow = ref(0);
 const trimValues = ref(false);
+const decodeFormulaGuard = ref(false);
 const conflictPolicy = ref<api.TableImportConflictPolicy>("error");
 // Off by default: a failed statement must still stop the import unless the
 // user explicitly asks to skip failed rows (issue #13683).
@@ -663,6 +664,7 @@ function resetState() {
   dataStartRow.value = 2;
   lastDataRow.value = 0;
   trimValues.value = false;
+  decodeFormulaGuard.value = false;
   conflictPolicy.value = "error";
   continueOnError.value = false;
   emptyStringAsNull.value = defaultTableImportEmptyStringAsNull(sourceFormat.value);
@@ -744,6 +746,7 @@ function taskParseOptions(format: api.TableImportSourceFormat, sheetName = ""): 
     dataStartRow: dataStartRow.value,
     lastDataRow: lastDataRow.value,
     trimValues: trimValues.value,
+    decodeFormulaGuard: decodeFormulaGuard.value,
     emptyStringAsNull: emptyStringAsNull.value,
     sheetName,
     jsonShape: jsonShape.value,
@@ -2214,7 +2217,7 @@ watch([titleRow, dataStartRow, lastDataRow], () => {
   }
   void reloadBatchPreviews("rows");
 });
-watch([sourceFormat, trimValues, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
+watch([sourceFormat, trimValues, decodeFormulaGuard, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
 watch([textEncoding, decimalSeparator], schedulePreviewReloadForTextOptions);
 watch([newTableName, columnMapping, columnGenerators, generatedColumns, columnDataTypes], saveActiveBatchTask, { deep: true });
 watch(wizardStep, (step) => {
@@ -2525,6 +2528,13 @@ watch(rawProgressPercent, (percent) => {
               <input v-model="trimValues" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
               {{ t("tableImport.trimValues") }}
             </label>
+            <div class="space-y-1">
+              <label class="flex items-center gap-2 text-xs">
+                <input v-model="decodeFormulaGuard" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
+                {{ t("tableImport.decodeFormulaGuard") }}
+              </label>
+              <p class="text-[11px] text-muted-foreground">{{ t("tableImport.decodeFormulaGuardHint") }}</p>
+            </div>
             <div class="space-y-1">
               <label class="flex items-center gap-2 text-xs">
                 <input v-model="emptyStringAsNull" type="checkbox" class="h-3.5 w-3.5 accent-primary" />

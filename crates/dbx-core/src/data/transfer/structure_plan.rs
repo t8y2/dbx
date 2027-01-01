@@ -496,7 +496,10 @@ async fn plan_table_structure(
     let columns = source_transfer_columns(state, request, table, source_pool_key).await?;
     let table_comment = match cached_comment {
         Some(comment) => comment.clone(),
-        None => source_table_comment(state, request, table, source_db_type).await,
+        None => {
+            let comment = source_table_comment(state, request, table, source_db_type).await;
+            exact_table_comment(state, request, table, source_pool_key, comment).await
+        }
     };
 
     // Planned here, created by the execution pass.

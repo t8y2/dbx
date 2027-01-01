@@ -5220,7 +5220,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `users` (`id` bigint);"
         );
     }
@@ -5251,8 +5251,10 @@ done
             messages: Vec::new(),
         };
 
+        let exact = format!("{};", result.rows[0][1].as_str().unwrap());
+        assert_eq!(mysql_external_driver_ddl_from_query_result(result.clone(), "Create Table", false).unwrap(), exact);
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `orders` (`id` bigint COMMENT '订单ID');"
         );
     }
@@ -5281,7 +5283,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `users` (`id` bigint);\n"
         );
     }
@@ -5314,7 +5316,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create View").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create View", true).unwrap(),
             "CREATE VIEW `active_users` AS SELECT 1;"
         );
     }
@@ -5346,7 +5348,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create View").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create View", true).unwrap(),
             "CREATE VIEW `active_users` AS SELECT 1;\n"
         );
     }
@@ -13614,7 +13616,15 @@ async fn get_table_ddl_once(
             {
                 let config = config.clone();
                 let session = session.clone();
-                let result = external_driver_mysql_ddl(session.clone(), config.as_ref(), database, schema, table).await;
+                let result = external_driver_mysql_ddl(
+                    session.clone(),
+                    config.as_ref(),
+                    database,
+                    schema,
+                    table,
+                    options.repair_comments,
+                )
+                .await;
                 if result.is_err() && config.db_type == DatabaseType::Jdbc {
                     return external_driver_jdbc_ddl(session, config.as_ref(), database, schema, table).await;
                 }
@@ -14470,6 +14480,7 @@ fn mysql_external_driver_ddl_sql(database: &str, schema: &str, table: &str) -> S
 fn mysql_external_driver_ddl_from_query_result(
     result: db::QueryResult,
     named_ddl_column: &str,
+    repair_comments: bool,
 ) -> Result<String, String> {
     let row = result.rows.first().ok_or_else(|| "DDL not found".to_string())?;
     let named_index = result.columns.iter().position(|column| column.trim().eq_ignore_ascii_case(named_ddl_column));
@@ -14479,7 +14490,7 @@ fn mysql_external_driver_ddl_from_query_result(
         .filter_map(|index| query_result_cell_string(row, index))
         .find(|value| !value.trim().is_empty())
         .ok_or_else(|| "Failed to read DDL".to_string())?;
-    if named_ddl_column.eq_ignore_ascii_case("Create Table") {
+    if repair_comments && named_ddl_column.eq_ignore_ascii_case("Create Table") {
         Ok(normalize_mysql_display_ddl(ddl))
     } else {
         Ok(ensure_display_ddl_terminated(ddl))
@@ -16001,7 +16012,7 @@ async fn get_object_source_once(
                         agent_metadata_timeout(Some(config.as_ref())),
                     )
                     .await?;
-                let source = mysql_external_driver_ddl_from_query_result(result, "Create View")?;
+                let source = mysql_external_driver_ddl_from_query_result(result, "Create View", true)?;
                 return Ok(db::ObjectSource {
                     name: name.to_string(),
                     object_type,
@@ -20483,6 +20494,7 @@ async fn external_driver_mysql_ddl(
     database: &str,
     schema: &str,
     table: &str,
+    repair_comments: bool,
 ) -> Result<String, String> {
     let result: db::QueryResult = session
         .invoke_with_timeout(
@@ -20497,7 +20509,7 @@ async fn external_driver_mysql_ddl(
             agent_metadata_timeout(Some(config)),
         )
         .await?;
-    mysql_external_driver_ddl_from_query_result(result, "Create Table")
+    mysql_external_driver_ddl_from_query_result(result, "Create Table", repair_comments)
 }
 
 async fn external_driver_oracle_ddl(

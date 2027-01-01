@@ -7178,6 +7178,33 @@ fn parse_mysql_enum_values(column_type: &str) -> Option<Vec<String>> {
     }
 }
 
+/// The comments of a table as the server holds them. The other metadata readers repair text
+/// for display, which a copy must not do.
+#[derive(Debug, Default)]
+pub struct ExactComments {
+    pub table: Option<String>,
+    pub columns: HashMap<String, String>,
+}
+
+pub async fn get_exact_comments<P>(pool: &P, database: &str, table: &str) -> Result<ExactComments, String>
+where
+    P: MySqlPoolAccess + ?Sized,
+{
+    let of_table = format!("TABLE_SCHEMA = {} AND TABLE_NAME = {}", quote_value(database), quote_value(table));
+    let mut conn = get_conn_with_health_check(pool).await?;
+    let table_sql = format!("SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE {of_table}");
+    let tables: Vec<mysql_async::Row> = conn.query(table_sql).await.map_err(|e| e.to_string())?;
+    let columns_sql = format!("SELECT COLUMN_NAME, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE {of_table}");
+    let columns: Vec<mysql_async::Row> = conn.query(columns_sql).await.map_err(|e| e.to_string())?;
+    Ok(ExactComments {
+        table: tables.first().and_then(|row| get_opt_str(row, "TABLE_COMMENT")),
+        columns: columns
+            .iter()
+            .filter_map(|row| Some((get_str_by_name(row, "COLUMN_NAME"), get_opt_str(row, "COLUMN_COMMENT")?)))
+            .collect(),
+    })
+}
+
 pub async fn get_columns<P>(pool: &P, database: &str, table: &str) -> Result<Vec<ColumnInfo>, String>
 where
     P: MySqlPoolAccess + ?Sized,
@@ -9124,32 +9151,6 @@ pub async fn execute_query_on_conn_with_limits_with_data_charset(
 /// this in an inactivity budget (see [`crate::execution::await_stream_with_progress_timeout`])
 /// only times out on a genuine stall, not on a long-but-steady stream — which is
 /// what lets a transfer of a large table survive the configured timeout.
-pub async fn execute_query_on_conn_with_limits_progress(
-    conn: &mut mysql_async::Conn,
-    sql: &str,
-    bare: bool,
-    max_rows: Option<usize>,
-    max_result_bytes: Option<usize>,
-    result_key_columns: &[String],
-    dialect: MySqlQueryDialect,
-    diagnostic_trace_id: Option<&str>,
-    progress_clock: Option<&crate::execution::StreamProgressClock>,
-) -> Result<MySqlQueryResult, String> {
-    execute_query_on_conn_with_limits_progress_with_data_charset(
-        conn,
-        sql,
-        bare,
-        max_rows,
-        max_result_bytes,
-        result_key_columns,
-        dialect,
-        diagnostic_trace_id,
-        progress_clock,
-        None,
-    )
-    .await
-}
-
 pub async fn execute_query_on_conn_with_limits_progress_with_data_charset(
     conn: &mut mysql_async::Conn,
     sql: &str,

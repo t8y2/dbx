@@ -2,11 +2,19 @@
 
 package main
 
-import "github.com/ebitengine/purego"
+import (
+	"os/signal"
+	"syscall"
+
+	"github.com/ebitengine/purego"
+)
 
 type nativeLibrary uintptr
 
 func loadLibrary(path string) (nativeLibrary, error) {
+	// A Rust program ignores SIGPIPE when it starts; a library does not. Without
+	// this, the core writing to a driver that has ended would end the client.
+	signal.Ignore(syscall.SIGPIPE)
 	handle, err := purego.Dlopen(path, purego.RTLD_NOW|purego.RTLD_LOCAL)
 	return nativeLibrary(handle), err
 }

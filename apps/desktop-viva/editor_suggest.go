@@ -351,37 +351,25 @@ func (s *suggester) types() {
 	}
 }
 
-// snippets are the templates of the web client, by what is typed for them.
-var snippets = []struct{ prefix, label, body string }{
-	{"sel", "select *", "SELECT *\nFROM ${table}\nLIMIT 100;"},
-	{"ins", "insert into", "INSERT INTO ${table} (${columns})\nVALUES (${values});"},
-	{"upd", "update set", "UPDATE ${table}\nSET ${column} = ${value}\nWHERE ${condition};"},
-	{"cte", "common table expression", "WITH ${name} AS (\n  SELECT ${columns}\n  FROM ${table}\n)\nSELECT *\nFROM ${name};"},
-	{"join", "join", "JOIN ${table} ON ${left_column} = ${right_column}"},
-	{"case", "case when", "CASE\n  WHEN ${condition} THEN ${value}\n  ELSE ${default}\nEND"},
-	{"ct", "create table", "CREATE TABLE ${table} (\n  ${column} ${type}\n);"},
-	{"ex", "exists", "EXISTS (\n  SELECT 1\n  FROM ${table}\n  WHERE ${condition}\n)"},
-	{"nex", "not exists", "NOT EXISTS (\n  SELECT 1\n  FROM ${table}\n  WHERE ${condition}\n)"},
-	{"at", "alter table add column", "ALTER TABLE ${table}\nADD COLUMN ${column} ${type};"},
-	{"ci", "create index", "CREATE INDEX ${idx_name}\nON ${table} (${column});"},
-}
-
 func (s *suggester) snippets() {
 	typed := s.context.prefix
 	if typed == "" {
 		return
 	}
-	for _, snippet := range snippets {
-		byPrefix, byLabel := completionScore(snippet.prefix, typed), completionScore(snippet.label, typed)
-		if byPrefix < 0 && (len(typed) <= len(snippet.prefix) || byLabel < 0) {
+	for _, snippet := range prefs.Snippets.list() {
+		if !snippet.on() {
 			continue
 		}
-		body := snippet.body
-		if s.lowerCase {
+		byPrefix, byLabel := completionScore(snippet.Prefix, typed), completionScore(snippet.Label, typed)
+		if byPrefix < 0 && (len(typed) <= len(snippet.Prefix) || byLabel < 0) {
+			continue
+		}
+		body := snippet.template()
+		if s.lowerCase && body != snippet.Body { // it is one the client came with
 			body = strings.ToLower(body)
 		}
-		item := completion{kind: snippetCompletion, label: snippet.label, apply: body, score: max(byPrefix, byLabel)}
-		item.detail = strings.NewReplacer("${", "", "}", "", "\n", " ").Replace(body)
+		item := completion{kind: snippetCompletion, label: snippet.Label, apply: body, score: max(byPrefix, byLabel)}
+		item.detail = strings.ReplaceAll(placeholder.ReplaceAllString(body, "$1"), "\n", " ")
 		if byPrefix >= 1900 {
 			item.score += 4000
 		}

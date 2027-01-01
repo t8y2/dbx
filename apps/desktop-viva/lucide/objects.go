@@ -108,6 +108,41 @@ var CircleStop = gfx.Icon{
 	},
 }
 
+// earth is a compiled vector icon.
+var Earth = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(21.54, 15.0),
+		gfx.LineTo(17.0, 15.0),
+		gfx.CubicTo(15.8954, 15.0, 15.0, 15.8954, 15.0, 17.0),
+		gfx.LineTo(15.0, 21.54),
+		gfx.MoveTo(7.0, 3.34),
+		gfx.LineTo(7.0, 5.0),
+		gfx.CubicTo(7.0, 6.65685, 8.34315, 8.0, 10.0, 8.0),
+		gfx.CubicTo(11.1046, 8.0, 12.0, 8.89543, 12.0, 10.0),
+		gfx.CubicTo(12.0, 11.1, 12.9, 12.0, 14.0, 12.0),
+		gfx.CubicTo(15.1046, 12.0, 16.0, 11.1046, 16.0, 10.0),
+		gfx.CubicTo(16.0, 8.9, 16.9, 8.0, 18.0, 8.0),
+		gfx.LineTo(21.17, 8.0),
+		gfx.MoveTo(11.0, 21.95),
+		gfx.LineTo(11.0, 18.0),
+		gfx.CubicTo(11.0, 16.8954, 10.1046, 16.0, 9.0, 16.0),
+		gfx.CubicTo(7.89543, 16.0, 7.0, 15.1046, 7.0, 14.0),
+		gfx.LineTo(7.0, 13.0),
+		gfx.CubicTo(7.0, 11.8954, 6.10457, 11.0, 5.0, 11.0),
+		gfx.LineTo(2.05, 11.0),
+		gfx.MoveTo(22.0, 12.0),
+		gfx.CubicTo(22.0, 17.5228, 17.5228, 22.0, 12.0, 22.0),
+		gfx.CubicTo(6.47715, 22.0, 2.0, 17.5228, 2.0, 12.0),
+		gfx.CubicTo(2.0, 6.47715, 6.47715, 2.0, 12.0, 2.0),
+		gfx.CubicTo(17.5228, 2.0, 22.0, 6.47715, 22.0, 12.0),
+		gfx.ClosePath(),
+	},
+}
+
 // gauge is a compiled vector icon.
 var Gauge = gfx.Icon{
 	ViewBox: 24.0,

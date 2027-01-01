@@ -3369,7 +3369,7 @@ fn bracket_ipv6(host: &str) -> String {
 /// token must not be sent in the clear.
 fn salesforce_instance_url(raw_host: &str, port: u16) -> String {
     let trimmed = raw_host.trim().trim_end_matches('/');
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    if trimmed.contains("://") {
         return trimmed.to_string();
     }
     format!("https://{}:{port}", bracket_ipv6(trimmed))

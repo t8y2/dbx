@@ -8,48 +8,27 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{DateTime, Datelike, Utc};
 use serde_json::{json, Value};
 
-use super::{is_json_type, is_postgres_family_target};
+use super::{is_json_type, is_mysql_family_target, is_postgres_family_target};
 use crate::connection::AppState;
 use crate::db;
 use crate::models::connection::DatabaseType;
 
+/// More fields than any SQL table has columns.
+const MAX_GROUPS: usize = 100_000;
+
 /// The largest integer up to which every integer is exact as a double.
 const MAX_EXACT_DOUBLE: i64 = 9_007_199_254_740_992;
-
-/// The browser view of a document, with the dates and ObjectIds of its Extended JSON, and with
-/// plain numbers for the integers that JavaScript cannot hold.
-///
-/// The browser view writes a date as the text `ISODate("…")`, as a text could be too.
-pub(super) fn typed_document(browser: Value, extended: Option<&Value>) -> Value {
-    if let Some(wrapper) = extended.filter(|value| date_millis(value).is_some() || object_id(value).is_some()) {
-        return wrapper.clone();
-    }
-    match browser {
-        Value::Array(values) => values
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| typed_document(value, extended.and_then(|extended| extended.get(index))))
-            .collect(),
-        Value::Object(fields) => {
-            if let Some(long) = (fields.len() == 1).then(|| fields.get("$numberLong").and_then(integer)).flatten() {
-                return long.into();
-            }
-            let typed = fields.into_iter().map(|(name, value)| {
-                let value = typed_document(value, extended.and_then(|extended| extended.get(&name)));
-                (name, value)
-            });
-            Value::Object(typed.collect())
-        }
-        scalar => scalar,
-    }
-}
 
 fn wrapped<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.as_object().filter(|fields| fields.len() == 1)?.get(key)
 }
 
+/// The driver writes the milliseconds of a date; a legacy agent writes most dates as ISO 8601.
 fn date_millis(value: &Value) -> Option<i64> {
-    wrapped(value, "$date").and_then(|date| integer(wrapped(date, "$numberLong")?))
+    match wrapped(value, "$date")? {
+        Value::String(time) => DateTime::parse_from_rfc3339(time).ok().map(|time| time.timestamp_millis()),
+        millis => integer(wrapped(millis, "$numberLong")?),
+    }
 }
 
 fn object_id(value: &Value) -> Option<&str> {
@@ -112,7 +91,12 @@ impl MongoField {
         } else if only(&["objectId"]) {
             "varchar(24)"
         } else if only(&["date"]) && self.dates.is_some_and(|dates| timestamp_holds(dates, target)) {
-            "timestamp(3)"
+            // ClickHouse has one type for both, which reads the offset only for the second.
+            if *target == DatabaseType::ClickHouse {
+                "timestamptz(3)"
+            } else {
+                "timestamp(3)"
+            }
         } else {
             "text"
         }
@@ -121,7 +105,12 @@ impl MongoField {
 
 fn timestamp_holds((min, max): (i64, i64), target: &DatabaseType) -> bool {
     // ClickHouse moves an earlier or later time to the end of its range without an error.
-    let years = if *target == DatabaseType::ClickHouse { 1900..=2261 } else { 1..=9999 };
+    // MySQL documents 1000 as the first year.
+    let years = match target {
+        DatabaseType::ClickHouse => 1900..=2261,
+        target if is_mysql_family_target(target) => 1000..=9999,
+        _ => 1..=9999,
+    };
     [min, max]
         .into_iter()
         .all(|millis| DateTime::<Utc>::from_timestamp_millis(millis).is_some_and(|time| years.contains(&time.year())))
@@ -157,10 +146,13 @@ pub(super) async fn read_mongo_fields(
         database,
         collection,
         &pipeline.to_string(),
-        Some(100_000),
+        Some(MAX_GROUPS),
         Some(r#"{"allowDiskUse":true}"#),
     )
     .await?;
+    if result.documents.len() >= MAX_GROUPS {
+        return Err(format!("more than {MAX_GROUPS} fields"));
+    }
     fields_from_groups(&result.documents).ok_or_else(|| "unexpected aggregation result".to_string())
 }
 
@@ -221,8 +213,9 @@ pub(super) fn sql_value(value: Value, column_type: Option<&str>, target: &Databa
     let base = column_type.unwrap_or_default().split(['(', ' ']).next().unwrap_or_default().to_ascii_lowercase();
     if let Some(time) = date_millis(&value).and_then(DateTime::<Utc>::from_timestamp_millis) {
         if matches!(base.as_str(), "timestamp" | "timestamptz" | "datetime" | "datetime2") {
-            // PostgreSQL would otherwise read the time in the zone of the session.
-            let zone = if is_postgres_family_target(target) { "+00" } else { "" };
+            // They would otherwise read the time in the zone of the session or the server.
+            let has_zone = is_postgres_family_target(target) || *target == DatabaseType::ClickHouse;
+            let zone = if has_zone { "+00" } else { "" };
             return format!("{}{zone}", time.format("%Y-%m-%d %H:%M:%S%.3f")).into();
         }
     }
@@ -281,29 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn documents_keep_dates_object_ids_and_long_integers() {
-        let id = json!({"$oid": "507f1f77bcf86cd799439011"});
-        let typed = typed_document(
-            json!({
-                "_id": id, "at": "ISODate(\"1970-01-01T00:00:01Z\")", "note": "ISODate(\"1970-01-01T00:00:01Z\")",
-                "n": {"$numberLong": "9007199254740993"}, "in": [{"at": "ISODate(\"1970-01-01T00:00:02Z\")"}], "d": "1.50"
-            }),
-            Some(&json!({
-                "_id": id, "at": date(1000), "note": "ISODate(\"1970-01-01T00:00:01Z\")",
-                "n": {"$numberLong": "9007199254740993"}, "in": [{"at": date(2000)}], "d": {"$numberDecimal": "1.50"}
-            })),
-        );
-        assert_eq!(
-            typed,
-            json!({
-                "_id": id, "at": date(1000), "note": "ISODate(\"1970-01-01T00:00:01Z\")",
-                "n": 9007199254740993_i64, "in": [{"at": date(2000)}], "d": "1.50"
-            })
-        );
-        assert_eq!(typed_document(json!({"a": [1]}), None), json!({"a": [1]}));
-    }
-
-    #[test]
     fn a_column_fits_every_value_of_its_field() {
         let id = json!({"$oid": "507f1f77bcf86cd799439011"});
         let big = json!(9007199254740993_i64);
@@ -327,6 +297,10 @@ mod tests {
         let year_one = [date(-62135596800000)];
         assert_eq!(column_type(&year_one, DatabaseType::Postgres), "timestamp(3)");
         assert_eq!(column_type(&year_one, DatabaseType::ClickHouse), "text");
+        assert_eq!(column_type(&year_one, DatabaseType::Mysql), "text");
+        let iso_date = [json!({"$date": "2026-01-02T03:04:05.678Z"}), date(0)];
+        assert_eq!(column_type(&iso_date, DatabaseType::Mysql), "timestamp(3)");
+        assert_eq!(column_type(&iso_date, DatabaseType::ClickHouse), "timestamptz(3)");
     }
 
     #[test]
@@ -361,6 +335,7 @@ mod tests {
         let time = date(1767323045678);
         for (value, column_type, target, expected) in [
             (time.clone(), "timestamp(3)", DatabaseType::Postgres, json!("2026-01-02 03:04:05.678+00")),
+            (time.clone(), "timestamptz(3)", DatabaseType::ClickHouse, json!("2026-01-02 03:04:05.678+00")),
             (time.clone(), "timestamp(3)", DatabaseType::Mysql, json!("2026-01-02 03:04:05.678")),
             (time.clone(), "text", DatabaseType::Mysql, json!("2026-01-02T03:04:05.678Z")),
             (time.clone(), "jsonb", DatabaseType::Postgres, json!("\"2026-01-02T03:04:05.678Z\"")),

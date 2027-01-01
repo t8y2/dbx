@@ -7572,6 +7572,8 @@ export default withEnglishFallback({
     dataStartRow: "Veri başlangıç satırı",
     lastDataRow: "Son veri satırı (sona kadar için 0)",
     trimValues: "Değerleri kırp",
+    decodeFormulaGuard: "DBX elektronik tablo korumasını çöz",
+    decodeFormulaGuardHint: "Yalnızca DBX tarafından dışa aktarılan ayrılmış metin dosyaları için etkinleştirin.",
     emptyStringAsNull: "Boş dizeyi NULL say",
     emptyStringAsNullHint: "İşaretlendiğinde boş alanlar NULL olarak içe aktarılır ve \\N düz metin olur; aksi halde boş alanlar boş dize kalır ve \\N NULL olarak içe aktarılır.",
     emptyStringAsNullExcelHint: "İşaretlendiğinde boş dizeler NULL olarak içe aktarılır; aksi halde boş dize olarak korunur.",

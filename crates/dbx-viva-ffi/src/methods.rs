@@ -18,8 +18,6 @@ use crate::mqtt;
 use crate::nacos;
 use crate::query;
 use crate::redis;
-use crate::roles;
-use crate::server;
 use crate::session::Session;
 use crate::settings::Nothing;
 
@@ -45,6 +43,8 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "plugins.page" => with(params, |page| session.plugin_page(page)),
         "plugins.file" => with(params, |file| session.plugin_file(file)),
         "plugins.request" => with(params, |asked| session.plugin_request(asked)),
+        "plugins.generate" => with(params, |wanted| session.plugin_generate(wanted)),
+        "plugins.advice" => with(params, |of| session.plugin_advice(of)),
         "plugins.events" => with(params, |plugin| session.plugin_events(plugin)),
         "plugins.install" => with(params, |request| session.install_plugin(request)),
         "plugins.rollback" => with(params, |plugin| session.roll_back_plugin(plugin)),
@@ -86,6 +86,9 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "ai.proposal" => with(params, |reply| session.ai_proposal(reply)),
         "ai.answerTool" => with(params, |answer| session.answer_tool(answer)),
         "ai.ask" => with(params, |question| session.ask_ai(question)),
+        "updates.latest" => with(params, |check| session.latest_release(check)),
+        "updates.releases" => with(params, |changes| session.releases(changes)),
+        "updates.changes" => with(params, |changes| session.release_changes(changes)),
         "backups.command" => with(params, |command| session.backup_command(command)),
         "editor.format" => with(params, |request| session.format_sql(request)),
         "editor.cancelScript" => with(params, |task| session.cancel_script(task)),
@@ -253,12 +256,17 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "server.status" => with(params, |target| session.server_status(target)),
         "server.version" => with(params, |target| session.server_version(target)),
         "server.sessions" => with(params, |target| session.server_sessions(target)),
-        "server.stopStatement" => with(params, server::stop_statement),
+        "server.stopStatement" => with(params, |stop| session.stop_session_statement(stop)),
         "server.stop" => with(params, |stop| session.stop_session(stop)),
         "roles.tableGrants" => with(params, |request| session.table_grants(request)),
-        "roles.change" => with(params, roles::role_statement),
+        "roles.change" => with(params, |change| session.role_statement(change)),
         "roles.grants" => with(params, |request| session.role_grants(request)),
         "roles.plan" => with(params, |new| session.plan_role(new)),
+        "roles.databases" => with(params, |target| session.role_databases(target)),
+        "roles.tables" => with(params, |target| session.role_tables(target)),
+        "roles.abilities" => with(params, |target| session.role_abilities(target)),
+        "roles.planAccess" => with(params, |change| session.plan_access(change)),
+        "roles.limits" => with(params, |request| session.account_limits(request)),
         "roles.list" => with(params, |target| session.roles(target)),
         "sequence.read" => with(params, |object| session.sequence(object)),
         "sequence.alter" => with(params, |change| session.alter_sequence(change)),

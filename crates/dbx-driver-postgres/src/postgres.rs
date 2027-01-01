@@ -6887,6 +6887,7 @@ async fn list_indexes_for_relations_with_sql(
             column_opclasses: key_opclasses,
             key_options,
             constraint_backed: pg_row_try_bool(row, 13).unwrap_or(false),
+            primary_key_constraint_name: None,
         });
     }
     Ok(result)
@@ -12062,6 +12063,7 @@ async fn list_indexes_with_sql(
                 column_opclasses: key_opclasses,
                 key_options,
                 constraint_backed: pg_row_try_bool(row, 12).unwrap_or(false),
+                primary_key_constraint_name: None,
             }
         })
         .collect())

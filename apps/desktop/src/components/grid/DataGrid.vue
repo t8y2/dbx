@@ -5506,8 +5506,8 @@ async function calculateTotalRowCount() {
     if (Number.isFinite(total) && total >= 0) {
       manualTotalRowCount.value = total;
     }
-  } catch (e: any) {
-    toast(t("grid.calculateTotalRowsFailed", { message: e?.message || String(e) }), 5000);
+  } catch (error) {
+    toast(t("grid.calculateTotalRowsFailed", { message: translateBackendError(t, error) }), 5000);
   } finally {
     finishManualTotalRowCount();
   }

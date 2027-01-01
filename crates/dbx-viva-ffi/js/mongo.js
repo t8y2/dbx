@@ -1,5 +1,5 @@
 // Made by build-mongo.mjs.
-// sha256 132e240ecc104fba6ad206de86e586e23845ff26082e7e4033e520aae6880470
+// sha256 28288e900ab8aeb7933b602cf906b92b829d81072d74c1503ce7b4e5ec0477cf
 // apps/desktop/src/lib/app/documentJsonValues.ts
 // apps/desktop/src/lib/app/documentStoreProvider.ts
 // apps/desktop/src/lib/app/documentStoreSave.ts

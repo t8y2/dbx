@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::csv_export::{needs_formula_guard, negative_number_digits, EXCEL_SIGNIFICANT_DIGIT_LIMIT};
+use crate::csv_export::needs_formula_guard;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -680,11 +680,8 @@ pub fn format_html(data: &QueryResultTextExportData) -> String {
 /// the `mso-` property, so the exported page still renders the value byte-for-byte --
 /// which matters because the HTML export's primary consumer is a browser, and the
 /// leading apostrophe the CSV/TSV writers use would be visible there.
-///
-/// For the same reason it can also keep every digit of a long negative number.
 fn html_formula_guard_attribute(value: &str) -> &'static str {
-    let excel_rounds = negative_number_digits(value).is_some_and(|digits| digits > EXCEL_SIGNIFICANT_DIGIT_LIMIT);
-    if needs_formula_guard(value) || excel_rounds {
+    if needs_formula_guard(value) {
         r##" style="mso-number-format:'\@'""##
     } else {
         ""

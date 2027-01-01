@@ -117,7 +117,7 @@ func (e *sqlEditor) declare(tab *queryTab) {
 		box := codeeditor.View("SQL", &e.view).Fill()
 		e.declareMenu(box)
 		// The text service would take this one for a line break.
-		if ui.Canvas().Focused() == box.N().ID && ui.Shortcut(primary, "enter") {
+		if ui.Canvas().Focused() == box.N().ID && pressed("executeSql") {
 			e.runCurrent()
 		}
 		e.declareLetterKeys(box)
@@ -282,6 +282,6 @@ func (e *sqlEditor) declareSelectionCount() {
 	}
 	count := utf8.RuneCountInString(e.text()[selection.Start:selection.End])
 	ui.Row().Absolute().Right(20).Bottom(16).PadX(9).PadY(3).Radius(6).Border(1, hairline).Background(paper.WithAlpha(0.9)).Shadow(gfx.ShadowSM).Children(func() {
-		ui.Textf("Selected characters (%d)", count).FontSize(12).LineHeight(16).Color(mutedInk)
+		ui.Text(trf("Selected characters (%d)", count)).FontSize(12).LineHeight(16).Color(mutedInk)
 	})
 }

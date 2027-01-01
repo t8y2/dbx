@@ -52,6 +52,28 @@ func mentionTable(at target, schema, table string, several bool) aiMention {
 	return m
 }
 
+// addToChat puts tables next to the next question, in a chat on their database: "Add to AI"
+// in the menu of a table. Without a table the chat is only put there.
+func (w *workspace) addToChat(at target, tables ...objectRequest) {
+	w.openChatOn(at)
+	c := w.chat()
+	for _, table := range tables {
+		mention := mentionTable(table.target, table.Schema, table.Name, len(c.scope) > 1)
+		if !slices.Contains(c.mentions, mention) {
+			c.mentions = append(c.mentions, mention)
+		}
+	}
+}
+
+// takesQuestions reports whether the assistant can be asked about a kind of database:
+// supportsAiAssistantContext.
+func takesQuestions(databaseType string) bool {
+	return !slices.Contains([]string{
+		"", "hbase", "nacos", "consul", "mq", "mqtt", "nebula", pluginDatabase, "elasticsearch", "easysearch", "meilisearch", "solr", "couchdb",
+		"qdrant", "milvus", "weaviate", "chromadb", "etcd", "zookeeper", "salesforce",
+	}, databaseType)
+}
+
 func mentionFile(file savedFile) aiMention {
 	return aiMention{Kind: fileMention, ConnectionID: file.ConnectionID, ID: file.ID, Name: file.Name, Raw: "@{" + file.Name + "}"}
 }

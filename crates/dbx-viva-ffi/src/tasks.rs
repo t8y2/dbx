@@ -121,6 +121,12 @@ impl Tasks {
     fn get(&self, id: &str) -> Result<Arc<Task>, String> {
         self.all().get(id).cloned().ok_or_else(|| format!("Unknown task: {id}"))
     }
+
+    /// End what still runs: a program that stops because of an error has not done it, and
+    /// the end of the runtime waits for all of them.
+    pub(crate) fn cancel(&self) {
+        self.all().values().for_each(|task| task.cancellation.cancel());
+    }
 }
 
 #[derive(Deserialize)]

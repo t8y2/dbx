@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"github.com/t8y2/dbx/apps/desktop-viva/language"
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
@@ -38,7 +39,7 @@ func (b toolButton) sized(size, icon float32) bool {
 	if b.hover.Alpha == 0 {
 		b.hover = faded(b.color, 0.1)
 	}
-	button := ui.ButtonBase(tr(b.label)).Size(size, size).Shrink(0).Radius(8).Center().Disabled(b.disabled).Tooltip(tr(b.tip))
+	button := ui.ButtonBase(tr(b.label)).Size(size, size).Shrink(0).Radius(8).Center().Disabled(b.disabled).Tooltip(language.Text(b.tip))
 	if b.background.Alpha > 0 {
 		button = button.Background(b.background)
 	}
@@ -68,14 +69,14 @@ func (e *sqlEditor) declareBar() {
 			}
 		})
 	bar.Children(func() {
-		if (toolButton{icon: &EditorPlay, label: "Execute selection/query", tip: trf("Execute selection/query (%s)", keyHint("Mod+Enter")),
+		if (toolButton{icon: &EditorPlay, label: "Execute selection/query", tip: withKeys("Execute selection/query (%s)", "executeSql", keyHint),
 			color: runInk, background: runTint, hover: runHover, disabled: busy || empty}).clicked() {
 			e.runCurrent()
 		}
 		if e.tab.speaksMongo() {
 			e.declareLanguage()
 		}
-		if (toolButton{icon: &EditorFastForward, label: "Execute all SQL", tip: trf("Execute all SQL (%s)", keyHint("Alt+X")),
+		if (toolButton{icon: &EditorFastForward, label: "Execute all SQL", tip: withKeys("Execute all SQL (%s)", "executeAllSql", keyHint),
 			color: runAllInk, disabled: busy || empty}).clicked() {
 			e.runAll()
 		}
@@ -87,7 +88,7 @@ func (e *sqlEditor) declareBar() {
 			if (toolButton{icon: &lucide.Square, label: "Stop explain", tip: tr("Stop explain"), color: danger, background: danger.WithAlpha(0.1)}).clicked() {
 				e.tab.stopPlan()
 			}
-		} else if (toolButton{icon: &lucide.GitBranch, label: "Explain plan", tip: trf("Explain plan (%s)", keyHint("Mod+E")),
+		} else if (toolButton{icon: &lucide.GitBranch, label: "Explain plan", tip: withKeys("Explain plan (%s)", "explainSql", keyHint),
 			color: planInk, disabled: busy || empty}).clicked() {
 			e.explain()
 		}
@@ -95,13 +96,13 @@ func (e *sqlEditor) declareBar() {
 		if name := analyzes(e.tab.databaseType()); name != "" && narrow < 3 {
 			e.declareAnalyze(name, busy)
 		}
-		if (toolButton{icon: &EditorMessageSquareText, label: "Toggle line comment", tip: trf("Toggle line comment (%s)", keyHint("Mod+/")),
+		if (toolButton{icon: &EditorMessageSquareText, label: "Toggle line comment", tip: withKeys("Toggle line comment (%s)", "toggleLineComment", keyHint),
 			color: mutedInk, hover: muted, disabled: busy || empty}).clicked() {
 			e.toggleComment()
 			e.focus = true
 		}
 		if narrow < 2 && !e.tab.speaksRedis() {
-			layOut := toolButton{icon: &EditorAlignLeft, label: "Format SQL", tip: trf("Format SQL (%s)", keyHint("Shift+Mod+F")), color: amberInk, disabled: busy || empty}
+			layOut := toolButton{icon: &EditorAlignLeft, label: "Format SQL", tip: withKeys("Format SQL (%s)", "formatSql", keyHint), color: amberInk, disabled: busy || empty}
 			if e.formatting.slow() {
 				layOut = toolButton{label: "Cancel", tip: tr("Cancel"), color: amberInk, running: true}
 			}
@@ -124,9 +125,9 @@ func (e *sqlEditor) declareBar() {
 			ui.Row().Gap(8).Items(ui.Center).MinWidth(0).Children(func() { e.target.declare(e.tab, narrow) })
 			return
 		}
-		save := trf("Save to SQL Library (%s)", keyHint("Mod+S"))
+		save := withKeys("Save to SQL Library (%s)", "saveSql", keyHint)
 		if e.path != "" {
-			save = trf("Save to Original File (%s)", keyHint("Mod+S"))
+			save = withKeys("Save to Original File (%s)", "saveSql", keyHint)
 		}
 		if (toolButton{icon: &EditorSave, label: "Save SQL", tip: save, color: saveInk, disabled: empty}).clicked() {
 			e.save()

@@ -187,7 +187,9 @@ describe("redisDeleteGroupPreview execution fidelity with mock Redis and argv re
 
         for (const cmd of commands) {
           const name = cmd[0].toString("utf-8").toUpperCase();
-          if (name === "SELECT") {
+          if (name === "AUTH") {
+            socket.write("-ERR unexpected authentication for passwordless target\r\n");
+          } else if (name === "SELECT") {
             selectedDb = parseInt(cmd[1].toString("utf-8"), 10);
             socket.write("+OK\r\n");
           } else if (name === "SCAN") {
@@ -218,7 +220,8 @@ describe("redisDeleteGroupPreview execution fidelity with mock Redis and argv re
 
     // Execute the generated script snippet asynchronously
     await runBashScript(preview, {
-      REDIS_CLI_RECEIVER: `python3 ${receiverPath}`,
+      REDISCLI_AUTH: "fixture-for-another-connection",
+      REDIS_CLI_RECEIVER: `sh -c 'test -z "$REDISCLI_AUTH" && exec python3 ${receiverPath} "$@"' sh`,
       ARGV_RECORD_FILE: recordPath,
     });
 

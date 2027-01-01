@@ -34,6 +34,14 @@ struct Answer {
     error: Option<String>,
 }
 
+/// What went wrong in the script, without where.
+fn said(error: CaughtError) -> String {
+    match error {
+        CaughtError::Exception(thrown) => thrown.message().unwrap_or_default(),
+        error => error.to_string(),
+    }
+}
+
 /// A script with the name of what it exports.
 pub(crate) struct Hosted {
     context: Context,
@@ -61,7 +69,7 @@ impl Hosted {
                 let script: Object = ctx.globals().get(self.name)?;
                 script.get::<_, Function>(function)?.call(arguments)
             };
-            run().catch(&ctx).map_err(|error| error.to_string())
+            run().catch(&ctx).map_err(said)
         })
     }
 
@@ -99,10 +107,7 @@ impl Hosted {
                     reply => reply.map(Some),
                 }
             };
-            run().catch(&ctx).map_err(|error| match error {
-                CaughtError::Exception(thrown) => thrown.message().unwrap_or_default(),
-                error => error.to_string(),
-            })
+            run().catch(&ctx).map_err(said)
         })
     }
 }

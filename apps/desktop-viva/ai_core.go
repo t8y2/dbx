@@ -158,6 +158,7 @@ type aiQuestion struct {
 	Images       []aiImage    `json:"images"`
 	WebSearch    bool         `json:"webSearch"`
 	Plugins      []string     `json:"pluginConnections"`
+	Topic        *aiTopic     `json:"pluginContext,omitempty"`
 	Templates    []aiTemplate `json:"templates"`
 }
 

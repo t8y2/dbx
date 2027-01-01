@@ -76,3 +76,35 @@ func TestFailureIsSaidInTheLanguageOfTheUser(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestTablesAreAddedToAChatOnTheirDatabase(t *testing.T) {
+	at := target{ConnectionID: "c", Database: "shop"}
+	table := func(at target, name string) objectRequest { return objectRequest{target: at, Name: name} }
+	raws := func(w *workspace) (found string) {
+		for _, mention := range w.chat().mentions {
+			found += mention.Raw + " "
+		}
+		return found
+	}
+	w := &workspace{}
+	w.dock.open = aiDock
+	w.addToChat(at, table(at, "orders"), table(at, "order items"))
+	w.addToChat(at, table(at, "orders"))
+	if got := raws(w); got != `@orders @"order items" ` || w.chat().at != at {
+		t.Errorf("mentions %q at %v", got, w.chat().at)
+	}
+	first := w.chat()
+	first.messages = []*aiMessage{{user: true, text: "x"}}
+	w.addToChat(at, table(at, "users"))
+	if w.chat() != first {
+		t.Error("the chat on this database was left")
+	}
+	other := target{ConnectionID: "c", Database: "logs"}
+	w.addToChat(other, table(other, "lines"))
+	if w.chat() == first || raws(w) != "@lines " || w.chat().at != other {
+		t.Errorf("another database: mentions %q at %v", raws(w), w.chat().at)
+	}
+	if takesQuestions("plugin") || takesQuestions("etcd") || !takesQuestions("postgres") {
+		t.Error("the kinds of databases")
+	}
+}

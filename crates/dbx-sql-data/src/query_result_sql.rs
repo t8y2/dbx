@@ -19,7 +19,7 @@ use sqlparser::ast::{
     visit_expressions, BinaryOperator, Expr, ForClause, GroupByExpr, LimitClause, ObjectNamePart, OrderByKind, Select,
     SelectItem, SelectModifiers, SetExpr, Statement, TableFactor, Value, ValueWithSpan, Visit, Visitor,
 };
-use sqlparser::dialect::{ClickHouseDialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect};
+use sqlparser::dialect::{ClickHouseDialect, Dialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect};
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Token;
@@ -254,6 +254,14 @@ pub fn build_query_pagination_execution_plan(
     // LIMIT/OFFSET or derived COUNT queries. Keep PartiQL byte-for-byte intact.
     if options.database_type == Some(DatabaseType::DynamoDb) {
         plan.exact_query_row_bound = None;
+        if is_partiql_select(&options.sql) {
+            // The `NextToken` of a page is the result session of the next one.
+            plan.changes_data = false;
+            plan.page_limit = Some(options.pagination.limit);
+            plan.page_offset = Some(options.pagination.offset);
+            plan.use_agent_result_session = true;
+            return plan;
+        }
         plan.single_execution = true;
         if options.pagination.offset > 0 || options.pagination.session_id.is_some() {
             plan.pagination_error = Some("DynamoDB PartiQL does not support SQL offset pagination".into());
@@ -372,7 +380,7 @@ pub fn build_query_pagination_execution_plan(
         return plan;
     }
 
-    let paginated = build_paginated_query_sql_with_server_info(
+    let (paginated, row_number_column) = build_paginated_query_sql_with_server_info(
         PaginatedQuerySqlOptions {
             original_sql: options.sql.clone(),
             database_type: options.database_type,
@@ -397,19 +405,7 @@ pub fn build_query_pagination_execution_plan(
         // Finding one more match in a filtered query can scan the entire
         // remaining input even when the requested page is ready (#13211).
         // A full page with unknown total keeps the frontend's next-page option.
-        if options.pagination.offset > 0
-            && pagination_strategy(options.database_type, PaginationContext::UserQuery)
-                == TablePaginationStrategy::Rownum
-            && !has_top_level_rownum(&options.sql)
-        {
-            plan.pagination_row_number_column = single_selectable_statement(&options.sql, options.database_type)
-                .ok()
-                .filter(|statement| {
-                    let QueryPagination { limit, offset, .. } = options.pagination;
-                    dameng_page_of_repeated_names(statement, options.database_type, limit, offset).is_none()
-                })
-                .map(|statement| rownum_pagination_column_name(&statement));
-        }
+        plan.pagination_row_number_column = row_number_column;
         if options.use_agent_cursor
             && matches!(
                 pagination_strategy(options.database_type, PaginationContext::UserQuery),
@@ -454,21 +450,21 @@ pub fn build_query_pagination_execution_plan(
 }
 
 pub fn build_paginated_query_sql(options: PaginatedQuerySqlOptions) -> QuerySqlBuildResult {
-    build_paginated_query_sql_with_server_info(options, None, None)
+    build_paginated_query_sql_with_server_info(options, None, None).0
 }
 
 fn build_paginated_query_sql_with_server_info(
     options: PaginatedQuerySqlOptions,
     server_version: Option<&str>,
     server_comment: Option<&str>,
-) -> QuerySqlBuildResult {
+) -> (QuerySqlBuildResult, Option<String>) {
     let Ok((sql_server_preamble, statement)) =
         single_selectable_statement_with_sqlserver_preamble(&options.original_sql, options.database_type)
     else {
-        return err(single_statement_error_reason(&options.original_sql));
+        return (err(single_statement_error_reason(&options.original_sql)), None);
     };
     if unsupported_pagination_type(options.database_type) {
-        return err("unsupported");
+        return (err("unsupported"), None);
     }
     let safe_limit = options.limit.max(1);
     let safe_offset = options.offset;
@@ -483,12 +479,12 @@ fn build_paginated_query_sql_with_server_info(
         // user wrote, which decides whether affected_rows should reflect
         // the index total or the row count we actually returned.
         if has_top_level_limit(&statement) {
-            return err("unsupported");
+            return (err("unsupported"), None);
         }
-        return ok(format!("{statement} LIMIT {safe_limit} OFFSET {safe_offset};"));
+        return (ok(format!("{statement} LIMIT {safe_limit} OFFSET {safe_offset};")), None);
     }
 
-    match pagination_strategy(options.database_type, PaginationContext::UserQuery) {
+    let result = match pagination_strategy(options.database_type, PaginationContext::UserQuery) {
         TablePaginationStrategy::SqlServerTop => add_sql_server_offset_fetch_with_preamble(
             &statement,
             sql_server_preamble.as_deref(),
@@ -508,15 +504,16 @@ fn build_paginated_query_sql_with_server_info(
                 if matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
                     && rownum_wrapper_is_unsupported(&statement, db_type)
                 {
-                    return err("unsupported");
+                    return (err("unsupported"), None);
                 }
             }
             if let Some(page) =
                 dameng_page_of_repeated_names(&statement, options.database_type, safe_limit, safe_offset)
             {
-                return ok(page);
+                return (ok(page), None);
             }
-            ok(add_rownum_limit(&statement, safe_limit, safe_offset))
+            let (page, row_number_column) = add_rownum_limit(&statement, safe_limit, safe_offset);
+            return (ok(page), row_number_column);
         }
         TablePaginationStrategy::AgentMaxRows
         | TablePaginationStrategy::TeradataTop
@@ -538,7 +535,7 @@ fn build_paginated_query_sql_with_server_info(
             if matches!(options.database_type, Some(DatabaseType::Kingbase | DatabaseType::Xugu))
                 && has_top_level_top(&statement)
             {
-                return err("unsupported");
+                return (err("unsupported"), None);
             }
             let dedup_order_by = dedup_projection_count_without_order_by(&options.original_sql);
             add_standard_limit(
@@ -552,7 +549,8 @@ fn build_paginated_query_sql_with_server_info(
             .map(ok)
             .unwrap_or_else(|| err("unsupported"))
         }
-    }
+    };
+    (result, None)
 }
 
 pub fn build_count_query_sql(options: CountQuerySqlOptions) -> QuerySqlBuildResult {
@@ -634,6 +632,18 @@ fn build_count_query_sql_with_server_info(
                 return ok(format!("{execution_hint}{sql}"));
             }
         }
+    }
+    if options.database_type == Some(DatabaseType::Dameng) && may_repeat_column_names(&statement) {
+        // A derived count would reuse the duplicate labels. Direct counting is
+        // safe for plain projections with one output row per matching input row.
+        if has_top_level_rownum(&statement) {
+            return err("unsupported");
+        }
+        return plain_table_count_sql(&statement, &GenericDialect {}, |projection| {
+            projection.iter().all(direct_column_projection_is_row_preserving)
+        })
+        .map(|sql| ok(format!("{execution_hint}{sql}")))
+        .unwrap_or_else(|| err("unsupported"));
     }
     if options.database_type == Some(DatabaseType::Iotdb) {
         // IoTDB Tree Model does not support derived tables. Count the selected
@@ -883,10 +893,8 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
     }
 
     // Oracle expands `SELECT *` over a derived table by name, so a projection
-    // with duplicate labels fails with ORA-00918 no matter how ORDER BY refers
-    // to the column. MySQL rejects such a derived table outright (error 1060),
-    // and compares column names case-insensitively. Sort the original
-    // statement by position instead.
+    // with duplicate labels fails with ORA-00918. MySQL, Doris and Dameng also
+    // reject duplicate derived-table labels. Sort the original statement by position.
     let has_duplicate_labels = |same_label: fn(&str, &str) -> bool| {
         options.result_columns.iter().enumerate().any(|(index, column)| {
             options.result_columns[..index].iter().any(|candidate| same_label(candidate, column))
@@ -903,7 +911,7 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
         .collect::<Vec<_>>();
     let derived_table_rejects_duplicate_labels = match options.database_type {
         Some(DatabaseType::Oracle) => has_duplicate_labels(|left, right| left == right),
-        Some(DatabaseType::Mysql | DatabaseType::Goldendb | DatabaseType::Doris) => {
+        Some(DatabaseType::Mysql | DatabaseType::Goldendb | DatabaseType::Doris | DatabaseType::Dameng) => {
             has_duplicate_labels(str::eq_ignore_ascii_case)
         }
         _ => false,
@@ -1022,7 +1030,7 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
         let use_ordinal = !use_derived_column_aliases
             && matches!(
                 options.database_type,
-                Some(DatabaseType::Dameng | DatabaseType::OceanbaseOracle | DatabaseType::SapHana | DatabaseType::Iris)
+                Some(DatabaseType::OceanbaseOracle | DatabaseType::SapHana | DatabaseType::Iris)
             )
             && options.result_columns.get(index).is_some_and(|column| {
                 options.result_columns.iter().filter(|candidate| candidate.eq_ignore_ascii_case(column)).count() > 1
@@ -2493,7 +2501,7 @@ fn mysql_count_sql(statement: &str) -> Option<String> {
             || select.into.is_some()
             || !group_by_is_empty
             || select.having.is_some()
-            || !select.projection.iter().all(mysql_projection_item_is_row_preserving)
+            || !select.projection.iter().all(direct_column_projection_is_row_preserving)
         {
             return None;
         }
@@ -2647,8 +2655,17 @@ fn mysql_select_projection_has_aggregate_or_window(projection: &[SelectItem]) ->
 }
 
 fn mysql_sharding_proxy_count_sql(statement: &str) -> Option<String> {
-    let dialect = MySqlDialect {};
-    let mut statements = Parser::parse_sql(&dialect, statement).ok()?;
+    plain_table_count_sql(statement, &MySqlDialect {}, |projection| {
+        !mysql_select_projection_has_aggregate_or_window(projection)
+    })
+}
+
+fn plain_table_count_sql(
+    statement: &str,
+    dialect: &dyn Dialect,
+    projection_is_row_preserving: impl FnOnce(&[SelectItem]) -> bool,
+) -> Option<String> {
+    let mut statements = Parser::parse_sql(dialect, statement).ok()?;
     let [Statement::Query(query)] = statements.as_mut_slice() else {
         return None;
     };
@@ -2689,12 +2706,12 @@ fn mysql_sharding_proxy_count_sql(statement: &str) -> Option<String> {
         || !select.sort_by.is_empty()
         || !select.named_window.is_empty()
         || select.value_table_mode.is_some()
-        || mysql_select_projection_has_aggregate_or_window(&select.projection)
+        || !projection_is_row_preserving(&select.projection)
     {
         return None;
     }
 
-    let count_projection = match Parser::parse_sql(&dialect, "SELECT COUNT(*) AS dbx_total_rows").ok()?.pop()? {
+    let count_projection = match Parser::parse_sql(dialect, "SELECT COUNT(*) AS dbx_total_rows").ok()?.pop()? {
         Statement::Query(query) => match query.body.as_ref() {
             SetExpr::Select(select) => select.projection.clone(),
             _ => return None,
@@ -2909,7 +2926,7 @@ fn mysql_derived_table_select_projection_safety(select: &Select) -> MysqlDerived
     }
 }
 
-fn mysql_projection_item_is_row_preserving(item: &SelectItem) -> bool {
+fn direct_column_projection_is_row_preserving(item: &SelectItem) -> bool {
     match item {
         SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _) => true,
         SelectItem::UnnamedExpr(Expr::Identifier(_) | Expr::CompoundIdentifier(_)) => true,
@@ -3535,27 +3552,63 @@ fn dameng_page_of_repeated_names(
         || !may_repeat_column_names(statement)
         || has_top_level_rownum(statement)
         || has_top_level_top(statement)
-        || has_top_level_fetch_first(statement)
-        || has_top_level_offset_fetch_next(statement, false)
     {
         return None;
     }
-    if has_top_level_limit(statement) {
-        return rewrite_mysql_top_level_limit(statement, limit, offset, "");
+    let tokens = top_level_sql_tokens(statement);
+    if tokens.iter().any(|token| token.text == "LIMIT") {
+        return rewrite_literal_top_level_limit(statement, limit, offset, "", true);
+    }
+    if tokens.iter().any(|token| matches!(token.text.as_str(), "OFFSET" | "FETCH")) {
+        return rewrite_dameng_row_limit(statement, limit, offset);
     }
     let offset = if offset > 0 { format!(" OFFSET {offset}") } else { String::new() };
-    Some(append_sql_suffix(statement, &format!("LIMIT {limit}{offset};")))
+    Some(append_or_insert_before_locking(statement, &format!("LIMIT {limit}{offset}")))
+}
+
+/// Narrows `OFFSET n ROWS`, `FETCH NEXT n ROWS ONLY` or both at the end of a query to the page.
+fn rewrite_dameng_row_limit(statement: &str, limit: usize, offset: usize) -> Option<String> {
+    let tokens = top_level_sql_tokens(statement);
+    let first = tokens.iter().find(|token| matches!(token.text.as_str(), "OFFSET" | "FETCH"))?;
+    let mut cursor = first.start;
+    let keyword = |cursor: &mut usize, names: &[&str]| {
+        let start = skip_sql_whitespace(statement, *cursor);
+        let end = names.iter().find_map(|name| skip_sql_keyword(statement, start, name))?;
+        *cursor = skip_sql_whitespace(statement, end);
+        Some(())
+    };
+    let (mut user_offset, mut row_count) = (0, None);
+    if keyword(&mut cursor, &["OFFSET"]).is_some() {
+        user_offset = parse_usize_literal(statement, &mut cursor)?;
+        keyword(&mut cursor, &["ROWS", "ROW"])?;
+    }
+    if keyword(&mut cursor, &["FETCH"]).is_some() {
+        keyword(&mut cursor, &["NEXT", "FIRST"])?;
+        row_count = Some(parse_usize_literal(statement, &mut cursor)?);
+        keyword(&mut cursor, &["ROWS", "ROW"])?;
+        keyword(&mut cursor, &["ONLY"])?;
+    }
+    if cursor < statement.len() {
+        return None;
+    }
+    let page_limit = row_count.map_or(limit, |rows| limit.min(rows.saturating_sub(offset)));
+    let page_offset = user_offset.checked_add(offset)?;
+    Some(append_sql_suffix(statement[..first.start].trim_end(), &format!(" LIMIT {page_limit} OFFSET {page_offset};")))
 }
 
 /// Whether two columns of a result can have the same name. A wildcard is only known to have
 /// different names when it is alone and reads one table.
 fn may_repeat_column_names(statement: &str) -> bool {
-    fn repeats(body: &SetExpr) -> bool {
+    fn repeats(body: &SetExpr, has_cte: bool) -> bool {
         match body {
-            SetExpr::Query(query) => repeats(&query.body),
-            SetExpr::SetOperation { left, .. } => repeats(left),
+            SetExpr::Query(query) => repeats(&query.body, has_cte || query.with.is_some()),
+            SetExpr::SetOperation { left, .. } => repeats(left, has_cte),
             SetExpr::Select(select) => {
-                let one_table = matches!(select.from.as_slice(), [table] if table.joins.is_empty());
+                let single_base_table = !has_cte
+                    && matches!(
+                        select.from.as_slice(),
+                        [table] if table.joins.is_empty() && table_factor_is_plain_table(&table.relation)
+                    );
                 let mut names = HashSet::new();
                 select.projection.iter().any(|item| {
                     let name = match item {
@@ -3566,7 +3619,7 @@ fn may_repeat_column_names(statement: &str) -> bool {
                             None => return false,
                         },
                         SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _) => {
-                            return !one_table || select.projection.len() > 1;
+                            return !single_base_table || select.projection.len() > 1;
                         }
                         // An expression is named after its text.
                         other => return !names.insert(other.to_string().to_uppercase()),
@@ -3580,7 +3633,13 @@ fn may_repeat_column_names(statement: &str) -> bool {
     let Ok(statements) = Parser::parse_sql(&GenericDialect {}, statement) else {
         return false;
     };
-    matches!(statements.as_slice(), [Statement::Query(query)] if repeats(&query.body))
+    matches!(statements.as_slice(), [Statement::Query(query)] if repeats(&query.body, query.with.is_some()))
+}
+
+/// A single PartiQL `SELECT`, which DynamoDB reads in pages.
+pub fn is_partiql_select(sql: &str) -> bool {
+    crate::sql::starts_with_executable_sql_keyword(sql, &["SELECT"])
+        && crate::sql::split_sql_statements_for_database(sql, DatabaseType::DynamoDb).len() == 1
 }
 
 fn references_sequence_pseudocolumn(statement: &Statement) -> bool {
@@ -3715,12 +3774,12 @@ fn rownum_wrapper_is_unsupported(statement: &str, database_type: DatabaseType) -
     }
 }
 
-fn add_rownum_limit(statement: &str, limit: usize, offset: usize) -> String {
+fn add_rownum_limit(statement: &str, limit: usize, offset: usize) -> (String, Option<String>) {
     if has_top_level_rownum(statement) {
-        return format!("{statement};");
+        return (format!("{statement};"), None);
     }
     if offset == 0 {
-        return derived_table_sql("SELECT * FROM", statement, &format!("WHERE ROWNUM <= {limit};"));
+        return (derived_table_sql("SELECT * FROM", statement, &format!("WHERE ROWNUM <= {limit};")), None);
     }
     let end = offset.saturating_add(limit);
     let column = rownum_pagination_column_name(statement);
@@ -3729,7 +3788,7 @@ fn add_rownum_limit(statement: &str, limit: usize, offset: usize) -> String {
         statement,
         &format!("dbx_inner WHERE ROWNUM <= {end}"),
     );
-    format!("SELECT * FROM ({inner}) WHERE \"{column}\" > {offset};")
+    (format!("SELECT * FROM ({inner}) WHERE \"{column}\" > {offset};"), Some(column))
 }
 
 fn rownum_pagination_column_name(statement: &str) -> String {
@@ -3769,7 +3828,7 @@ fn add_standard_limit(
         };
         let page_within_user_limit = || {
             if rewrite_limit_in_place {
-                let rewritten = rewrite_mysql_top_level_limit(statement, limit, offset, &order_sql);
+                let rewritten = rewrite_literal_top_level_limit(statement, limit, offset, &order_sql, false);
                 // Doris runs the wrapped query as long as no column name repeats,
                 // which a wildcard does not tell.
                 if rewritten.is_some() || database_type != Some(DatabaseType::Doris) {
@@ -3816,19 +3875,39 @@ fn mysql_projection_safety(statement: &str) -> MysqlDerivedProjectionSafety {
 }
 
 /// Narrows a literal top-level `LIMIT n`, `LIMIT n OFFSET m`, or `LIMIT m, n`
-/// to the requested page. Returns `None` for any other form, so the caller
+/// to the requested page. Dameng also accepts OFFSET before LIMIT. Returns `None` for any other form, so the caller
 /// runs the statement without server-side pagination.
-fn rewrite_mysql_top_level_limit(statement: &str, limit: usize, offset: usize, order_sql: &str) -> Option<String> {
+fn rewrite_literal_top_level_limit(
+    statement: &str,
+    limit: usize,
+    offset: usize,
+    order_sql: &str,
+    allow_leading_offset: bool,
+) -> Option<String> {
     let tokens = top_level_sql_tokens(statement);
-    let mut limit_tokens = tokens.iter().filter(|token| token.text == "LIMIT");
-    let limit_token = limit_tokens.next()?;
+    let mut limit_tokens = tokens.iter().enumerate().filter(|(_, token)| token.text == "LIMIT");
+    let (limit_index, limit_token) = limit_tokens.next()?;
     if limit_tokens.next().is_some() {
         return None;
     }
     let mut cursor = skip_sql_whitespace(statement, limit_token.start + limit_token.text.len());
     let first = parse_usize_literal(statement, &mut cursor)?;
     cursor = skip_sql_whitespace(statement, cursor);
-    let (row_count, user_offset) = if statement[cursor..].starts_with(',') {
+    let mut clause_start = limit_token.start;
+    let leading_offset = if allow_leading_offset {
+        limit_index.checked_sub(1).and_then(|index| tokens.get(index)).filter(|token| token.text == "OFFSET")
+    } else {
+        None
+    };
+    let (row_count, user_offset) = if let Some(token) = leading_offset {
+        let mut offset_cursor = skip_sql_whitespace(statement, token.start + token.text.len());
+        let user_offset = parse_usize_literal(statement, &mut offset_cursor)?;
+        if skip_sql_whitespace(statement, offset_cursor) != limit_token.start {
+            return None;
+        }
+        clause_start = token.start;
+        (first, user_offset)
+    } else if statement[cursor..].starts_with(',') {
         cursor = skip_sql_whitespace(statement, cursor + 1);
         (parse_usize_literal(statement, &mut cursor)?, first)
     } else if let Some(after_offset) = skip_sql_keyword(statement, cursor, "OFFSET") {
@@ -3844,7 +3923,7 @@ fn rewrite_mysql_top_level_limit(statement: &str, limit: usize, offset: usize, o
 
     let page_limit = limit.min(row_count.saturating_sub(offset));
     let page_offset = user_offset.checked_add(offset)?;
-    let before = statement[..limit_token.start].trim_end();
+    let before = statement[..clause_start].trim_end();
     let rest = &statement[rest_start..];
     let separator = if rest.is_empty() { "" } else { " " };
     Some(append_sql_suffix(before, &format!("{order_sql} LIMIT {page_limit} OFFSET {page_offset}{separator}{rest};")))
@@ -4549,13 +4628,16 @@ mod tests {
                 });
                 assert_eq!(plan.sql_to_execute, sql);
                 assert!(plan.page_sql.is_none());
-                assert!(plan.page_limit.is_none());
-                assert!(plan.page_offset.is_none());
                 assert!(plan.count_sql.is_none());
                 assert!(plan.exact_query_row_bound.is_none());
-                assert!(!plan.use_agent_result_session);
-                assert!(plan.single_execution);
-                assert_eq!(plan.pagination_error.is_some(), offset > 0 || session_id.is_some());
+                let pages = is_partiql_select(sql);
+                assert_eq!(pages, sql.starts_with("SELECT") && !sql.contains("archive"));
+                assert_eq!(plan.page_limit, pages.then_some(100));
+                assert_eq!(plan.page_offset, pages.then_some(offset));
+                assert_eq!(plan.use_agent_result_session, pages);
+                assert_eq!(plan.single_execution, !pages);
+                assert_eq!(plan.pagination_error.is_some(), !pages && (offset > 0 || session_id.is_some()));
+                assert!(!pages || !plan.changes_data);
             }
         }
         let sql = "SELECT * FROM \"orders\"";
@@ -10139,6 +10221,7 @@ WHERE u.id = picked.id;
             "SELECT * FROM a JOIN b ON b.a_id = a.id",
             "SELECT COUNT(*), count(*) FROM t GROUP BY id",
             "SELECT id, id FROM t UNION ALL SELECT id, id FROM u",
+            "WITH c AS (SELECT a.id, b.id FROM a JOIN b ON b.a_id = a.id) SELECT * FROM c",
         ] {
             assert_eq!(page(sql, 0), format!("{sql} LIMIT 100;"));
             assert_eq!(page(sql, 100), format!("{sql} LIMIT 100 OFFSET 100;"));
@@ -10148,6 +10231,7 @@ WHERE u.id = picked.id;
             "SELECT id, name FROM t",
             "SELECT a.id, b.id AS b_id FROM a JOIN b ON b.a_id = a.id",
             "SELECT TOP 500 id, id FROM t",
+            "SELECT id, name FROM t ORDER BY id OFFSET 7 ROWS",
         ] {
             assert!(page(sql, 100).contains("ROWNUM AS \"__dbx_row_num\""), "{sql}");
         }
@@ -10157,7 +10241,14 @@ WHERE u.id = picked.id;
             ("LIMIT 150", 100, "LIMIT 50 OFFSET 100"),
             ("LIMIT 150 OFFSET 7", 100, "LIMIT 50 OFFSET 107"),
             ("LIMIT 7, 150", 100, "LIMIT 50 OFFSET 107"),
+            ("OFFSET 7 LIMIT 150", 0, "LIMIT 100 OFFSET 7"),
+            ("OFFSET 7 LIMIT 150", 100, "LIMIT 50 OFFSET 107"),
             ("LIMIT 50", 100, "LIMIT 0 OFFSET 100"),
+            ("OFFSET 7 ROWS", 0, "LIMIT 100 OFFSET 7"),
+            ("OFFSET 7 ROWS", 100, "LIMIT 100 OFFSET 107"),
+            ("FETCH NEXT 150 ROWS ONLY", 100, "LIMIT 50 OFFSET 100"),
+            ("fetch first 1 row only", 0, "LIMIT 1 OFFSET 0"),
+            ("OFFSET 7 ROWS FETCH NEXT 150 ROWS ONLY", 100, "LIMIT 50 OFFSET 107"),
         ] {
             let sql = format!("SELECT id, id FROM t ORDER BY id {limit}");
             assert_eq!(page(&sql, offset), format!("SELECT id, id FROM t ORDER BY id {expected};"), "{limit} {offset}");
@@ -10192,6 +10283,28 @@ WHERE u.id = picked.id;
     }
 
     #[test]
+    fn dameng_count_of_duplicate_labels_preserves_result_cardinality() {
+        let count = |sql: &str| {
+            build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Dameng),
+            })
+        };
+
+        let simple = count("SELECT a.id, b.id FROM a JOIN b ON b.a_id = a.id ORDER BY a.id");
+        assert_eq!(simple.sql.as_deref(), Some("SELECT COUNT(*) AS dbx_total_rows FROM a JOIN b ON b.a_id = a.id;"));
+        for sql in [
+            "SELECT DISTINCT id, id FROM t",
+            "SELECT COUNT(*), COUNT(*) FROM t",
+            "SELECT id, id FROM t WHERE ROWNUM < 10",
+            "SELECT id, id FROM t LIMIT 10",
+        ] {
+            let result = count(sql);
+            assert_eq!(result.reason.as_deref(), Some("unsupported"), "{sql}");
+        }
+    }
+
+    #[test]
     fn builds_dameng_sorted_query_without_alias_list() {
         let result = build_sorted_query_sql(SortedQuerySqlOptions {
             original_sql: "SELECT id, name FROM users".to_string(),
@@ -10220,10 +10333,7 @@ WHERE u.id = picked.id;
             identifier_quote: None,
         });
 
-        assert_eq!(
-            result.sql.unwrap(),
-            "SELECT * FROM (SELECT a.id, b.id FROM a JOIN b ON b.a_id = a.id) t ORDER BY 2 DESC;"
-        );
+        assert_eq!(result.sql.unwrap(), "SELECT a.id, b.id FROM a JOIN b ON b.a_id = a.id ORDER BY 2 DESC;");
     }
 
     #[test]

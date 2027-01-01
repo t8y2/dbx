@@ -87,7 +87,7 @@ func (f *grantsForm) change(w *workspace, change string) {
 		}
 	}
 	form := f.loads
-	w.reviewRole(roleChange{Name: f.role, Change: change, Scope: tableScope, On: f.table.Schema, Table: f.table.Name, Privileges: privileges}, planDialog{
+	w.reviewRole(roleChange{roleID: roleID{Name: f.role}, Change: change, Scope: tableScope, On: f.table.Schema, Table: f.table.Name, Privileges: privileges}, planDialog{
 		at: target{ConnectionID: f.table.ConnectionID, Database: f.table.Database}, title: "Table privileges", danger: change == "revoke",
 		action: map[string]string{"grant": "Grant", "revoke": "Revoke"}[change],
 		brief:  true,

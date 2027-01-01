@@ -87,9 +87,10 @@ func (w *workspace) openChatOn(at target) {
 		w.openDock(aiDock)
 	}
 	c := w.chat()
-	if c.at != at {
-		if len(c.messages) > 0 {
+	if c.at != at || c.topic != nil {
+		if len(c.messages) > 0 || c.topic != nil {
 			w.newChat()
+			c = w.chat()
 		}
 		c.clearDraft() // it is of the other one
 	}

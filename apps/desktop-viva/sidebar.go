@@ -388,27 +388,38 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	if n == nil || n.kind == indexFilterNode {
 		return
 	}
-	if area.Shortcut(ui.Primary, "f") {
+	if pressedIn(area, "focusSearch") {
 		s.focusSearch()
 	}
 	connected := n.kind == connectionNode && s.connected(n)
-	if area.Shortcut(ui.Primary, "e") && n.kind == connectionNode {
+	if pressedIn(area, "editSidebarConnection") && n.kind == connectionNode {
 		s.workspace.editConnection(n.at.ConnectionID)
 	}
-	if area.Shortcut(ui.Primary|gfx.ModifierShift, "e") && connected {
+	if pressedIn(area, "disconnectSidebarConnection") && connected {
 		s.contents.disconnect(n)
 		s.stale = true
 	}
-	if area.Shortcut(ui.Primary|gfx.ModifierShift, "d") && n.kind == objectNode && n.of.opensData() && n.of != collectionKind {
+	if pressedIn(area, "viewTableDdl") && n.kind == objectNode && n.of.opensData() && n.of != collectionKind {
 		s.openSource(n)
 	}
-	if area.Shortcut(ui.Primary, "c") {
+	if pressedIn(area, "copySidebarSelection") {
 		_ = app.SetClipboardText(n.copyName())
 	}
-	if area.Shortcut(0, "f5") {
+	if pressedIn(area, "refreshData") {
 		ui.After(func() { s.refresh(n) })
 	}
 	if len(s.picks.ids)+len(s.objects.nodes) > 0 && area.Shortcut(0, "escape") {
+	}
+	if pressedIn(area, "editSidebarTableStructure") && n.kind == objectNode && n.of == tableKind && s.workspace.changesTables(n.at) {
+		s.workspace.openStructure(n.request())
+	}
+	if pressedIn(area, "createSidebarTable") && s.holdsTables(n) && s.workspace.changesTables(n.at) {
+		s.workspace.createTable(n.at)
+	}
+	if pressedIn(area, "createSidebarDatabase") && (n.kind == connectionNode && s.connected(n) || n.kind == databaseNode) && (s.administered(n) || s.workspace.databaseType(n.at) == "mysql") {
+		s.workspace.createDatabase(n.at.ConnectionID)
+	}
+	if len(s.picks.ids) > 0 && area.Shortcut(0, "escape") {
 		s.picks.clear()
 		s.objects.clear()
 		ui.Canvas().RequestFrame()

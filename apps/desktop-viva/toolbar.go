@@ -33,20 +33,17 @@ func (w *workspace) declareToolbar() {
 		if brand.Clicked() {
 			w.openURL("https://dbxio.com")
 		}
-		if w.panes.layout.SidebarHidden && toolbarIcon("Expand sidebar", lucide.ChevronsRight, false).Tooltip(trf("Expand sidebar (%s)", keyHint("Mod+B"))).Clicked() {
+		if w.panes.layout.SidebarHidden && toolbarIcon("Expand sidebar", lucide.ChevronsRight, false).Tooltip(withKeys("Expand sidebar (%s)", "toggleSidebar", keyHint)).Clicked() {
 			w.showSidebar(true)
 		}
 		if toolbarText("New Connection", lucide.DatabaseZap).Clicked() {
 			w.newConnection()
 		}
-		if len(w.connections) > 0 && toolbarText("New Query", lucide.FilePlus2).Tooltip(trf("New Query (%s)", keyHint("Mod+T"))).Clicked() {
+		if len(w.connections) > 0 && toolbarText("New Query", lucide.FilePlus2).Tooltip(withKeys("New Query (%s)", "newQuery", keyHint)).Clicked() {
 			w.newQuery()
 		}
 		if len(w.connections) > 0 && toolbarIcon("Data Transfer", lucide.ArrowRightLeft, named).Tooltip(tr("Data Transfer")).Clicked() {
 			w.transferFrom(target{})
-		}
-		if len(w.connections) > 0 && toolbarIcon("Database Backups", lucide.CalendarClock, false).Tooltip(tr("Database Backups")).Clicked() {
-			w.openBackups()
 		}
 		drivers := toolbarButton("Driver Manager").PadX(8).Gap(4).Tooltip(tr("Driver Manager"))
 		drivers.Children(func() {
@@ -54,7 +51,7 @@ func (w *workspace) declareToolbar() {
 			if named {
 				ui.Text(tr("Driver Manager")).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginTop(1)
 			}
-			if w.drivers.outdated() > 0 {
+			if prefs.DriverNews && w.drivers.outdated() > 0 {
 				ui.Slot().Size(8, 8).Radius(4).Background(newsDot)
 			}
 		})
@@ -71,6 +68,7 @@ func (w *workspace) declareToolbar() {
 		if plugins.Clicked() {
 			w.openPlugins("")
 		}
+		w.declareMoreTools()
 		ui.Spacer()
 		labels := w.panes.layout.ToolbarLabels
 		ui.Row().Gap(2).Children(func() {
@@ -97,13 +95,42 @@ func (w *workspace) declareToolbar() {
 		if toggle.Clicked() {
 			w.keepLayout(func(l *layout) { l.ToolbarLabels = !labels })
 		}
-		settings := toolbarIcon("Settings", lucide.Settings, false).Tooltip(trf("Settings (%s)", keyHint("Mod+,")))
+		settings := toolbarIcon("Settings", lucide.Settings, false).Tooltip(withKeys("Settings (%s)", "openSettings", keyHint))
 		if w.settings.front {
 			markOpen(settings)
 		}
 		if settings.Clicked() {
 			w.openSettings()
 		}
+	})
+}
+
+// declareMoreTools is the menu of what has no button of its own.
+func (w *workspace) declareMoreTools() {
+	more := toolbarButton("More").PadX(8).Gap(4)
+	more.Children(func() {
+		ui.Text(tr("More")).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginTop(1)
+		ui.Icon(ChevronDown).Size(12, 12).Color(mutedInk)
+	})
+	if more.Clicked() {
+		w.tools = !w.tools
+	}
+	ui.Menu(more, &w.tools, func(menu *ui.MenuItems) {
+		smallMenu(menu)
+		connected := len(w.connections) > 0
+		item := func(label string, icon gfx.Icon, on bool, act func()) {
+			if menu.Item(tr(label)).Icon(icon).Disabled(!on).Clicked() {
+				ui.After(act)
+			}
+		}
+		if len(w.closed) > 0 {
+			item("Recently Closed Tabs", lucide.History, true, func() { w.recents.start(closedTabs) })
+		}
+		item("Open SQL file", lucide.FolderOpen, true, w.openSQLFile)
+		item("Execute SQL File", lucide.FileCode, connected, func() { w.runSQLFile(target{}, "") })
+		item("Compare Schemas", lucide.GitCompareArrows, connected, func() { w.compareSchemasFrom(target{}) })
+		item("Compare Data", lucide.TableProperties, connected, func() { w.compareDataFrom(target{}, "") })
+		item("Database Backups", lucide.CalendarClock, true, w.openBackups)
 	})
 }
 

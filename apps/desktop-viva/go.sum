@@ -8,7 +8,7 @@ github.com/gabstv/go-bsdiff v1.0.5 h1:g29MC/38Eaig+iAobW10/CiFvPtin8U3Jj4yNLcNG9
 github.com/gabstv/go-bsdiff v1.0.5/go.mod h1:/Zz6GK+/f/TMylRtVaW3uwZlb0FZITILfA0q12XKGwg=
 github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
 github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
-github.com/vivaui/viva v0.7.4-0.20270101070355-55274e7e328a h1:zJLMmuIH0aaXE1c1mqQuoCbhPhGkeN0fJ5o0WIYNIQE=
-github.com/vivaui/viva v0.7.4-0.20270101070355-55274e7e328a/go.mod h1:kWr6KvF6k/VqRjqxLchgE+tJU1kB3WBQrlRxIUIldTg=
+github.com/vivaui/viva v0.7.4-0.20270101081733-457a9240d371 h1:N/pU+xtD4Bwua62bglvDpfUIGzJHHXHUFrA+GvhgMqc=
+github.com/vivaui/viva v0.7.4-0.20270101081733-457a9240d371/go.mod h1:kWr6KvF6k/VqRjqxLchgE+tJU1kB3WBQrlRxIUIldTg=
 golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
 golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=

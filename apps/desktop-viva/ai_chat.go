@@ -108,6 +108,7 @@ type aiChat struct {
 	name    string // that it was stored with
 	created string
 	plugins []string // the connections of plugins that it may use
+	topic   *aiTopic // what it is about when a plugin has opened it
 	queued  string   // what is sent when the reply has ended
 	picked  aiPick
 
@@ -275,7 +276,7 @@ func (w *workspace) sendQueued(c *aiChat) {
 // is nobody to send it to.
 func (w *workspace) sendToAI(c *aiChat, request aiRequest) bool {
 	settings, text, at := &w.ai.settings, request.text, request.at
-	if w.connection(at.ConnectionID) == nil {
+	if w.connection(at.ConnectionID) == nil && c.topic == nil {
 		w.toaster.Show(tr("Select connection"), "", ui.ToastDefault)
 		return false
 	}
@@ -295,10 +296,13 @@ func (w *workspace) sendToAI(c *aiChat, request aiRequest) bool {
 	if pick.mode == "" {
 		pick = aiPick{c.mode, c.action}
 	}
+	if c.topic != nil && w.connection(at.ConnectionID) == nil {
+		pick.mode = askMode // it has no tools without one
+	}
 	question := aiQuestion{
 		ConfigID: config.ID, Model: model, Effort: settings.effort(aiChoice{config.ID, model}), ConnectionID: at.ConnectionID, Mode: pick.mode, Action: pick.action, Locale: language.Code(),
 		Text: text, Messages: c.history(), Target: aiContext{ConnectionID: at.ConnectionID, Database: at.Database, Schema: at.Schema},
-		Databases: slices.Clone(c.scope), WebSearch: w.searches(), Plugins: w.toolTargets(c, at), Files: []*aiFile{}, Images: []aiImage{}, WithResult: settings.Selection.WithResult, Selections: request.excerpts, Confirmed: request.confirmed,
+		Databases: slices.Clone(c.scope), WebSearch: w.searches(), Plugins: w.toolTargets(c, at), Topic: c.topic, Files: []*aiFile{}, Images: []aiImage{}, WithResult: settings.Selection.WithResult, Selections: request.excerpts, Confirmed: request.confirmed,
 		Mentions: append([]aiMention{}, request.mentions...), SQLFiles: []namedSQL{}, Templates: w.ai.templates.use(w, at),
 	}
 	if !slices.Contains(question.Databases, at.Database) { // what is sent again can be about another one

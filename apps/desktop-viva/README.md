@@ -36,8 +36,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Running a procedure | `objects_routine.go` | `routine.*` in `routines.rs` |
 | Questions before a change | `admin_change.go` | |
 | Creating, changing and dropping databases, schemas, extensions, sequences | `admin_*.go` | `admin.*` in `admin.rs`, `sequence.*` in `sequence.rs` |
-| Users and privileges | `admin_users.go`, `admin_grants.go` for those on a table | `roles.*` in `roles.rs` |
-| PostgreSQL dashboard, sessions of a server | `admin_dashboard.go`, `admin_sessions.go` | `server.*` in `server.rs` |
+| Users and privileges | `admin_users.go`; `admin_access.go` chooses databases and tables, `admin_grants.go` is for those on a table | `roles.*` in `roles.rs`, `accounts.rs` for MySQL |
+| Dashboard and sessions of a PostgreSQL or MySQL server | `admin_dashboard.go`, `admin_sessions.go` | `server.*` in `server.rs` |
 | Comparing two schemas and deploying the difference | `compare_schemas*.go`, `compare_run.go`, `compare_result.go`, `compare_deploy.go` | `compare.*` in `compare.rs`, on `schema_compare.rs` of dbx-core |
 | Comparing the rows of tables and changing the target | `compare_data*.go` | `compare.*` in `compare.rs`, on `table_compare.rs` of dbx-core |
 | Redis: databases, keys, values, command line, messages, server information | `redis_*.go` | `redis.*` in `redis.rs`, `redis_editor.rs` |
@@ -142,7 +142,7 @@ The code is written in English, and `say.go` has what shows it in the language o
 - Never put `tr` around a name, a value, SQL or what a server says. A table can be called "Users". A helper that draws both takes texts that are translated already.
 - Write a sentence as one text: `trf("Failed to save SQL: %s", err)`, not two pieces and a `+`, because other languages have another order. `tr("Drop " + kind)` is fine when each of the results is a text of the web client. The keys of a command and what follows a colon need no text of their own: "Refresh (%s)" is found by "Refresh".
 - The words are those of the web client. Use its exact English, and they are there in 14 languages. `language/make.mjs` makes the tables in `language/tables` from its locale files; a test fails when one of them changed since. Then run `node apps/desktop-viva/language/make.mjs`, which needs no packages, also after a merge that has a conflict in a table.
-- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 332 texts in it are in English in the other languages.
+- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 338 texts in it are in English in the other languages.
 
 `language/mark` finds the texts that are drawn without `tr`, and puts it there:
 

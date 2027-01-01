@@ -49,13 +49,11 @@ fn now() -> String {
 }
 
 /// The chats with text in them, where the web client looks for it: aiConversationSearch.ts.
-/// One that belongs to a plugin needs the plugin and is left out.
 fn matching(chats: Vec<AiConversation>, query: &str) -> Vec<ChatEntry> {
     let query = query.trim().to_lowercase();
     let has = |text: &str| text.to_lowercase().contains(&query);
     chats
         .into_iter()
-        .filter(|chat| chat.plugin_context.is_none())
         .filter(|chat| {
             has(&chat.title)
                 || has(&chat.connection_name)
@@ -147,12 +145,5 @@ mod tests {
         assert_eq!(found("shop"), ["a", "b"]);
         assert_eq!(found(""), ["a", "b"]);
         assert!(found("missing").is_empty());
-    }
-
-    #[test]
-    fn a_chat_of_a_plugin_is_left_out() {
-        let mut plugin = chat("a", "First", "hello");
-        plugin.plugin_context = Some(json!({"pluginId": "x"}));
-        assert!(matching(vec![plugin], "").is_empty());
     }
 }

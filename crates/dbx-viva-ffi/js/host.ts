@@ -59,8 +59,13 @@ export const buildCopyTableDataSql = ask("buildCopyTableDataSql");
 /** Tell which action was found for the question. */
 export const routed = ask("routed");
 
+// The engine has none, and what uses it here wants the length alone.
+class TextEncoder {
+  encode = (text: string) => ({ byteLength: encodeURIComponent(text).replace(/%../g, "%").length });
+}
+
 // Rust ends what takes too long.
-Object.assign(globalThis, { setTimeout: () => 0, clearTimeout: () => undefined });
+Object.assign(globalThis, { setTimeout: () => 0, clearTimeout: () => undefined, TextEncoder });
 
 let locale = "en";
 export const currentLocale = () => locale;

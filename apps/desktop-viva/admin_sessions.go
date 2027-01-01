@@ -22,54 +22,74 @@ type serverSession struct {
 	Database    string `json:"database"`
 	Client      string `json:"client"`
 	Application string `json:"application"`
+	Command     string `json:"command"` // what it does, which only MySQL tells
 	State       string `json:"state"`
 	Wait        string `json:"wait"`
 	Seconds     int64  `json:"seconds"`
 	Query       string `json:"query"`
-	Own         bool   `json:"own"` // the one that lists them, which cannot be ended
+	Own         bool   `json:"own"`    // the one that lists them, which cannot be ended
+	Active      bool   `json:"active"` // it runs a statement now
+	Locked      bool   `json:"locked"` // it waits for a lock
 }
 
 // sessionColumn is a column of the list.
 type sessionColumn struct {
-	name    string
-	numbers bool // which are sorted from the highest at first, and set in a fixed width
-	quiet   bool
-	text    func(s *serverSession) string
+	name  string
+	kind  sessionColumnKind
+	quiet bool
+	text  func(s *serverSession) string
 }
 
-var sessionColumns = []sessionColumn{
-	{"PID", true, false, func(s *serverSession) string { return strconv.FormatInt(s.PID, 10) }},
-	{"User", false, false, func(s *serverSession) string { return s.User }},
-	{"DB", false, true, func(s *serverSession) string { return s.Database }},
-	{"Client", false, false, func(s *serverSession) string { return s.Client }},
-	{"Application", false, false, func(s *serverSession) string { return s.Application }},
-	{"State", false, true, func(s *serverSession) string { return s.State }},
-	{"Wait", false, true, func(s *serverSession) string { return s.Wait }},
-	{"Time", true, false, func(s *serverSession) string { return strconv.FormatInt(s.Seconds, 10) }},
-	{"Query", false, true, func(s *serverSession) string { return s.Query }},
-}
+type sessionColumnKind uint8
 
 const (
-	pidColumn   = 0
-	timeColumn  = 7
-	queryColumn = 8
+	wordColumn  sessionColumnKind = iota
+	pidColumn                     // the number of the session
+	timeColumn                    // seconds
+	queryColumn                   // the statement, which opens in a dialog
 )
+
+// numbers are sorted from the highest at first, and set in a fixed width.
+func (c *sessionColumn) numbers() bool { return c.kind == pidColumn || c.kind == timeColumn }
+
+var postgresSessions = []sessionColumn{
+	{"PID", pidColumn, false, func(s *serverSession) string { return strconv.FormatInt(s.PID, 10) }},
+	{"User", wordColumn, false, func(s *serverSession) string { return s.User }},
+	{"DB", wordColumn, true, func(s *serverSession) string { return s.Database }},
+	{"Client", wordColumn, false, func(s *serverSession) string { return s.Client }},
+	{"Application", wordColumn, false, func(s *serverSession) string { return s.Application }},
+	{"State", wordColumn, true, func(s *serverSession) string { return s.State }},
+	{"Wait", wordColumn, true, func(s *serverSession) string { return s.Wait }},
+	{"Time", timeColumn, false, func(s *serverSession) string { return strconv.FormatInt(s.Seconds, 10) }},
+	{"Query", queryColumn, true, func(s *serverSession) string { return s.Query }},
+}
+
+var mysqlSessions = []sessionColumn{
+	{"Id", pidColumn, false, func(s *serverSession) string { return strconv.FormatInt(s.PID, 10) }},
+	{"User", wordColumn, false, func(s *serverSession) string { return s.User }},
+	{"Host", wordColumn, false, func(s *serverSession) string { return s.Client }},
+	{"DB", wordColumn, true, func(s *serverSession) string { return s.Database }},
+	{"Command", wordColumn, false, func(s *serverSession) string { return s.Command }},
+	{"Time", timeColumn, false, func(s *serverSession) string { return strconv.FormatInt(s.Seconds, 10) }},
+	{"State", wordColumn, true, func(s *serverSession) string { return s.State }},
+	{"Info", queryColumn, true, func(s *serverSession) string { return s.Query }},
+}
 
 // sessionOrder is how the list is sorted. Sessions without a value come last.
 type sessionOrder struct {
-	column     int
+	column     *sessionColumn
 	descending bool
 }
 
 func (o sessionOrder) compare(a, b *serverSession) int {
 	order := 0
-	switch o.column {
+	switch o.column.kind {
 	case pidColumn:
 		order = cmp.Compare(a.PID, b.PID)
 	case timeColumn:
 		order = cmp.Compare(a.Seconds, b.Seconds)
 	default:
-		x, y := sessionColumns[o.column].text(a), sessionColumns[o.column].text(b)
+		x, y := o.column.text(a), o.column.text(b)
 		if x == "" || y == "" {
 			return cmp.Compare(y, x)
 		}
@@ -81,8 +101,8 @@ func (o sessionOrder) compare(a, b *serverSession) int {
 	return order
 }
 
-func (s *serverSession) matches(search string) bool {
-	return slices.ContainsFunc(sessionColumns, func(column sessionColumn) bool {
+func (s *serverSession) matches(columns []sessionColumn, search string) bool {
+	return slices.ContainsFunc(columns, func(column sessionColumn) bool {
 		return strings.Contains(strings.ToLower(column.text(s)), search)
 	})
 }
@@ -99,15 +119,14 @@ func (a activeSessions) shows(s *serverSession) bool {
 		return true
 	}
 	least, _ := strconv.ParseInt(strings.TrimSpace(a.seconds), 10, 64) // nothing is typed at first
-	query := strings.TrimSpace(s.Query)
-	return !s.Own && s.State == "active" && query != "" && query != "<insufficient privilege>" && s.Seconds >= least &&
-		(!a.locks || s.Wait == "Lock" || strings.HasPrefix(s.Wait, "Lock:"))
+	return !s.Own && s.Active && s.Seconds >= least && (!a.locks || s.Locked)
 }
 
 // sessionsPage lists the sessions of a server and ends them. It follows
-// ProcessListPanel.vue for PostgreSQL.
+// ProcessListPanel.vue for PostgreSQL and MySQL.
 type sessionsPage struct {
 	serverPage
+	columns     []sessionColumn
 	rows, shown []serverSession
 	stale       bool
 	loading     bool
@@ -117,6 +136,7 @@ type sessionsPage struct {
 
 	search    ui.Field
 	searching bool
+	narrow    bool   // the controls have no room beside the name
 	query     string // what shown was made for, as with
 	with      activeSessions
 	order     sessionOrder
@@ -136,7 +156,7 @@ type sessionsPage struct {
 // sessionsState is what the user chose, which comes back with the tab.
 type sessionsState struct {
 	Search     string `json:"search"`
-	Column     int    `json:"sortColumn"`
+	Column     int    `json:"sortColumn"` // or less than zero for the time
 	Descending bool   `json:"sortDescending"`
 	Auto       bool   `json:"autoRefresh"`
 	Every      string `json:"intervalSeconds"`
@@ -145,24 +165,35 @@ type sessionsState struct {
 func (w *workspace) openSessions(connectionID string) {
 	at := target{ConnectionID: connectionID}
 	showPage(w, at, func() *sessionsPage {
-		return newSessionsPage(w, at, sessionsState{Column: timeColumn, Descending: true, Every: "5"})
+		return newSessionsPage(w, at, sessionsState{Column: -1, Descending: true, Every: "5"})
 	})
 }
 
 func newSessionsPage(w *workspace, at target, state sessionsState) *sessionsPage {
-	if state.Column < 0 || state.Column >= len(sessionColumns) {
-		state.Column = timeColumn
+	columns := postgresSessions
+	if w.databaseType(at) == "mysql" {
+		columns = mysqlSessions
 	}
-	page := &sessionsPage{serverPage: w.serverPage(at), order: sessionOrder{state.Column, state.Descending}, auto: state.Auto, every: cmp.Or(state.Every, "5"), chosen: map[int64]bool{}}
+	if state.Column < 0 || state.Column >= len(columns) {
+		state.Column = slices.IndexFunc(columns, func(c sessionColumn) bool { return c.kind == timeColumn })
+	}
+	page := &sessionsPage{
+		serverPage: w.serverPage(at), columns: columns, order: sessionOrder{&columns[state.Column], state.Descending},
+		auto: state.Auto, every: cmp.Or(state.Every, "5"), chosen: map[int64]bool{},
+	}
 	page.search.SetText(state.Search)
 	page.list.Label = func(i int) string { return trf("Session %d", page.shown[i].PID) }
 	return page
 }
 
 func (p *sessionsPage) snapshot() savedTab {
-	state, _ := json.Marshal(sessionsState{p.search.Text(), p.order.column, p.order.descending, p.auto, p.every})
+	column := slices.IndexFunc(p.columns, func(c sessionColumn) bool { return c.name == p.order.column.name })
+	state, _ := json.Marshal(sessionsState{p.search.Text(), column, p.order.descending, p.auto, p.every})
 	return savedTab{State: state}
 }
+
+// mysql reports whether the list is that of a MySQL server, which has other columns.
+func (p *sessionsPage) mysql() bool { return &p.columns[0] == &mysqlSessions[0] }
 
 func (p *sessionsPage) icon() (gfx.Icon, gfx.Color) { return lucide.Activity, blue500 }
 
@@ -210,7 +241,7 @@ func (p *sessionsPage) follow() {
 		return
 	}
 	p.stale, p.query, p.with = false, query, p.active
-	p.shown = slices.DeleteFunc(slices.Clone(p.rows), func(s serverSession) bool { return !s.matches(query) || !p.active.shows(&s) })
+	p.shown = slices.DeleteFunc(slices.Clone(p.rows), func(s serverSession) bool { return !s.matches(p.columns, query) || !p.active.shows(&s) })
 	slices.SortStableFunc(p.shown, func(a, b serverSession) int { return p.order.compare(&a, &b) })
 	// Only what is seen can be chosen.
 	seen := map[int64]bool{}
@@ -271,13 +302,19 @@ func (p *sessionsPage) end(sessions []serverSession, terminate bool) {
 			return w.core.call("server.stop", ending{p.at, sessions[i].PID, terminate}, new(any))
 		},
 	}
+	summary := "Termination requests: %d succeeded, %d failed."
 	done, failed := trf("Canceled the running query for session %d", first.PID), "Failed to cancel query: "
 	if terminate {
 		question.title, question.action = "Terminate session", "Terminate session"
 		question.message = trf("Terminate session %d (%s)? The connection is closed immediately and any uncommitted transaction is rolled back.", first.PID, first.User)
 		done, failed = trf("Terminated session %d", first.PID), "Failed to terminate session: "
 	}
-	if len(sessions) > 1 {
+	switch many := len(sessions) > 1; {
+	case many && !terminate:
+		question.title, question.action = "Cancel selected queries", "Cancel selected queries"
+		question.message = trf("Cancel running queries in these %d sessions? The sessions will remain connected.", len(sessions))
+		summary = "Cancellation requests: %d succeeded, %d failed."
+	case many:
 		question.title = "Terminate selected sessions"
 		question.message = trf("Terminate these %d sessions? The connections are closed immediately and any uncommitted transactions are rolled back.", len(sessions))
 	}
@@ -294,11 +331,11 @@ func (p *sessionsPage) end(sessions []serverSession, terminate bool) {
 		case len(sessions) == 1:
 			w.toast(done)
 		default:
-			summary := trf("Termination requests: %d succeeded, %d failed.", len(outcome)-len(failures), len(failures))
+			told := trf(summary, len(outcome)-len(failures), len(failures))
 			if len(failures) > 0 {
-				w.toaster.Show(summary, strings.Join(failures, "\n"), ui.ToastError)
+				w.toaster.Show(told, strings.Join(failures, "\n"), ui.ToastError)
 			} else {
-				w.toast(summary)
+				w.toast(told)
 			}
 			clear(p.chosen)
 		}
@@ -346,7 +383,7 @@ func (p *sessionsPage) declare() {
 }
 
 func (p *sessionsPage) declareBar() {
-	pageBar(func() {
+	name := func() {
 		w := p.workspace
 		ui.Icon(lucide.Activity).Size(16, 16).Color(ink)
 		ui.Text(tr("Process List")).FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
@@ -354,25 +391,60 @@ func (p *sessionsPage) declareBar() {
 		ui.Row().Height(20).PadX(7).Radius(6).Background(muted).Items(ui.Center).Children(func() {
 			ui.Text(trf("%d sessions", len(p.shown))).FontSize(11).Weight(gfx.WeightMedium).Color(ink)
 		})
-		ui.Spacer()
-		terminate := pageButton(trf("Terminate selected sessions (%d)", len(p.chosen)), &lucide.PlugZap, dangerButton)
-		if enabled(terminate, len(p.chosen) > 0).Clicked() {
-			chosen := slices.DeleteFunc(slices.Clone(p.shown), func(s serverSession) bool { return !p.chosen[s.PID] })
-			ui.After(func() { p.end(chosen, true) })
+	}
+	// Where there is no room beside the name the controls are under it, in as many lines as
+	// they take.
+	bar := ui.Row()
+	if p.narrow {
+		bar = ui.Column().PadY(4).Gap(4)
+	}
+	bar.FillWidth().MinHeight(44).Shrink(0).PadX(12).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.2))
+	bar.DrawOver(func(d *ui.DrawContext) {
+		drawLowerEdge(d)
+		room := 970 + wider("Auto-refresh", "Refresh", "Terminate selected sessions (%d)")
+		if p.mysql() {
+			room += 200 + wider("Cancel selected queries (%d)")
 		}
-		search := ui.TextFieldBase(&p.search, tr("Filter sessions"), tr("Filter sessions")).Icon(lucide.Search).Width(198).Height(28).FontSize(12).
-			Radius(6).Border(1, hairline).Background(raised).PlaceholderColor(mutedInk)
-		if p.searching {
-			p.searching = false
-			search.RequestFocus()
-		}
-		ui.Checkbox(&p.auto, tr("Auto-refresh")).FontSize(12).Weight(gfx.WeightRegular).Gap(6)
-		ui.TextField(&p.every, tr("Seconds between refreshes"), "").Width(56).Height(28).FontSize(12)
-		ui.Text(tr("s")).FontSize(11).Color(mutedInk)
-		if enabled(pageButton("Refresh", &lucide.RefreshCw, outlineButton), !p.loading || p.silent).Clicked() {
-			ui.After(p.load)
+		if narrow := d.Rect.Width < room; narrow != p.narrow {
+			p.narrow = narrow
+			d.Canvas.RequestFrame()
 		}
 	})
+	bar.Children(func() {
+		title := ui.Row().Gap(8).Items(ui.Center)
+		controls := ui.Row().Grow(1).Justify(ui.End)
+		if p.narrow {
+			title.FillWidth()
+			controls = ui.Flow().FillWidth().Justify(ui.End)
+		}
+		title.Children(name)
+		controls.Gap(8).Items(ui.Center).Children(p.declareControls)
+	})
+}
+
+func (p *sessionsPage) declareControls() {
+	ending := func(label string, icon *gfx.Icon, terminate bool) {
+		if enabled(foldingButton(trf(label, len(p.chosen)), icon, dangerButton, false), len(p.chosen) > 0).Clicked() {
+			chosen := slices.DeleteFunc(slices.Clone(p.shown), func(s serverSession) bool { return !p.chosen[s.PID] })
+			ui.After(func() { p.end(chosen, terminate) })
+		}
+	}
+	if p.mysql() {
+		ending("Cancel selected queries (%d)", &lucide.Ban, false)
+	}
+	ending("Terminate selected sessions (%d)", &lucide.PlugZap, true)
+	search := ui.TextFieldBase(&p.search, tr("Filter sessions"), tr("Filter sessions")).Icon(lucide.Search).Width(198).Height(28).FontSize(12).
+		Radius(6).Border(1, hairline).Background(raised).PlaceholderColor(mutedInk)
+	if p.searching {
+		p.searching = false
+		search.RequestFocus()
+	}
+	ui.Checkbox(&p.auto, tr("Auto-refresh")).FontSize(12).Weight(gfx.WeightRegular).Gap(6)
+	ui.TextField(&p.every, tr("Seconds between refreshes"), "").Width(56).Height(28).FontSize(12)
+	ui.Text(tr("s")).FontSize(11).Color(mutedInk)
+	if enabled(pageButton("Refresh", &lucide.RefreshCw, outlineButton), !p.loading || p.silent).Clicked() {
+		ui.After(p.load)
+	}
 }
 
 // declareActive has what the list is narrowed to besides the search.
@@ -383,9 +455,13 @@ func (p *sessionsPage) declareActive() {
 		if !a.on {
 			return
 		}
+		label := tr("Query duration")
+		if p.mysql() { // which counts from the last change of the state
+			label = tr("Time in current state")
+		}
 		ui.Row().Gap(6).Items(ui.Center).Children(func() {
-			ui.Text(tr("Query duration") + " ≥").FontSize(12).Color(mutedInk)
-			ui.TextField(&a.seconds, tr("Query duration"), "0").Width(80).Height(24).FontSize(12)
+			ui.Text(label + " ≥").FontSize(12).Color(mutedInk)
+			ui.TextField(&a.seconds, label, "0").Width(80).Height(24).FontSize(12)
 			ui.Text(tr("s")).FontSize(12).Color(mutedInk)
 		})
 		smallCheck(&a.locks, "Lock waits only")
@@ -402,24 +478,25 @@ const (
 // measure makes the columns as wide as what is in them.
 func (p *sessionsPage) measure() {
 	canvas := ui.Canvas()
-	p.widths = make([]float32, len(sessionColumns))
-	for column := range sessionColumns {
-		width := canvas.TextWidthWeight(tr(sessionColumns[column].name), 12, gfx.WeightMedium) + 16
-		for i := range p.shown {
-			text := sessionColumns[column].text(&p.shown[i])
+	p.widths = make([]float32, len(p.columns))
+	for i := range p.columns {
+		column := &p.columns[i]
+		width := canvas.TextWidthWeight(tr(column.name), 12, gfx.WeightMedium) + 16
+		for at := range p.shown {
+			text := column.text(&p.shown[at])
 			size := canvas.TextWidth(text, 12)
-			if sessionColumns[column].numbers || column == queryColumn {
+			if column.kind != wordColumn { // in a fixed width
 				size = float32(textCells(text)) * 7.3
 			}
-			if column == pidColumn && p.shown[i].Own {
+			if column.kind == pidColumn && p.shown[at].Own {
 				size += 36
 			}
 			width = max(width, size)
 		}
-		if column == queryColumn {
+		if column.kind == queryColumn {
 			width = min(width, mostQueryWidth-24)
 		}
-		p.widths[column] = width + 24
+		p.widths[i] = width + 24
 	}
 }
 
@@ -458,12 +535,13 @@ func (p *sessionsPage) declareHeadings() {
 				}
 			}
 		})
-		for i, column := range sessionColumns {
+		for i := range p.columns {
+			column := &p.columns[i]
 			ui.Key(column.name)
 			heading := ui.ButtonBase(tr(column.name)).Width(p.widths[i]).Shrink(0).FillHeight().PadX(12).Gap(4).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(accent))
 			heading.Children(func() {
 				ui.Text(tr(column.name)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
-				if p.order.column == i {
+				if p.order.column == column {
 					icon := lucide.ArrowUp
 					if p.order.descending {
 						icon = lucide.ArrowDown
@@ -472,10 +550,10 @@ func (p *sessionsPage) declareHeadings() {
 				}
 			})
 			if heading.Clicked() {
-				if p.order.column == i {
+				if p.order.column == column {
 					p.order.descending = !p.order.descending
 				} else {
-					p.order = sessionOrder{i, column.numbers}
+					p.order = sessionOrder{column, column.numbers()}
 				}
 				p.stale = true
 				ui.Canvas().RequestFrame()
@@ -500,32 +578,34 @@ func (p *sessionsPage) declareRow(listed ui.ListRow) {
 				p.choose(listed.Index, box.ClickModifiers()&gfx.ModifierShift != 0)
 			}
 		})
-		for i, column := range sessionColumns {
+		for i := range p.columns {
+			column := &p.columns[i]
 			ui.KeyInt(i)
 			value := column.text(&session)
 			var cell ui.Box
-			if i == queryColumn && value != "" {
+			opens := column.kind == queryColumn && value != ""
+			if opens {
 				cell = ui.ButtonBase(tr("Statement")).Justify(ui.Start).Tooltip(tr("Statement"))
 			} else {
 				cell = ui.Row()
 			}
 			cell.Width(p.widths[i]).Shrink(0).FillHeight().PadX(12).Gap(4).Items(ui.Center).Children(func() {
 				shown := strings.Join(strings.Fields(value), " ") // a statement on one line
-				if i != pidColumn && i != timeColumn && i != 1 {
+				if !column.numbers() && column.name != "User" {
 					shown = cmp.Or(shown, "—")
 				}
 				text := ui.Text(shown).FontSize(12).Color(ink).Ellipsis()
 				if column.quiet {
 					text.Color(mutedInk)
 				}
-				if column.numbers || i == queryColumn {
+				if column.kind != wordColumn {
 					text.Mono()
 				}
-				if i == pidColumn && session.Own {
+				if column.kind == pidColumn && session.Own {
 					ui.Row().Height(16).PadX(4).Radius(4).Border(1, hairline).Items(ui.Center).Children(func() { ui.Text(tr("you")).FontSize(10).Color(ink) })
 				}
 			})
-			if i == queryColumn && value != "" && cell.Clicked() {
+			if opens && cell.Clicked() {
 				p.reading = value
 				p.preview.show(dialectFor(p.workspace.databaseType(p.at)), value)
 			}

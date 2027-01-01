@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -31,10 +32,6 @@ const (
 	pluginScheme = "dbx-plugin"
 	pluginFiles  = pluginScheme + "://localhost/"
 )
-
-// mostPageMessage is the longest message of a page: MAX_BRIDGE_PAYLOAD_BYTES, with room for
-// what is around it.
-const mostPageMessage = 2<<20 + 4<<10
 
 // pluginPlace is which page of a plugin a tab is for.
 type pluginPlace struct {
@@ -60,20 +57,23 @@ type pluginView struct {
 	failure  string
 
 	questions []pageQuestion
-	denied    map[string]bool // the connections it may not read, until it is opened again
+	remembers bool // the box of the question is ticked
+	advice    pageAdvice
+	asks      pageAsks
 }
 
 // pageQuestion is what the user has to agree to before a page gets it.
 type pageQuestion struct {
 	title, text, detail, agree string
+	remember                   string // what a tick box offers, if there is one
 	answer                     func(agreed bool)
 }
 
 // openPluginView shows a page of a plugin. It is given context, and there is one tab for each
-// connection.
-func (w *workspace) openPluginView(connectionID string, of pluginPlace) {
+// connection unless another one is wanted.
+func (w *workspace) openPluginView(connectionID string, of pluginPlace, another bool) {
 	for _, tab := range w.tabs {
-		if p, ok := tab.(*pluginView); ok && p.at.ConnectionID == connectionID && p.of.Plugin == of.Plugin && p.of.Contribution == of.Contribution {
+		if p, ok := tab.(*pluginView); ok && !another && p.at.ConnectionID == connectionID && p.of.Plugin == of.Plugin && p.of.Contribution == of.Contribution {
 			w.activate(p)
 			return
 		}
@@ -92,7 +92,7 @@ func (w *workspace) openPluginConnection(connection *connection) {
 			w.openPluginView(connection.ID, pluginPlace{connection.PluginID, provider.Workbench, map[string]any{
 				"connectionId": connection.ID, "providerId": provider.ID, "workbenchId": randomID(),
 				"connection": map[string]any{"id": connection.ID, "name": connection.Name, "host": connection.Host, "port": connection.Port},
-			}})
+			}}, false)
 		}
 	}
 }
@@ -141,20 +141,53 @@ func (p *pluginView) may(permission string) bool {
 	return plugin != nil && slices.Contains(plugin.Manifest.Permissions, permission)
 }
 
-func (p *pluginView) closed() {
+// hangUp ends what the page is on when the window closes.
+func (p *pluginView) hangUp() {
+	p.asks.end()
 	if p.view != nil {
-		p.view.Close()
 		p.stop()
-		p.view = nil
 	}
 }
+
+// closed tells the page, which may have something to let go of, and gives it a moment for it.
+func (p *pluginView) closed() {
+	p.loads++ // what it has asked for is for nobody now
+	p.asks.end()
+	p.asks, p.questions, p.advice = pageAsks{}, nil, pageAdvice{}
+	if p.view == nil {
+		return
+	}
+	view := p.view
+	p.stop()
+	if p.shown {
+		p.tell(map[string]any{"type": "workbench/close"})
+		p.workspace.background.run(func() func() {
+			time.Sleep(pageClosing)
+			return view.Close
+		})
+	} else {
+		view.Close()
+	}
+	p.view = nil
+}
+
+// hearLast takes what a page still keeps or tells its program while it is closed.
+func (p *pluginView) hearLast(text string) {
+	var message pageMessage
+	if json.Unmarshal([]byte(text), &message) == nil && (strings.HasPrefix(message.Method, "backend.") || strings.HasPrefix(message.Method, "host.storage")) {
+		p.pass(message, func(any, error) {})
+	}
+}
+
+// pageClosing is how long a page has to end what it is on.
+const pageClosing = 400 * time.Millisecond
 
 // load reads the page and hands it to the engine.
 func (p *pluginView) load() {
 	p.closed()
-	p.asked, p.shown, p.missing, p.failure, p.denied = true, false, false, "", map[string]bool{}
-	p.loads++
-	load, w := p.loads, p.workspace
+	p.asked, p.shown, p.missing, p.failure = true, false, false, ""
+	p.asks = pageAsks{files: map[string]pageFile{}, downloads: map[string]context.CancelFunc{}, denied: map[string]bool{}}
+	load, w, connection := p.loads, p.workspace, p.at.ConnectionID
 	p.theme = currentPageTheme(w.look.dark)
 	wanted := map[string]any{"plugin": p.of.Plugin, "base": pluginFiles, "address": (&app.WebScheme{Name: pluginScheme}).PageURL(pluginFiles), "theme": p.theme.message()}
 	w.background.run(func() func() {
@@ -162,8 +195,17 @@ func (p *pluginView) load() {
 			Entry string `json:"entry"`
 			HTML  string `json:"html"`
 		}
-		err := w.core.call("plugins.page", wanted, &page)
+		var err error
+		if connection != "" { // after a restart it is not open yet
+			err = w.core.explained(connection, w.core.connect(connection))
+		}
+		if err == nil {
+			err = w.core.call("plugins.page", wanted, &page)
+		}
 		return func() {
+			if connection != "" {
+				w.noteOpenConnections()
+			}
 			if p.loads != load {
 				return
 			}
@@ -193,6 +235,8 @@ func (p *pluginView) open() {
 		OnMessage: func(text string) {
 			if p.loads == own {
 				p.hear(text)
+			} else {
+				p.hearLast(text)
 			}
 		},
 		OnLoad: func(load app.WebLoad) {
@@ -208,14 +252,19 @@ func (p *pluginView) open() {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	p.view, p.stop = view, stop
-	if !p.may("host.events") {
+	hears, binary := p.may("host.events"), p.may("host.binary")
+	if !hears && !binary {
 		return
 	}
 	w.background.run(func() func() {
 		followTask(ctx, w.core.call, "plugins.events", map[string]string{"id": p.of.Plugin}, func(events []pluginEvent) {
 			w.background.post(func() {
 				for _, event := range events {
-					if p.loads == own {
+					switch {
+					case p.loads != own:
+					case event.Channel != "" && binary:
+						p.tell(map[string]any{"type": "binary", "channel": event.Channel, "data": event.Data})
+					case event.Channel == "" && hears:
 						p.tell(map[string]any{"type": "event", "method": event.Method, "params": event.Params})
 					}
 				}
@@ -225,9 +274,12 @@ func (p *pluginView) open() {
 	})
 }
 
+// pluginEvent is something the program of the plugin tells, or bytes on a channel.
 type pluginEvent struct {
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+	Channel string          `json:"channel"`
+	Data    []byte          `json:"data"`
 }
 
 // serve answers the page's requests for files, of its own plugin only.
@@ -265,6 +317,7 @@ type pageMessage struct {
 	Method   string          `json:"method"`
 	Params   json.RawMessage `json:"params"`
 	Shortcut string          `json:"shortcut"`
+	Data     []byte          `json:"data"` // bytes that came along
 }
 
 func (p *pluginView) tell(message map[string]any) {
@@ -280,129 +333,17 @@ func (p *pluginView) tell(message map[string]any) {
 
 func (p *pluginView) hear(text string) {
 	var message pageMessage
-	if len(text) > mostPageMessage || json.Unmarshal([]byte(text), &message) != nil || message.Source != "dbx-plugin" || message.Version != 1 {
+	if json.Unmarshal([]byte(text), &message) != nil || message.Source != "dbx-plugin" || message.Version != 1 {
 		return
 	}
 	switch {
 	case message.Type == "ready" && p.plugin() != nil:
-		p.shown = true
-		p.tell(map[string]any{
-			"type": "init", "pluginId": p.of.Plugin, "contributionId": p.of.Contribution, "locale": language.Code(), "theme": p.theme.message(),
-			"permissions": p.plugin().Manifest.Permissions, "context": p.of.Context,
-			"capabilities": map[string]any{"openUrl": true, "clipboardWrite": true, "workbenchTitle": true, "dataApi": true},
-		})
+		p.introduce()
 	case message.Type == "shortcut" && message.Shortcut == "closeTab":
 		p.workspace.closeTabs([]tabPage{p})
 	case message.Type == "request" && message.ID != "":
 		p.request(message)
 	}
-}
-
-// request does what the page asks for, or has the core do it.
-func (p *pluginView) request(message pageMessage) {
-	load := p.loads
-	answer := func(result any, err error) {
-		if p.loads != load {
-			return
-		}
-		reply := map[string]any{"type": "response", "id": message.ID}
-		if err != nil {
-			reply["error"] = err.Error()
-		} else {
-			reply["result"] = result
-		}
-		p.tell(reply)
-	}
-	var params struct {
-		Text         string `json:"text"`
-		Title        string `json:"title"`
-		URL          string `json:"url"`
-		ConnectionID string `json:"connectionId"`
-	}
-	_ = json.Unmarshal(message.Params, &params) // the core reads what is not here
-	forbidden := func(permission string) bool {
-		if p.may(permission) {
-			return false
-		}
-		answer(nil, fmt.Errorf("Plugin has not declared permission '%s'", permission))
-		return true
-	}
-	switch message.Method {
-	case "host.getContext":
-		answer(p.of.Context, nil)
-	case "host.getTitle":
-		if !forbidden("host.workbench") {
-			answer(fullTitle(p), nil)
-		}
-	case "host.setTitle":
-		if !forbidden("host.workbench") {
-			title := []rune(strings.TrimSpace(params.Title))
-			p.name = string(title[:min(len(title), 256)])
-			answer(nil, nil)
-		}
-	case "host.copy":
-		if params.Text == "" {
-			answer(nil, errors.New("host.copy requires text"))
-			return
-		}
-		answer(map[string]bool{"success": true}, app.SetClipboardText(params.Text))
-	case "host.openUrl":
-		p.askURL(params.URL, answer)
-	case "host.queryData":
-		if !forbidden(readsData) {
-			p.askData(params.ConnectionID, func(err error) {
-				if err != nil {
-					answer(nil, err)
-				} else {
-					p.pass(message, answer)
-				}
-			})
-		}
-	default:
-		p.pass(message, answer)
-	}
-}
-
-// pass has the core answer.
-func (p *pluginView) pass(message pageMessage, answer func(any, error)) {
-	w, params := p.workspace, message.Params
-	if len(params) == 0 {
-		params = json.RawMessage("null")
-	}
-	asked := map[string]any{"plugin": p.of.Plugin, "method": message.Method, "params": params}
-	w.background.run(func() func() {
-		var result json.RawMessage
-		err := w.core.call("plugins.request", asked, &result)
-		return func() { answer(result, err) }
-	})
-}
-
-// askURL opens an address in the browser, if the plugin has declared its site and the user
-// agrees: permittedPluginUrl.
-func (p *pluginView) askURL(address string, answer func(any, error)) {
-	parsed, err := url.Parse(address)
-	if err != nil || len(address) > 4096 || parsed.Scheme != "https" && parsed.Scheme != "http" || parsed.Host == "" || parsed.User != nil ||
-		strings.ContainsFunc(address, func(r rune) bool { return r <= ' ' || r == 0x7f || r == '\\' }) {
-		answer(nil, errors.New("Invalid plugin URL"))
-		return
-	}
-	if !p.may("host.openUrl:" + parsed.Scheme + "://" + strings.ToLower(parsed.Host)) {
-		answer(nil, errors.New("Plugin URL origin is not declared in host.openUrl permissions"))
-		return
-	}
-	if len(p.questions) > 0 {
-		answer(nil, errors.New("A plugin request is already awaiting consent"))
-		return
-	}
-	p.questions = append(p.questions, pageQuestion{
-		title: tr("Open external URL"), text: trf("Plugin %s wants to open this URL in your browser.", p.plugin().Manifest.Name), detail: parsed.String(), agree: tr("Open URL in browser"),
-		answer: func(agreed bool) {
-			if agreed {
-				p.workspace.openURL(parsed.String())
-			}
-			answer(map[string]bool{"opened": agreed}, nil)
-		},
-	})
 }
 
 var errNotGranted = errors.New("PLUGIN_DATA_ACCESS_NOT_GRANTED: the user has not granted this plugin access to the connection")
@@ -412,7 +353,7 @@ var errNotGranted = errors.New("PLUGIN_DATA_ACCESS_NOT_GRANTED: the user has not
 func (p *pluginView) askData(connectionID string, then func(error)) {
 	w, plugin := p.workspace, p.of.Plugin
 	connection := w.connection(connectionID)
-	if connection == nil || p.denied[connectionID] {
+	if connection == nil || p.asks.denied[connectionID] {
 		then(errNotGranted) // for one that is not there too, as that is not for the page to know
 		return
 	}
@@ -424,7 +365,7 @@ func (p *pluginView) askData(connectionID string, then func(error)) {
 			switch {
 			case p.loads != load || p.plugin() == nil:
 				return
-			case err != nil || p.denied[connectionID]:
+			case err != nil || p.asks.denied[connectionID]:
 				then(cmp.Or(err, errNotGranted))
 				return
 			case slices.ContainsFunc(grants, func(grant pluginGrant) bool { return grant.ID == connectionID }):
@@ -436,7 +377,7 @@ func (p *pluginView) askData(connectionID string, then func(error)) {
 				text: trf("\"%s\" wants to read data from the connection \"%s\". While that connection is open, the plugin can run read-only queries on it until you revoke access in the Plugin Center. Allow?", p.plugin().Manifest.Name, name),
 				answer: func(agreed bool) {
 					if !agreed {
-						p.denied[connectionID] = true
+						p.asks.denied[connectionID] = true
 						then(errNotGranted)
 						return
 					}
@@ -454,7 +395,7 @@ func (p *pluginView) askData(connectionID string, then func(error)) {
 }
 
 func (p *pluginView) declare() {
-	if !p.asked && p.workspace.plugins.loaded {
+	if !p.asked && p.workspace.plugins.loaded && p.workspace.webReady {
 		p.load()
 	}
 	if theme := currentPageTheme(p.workspace.look.dark); p.shown && theme != p.theme {
@@ -521,6 +462,9 @@ func (p *pluginView) declareQuestion() {
 			if question.detail != "" {
 				codeBox(question.detail)
 			}
+			if question.remember != "" {
+				tickLine(question.remember, &p.remembers, true)
+			}
 		})
 	}, func() {
 		ui.Spacer()
@@ -529,7 +473,10 @@ func (p *pluginView) declareQuestion() {
 	})
 	if refused || agreed || dismissed || closed {
 		p.questions = p.questions[1:]
-		ui.After(func() { question.answer(agreed) })
+		ui.After(func() {
+			question.answer(agreed)
+			p.remembers = false
+		})
 	}
 }
 

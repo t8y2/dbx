@@ -1518,9 +1518,10 @@ async fn get_table_comment_core_with_pool_key(
             }
         }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
-            if db_config.as_ref().is_some_and(|config| {
-                matches!(config.db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng)
-            }) {
+            if db_config
+                .as_ref()
+                .is_some_and(|config| matches!(config.db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle))
+            {
                 let sql = oracle_table_comment_sql(schema, table);
                 let timeout = agent_metadata_timeout(db_config.as_ref());
                 let mut client = client.lock().await;
@@ -1556,10 +1557,9 @@ async fn get_table_comment_core_with_pool_key(
                     .await?;
                 return single_table_comment_from_query_result(result);
             }
-            if db_config
-                .as_ref()
-                .is_some_and(|config| matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Sundb))
-            {
+            if db_config.as_ref().is_some_and(|config| {
+                matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Sundb | DatabaseType::Dameng)
+            }) {
                 let timeout = agent_metadata_timeout(db_config.as_ref());
                 let mut client = client.lock().await;
                 return client.get_table_comment::<Option<String>>(database, schema, table, timeout).await;
@@ -3978,6 +3978,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let mut filtered = index("uq_active_code", &["active_code"], true, false);
         filtered.filter = Some("active = true".to_string());
@@ -5219,7 +5220,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `users` (`id` bigint);"
         );
     }
@@ -5250,8 +5251,10 @@ done
             messages: Vec::new(),
         };
 
+        let exact = format!("{};", result.rows[0][1].as_str().unwrap());
+        assert_eq!(mysql_external_driver_ddl_from_query_result(result.clone(), "Create Table", false).unwrap(), exact);
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `orders` (`id` bigint COMMENT '订单ID');"
         );
     }
@@ -5280,7 +5283,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `users` (`id` bigint);\n"
         );
     }
@@ -5313,7 +5316,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create View").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create View", true).unwrap(),
             "CREATE VIEW `active_users` AS SELECT 1;"
         );
     }
@@ -5345,7 +5348,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create View").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create View", true).unwrap(),
             "CREATE VIEW `active_users` AS SELECT 1;\n"
         );
     }
@@ -13302,7 +13305,6 @@ async fn get_table_ddl_core_with_options(
         // Oracle-family comments live in dictionary tables, not inside CREATE VIEW.
         // Append COMMENT ON so table-properties DDL / hover match the structure editor.
         if append_oracle_comments {
-            let comment_target = if database_type == Some(DatabaseType::Dameng) { "VIEW" } else { "TABLE" };
             let pool_key = state
                 .get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id)
                 .await
@@ -13315,7 +13317,7 @@ async fn get_table_ddl_core_with_options(
                     schema,
                     table,
                     &ddl,
-                    comment_target,
+                    database_type,
                     client_session_id,
                     pool_key.as_deref(),
                 )
@@ -13459,7 +13461,7 @@ async fn get_table_ddl_core_with_options(
                 schema,
                 table,
                 &ddl,
-                "TABLE",
+                db_config.as_ref().map(|config| config.db_type),
                 client_session_id,
                 pool_key.as_deref(),
             )
@@ -13616,7 +13618,15 @@ async fn get_table_ddl_once(
             {
                 let config = config.clone();
                 let session = session.clone();
-                let result = external_driver_mysql_ddl(session.clone(), config.as_ref(), database, schema, table).await;
+                let result = external_driver_mysql_ddl(
+                    session.clone(),
+                    config.as_ref(),
+                    database,
+                    schema,
+                    table,
+                    options.repair_comments,
+                )
+                .await;
                 if result.is_err() && config.db_type == DatabaseType::Jdbc {
                     return external_driver_jdbc_ddl(session, config.as_ref(), database, schema, table).await;
                 }
@@ -14342,6 +14352,7 @@ async fn external_driver_gaussdb_m_indexes(
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 });
             }
             // Start new index
@@ -14418,6 +14429,7 @@ async fn external_driver_gaussdb_m_indexes(
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
     }
 
@@ -14472,6 +14484,7 @@ fn mysql_external_driver_ddl_sql(database: &str, schema: &str, table: &str) -> S
 fn mysql_external_driver_ddl_from_query_result(
     result: db::QueryResult,
     named_ddl_column: &str,
+    repair_comments: bool,
 ) -> Result<String, String> {
     let row = result.rows.first().ok_or_else(|| "DDL not found".to_string())?;
     let named_index = result.columns.iter().position(|column| column.trim().eq_ignore_ascii_case(named_ddl_column));
@@ -14481,7 +14494,7 @@ fn mysql_external_driver_ddl_from_query_result(
         .filter_map(|index| query_result_cell_string(row, index))
         .find(|value| !value.trim().is_empty())
         .ok_or_else(|| "Failed to read DDL".to_string())?;
-    if named_ddl_column.eq_ignore_ascii_case("Create Table") {
+    if repair_comments && named_ddl_column.eq_ignore_ascii_case("Create Table") {
         Ok(normalize_mysql_display_ddl(ddl))
     } else {
         Ok(ensure_display_ddl_terminated(ddl))
@@ -16003,7 +16016,7 @@ async fn get_object_source_once(
                         agent_metadata_timeout(Some(config.as_ref())),
                     )
                     .await?;
-                let source = mysql_external_driver_ddl_from_query_result(result, "Create View")?;
+                let source = mysql_external_driver_ddl_from_query_result(result, "Create View", true)?;
                 return Ok(db::ObjectSource {
                     name: name.to_string(),
                     object_type,
@@ -16591,6 +16604,14 @@ fn should_append_oracle_style_comment_ddl(config: Option<&ConnectionConfig>) -> 
     })
 }
 
+fn oracle_style_comment_target(database_type: Option<DatabaseType>, ddl: &str) -> &'static str {
+    if database_type == Some(DatabaseType::Dameng) && crate::object_source_sql::oracle_style_ddl_creates_view(ddl) {
+        "VIEW"
+    } else {
+        "TABLE"
+    }
+}
+
 /// Enrich display DDL with dictionary comments for Oracle-family engines.
 /// Failures are logged and the original DDL is returned unchanged.
 async fn enrich_ddl_with_oracle_style_comments(
@@ -16600,13 +16621,14 @@ async fn enrich_ddl_with_oracle_style_comments(
     schema: &str,
     table: &str,
     ddl: &str,
-    comment_target: &str,
+    database_type: Option<DatabaseType>,
     client_session_id: Option<&str>,
     existing_pool_key: Option<&str>,
 ) -> String {
     if ddl.trim().is_empty() {
         return String::new();
     }
+    let comment_target = oracle_style_comment_target(database_type, ddl);
     let existing_ddl_upper = ddl.to_ascii_uppercase();
     let needs_column_comments = !existing_ddl_upper.contains("COMMENT ON COLUMN");
     let needs_table_comment = !existing_ddl_upper.contains(&format!("COMMENT ON {comment_target}"));
@@ -18027,11 +18049,22 @@ mod object_source_tests {
                     assert_eq!(ddl, expected_base, "{database_type:?}: {source}");
                     for table_comment in [None, Some("View's comment")] {
                         for columns in [&[][..], std::slice::from_ref(&column)] {
-                            let enriched =
-                                append_oracle_comments_to_ddl(&ddl, "HR", "ACTIVE_ORDERS", table_comment, columns);
+                            let comment_target = oracle_style_comment_target(Some(database_type), &ddl);
+                            let enriched = append_oracle_style_comments_to_ddl(
+                                &ddl,
+                                comment_target,
+                                "HR",
+                                "ACTIVE_ORDERS",
+                                table_comment,
+                                columns,
+                            );
                             let mut expected = expected_base.clone();
                             if table_comment.is_some() {
-                                expected.push_str("\nCOMMENT ON TABLE \"HR\".\"ACTIVE_ORDERS\" IS 'View''s comment';");
+                                let expected_target =
+                                    if database_type == DatabaseType::Dameng { "VIEW" } else { "TABLE" };
+                                expected.push_str(&format!(
+                                    "\nCOMMENT ON {expected_target} \"HR\".\"ACTIVE_ORDERS\" IS 'View''s comment';"
+                                ));
                             }
                             if !columns.is_empty() {
                                 expected.push_str(
@@ -18351,6 +18384,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: true,
+                primary_key_constraint_name: None,
             },
             db::IndexInfo {
                 owner: None,
@@ -18369,6 +18403,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: true,
+                primary_key_constraint_name: None,
             },
             db::IndexInfo {
                 owner: None,
@@ -18387,6 +18422,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
         ];
         let constraints = vec![
@@ -18615,6 +18651,7 @@ mod ddl_tests {
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let ddl = render_postgres_table_ddl("public", "users", &[id], &indexes, &[], None);
@@ -18645,6 +18682,7 @@ mod ddl_tests {
             column_opclasses: vec![None, None],
             key_options: vec![0, 3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let ddl = render_postgres_table_ddl("public", "users", &[id], &indexes, &[], None);
@@ -18673,6 +18711,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: true,
+            primary_key_constraint_name: None,
         }
     }
 
@@ -18937,6 +18976,7 @@ mod ddl_tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let partition_info = db::postgres::PostgresTablePartitionInfo {
             is_partition: true,
@@ -18992,6 +19032,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: true,
+            primary_key_constraint_name: None,
         }];
         let constraints = vec![db::ConstraintInfo {
             name: "events_2026_code_key".to_string(),
@@ -19061,6 +19102,7 @@ mod ddl_tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let partition_info = db::postgres::PostgresTablePartitionInfo {
             is_partition: true,
@@ -19667,6 +19709,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
@@ -19697,6 +19740,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
@@ -19729,6 +19773,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "orders", &columns, &[primary], &[], None);
@@ -20513,6 +20558,7 @@ async fn external_driver_mysql_ddl(
     database: &str,
     schema: &str,
     table: &str,
+    repair_comments: bool,
 ) -> Result<String, String> {
     let result: db::QueryResult = session
         .invoke_with_timeout(
@@ -20527,7 +20573,7 @@ async fn external_driver_mysql_ddl(
             agent_metadata_timeout(Some(config)),
         )
         .await?;
-    mysql_external_driver_ddl_from_query_result(result, "Create Table")
+    mysql_external_driver_ddl_from_query_result(result, "Create Table", repair_comments)
 }
 
 async fn external_driver_oracle_ddl(

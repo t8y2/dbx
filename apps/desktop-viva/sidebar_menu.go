@@ -77,7 +77,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		switch {
 		case n.kind == connectionNode && s.connected(n):
 			open := slices.DeleteFunc(s.actsOn(n.at.ConnectionID), func(id string) bool { return !s.connected(s.connectionRoot(id)) })
-			if menu.Item(tr(ofSeveral("Close Connection", "Close Selected %d Connections", len(open)))).Icon(lucide.Unplug).Keys(ui.Primary|gfx.ModifierShift, "e").Clicked() {
+			if showKeys(menu.Item(tr(ofSeveral("Close Connection", "Close Selected %d Connections", len(open)))).Icon(lucide.Unplug), "disconnectSidebarConnection").Clicked() {
 				ui.After(func() {
 					for _, id := range open {
 						s.contents.disconnect(s.connectionRoot(id))
@@ -104,7 +104,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			item("Create Table", lucide.Plus, func() { s.workspace.createTable(n.at) })
 		}
 		if n.kind == connectionNode {
-			if menu.Item(tr("Edit Connection")).Icon(lucide.Pencil).Keys(ui.Primary, "e").Clicked() {
+			if showKeys(menu.Item(tr("Edit Connection")).Icon(lucide.Pencil), "editSidebarConnection").Clicked() {
 				ui.After(func() { s.workspace.editConnection(n.at.ConnectionID) })
 			}
 		}
@@ -112,7 +112,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			item(trf("Test connections (%d)", len(ids)), lucide.Activity, func() { s.workspace.testConnections(ids) })
 		}
 		if n.kind != connectionNode || n.loaded {
-			if menu.Item(tr("Refresh")).Icon(lucide.RefreshCw).Keys(0, "f5").Clicked() {
+			if showKeys(menu.Item(tr("Refresh")).Icon(lucide.RefreshCw), "refreshData").Clicked() {
 				ui.After(func() { s.refresh(n) })
 			}
 		}
@@ -142,6 +142,8 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 					s.structureItems(tools, n)
 				}
 				if defines && tools.Item(tr("View DDL")).Icon(lucide.FileCode).Keys(ui.Primary|gfx.ModifierShift, "d").Clicked() {
+				}
+				if data && showKeys(tools.Item(tr("View DDL")).Icon(lucide.FileCode), "viewTableDdl").Clicked() {
 					ui.After(func() { s.openSource(n) })
 				}
 			}).Icon(lucide.ListTree)
@@ -149,7 +151,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		menu.Sub(tr("Copy"), func(copies *ui.MenuItems) {
 			copies.RowHeight(24)
 			copies.FontSize(13)
-			if copies.Item(tr("Copy Name · Name")).Icon(lucide.Copy).Keys(ui.Primary, "c").Clicked() {
+			if showKeys(copies.Item(tr("Copy Name · Name")).Icon(lucide.Copy), "copySidebarSelection").Clicked() {
 				_ = app.SetClipboardText(n.copyName())
 			}
 			if n.kind == connectionNode {

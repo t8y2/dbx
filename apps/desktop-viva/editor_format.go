@@ -144,6 +144,7 @@ func (e *sqlEditor) format() {
 				if reply.Fallback {
 					w.toaster.Show(tr(rulesNotApplied), "", ui.ToastDefault)
 				}
+				e.closeCompletion() // its word moves
 				e.replace(span, reply.Text)
 				at := func(units int) int {
 					return span.Start + textedit.ByteOffsetOf(reply.Text, textedit.RuneIndexAtUTF16(reply.Text, units))

@@ -265,9 +265,25 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 			ui.After(act)
 		}
 	}
+	server := func() {
+		item(menu, "Server Dashboard", lucide.Gauge, func() { w.openDashboard(at.ConnectionID) })
+		item(menu, "Process List", lucide.Activity, func() { w.openSessions(at.ConnectionID) })
+		menu.Sub(tr("Database tools"), func(menu *ui.MenuItems) {
+			menu.RowHeight(24)
+			menu.FontSize(13)
+			item(menu, "Users & Privileges", lucide.Users, func() { w.openUsers(at.ConnectionID) })
+		}).Icon(lucide.Wrench)
+	}
+	if n.kind == usersNode {
+		item(menu, "Open Users & Privileges", lucide.Users, func() { w.openUsers(at.ConnectionID) })
+		return
+	}
 	if w.databaseType(at) == "mysql" {
 		switch {
-		case n.kind == connectionNode && s.connected(n), n.kind == databaseNode:
+		case n.kind == connectionNode && s.connected(n):
+			item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
+			server()
+		case n.kind == databaseNode:
 			item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
 		case n.kind == groupNode && n.of == viewKind:
 			item(menu, "Create View", lucide.Plus, func() { w.openTemplate(at, "Create View", newView) })
@@ -286,15 +302,7 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 	switch {
 	case n.kind == connectionNode && s.connected(n):
 		item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
-		item(menu, "Server Dashboard", lucide.Gauge, func() { w.openDashboard(at.ConnectionID) })
-		item(menu, "Process List", lucide.Activity, func() { w.openSessions(at.ConnectionID) })
-		menu.Sub(tr("Database tools"), func(menu *ui.MenuItems) {
-			menu.RowHeight(24)
-			menu.FontSize(13)
-			item(menu, "Users & Privileges", lucide.Users, func() { w.openUsers(at.ConnectionID) })
-		}).Icon(lucide.Wrench)
-	case n.kind == usersNode:
-		item(menu, "Open Users & Privileges", lucide.Users, func() { w.openUsers(at.ConnectionID) })
+		server()
 	case n.kind == databaseNode:
 		item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
 		settings("Database settings", func(menu *ui.MenuItems) {

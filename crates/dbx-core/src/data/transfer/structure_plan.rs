@@ -496,7 +496,10 @@ async fn plan_table_structure(
     let columns = source_transfer_columns(state, request, table, source_pool_key).await?;
     let table_comment = match cached_comment {
         Some(comment) => comment.clone(),
-        None => source_table_comment(state, request, table, source_db_type).await,
+        None => {
+            let comment = source_table_comment(state, request, table, source_db_type).await;
+            exact_table_comment(state, request, table, source_pool_key, comment).await
+        }
     };
 
     // Planned here, created by the execution pass.
@@ -862,6 +865,7 @@ mod tests {
             column_opclasses: vec![Some("text_pattern_ops".into())],
             key_options: vec![1],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let index_sql = generate_postgres_index_ddl(std::slice::from_ref(&index), "orders", "public", true);
         let index_operations = postgres_index_operations(std::slice::from_ref(&index), "orders", "orders");

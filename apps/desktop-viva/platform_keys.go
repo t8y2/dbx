@@ -6,28 +6,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-
-	"github.com/vivaui/viva/gfx"
 )
 
 // onMac says that the keys are those of a Mac. Tests change it.
 var onMac = runtime.GOOS == "darwin"
-
-// The shortcuts of shortcutRegistry.ts that are others on a Mac, not only with Command in
-// place of Control.
-func closeOthersKeys() gfx.Modifiers {
-	if onMac {
-		return alt | gfx.ModifierMeta
-	}
-	return shift | alt
-}
-
-func goToLineKeys() gfx.Modifiers {
-	if onMac {
-		return alt | gfx.ModifierMeta
-	}
-	return control
-}
 
 // quickKeys are the keys that choose a category of the quick open (GlobalSearchCategoryBar.vue).
 func quickKeys() string {
@@ -48,8 +30,8 @@ func keyParts(chord string) []string {
 	return parts
 }
 
-var macKeys = map[string]string{"Mod": "⌘", "Alt": "⌥", "Shift": "⇧", "Ctrl": "⌃", "Delete": "⌦", "Enter": "↵"}
-var otherKeys = map[string]string{"Mod": "Ctrl", "Delete": "Del", "Enter": "↵"}
+var macKeys = map[string]string{"Mod": "⌘", "Alt": "⌥", "Shift": "⇧", "Ctrl": "⌃", "Delete": "⌦", "Enter": "↵", "Backspace": "⌫", "Escape": "Esc", "ArrowUp": "↑", "ArrowDown": "↓", "ArrowLeft": "←", "ArrowRight": "→", "Plus": "+"}
+var otherKeys = map[string]string{"Mod": "Ctrl", "Delete": "Del", "Enter": "↵", "Backspace": "⌫", "Escape": "Esc", "ArrowUp": "↑", "ArrowDown": "↓", "ArrowLeft": "←", "ArrowRight": "→", "Plus": "+"}
 
 // keyCaps are the names of the keys of a chord (shortcutKeyLabel).
 func keyCaps(chord string) []string {

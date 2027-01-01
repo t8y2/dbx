@@ -16,13 +16,13 @@ func TestSessionsAreSortedWithoutAValueLast(t *testing.T) {
 		}
 		return pids
 	}
-	if got := pids(sessionOrder{1, false}); !slices.Equal(got, []int64{3, 2, 1}) {
+	if got := pids(sessionOrder{&postgresSessions[1], false}); !slices.Equal(got, []int64{3, 2, 1}) {
 		t.Errorf("by user %v", got)
 	}
-	if got := pids(sessionOrder{1, true}); !slices.Equal(got, []int64{2, 3, 1}) {
+	if got := pids(sessionOrder{&postgresSessions[1], true}); !slices.Equal(got, []int64{2, 3, 1}) {
 		t.Errorf("by user from the last %v", got)
 	}
-	if got := pids(sessionOrder{pidColumn, true}); !slices.Equal(got, []int64{3, 2, 1}) {
+	if got := pids(sessionOrder{&postgresSessions[0], true}); !slices.Equal(got, []int64{3, 2, 1}) {
 		t.Errorf("by PID from the highest %v", got)
 	}
 }
@@ -42,8 +42,8 @@ func TestARangeOfSessionsLeavesOutTheOwn(t *testing.T) {
 }
 
 func TestRatesOfCounters(t *testing.T) {
-	before := serverSample{time.Unix(100, 0), map[string]float64{"a": 10, "b": 9}}
-	now := serverSample{time.Unix(104, 0), map[string]float64{"a": 12, "b": 3}}
+	before := serverSample{at: time.Unix(100, 0), status: map[string]float64{"a": 10, "b": 9}}
+	now := serverSample{at: time.Unix(104, 0), status: map[string]float64{"a": 12, "b": 3}}
 	if now.rate(before, "a") != 0.5 || now.rate(before, "b") != 0 || now.rate(now, "a") != 0 {
 		t.Errorf("rates %v %v %v", now.rate(before, "a"), now.rate(before, "b"), now.rate(now, "a"))
 	}

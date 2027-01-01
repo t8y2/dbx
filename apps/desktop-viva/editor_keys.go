@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -9,12 +10,13 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	textedit "github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/window"
 )
 
-// shortcut is a chord of the web client's default key map. Letters are in lower case.
+// shortcut is a chord as the editor looks it up. Letters are in lower case.
 type shortcut struct {
 	modifiers gfx.Modifiers
 	key       gfx.Key
@@ -31,60 +33,87 @@ const (
 // has Ctrl there is control on every system.
 var primary = ui.Primary
 
-var editorShortcuts = map[shortcut]func(*sqlEditor){
-	{alt, 0, "x"}:                      (*sqlEditor).runAll,
-	{primary, 0, "/"}:                  (*sqlEditor).toggleComment,
-	{shift | alt, 0, "a"}:              (*sqlEditor).toggleBlockComment,
-	{0, gfx.KeyTab, ""}:                (*sqlEditor).tabKey,
-	{shift, gfx.KeyTab, ""}:            command(components.CodeEditorOutdent),
-	{primary, 0, "]"}:                  command(components.CodeEditorIndent),
-	{primary, 0, "["}:                  command(components.CodeEditorOutdent),
-	{shift, gfx.KeyEnter, ""}:          (*sqlEditor).insertLineBelow,
-	{primary, 0, "j"}:                  (*sqlEditor).joinLines,
-	{primary, 0, "d"}:                  command(components.CodeEditorDuplicateLinesDown),
-	{primary | shift, 0, "k"}:          (*sqlEditor).deleteLines,
-	{alt, gfx.KeyUp, ""}:               command(components.CodeEditorMoveLinesUp),
-	{alt, gfx.KeyDown, ""}:             command(components.CodeEditorMoveLinesDown),
-	{shift | alt, gfx.KeyUp, ""}:       command(components.CodeEditorDuplicateLinesUp),
-	{shift | alt, gfx.KeyDown, ""}:     command(components.CodeEditorDuplicateLinesDown),
-	{primary | shift, 0, "e"}:          (*sqlEditor).selectStatement,
-	{alt, gfx.KeyHome, ""}:             (*sqlEditor).statementStart,
-	{control | shift, gfx.KeyUp, ""}:   func(e *sqlEditor) { e.moveStatement(false) },
-	{control | shift, gfx.KeyDown, ""}: func(e *sqlEditor) { e.moveStatement(true) },
-	{shift | alt, 0, "u"}:              func(e *sqlEditor) { e.changeCase(strings.ToUpper) },
-	{shift | alt, 0, "l"}:              func(e *sqlEditor) { e.changeCase(strings.ToLower) },
-	{primary | shift, 0, "u"}:          (*sqlEditor).toggleCase,
-	{control, gfx.KeyUp, ""}:           func(e *sqlEditor) { e.view.Code.ScrollBy(0, -codeStyle.LineHeight) },
-	{control, gfx.KeyDown, ""}:         func(e *sqlEditor) { e.view.Code.ScrollBy(0, codeStyle.LineHeight) },
-	{primary, 0, "e"}:                  (*sqlEditor).explain,
-	{primary | shift, 0, "f"}:          (*sqlEditor).format,
-	{primary | shift, 0, "a"}:          (*sqlEditor).sendToChat,
-	{primary, 0, "s"}:                  (*sqlEditor).save,
-	{primary, 0, "f"}:                  (*sqlEditor).openFind,
-	{goToLineKeys(), 0, "g"}:           (*sqlEditor).openGoToLine,
-	{primary, 0, "r"}:                  func(e *sqlEditor) { e.find.replacing = true; e.openFind() },
-	{0, gfx.KeyF3, ""}:                 func(e *sqlEditor) { e.lookFor(true) },
-	{shift, gfx.KeyF3, ""}:             func(e *sqlEditor) { e.lookFor(false) },
-	{0, gfx.KeyF5, ""}:                 func(e *sqlEditor) { e.tab.refreshResults() },
-	{alt, 0, "/"}:                      (*sqlEditor).startCompletion,
-	{control, gfx.KeySpace, ""}:        (*sqlEditor).startCompletion,
-	{0, gfx.KeyEscape, ""}:             (*sqlEditor).escape,
+// editorActions are the actions of the editor that the user can choose the keys of.
+var editorActions = map[shortcutID]func(*sqlEditor){
+	"executeAllSql":          (*sqlEditor).runAll,
+	"toggleLineComment":      (*sqlEditor).toggleComment,
+	"toggleBlockComment":     (*sqlEditor).toggleBlockComment,
+	"indentMore":             command(components.CodeEditorIndent),
+	"indentLess":             command(components.CodeEditorOutdent),
+	"insertLineBelow":        (*sqlEditor).insertLineBelow,
+	"joinLines":              (*sqlEditor).joinLines,
+	"duplicateLine":          command(components.CodeEditorDuplicateLinesDown),
+	"deleteLine":             (*sqlEditor).deleteLines,
+	"moveLineUp":             command(components.CodeEditorMoveLinesUp),
+	"moveLineDown":           command(components.CodeEditorMoveLinesDown),
+	"copyLineUp":             command(components.CodeEditorDuplicateLinesUp),
+	"copyLineDown":           command(components.CodeEditorDuplicateLinesDown),
+	"selectCurrentStatement": (*sqlEditor).selectStatement,
+	"statementStart":         (*sqlEditor).statementStart,
+	"previousStatement":      func(e *sqlEditor) { e.moveStatement(false) },
+	"nextStatement":          func(e *sqlEditor) { e.moveStatement(true) },
+	"uppercaseSelection":     func(e *sqlEditor) { e.changeCase(strings.ToUpper) },
+	"lowercaseSelection":     func(e *sqlEditor) { e.changeCase(strings.ToLower) },
+	"toggleCaseSelection":    (*sqlEditor).toggleCase,
+	"scrollLineUp":           func(e *sqlEditor) { e.view.Code.ScrollBy(0, -codeStyle.LineHeight) },
+	"scrollLineDown":         func(e *sqlEditor) { e.view.Code.ScrollBy(0, codeStyle.LineHeight) },
+	"explainSql":             (*sqlEditor).explain,
+	"formatSql":              (*sqlEditor).format,
+	"sendSelectionToAi":      (*sqlEditor).sendToChat,
+	"saveSql":                (*sqlEditor).save,
+	"find":                   (*sqlEditor).openFind,
+	"gotoLine":               (*sqlEditor).openGoToLine,
+	"replace":                func(e *sqlEditor) { e.find.replacing = true; e.openFind() },
+	"refreshData":            func(e *sqlEditor) { e.tab.refreshResults() },
+	"triggerCompletion":      (*sqlEditor).startCompletion,
+}
+
+// fixedKeys are those of the web client's editor itself. What the user chose is before them.
+var fixedKeys = map[shortcut]func(*sqlEditor){
+	{0, gfx.KeyTab, ""}:         (*sqlEditor).tabKey,
+	{primary, 0, "]"}:           command(components.CodeEditorIndent),
+	{primary, 0, "["}:           command(components.CodeEditorOutdent),
+	{0, gfx.KeyF3, ""}:          func(e *sqlEditor) { e.lookFor(true) },
+	{shift, gfx.KeyF3, ""}:      func(e *sqlEditor) { e.lookFor(false) },
+	{control, gfx.KeySpace, ""}: (*sqlEditor).startCompletion,
+	{0, gfx.KeyEscape, ""}:      (*sqlEditor).escape,
+}
+
+var (
+	editorShortcuts map[shortcut]func(*sqlEditor)
+	letterKeys      []shortcut // the shortcuts of a character, in an order that stays the same
+)
+
+// bindEditor gives the editor the keys in use.
+func bindEditor() {
+	editorShortcuts, letterKeys = maps.Clone(fixedKeys), nil
+	for id, act := range editorActions {
+		c, bound := boundChords[id]
+		if !bound {
+			continue
+		}
+		parsed, _ := keymap.Parse(c.modifiers, c.key)
+		keys := shortcut{modifiers: c.modifiers, key: parsed.Key}
+		if c.key == " " {
+			keys.key = gfx.KeySpace
+		} else if parsed.Char != 0 {
+			keys.letter = c.key
+		}
+		editorShortcuts[keys] = act
+	}
+	for keys := range editorShortcuts {
+		if keys.character() != "" {
+			letterKeys = append(letterKeys, keys)
+		}
+	}
+	slices.SortFunc(letterKeys, func(a, b shortcut) int {
+		return cmp.Or(strings.Compare(a.character(), b.character()), int(a.modifiers)-int(b.modifiers))
+	})
 }
 
 func command(command components.CodeEditorCommand) func(*sqlEditor) {
 	return func(e *sqlEditor) { command.Apply(e.doc()) }
 }
-
-// letterKeys are the shortcuts of a character, in an order that stays the same.
-var letterKeys = slices.SortedFunc(func(yield func(shortcut) bool) {
-	for keys := range editorShortcuts {
-		if keys.character() != "" && !yield(keys) {
-			return
-		}
-	}
-}, func(a, b shortcut) int {
-	return cmp.Or(strings.Compare(a.character(), b.character()), int(a.modifiers)-int(b.modifiers))
-})
 
 func (s shortcut) character() string {
 	if s.key == gfx.KeySpace {
@@ -105,10 +134,10 @@ func (e *sqlEditor) declareLetterKeys(box ui.Box) {
 	if len(e.completion.items) == 0 {
 		return
 	}
-	if box.Shortcut(control, "p") {
+	if pressedIn(box, "previousCompletion") {
 		e.completion.move(-1, true)
 	}
-	if box.Shortcut(control, "n") {
+	if pressedIn(box, "nextCompletion") {
 		e.completion.move(1, true)
 	}
 }
@@ -120,13 +149,11 @@ func (e *sqlEditor) key(event gfx.KeyEvent) gfx.EventResult {
 	if e.completionKey(event) {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	pressed := shortcut{modifiers: event.Modifiers, key: event.Key}
-	switch event.Key {
-	case gfx.KeyTab, gfx.KeyEnter, gfx.KeySpace, gfx.KeyEscape, gfx.KeyUp, gfx.KeyDown, gfx.KeyHome, gfx.KeyF3, gfx.KeyF5:
-	default:
-		pressed.key, pressed.letter = 0, strings.ToLower(event.Text)
+	keys := shortcut{modifiers: event.Modifiers, key: event.Key}
+	if c, ok := keymap.FromEvent(event); !ok || c.Key == 0 && event.Key != gfx.KeySpace {
+		keys.key, keys.letter = 0, strings.ToLower(event.Text)
 	}
-	if act := editorShortcuts[pressed]; act != nil {
+	if act := editorShortcuts[keys]; act != nil {
 		act(e)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
@@ -141,6 +168,9 @@ func (e *sqlEditor) key(event gfx.KeyEvent) gfx.EventResult {
 
 // textEvent takes what the platform's text service typed, selected or asks for.
 func (e *sqlEditor) textEvent(event window.TextEvent) (window.TextState, error) {
+	if event.Kind == window.TextInsert && event.Text == " " && e.expandsSnippet() {
+		return app.TextStateOf(e.doc()), nil
+	}
 	before := e.beforeEdit()
 	defer func() { e.afterEdit(before, event) }()
 	switch {
@@ -154,6 +184,16 @@ func (e *sqlEditor) textEvent(event window.TextEvent) (window.TextState, error) 
 		event.Apply(e.doc())
 	}
 	return app.TextStateOf(e.doc()), nil
+}
+
+// expandsSnippet puts the snippet of the list in place of its word, when Space is to do that.
+func (e *sqlEditor) expandsSnippet() bool {
+	list := &e.completion
+	if prefs.SnippetKey == "tab" || len(list.items) == 0 || list.items[list.selected].kind != snippetCompletion {
+		return false
+	}
+	e.accept(list.items[list.selected])
+	return true
 }
 
 // wordRight is the end of the word after the caret, where the caret of the web

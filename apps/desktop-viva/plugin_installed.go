@@ -176,7 +176,7 @@ func (w *workspace) declareParts(plugin *plugin) {
 						ui.Text(contribution.Label).FontSize(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis().Basis(0).Grow(1)
 						if part.kind == "workbench" && plugin.Compatibility.Compatible && messageButton("Open workbench", outlineButton, nil).Clicked() {
 							ui.After(func() {
-								w.openPluginView("", pluginPlace{plugin.Manifest.ID, contribution.ID, map[string]any{"workbenchId": randomID()}})
+								w.openPluginView("", pluginPlace{plugin.Manifest.ID, contribution.ID, map[string]any{"workbenchId": randomID()}}, false)
 							})
 						}
 					})

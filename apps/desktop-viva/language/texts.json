@@ -309,6 +309,10 @@
       "zh-CN": "此客户端无法编辑 {type} 连接",
       "zh-TW": "此用戶端無法編輯 {type} 連線"
     },
+    "This preview does not update itself. New versions are on the release page.": {
+      "zh-CN": "预览版不会自行更新，新版本请到发布页面下载。",
+      "zh-TW": "預覽版不會自行更新，新版本請到發布頁面下載。"
+    },
     "TLS mode, shared with the TLS/SSL tab.": {
       "zh-CN": "TLS 连接模式，与 TLS/SSL 页共用配置。",
       "zh-TW": "TLS 連線模式，與 TLS/SSL 頁共用設定。"
@@ -432,6 +436,10 @@
     "Next match": {
       "zh-CN": "下一个匹配",
       "zh-TW": "下一個相符項"
+    },
+    "Prefix is required.": {
+      "zh-CN": "请填写触发键。",
+      "zh-TW": "請填寫觸發鍵。"
     },
     "Previous match": {
       "zh-CN": "上一个匹配",
@@ -1352,6 +1360,22 @@
     "Rebuild indexes": {
       "zh-CN": "重建索引",
       "zh-TW": "重建索引"
+    },
+    "Plugin AI generation": {
+      "zh-CN": "插件 AI 生成",
+      "zh-TW": "外掛 AI 生成"
+    },
+    "{plugin} will send a text to \"{model}\" and receive the generated result.": {
+      "zh-CN": "{plugin} 将把一段文本发送给“{model}”，并读取生成结果。",
+      "zh-TW": "{plugin} 將把一段文字傳送給「{model}」，並讀取生成結果。"
+    },
+    "{count} bytes in total": {
+      "zh-CN": "全文 {count} 字节",
+      "zh-TW": "全文 {count} 位元組"
+    },
+    "Do not ask again until this page is closed": {
+      "zh-CN": "在关闭此页面之前不再询问",
+      "zh-TW": "在關閉此頁面之前不再詢問"
     }
   }
 }

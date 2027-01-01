@@ -309,7 +309,7 @@ func (d *tableImport) takeOptions(w *workspace) {
 		o.Trim, o.EmptyAsNull = trim, empty
 	}
 	if request := d.request(w); !sameJSON(request, d.read) {
-		ui.After(func() { d.readFile(w) })
+		d.readFile(w) // not ui.After: a box ticked in this paint is seen in the next, which has no click
 	}
 }
 

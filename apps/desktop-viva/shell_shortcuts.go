@@ -3,44 +3,53 @@ package main
 import (
 	"slices"
 	"strconv"
-
-	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 )
 
-// declareShortcuts are the window's keys, the defaults of shortcutRegistry.ts.
+// declareShortcuts are the window's keys.
 func (w *workspace) declareShortcuts() {
-	if ui.Shortcut(ui.Primary, "t") {
+	if w.settings.keys.record != nil { // the keys are to be chosen, not to act
+		return
+	}
+	if pressed("newQuery") {
 		w.newQuery()
 	}
-	if ui.Shortcut(ui.Primary, "p") {
+	if pressed("quickOpen") {
 		w.openQuick()
 	}
-	if ui.Shortcut(ui.Primary, "b") {
+	if pressed("toggleSidebar") {
 		w.showSidebar(w.panes.layout.SidebarHidden)
 	}
-	if ui.Shortcut(ui.Primary|gfx.ModifierShift, "t") {
+	if pressed("reopenClosedTab") {
 		w.reopenClosedTab()
 	}
-	if ui.Shortcut(ui.Primary, ",") {
+	if pressed("openSettings") {
 		w.openSettings()
 	}
-	if ui.Shortcut(gfx.ModifierControl|gfx.ModifierAlt, "left") {
+	if pressed("navigateTabHistoryBack") {
 		w.goBack(-1)
 	}
-	if ui.Shortcut(gfx.ModifierControl|gfx.ModifierAlt, "right") {
+	if pressed("navigateTabHistoryForward") {
 		w.goBack(1)
 	}
-	if ui.Shortcut(ui.Primary, "f") {
+	if pressed("focusSearch") {
 		w.focusSearch()
+	}
+	if pressed("toggleAiPanel") {
+		w.toggleDock(aiDock)
+	}
+	if pressed("openRecentTabs") {
+		w.recents.start(recentTabs)
+	}
+	if pressed("openRecentTables") {
+		w.recents.start(recentTables)
 	}
 	w.switcher.shortcuts(w)
 	page, tab := w.page(), w.tab()
 	if w.aside() {
-		if ui.Shortcut(ui.Primary, "w") {
+		if pressed("closeTab") {
 			w.closeAside()
 		}
-	} else if page != nil && ui.Shortcut(ui.Primary, "w") && (tab == nil || !tab.clearResults()) {
+	} else if page != nil && pressed("closeTab") && (tab == nil || !tab.clearResults()) {
 		w.closeTabs([]tabPage{page})
 	}
 	if page == nil {
@@ -48,27 +57,39 @@ func (w *workspace) declareShortcuts() {
 	}
 	if tab != nil && !w.aside() {
 		// The editor has the key to itself while it is typed in.
-		if tab.output && ui.Shortcut(0, "f5") {
+		if tab.output && pressed("refreshData") {
 			tab.refreshResults()
 		}
 		bar := &tab.editor.target
-		for i, picker := range []*picker{&bar.connection, &bar.database, &bar.schema} {
-			if ui.Shortcut(ui.Primary|gfx.ModifierAlt, "cds"[i:i+1]) {
+		for id, picker := range map[shortcutID]*picker{"openConnectionPicker": &bar.connection, "openDatabasePicker": &bar.database, "openSchemaPicker": &bar.schema} {
+			if pressed(id) {
 				picker.toggle()
 			}
 		}
+		if tab.output && tab.table == nil && pressed("toggleResultsPane") {
+			tab.hidden = !tab.hidden
+		}
+		if tab.output && !tab.hidden && pressed("focusResultGrid") {
+			tab.results.current().grid.focus = true
+		}
+		if tab.table == nil && pressed("focusSqlEditor") {
+			tab.editor.focus = true
+		}
 	}
-	if ui.Shortcut(closeOthersKeys(), "w") {
+	if pressed("closeOtherTabs") {
 		w.closeOtherTabs(page)
 	}
-	if ui.Shortcut(ui.Primary|gfx.ModifierShift, "[") {
+	if pressed("closeAllTabs") {
+		w.closeTabs(w.shownTabs())
+	}
+	if pressed("switchToPreviousTab") {
 		w.stepTab(-1)
 	}
-	if ui.Shortcut(ui.Primary|gfx.ModifierShift, "]") {
+	if pressed("switchToNextTab") {
 		w.stepTab(1)
 	}
 	for i := range 9 {
-		if ui.Shortcut(ui.Primary, strconv.Itoa(i+1)) {
+		if pressed(shortcutID(switchToTab + strconv.Itoa(i+1))) {
 			if shown := w.shownTabs(); i < len(shown) {
 				w.activate(shown[i])
 			}

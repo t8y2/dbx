@@ -29,6 +29,7 @@ type storedChat struct {
 	Mode           aiMode          `json:"assistantMode,omitempty"`
 	Action         string          `json:"assistantAction,omitempty"`
 	Plugins        []string        `json:"pluginConnectionIds,omitempty"`
+	Topic          *aiTopic        `json:"pluginContext,omitempty"`
 	Created        string          `json:"createdAt"`
 	Updated        string          `json:"updatedAt"`
 }
@@ -66,7 +67,7 @@ type chatEntry struct {
 func (c *aiChat) stored(connectionName string) storedChat {
 	chat := storedChat{
 		ID: c.id, Title: c.title(), ConnectionName: connectionName, ConnectionID: c.at.ConnectionID, Database: c.at.Database, Schema: c.at.Schema,
-		Messages: []storedMessage{}, Mode: c.picked.mode, Action: c.picked.action, Plugins: c.plugins, Created: c.created, Queued: c.queued,
+		Messages: []storedMessage{}, Mode: c.picked.mode, Action: c.picked.action, Plugins: c.plugins, Topic: c.topic, Created: c.created, Queued: c.queued,
 	}
 	for _, message := range c.messages {
 		kept := message.kept
@@ -86,7 +87,7 @@ func (c *aiChat) stored(connectionName string) storedChat {
 // restored is the chat as it was stored.
 func (chat storedChat) restored(settings *aiSelection) *aiChat {
 	c := settings.newChat()
-	c.id, c.name, c.created, c.plugins, c.queued = chat.ID, chat.Title, chat.Created, chat.Plugins, chat.Queued
+	c.id, c.name, c.created, c.plugins, c.topic, c.queued = chat.ID, chat.Title, chat.Created, chat.Plugins, chat.Topic, chat.Queued
 	c.move(target{ConnectionID: chat.ConnectionID, Database: chat.Database, Schema: chat.Schema})
 	c.chosen = true
 	c.picked = aiPick{chat.Mode, chat.Action}
@@ -112,13 +113,19 @@ func (chat storedChat) restored(settings *aiSelection) *aiChat {
 // keepChat stores a chat.
 func (w *workspace) keepChat(c *aiChat) {
 	connection := w.connection(c.at.ConnectionID)
-	if connection == nil || len(c.messages) == 0 {
+	if connection == nil && c.topic == nil || len(c.messages) == 0 {
 		return
 	}
 	if c.id == "" {
 		c.id, c.created = randomID(), time.Now().UTC().Format("2006-01-02T15:04:05.000Z") // as JavaScript writes it
 	}
-	chat := c.stored(connection.Name)
+	name := ""
+	if connection != nil {
+		name = connection.Name
+	} else {
+		name = c.topic.PluginName
+	}
+	chat := c.stored(name)
 	w.background.run(func() func() {
 		err := w.core.call("ai.saveChat", chat, new(any))
 		return func() {
@@ -303,7 +310,7 @@ func (l *chatList) declareChat(w *workspace, chat *chatEntry) {
 			ui.Text(chat.Title).FontSize(12).Color(ink).Ellipsis()
 			if chat.ConnectionName != "" {
 				color := mutedInk
-				if w.connection(chat.ConnectionID) == nil {
+				if chat.ConnectionID != "" && w.connection(chat.ConnectionID) == nil {
 					color = danger // it was deleted
 				}
 				ui.Text(chat.ConnectionName).FontSize(10).Color(color).Ellipsis()

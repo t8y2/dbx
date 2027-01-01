@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::hosted::{Asked, Hosted, read};
+use crate::plugin_ai::Talk;
 use crate::tasks::Task;
 
 pub(crate) const SOURCE: &str = include_str!("../js/web-ai.js");
@@ -69,6 +70,31 @@ pub(crate) fn proposal(content: String, kind: Option<String>) -> Result<Option<P
 /// The document of a plugin's page, with what keeps it apart and the script it talks to DBX with.
 pub(crate) fn plugin_page(wanted: Value) -> Result<String, String> {
     script()?.call("pluginPage", (wanted.to_string(),))
+}
+
+/// What a text for a plugin's page begins with, which depends on the kind of text.
+pub(crate) fn plugin_prompt(task: Option<String>) -> Result<String, String> {
+    script()?.call("pluginPrompt", (task,))
+}
+
+/// Whether a model can be told to think this hard.
+pub(crate) fn fits_effort(can: &Value, wanted: &Value) -> Result<bool, String> {
+    script()?.call("fitsEffort", (can.to_string(), wanted.to_string()))
+}
+
+/// The chat that a plugin wants to open.
+pub(crate) fn plugin_opening(wanted: Value) -> Result<Value, String> {
+    read(script()?.call("pluginOpening", (wanted.to_string(),))?)
+}
+
+/// The questions that a plugin proposes, with its values in them.
+pub(crate) fn plugin_advice(wanted: Value) -> Result<Value, String> {
+    read(script()?.call("pluginAdvice", (wanted.to_string(),))?)
+}
+
+/// A question about what a plugin handed over, for a model without tools.
+pub(crate) fn plugin_talk(wanted: Value) -> Result<Talk, String> {
+    read(script()?.call("pluginTalk", (wanted.to_string(),))?)
 }
 
 pub(crate) fn exported(chat: Value) -> Result<Value, String> {

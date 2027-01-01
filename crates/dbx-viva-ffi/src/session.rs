@@ -107,7 +107,7 @@ fn driver_dir<'a>(state_dir: &'a Path, own_dir: &'a Path) -> &'a Path {
 }
 
 /// The version of DBX this client is built with. Drivers name the oldest that can run them.
-fn dbx_version() -> &'static str {
+pub(crate) fn dbx_version() -> &'static str {
     let manifest = include_str!("../../../src-tauri/Cargo.toml");
     let version = manifest.lines().find_map(|line| line.strip_prefix("version = "));
     version.map_or("0.0.0", |version| version.trim_matches('"'))
@@ -194,6 +194,7 @@ impl Session {
     /// End the session as the desktop client does. What a connection leaves on its server,
     /// such as the program that reads a SQLite file there, is removed before this returns.
     pub(crate) fn close(self) {
+        self.tasks.cancel();
         let ended = self.wait(self.backups.end());
         self.wait(self.state.shutdown(Duration::from_secs(3)));
         if !ended {

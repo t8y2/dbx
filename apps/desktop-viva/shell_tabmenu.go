@@ -42,7 +42,7 @@ func declareEntries(menu *ui.MenuItems, entries []menuEntry) {
 			item.Icon(*entry.icon)
 		}
 		if entry.id == reopenAction {
-			item.Keys(ui.Primary|gfx.ModifierShift, "t")
+			showKeys(item, "reopenClosedTab")
 		}
 		if item.Clicked() {
 			ui.After(entry.act)

@@ -10278,6 +10278,8 @@ export default {
     dataStartRow: "Data start row",
     lastDataRow: "Last data row (0 for end)",
     trimValues: "Trim values",
+    decodeFormulaGuard: "Decode DBX spreadsheet protection",
+    decodeFormulaGuardHint: "Enable only for delimited files exported by DBX.",
     emptyStringAsNull: "Empty string as NULL",
     emptyStringAsNullHint: "When checked, empty fields import as NULL and \\N becomes plain text; otherwise empty fields stay as empty strings and \\N imports as NULL.",
     emptyStringAsNullExcelHint: "When checked, empty strings are imported as NULL; otherwise, they are preserved as empty strings.",

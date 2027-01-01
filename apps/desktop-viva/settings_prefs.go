@@ -71,6 +71,16 @@ type preferences struct {
 	ObjectDetails   bool   `json:"objectBrowserAutoOpenDetailPanel"`
 	ConnectionNotes bool   `json:"sidebarShowConnectionNotes"`
 	GroupCounts     bool   `json:"sidebarShowGroupConnectionCounts"`
+
+	DriverNews     bool   `json:"driverUpdateNotificationsEnabled"`
+	UpdateChannel  string `json:"updateChannel"`        // "stable" or "beta"
+	DownloadSource string `json:"updateDownloadSource"` // "official" or "cnb"
+
+	Snippets       rawSnippets `json:"snippets"`
+	SnippetKey     string      `json:"snippetTriggerKey"`           // "tab", "space" or "both"
+	SnippetsInLine bool        `json:"snippetCompletionSingleLine"` // those the client came with
+
+	Shortcuts rawSetting `json:"shortcuts"` // the keys that were chosen, by the action
 }
 
 const (
@@ -96,7 +106,7 @@ var defaultPreferences = preferences{
 	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
 	ConfirmDangerous: true, BlockRedis: true, RedisPreview: 1024, Substitution: true, SavedTarget: savedTarget, AssistantTab: currentTab, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
 	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, EmptyOutput: autoOutput, PlanView: string(planCanvas),
-	ObjectView: listView, ObjectDetails: true,
+	ObjectView: listView, ObjectDetails: true, SnippetKey: "tab", DriverNews: true, UpdateChannel: "stable", DownloadSource: "official",
 }
 
 // The least and most of the settings that are numbers.
@@ -125,6 +135,15 @@ func (p preferences) normal() preferences {
 	if p.RestoreTabs != restorePinned && p.RestoreTabs != restoreNone {
 		p.RestoreTabs = restoreAll
 	}
+	if p.SnippetKey != "space" && p.SnippetKey != "both" {
+		p.SnippetKey = "tab"
+	}
+	if p.UpdateChannel != "beta" {
+		p.UpdateChannel = "stable"
+	}
+	if p.DownloadSource != "cnb" {
+		p.DownloadSource = "official"
+	}
 	if p.EmptyOutput != summaryOutput && p.EmptyOutput != messagesOutput {
 		p.EmptyOutput = autoOutput
 	}
@@ -147,6 +166,9 @@ func (p preferences) normal() preferences {
 
 // use puts the settings to work. Do it between paints.
 func (p preferences) use() {
+	if p.Shortcuts != prefs.Shortcuts {
+		bindShortcuts(p.Shortcuts)
+	}
 	prefs = p.normal()
 	codeStyle.LineHeight = prefs.codeLine()
 	themeRevision++ // what is made for a paint of before is made again

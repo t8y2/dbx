@@ -672,7 +672,7 @@ func (p *program) compare(e, with ast.Expr) {
 // drawn has the arguments that are drawn, by function. The third of a choice is a function
 // that names its values.
 var drawn = map[string][]int{
-	"ui.Text": {0}, "ui.Wrap": {0}, "ui.Label": {0}, "ui.Heading": {0}, "ui.Badge": {0},
+	"ui.Text": {0}, "ui.Textf": {0}, "ui.Wrap": {0}, "ui.Label": {0}, "ui.Heading": {0}, "ui.Badge": {0},
 	"ui.Button": {0}, "ui.ButtonBase": {0}, "ui.Checkbox": {1}, "ui.Switch": {1}, "ui.SwitchBase": {1}, "ui.Radio": {2},
 	"ui.TextField": {1, 2}, "ui.TextFieldBase": {1, 2}, "ui.TextArea": {1, 2}, "ui.TextAreaBase": {1, 2},
 	"base.Box.Tooltip": {0}, "base.Box.Hit": {1}, "base.Box.Label": {0},

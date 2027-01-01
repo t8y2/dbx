@@ -29,6 +29,7 @@ type dataRun struct {
 	left    string // what the preview does not show
 
 	sync        *backgroundTask // while it changes the target, and after
+	applied     bool            // the target has the changes, which a second time would double
 	done        int
 	failed      []failedStatement
 	holds       bool   // the changes wait in a transaction
@@ -244,7 +245,7 @@ func shortScript(sql string) (short string, characters, lines int) {
 }
 
 func (r *dataRun) executable() bool {
-	return r.planned && r.settled() && r.plan.Statements > 0
+	return r.planned && r.settled() && r.plan.Statements > 0 && !r.applied
 }
 
 // execute changes the target, after the question for a production database. With hold the
@@ -281,6 +282,7 @@ func (r *dataRun) hearSync(news syncNews) {
 
 func (r *dataRun) finish() {
 	w := r.workspace
+	r.applied = r.transaction == "" && r.done > 0
 	w.metadata.forget(r.to.at.ConnectionID)
 	switch {
 	case r.sync.state != taskDone:
@@ -325,6 +327,7 @@ func (r *dataRun) commit(keep bool, then func()) {
 			case gone && keep:
 				w.toaster.Show(tr("The transaction has ended or was rolled back. Compare again before retrying."), "", ui.ToastError)
 			case keep:
+				r.applied = true
 				w.toast(tr("Data sync executed successfully"))
 				w.tablesChanged(r.to.at)
 			}

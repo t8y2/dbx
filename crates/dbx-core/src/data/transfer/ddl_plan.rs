@@ -22,16 +22,24 @@ pub(crate) struct PreparedTableDdl {
     pub source_evidence: Option<serde_json::Value>,
 }
 
-/// A server that does not tell its version gets the table without such defaults.
 async fn target_takes_expression_defaults(state: &AppState, request: &TransferRequest) -> bool {
     let catalog = request.target_catalog.as_deref();
-    let version = async {
-        let pool =
-            ensure_transfer_pool(state, &request.target_connection_id, &request.target_database, catalog).await?;
-        execute_read_on_pool(state, &pool, "SELECT VERSION()").await
+    let Ok(pool) = ensure_transfer_pool(state, &request.target_connection_id, &request.target_database, catalog).await
+    else {
+        return false;
     };
-    let version = version.await.ok().and_then(|result| result.rows.first()?.first()?.as_str().map(str::to_owned));
-    version.is_some_and(|version| mysql_takes_expression_defaults(&version))
+    // Cross-dialect CREATE TABLE leaves engine selection to the target session.
+    let Ok(result) = execute_read_on_pool(state, &pool, "SELECT VERSION(), @@SESSION.default_storage_engine").await
+    else {
+        return false;
+    };
+    result.rows.first().is_some_and(|row| match row.as_slice() {
+        [version, engine] => version
+            .as_str()
+            .zip(engine.as_str())
+            .is_some_and(|(version, engine)| mysql_takes_expression_defaults(version, engine)),
+        _ => false,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

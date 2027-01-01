@@ -203,7 +203,7 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		for _, node := range nodes {
 			node.vectors = databaseType == "milvus"
 		}
-		if databaseType == "postgres" {
+		if databaseType == "postgres" || databaseType == "mysql" {
 			nodes = append(nodes, &treeNode{kind: usersNode, label: "Users & Privileges", at: n.at})
 		}
 		return nodes, err

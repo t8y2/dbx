@@ -356,6 +356,7 @@ func (p *resultPane) declareGrid(current *statementResult) {
 			current.grid.focus = false
 			current.grid.grid.RequestFocus()
 		}
+		current.grid.shortcuts(grid)
 		if grid.Shortcut(ui.Primary, "delete") && current.grid.set.editable {
 			ui.After(func() { current.grid.askToDelete(current.grid.targetRows()) })
 		}
@@ -363,6 +364,29 @@ func (p *resultPane) declareGrid(current *statementResult) {
 			declareEmpty(current.grid.set.view.filtered())
 		}
 	})
+}
+
+// shortcuts are the keys the user can choose for the grid.
+func (view *resultGrid) shortcuts(grid ui.Box) {
+	at, rows := view.grid.Selection.Focus(), view.set.rows()
+	if pressedIn(grid, "openCellDetails") && at.Row >= 0 && at.Row < rows && at.Column >= 0 {
+		view.pane.detail.open = true
+	}
+	if pressedIn(grid, "openRowDetails") && at.Row >= 0 && at.Row < rows {
+		ui.After(func() { view.inFull([]int{at.Row}, func() { view.pane.record.openRow(view, at.Row) }) })
+	}
+	if view.pane.loading {
+		return
+	}
+	number := view.pane.current().pageNumber()
+	for id, to := range map[shortcutID]int{"goToFirstPage": 1, "goToPreviousPage": number - 1, "goToNextPage": number + 1} {
+		if pressedIn(grid, id) && (to < number || view.pane.current().hasNext()) {
+			ui.After(func() { view.pane.goTo(to) })
+		}
+	}
+	if pressedIn(grid, "goToLastPage") {
+		ui.After(view.pane.goToLast)
+	}
 }
 
 // declareShortcuts are the keys for the result, wherever in the pane the keyboard is.

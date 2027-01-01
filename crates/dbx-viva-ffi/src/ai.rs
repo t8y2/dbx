@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::ai_context::{self, Proposal};
+use crate::plugin_ai;
 use crate::session::{Session, configured};
 use crate::settings::Nothing;
 use crate::tasks::Task;
@@ -133,7 +134,7 @@ pub(crate) struct AiTest {
     message: String,
 }
 
-async fn config_item(state: &AppState, id: &str) -> Result<Option<AiConfigItem>, String> {
+pub(crate) async fn config_item(state: &AppState, id: &str) -> Result<Option<AiConfigItem>, String> {
     Ok(state.storage.load_ai_configs().await?.into_iter().find(|item| item.id == id))
 }
 
@@ -148,12 +149,12 @@ async fn draft(state: &AppState, request: AiConfigChange) -> Result<AiConfig, St
     Ok(config)
 }
 
-async fn with_retries(state: &AppState, config: &mut AiConfig) {
+pub(crate) async fn with_retries(state: &AppState, config: &mut AiConfig) {
     ai::merge_global_max_retries(config, state.storage.load_max_retries().await.unwrap_or(ai::DEFAULT_MAX_RETRIES));
 }
 
 /// What a provider said, without the keys it may have repeated.
-fn without_secrets(config: &AiConfig) -> impl Fn(String) -> String {
+pub(crate) fn without_secrets(config: &AiConfig) -> impl Fn(String) -> String + use<> {
     let secrets = ai::sensitive_values(config);
     move |text| ai::redact_secrets(&text, &secrets)
 }
@@ -295,6 +296,9 @@ pub(crate) struct Question {
     /// The connections of plugins whose tools it may use.
     #[serde(default)]
     plugin_connections: Vec<String>,
+    /// What a plugin handed over, when the chat is about that.
+    #[serde(default)]
+    plugin_context: Option<Value>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
@@ -310,9 +314,19 @@ async fn reply(state: Arc<AppState>, task: Arc<Task>, question: Question) -> Res
     with_retries(&state, &mut config).await;
     let clean = without_secrets(&config);
 
-    let connection = configured(&state, &question.connection_id).await?;
     let agent = question.mode == "agent";
     let mut wanted = question.rest;
+    if let Some(context) = question.plugin_context {
+        wanted.insert("pluginContext".into(), context);
+        if !agent {
+            wanted.insert("config".into(), json!({"maxOutputTokens": config.max_output_tokens}));
+            wanted.insert("instructions".into(), state.storage.load_ai_global_custom_instructions().await?.into());
+            let mut talk = ai_context::plugin_talk(wanted.into())?;
+            talk.attach(question.images);
+            return plugin_ai::talk(&task, config, talk).await;
+        }
+    }
+    let connection = configured(&state, &question.connection_id).await?;
     wanted.insert("mode".into(), question.mode.into());
     wanted.insert("confirmed".into(), question.confirmed_sql.is_some().into());
     // The script needs to know that there are pictures, and not what is on them.

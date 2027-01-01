@@ -95,7 +95,7 @@ func (w *workspace) listen() {
 
 func (w *workspace) hangUp() {
 	for _, tab := range w.tabs {
-		if page, ok := tab.(*keysPage); ok {
+		if page, ok := tab.(interface{ hangUp() }); ok {
 			page.hangUp()
 		}
 	}

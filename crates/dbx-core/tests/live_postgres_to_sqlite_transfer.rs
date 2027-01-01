@@ -35,10 +35,10 @@ async fn live_postgres_values_arrive_unchanged_in_sqlite() {
     let outcome = async {
         run("source", "postgres", &format!("CREATE SCHEMA {name}")).await?;
         let columns = "id int PRIMARY KEY, bytes bytea, price numeric(10,2), exact numeric(20,6), loose numeric, \
-                       at timestamp";
+                       at timestamp, rounded numeric(15,-5), tiny numeric(3,350)";
         run("source", "postgres", &format!("CREATE TABLE {name}.boats ({columns})")).await?;
         let row = "1, decode('00ff10', 'hex'), 12.5, 99999999999999.999999, -12345678901234567890.123, \
-                   '2024-02-29 12:34:56.123456'";
+                   '2024-02-29 12:34:56.123456', 12345678901234500000, 1e-350";
         run("source", "postgres", &format!("INSERT INTO {name}.boats VALUES ({row})")).await?;
 
         let request: TransferRequest = serde_json::from_value(json!({
@@ -54,7 +54,7 @@ async fn live_postgres_values_arrive_unchanged_in_sqlite() {
         if !matches!(done.status, TransferStatus::Done) {
             return Err(format!("{:?}: {:?}", done.status, done.error));
         }
-        let columns = "typeof(bytes), hex(bytes), typeof(price), CAST(price AS TEXT), exact, loose, at";
+        let columns = "typeof(bytes), hex(bytes), typeof(price), CAST(price AS TEXT), exact, loose, at, rounded, tiny";
         Ok::<_, String>(run("target", "main", &format!("SELECT {columns} FROM boats")).await?.rows)
     }
     .await;
@@ -63,5 +63,9 @@ async fn live_postgres_values_arrive_unchanged_in_sqlite() {
     let rows = outcome.unwrap();
     let texts: Vec<_> = rows[0].iter().map(|value| value.as_str().unwrap_or_default()).collect();
     assert_eq!(texts[..4], ["blob", "00FF10", "real", "12.5"]);
-    assert_eq!(texts[4..], ["99999999999999.999999", "-12345678901234567890.123", "2024-02-29 12:34:56.123456"]);
+    assert_eq!(
+        texts[4..8],
+        ["99999999999999.999999", "-12345678901234567890.123", "2024-02-29 12:34:56.123456", "12345678901234500000"]
+    );
+    assert_eq!(texts[8], format!("0.{}1", "0".repeat(349)));
 }

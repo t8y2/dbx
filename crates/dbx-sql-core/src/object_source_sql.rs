@@ -1,4 +1,4 @@
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use sqlparser::dialect::OracleDialect;
 use sqlparser::keywords::Keyword;
@@ -1679,6 +1679,18 @@ fn leading_sql_statement_start(source: &str) -> usize {
     }
 }
 
+fn oracle_create_view_prefix() -> &'static Regex {
+    static PREFIX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)^CREATE\s+(?:OR\s+REPLACE\s+)?((?:(?:NO)?FORCE\s+)?(?:(?:NON)?EDITIONABLE\s+)?VIEW\s+)")
+            .expect("valid Oracle-style view prefix")
+    });
+    &PREFIX
+}
+
+pub fn oracle_style_ddl_creates_view(source: &str) -> bool {
+    oracle_create_view_prefix().is_match(&source[leading_sql_statement_start(source)..])
+}
+
 fn executable_oracle_view_ddl(schema: Option<&str>, name: &str, source: &str) -> String {
     let trimmed = source.trim();
     let statement_start = leading_sql_statement_start(trimmed);
@@ -1689,9 +1701,8 @@ fn executable_oracle_view_ddl(schema: Option<&str>, name: &str, source: &str) ->
         return ensure_semicolon(trimmed);
     }
 
-    let create_view = Regex::new(r"(?i)^CREATE\s+((?:(?:NO)?FORCE\s+)?(?:(?:NON)?EDITIONABLE\s+)?VIEW\s+)").unwrap();
-    if create_view.is_match(executable) {
-        let replaced = create_view.replace(executable, "CREATE OR REPLACE $1");
+    if oracle_create_view_prefix().is_match(executable) {
+        let replaced = oracle_create_view_prefix().replace(executable, "CREATE OR REPLACE $1");
         return ensure_semicolon(&format!("{}{}", &trimmed[..statement_start], replaced));
     }
 
@@ -1777,9 +1788,38 @@ fn executable_oracle_trigger_ddl(source: &str) -> String {
     ensure_semicolon(trimmed)
 }
 
+/// Puts `target`, which is a quoted database with its dot or nothing, in the place of a
+/// database in the definition of a MySQL view, so that the view reads the tables of the
+/// database it is created in. MySQL writes the database before every table, unless it is the
+/// current one: `db`.`table`.`column`. A table may also have the alias `db`.
+pub fn mysql_view_in_database(definition: &str, database: &str, target: &str) -> String {
+    // The quotes depend on `ANSI_QUOTES` in the SQL mode of the session.
+    let quote = definition.chars().find(|character| matches!(character, '`' | '"')).unwrap_or('`');
+    let database = format!("{quote}{}{quote}", database.replace(quote, &format!("{quote}{quote}")));
+    let between_names = format!("{quote}.{quote}");
+    let name = format!("{quote}(?:{quote}{quote}|[^{quote}])*{quote}");
+    let parts = Regex::new(&format!(r"'(?:''|\\.|[^'\\])*'|{name}(?:\.{name})*")).expect("valid pattern");
+    // After a table or a subquery, or as the name of a common table expression.
+    let aliased =
+        Regex::new(&format!(r"[{quote})]\s+{0}(?:[^.]|$)|{0}\s*(?:\([^)]*\)\s*)?as\s*\(", regex::escape(&database)))
+            .expect("valid pattern");
+    let aliased = aliased.is_match(definition);
+    parts
+        .replace_all(definition, |found: &Captures<'_>| {
+            let text = &found[0];
+            match text.strip_prefix(&database).and_then(|rest| rest.strip_prefix('.')) {
+                // Two names may be a column of that alias.
+                Some(rest) if !aliased || rest.contains(&between_names) => format!("{target}{rest}"),
+                _ => text.to_string(),
+            }
+        })
+        .into_owned()
+}
+
 /// View DDL shown in Edit Structure. MySQL returns `CREATE VIEW`, which the
 /// structure editor used to present like a table script. Rewrite that to
-/// `CREATE OR REPLACE VIEW` and keep the view name unqualified.
+/// `CREATE OR REPLACE VIEW` and keep the view name unqualified, as well as the
+/// tables of the same database: a schema comparison creates the view in another one.
 fn display_mysql_view_ddl(source: &str, view_name: &str) -> String {
     let trimmed = source.trim();
     if let Some(statement) = rewrite_mysql_view_statement(trimmed) {
@@ -1795,12 +1835,19 @@ fn rewrite_mysql_view_statement(source: &str) -> Option<String> {
     let start = leading_sql_statement_start(source);
     let executable = source[start..].trim_end();
     let create_view = Regex::new(
-        r"(?is)^(?:CREATE|ALTER)\s+(?:OR\s+REPLACE\s+)?(?P<options>(?:ALGORITHM\s*=\s*(?:UNDEFINED|MERGE|TEMPTABLE)\s+)?(?:DEFINER\s*=\s*(?:(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)\s*@\s*(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)|CURRENT_USER(?:\(\))?)\s+)?(?:SQL\s+SECURITY\s+(?:DEFINER|INVOKER)\s+)?)VIEW\s+(?:(?:`(?:``|[^`])+`|[A-Za-z0-9_$]+)\s*\.\s*)?(?P<rest>.*)$",
+        r"(?is)^(?:CREATE|ALTER)\s+(?:OR\s+REPLACE\s+)?(?P<options>(?:ALGORITHM\s*=\s*(?:UNDEFINED|MERGE|TEMPTABLE)\s+)?(?:DEFINER\s*=\s*(?:(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)\s*@\s*(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)|CURRENT_USER(?:\(\))?)\s+)?(?:SQL\s+SECURITY\s+(?:DEFINER|INVOKER)\s+)?)VIEW\s+(?:(?P<database>`(?:``|[^`])+`|[A-Za-z0-9_$]+)\s*\.\s*)?(?P<rest>.*)$",
     )
     .unwrap();
     let captures = create_view.captures(executable)?;
     let options = captures.name("options").map(|value| value.as_str()).unwrap_or("");
     let rest = captures.name("rest")?.as_str();
+    let rest = match captures.name("database") {
+        Some(database) => {
+            let database = database.as_str().trim_matches('`').replace("``", "`");
+            mysql_view_in_database(rest, &database, "")
+        }
+        None => rest.to_string(),
+    };
     let statement = format!("CREATE OR REPLACE {options}VIEW {rest}");
     Some(ensure_semicolon(&format!("{}{}", &source[..start], statement.trim_start())))
 }
@@ -5827,5 +5874,14 @@ END "F_REC_2";"#
             });
             assert!(multiple_relations.is_err());
         }
+    }
+
+    #[test]
+    fn a_shown_mysql_view_reads_the_tables_of_the_current_database() {
+        let source = "CREATE ALGORITHM=UNDEFINED VIEW `shop`.`v` AS select `o`.`id` AS `id` from (`shop`.`orders` `o` join `other`.`t`)";
+        assert_eq!(
+            display_mysql_view_ddl(source, "`v`"),
+            "CREATE OR REPLACE ALGORITHM=UNDEFINED VIEW `v` AS select `o`.`id` AS `id` from (`orders` `o` join `other`.`t`);"
+        );
     }
 }

@@ -23,6 +23,8 @@ type connection struct {
 	DriverLabel   string `json:"driver_label"`
 	PluginID      string `json:"plugin_id"`
 	Provider      string `json:"plugin_connection_provider"` // which of the plugin's
+	ProviderType  string `json:"plugin_connection_type"`
+	DefaultSchema string `json:"default_schema"`
 	// Shown changes with the databases and schemas that are to be shown.
 	Shown string `json:"shown"`
 	connectionLook
@@ -48,7 +50,9 @@ type connectionLook struct {
 type workspace struct {
 	core        *coreSession
 	background  background
-	web         app.WebHost // for the pages of plugins
+	web         app.WebHost  // for the pages of plugins
+	webReady    bool         // it takes pages, which is after the first paint
+	outside     app.Delivery // takes what opens a dialog of the system and no click has asked for
 	connections []connection
 	open        []string // the connections in use, as of the last look
 	resultFile  string
@@ -86,6 +90,7 @@ type workspace struct {
 	quick        quickOpen
 	native       *app.Window // once it is open
 	recents      recents
+	tools        bool // the menu of the toolbar is open
 	groupEditor  tabGroupEditor
 	menuEditor   menuEditor
 	groupDrag    tabGroupDrag

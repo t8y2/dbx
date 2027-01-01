@@ -1,11 +1,12 @@
-//! What the PostgreSQL dashboard and the list of sessions show, and ending a session.
+//! What the dashboard of a server and the list of its sessions show, and ending a session.
 //!
-//! It follows `postgresServerStatus.ts` and `postgresProcessList.ts` for PostgreSQL.
-//! Change both sides together.
+//! It follows `postgresServerStatus.ts` and `postgresProcessList.ts` for PostgreSQL, and
+//! `mysqlServerStatus.ts` and `mysqlProcessList.ts` for MySQL. Change both sides together.
 
 use std::collections::HashMap;
 
-use dbx_core::models::connection::DatabaseType;
+use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
+use dbx_core::types::QueryResult;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -43,20 +44,61 @@ const SESSIONS: &str = "SELECT pid, coalesce(usename, '') AS \"user\", datname, 
 FROM pg_stat_activity
 ORDER BY time DESC NULLS LAST";
 
+/// The servers these pages are for.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Postgres,
+    /// Also MariaDB, TiDB and OceanBase, which have the same commands.
+    MySql,
+}
+
+impl Kind {
+    fn of(config: &ConnectionConfig) -> Result<Self, String> {
+        match config.db_type {
+            DatabaseType::Postgres => Ok(Self::Postgres),
+            DatabaseType::Mysql => Ok(Self::MySql),
+            _ => Err("This page supports PostgreSQL and MySQL connections only.".into()),
+        }
+    }
+}
+
+#[derive(Serialize, Default)]
+pub(crate) struct ServerStatus {
+    /// The numbers by their names.
+    counters: HashMap<String, f64>,
+    /// Everything the server told, as it did. PostgreSQL has no such list.
+    variables: Vec<(String, String)>,
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ServerVersion {
+    product: &'static str,
+    version: String,
+    /// How many connections there can be, where the status does not tell.
+    max_connections: f64,
+}
+
 /// A session of the server. What the server does not tell is empty.
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub(crate) struct ServerSession {
     pid: i64,
     user: String,
     database: String,
     client: String,
     application: String,
+    /// What the session does, such as `Query`, which only MySQL tells.
+    command: String,
     state: String,
     wait: String,
     seconds: i64,
     query: String,
     /// The one that lists them.
     own: bool,
+    /// It runs a statement now.
+    active: bool,
+    /// It waits for a lock.
+    locked: bool,
 }
 
 #[derive(Deserialize)]
@@ -67,17 +109,20 @@ pub(crate) struct Stop {
     session: Ending,
 }
 
-#[derive(Deserialize)]
-pub(crate) struct Ending {
-    pid: i32,
+#[derive(Deserialize, Clone, Copy)]
+struct Ending {
+    pid: i64,
     /// End the session and not only what it runs.
     terminate: bool,
 }
 
 /// The statement that ends what a session runs, or the session.
-pub(crate) fn stop_statement(session: Ending) -> Result<String, String> {
+fn stop_statement(kind: Kind, session: Ending) -> Result<String, String> {
     if session.pid <= 0 {
         return Err(format!("Invalid backend pid: {}", session.pid));
+    }
+    if kind == Kind::MySql {
+        return Ok(format!("KILL {}{}", if session.terminate { "" } else { "QUERY " }, session.pid));
     }
     let function = if session.terminate { "pg_terminate_backend" } else { "pg_cancel_backend" };
     Ok(format!("SELECT {function}({})", session.pid))
@@ -92,7 +137,63 @@ fn number(value: Option<&Value>) -> f64 {
 }
 
 fn text(value: Option<&Value>) -> String {
-    value.and_then(Value::as_str).unwrap_or_default().into()
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        None | Some(Value::Null | Value::Bool(_)) => String::new(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// Whether there is a statement in what PostgreSQL has for one.
+fn is_told(query: &str) -> bool {
+    !matches!(query.trim(), "" | "<insufficient privilege>")
+}
+
+/// Whether what a PostgreSQL session waits for is a lock. `LWLock` is none of the user's.
+fn is_lock(wait: &str) -> bool {
+    wait == "Lock" || wait.starts_with("Lock:")
+}
+
+/// The names and values of `SHOW GLOBAL STATUS` or `SHOW GLOBAL VARIABLES`.
+fn variables(result: &QueryResult) -> Vec<(String, String)> {
+    let mut all: Vec<_> = result.rows.iter().map(|row| (text(row.first()), text(row.get(1)))).collect();
+    all.sort_by_key(|(name, _)| name.to_lowercase());
+    all
+}
+
+/// Whether what a MySQL session does is waiting for a lock. InnoDB tells of waits for a row
+/// elsewhere, so those are not among them.
+fn waits_for_lock(state: &str) -> bool {
+    let state = state.trim().to_lowercase();
+    let lock = state.strip_prefix("waiting for ").and_then(|rest| rest.strip_suffix("lock"));
+    lock.is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+        || state == "locked"
+        || state == "user lock"
+}
+
+/// The rows of `SHOW FULL PROCESSLIST`. Servers have them in their own order, with more.
+fn processes(result: &QueryResult, own: i64) -> Vec<ServerSession> {
+    let column = |name: &str| result.columns.iter().position(|column| column.eq_ignore_ascii_case(name));
+    let columns = ["Id", "User", "Host", "db", "Command", "Time", "State", "Info"].map(column);
+    let session = |row: &Vec<Value>| {
+        let value = |at: usize| columns[at].and_then(|column| row.get(column));
+        let (pid, command, state, query) = (number(value(0)) as i64, text(value(4)), text(value(6)), text(value(7)));
+        ServerSession {
+            pid,
+            user: text(value(1)),
+            client: text(value(2)),
+            database: text(value(3)),
+            active: matches!(command.as_str(), "Query" | "Execute") && !query.trim().is_empty(),
+            locked: waits_for_lock(&state),
+            command,
+            seconds: (number(value(5)) as i64).max(0),
+            state,
+            query,
+            own: pid == own,
+            ..Default::default()
+        }
+    };
+    result.rows.iter().map(session).collect()
 }
 
 /// PostgreSQL 10 gave the functions for the WAL new names.
@@ -111,16 +212,18 @@ fn before_9_6(sql: &str) -> String {
 }
 
 impl Session {
-    fn server(&self, target: &Target) -> Result<Target, String> {
-        if self.connection(&target.connection_id)?.db_type != DatabaseType::Postgres {
-            return Err("This page supports PostgreSQL connections only.".into());
-        }
-        Ok(Target { connection_id: target.connection_id.clone(), database: String::new(), schema: None })
+    fn server(&self, target: &Target) -> Result<(Target, Kind), String> {
+        let kind = Kind::of(&self.connection(&target.connection_id)?)?;
+        Ok((Target { connection_id: target.connection_id.clone(), database: String::new(), schema: None }, kind))
     }
 
-    /// The counters of the server by their names.
-    pub(crate) fn server_status(&self, target: Target) -> Result<HashMap<String, f64>, String> {
-        let target = self.server(&target)?;
+    pub(crate) fn server_status(&self, target: Target) -> Result<ServerStatus, String> {
+        let (target, kind) = self.server(&target)?;
+        if kind == Kind::MySql {
+            let variables = variables(&self.rows(target, "SHOW GLOBAL STATUS".into())?);
+            let counter = |(name, value): &(String, String)| Some((name.clone(), value.parse().ok()?));
+            return Ok(ServerStatus { counters: variables.iter().filter_map(counter).collect(), variables });
+        }
         let result = match self.rows(target.clone(), STATUS.into()) {
             Err(error) if error.contains("does not exist") && error.contains("wal") => {
                 self.rows(target, before_10(STATUS))?
@@ -128,16 +231,36 @@ impl Session {
             result => result?,
         };
         let row = result.rows.first().ok_or("The server returned no status.")?;
-        Ok(result.columns.iter().cloned().zip(row.iter().map(|value| number(Some(value)))).collect())
+        let counters = result.columns.iter().cloned().zip(row.iter().map(|value| number(Some(value)))).collect();
+        Ok(ServerStatus { counters, variables: vec![] })
     }
 
-    pub(crate) fn server_version(&self, target: Target) -> Result<String, String> {
-        let rows = self.rows(self.server(&target)?, "SELECT current_setting('server_version')".into())?;
-        Ok(text(rows.rows.first().and_then(|row| row.first())))
+    pub(crate) fn server_version(&self, target: Target) -> Result<ServerVersion, String> {
+        let profile = self.connection(&target.connection_id)?.driver_profile.unwrap_or_default().to_lowercase();
+        let (target, kind) = self.server(&target)?;
+        if kind == Kind::Postgres {
+            let rows = self.rows(target, "SELECT current_setting('server_version')".into())?;
+            let version = text(rows.rows.first().and_then(|row| row.first()));
+            return Ok(ServerVersion { product: "PostgreSQL", version, max_connections: 0.0 });
+        }
+        let rows = self.rows(target, "SELECT @@GLOBAL.version, @@GLOBAL.max_connections".into())?;
+        let row = rows.rows.first().ok_or("The server returned no version.")?;
+        let version = text(row.first());
+        let product = match profile.as_str() {
+            "tidb" => "TiDB",
+            "oceanbase" => "OceanBase",
+            // A server of MariaDB says so, also when it was set up as MySQL.
+            _ if profile == "mariadb" || version.contains("MariaDB") => "MariaDB",
+            _ => "MySQL",
+        };
+        Ok(ServerVersion { product, version, max_connections: number(row.get(1)) })
     }
 
     pub(crate) fn server_sessions(&self, target: Target) -> Result<Vec<ServerSession>, String> {
-        let target = self.server(&target)?;
+        let (target, kind) = self.server(&target)?;
+        if kind == Kind::MySql {
+            return self.processes(target);
+        }
         let result = match self.rows(target.clone(), SESSIONS.into()) {
             Err(error) if error.contains("does not exist") && error.contains("wait_event") => {
                 self.rows(target, before_9_6(SESSIONS))?
@@ -147,29 +270,58 @@ impl Session {
         Ok(result
             .rows
             .iter()
-            .map(|row| ServerSession {
-                pid: number(row.first()) as i64,
-                user: text(row.get(1)),
-                database: text(row.get(2)),
-                client: text(row.get(3)),
-                application: text(row.get(4)),
-                state: text(row.get(5)),
-                wait: text(row.get(6)),
-                seconds: (number(row.get(7)) as i64).max(0),
-                query: text(row.get(8)),
-                own: matches!(row.get(9), Some(Value::Bool(true))) || text(row.get(9)) == "t",
+            .map(|row| {
+                let (state, wait, query) = (text(row.get(5)), text(row.get(6)), text(row.get(8)));
+                ServerSession {
+                    pid: number(row.first()) as i64,
+                    user: text(row.get(1)),
+                    database: text(row.get(2)),
+                    client: text(row.get(3)),
+                    application: text(row.get(4)),
+                    active: state == "active" && is_told(&query),
+                    locked: is_lock(&wait),
+                    state,
+                    wait,
+                    seconds: (number(row.get(7)) as i64).max(0),
+                    query,
+                    own: matches!(row.get(9), Some(Value::Bool(true))) || text(row.get(9)) == "t",
+                    ..Default::default()
+                }
             })
             .collect())
     }
 
-    /// End a session or what it runs. The server also says so when it did not.
+    fn processes(&self, target: Target) -> Result<Vec<ServerSession>, String> {
+        let id = self.rows(target.clone(), "SELECT CONNECTION_ID()".into())?;
+        let list = self.rows(target, "SHOW FULL PROCESSLIST".into())?;
+        let own = number(id.rows.first().and_then(|row| row.first())) as i64;
+        let mut sessions = processes(&list, own);
+        // Another connection of the pool can have listed them than was asked for its number.
+        let lists = |session: &ServerSession| session.query.trim().eq_ignore_ascii_case("SHOW FULL PROCESSLIST");
+        let listing: Vec<usize> = (0..sessions.len()).filter(|i| lists(&sessions[*i])).collect();
+        if let [only] = listing[..] {
+            sessions.iter_mut().for_each(|session| session.own = false);
+            sessions[only].own = true;
+        }
+        Ok(sessions)
+    }
+
+    pub(crate) fn stop_session_statement(&self, stop: Stop) -> Result<String, String> {
+        stop_statement(self.server(&stop.target)?.1, stop.session)
+    }
+
+    /// End a session or what it runs. PostgreSQL also answers when it did not.
     pub(crate) fn stop_session(&self, stop: Stop) -> Result<(), String> {
         let failure = if stop.session.terminate {
             "pg_terminate_backend did not terminate the session"
         } else {
             "pg_cancel_backend did not cancel a running query"
         };
-        let result = self.rows(self.server(&stop.target)?, stop_statement(stop.session)?)?;
+        let (target, kind) = self.server(&stop.target)?;
+        let result = self.rows(target, stop_statement(kind, stop.session)?)?;
+        if kind == Kind::MySql {
+            return Ok(());
+        }
         match result.rows.first().and_then(|row| row.first()) {
             Some(Value::Bool(true)) => Ok(()),
             Some(Value::String(done)) if done == "t" || done == "true" => Ok(()),
@@ -184,10 +336,41 @@ mod tests {
 
     #[test]
     fn only_a_backend_is_stopped() {
-        let stop = |pid, terminate| stop_statement(Ending { pid, terminate });
+        let stop = |pid, terminate| stop_statement(Kind::Postgres, Ending { pid, terminate });
         assert_eq!(stop(42, true).unwrap(), "SELECT pg_terminate_backend(42)");
         assert_eq!(stop(42, false).unwrap(), "SELECT pg_cancel_backend(42)");
         assert!(stop(0, true).is_err() && stop(-1, true).is_err());
+        let stop = |terminate| stop_statement(Kind::MySql, Ending { pid: 42, terminate }).unwrap();
+        assert_eq!((stop(true), stop(false)), ("KILL 42".into(), "KILL QUERY 42".into()));
+    }
+
+    #[test]
+    fn a_process_list_is_read_by_the_names_of_its_columns() {
+        let result = serde_json::from_value(serde_json::json!({
+            "columns": ["Id", "User", "Host", "DB", "Command", "Time", "State", "Info", "Progress"],
+            "rows": [
+                [7, "root", "h:1", "shop", "Query", "12", "Waiting for table metadata lock", "DROP TABLE t", 0],
+                [8, "event", "", null, "Daemon", null, "Waiting on empty queue", null, 0],
+            ],
+            "affected_rows": 0,
+            "execution_time_ms": 0,
+        }))
+        .unwrap();
+        let all = processes(&result, 8);
+        assert!(all[0].active && all[0].locked && !all[0].own && all[0].seconds == 12 && all[0].database == "shop");
+        assert!(!all[1].active && !all[1].locked && all[1].own && all[1].query.is_empty());
+    }
+
+    #[test]
+    fn only_waits_for_locks_are() {
+        assert!(is_lock("Lock") && is_lock("Lock:tuple") && !is_lock("LWLock:a") && !is_lock(""));
+        assert!(is_told("SELECT 1") && !is_told(" ") && !is_told("<insufficient privilege>"));
+        for state in ["Waiting for table level lock", "waiting for lock", "Locked", "User lock"] {
+            assert!(waits_for_lock(state), "{state}");
+        }
+        for state in ["", "Waiting for an event", "Waiting for block", "System lock", "Opening tables"] {
+            assert!(!waits_for_lock(state), "{state}");
+        }
     }
 
     #[test]

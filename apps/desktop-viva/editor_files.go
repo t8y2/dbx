@@ -45,7 +45,18 @@ func (e *sqlEditor) saveFile(name string) bool {
 }
 
 // open puts a file in the editor, in a tab of its own unless this one is empty.
-func (e *sqlEditor) open() {
+func (e *sqlEditor) open() { e.tab.workspace.openFileFor(e.tab) }
+
+// openSQLFile opens a file in the tab on screen where that is empty, or in a new one.
+func (w *workspace) openSQLFile() {
+	tab := w.tab()
+	if tab != nil && (tab.table != nil || tab.editor.text() != "") {
+		tab = nil
+	}
+	w.openFileFor(tab)
+}
+
+func (w *workspace) openFileFor(tab *queryTab) {
 	paths, err := app.OpenFiles(app.OpenFileOptions{Filters: sqlFiles})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		return
@@ -58,14 +69,18 @@ func (e *sqlEditor) open() {
 		err = errors.New("it is not UTF-8 text") // and saving it again would damage it
 	}
 	if err != nil {
-		e.tab.workspace.toaster.Show(trf("Failed to open file: %s", err.Error()), "", ui.ToastError)
+		w.toaster.Show(trf("Failed to open file: %s", err.Error()), "", ui.ToastError)
 		return
 	}
-	name, sql, tab := filepath.Base(paths[0]), string(data), e.tab
-	if e.text() != "" {
-		tab = tab.workspace.openQuery(name, tab.at, sql)
+	name, sql := filepath.Base(paths[0]), string(data)
+	if tab == nil || tab.editor.text() != "" {
+		at := target{}
+		if page := w.page(); page != nil {
+			at = page.place()
+		}
+		tab = w.openQuery(name, at, sql)
 	} else {
-		e.setText(sql)
+		tab.editor.setText(sql)
 		tab.title, tab.saved = name, sql
 	}
 	tab.editor.path, tab.editor.focus = paths[0], true

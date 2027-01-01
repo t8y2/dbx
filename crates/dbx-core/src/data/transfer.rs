@@ -6,7 +6,7 @@ pub use dbx_sql::value_literals::{
 };
 
 use dbx_sql::postgres_index_key::decorate_postgres_index_key;
-use dbx_sql::value_literals::{format_clickhouse_nested_sql_literal, format_pg_array_text};
+use dbx_sql::value_literals::{format_clickhouse_nested_sql_literal, format_pg_array_text, ClickHouseMapSyntax};
 use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1675,6 +1675,27 @@ async fn list_transfer_tables_isolated(
     task.await.map_err(|error| format!("Transfer table metadata task failed: {error}"))?
 }
 
+/// The table list repairs a MySQL comment for display; a copy takes it as the server holds it.
+async fn exact_table_comment(
+    state: &AppState,
+    request: &TransferRequest,
+    table: &str,
+    source_pool_key: &str,
+    comment: Option<String>,
+) -> Option<String> {
+    let displayed = comment?;
+    if normalize_external_catalog_name(request.source_catalog.as_deref()).is_none() {
+        if let Some(PoolKind::Mysql(pool, _)) = state.pool_handle(source_pool_key).await.as_ref() {
+            match db::mysql::get_exact_comments(pool, &request.source_schema, table).await {
+                Ok(exact) if exact.table.is_some() => return exact.table,
+                Ok(_) => {}
+                Err(error) => log::debug!("[transfer] exact comment of {table} unavailable: {error}"),
+            }
+        }
+    }
+    Some(displayed)
+}
+
 async fn get_transfer_table_comment_isolated(
     state: Arc<AppState>,
     connection_id: String,
@@ -1845,7 +1866,9 @@ pub fn target_object_exists_sql(
 /// Remove `DEFINER=`user`@`host`` tokens from MySQL DDL (they are not
 /// transferable and frequently reference accounts that don't exist on target).
 pub fn strip_mysql_definer(ddl: &str) -> String {
-    let re = Regex::new(r"(?i)\bDEFINER\s*=\s*`(?:``|[^`])*`@`(?:``|[^`])*`\s*").unwrap();
+    // With `ANSI_QUOTES` in its SQL mode, MySQL writes double quotes.
+    let name = r#"(?:`(?:``|[^`])*`|"(?:""|[^"])*")"#;
+    let re = Regex::new(&format!(r"(?i)\bDEFINER\s*=\s*{name}@{name}\s*")).unwrap();
     re.replace_all(ddl, "").to_string()
 }
 
@@ -4571,7 +4594,9 @@ fn mapped_column_type_sql(
     source_db: &DatabaseType,
     target_db: &DatabaseType,
 ) -> String {
-    if let Some(mapped_type) = clickhouse_temporal_column_type(column, source_db, target_db) {
+    let clickhouse_type = clickhouse_temporal_column_type(column, source_db, target_db)
+        .or_else(|| clickhouse_numeric_column_type(column, source_db, target_db));
+    if let Some(mapped_type) = clickhouse_type {
         return mapped_type;
     }
     if is_postgres_compat_transfer(source_db, target_db) {
@@ -4626,7 +4651,57 @@ fn clickhouse_temporal_column_type(
     let scale = clickhouse_datetime64_scale(column);
     // ClickHouse DateTime stores whole seconds, and older versions reject
     // fractional timestamp strings such as Dameng's TIMESTAMP(6) output.
-    Some(format!("DateTime64({scale})"))
+    // A point in time reads the same everywhere only if the column names its zone.
+    let zone = if is_time_with_zone_type(source_type) { ", 'UTC'" } else { "" };
+    Some(format!("DateTime64({scale}{zone})"))
+}
+
+/// The number types that hold every value of the source column. In ClickHouse `NUMERIC` has no
+/// decimals, and a value outside the range of an integer type becomes another number.
+fn clickhouse_numeric_column_type(
+    column: &db::ColumnInfo,
+    source_db: &DatabaseType,
+    target_db: &DatabaseType,
+) -> Option<String> {
+    let source_type = column.data_type.trim().to_ascii_lowercase();
+    if *target_db != DatabaseType::ClickHouse || source_db == target_db || is_postgres_array_type(&source_type) {
+        return None;
+    }
+    let base = source_type.split(['(', ' ']).next().unwrap_or_default();
+    let integer = match base {
+        "decimal" | "numeric" | "number" => return Some(clickhouse_decimal_type(column, &source_type)),
+        // SQLite stores every one of these as a double.
+        "real" | "float" if is_sqlite_transfer_dialect(source_db) => "Float64",
+        "tinyint" => "UInt8",
+        "smallint" => "UInt16",
+        "mediumint" | "int" | "integer" => "UInt32",
+        "bigint" => "UInt64",
+        _ => return None,
+    };
+    (integer == "Float64" || source_type.contains("unsigned")).then(|| integer.to_string())
+}
+
+fn clickhouse_decimal_type(column: &db::ColumnInfo, source_type: &str) -> String {
+    const MAX_DIGITS: i32 = 76;
+    let parameters = source_type.split_once('(').and_then(|(_, rest)| rest.split_once(')')).map(|(text, _)| text);
+    let mut parameters = parameters.into_iter().flat_map(|text| text.split(',')).map(|text| text.trim().parse().ok());
+    let (precision, scale) = match parameters.next().flatten() {
+        Some(precision) => (Some(precision), parameters.next().flatten()),
+        None => (column.numeric_precision, column.numeric_scale),
+    };
+    let scale = scale.unwrap_or(0);
+    match precision.filter(|precision| *precision > 0) {
+        // A negative scale adds zeros before the point; a scale beyond the precision only after it.
+        Some(precision) => {
+            let (digits, scale) = ((precision - scale.min(0)).max(scale), scale.max(0));
+            if digits <= MAX_DIGITS {
+                format!("Decimal({digits}, {scale})")
+            } else {
+                target_text_type(&DatabaseType::ClickHouse).to_string()
+            }
+        }
+        None => format!("Decimal({MAX_DIGITS}, {})", MAX_DIGITS / 2),
+    }
 }
 
 fn clickhouse_datetime64_scale(column: &db::ColumnInfo) -> u8 {
@@ -4832,9 +4907,9 @@ fn postgres_to_mysql_default(value: &str, target_type: &str, expression_defaults
     let constant = CONSTANT.captures(value).map(|found| found[1].to_string());
     match base.trim().to_ascii_uppercase().as_str() {
         "BLOB" | "LONGBLOB" => None,
-        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "JSON" => constant
-            .filter(|value| expression_defaults && value.starts_with('\''))
-            .map(|value| format!("({})", value.replace('\\', r"\\"))),
+        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "JSON" => {
+            constant.filter(|_| expression_defaults).as_deref().and_then(postgres_mysql_text_default)
+        }
         "TINYINT" if value.eq_ignore_ascii_case("true") => Some("1".into()),
         "TINYINT" if value.eq_ignore_ascii_case("false") => Some("0".into()),
         "DATETIME" => match NOW.captures(&value.to_ascii_uppercase()) {
@@ -4851,14 +4926,29 @@ fn postgres_to_mysql_default(value: &str, target_type: &str, expression_defaults
     }
 }
 
-/// Whether a MySQL server takes an expression as a default, which text and JSON columns need.
-/// MySQL does since 8.0.13. Servers that only speak its protocol keep doing without.
-fn mysql_takes_expression_defaults(version: &str) -> bool {
+fn postgres_mysql_text_default(literal: &str) -> Option<String> {
+    let value = literal.strip_prefix('\'')?.strip_suffix('\'')?;
+    if !value.contains('\\') {
+        return Some(format!("({literal})"));
+    }
+
+    // A hex literal preserves the original backslash under either MySQL SQL mode.
+    let value = value.replace("''", "'");
+    let hex = value.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    Some(format!("(CONVERT(X'{hex}' USING utf8mb4))"))
+}
+
+/// MySQL supports text and JSON expression defaults since 8.0.13. NDB does
+/// not support expression defaults, even on a server with a recent version.
+fn mysql_takes_expression_defaults(version: &str, default_storage_engine: &str) -> bool {
     let other = ["mariadb", "tidb", "oceanbase", "starrocks", "doris"];
     let lower = version.to_ascii_lowercase();
     let mut parts = version.split(|c: char| !c.is_ascii_digit()).map_while(|part| part.parse::<u32>().ok());
     let number = [(); 3].map(|()| parts.next().unwrap_or_default());
-    number >= [8, 0, 13] && !other.iter().any(|name| lower.contains(name))
+    number >= [8, 0, 13]
+        && !other.iter().any(|name| lower.contains(name))
+        && !default_storage_engine.is_empty()
+        && !["ndb", "ndbcluster"].iter().any(|name| default_storage_engine.eq_ignore_ascii_case(name))
 }
 
 fn dameng_to_postgres_default(value: &str, target_type: &str) -> Option<String> {
@@ -6046,7 +6136,9 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
         return format!("JSON {}", quote_string_literal(&json));
     }
     if *db_type == DatabaseType::ClickHouse {
-        if let Some(literal) = column_type.and_then(|kind| format_clickhouse_nested_sql_literal(val, kind)) {
+        if let Some(literal) = column_type
+            .and_then(|kind| format_clickhouse_nested_sql_literal(val, kind, ClickHouseMapSyntax::InsertValues))
+        {
             return literal;
         }
     }
@@ -6240,6 +6332,13 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             escape_value_typed(&serde_json::Value::String(s), db_type, None)
         }
     }
+}
+
+/// `timestamptz(3)` or `timestamp(3) with time zone`.
+fn is_time_with_zone_type(column_type: &str) -> bool {
+    let column_type = column_type.trim().to_ascii_lowercase();
+    !is_postgres_array_type(&column_type)
+        && (column_type.starts_with("timestamptz") || column_type.contains("with time zone"))
 }
 
 fn is_json_type(column_type: &str) -> bool {
@@ -6910,17 +7009,17 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
     if source_db == target_db {
         return source_type.to_string();
     }
-    if *target_db == DatabaseType::Db2 {
-        if let Some(mapped) = db2::map_column_type(source_type, source_db) {
-            return mapped;
-        }
-    }
     // `timestamp[]` and `varchar(10)[]` must not become one timestamp or a short string.
     if is_postgres_transfer_dialect(source_db)
         && !is_postgres_family_target(target_db)
         && is_postgres_array_type(source_type)
     {
         return map_column_type("text", source_db, target_db);
+    }
+    if *target_db == DatabaseType::Db2 {
+        if let Some(mapped) = db2::map_column_type(source_type, source_db) {
+            return mapped;
+        }
     }
     let t = source_type.to_lowercase();
     let mut base = t.split('(').next().unwrap_or(&t).trim();
@@ -7218,18 +7317,23 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
     }
 }
 
-/// SQLite has no decimal type. A NUMERIC column stores a number as a 64-bit integer when it is
-/// one and as a double otherwise, also when the statement gives it as text, and a double keeps
-/// 15 digits. Decimals that can be longer go to a TEXT column, which keeps every digit; SQLite
-/// still calculates with them, but compares and sorts them as text unless they are cast.
+/// SQLite NUMERIC affinity converts decimal text to a signed integer or a double.
+/// Use TEXT if either the precision or the magnitude can make that conversion lose digits.
 fn sqlite_decimal_type(source_type: &str) -> &'static str {
-    let mut digits =
-        source_type.split(['(', ')']).nth(1).unwrap_or_default().split(',').map(|part| part.trim().parse::<i32>().ok());
-    let precision = digits.next().flatten();
-    let whole = digits.next().is_none_or(|scale| scale == Some(0));
-    match precision {
-        Some(..=15) => "NUMERIC",
-        Some(..=18) if whole => "NUMERIC",
+    let Some((params, _)) = source_type.split_once('(').and_then(|(_, tail)| tail.split_once(')')) else {
+        return "TEXT";
+    };
+    let mut parts = params.split(',').map(str::trim);
+    let precision = parts.next().and_then(|value| value.parse::<i32>().ok());
+    let scale = parts.next().map_or(Some(0), |value| value.parse::<i32>().ok());
+    match (precision, scale, parts.next()) {
+        (Some(precision), Some(scale), None)
+            if precision > 0 && scale <= 0 && precision.saturating_sub(scale) <= 18 =>
+        {
+            "NUMERIC"
+        }
+        // A positive scale above 307 can produce subnormal values or underflow.
+        (Some(1..=15), Some(1..=307), None) => "NUMERIC",
         _ => "TEXT",
     }
 }
@@ -9553,8 +9657,25 @@ fn generate_insert_typed_sql_batches_for_transfer(
         return Ok(rows.iter().map(|_| (format!("INSERT INTO {target} DEFAULT VALUES"), 1)).collect());
     }
 
-    let value_rows = value_rows_sql(rows, column_types, db_type, mysql_spatial_markers);
-    generate_insert_sql_batches_from_value_rows(
+    let has_zone =
+        |index: usize| column_types.get(index).and_then(Option::as_deref).is_some_and(is_time_with_zone_type);
+    // By default ClickHouse reads no time with an offset: it fails, or stores NULL. The setting
+    // that lets it is fast, but moves a fraction of a second before 1970 by up to two seconds.
+    let reads_offsets = *db_type == DatabaseType::ClickHouse && (0..columns.len()).any(has_zone);
+    let early_fraction = reads_offsets && rows.iter().flatten().any(is_fractional_time_before_1970);
+    let value_rows = if early_fraction {
+        let literal = |(index, value): (usize, &serde_json::Value)| {
+            let exact = has_zone(index).then(|| clickhouse_time_expression(value)).flatten();
+            exact.unwrap_or_else(|| {
+                escape_value_typed(value, db_type, column_types.get(index).and_then(Option::as_deref))
+            })
+        };
+        let row_values = |row: &Vec<_>| row.iter().enumerate().map(literal).collect::<Vec<_>>().join(", ");
+        rows.iter().map(|row| format!("({})", row_values(row))).collect()
+    } else {
+        value_rows_sql(rows, column_types, db_type, mysql_spatial_markers)
+    };
+    let mut statements = generate_insert_sql_batches_from_value_rows(
         columns,
         &value_rows,
         table,
@@ -9565,7 +9686,29 @@ fn generate_insert_typed_sql_batches_for_transfer(
         overrides_postgres_system_values,
         quote_target_column_names,
         identifier_quote,
-    )
+    )?;
+    if reads_offsets && !early_fraction {
+        for (sql, _) in &mut statements {
+            *sql = sql.replacen(" VALUES\n", " SETTINGS date_time_input_format = 'best_effort' VALUES\n", 1);
+        }
+    }
+    Ok(statements)
+}
+
+fn is_fractional_time_before_1970(value: &serde_json::Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        text.contains('.')
+            && text
+                .get(..5)
+                .is_some_and(|start| start.ends_with('-') && start[..4].parse::<u16>().is_ok_and(|year| year <= 1970))
+    })
+}
+
+/// A time with an offset as an expression, which ClickHouse reads exactly but slowly.
+fn clickhouse_time_expression(value: &serde_json::Value) -> Option<String> {
+    let text = value.as_str()?.trim().replacen('T', " ", 1).replace('Z', "+00");
+    let time = chrono::DateTime::parse_from_str(&text, "%Y-%m-%d %H:%M:%S%.f%#z").ok()?.naive_utc();
+    Some(format!("toDateTime64('{}', 9, 'UTC')", time.format("%Y-%m-%d %H:%M:%S%.f")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9864,24 +10007,49 @@ fn transfer_offset_page_sql(
     catalog: Option<&str>,
     identifier_quote: Option<&str>,
 ) -> String {
-    let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
     let col_list = columns
         .iter()
         .map(|c| quote_identifier_with_explicit_quote(c, db_type, identifier_quote))
         .collect::<Vec<_>>()
         .join(", ");
+    transfer_offset_page_sql_from_projection(
+        &col_list,
+        table,
+        schema,
+        db_type,
+        offset,
+        limit,
+        order_by_columns,
+        catalog,
+        identifier_quote,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transfer_offset_page_sql_from_projection(
+    col_list: &str,
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    offset: u64,
+    limit: usize,
+    order_by_columns: &[String],
+    catalog: Option<&str>,
+    identifier_quote: Option<&str>,
+) -> String {
+    let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
     let order_expression =
         postgres_order_by_expression_with_identifier_quote(order_by_columns, db_type, identifier_quote);
 
     match db_type {
         DatabaseType::Iris => {
             let order_by = format!(" ORDER BY {}", order_expression.as_deref().unwrap_or("%ID"));
-            build_iris_table_select_sql(&col_list, &full_table, "", &order_by, limit, offset)
+            build_iris_table_select_sql(col_list, &full_table, "", &order_by, limit, offset)
         }
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => {
             let order_by = order_expression.map(|value| format!(" ORDER BY {value}")).unwrap_or_default();
             let base_sql = format!("SELECT {col_list} FROM {full_table}{order_by}");
-            oracle_rownum_page_sql(&col_list, base_sql, offset, limit)
+            oracle_rownum_page_sql(col_list, base_sql, offset, limit)
         }
         DatabaseType::Informix => {
             let order_by = order_expression.map(|value| format!(" ORDER BY {value}")).unwrap_or_default();
@@ -9893,7 +10061,7 @@ fn transfer_offset_page_sql(
         }
         DatabaseType::SqlServer => {
             let order_by = order_expression.unwrap_or_else(|| "(SELECT NULL)".to_string());
-            sqlserver_row_number_page_sql(&col_list, &full_table, &order_by, offset, limit)
+            sqlserver_row_number_page_sql(col_list, &full_table, &order_by, offset, limit)
         }
         DatabaseType::Dameng => {
             let order_by = order_expression.unwrap_or_else(|| "(SELECT NULL)".to_string());
@@ -10251,12 +10419,35 @@ pub fn keyset_pagination_sql_with_identifier_quote(
     limit: usize,
     identifier_quote: Option<&str>,
 ) -> String {
-    let full_table = qualified_table_with_identifier_quote(table, schema, db_type, None, identifier_quote);
     let col_list = columns
         .iter()
         .map(|c| quote_identifier_with_identifier_quote(c, db_type, identifier_quote))
         .collect::<Vec<_>>()
         .join(", ");
+    keyset_page_sql_from_projection(
+        &col_list,
+        table,
+        schema,
+        db_type,
+        primary_keys,
+        last_pk_values,
+        limit,
+        identifier_quote,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn keyset_page_sql_from_projection(
+    col_list: &str,
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    primary_keys: &[String],
+    last_pk_values: &[serde_json::Value],
+    limit: usize,
+    identifier_quote: Option<&str>,
+) -> String {
+    let full_table = qualified_table_with_identifier_quote(table, schema, db_type, None, identifier_quote);
     let order = primary_keys
         .iter()
         .map(|pk| format!("{} ASC", quote_identifier_with_identifier_quote(pk, db_type, identifier_quote)))
@@ -10268,7 +10459,7 @@ pub fn keyset_pagination_sql_with_identifier_quote(
     match db_type {
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => {
             let base_sql = format!("SELECT {col_list} FROM {full_table}{where_clause} ORDER BY {order}");
-            oracle_rownum_page_sql(&col_list, base_sql, 0, limit)
+            oracle_rownum_page_sql(col_list, base_sql, 0, limit)
         }
         DatabaseType::Informix => {
             format!("SELECT FIRST {limit} {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
@@ -10995,8 +11186,7 @@ fn mongo_documents_to_rows(
 
 /// Select the representation used by a MongoDB transfer. MongoDB-to-MongoDB
 /// writes consume canonical Extended JSON so BSON values (for example dates)
-/// keep their server-side types. SQL targets use the browser view with the dates and ObjectIds
-/// of the Extended JSON.
+/// keep their server-side types. SQL writes use the transfer view in the regular document field.
 fn mongo_documents_for_transfer(result: MongoDocumentResult, preserve_bson_types: bool) -> Vec<serde_json::Value> {
     let MongoDocumentResult { documents, extended_documents, .. } = result;
     if preserve_bson_types {
@@ -11005,36 +11195,8 @@ fn mongo_documents_for_transfer(result: MongoDocumentResult, preserve_bson_types
             _ => documents,
         }
     } else {
-        let extended_documents =
-            extended_documents.filter(|extended| extended.len() == documents.len()).unwrap_or_default();
         documents
-            .into_iter()
-            .enumerate()
-            .map(|(index, document)| mongo_fields::typed_document(document, extended_documents.get(index)))
-            .collect()
     }
-}
-
-async fn find_mongo_documents_extended_json(
-    state: &AppState,
-    connection_id: &str,
-    database: &str,
-    collection: &str,
-    offset: u64,
-    batch_size: usize,
-) -> Result<MongoDocumentResult, String> {
-    crate::mongo_ops::mongo_find_documents_extended_json_core(
-        state,
-        connection_id,
-        database,
-        collection,
-        offset,
-        batch_size as i64,
-        None,
-        None,
-        Some(r#"{"_id":1}"#),
-    )
-    .await
 }
 
 async fn insert_mongo_documents_for_transfer(
@@ -12212,7 +12374,14 @@ pub async fn get_columns_for_transfer(
                 // Use 3-part qualified column lookup for Doris/StarRocks external catalogs
                 db::doris::get_catalog_columns(&p, &catalog, &schema, &table).await
             } else {
-                db::mysql::get_columns(&p, &schema, &table).await
+                let mut columns = db::mysql::get_columns(&p, &schema, &table).await?;
+                if columns.iter().any(|column| column.comment.is_some()) {
+                    let mut exact = db::mysql::get_exact_comments(&p, &schema, &table).await?;
+                    for column in columns.iter_mut().filter(|column| column.comment.is_some()) {
+                        column.comment = exact.columns.remove(&column.name).or(column.comment.take());
+                    }
+                }
+                Ok(columns)
             }
         }
         PoolKind::Postgres(p) => {
@@ -15325,6 +15494,13 @@ where
     let mut keyset_usable = true;
     // Table-level paging order, resolved on the first page and reused after.
     let mut paging_order_cache: Option<TransferPagingOrder> = None;
+    let mysql_timestamps_use_epoch = *source_db_type == DatabaseType::Mysql
+        && state
+            .configs
+            .read()
+            .await
+            .get(&request.source_connection_id)
+            .is_some_and(|config| is_mysql_compatible_transfer_profile(config.driver_profile.as_deref()));
 
     loop {
         if is_cancelled(&request.transfer_id).await {
@@ -15332,17 +15508,19 @@ where
         }
 
         let documents = if is_mongodb_transfer_type(source_db_type) {
-            let result = find_mongo_documents_extended_json(
+            let mongo_target = is_mongodb_transfer_type(target_db_type);
+            let result = crate::mongo_ops::mongo_find_documents_for_transfer(
                 state,
                 &request.source_connection_id,
                 &request.source_database,
                 table,
                 offset,
-                batch_size,
+                batch_size as i64,
+                !mongo_target,
             )
             .await?;
             total_rows = Some(result.total);
-            mongo_documents_for_transfer(result, is_mongodb_transfer_type(target_db_type))
+            mongo_documents_for_transfer(result, mongo_target)
         } else {
             let columns = get_columns_for_transfer(
                 state,
@@ -15354,7 +15532,22 @@ where
                 request.source_catalog.as_deref(),
             )
             .await?;
-            let col_names = columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
+            let mysql_timestamps = if mysql_timestamps_use_epoch {
+                columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, column)| {
+                        column
+                            .data_type
+                            .split('(')
+                            .next()
+                            .is_some_and(|base| base.trim().eq_ignore_ascii_case("timestamp"))
+                    })
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             let paging_order = match paging_order_cache.as_ref() {
                 Some(paging_order) => paging_order.clone(),
                 None => {
@@ -15379,9 +15572,22 @@ where
             } else {
                 None
             };
+            let quote = if keyset_indexes.is_some() {
+                quote_identifier_with_identifier_quote
+            } else {
+                quote_identifier_with_explicit_quote
+            };
+            let mut projection =
+                columns.iter().map(|column| quote(&column.name, source_db_type, source_quote)).collect::<Vec<_>>();
+            // Keep the regular row and its keyset values unaltered. An additional
+            // expression supplies the stored UTC instant, including across DST changes.
+            for index in &mysql_timestamps {
+                projection.push(format!("CAST(FLOOR(UNIX_TIMESTAMP({}) * 1000) AS SIGNED)", projection[*index]));
+            }
+            let projection = projection.join(", ");
             let sql = if keyset_indexes.is_some() {
-                keyset_pagination_sql_with_identifier_quote(
-                    &col_names,
+                keyset_page_sql_from_projection(
+                    &projection,
                     table,
                     &request.source_schema,
                     source_db_type,
@@ -15391,8 +15597,8 @@ where
                     source_quote,
                 )
             } else {
-                transfer_offset_page_sql(
-                    &col_names,
+                transfer_offset_page_sql_from_projection(
+                    &projection,
                     table,
                     &request.source_schema,
                     source_db_type,
@@ -15420,7 +15626,7 @@ where
                     }
                 }
             }
-            mongo_values::sql_rows_to_mongo_documents(&columns, &result.rows)
+            mongo_values::sql_rows_to_mongo_documents(&columns, &result.rows, &mysql_timestamps)
         };
 
         let row_count = documents.len();
@@ -15526,9 +15732,9 @@ where
                     }
                 }
 
-                // MongoDB fields suggest types for a new table. Resolve the SQL
-                // destination once after CREATE and before any destructive overwrite.
-                if *target_db_type == DatabaseType::SqlServer {
+                // Resolve actual write types once, before overwrite can clear existing data.
+                let existing_postgres_target = target_table_preexisting && is_postgres_family_target(target_db_type);
+                if existing_postgres_target || *target_db_type == DatabaseType::SqlServer {
                     let target_columns = get_columns_for_transfer(
                         state,
                         target_pool_key,
@@ -15542,31 +15748,19 @@ where
                     .map_err(|error| {
                         format!("Failed to inspect target table '{target_table}' columns before transfer: {error}")
                     })?;
-                    apply_sqlserver_write_types(
-                        &sql_target_column_names,
-                        &mut sql_target_column_types,
-                        &target_columns,
-                    );
-                }
-
-                // An existing PostgreSQL array column takes arrays, and a JSON column only JSON.
-                if target_table_preexisting && is_postgres_family_target(target_db_type) {
-                    let target_columns = get_columns_for_transfer(
-                        state,
-                        target_pool_key,
-                        &request.target_connection_id,
-                        &request.target_database,
-                        &request.target_schema,
-                        &target_table,
-                        request.target_catalog.as_deref(),
-                    )
-                    .await
-                    .unwrap_or_default();
-                    apply_postgres_json_and_array_write_types(
-                        &sql_target_column_names,
-                        &mut sql_target_column_types,
-                        &target_columns,
-                    );
+                    if existing_postgres_target {
+                        apply_postgres_json_and_array_write_types(
+                            &sql_target_column_names,
+                            &mut sql_target_column_types,
+                            &target_columns,
+                        );
+                    } else {
+                        apply_sqlserver_write_types(
+                            &sql_target_column_names,
+                            &mut sql_target_column_types,
+                            &target_columns,
+                        );
+                    }
                 }
 
                 if request.mode == TransferMode::Overwrite {
@@ -16777,6 +16971,7 @@ where
         .next()
         .and_then(|table| table.comment)
     };
+    let table_comment = exact_table_comment(state, request, table, source_pool_key, table_comment).await;
 
     // Get source columns (deduplicate by name).
     //
@@ -20070,6 +20265,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }
     }
 
@@ -21340,6 +21536,10 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         #[test]
         fn strips_mysql_definer_clauses() {
             assert_eq!(strip_mysql_definer("CREATE DEFINER=`u`@`%` VIEW v AS SELECT 1"), "CREATE VIEW v AS SELECT 1");
+            assert_eq!(
+                strip_mysql_definer(r#"CREATE DEFINER="u"@"%" VIEW "v" AS SELECT 1"#),
+                r#"CREATE VIEW "v" AS SELECT 1"#
+            );
             assert_eq!(
                 strip_mysql_definer("CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` VIEW v AS SELECT 1"),
                 "CREATE ALGORITHM=UNDEFINED VIEW v AS SELECT 1"
@@ -26114,11 +26314,10 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
 
     #[test]
     fn mongo_arrays_and_objects_are_json_in_sql_columns() {
-        let mut documents = vec![
-            json!({"tags": "none", "addr": {"city": "o'x \"y\" \\z\n", "no": {"$numberLong": "9007199254740993"}}}),
+        let documents = vec![
+            json!({"tags": "none", "addr": {"city": "o'x \"y\" \\z\n", "no": 9_007_199_254_740_993_i64}}),
             json!({"tags": ["a", "q\"uote", "back\\slash", {"k": [1]}], "addr": null}),
         ];
-        documents.iter_mut().for_each(|document| *document = mongo_fields::typed_document(document.take(), None));
         let fields = mongo_fields::mongo_fields_from_documents(&documents);
         let columns = mongo_fields::sql_columns(&fields, &DatabaseType::Mysql);
         let names = columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
@@ -26178,6 +26377,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
                 (DatabaseType::Sqlite, "TEXT"),
                 (DatabaseType::ClickHouse, "TEXT"),
                 (DatabaseType::Oracle, "CLOB"),
+                (DatabaseType::Db2, "CLOB"),
             ] {
                 assert_eq!(map_column_type(array, &DatabaseType::Postgres, &target), text, "{array} {target:?}");
             }
@@ -26239,25 +26439,6 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
-    fn mongo_transfer_keeps_dates_for_sql_targets() {
-        let result = MongoDocumentResult {
-            documents: vec![json!({"gmtModified": "ISODate(\"2026-08-31T10:14:01.105Z\")"})],
-            raw_documents: None,
-            extended_documents: Some(vec![json!({
-                "gmtModified": {"$date": {"$numberLong": "1788161641105"}}
-            })]),
-            total: 1,
-            total_is_exact: true,
-            next_cursor: None,
-        };
-
-        assert_eq!(
-            mongo_documents_for_transfer(result, false),
-            vec![json!({"gmtModified": {"$date": {"$numberLong": "1788161641105"}}})]
-        );
-    }
-
-    #[test]
     fn mongo_dates_and_object_ids_get_column_types_of_the_target() {
         use DatabaseType::*;
         for (target, time, id) in [
@@ -26268,10 +26449,87 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             assert_eq!(map_column_type("timestamp(3)", &MongoDb, &target), time, "{target:?}");
             assert_eq!(map_column_type("varchar(24)", &MongoDb, &target), id, "{target:?}");
         }
-        let column = test_column("t", "timestamp(3)");
-        assert_eq!(postgres_column_type_sql(&column, "", "", &MongoDb, &ClickHouse), "Nullable(DateTime64(3))");
+        let column = test_column("t", "timestamptz(3)");
+        assert_eq!(postgres_column_type_sql(&column, "", "", &MongoDb, &ClickHouse), "Nullable(DateTime64(3, 'UTC'))");
         let count = test_column("n", "bigint");
         assert_eq!(postgres_column_type_sql(&count, "", "", &MongoDb, &ClickHouse), "Nullable(BIGINT)");
+    }
+
+    #[test]
+    fn clickhouse_columns_hold_every_number_of_the_source() {
+        use DatabaseType::*;
+        for (source, source_type, expected) in [
+            (Postgres, "numeric(10,2)", "Decimal(10, 2)"),
+            (Mysql, "decimal(65,30)", "Decimal(65, 30)"),
+            (Mysql, "decimal(10,2) unsigned", "Decimal(10, 2)"),
+            (Postgres, "numeric", "Decimal(76, 38)"),
+            (Oracle, "NUMBER(5)", "Decimal(5, 0)"),
+            (Oracle, "NUMBER(5,-2)", "Decimal(7, 0)"),
+            (Postgres, "numeric(3,5)", "Decimal(5, 5)"),
+            (Postgres, "numeric(100,2)", "TEXT"),
+            (Postgres, "numeric(10,2)[]", "TEXT"),
+            (Mysql, "tinyint unsigned", "UInt8"),
+            (Mysql, "smallint(5) unsigned", "UInt16"),
+            (Mysql, "mediumint unsigned", "UInt32"),
+            (Mysql, "int(10) unsigned zerofill", "UInt32"),
+            (Mysql, "bigint(20) unsigned", "UInt64"),
+            (Mysql, "bigint", "BIGINT"),
+            (Mysql, "float", "FLOAT"),
+            (Sqlite, "REAL", "Float64"),
+        ] {
+            let column = db::ColumnInfo { is_nullable: false, ..test_column("c", source_type) };
+            assert_eq!(postgres_column_type_sql(&column, "", "", &source, &ClickHouse), expected, "{source_type}");
+        }
+        let column = db::ColumnInfo {
+            numeric_precision: Some(12),
+            numeric_scale: Some(4),
+            is_nullable: false,
+            ..test_column("c", "NUMBER")
+        };
+        assert_eq!(postgres_column_type_sql(&column, "", "", &Oracle, &ClickHouse), "Decimal(12, 4)");
+    }
+
+    #[test]
+    fn clickhouse_reads_the_offset_of_a_time_with_zone() {
+        let insert_value = |value: &str, column_type: &str, target: DatabaseType| {
+            let rows = [vec![json!(value)]];
+            let limits = SqlBatchLimits { max_rows: 10, target_sql_bytes: 1000, hard_sql_bytes: None };
+            generate_insert_typed_sql_batches_for_transfer(
+                &["t".into()],
+                &[Some(column_type.into())],
+                &rows,
+                "events",
+                "",
+                &target,
+                None,
+                limits,
+                false,
+                false,
+                true,
+                None,
+            )
+            .unwrap()[0]
+                .0
+                .clone()
+        };
+        let insert = |column_type, target| insert_value("2026-01-02T03:04:05+00:00", column_type, target);
+        let plain = "INSERT INTO `events` (`t`) VALUES\n('2026-01-02T03:04:05+00:00')";
+        let with_offset = "INSERT INTO `events` (`t`) SETTINGS date_time_input_format = 'best_effort' VALUES\n('2026-01-02T03:04:05+00:00')";
+        assert_eq!(insert("timestamp(3) with time zone", DatabaseType::ClickHouse), with_offset);
+        assert_eq!(insert("timestamptz", DatabaseType::ClickHouse), with_offset);
+        assert_eq!(insert("timestamp without time zone", DatabaseType::ClickHouse), plain);
+        assert_eq!(insert("timestamptz", DatabaseType::Mysql), plain);
+
+        assert_eq!(
+            insert_value("1969-12-31 23:59:59.5-01", "timestamptz", DatabaseType::ClickHouse),
+            "INSERT INTO `events` (`t`) VALUES\n(toDateTime64('1970-01-01 00:59:59.500', 9, 'UTC'))"
+        );
+
+        let zoned = test_column("t", "timestamp(3) with time zone");
+        let ddl_type =
+            |column| clickhouse_temporal_column_type(column, &DatabaseType::Postgres, &DatabaseType::ClickHouse);
+        assert_eq!(ddl_type(&zoned).as_deref(), Some("DateTime64(3, 'UTC')"));
+        assert_eq!(ddl_type(&test_column("t", "timestamp(3)")).as_deref(), Some("DateTime64(3)"));
     }
 
     #[test]
@@ -27313,6 +27571,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             key_metadata_complete: true,
             included_columns: None,
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let pg_stmts = generate_postgres_index_ddl_with_source_quote(
             std::slice::from_ref(&index),
@@ -29472,6 +29731,7 @@ $body$"#;
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let foreign_keys = vec![
             db::ForeignKeyInfo {
@@ -29531,6 +29791,7 @@ $body$"#;
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", true);
@@ -29563,6 +29824,7 @@ $body$"#;
             column_opclasses: vec![None, None],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", false);
@@ -29602,6 +29864,7 @@ $body$"#;
             column_opclasses: vec![None, None],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", true);
@@ -29637,6 +29900,7 @@ $body$"#;
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", true);
@@ -29667,6 +29931,7 @@ $body$"#;
             column_opclasses: vec![Some("text_pattern_ops".to_string()), None],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", true);
@@ -29701,6 +29966,7 @@ $body$"#;
             column_opclasses: vec![None, None, None, None],
             key_options: vec![1, 0, 2, 3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "event_log", "public", true);
@@ -29730,6 +29996,7 @@ $body$"#;
             column_opclasses: vec![None],
             key_options: vec![3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "events", "public", true);
@@ -29760,6 +30027,7 @@ $body$"#;
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", true);
@@ -32584,8 +32852,9 @@ SELECT 1 FROM dual"#
         }
         for (value, target, expected) in [
             ("'none'::text", "TEXT", Some("('none')")),
-            (r"'it''s C:\tmp'::text", "LONGTEXT", Some(r"('it''s C:\\tmp')")),
+            (r"'it''s C:\tmp'::text", "LONGTEXT", Some("(CONVERT(X'6974277320433a5c746d70' USING utf8mb4))")),
             ("'{}'::jsonb", "JSON", Some("('{}')")),
+            (r#"'{"x":"\n"}'::jsonb"#, "JSON", Some("(CONVERT(X'7b2278223a225c6e227d' USING utf8mb4))")),
             (r"'\x00'::bytea", "LONGBLOB", None),
             ("lower('A'::text)", "TEXT", None),
             ("'new'::character varying", "VARCHAR(20)", Some("'new'")),
@@ -32622,7 +32891,10 @@ SELECT 1 FROM dual"#
             ("11.4.2-MariaDB", false),
             ("", false),
         ] {
-            assert_eq!(mysql_takes_expression_defaults(version), takes, "{version}");
+            assert_eq!(mysql_takes_expression_defaults(version, "InnoDB"), takes, "{version}");
+        }
+        for engine in ["ndbcluster", "NDB", ""] {
+            assert!(!mysql_takes_expression_defaults("8.4.6", engine), "{engine}");
         }
     }
 
@@ -32663,6 +32935,11 @@ SELECT 1 FROM dual"#
             ("decimal(18,0)", "NUMERIC"),
             ("decimal(18)", "NUMERIC"),
             ("decimal(19,0)", "TEXT"),
+            ("numeric(13,-5)", "NUMERIC"),
+            ("numeric(15,-5)", "TEXT"),
+            ("number(16,-2)", "NUMERIC"),
+            ("numeric(3,307)", "NUMERIC"),
+            ("numeric(3,350)", "TEXT"),
             ("decimal(20,6) unsigned", "TEXT"),
             ("numeric", "TEXT"),
             ("number(*,2)", "TEXT"),

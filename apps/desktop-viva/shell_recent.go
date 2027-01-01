@@ -16,6 +16,7 @@ const (
 	noRecents    recentsKind = iota // it is closed
 	recentTabs                      // the open tabs, and those that can be opened again
 	recentTables                    // the tables among them
+	closedTabs                      // those that can be opened again
 )
 
 // recents is the dialog that lists tabs from the last used on.
@@ -63,6 +64,9 @@ func (w *workspace) recentTabs(kind recentsKind, search string) []recentTab {
 	search = strings.ToLower(strings.TrimSpace(search))
 	tables := map[[4]string]bool{}
 	return slices.DeleteFunc(found, func(tab recentTab) bool {
+		if kind == closedTabs && tab.open != nil {
+			return true
+		}
 		if kind == recentTables {
 			table := [4]string{tab.ConnectionID, tab.Database, tab.Schema, tab.name}
 			if tab.Kind != dataKind || tables[table] {
@@ -105,6 +109,8 @@ func (r *recents) declare(w *workspace) {
 	title, hint := "Recent Tabs", "Search title, connection, database or SQL preview"
 	if r.kind == recentTables {
 		title, hint = "Recent Tables", "Search recent tables"
+	} else if r.kind == closedTabs {
+		title = "Recently Closed Tabs"
 	}
 	var picked *recentTab
 	var split tabPage

@@ -24,6 +24,7 @@ type adminForms struct {
 	role       roleForm
 	password   passwordForm
 	grants     grantsForm
+	limits     limitsForm
 }
 
 func (f *adminForms) declare(w *workspace) {
@@ -36,6 +37,7 @@ func (f *adminForms) declare(w *workspace) {
 	f.role.declare(w)
 	f.password.declare(w)
 	f.grants.declare(w)
+	f.limits.declare(w)
 	f.plan.declare(w) // over the form it is for
 }
 
@@ -489,7 +491,7 @@ func (p *planDialog) declareResults(height float32) {
 							}
 						})
 						ui.Column().Basis(0).Grow(1).Gap(2).Children(func() {
-							ui.Wrap(p.plan.Steps[i].Title).FontSize(12).LineHeight(16).Color(ink).FillWidth()
+							ui.Wrap(p.plan.Steps[i].label()).FontSize(12).LineHeight(16).Color(ink).FillWidth()
 							if result.message != "" {
 								ui.Wrap(result.message).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 							} else if result.state == stepSkipped {

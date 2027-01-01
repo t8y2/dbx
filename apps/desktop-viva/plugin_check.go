@@ -51,7 +51,7 @@ func checkPages(library string) (err error) {
 	if err := useInterfaceFonts(); err != nil {
 		return err
 	}
-	w.openPluginView("", pluginPlace{checkPlugin, checkPlugin + ".page", map[string]any{"workbenchId": "check"}})
+	w.openPluginView("", pluginPlace{checkPlugin, checkPlugin + ".page", map[string]any{"workbenchId": "check"}}, false)
 	page := w.page().(*pluginView)
 	w.readPlugins(false)
 
@@ -81,7 +81,6 @@ func checkPages(library string) (err error) {
 		w.background.run(look)
 	})
 	w.hangUp()
-	page.closed()
 	w.background.pending.Wait()
 	if err = errors.Join(err, found); err == nil {
 		fmt.Printf("The page of a plugin works: it loaded, called its program and was kept to itself, in %.1fs\n", time.Since(started).Seconds())

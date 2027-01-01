@@ -7687,6 +7687,8 @@ export default withEnglishFallback({
     dataStartRow: "Məlumatların başlanğıc sətri",
     lastDataRow: "Son məlumat sətri (sona qədər üçün 0)",
     trimValues: "Dəyərlərin əvvəlindəki və sonundakı boşluqları sil",
+    decodeFormulaGuard: "DBX cədvəl qorumasını deşifrə et",
+    decodeFormulaGuardHint: "Yalnız DBX-in ixrac etdiyi ayırıcılı mətn faylları üçün aktiv edin.",
     emptyStringAsNull: "Boş sətri NULL kimi qəbul et",
     emptyStringAsNullHint: "İşarələndikdə boş sahələr NULL kimi idxal olunur və \\N adi mətn olur; əks halda boş sahələr boş sətir qalır və \\N NULL kimi idxal olunur.",
     emptyStringAsNullExcelHint: "İşarələndikdə boş sətirlər NULL kimi idxal olunur; əks halda boş sətir kimi saxlanılır.",

@@ -92,6 +92,7 @@ func (w *workspace) newChat() {
 
 func (p *aiPanel) declareMessages(w *workspace) {
 	c := w.chat()
+	w.declareAdvice()
 	if len(c.messages) == 0 {
 		ui.Column().FillWidth().Basis(0).Grow(1).Center().Gap(12).Children(func() {
 			ui.Icon(lucide.Bot).Size(40, 40).Color(mutedInk.WithAlpha(mutedInk.Alpha * 0.3))
@@ -250,6 +251,10 @@ func (p *aiPanel) declareComposer(w *workspace) {
 // declareTarget chooses the database that the chat is about.
 func (p *aiPanel) declareTarget(w *workspace) {
 	c := w.chat()
+	if c.topic != nil {
+		w.declareTopic(c.topic, c.at)
+		return
+	}
 	retarget := func(at target) {
 		c.move(at)
 		c.chosen, c.mentions = true, nil
@@ -270,7 +275,7 @@ func (p *aiPanel) declareTarget(w *workspace) {
 	if i, ok := p.connection.declare(look, name); ok {
 		retarget(target{ConnectionID: w.connections[i].ID, Database: w.connections[i].Database})
 	}
-	if w.connection(c.at.ConnectionID) == nil {
+	if w.connection(c.at.ConnectionID) == nil || w.databaseType(c.at) == pluginDatabase {
 		return
 	}
 	p.declareScope(w, func(database string) { retarget(target{ConnectionID: c.at.ConnectionID, Database: database}) })
@@ -327,7 +332,8 @@ func (p *aiPanel) declareAction(w *workspace) {
 					ui.Icon(icon).Size(14, 14).Color(color)
 					ui.Text(mode.label()).FontSize(12).Weight(gfx.WeightMedium).Color(color)
 				})
-				if tab.Clicked() && mode != c.mode {
+				possible := mode == askMode || c.topic == nil || w.connection(c.at.ConnectionID) != nil
+				if enabled(tab, possible).Clicked() && mode != c.mode {
 					c.mode, c.action = mode, w.ai.settings.Selection.action()
 					c.picked = aiPick{mode, c.action}
 				}

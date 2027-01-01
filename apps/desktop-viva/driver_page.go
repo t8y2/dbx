@@ -221,8 +221,14 @@ func (w *workspace) declareAsideTabs(area ui.Box) {
 	case w.settings.front:
 		front = "settings"
 	}
-	if front == "" {
+	if front == "" && w.asideFront != "" {
 		w.asideFront = ""
+		// The tab behind it is in front again: it may be out of sight, and is what is typed into.
+		group := w.group()
+		group.strip.reveal = group.active
+		if tab := w.tab(); tab != nil {
+			tab.editor.focus = true
+		}
 	}
 	show := func(tab ui.Box) {
 		if front != w.asideFront { // it was not in front before

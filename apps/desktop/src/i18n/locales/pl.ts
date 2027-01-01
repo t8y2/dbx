@@ -8401,6 +8401,8 @@ export default withEnglishFallback({
     dataStartRow: "Wiersz początkowy danych",
     lastDataRow: "Ostatni wiersz danych (0 = do końca)",
     trimValues: "Usuwaj białe znaki z wartości (Trim)",
+    decodeFormulaGuard: "Dekoduj ochronę arkuszy kalkulacyjnych DBX",
+    decodeFormulaGuardHint: "Włącz tylko w przypadku plików rozdzielanych wyeksportowanych przez DBX.",
     emptyStringAsNull: "Pusty ciąg jako NULL",
     emptyStringAsNullHint: "Gdy zaznaczone, puste pola importują się jako NULL, a ciąg \\N staje się zwykłym tekstem; w przeciwnym razie puste pola pozostają pustymi ciągami, a \\N importuje się jako NULL.",
     conflictPolicy: "W przypadku konfliktu klucza głównego",

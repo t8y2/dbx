@@ -4,12 +4,16 @@
 use std::time::Duration;
 
 use base64::Engine;
+use dbx_core::connection::AppState;
 use dbx_core::query::plugin_data::query_plugin_data;
+use dbx_core::query::plugin_plan::{explain_estimated_plan, plugin_plan_capabilities};
+use dbx_core::schema::plugin_metadata::get_table_metadata;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::ai_context;
+use crate::plugin_storage;
 use crate::plugins::PluginId;
 use crate::session::Session;
 
@@ -64,16 +68,41 @@ struct BackendCall {
     timeout_ms: Option<u64>,
 }
 
+/// The name of a method or a channel: requireProtocolName.
+fn check_name(name: &str) -> Result<(), String> {
+    let fits = |c: char| c.is_ascii_alphanumeric() || "._:/-".contains(c);
+    if name.len() <= 256 && name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(fits) {
+        Ok(())
+    } else {
+        Err("backend method is invalid".into())
+    }
+}
+
+fn text<'a>(params: &'a Value, name: &str) -> &'a str {
+    params[name].as_str().unwrap_or_default()
+}
+
+fn told(result: Result<impl Serialize, String>) -> Result<Value, String> {
+    serde_json::to_value(result?).map_err(|error| error.to_string())
+}
+
+fn read<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, String> {
+    serde_json::from_value(params).map_err(|error| error.to_string())
+}
+
+pub(crate) fn declared(state: &AppState, plugin: &str, permission: &str) -> Result<(), String> {
+    let found = state.plugins.find_plugin(plugin)?;
+    if found.is_some_and(|plugin| plugin.manifest.permissions.iter().any(|declared| declared == permission)) {
+        Ok(())
+    } else {
+        Err(format!("Plugin has not declared permission '{permission}'"))
+    }
+}
+
 impl BackendCall {
     fn read(params: Value) -> Result<Self, String> {
-        let call: Self = serde_json::from_value(params).map_err(|error| error.to_string())?;
-        let fits = |c: char| c.is_ascii_alphanumeric() || "._:/-".contains(c);
-        if call.method.len() > 256
-            || !call.method.starts_with(|c: char| c.is_ascii_alphanumeric())
-            || !call.method.chars().all(fits)
-        {
-            return Err("backend method is invalid".into());
-        }
+        let call: Self = read(params)?;
+        check_name(&call.method)?;
         Ok(call)
     }
 }
@@ -117,18 +146,56 @@ impl Session {
                     state.plugin_host.notify(plugin, &call.method, call.params, None).await.map(|()| Value::Null)
                 }
                 "ui.readAsset" => {
-                    let path = params["path"].as_str().unwrap_or_default();
-                    let file = state.plugins.read_ui_asset(plugin, path)?;
+                    let file = state.plugins.read_ui_asset(plugin, text(&params, "path"))?;
                     let data = base64::engine::general_purpose::STANDARD.encode(file.bytes);
                     Ok(json!({"contentType": file.content_type, "dataBase64": data, "etag": file.etag}))
                 }
                 "host.queryData" => {
                     // It looks at the permission and at what the user has granted.
-                    let query = serde_json::from_value(params).map_err(|error| error.to_string())?;
-                    let rows = query_plugin_data(&state, plugin, query).await?;
-                    serde_json::to_value(rows).map_err(|error| error.to_string())
+                    told(query_plugin_data(&state, plugin, read(params)?).await)
                 }
-                method => Err(format!("Unsupported plugin host method '{method}'")),
+                "host.getTableMetadata" => {
+                    declared(&state, plugin, "host.schema:read")?;
+                    told(get_table_metadata(&state, read(params)?).await)
+                }
+                "host.getPlanCapabilities" => {
+                    declared(&state, plugin, "host.plans:read")?;
+                    told(plugin_plan_capabilities(&state, text(&params, "connectionId")).await)
+                }
+                "host.explainPlan" => {
+                    declared(&state, plugin, "host.plans:read")?;
+                    told(explain_estimated_plan(&state, read(params)?).await)
+                }
+                "host.storageGet" | "host.storageSet" | "host.storageDelete" => {
+                    declared(&state, plugin, "host.storage")?;
+                    let change = match asked.method.as_str() {
+                        "host.storageGet" => None,
+                        "host.storageSet" => Some(Some(params["value"].clone())),
+                        _ => Some(None),
+                    };
+                    plugin_storage::access(&state.plugins.plugin_data_dir(plugin), text(&params, "key"), change)
+                }
+                "backend.sendBinary" => {
+                    declared(&state, plugin, "host.binary")?;
+                    let channel = text(&params, "channel");
+                    check_name(channel)?;
+                    let data = base64::engine::general_purpose::STANDARD.decode(text(&params, "dataBase64"));
+                    let data = data.map_err(|error| error.to_string())?;
+                    state.plugin_host.send_binary(plugin, channel, &data, None).await.map(|()| Value::Null)
+                }
+                "host.ai.openConversation" => {
+                    declared(&state, plugin, "host.ai")?;
+                    let found = state.plugins.find_plugin(plugin)?.ok_or("The plugin is no longer installed")?;
+                    let of = json!({"id": found.manifest.id, "name": found.manifest.name});
+                    ai_context::plugin_opening(json!({"plugin": of, "wanted": params}))
+                }
+                method => {
+                    if method.starts_with("host.ai.") {
+                        declared(&state, plugin, "host.ai")?;
+                    }
+                    let asked = crate::plugin_ai::ask(&state, method, &params).await;
+                    asked.unwrap_or_else(|| Err(format!("Unsupported plugin host method '{method}'")))
+                }
             }
         })
     }
@@ -137,9 +204,19 @@ impl Session {
     pub(crate) fn plugin_events(&self, plugin: PluginId) -> Result<String, String> {
         self.start(move |state, task| async move {
             let mut events = state.plugin_host.subscribe_events();
+            let mut binary = state.plugin_host.subscribe_binary();
             loop {
                 let event = tokio::select! {
                     event = events.recv() => event,
+                    bytes = binary.recv() => match bytes {
+                        Ok(bytes) if bytes.plugin_id == plugin.id => {
+                            let data = base64::engine::general_purpose::STANDARD.encode(&bytes.data);
+                            task.tell(&json!({"channel": bytes.channel, "data": data}));
+                            continue;
+                        }
+                        Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => return Ok(()),
+                    },
                     () = task.cancellation.cancelled() => return Ok(()),
                 };
                 match event {

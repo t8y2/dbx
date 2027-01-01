@@ -148,24 +148,22 @@ func (e *sqlEditor) completionKey(event gfx.KeyEvent) bool {
 	if len(list.items) == 0 {
 		return false
 	}
-	letter := ""
-	if event.Modifiers == gfx.ModifierControl {
-		letter = strings.ToLower(event.Text)
-	} else if event.Modifiers != 0 {
-		return false
-	}
+	keys, _ := parseChord(chordOf(event))
+	is := func(id shortcutID) bool { c, bound := boundChords[id]; return bound && c == keys }
 	switch {
-	case letter == "p" || letter == "" && event.Key == gfx.KeyUp:
+	case is("previousCompletion") || event.Modifiers == 0 && event.Key == gfx.KeyUp:
 		list.move(-1, true)
-	case letter == "n" || letter == "" && event.Key == gfx.KeyDown:
+	case is("nextCompletion") || event.Modifiers == 0 && event.Key == gfx.KeyDown:
 		list.move(1, true)
-	case letter != "" || event.Modifiers != 0:
+	case is("acceptCompletion") && !(prefs.SnippetKey == "space" && list.items[list.selected].kind == snippetCompletion):
+		e.accept(list.items[list.selected])
+	case event.Modifiers != 0:
 		return false
 	case event.Key == gfx.KeyPageUp:
 		list.move(-completionRows, false)
 	case event.Key == gfx.KeyPageDown:
 		list.move(completionRows, false)
-	case event.Key == gfx.KeyEnter || event.Key == gfx.KeyTab:
+	case event.Key == gfx.KeyEnter:
 		e.accept(list.items[list.selected])
 	case event.Key == gfx.KeyEscape:
 		e.closeCompletion()
@@ -187,7 +185,7 @@ func (list *completionList) move(by int, round bool) {
 	list.top = max(min(list.top, list.selected), list.selected-completionRows+1)
 }
 
-var placeholder = regexp.MustCompile(`\$\{([^}]*)\}`)
+var placeholder = regexp.MustCompile(`\$\{(?:\d+:)?([^}]*)\}`)
 
 // accept puts a completion in place of what was typed. The first of the places to fill
 // in is selected, and Tab goes to the next.

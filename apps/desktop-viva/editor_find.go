@@ -320,7 +320,7 @@ func (e *sqlEditor) declareGoToLine() {
 				panel.focus = false
 				ui.Canvas().RequestFocus(field.N().ID)
 			}
-			ui.Textf("%d lines", strings.Count(e.text(), "\n")+1).FontSize(12).Color(mutedInk)
+			ui.Text(trf("%d lines", strings.Count(e.text(), "\n")+1)).FontSize(12).Color(mutedInk)
 		})
 		if panel.failed != "" {
 			ui.Paragraph(panel.failed, 2).MaxWidth(192).FontSize(12).Color(danger)

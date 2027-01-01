@@ -120,7 +120,7 @@ func (w *workspace) reopenPage(saved savedTab) tabPage {
 	case dashboardKind:
 		return newDashboardPage(w, saved.place())
 	case sessionsKind:
-		state := sessionsState{Column: timeColumn, Descending: true}
+		state := sessionsState{Column: -1, Descending: true}
 		_ = json.Unmarshal(saved.State, &state) // the usual order is as good
 		return newSessionsPage(w, saved.place(), state)
 	}

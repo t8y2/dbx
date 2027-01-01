@@ -9323,6 +9323,8 @@ export default withEnglishFallback({
     encodingDetected: "検出: {encoding}",
     hasHeader: "先頭行をヘッダーとして扱う",
     trimValues: "値の前後の空白を除去",
+    decodeFormulaGuard: "DBX の表計算保護を解除",
+    decodeFormulaGuardHint: "DBX からエクスポートした区切りテキストにのみ使用します。",
     emptyStringAsNull: "空文字列をNULLとして扱う",
     emptyStringAsNullHint: "チェックすると空フィールドを NULL として取り込み、\\N は通常のテキストになります。チェックしない場合は空フィールドは空文字列のままとなり、\\N を NULL として取り込みます。",
     emptyStringAsNullExcelHint: "チェックすると空文字列を NULL として取り込みます。チェックしない場合は空文字列のまま保持します。",

@@ -7,17 +7,17 @@ import (
 )
 
 func TestOnlySessionsThatRunSomethingAreShown(t *testing.T) {
-	running := serverSession{State: "active", Query: "SELECT 1", Seconds: 7, Wait: "Lock:tuple"}
-	idle, hidden, own := running, running, running
-	idle.State, hidden.Query, own.Own = "idle", "<insufficient privilege>", true
+	running := serverSession{Active: true, Seconds: 7, Locked: true}
+	idle, own := running, running
+	idle.Active, own.Own = false, true
 	for i, test := range []struct {
 		with    activeSessions
 		session serverSession
 		shown   bool
 	}{
-		{activeSessions{}, idle, true}, {activeSessions{on: true}, running, true}, {activeSessions{on: true}, idle, false}, {activeSessions{on: true}, hidden, false}, {activeSessions{on: true}, own, false},
+		{activeSessions{}, idle, true}, {activeSessions{on: true}, running, true}, {activeSessions{on: true}, idle, false}, {activeSessions{on: true}, own, false},
 		{activeSessions{on: true, seconds: "7"}, running, true}, {activeSessions{on: true, seconds: "8"}, running, false}, {activeSessions{on: true, locks: true}, running, true},
-		{activeSessions{on: true, locks: true}, serverSession{State: "active", Query: "x", Wait: "LWLock:a"}, false},
+		{activeSessions{on: true, locks: true}, serverSession{Active: true}, false},
 	} {
 		if test.with.shows(&test.session) != test.shown {
 			t.Errorf("%d: %+v", i, test)

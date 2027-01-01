@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strings"
+
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
@@ -23,6 +25,21 @@ func (s *tabSwitcher) step(w *workspace, by int) {
 	}
 }
 
+// modifierOf is what a modifier key holds.
+func modifierOf(key gfx.Key) gfx.Modifiers {
+	switch key {
+	case gfx.KeyControlLeft, gfx.KeyControlRight:
+		return control
+	case gfx.KeyAltLeft, gfx.KeyAltRight:
+		return alt
+	case gfx.KeyShiftLeft, gfx.KeyShiftRight:
+		return shift
+	case gfx.KeyMetaLeft, gfx.KeyMetaRight:
+		return gfx.ModifierMeta
+	}
+	return 0
+}
+
 func (s *tabSwitcher) close() { *s = tabSwitcher{} }
 
 func (s *tabSwitcher) choose(w *workspace) {
@@ -34,8 +51,7 @@ func (s *tabSwitcher) choose(w *workspace) {
 
 // modifierReleased is told of every modifier that goes up in the window.
 func (w *workspace) modifierReleased(event gfx.ModifierReleaseEvent) gfx.EventResult {
-	control := event.Key == gfx.KeyControlLeft || event.Key == gfx.KeyControlRight
-	if !control || len(w.switcher.tabs) == 0 {
+	if len(w.switcher.tabs) == 0 || boundChords["tabSwitcher"].modifiers&modifierOf(event.Key) == 0 {
 		return gfx.EventResult{}
 	}
 	w.switcher.choose(w)
@@ -53,16 +69,20 @@ func (s *tabSwitcher) shortcuts(w *workspace) {
 	if len(w.tabs) == 0 {
 		return
 	}
-	if ui.Shortcut(gfx.ModifierControl, "tab") {
+	keys, bound := boundChords["tabSwitcher"]
+	if bound && ui.Shortcut(keys.modifiers, keys.key) {
 		s.step(w, 1)
+		if keys.modifiers == 0 { // there is nothing to let go of
+			s.choose(w)
+		}
 	}
-	if ui.Shortcut(gfx.ModifierControl|gfx.ModifierShift, "tab") {
+	if bound && keys.modifiers&^shift != 0 && ui.Shortcut(keys.modifiers^shift, keys.key) {
 		s.step(w, -1)
 	}
 	if len(s.tabs) == 0 {
 		return
 	}
-	for _, held := range []gfx.Modifiers{gfx.ModifierControl, 0} {
+	for _, held := range []gfx.Modifiers{keys.modifiers, 0} {
 		switch {
 		case ui.Shortcut(held, "down"):
 			s.step(w, 1)
@@ -177,9 +197,9 @@ func (s *tabSwitcher) declareHints() {
 	}).Children(func() {
 		ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 			ui.Row().Gap(4).Items(ui.Center).Children(func() {
-				key(keyHint("Ctrl+Tab"))
+				key(keyHint(boundKeys["tabSwitcher"]))
 				hint("/")
-				key(keyHint("Ctrl+Shift+Tab"))
+				key(keyHint(strings.Replace("+"+boundKeys["tabSwitcher"], "+", "+Shift+", 1)[1:]))
 			})
 			hint("keep pressing to move, release to switch")
 		})

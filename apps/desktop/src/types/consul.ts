@@ -941,5 +941,5 @@ export interface ConsulExportedService {
   Service?: string;
   Namespace?: string;
   Partition?: string;
-  Consumers?: Record<string, string[]>;
+  Consumers?: { Peers?: string[]; Partitions?: string[] };
 }

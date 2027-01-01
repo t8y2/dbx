@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -24,8 +25,15 @@ const (
 	dataSettings       settingsSection = "Data"
 	backupSettings     settingsSection = "Database Backups"
 	tunnelSettings     settingsSection = "Tunnels"
+	shortcutSettings   settingsSection = "Shortcuts"
+	snippetSettings    settingsSection = "Snippets"
+	updateSettings     settingsSection = "Update Management"
 	aiSection          settingsSection = "AI"
 )
+
+var settingsSections = []settingsSection{
+	appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, backupSettings, tunnelSettings, shortcutSettings, snippetSettings, aiSection, updateSettings,
+}
 
 // settingsDraft is what the page changes: nothing of it counts before Apply.
 type settingsDraft struct {
@@ -35,13 +43,18 @@ type settingsDraft struct {
 
 // settingsPage is the settings in a tab of their own, as in the web client.
 type settingsPage struct {
-	tunnels tunnelManager
-	ai      aiPage
-	stored  storedSettings
-	open    bool
-	front   bool // it is the tab on screen
-	section settingsSection
-	draft   settingsDraft
+	tunnels  tunnelManager
+	keys     shortcutPage
+	snippets snippetPage
+	updates  updatePage
+	find     settingsSearch
+	shown    settingsSection // the one that was scrolled into view
+	ai       aiPage
+	stored   storedSettings
+	open     bool
+	front    bool // it is the tab on screen
+	section  settingsSection
+	draft    settingsDraft
 
 	fontSize, lineHeight ui.SliderState
 	tableRows, queryRows string // as typed
@@ -72,7 +85,9 @@ func (p *settingsPage) reset() {
 	case editorSettings:
 		// The editor has all of the settings but those of the other sections.
 		defaults.WindowTitle, defaults.SmallWindow = draft.WindowTitle, draft.SmallWindow
-		defaults.RestoreTabs, defaults.Formatter = draft.RestoreTabs, draft.Formatter
+		defaults.RestoreTabs, defaults.Formatter, defaults.Shortcuts = draft.RestoreTabs, draft.Formatter, draft.Shortcuts
+		defaults.Snippets, defaults.SnippetKey = draft.Snippets, draft.SnippetKey
+		defaults.DriverNews, defaults.UpdateChannel, defaults.DownloadSource = draft.DriverNews, draft.UpdateChannel, draft.DownloadSource
 		defaults.TablePageSize, defaults.PageSize = draft.TablePageSize, draft.PageSize
 		defaults.ColumnComments, defaults.ColumnTypes = draft.ColumnComments, draft.ColumnTypes
 		defaults.IndexIndicators, defaults.StripedRows = draft.IndexIndicators, draft.StripedRows
@@ -84,6 +99,12 @@ func (p *settingsPage) reset() {
 		draft.RestoreTabs = defaults.RestoreTabs
 	case formatterSettings:
 		draft.Formatter = defaults.Formatter
+	case shortcutSettings:
+		draft.Shortcuts = defaults.Shortcuts
+	case snippetSettings:
+		draft.Snippets, draft.SnippetKey = defaults.Snippets, defaults.SnippetKey
+	case updateSettings:
+		draft.DriverNews, draft.UpdateChannel, draft.DownloadSource = defaults.DriverNews, defaults.UpdateChannel, defaults.DownloadSource
 	case dataSettings:
 		draft.TablePageSize, draft.PageSize = defaults.TablePageSize, defaults.PageSize
 		draft.ColumnComments, draft.ColumnTypes = defaults.ColumnComments, defaults.ColumnTypes
@@ -107,6 +128,7 @@ func (w *workspace) openSettings() {
 	if p.section == "" {
 		p.section = appearanceSettings
 	}
+	p.find, p.keys.search = settingsSearch{}, ""
 	p.edit(p.current())
 	w.loadAI()
 	w.background.run(func() func() {
@@ -187,18 +209,24 @@ var settingsNarrow bool
 func (w *workspace) declareSettings() {
 	p := &w.settings
 	ui.Key("settings page")
-	if ui.Shortcut(ui.Primary, "s") && p.changed() {
+	if p.keys.record == nil && ui.Shortcut(ui.Primary, "s") && p.changed() && p.keysConflict() == 0 {
 		ui.After(w.applySettings)
 	}
 	ui.Column().Basis(0).Grow(1).FillWidth().PadSides(16, 17, 16, 16).Background(paper).Children(func() {
-		ui.Row().Height(16).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
+		ui.Row().FillWidth().Height(32).MarginY(-8).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.Settings).Size(16, 16).Color(ink)
 			ui.Text(tr("Settings")).FontSize(16).Weight(gfx.WeightMedium).Color(ink)
+			ui.Spacer()
+			p.declareSearch()
 		})
+		var strip ui.Box // the sections, where they are beside each other
 		body, sections := ui.Row(), func() ui.Box { return ui.Column().Width(175).Shrink(0).Gap(4) }
 		if settingsNarrow {
 			body = ui.Column()
-			sections = func() ui.Box { return ui.Scroll().FillWidth().Height(44).Shrink(0).WheelSideways() }
+			sections = func() ui.Box {
+				strip = ui.Scroll().FillWidth().Height(44).Shrink(0).WheelSideways()
+				return strip
+			}
 		}
 		body.Basis(0).Grow(1).FillWidth().MarginTop(16).DrawOver(func(d *ui.DrawContext) {
 			if narrow, slim := d.Rect.Width < 760, d.Rect.Width < 440; narrow != settingsNarrow || slim != settingsSlim {
@@ -212,8 +240,11 @@ func (w *workspace) declareSettings() {
 					row = ui.Row().Gap(4)
 				}
 				row.Children(func() {
-					for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, backupSettings, tunnelSettings, aiSection} {
-						p.declareSection(section)
+					for _, section := range settingsSections {
+						button := p.declareSection(section)
+						if settingsNarrow && section == p.section && p.shown != section {
+							reveal(strip, button, func() { p.shown = p.section })
+						}
 					}
 				})
 			})
@@ -224,6 +255,10 @@ func (w *workspace) declareSettings() {
 			} else {
 				line.Width(1).FillHeight()
 			}
+			if p.find.text != "" {
+				p.declareFound()
+				return
+			}
 			ui.Key(string(p.section))
 			area := ui.Scroll().Basis(0).Grow(1)
 			if settingsNarrow {
@@ -231,6 +266,7 @@ func (w *workspace) declareSettings() {
 			} else {
 				area.FillHeight()
 			}
+			p.find.content, seek = area, &p.find
 			area.Children(func() {
 				ui.Column().FillWidth().PadSides(top, 23, 20, side).Gap(16).Children(func() {
 					switch p.section {
@@ -248,6 +284,12 @@ func (w *workspace) declareSettings() {
 						w.declareBackupSettings()
 					case tunnelSettings:
 						w.declareTunnelSettings()
+					case shortcutSettings:
+						w.declareShortcutSettings()
+					case snippetSettings:
+						w.declareSnippetSettings()
+					case updateSettings:
+						w.declareUpdateSettings()
 					case aiSection:
 						w.declareAISettings()
 					}
@@ -268,13 +310,17 @@ func (w *workspace) declareSettings() {
 			if !settingsSlim {
 				ui.Spacer()
 			}
+			conflicts := p.keysConflict()
+			if conflicts > 0 {
+				ui.Text(trf("%d conflicts", conflicts)).FontSize(12).Color(danger)
+			}
 			if textButton(tr("Close"), outlineButton, nil).Clicked() {
 				w.closeSettings()
 			}
-			if enabled(textButton(tr("Apply"), primaryButton, nil), p.changed()).Clicked() {
+			if enabled(textButton(tr("Apply"), primaryButton, nil), p.changed() && conflicts == 0).Clicked() {
 				ui.After(w.applySettings)
 			}
-			if textButton(tr("Apply and Close"), primaryButton, nil).Clicked() {
+			if enabled(textButton(tr("Apply and Close"), primaryButton, nil), conflicts == 0).Clicked() {
 				ui.After(func() {
 					if p.changed() {
 						w.applySettings()
@@ -286,7 +332,7 @@ func (w *workspace) declareSettings() {
 	})
 }
 
-func (p *settingsPage) declareSection(section settingsSection) {
+func (p *settingsPage) declareSection(section settingsSection) ui.Box {
 	tint, active := mutedInk, p.section == section
 	button := ui.ButtonBase(tr(string(section))).Height(36).Shrink(0).PadX(12).Items(ui.Center).Justify(ui.Start).Radius(6).Focus(focusLook())
 	if !settingsNarrow {
@@ -305,10 +351,13 @@ func (p *settingsPage) declareSection(section settingsSection) {
 	if button.Clicked() {
 		p.section = section
 	}
+	return button
 }
 
-func settingLabel(label string) {
-	ui.Text(tr(label)).FontSize(14).LineHeight(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis().MinWidth(0)
+func settingLabel(label string) { markSought(settingName(label), label, 4) }
+
+func settingName(label string) ui.Box {
+	return ui.Text(tr(label)).FontSize(14).LineHeight(14).Weight(gfx.WeightMedium).Color(ink).Ellipsis().MinWidth(0)
 }
 
 // settingCard is a setting: what it is called and does, and its control.
@@ -319,7 +368,7 @@ func settingCard(label, about string, control func()) ui.Box {
 	} else {
 		card = ui.Row().Gap(16).Items(ui.Center)
 	}
-	return card.FillWidth().Basis(0).Grow(1).PadX(12).PadY(8).Justify(ui.Between).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
+	card.FillWidth().Basis(0).Grow(1).PadX(12).PadY(8).Justify(ui.Between).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
 		words := ui.Column().MinWidth(0).Gap(4)
 		if settingsSlim {
 			words.FillWidth()
@@ -327,11 +376,13 @@ func settingCard(label, about string, control func()) ui.Box {
 			words.Basis(0).Grow(1)
 		}
 		words.Children(func() {
-			settingLabel(label)
+			settingName(label)
 			ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 		})
 		control()
 	})
+	markSought(card, label, 0)
+	return card
 }
 
 func switchCard(label, about string, on *bool) {
@@ -429,7 +480,7 @@ func (w *workspace) declareEditorSettings() {
 	}).Gap(8)
 	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 	settingRow(func() {
-		settingCard("Execute mode", trf("Run SQL shortcut: %s. Controls whether it executes all SQL or the statement at the cursor by default.", keyHint("Mod+Enter")), func() {
+		settingCard("Execute mode", trf("Run SQL shortcut: %s. Controls whether it executes all SQL or the statement at the cursor by default.", keyHint(cmp.Or(boundKeys["executeSql"], "—"))), func() {
 			settingSelect("Execute mode", 192, &d.ExecuteMode, []string{executeAll, executeCurrent},
 				map[string]string{executeAll: tr("Execute all SQL"), executeCurrent: tr("Execute statement at cursor")})
 		})
@@ -441,6 +492,9 @@ func (w *workspace) declareEditorSettings() {
 	settingRow(func() {
 		switchCard("Automatically add table aliases", "When selecting a table completion in FROM or JOIN, insert a generated alias such as order_items AS oi.", &d.AutoAlias)
 		switchCard("Word wrap", "Wrap long lines within the editor width", &d.WordWrap)
+	})
+	settingRow(func() {
+		switchCard("Insert snippet completions on a single line", "Insert unmodified built-in SQL snippets on one line. Custom and edited snippets keep their line breaks.", &d.SnippetsInLine)
 	})
 	settingRow(func() {
 		about := "Use the connection, database, and schema stored with the SQL file."
@@ -495,7 +549,9 @@ func declareSetting(label, value string, state *ui.SliderState, least, most, ste
 }
 
 func smallSwitch(label, about string, on *bool) {
-	ui.Row().Basis(0).Grow(1).MinWidth(0).Height(30).PadX(8).Gap(4).Items(ui.Center).Radius(6).Border(1, hairline).Background(barFill).Children(func() {
+	card := ui.Row().Basis(0).Grow(1).MinWidth(0).Height(30).PadX(8).Gap(4).Items(ui.Center).Radius(6).Border(1, hairline).Background(barFill)
+	markSought(card, label, 0)
+	card.Children(func() {
 		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
 		settingHint(about)
 		ui.Spacer()

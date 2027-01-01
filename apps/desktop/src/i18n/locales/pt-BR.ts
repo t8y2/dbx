@@ -9282,6 +9282,8 @@ export default withEnglishFallback({
     dataStartRow: "Linha inicial dos dados",
     lastDataRow: "Última linha de dados (0 para ir até o fim)",
     trimValues: "Trim values",
+    decodeFormulaGuard: "Decodificar a proteção de planilha do DBX",
+    decodeFormulaGuardHint: "Ative apenas para arquivos delimitados exportados pelo DBX.",
     emptyStringAsNull: "Empty string as NULL",
     emptyStringAsNullHint: "Quando marcado, campos vazios são importados como NULL e \\N passa a ser texto; caso contrário, permanecem como strings vazias e \\N é importado como NULL.",
     emptyStringAsNullExcelHint: "Quando marcado, strings vazias são importadas como NULL; caso contrário, permanecem como strings vazias.",

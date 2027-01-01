@@ -297,7 +297,29 @@ func supportsBacktickIdentifiers(db *sql.DB) bool {
 	return db.QueryRowContext(ctx, "SELECT 1 AS `dbx_identifier_probe`").Scan(&value) == nil
 }
 
+// This DBX-only parameter changes delimiter selection, not catalog dialect.
+func identifierQuoteOverride(params string) string {
+	for _, pair := range strings.FieldsFunc(strings.TrimPrefix(params, "?"), func(r rune) bool { return r == '&' || r == ';' }) {
+		key, value, ok := strings.Cut(pair, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "dbxIdentifierQuote") {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "double":
+			return `"`
+		case "backtick":
+			return "`"
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
 func (s *server) identifierQuote() string {
+	if s.identifierQuoteOverride != "" {
+		return s.identifierQuoteOverride
+	}
 	// Kingbase MySQL compatibility mode follows MySQL identifier quoting;
 	// other modes retain the PostgreSQL-compatible double quote.
 	if s.mode.mysqlCompat {

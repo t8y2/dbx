@@ -141,6 +141,7 @@ type server struct {
 	openDatabase                    kingbaseDBOpener
 	params                          connectParams
 	mode                            kingbaseMode
+	identifierQuoteOverride         string
 	usePgDefaultExpression          bool
 	usePgViewDefinition             bool
 	usePgFunctionDefinition         bool
@@ -528,6 +529,7 @@ func (s *server) connect(cp connectParams) error {
 	s.db = db
 	s.params = cp
 	s.mode = detectKingbaseMode(db, cp.MySQLCompatMode)
+	s.identifierQuoteOverride = identifierQuoteOverride(cp.URLParams)
 	s.mode.legacyV7 = detectKingbaseV7(db)
 	s.usePgDefaultExpression = false
 	s.usePgViewDefinition = false
@@ -1941,6 +1943,9 @@ func classifyDSNParam(key, decodedValue string) (nativeKey string, keep bool) {
 		return "", false
 	}
 	lower := strings.ToLower(trimmed)
+	if lower == "dbxidentifierquote" {
+		return "", false
+	}
 
 	// client_encoding (native, or via the clientEncoding alias): gokb only
 	// accepts UTF-8, so map compatible values and drop everything else — a
@@ -2691,7 +2696,7 @@ func quoteIdentifier(value string) string {
 }
 
 func (s *server) quoteIdentifier(value string) string {
-	if s.mode.mysqlCompat {
+	if s.identifierQuote() == "`" {
 		return "`" + strings.ReplaceAll(value, "`", "``") + "`"
 	}
 	return quoteIdentifier(value)

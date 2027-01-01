@@ -1196,7 +1196,10 @@ pub fn supports_object_rename(database_type: Option<DatabaseType>, object_type: 
     if database_type == DatabaseType::SqlServer {
         return true;
     }
-    if matches!(database_type, DatabaseType::Transwarp | DatabaseType::StarRocks | DatabaseType::Spark) {
+    if matches!(
+        database_type,
+        DatabaseType::Transwarp | DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::Spark
+    ) {
         return object_type == DatabaseObjectType::Table;
     }
     if database_type == DatabaseType::SapHana {
@@ -1245,7 +1248,7 @@ pub fn build_rename_object_sql(options: RenameObjectSqlOptions) -> Result<String
         ));
     }
 
-    if database_type == Some(DatabaseType::StarRocks) {
+    if matches!(database_type, Some(DatabaseType::Doris | DatabaseType::StarRocks)) {
         return Ok(format!(
             "ALTER TABLE {} RENAME {};",
             qualified_name(database_type, options.schema.as_deref(), &options.old_name),
@@ -4110,6 +4113,39 @@ mod tests {
             })
             .is_err());
         }
+    }
+
+    #[test]
+    fn doris_rename_alters_only_the_selected_table() {
+        let rename = |object_type, old: &str, new: &str| {
+            build_rename_object_sql(RenameObjectSqlOptions {
+                database_type: Some(DatabaseType::Doris),
+                object_type,
+                schema: None,
+                old_name: old.to_string(),
+                new_name: new.to_string(),
+                identifier_quote: None,
+            })
+        };
+        let sql = rename(DatabaseObjectType::Table, "jc_jyxmbz", "s_lims_jc_jyxmbz").unwrap();
+        assert_eq!(sql, "ALTER TABLE `jc_jyxmbz` RENAME `s_lims_jc_jyxmbz`;");
+        for db_type in [DatabaseType::Doris, DatabaseType::Mysql] {
+            assert!(dbx_sql_core::query_execution_sql::check_read_only(&sql, "example", db_type).is_err());
+        }
+        assert_eq!(
+            rename(DatabaseObjectType::Table, "order`items", "next`items").unwrap(),
+            "ALTER TABLE `order``items` RENAME `next``items`;"
+        );
+        for object_type in [
+            DatabaseObjectType::View,
+            DatabaseObjectType::MaterializedView,
+            DatabaseObjectType::Procedure,
+            DatabaseObjectType::Function,
+            DatabaseObjectType::Event,
+        ] {
+            assert!(rename(object_type, "old", "new").is_err());
+        }
+        assert!(!supports_database_rename(Some(DatabaseType::Doris)));
     }
 
     #[test]

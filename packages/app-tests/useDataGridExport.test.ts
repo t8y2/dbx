@@ -26,6 +26,7 @@ const clipboardMock = vi.hoisted(() => ({
   copyToClipboard: vi.fn(),
 }));
 const runtimeMock = vi.hoisted(() => ({ isTauri: false }));
+const csvDialog = vi.hoisted(() => vi.fn());
 const sqlInsertModeMock = vi.hoisted(() => ({ showSqlInsertModeDialog: vi.fn() }));
 const dialogMock = vi.hoisted(() => ({ save: vi.fn() }));
 const toastMock = vi.hoisted(() => vi.fn());
@@ -38,6 +39,7 @@ const translateMock = vi.hoisted(() =>
 );
 
 vi.mock("@/lib/backend/api", () => apiMock);
+vi.mock("@/lib/export/csvEncodingDialog", () => ({ showCsvEncodingDialog: csvDialog }));
 vi.mock("@/lib/export/sqlInsertMode", () => sqlInsertModeMock);
 vi.mock("@/lib/common/clipboard", () => clipboardMock);
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => runtimeMock.isTauri }));
@@ -317,6 +319,7 @@ beforeEach(() => {
   apiMock.extractDataGridSelection.mockReset();
   runtimeMock.isTauri = false;
   dialogMock.save.mockResolvedValue(null);
+  csvDialog.mockImplementation(async (initial) => initial);
   sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValue("batch");
   clipboardMock.copyToClipboard.mockResolvedValue(undefined);
   apiMock.startQueryResultExport.mockImplementation(async (_request, onProgress) => {
@@ -565,6 +568,31 @@ test("default data grid export file names use sanitized base names and compact l
   }
 });
 
+test("取消编码选择不会打开保存框、读取数据或发起导出", async () => {
+  runtimeMock.isTauri = true;
+  const { composable, fullExportResult, queryResultExportRequest } = buildExportHarness();
+  csvDialog.mockResolvedValue(null);
+  await composable.exportCsv();
+  await composable.exportCurrentPageCsv();
+  assert.equal(csvDialog.mock.calls.length, 2);
+  assert.equal(dialogMock.save.mock.calls.length, 0);
+  assert.equal(fullExportResult.mock.calls.length, 0);
+  assert.equal(queryResultExportRequest.mock.calls.length, 0);
+  assert.equal(apiMock.startQueryResultExport.mock.calls.length, 0);
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls.length, 0);
+});
+
+test("当前页和选中行分别使用本次选择的编码，不更改默认值", async () => {
+  useSettingsStore().updateEditorSettings({ csvEncoding: "utf8Bom" });
+  const { composable } = buildExportHarness();
+  csvDialog.mockResolvedValueOnce("gbk").mockResolvedValueOnce("utf8");
+  await composable.exportCurrentPageCsv();
+  await composable.exportCsv([1]);
+  assert.deepEqual(csvDialog.mock.calls, [["utf8Bom"], ["utf8Bom"]]);
+  assert.deepEqual(apiMock.exportQueryResultCsv.mock.calls.map((call) => call[5]), ["gbk", "utf8"]);
+  assert.equal(useSettingsStore().editorSettings.csvEncoding, "utf8Bom");
+});
+
 test("full query result CSV export streams through the backend without loading all rows", async () => {
   const generation = "e21bdd3a-12f6-4dc6-8555-76fedbe7e30b";
   apiMock.startQueryResultExport.mockImplementationOnce(async (request, onProgress) => {
@@ -572,7 +600,8 @@ test("full query result CSV export streams through the backend without loading a
     onProgress(progress);
     return progress;
   });
-  useSettingsStore().updateEditorSettings({ globalDateTimeExportFormat: "YYYY/M/D HH:mm:ss", csvQuoteMode: "necessary" });
+  useSettingsStore().updateEditorSettings({ globalDateTimeExportFormat: "YYYY/M/D HH:mm:ss", csvQuoteMode: "necessary", csvEncoding: "utf8" });
+  csvDialog.mockResolvedValueOnce("gbk");
   const { composable, fullExportResult, queryResultExportRequest, exportProgressDialog, exportProgressState } = buildExportHarness();
 
   await composable.exportCsv();
@@ -582,6 +611,7 @@ test("full query result CSV export streams through the backend without loading a
   assert.equal(apiMock.startQueryResultExport.mock.calls.length, 1);
   assert.equal(apiMock.startQueryResultExport.mock.calls[0][0].dateTimeFormat, "YYYY/M/D HH:mm:ss");
   assert.equal(apiMock.startQueryResultExport.mock.calls[0][0].csvQuoteMode, "necessary");
+  assert.equal(apiMock.startQueryResultExport.mock.calls[0][0].csvEncoding, "gbk");
   assert.equal(apiMock.exportQueryResultCsv.mock.calls.length, 0);
   assert.equal(exportProgressDialog.value, true);
   assert.equal(exportProgressState.value.status, "Done");
@@ -1156,7 +1186,7 @@ test("missing query result export request does not fall back to the in-memory pa
 });
 
 test("selected query result CSV export keeps the existing in-memory path", async () => {
-  useSettingsStore().updateEditorSettings({ csvQuoteMode: "necessary" });
+  useSettingsStore().updateEditorSettings({ csvQuoteMode: "necessary", csvEncoding: "utf8" });
   const { composable, queryResultExportRequest } = buildExportHarness();
 
   await composable.exportCsv([1]);
@@ -1167,6 +1197,7 @@ test("selected query result CSV export keeps the existing in-memory path", async
   assert.deepEqual(apiMock.exportQueryResultCsv.mock.calls[0][1], ["id", "name"]);
   assert.deepEqual(apiMock.exportQueryResultCsv.mock.calls[0][2], [[1, "Ada"]]);
   assert.equal(apiMock.exportQueryResultCsv.mock.calls[0][3], "necessary");
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls[0][5], "utf8");
 });
 
 test("selected query result CSV export formats typed temporal columns without a formula wrapper", async () => {
@@ -1488,6 +1519,7 @@ test("cancelled query result CSV export clears the cancel handler without using 
 });
 
 test("table data export leaves row limit unset by default", async () => {
+  csvDialog.mockResolvedValueOnce("gbk");
   const restoreStorage = installMemoryStorage();
   try {
     const { composable } = buildTableDataExportHarness();
@@ -1497,6 +1529,7 @@ test("table data export leaves row limit unset by default", async () => {
     assert.equal(apiMock.startTableExport.mock.calls.length, 1);
     assert.equal(apiMock.startTableExport.mock.calls[0][0].rowLimit, null);
     assert.equal(apiMock.startTableExport.mock.calls[0][0].csvQuoteMode, "all");
+    assert.equal(apiMock.startTableExport.mock.calls[0][0].csvEncoding, "gbk");
   } finally {
     restoreStorage();
   }

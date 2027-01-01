@@ -219,7 +219,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "damengClientBinDir",
   "autoOpenExportFolder",
   "applyColumnFormattersOnExport",
-  "csvWithoutBom",
+  "csvEncoding",
   "csvLongIntegerAsText",
   "csvQuoteMode",
   "csvNullMode",

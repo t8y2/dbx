@@ -47,7 +47,7 @@ export async function saveExplainPlanExport(plan: ParsedExplainPlan, format: Exp
 
   const { editorSettings } = useSettingsStore();
   const csvQuoteMode = csvExportMode(editorSettings);
-  const { csvWithoutBom } = editorSettings;
+  const { csvEncoding } = editorSettings;
   let path = defaultPath;
   if (isTauriRuntime()) {
     const selectedPath = await promptExportSavePath({
@@ -59,7 +59,7 @@ export async function saveExplainPlanExport(plan: ParsedExplainPlan, format: Exp
   }
 
   if (format === "csv") {
-    await api.exportQueryResultCsv(path, columns, rows, csvQuoteMode, queryResultCsvNullLiteral(), csvWithoutBom);
+    await api.exportQueryResultCsv(path, columns, rows, csvQuoteMode, queryResultCsvNullLiteral(), csvEncoding);
   } else if (format === "xlsx") {
     // Keep engine-native costs/rows (e.g. "148 (0)" and "0.29..1830.12") as text.
     await api.exportQueryResultXlsx(

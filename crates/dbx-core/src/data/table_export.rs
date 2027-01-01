@@ -68,6 +68,8 @@ pub struct TableExportRequest {
     pub insert_dialect: SqlInsertDialect,
     #[serde(default)]
     pub csv_quote_mode: CsvQuoteMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csv_encoding: Option<crate::csv_export::CsvEncoding>,
     #[serde(default)]
     pub csv_without_bom: bool,
     /// CSV 里 NULL 写成什么。默认 `\N`；空字符串表示关闭该字面量，
@@ -1352,11 +1354,9 @@ async fn try_export_native_table_stream(
 
     let stream_result = match request.format.to_lowercase().as_str() {
         "csv" => {
-            let mut file =
-                BufWriter::new(std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?);
-            if !request.csv_without_bom {
-                file.write_all(b"\xEF\xBB\xBF").map_err(|e| format!("Failed to write BOM: {e}"))?;
-            }
+            let file = std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?;
+            let mut file = crate::csv_export::CsvEncoding::resolve(request.csv_encoding, request.csv_without_bom)
+                .writer(BufWriter::new(file))?;
             let header = format_csv_with_options(
                 col_names,
                 &[],
@@ -2269,10 +2269,8 @@ async fn export_table_data_core_inner(
 
     match request.format.to_lowercase().as_str() {
         "csv" => {
-            // Write UTF-8 BOM
-            if !request.csv_without_bom {
-                file.write_all(b"\xEF\xBB\xBF").map_err(|e| format!("Failed to write BOM: {e}"))?;
-            }
+            let mut file = crate::csv_export::CsvEncoding::resolve(request.csv_encoding, request.csv_without_bom)
+                .writer(&mut file)?;
 
             let mut is_first_batch = true;
 
@@ -2372,6 +2370,7 @@ async fn export_table_data_core_inner(
                     break;
                 }
             }
+            file.flush().map_err(|e| format!("Failed to flush export file: {e}"))?;
         }
         "txt" => {
             let mut is_first_batch = true;
@@ -3374,6 +3373,7 @@ mod tests {
             row_limit,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -3534,6 +3534,7 @@ mod tests {
             insert_mode: Default::default(),
             insert_dialect: Default::default(),
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             primary_key_mode: DataGridPrimaryKeyMode::Include,
@@ -3721,6 +3722,7 @@ mod tests {
             row_limit: None,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -3803,6 +3805,7 @@ mod tests {
             row_limit: None,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -3849,6 +3852,7 @@ mod tests {
             row_limit: None,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -3890,6 +3894,7 @@ mod tests {
             row_limit: None,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -3939,6 +3944,7 @@ mod tests {
             row_limit: None,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -4000,6 +4006,7 @@ mod tests {
             row_limit: Some(1000),
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -4055,6 +4062,7 @@ mod tests {
             row_limit: None,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -4658,6 +4666,7 @@ mod tests {
             row_limit: None,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -4723,6 +4732,7 @@ mod tests {
             row_limit: None,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -4790,6 +4800,7 @@ mod tests {
             row_limit: None,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             numeric_column_right_align: false,
@@ -4837,6 +4848,7 @@ mod tests {
             insert_mode: Default::default(),
             insert_dialect: Default::default(),
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             columns: None,
@@ -4885,6 +4897,7 @@ mod tests {
             insert_mode: Default::default(),
             insert_dialect: Default::default(),
             csv_quote_mode: CsvQuoteMode::All,
+            csv_encoding: None,
             csv_without_bom: false,
             null_literal: String::new(),
             columns: None,

@@ -1,7 +1,8 @@
 use super::*;
+use crate::csv_export::{CsvEncoding, CsvWriter};
 
 enum Output {
-    Text(BufWriter<File>, String),
+    Text(CsvWriter<BufWriter<File>>, String),
     Json(JsonStreamWriter),
     Sql(Box<SqlInsertWriter>),
     Xlsx(Option<Box<StreamingXlsxWriter<BufWriter<File>>>>),
@@ -21,13 +22,15 @@ impl<'a> QueryResultExportWriter<'a> {
         let format = request.format.to_lowercase();
         let output = match format.as_str() {
             "csv" | "txt" => {
-                let mut file = BufWriter::new(
+                let file = BufWriter::new(
                     File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
                 );
-                if format != "csv" || !request.csv_without_bom {
-                    file.write_all(b"\xEF\xBB\xBF").map_err(|e| format!("Failed to write BOM: {e}"))?;
-                }
-                Output::Text(file, String::new())
+                let encoding = if format == "csv" {
+                    CsvEncoding::resolve(request.csv_encoding, request.csv_without_bom)
+                } else {
+                    CsvEncoding::Utf8Bom
+                };
+                Output::Text(encoding.writer(file)?, String::new())
             }
             "json" => Output::Json(JsonStreamWriter::create_for_export(request, externally_staged)?),
             "sql" => Output::Sql(Box::new(SqlInsertWriter::create_for_export(request, externally_staged)?)),

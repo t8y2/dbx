@@ -6868,17 +6868,17 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
     if source_db == target_db {
         return source_type.to_string();
     }
-    if *target_db == DatabaseType::Db2 {
-        if let Some(mapped) = db2::map_column_type(source_type, source_db) {
-            return mapped;
-        }
-    }
     // `timestamp[]` and `varchar(10)[]` must not become one timestamp or a short string.
     if is_postgres_transfer_dialect(source_db)
         && !is_postgres_family_target(target_db)
         && is_postgres_array_type(source_type)
     {
         return map_column_type("text", source_db, target_db);
+    }
+    if *target_db == DatabaseType::Db2 {
+        if let Some(mapped) = db2::map_column_type(source_type, source_db) {
+            return mapped;
+        }
     }
     let t = source_type.to_lowercase();
     let mut base = t.split('(').next().unwrap_or(&t).trim();
@@ -10955,7 +10955,7 @@ fn sql_rows_to_mongo_documents(columns: &[String], rows: &[Vec<serde_json::Value
 
 /// Select the representation used by a MongoDB transfer. MongoDB-to-MongoDB
 /// writes consume canonical Extended JSON so BSON values (for example dates)
-/// keep their server-side types; SQL targets continue using the browser view.
+/// keep their server-side types. SQL writes use the transfer view in the regular document field.
 fn mongo_documents_for_transfer(result: MongoDocumentResult, preserve_bson_types: bool) -> Vec<serde_json::Value> {
     let MongoDocumentResult { documents, extended_documents, .. } = result;
     if preserve_bson_types {
@@ -10966,51 +10966,6 @@ fn mongo_documents_for_transfer(result: MongoDocumentResult, preserve_bson_types
     } else {
         documents
     }
-}
-
-async fn find_mongo_documents_extended_json(
-    state: &AppState,
-    connection_id: &str,
-    database: &str,
-    collection: &str,
-    offset: u64,
-    batch_size: usize,
-) -> Result<MongoDocumentResult, String> {
-    crate::mongo_ops::mongo_find_documents_extended_json_core(
-        state,
-        connection_id,
-        database,
-        collection,
-        offset,
-        batch_size as i64,
-        None,
-        None,
-        Some(r#"{"_id":1}"#),
-    )
-    .await
-}
-
-async fn find_mongo_documents_for_rows(
-    state: &AppState,
-    connection_id: &str,
-    database: &str,
-    collection: &str,
-    offset: u64,
-    batch_size: usize,
-) -> Result<MongoDocumentResult, String> {
-    crate::mongo_ops::mongo_find_documents_core(
-        state,
-        connection_id,
-        database,
-        collection,
-        offset,
-        batch_size as i64,
-        None,
-        None,
-        Some(r#"{"_id":1}"#),
-        None,
-    )
-    .await
 }
 
 async fn insert_mongo_documents_for_transfer(
@@ -11078,21 +11033,6 @@ async fn overwrite_mongo_collection_for_transfer(
     crate::mongo_ops::mongo_delete_documents_core(state, connection_id, database, collection, "{}", true)
         .await
         .map(|_| ())
-}
-
-/// The browser view writes an integer that JavaScript cannot hold as `{"$numberLong": "…"}`.
-fn unwrap_mongo_long_integers(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Array(values) => values.iter_mut().for_each(unwrap_mongo_long_integers),
-        serde_json::Value::Object(fields) => {
-            let long = (fields.len() == 1).then(|| fields.get("$numberLong")?.as_str()?.parse::<i64>().ok()).flatten();
-            match long {
-                Some(long) => *value = long.into(),
-                None => fields.values_mut().for_each(unwrap_mongo_long_integers),
-            }
-        }
-        _ => {}
-    }
 }
 
 fn mongo_value_column_type(value: Option<&serde_json::Value>) -> String {
@@ -15363,33 +15303,19 @@ where
         }
 
         let documents = if is_mongodb_transfer_type(source_db_type) {
-            let result = if is_mongodb_transfer_type(target_db_type) {
-                find_mongo_documents_extended_json(
-                    state,
-                    &request.source_connection_id,
-                    &request.source_database,
-                    table,
-                    offset,
-                    batch_size,
-                )
-                .await?
-            } else {
-                find_mongo_documents_for_rows(
-                    state,
-                    &request.source_connection_id,
-                    &request.source_database,
-                    table,
-                    offset,
-                    batch_size,
-                )
-                .await?
-            };
+            let mongo_target = is_mongodb_transfer_type(target_db_type);
+            let result = crate::mongo_ops::mongo_find_documents_for_transfer(
+                state,
+                &request.source_connection_id,
+                &request.source_database,
+                table,
+                offset,
+                batch_size as i64,
+                !mongo_target,
+            )
+            .await?;
             total_rows = Some(result.total);
-            let mut documents = mongo_documents_for_transfer(result, is_mongodb_transfer_type(target_db_type));
-            if !is_mongodb_transfer_type(target_db_type) {
-                documents.iter_mut().for_each(unwrap_mongo_long_integers);
-            }
-            documents
+            mongo_documents_for_transfer(result, mongo_target)
         } else {
             let columns = get_columns_for_transfer(
                 state,
@@ -15572,9 +15498,9 @@ where
                     }
                 }
 
-                // MongoDB infers types from the first document batch. Resolve the SQL
-                // destination once after CREATE and before any destructive overwrite.
-                if *target_db_type == DatabaseType::SqlServer {
+                // Resolve actual write types once, before overwrite can clear existing data.
+                let existing_postgres_target = target_table_preexisting && is_postgres_family_target(target_db_type);
+                if existing_postgres_target || *target_db_type == DatabaseType::SqlServer {
                     let target_columns = get_columns_for_transfer(
                         state,
                         target_pool_key,
@@ -15588,31 +15514,19 @@ where
                     .map_err(|error| {
                         format!("Failed to inspect target table '{target_table}' columns before transfer: {error}")
                     })?;
-                    apply_sqlserver_write_types(
-                        &sql_target_column_names,
-                        &mut sql_target_column_types,
-                        &target_columns,
-                    );
-                }
-
-                // An existing PostgreSQL array column takes arrays, and a JSON column only JSON.
-                if target_table_preexisting && is_postgres_family_target(target_db_type) {
-                    let target_columns = get_columns_for_transfer(
-                        state,
-                        target_pool_key,
-                        &request.target_connection_id,
-                        &request.target_database,
-                        &request.target_schema,
-                        &target_table,
-                        request.target_catalog.as_deref(),
-                    )
-                    .await
-                    .unwrap_or_default();
-                    apply_postgres_json_and_array_write_types(
-                        &sql_target_column_names,
-                        &mut sql_target_column_types,
-                        &target_columns,
-                    );
+                    if existing_postgres_target {
+                        apply_postgres_json_and_array_write_types(
+                            &sql_target_column_names,
+                            &mut sql_target_column_types,
+                            &target_columns,
+                        );
+                    } else {
+                        apply_sqlserver_write_types(
+                            &sql_target_column_names,
+                            &mut sql_target_column_types,
+                            &target_columns,
+                        );
+                    }
                 }
 
                 if request.mode == TransferMode::Overwrite {
@@ -26163,11 +26077,10 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
 
     #[test]
     fn mongo_arrays_and_objects_are_json_in_sql_columns() {
-        let mut documents = vec![
-            json!({"tags": "none", "addr": {"city": "o'x \"y\" \\z\n", "no": {"$numberLong": "9007199254740993"}}}),
+        let documents = vec![
+            json!({"tags": "none", "addr": {"city": "o'x \"y\" \\z\n", "no": 9_007_199_254_740_993_i64}}),
             json!({"tags": ["a", "q\"uote", "back\\slash", {"k": [1]}], "addr": null}),
         ];
-        documents.iter_mut().for_each(unwrap_mongo_long_integers);
         let columns = mongo_columns_from_documents(&documents);
         let names = columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
         let types = columns.iter().map(|column| Some(column.data_type.clone())).collect::<Vec<_>>();
@@ -26222,6 +26135,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
                 (DatabaseType::Sqlite, "TEXT"),
                 (DatabaseType::ClickHouse, "TEXT"),
                 (DatabaseType::Oracle, "CLOB"),
+                (DatabaseType::Db2, "CLOB"),
             ] {
                 assert_eq!(map_column_type(array, &DatabaseType::Postgres, &target), text, "{array} {target:?}");
             }

@@ -174,6 +174,7 @@ describe("inverted-text surface vars", () => {
       expect(backgroundImageSolidVarName(varName)).toBe(`${varName}-solid`);
     }
     expect(BACKGROUND_IMAGE_INVERTED_TEXT_VARS).toContain("--background");
+    expect(BACKGROUND_IMAGE_INVERTED_TEXT_VARS).toContain("--sidebar");
   });
 });
 

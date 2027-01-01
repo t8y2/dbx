@@ -3206,7 +3206,15 @@ html.dbx-bg-active [data-app-shell],
 html.dbx-bg-active [data-welcome-screen],
 html.dbx-bg-active .cm-editor,
 html.dbx-bg-active .cm-gutters,
-html.dbx-bg-active .cm-scroller {
+html.dbx-bg-active .cm-scroller,
+html.dbx-translucent-surfaces,
+html.dbx-translucent-surfaces body,
+html.dbx-translucent-surfaces #root,
+html.dbx-translucent-surfaces [data-app-shell],
+html.dbx-translucent-surfaces [data-welcome-screen],
+html.dbx-translucent-surfaces .cm-editor,
+html.dbx-translucent-surfaces .cm-gutters,
+html.dbx-translucent-surfaces .cm-scroller {
   background-color: transparent !important;
 }
 
@@ -3215,7 +3223,10 @@ html.dbx-bg-active .cm-scroller {
    scrolling underneath does not clash or overlap with line numbers (#11806). */
 html.dbx-bg-active .cm-scroller[data-scrolled-x] > .cm-gutters,
 html.dbx-bg-active .cm-gutters[data-scrolled-x],
-html.dbx-bg-active .cm-gutters.cm-gutters-scrolled-x {
+html.dbx-bg-active .cm-gutters.cm-gutters-scrolled-x,
+html.dbx-translucent-surfaces .cm-scroller[data-scrolled-x] > .cm-gutters,
+html.dbx-translucent-surfaces .cm-gutters[data-scrolled-x],
+html.dbx-translucent-surfaces .cm-gutters.cm-gutters-scrolled-x {
   background-color: var(--background-solid, var(--background)) !important;
   box-shadow: 2px 0 8px rgba(0, 0, 0, 0.18);
 }

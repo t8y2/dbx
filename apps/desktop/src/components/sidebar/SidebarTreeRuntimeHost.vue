@@ -170,7 +170,8 @@ import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource } from "@/li
 import { buildColumnSelectTemplate, buildTableDeleteTemplate, buildTableInsertTemplate, buildTableSelectTemplate, buildTableUpdateTemplate, insertTemplatePrimaryKeyConflicts } from "@/lib/table/tableSqlTemplates";
 import SqlTemplateInsertRowsDialog from "@/components/sidebar/SqlTemplateInsertRowsDialog.vue";
 import { joinExportedDdls } from "@/lib/export/ddlExport";
-import { buildDamengPartitionSelectSql, qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
+import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
+import { buildDamengPartitionSelectSql, databaseQualifiedTableName, qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { driverStoreFocusForInstallError } from "@/lib/connection/agentDriverInstallHint";
 import {
   canCreateConnectionNamespace,
@@ -2057,6 +2058,10 @@ function onDoubleClick(event: MouseEvent) {
     void newColumnQuery(beginNavigationRequest());
     return;
   }
+  if (canQueryMysqlPartition(activeNode.value)) {
+    void openMysqlPartitionQuery(activeNode.value);
+    return;
+  }
   if ((activeNode.value.type === "partition" || activeNode.value.type === "subpartition") && currentDatabaseType() === "dameng" && activeNode.value.tableName) {
     void openDamengPartitionQuery(activeNode.value);
     return;
@@ -2753,6 +2758,34 @@ async function newColumnQuery(requestId: number) {
     openSqlTemplateTab(node.connectionId, node.database, node.schema, node.catalog, sql);
   } catch (error) {
     toastConnectFailed(node.connectionId, error);
+  }
+}
+
+function canQueryMysqlPartition(node: TreeNode): boolean {
+  if (node.type !== "partition" || !node.connectionId || !node.tableName?.trim() || !node.database?.trim() || !node.objectName?.trim()) return false;
+  const config = connectionStore.getConfig(node.connectionId);
+  if (!config || !usesLightweightMysqlBrowser(config)) return false;
+  // MySQL 5.6.2 起支持显式选择分区。尚未读到版本时只生成模板，交给用户确认。
+  const version = config.database_info?.productVersion?.trim().match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!version) return true;
+  const [, major, minor, patch] = version.map(Number);
+  return major > 5 || (major === 5 && (minor > 6 || (minor === 6 && patch >= 2)));
+}
+
+async function openMysqlPartitionQuery(node: TreeNode) {
+  const { connectionId, database, tableName, objectName } = node;
+  if (!connectionId || !database || !tableName || !objectName || !canQueryMysqlPartition(node)) return;
+  const requestId = beginNavigationRequest();
+  try {
+    await connectionStore.ensureConnected(connectionId);
+    if (!isCurrentNavigationRequest(requestId) || !canQueryMysqlPartition(node)) return;
+    const table = databaseQualifiedTableName({ databaseType: "mysql", database, tableName });
+    if (!table) return;
+    const sql = `SELECT * FROM ${table} PARTITION (${quoteTableIdentifier("mysql", objectName)});`;
+    connectionStore.activeConnectionId = connectionId;
+    openSqlTemplateTab(connectionId, database, node.schema, node.catalog, sql, `${tableName} (${objectName})`);
+  } catch (error) {
+    if (isCurrentNavigationRequest(requestId)) toastConnectFailed(connectionId, error);
   }
 }
 
@@ -9635,6 +9668,9 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   }
 
   if (node.type === "partition" || node.type === "subpartition") {
+    if (canQueryMysqlPartition(node)) {
+      items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openMysqlPartitionQuery(node), icon: FilePlus2 });
+    }
     if (currentDatabaseType() === "dameng" && node.tableName) {
       items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openDamengPartitionQuery(node), icon: FilePlus2 });
     }

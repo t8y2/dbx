@@ -54,7 +54,7 @@ const props = defineProps<{
   showDangerDialog: boolean;
   dangerSql: string;
   dangerKind: "sql" | "redis";
-  dangerDialogMode?: "confirm" | "ddl-blocked";
+  dangerDialogMode?: "confirm" | "ddl-blocked" | "oracle-manual-ddl";
   dangerBlockedOperations?: string[];
   suppressDangerConfirm: boolean;
   activeDatabaseType?: DatabaseType;
@@ -121,6 +121,7 @@ const transferDialogMounted = useMountedOnce(() => dialogs.showTransferDialog.va
 const sqlFileDialogMounted = useMountedOnce(() => dialogs.showSqlFileDialog.value);
 const mongoImportDialogMounted = useMountedOnce(() => dialogs.showMongoImportDialog.value);
 const isDdlBlockedDialog = computed(() => props.dangerDialogMode === "ddl-blocked");
+const isOracleManualDdl = computed(() => props.dangerDialogMode === "oracle-manual-ddl");
 const ddlBlockedOperationsText = computed(() => (props.dangerBlockedOperations?.length ? props.dangerBlockedOperations.join(", ") : "DDL"));
 function openDdlGuardSettings() {
   emit("update:showDangerDialog", false);
@@ -200,14 +201,14 @@ watch(
     v-if="showDangerDialog"
     :open="showDangerDialog"
     :title="isDdlBlockedDialog ? t('settings.ddlExecutionBlockedTitle') : undefined"
-    :message="isDdlBlockedDialog ? t('settings.ddlExecutionBlocked', { operation: ddlBlockedOperationsText }) : undefined"
+    :message="isDdlBlockedDialog ? t('settings.ddlExecutionBlocked', { operation: ddlBlockedOperationsText }) : isOracleManualDdl ? t('dangerDialog.oracleManualDdl') : undefined"
     :details-text="isDdlBlockedDialog ? t('settings.blockDdlExecutionScopeHint') : undefined"
     :sql="dangerSql"
     :prevent-outside-dismiss="!isDdlBlockedDialog && dangerKind === 'sql'"
     :show-confirm="!isDdlBlockedDialog"
     :cancel-label="isDdlBlockedDialog ? t('common.close') : undefined"
-    :initial-focus="isDdlBlockedDialog ? 'cancel' : 'confirm'"
-    :show-suppress-toggle="!isDdlBlockedDialog && activeDatabaseType !== 'redis'"
+    :initial-focus="isDdlBlockedDialog || isOracleManualDdl ? 'cancel' : 'confirm'"
+    :show-suppress-toggle="!isDdlBlockedDialog && !isOracleManualDdl && activeDatabaseType !== 'redis'"
     :suppress-future-prompts="suppressDangerConfirm"
     @update:open="emit('update:showDangerDialog', $event)"
     @update:suppress-future-prompts="emit('update:suppressDangerConfirm', $event)"
@@ -223,7 +224,8 @@ watch(
     v-if="productionSafetyStore.pending"
     :open="true"
     :title="t('production.confirmTitle')"
-    :message="t('production.confirmMessage')"
+    :message="productionSafetyStore.pending.oracleManualDdl ? `${t('production.confirmMessage')} ${t('dangerDialog.oracleManualDdl')}` : t('production.confirmMessage')"
+    :initial-focus="productionSafetyStore.pending.oracleManualDdl ? 'cancel' : 'confirm'"
     :details-text="productionConfirmationDetails"
     :sql="productionSafetyStore.pending.sql"
     :confirm-label="t('production.confirmAction')"

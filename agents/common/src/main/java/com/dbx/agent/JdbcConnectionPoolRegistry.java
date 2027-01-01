@@ -1554,25 +1554,50 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
 
     private static final class PendingCheckout extends CompletableFuture<Connection> {
         private static final ThreadLocal<PendingCheckout> WAITING = new ThreadLocal<>();
-        private boolean hasConnection;
+        private TrackedPhysicalConnection validating;
+        private TrackedPhysicalConnection rejected;
+        private boolean acquired;
+        private boolean settingNetworkTimeout;
         private boolean interruptedForExpiry;
 
+        private boolean usingConnection() {
+            // 驱逐旧连接后，Hikari 会在同一个借用任务里继续等待替代连接。
+            return acquired || (validating != null && validating != rejected && !validating.released.get());
+        }
+
         private synchronized void rejectExpired(SQLException error) {
-            if (!hasConnection) completeExceptionally(error);
+            if (!usingConnection()) completeExceptionally(error);
         }
 
         private synchronized void cancelWait(Future<?> task) {
-            if (!hasConnection) interruptedForExpiry = task.cancel(true);
+            if (!usingConnection() && !settingNetworkTimeout) interruptedForExpiry = task.cancel(true);
         }
 
-        private static void connectionAcquired() {
-            PendingCheckout checkout = WAITING.get();
-            if (checkout == null) return;
-            WAITING.remove();
-            synchronized (checkout) {
-                checkout.hasConnection = true;
-                // 连接交接可能恰好与过期唤醒并发，不能把本次唤醒的中断带入校验或延迟归还。
-                if (checkout.interruptedForExpiry) Thread.interrupted();
+        private synchronized void validating(TrackedPhysicalConnection connection, boolean networkTimeout) {
+            validating = connection;
+            settingNetworkTimeout = networkTimeout;
+            clearExpiryInterrupt();
+        }
+
+        private synchronized void validationFailed() {
+            rejected = validating;
+        }
+
+        private synchronized void networkTimeoutFinished() {
+            settingNetworkTimeout = false;
+        }
+
+        private synchronized void connectionAcquired() {
+            acquired = true;
+            validating = null;
+            clearExpiryInterrupt();
+        }
+
+        private void clearExpiryInterrupt() {
+            // 连接交接可能恰好与过期唤醒并发，不能把本次唤醒的中断带入校验或延迟归还。
+            if (interruptedForExpiry) {
+                interruptedForExpiry = false;
+                Thread.interrupted();
             }
         }
     }
@@ -1639,7 +1664,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                 PendingCheckout.WAITING.set(outcome);
                 try {
                     connection = dataSource.getConnection();
-                    PendingCheckout.connectionAcquired();
+                    outcome.connectionAcquired();
                 } finally {
                     PendingCheckout.WAITING.remove();
                 }
@@ -2053,7 +2078,8 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                 new Class<?>[]{Connection.class, HikariSetupTrackedConnection.class}, (proxy, method, arguments) -> {
                     String name = method.getName();
                     // Hikari 可能在 getConnection 返回前就开始校验从池中取出的连接。
-                    PendingCheckout.connectionAcquired();
+                    PendingCheckout checkout = PendingCheckout.WAITING.get();
+                    if (checkout != null) checkout.validating(this, "setNetworkTimeout".equals(name));
                     if ("completeHikariSetup".equals(name) && method.getParameterCount() == 0) {
                         setupAttempt.completeSuccessfully();
                         return null;
@@ -2075,14 +2101,26 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                         return released.get() || closer.isClosed(raw, dataSource, closeTimeoutMillis);
                     }
                     if ("setNetworkTimeout".equals(name) && method.getParameterCount() == 2) {
-                        closer.setNetworkTimeout(raw, (Executor) arguments[0], (Integer) arguments[1], dataSource, closeTimeoutMillis);
-                        return null;
+                        try {
+                            closer.setNetworkTimeout(raw, (Executor) arguments[0], (Integer) arguments[1], dataSource, closeTimeoutMillis);
+                            return null;
+                        } catch (SQLException error) {
+                            if (checkout != null) checkout.validationFailed();
+                            throw error;
+                        } finally {
+                            if (checkout != null) checkout.networkTimeoutFinished();
+                        }
                     }
                     if ("isWrapperFor".equals(name) && ((Class<?>) arguments[0]).isInstance(proxy)) return true;
                     if ("unwrap".equals(name) && ((Class<?>) arguments[0]).isInstance(proxy)) return proxy;
                     try {
-                        return method.invoke(raw, arguments);
+                        Object result = method.invoke(raw, arguments);
+                        if (checkout != null && "isValid".equals(name) && Boolean.FALSE.equals(result)) {
+                            checkout.validationFailed();
+                        }
+                        return result;
                     } catch (InvocationTargetException error) {
+                        if (checkout != null) checkout.validationFailed();
                         Throwable cause = error.getCause();
                         if (cause instanceof SQLException sqlError) setupAttempt.recordFailure(sqlError);
                         throw cause;

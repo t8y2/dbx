@@ -61,6 +61,32 @@ test("cursor target execution snapshot does not carry manualSelection", () => {
   assert.equal(snapshot.manualSelection, undefined);
 });
 
+test.each([";", ""])("executes the whole copied PostgreSQL rule or the next query with rule delimiter '%s'", (delimiter) => {
+  const rule = `CREATE RULE log_order AS
+    ON INSERT TO app.orders DO ( INSERT INTO app.audit (id, step)
+  VALUES (new.id, '第一步);'::text);
+ INSERT INTO app.audit (id, step)
+  VALUES (new.id, '第二步'::text);
+)`;
+  const query = "SELECT * FROM app.audit";
+  const state = "ALTER TABLE ONLY app.orders DISABLE RULE log_order";
+  const script = `-- 表规则\n${rule}${delimiter}\n${query};\n${state};`;
+  for (const [marker, expected] of [
+    ["第一步", rule],
+    ["第二步", rule],
+    ["DISABLE", state],
+    ["SELECT", query],
+  ] as const) {
+    const cursor = script.indexOf(marker);
+    const { execution, emitted } = setup(editorView(script, EditorSelection.single(cursor)), "postgres", true);
+    assert.equal(execution.requestExecute({ bypassPicker: true }), true);
+    assert.equal(emitted.length, 1);
+    const snapshot = emitted[0] as { selectedSql: string; selectionFrom: number; selectionTo: number };
+    assert.equal(snapshot.selectedSql, expected);
+    assert.equal(script.slice(snapshot.selectionFrom, snapshot.selectionTo), expected);
+  }
+});
+
 test("SQL Server runs the DECLARE scope from the caret and preserves an explicit selection", () => {
   const sql = "DECLARE @x int=1; SELECT @x;";
   const from = sql.indexOf("SELECT");

@@ -475,6 +475,7 @@ export function splitSqlStatementRanges(
   let singleQuoteBackslashEscapes = false;
   let dollarTag = "";
   let postgresDollarQuotedRoutine = false;
+  let postgresRuleDepth: number | undefined;
   let sqlServerModuleBatch = false;
   let oraclePlSqlStatementEnd: number | null | undefined;
   let i = 0;
@@ -557,6 +558,7 @@ export function splitSqlStatementRanges(
       // exact /*proxy*/ directive also keeps its historical multiline support.
       const directiveStart = pendingMysqlDirectiveStart !== -1 && (sql.startsWith("/*proxy*/", pendingMysqlDirectiveStart) || pos < pendingMysqlDirectiveLineEnd) ? pendingMysqlDirectiveStart : -1;
       statementStart = directiveStart !== -1 ? directiveStart : pendingHintStart === -1 ? pos : pendingHintStart;
+      if (startsWithPostgresRule(sql, pos, databaseType)) postgresRuleDepth = 0;
       sqlServerModuleBatch = databaseType === "sqlserver" && startsWithSqlServerModuleDdl(sql, pos, parameterOptions);
       if (sqlServerModuleBatch) {
         // SQL Server stores the module's leading comments in its definition.
@@ -571,6 +573,7 @@ export function splitSqlStatementRanges(
   };
 
   const flush = (to = statementEnd) => {
+    postgresRuleDepth = undefined;
     if (statementStart === -1) {
       statementEnd = -1;
       pendingHintStart = -1;
@@ -800,6 +803,12 @@ export function splitSqlStatementRanges(
       }
     }
 
+    // PostgreSQL 规则的括号内可以有多条动作，只有动作列表外的分号才结束整条规则。
+    if (postgresRuleDepth !== undefined) {
+      if (ch === "(") postgresRuleDepth += 1;
+      if (ch === ")" && postgresRuleDepth > 0) postgresRuleDepth -= 1;
+    }
+
     if (customDelimiter) {
       if (sql.startsWith(customDelimiter, i)) {
         flush(i);
@@ -808,7 +817,7 @@ export function splitSqlStatementRanges(
         continue;
       }
     } else if (ch === ";" && !isXmlEntityReferenceSemicolon(sql, i)) {
-      if (sqlServerModuleBatch) {
+      if (sqlServerModuleBatch || postgresRuleDepth) {
         markContent(i);
         i += 1;
         continue;
@@ -1037,6 +1046,9 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
   let currentExplain = parseExplainLikePrefixAt(sql, statement.from, databaseType, parameterOptions);
   let currentExplainTargetKeyword = currentExplain.targetKeyword;
   let currentBodyKeyword = first?.guardBody?.keyword ?? currentExplainTargetKeyword ?? currentKeyword;
+  // 规则头中的事件和 DO 属于同一条语句。动作列表由顶层括号扫描保护，闭合后恢复按行识别独立语句。
+  const ruleAction = startsWithPostgresRule(sql, statement.from, databaseType) ? postgresRuleActionStart(sql, statement, parameterOptions) : null;
+  if (ruleAction !== null) currentBodyKeyword = softStatementKeywordAt(sql, ruleAction, databaseType, parameterOptions);
   let consumedWithMainStatement = false;
   let consumedExplainStatement = currentExplainTargetKeyword !== null || (currentKeyword === "EXPLAIN" && !currentExplain.isPendingPrefix);
 
@@ -1044,7 +1056,7 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
 
   let previousCandidateFrom = statement.from;
   for (const candidate of candidates) {
-    if (candidate.from <= statement.from) continue;
+    if (candidate.from <= (ruleAction ?? statement.from)) continue;
 
     // SQL Server SELECT batches only need the preceding interval. Keep the
     // editor's full context for incomplete constructs such as EXPLAIN options.
@@ -2966,6 +2978,19 @@ function nextWordAtPlsqlBodyKeyword(sql: string, from: number, databaseType?: Da
   const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 16))?.[0];
   const upper = word?.toUpperCase();
   return upper === "DECLARE" || upper === "BEGIN";
+}
+
+function startsWithPostgresRule(sql: string, pos: number, databaseType?: DatabaseType): boolean {
+  return databaseType === "postgres" && (startsWithSqlWords(sql, pos, ["CREATE", "RULE"], databaseType) || startsWithSqlWords(sql, pos, ["CREATE", "OR", "REPLACE", "RULE"], databaseType));
+}
+
+function postgresRuleActionStart(sql: string, statement: RawStatement, parameterOptions?: SqlParameterOptions): number | null {
+  const { words, ends } = topLevelWordsInRange(sql, statement.from, statement.to, "postgres", parameterOptions);
+  const afterDo = ends[words.indexOf("DO")];
+  if (afterDo === undefined) return null;
+  const modifier = nextSqlWordToken(sql, afterDo, "postgres", parameterOptions);
+  const start = modifier?.word === "ALSO" || modifier?.word === "INSTEAD" ? modifier.end : afterDo;
+  return skipSqlTrivia(sql, start, statement.to, "postgres", parameterOptions);
 }
 
 function startsWithPostgresDollarQuotedRoutinePrefix(sql: string, databaseType?: DatabaseType): boolean {

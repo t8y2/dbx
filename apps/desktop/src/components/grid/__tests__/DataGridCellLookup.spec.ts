@@ -371,3 +371,47 @@ it("resolves custom, date and number formats without looking up another target f
   expect(columns).toHaveBeenCalledOnce();
   expect(openTableTarget).not.toHaveBeenCalled();
 });
+
+it("opens a referencing MySQL table by a chosen key without rounding the source BIGINT", async () => {
+  const { item, columns, condition } = await mountGrid("557840248055570432", "BIGINT");
+  const metadata = vi.spyOn(api, "listForeignKeysForDatabase").mockResolvedValue({
+    shipments: [{ name: "fk_ship", column: "order_id", ref_schema: "sales", ref_table: "orders", ref_column: "customer" }],
+    "order details": [{ name: "fk_detail", column: "user`key", ref_schema: "sales", ref_table: "orders", ref_column: "customer" }],
+  });
+  item!.action!();
+  await click("[data-lookup-table]");
+  expect(metadata).not.toHaveBeenCalled();
+  await click("[data-lookup-relations]");
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-lookup-relation]")).toHaveLength(2));
+  expect(metadata).toHaveBeenCalledOnce();
+  expect(metadata.mock.calls[0]!.slice(0, 3)).toEqual(["db", "sales", "sales"]);
+  const target = [...document.querySelectorAll<HTMLButtonElement>("[data-lookup-relation]")].find((button) => button.textContent?.includes("fk_detail"));
+  target!.click();
+  await vi.waitFor(() => expect(openTableTarget).toHaveBeenCalledOnce());
+  expect(columns).toHaveBeenLastCalledWith("db", "sales", "sales", "order details");
+  expect(condition).toHaveBeenCalledWith(expect.objectContaining({ columnName: "user`key", mode: "equals", value: "557840248055570432" }));
+  expect(openTableTarget).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "db", database: "sales", tableName: "order details", columnName: "user`key", whereInput: "predicate" }), expect.anything());
+});
+
+it("offers both outgoing constraints on one field and never selects by matching names alone", async () => {
+  const { item } = await mountGrid(0, "INT");
+  vi.spyOn(api, "listForeignKeysForDatabase").mockResolvedValue({
+    orders: [
+      { name: "fk_a", column: "customer", ref_schema: "sales", ref_table: "users", ref_column: "uid" },
+      { name: "fk_b", column: "customer", ref_schema: "sales", ref_table: "contacts", ref_column: "uid" },
+      { name: "cross", column: "customer", ref_schema: "archive", ref_table: "users", ref_column: "uid" },
+    ],
+    details: [
+      { name: "pair", column: "customer", ref_schema: "sales", ref_table: "orders", ref_column: "customer" },
+      { name: "pair", column: "tenant", ref_schema: "sales", ref_table: "orders", ref_column: "tenant" },
+      { name: "other", column: "customer", ref_schema: "sales", ref_table: "Orders", ref_column: "customer" },
+    ],
+  });
+  item!.action!();
+  await click("[data-lookup-relations]");
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-lookup-relation]")).toHaveLength(2));
+  const text = [...document.querySelectorAll("[data-lookup-relation]")].map((entry) => entry.textContent).join(" ");
+  expect(text).toContain("fk_a");
+  expect(text).toContain("fk_b");
+  expect(openTableTarget).not.toHaveBeenCalled();
+});

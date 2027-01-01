@@ -138,7 +138,7 @@ function forgetGraphicsEngineGrant(pluginId: string) {
   if (!granted.includes(pluginId)) return;
   settingsStore.updateEditorSettings({ pluginGraphicsEngineIds: granted.filter((id) => id !== pluginId) });
 }
-const activeSection = ref<"marketplace" | "installed" | "settings">("marketplace");
+const activeSection = ref<"marketplace" | "installed" | "settings">("installed");
 const installedPlugins = ref<InstalledPlugin[]>([]);
 const trustedKeys = ref<PluginTrustedKey[]>([]);
 const repositories = ref<PluginRepository[]>([]);
@@ -537,7 +537,11 @@ function reconcileBatchFailures(): void {
 
 // Single choke point for assigning a freshly read installed list: every successful re-read clears a
 // stale load failure and reconciles the per-plugin banner, so a new call site cannot forget either.
+// An empty registry is a loaded registry too. Once loaded, a later shortcut
+// for a missing plugin must still navigate to its marketplace search.
+let registryLoaded = false;
 function applyInstalledPlugins(plugins: InstalledPlugin[]): void {
+  registryLoaded = true;
   installedPlugins.value = plugins;
   loadError.value = "";
   reconcileBatchFailures();
@@ -560,15 +564,18 @@ function openExternal(url?: string) {
   else window.open(target, "_blank", "noopener,noreferrer");
 }
 
+let disposed = false;
 async function refresh(preferredPluginId = props.focusTarget?.pluginId || selectedPluginId.value) {
   loading.value = true;
   loadError.value = "";
   try {
     const [plugins, keys, repositoryList] = await Promise.all([api.listPlugins(), api.listPluginTrustedKeys(), api.listPluginRepositories()]);
+    if (disposed) return;
     trustedKeys.value = keys;
     repositories.value = repositoryList;
     applyInstalledPlugins(plugins);
-    await refreshMarketplace();
+    // Resolve navigation using the installed registry only. A late catalog must never steal focus.
+    void refreshMarketplace();
     // Settings navigation is handled immediately by the watcher; replaying it
     // after loading would overwrite any subsequent navigation by the user.
     if (props.focusTarget && props.focusTarget.section !== "settings") applyFocusTarget(props.focusTarget);
@@ -602,22 +609,27 @@ function loadPluginInstallCounts() {
   });
 }
 
+let catalogGeneration = 0;
 async function refreshMarketplace() {
+  const generation = ++catalogGeneration;
   marketplaceLoading.value = true;
   loadPluginInstallCounts();
   let loaded = false;
   try {
-    catalogResults.value = await api.fetchPluginMarketplaceCatalogs();
+    const result = await api.fetchPluginMarketplaceCatalogs();
+    if (generation !== catalogGeneration) return;
+    catalogResults.value = result;
     marketplaceUnavailable.value = false;
     loaded = true;
   } catch (cause) {
+    if (generation !== catalogGeneration) return;
     catalogResults.value = [];
     // Track total failure separately: catalogErrors is derived from catalogResults, which is
     // empty here, so without this flag the installed tab would silently read as "up to date".
     marketplaceUnavailable.value = true;
     toast(cause instanceof Error ? cause.message : String(cause), 5000);
   } finally {
-    marketplaceLoading.value = false;
+    if (generation === catalogGeneration) marketplaceLoading.value = false;
   }
   // Only a catalog that actually loaded may re-check update failures — and only once the loading
   // flag is down, so the trust gate does not read this very fetch as still in flight.
@@ -637,7 +649,9 @@ function applyFocusTarget(focus: PluginCenterFocus) {
   if (!installed) {
     activeSection.value = "marketplace";
     marketplaceRepositoryId.value = "all";
+    marketplacePublisher.value = "";
     marketplaceQuery.value = focus.pluginId;
+    if (marketplaceDetailOpen.value) closeMarketplaceDetails("search");
     return;
   }
   activeSection.value = "installed";
@@ -1399,7 +1413,7 @@ watch(providerConnections, (connections) => {
 watch(
   () => props.focusTarget,
   (focus) => {
-    if (focus && (focus.section === "settings" || installedPlugins.value.length)) applyFocusTarget(focus);
+    if (focus && (focus.section === "settings" || registryLoaded)) applyFocusTarget(focus);
   },
   { deep: true, immediate: true },
 );
@@ -1433,6 +1447,8 @@ onMounted(() => {
 watch(marketplaceViewMode, (mode) => safeLocalStorageSet(MARKETPLACE_VIEW_MODE_STORAGE_KEY, mode));
 watch(marketplaceSortMode, (mode) => safeLocalStorageSet(MARKETPLACE_SORT_MODE_STORAGE_KEY, mode));
 onBeforeUnmount(() => {
+  disposed = true;
+  catalogGeneration += 1;
   installCountRequest += 1;
   detailSessionGeneration += 1;
   window.clearTimeout(recentlyCompletedTimer);
@@ -1929,7 +1945,7 @@ onBeforeUnmount(() => {
                     <PluginIcon :plugin-id="selectedDefinition.plugin.manifest.id" :icon="selectedDefinition.plugin.manifest.icon" class="size-10 rounded-lg border bg-background p-1.5" />
                     <div class="min-w-0">
                       <div class="text-sm font-medium">{{ selectedDefinition.plugin.manifest.name }}</div>
-                      <div class="mt-1 text-xs leading-5 text-muted-foreground">{{ selectedDefinition.plugin.manifest.description }}</div>
+                      <div class="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground" :title="selectedDefinition.plugin.manifest.description">{{ selectedDefinition.plugin.manifest.description }}</div>
                       <div class="mt-1 flex flex-wrap items-center gap-1.5">
                         <span class="font-mono text-[10px] text-muted-foreground">{{ selectedDefinition.plugin.manifest.id }}</span>
                         <button

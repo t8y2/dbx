@@ -253,11 +253,11 @@ pub async fn get_columns(client: &CloudflareD1Client, _schema: &str, table: &str
     Ok(result
         .rows
         .into_iter()
-        .map(|row| {
+        .filter_map(|row| {
             let hidden = value_by_column(&result.columns, &row, "hidden")
                 .and_then(|value| value.parse::<i64>().ok())
                 .unwrap_or(0);
-            ColumnInfo {
+            (hidden != super::SQLITE_HIDDEN_COLUMN).then(|| ColumnInfo {
                 name: value_by_column(&result.columns, &row, "name").unwrap_or_default(),
                 data_type: value_by_column(&result.columns, &row, "type").unwrap_or_default(),
                 is_nullable: value_by_column(&result.columns, &row, "notnull")
@@ -269,18 +269,14 @@ pub async fn get_columns(client: &CloudflareD1Client, _schema: &str, table: &str
                     .and_then(|value| value.parse::<i64>().ok())
                     .unwrap_or(0)
                     > 0,
-                extra: match hidden {
-                    2 => Some("generated always as virtual".to_string()),
-                    3 => Some("generated always as stored".to_string()),
-                    _ => None,
-                },
+                extra: super::sqlite_generated_column_extra(hidden),
                 comment: None,
                 numeric_precision: None,
                 numeric_scale: None,
                 character_maximum_length: None,
                 enum_values: None,
                 ..Default::default()
-            }
+            })
         })
         .collect())
 }

@@ -2681,6 +2681,14 @@ fn is_export_insert_column(
         && (database_type != Some(DatabaseType::Postgres) || !is_postgres_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Mysql) || !is_mysql_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Kingbase) || !is_postgres_computed_column_extra(column_extra))
+        && !(is_sqlite_family(database_type) && crate::transfer::is_sqlite_generated_column_extra(column_extra))
+}
+
+fn is_sqlite_family(database_type: Option<DatabaseType>) -> bool {
+    matches!(
+        database_type,
+        Some(DatabaseType::Sqlite | DatabaseType::Rqlite | DatabaseType::Turso | DatabaseType::CloudflareD1)
+    )
 }
 
 fn is_postgres_json_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {

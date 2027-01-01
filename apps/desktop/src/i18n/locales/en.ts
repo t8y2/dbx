@@ -4638,6 +4638,7 @@ export default {
     influxDeleteConfirmMessage: "Permanently delete {count} selected point(s) from InfluxDB 1.x? Each predicate uses the exact time and every available tag. Deletes cannot be undone, and an error may occur after earlier points were deleted.",
     influxDeleteTarget: "Measurement: {measurement}",
     influxDeleteConfirm: "Delete Points",
+    keylessUpdateCount: "UPDATE ran on a table without a primary key. You edited 1 row. The database reported {count} affected rows. Refresh and check before submitting again.",
     keylessEditWarning: "No stable row identifier",
     keylessEditWarningHint: "Set a virtual unique key if suitable columns exist. Otherwise, updates and deletes use all original row values in the WHERE clause, and exact duplicate rows may be affected together.",
     queryEditReadOnly: "Read-only result",

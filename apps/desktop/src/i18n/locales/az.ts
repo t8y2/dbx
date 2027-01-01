@@ -3342,6 +3342,7 @@ export default withEnglishFallback({
     rollback: "Geri qaytar",
     transactionSaveHint: "Gözləyən {count} dəyişikliyi tranzaksiya daxilində təsdiqləyin.",
     nonTransactionalSaveHint: "Gözləyən {count} dəyişikliyi bir-bir yadda saxlayın. Biri uğursuz olarsa, əvvəlki uğurlu dəyişikliklər geri qaytarılmayacaq.",
+    keylessUpdateCount: "Əsas açarı olmayan cədvəldə UPDATE icra edildi. Siz 1 sətri dəyişdiniz. Verilənlər bazası {count} sətrin təsirləndiyini bildirdi. Yenidən göndərməzdən əvvəl yeniləyib yoxlayın.",
     keylessEditWarning: "Əsas açar yoxdur",
     keylessEditWarningHint: "Bu cədvəlin əsas açarı yoxdur. Yeniləmə və silmə əməliyyatları WHERE şərtində sətrin bütün ilkin dəyərlərindən istifadə edir; tam eyni olan sətirlər birlikdə təsirlənə bilər.",
     queryEditReadOnly: "Yalnız oxunan nəticə",

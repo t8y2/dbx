@@ -4059,6 +4059,7 @@ export default withEnglishFallback({
     influxDeleteConfirmMessage: "¿Eliminar permanentemente {count} punto(s) seleccionados de InfluxDB 1.x? Cada predicado usa el tiempo exacto y todas las etiquetas disponibles. Las eliminaciones no se pueden deshacer, y puede ocurrir un error después de que se hayan eliminado puntos anteriores.",
     influxDeleteTarget: "Medición: {measurement}",
     influxDeleteConfirm: "Eliminar puntos",
+    keylessUpdateCount: "Se ejecutó UPDATE en una tabla sin clave primaria. Editaste 1 fila y la base de datos indicó {count} filas afectadas. Actualiza y comprueba el resultado antes de volver a enviar.",
     keylessEditWarning: "Sin clave primaria",
     keylessEditWarningHint: "Esta tabla no tiene clave primaria. Las actualizaciones y eliminaciones usan todos los valores originales de la fila en WHERE; filas duplicadas exactas pueden verse afectadas juntas.",
     queryEditReadOnly: "Resultado de solo lectura",

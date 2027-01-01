@@ -4180,6 +4180,7 @@ export default withEnglishFallback({
     rollback: "ロールバック",
     transactionSaveHint: "{count}件の保留中の変更をトランザクションでコミットします。",
     nonTransactionalSaveHint: "{count}件の保留中の変更を1件ずつ保存します。途中で失敗した場合、それまでの成功した変更はロールバックされません。",
+    keylessUpdateCount: "主キーのないテーブルで UPDATE を実行しました。編集したのは 1 行ですが、データベースが報告した影響行数は {count} 行です。再送信する前に再読み込みして確認してください。",
     keylessEditWarning: "主キーなし",
     keylessEditWarningHint: "適切な列があれば仮想一意キーを設定してください。それ以外の場合、更新と削除はWHERE句にすべての元の行値を使用します。完全に重複する行はまとめて影響を受ける可能性があります。",
     queryEditReadOnly: "読み取り専用の結果",

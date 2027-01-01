@@ -3926,6 +3926,7 @@ export default withEnglishFallback({
     rollback: "Rollback",
     transactionSaveHint: "Applica {count} modifica/he in sospeso in una transazione.",
     nonTransactionalSaveHint: "Salva {count} modifica/he in sospeso una ad una. In caso di errore, le modifiche salvate in precedenza non saranno annullate.",
+    keylessUpdateCount: "UPDATE eseguito su una tabella senza chiave primaria. Hai modificato 1 riga. Il database segnala {count} righe interessate. Aggiorna e verifica prima di inviare di nuovo.",
     keylessEditWarning: "Nessuna chiave primaria",
     keylessEditWarningHint: "Questa tabella non ha chiavi primarie. Gli aggiornamenti e le eliminazioni utilizzano tutti i valori originali delle righe nella clausola WHERE; le righe duplicate esatte potrebbero essere influenzate contemporaneamente.",
     queryEditReadOnly: "Risultato in sola lettura",

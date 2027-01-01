@@ -4003,6 +4003,7 @@ export default withEnglishFallback({
     influxDeleteConfirmMessage: "Supprimer définitivement {count} point(s) sélectionné(s) d'InfluxDB 1.x ? Chaque prédicat utilise l'heure exacte et tous les tags disponibles. Les suppressions sont irréversibles, et une erreur peut survenir après la suppression de points précédents.",
     influxDeleteTarget: "Measurement : {measurement}",
     influxDeleteConfirm: "Supprimer les points",
+    keylessUpdateCount: "UPDATE exécuté sur une table sans clé primaire. Vous avez modifié une ligne. La base indique {count} lignes affectées. Actualisez et vérifiez avant de renvoyer.",
     keylessEditWarning: "Aucun identifiant de ligne stable",
     keylessEditWarningHint: "Définissez une clé unique virtuelle si des colonnes appropriées existent. Sinon, les mises à jour et suppressions utilisent toutes les valeurs d'origine de la ligne dans la clause WHERE, et des lignes strictement identiques peuvent être affectées ensemble.",
     queryEditReadOnly: "Résultat en lecture seule",

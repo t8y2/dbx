@@ -3659,6 +3659,7 @@ export default withEnglishFallback({
     influxDeleteConfirmMessage: "Hapus permanen {count} titik terpilih dari InfluxDB 1.x? Setiap predikat menggunakan waktu persis dan setiap tag yang tersedia. Penghapusan tidak dapat diurungkan, dan galat dapat terjadi setelah sebagian titik terhapus.",
     influxDeleteTarget: "Pengukuran: {measurement}",
     influxDeleteConfirm: "Hapus Titik",
+    keylessUpdateCount: "UPDATE dijalankan pada tabel tanpa kunci utama. Anda mengedit 1 baris. Basis data melaporkan {count} baris terdampak. Muat ulang dan periksa sebelum mengirim lagi.",
     keylessEditWarning: "Tidak ada kunci utama",
     keylessEditWarningHint: "Tabel ini tidak memiliki kunci utama. Update dan delete menggunakan semua nilai baris asli pada klausa WHERE; baris duplikat persis dapat terpengaruh bersamaan.",
     queryEditReadOnly: "Hasil hanya-baca",

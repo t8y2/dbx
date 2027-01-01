@@ -107,3 +107,20 @@ it.each(["pg_catalog", "information_schema", ""])("never guesses a writable targ
   const { host } = await mount("constraints", schema);
   expect(host.querySelector("[data-postgres-constraint-draft]")).toBeNull();
 });
+
+it("stops exposing the PostgreSQL statement for a non-native profile", async () => {
+  const { host, store, query } = await mount();
+  store.connections[0].driver_profile = "opentenbase";
+  await nextTick();
+  expect(host.querySelector("[data-postgres-constraint-draft]")).toBeNull();
+  expect(query.tabs).toHaveLength(0);
+});
+
+it("keeps an existing query intact when drafting a UNIQUE constraint removal", async () => {
+  const { host, query } = await mount("constraints", "public");
+  const existing = query.createTab("pg", "shop", undefined, "query", "public", "SELECT 1;");
+  host.querySelector<HTMLButtonElement>('[data-postgres-constraint-draft="uq_id"]')!.click();
+  expect(query.tabs.find((tab) => tab.id === existing)?.sql).toBe("SELECT 1;");
+  expect(query.tabs.find((tab) => tab.id !== existing)?.sql).toBe('ALTER TABLE ONLY "public"."Order.Items" DROP CONSTRAINT "uq_id" RESTRICT;');
+  expect(api.executeBatch).not.toHaveBeenCalled();
+});

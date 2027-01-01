@@ -2970,8 +2970,8 @@ async function editOracleConstraint(info: ConstraintInfo) {
 const postgresConstraintTable = computed(() => {
   const config = connection.value;
   const schema = metadataSchema.value;
-  if (!config || !isNativePostgresProfile(config.db_type, config.driver_profile) || !props.database || !props.tableName || !schema || props.catalog || isSystemSchemaName("postgres", schema)) return;
-  if (connectionIsEffectivelyReadOnly(config) || isPartitionedParent.value || isTablePartition.value) return;
+  if (!config || !isNativePostgresProfile(config.db_type, config.driver_profile) || !props.database || !props.tableName || !schema || props.catalog || isSystemSchemaName("postgres", schema)) return undefined;
+  if (connectionIsEffectivelyReadOnly(config) || isPartitionedParent.value || isTablePartition.value) return undefined;
   return `${quotePostgresIdentifier(schema)}.${quotePostgresIdentifier(props.tableName)}`;
 });
 

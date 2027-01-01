@@ -103,6 +103,26 @@ const MCP_GLOBAL_POLICY_KEY: &str = "mcp_global_policy";
 /// v1 key on every save; v1 keeps a never-wider projection for hosts that
 /// only read v1 (an older standalone `dbx-mcp`).
 const MCP_ACCESS_POLICY_KEY: &str = "mcp_access_policy";
+const DATA_MASKING_POLICY_KEY: &str = "data_masking_policy";
+
+fn preserve_legacy_masking_into_standalone_key(settings: &mut serde_json::Map<String, serde_json::Value>) {
+    if settings.contains_key(DATA_MASKING_POLICY_KEY) {
+        return;
+    }
+    let legacy_masking = settings
+        .get(MCP_ACCESS_POLICY_KEY)
+        .and_then(|v| v.get("masking"))
+        .or_else(|| settings.get(MCP_GLOBAL_POLICY_KEY).and_then(|v| v.get("masking")))
+        .cloned();
+    if let Some(masking_val) = legacy_masking {
+        if let Ok(parsed) = serde_json::from_value::<crate::mcp_masking::DataMaskingPolicy>(masking_val) {
+            if let Ok(normalized_val) = serde_json::to_value(parsed.normalized()) {
+                settings.insert(DATA_MASKING_POLICY_KEY.to_string(), normalized_val);
+            }
+        }
+    }
+}
+
 /// Decode the authoritative policy without falling back after corruption.
 fn saved_mcp_access_policy(
     settings: &serde_json::Map<String, serde_json::Value>,
@@ -360,6 +380,7 @@ pub struct Storage {
     migration_failure: Arc<Mutex<Option<MigrationFailure>>>,
     desktop_credential_recovery: bool,
     credential_reset_confirmation: Arc<Mutex<Option<credential_reset::Confirmation>>>,
+    mcp_masking_hmac_init_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1708,6 +1729,7 @@ impl Storage {
             migration_failure: Arc::new(Mutex::new(None)),
             desktop_credential_recovery: false,
             credential_reset_confirmation: Arc::new(Mutex::new(None)),
+            mcp_masking_hmac_init_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         // Best-effort: switching journal mode is itself a lock-sensitive
         // operation, so a transient failure here (e.g. another process
@@ -6104,6 +6126,7 @@ impl Storage {
             if let Some(mode) = sub_scope {
                 connection.sub_scope = Some(mode);
             }
+            preserve_legacy_masking_into_standalone_key(&mut settings);
             settings
                 .insert(MCP_ACCESS_POLICY_KEY.to_string(), serde_json::to_value(&access).map_err(|e| e.to_string())?);
             settings.insert(
@@ -6132,6 +6155,7 @@ impl Storage {
                     .map_err(|e| format!("invalid app settings JSON: {e}"))?,
                 None => serde_json::Map::new(),
             };
+            preserve_legacy_masking_into_standalone_key(&mut settings);
             // Keep rules only v2 can express (plugin sub-scopes) across v1 saves.
             let previous = saved_mcp_access_policy(&settings)?;
             let access = match previous {
@@ -6152,6 +6176,51 @@ impl Storage {
         })
         .await
         .map_err(|e| format!("MCP_POLICY_UNAVAILABLE: {e}"))
+    }
+
+    /// Load the standalone universal AI / MCP data-masking policy (`data_masking_policy`),
+    /// seamlessly migrating from legacy `mcp_access_policy.masking` / `mcp_global_policy.masking`
+    /// when upgrading from an earlier schema, and failing closed if persisted JSON is corrupt.
+    pub async fn load_data_masking_policy(&self) -> Result<crate::mcp_masking::DataMaskingPolicy, String> {
+        let settings =
+            self.load_app_settings_json().await.map_err(|e| format!("DATA_MASKING_POLICY_UNAVAILABLE: {e}"))?;
+        if let Some(value) = settings.get(DATA_MASKING_POLICY_KEY) {
+            return serde_json::from_value::<crate::mcp_masking::DataMaskingPolicy>(value.clone())
+                .map(|policy| policy.normalized())
+                .map_err(|e| format!("DATA_MASKING_POLICY_UNAVAILABLE: invalid data masking policy: {e}"));
+        }
+        if let Some(legacy_val) = settings
+            .get(MCP_ACCESS_POLICY_KEY)
+            .and_then(|v| v.get("masking"))
+            .or_else(|| settings.get(MCP_GLOBAL_POLICY_KEY).and_then(|v| v.get("masking")))
+        {
+            return serde_json::from_value::<crate::mcp_masking::DataMaskingPolicy>(legacy_val.clone())
+                .map(|policy| policy.normalized())
+                .map_err(|e| format!("DATA_MASKING_POLICY_UNAVAILABLE: invalid legacy masking policy: {e}"));
+        }
+        Ok(crate::mcp_masking::DataMaskingPolicy::default())
+    }
+
+    /// Save the standalone universal AI / MCP data-masking policy (`data_masking_policy`)
+    /// without touching `mcp_global_policy` or `mcp_access_policy`.
+    pub async fn save_data_masking_policy(&self, policy: &crate::mcp_masking::DataMaskingPolicy) -> Result<(), String> {
+        policy.validate().map_err(|e| format!("DATA_MASKING_POLICY_INVALID: {e}"))?;
+        let normalized = policy.normalized();
+        let uses_hash = normalized.uses_stable_hash();
+        self.with_conn(move |conn| {
+            let mut settings = app_settings_map_from_conn(conn)?;
+            settings.insert(
+                DATA_MASKING_POLICY_KEY.to_string(),
+                serde_json::to_value(&normalized).map_err(|e| e.to_string())?,
+            );
+            write_app_settings_map(conn, &settings)
+        })
+        .await
+        .map_err(|e| format!("DATA_MASKING_POLICY_UNAVAILABLE: {e}"))?;
+        if self.secret_key_creation_allowed && uses_hash {
+            let _ = self.load_or_create_mcp_masking_hmac_key().await;
+        }
+        Ok(())
     }
 
     /// Plugin ids whose MCP tools the built-in AI agent may call. Empty until
@@ -10129,7 +10198,44 @@ impl Storage {
 
 // Secrets
 
+pub const DATA_MASKING_SECRET_NAMESPACE: &str = "__dbx_data_masking__";
+pub const MCP_MASKING_SECRET_NAMESPACE: &str = "__dbx_mcp_masking__";
+pub const MCP_MASKING_HMAC_SECRET_KEY: &str = "hmac_key";
+
 impl Storage {
+    /// Load or initialize the local HMAC key for deterministic `StableHash`
+    /// pseudonyms, keeping it inside the encrypted `SecretStore` rather than
+    /// the plain settings JSON.
+    ///
+    /// Reads `__dbx_data_masking__/hmac_key` first and seamlessly falls back to
+    /// an already-generated legacy `__dbx_mcp_masking__/hmac_key` so existing
+    /// pseudonyms remain stable across upgrades. Fails closed on any
+    /// `SecretStore` / SQLite read or write error.
+    pub async fn load_or_create_data_masking_hmac_key(&self) -> Result<Vec<u8>, String> {
+        for namespace in [DATA_MASKING_SECRET_NAMESPACE, MCP_MASKING_SECRET_NAMESPACE] {
+            if let Some(existing) = self.get_secret(namespace, MCP_MASKING_HMAC_SECRET_KEY).await? {
+                if !existing.is_empty() {
+                    return Ok(existing.into_bytes());
+                }
+            }
+        }
+        let _guard = self.mcp_masking_hmac_init_lock.lock().await;
+        for namespace in [DATA_MASKING_SECRET_NAMESPACE, MCP_MASKING_SECRET_NAMESPACE] {
+            if let Some(existing) = self.get_secret(namespace, MCP_MASKING_HMAC_SECRET_KEY).await? {
+                if !existing.is_empty() {
+                    return Ok(existing.into_bytes());
+                }
+            }
+        }
+        let generated = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        self.set_secret(DATA_MASKING_SECRET_NAMESPACE, MCP_MASKING_HMAC_SECRET_KEY, &generated).await?;
+        Ok(generated.into_bytes())
+    }
+
+    pub async fn load_or_create_mcp_masking_hmac_key(&self) -> Result<Vec<u8>, String> {
+        self.load_or_create_data_masking_hmac_key().await
+    }
+
     pub async fn get_secret(&self, connection_id: &str, key: &str) -> Result<Option<String>, String> {
         let connection_id = connection_id.to_string();
         let key = key.to_string();
@@ -16187,6 +16293,27 @@ mod tests {
         assert_eq!(settings[MCP_GLOBAL_POLICY_KEY]["allowDangerousSql"], false);
         assert_eq!(settings[MCP_GLOBAL_POLICY_KEY]["allowedConnectionIds"][0], "conn-1");
         assert_eq!(settings[MCP_GLOBAL_POLICY_KEY]["queryTimeoutSecs"], 120);
+
+        // Standalone `data_masking_policy` round-trip & independence from `save_mcp_global_policy`
+        let masking_draft = crate::mcp_masking::DataMaskingPolicy {
+            enabled: true,
+            apply_to_mcp: true,
+            apply_to_ai_chat: false,
+            ..Default::default()
+        };
+        storage.save_data_masking_policy(&masking_draft).await.unwrap();
+        storage
+            .save_mcp_global_policy(&McpGlobalPolicy {
+                read_only: true,
+                query_timeout_secs: Some(45),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let reloaded_masking = storage.load_data_masking_policy().await.unwrap();
+        assert!(reloaded_masking.enabled);
+        assert!(reloaded_masking.apply_to_mcp);
+        assert!(!reloaded_masking.apply_to_ai_chat);
         assert!(settings[MCP_GLOBAL_POLICY_KEY].get("configured").is_none());
 
         storage.save_desktop_settings(&DesktopSettings::default()).await.unwrap();

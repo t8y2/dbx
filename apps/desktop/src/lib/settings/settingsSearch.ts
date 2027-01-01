@@ -5,9 +5,9 @@ import { APP_CUSTOM_UI_COLOR_DEFS } from "@/lib/app/appTheme";
 import { MCP_TOOL_OPTIONS, MCP_EXECUTION_MODE_COLUMNS } from "@/lib/mcp/mcpPolicySelection";
 import type { McpCapabilityNavigationTarget } from "@/lib/mcp/mcpCapabilitySearch";
 
-export type SettingsCategory = "editor" | "formatter" | "appearance" | "navigation" | "data" | "backups" | "tunnels" | "shortcuts" | "snippets" | "sync" | "ai" | "mcp" | "updates" | "security" | "about";
+export type SettingsCategory = "editor" | "formatter" | "appearance" | "navigation" | "data" | "backups" | "tunnels" | "shortcuts" | "snippets" | "sync" | "ai" | "mcp" | "masking" | "updates" | "security" | "about";
 
-const SETTINGS_CATEGORIES: readonly SettingsCategory[] = ["editor", "formatter", "appearance", "navigation", "data", "backups", "tunnels", "shortcuts", "snippets", "sync", "ai", "mcp", "updates", "security", "about"];
+const SETTINGS_CATEGORIES: readonly SettingsCategory[] = ["editor", "formatter", "appearance", "navigation", "data", "backups", "tunnels", "shortcuts", "snippets", "sync", "ai", "mcp", "masking", "updates", "security", "about"];
 
 /**
  * Maps retired settings tabs to their current home so saved links and external
@@ -15,6 +15,7 @@ const SETTINGS_CATEGORIES: readonly SettingsCategory[] = ["editor", "formatter",
  */
 export function resolveSettingsCategory(initialTab?: string): SettingsCategory {
   if (initialTab === "sqlFile") return "editor";
+  if (initialTab === "mcp-masking") return "masking";
   return SETTINGS_CATEGORIES.includes(initialTab as SettingsCategory) ? (initialTab as SettingsCategory) : "appearance";
 }
 
@@ -1179,6 +1180,15 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     route: { mcpManagementTab: "capabilities", mcpCapabilityTarget: { kind: "advanced" } },
   },
   { id: "mcp-permission-preview-title", category: "mcp", titleKey: "settings.mcpAccessTreeTitle", targetId: "mcp-connections", route: { mcpManagementTab: "permissions" } },
+  {
+    id: "data-masking",
+    category: "masking",
+    titleKey: "settings.mcpMasking.masterTitle",
+    descriptionKey: "settings.mcpMasking.masterDescription",
+    targetId: "masking",
+    keywordKeys: ["settings.dataMaskingTab", "settings.mcpMasking.channelsLabel", "settings.mcpMasking.channelMcpLabel", "settings.mcpMasking.channelAiLabel", "settings.mcpMasking.builtinSectionTitle", "settings.mcpMasking.customSectionTitle", "settings.mcpMasking.playgroundTitle"],
+    keywordTexts: ["脱敏", "掩码", "隐私", "敏感", "白名单", "演练场", "masking", "redaction", "privacy", "pii", "anonymize"],
+  },
   { id: "backups-background-worker", category: "backups", titleKey: "databaseBackup.backgroundWorker", targetId: "backups", visible: desktopOnly },
   ...MCP_TOOL_OPTIONS.map((tool): SettingsSearchDefinition => ({
     id: `mcp-tool-${tool.name}`,

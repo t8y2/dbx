@@ -1,4 +1,5 @@
 import { normalizeMainWindowTitle } from "@/lib/settings/mainWindowTitle";
+import { normalizeDataMaskingPolicy, type DataMaskingPolicy } from "@/lib/mcp/mcpMasking";
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, normalizeToolbarItemOrder, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
@@ -3032,8 +3033,10 @@ export const useSettingsStore = defineStore("settings", () => {
   const mcpGlobalPolicy = ref<McpGlobalPolicy>({
     ...DEFAULT_MCP_GLOBAL_POLICY,
   });
+  const dataMaskingPolicy = ref<DataMaskingPolicy>(normalizeDataMaskingPolicy(null));
   const isDesktopSettingsLoaded = ref(false);
   const isMcpGlobalPolicyLoaded = ref(false);
+  const isDataMaskingPolicyLoaded = ref(false);
   const isEditorSettingsLoaded = ref(false);
   let initEditorSettingsPromise: Promise<void> | null = null;
   let initAiConfigsPromise: Promise<void> | null = null;
@@ -3293,6 +3296,27 @@ export const useSettingsStore = defineStore("settings", () => {
       });
     } catch (error) {
       mcpGlobalPolicy.value = previous;
+      throw error;
+    }
+  }
+
+  async function initDataMaskingPolicy(force = false) {
+    if (isDataMaskingPolicyLoaded.value && !force) return;
+    dataMaskingPolicy.value = normalizeDataMaskingPolicy(await api.loadDataMaskingPolicy());
+    isDataMaskingPolicyLoaded.value = true;
+  }
+
+  async function updateDataMaskingPolicy(partial: Partial<DataMaskingPolicy>) {
+    const previous = dataMaskingPolicy.value;
+    const next = normalizeDataMaskingPolicy({
+      ...previous,
+      ...partial,
+    });
+    dataMaskingPolicy.value = next;
+    try {
+      await api.saveDataMaskingPolicy(next);
+    } catch (error) {
+      dataMaskingPolicy.value = previous;
       throw error;
     }
   }
@@ -4227,6 +4251,8 @@ export const useSettingsStore = defineStore("settings", () => {
     hasPersistedGlobalTimeout,
     desktopSettings,
     mcpGlobalPolicy,
+    dataMaskingPolicy,
+    isDataMaskingPolicyLoaded,
     initEditorSettings,
     applySharedEditorSettings,
     applySharedDesktopSettings,
@@ -4238,6 +4264,8 @@ export const useSettingsStore = defineStore("settings", () => {
     updateDesktopSettings,
     initMcpGlobalPolicy,
     updateMcpGlobalPolicy,
+    initDataMaskingPolicy,
+    updateDataMaskingPolicy,
     updateColumnFormatter,
     rememberConnectionDatabases,
     rememberedDatabaseForConnection,

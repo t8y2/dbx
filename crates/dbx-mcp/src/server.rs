@@ -1096,6 +1096,43 @@ fn mark_call_confirmation(status: &'static str) {
     });
 }
 
+fn record_call_history_masking(summary: &dbx_core::mcp_masking::MaskingSummary) {
+    if !summary.applied {
+        return;
+    }
+    update_call_history_details(|details| {
+        details.insert("masking".into(), json!(summary));
+    });
+}
+
+fn mask_error_in_strict_text_fallback(
+    masker: &dbx_core::mcp_masking::CompiledMasker,
+    db_type: Option<DatabaseType>,
+    active_database: Option<&str>,
+    sql: &str,
+) -> bool {
+    if !masker.is_strict_mode_for_sql(db_type, active_database, sql) {
+        return false;
+    }
+    let first = sql.trim_start().split_whitespace().next().unwrap_or_default();
+    first.eq_ignore_ascii_case("SELECT") || first.eq_ignore_ascii_case("WITH")
+}
+
+fn extract_use_database_statement_target(statement: &str) -> Option<String> {
+    let trimmed = statement.trim().trim_end_matches(';').trim();
+    let mut parts = trimmed.split_whitespace();
+    let first = parts.next()?;
+    if !first.eq_ignore_ascii_case("USE") {
+        return None;
+    }
+    let rest = trimmed["USE".len()..].trim();
+    if rest.is_empty() || rest.contains(char::is_whitespace) {
+        return None;
+    }
+    let unquoted = rest.trim_matches(|ch| matches!(ch, '`' | '"' | '[' | ']')).trim();
+    (!unquoted.is_empty()).then(|| unquoted.to_string())
+}
+
 struct CallHistoryGuard {
     backend: Arc<dyn DbxBackend>,
     fallback: Option<HistoryEntry>,
@@ -1313,6 +1350,7 @@ pub struct McpScope {
     pub connection_name: Option<String>,
     pub database: Option<String>,
     pub schema: Option<String>,
+    pub masking_channel: dbx_core::mcp_masking::DataMaskingChannel,
 }
 
 struct ResolvedConnection {
@@ -1350,6 +1388,10 @@ impl McpScope {
                 connection_ids.push(connection_id);
             }
         }
+        let masking_channel = match non_empty("DBX_MCP_CHANNEL").as_deref() {
+            Some(raw) if raw.eq_ignore_ascii_case("ai_chat") => dbx_core::mcp_masking::DataMaskingChannel::AiChat,
+            _ => dbx_core::mcp_masking::DataMaskingChannel::Mcp,
+        };
         Self {
             connection_ids,
             group_ids: setting("DBX_MCP_SCOPE_GROUP_IDS").map(|raw| scoped_connection_ids(Some(&raw))),
@@ -1359,6 +1401,7 @@ impl McpScope {
             connection_name: non_empty("DBX_MCP_SCOPE_CONNECTION_NAME"),
             database: non_empty("DBX_MCP_SCOPE_DATABASE"),
             schema: non_empty("DBX_MCP_SCOPE_SCHEMA"),
+            masking_channel,
         }
     }
 
@@ -3233,11 +3276,33 @@ impl DbxMcpServer {
                 "The statement is not eligible for an estimated execution plan; pass a single read-only SELECT, WITH, TABLE, or VALUES query.",
             );
         }
+        let masker = match self.compile_target_masker(&connection.id, Some(&database)).await {
+            Ok((_, masker)) => masker,
+            Err(error) => return error,
+        };
         let timeout_secs =
             mcp_explain_timeout_secs(request.timeout_secs, resolved.policy.query_timeout_secs, connection);
         let started_at = Instant::now();
         match self.backend.explain_query(connection, &database, schema_opt, sql, Some(timeout_secs)).await {
-            Ok(plan) => {
+            Ok(mut plan) => {
+                match self.scrub_explain_plan_result(&masker, &mut plan, explain_db_type, &database, sql).await {
+                    Ok(mask_summary) => record_call_history_masking(&mask_summary),
+                    Err(mask_error) => {
+                        let message = mask_error.message();
+                        self.save_mcp_sql_history(
+                            "dbx_explain_query",
+                            connection,
+                            &database,
+                            sql,
+                            started_at,
+                            false,
+                            Some(message.clone()),
+                            None,
+                        )
+                        .await;
+                        return tool_error(mask_error.code(), message);
+                    }
+                }
                 self.save_mcp_sql_history(
                     "dbx_explain_query",
                     connection,
@@ -3255,6 +3320,9 @@ impl DbxMcpServer {
                 structured_text(structured, rendered)
             }
             Err(error) => {
+                let (scrubbed, mask_summary) =
+                    self.scrub_error_text(&masker, &error, Some((explain_db_type, &database, sql))).await;
+                record_call_history_masking(&mask_summary);
                 self.save_mcp_sql_history(
                     "dbx_explain_query",
                     connection,
@@ -3262,11 +3330,11 @@ impl DbxMcpServer {
                     sql,
                     started_at,
                     false,
-                    Some(error.clone()),
+                    Some(scrubbed.clone()),
                     None,
                 )
                 .await;
-                backend_tool_error("EXPLAIN_ERROR", error)
+                backend_tool_error("EXPLAIN_ERROR", scrubbed)
             }
         }
     }
@@ -3303,6 +3371,201 @@ impl DbxMcpServer {
             .paginate_initial_checked(owner, result, page_size, self.http_auth.as_ref())
             .await
             .map_err(|_| tool_error("CURSOR_EXPIRED", "The token changed before the cursor was created."))
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn load_masking_policy(&self) -> Result<dbx_core::mcp_masking::DataMaskingPolicy, CallToolResult> {
+        self.backend
+            .load_data_masking_policy()
+            .await
+            .map_err(|error| backend_tool_error("DATA_MASKING_POLICY_UNAVAILABLE", error))
+    }
+
+    async fn compile_target_masker(
+        &self,
+        connection_id: &str,
+        sub_scope: Option<&str>,
+    ) -> Result<(dbx_core::mcp_masking::DataMaskingPolicy, dbx_core::mcp_masking::CompiledMasker), CallToolResult> {
+        let masking_policy = self.load_masking_policy().await?;
+        let masker = self.compile_target_masker_with_policy(&masking_policy, connection_id, sub_scope).await?;
+        Ok((masking_policy, masker))
+    }
+
+    async fn compile_target_masker_with_policy(
+        &self,
+        masking_policy: &dbx_core::mcp_masking::DataMaskingPolicy,
+        connection_id: &str,
+        sub_scope: Option<&str>,
+    ) -> Result<dbx_core::mcp_masking::CompiledMasker, CallToolResult> {
+        let channel = self.scope.masking_channel;
+        let hmac_key = if masking_policy.uses_stable_hash_for_channel(channel) {
+            match self.backend.load_mcp_masking_hmac_key().await {
+                Ok(key) => key,
+                Err(error) => {
+                    return Err(tool_error(
+                        "MCP_MASKING_POLICY_INVALID",
+                        format!("Data masking StableHash HMAC key could not be loaded: {error}"),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        if hmac_key.is_none() && self.backend.supports_remote_mcp_masking_hashes() {
+            dbx_core::mcp_masking::CompiledMasker::compile_with_remote_hashes_for_channel(
+                masking_policy,
+                channel,
+                connection_id,
+                sub_scope,
+            )
+            .map_err(|error| tool_error(error.code(), error.message()))
+        } else {
+            dbx_core::mcp_masking::CompiledMasker::compile_for_channel(
+                masking_policy,
+                channel,
+                connection_id,
+                sub_scope,
+                hmac_key.as_deref(),
+            )
+            .map_err(|error| tool_error(error.code(), error.message()))
+        }
+    }
+
+    async fn mask_tabular_result(
+        &self,
+        masker: &dbx_core::mcp_masking::CompiledMasker,
+        result: &mut dbx_core::db::QueryResult,
+        ctx: dbx_core::mcp_masking::TabularMaskContext<'_>,
+    ) -> Result<dbx_core::mcp_masking::MaskingSummary, dbx_core::mcp_masking::MaskingError> {
+        let active_for_call = match ctx.sql {
+            Some(sql_text) => masker.is_active_for_sql(ctx.db_type, ctx.active_database, sql_text),
+            None => masker.is_active(),
+        };
+        if masker.needs_remote_hashes() && active_for_call {
+            let candidates = masker.collect_hash_candidates_for_tabular(result);
+            let hashes = self.backend.compute_mcp_masking_hashes(candidates).await.map_err(|err| {
+                dbx_core::mcp_masking::MaskingError::InvalidPolicy(format!(
+                    "Failed to compute remote StableHash pseudonyms: {err}"
+                ))
+            })?;
+            return masker.with_precomputed_hashes(hashes).mask_tabular_with_context(result, ctx);
+        }
+        masker.mask_tabular_with_context(result, ctx)
+    }
+
+    async fn mask_redis_value(
+        &self,
+        masker: &dbx_core::mcp_masking::CompiledMasker,
+        command: &str,
+        value: &mut serde_json::Value,
+    ) -> Result<dbx_core::mcp_masking::MaskingSummary, dbx_core::mcp_masking::MaskingError> {
+        if masker.needs_remote_hashes() && masker.is_active() {
+            let candidates = masker.collect_hash_candidates_for_value(value);
+            let hashes = self.backend.compute_mcp_masking_hashes(candidates).await.map_err(|err| {
+                dbx_core::mcp_masking::MaskingError::InvalidPolicy(format!(
+                    "Failed to compute remote StableHash pseudonyms: {err}"
+                ))
+            })?;
+            return masker.with_precomputed_hashes(hashes).mask_redis_command_value(command, value);
+        }
+        masker.mask_redis_command_value(command, value)
+    }
+
+    async fn scrub_error_text(
+        &self,
+        masker: &dbx_core::mcp_masking::CompiledMasker,
+        text: &str,
+        sql_ctx: Option<(DatabaseType, &str, &str)>,
+    ) -> (String, dbx_core::mcp_masking::MaskingSummary) {
+        let active_for_call = match sql_ctx {
+            Some((dt, db, sql_text)) => masker.is_active_for_sql(Some(dt), Some(db), sql_text),
+            None => masker.is_active(),
+        };
+        if masker.needs_remote_hashes() && active_for_call && !text.is_empty() {
+            let candidates = masker.collect_hash_candidates_for_text(text);
+            if let Ok(hashes) = self.backend.compute_mcp_masking_hashes(candidates).await {
+                let hydrated = masker.with_precomputed_hashes(hashes);
+                return match sql_ctx {
+                    Some((dt, db, sql_text)) => hydrated.mask_text_for_sql(text, Some(dt), Some(db), sql_text),
+                    None => hydrated.mask_text(text),
+                };
+            }
+        }
+        match sql_ctx {
+            Some((dt, db, sql_text)) => masker.mask_text_for_sql(text, Some(dt), Some(db), sql_text),
+            None => masker.mask_text(text),
+        }
+    }
+
+    async fn scrub_explain_plan_result(
+        &self,
+        masker: &dbx_core::mcp_masking::CompiledMasker,
+        plan: &mut dbx_core::query::plugin_plan::PluginPlanResult,
+        db_type: DatabaseType,
+        database: &str,
+        sql: &str,
+    ) -> Result<dbx_core::mcp_masking::MaskingSummary, dbx_core::mcp_masking::MaskingError> {
+        if !masker.is_active_for_sql(Some(db_type), Some(database), sql) {
+            return Ok(dbx_core::mcp_masking::MaskingSummary::default());
+        }
+        let hydrated = if masker.needs_remote_hashes() {
+            let mut candidates = masker.collect_hash_candidates_for_value(&plan.raw_plan);
+            for warning in &plan.warnings {
+                candidates.extend(masker.collect_hash_candidates_for_text(warning));
+            }
+            candidates.sort();
+            candidates.dedup();
+            let hashes = self.backend.compute_mcp_masking_hashes(candidates).await.map_err(|err| {
+                dbx_core::mcp_masking::MaskingError::InvalidPolicy(format!(
+                    "Failed to compute remote StableHash pseudonyms: {err}"
+                ))
+            })?;
+            Some(masker.with_precomputed_hashes(hashes))
+        } else {
+            None
+        };
+        let active_masker = hydrated.as_ref().unwrap_or(masker);
+
+        fn scrub_json_strings(
+            masker: &dbx_core::mcp_masking::CompiledMasker,
+            value: &mut serde_json::Value,
+            db_type: DatabaseType,
+            database: &str,
+            sql: &str,
+            summary: &mut dbx_core::mcp_masking::MaskingSummary,
+        ) {
+            match value {
+                serde_json::Value::String(text) => {
+                    let (scrubbed, sub) = masker.mask_text_for_sql(text, Some(db_type), Some(database), sql);
+                    if sub.applied {
+                        *text = scrubbed;
+                        summary.merge(sub);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        scrub_json_strings(masker, item, db_type, database, sql, summary);
+                    }
+                }
+                serde_json::Value::Object(map) => {
+                    for entry in map.values_mut() {
+                        scrub_json_strings(masker, entry, db_type, database, sql, summary);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut summary = dbx_core::mcp_masking::MaskingSummary::default();
+        scrub_json_strings(active_masker, &mut plan.raw_plan, db_type, database, sql, &mut summary);
+        for warning in &mut plan.warnings {
+            let (scrubbed, sub) = active_masker.mask_text_for_sql(warning, Some(db_type), Some(database), sql);
+            if sub.applied {
+                *warning = scrubbed;
+                summary.merge(sub);
+            }
+        }
+        Ok(summary)
     }
 
     async fn execute_cursor_page(
@@ -3443,6 +3706,19 @@ impl DbxMcpServer {
             Ok(binding) => binding,
             Err(error) => return error,
         };
+        let current_masking_policy = match self.load_masking_policy().await {
+            Ok(masking_policy) => masking_policy,
+            Err(error) => return error,
+        };
+        if owner.masking_policy != current_masking_policy {
+            self.cursors.invalidate(&cursor_id, true).await;
+            return tool_error(
+                "CURSOR_EXPIRED",
+                format!(
+                    "Cursor \"{cursor_id}\" is no longer valid after data masking policy changed. Re-run the query to open a new cursor."
+                ),
+            );
+        }
         if owner.was_read_only_sql {
             if let Err(error) =
                 validate_sql_policy(connection, &policy, &owner.database, &owner.sql, owner.allow_database_switch)
@@ -3688,15 +3964,14 @@ impl DbxMcpServer {
                 Ok(command) => command,
                 Err(error) => return error,
             };
+            let (mongo_effective_db, mongo_collection, mongo_distinct_field) =
+                dbx_core::mcp_masking::resolve_mongo_masking_target(&command, &database);
             if policy.confirmation_policy() == McpConfirmPolicy::HighRisk
                 && (command.is_dangerous() || command.has_effectively_unbounded_filter())
             {
                 // Mongo's authorization (including aggregate output scopes) was
                 // checked above. Confirmation cannot relax any of those checks.
-                let target_database = match &command {
-                    MongoCommand::InDatabase { database, .. } => database.as_str(),
-                    _ => &database,
-                };
+                let target_database = mongo_effective_db;
                 let approval = crate::approval::ToolApprovalRequest::new(
                     crate::approval::ToolApprovalKind::MongoCommand,
                     tool_name,
@@ -3755,8 +4030,23 @@ impl DbxMcpServer {
                 },
                 None => self.backend.execute_mongo_command(connection, &database, &command).await,
             };
+            let masker = match self.compile_target_masker(&connection.id, Some(mongo_effective_db)).await {
+                Ok((_, masker)) => masker,
+                Err(error) => return error,
+            };
             return match mongo_result {
-                Ok(result) => {
+                Ok(mut result) => {
+                    let mongo_ctx = dbx_core::mcp_masking::TabularMaskContext {
+                        sql: None,
+                        db_type: Some(DatabaseType::MongoDb),
+                        active_database: Some(mongo_effective_db),
+                        default_source_table: mongo_collection.as_deref(),
+                        default_source_column: mongo_distinct_field.as_deref(),
+                    };
+                    match self.mask_tabular_result(&masker, &mut result, mongo_ctx).await {
+                        Ok(summary) => record_call_history_masking(&summary),
+                        Err(error) => return tool_error(error.code(), error.message()),
+                    }
                     let mut output = match explicit_cell_window {
                         Some(window) => match format_query_result_as_text(&result, 100, window) {
                             Ok(output) => output,
@@ -3788,7 +4078,11 @@ impl DbxMcpServer {
                         call
                     }
                 }
-                Err(error) => backend_tool_error("QUERY_ERROR", error),
+                Err(error) => {
+                    let (scrubbed, summary) = self.scrub_error_text(&masker, &error, None).await;
+                    record_call_history_masking(&summary);
+                    backend_tool_error("QUERY_ERROR", scrubbed)
+                }
             };
         }
         // A pinned session makes USE/SET CATALOG meaningful, so database
@@ -3829,6 +4123,10 @@ impl DbxMcpServer {
         let (page_size, max_rows_clamped_to) =
             resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
         let was_read_only_sql = !is_write_sql_for_database(&sql, connection.db_type);
+        let initial_masking_policy = match self.load_masking_policy().await {
+            Ok(masking_policy) => masking_policy,
+            Err(error) => return error,
+        };
         let cursor_owner = CursorOwnerContext {
             connection_id: connection.id.clone(),
             database: database.clone(),
@@ -3839,6 +4137,7 @@ impl DbxMcpServer {
             allow_database_switch,
             was_read_only_sql,
             auth_generation: self.authenticated_generation,
+            masking_policy: initial_masking_policy.clone(),
         };
         if let Some(session) = session.as_ref().filter(|session| session.transaction_owner.is_some()) {
             if let Err(error) = validate_transaction_statement(&sql, connection.db_type, None) {
@@ -3916,6 +4215,13 @@ impl DbxMcpServer {
                 return tool_error("SQL_BLOCKED", reason);
             }
 
+            let (refreshed_masking_policy, masker) =
+                match self.compile_target_masker(&refreshed.connection.id, Some(&database)).await {
+                    Ok(pair) => pair,
+                    Err(error) => return error,
+                };
+            let mut cursor_owner = cursor_owner;
+            cursor_owner.masking_policy = refreshed_masking_policy;
             let history_sql = sql.clone();
             let started_at = Instant::now();
             let transaction_timeout = request
@@ -3928,6 +4234,30 @@ impl DbxMcpServer {
             self.notify_desktop_metadata_changed(&refreshed.connection, &database, &history_sql).await;
             return match execution {
                 Ok(mut execution) => {
+                    let sql_ctx = dbx_core::mcp_masking::TabularMaskContext {
+                        sql: Some(&history_sql),
+                        db_type: Some(refreshed.connection.db_type),
+                        active_database: Some(&database),
+                        ..Default::default()
+                    };
+                    match self.mask_tabular_result(&masker, &mut execution.result, sql_ctx).await {
+                        Ok(summary) => record_call_history_masking(&summary),
+                        Err(mask_error) => {
+                            let message = mask_error.message();
+                            self.save_mcp_sql_history(
+                                tool_name,
+                                &refreshed.connection,
+                                &database,
+                                &history_sql,
+                                started_at,
+                                false,
+                                Some(message.clone()),
+                                None,
+                            )
+                            .await;
+                            return tool_error(mask_error.code(), message);
+                        }
+                    }
                     let affected_rows = execution.result.affected_rows as i64;
                     let pagination = if execution.result.columns.is_empty() {
                         QueryPaginationMeta { max_rows_clamped_to, ..Default::default() }
@@ -3961,7 +4291,16 @@ impl DbxMcpServer {
                     .await;
                     transaction_success_result_with_pagination(&session.id, &rendered, execution, pagination)
                 }
-                Err(error) => {
+                Err(mut error) => {
+                    let (scrubbed, summary) = self
+                        .scrub_error_text(
+                            &masker,
+                            &error.message,
+                            Some((refreshed.connection.db_type, &database, &history_sql)),
+                        )
+                        .await;
+                    record_call_history_masking(&summary);
+                    error.message = scrubbed;
                     self.save_mcp_sql_history(
                         tool_name,
                         &refreshed.connection,
@@ -3997,22 +4336,87 @@ impl DbxMcpServer {
         if let Some(secs) = request.timeout_secs.or(resolved.policy.query_timeout_secs) {
             arguments["timeout_secs"] = json!(secs);
         }
+        let masker = match self
+            .compile_target_masker_with_policy(&initial_masking_policy, &connection.id, Some(&database))
+            .await
+        {
+            Ok(masker) => masker,
+            Err(error) => return error,
+        };
         let started_at = Instant::now();
         let budget = self.cursors.read_budget();
         let query =
             self.backend.execute_query_for_cursor(connection, &database, arguments, permissions, budget.max_rows);
-        let execution = budget.scope(query).await;
+        let mut execution = budget.scope(query).await;
         self.notify_desktop_metadata_changed(connection, &database, &history_sql).await;
-        let success = !execution.tool_result.is_error;
-        let error = execution
-            .tool_result
-            .is_error
-            .then(|| execution.tool_result.content.trim_start_matches("Error: ").to_string());
-        self.save_mcp_sql_history(tool_name, connection, &database, &history_sql, started_at, success, error, None)
-            .await;
         if execution.tool_result.is_error {
+            let (scrubbed, summary) = self
+                .scrub_error_text(
+                    &masker,
+                    &execution.tool_result.content,
+                    Some((connection.db_type, &database, &history_sql)),
+                )
+                .await;
+            record_call_history_masking(&summary);
+            execution.tool_result.content = scrubbed;
+            let error = Some(execution.tool_result.content.trim_start_matches("Error: ").to_string());
+            self.save_mcp_sql_history(tool_name, connection, &database, &history_sql, started_at, false, error, None)
+                .await;
             return agent_result(execution.tool_result);
         }
+        let sql_masking_active = masker.is_active_for_sql(Some(connection.db_type), Some(&database), &history_sql);
+        if let Some(query_result) = execution.query_result.as_mut() {
+            let sql_ctx = dbx_core::mcp_masking::TabularMaskContext {
+                sql: Some(&history_sql),
+                db_type: Some(connection.db_type),
+                active_database: Some(&database),
+                ..Default::default()
+            };
+            match self.mask_tabular_result(&masker, query_result, sql_ctx).await {
+                Ok(summary) => record_call_history_masking(&summary),
+                Err(mask_error) => {
+                    let message = mask_error.message();
+                    self.save_mcp_sql_history(
+                        tool_name,
+                        connection,
+                        &database,
+                        &history_sql,
+                        started_at,
+                        false,
+                        Some(message.clone()),
+                        None,
+                    )
+                    .await;
+                    return tool_error(mask_error.code(), message);
+                }
+            }
+        } else if sql_masking_active {
+            if mask_error_in_strict_text_fallback(&masker, Some(connection.db_type), Some(&database), &history_sql) {
+                let message = "Query blocked by MCP strict data masking mode: backend did not supply structured column metadata for source verification.".to_string();
+                self.save_mcp_sql_history(
+                    tool_name,
+                    connection,
+                    &database,
+                    &history_sql,
+                    started_at,
+                    false,
+                    Some(message.clone()),
+                    None,
+                )
+                .await;
+                return tool_error("MCP_MASKING_STRICT_BLOCKED", message);
+            }
+            let (scrubbed, summary) = self
+                .scrub_error_text(
+                    &masker,
+                    &execution.tool_result.content,
+                    Some((connection.db_type, &database, &history_sql)),
+                )
+                .await;
+            record_call_history_masking(&summary);
+            execution.tool_result.content = scrubbed;
+        }
+        self.save_mcp_sql_history(tool_name, connection, &database, &history_sql, started_at, true, None, None).await;
         match execution.query_result {
             Some(query_result) if execution.snapshot_buffered => {
                 if query_result.columns.is_empty() {
@@ -4051,6 +4455,16 @@ impl DbxMcpServer {
                 if source_truncated {
                     query_result.has_more = true;
                 }
+                let mut tool_result = execution.tool_result;
+                if sql_masking_active {
+                    tool_result.content = match explicit_cell_window {
+                        Some(window) => match format_query_result_as_text(&query_result, page_size, window) {
+                            Ok(rendered) => rendered,
+                            Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
+                        },
+                        None => format_query_result(&query_result, page_size),
+                    };
+                }
                 let rows_scanned = (!query_result.columns.is_empty()).then_some(query_result.rows.len() as u64);
                 let pagination = QueryPaginationMeta {
                     next_cursor: None,
@@ -4058,7 +4472,7 @@ impl DbxMcpServer {
                     max_rows_clamped_to,
                     cursor_unsupported: source_truncated.then_some(true),
                 };
-                paginated_query_tool_result(execution.tool_result, Some(query_result), pagination)
+                paginated_query_tool_result(tool_result, Some(query_result), pagination)
             }
             None => {
                 let pagination = QueryPaginationMeta { max_rows_clamped_to, ..Default::default() };
@@ -4376,6 +4790,10 @@ impl DbxMcpServer {
                 }
             }
 
+            let masker = match self.compile_target_masker(&refreshed.connection.id, Some(&database)).await {
+                Ok((_, masker)) => masker,
+                Err(error) => return error,
+            };
             let started_at = Instant::now();
             let transaction_timeout = request
                 .timeout_secs
@@ -4393,18 +4811,59 @@ impl DbxMcpServer {
             self.notify_desktop_metadata_changed(&refreshed.connection, &database, sql).await;
             let mut results = Vec::with_capacity(executions.len());
             let mut failures = Vec::new();
+            let mut batch_mask_summary = dbx_core::mcp_masking::MaskingSummary::default();
+            let mut current_stmt_db = database.clone();
             for (index, execution) in executions.into_iter().enumerate() {
+                let stmt_sql = execution_plan.statements.get(index).map(String::as_str);
+                if let Some(target_db) = stmt_sql.and_then(extract_use_database_statement_target) {
+                    current_stmt_db = target_db;
+                }
                 match execution {
-                    Ok(execution) => results.push(crate::backend::BatchStatementResult {
-                        result: execution.result,
-                        execution_error: false,
-                        statement_index: Some(index),
-                        error_message: None,
-                        merged: false,
-                        transaction_state: Some(execution.state),
-                        transaction_outcome: execution.outcome,
-                    }),
-                    Err(error) => {
+                    Ok(mut execution) => {
+                        let sql_ctx = dbx_core::mcp_masking::TabularMaskContext {
+                            sql: stmt_sql,
+                            db_type: Some(refreshed.connection.db_type),
+                            active_database: Some(&current_stmt_db),
+                            ..Default::default()
+                        };
+                        match self.mask_tabular_result(&masker, &mut execution.result, sql_ctx).await {
+                            Ok(sub) => batch_mask_summary.merge(sub),
+                            Err(mask_error) => {
+                                let message = mask_error.message();
+                                self.save_mcp_sql_history(
+                                    "dbx_execute_batch",
+                                    &refreshed.connection,
+                                    &database,
+                                    sql,
+                                    started_at,
+                                    false,
+                                    Some(message.clone()),
+                                    None,
+                                )
+                                .await;
+                                return tool_error(mask_error.code(), message);
+                            }
+                        }
+                        results.push(crate::backend::BatchStatementResult {
+                            result: execution.result,
+                            execution_error: false,
+                            statement_index: Some(index),
+                            error_message: None,
+                            merged: false,
+                            transaction_state: Some(execution.state),
+                            transaction_outcome: execution.outcome,
+                        });
+                    }
+                    Err(mut error) => {
+                        let (scrubbed, sub) = self
+                            .scrub_error_text(
+                                &masker,
+                                &error.message,
+                                Some((refreshed.connection.db_type, &current_stmt_db, stmt_sql.unwrap_or(sql))),
+                            )
+                            .await;
+                        batch_mask_summary.merge(sub);
+                        error.message = scrubbed;
                         failures.push(error.message.clone());
                         results.push(crate::backend::BatchStatementResult {
                             result: empty_query_result(),
@@ -4418,6 +4877,7 @@ impl DbxMcpServer {
                     }
                 }
             }
+            record_call_history_masking(&batch_mask_summary);
             // The batch has released its lease. A queued operation may already
             // have changed the owner while the metadata notification was sent.
             let status = results
@@ -4472,6 +4932,10 @@ impl DbxMcpServer {
         // `timeout_secs` takes precedence over the global MCP policy override,
         // which in turn overrides the connection's configured timeout.
         options.timeout_secs = request.timeout_secs.or(resolved.policy.query_timeout_secs);
+        let masker = match self.compile_target_masker(&connection.id, Some(&database)).await {
+            Ok((_, masker)) => masker,
+            Err(error) => return error,
+        };
         let schema = self.scope.schema.as_deref();
         let started_at = Instant::now();
         let execution = self.backend.execute_batch(connection, &database, schema, sql, options).await;
@@ -4494,6 +4958,68 @@ impl DbxMcpServer {
                     results[0].merged = true;
                     results[0].statement_index = None;
                 }
+                let mut effective_db_by_stmt = Vec::with_capacity(execution_plan.statements.len());
+                let mut running_db = database.clone();
+                for stmt in &execution_plan.statements {
+                    if let Some(target_db) = extract_use_database_statement_target(stmt) {
+                        running_db = target_db;
+                    }
+                    effective_db_by_stmt.push(running_db.clone());
+                }
+                let mut batch_mask_summary = dbx_core::mcp_masking::MaskingSummary::default();
+                for (idx, item) in results.iter_mut().enumerate() {
+                    let stmt_idx = if item.merged {
+                        execution_plan.statements.len().saturating_sub(1)
+                    } else {
+                        item.statement_index.unwrap_or(idx)
+                    };
+                    let stmt_db = effective_db_by_stmt.get(stmt_idx).map(String::as_str).unwrap_or(&database);
+                    let stmt_sql = if item.merged {
+                        execution_plan.statements.last().map(String::as_str)
+                    } else {
+                        execution_plan.statements.get(stmt_idx).map(String::as_str).or((execution_plan
+                            .statements
+                            .len()
+                            == 1)
+                            .then_some(sql))
+                    };
+                    if let Some(err_msg) = item.error_message.as_mut() {
+                        let (scrubbed, sub) = self
+                            .scrub_error_text(
+                                &masker,
+                                err_msg,
+                                Some((connection.db_type, stmt_db, stmt_sql.unwrap_or(sql))),
+                            )
+                            .await;
+                        *err_msg = scrubbed;
+                        batch_mask_summary.merge(sub);
+                    }
+                    let sql_ctx = dbx_core::mcp_masking::TabularMaskContext {
+                        sql: stmt_sql,
+                        db_type: Some(connection.db_type),
+                        active_database: Some(stmt_db),
+                        ..Default::default()
+                    };
+                    match self.mask_tabular_result(&masker, &mut item.result, sql_ctx).await {
+                        Ok(sub) => batch_mask_summary.merge(sub),
+                        Err(mask_error) => {
+                            let message = mask_error.message();
+                            self.save_mcp_sql_history(
+                                "dbx_execute_batch",
+                                connection,
+                                &database,
+                                sql,
+                                started_at,
+                                false,
+                                Some(message.clone()),
+                                None,
+                            )
+                            .await;
+                            return tool_error(mask_error.code(), message);
+                        }
+                    }
+                }
+                record_call_history_masking(&batch_mask_summary);
                 let failures = results
                     .iter()
                     .filter(|result| result.execution_error)
@@ -4528,6 +5054,9 @@ impl DbxMcpServer {
                 tool_result
             }
             Err(error) => {
+                let (scrubbed, summary) =
+                    self.scrub_error_text(&masker, &error, Some((connection.db_type, &database, sql))).await;
+                record_call_history_masking(&summary);
                 self.save_mcp_sql_history(
                     "dbx_execute_batch",
                     connection,
@@ -4535,11 +5064,11 @@ impl DbxMcpServer {
                     sql,
                     started_at,
                     false,
-                    Some(error.clone()),
+                    Some(scrubbed.clone()),
                     None,
                 )
                 .await;
-                backend_tool_error("DBX_BATCH_EXECUTION_ERROR", error)
+                backend_tool_error("DBX_BATCH_EXECUTION_ERROR", scrubbed)
             }
         }
     }
@@ -4952,6 +5481,11 @@ impl DbxMcpServer {
                 "MCP cannot execute write or dangerous Redis commands against a production database.",
             );
         }
+        let db_scope = database.to_string();
+        let masker = match self.compile_target_masker(&connection.id, Some(&db_scope)).await {
+            Ok((_, masker)) => masker,
+            Err(error) => return error,
+        };
         match self
             .backend
             .execute_redis_command(
@@ -4962,8 +5496,18 @@ impl DbxMcpServer {
             )
             .await
         {
-            Ok(result) => text(format_redis_result(&result)),
-            Err(error) => backend_tool_error("REDIS_COMMAND_ERROR", error),
+            Ok(mut result) => {
+                match self.mask_redis_value(&masker, &request.command, &mut result.value).await {
+                    Ok(summary) => record_call_history_masking(&summary),
+                    Err(mask_error) => return tool_error(mask_error.code(), mask_error.message()),
+                }
+                text(format_redis_result(&result))
+            }
+            Err(error) => {
+                let (scrubbed, summary) = self.scrub_error_text(&masker, &error, None).await;
+                record_call_history_masking(&summary);
+                backend_tool_error("REDIS_COMMAND_ERROR", scrubbed)
+            }
         }
     }
 
@@ -6303,12 +6847,27 @@ impl DbxMcpServer {
         if let Some(secs) = resolved.policy.query_timeout_secs {
             arguments["timeout_secs"] = json!(secs);
         }
+        let masker = match self.compile_target_masker(&connection.id, Some(&pending.database)).await {
+            Ok((_, masker)) => masker,
+            Err(error) => return error,
+        };
         let label = salesforce_write_label(&pending.statement);
         let started_at = Instant::now();
-        let result = self
+        let mut result = self
             .backend
             .execute_agent_tool(connection, &pending.database, "execute_query", arguments, permissions)
             .await;
+        if result.is_error {
+            let (scrubbed, summary) = self
+                .scrub_error_text(
+                    &masker,
+                    &result.content,
+                    Some((connection.db_type, &pending.database, &pending.statement)),
+                )
+                .await;
+            record_call_history_masking(&summary);
+            result.content = scrubbed;
+        }
         let success = !result.is_error;
         let error = result.is_error.then(|| result.content.trim_start_matches("Error: ").to_string());
         self.save_mcp_sql_history(
@@ -10032,6 +10591,16 @@ mod tests {
         snapshot_buffered: bool,
         /// Returned by `explain_query` so unit tests can exercise `dbx_explain_query`.
         explain_result: Option<Result<dbx_core::query::plugin_plan::PluginPlanResult, String>>,
+        /// Optional MongoDB result for testing `dbx_execute_query` on MongoDB connections.
+        mongo_result: Option<Result<dbx_core::db::QueryResult, String>>,
+        /// Standalone universal AI / MCP data-masking policy returned by `load_data_masking_policy`.
+        masking_policy: dbx_core::mcp_masking::DataMaskingPolicy,
+        masking_policy_override: std::sync::Mutex<Option<dbx_core::mcp_masking::DataMaskingPolicy>>,
+        /// Optional local `load_mcp_masking_hmac_key` override.
+        masking_hmac_key: Option<Result<Option<Vec<u8>>, String>>,
+        /// Simulates `WebBackend` remote StableHash delegation.
+        supports_remote_masking_hashes: bool,
+        remote_masking_hmac_key: Option<Result<Vec<u8>, String>>,
         /// Desktop reply returned by `bridge_request`; `None` = app not running.
         bridge_error: Option<String>,
         group_details: GroupDetails,
@@ -10085,6 +10654,12 @@ mod tests {
                 query_result: None,
                 snapshot_buffered: false,
                 explain_result: None,
+                mongo_result: None,
+                masking_policy: dbx_core::mcp_masking::DataMaskingPolicy::default(),
+                masking_policy_override: std::sync::Mutex::new(None),
+                masking_hmac_key: None,
+                supports_remote_masking_hashes: false,
+                remote_masking_hmac_key: None,
                 bridge_error: None,
                 group_details: HashMap::new(),
                 group_override: Default::default(),
@@ -10505,6 +11080,48 @@ mod tests {
         }
         async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String> {
             Ok(self.policy_override.lock().unwrap().clone().unwrap_or_else(|| self.policy.clone()))
+        }
+
+        async fn load_data_masking_policy(&self) -> Result<dbx_core::mcp_masking::DataMaskingPolicy, String> {
+            Ok(self.masking_policy_override.lock().unwrap().clone().unwrap_or_else(|| self.masking_policy.clone()))
+        }
+
+        async fn load_mcp_masking_hmac_key(&self) -> Result<Option<Vec<u8>>, String> {
+            match &self.masking_hmac_key {
+                Some(res) => res.clone(),
+                None => Ok(None),
+            }
+        }
+
+        fn supports_remote_mcp_masking_hashes(&self) -> bool {
+            self.supports_remote_masking_hashes
+        }
+
+        async fn compute_mcp_masking_hashes(&self, values: Vec<String>) -> Result<HashMap<String, String>, String> {
+            match &self.remote_masking_hmac_key {
+                Some(Ok(key)) => Ok(values
+                    .into_iter()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| {
+                        let hash = dbx_core::mcp_masking::compute_stable_hash_with_key(key, &v);
+                        (v, hash)
+                    })
+                    .collect()),
+                Some(Err(err)) => Err(err.clone()),
+                None => Err("remote masking hashes not configured".to_string()),
+            }
+        }
+
+        async fn execute_mongo_command(
+            &self,
+            _connection: &ConnectionConfig,
+            _database: &str,
+            _command: &MongoCommand,
+        ) -> Result<dbx_core::db::QueryResult, String> {
+            match &self.mongo_result {
+                Some(res) => res.clone(),
+                None => Err("Database operations are not supported by this backend.".to_string()),
+            }
         }
 
         async fn mcp_policy_configured(&self) -> bool {
@@ -15261,6 +15878,7 @@ mod tests {
             allow_database_switch: scoped.is_none(),
             was_read_only_sql: true,
             auth_generation: None,
+            masking_policy: dbx_core::mcp_masking::McpMaskingPolicy::default(),
         };
         let mut result = empty_query_result();
         result.columns = vec!["id".into()];
@@ -19094,5 +19712,579 @@ mod tests {
         assert_eq!(s2["result"]["rows"], json!([[3]]));
         assert_eq!(s2["has_more"], json!(false));
         assert!(s2.get("next_cursor").is_none());
+    }
+
+    #[tokio::test]
+    async fn mcp_masking_redacts_dual_channels_cursors_aliases_and_respects_exemptions() {
+        use dbx_core::mcp_masking::{
+            McpCustomMaskingRule, McpMaskingAction, McpMaskingDatabaseMode, McpMaskingMatchMode, McpMaskingPolicy,
+            McpMaskingRuleScopeMode, McpMaskingScopeTarget,
+        };
+
+        let prod_pg = connection("prod-pg", "Prod PG", "postgres", "shop");
+        let dev_pg = connection("local-dev", "Local Dev", "postgres", "app_dev");
+
+        let mut full_snapshot = empty_query_result();
+        full_snapshot.columns = vec!["remark".into(), "email".into(), "salary".into(), "total_tokens".into()];
+        full_snapshot.column_types = vec!["varchar".into(), "varchar".into(), "numeric".into(), "bigint".into()];
+        full_snapshot.rows = vec![
+            vec![json!("13800138000"), json!("alice@example.com"), json!("35000.00"), json!(2048)],
+            vec![json!("13912345678"), json!("bob@example.com"), json!("42000.00"), json!(4096)],
+        ];
+
+        let mut masking = McpMaskingPolicy::default();
+        masking.enabled = true;
+        masking.exempt_scopes.push(McpMaskingScopeTarget {
+            connection_id: "local-dev".into(),
+            database_mode: McpMaskingDatabaseMode::All,
+            databases: Vec::new(),
+        });
+        masking.custom_rules.push(McpCustomMaskingRule {
+            id: "drop-salary".into(),
+            name: Some("Remove salary".into()),
+            enabled: true,
+            scope_mode: McpMaskingRuleScopeMode::All,
+            scopes: Vec::new(),
+            skip_scopes: Vec::new(),
+            table_pattern: None,
+            match_mode: McpMaskingMatchMode::ColumnWildcard,
+            pattern: "salary, *_pay".into(),
+            action: McpMaskingAction::RemoveColumn,
+        });
+
+        let backend = Arc::new(FakeBackend {
+            connections: vec![prod_pg, dev_pg],
+            masking_policy: masking,
+            query_result: Some(full_snapshot),
+            snapshot_buffered: true,
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+
+        // 1. Page 1 on prod-pg: `u.phone AS remark` is traced back to `users.phone`, `salary` is stripped,
+        //    `total_tokens` is preserved by false-positive guard, and both text + structuredContent match!
+        let page1 = server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("prod-pg"),
+                database: Some("shop".into()),
+                sql: Some("SELECT u.phone AS remark, u.email, u.salary, u.total_tokens FROM users u".into()),
+                cursor: None,
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(1),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(page1.is_error, Some(true), "{}", result_text(&page1));
+        let text1 = result_text(&page1);
+        assert!(text1.contains("138****8000"), "{text1}");
+        assert!(text1.contains("a***@example.com"), "{text1}");
+        assert!(!text1.contains("13800138000"), "{text1}");
+        assert!(!text1.contains("35000.00"), "{text1}");
+
+        let s1 = page1.structured_content.as_ref().unwrap();
+        assert_eq!(s1["result"]["columns"], json!(["remark", "email", "total_tokens"]));
+        assert_eq!(s1["result"]["rows"], json!([["138****8000", "a***@example.com", 2048]]));
+        let cursor = s1["next_cursor"].as_str().unwrap().to_string();
+
+        // 2. Page 2 via cursor serves pre-masked snapshot rows without leaking raw values!
+        let page2 = server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("prod-pg"),
+                database: Some("shop".into()),
+                sql: None,
+                cursor: Some(cursor),
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(1),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(page2.is_error, Some(true), "{}", result_text(&page2));
+        let s2 = page2.structured_content.as_ref().unwrap();
+        assert_eq!(s2["result"]["rows"], json!([["139****5678", "b***@example.com", 4096]]));
+
+        // 3. Exempt connection `local-dev` returns raw rows untouched!
+        let exempt_res = server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("local-dev"),
+                database: Some("app_dev".into()),
+                sql: Some("SELECT u.phone AS remark, u.email, u.salary, u.total_tokens FROM users u".into()),
+                cursor: None,
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(5),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(exempt_res.is_error, Some(true));
+        let s_exempt = exempt_res.structured_content.as_ref().unwrap();
+        assert_eq!(s_exempt["result"]["columns"], json!(["remark", "email", "salary", "total_tokens"]));
+        assert_eq!(s_exempt["result"]["rows"][0], json!(["13800138000", "alice@example.com", "35000.00", 2048]));
+    }
+
+    #[tokio::test]
+    async fn mcp_masking_enforces_cross_db_sql_mongo_sibling_db_distinct_remote_hashes_and_explain_scrubbing() {
+        use dbx_core::mcp_masking::{
+            compute_stable_hash_with_key, McpBuiltinRuleId, McpCustomMaskingRule, McpMaskingAction,
+            McpMaskingDatabaseMode, McpMaskingMatchMode, McpMaskingPolicy, McpMaskingRuleScopeMode,
+            McpMaskingScopeTarget,
+        };
+
+        // 1. Cross-database SQL (`database = "sandbox_db"` exempt, querying `SELECT * FROM prod_db.customer_profile`)
+        let mysql_conn = connection("mysql-1", "MySQL", "mysql", "sandbox_db");
+        let mut cross_qr = empty_query_result();
+        cross_qr.columns = vec!["phone".into(), "vip_memo".into()];
+        cross_qr.column_types = vec!["varchar".into(), "varchar".into()];
+        cross_qr.rows = vec![vec![json!("13800138000"), json!("top-secret-vip")]];
+
+        let mut masking = McpMaskingPolicy::default();
+        masking.enabled = true;
+        masking.exempt_scopes.push(McpMaskingScopeTarget {
+            connection_id: "mysql-1".into(),
+            database_mode: McpMaskingDatabaseMode::Selected,
+            databases: vec!["sandbox_db".into()],
+        });
+        masking.custom_rules.push(McpCustomMaskingRule {
+            id: "prod-memo".into(),
+            name: Some("Prod VIP memo".into()),
+            enabled: true,
+            scope_mode: McpMaskingRuleScopeMode::Selected,
+            scopes: vec![McpMaskingScopeTarget {
+                connection_id: "mysql-1".into(),
+                database_mode: McpMaskingDatabaseMode::Selected,
+                databases: vec!["prod_db".into()],
+            }],
+            skip_scopes: Vec::new(),
+            table_pattern: Some("customer_profile".into()),
+            match_mode: McpMaskingMatchMode::ColumnWildcard,
+            pattern: "vip_memo".into(),
+            action: McpMaskingAction::FixedReplace { replacement: "[PROD_VIP]".into() },
+        });
+
+        let cross_backend = Arc::new(FakeBackend {
+            connections: vec![mysql_conn.clone()],
+            masking_policy: masking.clone(),
+            query_result: Some(cross_qr),
+            snapshot_buffered: true,
+            explain_result: Some(Err(
+                "Planner failed near filter phone='13800138000' in prod_db.customer_profile".into()
+            )),
+            ..Default::default()
+        });
+        let cross_server = DbxMcpServer::with_runtime_options(cross_backend.clone(), McpScope::default(), false);
+        let cross_res = cross_server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("mysql-1"),
+                database: Some("sandbox_db".into()),
+                sql: Some("SELECT * FROM prod_db.customer_profile".into()),
+                cursor: None,
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(5),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(cross_res.is_error, Some(true), "{}", result_text(&cross_res));
+        let s_cross = cross_res.structured_content.as_ref().unwrap();
+        assert_eq!(s_cross["result"]["rows"], json!([["138****8000", "[PROD_VIP]"]]));
+
+        // `dbx_explain_query` error path scrubs sensitive literals even when `sandbox_db` is active and SQL targets `prod_db`!
+        let explain_res = cross_server
+            .explain_query(Parameters(ExplainQueryRequest {
+                selector: selector("mysql-1"),
+                database: Some("sandbox_db".into()),
+                schema: None,
+                sql: "SELECT * FROM prod_db.customer_profile WHERE phone = '13800138000'".into(),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(explain_res.is_error, Some(true));
+        let explain_text = result_text(&explain_res);
+        assert!(explain_text.contains("138****8000"), "{explain_text}");
+        assert!(!explain_text.contains("13800138000"), "{explain_text}");
+        let last_hist = cross_backend.history.lock().unwrap().last().cloned().unwrap();
+        assert!(!last_hist.error.as_deref().unwrap_or("").contains("13800138000"));
+
+        // 2. MongoDB `db.getSiblingDB("prod_db").users.find({})` and `distinct("salary")` when outer `sandbox_db` is exempt!
+        let mongo_conn = connection("mongo-1", "Mongo", "mongodb", "sandbox_db");
+        let mut mongo_masking = McpMaskingPolicy::default();
+        mongo_masking.enabled = true;
+        mongo_masking.exempt_scopes.push(McpMaskingScopeTarget {
+            connection_id: "mongo-1".into(),
+            database_mode: McpMaskingDatabaseMode::Selected,
+            databases: vec!["sandbox_db".into()],
+        });
+        mongo_masking.custom_rules = vec![
+            McpCustomMaskingRule {
+                id: "mongo-users-memo".into(),
+                name: Some("Users memo".into()),
+                enabled: true,
+                scope_mode: McpMaskingRuleScopeMode::Selected,
+                scopes: vec![McpMaskingScopeTarget {
+                    connection_id: "mongo-1".into(),
+                    database_mode: McpMaskingDatabaseMode::Selected,
+                    databases: vec!["prod_db".into()],
+                }],
+                skip_scopes: Vec::new(),
+                table_pattern: Some("users".into()),
+                match_mode: McpMaskingMatchMode::ColumnWildcard,
+                pattern: "buyer_memo".into(),
+                action: McpMaskingAction::FixedReplace { replacement: "[MONGO_PROD_MEMO]".into() },
+            },
+            McpCustomMaskingRule {
+                id: "mongo-salary".into(),
+                name: Some("Users salary".into()),
+                enabled: true,
+                scope_mode: McpMaskingRuleScopeMode::Selected,
+                scopes: vec![McpMaskingScopeTarget {
+                    connection_id: "mongo-1".into(),
+                    database_mode: McpMaskingDatabaseMode::Selected,
+                    databases: vec!["prod_db".into()],
+                }],
+                skip_scopes: Vec::new(),
+                table_pattern: Some("users".into()),
+                match_mode: McpMaskingMatchMode::ColumnWildcard,
+                pattern: "salary".into(),
+                action: McpMaskingAction::FixedReplace { replacement: "[MONGO_SALARY]".into() },
+            },
+        ];
+
+        let mut mongo_find_qr = empty_query_result();
+        mongo_find_qr.columns = vec!["buyer_memo".into(), "phone".into()];
+        mongo_find_qr.rows = vec![vec![json!("leave at door"), json!("13800138000")]];
+        let mongo_backend = Arc::new(FakeBackend {
+            connections: vec![mongo_conn.clone()],
+            masking_policy: mongo_masking.clone(),
+            mongo_result: Some(Ok(mongo_find_qr)),
+            ..Default::default()
+        });
+        let mongo_server = DbxMcpServer::with_runtime_options(mongo_backend, McpScope::default(), false);
+        let sibling_res = mongo_server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("mongo-1"),
+                database: Some("sandbox_db".into()),
+                sql: Some(r#"db.getSiblingDB("prod_db").users.find({"active": true})"#.into()),
+                cursor: None,
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(sibling_res.is_error, Some(true), "{}", result_text(&sibling_res));
+        assert!(result_text(&sibling_res).contains("[MONGO_PROD_MEMO]"), "{}", result_text(&sibling_res));
+        assert!(result_text(&sibling_res).contains("138****8000"), "{}", result_text(&sibling_res));
+
+        let mut mongo_distinct_qr = empty_query_result();
+        mongo_distinct_qr.columns = vec!["value".into()];
+        mongo_distinct_qr.rows = vec![vec![json!("35000.00")]];
+        let mongo_distinct_backend = Arc::new(FakeBackend {
+            connections: vec![mongo_conn],
+            masking_policy: mongo_masking,
+            mongo_result: Some(Ok(mongo_distinct_qr)),
+            ..Default::default()
+        });
+        let mongo_distinct_server =
+            DbxMcpServer::with_runtime_options(mongo_distinct_backend, McpScope::default(), false);
+        let distinct_res = mongo_distinct_server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("mongo-1"),
+                database: Some("sandbox_db".into()),
+                sql: Some(r#"db.getSiblingDB("prod_db").users.distinct("salary", {"dept": "eng"})"#.into()),
+                cursor: None,
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(distinct_res.is_error, Some(true), "{}", result_text(&distinct_res));
+        assert!(result_text(&distinct_res).contains("[MONGO_SALARY]"), "{}", result_text(&distinct_res));
+        assert!(!result_text(&distinct_res).contains("35000.00"), "{}", result_text(&distinct_res));
+
+        // 3. `StableHash`: WebBackend remote hash coordination works 1:1 without local key, and fails closed if key read errors!
+        let mut hash_masking = McpMaskingPolicy::default();
+        hash_masking.enabled = true;
+        if let Some(phone) = hash_masking.builtin_rules.iter_mut().find(|r| r.id == McpBuiltinRuleId::Phone) {
+            phone.action = McpMaskingAction::StableHash;
+        }
+        let mut hash_qr = empty_query_result();
+        hash_qr.columns = vec!["phone".into()];
+        hash_qr.column_types = vec!["varchar".into()];
+        hash_qr.rows = vec![vec![json!("13800138000")]];
+
+        // 3a. LocalBackend secret read error -> Fail-Closed!
+        let broken_key_backend = Arc::new(FakeBackend {
+            connections: vec![mysql_conn.clone()],
+            masking_policy: hash_masking.clone(),
+            query_result: Some(hash_qr.clone()),
+            snapshot_buffered: true,
+            masking_hmac_key: Some(Err("DECRYPT_FAILED".into())),
+            ..Default::default()
+        });
+        let broken_server = DbxMcpServer::with_runtime_options(broken_key_backend, McpScope::default(), false);
+        let broken_res = broken_server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("mysql-1"),
+                database: Some("prod_db".into()),
+                sql: Some("SELECT phone FROM users".into()),
+                cursor: None,
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(5),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(broken_res.is_error, Some(true));
+        assert!(result_text(&broken_res).contains("MCP_MASKING_POLICY_INVALID"), "{}", result_text(&broken_res));
+
+        // 3b. WebBackend remote hash endpoint -> produces exact HMAC digest without transferring `hmac_key`!
+        let web_secret = b"web-remote-hmac-secret-key".to_vec();
+        let expected_hash = compute_stable_hash_with_key(&web_secret, "13800138000");
+        let web_backend = Arc::new(FakeBackend {
+            connections: vec![mysql_conn.clone()],
+            masking_policy: hash_masking.clone(),
+            query_result: Some(hash_qr.clone()),
+            snapshot_buffered: true,
+            supports_remote_masking_hashes: true,
+            remote_masking_hmac_key: Some(Ok(web_secret)),
+            ..Default::default()
+        });
+        let web_server = DbxMcpServer::with_runtime_options(web_backend, McpScope::default(), false);
+        let web_res = web_server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("mysql-1"),
+                database: Some("prod_db".into()),
+                sql: Some("SELECT phone FROM users".into()),
+                cursor: None,
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(5),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(web_res.is_error, Some(true), "{}", result_text(&web_res));
+        assert_eq!(web_res.structured_content.as_ref().unwrap()["result"]["rows"], json!([[expected_hash]]));
+
+        // 4. Dual-channel isolation (`DBX_MCP_CHANNEL=ai_chat` vs external `Mcp`):
+        //    When `apply_to_mcp = false` and `apply_to_ai_chat = true`, external MCP returns raw data
+        //    while a CLI AI Agent subprocess (`DBX_MCP_CHANNEL=ai_chat`) masks the exact same query!
+        let mut ai_only_masking = McpMaskingPolicy::default();
+        ai_only_masking.enabled = true;
+        ai_only_masking.apply_to_mcp = false;
+        ai_only_masking.apply_to_ai_chat = true;
+        let dual_backend = Arc::new(FakeBackend {
+            connections: vec![mysql_conn],
+            masking_policy: ai_only_masking,
+            query_result: Some(hash_qr),
+            snapshot_buffered: true,
+            ..Default::default()
+        });
+        let external_mcp_server = DbxMcpServer::with_runtime_options(dual_backend.clone(), McpScope::default(), false);
+        let external_res = external_mcp_server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("mysql-1"),
+                database: Some("prod_db".into()),
+                sql: Some("SELECT phone FROM users".into()),
+                cursor: None,
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(5),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(external_res.structured_content.as_ref().unwrap()["result"]["rows"], json!([["13800138000"]]));
+
+        let cli_ai_scope = McpScope::from_settings(|key| match key {
+            "DBX_MCP_CHANNEL" => Some("ai_chat".into()),
+            _ => None,
+        });
+        assert_eq!(cli_ai_scope.masking_channel, dbx_core::mcp_masking::DataMaskingChannel::AiChat);
+        let cli_ai_server = DbxMcpServer::with_runtime_options(dual_backend, cli_ai_scope, false);
+        let cli_ai_res = cli_ai_server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("mysql-1"),
+                database: Some("prod_db".into()),
+                sql: Some("SELECT phone FROM users".into()),
+                cursor: None,
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(5),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(cli_ai_res.structured_content.as_ref().unwrap()["result"]["rows"], json!([["138****8000"]]));
+    }
+
+    #[tokio::test]
+    async fn mcp_masking_scrubs_explain_plan_success_and_isolates_per_channel_profiles() {
+        use dbx_core::mcp_masking::{
+            DataMaskingChannelMode, DataMaskingChannelProfile, DataMaskingPolicy, McpCustomMaskingRule,
+            McpMaskingAction, McpMaskingMatchMode, McpMaskingRuleScopeMode,
+        };
+        use dbx_core::query::plugin_plan::PluginPlanResult;
+        use dbx_core::query_execution_sql::EstimatedPlanFormat;
+
+        let pg_conn = connection("pg-1", "PG Prod", "postgres", "prod_db");
+
+        // 1. `dbx_explain_query` Ok(plan) MUST scrub sensitive literals in both `structuredContent.raw_plan` / `warnings` and rendered text!
+        let mut explain_masking = DataMaskingPolicy::default();
+        explain_masking.enabled = true;
+        let json_plan = PluginPlanResult {
+            db_type: "postgres".into(),
+            db_version: Some("16.4".into()),
+            format: EstimatedPlanFormat::Json,
+            raw_plan: json!([{
+                "Plan": {
+                    "Node Type": "Index Scan",
+                    "Relation Name": "users",
+                    "Index Cond": "((phone)::text = '13800138000'::text)",
+                    "Filter": "((email)::text = 'alice@example.com'::text)"
+                }
+            }]),
+            truncated: false,
+            warnings: vec!["debug token sk-live-1234567890abcdef in plan hint".into()],
+        };
+        let explain_backend = Arc::new(FakeBackend {
+            connections: vec![pg_conn.clone()],
+            masking_policy: explain_masking.clone(),
+            explain_result: Some(Ok(json_plan)),
+            ..Default::default()
+        });
+        let explain_server = DbxMcpServer::with_runtime_options(explain_backend, McpScope::default(), false);
+        let explain_res = explain_server
+            .explain_query(Parameters(ExplainQueryRequest {
+                selector: selector("pg-1"),
+                database: Some("prod_db".into()),
+                schema: None,
+                sql: "SELECT * FROM users WHERE phone = '13800138000' AND email = 'alice@example.com'".into(),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(explain_res.is_error, Some(true), "{}", result_text(&explain_res));
+        let rendered_text = result_text(&explain_res);
+        assert!(rendered_text.contains("138****8000"), "{rendered_text}");
+        assert!(rendered_text.contains("a***@example.com"), "{rendered_text}");
+        assert!(!rendered_text.contains("13800138000"), "{rendered_text}");
+        assert!(!rendered_text.contains("alice@example.com"), "{rendered_text}");
+        assert!(!rendered_text.contains("sk-live-1234567890abcdef"), "{rendered_text}");
+
+        let structured = explain_res.structured_content.as_ref().unwrap();
+        let raw_plan_json = structured["raw_plan"].to_string();
+        assert!(raw_plan_json.contains("138****8000"), "{raw_plan_json}");
+        assert!(raw_plan_json.contains("a***@example.com"), "{raw_plan_json}");
+        assert!(!raw_plan_json.contains("13800138000"), "{raw_plan_json}");
+        assert!(!raw_plan_json.contains("alice@example.com"), "{raw_plan_json}");
+        assert!(!structured["warnings"].to_string().contains("sk-live-1234567890abcdef"));
+        // Structural plan summary (table name) stays intact
+        assert_eq!(structured["summary"]["tables"], json!(["users"]));
+
+        // Text-format explain plan is also scrubbed
+        let text_plan = PluginPlanResult {
+            db_type: "postgres".into(),
+            db_version: Some("16.4".into()),
+            format: EstimatedPlanFormat::Text,
+            raw_plan: json!("Seq Scan on users  (cost=0.00..1.01 rows=1)\n  Filter: (email = 'bob@example.com'::text)"),
+            truncated: false,
+            warnings: Vec::new(),
+        };
+        let text_explain_backend = Arc::new(FakeBackend {
+            connections: vec![pg_conn.clone()],
+            masking_policy: explain_masking,
+            explain_result: Some(Ok(text_plan)),
+            ..Default::default()
+        });
+        let text_explain_server = DbxMcpServer::with_runtime_options(text_explain_backend, McpScope::default(), false);
+        let text_explain_res = text_explain_server
+            .explain_query(Parameters(ExplainQueryRequest {
+                selector: selector("pg-1"),
+                database: Some("prod_db".into()),
+                schema: None,
+                sql: "SELECT * FROM users WHERE email = 'bob@example.com'".into(),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(text_explain_res.is_error, Some(true), "{}", result_text(&text_explain_res));
+        assert!(result_text(&text_explain_res).contains("b***@example.com"));
+        assert!(!result_text(&text_explain_res).contains("bob@example.com"));
+        assert!(!text_explain_res.structured_content.as_ref().unwrap()["raw_plan"]
+            .to_string()
+            .contains("bob@example.com"));
+
+        // 2. `PerChannel` mode isolates external MCP (`mcp_profile`) from CLI AI Chat (`ai_chat_profile`)
+        let mut mcp_profile = DataMaskingChannelProfile { enabled: true, ..Default::default() };
+        mcp_profile.custom_rules.push(McpCustomMaskingRule {
+            id: "mcp-salary".into(),
+            name: Some("MCP hide salary".into()),
+            enabled: true,
+            scope_mode: McpMaskingRuleScopeMode::All,
+            scopes: Vec::new(),
+            skip_scopes: Vec::new(),
+            table_pattern: None,
+            match_mode: McpMaskingMatchMode::ColumnWildcard,
+            pattern: "salary".into(),
+            action: McpMaskingAction::FixedReplace { replacement: "[MCP_HIDDEN]".into() },
+        });
+        let mut ai_profile = DataMaskingChannelProfile { enabled: true, ..Default::default() };
+        ai_profile.custom_rules.push(McpCustomMaskingRule {
+            id: "ai-salary".into(),
+            name: Some("AI remove salary".into()),
+            enabled: true,
+            scope_mode: McpMaskingRuleScopeMode::All,
+            scopes: Vec::new(),
+            skip_scopes: Vec::new(),
+            table_pattern: None,
+            match_mode: McpMaskingMatchMode::ColumnWildcard,
+            pattern: "salary".into(),
+            action: McpMaskingAction::RemoveColumn,
+        });
+        let per_channel_policy = DataMaskingPolicy {
+            channel_mode: DataMaskingChannelMode::PerChannel,
+            mcp_profile: Some(mcp_profile),
+            ai_chat_profile: Some(ai_profile),
+            ..Default::default()
+        }
+        .normalized();
+
+        let mut qr = empty_query_result();
+        qr.columns = vec!["phone".into(), "salary".into()];
+        qr.column_types = vec!["varchar".into(), "numeric".into()];
+        qr.rows = vec![vec![json!("13800138000"), json!("42000.00")]];
+
+        let split_backend = Arc::new(FakeBackend {
+            connections: vec![pg_conn],
+            masking_policy: per_channel_policy,
+            query_result: Some(qr),
+            snapshot_buffered: true,
+            ..Default::default()
+        });
+        let mcp_srv = DbxMcpServer::with_runtime_options(split_backend.clone(), McpScope::default(), false);
+        let mcp_out = mcp_srv
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("pg-1"),
+                database: Some("prod_db".into()),
+                sql: Some("SELECT phone, salary FROM users".into()),
+                cursor: None,
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(5),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(mcp_out.structured_content.as_ref().unwrap()["result"]["columns"], json!(["phone", "salary"]));
+        assert_eq!(
+            mcp_out.structured_content.as_ref().unwrap()["result"]["rows"],
+            json!([["138****8000", "[MCP_HIDDEN]"]])
+        );
+
+        let ai_scope = McpScope::from_settings(|k| (k == "DBX_MCP_CHANNEL").then(|| "ai_chat".into()));
+        let ai_srv = DbxMcpServer::with_runtime_options(split_backend, ai_scope, false);
+        let ai_out = ai_srv
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("pg-1"),
+                database: Some("prod_db".into()),
+                sql: Some("SELECT phone, salary FROM users".into()),
+                cursor: None,
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(5),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(ai_out.structured_content.as_ref().unwrap()["result"]["columns"], json!(["phone"]));
+        assert_eq!(ai_out.structured_content.as_ref().unwrap()["result"]["rows"], json!([["138****8000"]]));
     }
 }

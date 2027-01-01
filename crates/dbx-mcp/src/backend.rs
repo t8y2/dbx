@@ -213,7 +213,12 @@ fn transaction_operation_timeout(
 impl From<dbx_core::query::ExecuteMultiResult> for BatchStatementResult {
     fn from(result: dbx_core::query::ExecuteMultiResult) -> Self {
         let error_message = result.error.as_ref().and_then(|error| error.detail().map(str::to_owned)).or_else(|| {
-            result.result.rows.first().and_then(|row| row.first()).and_then(Value::as_str).map(str::to_owned)
+            result
+                .execution_error
+                .then(|| {
+                    result.result.rows.first().and_then(|row| row.first()).and_then(Value::as_str).map(str::to_owned)
+                })
+                .flatten()
         });
         Self {
             result: result.result,
@@ -242,11 +247,9 @@ fn batch_statement_result_from_json(value: &Value) -> Result<BatchStatementResul
         .map_err(|error| format!("Invalid execute-multi statement envelope: {error} (element: {value})"))?;
     let execution_error = value.get("execution_error").and_then(Value::as_bool).unwrap_or(false);
     let statement_index = value.get("statement_index").and_then(Value::as_u64).map(|index| index as usize);
-    let error_message = value
-        .pointer("/error/detail")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| value.pointer("/rows/0/0").and_then(Value::as_str).map(str::to_owned));
+    let error_message = value.pointer("/error/detail").and_then(Value::as_str).map(str::to_owned).or_else(|| {
+        execution_error.then(|| value.pointer("/rows/0/0").and_then(Value::as_str).map(str::to_owned)).flatten()
+    });
     Ok(BatchStatementResult {
         result,
         execution_error,
@@ -291,6 +294,10 @@ impl UnavailableBackend {
 #[async_trait]
 impl DbxBackend for UnavailableBackend {
     async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String> {
+        Err(self.reason.clone())
+    }
+
+    async fn load_data_masking_policy(&self) -> Result<dbx_core::mcp_masking::DataMaskingPolicy, String> {
         Err(self.reason.clone())
     }
 
@@ -348,6 +355,23 @@ pub trait DbxBackend: Send + Sync {
     /// sub-scope rules and so admits every value at the connection level.
     async fn load_mcp_access_policy(&self) -> Result<dbx_core::mcp_access::McpAccessPolicy, String> {
         Ok(dbx_core::mcp_access::McpAccessPolicy::from_v1(&self.load_mcp_global_policy().await?))
+    }
+
+    async fn load_data_masking_policy(&self) -> Result<dbx_core::mcp_masking::DataMaskingPolicy, String> {
+        Ok(dbx_core::mcp_masking::DataMaskingPolicy::default())
+    }
+
+    async fn load_mcp_masking_hmac_key(&self) -> Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
+
+    fn supports_remote_mcp_masking_hashes(&self) -> bool {
+        false
+    }
+
+    async fn compute_mcp_masking_hashes(&self, values: Vec<String>) -> Result<HashMap<String, String>, String> {
+        let _ = values;
+        Err("MCP masking remote StableHash computation is not supported by this backend.".to_string())
     }
 
     async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String>;
@@ -1611,6 +1635,14 @@ impl DbxBackend for LocalBackend {
         self.state.storage.load_mcp_access_policy().await.map(effective_mcp_access_policy)
     }
 
+    async fn load_data_masking_policy(&self) -> Result<dbx_core::mcp_masking::DataMaskingPolicy, String> {
+        self.state.storage.load_data_masking_policy().await
+    }
+
+    async fn load_mcp_masking_hmac_key(&self) -> Result<Option<Vec<u8>>, String> {
+        self.state.storage.load_or_create_data_masking_hmac_key().await.map(Some)
+    }
+
     async fn mcp_policy_configured(&self) -> bool {
         let configured =
             self.state.storage.load_enforced_mcp_policy().await.map(|state| state.configured).unwrap_or(true);
@@ -1735,7 +1767,7 @@ impl DbxBackend for LocalBackend {
         let schema = arguments.get("schema").and_then(|value| value.as_str()).map(ToOwned::to_owned);
         let call =
             ToolCall { id: format!("mcp-{tool_name}"), name: tool_name.to_string(), arguments, provider_payload: None };
-        agent_tools::execute_tool(
+        agent_tools::execute_tool_unmasked(
             &call,
             &self.state,
             &connection.id,
@@ -2338,6 +2370,47 @@ impl DbxBackend for WebBackend {
             .await
             .map(effective_mcp_policy)
             .map_err(|error| format!("Invalid MCP policy response: {error}"))
+    }
+
+    async fn load_data_masking_policy(&self) -> Result<dbx_core::mcp_masking::DataMaskingPolicy, String> {
+        self.request(reqwest::Method::GET, "/api/app-settings/data-masking-policy", None)
+            .await?
+            .json::<dbx_core::mcp_masking::DataMaskingPolicy>()
+            .await
+            .map(|policy| policy.normalized())
+            .map_err(|error| format!("Invalid data masking policy response: {error}"))
+    }
+
+    fn supports_remote_mcp_masking_hashes(&self) -> bool {
+        true
+    }
+
+    async fn compute_mcp_masking_hashes(&self, values: Vec<String>) -> Result<HashMap<String, String>, String> {
+        if values.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut unique = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for val in values {
+            if !val.is_empty() && seen.insert(val.clone()) {
+                unique.push(val);
+            }
+        }
+        let mut combined = HashMap::with_capacity(unique.len());
+        for chunk in unique.chunks(512) {
+            let batch = self
+                .request(
+                    reqwest::Method::POST,
+                    "/api/app-settings/data-masking/compute-hashes",
+                    Some(json!({ "values": chunk })),
+                )
+                .await?
+                .json::<HashMap<String, String>>()
+                .await
+                .map_err(|error| format!("Invalid data masking hash response: {error}"))?;
+            combined.extend(batch);
+        }
+        Ok(combined)
     }
 
     async fn mcp_policy_configured(&self) -> bool {
@@ -6832,5 +6905,60 @@ mod nacos_external_config_tests {
         .unwrap_err();
 
         assert!(error.contains("external_config"), "{error}");
+    }
+
+    #[test]
+    fn batch_statement_result_does_not_leak_first_cell_into_error_message_on_success() {
+        let qr: dbx_core::db::QueryResult = serde_json::from_value(json!({
+            "columns": ["mobile"],
+            "rows": [["138****8000"]],
+            "affected_rows": 0,
+            "execution_time_ms": 1,
+            "truncated": false
+        }))
+        .unwrap();
+        let ok_multi = dbx_core::query::ExecuteMultiResult {
+            result: qr,
+            large_value_cells: Vec::new(),
+            execution_error: false,
+            statement_index: Some(0),
+            error: None,
+            server_message: false,
+            manual_transaction_proven_read_only: false,
+            manual_transaction_no_statement: false,
+            manual_transaction_session_ended: false,
+            auto_commit_open_transaction: None,
+            auto_commit_explicit_transaction_rolled_back: false,
+            auto_commit_session_autocommit_rolled_back: false,
+            mysql_source_session_token: None,
+        };
+        let converted = BatchStatementResult::from(ok_multi);
+        assert!(!converted.execution_error);
+        assert_eq!(converted.error_message, None);
+
+        let ok_json = batch_statement_result_from_json(&json!({
+            "columns": ["mobile"],
+            "rows": [["138****8000"]],
+            "affected_rows": 0,
+            "execution_time_ms": 1,
+            "truncated": false,
+            "execution_error": false,
+            "statement_index": 0
+        }))
+        .unwrap();
+        assert_eq!(ok_json.error_message, None);
+
+        let err_json = batch_statement_result_from_json(&json!({
+            "columns": ["Error"],
+            "rows": [["legacy cell error detail"]],
+            "affected_rows": 0,
+            "execution_time_ms": 1,
+            "truncated": false,
+            "execution_error": true,
+            "statement_index": 1
+        }))
+        .unwrap();
+        assert!(err_json.execution_error);
+        assert_eq!(err_json.error_message.as_deref(), Some("legacy cell error detail"));
     }
 }

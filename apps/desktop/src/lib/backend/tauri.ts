@@ -1094,6 +1094,30 @@ export async function saveMcpGlobalPolicy(policy: Omit<McpGlobalPolicy, "configu
   return invoke("save_mcp_global_policy", { policy });
 }
 
+export async function loadDataMaskingPolicy(): Promise<import("@/lib/mcp/mcpMasking").DataMaskingPolicy> {
+  return invoke("load_data_masking_policy");
+}
+
+export async function saveDataMaskingPolicy(policy: import("@/lib/mcp/mcpMasking").DataMaskingPolicy): Promise<void> {
+  return invoke("save_data_masking_policy", { policy });
+}
+
+export async function previewDataMaskingSql(request: import("@/lib/mcp/mcpMasking").McpMaskingSqlPreviewRequest): Promise<import("@/lib/mcp/mcpMasking").McpMaskingSqlPreviewSnapshot> {
+  return invoke("preview_data_masking_sql", { request });
+}
+
+export async function computeDataMaskingHashes(values: string[]): Promise<Record<string, string>> {
+  return invoke("compute_data_masking_hashes", { values });
+}
+
+export async function previewMcpMaskingSql(request: import("@/lib/mcp/mcpMasking").McpMaskingSqlPreviewRequest): Promise<import("@/lib/mcp/mcpMasking").McpMaskingSqlPreviewSnapshot> {
+  return invoke("preview_mcp_masking_sql", { request });
+}
+
+export async function computeMcpMaskingHashes(values: string[]): Promise<Record<string, string>> {
+  return invoke("compute_mcp_masking_hashes", { values });
+}
+
 export async function loadMcpToolCatalog(): Promise<McpToolCatalog> {
   return invoke("load_mcp_tool_catalog");
 }

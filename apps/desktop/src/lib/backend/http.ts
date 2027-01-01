@@ -2929,6 +2929,35 @@ export async function saveMcpGlobalPolicy(policy: Omit<McpGlobalPolicy, "configu
   if (!res.ok) throw await backendResponseError(res);
 }
 
+export async function loadDataMaskingPolicy(): Promise<import("@/lib/mcp/mcpMasking").DataMaskingPolicy> {
+  return get("/api/app-settings/data-masking-policy");
+}
+
+export async function saveDataMaskingPolicy(policy: import("@/lib/mcp/mcpMasking").DataMaskingPolicy): Promise<void> {
+  const res = await fetch(apiUrl("/api/app-settings/data-masking-policy"), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(policy),
+  });
+  if (!res.ok) throw await backendResponseError(res);
+}
+
+export async function previewDataMaskingSql(request: import("@/lib/mcp/mcpMasking").McpMaskingSqlPreviewRequest): Promise<import("@/lib/mcp/mcpMasking").McpMaskingSqlPreviewSnapshot> {
+  return post("/api/app-settings/data-masking/preview-sql", request);
+}
+
+export async function computeDataMaskingHashes(values: string[]): Promise<Record<string, string>> {
+  return post("/api/app-settings/data-masking/compute-hashes", { values });
+}
+
+export async function previewMcpMaskingSql(request: import("@/lib/mcp/mcpMasking").McpMaskingSqlPreviewRequest): Promise<import("@/lib/mcp/mcpMasking").McpMaskingSqlPreviewSnapshot> {
+  return previewDataMaskingSql(request);
+}
+
+export async function computeMcpMaskingHashes(values: string[]): Promise<Record<string, string>> {
+  return computeDataMaskingHashes(values);
+}
+
 export async function loadMcpHttpServerSettings(): Promise<import("@/lib/backend/tauri").McpHttpServerSettings> {
   return { enabled: false, host: "127.0.0.1", port: 5225, path: "/mcp", allowRemote: false, allowedHosts: [], allowedOrigins: [] };
 }

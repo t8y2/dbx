@@ -123,6 +123,7 @@ import { useTheme } from "@/composables/useTheme";
 import CodeSnapshotDialog from "@/components/codeSnapshot/CodeSnapshotDialog.vue";
 import type { CodeSnapshotSource } from "@/lib/codeSnapshot/codeSnapshot";
 import { useSettingsStore, AI_PROVIDER_PRESETS, aiProviderLabel, getAiProviderPreset, normalizeAiConfig } from "@/stores/settingsStore";
+import { collectStableHashCandidatesForChannel, maskTextForChannel, resolveChannelMaskingProfile } from "@/lib/mcp/mcpMasking";
 import AiProviderLogo from "@/components/icons/AiProviderLogo.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
@@ -237,6 +238,7 @@ import { formatAiInlineMarkdown, handleAiMarkdownLinkClick } from "@/lib/ai/aiMa
 import {
   aiStream,
   aiCancelStream,
+  computeDataMaskingHashes,
   resolveAiToolApproval,
   saveAiConversation,
   updateAiConversationPluginConnections,
@@ -5173,9 +5175,38 @@ async function send() {
       }
       if (runIsVisible()) scrollToBottom();
     };
+    try {
+      await settings.initDataMaskingPolicy();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("DATA_MASKING_POLICY_UNAVAILABLE")) {
+        throw error;
+      }
+    }
+    const maskPluginSelections = async (items: typeof selectionContexts, connId: string) => {
+      if (!items.length || !resolveChannelMaskingProfile(settings.dataMaskingPolicy, "ai_chat").enabled) {
+        return items;
+      }
+      let stableHashes: Record<string, string> | undefined;
+      const candidates = collectStableHashCandidatesForChannel(settings.dataMaskingPolicy, "ai_chat", {
+        texts: items.map((item) => item.content),
+      });
+      if (candidates.length > 0) {
+        try {
+          stableHashes = await computeDataMaskingHashes(candidates);
+        } catch {
+          // ignore offline fallback
+        }
+      }
+      return items.map((item) => ({
+        ...item,
+        content: maskTextForChannel(settings.dataMaskingPolicy, "ai_chat", connId, "", item.content, stableHashes),
+      }));
+    };
     if (runPluginContext && requestedMode === "agent" && connection) {
       if (!generationCanContinue()) return;
       if (runIsVisible()) generationStatus.value = { ...generationStatus.value, phase: "waiting_model" };
+      const pluginSelections = await maskPluginSelections(selectionContexts, connection.id);
       const context: AiContext = {
         connectionId: connection.id,
         connectionName: connection.name,
@@ -5184,7 +5215,7 @@ async function send() {
         currentSql: "",
         tables: [],
         sqlFiles: [],
-        ...(selectionContexts.length ? { selections: selectionContexts } : {}),
+        ...(pluginSelections.length ? { selections: pluginSelections } : {}),
         truncated: false,
       };
       const instruction = [text, `Plugin: ${runPluginContext.pluginName}`, `Recommendation context: ${runPluginContext.title}`, "Use the connected plugin tools to retrieve the current state before answering."].filter(Boolean).join("\n\n");
@@ -5209,10 +5240,11 @@ async function send() {
     } else if (runPluginContext) {
       if (!generationCanContinue()) return;
       if (runIsVisible()) generationStatus.value = { ...generationStatus.value, phase: "waiting_model" };
+      const pluginSelections = await maskPluginSelections(selectionContexts, connection?.id ?? "");
       const request = buildPluginAiRequest(
         activeConfig,
         runPluginContext,
-        [...history, { role: "user", content: [text, ...formatSelectionDataLines(selectionContexts), ...csvAttachments.map((file) => `${file.name}\n${file.content}`)].join("\n\n"), images: imageAttachments.map(({ mediaType, data }) => ({ mediaType, data })) }],
+        [...history, { role: "user", content: [text, ...formatSelectionDataLines(pluginSelections), ...csvAttachments.map((file) => `${file.name}\n${file.content}`)].join("\n\n"), images: imageAttachments.map(({ mediaType, data }) => ({ mediaType, data })) }],
         [customPromptContext.globalInstructions || "", ...(customPromptContext.activeTemplates || []).map((template) => template.content)],
       );
       await streamPluginAiConversation(aiStream, sessionId, request, onEvent);
@@ -5238,6 +5270,7 @@ async function send() {
           csvFiles: csvAttachments,
           selections: selectionContexts,
           includeQueryResult: settings.includeQueryResult,
+          dataMaskingPolicy: settings.dataMaskingPolicy,
         },
       );
       context.selectedDatabases = runDatabases;

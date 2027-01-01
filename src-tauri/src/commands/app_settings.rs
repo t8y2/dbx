@@ -540,6 +540,53 @@ pub async fn save_mcp_global_policy(state: State<'_, Arc<AppState>>, policy: Mcp
 }
 
 #[tauri::command]
+pub async fn load_data_masking_policy(
+    state: State<'_, Arc<AppState>>,
+) -> Result<dbx_core::mcp_masking::DataMaskingPolicy, String> {
+    state.storage.load_data_masking_policy().await
+}
+
+#[tauri::command]
+pub async fn save_data_masking_policy(
+    state: State<'_, Arc<AppState>>,
+    policy: dbx_core::mcp_masking::DataMaskingPolicy,
+) -> Result<(), String> {
+    state.storage.save_data_masking_policy(&policy).await
+}
+
+#[tauri::command]
+pub async fn preview_data_masking_sql(
+    state: State<'_, Arc<AppState>>,
+    request: dbx_core::mcp_masking::DataMaskingSqlPreviewRequest,
+) -> Result<dbx_core::mcp_masking::DataMaskingSqlPreviewSnapshot, String> {
+    dbx_core::mcp_masking::preview_data_masking_sql(state.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn compute_data_masking_hashes(
+    state: State<'_, Arc<AppState>>,
+    values: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    dbx_core::mcp_masking::compute_data_masking_hashes(state.inner(), values).await
+}
+
+#[tauri::command]
+pub async fn preview_mcp_masking_sql(
+    state: State<'_, Arc<AppState>>,
+    request: dbx_core::mcp_masking::McpMaskingSqlPreviewRequest,
+) -> Result<dbx_core::mcp_masking::McpMaskingSqlPreviewSnapshot, String> {
+    dbx_core::mcp_masking::preview_mcp_masking_sql(state.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn compute_mcp_masking_hashes(
+    state: State<'_, Arc<AppState>>,
+    values: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    dbx_core::mcp_masking::compute_mcp_masking_hashes(state.inner(), values).await
+}
+
+#[tauri::command]
 pub async fn load_startup_ssh_forward_ids(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, String> {
     state.storage.load_startup_ssh_forward_ids().await
 }

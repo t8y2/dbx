@@ -16,6 +16,7 @@ import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { normalizeSqliteNamespace } from "@/lib/database/sqliteNamespace";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { isXuguSyntheticScope } from "@/lib/sidebar/xuguPublicSynonyms";
+import { collectStableHashCandidatesForChannel, maskTabularRowsForChannel, maskTextForChannel, resolveChannelMaskingProfile, type DataMaskingPolicy } from "@/lib/mcp/mcpMasking";
 
 import type { AgentEvent } from "@/lib/backend/tauri";
 
@@ -941,6 +942,7 @@ export async function buildAiContext(
     selections?: AiSelectionContext[];
     includeQueryResult?: boolean;
     excludeQueryResult?: boolean;
+    dataMaskingPolicy?: DataMaskingPolicy;
   } = {},
 ): Promise<AiContext> {
   const maxTables = options.maxTables ?? 50;
@@ -1093,21 +1095,52 @@ export async function buildAiContext(
     }
   }
 
+  const maskingPolicy = options.dataMaskingPolicy;
+  const aiMaskingProfile = maskingPolicy ? resolveChannelMaskingProfile(maskingPolicy, "ai_chat") : undefined;
+  const aiMaskingActive = Boolean(aiMaskingProfile?.enabled);
+  const rawLastError = extractLastError(tab.result);
+  const shouldIncludePreview = options.includeQueryResult !== undefined ? options.includeQueryResult : options.excludeQueryResult !== undefined ? !options.excludeQueryResult : false;
+  let precomputedHashes: Record<string, string> | undefined;
+  if (aiMaskingActive && maskingPolicy) {
+    const previewRows = shouldIncludePreview && tab.result && !isQueryExecutionErrorResult(tab.result) ? tab.result.rows.slice(0, 5) : undefined;
+    const hashCandidates = collectStableHashCandidatesForChannel(maskingPolicy, "ai_chat", {
+      texts: [...(options.selections?.map((s) => s.content) ?? []), rawLastError],
+      rows: previewRows,
+    });
+    if (hashCandidates.length > 0) {
+      try {
+        precomputedHashes = await api.computeDataMaskingHashes(hashCandidates);
+      } catch {
+        // Offline / isolated environments fall back to deterministic preview hashes
+      }
+    }
+  }
+  const maskedSelections = options.selections?.length
+    ? aiMaskingActive && maskingPolicy
+      ? options.selections.map((selection) => ({
+          ...selection,
+          content: maskTextForChannel(maskingPolicy, "ai_chat", tab.connectionId, database, selection.content, precomputedHashes),
+        }))
+      : options.selections
+    : undefined;
+  const maskedLastError = rawLastError !== undefined && aiMaskingActive && maskingPolicy ? maskTextForChannel(maskingPolicy, "ai_chat", tab.connectionId, database, rawLastError, precomputedHashes) : rawLastError;
+  const maskedResultPreview = shouldIncludePreview ? formatResultPreview(tab.result, aiMaskingActive ? maskingPolicy : undefined, tab.connectionId, database, tab.tableMeta?.tableName ?? null, precomputedHashes) : undefined;
+
   return {
     connectionId: tab.connectionId,
     connectionName: connection.name,
     databaseType,
     database,
     schema,
-    currentSql: currentCollectionName ?? options.selections?.find((selection) => selection.source === "query-error")?.content ?? tab.sql ?? "",
-    lastError: extractLastError(tab.result),
-    lastResultPreview: (options.includeQueryResult !== undefined ? options.includeQueryResult : options.excludeQueryResult !== undefined ? !options.excludeQueryResult : false) ? formatResultPreview(tab.result) : undefined,
+    currentSql: currentCollectionName ?? maskedSelections?.find((selection) => selection.source === "query-error")?.content ?? tab.sql ?? "",
+    lastError: maskedLastError,
+    lastResultPreview: maskedResultPreview,
     tables,
     sqlFiles: options.sqlFiles ?? [],
     csvFiles: options.csvFiles ?? [],
     // Omitted when empty so contexts built without selections keep the exact
     // shape older callers and fixtures expect.
-    ...(options.selections?.length ? { selections: options.selections } : {}),
+    ...(maskedSelections?.length ? { selections: maskedSelections } : {}),
     ...(schemaNotes.warning ? { schemaNotesWarning: schemaNotes.warning } : {}),
     ...(noteBudget.applied > 0 ? { schemaNotesApplied: true } : {}),
     schemaScope,
@@ -1285,11 +1318,22 @@ function extractLastError(result?: QueryResult): string | undefined {
   return result.rows[0]?.[0] == null ? undefined : String(result.rows[0][0]);
 }
 
-function formatResultPreview(result?: QueryResult): string | undefined {
+function formatResultPreview(result?: QueryResult, maskingPolicy?: DataMaskingPolicy, connectionId = "", database = "", sourceTable: string | null = null, stableHashes?: Readonly<Record<string, string>>): string | undefined {
   if (!result || isQueryExecutionErrorResult(result) || !result.rows.length) return undefined;
+  let columns = result.columns;
+  let previewRows = result.rows.slice(0, 5);
+  if (maskingPolicy && resolveChannelMaskingProfile(maskingPolicy, "ai_chat").enabled) {
+    const masked = maskTabularRowsForChannel(maskingPolicy, "ai_chat", connectionId, database, columns, previewRows, sourceTable, stableHashes);
+    if (masked.blocked) {
+      return "[Result preview omitted by data masking policy]";
+    }
+    columns = masked.columns;
+    previewRows = masked.rows as QueryResult["rows"];
+    if (!columns.length) return undefined;
+  }
   const MAX_VALUE_CHARS = 200;
-  const rows = result.rows.slice(0, 5).map((row) => {
-    return result.columns
+  const rows = previewRows.map((row) => {
+    return columns
       .map((column, index) => {
         const raw = JSON.stringify(row[index] ?? null);
         const val = raw.length > MAX_VALUE_CHARS ? raw.slice(0, MAX_VALUE_CHARS) + "…" : raw;

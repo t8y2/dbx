@@ -3218,6 +3218,8 @@ export default withEnglishFallback({
     recentTableClosed: "最近閉じた",
     recentTabsTitle: "最近のタブ",
     compareSelectedResults: "選択した結果を比較",
+    viewResultsSideBySide: "読み込み済みの結果を並べて表示",
+    compareOpenNeedsResults: "比較するには結果セットを 2 つ以上読み込んでください。",
     compareQueryTabs: "クエリタブを比較",
     compareQueryScope: "同名の列を選び、読み込み済みの行を比較します。順序とローカルフィルターは無視し、重複は数えます。再実行しません。",
     compareQueryTarget: "別のタブを選択",

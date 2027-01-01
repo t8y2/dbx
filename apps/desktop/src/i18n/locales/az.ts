@@ -2289,6 +2289,8 @@ export default withEnglishFallback({
     compareSelectAtLeastTwo: "Müqayisə üçün ən azı 2 müqayisə edilə bilən nəticə dəsti seçin",
     recentTabsTitle: "Son tablar",
     compareSelectedResults: "Seçilmiş nəticələri müqayisə et",
+    viewResultsSideBySide: "Yüklənmiş nəticələrə yan-yana bax",
+    compareOpenNeedsResults: "Müqayisə üçün ən azı iki nəticə dəsti yükləyin.",
     compareQueryTabs: "Sorğu vərəqlərini müqayisə et",
     compareQueryScope: "Yüklənmiş sətirləri ortaq sütunlarla müqayisə edir. Sıra və yerli filtrlər nəzərə alınmır. Təkrarlar sayılır. Sorğu icra edilmir.",
     compareQueryTarget: "Digər vərəqi seçin",

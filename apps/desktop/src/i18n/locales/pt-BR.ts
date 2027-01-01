@@ -3043,6 +3043,8 @@ export default withEnglishFallback({
     closeWindow: "Fechar",
     recentTabsTitle: "Abas recentes",
     compareSelectedResults: "Comparar resultados selecionados",
+    viewResultsSideBySide: "Ver resultados carregados lado a lado",
+    compareOpenNeedsResults: "Carregue pelo menos dois conjuntos de resultados para comparar.",
     compareQueryTabs: "Comparar abas de consulta",
     compareQueryScope: "Compara linhas carregadas por colunas comuns. Ignora ordem e filtros locais, conta duplicatas e não executa consultas.",
     compareQueryTarget: "Escolha outra aba",

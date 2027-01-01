@@ -2901,6 +2901,8 @@ export default withEnglishFallback({
     ungroupedTabs: "Non groupés",
     recentTabsTitle: "Onglets récents",
     compareSelectedResults: "Comparer les résultats sélectionnés",
+    viewResultsSideBySide: "Afficher les résultats chargés côte à côte",
+    compareOpenNeedsResults: "Chargez au moins deux jeux de résultats pour les comparer.",
     compareQueryTabs: "Comparer les onglets de requête",
     compareQueryScope: "Compare les lignes chargées selon les colonnes communes, sans ordre ni filtre local. Les doublons comptent. Aucune requête lancée.",
     compareQueryTarget: "Choisir un autre onglet",

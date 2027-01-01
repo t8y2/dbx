@@ -2549,6 +2549,8 @@ export default withEnglishFallback({
     compareSelectAtLeastTwo: "Pilih setidaknya 2 kumpulan hasil yang dapat dibandingkan",
     recentTabsTitle: "Tab Terbaru",
     compareSelectedResults: "Bandingkan hasil yang dipilih",
+    viewResultsSideBySide: "Tampilkan hasil yang dimuat berdampingan",
+    compareOpenNeedsResults: "Muat minimal dua set hasil untuk dibandingkan.",
     compareQueryTabs: "Bandingkan tab kueri",
     compareQueryScope: "Bandingkan baris yang dimuat menurut kolom yang sama. Abaikan urutan dan filter lokal. Duplikat dihitung. Kueri tidak dijalankan.",
     compareQueryTarget: "Pilih tab kueri lain",

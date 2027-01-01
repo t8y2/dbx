@@ -3097,6 +3097,8 @@ export default withEnglishFallback({
     batchCopyUnsupportedResult: "{name}：无法确认安全的单表 INSERT 映射，或存在未加载的完整单元格值。本次未复制。",
     batchResultsChanged: "生成期间结果已变更，本次未复制，请重新选择结果集。",
     compareSelectedResults: "对比所选结果",
+    viewResultsSideBySide: "并排查看已加载结果",
+    compareOpenNeedsResults: "请先加载至少两个结果集再对比。",
     compareQueryTabs: "跨查询页对比",
     compareQueryScope: "按勾选的同名字段对比已加载原始行。忽略行序和本地筛选，重复行分别计数，不会重新查询。",
     compareQueryTarget: "选择另一查询页",

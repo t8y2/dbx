@@ -3104,6 +3104,8 @@ export default withEnglishFallback({
     recentTableClosed: "ปิดล่าสุด",
     recentTabsTitle: "แท็บล่าสุด",
     compareSelectedResults: "เปรียบเทียบผลลัพธ์ที่เลือก",
+    viewResultsSideBySide: "ดูผลลัพธ์ที่โหลดแล้วแบบเคียงข้างกัน",
+    compareOpenNeedsResults: "โหลดผลลัพธ์อย่างน้อยสองชุดเพื่อเปรียบเทียบ",
     compareQueryTabs: "เปรียบเทียบแท็บคิวรี",
     compareQueryScope: "เปรียบเทียบแถวที่โหลดตามคอลัมน์ชื่อเดียวกัน ไม่สนลำดับและตัวกรองภายใน นับแถวซ้ำและไม่เรียกคิวรีใหม่",
     compareQueryTarget: "เลือกแท็บอื่น",

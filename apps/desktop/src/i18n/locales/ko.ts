@@ -2865,6 +2865,8 @@ export default withEnglishFallback({
     recentTableClosed: "최근에 닫음",
     recentTabsTitle: "최근 탭",
     compareSelectedResults: "선택한 결과 비교",
+    viewResultsSideBySide: "불러온 결과 나란히 보기",
+    compareOpenNeedsResults: "비교할 결과 집합을 두 개 이상 불러오세요.",
     compareQueryTabs: "쿼리 탭 비교",
     compareQueryScope: "같은 이름의 열로 불러온 행을 비교합니다. 순서와 로컬 필터는 무시하고 중복은 셉니다. 다시 실행하지 않습니다.",
     compareQueryTarget: "다른 쿼리 탭 선택",

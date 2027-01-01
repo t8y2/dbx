@@ -2954,6 +2954,8 @@ export default withEnglishFallback({
     recentTableClosed: "Недавно закрытые",
     recentTabsTitle: "Недавние вкладки",
     compareSelectedResults: "Сравнить выбранные результаты",
+    viewResultsSideBySide: "Показать загруженные результаты рядом",
+    compareOpenNeedsResults: "Загрузите хотя бы два набора результатов для сравнения.",
     compareQueryTabs: "Сравнить вкладки запросов",
     compareQueryScope: "Загруженные строки сравниваются по общим столбцам без учёта порядка и локальных фильтров. Повторы учитываются. Запросы не запускаются.",
     compareQueryTarget: "Выберите другую вкладку",

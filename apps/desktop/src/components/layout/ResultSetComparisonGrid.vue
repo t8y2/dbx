@@ -13,10 +13,14 @@ const props = defineProps<{
   database?: string;
   schema?: string;
   databaseType?: DatabaseType;
+  loadedOnly?: boolean;
+  sql?: string;
+  cachedMetadata?: QueryMetadataPatch;
+  columnLayoutScopeKey?: string;
 }>();
 const queryStore = useQueryStore();
 const { t } = useI18n();
-const metadata = shallowRef<QueryMetadataPatch>();
+const metadata = shallowRef<QueryMetadataPatch | undefined>(props.cachedMetadata);
 const ready = ref(false);
 // The grid may materialize large-cell previews. Keep that bookkeeping local
 // to this read-only view instead of updating the underlying query result.
@@ -24,7 +28,7 @@ const result = { ...props.item.result };
 
 onMounted(async () => {
   try {
-    metadata.value = await queryStore.resolveResultMetadataForBatch(props.tabId, props.item.result, "display");
+    if (!props.loadedOnly) metadata.value = await queryStore.resolveResultMetadataForBatch(props.tabId, props.item.result, "display");
   } finally {
     ready.value = true;
   }
@@ -44,10 +48,15 @@ onMounted(async () => {
       class="min-h-0 flex-1"
       context="results"
       :result="result"
-      :connection-id="connectionId"
+      :connection-id="loadedOnly ? undefined : connectionId"
+      :column-layout-scope-key="columnLayoutScopeKey"
       :database-type="databaseType"
       :database="database"
       :schema="schema"
+      :sql="sql"
+      :table-meta="cachedMetadata?.tableMeta"
+      :source-columns="cachedMetadata?.querySourceColumns"
+      :database-actions-disabled="loadedOnly"
       :query-display-source-columns="metadata?.queryDisplaySourceColumns"
       :result-column-comments="metadata?.resultColumnComments"
       :result-column-type-labels="metadata?.resultColumnTypeLabels"

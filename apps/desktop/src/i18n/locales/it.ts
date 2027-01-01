@@ -2944,6 +2944,8 @@ export default withEnglishFallback({
     recentTableClosed: "Chiusa di recente",
     recentTabsTitle: "Schede recenti",
     compareSelectedResults: "Confronta risultati selezionati",
+    viewResultsSideBySide: "Visualizza i risultati caricati affiancati",
+    compareOpenNeedsResults: "Carica almeno due set di risultati da confrontare.",
     compareQueryTabs: "Confronta schede di query",
     compareQueryScope: "Confronta le righe caricate per colonne comuni. Ignora ordine e filtri locali, conta i duplicati. Nessuna nuova query.",
     compareQueryTarget: "Scegli un’altra scheda",

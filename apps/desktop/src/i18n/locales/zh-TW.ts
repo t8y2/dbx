@@ -2850,6 +2850,8 @@ export default withEnglishFallback({
     batchCopyUnsupportedResult: "{name}：無法確認安全的單表 INSERT 對應，或尚未載入完整的儲存格值。未複製任何內容。",
     batchResultsChanged: "產生期間結果已變更。未複製任何內容；請重新選取結果。",
     compareSelectedResults: "比較選取的結果",
+    viewResultsSideBySide: "並排檢視已載入的結果",
+    compareOpenNeedsResults: "請先載入至少兩個結果集再比較。",
     compareQueryTabs: "跨查詢頁比對",
     compareQueryScope: "依勾選的同名欄位比對已載入原始列。忽略列順序和本機篩選，重複列分別計數，不會重新查詢。",
     compareQueryTarget: "選擇另一查詢頁",

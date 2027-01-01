@@ -2286,6 +2286,8 @@ export default withEnglishFallback({
     compareSelectAtLeastTwo: "Karşılaştırmak için en az 2 karşılaştırılabilir sonuç kümesi seçin",
     recentTabsTitle: "Son Sekmeler",
     compareSelectedResults: "Seçili sonuçları karşılaştır",
+    viewResultsSideBySide: "Yüklenen sonuçları yan yana göster",
+    compareOpenNeedsResults: "Karşılaştırmak için en az iki sonuç kümesi yükleyin.",
     compareQueryTabs: "Sorgu sekmelerini karşılaştır",
     compareQueryScope: "Yüklenen satırları ortak sütunlarla karşılaştırır. Sıra ve yerel filtreler yok sayılır, tekrarlar sayılır. Sorgu çalıştırılmaz.",
     compareQueryTarget: "Başka sekme seçin",

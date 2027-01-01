@@ -2584,6 +2584,8 @@ export default withEnglishFallback({
     settingsSaveFailed: "Nie udało się zapisać ustawień kart: {message}",
     recentTabsTitle: "Ostatnie karty",
     compareSelectedResults: "Porównaj wybrane wyniki",
+    viewResultsSideBySide: "Pokaż wczytane wyniki obok siebie",
+    compareOpenNeedsResults: "Wczytaj co najmniej dwa zestawy wyników do porównania.",
     compareQueryTabs: "Porównaj karty zapytań",
     compareQueryScope: "Porównaj wczytane wiersze według wspólnych kolumn. Kolejność i filtry lokalne są pomijane. Duplikaty są liczone. Bez nowych zapytań.",
     compareQueryTarget: "Wybierz inną kartę",

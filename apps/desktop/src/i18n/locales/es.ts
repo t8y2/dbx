@@ -3044,6 +3044,8 @@ export default withEnglishFallback({
     recentTableClosed: "Cerrada recientemente",
     recentTabsTitle: "Pestañas recientes",
     compareSelectedResults: "Comparar resultados seleccionados",
+    viewResultsSideBySide: "Ver resultados cargados en paralelo",
+    compareOpenNeedsResults: "Cargue al menos dos conjuntos de resultados para compararlos.",
     compareQueryTabs: "Comparar pestañas de consulta",
     compareQueryScope: "Compara las filas cargadas por columnas comunes. Se ignoran el orden y los filtros locales. Se cuentan duplicados. No se ejecuta SQL.",
     compareQueryTarget: "Elige otra pestaña",

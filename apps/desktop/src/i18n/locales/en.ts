@@ -3172,6 +3172,8 @@ export default {
     batchCopyUnsupportedResult: "{name}: no safe single-table INSERT mapping, or full cell values are unavailable. Nothing was copied.",
     batchResultsChanged: "Results changed during generation. Nothing was copied; select the results again.",
     compareSelectedResults: "Compare selected results",
+    viewResultsSideBySide: "View loaded results side by side",
+    compareOpenNeedsResults: "Load at least two result sets to compare them.",
     compareQueryTabs: "Compare query tabs",
     compareQueryScope: "Compare loaded rows by selected matching column names. Order and local filters are ignored. Duplicates count. No queries are run.",
     compareQueryTarget: "Choose another query tab",

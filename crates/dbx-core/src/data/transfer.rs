@@ -11949,6 +11949,14 @@ async fn execute_on_pool_once(
             )
             .await
         }
+        PoolKind::Turso(client) => {
+            wait_for_query_opt(
+                None,
+                query_timeout,
+                db::turso_driver::execute_query_with_max_rows(client, sql, max_rows),
+            )
+            .await
+        }
         PoolKind::ClickHouse(client) => {
             let client = client.clone();
             let database = database_from_pool_key(pool_key).unwrap_or("default").to_string();
@@ -12230,6 +12238,7 @@ pub async fn get_columns_for_transfer(
             let p = p.clone();
             db::sqlite::get_columns(&p, &schema, &table).await
         }
+        PoolKind::Turso(client) => db::turso_driver::get_columns(client, &schema, &table).await,
         _ => Err("Unsupported database type".to_string()),
     }
 }

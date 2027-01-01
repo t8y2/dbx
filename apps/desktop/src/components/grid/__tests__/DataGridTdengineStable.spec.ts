@@ -12,7 +12,7 @@ import DataGrid from "../DataGrid.vue";
 
 let gridNumber = 0;
 
-async function mountGrid(tableType = "STABLE", where = "", timestamp = "TIMESTAMP") {
+async function mountGrid(tableType = "STABLE", where = "", timestamp = "TIMESTAMP", primary = true) {
   vi.spyOn(api, "listIndexes").mockResolvedValue([]);
   vi.spyOn(api, "listForeignKeys").mockResolvedValue([]);
   vi.spyOn(api, "listPlugins").mockResolvedValue([]);
@@ -39,7 +39,7 @@ async function mountGrid(tableType = "STABLE", where = "", timestamp = "TIMESTAM
         initialWhereInput: where,
         onExecuteSql: execute,
         editable: false,
-        tableMeta: { database: "metrics", tableName: "meters", tableType, primaryKeys: ["tbname", time], columns: [{ name: time, data_type: timestamp, is_nullable: false, is_primary_key: true, column_default: null, extra: null }] },
+        tableMeta: { database: "metrics", tableName: "meters", tableType, primaryKeys: primary ? ["tbname", time] : [], columns: [{ name: time, data_type: timestamp, is_nullable: false, is_primary_key: primary, column_default: null, extra: null }] },
       }),
     ),
   );
@@ -51,7 +51,7 @@ async function mountGrid(tableType = "STABLE", where = "", timestamp = "TIMESTAM
   });
   await nextTick();
   const state = (grid.value!.$ as unknown as { setupState: { displayedWhereInput: string; applyTypedWhereFilter: () => Promise<void>; updateTypedWhereInput: (value: string) => void } }).setupState;
-  return { state, host, build, execute, button: () => host.querySelector<HTMLButtonElement>("[data-tdengine-time-filter]") };
+  return { state, build, execute, button: () => host.querySelector<HTMLButtonElement>("[data-tdengine-time-filter]") };
 }
 
 it("stages a bounded time filter for an empty TDengine stable and only executes on apply", async () => {
@@ -67,4 +67,40 @@ it("stages a bounded time filter for an empty TDengine stable and only executes 
   await state.applyTypedWhereFilter();
   expect(build).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "tdengine", tableType: "STABLE", tableName: "meters", whereInput: where, guardUnboundedScan: true }));
   expect(execute).toHaveBeenCalledWith("filtered");
+});
+
+it.each([
+  ["TABLE", "", "TIMESTAMP"],
+  ["STABLE", "site = 'north'", "TIMESTAMP"],
+  ["STABLE", "", "VARCHAR"],
+])("does not insert a draft for %s with applied condition %s and type %s", async (tableType, where, type) => {
+  const { state, button, execute, build } = await mountGrid(tableType, where, type);
+  expect(button()).toBeNull();
+  expect(state.displayedWhereInput).toBe(where);
+  expect(build).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("does not assume an unmarked timestamp is the primary time column", async () => {
+  const { button, build } = await mountGrid("STABLE", "", "TIMESTAMP", false);
+  expect(button()).toBeNull();
+  expect(build).not.toHaveBeenCalled();
+});
+
+it("does not replace a typed TAG draft and keeps the scan guard after clearing it", async () => {
+  const { state, button, execute, build } = await mountGrid("SUPER TABLE");
+  const stale = button()!;
+  state.updateTypedWhereInput("site = 'south'");
+  stale.click();
+  await nextTick();
+  expect(state.displayedWhereInput).toBe("site = 'south'");
+  expect(button()).toBeNull();
+  expect(execute).not.toHaveBeenCalled();
+  await state.applyTypedWhereFilter();
+  expect(build).toHaveBeenLastCalledWith(expect.objectContaining({ whereInput: "site = 'south'", guardUnboundedScan: true }));
+  state.updateTypedWhereInput("");
+  await state.applyTypedWhereFilter();
+  expect(build).toHaveBeenLastCalledWith(expect.objectContaining({ whereInput: undefined, guardUnboundedScan: true }));
+  expect(execute).toHaveBeenCalledTimes(2);
+  expect(button()).not.toBeNull();
 });

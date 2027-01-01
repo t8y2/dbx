@@ -7695,10 +7695,10 @@ const tdengineStableAwaitsCondition = computed(() => props.context === "table-da
 const emptyTitle = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRows") : tdengineStableAwaitsCondition.value ? t("grid.tdengineStablePreview") : t("grid.noRows")));
 const emptyDescription = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRowsDescription") : tdengineStableAwaitsCondition.value ? t("grid.tdengineStableNeedsCondition") : t("grid.noRowsDescription")));
 const tdengineTimeFilter = computed(() => {
-  if (!tdengineStableAwaitsCondition.value || !canUseWhereSearch.value || hasActiveFilter.value || hasFilterConditions.value || props.loading || isApplyingWhere.value) return;
+  if (!tdengineStableAwaitsCondition.value || !canUseWhereSearch.value || hasActiveFilter.value || hasFilterConditions.value || props.loading || isApplyingWhere.value) return undefined;
   // 只使用驱动明确标识的首列主时间戳，不能把 TAG 或普通时间列当作时间主键。
   const column = props.tableMeta?.columns[0];
-  if (!column?.is_primary_key || column.data_type.trim().toUpperCase() !== "TIMESTAMP" || !column.name) return;
+  if (!column?.is_primary_key || column.data_type.trim().toUpperCase() !== "TIMESTAMP" || !column.name) return undefined;
   const name = quoteTableDataIdentifier("tdengine", column.name);
   return `${name} >= NOW - 1h AND ${name} <= NOW`;
 });

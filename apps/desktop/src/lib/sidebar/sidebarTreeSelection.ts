@@ -40,7 +40,7 @@ export function selectedSidebarBatchTargets(activeNode: TreeNode, selectedNodes:
   if (selectedNodes.length <= 1 || !selectedNodes.some((node) => node.id === activeNode.id)) return [];
   const first = selectedNodes[0];
   if (!first?.connectionId || !first.database || !selectedNodes.every((node) => node.type === first.type)) return [];
-  if (!selectedNodes.every((node) => node.connectionId === first.connectionId && node.database === first.database && canUseTarget(node))) return [];
+  if (!selectedNodes.every((node) => node.connectionId === first.connectionId && node.database === first.database && node.catalog === first.catalog && canUseTarget(node))) return [];
   return [...selectedNodes];
 }
 

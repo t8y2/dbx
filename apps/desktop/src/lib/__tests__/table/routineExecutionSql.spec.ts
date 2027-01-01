@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildProcedureExecutionSqlFromValues } from "@/lib/table/routineExecutionSql";
+import { buildProcedureExecutionSqlFromValues, selectedSqlServerProcedureCall } from "@/lib/table/routineExecutionSql";
 import { routineParametersFromResult, routineParametersQuery, supportsRoutineParameterMetadata, xuguRoutineMetadataFromDefinition } from "@/lib/table/routineParameters";
 import type { QueryResult } from "@/types/database";
 
@@ -420,5 +420,45 @@ describe("XuguDB procedure execution SQL", () => {
     });
 
     expect(sql).toBe("CALL \"AppSchema\".\"save_label\"('O''Reilly');");
+  });
+});
+
+describe("SQL Server procedure name selections", () => {
+  const source = { objectType: "PROCEDURE", name: "orders", schema: "reports" } as const;
+  function snapshot(sql: string, selectedSql: string) {
+    const selectionFrom = sql.lastIndexOf(selectedSql);
+    return { fullSql: sql, selectedSql, selectionFrom, selectionTo: selectionFrom + selectedSql.length, cursorPos: selectionFrom, manualSelection: true as const };
+  }
+
+  it("quotes escaped names from trusted source metadata", () => {
+    const sql = "ALTER PROC [A]]B].[order]]log] AS SELECT 1";
+    const objectSource = { ...source, schema: "A]B", name: "order]log" };
+    expect(selectedSqlServerProcedureCall({ sql, objectSource }, snapshot(sql, "[order]]log]"))).toBe("EXEC [A]]B].[order]]log];");
+  });
+
+  it.each([
+    ["CREATE PROC dbo.orders AS SELECT 1", "orders"],
+    ["CREATE PROC reports.Orders AS SELECT 1", "Orders"],
+    ["CREATE PROC reports.orders AS SELECT 'orders'", "orders"],
+    ["-- orders\nALTER PROC reports.run AS SELECT 1", "orders"],
+    ["CREATE PROC reports.preorders AS SELECT 1", "orders"],
+    ["CREATE PROC reports.orders;2 AS SELECT 1", "orders"],
+    ["CREATE PROC reports.orders.other AS SELECT 1", "orders"],
+    ["CREATE PROC reports.orders AS SELECT 1", "orders AS"],
+  ])("does not redirect %s / %s", (sql, selection) => {
+    expect(selectedSqlServerProcedureCall({ sql, objectSource: source }, snapshot(sql, selection))).toBeUndefined();
+  });
+
+  it("does not reinterpret drafts, functions, ordinary queries, stale snapshots or disjoint selections", () => {
+    const sql = "ALTER PROC reports.orders AS SELECT 1";
+    const tab = { sql, objectSource: source };
+    const selected = snapshot(sql, "orders");
+    expect(selectedSqlServerProcedureCall({ sql, objectSource: { ...source, draft: true } }, selected)).toBeUndefined();
+    expect(selectedSqlServerProcedureCall({ sql, objectSource: { ...source, objectType: "FUNCTION" } }, selected)).toBeUndefined();
+    expect(selectedSqlServerProcedureCall({ sql }, selected)).toBeUndefined();
+    expect(selectedSqlServerProcedureCall({ ...tab, sql: sql + " " }, selected)).toBeUndefined();
+    expect(selectedSqlServerProcedureCall({ ...tab, schema: "other" }, selected)).toBeUndefined();
+    expect(selectedSqlServerProcedureCall(tab, { ...selected, manualSelection: undefined })).toBeUndefined();
+    expect(selectedSqlServerProcedureCall(tab, { ...selected, disjointSelection: true })).toBeUndefined();
   });
 });

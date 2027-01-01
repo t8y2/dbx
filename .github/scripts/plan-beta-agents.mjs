@@ -1,33 +1,45 @@
-// Run in a full checkout of the daily beta tag. The agents-v* workflow reads
-// the same files at the same commit and owns version bumps and asset reuse.
+// Run in a full checkout of the daily beta tag.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { evaluateAgentVersionBump, parseLegacyStandaloneProjects, resolveAgentReleaseBaseline, shouldBuildAgentJre } from "./bump-agent-versions.mjs";
-import { agentReleaseTags } from "./agent-release-tags.mjs";
+import { agentReleaseSha, agentReleaseTags, git, isAncestor, matchingAgentRun, promotedAgentTag } from "./agent-release-tags.mjs";
 
-function git(...args) {
-  return execFileSync("git", args, { encoding: "utf8" }).trim();
+function nextTag(tag, sha) {
+  return { tag: tag.replace(/\d+$/, (patch) => String(Number(patch) + 1)), sha, create: true };
 }
 
 function plan() {
-  const { GITHUB_SHA: sha, GITHUB_REF_NAME: beta } = process.env;
-  if (!/^v\d+\.\d+\.\d+-beta\.\d{8}\.\d+$/.test(beta) || git("rev-parse", "HEAD") !== sha || git("merge-base", "origin/main", "HEAD") !== sha) {
+  const { GITHUB_SHA: sha, GITHUB_REF_NAME: beta, GITHUB_REPOSITORY: repo } = process.env;
+  if (!/^v\d+\.\d+\.\d+-beta\.\d{8}\.\d+$/.test(beta) || git("rev-parse", "HEAD") !== sha || !isAncestor(sha, "origin/main")) {
     throw new Error("Only a beta tag built from main can publish shared agents.");
   }
 
-  const [previous] = agentReleaseTags();
+  const tags = agentReleaseTags();
+  const [previous] = tags;
   if (!previous) throw new Error("Cannot determine the previous agents release.");
-  const previousSha = git("rev-parse", previous + "^{commit}");
-  // Reruns must wait for the original build, even if it failed after tagging.
+  const previousSha = agentReleaseSha(previous);
   if (previousSha === sha) return { tag: previous, sha, create: false };
-  if (git("merge-base", previous, "HEAD") !== previousSha) {
-    throw new Error(`Refusing to publish an older or divergent beta over ${previous}.`);
-  }
-  if (git("rev-parse", "refs/tags/agents-latest^{commit}") !== previousSha) {
-    throw new Error(`${previous} has not reached agents-latest. Finish or recover that release before publishing another beta.`);
+  if (!isAncestor(previousSha, sha)) {
+    throw new Error("Refusing to publish an older or divergent beta over " + previous + ".");
   }
 
-  const baseline = resolveAgentReleaseBaseline({ prevTag: previous });
+  const published = promotedAgentTag(tags);
+  if (!published || !isAncestor(agentReleaseSha(published), previousSha)) {
+    throw new Error("Cannot identify a promoted Agents Release in this history.");
+  }
+  if (published !== previous) {
+    if (!repo) throw new Error("Missing repository for Agents Release status lookup.");
+    const endpoint = "repos/" + repo + "/actions/workflows/agents-release.yml/runs?head_sha=" + previousSha;
+    const { workflow_runs: runs } = JSON.parse(execFileSync("gh", ["api", endpoint], { encoding: "utf8" }));
+    const run = matchingAgentRun(runs, previous, previousSha);
+    if (run?.status !== "completed" || !["failure", "cancelled", "timed_out", "startup_failure"].includes(run.conclusion)) {
+      throw new Error("Waiting for " + previous + " to finish or reach agents-latest." + (run?.html_url ? " " + run.html_url : ""));
+    }
+    console.log("Superseding failed " + previous + " from the published baseline " + published + ".");
+    return nextTag(previous, sha);
+  }
+
+  const baseline = resolveAgentReleaseBaseline({ prevTag: published });
   const { changedModules } = evaluateAgentVersionBump({
     versions: JSON.parse(readFileSync("agents/versions.json", "utf8")),
     prevVersions: baseline.versions,
@@ -36,16 +48,14 @@ function plan() {
   });
   const buildJre = shouldBuildAgentJre(baseline.changedFiles);
   if (!changedModules.length && !buildJre) {
-    // agents-latest moves before the registry upload. Even a client-only beta
-    // must wait for the publication at the previous tag's commit to succeed.
-    console.log(`No driver or JRE changes since ${previous}. Verify its publication before releasing the beta.`);
-    return { tag: previous, sha: previousSha, create: false };
+    console.log("No driver or JRE changes since " + published + ". Verify its publication before releasing the beta.");
+    return { tag: published, sha: previousSha, create: false };
   }
-  console.log(`Changed agents since ${previous}: ${changedModules.join(", ") || "none"}. Rebuild JRE: ${buildJre}`);
-  const tag = previous.replace(/\d+$/, (patch) => String(Number(patch) + 1));
-  return { tag, sha, create: true };
+
+  console.log("Changed agents since " + published + ": " + (changedModules.join(", ") || "none") + ". Rebuild JRE: " + buildJre);
+  return nextTag(previous, sha);
 }
 
 const { tag, sha, create } = plan();
-console.log(`${create ? "Create" : "Reuse"} ${tag} at ${sha}`);
-appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nsha=${sha}\ncreate=${create}\n`);
+console.log((create ? "Create " : "Reuse ") + tag + " at " + sha);
+appendFileSync(process.env.GITHUB_OUTPUT, "tag=" + tag + "\nsha=" + sha + "\ncreate=" + create + "\n");

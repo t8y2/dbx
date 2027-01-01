@@ -70,10 +70,12 @@ export function filterDataGridLocalFilterOptions(options: readonly DataGridLocal
   });
 }
 
+const localFilterCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 function compareLocalFilterValues(a: DataGridLocalFilterOption, b: DataGridLocalFilterOption): number {
   if (a.value === null && b.value !== null) return -1;
   if (a.value !== null && b.value === null) return 1;
-  return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" });
+  return localFilterCollator.compare(a.label, b.label);
 }
 
 export function sortDataGridLocalFilterOptions(options: readonly DataGridLocalFilterOption[], sort: DataGridLocalFilterSort): DataGridLocalFilterOption[] {

@@ -1957,7 +1957,10 @@ mod tests {
                 .await
                 .unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(detailed.0.message, "Connection successful");
-        assert_eq!(detailed.0.database_info, None);
+        let info = detailed.0.database_info.unwrap();
+        assert_eq!(info.product_name.as_deref(), Some("SQLite"));
+        // An empty file has no encoding yet.
+        assert_eq!(info.server_charset, None);
         assert!(state.app.configs.read().await.keys().all(|key| !key.starts_with("__test_")));
         assert!(state.app.with_connection_pools(|pools| pools.keys().all(|key| !key.starts_with("__test_"))).await);
 

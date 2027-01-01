@@ -43,10 +43,36 @@ export function rustCommand(action, group, mode) {
   return [...command, ...packages, "--locked", ...(["test", "clippy"].includes(action) ? ["--timings"] : []), ...(action === "clippy" ? ["--all-targets"] : []), "--no-default-features", "--features", features.join(","), ...(action === "clippy" ? ["--", "-D", "warnings"] : [])];
 }
 
+export function rustInvocations(action, group, mode) {
+  const args = rustCommand(action, group, mode);
+  if (action !== "test" || (group !== "application" && group !== "workspace")) return [args];
+
+  // Both the desktop and CLI publish a binary named dbx. Cargo points
+  // integration tests at the same output path when it builds both packages.
+  const command = args.slice(0, 3);
+  const flags = args.slice(args.indexOf("--locked"), -2);
+  const features = args.at(-1).split(",");
+  const appPackages =
+    group === "workspace"
+      ? ["--workspace", "--exclude", "dbx-cli"]
+      : rustGroups[group].filter((name) => name !== "dbx-cli").flatMap((name) => ["--package", name]);
+  // The CLI dependency normally enables the MCP defaults in the combined build.
+  const appFeatures = [...features, "dbx-mcp/default"].join(",");
+  const cliFeatures = features.filter((feature) => feature.startsWith("dbx-core/")).join(",");
+  return [
+    [...command, ...appPackages, ...flags, "--features", appFeatures],
+    [...command, "--package", "dbx-cli", ...flags, "--features", cliFeatures],
+  ];
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const args = rustCommand(...process.argv.slice(2, 5));
-  console.log(`cargo ${args.join(" ")}`);
-  const result = spawnSync("cargo", args, { stdio: "inherit" });
-  if (result.error) throw result.error;
-  process.exit(result.status ?? 1);
+  let exitCode = 0;
+  for (const args of rustInvocations(...process.argv.slice(2, 5))) {
+    console.log(`cargo ${args.join(" ")}`);
+    const result = spawnSync("cargo", args, { stdio: "inherit" });
+    if (result.error) throw result.error;
+    exitCode ||= result.status ?? 1;
+    if (result.signal) break;
+  }
+  process.exit(exitCode);
 }

@@ -635,7 +635,7 @@ const dangerSql = computed(() => {
             host: config.host,
             port: config.port,
             username: config.username,
-            password: config.password,
+            hasPassword: !!config.password,
             tls: config.ssl,
           }
         : undefined,
@@ -4328,7 +4328,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
 
 <template>
   <div ref="rootRef" class="h-full" :style="editorFontFamilyStyle">
-    <RedisKeyGridDialog v-if="keyGridOpen" :connection-id="connectionId" :db="db" :keys="filteredFlatKeys" @close="keyGridOpen = false" />
+    <RedisKeyGridDialog v-if="keyGridOpen" :connection-id="connectionId" :db="db" :keys="filteredFlatKeys" :cluster="isClusterMode" :read-only="isReadOnlyConnection" @close="keyGridOpen = false" />
     <RedisKeyGroupingDialog v-model:open="groupingDialogOpen" :config="customGrouping" :saving="groupingSaving" :error="groupingError" @save="saveGrouping" />
     <Splitpanes class="redis-workspace-splitpanes h-full">
       <!-- Key tree (left) -->

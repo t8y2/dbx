@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ConnectionWatermarkSettings from "./ConnectionWatermarkSettings.vue";
+import JdbcUrlBuilder from "./JdbcUrlBuilder.vue";
 import type { ObjectDirective } from "vue";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
@@ -13,7 +14,7 @@ import PasswordInput from "@/components/ui/PasswordInput.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
 import ConnectionParametersDialog from "@/components/connection/ConnectionParametersDialog.vue";
 import { parseConnectionParameters, patchConnectionParameter } from "@/lib/connection/connectionParameterDocument";
-import { connectionParameterSyntax, hasHiveJdbcParameterSemicolon, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
+import { connectionParameterSyntax, hasHiveJdbcParameterSemicolon, SQLITE_ENCODINGS, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
 import { Label } from "@/components/ui/label";
 import { sidebarProductionBadgeScope } from "@/lib/sidebar/sidebarProductionBadge";
 import type { ProductionBadgeScope } from "@/types/database";
@@ -137,6 +138,7 @@ import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUser
 import { nativeJobAdminSupported } from "@/lib/database/nativeJobAdmin";
 import { applyDamengSslUrlParams, damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { DAMENG_BUILTIN_DRIVER_PROFILE, DAMENG_CUSTOM_DRIVER_PROFILE, DAMENG_DEFAULT_JDBC_DRIVER_CLASS, damengCustomJdbcUrl, damengDriverModeForConfig, defaultDamengJdbcUrl, type DamengDriverMode } from "@/lib/database/damengDriverOptions";
+import { GOLDENDB_BUILTIN_DRIVER_PROFILE, GOLDENDB_CUSTOM_DRIVER_PROFILE, GOLDENDB_DEFAULT_JDBC_DRIVER_CLASS, defaultGoldendbJdbcUrl, goldendbDriverModeForConfig, type GoldendbDriverMode } from "@/lib/database/goldendbDriverOptions";
 import { doltSystemTablesVisible, isDoltDriverProfile, setDoltSystemTablesVisible } from "@/lib/database/doltProfile";
 import { SUNDB_DEFAULT_JDBC_DRIVER_CLASS, sundbJdbcDriverClass } from "@/lib/database/sundbDriverOptions";
 import { DamengJvmSystemPropertyError, damengJvmSystemPropertiesText, parseDamengJvmSystemProperties } from "@/lib/database/damengJvmOptions";
@@ -144,7 +146,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { buildConnectionUrlCopy, connectionUrlCopyFormats } from "@/lib/connection/connectionUrlBuilder";
 import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import { configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
+import { configuredCurrentDatabase, configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, parseSapHanaUrlParameters, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
 import { agentDriverInstallKey, appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, showAgentDriverInstallHint, type AgentDriverInstallState, type DriverStoreFocus } from "@/lib/connection/agentDriverInstallHint";
 import { prestoSqlBuiltinDriverPaths } from "@/lib/database/prestoSqlBuiltinDriver";
 import { JDBCX_DEFAULT_URL, JDBCX_DRIVER_PROFILE, JDBCX_JDBC_DRIVER_CLASS, ensureJdbcxRuntimeDrivers, isJdbcxRuntimeBundle, isJdbcxRuntimePath, jdbcxHighPrivilegeExtensionsEnabled, setJdbcxHighPrivilegeExtensionsEnabled } from "@/lib/database/jdbcxBuiltinDriver";
@@ -165,6 +167,7 @@ import { assertCompleteDatabaseCategories, databaseSelectionForCategory } from "
 import { loadConnectionPickerView, saveConnectionPickerView, type DbPickerView } from "@/lib/connection/connectionPickerViewPreference";
 import { loadConnectionPickerFavorites, saveConnectionPickerFavorites, toggleConnectionPickerFavorite } from "@/lib/connection/connectionPickerFavorites";
 import { buildRocketMqConfig, hydrateRocketMqConfig, isRocketMqConfigValid, rocketMqConnectionTarget } from "@/lib/connection/rocketmqConfig";
+import { inspectRocketmqNamesrvAddr } from "@/lib/connection/rocketmqNamesrv";
 import { normalizeRabbitmqAddresses, parseRabbitmqAddress } from "@/lib/connection/rabbitmqAddresses";
 import { pluginFieldHasValue as pluginFieldHasValueOf, pluginFieldIsRequired, pluginFieldIsVisible } from "@/lib/plugins/pluginFieldConditions";
 import { buildRabbitMqManagementAuth, detectMqUiAuthKind, isMqAuthKindAllowedForSystem, rabbitMqTestResults, type MqUiAuthKind } from "@/lib/connection/mqAuth";
@@ -241,7 +244,7 @@ import CloudflareD1ConnectionFields from "@/components/connection/CloudflareD1Co
 import SpannerConnectionFields from "@/components/connection/SpannerConnectionFields.vue";
 import { oceanbaseModeConnectionPatch, oceanbaseSubModeFromConfig } from "@/lib/database/oceanbaseConnectionMode";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { applyHiveKerberosSubmitConfig, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue, usesHiveKerberosParams, type HiveKerberosAuthMode } from "@/lib/database/hiveKerberosOptions";
+import { applyHiveKerberosSubmitConfig, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue, impalaSessionAuth, setImpalaLdap, usesHiveKerberosParams, type HiveKerberosAuthMode } from "@/lib/database/hiveKerberosOptions";
 import { hasCloudflareD1Credentials, isCloudflareD1Connection, normalizeCloudflareD1Connection } from "@/lib/connection/cloudflareD1";
 import { hasSpannerResourcePath, isSpannerConnection, normalizeSpannerConnection } from "@/lib/connection/spannerResourcePath";
 import {
@@ -834,7 +837,7 @@ const gaussdbCountQueryDopComputed = computed<GaussdbCountQueryDop>({
   },
 });
 
-const showMultiHostList = computed(() => form.value.db_type === "gaussdb" || form.value.db_type === "opengauss");
+const showMultiHostList = computed(() => form.value.db_type === "gaussdb" || form.value.db_type === "opengauss" || form.value.db_type === "goldendb");
 const multiHostEntries = ref<GaussdbHostEntry[]>(parseGaussdbHosts(form.value.host, form.value.port));
 const formWithCurrentEndpoints = computed(() => (showMultiHostList.value ? { ...form.value, ...serializeGaussdbHosts(multiHostEntries.value) } : form.value));
 
@@ -851,7 +854,8 @@ watch(
 
 function addMultiHostEntry() {
   const entries = multiHostEntries.value;
-  const lastPort = entries[entries.length - 1]?.port ?? 5432;
+  const fallbackPort = form.value.db_type === "goldendb" ? 3306 : 5432;
+  const lastPort = entries[entries.length - 1]?.port ?? fallbackPort;
   entries.push({ host: "", port: lastPort });
   resetTestState();
 }
@@ -1027,6 +1031,14 @@ const activeJdbcProductMode = computed(() => {
   return profile ? jdbcProductMode(profile, jdbcProductConnectionMode.value) : undefined;
 });
 const hiveAuthMode = ref<HiveKerberosAuthMode>("none");
+const impalaAuth = computed(() => (form.value.db_type === "impala" ? impalaSessionAuth(form.value.url_params) : undefined));
+const impalaLdapSelected = computed(() => hiveAuthMode.value === "none" && !!impalaAuth.value?.ldap);
+function selectHivePasswordMode(ldap: boolean) {
+  if (impalaAuth.value && (ldap || impalaAuth.value.ldap || hiveAuthMode.value === "kerberos")) {
+    applyConnectionParameters(setImpalaLdap(form.value.url_params, ldap));
+  }
+  hiveAuthMode.value = "none";
+}
 const hivePrincipal = ref("");
 const hiveKrb5ConfPath = ref("");
 const hiveJaasConfigPath = ref("");
@@ -1121,6 +1133,12 @@ const mqRocketmqConnectionMode = ref<"remoting" | "proxy">("remoting");
 const mqRocketmqProxyEndpoint = ref("");
 const mqRocketmqProxyTls = ref(true);
 const mqRocketmqManagementEnabled = ref(false);
+const mqRocketmqNamesrvError = computed(() => {
+  if (form.value.db_type !== "mq" || mqSystemKind.value !== "rocketmq" || (mqRocketmqConnectionMode.value === "proxy" && !mqRocketmqManagementEnabled.value)) return "";
+  const { servers, invalidIndex } = inspectRocketmqNamesrvAddr(mqRocketmqNamesrvAddr.value);
+  if (!servers.length) return t("connection.rocketmqNamesrvAddrRequired");
+  return invalidIndex < 0 ? "" : t("connection.rocketmqNamesrvInvalidEntry", { position: invalidIndex + 1 });
+});
 const rocketMqFormFields = () => ({
   connectionMode: mqRocketmqConnectionMode.value,
   proxyEndpoint: mqRocketmqProxyEndpoint.value,
@@ -3122,7 +3140,7 @@ function applyProfile(val: string, preserveConnectionFields = false) {
       form.value.port = 0;
       form.value.connection_string = undefined;
     }
-    if (profile.type === "dameng") {
+    if (profile.type === "dameng" || profile.type === "goldendb") {
       form.value.connection_string = undefined;
       form.value.jdbc_driver_class = undefined;
       form.value.jdbc_driver_paths = [];
@@ -3682,7 +3700,9 @@ watch(
   { immediate: true },
 );
 
+const hanaTenantFromParams = computed(() => form.value.db_type === "saphana" && parseSapHanaUrlParameters(form.value.url_params).hasDatabaseName);
 const databaseLabel = computed(() => {
+  if (form.value.db_type === "saphana") return t("connection.sapHanaTenant");
   if (form.value.db_type === "oracle" && form.value.oracle_connection_type === "tns") return t("connection.oracleTnsAlias");
   if (form.value.db_type === "oracle") return t("connection.serviceName");
   if (form.value.db_type === "influxdb" && influxDbVersion.value === "2") return "Bucket";
@@ -4042,6 +4062,28 @@ function setDamengDriverMode(mode: DamengDriverMode) {
   resetTestState();
 }
 
+const goldendbDriverMode = computed(() => goldendbDriverModeForConfig(form.value));
+const isGoldendbCustomDriver = computed(() => form.value.db_type === "goldendb" && goldendbDriverMode.value === "custom");
+
+function setGoldendbDriverMode(mode: GoldendbDriverMode) {
+  if (mode === "builtin") {
+    form.value.driver_profile = GOLDENDB_BUILTIN_DRIVER_PROFILE;
+    form.value.connection_string = undefined;
+    form.value.jdbc_driver_class = undefined;
+    form.value.jdbc_driver_paths = [];
+    jdbcDriverPathsInput.value = "";
+    selectedJdbcDriverPath.value = "";
+    jdbcManualClasspathOpen.value = false;
+  } else {
+    form.value.driver_profile = GOLDENDB_CUSTOM_DRIVER_PROFILE;
+    // Do not materialize connection_string here so edits to host/port/database
+    // or a pasted cluster JDBC URL stay in sync until submit.
+    form.value.jdbc_driver_class = form.value.jdbc_driver_class?.trim() || GOLDENDB_DEFAULT_JDBC_DRIVER_CLASS;
+    jdbcManualClasspathOpen.value = true;
+  }
+  resetTestState();
+}
+
 function isH2FileJdbcUrlLikePath(value: string): boolean {
   return /\.(mv|h2)\.db$/i.test(value.trim()) || value.includes("/") || value.includes("\\");
 }
@@ -4234,7 +4276,7 @@ function dbCategoryForOption(value: string): DbCategoryKey | undefined {
 
 const selectedDbIcon = computed(() => (isPluginConnection.value ? "plugin" : iconTypeMap[selectedType.value] || selectedProfile().icon || selectedType.value));
 function supportsNativeAgentJdbcDriverConfigType(dbType: DatabaseType): boolean {
-  return dbType === "prestosql" || dbType === "bigquery" || dbType === "dameng" || dbType === "sundb" || dbType === "gbase8c";
+  return dbType === "prestosql" || dbType === "bigquery" || dbType === "dameng" || dbType === "goldendb" || dbType === "sundb" || dbType === "gbase8c";
 }
 
 const jdbcBackedDatabaseTypes = new Set<DatabaseType>(["jdbc", "prestosql", "bigquery"]);
@@ -4249,9 +4291,10 @@ const jdbcxHighPrivilegeExtensionsAllowed = computed({
     resetTestState();
   },
 });
-const supportsNativeAgentJdbcDriverConfig = computed(() => supportsNativeAgentJdbcDriverConfigType(form.value.db_type) && (form.value.db_type !== "dameng" || isDamengCustomDriver.value));
+const supportsNativeAgentJdbcDriverConfig = computed(() => supportsNativeAgentJdbcDriverConfigType(form.value.db_type) && (form.value.db_type !== "dameng" || isDamengCustomDriver.value) && (form.value.db_type !== "goldendb" || isGoldendbCustomDriver.value));
 const nativeAgentJdbcDriverHint = computed(() => {
   if (form.value.db_type === "dameng") return t("connection.damengCustomDriverHint");
+  if (form.value.db_type === "goldendb") return t("connection.goldendbCustomDriverHint");
   if (form.value.db_type === "sundb") return t("connection.sundbCustomDriverHint");
   if (form.value.db_type === "gbase8c") return t("connection.gbase8cCustomDriverHint");
   return t("connection.jdbcPluginHint");
@@ -4276,6 +4319,12 @@ const filePathPlaceholder = computed(() => {
 const supportsMemoryDatabasePath = computed(() => form.value.db_type === "sqlite" || form.value.db_type === "duckdb");
 const defaultDuckdbEngineVersion = "1.5.6";
 const duckdbUsesPreviewEngine = computed(() => form.value.db_type === "duckdb" && form.value.driver_profile === "duckdb-2");
+const sqliteEncoding = computed({
+  get: () => getUrlParam(form.value.url_params, "dbx_sqlite_encoding").trim().toUpperCase() || "default",
+  set: (value: string) => {
+    form.value.url_params = setUrlParam(form.value.url_params, "dbx_sqlite_encoding", value === "default" ? "" : value);
+  },
+});
 const sqliteExtensionPaths = computed({
   get: () => sqliteExtensionPathsFromParams(form.value.url_params),
   set: (value: string) => {
@@ -4726,7 +4775,7 @@ const configuredDatabaseInfo = computed<DatabaseConnectionInfo | null>(() => {
     db_type: form.value.db_type,
     driver_label: form.value.driver_label,
   });
-  return normalizeDatabaseConnectionInfo(undefined, productName, form.value.database) ?? null;
+  return normalizeDatabaseConnectionInfo(undefined, productName, configuredCurrentDatabase(form.value)) ?? null;
 });
 const visibleDatabaseInfo = computed<DatabaseConnectionInfo | null>(() => visibleTestDatabaseInfo.value ?? visibleSavedDatabaseInfo.value ?? configuredDatabaseInfo.value);
 const databaseInfoVerified = computed(() => !!visibleTestDatabaseInfo.value || !!visibleSavedDatabaseInfo.value);
@@ -4927,7 +4976,7 @@ const hasRequiredConnectionTarget = computed(() => {
   // Cloud Spanner has no host to fall back on: the resource path is the target.
   if (isSpannerConnection(form.value)) return hasSpannerResourcePath(form.value);
   if (isH2FileMode.value) return !!(form.value.host.trim() || h2FilePathFromJdbcUrl(form.value.connection_string));
-  return !!(formWithCurrentEndpoints.value.host || (mongoUseUrl.value && form.value.connection_string) || (form.value.db_type === "jdbc" && form.value.connection_string) || connectionUrlInput.value.trim());
+  return !!(formWithCurrentEndpoints.value.host || (mongoUseUrl.value && form.value.connection_string) || (form.value.db_type === "jdbc" && form.value.connection_string) || (isGoldendbCustomDriver.value && form.value.connection_string) || connectionUrlInput.value.trim());
 });
 const mongoAuthDatabase = computed({
   get: () => mongoUrlParam(form.value.url_params, "authSource"),
@@ -5968,6 +6017,24 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
       }
     } else {
       config.driver_profile = DAMENG_BUILTIN_DRIVER_PROFILE;
+      config.connection_string = undefined;
+      config.jdbc_driver_class = undefined;
+      config.jdbc_driver_paths = [];
+    }
+  }
+  if (config.db_type === "goldendb") {
+    if (goldendbDriverModeForConfig(config) === "custom") {
+      config.driver_profile = GOLDENDB_CUSTOM_DRIVER_PROFILE;
+      // Only persist an explicitly entered JDBC URL; when left empty, GoldendbAgent
+      // builds jdbc:goldendb:// from live host/port/database/url_params so later edits stay in sync.
+      config.connection_string = config.connection_string?.trim() || undefined;
+      config.jdbc_driver_class = config.jdbc_driver_class?.trim() || GOLDENDB_DEFAULT_JDBC_DRIVER_CLASS;
+      config.jdbc_driver_paths = parsedJdbcDriverPaths();
+      if (config.jdbc_driver_paths.length === 0) {
+        throw new Error(t("connection.goldendbCustomDriverRequired"));
+      }
+    } else {
+      config.driver_profile = GOLDENDB_BUILTIN_DRIVER_PROFILE;
       config.connection_string = undefined;
       config.jdbc_driver_class = undefined;
       config.jdbc_driver_paths = [];
@@ -7903,13 +7970,12 @@ async function createSqliteFilePath() {
   if (!selected) return;
 
   const path = ensureSqliteFileExtension(selected);
-  form.value.host = path;
-
   try {
     const { writeTextFile } = await import("@tauri-apps/plugin-fs");
-    await writeTextFile(path, "");
+    await writeTextFile(path, "", { createNew: true });
+    form.value.host = path;
   } catch (e) {
-    console.error("Failed to create SQLite file:", e);
+    showConnectionError(errorMessage(e));
   }
 }
 
@@ -8483,6 +8549,9 @@ function openExternalUrl(url: string) {
                       <Label :class="connectionLabelClass">{{ t("connection.jdbcUrl") }}</Label>
                       <Input v-model="form.connection_string" class="col-span-3" :placeholder="t('connection.jdbcUrlPlaceholder')" @blur="syncJdbcProfileModeFromUrl" />
                     </div>
+                    <div v-if="selectedType === 'jdbc' && !form.connection_string" class="grid grid-cols-4 gap-4">
+                      <JdbcUrlBuilder class="col-span-3 col-start-2" @apply="form.connection_string = $event" />
+                    </div>
                     <div v-if="isJdbcxConnection" class="grid grid-cols-4 items-start gap-4">
                       <Label :class="connectionLabelTopClass">{{ t("connection.jdbcxExtensions") }}</Label>
                       <div class="col-span-3 flex items-start justify-between gap-4 rounded-md border px-3 py-2" :class="jdbcxHighPrivilegeExtensionsAllowed ? 'border-amber-500/60 bg-amber-500/10' : 'bg-muted/20'">
@@ -8655,6 +8724,20 @@ function openExternalUrl(url: string) {
                         </p>
                       </div>
                     </div>
+                    <div v-if="form.db_type === 'sqlite' && !sqliteUsesSsh" class="grid grid-cols-4 items-start gap-4">
+                      <Label for="sqlite-encoding" :class="connectionLabelTopClass">{{ t("connection.sqliteEncoding") }}</Label>
+                      <div class="col-span-3 space-y-1.5">
+                        <Input v-if="visibleDatabaseInfo?.serverCharset" id="sqlite-encoding" :model-value="visibleDatabaseInfo.serverCharset" readonly />
+                        <Select v-else v-model="sqliteEncoding" :disabled="form.read_only">
+                          <SelectTrigger id="sqlite-encoding" class="h-9"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="default">{{ t("common.default") }} (UTF-8)</SelectItem>
+                            <SelectItem v-for="encoding in SQLITE_ENCODINGS" :key="encoding" :value="encoding">{{ encoding }}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <p class="text-xs leading-5 text-muted-foreground">{{ visibleDatabaseInfo?.serverCharset ? t("connection.sqliteEncodingFixed") : t("connection.sqliteEncodingHint") }}</p>
+                      </div>
+                    </div>
                     <div v-if="form.db_type === 'sqlite' && !sqliteUsesSsh" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ t("connection.sqliteCipherKey") }}</Label>
                       <PasswordInput v-model="form.password" class="col-span-3" :placeholder="t('connection.sqliteCipherKeyPlaceholder')" />
@@ -8783,8 +8866,11 @@ function openExternalUrl(url: string) {
                         <p class="text-xs text-muted-foreground">{{ t("connection.rocketmqProxyHint") }}</p>
                       </template>
                       <div v-if="mqRocketmqConnectionMode === 'remoting' || mqRocketmqManagementEnabled" class="grid grid-cols-4 items-center gap-4">
-                        <Label :class="connectionLabelClass">{{ t("connection.rocketmqNamesrvAddr") }}</Label>
-                        <Input v-model="mqRocketmqNamesrvAddr" class="col-span-3" :placeholder="t('connection.rocketmqNamesrvAddrPlaceholder')" />
+                        <Label for="rocketmq-namesrv" :class="connectionLabelClass">{{ t("connection.rocketmqNamesrvAddr") }}</Label>
+                        <div class="col-span-3 space-y-1">
+                          <Input id="rocketmq-namesrv" v-model="mqRocketmqNamesrvAddr" :aria-invalid="!!mqRocketmqNamesrvError" :aria-describedby="mqRocketmqNamesrvError ? 'rocketmq-namesrv-error' : undefined" :placeholder="t('connection.rocketmqNamesrvAddrPlaceholder')" />
+                          <p v-if="mqRocketmqNamesrvError" id="rocketmq-namesrv-error" role="alert" class="text-xs text-destructive">{{ mqRocketmqNamesrvError }}</p>
+                        </div>
                       </div>
                       <div v-if="mqRocketmqConnectionMode === 'remoting' || mqRocketmqManagementEnabled" class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.rocketmqClusterName") }}</Label>
@@ -10186,6 +10272,26 @@ function openExternalUrl(url: string) {
                       </div>
                     </div>
 
+                    <div v-if="form.db_type === 'goldendb'" class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelSmallClass">{{ t("connection.driverMode") }}</Label>
+                      <div class="col-span-3 flex items-center gap-2">
+                        <Button size="sm" :variant="goldendbDriverMode === 'builtin' ? 'default' : 'outline'" @click="setGoldendbDriverMode('builtin')">
+                          {{ t("connection.goldendbBuiltinDriver") }}
+                        </Button>
+                        <Button size="sm" :variant="goldendbDriverMode === 'custom' ? 'default' : 'outline'" @click="setGoldendbDriverMode('custom')">
+                          {{ t("connection.goldendbCustomDriver") }}
+                        </Button>
+                        <Tooltip>
+                          <TooltipTrigger as-child>
+                            <CircleHelp class="h-3.5 w-3.5 cursor-help text-muted-foreground hover:text-foreground" />
+                          </TooltipTrigger>
+                          <TooltipContent side="top" align="center" class="max-w-[320px] text-xs leading-relaxed">
+                            {{ t("connection.goldendbDriverModeHint") }}
+                          </TooltipContent>
+                        </Tooltip>
+                      </div>
+                    </div>
+
                     <template v-if="showMultiHostList">
                       <div class="grid grid-cols-4 items-start gap-4">
                         <Label :class="connectionLabelTopClass">{{ t("connection.host") }}</Label>
@@ -10217,6 +10323,11 @@ function openExternalUrl(url: string) {
                     <div v-if="isDamengCustomDriver" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ t("connection.jdbcUrl") }}</Label>
                       <Input v-model="form.connection_string" class="col-span-3" :placeholder="defaultDamengJdbcUrl(form)" />
+                    </div>
+
+                    <div v-if="isGoldendbCustomDriver" class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelClass">{{ t("connection.jdbcUrl") }}</Label>
+                      <Input v-model="form.connection_string" class="col-span-3" :placeholder="defaultGoldendbJdbcUrl(formWithCurrentEndpoints)" />
                     </div>
 
                     <div v-if="form.db_type === 'elasticsearch' && elasticsearchConnectionMode === 'kibana'" class="grid grid-cols-4 items-center gap-4">
@@ -10328,7 +10439,10 @@ function openExternalUrl(url: string) {
 
                     <div v-if="form.db_type !== 'hbase' && form.db_type !== 'meilisearch' && form.db_type !== 'solr' && form.db_type !== 'spanner'" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ databaseLabel }}</Label>
-                      <Input v-model="form.database" class="col-span-3" :placeholder="databasePlaceholder" />
+                      <Input v-model="form.database" class="col-span-3" :placeholder="databasePlaceholder" :disabled="hanaTenantFromParams" :aria-describedby="form.db_type === 'saphana' ? 'hana-tenant-hint' : undefined" />
+                      <p v-if="form.db_type === 'saphana'" id="hana-tenant-hint" class="col-start-2 col-span-3 text-xs text-muted-foreground">
+                        {{ hanaTenantFromParams ? t("connection.sapHanaTenantOverride") : t("connection.sapHanaTenantHint") }}
+                      </p>
                     </div>
 
                     <div v-if="form.db_type === 'cnosdb'" class="grid grid-cols-4 items-center gap-4">
@@ -10459,9 +10573,25 @@ function openExternalUrl(url: string) {
                     <template v-if="usesHiveKerberosParams(form.db_type)">
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.hiveAuthMode") }}</Label>
-                        <div class="col-span-3 grid h-8 grid-cols-2 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5">
-                          <button type="button" class="h-7 rounded-sm px-3 text-sm transition-colors" :class="hiveAuthMode === 'none' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" :aria-pressed="hiveAuthMode === 'none'" @click="hiveAuthMode = 'none'">
+                        <div class="col-span-3 grid h-8 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5" :class="impalaAuth ? 'grid-cols-3' : 'grid-cols-2'">
+                          <button
+                            type="button"
+                            class="h-7 rounded-sm px-3 text-sm transition-colors"
+                            :class="hiveAuthMode === 'none' && !impalaLdapSelected ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                            :aria-pressed="hiveAuthMode === 'none' && !impalaLdapSelected"
+                            @click="selectHivePasswordMode(false)"
+                          >
                             {{ t("connection.hiveAuthNone") }}
+                          </button>
+                          <button
+                            v-if="impalaAuth"
+                            type="button"
+                            class="h-7 rounded-sm px-3 text-sm transition-colors"
+                            :class="impalaLdapSelected ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                            :aria-pressed="impalaLdapSelected"
+                            @click="selectHivePasswordMode(true)"
+                          >
+                            LDAP
                           </button>
                           <button
                             type="button"
@@ -10474,6 +10604,7 @@ function openExternalUrl(url: string) {
                           </button>
                         </div>
                       </div>
+                      <p v-if="hiveAuthMode === 'none' && impalaAuth?.jdbcAuthMechOnly" class="text-xs text-muted-foreground">{{ t("connection.impalaLdapHint") }}</p>
 
                       <template v-if="hiveAuthMode === 'kerberos'">
                         <div class="grid grid-cols-4 items-center gap-4">
@@ -10691,7 +10822,7 @@ function openExternalUrl(url: string) {
                               <FolderOpen class="h-3.5 w-3.5" />
                               {{ t("toolbar.driverManager") }}
                             </Button>
-                            <Button v-if="form.db_type !== 'dameng'" type="button" variant="outline" size="sm" @click="openExternalUrl('https://dbxio.com')">
+                            <Button v-if="form.db_type !== 'dameng' && form.db_type !== 'goldendb'" type="button" variant="outline" size="sm" @click="openExternalUrl('https://dbxio.com')">
                               <ExternalLink class="h-3.5 w-3.5" />
                               {{ t("connection.jdbcDocs") }}
                             </Button>
@@ -12128,7 +12259,7 @@ function openExternalUrl(url: string) {
               <ListFilter v-else class="mr-1.5 h-4 w-4" />
               {{ visibleSchemaSummary }}
             </Button>
-            <Button variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving || !!sqlServerAuthError" @click="testConnection">
+            <Button variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving || !!sqlServerAuthError || !!mqRocketmqNamesrvError" @click="testConnection">
               {{ isTesting ? t("connection.testing") : t("connection.test") }}
             </Button>
             <Button class="shrink-0" @click="save()" :disabled="isSaving || isTestingSshTunnel || !hasRequiredConnectionTarget || !!sqlServerAuthError">

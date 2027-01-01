@@ -91,6 +91,17 @@ describe("isPostgresTupleLocatorRejection", () => {
     expect(isPostgresTupleLocatorRejection("ERROR: System column 'ctid' is not supported for iceberg DIM_ZIP3")).toBe(true);
   });
 
+  it("limits TimescaleDB decompression fallback to the table that rejected the locator", () => {
+    const message = "ERROR: transparent decompression only supports tableoid system column";
+    const compressed = rowIdLocatorTableKey("timescale", "db", "public", undefined, "metrics");
+    const heap = rowIdLocatorTableKey("timescale", "db", "public", undefined, "sensors");
+    expect(isPostgresTupleLocatorRejection(message)).toBe(true);
+    expect(isPostgresTupleLocatorRejection("ERROR: transparent decompression failed")).toBe(false);
+    markRowIdLocatorUnsupportedForError("timescale", compressed, message);
+    expect(rowIdLocatorUnsupported("timescale", compressed)).toBe(true);
+    expect(rowIdLocatorUnsupported("timescale", heap)).toBe(false);
+  });
+
   it("matches Hologres-style query-translation failures for locator variables", () => {
     const issue15066Error = "ERROR: Variable tableoid with absolute query level 0, varno 1, varattno -7 can't be found in query translation";
     expect(isPostgresTupleLocatorRejection(issue15066Error)).toBe(true);

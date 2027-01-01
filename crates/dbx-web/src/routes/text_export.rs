@@ -1,4 +1,5 @@
 use axum::{extract::Query, Json};
+use dbx_core::dbf_export::{format_dbf, DbfExportData};
 use dbx_core::text_export::{
     format_html, format_json, format_markdown, format_transposed_markdown_with_comments, MarkdownColumnComments,
     QueryResultTextExportData,
@@ -79,6 +80,13 @@ pub async fn export_query_result_markdown(
         _ => return Err(AppError::bad_request("Both Markdown labels are required")),
     };
     Ok(Json(QueryResultTextExportResponse { content }))
+}
+
+pub async fn export_query_result_dbf(Json(req): Json<DbfExportData>) -> Result<Vec<u8>, AppError> {
+    tokio::task::spawn_blocking(move || format_dbf(req))
+        .await
+        .map_err(|err| AppError::internal(err.to_string()))?
+        .map_err(AppError::bad_request)
 }
 
 pub async fn export_query_result_html(

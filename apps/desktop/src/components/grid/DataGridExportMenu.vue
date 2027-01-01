@@ -15,7 +15,7 @@ const props = defineProps<{
 }>();
 const { t } = useI18n();
 const open = ref(false);
-const formats = ["csv", "xlsx", "xlsx-with-sql", "json", "markdown", "html", "sql", "sql-updates", "txt"];
+const formats = ["csv", "xlsx", "xlsx-with-sql", "json", "markdown", "html", "sql", "sql-updates", "txt", "dbf"];
 
 // Every exportable scope is its own column. Each scope produces `<scope>-<format>`
 // items, so all of them belong in the same grid row as the format. Handling only

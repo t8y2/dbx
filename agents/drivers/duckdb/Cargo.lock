@@ -1618,6 +1618,7 @@ name = "dbx-formats"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "encoding_rs",
  "hex",
  "png",
  "serde",

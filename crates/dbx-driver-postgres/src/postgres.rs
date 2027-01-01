@@ -679,6 +679,11 @@ fn pg_ndim_array_element_json(element_type: Option<&Type>, bytes: &[u8]) -> serd
             return pg_float_number(value);
         }
     }
+    if <PgBuiltinText as FromSql>::accepts(ty) {
+        if let Some(text) = decode_pg_builtin_text(ty, bytes) {
+            return serde_json::Value::String(text);
+        }
+    }
     if *ty == Type::TID {
         return decode_pg_tid(bytes)
             .map(serde_json::Value::String)
@@ -881,26 +886,11 @@ const PG_RANGE_KNOWN_FLAGS: u8 = PG_RANGE_EMPTY
     | PG_RANGE_LOWER_UNBOUNDED
     | PG_RANGE_UPPER_UNBOUNDED;
 
-fn decode_pg_date_bound(raw: &[u8], cursor: &mut usize, unbounded: bool) -> Option<String> {
-    if unbounded {
-        return Some(String::new());
-    }
-
-    let length = read_i32_be(raw, cursor)?;
-    if length != 4 {
-        return None;
-    }
-    let days = read_i32_be(raw, cursor)?;
-    match days {
-        i32::MIN => Some("-infinity".to_string()),
-        i32::MAX => Some("infinity".to_string()),
-        days => NaiveDate::from_ymd_opt(2000, 1, 1)?
-            .checked_add_signed(chrono::Duration::days(i64::from(days)))
-            .map(|date| date.to_string()),
-    }
+fn decode_pg_daterange_bytes(raw: &[u8]) -> Option<String> {
+    decode_pg_range(&Type::DATE, raw)
 }
 
-fn decode_pg_daterange_bytes(raw: &[u8]) -> Option<String> {
+fn decode_pg_range(element_type: &Type, raw: &[u8]) -> Option<String> {
     let (&flags, _) = raw.split_first()?;
     if flags & !PG_RANGE_KNOWN_FLAGS != 0 {
         return None;
@@ -921,8 +911,16 @@ fn decode_pg_daterange_bytes(raw: &[u8]) -> Option<String> {
     }
 
     let mut cursor = 1;
-    let lower = decode_pg_date_bound(raw, &mut cursor, lower_unbounded)?;
-    let upper = decode_pg_date_bound(raw, &mut cursor, upper_unbounded)?;
+    let mut bound = |unbounded: bool| {
+        if unbounded {
+            return Some(String::new());
+        }
+        let text = decode_pg_range_element(element_type, read_pg_sized(raw, &mut cursor)?)?;
+        // Only a timestamp has a character that range_out quotes.
+        Some(if text.contains(' ') { format!("\"{text}\"") } else { text })
+    };
+    let lower = bound(lower_unbounded)?;
+    let upper = bound(upper_unbounded)?;
     if cursor != raw.len() {
         return None;
     }
@@ -930,6 +928,264 @@ fn decode_pg_daterange_bytes(raw: &[u8]) -> Option<String> {
     let lower_delimiter = if flags & PG_RANGE_LOWER_INCLUSIVE != 0 { '[' } else { '(' };
     let upper_delimiter = if flags & PG_RANGE_UPPER_INCLUSIVE != 0 { ']' } else { ')' };
     Some(format!("{lower_delimiter}{lower},{upper}{upper_delimiter}"))
+}
+
+fn decode_pg_multirange(element_type: &Type, raw: &[u8]) -> Option<String> {
+    let mut cursor = 0;
+    let count = read_i32_be(raw, &mut cursor)?;
+    let ranges = (0..count)
+        .map(|_| decode_pg_range(element_type, read_pg_sized(raw, &mut cursor)?))
+        .collect::<Option<Vec<_>>>()?;
+    (count >= 0 && cursor == raw.len()).then(|| format!("{{{}}}", ranges.join(",")))
+}
+
+fn read_pg_sized<'a>(raw: &'a [u8], cursor: &mut usize) -> Option<&'a [u8]> {
+    let length = usize::try_from(read_i32_be(raw, cursor)?).ok()?;
+    let value = raw.get(*cursor..cursor.checked_add(length)?)?;
+    *cursor += length;
+    Some(value)
+}
+
+/// The subtypes of PostgreSQL's built-in ranges. `timestamptz` is shown in UTC, because the binary
+/// form doesn't carry the time zone of the session.
+fn decode_pg_range_element(element_type: &Type, raw: &[u8]) -> Option<String> {
+    match *element_type {
+        Type::INT4 => Some(i32::from_be_bytes(raw.try_into().ok()?).to_string()),
+        Type::INT8 => Some(i64::from_be_bytes(raw.try_into().ok()?).to_string()),
+        Type::NUMERIC => decode_pg_numeric_bytes(raw),
+        Type::DATE => Some(match i32::from_be_bytes(raw.try_into().ok()?) {
+            i32::MIN => "-infinity".to_string(),
+            i32::MAX => "infinity".to_string(),
+            days => format_pg_date_time(i64::from(days), None, ""),
+        }),
+        Type::TIMESTAMP | Type::TIMESTAMPTZ => Some(match i64::from_be_bytes(raw.try_into().ok()?) {
+            i64::MIN => "-infinity".to_string(),
+            i64::MAX => "infinity".to_string(),
+            microseconds => {
+                let day = 86_400_000_000;
+                let offset = if *element_type == Type::TIMESTAMPTZ { "+00" } else { "" };
+                format_pg_date_time(microseconds.div_euclid(day), Some(microseconds.rem_euclid(day)), offset)
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// Days since 2000-01-01 as PostgreSQL prints them with the ISO date style. Its years go further
+/// than those of chrono, and a year before Christ gets a suffix.
+fn format_pg_date_time(days: i64, microseconds: Option<i64>, offset: &str) -> String {
+    // https://howardhinnant.github.io/date_algorithms.html#civil_from_days
+    let shifted = days + 730_425;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+
+    let (year, suffix) = if year > 0 { (year, "") } else { (1 - year, " BC") };
+    let time = microseconds.map(|value| format!(" {}", format_pg_interval_time(value))).unwrap_or_default();
+    format!("{year:04}-{month:02}-{day:02}{time}{offset}{suffix}")
+}
+
+/// Built-in types that neither chrono, serde nor the other decoders here can read, in the form in
+/// which PostgreSQL prints them and accepts them back.
+struct PgBuiltinText(String);
+
+impl<'a> FromSql<'a> for PgBuiltinText {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        decode_pg_builtin_text(ty, raw).map(Self).ok_or_else(|| format!("invalid PostgreSQL {ty} binary value").into())
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        match ty.kind() {
+            Kind::Range(element) | Kind::Multirange(element) => {
+                matches!(
+                    *element,
+                    Type::INT4 | Type::INT8 | Type::NUMERIC | Type::DATE | Type::TIMESTAMP | Type::TIMESTAMPTZ
+                )
+            }
+            _ => matches!(
+                *ty,
+                Type::BYTEA
+                    | Type::MONEY
+                    | Type::POINT
+                    | Type::TS_VECTOR
+                    | Type::TSQUERY
+                    | Type::BOX
+                    | Type::LINE
+                    | Type::LSEG
+                    | Type::PATH
+                    | Type::POLYGON
+                    | Type::CIRCLE
+                    | Type::PG_LSN
+                    | Type::XID8
+                    | Type::JSONPATH
+                    | Type::PG_SNAPSHOT
+                    | Type::TXID_SNAPSHOT
+            ),
+        }
+    }
+}
+
+fn decode_pg_builtin_text(ty: &Type, raw: &[u8]) -> Option<String> {
+    match ty.kind() {
+        Kind::Range(element) => return decode_pg_range(element, raw),
+        Kind::Multirange(element) => return decode_pg_multirange(element, raw),
+        _ => {}
+    }
+    let floats = || {
+        raw.len().is_multiple_of(8).then(|| {
+            raw.chunks_exact(8)
+                .map(|bytes| format_pg_float(f64::from_be_bytes(bytes.try_into().expect("8 bytes"))))
+                .collect::<Vec<_>>()
+        })
+    };
+    match *ty {
+        Type::BYTEA => Some(raw.iter().fold("\\x".to_string(), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })),
+        Type::MONEY => Some(format_pg_money(i64::from_be_bytes(raw.try_into().ok()?))),
+        Type::POINT => decode_pg_point_bytes(raw).map(format_pg_point),
+        Type::BOX => Some(decode_pg_points(raw, 2)?.join(",")),
+        Type::LSEG => Some(format!("[{}]", decode_pg_points(raw, 2)?.join(","))),
+        Type::LINE if raw.len() == 24 => Some(format!("{{{}}}", floats()?.join(","))),
+        Type::CIRCLE => match floats()?.as_slice() {
+            [x, y, radius] => Some(format!("<({x},{y}),{radius}>")),
+            _ => None,
+        },
+        Type::POLYGON => decode_pg_point_list(raw).map(|points| format!("({points})")),
+        Type::PATH => match raw.split_first()? {
+            (0, points) => decode_pg_point_list(points).map(|points| format!("[{points}]")),
+            (_, points) => decode_pg_point_list(points).map(|points| format!("({points})")),
+        },
+        Type::TS_VECTOR => decode_tsvector_bytes(raw),
+        Type::TSQUERY => decode_pg_tsquery(raw),
+        Type::PG_LSN => {
+            let position = u64::from_be_bytes(raw.try_into().ok()?);
+            Some(format!("{:X}/{:X}", position >> 32, position & 0xffff_ffff))
+        }
+        Type::XID8 => Some(u64::from_be_bytes(raw.try_into().ok()?).to_string()),
+        Type::JSONPATH => match raw.split_first()? {
+            (1, text) => std::str::from_utf8(text).ok().map(str::to_string),
+            _ => None,
+        },
+        Type::PG_SNAPSHOT | Type::TXID_SNAPSHOT => {
+            let (count, ids) = raw.split_first_chunk::<4>()?;
+            let count = usize::try_from(i32::from_be_bytes(*count)).ok()?;
+            let ids = ids.chunks(8).map(|id| Some(u64::from_be_bytes(id.try_into().ok()?).to_string()));
+            match ids.collect::<Option<Vec<_>>>()?.as_slice() {
+                [min, max, running @ ..] if running.len() == count => {
+                    Some(format!("{min}:{max}:{}", running.join(",")))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn decode_pg_points(raw: &[u8], count: usize) -> Option<Vec<String>> {
+    if raw.len() != count.checked_mul(16)? {
+        return None;
+    }
+    raw.chunks_exact(16).map(|point| decode_pg_point_bytes(point).map(format_pg_point)).collect()
+}
+
+fn decode_pg_point_list(raw: &[u8]) -> Option<String> {
+    let mut cursor = 0;
+    let count = usize::try_from(read_i32_be(raw, &mut cursor)?).ok()?;
+    Some(decode_pg_points(&raw[cursor..], count)?.join(","))
+}
+
+/// `tsquerysend` writes the query in prefix order with the right operand first, so read backwards
+/// it is postfix. The output follows PostgreSQL's `infix`, parentheses included.
+fn decode_pg_tsquery(raw: &[u8]) -> Option<String> {
+    enum Item {
+        Operand(String),
+        Operator { code: u8, distance: u16 },
+    }
+
+    const NOT: u8 = 1;
+    const AND: u8 = 2;
+    const OR: u8 = 3;
+    const PHRASE: u8 = 4;
+    let priority = |code: u8| match code {
+        OR => 1,
+        AND => 2,
+        PHRASE => 3,
+        _ => 4,
+    };
+
+    let mut cursor = 0;
+    let count = read_i32_be(raw, &mut cursor)?;
+    let mut items = Vec::new();
+    for _ in 0..count {
+        let (&kind, &code) = (raw.get(cursor)?, raw.get(cursor + 1)?);
+        cursor += 2;
+        if kind != 1 {
+            let distance = if code == PHRASE { read_u16_be(raw, &mut cursor)? } else { 0 };
+            items.push(Item::Operator { code, distance });
+            continue;
+        }
+        let (weights, prefix) = (code, *raw.get(cursor)? != 0);
+        cursor += 1;
+        let length = raw.get(cursor..)?.iter().position(|byte| *byte == 0)?;
+        let lexeme = std::str::from_utf8(&raw[cursor..cursor + length]).ok()?;
+        cursor += length + 1;
+        let mut text = format!("'{}'", escape_tsvector_lexeme(lexeme));
+        if weights != 0 || prefix {
+            text.push(':');
+            text.extend(prefix.then_some('*'));
+            text.extend([(8, 'A'), (4, 'B'), (2, 'C'), (1, 'D')].iter().filter(|w| weights & w.0 != 0).map(|w| w.1));
+        }
+        items.push(Item::Operand(text));
+    }
+    if cursor != raw.len() {
+        return None;
+    }
+
+    // Each finished part with its operator, 0 for a lexeme.
+    let mut parts: Vec<(String, u8)> = Vec::new();
+    let enclose = |(text, code): (String, u8), parent: u8, right: bool| {
+        let parentheses =
+            code != 0 && (priority(code) < priority(parent) || (right && code == PHRASE && parent == PHRASE));
+        if parentheses {
+            format!("( {text} )")
+        } else {
+            text
+        }
+    };
+    for item in items.into_iter().rev() {
+        match item {
+            Item::Operand(text) => parts.push((text, 0)),
+            Item::Operator { code: NOT, .. } => {
+                let text = enclose(parts.pop()?, NOT, false);
+                parts.push((format!("!{text}"), NOT));
+            }
+            Item::Operator { code, distance } => {
+                let symbol = match (code, distance) {
+                    (AND, _) => "&".to_string(),
+                    (OR, _) => "|".to_string(),
+                    (PHRASE, 1) => "<->".to_string(),
+                    (PHRASE, distance) => format!("<{distance}>"),
+                    _ => return None,
+                };
+                let right = enclose(parts.pop()?, code, true);
+                let mut text = enclose(parts.pop()?, code, false);
+                let _ = write!(text, " {symbol} {right}");
+                parts.push((text, code));
+            }
+        }
+    }
+    match parts.len() {
+        0 => Some(String::new()),
+        1 => parts.pop().map(|part| part.0),
+        _ => None,
+    }
 }
 
 /// Decode pgvector binary format into a Vec<f32>.
@@ -1113,6 +1369,9 @@ fn pg_bit_string_array_to_json_value(row: &impl ValueRow, idx: usize) -> Option<
 }
 
 fn pg_array_to_json_value(row: &impl ValueRow, idx: usize) -> Option<serde_json::Value> {
+    if let Ok(values) = row.try_get::<_, Vec<Option<PgBuiltinText>>>(idx) {
+        return Some(pg_optional_array_to_json(values, |v| serde_json::Value::String(v.0)));
+    }
     if let Ok(values) = row.try_get::<_, Vec<Option<serde_json::Value>>>(idx) {
         return Some(pg_json_array_values_to_json(values));
     }
@@ -1751,6 +2010,9 @@ fn pg_vector_value_to_json(row: &impl ValueRow, idx: usize) -> serde_json::Value
 }
 
 fn pg_fallback_value_to_json(row: &impl ValueRow, idx: usize) -> serde_json::Value {
+    if let Ok(PgBuiltinText(text)) = row.try_get::<_, PgBuiltinText>(idx) {
+        return serde_json::Value::String(text);
+    }
     row.try_get::<_, String>(idx)
         .map(serde_json::Value::String)
         .or_else(|e| pg_system_u32_to_json(row, idx).ok_or(e))
@@ -14293,6 +14555,59 @@ mod tests {
         ] {
             assert!(pg_type_is_reg_type(&pg_type));
             assert!(pg_type_requires_text_protocol(&pg_type, PgColType::Other));
+        }
+    }
+
+    #[test]
+    fn postgres_builtin_types_are_decoded_without_the_text_protocol() {
+        let floats = |values: &[f64]| values.iter().flat_map(|value| value.to_be_bytes()).collect::<Vec<u8>>();
+        let range = |flags: u8, bounds: &[&[u8]]| {
+            let mut raw = vec![flags];
+            for bound in bounds {
+                raw.extend((bound.len() as i32).to_be_bytes());
+                raw.extend(*bound);
+            }
+            raw
+        };
+        let int_range = range(PG_RANGE_LOWER_INCLUSIVE, &[&1_i32.to_be_bytes(), &10_i32.to_be_bytes()]);
+        let mut multirange = 1_i32.to_be_bytes().to_vec();
+        multirange.extend((int_range.len() as i32).to_be_bytes());
+        multirange.extend(&int_range);
+        // 2024-02-29 12:34:56.5, and a moment in 44 BC
+        let moments = [762_525_296_500_000_i64.to_be_bytes(), (-64_464_508_800_000_000_i64).to_be_bytes()];
+
+        for (pg_type, raw, expected) in [
+            (Type::INT4_RANGE, int_range.clone(), "[1,10)"),
+            (Type::INT8_RANGE, vec![PG_RANGE_EMPTY], "empty"),
+            (Type::INT4MULTI_RANGE, multirange, "{[1,10)}"),
+            (
+                Type::TS_RANGE,
+                range(PG_RANGE_LOWER_INCLUSIVE | PG_RANGE_UPPER_UNBOUNDED, &[&moments[0]]),
+                "[\"2024-02-29 12:34:56.5\",)",
+            ),
+            (
+                Type::TSTZ_RANGE,
+                range(0, &[&moments[1], &i64::MAX.to_be_bytes()]),
+                "(\"0044-03-15 00:00:00+00 BC\",infinity)",
+            ),
+            (Type::BOX, floats(&[1.5, 1.0, 0.0, -2.0]), "(1.5,1),(0,-2)"),
+            (Type::LSEG, floats(&[0.0, 0.0, 1.0, 1.0]), "[(0,0),(1,1)]"),
+            (Type::LINE, floats(&[1.0, 2.0, 3.0]), "{1,2,3}"),
+            (Type::CIRCLE, floats(&[0.0, 0.0, 2.0]), "<(0,0),2>"),
+            (Type::PATH, [&[0, 0, 0, 0, 1][..], &floats(&[1.0, 2.0])].concat(), "[(1,2)]"),
+            (Type::POLYGON, [&[0, 0, 0, 1][..], &floats(&[1.0, 2.0])].concat(), "((1,2))"),
+            (Type::PG_LSN, 0x16_B374_D848_u64.to_be_bytes().to_vec(), "16/B374D848"),
+            (Type::XID8, u64::MAX.to_be_bytes().to_vec(), "18446744073709551615"),
+            (Type::JSONPATH, b"\x01$.\"a\"".to_vec(), "$.\"a\""),
+            (Type::BYTEA, vec![0, 255], "\\x00ff"),
+            (Type::MONEY, (-1250_i64).to_be_bytes().to_vec(), "-12.50"),
+        ] {
+            assert!(!pg_type_requires_text_protocol(&pg_type, classify_pg_type(pg_type.name())), "{pg_type}");
+            assert!(<PgBuiltinText as FromSql>::accepts(&pg_type), "{pg_type}");
+            assert_eq!(decode_pg_builtin_text(&pg_type, &raw).as_deref(), Some(expected), "{pg_type}");
+            if !matches!(pg_type, Type::BYTEA | Type::JSONPATH) {
+                assert_eq!(decode_pg_builtin_text(&pg_type, &raw[..raw.len() - 1]), None, "{pg_type}");
+            }
         }
     }
 

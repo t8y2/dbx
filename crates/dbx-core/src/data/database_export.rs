@@ -1086,6 +1086,11 @@ fn format_standard_sql_literal(
     if is_postgres_bytea_export_column(database_type, column_type) {
         return format_postgres_bytea_export_literal(value);
     }
+    if database_type == Some(DatabaseType::Postgres) {
+        if let Some(literal) = column_type.and_then(|kind| format_postgres_money_literal(value, kind)) {
+            return literal;
+        }
+    }
     if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
@@ -1152,6 +1157,11 @@ fn format_export_sql_literal_typed(
     if database_type == Some(DatabaseType::Postgres) && is_postgres_vector_type(column_type) {
         return format_postgres_vector_sql_literal(value);
     }
+    if database_type == Some(DatabaseType::Postgres) {
+        if let Some(literal) = column_type.and_then(|kind| format_postgres_money_literal(value, kind)) {
+            return literal;
+        }
+    }
     if matches!(database_type, Some(DatabaseType::Mysql)) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
@@ -1216,6 +1226,36 @@ fn format_postgres_bytea_export_literal(value: &Value) -> String {
     }
     let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
     quote_postgres_string_literal(&text)
+}
+
+/// The server reads the text of a `money` value by its own `lc_monetary`: in a German database
+/// '12.50' is 1250. A number means the same everywhere.
+pub(crate) fn format_postgres_money_literal(value: &Value, column_type: &str) -> Option<String> {
+    let number = |value: &Value| match value {
+        Value::Null => Some("NULL".to_string()),
+        Value::String(text) if is_export_numeric_literal(text) => Some(text.clone()),
+        _ => None,
+    };
+    match column_type.trim().to_ascii_lowercase().as_str() {
+        "money" => number(value),
+        "money[]" | "_money" => {
+            let text = match value {
+                // An array with more than one dimension comes as its text.
+                Value::String(text) => {
+                    let mut elements = text.split(['{', '}', ',']).filter(|element| !element.is_empty());
+                    elements
+                        .all(|element| element == "NULL" || is_export_numeric_literal(element))
+                        .then(|| text.clone())?
+                }
+                _ => {
+                    let elements = value.as_array()?.iter().map(number).collect::<Option<Vec<_>>>()?;
+                    format!("{{{}}}", elements.join(","))
+                }
+            };
+            Some(format!("CAST('{text}' AS numeric[])"))
+        }
+        _ => None,
+    }
 }
 
 fn format_postgres_json_export_literal(value: &Value) -> String {
@@ -10489,6 +10529,23 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
 
         assert_eq!(mysql_without_drop, "CREATE VIEW `active_rows` AS SELECT 1;");
         assert_eq!(postgres_with_drop, "CREATE VIEW active_rows AS SELECT 1;");
+    }
+
+    #[test]
+    fn postgres_money_is_exported_as_a_number() {
+        let literal = |value: Value, kind| {
+            super::format_export_sql_literal_typed(&value, Some(DatabaseType::Postgres), Some(kind), false)
+        };
+        assert_eq!(literal(json!("-1234.50"), "money"), "-1234.50");
+        assert_eq!(literal(json!(null), "money"), "NULL");
+        assert_eq!(literal(json!(["12.50", null]), "money[]"), "CAST('{12.50,NULL}' AS numeric[])");
+        assert_eq!(literal(json!("{{12.50},{NULL}}"), "money[]"), "CAST('{{12.50},{NULL}}' AS numeric[])");
+        // A result with a timestamp is read as text, where the server has already formatted the value.
+        assert_eq!(literal(json!("$1,234.50"), "money"), "'$1,234.50'");
+        assert_eq!(literal(json!("{{$12.50}}"), "money[]"), "'{{$12.50}}'");
+        let standard = super::format_standard_sql_literal(&json!("12.50"), Some(DatabaseType::Postgres), Some("money"));
+        assert_eq!(standard, "12.50");
+        assert_eq!(literal(json!("12.50"), "text"), "'12.50'");
     }
 
     #[test]

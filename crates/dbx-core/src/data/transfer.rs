@@ -6100,6 +6100,12 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
         let json = val.as_str().map(str::to_string).unwrap_or_else(|| val.to_string());
         return format!("JSON {}", quote_string_literal(&json));
     }
+    if *db_type == DatabaseType::Postgres {
+        let money = column_type.and_then(|kind| crate::database_export::format_postgres_money_literal(val, kind));
+        if let Some(literal) = money {
+            return literal;
+        }
+    }
     // The text of an array is no value of its element type: `bit(3)[]` must not become a bit.
     if val.is_string() && !is_postgres_family_target(db_type) && column_type.is_some_and(is_postgres_array_type) {
         return escape_value_typed(val, db_type, None);

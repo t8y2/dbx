@@ -5836,6 +5836,7 @@ export default withEnglishFallback({
         "NUMERIC yakınlığı, düzgün biçimli sayısal metni önce INTEGER'a, sonra REAL'e dönüştürmeye çalışır; ayrı bir SQLite saklama sınıfı değildir. DATE, DATETIME ve TIME bildirimlerinin de NUMERIC yakınlığı vardır; ISO-8601 TEXT, Julian günü REAL ya da Unix zamanı INTEGER biçimlerinden birini tutarlı biçimde kullanın.",
     },
     length: "Uzunluk",
+    lengthPrecision: "Uzunluk/Hassasiyet",
     lengthUnit: "Uzunluk birimi",
     unitPlaceholder: "Birim",
     geometryTypePlaceholder: "Bir geometri türü seçin veya yazın",

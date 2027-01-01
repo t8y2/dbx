@@ -7543,6 +7543,7 @@ export default withEnglishFallback({
         "L'affinité NUMERIC tente de convertir le texte numérique bien formé en INTEGER d'abord, puis en REAL ; ce n'est pas une classe de stockage SQLite distincte. Les déclarations DATE, DATETIME et TIME ont aussi l'affinité NUMERIC ; stockez de façon cohérente du TEXT ISO-8601, un REAL en jour julien ou un INTEGER en temps Unix.",
     },
     length: "Longueur",
+    lengthPrecision: "Longueur/Précision",
     lengthUnit: "Unité de longueur",
     unitPlaceholder: "Unité",
     geometryTypePlaceholder: "Sélectionner ou saisir un type géométrique",

@@ -6617,6 +6617,7 @@ export default withEnglishFallback({
         "Powinowactwo NUMERIC próbuje przekonwertować poprawny tekst numeryczny najpierw na INTEGER, a następnie na REAL; nie jest osobną klasą pamięci w SQLite. Deklaracje DATE, DATETIME i TIME również mają powinowactwo NUMERIC; przechowuj spójnie ISO-8601 TEXT, Julian-day REAL lub Unix-time INTEGER.",
     },
     length: "Długość",
+    lengthPrecision: "Długość/Precyzja",
     lengthUnit: "Jednostka długości",
     unitPlaceholder: "Jednostka",
     geometryTypePlaceholder: "Wybierz lub wpisz typ geometrii",

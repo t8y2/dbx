@@ -7487,6 +7487,7 @@ export default withEnglishFallback({
     typePlaceholder: "選択または入力...",
     noMatchingType: "一致する型がありません",
     length: "長さ",
+    lengthPrecision: "長さ/精度",
     lengthUnit: "長さの単位",
     unitPlaceholder: "単位",
     geometryTypePlaceholder: "ジオメトリタイプを選択または入力",

@@ -7382,6 +7382,7 @@ export default withEnglishFallback({
     typePlaceholder: "Selecione ou digite...",
     noMatchingType: "Nenhum tipo correspondente",
     length: "Comprimento",
+    lengthPrecision: "Comprimento/Precisão",
     lengthUnit: "Unidade de comprimento",
     unitPlaceholder: "Unidade",
     geometryTypePlaceholder: "Selecione ou digite um tipo de geometria",

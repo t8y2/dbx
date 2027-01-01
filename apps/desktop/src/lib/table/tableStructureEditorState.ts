@@ -1338,7 +1338,7 @@ export function createColumnDrafts(columns: ColumnInfo[], databaseType?: Databas
   return columns.map((column, index) => {
     const defaultValue = columnDefaultForEditor(column, databaseType);
     const enumValues = isMysqlEnumDataType(databaseType, column.data_type) ? [...(column.enum_values ?? [])] : undefined;
-    const dataType = enumValues?.length ? mysqlEnumDataType(enumValues) : columnDataTypeForEditor(column, databaseType);
+    const dataType = columnDataTypeWithMetadata(column, databaseType);
     return {
       id: `existing:${column.name}`,
       name: column.name,
@@ -1356,6 +1356,25 @@ export function createColumnDrafts(columns: ColumnInfo[], databaseType?: Databas
       markedForDrop: false,
     };
   });
+}
+
+/**
+ * Effective column type for a metadata column, including MySQL enum literals.
+ * The object-browser advanced copy and the structure editor drafts share this
+ * value so both tabs describe the same table identically.
+ */
+export function columnDataTypeWithMetadata(column: ColumnInfo, databaseType?: DatabaseType): string {
+  const enumValues = isMysqlEnumDataType(databaseType, column.data_type) ? [...(column.enum_values ?? [])] : undefined;
+  return enumValues?.length ? mysqlEnumDataType(enumValues) : columnDataTypeForEditor(column, databaseType);
+}
+
+/**
+ * Length/precision cell for advanced column info copy. Keeps the dialect's
+ * length unit and precision/scale: Oracle `VARCHAR2(30 BYTE)` → `30 BYTE`,
+ * `NUMBER(10,2)` → `10,2`; types without parameters return an empty string.
+ */
+export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefined, rawDataType: string): string {
+  return [dataTypeLengthInputValue(databaseType, rawDataType), dataTypeLengthUnitValue(databaseType, rawDataType)].filter(Boolean).join(" ");
 }
 
 /**

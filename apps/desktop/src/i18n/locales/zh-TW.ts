@@ -6603,6 +6603,7 @@ export default withEnglishFallback({
     columnName: "欄位",
     dataType: "類型",
     length: "長度",
+    lengthPrecision: "長度/精度",
     lengthUnit: "長度單位",
     unitPlaceholder: "單位",
     geometryTypePlaceholder: "選擇或輸入幾何類型",

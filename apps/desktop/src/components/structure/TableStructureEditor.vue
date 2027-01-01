@@ -282,7 +282,9 @@ import {
   matchesCopySourceColumnSearch,
   foldCreatedTableName,
   draftColumnNameForSql,
+  columnLengthPrecisionForCopy,
 } from "@/lib/table/tableStructureEditorState";
+import { buildAdvancedColumnInfoCopyText } from "@/lib/table/columnAdvancedInfoCopy";
 import { adoptPrimaryKeyOrderOnBaselineChange, createPrimaryKeyColumnIdMapper, movePrimaryKeyOrderId, orderedPrimaryKeyColumns, originalPrimaryKeyOrderIds, reconcilePrimaryKeyOrderIds, sameColumnIdList } from "@/lib/table/tableStructurePrimaryKeyOrder";
 import { CREATE_DATABASE_CHARSET_OPTIONS, createDatabaseCollationOptionsForCharset, normalizeCreateDatabaseCharsetKey, parseCreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import type { CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
@@ -6662,8 +6664,69 @@ async function copyColumnDdl(targets: EditableStructureColumn[]) {
   }
 }
 
+function displayStructureColumnType(dataType: string): string {
+  if (databaseType.value === "gaussdb" && connection.value?.driver_profile?.toLowerCase() === "gaussdb-m") {
+    return gaussdbMTypeDisplayName(dataType);
+  }
+  return displayColumnDataType(databaseType.value, dataType);
+}
+
+function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
+  const visible = visibleColumns.value;
+  const dbType = databaseType.value;
+  return targets
+    .map((column) => ({ column, position: visible.findIndex((item) => item.id === column.id) }))
+    .filter(({ position }) => position >= 0)
+    .map(({ column, position }) => ({
+      index: position + 1,
+      name: column.name,
+      type: displayStructureColumnType(column.dataType),
+      nullable: column.isNullable,
+      defaultValue: column.defaultValue === "" ? "—" : column.defaultValue,
+      comment: column.comment,
+      lengthPrecision: columnLengthPrecisionForCopy(dbType, column.dataType),
+      primaryKey: column.isPrimaryKey,
+    }));
+}
+
+async function copyColumnAdvancedInfo(targets: EditableStructureColumn[]) {
+  const rows = structureColumnAdvancedInfoRows(targets);
+  if (rows.length === 0) return;
+  const text = buildAdvancedColumnInfoCopyText(rows, {
+    index: "#",
+    name: t("grid.columnName"),
+    type: t("grid.columnType"),
+    nullable: t("grid.tableInfoNullable"),
+    defaultValue: t("structureEditor.defaultValue"),
+    comment: t("grid.columnComment"),
+    lengthPrecision: t("structureEditor.lengthPrecision"),
+    primaryKey: t("structureEditor.primaryKey"),
+    yes: t("structureEditor.yes"),
+    no: t("structureEditor.no"),
+  });
+  if (!text) return;
+  try {
+    await copyToClipboard(text);
+    toast(t("contextMenu.copyAdvancedInfo"), 2000);
+  } catch (error: any) {
+    toast(t("grid.copyFailed", { message: error?.message || String(error) }), 5000);
+  }
+}
+
 function onColumnGridKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || !isPlainClipboardShortcut(event, "c") || eventTargetUsesNativeClipboard(event)) return;
+  if (event.defaultPrevented || eventTargetUsesNativeClipboard(event)) return;
+  // With selected rows, Ctrl/Cmd+Shift+C copies advanced column info; without
+  // a selection it bubbles to the editor shortcut that opens the
+  // copy-fields-from-another-table picker (#13719).
+  if (isModShiftShortcut(event, "c")) {
+    const targets = selectedColumnsInOrder();
+    if (targets.length === 0 || event.repeat) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void copyColumnAdvancedInfo(targets);
+    return;
+  }
+  if (!isPlainClipboardShortcut(event, "c")) return;
   const targets = selectedColumnsInOrder();
   if (!canCopyColumnDdl(targets)) return;
   event.preventDefault();
@@ -6693,6 +6756,12 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
       action: () => void copyColumnRows(targets),
     },
     { label: t("grid.copyDdl"), icon: ClipboardList, disabled: !canCopyColumnDdl(targets), action: () => void copyColumnDdl(targets) },
+    {
+      label: t("contextMenu.copyAdvancedInfo"),
+      icon: ClipboardList,
+      shortcut: "Ctrl+Shift+C",
+      action: () => void copyColumnAdvancedInfo(targets),
+    },
     {
       label: isBatchContext ? t("structureEditor.dropSelectedColumns", { count }) : column.original ? t("structureEditor.drop") : t("structureEditor.remove"),
       icon: Trash2,

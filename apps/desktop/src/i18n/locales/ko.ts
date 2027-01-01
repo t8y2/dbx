@@ -7371,6 +7371,7 @@ export default withEnglishFallback({
       numeric: "NUMERIC 선호도는 올바른 형식의 숫자 텍스트를 먼저 INTEGER로, 그 다음 REAL로 변환을 시도하며, 별도의 SQLite 저장 클래스가 아닙니다. DATE, DATETIME, TIME 선언 역시 NUMERIC 선호도를 가지며, ISO-8601 TEXT, 율리우스일 REAL 또는 Unix 시간 INTEGER를 일관되게 사용하세요.",
     },
     length: "길이",
+    lengthPrecision: "길이/정밀도",
     lengthUnit: "길이 단위",
     unitPlaceholder: "단위",
     geometryTypePlaceholder: "지오메트리 유형을 선택하거나 입력",

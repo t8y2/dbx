@@ -209,7 +209,6 @@ import type { ManualExportMode } from "@/lib/export/manualExportQueue";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
 import { csvNullLiteralForMode } from "@/lib/export/csvNullMode";
 import { copyToClipboard, eventTargetAllowsAppClipboardShortcut, eventTargetUsesNativeClipboard } from "@/lib/common/clipboard";
-import { encodeSpreadsheetTsvCell } from "@/lib/common/spreadsheetTsv";
 import { formatRowsAsSpreadsheetTsv } from "@/lib/common/tableClipboard";
 import {
   defaultPasteTableMode,
@@ -255,6 +254,8 @@ import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import { COLUMN_NAME_COPY_SEPARATOR_VALUES } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { buildTableStructureCopyText, type TableStructureCopyFormat } from "@/lib/table/tableStructureCopy";
+import { buildAdvancedColumnInfoCopyText } from "@/lib/table/columnAdvancedInfoCopy";
+import { columnDataTypeWithMetadata, columnLengthPrecisionForCopy } from "@/lib/table/tableStructureEditorState";
 import { batchTableEmptyFeedback, buildBatchTableEmptyPlan, runBatchTableEmpty, type BatchTableEmptyPlanItem } from "@/lib/sidebar/batchTableEmpty";
 import { orderObjectBrowserDropRows, runBatchTableDrop } from "@/lib/table/batchTableDrop";
 import { foreignKeyChecksPreview, foreignKeyChecksTargetResults, isForeignKeyChecksOverride, runForeignKeyChecksBatch, supportsForeignKeyChecksOption, type ForeignKeyChecksMode } from "@/lib/table/foreignKeyChecks";
@@ -1973,9 +1974,30 @@ function onTableInfoColumnContextMenu(name: string, event: MouseEvent, openMenu:
 function copyTableInfoColumnDetails() {
   const ordered = sortedTableColumns.value.filter((column) => selectedTableInfoColumns.value.includes(column.name));
   if (ordered.length === 0) return;
-  const headers = ["#", t("grid.columnName"), t("grid.columnType"), t("grid.tableInfoNullable"), t("structureEditor.defaultValue"), t("grid.columnComment")];
-  const rows = ordered.map((column) => [String(sortedTableColumns.value.findIndex((item) => item.name === column.name) + 1), column.name, tableInfoColumnType(column.data_type), column.is_nullable ? "YES" : "NO", tableColumnDefaultDisplayValue(column.column_default), column.comment ?? ""]);
-  const text = [headers, ...rows].map((row) => row.map(encodeSpreadsheetTsvCell).join("\t")).join("\n");
+  const databaseType = effectiveDatabaseType.value;
+  const rows = ordered.map((column) => ({
+    index: sortedTableColumns.value.findIndex((item) => item.name === column.name) + 1,
+    name: column.name,
+    type: tableInfoColumnType(column.data_type),
+    nullable: column.is_nullable,
+    defaultValue: tableColumnDefaultDisplayValue(column.column_default),
+    comment: column.comment ?? "",
+    lengthPrecision: columnLengthPrecisionForCopy(databaseType, columnDataTypeWithMetadata(column, databaseType)),
+    primaryKey: column.is_primary_key,
+  }));
+  const text = buildAdvancedColumnInfoCopyText(rows, {
+    index: "#",
+    name: t("grid.columnName"),
+    type: t("grid.columnType"),
+    nullable: t("grid.tableInfoNullable"),
+    defaultValue: t("structureEditor.defaultValue"),
+    comment: t("grid.columnComment"),
+    lengthPrecision: t("structureEditor.lengthPrecision"),
+    primaryKey: t("structureEditor.primaryKey"),
+    yes: t("structureEditor.yes"),
+    no: t("structureEditor.no"),
+  });
+  if (!text) return;
   void copyToClipboard(text)
     .then(() => toast(t("contextMenu.copyAdvancedInfo"), 2000))
     .catch((error) => toast(t("grid.copyFailed", { message: error?.message || String(error) }), 5000));

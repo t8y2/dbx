@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import { buildAdvancedColumnInfoCopyText, type AdvancedColumnInfoCopyLabels, type AdvancedColumnInfoCopyRow } from "@/lib/table/columnAdvancedInfoCopy";
+import { columnDataTypeWithMetadata, columnLengthPrecisionForCopy } from "@/lib/table/tableStructureEditorState";
+import type { ColumnInfo, DatabaseType } from "@/types/database";
+
+const zhLabels: AdvancedColumnInfoCopyLabels = {
+  index: "#",
+  name: "列名",
+  type: "类型",
+  nullable: "可空",
+  defaultValue: "默认值",
+  comment: "注释",
+  lengthPrecision: "长度/精度",
+  primaryKey: "主键",
+  yes: "是",
+  no: "否",
+};
+
+function column(overrides: Partial<ColumnInfo> & Pick<ColumnInfo, "name" | "data_type">): ColumnInfo {
+  return {
+    is_nullable: true,
+    column_default: null,
+    is_primary_key: false,
+    extra: null,
+    comment: null,
+    ...overrides,
+  };
+}
+
+function viewRow(columnInfo: ColumnInfo, databaseType: DatabaseType, index: number): AdvancedColumnInfoCopyRow {
+  return {
+    index,
+    name: columnInfo.name,
+    type: columnInfo.data_type,
+    nullable: columnInfo.is_nullable,
+    defaultValue: columnInfo.column_default ?? "—",
+    comment: columnInfo.comment ?? "",
+    lengthPrecision: columnLengthPrecisionForCopy(databaseType, columnDataTypeWithMetadata(columnInfo, databaseType)),
+    primaryKey: columnInfo.is_primary_key,
+  };
+}
+
+describe("advanced column info copy TSV", () => {
+  it("appends oracle length/precision and primary key columns after the six existing columns", () => {
+    const columns = [
+      column({ name: "PROGRESS_ID", data_type: "NUMBER(10,2)", is_nullable: false, is_primary_key: true, comment: "progress id" }),
+      column({ name: "ORDER_PROGRESS", data_type: "VARCHAR2(30 BYTE)" }),
+      column({ name: "CREATION_DATE", data_type: "DATE", column_default: "sysdate", comment: "created at" }),
+    ];
+    const rows = columns.map((item, index) => viewRow(item, "oracle", index + 1));
+
+    expect(buildAdvancedColumnInfoCopyText(rows, zhLabels)).toBe(
+      ["#\t列名\t类型\t可空\t默认值\t注释\t长度/精度\t主键", "1\tPROGRESS_ID\tNUMBER(10,2)\tNO\t—\tprogress id\t10,2\t是", "2\tORDER_PROGRESS\tVARCHAR2(30 BYTE)\tYES\t—\t\t30 BYTE\t否", "3\tCREATION_DATE\tDATE\tYES\tsysdate\tcreated at\t\t否"].join("\n"),
+    );
+  });
+
+  it("formats length and precision from metadata when the driver reports a bare base type", () => {
+    const varchar = column({ name: "code", data_type: "varchar", character_maximum_length: 30 });
+    const amount = column({ name: "amount", data_type: "decimal", numeric_precision: 10, numeric_scale: 2 });
+    expect(columnDataTypeWithMetadata(varchar, "mysql")).toBe("varchar(30)");
+    expect(columnLengthPrecisionForCopy("mysql", columnDataTypeWithMetadata(varchar, "mysql"))).toBe("30");
+    expect(columnDataTypeWithMetadata(amount, "mysql")).toBe("decimal(10,2)");
+    expect(columnLengthPrecisionForCopy("mysql", columnDataTypeWithMetadata(amount, "mysql"))).toBe("10,2");
+    expect(columnLengthPrecisionForCopy("mysql", "int")).toBe("");
+  });
+
+  it("keeps the existing spreadsheet quoting and formula guard for all cells", () => {
+    const rows: AdvancedColumnInfoCopyRow[] = [
+      {
+        index: 1,
+        name: "=1+1",
+        type: "VARCHAR(20)",
+        nullable: false,
+        defaultValue: " +SUM(1,1)",
+        comment: "line 1\nline 2\tCMD",
+        lengthPrecision: "20",
+        primaryKey: true,
+      },
+    ];
+    expect(buildAdvancedColumnInfoCopyText(rows, { ...zhLabels, yes: "Yes", no: "No" })).toBe(["#\t列名\t类型\t可空\t默认值\t注释\t长度/精度\t主键", "1\t'=1+1\tVARCHAR(20)\tNO\t' +SUM(1,1)\t\"line 1\nline 2\tCMD\"\t20\tYes"].join("\n"));
+  });
+
+  it("returns an empty document when no column is selected", () => {
+    expect(buildAdvancedColumnInfoCopyText([], zhLabels)).toBe("");
+  });
+});

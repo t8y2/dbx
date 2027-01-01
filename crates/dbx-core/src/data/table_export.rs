@@ -1878,12 +1878,15 @@ async fn export_table_data_core_inner(
     let cancel_token = &cancellation.token;
     cancellation.ensure_active()?;
     // 1. Get database type
-    let (db_type, tree_mode) = {
+    let (db_type, tree_mode, condition_dialect) = {
         let configs = state.configs.read().await;
         let config = configs
             .get(&request.connection_id)
             .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
-        (super::table_read_dialect(config), iotdb_export::tree_mode(config))
+        let db_type = super::table_read_dialect(config);
+        // A generic JDBC connection still follows the rules of its database.
+        let condition_dialect = crate::sql::sql_file_parsing_dialect(config, db_type);
+        (db_type, iotdb_export::tree_mode(config), condition_dialect)
     };
     let mut tree_request;
     let request = if tree_mode && request.schema.as_deref().is_none_or(|s| s.trim().is_empty()) {
@@ -2097,7 +2100,7 @@ async fn export_table_data_core_inner(
             table_cursor_sql(request, &sql_context, &query_col_names, &column_types, &primary_keys),
             table_page_sql(request, &sql_context, &query_col_names, &column_types, &primary_keys, false, &[], 0, 1),
         ] {
-            crate::query::table_conditions::require_table_read(&sql, Some(sql_context.database_type))?;
+            crate::query::table_conditions::require_table_read(&sql, Some(condition_dialect))?;
         }
     }
     let use_keyset = !tree_mode

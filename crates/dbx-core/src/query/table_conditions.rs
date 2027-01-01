@@ -5,10 +5,12 @@
 //! statement and refuse it when it is more than one read. The clients take these
 //! statements from here, not from the builders.
 
+use crate::data::transfer::is_mysql_family_target;
 use crate::data_grid_sql::{
     self, DataGridColumnDistinctValuesSqlOptions, DataGridConditionalUpdateSqlOptions, DataGridCountSqlOptions,
 };
 use crate::models::connection::DatabaseType;
+use crate::query_execution_sql::has_dialect_specific_write;
 use crate::sql_dialect::{build_table_data_select_sql_with_database, TableDataSelectSqlOptions};
 use crate::sql_risk::{classify_sql_risk_for_database, SqlRisk};
 
@@ -26,10 +28,28 @@ pub const NOT_A_CONDITION: &str =
 /// treated as generic JDBC.
 pub fn require_table_read(sql: &str, database_type: Option<DatabaseType>) -> Result<(), String> {
     let database_type = database_type.unwrap_or(DatabaseType::Jdbc);
+    require_one_read(sql, database_type)?;
+    // With `NO_BACKSLASH_ESCAPES` in its SQL mode, MySQL ends the string `'\'` at the second
+    // quote. The mode is not known here. Another statement only runs after a valid first one.
+    if is_mysql_family_target(&database_type) && sql.contains('\\') {
+        let statements = crate::sql::split_sql_statements_for_database(&sql.replace('\\', "/"), database_type);
+        let outfile = statements.iter().any(|sql| has_dialect_specific_write(sql, database_type));
+        let first_runs = statements.first().is_some_and(|first| {
+            sqlparser::parser::Parser::parse_sql(&sqlparser::dialect::MySqlDialect {}, first).is_ok()
+        });
+        if outfile || (statements.len() > 1 && first_runs) {
+            return Err(NOT_A_CONDITION.into());
+        }
+    }
+    Ok(())
+}
+
+fn require_one_read(sql: &str, database_type: DatabaseType) -> Result<(), String> {
     let single = crate::sql::split_sql_statements_for_database(sql, database_type).len() == 1;
     let reads = match database_type {
         // The classifier takes the MATCH of nGQL for a write.
         DatabaseType::Nebula => !crate::query_execution_sql::contains_dangerous_sql_keyword(sql),
+        DatabaseType::SqlServer if begins_another_sqlserver_statement(sql) => false,
         _ => classify_sql_risk_for_database(sql, database_type) == Ok(SqlRisk::ReadOnly),
     };
     if single && reads {
@@ -37,6 +57,41 @@ pub fn require_table_read(sql: &str, database_type: Option<DatabaseType>) -> Res
     } else {
         Err(NOT_A_CONDITION.into())
     }
+}
+
+/// T-SQL needs no `;` between statements. These reserved words begin one and appear in no
+/// condition; those that write are found by the classifier.
+fn begins_another_sqlserver_statement(sql: &str) -> bool {
+    const STATEMENTS: &[&str] = &[
+        "BEGIN",
+        "BREAK",
+        "CHECKPOINT",
+        "CLOSE",
+        "CONTINUE",
+        "DEALLOCATE",
+        "DECLARE",
+        "DUMP",
+        "GOTO",
+        "IF",
+        "LOAD",
+        "OPEN",
+        "PRINT",
+        "RAISERROR",
+        "READTEXT",
+        "RETURN",
+        "REVERT",
+        "SAVE",
+        "SET",
+        "SETUSER",
+        "TRIGGER",
+        "USE",
+        "WAITFOR",
+        "WHILE",
+    ];
+    let contains = |keyword: &&str| {
+        crate::query_execution_sql::contains_unquoted_keyword(sql, &sqlparser::dialect::MsSqlDialect {}, keyword)
+    };
+    STATEMENTS.iter().any(contains)
 }
 
 /// A page of a table.
@@ -186,11 +241,37 @@ mod tests {
             (SqlServer, "1=1) DELETE FROM x --", ""),
             (SqlServer, "1=1) EXEC sp_x --", ""),
             (SqlServer, "", "id EXEC sp_x --"),
+            (SqlServer, "1=1) SET ROWCOUNT 1 --", ""),
+            (SqlServer, "1=1) USE other_db --", ""),
+            (SqlServer, "", "id WAITFOR DELAY '00:10' --"),
+            (SqlServer, "1=1) DISABLE TRIGGER t ON x --", ""),
             (SqlServer, "1=1)\nGO\nEXEC sp_x\nGO\n--", ""),
         ] {
             refuses(database_type, condition, order);
         }
+        // One string, but two statements with `NO_BACKSLASH_ESCAPES`.
+        refuses(Mysql, "name = '\\'); DELETE FROM x; --'", "");
+        // There too the first part is incomplete, so nothing runs.
         accepts(Mysql, "name = '\\'; DELETE FROM x; --'", "");
+        accepts(Mysql, "name = 'it\\'s; ok' AND path LIKE 'C:\\\\%'", "");
+        accepts(SqlServer, "[set] = 'use' AND IIF(a = 1, 2, 3) = 2", "[open] DESC");
+    }
+
+    #[test]
+    fn a_generic_jdbc_connection_follows_the_rules_of_its_database() {
+        for (url, order) in [
+            ("jdbc:mysql://h/d", "id INTO OUTFILE '/tmp/x' --"),
+            ("jdbc:sqlserver://h;databaseName=d", "id EXEC sp_x --"),
+        ] {
+            let config = json!({
+                "id": "j", "name": "j", "db_type": "jdbc", "host": "h", "port": 0, "username": "", "password": "",
+                "connection_string": url,
+            });
+            let config = serde_json::from_value(config).unwrap();
+            let dialect = crate::sql::sql_file_parsing_dialect(&config, DatabaseType::Jdbc);
+            let sql = format!("SELECT * FROM t ORDER BY {order}");
+            assert_eq!(require_table_read(&sql, Some(dialect)), Err(NOT_A_CONDITION.into()), "{url}");
+        }
     }
 
     #[test]

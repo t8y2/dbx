@@ -731,6 +731,8 @@ export interface QueryPaginationExecutionPlan {
   useAgentResultSession: boolean;
   paginationRowNumberColumn?: string;
   paginationError?: string;
+  /** The statement changes data: it has no pages and must not run again unasked. */
+  changesData?: boolean;
 }
 
 export type QuerySortDirection = "asc" | "desc";

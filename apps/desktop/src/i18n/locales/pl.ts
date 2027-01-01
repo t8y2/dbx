@@ -3732,6 +3732,7 @@ export default withEnglishFallback({
     },
     sortUnsupported: "Ten SQL nie obsługuje sortowania całego wyniku. Spróbuj użyć pojedynczego zapytania SELECT.",
     resultSourceAmbiguous: "Ten wynik pochodzi z partii zawierającej wiele instrukcji, więc DBX nie może bezpiecznie wykonać go ponownie samodzielnie. Wybierz i wykonaj jawnie żądane zapytanie SELECT.",
+    statementNotRepeated: "Ta instrukcja zmienia dane. Nie jest uruchamiana ponownie dla innej strony, sortowania, liczenia ani eksportu.",
     truncatedHint: "Wyniki zostały obcięte po wczytaniu {count} wierszy. Użyj stronicowania w stopce, aby przeglądać załadowane dane; wyeksportowanie pełnego wyniku uruchomi zapytanie ponownie.",
     victoriaMetricsTruncatedHint: "Wyniki przekroczyły limit wczytywania, więc pobrano tylko pierwsze {count} wierszy. Liczba wierszy na stronę stronicuje tylko załadowane dane; skróć zakres czasu lub dodaj filtry.",
     cut: "Wytnij",

@@ -14,6 +14,7 @@ use crate::sql_dialect::{
     quote_table_data_identifier, quote_table_identifier, row_limit_clause, sqlserver_select_top_clause,
     PaginationContext, TablePaginationStrategy,
 };
+use crate::sql_risk::{repeating_changes_data, NOT_REPEATED};
 use sqlparser::ast::{
     visit_expressions, BinaryOperator, Expr, ForClause, GroupByExpr, LimitClause, ObjectNamePart, OrderByKind, Select,
     SelectItem, SelectModifiers, SetExpr, Statement, TableFactor, Value, ValueWithSpan, Visit, Visitor,
@@ -100,6 +101,10 @@ pub struct QueryPaginationExecutionPlan {
     pub use_agent_result_session: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pagination_error: Option<String>,
+    /// The statement changes data, so it gives all of its rows at once and must not run
+    /// again unless the user says so.
+    #[serde(default)]
+    pub changes_data: bool,
     /// Trailing helper column added by DBX's ROWNUM pagination wrapper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pagination_row_number_column: Option<String>,
@@ -170,6 +175,15 @@ pub struct SortedQuerySqlOptions {
     pub tie_breaker_column_indexes: Vec<usize>,
 }
 
+/// The variables SQL Server declares ahead of a query change nothing.
+fn changes_data(sql: &str, database_type: Option<DatabaseType>) -> bool {
+    let Some(database_type) = database_type else { return false };
+    match sql_server_replay_preamble(sql, Some(database_type)) {
+        Ok(Some((_, query))) => repeating_changes_data(&query, database_type),
+        _ => repeating_changes_data(sql, database_type),
+    }
+}
+
 pub fn build_query_pagination_execution_plan(
     options: QueryPaginationExecutionPlanOptions,
 ) -> QueryPaginationExecutionPlan {
@@ -216,6 +230,8 @@ pub fn build_query_pagination_execution_plan(
         exact_query_row_bound,
         use_agent_result_session: false,
         pagination_error: None,
+        changes_data: changes_data(&options.query_base_sql, options.database_type)
+            || (options.sql != options.query_base_sql && changes_data(&options.sql, options.database_type)),
         pagination_row_number_column: None,
         single_execution: false,
     };
@@ -241,6 +257,14 @@ pub fn build_query_pagination_execution_plan(
         plan.single_execution = true;
         if options.pagination.offset > 0 || options.pagination.session_id.is_some() {
             plan.pagination_error = Some("DynamoDB PartiQL does not support SQL offset pagination".into());
+        }
+        return plan;
+    }
+    if plan.changes_data {
+        plan.exact_query_row_bound = None;
+        if options.pagination.offset > 0 {
+            plan.sql_to_execute.clear();
+            plan.pagination_error = Some(NOT_REPEATED.into());
         }
         return plan;
     }
@@ -844,6 +868,9 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
         }
     } else if !statement.trim_start().to_ascii_uppercase().starts_with("SELECT") {
         return err("not_select");
+    }
+    if changes_data(statement, options.database_type) {
+        return err("changes_data");
     }
 
     // Oracle expands `SELECT *` over a derived table by name, so a projection
@@ -11464,5 +11491,60 @@ WHERE u.id = picked.id;
             offset: 0,
         });
         assert!(!pg_page.ok);
+    }
+
+    #[test]
+    fn a_statement_that_changes_data_gets_no_pages_no_count_and_no_order() {
+        let gone = "WITH gone AS (DELETE FROM t WHERE id < 100 RETURNING *) SELECT * FROM gone";
+        let plan = |sql: &str, database_type, offset, use_agent_cursor| {
+            build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                sql: sql.into(),
+                query_base_sql: sql.into(),
+                database_type: Some(database_type),
+                pagination: QueryPagination { limit: 100, offset, session_id: None },
+                use_agent_cursor,
+                first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
+                execution_hint: None,
+                server_version: None,
+                server_comment: None,
+            })
+        };
+        for (sql, database_type) in [
+            (gone, DatabaseType::Postgres),
+            (gone, DatabaseType::Kingbase),
+            ("DELETE FROM t RETURNING *", DatabaseType::Postgres),
+            ("INSERT INTO t VALUES (1) RETURNING id", DatabaseType::Sqlite),
+            ("UPDATE t SET n = 1 OUTPUT inserted.*", DatabaseType::SqlServer),
+            ("SELECT setval('s', 1)", DatabaseType::Postgres),
+            ("CALL p()", DatabaseType::Oracle),
+        ] {
+            for use_agent_cursor in [false, true] {
+                let first = plan(sql, database_type, 0, use_agent_cursor);
+                assert!(first.changes_data, "{sql}");
+                assert_eq!(first.sql_to_execute, sql);
+                assert_eq!((first.page_sql, first.page_limit, first.count_sql), (None, None, None), "{sql}");
+                assert!(!first.use_agent_result_session, "{sql}");
+
+                let next = plan(sql, database_type, 100, use_agent_cursor);
+                assert_eq!(next.pagination_error.as_deref(), Some(NOT_REPEATED), "{sql}");
+                assert_eq!(next.sql_to_execute, "", "{sql}");
+            }
+        }
+        for sql in ["SELECT * FROM t", "WITH a AS (SELECT 1 AS id) SELECT * FROM a", "SELECT * FROM t FOR UPDATE"] {
+            let next = plan(sql, DatabaseType::Postgres, 100, false);
+            assert!(!next.changes_data && next.page_sql.is_some() && next.count_sql.is_some(), "{sql}");
+        }
+        let sorted = build_sorted_query_sql(SortedQuerySqlOptions {
+            original_sql: gone.into(),
+            database_type: Some(DatabaseType::Postgres),
+            result_columns: vec!["id".into()],
+            column_index: 0,
+            column: "id".into(),
+            direction: QuerySortDirection::Asc,
+            identifier_quote: None,
+            tie_breaker_column_indexes: Vec::new(),
+        });
+        assert_eq!(sorted.reason.as_deref(), Some("changes_data"));
     }
 }

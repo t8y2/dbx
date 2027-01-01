@@ -83,6 +83,7 @@ const sqlFilePrefillConnectionId = ref("");
 const sqlFilePrefillDatabase = ref("");
 const sqlFilePrefillSchema = ref<string>();
 const sqlFilePrefillFilePath = ref("");
+const sqlFilePrefillDroppedPaths = ref<string[]>();
 const sqlFilePrefillPreview = ref<SqlFilePreview>();
 const diagramPrefillConnectionId = ref("");
 const diagramPrefillDatabase = ref("");
@@ -173,6 +174,12 @@ export function openDataGenerateSession(sessionId: string, target: { connectionI
   showTableDataGenerateDialog.value = true;
 }
 
+// Another file read can finish before Vue consumes the first source, while
+// its dialog is open, or after execution has moved to the background.
+export function isSqlFileExecutorOccupied(store: ReturnType<typeof useConnectionStore>) {
+  return !!store.sqlFileSource || showSqlFileDialog.value || store.sqlFileExecutionBusy;
+}
+
 export function useDialogSources() {
   const { t } = useI18n();
   const connectionStore = useConnectionStore();
@@ -254,10 +261,16 @@ export function useDialogSources() {
       () => connectionStore.sqlFileSource,
       (v) => {
         if (v) {
+          // An asynchronous source must not change the target under a live preview.
+          if (showSqlFileDialog.value && sqlFilePrefillDroppedPaths.value?.length) {
+            connectionStore.sqlFileSource = null;
+            return;
+          }
           sqlFilePrefillConnectionId.value = v.connectionId;
           sqlFilePrefillDatabase.value = v.database;
           sqlFilePrefillSchema.value = v.schema;
           sqlFilePrefillFilePath.value = v.filePath ?? "";
+          sqlFilePrefillDroppedPaths.value = v.droppedPaths;
           sqlFilePrefillPreview.value = v.preview;
           showSqlFileDialog.value = true;
           connectionStore.sqlFileSource = null;
@@ -274,6 +287,7 @@ export function useDialogSources() {
         sqlFilePrefillDatabase.value = "";
         sqlFilePrefillSchema.value = undefined;
         sqlFilePrefillFilePath.value = "";
+        sqlFilePrefillDroppedPaths.value = undefined;
         sqlFilePrefillPreview.value = undefined;
       }
     });
@@ -740,6 +754,7 @@ export function useDialogSources() {
     sqlFilePrefillDatabase,
     sqlFilePrefillSchema,
     sqlFilePrefillFilePath,
+    sqlFilePrefillDroppedPaths,
     sqlFilePrefillPreview,
     diagramPrefillConnectionId,
     diagramPrefillDatabase,

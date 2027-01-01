@@ -179,7 +179,7 @@ export function setPerFileConnectionOverride(overrides: Readonly<Record<string, 
   return next;
 }
 
-export function setPerFileDatabaseOverride(overrides: Readonly<Record<string, SqlFilePerFileTargetOverride | undefined>>, filePath: string, nextDatabase: string, globalTarget: SqlFileTargetConfig): Record<string, SqlFilePerFileTargetOverride> {
+export function setPerFileDatabaseOverride(overrides: Readonly<Record<string, SqlFilePerFileTargetOverride | undefined>>, filePath: string, nextDatabase: string, globalTarget: SqlFileTargetConfig, inheritOption = INHERIT_DEFAULT_TARGET_OPTION): Record<string, SqlFilePerFileTargetOverride> {
   const next: Record<string, SqlFilePerFileTargetOverride> = {};
   for (const [key, value] of Object.entries(overrides)) {
     if (value) next[key] = { ...value };
@@ -191,7 +191,7 @@ export function setPerFileDatabaseOverride(overrides: Readonly<Record<string, Sq
   const isDifferentConnection = explicitConnectionId !== "" && explicitConnectionId !== normalizedGlobal.connectionId;
 
   if (!isDifferentConnection) {
-    if (!trimmed || trimmed === INHERIT_DEFAULT_TARGET_OPTION || trimmed === normalizedGlobal.database) {
+    if (!trimmed || trimmed === inheritOption || trimmed === normalizedGlobal.database) {
       delete next[filePath];
       return next;
     }
@@ -204,13 +204,13 @@ export function setPerFileDatabaseOverride(overrides: Readonly<Record<string, Sq
 
   next[filePath] = {
     connectionId: explicitConnectionId,
-    database: trimmed === INHERIT_DEFAULT_TARGET_OPTION ? "" : trimmed,
+    database: trimmed === inheritOption ? "" : trimmed,
     schema: undefined,
   };
   return next;
 }
 
-export function setPerFileSchemaOverride(overrides: Readonly<Record<string, SqlFilePerFileTargetOverride | undefined>>, filePath: string, nextSchema: string, globalTarget: SqlFileTargetConfig): Record<string, SqlFilePerFileTargetOverride> {
+export function setPerFileSchemaOverride(overrides: Readonly<Record<string, SqlFilePerFileTargetOverride | undefined>>, filePath: string, nextSchema: string, globalTarget: SqlFileTargetConfig, inheritOption = INHERIT_DEFAULT_TARGET_OPTION): Record<string, SqlFilePerFileTargetOverride> {
   const next: Record<string, SqlFilePerFileTargetOverride> = {};
   for (const [key, value] of Object.entries(overrides)) {
     if (value) next[key] = { ...value };
@@ -222,7 +222,7 @@ export function setPerFileSchemaOverride(overrides: Readonly<Record<string, SqlF
   const isDifferentConnection = explicitConnectionId !== "" && explicitConnectionId !== normalizedGlobal.connectionId;
   const hasDatabaseOverride = existing?.database !== undefined && (isDifferentConnection || existing.database.trim() !== normalizedGlobal.database);
 
-  if (trimmed === INHERIT_DEFAULT_TARGET_OPTION) {
+  if (trimmed === inheritOption) {
     if (!isDifferentConnection && !hasDatabaseOverride) {
       delete next[filePath];
     } else if (existing) {

@@ -311,6 +311,7 @@ watch(
     :prefill-database="dialogs.sqlFilePrefillDatabase.value"
     :prefill-schema="dialogs.sqlFilePrefillSchema.value"
     :prefill-file-path="dialogs.sqlFilePrefillFilePath.value"
+    :prefill-dropped-paths="dialogs.sqlFilePrefillDroppedPaths.value"
     :prefill-preview="dialogs.sqlFilePrefillPreview.value"
   />
   <SchemaDiagramDialog

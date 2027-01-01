@@ -1,14 +1,19 @@
 import { useI18n } from "vue-i18n";
 import { uuid } from "@/lib/common/utils";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { getPlatform } from "@/lib/backend/platform";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import { useLargeSqlFileStreamingFallback } from "@/composables/useLargeSqlFileFallback";
+import { isSqlFileExecutorOccupied } from "@/composables/useDialogSources";
 import * as api from "@/lib/backend/api";
-import type { ConnectionConfig, ExternalSqlFileVersion } from "@/types/database";
+import type { ConnectionConfig, ExternalSqlFileVersion, TreeNode } from "@/types/database";
 import { detectDatabaseFileType } from "@/lib/database/databaseFileDetection";
+import { isSchemaAware, schemaNodeHasLoadableName, supportsSqlFileExecution } from "@/lib/database/databaseFeatureSupport";
+import { isXuguSyntheticTreeNode } from "@/lib/sidebar/xuguPublicSynonyms";
+import { connectionUsesConnectionRootSchemaMode } from "@/lib/database/jdbcDialect";
 import { externalSqlEditorMaxBytes, externalSqlFileOpenErrorMessage, isScriptFilePath, isSqlFilePath, readBrowserSqlFile } from "@/lib/sql/sqlFileOpen";
 import { activeTabExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab } from "@/lib/sql/externalSqlFileTarget";
 
@@ -16,13 +21,60 @@ function getDataFileQuery(path: string): Promise<string | undefined> {
   return api.buildDroppedFilePreviewSql({ path });
 }
 
-export function useFileDrop() {
+// Tree IDs join names with colons, so database "db:sales" can share an ID
+// with schema "sales" under "db". Only use an unambiguous live target.
+function uniqueDropNode(nodes: TreeNode[], id: string) {
+  let match: TreeNode | undefined;
+  const pending = [nodes];
+  while (pending.length) {
+    for (const node of pending.pop()!) {
+      if (node.id === id) {
+        if (match) return;
+        match = node;
+      }
+      if (node.children?.length) pending.push(node.children);
+    }
+  }
+  return match;
+}
+
+export function useFileDrop(appliedUiScale: () => number = () => 1) {
   const { t } = useI18n();
   const connectionStore = useConnectionStore();
   const queryStore = useQueryStore();
   const settingsStore = useSettingsStore();
   const { toast } = useToast();
   const { openInStreamingExecutorOnTooLarge } = useLargeSqlFileStreamingFallback();
+
+  function routeSidebarSqlFiles(paths: string[], position?: { x: number; y: number }): string[] {
+    const droppedPaths = [...new Set(paths.filter(isSqlFilePath))];
+    if (!droppedPaths.length || !position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return paths;
+
+    // Wry passes WebView2 client pixels but GTK widget coordinates and macOS
+    // points. Only WebView2 needs the display scale as well as page zoom.
+    const platform = getPlatform();
+    if (platform === "unknown") return paths;
+    const scale = platform === "windows" ? window.devicePixelRatio : appliedUiScale();
+    if (!Number.isFinite(scale) || scale <= 0) return paths;
+    // Hit-test before asynchronous file work can change the visible tree.
+    const row = document.elementFromPoint(position.x / scale, position.y / scale)?.closest<HTMLElement>(".connection-tree-scroll-shell [data-node-id]");
+    if (!row?.dataset.nodeId) return paths;
+    const node = uniqueDropNode(connectionStore.treeNodes, row.dataset.nodeId);
+    // The executor trims identifiers and cannot express an external catalog.
+    // Preserve the editor route when the exact target cannot be represented.
+    if (!node?.connectionId || !node.database || node.catalog || node.database !== node.database.trim() || node.schema !== node.schema?.trim()) return paths;
+    const config = connectionStore.getConfig(node.connectionId);
+    if (!config || !supportsSqlFileExecution(config.db_type) || isXuguSyntheticTreeNode(config.db_type, node.type, node.schema)) return paths;
+    if (node.type !== "database" && !(node.type === "schema" && schemaNodeHasLoadableName(config.db_type, node.schema))) return paths;
+    if (node.schema && !isSchemaAware(config.db_type) && !connectionUsesConnectionRootSchemaMode(config)) return paths;
+    if (isSqlFileExecutorOccupied(connectionStore)) {
+      if (connectionStore.sqlFileExecutionBusy) toast(t("welcome.fileOpenFailed", { name: t("sqlFile.title"), message: t("sqlFile.status.running") }), { persistent: true });
+      return paths;
+    }
+
+    connectionStore.sqlFileSource = { connectionId: node.connectionId, database: node.database, schema: node.schema, droppedPaths };
+    return paths.filter((path) => !isSqlFilePath(path));
+  }
 
   async function openDroppedSqlFile(name: string, content: string, path?: string, version?: ExternalSqlFileVersion, encoding?: import("@/types/database").QueryTab["externalSqlEncoding"]) {
     const options = { allowMongoScripts: !isSqlFilePath(name) };
@@ -53,7 +105,7 @@ export function useFileDrop() {
         const handledByPanel = !document.dispatchEvent(routedEvent);
         if (event.payload.type !== "drop") return;
         if (handledByPanel) return;
-        for (const path of event.payload.paths) {
+        for (const path of routeSidebarSqlFiles(event.payload.paths, event.payload.position)) {
           const name = path.split("/").pop()?.split("\\").pop() || path;
 
           const dataQuery = await getDataFileQuery(path);

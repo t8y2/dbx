@@ -70,8 +70,15 @@ export async function fetchCatalogNamespaceOptions(connectionId: string, catalog
   );
 }
 
-export async function fetchSqlFileTargetOptions(connectionId: string, connection: NamespaceOptionsConnection): Promise<string[]> {
-  return fetchNamespaceOptionsForConnection(connectionId, connection);
+export async function fetchSqlFileTargetOptions(connectionId: string, connection: NamespaceOptionsConnection, verifyDrop = false): Promise<string[]> {
+  if (!verifyDrop || namespaceOptionsAreSchemas(connection)) return fetchNamespaceOptionsForConnection(connectionId, connection);
+  // The configured database fallback is not proof that
+  // the tree row the user dropped a file on is still visible.
+  const databases = await api.listDatabases(connectionId);
+  return filterDatabaseNamesForConnection(
+    databases.map((database) => database.name),
+    connection,
+  );
 }
 
 export function useDatabaseOptions(connectionOptions?: { activate: boolean }) {

@@ -25,6 +25,8 @@ import { useSqlExecutionDangerStore, type SqlExecutionDangerRequest } from "@/st
 import { assessProductionSql, productionContextForDatabase } from "@/lib/database/productionSafety";
 import { connectionIsEffectivelyReadOnly, ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
 import { isSchemaAware, supportsDatabaseCreation, supportsSqlFileExecution, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
+import { filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
+import { isXuguSyntheticScope } from "@/lib/sidebar/xuguPublicSynonyms";
 import { hasConnectionScript } from "@/lib/sql/sqlConnectionDirectives";
 import { buildCreateDatabaseSql } from "@/lib/database/createDatabaseSql";
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
@@ -98,6 +100,7 @@ const props = defineProps<{
   prefillDatabase?: string;
   prefillSchema?: string;
   prefillFilePath?: string;
+  prefillDroppedPaths?: string[];
   prefillPreview?: SqlFilePreview;
 }>();
 
@@ -113,6 +116,8 @@ const previews = ref<SqlFilePreview[]>([]);
 const encoding = ref<SqlFileEncoding>("auto");
 const resolveIncludes = ref(false);
 const previewError = ref("");
+// Native pickers and database creation can outlive the dialog that started them.
+let dialogGeneration = 0;
 let previewGeneration = 0;
 let selectedSources: Array<string | File> = [];
 const activePreviewPath = ref("");
@@ -152,13 +157,17 @@ watch(filePathDisplay, (value) => (pathInput.value = value), { immediate: true }
 
 async function commitPathInput() {
   if (!isDesktopRuntime || executionLocked.value || selectingFile.value || loadingPreview.value) return;
+  // An unchanged file name may itself contain the multi-file separator.
+  if (pathInput.value === filePathDisplay.value) return;
   const paths = parseSqlFilePathInput(pathInput.value);
   if (paths.length === 0 || paths.join("; ") === filePathDisplay.value) {
     pathInput.value = filePathDisplay.value;
     return;
   }
   const typed = pathInput.value;
+  const session = dialogGeneration;
   await loadPreviews(paths, true);
+  if (session !== dialogGeneration) return;
   // Failed load: keep what was typed so the path can be corrected.
   pathInput.value = previews.value.length > 0 ? filePathDisplay.value : typed;
 }
@@ -188,8 +197,16 @@ const loadingDatabases = ref(false);
 // Second-level namespace for engines that layer schemas under a database (PostgreSQL,
 // SQL Server, ...). Empty means "whatever the connection's search_path/default is", so
 // the dialog's behaviour is unchanged until a schema is picked (#14584).
-const DEFAULT_SCHEMA_OPTION = "__dbx_default_schema__";
 const schemaOptions = ref<string[]>([]);
+// Spanner lists its default schema as "". Validate that name, but render it
+// only through the default option since Select reserves the empty value.
+const namedSchemaOptions = computed(() => schemaOptions.value.filter(Boolean));
+// A real schema may be named exactly like the default option.
+function defaultOptionFor(schemas: string[], value = "__dbx_default_schema__") {
+  while (schemas.includes(value)) value += "_";
+  return value;
+}
+const defaultSchemaOption = computed(() => defaultOptionFor(schemaOptions.value));
 const loadingSchemas = ref(false);
 const targetSchema = ref("");
 const preferredTarget = ref<ExternalSqlFileTarget>();
@@ -200,8 +217,9 @@ const perConnectionDatabases = ref<Record<string, string[]>>({});
 const loadingPerConnectionDatabases = ref<Record<string, boolean>>({});
 const perTargetSchemas = ref<Record<string, string[]>>({});
 const loadingPerTargetSchemas = ref<Record<string, boolean>>({});
-const perConnectionLoadTokens = new Map<string, number>();
-const perTargetSchemaTokens = new Map<string, number>();
+// The same key can be requested again after resetState clears both maps.
+const perConnectionLoadTokens = new Map<string, symbol>();
+const perTargetSchemaTokens = new Map<string, symbol>();
 const previewSourceFiles = new Map<string, File>();
 const continueOnError = ref(true);
 const skipRelationalConstraints = ref(false);
@@ -357,7 +375,9 @@ const canDisableMysqlAutocommit = computed(() => {
 });
 const creatingSqliteTarget = ref(false);
 let pendingSqliteTarget: { id: string; path: string; file: FileInfo | undefined } | undefined;
-const executionLocked = computed(() => running.value || resolvingTransaction.value || !!txnSessionId.value || creatingSqliteTarget.value);
+const executionLocked = computed(() => running.value || resolvingTransaction.value || !!txnSessionId.value || creatingSqliteTarget.value || creatingDatabase.value);
+// Background execution keeps this dialog mounted and owns its previews.
+watch(executionLocked, (busy) => (store.sqlFileExecutionBusy = busy), { flush: "sync" });
 
 async function finishTransaction(commit: boolean) {
   const sessionId = txnSessionId.value;
@@ -415,6 +435,8 @@ watch(canUseManualTransaction, (supported) => {
   if (!supported && !txnSessionId.value) manualTransaction.value = false;
 });
 onBeforeUnmount(() => {
+  store.sqlFileExecutionBusy = false;
+  ++dialogGeneration;
   ++previewGeneration;
   disposed = true;
   if (!running.value) void releaseManagedPreviews();
@@ -502,6 +524,7 @@ function targetHasNamespace(target: SqlFileTargetConfig, connection: { db_type?:
 }
 
 const canStart = computed(() => {
+  if (loadingSchemas.value || selectingFile.value) return false;
   if (previewError.value || previews.value.length === 0 || hasConnectionDirectives.value || executionLocked.value || loadingPreview.value || loadingDatabases.value) return false;
   if (!executeInNewTabs.value && restoreSelectedTables.value && (loadingTables.value || tableScanError.value || selectedTables.value.length === 0)) return false;
   if (executeInNewTabs.value && !canExecuteInNewTabs.value) return false;
@@ -511,6 +534,26 @@ const canStart = computed(() => {
     const connection = sqlConnections.value.find((c) => c.id === target.connectionId);
     if (!connection) return false;
     if (target.connectionId !== connectionId.value && loadingPerConnectionDatabases.value[target.connectionId]) return false;
+  }
+
+  // Resolving a per-file override trims its identifiers. Validate the original
+  // drop and every effective target before either execution mode can start.
+  if (props.prefillDroppedPaths?.length) {
+    const namespace = targetNamespace.value;
+    if (namespace !== namespace.trim() || targetSchema.value !== targetSchema.value.trim()) return false;
+    for (const [index, target] of targets.entries()) {
+      const path = previews.value[index]!.filePath;
+      const override = perFileOverrides.value[path];
+      if (override?.database !== override?.database?.trim() || override?.schema !== override?.schema?.trim()) return false;
+      const name = fileNamespaceListsSchemas(path) ? target.schema : target.database;
+      if (!name || !fileDatabaseOptions(path).includes(name)) return false;
+      if (!fileSchemaPickerApplies(path)) continue;
+      if (isFileLoadingSchemas(path)) return false;
+      // An explicit switch to the default is valid once the dropped schema
+      // was found. A pending or failed lookup must not imply consent.
+      const schema = target.schema ?? droppedSchema(target.connectionId, target.database);
+      if (schema !== undefined && !fileSchemaOptions(path).includes(schema)) return false;
+    }
   }
 
   if (executeInNewTabs.value) {
@@ -606,7 +649,7 @@ function resolveInitialTarget(): ExternalSqlFileTarget {
       schema: props.prefillSchema,
     };
   }
-  if (props.prefillFilePath) return { connectionId: "", database: "" };
+  if (props.prefillFilePath || props.prefillDroppedPaths?.length) return { connectionId: "", database: "" };
   return activeTabExternalSqlFileTarget(queryStore.tabs, queryStore.activeTabId, (connectionId) => store.getConfig(connectionId));
 }
 
@@ -640,12 +683,17 @@ function chooseNamespace(names: string[], id: string) {
   const connection = store.getConfig(id);
   const optionsAreSchemas = namespaceOptionsAreSchemas(connection);
   const preferred = preferredTarget.value?.connectionId === id ? preferredTarget.value : undefined;
+  // A database name from the drop is not a selection on another connection.
+  if (props.prefillDroppedPaths?.length && !preferred) return "";
   const preferredNamespace = preferred ? (optionsAreSchemas ? preferred.schema : preferred.database) : optionsAreSchemas ? (id === props.prefillConnectionId ? props.prefillSchema : undefined) : props.prefillDatabase;
   const configuredNamespace = optionsAreSchemas ? (connection?.default_schema ?? "") : (connection?.database ?? "");
   const currentNamespace = targetNamespace.value.trim();
   if (currentNamespace && connectionId.value === id && names.includes(currentNamespace)) return currentNamespace;
+  if (preferredNamespace && names.includes(preferredNamespace)) return preferredNamespace;
+  // A dropped script targets a specific tree row. If it has disappeared,
+  // require a new selection before the user can start execution.
+  if (props.prefillDroppedPaths?.length) return "";
   if (names.length > 0) {
-    if (preferredNamespace && names.includes(preferredNamespace)) return preferredNamespace;
     if (configuredNamespace && names.includes(configuredNamespace)) return configuredNamespace;
     return names.length === 1 ? names[0] : "";
   }
@@ -662,6 +710,7 @@ watch(targetNamespace, (namespace) => {
     ...(optionsAreSchemas ? { schema: namespace.trim() } : {}),
   };
   const database = namespace.trim();
+  if (props.prefillDroppedPaths?.length && loadingDatabases.value) return;
   if (!schemaPickerApplies.value || `${connectionId.value}\0${database}` === loadedSchemaKey) return;
   const preferred = pendingPreferredSchema;
   pendingPreferredSchema = "";
@@ -705,22 +754,45 @@ let schemaLoadToken = 0;
 let loadedSchemaKey = "";
 let pendingPreferredSchema = "";
 
+function resetSchemaSelection() {
+  ++schemaLoadToken;
+  schemaOptions.value = [];
+  loadingSchemas.value = false;
+  loadedSchemaKey = "";
+  pendingPreferredSchema = "";
+  targetSchema.value = "";
+}
+
+function droppedSchema(id: string, database: string) {
+  return props.prefillDroppedPaths?.length && id === props.prefillConnectionId && database === props.prefillDatabase ? props.prefillSchema : undefined;
+}
+
+function selectableSchemas(names: string[], id: string, database: string) {
+  if (!props.prefillDroppedPaths?.length) return [...names].sort((a, b) => a.localeCompare(b));
+  return filterSchemaNamesForConnection(names, store.getConfig(id), database)
+    .filter((name) => !isXuguSyntheticScope(name))
+    .sort((a, b) => a.localeCompare(b));
+}
+
 async function loadSchemasForDatabase(id: string, database: string, preferredSchema = "") {
   const token = ++schemaLoadToken;
   const key = `${id}\0${database}`;
   loadedSchemaKey = key;
   schemaOptions.value = [];
   targetSchema.value = "";
-  if (!schemaPickerApplies.value || !database) return;
+  if (!schemaPickerApplies.value || !database) {
+    loadingSchemas.value = false;
+    return;
+  }
   loadingSchemas.value = true;
   try {
     const names = await listSchemas(id, database, true);
     if (token !== schemaLoadToken) return;
-    schemaOptions.value = [...names].sort((a, b) => a.localeCompare(b));
-    const wanted = preferredSchema.trim();
+    schemaOptions.value = selectableSchemas(names, id, database);
+    const wanted = droppedSchema(id, database) ?? preferredSchema.trim();
     // Stay on the connection's default search_path when the preferred schema is not
     // available, rather than silently picking an unrelated one.
-    targetSchema.value = wanted && names.includes(wanted) ? wanted : "";
+    targetSchema.value = wanted && schemaOptions.value.includes(wanted) ? wanted : "";
   } catch {
     if (token !== schemaLoadToken) return;
     schemaOptions.value = [];
@@ -760,6 +832,8 @@ function fileNamespaceInputValue(filePath: string): string {
   const listsSchemas = fileNamespaceListsSchemas(filePath);
   const override = perFileOverrides.value[filePath];
   if (!override) return "";
+  const raw = listsSchemas ? override.schema : override.database;
+  if (raw && raw !== raw.trim()) return raw;
   if (listsSchemas) {
     return resolved.schemaOverridden || resolved.connectionOverridden ? (resolved.schema ?? "") : "";
   }
@@ -804,13 +878,18 @@ function isFileLoadingSchemas(filePath: string): boolean {
   return Boolean(loadingPerTargetSchemas.value[`${resolved.connectionId}\0${resolved.database}`]);
 }
 
+function fileInheritOption(filePath: string) {
+  return defaultOptionFor(fileSchemaOptions(filePath), INHERIT_DEFAULT_TARGET_OPTION);
+}
+
 function fileSchemaSelectValue(filePath: string): string {
   const resolved = resolvedTargetForFile(filePath);
   const override = perFileOverrides.value[filePath];
+  if (override?.schema && override.schema !== override.schema.trim()) return override.schema;
   if (!resolved.connectionOverridden && !resolved.databaseOverridden && override?.schema === undefined) {
-    return INHERIT_DEFAULT_TARGET_OPTION;
+    return fileInheritOption(filePath);
   }
-  return resolved.schema || DEFAULT_SCHEMA_OPTION;
+  return resolved.schema || defaultOptionFor(fileSchemaOptions(filePath));
 }
 
 function formatTargetSummary(target: SqlFileTargetConfig): string {
@@ -830,16 +909,18 @@ async function ensurePerConnectionDatabasesLoaded(id: string) {
   if (!id || id === connectionId.value) return;
   if (!sqlConnections.value.some((c) => c.id === id)) return;
   if (perConnectionDatabases.value[id] || loadingPerConnectionDatabases.value[id]) return;
-  const token = (perConnectionLoadTokens.get(id) ?? 0) + 1;
+  const token = Symbol();
   perConnectionLoadTokens.set(id, token);
   loadingPerConnectionDatabases.value = { ...loadingPerConnectionDatabases.value, [id]: true };
   try {
     await store.ensureConnected(id);
+    if (perConnectionLoadTokens.get(id) !== token) return;
     const connection = store.getConfig(id);
     if (!connection) return;
-    const names = await fetchSqlFileTargetOptions(id, connection);
+    const names = await fetchSqlFileTargetOptions(id, connection, !!props.prefillDroppedPaths?.length);
     if (perConnectionLoadTokens.get(id) !== token) return;
     perConnectionDatabases.value = { ...perConnectionDatabases.value, [id]: names };
+    if (props.prefillDroppedPaths?.length) return;
     // Auto-select configured or sole namespace for files pinned to this connection
     // when they do not have an explicit namespace yet.
     const listsSchemas = namespaceOptionsAreSchemas(connection);
@@ -878,13 +959,13 @@ async function ensurePerTargetSchemasLoaded(id: string, database: string) {
   if (id === connectionId.value && trimmedDb === targetNamespace.value.trim()) return;
   const key = `${id}\0${trimmedDb}`;
   if (perTargetSchemas.value[key] || loadingPerTargetSchemas.value[key]) return;
-  const token = (perTargetSchemaTokens.get(key) ?? 0) + 1;
+  const token = Symbol();
   perTargetSchemaTokens.set(key, token);
   loadingPerTargetSchemas.value = { ...loadingPerTargetSchemas.value, [key]: true };
   try {
     const names = await listSchemas(id, trimmedDb, true);
     if (perTargetSchemaTokens.get(key) !== token) return;
-    perTargetSchemas.value = { ...perTargetSchemas.value, [key]: [...names].sort((a, b) => a.localeCompare(b)) };
+    perTargetSchemas.value = { ...perTargetSchemas.value, [key]: selectableSchemas(names, id, trimmedDb) };
   } catch {
     if (perTargetSchemaTokens.get(key) !== token) return;
     perTargetSchemas.value = { ...perTargetSchemas.value, [key]: [] };
@@ -904,7 +985,7 @@ function handlePerFileConnectionChange(filePath: string, nextConnectionId: strin
   const listsSchemas = namespaceOptionsAreSchemas(connection);
   const cachedNames = perConnectionDatabases.value[nextConnectionId] ?? [];
   const configured = listsSchemas ? (connection?.default_schema?.trim() ?? "") : (connection?.database?.trim() ?? "");
-  const initialNamespace = configured && (!cachedNames.length || cachedNames.includes(configured)) ? configured : cachedNames.length === 1 ? cachedNames[0]! : "";
+  const initialNamespace = props.prefillDroppedPaths?.length ? "" : configured && (!cachedNames.length || cachedNames.includes(configured)) ? configured : cachedNames.length === 1 ? cachedNames[0]! : "";
   if (listsSchemas) {
     perFileOverrides.value = {
       ...perFileOverrides.value,
@@ -923,8 +1004,17 @@ function handlePerFileConnectionChange(filePath: string, nextConnectionId: strin
   void ensurePerConnectionDatabasesLoaded(nextConnectionId);
 }
 
+// Preserve a padded choice so the user can correct it. The batch helpers would
+// otherwise trim it to a different, potentially also valid, database or schema.
+function retainPaddedDropChoice(filePath: string, field: "database" | "schema", value: string) {
+  if (!props.prefillDroppedPaths?.length || value === value.trim()) return false;
+  perFileOverrides.value = { ...perFileOverrides.value, [filePath]: { ...perFileOverrides.value[filePath], [field]: value } };
+  return true;
+}
+
 function handlePerFileNamespaceChange(filePath: string, nextNamespace: string) {
   const connection = fileConnectionConfig(filePath);
+  if (retainPaddedDropChoice(filePath, namespaceOptionsAreSchemas(connection) ? "schema" : "database", nextNamespace)) return;
   if (namespaceOptionsAreSchemas(connection)) {
     const trimmed = nextNamespace.trim();
     const resolved = resolvedTargetForFile(filePath);
@@ -942,7 +1032,8 @@ function handlePerFileNamespaceChange(filePath: string, nextNamespace: string) {
     };
     return;
   }
-  perFileOverrides.value = setPerFileDatabaseOverride(perFileOverrides.value, filePath, nextNamespace, globalExecutionTarget.value);
+  // SearchableSelect emits an empty string to clear. Any nonempty name is literal.
+  perFileOverrides.value = setPerFileDatabaseOverride(perFileOverrides.value, filePath, nextNamespace, globalExecutionTarget.value, "");
   const resolved = resolvedTargetForFile(filePath);
   if (resolved.database && isSchemaAware(connection?.db_type)) {
     void ensurePerTargetSchemasLoaded(resolved.connectionId, resolved.database);
@@ -950,8 +1041,9 @@ function handlePerFileNamespaceChange(filePath: string, nextNamespace: string) {
 }
 
 function handlePerFileSchemaChange(filePath: string, nextSchema: string) {
-  const normalized = nextSchema === DEFAULT_SCHEMA_OPTION ? "" : nextSchema;
-  perFileOverrides.value = setPerFileSchemaOverride(perFileOverrides.value, filePath, normalized, globalExecutionTarget.value);
+  if (retainPaddedDropChoice(filePath, "schema", nextSchema)) return;
+  const normalized = nextSchema === defaultOptionFor(fileSchemaOptions(filePath)) ? "" : nextSchema;
+  perFileOverrides.value = setPerFileSchemaOverride(perFileOverrides.value, filePath, normalized, globalExecutionTarget.value, fileInheritOption(filePath));
 }
 
 function resetFileTargetOverride(filePath: string) {
@@ -1005,6 +1097,9 @@ function resetExecution() {
 function resetState() {
   ++previewGeneration;
   selectedSources = [];
+  pathInput.value = filePathDisplay.value;
+  newDatabaseOpen.value = false;
+  creatingDatabase.value = false;
   previewSourceFiles.clear();
   previewError.value = "";
   const initialTarget = resolveInitialTarget();
@@ -1022,10 +1117,7 @@ function resetState() {
   selectingFile.value = false;
   loadingPreview.value = false;
   // Clear the schema state before applyTarget so the target's own schema survives.
-  schemaOptions.value = [];
-  loadingSchemas.value = false;
-  loadedSchemaKey = "";
-  pendingPreferredSchema = "";
+  resetSchemaSelection();
   applyTarget(initialTarget);
   databaseOptions.value = [];
   loadingDatabases.value = false;
@@ -1053,10 +1145,12 @@ function openNewDatabase() {
 
 /** Create the database on the target connection, then select it so the file restores into it. */
 async function createTargetDatabase() {
+  const session = dialogGeneration;
   const id = connectionId.value;
   const connection = selectedConnection.value;
   const name = newDatabaseName.value.trim();
-  if (!id || !connection || !name || creatingDatabase.value) return;
+  if (!id || !connection || !name || executionLocked.value || loadingDatabases.value) return;
+  const isCurrent = () => session === dialogGeneration && open.value && connectionId.value === id;
   creatingDatabase.value = true;
   try {
     await store.ensureConnected(id);
@@ -1067,27 +1161,28 @@ async function createTargetDatabase() {
       name,
       identifierQuote: store.connectionIdentifierQuote?.(id),
     });
+    if (!isCurrent()) return;
     const result = await executeWithProductionSqlGuard({
       connection,
       database: "",
       sql,
       source: t("sqlFile.title"),
-      execute: () => executeQuery(id, "", sql),
+      execute: async () => (isCurrent() ? executeQuery(id, "", sql) : undefined),
     });
-    if (result === undefined) return;
+    if (result === undefined || !isCurrent()) return;
     await store.ensureVisibleDatabase(id, name);
     await store.loadDatabases(id, { force: true });
-    if (!open.value || connectionId.value !== id) return;
+    if (!isCurrent()) return;
     newDatabaseOpen.value = false;
     newDatabaseName.value = "";
     // The reload keeps the current namespace when the list contains it, so select the new database first.
     targetNamespace.value = name;
     await loadDatabasesForConnection(id);
-    toast(t("sqlFile.newDatabaseCreated", { name }), 3000);
+    if (isCurrent()) toast(t("sqlFile.newDatabaseCreated", { name }), 3000);
   } catch (error) {
-    toast(t("sqlFile.newDatabaseFailed", { message: formatError(error) }), { persistent: true });
+    if (isCurrent()) toast(t("sqlFile.newDatabaseFailed", { message: formatError(error) }), { persistent: true });
   } finally {
-    creatingDatabase.value = false;
+    if (session === dialogGeneration) creatingDatabase.value = false;
   }
 }
 
@@ -1139,6 +1234,7 @@ async function loadDatabasesForConnection(id: string) {
   databaseOptions.value = [];
 
   if (!sqlConnections.value.some((c) => c.id === id)) {
+    loadingDatabases.value = false;
     targetNamespace.value = "";
     return;
   }
@@ -1146,9 +1242,13 @@ async function loadDatabasesForConnection(id: string) {
   loadingDatabases.value = true;
   try {
     await store.ensureConnected(id);
+    if (token !== databaseLoadToken) return;
     const connection = store.getConfig(id);
-    if (!connection) return;
-    const names = await fetchSqlFileTargetOptions(id, connection);
+    if (!connection) {
+      targetNamespace.value = "";
+      return;
+    }
+    const names = await fetchSqlFileTargetOptions(id, connection, !!props.prefillDroppedPaths?.length);
     if (token !== databaseLoadToken) return;
     databaseOptions.value = names;
     targetNamespace.value = chooseNamespace(names, id);
@@ -1200,7 +1300,9 @@ async function loadPreviews(filesOrPaths: Array<string | File>, resolveSelectedF
   try {
     const nextPreviews: SqlFilePreview[] = [];
     for (const fileOrPath of filesOrPaths) {
+      if (generation !== previewGeneration) return;
       const preview = await previewSelectedSqlFile(fileOrPath, selectedEncoding);
+      if (generation !== previewGeneration) return;
       nextPreviews.push(preview);
       if (typeof fileOrPath !== "string") {
         previewSourceFiles.set(preview.filePath, fileOrPath);
@@ -1298,21 +1400,24 @@ async function selectFile() {
     fileInput.value?.click();
     return;
   }
+  const session = dialogGeneration;
   selectingFile.value = true;
   try {
     const { open } = await import("@tauri-apps/plugin-dialog");
+    if (session !== dialogGeneration) return;
     const selected = await open({
       multiple: true,
       filters: [{ name: "SQL package", extensions: ["sql", "gz", "zip", "nb3"] }],
     });
+    if (session !== dialogGeneration) return;
     const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
     if (paths.length > 0) {
       await loadPreviews(paths, true);
     }
   } catch (e: any) {
-    toast(e?.message || String(e), 5000);
+    if (session === dialogGeneration) toast(e?.message || String(e), 5000);
   } finally {
-    selectingFile.value = false;
+    if (session === dialogGeneration) selectingFile.value = false;
   }
 }
 
@@ -1668,7 +1773,8 @@ async function startExecution() {
     return;
   }
 
-  const targetGroups = groupBatchFilesByTarget(previews.value, (_item, index) => resolvedFileTargets.value[index]!);
+  const checkedTargets = resolvedFileTargets.value;
+  const targetGroups = groupBatchFilesByTarget(previews.value, (_item, index) => checkedTargets[index]!);
   const checkedReadOnlyConnections = new Set<string>();
   for (const group of targetGroups) {
     if (checkedReadOnlyConnections.has(group.target.connectionId)) continue;
@@ -1713,8 +1819,9 @@ async function startExecution() {
     if (!confirmed) return;
   }
 
-  // A confirmation may have yielded while the file or encoding changed.
+  // The confirmation applies only to the files and target the user reviewed.
   if (!canStart.value || generation !== previewGeneration) return;
+  if (executeInNewTabs.value || checkedTargets !== resolvedFileTargets.value) return;
   const singleTargetGroup = targetGroups.length === 1;
   const multiTargetUsed = hasMultipleExecutionTargets.value;
   const primaryTarget = targetGroups[0]!.target;
@@ -2130,6 +2237,9 @@ async function handleOpenChange(nextOpen: boolean) {
 watch(
   connectionId,
   (id, previousId) => {
+    // A connection without a schema picker won't start a replacement lookup.
+    // Reset synchronously, before applyTarget sets the new preferred schema.
+    resetSchemaSelection();
     if (previousId && id && previousId !== id) {
       perFileOverrides.value = pruneInheritedOverridesOnConnectionChange(perFileOverrides.value, previousId, id);
     }
@@ -2139,30 +2249,40 @@ watch(
 
 watch(connectionId, loadDatabasesForConnection);
 
-watch(sqlConnections, () => {
-  if (!open.value || executionLocked.value || selectedConnection.value) return;
-  applyTarget(resolveInitialTarget());
-});
+// A sidebar refresh and a drop can happen together. Let the open watcher
+// initialize the target before recovering a missing connection.
+watch(
+  sqlConnections,
+  () => {
+    if (!open.value || executionLocked.value || selectedConnection.value) return;
+    applyTarget(resolveInitialTarget());
+  },
+  { flush: "post" },
+);
 
 watch(
   open,
   (value) => {
     if (!value) {
+      ++dialogGeneration;
+      creatingDatabase.value = false;
       ++previewGeneration;
+      ++databaseLoadToken;
+      ++schemaLoadToken;
       if (!running.value) void releaseManagedPreviews();
       if (manualTransaction.value && running.value) void cancelExecution();
       else if (txnSessionId.value) void finishTransaction(false);
       return;
     }
     if (running.value || txnSessionId.value || resolvingTransaction.value) return;
+    const previousConnectionId = connectionId.value;
     resetState();
-    if (connectionId.value) {
-      loadDatabasesForConnection(connectionId.value);
-    }
-    // When opened from the SQL Files panel with a pre-selected file, load its
-    // preview automatically so the user can review statements before running.
+    if (connectionId.value && connectionId.value === previousConnectionId) void loadDatabasesForConnection(connectionId.value);
+    // Preselected files only load previews. Execution requires a separate click.
     if (props.prefillPreview) {
       previews.value = [props.prefillPreview];
+    } else if (props.prefillDroppedPaths?.length) {
+      void loadPreviews(props.prefillDroppedPaths);
     } else if (props.prefillFilePath) {
       void loadPreviews([props.prefillFilePath]);
     }
@@ -2291,9 +2411,9 @@ watch(
                           <SelectValue :placeholder="t('sqlFile.schemaPlaceholder')" />
                         </SelectTrigger>
                         <SelectContent position="popper">
-                          <SelectItem v-if="!resolvedTargetForFile(item.filePath).connectionOverridden && !resolvedTargetForFile(item.filePath).databaseOverridden" :value="INHERIT_DEFAULT_TARGET_OPTION">{{ t("sqlFile.inheritDefaultTarget") }}</SelectItem>
-                          <SelectItem :value="DEFAULT_SCHEMA_OPTION">{{ t("sqlFile.schemaDefault") }}</SelectItem>
-                          <SelectItem v-for="schema in fileSchemaOptions(item.filePath)" :key="schema" :value="schema">{{ schema }}</SelectItem>
+                          <SelectItem v-if="!resolvedTargetForFile(item.filePath).connectionOverridden && !resolvedTargetForFile(item.filePath).databaseOverridden" :value="fileInheritOption(item.filePath)">{{ t("sqlFile.inheritDefaultTarget") }}</SelectItem>
+                          <SelectItem :value="defaultOptionFor(fileSchemaOptions(item.filePath))">{{ t("sqlFile.schemaDefault") }}</SelectItem>
+                          <SelectItem v-for="schema in fileSchemaOptions(item.filePath).filter(Boolean)" :key="schema" :value="schema">{{ schema }}</SelectItem>
                         </SelectContent>
                       </Select>
                       <Loader2 v-if="isFileLoadingSchemas(item.filePath)" class="pointer-events-none absolute right-6 top-1.5 w-3.5 h-3.5 animate-spin text-muted-foreground" />
@@ -2403,24 +2523,24 @@ watch(
             </div>
 
             <div v-if="canCreateTargetDatabase && newDatabaseOpen" class="flex items-center gap-1.5" data-sql-file-new-database-form>
-              <Input v-model="newDatabaseName" class="h-8 min-w-0 flex-1 text-xs" :disabled="creatingDatabase" :placeholder="t('sqlFile.newDatabasePlaceholder')" @keydown.enter.prevent="createTargetDatabase" />
-              <Button size="sm" class="h-8 shrink-0 text-xs" :disabled="creatingDatabase || !newDatabaseName.trim()" @click="createTargetDatabase">
+              <Input v-model="newDatabaseName" class="h-8 min-w-0 flex-1 text-xs" :disabled="executionLocked" :placeholder="t('sqlFile.newDatabasePlaceholder')" @keydown.enter.prevent="createTargetDatabase" />
+              <Button size="sm" class="h-8 shrink-0 text-xs" :disabled="executionLocked || loadingDatabases || !newDatabaseName.trim()" @click="createTargetDatabase">
                 <Loader2 v-if="creatingDatabase" class="mr-1 h-3.5 w-3.5 animate-spin" />
                 {{ t("sqlFile.newDatabaseCreate") }}
               </Button>
-              <Button variant="outline" size="sm" class="h-8 shrink-0 text-xs" :disabled="creatingDatabase" @click="newDatabaseOpen = false">{{ t("common.cancel") }}</Button>
+              <Button variant="outline" size="sm" class="h-8 shrink-0 text-xs" :disabled="executionLocked" @click="newDatabaseOpen = false">{{ t("common.cancel") }}</Button>
             </div>
 
             <div v-if="schemaPickerApplies" class="space-y-1.5" data-sql-file-schema>
               <Label class="text-xs">{{ t("sqlFile.schema") }}</Label>
               <div class="relative">
-                <Select :model-value="targetSchema || DEFAULT_SCHEMA_OPTION" :disabled="executionLocked || loadingSchemas || !targetNamespace.trim()" @update:model-value="targetSchema = String($event) === DEFAULT_SCHEMA_OPTION ? '' : String($event)">
+                <Select :model-value="targetSchema || defaultSchemaOption" :disabled="executionLocked || loadingSchemas || !targetNamespace.trim()" @update:model-value="targetSchema = String($event) === defaultSchemaOption ? '' : String($event)">
                   <SelectTrigger class="h-8 text-xs">
                     <SelectValue :placeholder="t('sqlFile.schemaPlaceholder')" />
                   </SelectTrigger>
                   <SelectContent position="popper">
-                    <SelectItem :value="DEFAULT_SCHEMA_OPTION">{{ t("sqlFile.schemaDefault") }}</SelectItem>
-                    <SelectItem v-for="schema in schemaOptions" :key="schema" :value="schema">{{ schema }}</SelectItem>
+                    <SelectItem :value="defaultSchemaOption">{{ t("sqlFile.schemaDefault") }}</SelectItem>
+                    <SelectItem v-for="schema in namedSchemaOptions" :key="schema" :value="schema">{{ schema }}</SelectItem>
                   </SelectContent>
                 </Select>
                 <Loader2 v-if="loadingSchemas" class="pointer-events-none absolute right-7 top-2 w-3.5 h-3.5 animate-spin text-muted-foreground" />

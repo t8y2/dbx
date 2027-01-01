@@ -8638,7 +8638,7 @@ export const useQueryStore = defineStore("query", () => {
           try {
             await saveWorkspaceTabs(draft.id);
           } catch {
-            if (action.current()) useToast().toast(t("settings.saveDraftBeforeRunFailed"), 8000);
+            if (action.current()) useToast().toast(i18n.global.t("settings.saveDraftBeforeRunFailed"), 8000);
             return false;
           }
           if (!action.current() || !sameTarget() || draft.sql !== original) return false;

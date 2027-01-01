@@ -55,3 +55,30 @@ it("falls back to the first row when the requested parameter is unavailable", as
   mount("time_zone=UTC", "missing");
   await vi.waitFor(() => expect(selectedParameter()).toBe("time_zone"));
 });
+
+it("applies MySQL startup statements as ordinary connection parameters without changing unrelated options", async () => {
+  const { applied } = mount("loc=Asia%2FShanghai&useSSL=false", "");
+  await vi.waitFor(() => expect(button("Init Script")).toBeTruthy());
+  button("Init Script")!.click();
+  await vi.waitFor(() => expect(document.querySelector("#mysql-session-setup")).toBeTruthy());
+  const input = document.querySelector<HTMLTextAreaElement>("#mysql-session-setup")!;
+  input.value = "SET NAMES 'utf8mb4';\nSET time_zone = '+8:00';\nSET @batch = 9007199254740993;";
+  input.dispatchEvent(new Event("input"));
+  await vi.waitFor(() => expect(button("Apply")!.disabled).toBe(false));
+  button("Apply")!.click();
+  expect(applied).toHaveBeenCalledWith("loc=Asia%2FShanghai&useSSL=false&charset=utf8mb4&time_zone=%2B08%3A00&sessionVariables=%40batch%3D9007199254740993");
+});
+
+it("blocks partial conversion and permits cancelling the entire setup", async () => {
+  const { applied } = mount("time_zone=%2B08%3A00", "");
+  await vi.waitFor(() => expect(button("Init Script")).toBeTruthy());
+  button("Init Script")!.click();
+  await vi.waitFor(() => expect(document.querySelector("#mysql-session-setup")).toBeTruthy());
+  const input = document.querySelector<HTMLTextAreaElement>("#mysql-session-setup")!;
+  expect(input.value).toBe("SET time_zone = '+08:00';");
+  input.value += "\nSET GLOBAL time_zone = 'SYSTEM';";
+  input.dispatchEvent(new Event("input"));
+  await vi.waitFor(() => expect(button("Apply")!.disabled).toBe(true));
+  button("Cancel")!.click();
+  expect(applied).not.toHaveBeenCalled();
+});

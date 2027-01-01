@@ -8,6 +8,7 @@ import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
 import { saveTableDataQueryDefaults } from "@/lib/table/tableDataQueryDefaults";
+import { assignTabWorkspace, tabWorkspace } from "@/lib/tabs/tabWorkspace";
 import { canShareMysqlTableRead } from "@/lib/table/mysqlTableOpen";
 import type { ConnectionConfig, QueryTab } from "@/types/database";
 
@@ -82,6 +83,30 @@ afterEach(() => {
   disposePinia(getActivePinia()!);
   vi.unstubAllGlobals();
   localStorage.clear();
+});
+
+it("opens a separate sidebar table in each workspace and reuses only its visible data tab", async () => {
+  const server = mockServer(false, true);
+  server.release();
+  useSettingsStore().updateEditorSettings({ dataTabReuseMode: "same-table" });
+  const store = useQueryStore();
+  const original = store.createTab(config.id, target.database, "original");
+  const named = store.createTab(config.id, target.database, "named");
+  expect(assignTabWorkspace(store.getExecutionTab(named)!, "audit")).toBe(true);
+  await openers.sidebar();
+  const first = store.activeTabId!;
+  expect(tabWorkspace(store.getExecutionTab(first))).toBe("audit");
+  store.switchTab(original);
+  await openers.sidebar();
+  const second = store.activeTabId!;
+  expect(second).not.toBe(first);
+  expect(tabWorkspace(store.getExecutionTab(second))).toBe("");
+  await openers.sidebar();
+  expect(store.activeTabId).toBe(second);
+  store.switchTab(named);
+  await openers.sidebar();
+  expect(store.activeTabId).toBe(first);
+  expect(store.tabs.filter((tab) => tab.mode === "data")).toHaveLength(2);
 });
 
 describe.each(Object.entries(openers))("MySQL %s", (_, open) => {

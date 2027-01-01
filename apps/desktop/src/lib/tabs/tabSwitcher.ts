@@ -1,3 +1,19 @@
+import type { EditorGroup } from "@/stores/queryStore";
+import type { QueryTab } from "@/types/database";
+import { tabWorkspace, workspaceTabs } from "./tabWorkspace";
+
+// 分栏各自保留当前工作区，跨栏切换仍沿用全局页签顺序。
+export function workspaceNavigationTabs(tabs: QueryTab[], groups: EditorGroup[]): QueryTab[] {
+  if (!tabs.some((tab) => tabWorkspace(tab))) return tabs;
+  const byId = new Map(tabs.map((tab) => [tab.id, tab]));
+  const visible = new Set<string>();
+  for (const group of groups) {
+    const pane = group.tabIds.map((id) => byId.get(id)).filter((tab): tab is QueryTab => !!tab);
+    for (const tab of workspaceTabs(pane, group.activeTabId)) visible.add(tab.id);
+  }
+  return tabs.filter((tab) => visible.has(tab.id));
+}
+
 /**
  * Ordering and selection helpers for the JetBrains-style Ctrl+Tab switcher.
  * Pure functions so the behavior is unit-testable without mounting the UI.

@@ -23,7 +23,7 @@ import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { sanitizeTabPageUiState } from "@/lib/tabs/tabUiState";
-import { assignTabWorkspace, tabWorkspace } from "@/lib/tabs/tabWorkspace";
+import { assignTabWorkspace, tabWorkspace, workspaceTabs } from "@/lib/tabs/tabWorkspace";
 import { mapPersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
 import { flushSqlDocumentBookmarks, markSqlDocumentBookmarksChanged, queueSqlDocumentBookmarks, restoreSqlDocumentBookmarks } from "@/lib/editor/sqlDocumentBookmarks";
 import { nativeJobAdminEngine, nativeJobAdminSelection, nativeJobAdminSupported, type NativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
@@ -1688,12 +1688,13 @@ export const useQueryStore = defineStore("query", () => {
    * pushing to `tabs` and writing `activeTabId` separately, which used to leave
    * the new tab ownerless until a post-flush watcher repaired the groups.
    */
-  function registerOpenTab(tab: QueryTab, options: { activate?: boolean; insertAfterTabId?: string; inheritWorkspace?: boolean } = {}): string {
+  function registerOpenTab(tab: QueryTab, options: { activate?: boolean; insertAfterTabId?: string; inheritWorkspace?: boolean; workspace?: string } = {}): string {
     assertUpdateAllowsInteraction();
     initializeResultAutoSave(tab);
     const group = focusedGroup() ?? groups.value[0];
-    if (options.inheritWorkspace !== false && group?.activeTabId && !tab.uiState?.page?.tabWorkspace) {
-      const workspace = tabWorkspace(tabs.value.find((item) => item.id === group.activeTabId));
+    if (options.inheritWorkspace !== false && !tab.uiState?.page?.tabWorkspace) {
+      // 空名表示恢复到默认工作区，只有未指定时才继承当前页签。
+      const workspace = options.workspace ?? tabWorkspace(tabs.value.find((item) => item.id === group?.activeTabId));
       if (workspace) assignTabWorkspace(tab, workspace);
     }
     const anchorIndex = options.insertAfterTabId ? tabs.value.findIndex((item) => item.id === options.insertAfterTabId) : -1;
@@ -2935,15 +2936,22 @@ export const useQueryStore = defineStore("query", () => {
     return true;
   }
 
-  const focusedTabWorkspace = computed(() => tabWorkspace(tabs.value.find((tab) => tab.id === activeTabId.value)));
+  function tabsForReuse(anchorId: string | null) {
+    // 未使用命名工作区时保留跨窗格复用，异步取源则以发起请求的页签为准。
+    if (!tabs.value.some((tab) => tabWorkspace(tab))) return tabs.value;
+    const group = anchorId ? groupForTab(anchorId) : focusedGroup();
+    const paneIds = new Set(group?.tabIds);
+    const paneTabs = tabs.value.filter((tab) => paneIds.has(tab.id));
+    return workspaceTabs(paneTabs, anchorId);
+  }
+
+  const reusableTabs = computed(() => tabsForReuse(activeTabId.value));
 
   function findTabByIdentity(connectionId: string, database: string, title: string, mode: QueryTab["mode"], schema?: string, catalog?: string) {
     if (mode === "meilisearch-system") {
-      return tabs.value.find((tab) => tab.connectionId === connectionId && tab.mode === mode);
+      return reusableTabs.value.find((tab) => tab.connectionId === connectionId && tab.mode === mode);
     }
-    return tabs.value.find(
-      (tab) => tab.connectionId === connectionId && tab.database === database && tab.title === title && tab.mode === mode && (mode !== "query" || tabWorkspace(tab) === focusedTabWorkspace.value) && (tab.schema || "") === (schema || "") && (tab.catalog || "") === (catalog || ""),
-    );
+    return reusableTabs.value.find((tab) => tab.connectionId === connectionId && tab.database === database && tab.title === title && tab.mode === mode && (tab.schema || "") === (schema || "") && (tab.catalog || "") === (catalog || ""));
   }
 
   function createTab(
@@ -2971,10 +2979,7 @@ export const useQueryStore = defineStore("query", () => {
       // repeated clicks (and on the click that precedes every dblclick).
       // Saved SQL, external SQL files, and object-source tabs are documents
       // in their own right and never take over the activation slot.
-      const existing = tabs.value.find(
-        (tab) =>
-          tab.mode === "query" && !tab.savedSqlId && !tab.externalSqlPath && !tab.objectSource && tabWorkspace(tab) === focusedTabWorkspace.value && tab.connectionId === connectionId && tab.database === database && (tab.schema || "") === (schema || "") && (tab.catalog || "") === (catalog || ""),
-      );
+      const existing = reusableTabs.value.find((tab) => tab.mode === "query" && !tab.savedSqlId && !tab.externalSqlPath && !tab.objectSource && tab.connectionId === connectionId && tab.database === database && (tab.schema || "") === (schema || "") && (tab.catalog || "") === (catalog || ""));
       if (existing) {
         if (options.schemaQualifiesSql && existing.schema) existing.schemaQualifiesSql = true;
         switchTab(existing.id);
@@ -3020,7 +3025,8 @@ export const useQueryStore = defineStore("query", () => {
    * 解析完成后再回到这里落定，避免改变既有语义。
    */
   function findMatchingObjectSourceTab(options: OpenObjectSourceTabOptions, excludeTabId?: string): QueryTab | undefined {
-    return tabs.value.find(
+    const candidates = excludeTabId ? tabsForReuse(excludeTabId) : reusableTabs.value;
+    return candidates.find(
       (tab) =>
         tab.id !== excludeTabId &&
         tab.mode === "query" &&
@@ -3077,7 +3083,7 @@ export const useQueryStore = defineStore("query", () => {
    */
   function findLoadedReadOnlySourceTab(options: OpenPendingObjectSourceTabOptions): QueryTab | undefined {
     if (options.request.objectType === "SEQUENCE" && options.initialEditing !== false) return undefined;
-    return tabs.value.find(
+    return reusableTabs.value.find(
       (tab) =>
         tab.mode === "query" &&
         !!tab.sourceView &&
@@ -3093,7 +3099,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function findPendingObjectSourceTab(options: OpenPendingObjectSourceTabOptions): QueryTab | undefined {
-    return tabs.value.find(
+    return reusableTabs.value.find(
       (tab) =>
         !!tab.sourceLoad &&
         tab.connectionId === options.connectionId &&
@@ -3483,11 +3489,12 @@ export const useQueryStore = defineStore("query", () => {
         clearObjectSourceLoad(tab);
         // 定位意图跟着内容走：占位 tab 马上就被关掉，光标该落在接手的那个 tab 上。
         if (tab.objectSourceFocusMember) existing.objectSourceFocusMember = tab.objectSourceFocusMember;
+        const wasActive = activeTabId.value === id;
         closeTab(id);
         existing.sourceView = true;
         if (managedType && loaded.initialEditing === true) existing.typeSourceEditing = true;
         existing.objectDetails = details;
-        switchTab(existing.id);
+        if (wasActive) switchTab(existing.id);
         if (!isTabDirty(existing)) {
           updateSql(existing.id, loaded.editableSource);
           markTabClean(existing);
@@ -3841,7 +3848,7 @@ export const useQueryStore = defineStore("query", () => {
     indexRequest?: { create?: boolean; view?: import("@/types/database").SchemaIndexIdentity },
   ) {
     const title = catalog ? `${catalog}.${database} objects` : schema ? `${schema} objects` : `${database} objects`;
-    const existing = tabs.value.find((tab) => tab.mode === "objects" && tab.connectionId === connectionId && tab.database === database && (tab.objectBrowser?.catalog || "") === (catalog || "") && (tab.objectBrowser?.schema || "") === (schema || ""));
+    const existing = reusableTabs.value.find((tab) => tab.mode === "objects" && tab.connectionId === connectionId && tab.database === database && (tab.objectBrowser?.catalog || "") === (catalog || "") && (tab.objectBrowser?.schema || "") === (schema || ""));
     if (existing) {
       if (eventCreateRequestId !== undefined) {
         // 新建事件：显式 CREATE 请求优先，并清掉可能残留的"编辑已有事件"状态，
@@ -3913,7 +3920,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openDatabaseSearch(connectionId: string, database: string, schema?: string, initialState?: DatabaseSearchTabState) {
-    const existing = tabs.value.find((tab) => tab.mode === "database-search" && tab.connectionId === connectionId && tab.database === database && (tab.schema || "") === (schema || ""));
+    const existing = reusableTabs.value.find((tab) => tab.mode === "database-search" && tab.connectionId === connectionId && tab.database === database && (tab.schema || "") === (schema || ""));
     if (existing) {
       if (initialState) {
         existing.databaseSearchState = {
@@ -3943,7 +3950,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openDatabaseBrowser(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "databases" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "databases" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -3964,7 +3971,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openDriverProfileWorkspace(connectionId: string, database: string, title: string, mode: QueryTab["mode"], tabScope: DriverProfileWorkspaceScope = "database", workspaceBranch?: string) {
-    const existing = tabs.value.find((tab) => tab.mode === mode && tab.connectionId === connectionId && (tabScope === "connection" || tab.database === database));
+    const existing = reusableTabs.value.find((tab) => tab.mode === mode && tab.connectionId === connectionId && (tabScope === "connection" || tab.database === database));
     if (existing) {
       if (existing.database !== database) updateDatabase(existing.id, database);
       existing.workspaceBranch = workspaceBranch;
@@ -4010,7 +4017,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openUserAdmin(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "users" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "users" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4033,7 +4040,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openXuguUserAdmin(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "xugu-users" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "xugu-users" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4056,7 +4063,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openProcessList(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "processlist" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "processlist" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4101,8 +4108,9 @@ export const useQueryStore = defineStore("query", () => {
     return registerOpenTab(tab);
   }
 
-  function openPlDebugTab(options: { connectionId: string; database: string; schema?: string; title: string }): string {
+  function openPlDebugTab(options: { connectionId: string; database: string; schema?: string; title: string }, workspace?: string): string {
     const existing = tabs.value.find((tab) => tab.mode === "pl-debug");
+    if (existing && workspace !== undefined) return reuseReopenedTab(existing, workspace);
     const debug = usePlDebugStore();
     const original = debug.publicSnapshot ?? debug.pendingStart;
     const context = original ? { connectionId: original.connectionId, database: original.database, schema: debug.target?.schema ?? options.schema } : options;
@@ -4112,18 +4120,19 @@ export const useQueryStore = defineStore("query", () => {
       switchTab(existing.id);
       return existing.id;
     }
-    return registerOpenTab({ id: uuid(), title, connectionId: context.connectionId, database: context.database, schema: context.schema, sql: "", isExecuting: false, isCancelling: false, isExplaining: false, mode: "pl-debug" });
+    return registerOpenTab({ id: uuid(), title, connectionId: context.connectionId, database: context.database, schema: context.schema, sql: "", isExecuting: false, isCancelling: false, isExplaining: false, mode: "pl-debug" }, { workspace });
   }
 
-  function openRoutineExecution(target: RoutineExecutionTarget): string {
+  function openRoutineExecution(target: RoutineExecutionTarget, workspace?: string): string {
     const existing = tabs.value.find((tab) => tab.mode === "pl-routine" && JSON.stringify(tab.routineExecutionTarget) === JSON.stringify(target));
     if (existing) {
+      if (workspace !== undefined) return reuseReopenedTab(existing, workspace);
       switchTab(existing.id);
       return existing.id;
     }
     const id = uuid();
     useRoutineExecutionStore().open(id, target);
-    return registerOpenTab({
+    const tab: QueryTab = {
       id,
       title: `${target.packageName ? `${target.packageName}.` : ""}${target.objectName}`,
       connectionId: target.connectionId,
@@ -4136,11 +4145,12 @@ export const useQueryStore = defineStore("query", () => {
       mode: "pl-routine",
       autoCommit: !isTauriRuntime() || defaultAutoCommitForDbTypeWithSetting(useConnectionStore().getConfig(target.connectionId)?.db_type),
       routineExecutionTarget: { ...target },
-    });
+    };
+    return registerOpenTab(tab, { workspace });
   }
 
   function openMysqlDashboard(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "mysql-dashboard" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "mysql-dashboard" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4163,7 +4173,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openPostgresDashboard(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "postgres-dashboard" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "postgres-dashboard" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4186,7 +4196,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openXuguDashboard(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "xugu-dashboard" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "xugu-dashboard" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4209,7 +4219,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openNacosDashboard(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "nacos-dashboard" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "nacos-dashboard" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4232,7 +4242,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openSolrAdmin(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "solr-admin" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "solr-admin" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4255,7 +4265,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openDamengJobAdmin(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "dameng-jobs" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "dameng-jobs" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4280,7 +4290,7 @@ export const useQueryStore = defineStore("query", () => {
   function openDatabaseJobAdmin(connectionId: string, selection?: NativeJobAdminSelection) {
     const config = useConnectionStore().getConfig(connectionId);
     if (!nativeJobAdminSupported(config)) return;
-    const existing = tabs.value.find((tab) => (tab.mode === "database-jobs" || tab.mode === "dameng-jobs") && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => (tab.mode === "database-jobs" || tab.mode === "dameng-jobs") && tab.connectionId === connectionId);
     if (existing) {
       if (selection) existing.nativeJobAdmin = nativeJobAdminSelection(selection);
       switchTab(existing.id);
@@ -4295,7 +4305,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openDamengUsers(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "dameng-users" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "dameng-users" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4318,7 +4328,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openDamengRoles(connectionId: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "dameng-roles" && tab.connectionId === connectionId);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "dameng-roles" && tab.connectionId === connectionId);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4342,7 +4352,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function openMongoBucket(connectionId: string, database: string, bucketName: string) {
     const title = `${database}.${bucketName}`;
-    const existing = tabs.value.find((tab) => tab.mode === "mongo-bucket" && tab.connectionId === connectionId && tab.database === database && tab.mongoBucket?.bucketName === bucketName);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "mongo-bucket" && tab.connectionId === connectionId && tab.database === database && tab.mongoBucket?.bucketName === bucketName);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4367,7 +4377,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function openMongoGridFs(connectionId: string, database: string) {
-    const existing = tabs.value.find((tab) => tab.mode === "mongo-gridfs" && tab.connectionId === connectionId && tab.database === database);
+    const existing = reusableTabs.value.find((tab) => tab.mode === "mongo-gridfs" && tab.connectionId === connectionId && tab.database === database);
     if (existing) {
       switchTab(existing.id);
       return existing.id;
@@ -4751,7 +4761,7 @@ export const useQueryStore = defineStore("query", () => {
   function openTableStructure(connectionId: string, database: string, schema?: string, tableName?: string, initialTab?: TableInfoTab, initialTarget?: TableStructureEditorTarget, catalog?: string, tableType?: "table" | "view" | "materialized_view", exactIdentity = false) {
     const resolvedTableName = tableName || "";
     if (resolvedTableName) {
-      const existing = tabs.value.find(
+      const existing = reusableTabs.value.find(
         (tab) =>
           tab.mode === "structure" && tab.connectionId === connectionId && tab.database === database && (tab.catalog || "") === (catalog || "") && (tab.schema || "") === (schema || "") && (tab.structureTableName || "") === resolvedTableName && (tab.structureExactIdentity === true) === exactIdentity,
       );
@@ -5345,6 +5355,7 @@ export const useQueryStore = defineStore("query", () => {
       pendingBatchCloseFinalActiveTabId.value = finalActiveTabId;
       pendingBatchCloseComplete = onComplete ?? null;
     }
+    pendingBatchCloseFinalActiveTabId.value = workspaceTabAfterClosing(new Set(pendingBatchCloseTabIds.value), pendingBatchCloseFinalActiveTabId.value);
     continuePendingBatchClose();
   }
 
@@ -5686,6 +5697,15 @@ export const useQueryStore = defineStore("query", () => {
     closeTabsByIds(ids, finalActiveTabId, onComplete);
   }
 
+  function workspaceTabAfterClosing(closingIds: Set<string>, preferred?: string | null) {
+    if (!activeTabId.value || !closingIds.has(activeTabId.value)) return preferred;
+    // 分组菜单可能传入全局首个幸存页签，未保存确认也会临时切换焦点，先记住当前窗格内可见的去向。
+    const visible = new Set(reusableTabs.value.map((tab) => tab.id));
+    const remaining = new Set(focusedGroup().tabIds.filter((id) => visible.has(id) && !closingIds.has(id)));
+    if (!remaining.size || (preferred && remaining.has(preferred))) return preferred;
+    return [...activeTabHistory.value].reverse().find((id) => remaining.has(id)) ?? remaining.values().next().value;
+  }
+
   function finalActiveTabAfterClosing(ids: string[]) {
     const closingIds = new Set(ids);
     const activeTab = activeTabId.value ? tabs.value.find((tab) => tab.id === activeTabId.value) : undefined;
@@ -5714,9 +5734,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function closeRegularTabs() {
-    const scoped = tabs.value.some((tab) => tabWorkspace(tab));
-    const currentPane = scoped ? new Set(focusedGroup()?.tabIds) : undefined;
-    const ids = tabs.value.filter((tab) => !tab.pinned && (!currentPane || (currentPane.has(tab.id) && tabWorkspace(tab) === focusedTabWorkspace.value))).map((tab) => tab.id);
+    const ids = reusableTabs.value.filter((tab) => !tab.pinned).map((tab) => tab.id);
     beginBatchClose(ids, finalActiveTabAfterClosing(ids));
   }
 
@@ -5895,22 +5913,26 @@ export const useQueryStore = defineStore("query", () => {
     return reopenClosedTab();
   }
 
+  function reuseReopenedTab(tab: QueryTab, workspace: string): string {
+    // 调试器、同一执行目标和默认查询各自只有一个活动实例，关闭快照不能覆盖它。
+    if (tabWorkspace(tab) === workspace) switchTab(tab.id);
+    return tab.id;
+  }
+
   function reopenClosedTab(): string | null {
     assertUpdateAllowsInteraction();
     const entry = closedTabsHistory.value.pop();
     if (!entry) return null;
 
     const restoredTab = snapshotClosedTab(entry.tab);
-    if (restoredTab.mode === "pl-debug") return openPlDebugTab(restoredTab);
-    if (restoredTab.mode === "pl-routine") return restoredTab.routineExecutionTarget ? openRoutineExecution(restoredTab.routineExecutionTarget) : null;
+    const workspace = tabWorkspace(restoredTab);
+    if (restoredTab.mode === "pl-debug") return openPlDebugTab(restoredTab, workspace);
+    if (restoredTab.mode === "pl-routine") return restoredTab.routineExecutionTarget ? openRoutineExecution(restoredTab.routineExecutionTarget, workspace) : null;
     if (restoredTab.isDefaultQuery) {
       const existing = tabs.value.find((tab) => tab.savedSqlId === restoredTab.savedSqlId);
-      if (existing) {
-        switchTab(existing.id);
-        return existing.id;
-      }
+      if (existing) return reuseReopenedTab(existing, workspace);
       // Reopen the current document, not an old closed-tab SQL snapshot.
-      void openDefaultQuery(savedSqlExecutionTargetFromTab(restoredTab)!, restoredTab).catch(reportDefaultQuerySaveError);
+      void openDefaultQuery(savedSqlExecutionTargetFromTab(restoredTab)!, restoredTab, workspace).catch(reportDefaultQuerySaveError);
       return null;
     }
     if (tabs.value.some((t) => t.id === restoredTab.id)) {
@@ -6002,11 +6024,12 @@ export const useQueryStore = defineStore("query", () => {
     });
 
     const activeClosingIndex = tabs.value.findIndex((tab) => tab.id === activeTabId.value && closingIds.has(tab.id));
-    tabs.value = tabs.value.filter((tab) => !closingIds.has(tab.id));
-    releasePluginConnectionsAfterClose(closingTabs);
+    const remainingTabs = tabs.value.filter((tab) => !closingIds.has(tab.id));
     // Resolve the fallback against the POST-filter array: the survivor at the
     // closing tab's index, not the closing tab itself.
-    const fallbackTabId = activeClosingIndex >= 0 ? tabs.value[Math.min(activeClosingIndex, tabs.value.length - 1)]?.id : undefined;
+    const fallbackTabId = activeClosingIndex >= 0 ? workspaceTabAfterClosing(closingIds, remainingTabs[Math.min(activeClosingIndex, remainingTabs.length - 1)]?.id) : undefined;
+    tabs.value = remainingTabs;
+    releasePluginConnectionsAfterClose(closingTabs);
     // Drop the closed ids from their owning groups, repair each group's
     // active tab, and remove groups emptied by this close.
     removeTabsFromGroups(closingIds);
@@ -6717,13 +6740,13 @@ export const useQueryStore = defineStore("query", () => {
     return synchronized;
   }
 
-  async function openDefaultQuery(target: SavedSqlExecutionTarget, bookmarkSnapshot?: Pick<QueryTab, "savedSqlId" | "sql" | "editorBookmarks">) {
+  async function openDefaultQuery(target: SavedSqlExecutionTarget, bookmarkSnapshot?: Pick<QueryTab, "savedSqlId" | "sql" | "editorBookmarks">, workspace?: string) {
     const file = await useSavedSqlStore().ensureDefaultQuery({ ...target, schema: undefined });
     // Another action may have opened this file while loading it. Its live
     // bookmarks take precedence over a recently closed snapshot.
     if (!tabs.value.some((tab) => tab.savedSqlId === file.id)) await refreshSavedSqlEditorPositions();
     const alreadyOpen = tabs.value.some((tab) => tab.savedSqlId === file.id);
-    const id = openSavedSql(file);
+    const id = openSavedSql(file, {}, workspace);
     if (!alreadyOpen && bookmarkSnapshot?.savedSqlId === file.id && bookmarkSnapshot.editorBookmarks !== undefined) {
       updateEditorBookmarks(id, mapPersistedBookmarks(bookmarkSnapshot.sql, file.sql, bookmarkSnapshot.editorBookmarks));
     }
@@ -6738,7 +6761,7 @@ export const useQueryStore = defineStore("query", () => {
     });
   }
 
-  function openSavedSql(file: SavedSqlFile, options: OpenSavedSqlOptions = {}) {
+  function openSavedSql(file: SavedSqlFile, options: OpenSavedSqlOptions = {}, workspace?: string) {
     const targetMode = file.isDefaultQuery ? "saved" : (options.targetMode ?? useSettingsStore().editorSettings.savedSqlOpenTargetMode);
     const currentTarget = currentSavedSqlExecutionTarget();
     const resolvedCurrent = targetMode === "current" ? currentTarget : undefined;
@@ -6757,6 +6780,7 @@ export const useQueryStore = defineStore("query", () => {
     };
     const existing = tabs.value.find((tab) => tab.savedSqlId === file.id);
     if (existing) {
+      if (workspace !== undefined) return reuseReopenedTab(existing, workspace);
       existing.isDefaultQuery = file.isDefaultQuery === true;
       persistSavedSqlEditorPosition(existing);
       if (!existing.sql && existing.originalSql === undefined && file.sqlLoaded !== false) {
@@ -6796,7 +6820,7 @@ export const useQueryStore = defineStore("query", () => {
       editorViewport: restoredPosition.viewport,
       editorFolds: restoredPosition.folds,
     };
-    registerOpenTab(tab);
+    registerOpenTab(tab, { workspace });
     restoreDocumentBookmarks(id);
     ensureSavedSqlConnection();
     return id;
@@ -12142,6 +12166,7 @@ export const useQueryStore = defineStore("query", () => {
 
   return {
     tabs,
+    reusableTabs,
     activeTabId,
     groups,
     focusedGroupId,

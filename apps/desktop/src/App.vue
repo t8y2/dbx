@@ -1380,6 +1380,7 @@ const {
   showResultChangesDialog,
   onResultChangesConfirm,
   confirmReplaceResultGroupChanges,
+  confirmRepeatedStatement,
   showDangerDialog,
   suppressDangerConfirm,
   tryExecute,
@@ -1675,6 +1676,7 @@ const { getDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { openLineageTarget, openDatabaseSearchTarget, openDiagramTarget, openObjectBrowserTableTarget, onStructureEditorSaved, openTableTarget } = useNavigationTargets(dialogs);
 const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab, {
   confirmReplacePendingResultChanges: confirmReplaceResultGroupChanges,
+  confirmRepeatedStatement,
 });
 const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
   openTableTarget,
@@ -3003,12 +3005,21 @@ function handleCloseActionPromptOpenChange(open: boolean) {
 async function writeExternalSqlTab(tab: QueryTab, options: { closeAfterSave?: boolean; expectedContentHash?: string; expectedMissing?: boolean } = {}): Promise<"saved" | "retry" | "failed"> {
   if (!tab.externalSqlPath || !isTauriRuntime()) return "failed";
   try {
-    const result = await api.writeExternalSqlFile(tab.externalSqlPath, await formattedSqlForSave(tab), {
-      expectedContentHash: options.expectedContentHash,
-      expectedMissing: options.expectedMissing,
-      // "auto" tells the backend to keep the file's current encoding (#17041).
-      encoding: tab.externalSqlEncoding ?? "auto",
-    });
+    if (tab.externalSqlFolderEntry?.blocked) {
+      throw new Error("The granted folder target is no longer available. Use Save As to choose a new file.");
+    }
+    const content = await formattedSqlForSave(tab);
+    const result = tab.externalSqlFolderEntry
+      ? await api.writePluginLocalFolderEditorEntry(tab.externalSqlFolderEntry.pluginId, tab.externalSqlFolderEntry.folderHandleId, tab.externalSqlFolderEntry.relativePath, content, tab.externalSqlEncoding ?? "auto", {
+          expectedContentHash: options.expectedContentHash,
+          expectedMissing: options.expectedMissing,
+        })
+      : await api.writeExternalSqlFile(tab.externalSqlPath, content, {
+          expectedContentHash: options.expectedContentHash,
+          expectedMissing: options.expectedMissing,
+          // "auto" tells the backend to keep the file's current encoding (#17041).
+          encoding: tab.externalSqlEncoding ?? "auto",
+        });
     if (result.kind !== "written") return "retry";
     rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema });
     queryStore.markExternalSqlFileSaved(tab.id, result.version);

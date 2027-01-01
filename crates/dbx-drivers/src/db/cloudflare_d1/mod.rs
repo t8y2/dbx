@@ -132,8 +132,9 @@ struct D1ApiResponse {
     success: Option<bool>,
     #[serde(default)]
     errors: Vec<D1ApiError>,
+    /// Null when the request was refused.
     #[serde(default)]
-    result: Vec<D1StatementResult>,
+    result: Option<Vec<D1StatementResult>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -316,6 +317,7 @@ pub async fn list_indexes(client: &CloudflareD1Client, _schema: &str, table: &st
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
     }
     Ok(indexes)
@@ -457,13 +459,14 @@ async fn send_raw(client: &CloudflareD1Client, sql: &str) -> Result<Vec<D1Statem
     if !status.is_success() || parsed.success == Some(false) {
         return Err(format_d1_error(status.as_u16(), &parsed.errors, &body));
     }
-    if parsed.result.iter().any(|result| result.success == Some(false)) {
+    let result = parsed.result.unwrap_or_default();
+    if result.iter().any(|result| result.success == Some(false)) {
         return Err(format_d1_error(status.as_u16(), &parsed.errors, &body));
     }
-    if parsed.result.is_empty() {
+    if result.is_empty() {
         return Err("Cloudflare D1 returned no statement results".to_string());
     }
-    Ok(parsed.result)
+    Ok(result)
 }
 
 fn query_result(
@@ -608,6 +611,14 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_errors_of_a_refused_request() {
+        let body = r#"{"result":null,"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}"#;
+        let response: D1ApiResponse = serde_json::from_str(body).unwrap();
+        assert!(response.result.is_none());
+        assert!(format_d1_error(401, &response.errors, body).contains("Authentication error"));
+    }
+
+    #[test]
     fn parses_raw_api_response() {
         let response: D1ApiResponse = serde_json::from_value(serde_json::json!({
             "success": true,
@@ -620,8 +631,9 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(response.success, Some(true));
-        assert_eq!(response.result[0].results.columns, ["id", "name"]);
-        assert_eq!(response.result[0].results.rows[0], [serde_json::json!(1), serde_json::json!("Ada")]);
+        let result = response.result.unwrap();
+        assert_eq!(result[0].results.columns, ["id", "name"]);
+        assert_eq!(result[0].results.rows[0], [serde_json::json!(1), serde_json::json!("Ada")]);
     }
 
     #[test]

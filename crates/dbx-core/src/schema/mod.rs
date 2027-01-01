@@ -1557,10 +1557,9 @@ async fn get_table_comment_core_with_pool_key(
                     .await?;
                 return single_table_comment_from_query_result(result);
             }
-            if db_config
-                .as_ref()
-                .is_some_and(|config| matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Sundb))
-            {
+            if db_config.as_ref().is_some_and(|config| {
+                matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Sundb | DatabaseType::Dameng)
+            }) {
                 let timeout = agent_metadata_timeout(db_config.as_ref());
                 let mut client = client.lock().await;
                 return client.get_table_comment::<Option<String>>(database, schema, table, timeout).await;
@@ -3979,6 +3978,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let mut filtered = index("uq_active_code", &["active_code"], true, false);
         filtered.filter = Some("active = true".to_string());
@@ -5220,7 +5220,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `users` (`id` bigint);"
         );
     }
@@ -5251,8 +5251,10 @@ done
             messages: Vec::new(),
         };
 
+        let exact = format!("{};", result.rows[0][1].as_str().unwrap());
+        assert_eq!(mysql_external_driver_ddl_from_query_result(result.clone(), "Create Table", false).unwrap(), exact);
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `orders` (`id` bigint COMMENT '订单ID');"
         );
     }
@@ -5281,7 +5283,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create Table").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create Table", true).unwrap(),
             "CREATE TABLE `users` (`id` bigint);\n"
         );
     }
@@ -5314,7 +5316,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create View").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create View", true).unwrap(),
             "CREATE VIEW `active_users` AS SELECT 1;"
         );
     }
@@ -5346,7 +5348,7 @@ done
         };
 
         assert_eq!(
-            mysql_external_driver_ddl_from_query_result(result, "Create View").unwrap(),
+            mysql_external_driver_ddl_from_query_result(result, "Create View", true).unwrap(),
             "CREATE VIEW `active_users` AS SELECT 1;\n"
         );
     }
@@ -13071,6 +13073,8 @@ struct TableDdlOptions {
     include_partitions: bool,
     portable_oracle: bool,
     include_sqlserver_temporal: bool,
+    /// Repair MySQL comments that look wrongly encoded. Only for what is shown.
+    repair_comments: bool,
 }
 
 impl TableDdlOptions {
@@ -13079,30 +13083,35 @@ impl TableDdlOptions {
         include_partitions: false,
         portable_oracle: false,
         include_sqlserver_temporal: false,
+        repair_comments: true,
     };
     const RELATION_EXPORT: Self = Self {
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        repair_comments: false,
     };
     const TRANSFER: Self = Self {
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        repair_comments: false,
     };
     const EXPORT: Self = Self {
         include_postgres_access: false,
         include_partitions: true,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        repair_comments: false,
     };
     const DISPLAY: Self = Self {
         include_postgres_access: true,
         include_partitions: true,
         portable_oracle: false,
         include_sqlserver_temporal: true,
+        repair_comments: true,
     };
 }
 
@@ -13308,6 +13317,7 @@ async fn get_table_ddl_core_with_options(
                     schema,
                     table,
                     &ddl,
+                    database_type,
                     client_session_id,
                     pool_key.as_deref(),
                 )
@@ -13451,6 +13461,7 @@ async fn get_table_ddl_core_with_options(
                 schema,
                 table,
                 &ddl,
+                db_config.as_ref().map(|config| config.db_type),
                 client_session_id,
                 pool_key.as_deref(),
             )
@@ -13607,7 +13618,15 @@ async fn get_table_ddl_once(
             {
                 let config = config.clone();
                 let session = session.clone();
-                let result = external_driver_mysql_ddl(session.clone(), config.as_ref(), database, schema, table).await;
+                let result = external_driver_mysql_ddl(
+                    session.clone(),
+                    config.as_ref(),
+                    database,
+                    schema,
+                    table,
+                    options.repair_comments,
+                )
+                .await;
                 if result.is_err() && config.db_type == DatabaseType::Jdbc {
                     return external_driver_jdbc_ddl(session, config.as_ref(), database, schema, table).await;
                 }
@@ -13706,7 +13725,14 @@ async fn get_table_ddl_once(
     let pool = clone_metadata_pool(state, &pool_key).await.ok_or("Pool not found")?;
 
     match &pool {
-        PoolKind::Mysql(p, _) => mysql_ddl(p, mysql_table_metadata_catalog(database, schema), table).await,
+        PoolKind::Mysql(p, _) => {
+            let catalog = mysql_table_metadata_catalog(database, schema);
+            if options.repair_comments {
+                mysql_ddl(p, catalog, table).await
+            } else {
+                mysql_exact_ddl(p, catalog, table).await
+            }
+        }
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_opengauss_family_config) => {
             match opengauss_table_ddl(p, schema, table).await {
                 Ok(ddl) => Ok(ddl),
@@ -14326,6 +14352,7 @@ async fn external_driver_gaussdb_m_indexes(
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 });
             }
             // Start new index
@@ -14402,6 +14429,7 @@ async fn external_driver_gaussdb_m_indexes(
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
     }
 
@@ -14456,6 +14484,7 @@ fn mysql_external_driver_ddl_sql(database: &str, schema: &str, table: &str) -> S
 fn mysql_external_driver_ddl_from_query_result(
     result: db::QueryResult,
     named_ddl_column: &str,
+    repair_comments: bool,
 ) -> Result<String, String> {
     let row = result.rows.first().ok_or_else(|| "DDL not found".to_string())?;
     let named_index = result.columns.iter().position(|column| column.trim().eq_ignore_ascii_case(named_ddl_column));
@@ -14465,7 +14494,7 @@ fn mysql_external_driver_ddl_from_query_result(
         .filter_map(|index| query_result_cell_string(row, index))
         .find(|value| !value.trim().is_empty())
         .ok_or_else(|| "Failed to read DDL".to_string())?;
-    if named_ddl_column.eq_ignore_ascii_case("Create Table") {
+    if repair_comments && named_ddl_column.eq_ignore_ascii_case("Create Table") {
         Ok(normalize_mysql_display_ddl(ddl))
     } else {
         Ok(ensure_display_ddl_terminated(ddl))
@@ -15987,7 +16016,7 @@ async fn get_object_source_once(
                         agent_metadata_timeout(Some(config.as_ref())),
                     )
                     .await?;
-                let source = mysql_external_driver_ddl_from_query_result(result, "Create View")?;
+                let source = mysql_external_driver_ddl_from_query_result(result, "Create View", true)?;
                 return Ok(db::ObjectSource {
                     name: name.to_string(),
                     object_type,
@@ -16464,6 +16493,18 @@ fn append_oracle_comments_to_ddl(
     table_comment: Option<&str>,
     columns: &[db::ColumnInfo],
 ) -> String {
+    append_oracle_style_comments_to_ddl(ddl, "TABLE", schema, table, table_comment, columns)
+}
+
+/// `comment_target` is `TABLE`, or `VIEW` for a Dameng view. Oracle comments on both as `TABLE`.
+fn append_oracle_style_comments_to_ddl(
+    ddl: &str,
+    comment_target: &str,
+    schema: &str,
+    table: &str,
+    table_comment: Option<&str>,
+    columns: &[db::ColumnInfo],
+) -> String {
     let mut result = crate::object_source_sql::ensure_oracle_ddl_terminated(ddl);
     if result.trim().is_empty() {
         return result;
@@ -16476,9 +16517,9 @@ fn append_oracle_comments_to_ddl(
         format!("{}.{}", oracle_ident(schema), oracle_ident(table))
     };
 
-    if !existing_ddl_upper.contains("COMMENT ON TABLE") {
+    if !existing_ddl_upper.contains(&format!("COMMENT ON {comment_target}")) {
         if let Some(comment) = table_comment.map(str::trim).filter(|comment| !comment.is_empty()) {
-            result.push_str(&format!("\nCOMMENT ON TABLE {table_ref} IS {};", sql_string(comment)));
+            result.push_str(&format!("\nCOMMENT ON {comment_target} {table_ref} IS {};", sql_string(comment)));
         }
     }
     if !existing_ddl_upper.contains("COMMENT ON COLUMN") {
@@ -16563,6 +16604,14 @@ fn should_append_oracle_style_comment_ddl(config: Option<&ConnectionConfig>) -> 
     })
 }
 
+fn oracle_style_comment_target(database_type: Option<DatabaseType>, ddl: &str) -> &'static str {
+    if database_type == Some(DatabaseType::Dameng) && crate::object_source_sql::oracle_style_ddl_creates_view(ddl) {
+        "VIEW"
+    } else {
+        "TABLE"
+    }
+}
+
 /// Enrich display DDL with dictionary comments for Oracle-family engines.
 /// Failures are logged and the original DDL is returned unchanged.
 async fn enrich_ddl_with_oracle_style_comments(
@@ -16572,15 +16621,17 @@ async fn enrich_ddl_with_oracle_style_comments(
     schema: &str,
     table: &str,
     ddl: &str,
+    database_type: Option<DatabaseType>,
     client_session_id: Option<&str>,
     existing_pool_key: Option<&str>,
 ) -> String {
     if ddl.trim().is_empty() {
         return String::new();
     }
+    let comment_target = oracle_style_comment_target(database_type, ddl);
     let existing_ddl_upper = ddl.to_ascii_uppercase();
     let needs_column_comments = !existing_ddl_upper.contains("COMMENT ON COLUMN");
-    let needs_table_comment = !existing_ddl_upper.contains("COMMENT ON TABLE");
+    let needs_table_comment = !existing_ddl_upper.contains(&format!("COMMENT ON {comment_target}"));
     if !needs_column_comments && !needs_table_comment {
         return crate::object_source_sql::ensure_oracle_ddl_terminated(ddl);
     }
@@ -16650,7 +16701,7 @@ async fn enrich_ddl_with_oracle_style_comments(
         }
     };
 
-    append_oracle_comments_to_ddl(ddl, schema, table, table_comment.as_deref(), &columns)
+    append_oracle_style_comments_to_ddl(ddl, comment_target, schema, table, table_comment.as_deref(), &columns)
 }
 
 async fn external_driver_oracle_table_comment(
@@ -17922,6 +17973,21 @@ mod object_source_tests {
     }
 
     #[test]
+    fn dameng_view_ddl_comments_on_the_view() {
+        let ddl = append_oracle_style_comments_to_ddl(
+            "CREATE VIEW \"APP\".\"ACTIVE\" AS SELECT 1 AS ID;",
+            "VIEW",
+            "APP",
+            "ACTIVE",
+            Some("Active orders"),
+            &[],
+        );
+        assert!(ddl.ends_with("\nCOMMENT ON VIEW \"APP\".\"ACTIVE\" IS 'Active orders';"), "{ddl}");
+        let again = append_oracle_style_comments_to_ddl(&ddl, "VIEW", "APP", "ACTIVE", Some("Active orders"), &[]);
+        assert_eq!(again, ddl);
+    }
+
+    #[test]
     fn appends_oracle_comments_to_view_ddl() {
         let column = db::ColumnInfo {
             name: "STATUS".to_string(),
@@ -17983,11 +18049,22 @@ mod object_source_tests {
                     assert_eq!(ddl, expected_base, "{database_type:?}: {source}");
                     for table_comment in [None, Some("View's comment")] {
                         for columns in [&[][..], std::slice::from_ref(&column)] {
-                            let enriched =
-                                append_oracle_comments_to_ddl(&ddl, "HR", "ACTIVE_ORDERS", table_comment, columns);
+                            let comment_target = oracle_style_comment_target(Some(database_type), &ddl);
+                            let enriched = append_oracle_style_comments_to_ddl(
+                                &ddl,
+                                comment_target,
+                                "HR",
+                                "ACTIVE_ORDERS",
+                                table_comment,
+                                columns,
+                            );
                             let mut expected = expected_base.clone();
                             if table_comment.is_some() {
-                                expected.push_str("\nCOMMENT ON TABLE \"HR\".\"ACTIVE_ORDERS\" IS 'View''s comment';");
+                                let expected_target =
+                                    if database_type == DatabaseType::Dameng { "VIEW" } else { "TABLE" };
+                                expected.push_str(&format!(
+                                    "\nCOMMENT ON {expected_target} \"HR\".\"ACTIVE_ORDERS\" IS 'View''s comment';"
+                                ));
                             }
                             if !columns.is_empty() {
                                 expected.push_str(
@@ -18307,6 +18384,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: true,
+                primary_key_constraint_name: None,
             },
             db::IndexInfo {
                 owner: None,
@@ -18325,6 +18403,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: true,
+                primary_key_constraint_name: None,
             },
             db::IndexInfo {
                 owner: None,
@@ -18343,6 +18422,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
         ];
         let constraints = vec![
@@ -18571,6 +18651,7 @@ mod ddl_tests {
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let ddl = render_postgres_table_ddl("public", "users", &[id], &indexes, &[], None);
@@ -18601,6 +18682,7 @@ mod ddl_tests {
             column_opclasses: vec![None, None],
             key_options: vec![0, 3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let ddl = render_postgres_table_ddl("public", "users", &[id], &indexes, &[], None);
@@ -18629,6 +18711,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: true,
+            primary_key_constraint_name: None,
         }
     }
 
@@ -18893,6 +18976,7 @@ mod ddl_tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let partition_info = db::postgres::PostgresTablePartitionInfo {
             is_partition: true,
@@ -18948,6 +19032,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: true,
+            primary_key_constraint_name: None,
         }];
         let constraints = vec![db::ConstraintInfo {
             name: "events_2026_code_key".to_string(),
@@ -19017,6 +19102,7 @@ mod ddl_tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let partition_info = db::postgres::PostgresTablePartitionInfo {
             is_partition: true,
@@ -19623,6 +19709,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
@@ -19653,6 +19740,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
@@ -19685,6 +19773,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "orders", &columns, &[primary], &[], None);
@@ -20076,6 +20165,14 @@ COMMENT ON COLUMN "app"."orders"."a.b" IS 'catalog';"#
         );
     }
 
+    async fn mysql_ddl_with_executor(
+        executor: &mut impl MysqlDdlQueryExecutor,
+        database: &str,
+        table: &str,
+    ) -> Result<String, String> {
+        mysql_exact_ddl_with_executor(executor, database, table).await.map(normalize_mysql_display_ddl)
+    }
+
     #[tokio::test]
     async fn mysql_ddl_uses_one_qualified_query_on_success() {
         let mut executor = FakeMysqlDdlExecutor {
@@ -20382,14 +20479,15 @@ impl MysqlDdlQueryExecutor for MysqlDdlConnection<'_> {
     }
 }
 
-async fn mysql_ddl_with_executor(
+/// The definition as the server returns it.
+async fn mysql_exact_ddl_with_executor(
     executor: &mut impl MysqlDdlQueryExecutor,
     database: &str,
     table: &str,
 ) -> Result<String, String> {
     let sql = format!("SHOW CREATE TABLE {}", mysql_qualified_name(database, table));
     let qualified_error = match executor.execute(&sql).await {
-        Ok(ddl) => return Ok(normalize_mysql_display_ddl(ddl)),
+        Ok(ddl) => return Ok(ensure_display_ddl_terminated(ddl)),
         Err(error) => error,
     };
     if qualified_error.is_materialized_view_ddl_refusal() {
@@ -20416,7 +20514,7 @@ async fn mysql_ddl_with_executor(
         executor.execute_isolated(database, &fallback_sql).await
     };
     match retry {
-        Ok(ddl) => Ok(normalize_mysql_display_ddl(ddl)),
+        Ok(ddl) => Ok(ensure_display_ddl_terminated(ddl)),
         Err(_) => Err(qualified_error.to_string()),
     }
 }
@@ -20435,19 +20533,23 @@ async fn mysql_materialized_view_ddl(
 ) -> Result<String, String> {
     let sql = format!("SHOW CREATE MATERIALIZED VIEW {qualified_name}");
     match executor.execute(&sql).await {
-        Ok(ddl) => Ok(normalize_mysql_display_ddl(ddl)),
+        Ok(ddl) => Ok(ensure_display_ddl_terminated(ddl)),
         Err(_) => Err(original_error.to_string()),
     }
 }
 
 pub async fn mysql_ddl(pool: &db::mysql::MySqlPool, database: &str, table: &str) -> Result<String, String> {
+    mysql_exact_ddl(pool, database, table).await.map(normalize_mysql_display_ddl)
+}
+
+async fn mysql_exact_ddl(pool: &db::mysql::MySqlPool, database: &str, table: &str) -> Result<String, String> {
     // Use the health-checked getter so a stale pooled connection (server closed
     // it after an idle timeout, NAT/firewall dropped the TCP state, etc.) is
     // detected and replaced before issuing the query. Without this, the first
     // DDL request after a period of inactivity could surface a low-level
     // connection error that a manual refresh would have masked.
     let mut conn = db::mysql::get_conn_with_health_check(pool).await?;
-    mysql_ddl_with_executor(&mut MysqlDdlConnection { conn: &mut conn }, database, table).await
+    mysql_exact_ddl_with_executor(&mut MysqlDdlConnection { conn: &mut conn }, database, table).await
 }
 
 async fn external_driver_mysql_ddl(
@@ -20456,6 +20558,7 @@ async fn external_driver_mysql_ddl(
     database: &str,
     schema: &str,
     table: &str,
+    repair_comments: bool,
 ) -> Result<String, String> {
     let result: db::QueryResult = session
         .invoke_with_timeout(
@@ -20470,7 +20573,7 @@ async fn external_driver_mysql_ddl(
             agent_metadata_timeout(Some(config)),
         )
         .await?;
-    mysql_external_driver_ddl_from_query_result(result, "Create Table")
+    mysql_external_driver_ddl_from_query_result(result, "Create Table", repair_comments)
 }
 
 async fn external_driver_oracle_ddl(

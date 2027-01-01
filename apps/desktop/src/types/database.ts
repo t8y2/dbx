@@ -1646,6 +1646,8 @@ export interface IndexInfo {
    * Dameng only accepts `ALTER TABLE ... ADD/DROP CONSTRAINT` for those indexes.
    */
   constraint_backed?: boolean | null;
+  /** Name of the persisted primary-key constraint when distinct from its index. */
+  primary_key_constraint_name?: string | null;
 }
 
 export interface ReferenceKeyInfo {
@@ -1979,6 +1981,8 @@ export interface QueryResult {
   has_more?: boolean;
   /** Frontend-only SQL page lookahead, independent of the driver's cursor has_more. */
   page_has_more?: boolean;
+  /** From a statement that changes data. It does not run again, so these rows are all there is. */
+  changes_data?: boolean;
   /** Frontend-only page state, owned by the result rather than the active tab. */
   sqlPage?: {
     sql: string;
@@ -2965,6 +2969,14 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   sql: string;
   savedSqlId?: string;
   externalSqlPath?: string;
+  /** Opaque target for editor files opened through a granted plugin folder. */
+  externalSqlFolderEntry?: {
+    pluginId: string;
+    folderHandleId: string;
+    relativePath: string;
+    /** Set when the file was moved outside the granted folder. */
+    blocked?: boolean;
+  };
   /** An explicit tab rename takes precedence over the external file display name. */
   externalSqlCustomTitle?: boolean;
   externalSqlEncoding?: "auto" | "utf8" | "utf8Bom" | "utf16le" | "utf16be" | "gbk";

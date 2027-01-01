@@ -8732,6 +8732,7 @@ mod tests {
             column_opclasses: overrides.column_opclasses,
             key_options: overrides.key_options,
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }
     }
 
@@ -9162,6 +9163,7 @@ mod tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }));
 
         let result = prepare_schema_diff(options);
@@ -10305,6 +10307,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let diff = TableDiff {
             diff_type: "modified".into(),
@@ -10374,6 +10377,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let unchanged_fk = ForeignKeyInfo {
             name: "fk_events_parent".into(),
@@ -10448,6 +10452,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let btree_sql = create_index_sql("events", &btree, DatabaseType::SqlServer, Some("dbo"));
         assert_eq!(
@@ -10473,6 +10478,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         assert_eq!(
             create_index_sql("events", &columnstore, DatabaseType::SqlServer, Some("dbo")),
@@ -10512,6 +10518,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         assert_eq!(
@@ -10605,6 +10612,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let mut target = source.clone();
         target.key_directions = vec!["ASC".into(), "DESC".into()];
@@ -11392,6 +11400,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -11410,6 +11419,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
 
@@ -11437,6 +11447,7 @@ mod tests {
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
         let target_index = index(IndexInfo {
             owner: None,
@@ -11455,6 +11466,7 @@ mod tests {
             column_opclasses: vec![None],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         let diffs = diff_indexes(&[source_index], &[target_index]);
@@ -11488,6 +11500,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
         let target_index = index(IndexInfo {
             owner: None,
@@ -11506,6 +11519,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         let diffs = diff_indexes(std::slice::from_ref(&source_index), &[target_index]);
@@ -11609,6 +11623,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         let sql = generate_schema_sync_sql(
@@ -11685,6 +11700,7 @@ mod tests {
             column_opclasses: vec![None, None, None, None, None, None, Some("pg_catalog.text_pattern_ops".to_string())],
             key_options: vec![3, 3, 3, 3, 3, 3, 3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         let sql = generate_schema_sync_sql(
@@ -11753,6 +11769,7 @@ mod tests {
             column_opclasses: vec![Some("public.gin_trgm_ops".to_string())],
             key_options: vec![0],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         let sql = generate_schema_sync_sql(
@@ -11820,6 +11837,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
             is_unique: true,
             is_primary: false,
             filter: None,
@@ -11895,6 +11913,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
                 is_unique: false,
                 is_primary: false,
                 filter: None,
@@ -12025,6 +12044,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })),
                 target: None,
                 changes: Vec::new(),
@@ -12524,6 +12544,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })),
                 target: None,
                 changes: Vec::new(),
@@ -12745,6 +12766,7 @@ mod tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let replacement = IndexInfo { columns: vec!["((lower(`name`)))".into()], ..existing.clone() };
         options.source_details[0].indexes = vec![
@@ -13614,6 +13636,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })],
                 foreign_keys: vec![foreign_key(ForeignKeyInfo {
                     name: "Order User FK".to_string(),
@@ -13684,6 +13707,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })],
                 foreign_keys: vec![foreign_key(ForeignKeyInfo {
                     name: "user-fk".to_string(),
@@ -13744,6 +13768,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })],
                 foreign_keys: vec![foreign_key(ForeignKeyInfo {
                     name: "parent item fk".to_string(),
@@ -15215,6 +15240,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })),
                 target: None,
                 changes: vec![],
@@ -15265,6 +15291,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })),
                 changes: vec![],
             }]),
@@ -15693,6 +15720,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15711,6 +15739,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs.len(), 1, "index type diff detected");
@@ -15737,6 +15766,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15755,6 +15785,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs[0].changes.iter().filter(|c| c.contains("FULLTEXT")).count(), 1, "fulltext change");
@@ -15781,6 +15812,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15799,6 +15831,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs.len(), 1, "order diff detected");
@@ -15826,6 +15859,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15844,6 +15878,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs.len(), 1, "included columns diff detected");
@@ -15870,6 +15905,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15888,6 +15924,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs.len(), 1, "included added");
@@ -15914,6 +15951,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15932,6 +15970,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs.len(), 1, "filter diff");
@@ -15960,6 +15999,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 }),
                 index(IndexInfo {
                     owner: None,
@@ -15978,6 +16018,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 }),
             ],
             &[
@@ -15998,6 +16039,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 }),
                 index(IndexInfo {
                     owner: None,
@@ -16016,6 +16058,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 }),
             ],
         );
@@ -16479,6 +16522,7 @@ mod tests {
                         column_opclasses: vec![],
                         key_options: Vec::new(),
                         constraint_backed: false,
+                        primary_key_constraint_name: None,
                     })),
                     target: None,
                     changes: vec![],
@@ -16504,6 +16548,7 @@ mod tests {
                         column_opclasses: vec![],
                         key_options: Vec::new(),
                         constraint_backed: false,
+                        primary_key_constraint_name: None,
                     })),
                     changes: vec![],
                 },
@@ -16930,6 +16975,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             }),
             target: None,
             changes: vec![],
@@ -17225,6 +17271,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             }),
             target: None,
             changes: vec![],
@@ -18657,6 +18704,7 @@ mod tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         })
     }
 
@@ -19870,6 +19918,7 @@ mod dependency_scan_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let diffs = vec![

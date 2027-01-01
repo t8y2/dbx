@@ -22,7 +22,7 @@ vi.mock("@/lib/backend/api", async (original) => ({
   getTablePartitionStatus: vi.fn(async () => ({ isPartitionedParent: false, isPartition: false, isForeign: false })),
   buildTableStructureChangeSql: vi.fn(async () => ({ statements: [], warnings: [] })),
   executeBatch: vi.fn(),
-  executeQuery: vi.fn(async () => ({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 })),
+  executeQuery: vi.fn(async (_id: string, _database: string, sql: string) => ({ columns: ["conname"], rows: sql.includes("pg_catalog.pg_constraint") ? [['ck"positive']] : [], affected_rows: 0, execution_time_ms: 0 })),
 }));
 
 vi.mock("@/lib/metadata/objectMetadataCache", async (original) => ({
@@ -50,6 +50,8 @@ async function mount(activeTab: "constraints" | "indexes" = "constraints", schem
     triggers: [],
     constraints: [
       ['ck"positive', "CHECK"],
+      ["parent_only", "CHECK"],
+      ["parent_and_child", "CHECK"],
       ["uq_id", "UNIQUE"],
       ["x_range", "EXCLUDE"],
       ["opaque", "OTHER"],
@@ -71,12 +73,21 @@ async function mount(activeTab: "constraints" | "indexes" = "constraints", schem
 
 it("creates a schema-qualified restrictive draft without running a constraint change", async () => {
   const { host, query } = await mount();
+  await vi.waitFor(() => expect(host.querySelector('[data-postgres-constraint-draft^="ck"]')).toBeTruthy());
+  expect(host.querySelector('[data-postgres-constraint-draft="parent_only"]')).toBeNull();
+  expect(host.querySelector('[data-postgres-constraint-draft="parent_and_child"]')).toBeNull();
   const actions = host.querySelectorAll<HTMLButtonElement>("[data-postgres-constraint-draft]");
   expect(actions.length).toBe(3);
   actions[0].click();
   expect(query.tabs).toHaveLength(1);
   expect(query.tabs[0]).toMatchObject({ connectionId: "pg", database: "shop", schema: 'Sales."East"', sql: 'ALTER TABLE ONLY "Sales.""East"""."Order.Items" DROP CONSTRAINT "ck""positive" RESTRICT;' });
-  expect(vi.mocked(api.executeQuery).mock.calls.every(([, , sql]) => sql.includes("pg_catalog.pg_roles"))).toBe(true);
+  const metadata = vi.mocked(api.executeQuery).mock.calls.filter(([, , sql]) => !sql.includes("pg_catalog.pg_roles"));
+  expect(metadata).toHaveLength(1);
+  expect(metadata[0]!.slice(0, 2)).toEqual(["pg", "shop"]);
+  expect(metadata[0]![2]).toContain("conislocal");
+  expect(metadata[0]![2]).toContain("coninhcount = 0");
+  expect(metadata[0]![2]).toContain('"Sales.""East"""."Order.Items"');
+  expect(metadata[0]![2]).toMatch(/^SELECT /);
   expect(api.executeBatch).not.toHaveBeenCalled();
 });
 
@@ -84,6 +95,7 @@ it("routes a backing index to the constraints tab without changing the ordinary 
   const { host, query } = await mount("indexes");
   const button = host.querySelector<HTMLButtonElement>("[data-postgres-index-constraint]")!;
   expect(button).toBeTruthy();
+  expect(vi.mocked(api.executeQuery).mock.calls.some(([, , sql]) => sql.includes("pg_catalog.pg_constraint"))).toBe(false);
   const independent = host.querySelector<HTMLTableRowElement>('[data-index-row-id="existing:idx"]');
   expect(independent?.querySelector<HTMLButtonElement>("td:last-child button")?.disabled).toBe(false);
   expect(independent?.querySelector("[data-postgres-index-constraint]")).toBeNull();

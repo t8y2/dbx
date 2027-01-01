@@ -1887,6 +1887,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "{succeeded} bağlantı ayrıldı, {failed} uğursuz oldu: {failures}",
     disconnectAllFailed: "Bağlantıların ayrılması uğursuz oldu: {failures}",
     oraclePasswordExpiredHint: "Bu Oracle hesabının parolu müddəti bitib (ORA-28001). Zəhmət olmasa açılan pəncərədə yeni parol təyin edin və ya serverdə parolu sıfırlayıb yenidən cəhd edin.",
+    h2DriverVersionMismatchHint: "H2 verilənlər bazası faylının versiyası cari drayverlə uyğun deyil. Bağlantını redaktə edin və «Driver» bölməsində uyğun drayver versiyasını seçin (1.4.x faylları üçün H2 1.x, 2.x faylları üçün H2 2.0–2.1 və ya H2 2.2+, yaxud uyğun drayveri təyin etmək üçün Custom JAR istifadə edin), sonra yenidən cəhd edin.",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",

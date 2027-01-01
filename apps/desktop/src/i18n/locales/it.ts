@@ -2501,6 +2501,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "Disconnesse {succeeded} connessioni, {failed} non riuscite: {failures}",
     disconnectAllFailed: "Disconnessione non riuscita: {failures}",
     oraclePasswordExpiredHint: "La password dell'account Oracle è scaduta (ORA-28001). Imposta una nuova password nella finestra di dialogo oppure reimposta la password sul server e riprova.",
+    h2DriverVersionMismatchHint: "La versione del file di database H2 non è compatibile con il driver corrente. Modifica la connessione, seleziona in «Driver» la versione del driver corrispondente (per file di database 1.4.x scegli H2 1.x, per file 2.x scegli H2 2.0–2.1 o H2 2.2+, oppure usa Custom JAR per specificare un driver compatibile) e riprova.",
   },
   editor: {
     duckdbDraining: "La query DuckDB precedente è ancora in fase di arresto. Riprova a breve.",

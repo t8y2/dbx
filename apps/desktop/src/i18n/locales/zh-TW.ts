@@ -2484,6 +2484,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "已中斷 {succeeded} 個連線，{failed} 個失敗：{failures}",
     disconnectAllFailed: "中斷失敗：{failures}",
     oraclePasswordExpiredHint: "該 Oracle 帳號密碼已過期（ORA-28001），請在彈出視窗中設定新密碼，或在伺服器端重設密碼後重試。",
+    h2DriverVersionMismatchHint: "H2 資料庫檔案版本與目前的驅動程式不相容。請編輯連線，在「Driver」中選擇相符的驅動程式版本（1.4.x 資料庫檔案選 H2 1.x，2.x 檔案選 H2 2.0–2.1 或 H2 2.2+，或使用 Custom JAR 指定相容的驅動程式）後重試。",
   },
   editor: {
     duckdbDraining: "上一筆 DuckDB 查詢仍在停止，請稍後重試。",

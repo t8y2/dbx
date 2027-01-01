@@ -2591,6 +2591,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "Se desconectaron {succeeded} conexiones, {failed} fallidas: {failures}",
     disconnectAllFailed: "Error al desconectar: {failures}",
     oraclePasswordExpiredHint: "La contraseña de esta cuenta de Oracle ha caducado (ORA-28001). Establezca una nueva contraseña en el cuadro de diálogo o restablézcala en el servidor y vuelva a intentarlo.",
+    h2DriverVersionMismatchHint: "La versión del archivo de base de datos H2 no es compatible con el controlador actual. Edite la conexión, seleccione en «Driver» la versión del controlador correspondiente (para archivos de base de datos 1.4.x, seleccione H2 1.x; para archivos 2.x, seleccione H2 2.0–2.1 o H2 2.2+; o use Custom JAR para especificar un controlador compatible) y vuelva a intentarlo.",
   },
   editor: {
     duckdbDraining: "La consulta anterior de DuckDB aún se está deteniendo. Vuelva a intentarlo en breve.",

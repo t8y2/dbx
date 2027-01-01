@@ -2762,6 +2762,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "{succeeded} 個の接続を切断しました。{failed} 個が失敗しました：{failures}",
     disconnectAllFailed: "切断に失敗しました：{failures}",
     oraclePasswordExpiredHint: "この Oracle アカウントのパスワードは期限切れです（ORA-28001）。ポップアップで新しいパスワードを設定するか、サーバー側でパスワードをリセットしてから再試行してください。",
+    h2DriverVersionMismatchHint: "H2 データベースファイルのバージョンが現在のドライバーと互換性がありません。接続を編集し、「Driver」で一致するドライバーバージョン（1.4.x データベースファイルは H2 1.x、2.x ファイルは H2 2.0–2.1 または H2 2.2+、あるいは Custom JAR で互換ドライバーを指定）を選択して再試行してください。",
   },
   editor: {
     duckdbDraining: "前回の DuckDB クエリはまだ停止処理中です。しばらくしてから再試行してください。",

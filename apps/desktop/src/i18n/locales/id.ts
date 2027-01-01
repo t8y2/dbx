@@ -2147,6 +2147,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "Berhasil memutus {succeeded} koneksi, {failed} gagal: {failures}",
     disconnectAllFailed: "Gagal memutus: {failures}",
     oraclePasswordExpiredHint: "Kata sandi akun Oracle ini telah kedaluwarsa (ORA-28001), silakan atur kata sandi baru di dialog pop-up atau reset kata sandi di server lalu coba lagi.",
+    h2DriverVersionMismatchHint: "Versi file database H2 tidak kompatibel dengan driver saat ini. Silakan edit koneksi, lalu di 「Driver」 pilih versi driver yang cocok (untuk file database 1.4.x pilih H2 1.x, untuk file 2.x pilih H2 2.0–2.1 atau H2 2.2+, atau gunakan Custom JAR untuk menentukan driver yang kompatibel), kemudian coba lagi.",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",

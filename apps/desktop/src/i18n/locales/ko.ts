@@ -2428,6 +2428,7 @@ export default withEnglishFallback({
     disconnectSelectedPartialFailures: "연결 {succeeded}개를 해제했고 {failed}개가 실패했습니다: {failures}",
     disconnectAllFailed: "연결 해제 실패: {failures}",
     oraclePasswordExpiredHint: "해당 Oracle 계정의 비밀번호가 만료되었습니다(ORA-28001). 팝업 창에서 새 비밀번호를 설정하거나 서버에서 비밀번호를 재설정한 후 다시 시도하세요.",
+    h2DriverVersionMismatchHint: "H2 데이터베이스 파일 버전이 현재 드라이버와 호환되지 않습니다. 연결을 편집하여 「Driver」에서 일치하는 드라이버 버전을 선택한 뒤 다시 시도하세요(1.4.x 데이터베이스 파일은 H2 1.x, 2.x 파일은 H2 2.0–2.1 또는 H2 2.2+를 선택하거나 Custom JAR을 사용하여 호환 드라이버를 지정).",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",

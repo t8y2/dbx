@@ -276,7 +276,7 @@ test("Weaviate uses a configurable API key, blocks anonymous access and initiali
   assert.match(compose, /AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "false"/);
   assert.match(compose, /AUTHENTICATION_APIKEY_ENABLED: "true"/);
   assert.match(compose, /AUTHENTICATION_APIKEY_ALLOWED_KEYS: "\$\{DB_PASSWORD:-123456\}"/);
-  assert.equal(recipe.bootstrap.check.expect, "DBX smoke");
+  assert.equal(recipe.bootstrap.check.expect, "49227c44-6ca8-418c-a078-1b11752b8416");
   const params = new URL(dbxConnectionDeepLink(recipe, { DB_PASSWORD: "example key", DB_PORT: "11720" })).searchParams;
   assert.equal(params.get("type"), "weaviate");
   assert.equal(params.get("port"), "11720");

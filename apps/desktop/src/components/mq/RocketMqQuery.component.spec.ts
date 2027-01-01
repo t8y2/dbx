@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { createApp, h, nextTick, reactive, type App } from "vue";
+import { createApp, h, nextTick, reactive, type App, type Component } from "vue";
 import { createPinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import TopicsPanel from "./TopicsPanel.vue";
 import RocketMqMessagesPanel from "./RocketMqMessagesPanel.vue";
 
-const api = vi.hoisted(() => ({ mqGetClusterInfo: vi.fn(), mqListTopics: vi.fn(), mqQueryMessagesByTopic: vi.fn(), mqQueryMessagesByKey: vi.fn() }));
+const api = vi.hoisted(() => ({ mqGetClusterInfo: vi.fn(), mqPeekMessages: vi.fn(), mqListTopics: vi.fn(), mqQueryMessagesByTopic: vi.fn(), mqQueryMessagesByKey: vi.fn() }));
 vi.mock("@/lib/backend/api", () => api);
 
 const host = document.createElement("div");
@@ -17,7 +17,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function mount(panel: typeof TopicsPanel | typeof RocketMqMessagesPanel) {
+function mount(panel: Component) {
   const props = reactive({ connectionId: "first", tenant: "rocketmq", namespace: "default", mqSystemKind: "rocketmq" as const, supportsBrokerAdmin: true });
   api.mqListTopics.mockResolvedValue([{ name: "orders", shortName: "orders", persistent: true }]);
   app = createApp({ render: () => h(panel, props) });
@@ -102,4 +102,33 @@ it("does not render a late key result in the dated topic view", async () => {
   release({ messages: [{ msgId: "old-key-match", timestamp: Date.parse(begin) - 1000 }] });
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(host.querySelector("tbody")).toBeNull();
+});
+
+it("keeps dead-letter peeks independent from the topic's date fields", async () => {
+  api.mqListTopics.mockResolvedValueOnce([{ name: "%DLQ%orders", shortName: "%DLQ%orders", messageType: "DLQ" }]);
+  api.mqPeekMessages.mockResolvedValue({ messages: [{ messageId: "dead-letter", publishTime: "1", properties: {}, headers: {} }] });
+  mount(RocketMqMessagesPanel);
+  await vi.waitFor(() => expect(dates()).toHaveLength(0));
+  host.querySelector<HTMLButtonElement>(".query-filters .btn-primary")!.click();
+  await vi.waitFor(() => expect(host.querySelector("tbody")?.textContent).toContain("dead-letter"));
+  expect(api.mqQueryMessagesByTopic).not.toHaveBeenCalled();
+});
+
+it("drops a late error and its loading state after switching connections", async () => {
+  let fail!: (error: Error) => void;
+  api.mqQueryMessagesByTopic.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+  const props = await queryTopic();
+  props.connectionId = "second";
+  const query = () => host.querySelector<HTMLButtonElement>(".query-filters .btn-primary")!;
+  await vi.waitFor(() => expect(query().disabled).toBe(false));
+  let done!: (result: unknown) => void;
+  api.mqQueryMessagesByTopic.mockImplementationOnce(() => new Promise((resolve) => (done = resolve)));
+  query().click();
+  await vi.waitFor(() => expect(api.mqQueryMessagesByTopic).toHaveBeenCalledTimes(2));
+  fail(new Error("old-broker-error"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(query().disabled).toBe(true);
+  expect(host.textContent).not.toContain("old-broker-error");
+  done({ messages: [{ msgId: "new", timestamp: Date.parse(begin) }] });
+  await vi.waitFor(() => expect(host.querySelector("tbody")?.textContent).toContain("new"));
 });

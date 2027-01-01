@@ -532,48 +532,46 @@ fn salvage_app_state_rows(source_conn: &Connection) -> AppStateSalvageSummary {
         }
     }
 
-    // Step 4: If the primary-key index itself was unreadable, attempt a table-scan
-    // salvage by rowid (`NOT INDEXED`) for any rows not yet recovered.
-    if summary.salvaged_entries.is_empty() {
-        if let Ok(mut stmt) = source_conn.prepare("SELECT rowid FROM app_state NOT INDEXED") {
-            if let Ok(mut rows) = stmt.query([]) {
-                let mut rowids = Vec::new();
-                loop {
-                    match rows.next() {
-                        Ok(Some(row)) => {
-                            if let Ok(rowid) = row.get::<_, i64>(0) {
-                                rowids.push(rowid);
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(error) => {
-                            warn!("Stopped scanning app_state rowids early due to corruption: {error}");
-                            break;
+    // An index may be only partly damaged or omit intact rows. Read the table by
+    // rowid to add entries the index could not find, even if some lookups worked.
+    if let Ok(mut stmt) = source_conn.prepare("SELECT rowid FROM app_state NOT INDEXED") {
+        if let Ok(mut rows) = stmt.query([]) {
+            let mut rowids = Vec::new();
+            loop {
+                match rows.next() {
+                    Ok(Some(row)) => {
+                        if let Ok(rowid) = row.get::<_, i64>(0) {
+                            rowids.push(rowid);
                         }
                     }
+                    Ok(None) => break,
+                    Err(error) => {
+                        warn!("Stopped scanning app_state rowids early due to corruption: {error}");
+                        break;
+                    }
                 }
-                for rowid in rowids {
-                    match source_conn
-                        .query_row(
-                            "SELECT key, value_json FROM app_state NOT INDEXED WHERE rowid = ?1",
-                            [rowid],
-                            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                        )
-                        .optional()
-                    {
-                        Ok(Some((key, value_json))) if !summary.salvaged_entries.contains_key(&key) => {
-                            if serde_json::from_str::<serde_json::Value>(&value_json).is_ok() {
-                                summary.salvaged_entries.insert(key.clone(), value_json);
-                                summary.salvaged_keys.push(key);
-                            } else {
-                                warn!("Skipping corrupted non-JSON app_state rowid {rowid} ('{key}') during SQLite recovery");
-                                summary.dropped_keys.push(key);
-                            }
+            }
+            for rowid in rowids {
+                match source_conn
+                    .query_row("SELECT key, value_json FROM app_state NOT INDEXED WHERE rowid = ?1", [rowid], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .optional()
+                {
+                    Ok(Some((key, value_json))) if !summary.salvaged_entries.contains_key(&key) => {
+                        if serde_json::from_str::<serde_json::Value>(&value_json).is_ok() {
+                            summary.salvaged_entries.insert(key.clone(), value_json);
+                            summary.salvaged_keys.push(key);
+                        } else {
+                            warn!(
+                                "Skipping corrupted non-JSON app_state rowid {rowid} ('{key}') during SQLite recovery"
+                            );
+                            summary.dropped_keys.push(key);
                         }
-                        Ok(_) => {}
-                        Err(error) => {
-                            warn!("Skipping unreadable app_state rowid {rowid} during SQLite recovery: {error}");
-                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        warn!("Skipping unreadable app_state rowid {rowid} during SQLite recovery: {error}");
                     }
                 }
             }
@@ -581,6 +579,7 @@ fn salvage_app_state_rows(source_conn: &Connection) -> AppStateSalvageSummary {
     }
 
     summary.salvaged_keys.sort();
+    summary.dropped_keys.retain(|key| !summary.salvaged_entries.contains_key(key));
     summary.dropped_keys.sort();
     summary.dropped_keys.dedup();
     summary
@@ -1557,6 +1556,66 @@ mod tests {
         assert_eq!(connections.iter().find(|c| c.id == "conn-a").unwrap().password, "pw-a");
         assert_eq!(connections.iter().find(|c| c.id == "conn-b").unwrap().password, "pw-b");
         assert_eq!(backup_dirs(dir.path()).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn recovers_bookmarks_after_partial_app_state_index_corruption() {
+        const BOOKMARKS: i64 = 400;
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        drop(test_storage::open(&db_path).await.unwrap());
+        let document = |i| format!("document-{i:03}-{}", "x".repeat(128));
+        let key = |i| format!("sql_document_bookmarks:{}", document(i));
+        {
+            let mut raw = Connection::open(&db_path).unwrap();
+            let transaction = raw.transaction().unwrap();
+            for i in 0..BOOKMARKS {
+                transaction.execute("INSERT INTO app_state VALUES (?1, ?2)", [key(i), i.to_string()]).unwrap();
+            }
+            transaction.commit().unwrap();
+        }
+        flush_wal_to_main_file(&db_path);
+        let page_size: usize =
+            Connection::open(&db_path).unwrap().pragma_query_value(None, "page_size", |row| row.get(0)).unwrap();
+        let marker = key(BOOKMARKS - 1);
+        let mut bytes = std::fs::read(&db_path).unwrap();
+        let index_leaf = bytes
+            .windows(marker.len())
+            .enumerate()
+            .filter(|(_, entry)| *entry == marker.as_bytes())
+            .map(|(at, _)| at / page_size * page_size)
+            .find(|page| bytes[*page] == 0x0a)
+            .expect("bookmark key must have a copy on an index leaf page");
+        bytes[index_leaf..index_leaf + page_size].fill(0xff);
+        std::fs::write(&db_path, bytes).unwrap();
+
+        // Index lookups still work in an earlier leaf, but the target
+        // bookmark exists only via the unaffected table B-tree.
+        {
+            let raw = Connection::open(&db_path).unwrap();
+            let lookup = |sql, i| raw.query_row(sql, [key(i)], |row| row.get::<_, String>(0));
+            let indexed = "SELECT value_json FROM app_state WHERE key = ?1";
+            let table = "SELECT value_json FROM app_state NOT INDEXED WHERE key = ?1";
+            assert_eq!(lookup(indexed, 0).unwrap(), "0");
+            assert!(is_rusqlite_corruption_error(&lookup(indexed, BOOKMARKS - 1).unwrap_err()));
+            assert_eq!(lookup(table, BOOKMARKS - 1).unwrap(), (BOOKMARKS - 1).to_string());
+        }
+
+        let recovered = test_storage::open(&db_path).await.unwrap();
+        assert_eq!(
+            recovered.load_sql_document_bookmarks(&document(BOOKMARKS - 1)).await.unwrap(),
+            Some(serde_json::json!(BOOKMARKS - 1))
+        );
+        let count = recovered
+            .with_conn(|conn| {
+                conn.query_row("SELECT count(*) FROM app_state WHERE key LIKE 'sql_document_bookmarks:%'", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(count, BOOKMARKS);
     }
 
     #[tokio::test]

@@ -3,6 +3,8 @@ import * as api from "@/lib/backend/api";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { createColumnDrafts, createForeignKeyDrafts, createIndexDrafts, createTriggerDrafts } from "@/lib/table/tableStructureEditorState";
 import type { BuildTableStructureChangeSqlOptions } from "@/lib/table/tableStructureEditorSql";
+import { databaseQualifiedTableName } from "@/lib/table/tableSelectSql";
+import { isInternalDorisCatalog } from "./databaseFeatureSupport";
 import { tableDataCopyColumnOptions } from "@/lib/table/tableClipboard";
 import { isMissingKingbaseCatalogOid, isUnsupportedKingbaseTableComment } from "./kingbaseCatalogCompatibility";
 import { buildOceanbaseTableClone, type OceanbaseTableClone } from "./oceanbaseTableClone";
@@ -443,8 +445,18 @@ export function buildDropObjectSql(options: DropObjectSqlOptions): Promise<strin
   return api.buildDropObjectSql(options);
 }
 
-export function buildDropTableSql(options: TableAdminSqlOptions): Promise<string> {
-  return api.buildDropTableSql(options);
+export function dorisDropCatalog(databaseType?: DatabaseType, catalog?: string) {
+  return databaseType === "doris" && catalog != null && !isInternalDorisCatalog(undefined, catalog) ? catalog : undefined;
+}
+
+export async function buildDropTableSql(options: TableAdminSqlOptions, target?: { database?: string; catalog?: string }): Promise<string> {
+  const catalog = dorisDropCatalog(options.databaseType, target?.catalog);
+  if (catalog === undefined) return api.buildDropTableSql(options);
+
+  // 外部表的目录和库都是目标身份的一部分，不能退回仅含表名的语句。
+  const name = databaseQualifiedTableName({ databaseType: "doris", catalog, database: target?.database, tableName: options.tableName });
+  if (!name || !catalog.trim() || catalog !== catalog.trim() || !options.tableName.trim()) throw new Error("Incomplete Doris table target");
+  return `DROP TABLE ${name};`;
 }
 
 export function buildDropTableChildObjectSql(options: DropTableChildObjectSqlOptions): Promise<string> {

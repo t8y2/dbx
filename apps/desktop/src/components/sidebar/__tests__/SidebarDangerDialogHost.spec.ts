@@ -1811,3 +1811,26 @@ it("keeps the accepted batch targets when a later batch conflicts with a dismiss
   await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(3));
   expect(execute.mock.calls.slice(1).map((call) => call[2])).toEqual(['TRUNCATE TABLE "lab"."beta";', 'TRUNCATE TABLE "lab"."gamma";']);
 });
+
+it.each([1, 2])("sends exactly the confirmed Doris statement and external catalog for %i table(s)", async (count) => {
+  const { requestNode, store, execute } = mountSidebar();
+  store.connections = [{ ...store.connections[0]!, db_type: "mysql", driver_profile: "doris" }];
+  const batch = vi.spyOn(api, "executeMultiWithProgress").mockResolvedValue([]);
+  const nodes = ["items", "orders"].slice(0, count).map((label): TreeNode => ({ id: label, type: "table", connectionId: "pg", database: "sales", catalog: "iceberg", tableName: label, label }));
+  store.treeNodes = [{ id: "pg", type: "connection", connectionId: "pg", label: "Test", isExpanded: true, children: nodes }];
+  store.selectedTreeNodeIds = nodes.map((node) => node.id);
+  const sql = nodes.map((node) => `DROP TABLE \`iceberg\`.\`sales\`.\`${node.label}\`;`).join("\n");
+  await requestNode(nodes[0]!);
+  await vi.waitFor(() => {
+    for (const statement of sql.split("\n")) expect(dialog()?.textContent).toContain(statement);
+  });
+  expect(execute).not.toHaveBeenCalled();
+  expect(batch).not.toHaveBeenCalled();
+  const confirm = count === 1 ? t("contextMenu.dropTable") : t("contextMenu.batchDrop", { count });
+  [...dialog()!.querySelectorAll("button")].find((el) => el.textContent?.trim() === confirm)!.click();
+  const expected = count === 1 ? execute : batch;
+  await vi.waitFor(() => expect(expected).toHaveBeenCalledTimes(1));
+  expect(expected.mock.calls[0]!.slice(0, 3)).toEqual(["pg", "sales", sql]);
+  expect(expected.mock.calls[0]![5]).toMatchObject({ catalog: "iceberg" });
+  expect(count === 1 ? batch : execute).not.toHaveBeenCalled();
+});

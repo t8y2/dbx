@@ -10,6 +10,7 @@ const apiMock = vi.hoisted(() => ({
   listConstraints: vi.fn(),
   executeQuery: vi.fn(),
   buildCreateTableSql: vi.fn(),
+  buildDropTableSql: vi.fn(),
   buildDuplicateTableStructureSql: vi.fn(),
   buildMysqlAutoIncrementSql: vi.fn(),
   buildVacuumTableSql: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock("@/lib/backend/api", () => apiMock);
 
 import {
   buildDuplicateTableStructurePlan,
+  buildDropTableSql,
   buildMysqlTableMaintenanceSql,
   buildVacuumTableSql,
   buildMysqlAutoIncrementSql,
@@ -46,6 +48,39 @@ beforeEach(() => {
  * to survive separately from `row.type`, which the row normalizer folds into
  * "TABLE" for a foreign table.
  */
+describe("Doris external table targets", () => {
+  const table = { databaseType: "doris", tableName: "t_user" } as const;
+
+  it("uses the selected catalog and database even for same-named tables", async () => {
+    for (const catalog of ["iceberg", "warehouse"]) {
+      expect(await buildDropTableSql(table, { catalog, database: "demo_db" })).toBe("DROP TABLE `" + catalog + "`.`demo_db`.`t_user`;");
+    }
+    expect(await buildDropTableSql({ ...table, tableName: "a.b`c" }, { catalog: "ice`berg", database: "sales.q1" })).toBe("DROP TABLE `ice``berg`.`sales.q1`.`a.b``c`;");
+    expect(apiMock.buildDropTableSql).not.toHaveBeenCalled();
+  });
+
+  it("does not downgrade incomplete external targets to an internal table", async () => {
+    for (const target of [{ catalog: "iceberg" }, { catalog: "iceberg", database: " " }, { catalog: " ", database: "app" }]) {
+      await expect(buildDropTableSql(table, target)).rejects.toThrow();
+    }
+    expect(apiMock.buildDropTableSql).not.toHaveBeenCalled();
+  });
+
+  it("retains the original backend request for internal tables and other dialects", async () => {
+    apiMock.buildDropTableSql.mockResolvedValue("backend");
+    for (const [type, catalog] of [
+      ["doris", "internal"],
+      ["doris", undefined],
+      ["mysql", undefined],
+      ["postgres", "other"],
+    ] as const) {
+      const options = { ...table, databaseType: type };
+      expect(await buildDropTableSql(options, { database: "app", catalog })).toBe("backend");
+      expect(apiMock.buildDropTableSql).toHaveBeenLastCalledWith(options);
+    }
+  });
+});
+
 describe("Object Browser table admin SQL options", () => {
   it("marks a foreign-table row so the drop uses DROP FOREIGN TABLE", () => {
     const options = tableAdminSqlOptionsForRow({

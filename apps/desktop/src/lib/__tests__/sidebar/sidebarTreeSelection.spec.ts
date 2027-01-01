@@ -70,6 +70,14 @@ describe("sidebar batch action targets", () => {
     expect(selectedSidebarBatchTargets(second, [first, second], () => true)).toEqual([first, second]);
   });
 
+  it("does not group same-named databases from distinct catalogs into one request", () => {
+    const first = { ...table("one"), catalog: "iceberg" };
+    const second = { ...table("two"), catalog: "iceberg" };
+    expect(selectedSidebarBatchTargets(second, [first, second], () => true)).toEqual([first, second]);
+    expect(selectedSidebarBatchTargets(second, [table("internal"), second], () => true)).toEqual([]);
+    expect(selectedSidebarBatchTargets(second, [{ ...first, catalog: "other" }, second], () => true)).toEqual([]);
+  });
+
   it("rejects stale, cross-database, and unsupported selections", () => {
     const first = table("table-1");
     const second = table("table-2");

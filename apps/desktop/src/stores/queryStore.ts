@@ -417,6 +417,7 @@ type DroppedTableObjectType = "TABLE" | "VIEW" | "MATERIALIZED_VIEW";
 interface DroppedTableObjectTarget {
   connectionId: string;
   database: string;
+  catalog?: string;
   schema?: string;
   schemaCandidates?: Array<string | undefined>;
   name: string;
@@ -6082,6 +6083,8 @@ export const useQueryStore = defineStore("query", () => {
 
   function tabMatchesDroppedTableObject(tab: QueryTab, target: DroppedTableObjectTarget): boolean {
     if (tab.connectionId !== target.connectionId || tab.database !== target.database) return false;
+    const catalog = tab.mode === "data" ? tab.tableMeta?.catalog : tab.catalog;
+    if ((catalog || "") !== (target.catalog || "")) return false;
     const targetSchemas = droppedTableObjectSchemaCandidates(target);
 
     if ((target.objectType ?? "TABLE") === "TABLE" && tab.mode === "hbase") {

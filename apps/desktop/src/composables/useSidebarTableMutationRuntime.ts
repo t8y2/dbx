@@ -7,6 +7,7 @@ import { supportsTableTruncate, supportsTableVacuum } from "@/lib/database/datab
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import {
   buildDropTableSql,
+  dorisDropCatalog,
   buildEmptyTableSql,
   buildMysqlAutoIncrementSql,
   buildTruncateTableSql,
@@ -75,7 +76,7 @@ interface SidebarTableMutationRuntimeOptions {
   connectionStore: ReturnType<typeof useConnectionStore>;
   currentDatabaseType: () => DatabaseType | undefined;
   databaseTypeForNode: (node: TreeNode) => DatabaseType | undefined;
-  executeWithProductionGuard: (node: Pick<TreeNode, "connectionId" | "database" | "schema">, sql: string, options?: { database?: string; schema?: string; executionId?: string; isCancelledBeforeDispatch?: () => boolean; markDispatched?: () => void }) => Promise<unknown>;
+  executeWithProductionGuard: (node: Pick<TreeNode, "connectionId" | "database" | "schema">, sql: string, options?: { database?: string; schema?: string; catalog?: string; executionId?: string; isCancelledBeforeDispatch?: () => boolean; markDispatched?: () => void }) => Promise<unknown>;
   closeDroppedTableObjectTabsForNode: (node: TreeNode, options?: { skipPendingChanges?: boolean }) => void;
   refreshMutatedTableDataTabsForNode: (node: TreeNode, options?: { skipPendingChanges?: boolean }) => Promise<void>;
   historyStore?: TableMutationHistoryStore;
@@ -139,7 +140,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   function refreshDropTablePreviewSql() {
-    return refreshTablePreview(dropTablePreviewSql, () => buildDropTableSql(dropTableSqlOptions()));
+    return refreshTablePreview(dropTablePreviewSql, () => buildDropTableSql(dropTableSqlOptions(), activeNode.value));
   }
 
   function refreshEmptyTablePreviewSql() {
@@ -576,6 +577,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
 
   interface DangerOperationConfig {
     node: TreeNode;
+    catalog?: string;
     buildSql: () => string | Promise<string>;
     onSuccess: (node: TreeNode, context: DangerOperationSuccessContext) => void | Promise<void>;
     afterSuccess?: (node: TreeNode, context: DangerOperationSuccessContext) => void | Promise<void>;
@@ -593,7 +595,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
       const sql = await buildSql();
       executedSql = sql;
       if (isCancelledBeforeDispatch()) throw new Error(DANGER_OPERATION_CANCELLED_BEFORE_DISPATCH_MESSAGE);
-      executed = await options.executeWithProductionGuard(node, sql, { database: node.database, schema: node.schema, executionId, isCancelledBeforeDispatch, markDispatched });
+      executed = await options.executeWithProductionGuard(node, sql, { database: node.database, schema: node.schema, ...(config.catalog ? { catalog: config.catalog } : {}), executionId, isCancelledBeforeDispatch, markDispatched });
     } catch (error: any) {
       const message = error?.message || String(error);
       const backendError = normalizeBackendError(error) ?? undefined;
@@ -667,9 +669,14 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
 
   async function confirmDropTable() {
     const node = sidebarDangerTarget.value ?? activeNode.value;
+    const catalog = dorisDropCatalog(databaseTypeForNode(node), node.catalog);
     await runDangerOperation({
       node,
-      buildSql: () => dropTablePreviewSql.value || buildDropTableSql(tableAdminSqlOptionsForNode(node, { cascade: dropTableCascade.value && supportsDropTableCascade(databaseTypeForNode(node)) })),
+      catalog,
+      buildSql: () => {
+        if (catalog === undefined && dropTablePreviewSql.value) return dropTablePreviewSql.value;
+        return buildDropTableSql(tableAdminSqlOptionsForNode(node, { cascade: dropTableCascade.value && supportsDropTableCascade(databaseTypeForNode(node)) }), node);
+      },
       onSuccess: (node, { dismissed }) => {
         toast(t("contextMenu.dropTableSuccess", { name: node.label }), 3000);
         if (dismissed) {

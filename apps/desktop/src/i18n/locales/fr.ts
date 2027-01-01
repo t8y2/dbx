@@ -4753,6 +4753,7 @@ export default withEnglishFallback({
     removeFromGroup: "Retirer du groupe",
     newSubgroup: "Nouveau sous-groupe",
     deleteGroup: "Supprimer le groupe",
+    groupByDate: "Grouper les tables chargées par suffixe de date",
     disableGroups: "Masquer les groupes",
     enableGroups: "Afficher les groupes",
     deleteGroupConfirmTitle: "Supprimer le groupe",

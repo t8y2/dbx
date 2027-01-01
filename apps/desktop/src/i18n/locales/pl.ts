@@ -4229,6 +4229,7 @@ export default withEnglishFallback({
     deleteGroupConfirmTitle: "Usuń grupę",
     deleteGroupConfirmMessage: "Usunąć grupę „{name}”? Jej elementy wrócą na listę obiektów. Baza danych nie zostanie zmieniona.",
     groupDeleted: "Usunięto grupę",
+    groupByDate: "Grupuj wczytane tabele według daty na końcu nazwy",
   },
   connectionGroup: {
     cloneGroup: "Klonuj grupę",

@@ -5171,6 +5171,7 @@ export default {
     removeFromGroup: "Remove from Group",
     newSubgroup: "New Subgroup",
     deleteGroup: "Delete Group",
+    groupByDate: "Group loaded tables by date suffix",
     disableGroups: "Hide Groups",
     enableGroups: "Show Groups",
     deleteGroupConfirmTitle: "Delete Group",

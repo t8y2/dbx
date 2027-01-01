@@ -4870,6 +4870,7 @@ export default withEnglishFallback({
     removeFromGroup: "Remover do grupo",
     newSubgroup: "Novo subgrupo",
     deleteGroup: "Excluir grupo",
+    groupByDate: "Agrupar tabelas carregadas por sufixo de data",
     disableGroups: "Ocultar grupos",
     enableGroups: "Mostrar grupos",
     deleteGroupConfirmTitle: "Excluir grupo",

@@ -12,6 +12,12 @@ import type { Platform } from "@/lib/backend/platform";
 
 export const CANVAS_DATA_GRID_ROW_HEIGHT = 26;
 export const MAX_CANVAS_DATA_GRID_PIXEL_RATIO = 4;
+
+export function dataGridRowHeight(fontSize: number, padding: number | "auto" = "auto"): number {
+  const lineHeight = Math.ceil(fontSize * 1.2);
+  return padding === "auto" ? Math.max(CANVAS_DATA_GRID_ROW_HEIGHT, lineHeight + 9) : Math.max(BOOLEAN_CHECKBOX_SIZE + 2, lineHeight + padding * 2);
+}
+
 /**
  * Cross-browser maximum element scroll height to prevent browser layout clamping.
  * Blink and WebKit clamp element layout dimensions to LayoutUnit::max() (33,554,432px = 2^25),

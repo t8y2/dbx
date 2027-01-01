@@ -49,6 +49,7 @@ pub fn allowed_command(command: &str) -> bool {
             | "open_path_with_default_app"
             | "get_platform"
             | "get_x11_clipboard_text_limit"
+            | "write_x11_clipboard"
             | "load_app_appearance_settings"
             | "update_app_appearance_settings"
             | "set_app_locale"
@@ -90,6 +91,9 @@ mod tests {
         assert!(allowed_command("migration_reset_credentials"));
         assert!(allowed_command("reveal_path_in_file_manager"));
         assert!(allowed_command("open_path_with_default_app"));
+        assert!(allowed_command("get_x11_clipboard_text_limit"));
+        assert!(allowed_command("write_x11_clipboard"));
+        assert!(!allowed_command("write_x11_clipboard_other"));
         // Display-only native-menu feeds: they must work while the wizard is up.
         assert!(allowed_command("set_app_locale"));
         assert!(allowed_command("set_promoted_build"));

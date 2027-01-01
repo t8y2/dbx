@@ -8,6 +8,7 @@ import { resultSqlForGrid } from "../../apps/desktop/src/lib/tabs/tabPresentatio
 import { dataGridColumnCommentFor } from "../../apps/desktop/src/lib/dataGrid/dataGridColumnLookup.ts";
 import { parseMongoCommand } from "../../apps/desktop/src/lib/mongo/mongoShellCommand.ts";
 import { useExportTracker } from "../../apps/desktop/src/composables/useExportTracker.ts";
+import { queryResultExportFileUrl } from "../../apps/desktop/src/lib/backend/http.ts";
 import { resolveHistorySqlRestoreTarget } from "../../apps/desktop/src/lib/history/historyRestoreTarget.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
 import * as tabResultCache from "../../apps/desktop/src/lib/tabs/tabResultCache.ts";
@@ -7480,39 +7481,18 @@ test("buildQueryResultExportRequest uses sorted SQL and independent row-limit se
   }
 });
 
-test("same-tab direct exports use isolated sessions and cancel handlers", async () => {
+test("same-tab direct web exports poll and cancel isolated jobs, with manual generation-scoped downloads", async () => {
   const restoreStorage = installMemoryStorage();
   const originalFetch = globalThis.fetch;
-  const originalEventSource = Object.getOwnPropertyDescriptor(globalThis, "EventSource");
   const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   const startedRequests: Array<Record<string, any>> = [];
   const cancelRequests: Array<Record<string, any>> = [];
-  const createdExportIds: string[] = [];
   const generations = ["4b50be42-26c8-4d5c-ab1e-e59edec66caa", "e7030659-a9e1-448c-9325-1a75a9b8c997"];
+  const pollCounts = new Map<string, number>();
+  const completeStatus = new Map<string, (status: "Done" | "Cancelled") => void>();
   const downloads: string[] = [];
+  const statusPrefix = "/api/export/query-result/status/";
 
-  class FakeEventSource {
-    static instances: FakeEventSource[] = [];
-    onopen: ((event: Event) => void) | null = null;
-    onmessage: ((event: MessageEvent) => void) | null = null;
-    onerror: ((event: Event) => void) | null = null;
-
-    constructor(readonly url: string) {
-      FakeEventSource.instances.push(this);
-    }
-
-    close() {}
-
-    emitOpen() {
-      this.onopen?.({} as Event);
-    }
-
-    emitProgress(progress: Record<string, unknown>) {
-      this.onmessage?.({ data: JSON.stringify(progress) } as MessageEvent);
-    }
-  }
-
-  Object.defineProperty(globalThis, "EventSource", { configurable: true, value: FakeEventSource });
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
   const store = useQueryStore();
@@ -7532,66 +7512,66 @@ test("same-tab direct exports use isolated sessions and cancel handlers", async 
       cancelRequests.push(JSON.parse(String(init?.body ?? "{}")));
       return Response.json({ cancelled: true });
     }
+    if (path.startsWith(statusPrefix)) {
+      const url = new URL(path, "http://dbx.test");
+      const exportId = decodeURIComponent(url.pathname.slice(statusPrefix.length));
+      const index = startedRequests.findIndex((entry) => entry.request.exportId === exportId);
+      const generation = generations[index];
+      assert.ok(generation);
+      assert.equal(url.searchParams.get("generation"), generation);
+      assert.equal(init?.cache, "no-store");
+      const attempt = (pollCounts.get(exportId) ?? 0) + 1;
+      pollCounts.set(exportId, attempt);
+      if (index === 1 && attempt === 1) return new Response("temporary gateway timeout", { status: 504 });
+      const progress = { exportId, generation, tableName: "", rowsExported: 1, totalRows: 1 };
+      if (attempt === (index === 1 ? 2 : 1)) return Response.json({ ...progress, status: "Running" });
+      return new Promise<Response>((resolve) => {
+        completeStatus.set(exportId, (status) => resolve(Response.json({ ...progress, status })));
+      });
+    }
     return new Response("unexpected request", { status: 500 });
   });
 
   try {
     await store.exportQuerySqlDirect(tabId, "SELECT 1", "csv", "/tmp/first.csv");
     await store.exportQuerySqlDirect(tabId, "SELECT 2", "csv", "/tmp/second.csv");
-    await waitFor(() => FakeEventSource.instances.length === 2);
-    FakeEventSource.instances.forEach((source) => source.emitOpen());
     await waitFor(() => startedRequests.length === 2);
 
     const first = startedRequests[0].request;
     const second = startedRequests[1].request;
-    createdExportIds.push(first.exportId, second.exportId);
     assert.equal(first.clientSessionId, `${tabId}:export:${first.exportId}`);
     assert.equal(second.clientSessionId, `${tabId}:export:${second.exportId}`);
     assert.notEqual(first.clientSessionId, second.clientSessionId);
     assert.notEqual(first.executionId, second.executionId);
+    await waitFor(() => completeStatus.has(first.exportId) && completeStatus.has(second.exportId), 5000);
+    assert.equal(startedRequests.length, 2);
+    assert.equal(pollCounts.get(second.exportId), 3);
 
-    const [firstStream, secondStream] = FakeEventSource.instances;
-    assert.equal(firstStream.url, `/api/export/query-result/progress/${first.exportId}?generation=${generations[0]}`);
-    assert.equal(secondStream.url, `/api/export/query-result/progress/${second.exportId}?generation=${generations[1]}`);
-    firstStream.emitProgress({ exportId: first.exportId, generation: generations[0], tableName: "", rowsExported: 1, totalRows: 1, status: "Running" });
-    secondStream.emitProgress({ exportId: second.exportId, generation: generations[1], tableName: "", rowsExported: 1, totalRows: 1, status: "Running" });
     const task = (exportId: string) => tracker.tasks.value.find((item) => item.exportId === exportId);
-    await waitFor(() => task(first.exportId)?.rowsExported === 1 && task(second.exportId)?.rowsExported === 1);
-
+    assert.equal(task(first.exportId)?.rowsExported, 1);
+    assert.equal(task(second.exportId)?.rowsExported, 1);
     await tracker.cancelTask(first.exportId);
     assert.deepEqual(cancelRequests, [{ exportId: first.exportId, generation: generations[0] }]);
 
-    firstStream.emitProgress({
-      exportId: first.exportId,
-      generation: generations[0],
-      tableName: "",
-      rowsExported: 1,
-      totalRows: 1,
-      status: "Cancelled",
-      errorMessage: "Export cancelled",
-    });
+    completeStatus.get(first.exportId)?.("Cancelled");
     await waitFor(() => task(first.exportId)?.status === "Cancelled");
+    assert.equal(task(first.exportId)?.webQueryResultDownloadGeneration, undefined);
     assert.equal(task(second.exportId)?.status, "Running");
-    assert.deepEqual(downloads, []);
 
     const anchor = { href: "", click: () => downloads.push(anchor.href) };
     Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => anchor } });
-    secondStream.emitProgress({
-      exportId: second.exportId,
-      generation: generations[1],
-      tableName: "",
-      rowsExported: 1,
-      totalRows: 1,
-      status: "Done",
-    });
+    completeStatus.get(second.exportId)?.("Done");
     await waitFor(() => task(second.exportId)?.status === "Done");
-    assert.deepEqual(downloads, [`/api/export/query-result/download/${second.exportId}?generation=${generations[1]}`]);
+    assert.deepEqual(downloads, []);
+    const generation = task(second.exportId)?.webQueryResultDownloadGeneration;
+    assert.ok(generation);
+    assert.equal(generation, generations[1]);
+    assert.equal(queryResultExportFileUrl(second.exportId, generation), `/api/export/query-result/download/${second.exportId}?generation=${generation}`);
     assert.deepEqual(cancelRequests, [{ exportId: first.exportId, generation: generations[0] }]);
   } finally {
-    createdExportIds.forEach((exportId) => tracker.removeTask(exportId));
+    completeStatus.forEach((complete) => complete("Cancelled"));
+    startedRequests.forEach(({ request }) => tracker.removeTask(request.exportId));
     globalThis.fetch = originalFetch;
-    if (originalEventSource) Object.defineProperty(globalThis, "EventSource", originalEventSource);
-    else Reflect.deleteProperty(globalThis, "EventSource");
     if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
     else Reflect.deleteProperty(globalThis, "document");
     restoreStorage();

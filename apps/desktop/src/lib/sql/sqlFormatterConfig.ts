@@ -58,6 +58,7 @@ export interface SqlFormatterRuleSettings {
   onLogicalOperatorNewline: SqlFormatterLogicalOverride;
   expressionLogicalOperatorNewline: SqlFormatterLogicalOverride;
   newlineBeforeJoinOn: boolean;
+  alignJoinsWithFrom: boolean;
   collapseShortStatements: boolean;
   emptyLineMode: SqlFormatterEmptyLineMode;
 }
@@ -78,6 +79,7 @@ export const DEFAULT_SQL_FORMATTER_RULE_SETTINGS: SqlFormatterRuleSettings = {
   onLogicalOperatorNewline: "inherit",
   expressionLogicalOperatorNewline: "inherit",
   newlineBeforeJoinOn: false,
+  alignJoinsWithFrom: false,
   collapseShortStatements: true,
   emptyLineMode: "inherit",
 };
@@ -200,6 +202,7 @@ const SQL_FORMATTER_OPTION_VALIDATORS: Record<keyof SqlFormatterOptionSettings, 
   onLogicalOperatorNewline: (value) => isStringChoice(value, LOGICAL_OVERRIDE_VALUES),
   expressionLogicalOperatorNewline: (value) => isStringChoice(value, LOGICAL_OVERRIDE_VALUES),
   newlineBeforeJoinOn: (value) => typeof value === "boolean",
+  alignJoinsWithFrom: (value) => typeof value === "boolean",
   collapseShortStatements: (value) => typeof value === "boolean",
   emptyLineMode: (value) => isStringChoice(value, EMPTY_LINE_MODE_VALUES),
   layoutStyle: (value) => isStringChoice(value, LAYOUT_STYLE_VALUES),
@@ -306,6 +309,7 @@ export function sqlFormatterOptionSettings(settings: unknown): SqlFormatterOptio
     onLogicalOperatorNewline: normalizeChoice(input.onLogicalOperatorNewline, LOGICAL_OVERRIDE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.onLogicalOperatorNewline),
     expressionLogicalOperatorNewline: normalizeChoice(input.expressionLogicalOperatorNewline, LOGICAL_OVERRIDE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.expressionLogicalOperatorNewline),
     newlineBeforeJoinOn: normalizeBoolean(input.newlineBeforeJoinOn, DEFAULT_SQL_FORMATTER_SETTINGS.newlineBeforeJoinOn),
+    alignJoinsWithFrom: normalizeBoolean(input.alignJoinsWithFrom, DEFAULT_SQL_FORMATTER_SETTINGS.alignJoinsWithFrom),
     collapseShortStatements: normalizeBoolean(input.collapseShortStatements, DEFAULT_SQL_FORMATTER_SETTINGS.collapseShortStatements),
     emptyLineMode: normalizeChoice(input.emptyLineMode, EMPTY_LINE_MODE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.emptyLineMode),
     layoutStyle: normalizeChoice(input.layoutStyle, LAYOUT_STYLE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.layoutStyle),

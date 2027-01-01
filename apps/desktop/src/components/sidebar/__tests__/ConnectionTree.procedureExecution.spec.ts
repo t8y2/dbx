@@ -12,7 +12,7 @@ vi.mock("../SidebarTreeRuntimeHost.vue", () => ({
   default: {
     emits: ["open-procedure"],
     mounted() {
-      this.$emit("open-procedure", { id: "proc", type: "procedure", label: "P_TEST", connectionId: "hana", database: "", schema: "LAB" });
+      this.$emit("open-procedure", { id: "proc", type: "procedure", label: "P_TEST(integer)", objectName: "P_TEST", signature: "integer", connectionId: "hana", database: "", schema: "LAB" });
     },
     render: () => null,
   },
@@ -40,13 +40,14 @@ it.each(["openInSqlEditor", "executeProcedure"])("keeps the default database thr
       expect(element).not.toBeNull();
       return element!;
     });
-    expect(loadRoutineParameters).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "hana", database: "", schema: "LAB", routineName: "P_TEST" }));
+    expect(loadRoutineParameters).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "hana", database: "", schema: "LAB", routineName: "P_TEST", routineSignature: "integer" }));
     const sql = dialog.querySelector("textarea")!.value;
     expect(sql).toContain("P_TEST");
+    expect(sql).not.toContain("(integer)");
     expect(execute).not.toHaveBeenCalled();
     const button = [...dialog.querySelectorAll("button")].find((item) => item.textContent?.trim() === i18n.global.t(`contextMenu.${action}`));
     button!.click();
-    expect(createTab).toHaveBeenCalledWith("hana", "", "Execute - P_TEST", "query", "LAB", undefined, undefined);
+    expect(createTab).toHaveBeenCalledWith("hana", "", "Execute - P_TEST(integer)", "query", "LAB", undefined, undefined);
     expect(updateSql).toHaveBeenCalledWith("tab", sql);
     if (action === "executeProcedure") expect(execute).toHaveBeenCalledExactlyOnceWith("tab", sql);
     else expect(execute).not.toHaveBeenCalled();

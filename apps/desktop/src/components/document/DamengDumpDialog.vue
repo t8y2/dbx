@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import dayjs from "dayjs";
 import { ArrowLeft, DatabaseBackup, FolderOpen, Loader2, Play, ShieldAlert, Square, X } from "@lucide/vue";
 import { Dialog, DialogFooter, DialogHeader, DialogScrollContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -82,7 +83,7 @@ watch(open, (value) => {
 async function chooseFile() {
   const dialog = await import("@tauri-apps/plugin-dialog");
   if (exporting.value) {
-    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    const stamp = dayjs().format("YYYY-MM-DD-HH-mm-ss");
     const path = await dialog.save({
       defaultPath: filePath.value.trim() || `${props.database}-${stamp}.dmp`,
       filters: [{ name: "Dameng dump", extensions: ["dmp"] }],

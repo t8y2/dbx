@@ -16,9 +16,11 @@ import { databaseSearchBatchRange, databaseSearchNextBatchSize } from "@/lib/dat
 import { fetchDatabaseSearchColumns, findSearchColumns, type DatabaseSearchColumnLite, type SearchColumnsByTable } from "@/lib/database/databaseSearchColumns";
 import { nextProbeChunkEnd, probeTables } from "@/lib/database/databaseSearchProbe";
 import { supportsBulkDatabaseSearch } from "@/lib/database/databaseSearchCapabilities";
-import type { ColumnInfo, DatabaseSearchResultItem, DatabaseSearchScope, DatabaseSearchTableTask, DatabaseSearchTabState, DatabaseType, TableInfo } from "@/types/database";
+import type { ColumnInfo, DatabaseSearchResultItem, DatabaseSearchScope, DatabaseSearchTableTask, DatabaseSearchTabState, DatabaseSourceFilter, DatabaseType, TableInfo } from "@/types/database";
 import { buildDatabaseStructureSearchSql, effectiveDatabaseSearchScope, runDatabaseStructureSearch, runObjectMetadataStructureSearch, structureHitPreview, supportsDatabaseStructureSearchFromManifest } from "@/lib/database/databaseStructureSearch";
 import { usesDocumentStructureSearch, usesSqlCatalogStructureSearch } from "@/lib/database/databaseStructureSearchCapabilities";
+import { buildSqlServerSourceSearchSql, mapSqlServerSourceRows, supportsSqlServerSourceSearch } from "@/lib/database/sqlServerSourceSearch";
+import { isQueryExecutionErrorResult, queryResultFailure } from "@/lib/query/queryResultError";
 import type { NavigationTarget } from "@/composables/useNavigationTargets";
 import { isSchemaAware } from "@/lib/database/databaseCapabilities";
 import { isViewTableType } from "@/lib/table/tableEditing";
@@ -53,6 +55,7 @@ const keywordInputRef = ref<any>(null);
 
 const keyword = ref(props.initialState?.keyword ?? "");
 const searchScope = ref<DatabaseSearchScope>(props.initialState?.searchScope ?? "data");
+const sourceFilter = ref<DatabaseSourceFilter>(props.initialState?.sourceFilter ?? "ALL");
 const selectedObjects = ref<string[]>(props.initialState?.selectedObjects ?? []);
 const scopePickerOpen = ref(false);
 const scopePickerId = useId();
@@ -80,9 +83,11 @@ let runId = 0;
 
 const connection = computed(() => (props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined));
 const scopeLabel = computed(() => [connection.value?.name, props.database, props.schema].filter(Boolean).join(" / "));
-const canSearch = computed(() => Boolean(props.connectionId && props.database && keyword.value.trim() && !running.value));
+const sourceSearchAvailable = computed(() => supportsSqlServerSourceSearch(connection.value?.db_type, connection.value?.driver_profile));
+const canSearch = computed(() => Boolean(props.connectionId && props.database && keyword.value.trim() && !running.value && (searchScope.value !== "source" || sourceSearchAvailable.value)));
 const structureSearchAvailable = computed(() => supportsDatabaseStructureSearchFromManifest(connection.value?.db_type, connection.value?.driver_profile));
 const effectiveSearchScope = computed(() => effectiveDatabaseSearchScope(searchScope.value, connection.value?.db_type, connection.value?.driver_profile));
+const isSourceMode = computed(() => effectiveSearchScope.value === "source");
 const isStructureMode = computed(() => effectiveSearchScope.value === "structure");
 const scopeObjectKeys = computed(() => scopeObjects.value.map(searchObjectKey));
 const scopeObjectKinds = computed(() => new Map(scopeObjects.value.map((task) => [searchObjectKey(task), isViewTableType(task.table.table_type) ? ("VIEW" as const) : ("TABLE" as const)])));
@@ -96,6 +101,7 @@ function getCurrentState(): DatabaseSearchTabState {
   return {
     keyword: keyword.value,
     searchScope: searchScope.value,
+    sourceFilter: sourceFilter.value,
     selectedObjects: selectedObjects.value,
     perTableLimit: perTableLimit.value,
     results: results.value,
@@ -114,7 +120,7 @@ function emitState() {
   emit("update:state", getCurrentState());
 }
 
-watch([keyword, searchScope, selectedObjects, perTableLimit], () => {
+watch([keyword, searchScope, sourceFilter, selectedObjects, perTableLimit], () => {
   emitState();
 });
 
@@ -124,6 +130,7 @@ watch(
     if (!incoming || running.value) return;
     if (incoming.keyword !== undefined && incoming.keyword !== keyword.value) keyword.value = incoming.keyword;
     if (incoming.searchScope !== undefined && incoming.searchScope !== searchScope.value) searchScope.value = incoming.searchScope;
+    if (incoming.sourceFilter !== undefined) sourceFilter.value = incoming.sourceFilter;
     if (incoming.selectedObjects && incoming.selectedObjects !== selectedObjects.value) selectedObjects.value = incoming.selectedObjects;
     if (incoming.perTableLimit !== undefined && incoming.perTableLimit !== perTableLimit.value) perTableLimit.value = incoming.perTableLimit;
     if (incoming.results) results.value = [...incoming.results];
@@ -240,7 +247,10 @@ async function startSearch() {
   if (!canSearch.value || !connection.value) return;
   const currentRun = ++runId;
   const objectKeys = new Set(selectedObjects.value);
-  const shouldAbort = () => currentRun !== runId || cancelled.value;
+  // Keep the original scope across awaits. A profile change must neither start
+  // a table scan nor publish a stale source result or error.
+  const sourceRequest = searchScope.value === "source";
+  const shouldAbort = () => currentRun !== runId || cancelled.value || (sourceRequest && !isSourceMode.value);
   scopePickerOpen.value = false;
   resetSearchState();
   running.value = true;
@@ -252,6 +262,17 @@ async function startSearch() {
   try {
     await connectionStore.ensureConnected(props.connectionId);
     if (shouldAbort()) return;
+    if (sourceRequest) {
+      loadingTables.value = false;
+      const sql = buildSqlServerSourceSearchSql(activeKeyword.value, sourceFilter.value, activePerTableLimit.value, props.schema);
+      const executionId = makeExecutionId();
+      currentExecutionId.value = executionId;
+      const result = await api.executeQuery(props.connectionId, props.database, sql, undefined, executionId);
+      if (shouldAbort()) return;
+      if (isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
+      results.value = mapSqlServerSourceRows(result.columns, result.rows);
+      return;
+    }
     if (objectKeys.size) {
       const tasks = (await listSearchTables(true, shouldAbort)).filter((task) => objectKeys.has(searchObjectKey(task)));
       if (shouldAbort()) return;
@@ -297,7 +318,7 @@ async function startSearch() {
       }
     }
   } catch (error: any) {
-    if (currentRun === runId && !cancelled.value) {
+    if (!shouldAbort()) {
       generalError.value = error?.message || String(error);
       emitState();
     }
@@ -601,6 +622,7 @@ function openResult(item: DatabaseSearchResultItem) {
     whereInput: item.whereInput,
     columnName: item.columnName,
     searchScope: item.searchScope ?? "data",
+    sourceKind: item.sourceKind,
   });
 }
 
@@ -654,12 +676,12 @@ defineExpose({
 
     <!-- Main search container -->
     <div :class="['min-h-0 flex-1 flex flex-col overflow-y-auto space-y-4', inDialog ? '' : 'p-5']">
-      <div class="grid gap-3 md:grid-cols-[1fr_9rem_auto] shrink-0">
+      <div class="grid shrink-0 gap-3" :class="isSourceMode ? 'md:grid-cols-[minmax(0,1fr)_auto_9rem_6rem_auto]' : 'md:grid-cols-[1fr_9rem_auto]'">
         <div class="space-y-1.5">
           <Label class="text-xs">{{ t("databaseSearch.keyword") }}</Label>
-          <Input ref="keywordInputRef" v-model="keyword" class="h-9" :placeholder="t('databaseSearch.keywordPlaceholder')" :disabled="running" @keydown.enter.prevent="startSearch" />
+          <Input ref="keywordInputRef" v-model="keyword" class="h-9" :placeholder="isSourceMode ? t('databaseSearch.keyword') : t('databaseSearch.keywordPlaceholder')" :disabled="running" @keydown.enter.prevent="startSearch" />
         </div>
-        <div v-if="structureSearchAvailable" class="space-y-1.5">
+        <div v-if="structureSearchAvailable || searchScope === 'source'" class="space-y-1.5">
           <Label class="text-xs">{{ t("databaseSearch.scope") }}</Label>
           <Select v-model="searchScope" :disabled="running">
             <SelectTrigger class="h-9">
@@ -667,13 +689,28 @@ defineExpose({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="data">{{ t("databaseSearch.scopeData") }}</SelectItem>
-              <SelectItem value="structure">{{ t("databaseSearch.scopeStructure") }}</SelectItem>
+              <SelectItem v-if="structureSearchAvailable" value="structure">{{ t("databaseSearch.scopeStructure") }}</SelectItem>
+              <SelectItem v-if="sourceSearchAvailable || searchScope === 'source'" value="source" :disabled="!sourceSearchAvailable">{{ t("objects.source") }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div v-if="isSourceMode" class="space-y-1.5">
+          <Label class="text-xs">{{ t("objects.type") }}</Label>
+          <Select v-model="sourceFilter" :disabled="running">
+            <SelectTrigger class="h-9 w-full" :aria-label="t('objects.type')">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">{{ t("objects.all") }}</SelectItem>
+              <SelectItem value="PROCEDURE">{{ t("objects.procedure") }}</SelectItem>
+              <SelectItem value="VIEW">{{ t("objects.view") }}</SelectItem>
+              <SelectItem value="FUNCTION">{{ t("objects.function") }}</SelectItem>
             </SelectContent>
           </Select>
         </div>
         <div class="space-y-1.5">
-          <Label class="text-xs">{{ isStructureMode ? t("databaseSearch.limitStructure") : t("databaseSearch.limitPerTable") }}</Label>
-          <Input v-model.number="perTableLimit" class="h-9" type="number" min="1" :max="isStructureMode ? 500 : 100" :disabled="running" />
+          <Label class="text-xs">{{ isStructureMode || isSourceMode ? t("databaseSearch.limitStructure") : t("databaseSearch.limitPerTable") }}</Label>
+          <Input v-model.number="perTableLimit" class="h-9" type="number" min="1" :max="isStructureMode || isSourceMode ? 500 : 100" :disabled="running" />
         </div>
         <div class="flex items-end gap-2">
           <Button class="h-9" :disabled="!canSearch" @click="startSearch">
@@ -688,7 +725,7 @@ defineExpose({
         </div>
       </div>
 
-      <div class="shrink-0 space-y-2">
+      <div v-if="!isSourceMode" class="shrink-0 space-y-2">
         <div class="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" :aria-expanded="scopePickerOpen" :aria-controls="scopePickerId" :disabled="running || !props.connectionId || !props.database" @click="scopePickerOpen = !scopePickerOpen">
             <Table2 class="h-4 w-4" />
@@ -706,11 +743,11 @@ defineExpose({
         </div>
       </div>
 
-      <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground shrink-0">
+      <div v-if="!isSourceMode" class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground shrink-0">
         {{ isStructureMode ? t("databaseSearch.hintStructure") : t("databaseSearch.hint") }}
       </div>
 
-      <div v-if="running || progressTotal" class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground shrink-0">
+      <div v-if="!isSourceMode && (running || progressTotal)" class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground shrink-0">
         <span class="tabular-nums">{{ loadingTables ? t("databaseSearch.loadingTables") : isStructureMode ? t("databaseSearch.progressStructure") : progressLabel }}</span>
         <span class="tabular-nums">{{ t("databaseSearch.resultCount", { count: results.length }) }}</span>
         <div v-if="canContinueSearch && !isStructureMode" class="ml-auto flex flex-wrap items-center gap-2">
@@ -739,11 +776,12 @@ defineExpose({
             <div class="min-w-0 flex-1">
               <div class="flex min-w-0 flex-wrap items-center gap-2">
                 <span class="truncate font-medium">{{ item.schema ? `${item.schema}.${item.tableName}` : item.tableName }}</span>
+                <Badge v-if="item.sourceKind" variant="secondary">{{ t(`objects.${item.sourceKind.toLowerCase()}`) }}</Badge>
                 <Badge v-for="column in item.matchedColumns" :key="column" variant="secondary">{{ column }}</Badge>
               </div>
-              <div class="mt-1 truncate text-xs text-muted-foreground">{{ item.preview }}</div>
+              <div class="mt-1 text-xs text-muted-foreground" :class="item.sourceKind ? 'break-all font-mono' : 'truncate'">{{ item.preview }}</div>
             </div>
-            <span class="shrink-0 text-xs text-primary font-medium">{{ t("databaseSearch.openResult") }}</span>
+            <span class="shrink-0 text-xs text-primary font-medium">{{ item.sourceKind ? t("contextMenu.viewSource") : t("databaseSearch.openResult") }}</span>
           </button>
         </div>
         <div v-else class="rounded-md border border-dashed py-10 text-center text-sm text-muted-foreground">

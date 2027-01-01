@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSqlSemanticDiagnostics, offsetToLineColumn, sqlTextPositionToOffset, sqlTextSpanToOffsetRange } from "@/lib/sql/semantic/diagnostics";
+import { tableReferenceKey, buildSqlSemanticDiagnostics, offsetToLineColumn, sqlTextPositionToOffset, sqlTextSpanToOffsetRange } from "@/lib/sql/semantic/diagnostics";
 import type { SqlReferenceAnalysis, SqlTextSpan } from "@/types/database";
 
 const span = (startColumn: number, endColumn: number): SqlTextSpan => ({
@@ -598,4 +598,20 @@ describe("SQL Server unqualified join columns", () => {
     expect(diagnose({ ...analysis, scopes: [{ id: 0, direct_table_sources_only: false }] }, "id")).toEqual([]);
     expect(diagnose({ ...analysis, scopes: [{ id: 0, direct_table_sources_only: true, parent_id: 1 }] }, "id")).toEqual([]);
   });
+});
+
+it("PostgreSQL missing relations do not suppress diagnostics for another schema with the same folded name", () => {
+  const mixed = { name: "users", schema: "Tenant", schemaQuoted: true, alias: "a", span: span(20, 33) };
+  const lower = { name: "users", schema: "tenant", schemaQuoted: false, alias: "b", span: span(42, 53) };
+  expect(tableReferenceKey({ ...mixed, schemaQuoted: false }, "postgres")).toBe(tableReferenceKey(lower, "postgres"));
+  const diagnostics = buildSqlSemanticDiagnostics(
+    { tables: [mixed, lower], columns: [{ name: "missing", qualifier: "a", span: span(8, 16) }] },
+    {
+      databaseType: "postgres",
+      tables: [],
+      columnsByTable: new Map([["Tenant.users:quoted:s=1:t=0", [{ name: "id", table: "users", schema: "Tenant" }]]]),
+      missingTables: new Set([tableReferenceKey(lower, "postgres")]),
+    },
+  );
+  expect(diagnostics.map((diagnostic) => diagnostic.message).sort()).toEqual(["Unknown column a.missing", "Unknown table tenant.users"]);
 });

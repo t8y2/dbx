@@ -57,6 +57,7 @@ export interface QueryEditorContextMenuState {
   executableSql: string;
   hasExecutionSelection?: boolean;
   previewContextSql: string;
+  viewDraftSql?: string;
   contextObjectTarget: SqlObjectNavigationTarget | null;
   canImportTableData?: boolean;
   shortcuts: ShortcutSettings;
@@ -80,6 +81,7 @@ export interface QueryEditorContextMenuActions {
   explainFromContextMenu?: () => void;
   requestPreviewChanges: (sql?: string) => void;
   exportQueryFromContextMenu: (format: "csv" | "xlsx" | "txt") => void;
+  createViewDraft?: (sql: string) => void;
   toggleCommentFromContextMenu: () => void;
   toggleBlockCommentFromContextMenu: () => void;
   formatCurrentSql: () => void;
@@ -252,6 +254,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
             disabled: !state.previewContextSql,
             icon: Eye,
           },
+          ...(state.viewDraftSql && actions.createViewDraft ? [{ sidebarActionId: "editor.contextMenu.createViewDraft", label: t("editor.contextMenu.createViewDraft"), action: () => actions.createViewDraft?.(state.viewDraftSql!), icon: FileCode }] : []),
           {
             sidebarActionId: "editor.contextMenu.export",
             label: t("editor.contextMenu.export"),

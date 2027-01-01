@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { isPlainClipboardShortcut } from "@/lib/common/clipboard";
 import { formatJsonSource } from "@/lib/common/safeJsonFormat";
 import type { PeekedMessage } from "@/types/mq";
+import { useKafkaProtobufPreview, type KafkaProtobufSchema } from "@/composables/useKafkaProtobufPreview";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const props = defineProps<{
   messages: PeekedMessage[];
@@ -27,6 +29,30 @@ function messageId(message: PeekedMessage): string {
 }
 
 const selected = computed(() => props.messages.find((message) => messageId(message) === selectedId.value) ?? props.messages[0]);
+const protobuf = defineModel<KafkaProtobufSchema>("protobuf");
+const protoInput = ref<HTMLInputElement>();
+const protoPreview = useKafkaProtobufPreview(
+  protobuf,
+  computed(() => (activeTab.value === "value" ? selected.value?.payloadBase64 : undefined)),
+);
+
+function toggleProtobuf() {
+  if (protobuf.value) protobuf.value = undefined;
+  else protoInput.value?.click();
+}
+
+function chooseProtoFile() {
+  const input = protoInput.value;
+  const file = input?.files?.[0];
+  if (!input || !file) return;
+  input.value = "";
+  protobuf.value = { file };
+}
+
+function chooseProtoType(messageType: string) {
+  if (protobuf.value) protobuf.value = { file: protobuf.value.file, messageType };
+}
+
 const originalValue = computed(() => (selected.value ? props.formatPayload(selected.value) : ""));
 const formattedValue = computed(() => {
   const text = originalValue.value;
@@ -38,7 +64,10 @@ const formattedValue = computed(() => {
     return undefined;
   }
 });
-const displayedValue = computed(() => (showRaw.value ? originalValue.value : (formattedValue.value ?? originalValue.value)));
+const displayedValue = computed(() => {
+  if (protobuf.value) return protoPreview.value?.text;
+  return showRaw.value ? originalValue.value : (formattedValue.value ?? originalValue.value);
+});
 const headerEntries = computed(() => Object.entries(selected.value?.headers ?? {}));
 const detailLabel = computed(() => {
   if (activeTab.value === "key") return t("mqMessages.tableKey");
@@ -58,7 +87,7 @@ watch(
   },
   { immediate: true },
 );
-watch([selectedId, activeTab, showRaw], async () => {
+watch([selectedId, activeTab, showRaw, protobuf], async () => {
   await nextTick();
   detailContent.value?.scrollTo(0, 0);
 });
@@ -153,9 +182,13 @@ function preview(text?: string): string {
             </TabsTrigger>
           </TabsList>
           <div class="detail-actions">
-            <Button v-if="activeTab === 'value' && formattedValue !== undefined" type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :aria-pressed="showRaw" @click="showRaw = !showRaw">
+            <Button v-if="activeTab === 'value' && !protobuf && formattedValue !== undefined" type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :aria-pressed="showRaw" @click="showRaw = !showRaw">
               {{ t("mqMessages.kafkaRaw") }}
             </Button>
+            <template v-if="activeTab === 'value'">
+              <input ref="protoInput" type="file" accept=".proto" hidden @change="chooseProtoFile" />
+              <Button type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :aria-pressed="!!protobuf" :title="t(protobuf ? 'mqMessages.kafkaRaw' : 'mqMessages.kafkaProtoFile')" @click="toggleProtobuf">Protobuf</Button>
+            </template>
             <Button type="button" variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="copyText === undefined" :aria-label="`${t('grid.copy')} ${detailLabel}`" @click="copyText !== undefined && emit('copy', copyText)">
               <Copy :size="14" aria-hidden="true" />
               {{ t("grid.copy") }}
@@ -168,8 +201,25 @@ function preview(text?: string): string {
             <p v-else class="detail-empty">—</p>
           </TabsContent>
           <TabsContent value="value">
+            <template v-if="protobuf">
+              <div class="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
+                <Button type="button" variant="outline" size="sm" class="h-7 min-w-0 max-w-[48%] gap-1.5 px-2 text-xs" :title="t('mqMessages.kafkaProtoFile')" @click="protoInput?.click()">
+                  <span class="truncate">{{ protobuf.file.name }}</span>
+                </Button>
+                <Select v-if="protoPreview?.types" :model-value="protobuf.messageType ?? (protoPreview.types.length === 1 ? protoPreview.types[0] : undefined)" @update:model-value="(value) => chooseProtoType(String(value))">
+                  <SelectTrigger class="h-7 min-w-0 max-w-full flex-1 text-xs [&>span]:truncate" :aria-label="t('mqMessages.kafkaProtoType')">
+                    <SelectValue :placeholder="t('mqMessages.kafkaProtoType')" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-for="name in protoPreview.types" :key="name" :value="name">{{ name }}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <p v-if="!protoPreview" class="detail-empty" role="status">{{ t("common.loading") }}</p>
+              <p v-else-if="protoPreview.error" class="p-3 text-xs text-destructive" role="alert">{{ t(`mqMessages.${protoPreview.error}`) }}</p>
+            </template>
             <pre v-if="displayedValue" data-testid="kafka-message-value" tabindex="0" data-native-clipboard>{{ displayedValue }}</pre>
-            <p v-else class="detail-empty">—</p>
+            <p v-else-if="!protobuf" class="detail-empty">—</p>
           </TabsContent>
           <TabsContent value="headers">
             <dl v-if="headerEntries.length" class="headers-list" tabindex="0" data-native-clipboard>

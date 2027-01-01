@@ -67,6 +67,25 @@ describe("settingsTransfer", () => {
     expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: true })).ok).toBe(false);
   });
 
+  it("keeps grid connection colors opt-in and transfers the preference with grid settings", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors).toBe(false);
+    expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("dataGridConnectionColors");
+    expect(transferCategoryForKey("dataGridConnectionColors")).toBe("data");
+    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, dataGridConnectionColors: true }));
+    expect(result).toMatchObject({ ok: true, value: { editorSettings: { dataGridConnectionColors: true } } });
+    expect(parseSettingsTransferFile(fileWith({ dataGridConnectionColors: "false" })).ok).toBe(false);
+  });
+
+  it("round-trips data grid row padding and rejects values outside the supported choices", () => {
+    expect(transferCategoryForKey("dataGridRowPadding")).toBe("data");
+    for (const dataGridRowPadding of ["auto", 0, 5, 12] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, dataGridRowPadding }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.dataGridRowPadding).toBe(dataGridRowPadding);
+    }
+    for (const invalid of [-1, 13, 1.5, "0", null]) expect(parseSettingsTransferFile(fileWith({ dataGridRowPadding: invalid })).ok).toBe(false);
+  });
+
   it("round-trips sidebar hover preferences in navigation and rejects invalid values", () => {
     const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarHoverEnabled: false, sidebarHoverDelay: 750 }));
     expect(result.ok).toBe(true);

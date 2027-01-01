@@ -35,6 +35,7 @@ import {
   sqlSyntaxDiagnosticToSemantic,
   isSqlSemanticDiagnosticInputContext,
   isSqlVirtualTableReference,
+  diagnosticTableReferenceWithQuotes,
   oracleDiagnosticTableReference,
   shouldRunSqlSemanticDiagnostics,
   sqlSemanticDiagnosticRangesForViewport,
@@ -364,6 +365,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
         const ref = oracleDiagnosticTableReference(table, sql);
         return { ...ref, name: ref.nameQuoted ? ref.name : ref.name.toUpperCase(), schema: ref.schemaQuoted ? ref.schema : ref.schema?.toUpperCase() };
       });
+    if (props.databaseType === "postgres") return tables.map((table) => diagnosticTableReferenceWithQuotes(table, sql, "postgres"));
     if (props.databaseType === "oceanbase-oracle") return tables.map((table) => oracleDiagnosticTableReference(table, sql));
     if (props.databaseType !== "sqlserver" || scope.database === props.database) return tables;
     return tables.map((table) => (table.database ? table : { ...table, database: scope.database, schema: table.schema ?? scope.schema }));
@@ -385,8 +387,13 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       }
       try {
         const match = await metadata.findExactSemanticDiagnosticTable(table, scope);
-        if (!match) missingTables.add(tableReferenceKey(table));
-        enriched.push(match?.schema ? { ...table, schema: match.schema, ...(props.databaseType === "oracle" && !table.schema ? { schemaQuoted: true } : {}) } : table);
+        if (!match) missingTables.add(tableReferenceKey(table, props.databaseType));
+        if (match?.schema && !table.schema && props.databaseType === "postgres") {
+          const resolved = { ...table, schema: match.schema, schemaQuoted: match.schema !== match.schema.toLowerCase() };
+          enriched.push(resolved);
+        } else {
+          enriched.push(match?.schema ? { ...table, schema: match.schema, ...(props.databaseType === "oracle" && !table.schema ? { schemaQuoted: true } : {}) } : table);
+        }
       } catch {
         enriched.push(table);
       }
@@ -407,7 +414,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       const cacheKey = metadata.completionCacheKey(table, scope);
       const cachedColumns = metadata.cachedColumnsByTable.get(cacheKey);
       if (cachedColumns && cachedColumns.length > 0) continue;
-      const normalizedKey = props.databaseType === "oracle" ? cacheKey : cacheKey.toLowerCase();
+      const normalizedKey = props.databaseType === "oracle" || props.databaseType === "postgres" ? cacheKey : cacheKey.toLowerCase();
       if (seen.has(normalizedKey)) continue;
       seen.add(normalizedKey);
       targets.push(table);
@@ -419,7 +426,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
           await metadata.ensureColumnsForTable(table, undefined, scope);
         } catch (error) {
           if (metadata.isMissingTableMetadataError(error)) {
-            missingTables.add(tableReferenceKey(table));
+            missingTables.add(tableReferenceKey(table, props.databaseType));
           }
         }
       }),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignDdlColumnDefinitions, applyDdlDisplayPreferences, uppercaseDdlColumnTypes } from "@/lib/sql/ddlDisplay";
+import { alignDdlColumnDefinitions, applyDdlDisplayPreferences, applyTableDdlPreviewPreferences, uppercaseDdlColumnTypes } from "@/lib/sql/ddlDisplay";
 
 describe("alignDdlColumnDefinitions", () => {
   it("aligns column names, types, nullability, defaults, and comments", () => {
@@ -76,5 +76,30 @@ describe("applyDdlDisplayPreferences quote folding (#17260)", () => {
   it("keeps quotes when the folding dialect would change identifier meaning", () => {
     expect(applyDdlDisplayPreferences(ddl, { dialect: "postgres", databaseType: "kingbase", includeDatabaseName: true, quoteIdentifiers: false })).toContain('CREATE TABLE "T_USER" ("ID" integer);');
     expect(applyDdlDisplayPreferences(ddl, { dialect: "postgres", databaseType: "kingbase", includeDatabaseName: true, quoteIdentifiers: false, quoteFoldingDialect: "postgres" })).toContain('CREATE TABLE "T_USER" ("ID" integer);');
+  });
+});
+
+describe("Oracle table DDL previews (#16982)", () => {
+  const preferences = { compactDdlSql: false, includeDdlStorage: true, separateDdlIndexes: true };
+
+  it("touches only top-level column whitespace, even with embedded commas, multiline literals and comments", () => {
+    const ddl = `CREATE TABLE "A" ( "X" NUMBER(10, 2),\r\n "B,C" VARCHAR2(50) DEFAULT q'[a,\r\nkeep  this]',\r\n CHECK ("X" IN (1, 2))\r\n) TABLESPACE "DATA";\r\nCOMMENT ON TABLE "A" IS 'text  here';`;
+    const result = applyTableDdlPreviewPreferences(ddl, "oracle", preferences);
+    expect(result).toBe(ddl.replace('( "X" NUMBER', '(\r\n  "X"    NUMBER').replace(' "B,C" VARCHAR2', '  "B,C"  VARCHAR2'));
+    expect(applyTableDdlPreviewPreferences(result, "oracle", preferences)).toBe(result);
+    expect(applyTableDdlPreviewPreferences(ddl, "postgres", preferences)).toBe(ddl);
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("aligns %s types by display width for mixed Chinese and ASCII names", (databaseType) => {
+    const ddl = 'CREATE TABLE T ("ID" NUMBER, "姓名" VARCHAR2(20), "A组" NUMBER);';
+    const result = applyTableDdlPreviewPreferences(ddl, databaseType, preferences);
+    expect(result).toBe('CREATE TABLE T (\n  "ID"    NUMBER,\n  "姓名"  VARCHAR2(20),\n  "A组"   NUMBER\n);');
+    expect(applyTableDdlPreviewPreferences(result, databaseType, preferences)).toBe(result);
+  });
+
+  it("leaves views and incomplete table definitions untouched", () => {
+    for (const ddl of ["CREATE VIEW v AS SELECT a, b FROM t", "CREATE TABLE t (id NUMBER, customer_name VARCHAR2(10)"]) {
+      expect(applyTableDdlPreviewPreferences(ddl, "oracle", preferences)).toBe(ddl);
+    }
   });
 });

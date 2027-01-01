@@ -926,7 +926,7 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
-    void readValueKeepsBigDecimalWithNegativeScaleAsIs() throws Exception {
+    void readValueExpandsNegativeScaleBigDecimalToPlainText() throws Exception {
         Method method = DbxJdbcPlugin.class.getDeclaredMethod(
             "readValue",
             ResultSet.class,
@@ -942,7 +942,8 @@ final class DbxJdbcPluginTest {
 
         Object result = method.invoke(null, rs, columnMeta(Types.NUMERIC, "NUMBER"), 1, false);
 
-        assertEquals(huge, result);
+        // 十进制全文，不是 BigDecimal：写成 JSON number 过 JSON.parse 就退化成 double（#18049）
+        assertEquals("2026081810175800100000000000", result);
     }
 
     @Test

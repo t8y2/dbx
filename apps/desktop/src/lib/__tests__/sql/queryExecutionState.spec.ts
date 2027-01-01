@@ -29,6 +29,13 @@ describe("active query result loading", () => {
     expect(isActiveResultLoading(state({ isExecuting: false, activeResultRunId: "run-b", executingResultRunId: "run-b" }))).toBe(false);
   });
 
+  it("keeps only the selected worker loading and cancellable after its sibling completes", () => {
+    const executing = state({ isExecuting: true, executingResultRunId: null, activeResultRunId: "running", parallelResultRuns: [{ id: "running" }] });
+    expect(isActiveResultLoading(executing)).toBe(true);
+    expect(canCancelQueryExecution(executing)).toBe(true);
+    expect(isActiveResultLoading({ ...executing, activeResultRunId: "complete" })).toBe(false);
+  });
+
   it("keeps legacy unscoped executions conservative", () => {
     expect(isActiveResultLoading(state({ isExecuting: true, activeResultRunId: "run-a" }))).toBe(true);
   });

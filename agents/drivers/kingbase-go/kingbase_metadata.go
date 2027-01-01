@@ -41,6 +41,7 @@ var kingbaseDataTypes = []string{
 
 type kingbaseMode struct {
 	compatibilityMode string
+	sysBitOID         uint32
 	postgresCatalog   bool
 	mysqlCompat       bool
 	sqlServerIdentity bool
@@ -228,7 +229,29 @@ func detectKingbaseMode(db *sql.DB, configuredMySQL bool) kingbaseMode {
 	if !mode.postgresCatalog {
 		mode.sqlServerIdentity = !mode.mysqlCompat && catalogExists(db, "sys.identity_columns")
 	}
+	if mode.compatibilityMode == "sqlserver" {
+		mode.sysBitOID = detectSysBitOID(db, mode.postgresCatalog)
+	}
 	return mode
+}
+
+// format_type may print both bit types without their namespace. Resolve the
+// compatibility type once per database session, never from values or casing.
+func detectSysBitOID(db *sql.DB, postgresCatalog bool) uint32 {
+	catalog, prefix := "sys_catalog", "sys"
+	if postgresCatalog {
+		catalog, prefix = "pg_catalog", "pg"
+	}
+	query := fmt.Sprintf(`SELECT t.oid FROM %s.%s_type t
+		JOIN %s.%s_namespace n ON n.oid = t.typnamespace
+		WHERE n.nspname = 'sys' AND t.typname = 'bit'`, catalog, prefix, catalog, prefix)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var id uint32
+	if err := db.QueryRowContext(ctx, query).Scan(&id); err != nil {
+		return 0
+	}
+	return id
 }
 
 func catalogExists(db *sql.DB, catalog string) bool {
@@ -1902,8 +1925,12 @@ func (s *server) queryCatalogColumns(
 		visibilityFunction := kingbaseCatalogFunction(catalog, "sys_table_is_visible", "pg_table_is_visible")
 		relationPredicate = fmt.Sprintf("c.relname = %s AND %s(c.oid)", quoteLiteral(table), visibilityFunction)
 	}
+	flagCase := ""
+	if s.mode.sysBitOID != 0 {
+		flagCase = fmt.Sprintf("WHEN a.atttypid = %d THEN 'sys.bit'", s.mode.sysBitOID)
+	}
 	query := fmt.Sprintf(`SELECT n.nspname, a.attname,
-	CASE
+	CASE %s
 		WHEN t.typname = 'json' THEN 'json'
 		WHEN t.typname = '_json' THEN 'json[]'
 		ELSE format_type(a.atttypid, a.atttypmod)
@@ -1916,7 +1943,7 @@ func (s *server) queryCatalogColumns(
 	FROM %s.%s_attribute a JOIN %s.%s_type t ON t.oid = a.atttypid
 	JOIN %s.%s_class c ON c.oid = a.attrelid JOIN %s.%s_namespace n ON n.oid = c.relnamespace
 	LEFT JOIN %s.%s_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
-WHERE %s AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, expression, identityExpression, generatedExpression, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, relationPredicate)
+WHERE %s AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, flagCase, expression, identityExpression, generatedExpression, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, relationPredicate)
 	rows, err := s.metadataQuery(query)
 	if err != nil && s.cacheMissingColumnGenerationCapability(err) {
 		return s.queryCatalogColumns(schema, table, catalog, prefix, expression)

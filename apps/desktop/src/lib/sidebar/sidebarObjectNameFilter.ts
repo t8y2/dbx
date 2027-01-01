@@ -17,7 +17,7 @@ export function parseSidebarObjectNameFilterScopeKey(key: string) {
   if (parts.length !== 5) return undefined;
   try {
     const [connectionId, catalog, database, schema, kind] = parts.map((part) => decodeURIComponent(part));
-    if (!connectionId || !sidebarObjectNameFilterGroupTypes.has(kind as TreeNodeType)) return undefined;
+    if (!connectionId || (kind !== "database" && !sidebarObjectNameFilterGroupTypes.has(kind as TreeNodeType))) return undefined;
     return { connectionId, catalog, database, schema, kind };
   } catch {
     return undefined;

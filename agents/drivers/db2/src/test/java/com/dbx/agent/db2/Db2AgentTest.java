@@ -200,10 +200,10 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
 
         String sql = JdbcMetadataSqlFake.statements.get(0);
         assertTrue(sql.contains("FROM SYSCAT.TABLES"));
-        assertTrue(sql.contains("TYPE IN (?)"));
+        assertTrue(sql.contains("TYPE IN (?, ?, ?)"));
         assertTrue(sql.contains("UPPER(TABNAME) LIKE ? ESCAPE '\\\\'"));
         assertTrue(sql.endsWith("OFFSET 50 ROWS FETCH NEXT 25 ROWS ONLY"));
-        assertEquals(Arrays.asList("param:1=APP", "param:2=T", "param:3=%O%R%D%"), JdbcMetadataSqlFake.statements.subList(1, 4));
+        assertEquals(Arrays.asList("param:1=APP", "param:2=T", "param:3=N", "param:4=A", "param:5=%O%R%D%"), JdbcMetadataSqlFake.statements.subList(1, 6));
     }
 
     @Test
@@ -250,6 +250,63 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
         assertEquals("MY_VIEW", objects.get(0).getName());
         assertEquals("VIEW", objects.get(0).getObject_type());
         assertEquals("Test view comment", objects.get(0).getComment());
+    }
+
+    @Test
+    void tableListingIncludesNicknamesAndAliases() {
+        Db2Agent agent = new Db2Agent();
+        AtomicReference<String> executedSql = new AtomicReference<>();
+        TestSupport.setPrivateConnection(agent, preparedConnection(
+            executedSql,
+            row("TABNAME", "REMOTE_USERS", "TYPE", "N", "REMARKS", "federation nickname"),
+            row("TABNAME", "SYS_USER", "TYPE", "A", "REMARKS", null),
+            row("TABNAME", "LOCAL_USERS", "TYPE", "T", "REMARKS", null)
+        ));
+
+        List<TableInfo> tables = agent.listTables("APP");
+
+        assertTrue(executedSql.get().contains("TYPE IN ('T','N','A','V')"));
+        assertEquals(3, tables.size());
+        assertEquals("NICKNAME", tables.get(0).getTable_type());
+        assertEquals("ALIAS", tables.get(1).getTable_type());
+        assertEquals("TABLE", tables.get(2).getTable_type());
+    }
+
+    @Test
+    void constrainedTableMetadataCanRequestNicknameAndAliasTypes() {
+        Db2Agent agent = new Db2Agent();
+        TestSupport.setPrivateConnection(agent, JdbcMetadataSqlFake.connection());
+
+        agent.listTables("APP", new MetadataListConstraints(null, 25, null, List.of("TABLE", "NICKNAME", "ALIAS")));
+
+        String sql = JdbcMetadataSqlFake.statements.get(0);
+        assertTrue(sql.contains("FROM SYSCAT.TABLES"));
+        assertTrue(sql.contains("TYPE IN (?, ?, ?)"));
+        assertEquals(Arrays.asList("param:1=APP", "param:2=T", "param:3=N", "param:4=A"), JdbcMetadataSqlFake.statements.subList(1, 5));
+    }
+
+    @Test
+    void tableGroupAndIndividualDb2TypesSurviveFilteringInBothLists() {
+        for (String requested : List.of("TABLE", "NICKNAME", "ALIAS")) {
+            Db2Agent agent = new Db2Agent();
+            MetadataListConstraints constraints = new MetadataListConstraints(null, 25, null, List.of(requested));
+            List<String> expected = requested.equals("TABLE") ? List.of("TABLE", "NICKNAME", "ALIAS") : List.of(requested);
+            TestSupport.setPrivateConnection(agent, preparedConnection(
+                row("TABNAME", "A", "TYPE", "T", "REMARKS", null),
+                row("TABNAME", "B", "TYPE", "N", "REMARKS", null),
+                row("TABNAME", "C", "TYPE", "A", "REMARKS", null),
+                row("TABNAME", "D", "TYPE", "V", "REMARKS", null)
+            ));
+            assertEquals(expected, agent.listTables("APP", constraints).stream().map(TableInfo::getTable_type).toList());
+
+            TestSupport.setPrivateConnection(agent, preparedConnection(
+                row("OBJECT_NAME", "A", "OBJECT_TYPE", "TABLE", "OBJECT_COMMENT", null),
+                row("OBJECT_NAME", "B", "OBJECT_TYPE", "NICKNAME", "OBJECT_COMMENT", null),
+                row("OBJECT_NAME", "C", "OBJECT_TYPE", "ALIAS", "OBJECT_COMMENT", null),
+                row("OBJECT_NAME", "D", "OBJECT_TYPE", "VIEW", "OBJECT_COMMENT", null)
+            ));
+            assertEquals(expected, agent.listObjects("APP", constraints).stream().map(ObjectInfo::getObject_type).toList());
+        }
     }
 
     @Test

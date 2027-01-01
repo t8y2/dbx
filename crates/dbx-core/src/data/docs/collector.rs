@@ -235,11 +235,21 @@ pub async fn collect_snapshot_with_concurrency(
             };
             // A bulk failure is retried individually below so that warnings
             // and partial results retain their normal per-facet semantics.
-            metadata_batch::load_with_concurrency(state, request, max_concurrent_tables)
-                .await
+            let started = std::time::Instant::now();
+            let batch = metadata_batch::load_with_concurrency(state, request, max_concurrent_tables).await;
+            let loaded_count = batch.as_ref().map_or(0, Vec::len);
+            log::debug!(
+                "docs metadata batch tables={} loaded={} fallback={} failed={} elapsed_ms={}",
+                chunk.len(),
+                loaded_count,
+                chunk.len().saturating_sub(loaded_count),
+                batch.is_err(),
+                started.elapsed().as_millis()
+            );
+            batch
                 .unwrap_or_default()
                 .into_iter()
-                .map(|item| (item.table.clone(), item))
+                .map(|item| (item.table, (item.columns, item.indexes, item.foreign_keys)))
                 .collect::<std::collections::HashMap<_, _>>()
         } else {
             Default::default()
@@ -266,8 +276,8 @@ pub async fn collect_snapshot_with_concurrency(
                     }
 
                     let mut table_warnings = Vec::new();
-                    let (columns, indexes, foreign_keys) = if let Some(item) = metadata {
-                        (item.columns, item.indexes, item.foreign_keys)
+                    let (columns, indexes, foreign_keys) = if let Some(facets) = metadata {
+                        facets
                     } else {
                         let columns =
                             schema::get_columns_core(state, connection_id, &database, &schema_name, &info.name)

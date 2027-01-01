@@ -100,6 +100,9 @@ export function createRunStatementButtonDom(ariaLabel = "Execute statement"): HT
 export function sqlSemanticHighlightTheme(EditorView: typeof import("@codemirror/view").EditorView): Extension {
   return cachedEditorTheme(EditorView, "sql-semantic", () =>
     EditorView.theme({
+      ".cm-sql-unused-output, .cm-sql-unused-output *": {
+        color: "var(--muted-foreground, #808080) !important",
+      },
       ".cm-sql-table-name, .cm-sql-table-name *": {
         // Built-in CodeMirror themes do not define the editor-specific table color
         // variable. Keep semantic table names visible there as well, while custom

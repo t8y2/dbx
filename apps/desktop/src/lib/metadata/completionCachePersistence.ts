@@ -155,7 +155,7 @@ function decodeTable(value: unknown): SqlCompletionTable | null {
 function decodeColumn(value: unknown): SqlCompletionColumn | null {
   if (!isRecord(value) || typeof value.name !== "string" || !value.name || typeof value.table !== "string" || !value.table) return null;
   const column: SqlCompletionColumn = { name: value.name, table: value.table };
-  for (const key of ["sourceAlias", "sourceQualifierSql", "schema", "dataType"] as const) {
+  for (const key of ["sourceAlias", "sourceQualifierSql", "schema", "dataType", "displayDataType"] as const) {
     const decoded = decodeString(value[key]);
     if (decoded === null) return null;
     if (decoded !== undefined) column[key] = decoded;
@@ -163,6 +163,10 @@ function decodeColumn(value: unknown): SqlCompletionColumn | null {
   if (value.isNullable !== undefined) {
     if (typeof value.isNullable !== "boolean") return null;
     column.isNullable = value.isNullable;
+  }
+  if (value.isPrimaryKey !== undefined) {
+    if (typeof value.isPrimaryKey !== "boolean") return null;
+    column.isPrimaryKey = value.isPrimaryKey;
   }
   const comment = decodeString(value.comment);
   if (comment === null) return null;

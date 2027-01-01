@@ -1471,6 +1471,9 @@ class DamengAgentMetadataTest {
                         return defaultValue(statementMethod.getReturnType());
                     });
                 }
+                if (sql.contains("SYS.SYSTEXTS")) {
+                    return metadataStatement(List.of());
+                }
                 if (sql.contains("ALL_VIEWS")) {
                     return metadataStatement(List.of(List.of("SELECT 2 AS ID FROM DUAL")));
                 }
@@ -1808,6 +1811,43 @@ class DamengAgentMetadataTest {
 
         Assertions.assertTrue(source.getSource().startsWith("CREATE OR REPLACE PACKAGE BODY"), source.getSource());
         Assertions.assertTrue(source.isEditable());
+    }
+
+    @Test
+    void viewFallbackPreservesOriginalDefinitionBeforeNormalizedBody() {
+        DamengAgent agent = new DamengAgent();
+        List<String> sqls = new ArrayList<>();
+        List<String> params = new ArrayList<>();
+        String ddl = "/* app */ create or replace view APP.V_ACTIVE_USERS as\n"
+            + "select id from users\n-- where retired = 0";
+        TestSupport.setPrivateConnection(agent, catalogFallbackConnection(
+            missingDbmsMetadataPackageError(), sqls, List.of(), null,
+            List.of(List.of(ddl), List.of("SELECT ID FROM USERS")), null, params));
+
+        ObjectSource source = agent.getObjectSource("APP", "V_ACTIVE_USERS", "VIEW");
+
+        Assertions.assertEquals(ddl, source.getSource());
+        Assertions.assertEquals(List.of("APP", "V_ACTIVE_USERS"), params);
+        String sql = sqls.stream().filter(q -> q.contains("SYS.SYSTEXTS")).findFirst().orElseThrow();
+        Assertions.assertTrue(sql.contains("OBJECT_TYPE = 'VIEW'") && sql.contains("SEQNO = 0"), sql);
+        Assertions.assertEquals(ddl, agent.getTableDdl("APP", "V_ACTIVE_USERS"));
+        Assertions.assertEquals(List.of("APP", "V_ACTIVE_USERS", "APP", "V_ACTIVE_USERS"), params);
+        Assertions.assertTrue(sqls.stream().noneMatch(q -> q.contains("FROM ALL_VIEWS")));
+    }
+
+    @Test
+    void viewFallbackRejectsOtherDeclarationsAndHandlesMissingSystemTexts() {
+        for (SQLException error : new SQLException[] {null, missingCatalogViewError("SYS.SYSTEXTS")}) {
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, catalogFallbackConnection(
+                missingDbmsMetadataPackageError(), new ArrayList<>(), List.of(), null,
+                List.of(List.of("CREATE TABLE APP.V_ACTIVE_USERS(ID INT)")), error));
+            ObjectSource source = agent.getObjectSource("APP", "V_ACTIVE_USERS", "VIEW");
+            Assertions.assertTrue(source.getSource().contains("SELECT 1 AS ID FROM DUAL"));
+            Assertions.assertEquals("CREATE VIEW \"APP\".\"V_ACTIVE_USERS\" AS SELECT 1 AS ID FROM DUAL;",
+                agent.getTableDdl("APP", "V_ACTIVE_USERS"));
+            Assertions.assertFalse(source.isEditable());
+        }
     }
 
     @Test
@@ -2334,6 +2374,107 @@ class DamengAgentMetadataTest {
             }
             if ("close".equals(name) || "isClosed".equals(name)) {
                 return "isClosed".equals(name) ? Boolean.FALSE : null;
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    @Test
+    void fallsBackToExactJdbcColumnsWhenDm8CannotResolveTypeWithLength() {
+        SQLException failure = new SQLException("第17 行附近出现错误:\n无法解析的成员访问表达式[SF_GET_TYPE_WITH_LENGTH]", "22000", -2207);
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> {
+            Assertions.assertArrayEquals(new Object[]{null, "APP!_1", "T!%A", "%"}, args);
+            List<String> labels = List.of("TABLE_SCHEM", "TABLE_NAME", "COLUMN_NAME", "TYPE_NAME", "COLUMN_SIZE",
+                "DECIMAL_DIGITS", "IS_NULLABLE", "COLUMN_DEF", "IS_AUTOINCREMENT", "REMARKS");
+            Object[][] rows = {
+                {"APPX1", "T%A", "OTHER_OWNER"}, {"APP_1", "TBA", "OTHER_TABLE"},
+                {"APP_1", "T%A", "ID", "INT", 10, 0, "NO", null, "NO", "编号"},
+                {"APP_1", "T%A", "LABEL", "VARCHAR2", 32, 7, "YES", "'默认'", "NO", "标签"},
+                {"APP_1", "T%A", "AMOUNT", "DECIMAL", 12, 2, "NO", "0", "NO", "金额"},
+                {"APP_1", "T%A", "CODE", "VARCHAR", 16, 0, "YES", null, "NO", "编码"}
+            };
+            int[] index = {-1};
+            return proxy(ResultSet.class, (read, key) -> switch (read.getName()) {
+                case "next" -> ++index[0] < rows.length;
+                case "getString", "getObject" -> rows[index[0]][labels.indexOf(key[0])];
+                default -> defaultValue(read.getReturnType());
+            });
+        }));
+
+        List<ColumnInfo> columns = agent.getColumns("APP_1", "T%A");
+        Assertions.assertEquals(List.of("ID", "LABEL", "AMOUNT", "CODE"), columns.stream().map(ColumnInfo::getName).toList());
+        Assertions.assertTrue(columns.get(0).getIs_primary_key());
+        Assertions.assertEquals("identity", columns.get(0).getExtra());
+        Assertions.assertFalse(columns.get(0).getIs_nullable());
+        Assertions.assertTrue(columns.get(1).getIs_nullable());
+        Assertions.assertEquals("VARCHAR2(32 CHAR)", columns.get(1).getData_type());
+        Assertions.assertEquals(32, columns.get(1).getCharacter_maximum_length());
+        Assertions.assertEquals("'默认'", columns.get(1).getColumn_default());
+        Assertions.assertEquals("标签", columns.get(1).getComment());
+        Assertions.assertEquals("DECIMAL(12,2)", columns.get(2).getData_type());
+        Assertions.assertEquals(12, columns.get(2).getNumeric_precision());
+        Assertions.assertEquals(2, columns.get(2).getNumeric_scale());
+        Assertions.assertEquals("VARCHAR(16 BYTE)", columns.get(3).getData_type());
+    }
+
+    @Test
+    void doesNotRetryUnrelatedColumnErrors() {
+        for (SQLException failure : List.of(
+            new SQLException("无法解析的成员访问表达式[OTHER_FUNCTION]", "22000", -2207),
+            new SQLException("SF_GET_TYPE_WITH_LENGTH", "42000", -2106),
+            new SQLNonTransientConnectionException("SF_GET_TYPE_WITH_LENGTH", "08006", -2207)
+        )) {
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> {
+                throw new AssertionError("不应重试 JDBC 列查询");
+            }));
+            RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> agent.getColumns("APP", "T"));
+            Assertions.assertSame(failure, error.getCause());
+        }
+    }
+
+    @Test
+    void keepsOriginalColumnErrorWhenJdbcCannotSeeTheTable() {
+        SQLException failure = new SQLException("无法解析的成员访问表达式[SF_GET_TYPE_WITH_LENGTH]", "22000", -2207);
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> {
+            calls.add(method.getName());
+            return metadataResultSet(List.of());
+        }));
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> agent.getColumns("APP", "T"));
+        Assertions.assertEquals(List.of("getColumns"), calls);
+        Assertions.assertSame(failure, error.getCause());
+    }
+
+    @Test
+    void preservesBothErrorsWhenJdbcColumnFallbackFails() {
+        SQLException failure = new SQLException("字典查询失败");
+        failure.setNextException(new SQLException("Cannot resolve [sf_get_type_with_length]", "22000", -2207));
+        SQLException jdbcFailure = new SQLException("JDBC 列查询失败");
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> { throw jdbcFailure; }));
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> agent.getColumns("APP", "T"));
+        Assertions.assertSame(jdbcFailure, error.getCause());
+        Assertions.assertArrayEquals(new Throwable[]{failure}, jdbcFailure.getSuppressed());
+    }
+
+    private static Connection columnFailureConnection(SQLException failure, MethodHandler getColumns) {
+        DatabaseMetaData metadata = proxy(DatabaseMetaData.class, (method, args) -> switch (method.getName()) {
+            case "getSearchStringEscape" -> "!";
+            case "getColumns" -> getColumns.handle(method, args);
+            default -> defaultValue(method.getReturnType());
+        });
+        return proxy(Connection.class, (method, args) -> {
+            if ("getMetaData".equals(method.getName())) return metadata;
+            if ("prepareStatement".equals(method.getName())) {
+                String sql = (String) args[0];
+                if (sql.contains("ALL_TAB_COLUMNS")) return failingMetadataStatement(failure);
+                if (sql.contains("ALL_CONS_COLUMNS") || sql.contains("SYS.SYSCOLUMNS")) {
+                    return metadataStatement(List.of(List.of("ID")));
+                }
+                return metadataStatement(List.of());
             }
             return defaultValue(method.getReturnType());
         });

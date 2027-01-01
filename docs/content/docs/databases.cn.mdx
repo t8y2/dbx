@@ -97,7 +97,7 @@ Redis、MongoDB、搜索、向量、HBase、配置中心和消息队列工作区
 ### 备份和导出
 
 - [数据库导出](/cn/docs/database-export) 是能力驱动的逻辑 SQL 导出
-- [数据库备份](/cn/docs/database-backup) 当前只在 Desktop 为 MySQL、PostgreSQL 和 openGauss 提供定时一致性备份
+- [数据库备份](/cn/docs/database-backup) 在 Desktop 和 Web 上为 MySQL、PostgreSQL 和 openGauss 提供定时一致性备份
 - 云同步和配置导出只迁移 DBX 配置，不会备份业务数据库
 
 ### 原生 Job 与 Scheduler 作业
@@ -154,7 +154,7 @@ Oracle 和 OceanBase 传统 Job 的 **前台运行** 会等待原生调用返回
 
 ### Desktop 和 Docker/Web
 
-两种运行方式共享大部分 Rust 核心查询、元数据和安全策略，但并非功能完全相同。Desktop 才有本地 SQL 文件目录、系统文件选择、Deep Link、本机 CLI Agent 和定时数据库备份；Web 文件、驱动和 Agent 都位于服务器数据目录。
+两种运行方式共享大部分 Rust 核心查询、元数据和安全策略，但并非功能完全相同。Desktop 才有本地 SQL 文件目录、系统文件选择、Deep Link、本机 CLI Agent；Web 文件、驱动和 Agent 都位于服务器数据目录。
 
 ## 默认端口和连接 URL
 

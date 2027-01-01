@@ -108,18 +108,12 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<TableInfo> listTables(String schema) {
         return unchecked(() -> {
             List<TableInfo> result = new ArrayList<>();
-            String sql = "SELECT TABNAME, TYPE, REMARKS FROM SYSCAT.TABLES WHERE TABSCHEMA = ? AND TYPE IN ('T','V') ORDER BY TABNAME";
+            String sql = "SELECT TABNAME, TYPE, REMARKS FROM SYSCAT.TABLES WHERE TABSCHEMA = ? AND TYPE IN ('T','N','A','V') ORDER BY TABNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
                 try (ResultSet rs = stmt.executeQuery()) {
                     while (rs.next()) {
-                        String db2Type = rs.getString(2).trim();
-                        String type = switch (db2Type) {
-                            case "T" -> "TABLE";
-                            case "V" -> "VIEW";
-                            default -> db2Type;
-                        };
-                        result.add(new TableInfo(rs.getString(1).trim(), type, metadataString(rs, 3)));
+                        result.add(new TableInfo(rs.getString(1).trim(), db2TableType(rs.getString(2)), metadataString(rs, 3)));
                     }
                 }
             }
@@ -129,11 +123,11 @@ public final class Db2Agent extends AbstractJdbcAgent {
 
     @Override
     public List<TableInfo> listTables(String schema, MetadataListConstraints constraints) {
-        MetadataListConstraints normalized = MetadataListConstraints.orNone(constraints);
+        MetadataListConstraints normalized = db2Constraints(constraints);
         if (isUnconstrained(normalized)) {
             return listTables(schema);
         }
-        if (!normalized.includesTableLikeTypes()) {
+        if (db2TableTypes(normalized).isEmpty()) {
             return List.of();
         }
         try {
@@ -188,12 +182,9 @@ public final class Db2Agent extends AbstractJdbcAgent {
 
     @Override
     public List<ObjectInfo> listObjects(String schema, MetadataListConstraints constraints) {
-        MetadataListConstraints normalized = MetadataListConstraints.orNone(constraints);
+        MetadataListConstraints normalized = db2Constraints(constraints);
         if (isUnconstrained(normalized)) {
             return listObjects(schema);
-        }
-        if (!includesSupportedObjects(normalized)) {
-            return List.of();
         }
         try {
             return queryConstrainedObjects(schema, normalized);
@@ -207,9 +198,9 @@ public final class Db2Agent extends AbstractJdbcAgent {
             List<ObjectInfo> result = new ArrayList<>();
             List<String> branches = new ArrayList<>();
             List<Object> args = new ArrayList<>();
-            if (constraints.includesTableLikeTypes()) {
+            if (!db2TableTypes(constraints).isEmpty()) {
                 StringBuilder tableSql = new StringBuilder(
-                    "SELECT TABNAME AS OBJECT_NAME, CASE TYPE WHEN 'T' THEN 'TABLE' WHEN 'V' THEN 'VIEW' ELSE TYPE END AS OBJECT_TYPE, REMARKS AS OBJECT_COMMENT FROM SYSCAT.TABLES WHERE TABSCHEMA = ?"
+                    "SELECT TABNAME AS OBJECT_NAME, CASE TYPE WHEN 'T' THEN 'TABLE' WHEN 'N' THEN 'NICKNAME' WHEN 'A' THEN 'ALIAS' WHEN 'V' THEN 'VIEW' ELSE TYPE END AS OBJECT_TYPE, REMARKS AS OBJECT_COMMENT FROM SYSCAT.TABLES WHERE TABSCHEMA = ?"
                 );
                 args.add(schema);
                 appendDb2TableTypePredicate(tableSql, args, constraints);
@@ -650,22 +641,27 @@ public final class Db2Agent extends AbstractJdbcAgent {
         return !constraints.hasFilter() && !constraints.hasLimit() && !constraints.hasOffset() && !constraints.hasObjectTypes();
     }
 
-    private static boolean includesSupportedObjects(MetadataListConstraints constraints) {
-        return constraints.includesTableLikeTypes() || constraints.objectTypeAllowed("PROCEDURE");
+    private static MetadataListConstraints db2Constraints(MetadataListConstraints constraints) {
+        MetadataListConstraints request = MetadataListConstraints.orNone(constraints);
+        if (!request.hasObjectTypes() || !request.tableTypeAllowed("TABLE")) {
+            return request;
+        }
+        // The sidebar requests TABLE for all three kinds. Expand before SQL paging
+        // and in-memory filtering so the two paths return the same catalog rows.
+        List<String> types = new ArrayList<>(request.getObjectTypes());
+        types.add("NICKNAME");
+        types.add("ALIAS");
+        return new MetadataListConstraints(request.getFilter(), request.getLimit(), request.getOffset(), types, request.isExactIdentity());
+    }
+
+    private static List<String> db2TableTypes(MetadataListConstraints constraints) {
+        return List.of("T", "N", "A", "V").stream()
+            .filter(code -> constraints.tableTypeAllowed(db2TableType(code)))
+            .toList();
     }
 
     private static void appendDb2TableTypePredicate(StringBuilder sql, List<Object> args, MetadataListConstraints constraints) {
-        List<String> types = new ArrayList<>();
-        if (constraints.tableTypeAllowed("TABLE")) {
-            types.add("T");
-        }
-        if (constraints.tableTypeAllowed("VIEW")) {
-            types.add("V");
-        }
-        if (types.isEmpty()) {
-            sql.append(" AND 1 = 0");
-            return;
-        }
+        List<String> types = db2TableTypes(constraints);
         sql.append(" AND TYPE IN (").append(MetadataSqlSupport.placeholders(types.size())).append(")");
         args.addAll(types);
     }
@@ -674,6 +670,8 @@ public final class Db2Agent extends AbstractJdbcAgent {
         String db2Type = value == null ? "" : value.trim();
         return switch (db2Type) {
             case "T" -> "TABLE";
+            case "N" -> "NICKNAME";
+            case "A" -> "ALIAS";
             case "V" -> "VIEW";
             default -> db2Type;
         };

@@ -803,9 +803,14 @@ impl Update {
                 |p| OsString::from(format!("{p}\\System32\\msiexec.exe")),
             ),
         };
-        let file = encode_wide(file);
-
         let parameters = installer_args.join(OsStr::new(" "));
+        let parameters = if matches!(updater_type, WindowsUpdaterType::Nsis { .. }) {
+            // An old registry key may be absent or point to another installation.
+            crate::nsis::update_parameters(parameters, self.extract_path.as_os_str(), &file)?
+        } else {
+            parameters
+        };
+        let file = encode_wide(file);
         let parameters = encode_wide(parameters);
 
         let launch_result = unsafe {

@@ -172,6 +172,18 @@ function mixRgb(first: RgbaColor, firstPercent: number, second: RgbaColor, secon
   };
 }
 
+// Sticky headers and row numbers need opaque fills so scrolling cells never show through.
+// Blend once per connection/theme change, using the same sRGB values for the DOM and canvas.
+export function dataGridConnectionColors(color: string | undefined, production: boolean, isDark: boolean) {
+  const value = production ? "#ef4444" : color?.trim();
+  if (!value) return;
+  const tint = parseRgbColor(normalizeColorWithCanvas(value) ?? "");
+  if (!tint || !tint.a) return;
+  const base = isDark ? { r: 32, g: 32, b: 34, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
+  const blend = (amount: number) => formatRgb(mixRgb({ ...tint, a: 1 }, amount * tint.a, base, 100 - amount * tint.a));
+  return { header: blend(isDark ? 21 : 15), headerHover: blend(isDark ? 30 : 23), rowNumber: blend(isDark ? 12 : 9) };
+}
+
 function parseColorMix(value: string): string | null {
   // Crosshair tokens use sRGB so Canvas can reproduce the DOM blend exactly.
   const body = value.match(/^color-mix\(\s*in\s+(?:srgb|oklab)\s*,\s*(.*)\)$/i)?.[1];
@@ -295,7 +307,7 @@ export function resolveDataGridPaintTheme(options: { getVar: (name: string) => s
   const cellSearch = isDark ? DATA_GRID_DARK_SEARCH_COLORS.match : "rgb(253, 245, 184)";
   const cellCurrentSearch = isDark ? DATA_GRID_DARK_SEARCH_COLORS.current : "rgba(253, 224, 71, 0.52)";
   const cellCurrentSearchBorder = isDark ? DATA_GRID_DARK_SEARCH_COLORS.currentBorder : "rgba(234, 179, 8, 0.82)";
-  const rowNumberDefault = isDark ? DATA_GRID_DARK_ROW_NUMBER_BG : paintToken(getVar, "--data-grid-row-number-default-bg", "rgb(255, 255, 255)");
+  const rowNumberDefault = paintToken(getVar, "--data-grid-row-number-default-bg", isDark ? DATA_GRID_DARK_ROW_NUMBER_BG : "rgb(255, 255, 255)");
   const rowNumberNew = isDark ? DATA_GRID_DARK_ROW_NUMBER_NEW_BG : DATA_GRID_LIGHT_ROW_NUMBER_NEW_BG;
   const rowNumberEdited = isDark ? DATA_GRID_DARK_ROW_NUMBER_EDITED_BG : DATA_GRID_LIGHT_ROW_NUMBER_EDITED_BG;
   const rowNumberDeleted = isDark ? DATA_GRID_DARK_ROW_NUMBER_DELETED_BG : DATA_GRID_LIGHT_ROW_NUMBER_DELETED_BG;

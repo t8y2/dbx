@@ -357,6 +357,9 @@ export function filterSimpleSidebarSupplementalObjects(objects: readonly ObjectI
 
 function buildPartitionTree(entries: TableTreeEntry[], connectionId: string, database: string): TreeNode[] {
   const orderedEntries = sortDatabaseObjectsByName(entries, (entry) => entry.node.label);
+  if (!orderedEntries.some((entry) => entry.objectType === "TABLE" && entry.parentName)) {
+    return orderedEntries.map((entry) => entry.node);
+  }
   const byKey = new Map<string, TableTreeEntry>();
   const uniqueByFoldedKey = new Map<string, TableTreeEntry | null>();
   for (const entry of orderedEntries) {

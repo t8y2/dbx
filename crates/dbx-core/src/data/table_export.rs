@@ -1,4 +1,5 @@
 use super::duckdb_export::DuckDbExportSnapshot;
+use super::iotdb_export;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -253,11 +254,12 @@ fn resolve_requested_export_columns(
 }
 
 /// A data-grid SQL export must resolve column metadata from the table when the
-/// result-set types cannot drive the INSERT-omission rules: MySQL (generated
-/// column extras) and SQL Server (TDS reports `rowversion` as `varbinary`,
-/// never as `timestamp`).
+/// result-set types cannot drive the INSERT-omission rules: MySQL and
+/// PostgreSQL (generated column extras), and SQL Server (TDS reports
+/// `rowversion` as `varbinary`, never as `timestamp`).
 fn requested_sql_export_needs_column_metadata(database_type: DatabaseType, format: &str) -> bool {
-    matches!(database_type, DatabaseType::Mysql | DatabaseType::SqlServer) && format.eq_ignore_ascii_case("sql")
+    matches!(database_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::SqlServer)
+        && format.eq_ignore_ascii_case("sql")
 }
 
 fn ensure_sql_insert_export_types_supported(format: &str, column_types: &[Option<String>]) -> Result<(), String> {
@@ -312,8 +314,8 @@ fn resolve_requested_export_column_types(
                 .cloned()
                 .flatten()
                 .filter(|column_type| !column_type.trim().is_empty());
-            let metadata_type =
-                table_columns_by_name.get(&requested.to_ascii_lowercase()).map(|column| column.data_type.clone());
+            let metadata_type = find_table_column(database_type, table_columns, &table_columns_by_name, requested)
+                .map(|column| column.data_type.clone());
             if database_type == DatabaseType::SqlServer {
                 metadata_type.filter(|column_type| !column_type.trim().is_empty()).or(requested_type)
             } else {
@@ -331,7 +333,23 @@ fn table_columns_by_name(table_columns: &[crate::db::ColumnInfo]) -> HashMap<Str
     by_name
 }
 
+fn find_table_column<'a>(
+    database_type: DatabaseType,
+    table_columns: &'a [crate::db::ColumnInfo],
+    table_columns_by_lower: &HashMap<String, &'a crate::db::ColumnInfo>,
+    requested: &str,
+) -> Option<&'a crate::db::ColumnInfo> {
+    if let Some(column) = table_columns.iter().find(|column| column.name == requested) {
+        return Some(column);
+    }
+    if matches!(database_type, DatabaseType::Postgres | DatabaseType::Redshift) {
+        return None;
+    }
+    table_columns_by_lower.get(&requested.to_ascii_lowercase()).copied()
+}
+
 fn resolve_requested_export_column_extras(
+    database_type: DatabaseType,
     requested_columns: &[String],
     table_columns: &[crate::db::ColumnInfo],
 ) -> Vec<Option<String>> {
@@ -339,7 +357,8 @@ fn resolve_requested_export_column_extras(
     requested_columns
         .iter()
         .map(|requested| {
-            table_columns_by_name.get(&requested.to_ascii_lowercase()).and_then(|column| column.extra.clone())
+            find_table_column(database_type, table_columns, &table_columns_by_name, requested)
+                .and_then(|column| column.extra.clone())
         })
         .collect()
 }
@@ -395,6 +414,7 @@ fn format_markdown_rows(rows: &[Vec<Value>]) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TableExportSqlContext<'a> {
+    iotdb_tree: bool,
     database_type: DatabaseType,
     schema: Option<&'a str>,
 }
@@ -410,9 +430,9 @@ fn table_export_sql_context<'a>(database_type: DatabaseType, schema: Option<&'a 
     // GBase8s selects from the active database and rejects the owner-qualified
     // names produced for other connection types.
     if database_type == DatabaseType::Gbase8s {
-        TableExportSqlContext { database_type: DatabaseType::Informix, schema: None }
+        TableExportSqlContext { database_type: DatabaseType::Informix, schema: None, iotdb_tree: false }
     } else {
-        TableExportSqlContext { database_type, schema }
+        TableExportSqlContext { database_type, schema, iotdb_tree: database_type == DatabaseType::Iotdb }
     }
 }
 
@@ -421,7 +441,7 @@ fn table_export_query_columns<'a>(
     sql_context: &TableExportSqlContext<'_>,
     columns: &'a [String],
 ) -> Result<Cow<'a, [String]>, String> {
-    if sql_context.database_type != DatabaseType::Iotdb {
+    if !sql_context.iotdb_tree {
         return Ok(Cow::Borrowed(columns));
     }
 
@@ -467,6 +487,10 @@ fn table_page_sql(
     offset: u64,
     batch_size: usize,
 ) -> String {
+    if sql_context.iotdb_tree {
+        let select = table_cursor_sql(request, sql_context, col_names, column_types, primary_keys);
+        return format!("{select} LIMIT {batch_size} OFFSET {offset}");
+    }
     let default_order_columns = if sql_context.database_type == DatabaseType::InfluxDb {
         primary_keys.iter().find(|column| column.eq_ignore_ascii_case("time")).map(std::slice::from_ref).unwrap_or(&[])
     } else {
@@ -1833,12 +1857,20 @@ async fn export_table_data_core_inner(
     let cancel_token = &cancellation.token;
     cancellation.ensure_active()?;
     // 1. Get database type
-    let db_type = {
+    let (db_type, tree_mode) = {
         let configs = state.configs.read().await;
         let config = configs
             .get(&request.connection_id)
             .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
-        super::table_read_dialect(config)
+        (super::table_read_dialect(config), iotdb_export::tree_mode(config))
+    };
+    let mut tree_request;
+    let request = if tree_mode && request.schema.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        tree_request = request.clone();
+        tree_request.schema = Some(request.database.clone());
+        &tree_request
+    } else {
+        request
     };
 
     // 2. Get pool
@@ -1851,13 +1883,17 @@ async fn export_table_data_core_inner(
         _ = cancel_token.cancelled() => return Err(crate::query::canceled_error()),
         result = crate::transfer::opengauss_pool_identifier_quote(state, &request.connection_id, &pool_key, &db_type) => result?,
     };
-    let sql_context = table_export_sql_context(db_type, table_export_schema(db_type, request));
+    let sql_context = TableExportSqlContext {
+        iotdb_tree: tree_mode,
+        ..table_export_sql_context(db_type, table_export_schema(db_type, request))
+    };
 
     // 3. Resolve columns. Data grid exports can provide columns/primary keys
     // directly, which avoids expensive metadata round-trips on JDBC drivers.
     let requested_columns = request.columns.as_ref().filter(|columns| !columns.is_empty());
-    let (col_names, column_types, column_extras, primary_keys) = if let Some(requested_columns) = requested_columns {
-        let (col_names, requested_column_types, primary_keys) = resolve_requested_export_columns(
+    let (col_names, column_types, mut column_extras, primary_keys) = if let Some(requested_columns) = requested_columns
+    {
+        let (mut col_names, requested_column_types, primary_keys) = resolve_requested_export_columns(
             db_type,
             requested_columns,
             request.column_types.as_deref(),
@@ -1869,7 +1905,7 @@ async fn export_table_data_core_inner(
                 || requested_column_types.iter().any(|column_type| column_type.as_deref().is_none_or(str::is_empty)));
         let needs_column_metadata =
             requested_sql_export_needs_column_metadata(db_type, &request.format) || xlsx_needs_types;
-        let (column_types, column_extras) = if needs_column_metadata {
+        let (mut column_types, mut column_extras) = if needs_column_metadata {
             let table_columns = crate::schema::get_columns_core(
                 state,
                 &request.connection_id,
@@ -1880,7 +1916,7 @@ async fn export_table_data_core_inner(
             .await?;
             (
                 resolve_requested_export_column_types(db_type, &col_names, &requested_column_types, &table_columns),
-                resolve_requested_export_column_extras(&col_names, &table_columns),
+                resolve_requested_export_column_extras(db_type, &col_names, &table_columns),
             )
         } else {
             (
@@ -1892,6 +1928,9 @@ async fn export_table_data_core_inner(
                 ),
             )
         };
+        if tree_mode && request.format.eq_ignore_ascii_case("sql") {
+            iotdb_export::add_implicit_time(&mut col_names, &mut column_types, &mut column_extras);
+        }
         (col_names, column_types, column_extras, primary_keys)
     } else {
         let columns = crate::schema::get_columns_core(
@@ -1902,13 +1941,15 @@ async fn export_table_data_core_inner(
             &request.table_name,
         )
         .await?;
-        let col_names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
-        let column_types: Vec<Option<String>> = columns.iter().map(|c| Some(c.data_type.clone())).collect();
-        let column_extras: Vec<Option<String>> = columns.iter().map(|c| c.extra.clone()).collect();
+        let mut col_names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        let mut column_types: Vec<Option<String>> = columns.iter().map(|c| Some(c.data_type.clone())).collect();
+        let mut column_extras: Vec<Option<String>> = columns.iter().map(|c| c.extra.clone()).collect();
+        if tree_mode {
+            iotdb_export::add_implicit_time(&mut col_names, &mut column_types, &mut column_extras);
+        }
         let primary_keys: Vec<String> = columns.iter().filter(|c| c.is_primary_key).map(|c| c.name.clone()).collect();
         (col_names, column_types, column_extras, primary_keys)
     };
-    let mut column_extras = column_extras;
     if request.format.eq_ignore_ascii_case("sql")
         && db_type == DatabaseType::Dameng
         && column_extras
@@ -2019,13 +2060,18 @@ async fn export_table_data_core_inner(
         ensure_sql_insert_export_types_supported(&request.format, &projection.project(&column_types))?;
     }
     let query_col_names = table_export_query_columns(request, &sql_context, &col_names)?;
+    let tree_device = tree_mode.then(|| iotdb_export::device(sql_context.schema, &request.table_name));
+    if let Some(device) = &tree_device {
+        iotdb_export::validate_measurements(device, &query_col_names)?;
+    }
 
     // Use keyset pagination when all PKs are in the selected (filtered) columns.
     // This avoids the OFFSET performance penalty for large tables.
     // When no PK is available, falls back to offset-based pagination.
     let has_custom_filter_or_order = request.where_input.as_ref().is_some_and(|value| !value.trim().is_empty())
         || request.order_by.as_ref().is_some_and(|value| !value.trim().is_empty());
-    let use_keyset = db_type != DatabaseType::InfluxDb
+    let use_keyset = !tree_mode
+        && db_type != DatabaseType::InfluxDb
         && !has_custom_filter_or_order
         && !primary_keys.is_empty()
         && primary_keys.iter().all(|pk| col_names.contains(pk));
@@ -2148,6 +2194,23 @@ async fn export_table_data_core_inner(
     let mut table_read_attempted = false;
     let mut table_read_completed = false;
 
+    // The tree agent returns Time even for measurement-only projections.
+    // Align every writer to its declared headers before formatting any cells.
+    let align_batch = |mut batch: QueryResult| -> Result<QueryResult, String> {
+        if let Some(device) = &tree_device {
+            if !batch.rows.is_empty() {
+                iotdb_export::align_rows(
+                    device,
+                    &col_names,
+                    &batch.columns,
+                    &mut batch.rows,
+                    sql_projection.is_some(),
+                )?;
+            }
+        }
+        Ok(batch)
+    };
+
     // Track last primary key values for keyset pagination
     let mut last_pk_values: Vec<Value> = Vec::new();
 
@@ -2200,7 +2263,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2303,7 +2367,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2421,7 +2486,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2520,7 +2586,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2608,7 +2675,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2656,6 +2724,25 @@ async fn export_table_data_core_inner(
         "sql" => {
             let mut wrote_statements = false;
             let projection = sql_projection.as_ref().ok_or_else(|| "Missing SQL export projection".to_string())?;
+            let exclude_columns = projection.project_excluded_columns(
+                &col_names,
+                &sql_export_excluded_primary_keys(
+                    Some(db_type),
+                    request.primary_key_mode,
+                    &primary_keys,
+                    &col_names,
+                    &column_extras,
+                ),
+            );
+            if tree_mode {
+                let selected = projection.project(&col_names);
+                if selected.len() < 2
+                    || !selected[0].eq_ignore_ascii_case("time")
+                    || exclude_columns.iter().any(|column| column.eq_ignore_ascii_case("time"))
+                {
+                    return Err("IoTDB tree SQL export requires Time followed by at least one measurement".to_owned());
+                }
+            }
 
             loop {
                 if cancellation.is_cancelled() {
@@ -2696,20 +2783,30 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
                 }
 
+                let mut insert_columns = col_names.clone();
+                if let Some(device) = &tree_device {
+                    let prefix = format!("{device}.");
+                    for name in &mut insert_columns {
+                        if let Some(relative) = name.strip_prefix(&prefix) {
+                            *name = relative.to_owned();
+                        }
+                    }
+                }
                 let statements = build_export_insert_statements_excluding_with_dialect(
                     projection.project_insert_options(BuildExportInsertStatementsOptions {
                         database_type: Some(db_type),
                         identifier_quote: request.identifier_quote.clone(),
                         schema: export_insert_target_schema(request, db_type),
                         table_name: Some(request.table_name.clone()),
-                        qualified_table_name: None,
-                        columns: col_names.clone(),
+                        qualified_table_name: tree_device.clone(),
+                        columns: insert_columns,
                         column_types: column_types.clone(),
                         column_extras: column_extras.clone(),
                         spatial_columns: result.spatial_columns.clone(),
@@ -2718,16 +2815,7 @@ async fn export_table_data_core_inner(
                         batch_size: Some(request.insert_mode.batch_size(SQL_INSERT_BATCH_SIZE)),
                         preserve_original_language: false,
                     }),
-                    &projection.project_excluded_columns(
-                        &col_names,
-                        &sql_export_excluded_primary_keys(
-                            Some(db_type),
-                            request.primary_key_mode,
-                            &primary_keys,
-                            &col_names,
-                            &column_extras,
-                        ),
-                    ),
+                    &exclude_columns,
                     request.insert_dialect,
                 )?;
                 write_sql_export_statements(&mut file, statements, &mut wrote_statements)?;
@@ -3522,6 +3610,8 @@ mod tests {
         let columns = vec!["Time".to_string(), "root.test.device2.temperature".to_string()];
         let query_columns = table_export_query_columns(&request, &context, &columns).unwrap();
         assert_eq!(query_columns.as_ref(), &["temperature".to_string()]);
+        let table_mode = TableExportSqlContext { iotdb_tree: false, ..context };
+        assert_eq!(table_export_query_columns(&request, &table_mode, &columns).unwrap().as_ref(), columns);
 
         assert_eq!(
             table_cursor_sql(&request, &context, query_columns.as_ref(), &[], &[]),
@@ -3529,7 +3619,7 @@ mod tests {
         );
         assert_eq!(
             table_page_sql(&request, &context, query_columns.as_ref(), &[], &[], false, &[], 100, 50),
-            "SELECT temperature FROM \"root.test\".\"device2\" WHERE (temperature > 1) ORDER BY Time DESC LIMIT 50 OFFSET 100"
+            "SELECT temperature FROM root.test.device2 WHERE (temperature > 1) ORDER BY Time DESC LIMIT 50 OFFSET 100"
         );
 
         let csv = format_csv(&columns, &[vec![json!(1_700_000_000_000_i64), json!(21.5)]]);
@@ -3550,6 +3640,16 @@ mod tests {
         let sheet = read_zip_entry(&workbook, "xl/worksheets/sheet1.xml");
         assert!(sheet.contains("Time"));
         assert!(sheet.contains("root.test.device2.temperature"));
+    }
+
+    #[test]
+    fn iotdb_measurement_only_export_matches_requested_headers() {
+        let labels = vec!["Time".to_owned(), "root.db.d.temperature".to_owned(), "root.db.d.active".to_owned()];
+        let columns = vec!["active".to_owned(), "temperature".to_owned()];
+        let mut rows = vec![vec![json!("1747308643123456789"), json!(21.5), json!(true)]];
+        iotdb_export::align_rows("root.db.d", &columns, &labels, &mut rows, false).unwrap();
+        assert_eq!(format_tsv(&columns, &rows), "active\ttemperature\ntrue\t21.5");
+        assert_eq!(rows[0], [json!(true), json!(21.5)]);
     }
 
     #[test]
@@ -4743,7 +4843,8 @@ mod tests {
         for format in ["csv", "json", "xlsx"] {
             assert!(!requested_sql_export_needs_column_metadata(DatabaseType::Mysql, format));
         }
-        assert!(!requested_sql_export_needs_column_metadata(DatabaseType::Postgres, "sql"));
+        assert!(requested_sql_export_needs_column_metadata(DatabaseType::Postgres, "sql"));
+        assert!(!requested_sql_export_needs_column_metadata(DatabaseType::Postgres, "csv"));
         assert!(!requested_sql_export_needs_column_metadata(DatabaseType::SqlServer, "csv"));
         assert_eq!(
             resolve_requested_export_column_types(
@@ -4755,8 +4856,30 @@ mod tests {
             vec![Some("geometry".to_string()), Some("bigint".to_string()), None]
         );
         assert_eq!(
-            resolve_requested_export_column_extras(&requested_columns, &table_columns),
+            resolve_requested_export_column_extras(DatabaseType::Mysql, &requested_columns, &table_columns),
             vec![Some("VIRTUAL GENERATED".to_string()), Some("auto_increment".to_string()), None]
+        );
+
+        let postgres_columns = vec![
+            crate::db::ColumnInfo {
+                name: "search_vector".to_string(),
+                data_type: "tsvector".to_string(),
+                ..Default::default()
+            },
+            crate::db::ColumnInfo {
+                name: "SEARCH_VECTOR".to_string(),
+                data_type: "tsvector".to_string(),
+                extra: Some("generated always as (to_tsvector('simple', 'x')) stored".to_string()),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            resolve_requested_export_column_extras(
+                DatabaseType::Postgres,
+                &["search_vector".to_string(), "SEARCH_VECTOR".to_string()],
+                &postgres_columns,
+            ),
+            vec![None, Some("generated always as (to_tsvector('simple', 'x')) stored".to_string())]
         );
 
         // SQL Server: result-set types report `rowversion` as `varbinary`, so the
@@ -4787,7 +4910,7 @@ mod tests {
             vec![Some("int".to_string()), Some("timestamp".to_string()), Some("int".to_string())]
         );
         assert_eq!(
-            resolve_requested_export_column_extras(&sqlserver_requested, &sqlserver_columns),
+            resolve_requested_export_column_extras(DatabaseType::SqlServer, &sqlserver_requested, &sqlserver_columns),
             vec![None, None, Some("computed".to_string())]
         );
     }

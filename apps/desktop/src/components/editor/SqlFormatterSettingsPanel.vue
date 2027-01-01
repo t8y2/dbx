@@ -157,6 +157,7 @@ const sqlFormatterOptionLabelKeys: Record<keyof SqlFormatterOptionSettings, stri
   onLogicalOperatorNewline: "settings.sqlFormatterOnLogicalOperatorNewline",
   expressionLogicalOperatorNewline: "settings.sqlFormatterExpressionLogicalOperatorNewline",
   newlineBeforeJoinOn: "settings.sqlFormatterNewlineBeforeJoinOn",
+  alignJoinsWithFrom: "settings.sqlFormatterAlignJoinsWithFrom",
   collapseShortStatements: "settings.sqlFormatterCollapseShortStatements",
   emptyLineMode: "settings.sqlFormatterEmptyLineMode",
 };
@@ -812,6 +813,11 @@ onBeforeUnmount(() => {
           <div class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
             <Label for="sql-formatter-auto-case-keywords">{{ t("settings.sqlFormatterAutoCaseKeywordsOnSpace") }}</Label>
             <Switch id="sql-formatter-auto-case-keywords" :model-value="settings.autoCaseKeywordsOnSpace" @update:model-value="(value: boolean) => updateOption('autoCaseKeywordsOnSpace', value)" />
+          </div>
+
+          <div v-if="settings.layoutStyle === 'datagrip'" class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+            <Label for="sql-formatter-align-joins-with-from">{{ t("settings.sqlFormatterAlignJoinsWithFrom") }}</Label>
+            <Switch id="sql-formatter-align-joins-with-from" :model-value="settings.alignJoinsWithFrom" @update:model-value="(value: boolean) => updateOption('alignJoinsWithFrom', value)" />
           </div>
         </div>
 

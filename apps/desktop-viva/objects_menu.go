@@ -161,9 +161,20 @@ func droppableRows(rows []*objectRow) bool {
 
 // alterRows asks before it drops, empties or truncates rows, and lists what is left.
 func (p *objectsPage) alterRows(rows []*objectRow, action alterAction) {
-	w := p.workspace
-	question := changeQuestion{at: p.at, source: fromObjectBrowser, subject: rows[0].Name}
-	single, tables := len(rows) == 1, onlyTables(rows)
+	requests := make([]objectRequest, len(rows))
+	for i, row := range rows {
+		requests[i] = p.request(row)
+	}
+	p.workspace.alterObjects(fromObjectBrowser, requests, action, p.refresh)
+}
+
+// alterObjects asks before it drops, empties or truncates objects of a database, and calls
+// changed when it did that to some of them.
+func (w *workspace) alterObjects(source string, rows []objectRequest, action alterAction, changed func()) {
+	at := rows[0].target
+	question := changeQuestion{at: at, source: source, subject: rows[0].Name}
+	isTable := func(row objectRequest) bool { return row.Kind == tableKind }
+	single, tables := len(rows) == 1, !slices.ContainsFunc(rows, func(row objectRequest) bool { return !isTable(row) })
 	what, done := "objects", map[alterAction]string{dropAction: "Dropped", truncateAction: "Truncated", emptyAction: "Emptied"}[action]
 	if tables {
 		what = "tables"
@@ -197,7 +208,7 @@ func (p *objectsPage) alterRows(rows []*objectRow, action alterAction) {
 	cascade, keepGoing := false, false
 	question.options = func() bool {
 		changed := false
-		if action != emptyAction && slices.ContainsFunc(rows, func(row *objectRow) bool { return row.Kind == tableKind }) && w.sidebar.contents.profiles[p.at.ConnectionID].Cascades {
+		if action != emptyAction && slices.ContainsFunc(rows, isTable) && w.sidebar.contents.profiles[at.ConnectionID].Cascades {
 			changed = checkOption(&cascade, "Use CASCADE", cascadeHint(action))
 		}
 		if action == dropAction && tables && !single {
@@ -206,11 +217,11 @@ func (p *objectsPage) alterRows(rows []*objectRow, action alterAction) {
 		}
 		return changed
 	}
-	order := make([]*objectRow, len(rows))
+	order := make([]objectRequest, len(rows))
 	question.write = func() ([]string, error) {
 		requests := make([]alterRequest, len(rows))
 		for i, row := range rows {
-			requests[i] = alterRequest{objectRequest: p.request(row), Action: action, Cascade: cascade && row.Kind == tableKind}
+			requests[i] = alterRequest{objectRequest: row, Action: action, Cascade: cascade && row.Kind == tableKind}
 		}
 		written, err := w.core.alterBatch(requests)
 		statements := make([]string, len(written))
@@ -229,7 +240,7 @@ func (p *objectsPage) alterRows(rows []*objectRow, action alterAction) {
 			}
 			succeeded++
 			if action == dropAction {
-				w.forgetObject(p.at, order[i].treeObject)
+				w.forgetObject(order[i].target, treeObject{Name: order[i].Name, Kind: order[i].Kind})
 			}
 		}
 		failed := len(outcome) - succeeded
@@ -244,12 +255,21 @@ func (p *objectsPage) alterRows(rows []*objectRow, action alterAction) {
 			w.toast(fmt.Sprintf("%s %d %s", done, succeeded, what))
 		}
 		if succeeded > 0 {
-			p.refresh()
-			w.sidebar.schemaChanged(p.at)
+			changed()
+			for i, row := range rows {
+				if i == 0 || row.target != rows[i-1].target {
+					w.sidebar.schemaChanged(row.target)
+				}
+				if action != dropAction {
+					w.rowsImported(row.target, row.Name) // there are none left to show
+				}
+			}
 		}
 	}
 	w.changes.ask(w, question)
 }
+
+func lowerFirst(name string) string { return string(name[0]+'a'-'A') + name[1:] }
 
 func cascadeHint(action alterAction) string {
 	if action == truncateAction {
@@ -258,7 +278,7 @@ func cascadeHint(action alterAction) string {
 	return "Also drop dependent objects such as views. Leave off to use PostgreSQL's default RESTRICT behavior."
 }
 
-func doneMessage(row *objectRow, action alterAction) string {
+func doneMessage(row objectRequest, action alterAction) string {
 	switch {
 	case action == emptyAction:
 		return trf(`All data deleted from "%s"`, row.Name)

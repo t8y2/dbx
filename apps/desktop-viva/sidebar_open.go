@@ -153,6 +153,7 @@ func (s *sidebar) locate(tab *queryTab) {
 // would be in, and marks the node where there is no further.
 func (s *sidebar) locateIn(n *treeNode, at target, object treeObject) {
 	s.revealDatabase(at)
+	s.revealObject(n)
 	s.selected, s.shown, s.flash = n, n, flash{node: n}
 	s.stale = true
 	child := func() *treeNode {

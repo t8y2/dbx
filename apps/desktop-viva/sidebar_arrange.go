@@ -12,12 +12,13 @@ import (
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
-// The user can pin what is in a connection, and put its databases in groups. Both only
+// The user can pin what is in a connection, and put its databases, and the tables and other
+// objects of a schema, in groups. Both only
 // change how the tree shows, and are stored as the web client does (pinnedItems.ts and
 // tableVGroup.ts).
 
-// databaseGroups are the groups of the databases of a connection. An entry that is no
-// group is the name of a database.
+// databaseGroups are the groups of the databases of a connection, or of the objects of a
+// kind in a schema. An entry that is no group is the name of one.
 type databaseGroups struct {
 	connectionLayout
 	hidden bool
@@ -75,18 +76,67 @@ func (g *databaseGroups) stored(rowType string) storedDatabaseGroups {
 	return storedDatabaseGroups{&enabled, 1, append([]connectionGroup{}, g.Groups...), write(g.Order)}
 }
 
-// databaseGroupsKey is the key the groups of a connection are stored under.
-func databaseGroupsKey(connectionID string) string {
-	return strings.Join([]string{connectionID, "database-vgroups", "", ""}, "\x00")
+// groupScope names what is put in groups together: the databases of a connection, or the
+// objects of one kind in a schema.
+type groupScope struct {
+	at target // only the connection for databases
+	of objectKind
+}
+
+// groupedKinds are the kinds of objects that go into groups, with what the web client calls
+// them in the key of their groups. Tables came first and have no name in it.
+var groupedKinds = map[objectKind]string{
+	tableKind: "", viewKind: "views", materializedViewKind: "materialized_views", procedureKind: "procedures", functionKind: "functions",
+	triggerKind: "triggers", sequenceKind: "sequences", eventKind: "events", synonymKind: "synonyms", packageKind: "packages", typeObjectKind: "types",
+}
+
+// key is what the groups are stored under.
+func (g groupScope) key() string {
+	if g.of == "" {
+		return strings.Join([]string{g.at.ConnectionID, "database-vgroups", "", ""}, "\x00")
+	}
+	key := strings.Join([]string{g.at.ConnectionID, "", "", g.at.Database, g.at.Schema}, "\x00")
+	if kind := groupedKinds[g.of]; kind != "" {
+		key += "\x00" + kind
+	}
+	return key
+}
+
+// scopeOf is what the groups are for that are in a node, or that a node is in.
+func (n *treeNode) scopeOf() (groupScope, bool) {
+	switch n.kind {
+	case connectionNode, databaseNode:
+		return groupScope{at: target{ConnectionID: n.at.ConnectionID}}, true
+	case databaseGroupNode:
+		if n.of == "" {
+			return groupScope{at: target{ConnectionID: n.at.ConnectionID}}, true
+		}
+		return groupScope{n.at, n.of}, true
+	case groupNode:
+		_, ok := groupedKinds[n.of]
+		return groupScope{n.at, n.of}, ok
+	case objectNode: // a partition is no member: it is below its table
+		_, ok := groupedKinds[n.of]
+		return groupScope{n.at, n.of}, ok && n.parent != nil && n.parent.kind == groupNode
+	}
+	return groupScope{}, false
+}
+
+// member is the name of a node in the groups.
+func (n *treeNode) member() string {
+	if n.kind == databaseNode {
+		return n.at.Database
+	}
+	return n.label
 }
 
 // treeArrangement is how the user arranged what is in the connections.
 type treeArrangement struct {
-	databases map[string]*databaseGroups // by the ID of the connection
-	pins      map[pinned]int             // the place of each among what is pinned
-	pinsOf    []string                   // what pins were made of
-	form      *databaseGroupForm
-	deleting  *treeNode
+	groups   map[string]*databaseGroups // by the keys of their scopes
+	pins     map[pinned]int             // the place of each among what is pinned
+	pinsOf   []string                   // what pins were made of
+	form     *databaseGroupForm
+	deleting *treeNode
 }
 
 func (w *workspace) loadDatabaseGroups() error {
@@ -95,11 +145,9 @@ func (w *workspace) loadDatabaseGroups() error {
 		return err
 	}
 	a := &w.sidebar.arrangement
-	a.databases = map[string]*databaseGroups{}
+	a.groups = map[string]*databaseGroups{}
 	for key, groups := range stored {
-		if id, _, _ := strings.Cut(key, "\x00"); key == databaseGroupsKey(id) {
-			a.databases[id] = groups.groups()
-		}
+		a.groups[key] = groups.groups()
 	}
 	w.sidebar.stale = true
 	return nil
@@ -213,9 +261,11 @@ func (s *sidebar) below(n *treeNode) []*treeNode {
 }
 
 func (s *sidebar) pinnedFirst(n *treeNode) []*treeNode {
-	if n.kind == connectionNode {
-		if g := s.arrangement.databases[n.at.ConnectionID]; g != nil && !g.hidden && len(g.Groups)+len(g.Order) > 0 {
-			return s.grouped(g, n.children)
+	if n.kind == connectionNode || n.kind == groupNode {
+		if scope, ok := n.scopeOf(); ok {
+			if g := s.arrangement.groups[scope.key()]; g != nil && !g.hidden && len(g.Groups)+len(g.Order) > 0 {
+				return s.grouped(g, scope, n.children)
+			}
 		}
 	}
 	pins := s.pins()
@@ -241,50 +291,47 @@ func (s *sidebar) pinnedFirst(n *treeNode) []*treeNode {
 	return rows
 }
 
-// grouped puts the databases among nodes in their groups. The others stay where they are.
-func (s *sidebar) grouped(g *databaseGroups, nodes []*treeNode) []*treeNode {
-	databases := map[string]*treeNode{}
+// grouped puts nodes in their groups. Databases that are in none stay where they are; in a
+// list of objects the groups come first.
+func (s *sidebar) grouped(g *databaseGroups, scope groupScope, nodes []*treeNode) []*treeNode {
+	members := map[string]*treeNode{}
 	first := -1
 	for i, node := range nodes {
-		if node.kind == databaseNode {
-			databases[node.at.Database] = node
+		if node.kind == databaseNode || node.kind == objectNode {
+			members[node.member()] = node
 			if first < 0 {
 				first = i
 			}
 		}
 	}
-	at := target{}
-	if len(nodes) > 0 {
-		at.ConnectionID = nodes[0].at.ConnectionID
-	}
 	if g.nodes == nil {
 		g.nodes = map[string]*treeNode{}
 	}
-	var level func(entries []layoutEntry) []*treeNode
-	level = func(entries []layoutEntry) []*treeNode {
+	var level func(entries []layoutEntry, top bool) []*treeNode
+	level = func(entries []layoutEntry, top bool) []*treeNode {
 		var rows []*treeNode
 		for _, entry := range entries {
 			if group := g.group(entry.ID); entry.Type == groupEntry && group != nil {
 				node := g.nodes[entry.ID]
 				if node == nil {
-					node = &treeNode{kind: databaseGroupNode, group: entry.ID, loaded: true, at: at}
+					node = &treeNode{kind: databaseGroupNode, of: scope.of, group: entry.ID, loaded: true, at: scope.at}
 					s.contents.number([]*treeNode{node})
 					g.nodes[entry.ID] = node
 				}
-				node.label, node.expanded, node.children = group.Name, !group.Collapsed, level(entry.Children)
+				node.label, node.expanded, node.children = group.Name, !group.Collapsed, level(entry.Children, false)
 				rows = append(rows, node)
-			} else if node := databases[entry.ID]; node != nil {
+			} else if node := members[entry.ID]; node != nil && !(top && scope.of != "") {
 				rows = append(rows, node)
-				delete(databases, entry.ID)
+				delete(members, entry.ID)
 			}
 		}
 		return rows
 	}
-	arranged := level(g.Order)
+	arranged := level(g.Order, true)
 	rows := slices.Clone(nodes[:max(first, 0)])
 	rows = append(rows, arranged...)
 	for _, node := range nodes[max(first, 0):] {
-		if node.kind != databaseNode || databases[node.at.Database] == node {
+		if node.kind != databaseNode && node.kind != objectNode || members[node.member()] == node {
 			rows = append(rows, node)
 		}
 	}
@@ -293,34 +340,45 @@ func (s *sidebar) grouped(g *databaseGroups, nodes []*treeNode) []*treeNode {
 
 // revealDatabase unfolds the groups a database is in.
 func (s *sidebar) revealDatabase(at target) {
-	if g := s.arrangement.databases[at.ConnectionID]; g != nil && at.Database != "" {
+	if g := s.arrangement.groups[groupScope{at: target{ConnectionID: at.ConnectionID}}.key()]; g != nil && at.Database != "" {
 		g.reveal(at.Database)
 	}
 }
 
-// databasesArranged shows a change of the groups of a connection and stores it.
-func (s *sidebar) databasesArranged(connectionID string) {
+// revealObject unfolds the groups an object is in.
+func (s *sidebar) revealObject(n *treeNode) {
+	if scope, ok := n.scopeOf(); ok {
+		if g := s.arrangement.groups[scope.key()]; g != nil {
+			g.reveal(n.member())
+		}
+	}
+}
+
+// regrouped shows a change of groups and stores it.
+func (s *sidebar) regrouped(scope groupScope) {
 	s.stale = true
 	rowType := "database"
-	if s.workspace.databaseType(target{ConnectionID: connectionID}) == "mongodb" {
+	if scope.of != "" {
+		rowType = strings.ToLower(string(scope.of))
+	} else if s.workspace.databaseType(scope.at) == "mongodb" {
 		rowType = "mongo-db"
 	}
-	request := map[string]any{"scope": databaseGroupsKey(connectionID), "layout": s.arrangement.databases[connectionID].stored(rowType)}
+	request := map[string]any{"scope": scope.key(), "layout": s.groupsIn(scope).stored(rowType)}
 	s.workspace.background.run(func() func() {
 		err := s.workspace.core.call("groups.saveDatabases", request, new(any))
 		return func() { s.workspace.report(err) }
 	})
 }
 
-func (s *sidebar) databaseGroups(connectionID string) *databaseGroups {
-	a := &s.arrangement
-	if a.databases == nil {
-		a.databases = map[string]*databaseGroups{}
+func (s *sidebar) groupsIn(scope groupScope) *databaseGroups {
+	a, key := &s.arrangement, scope.key()
+	if a.groups == nil {
+		a.groups = map[string]*databaseGroups{}
 	}
-	if a.databases[connectionID] == nil {
-		a.databases[connectionID] = &databaseGroups{}
+	if a.groups[key] == nil {
+		a.groups[key] = &databaseGroups{}
 	}
-	return a.databases[connectionID]
+	return a.groups[key]
 }
 
 // pinItem pins a node or unpins it.
@@ -334,24 +392,41 @@ func (s *sidebar) pinItem(menu *ui.MenuItems, n *treeNode) {
 	}
 }
 
-// moveItem moves a database to a group.
+// moveItem moves a database or an object to a group, and with an object all that are chosen
+// with it.
 func (s *sidebar) moveItem(menu *ui.MenuItems, n *treeNode) {
-	id, name := n.at.ConnectionID, n.at.Database
+	scope, ok := n.scopeOf()
+	if !ok {
+		return
+	}
+	nodes := s.sameKind(n, func(other *treeNode) bool { of, ok := other.scopeOf(); return ok && of == scope })
+	names := make([]string, len(nodes))
+	for i, node := range nodes {
+		names[i] = node.member()
+	}
 	menu.Sub(trIn("connectionGroup.moveToGroup", "Move to Group"), func(moves *ui.MenuItems) {
 		moves.RowHeight(24)
 		moves.FontSize(13)
-		g := s.arrangement.databases[id]
-		in := ""
+		g := s.arrangement.groups[scope.key()]
 		if g != nil {
-			_, _, in = g.find(name)
+			into := func(group string) {
+				ui.After(func() {
+					for _, name := range names {
+						g.put(name, group)
+					}
+					s.regrouped(scope)
+				})
+			}
 			for _, path := range g.paths() {
-				inside := path.id == in || slices.Contains(g.connections(path.id), name)
-				if moves.Item(strings.Join(path.names, " / ")).Icon(lucide.FolderOpen).Disabled(inside).Clicked() {
-					ui.After(func() { g.put(name, path.id); s.databasesArranged(id) })
+				inside := g.connections(path.id)
+				all := !slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(inside, name) })
+				if moves.Item(strings.Join(path.names, " / ")).Icon(lucide.FolderOpen).Disabled(all).Clicked() {
+					into(path.id)
 				}
 			}
-			if in != "" && moves.Item(tr("Remove from Group")).Icon(lucide.FolderInput).Clicked() {
-				ui.After(func() { g.put(name, ""); s.databasesArranged(id) })
+			grouped := slices.ContainsFunc(names, func(name string) bool { _, _, in := g.find(name); return in != "" })
+			if grouped && moves.Item(tr("Remove from Group")).Icon(lucide.FolderInput).Clicked() {
+				into("")
 			}
 			if len(g.Groups) > 0 {
 				moves.Separator()
@@ -359,18 +434,22 @@ func (s *sidebar) moveItem(menu *ui.MenuItems, n *treeNode) {
 		}
 		if moves.Item(tr("New Group and Move In")).Icon(lucide.FolderPlus).Clicked() {
 			ui.After(func() {
-				s.arrangement.form = &databaseGroupForm{connection: id, title: "New Group and Move In", database: name}
+				s.arrangement.form = &databaseGroupForm{scope: scope, title: "New Group and Move In", members: names}
 			})
 		}
 	}).Icon(lucide.FolderInput)
 }
 
-// groupsItems are for the connection the groups are in.
-func (s *sidebar) groupsItems(menu *ui.MenuItems, connectionID string) {
-	if menu.Item(tr("New Group")).Icon(lucide.FolderPlus).Clicked() {
-		ui.After(func() { s.arrangement.form = &databaseGroupForm{connection: connectionID, title: "New Group"} })
+// groupsItems are for the node the groups are in.
+func (s *sidebar) groupsItems(menu *ui.MenuItems, n *treeNode) {
+	scope, ok := n.scopeOf()
+	if !ok {
+		return
 	}
-	g := s.arrangement.databases[connectionID]
+	if menu.Item(tr("New Group")).Icon(lucide.FolderPlus).Clicked() {
+		ui.After(func() { s.arrangement.form = &databaseGroupForm{scope: scope, title: "New Group"} })
+	}
+	g := s.arrangement.groups[scope.key()]
 	if g == nil || len(g.Groups)+len(g.Order) == 0 {
 		return
 	}
@@ -379,7 +458,7 @@ func (s *sidebar) groupsItems(menu *ui.MenuItems, connectionID string) {
 		label = "Show Groups"
 	}
 	if menu.Item(tr(label)).Icon(lucide.FolderInput).Clicked() {
-		ui.After(func() { g.hidden = !g.hidden; s.databasesArranged(connectionID) })
+		ui.After(func() { g.hidden = !g.hidden; s.regrouped(scope) })
 	}
 }
 
@@ -391,7 +470,8 @@ func (s *sidebar) declareDatabaseGroupMenu(row ui.Box, n *treeNode) {
 		}
 		menu.RowHeight(24)
 		menu.FontSize(13)
-		form := databaseGroupForm{connection: n.at.ConnectionID, group: n.group}
+		scope, _ := n.scopeOf()
+		form := databaseGroupForm{scope: scope, group: n.group}
 		if menu.Item(tr("New Subgroup")).Icon(lucide.FolderPlus).Clicked() {
 			form.title = "New Subgroup"
 			ui.After(func() { s.arrangement.form = &form })
@@ -406,27 +486,29 @@ func (s *sidebar) declareDatabaseGroupMenu(row ui.Box, n *treeNode) {
 }
 
 func (s *sidebar) renameDatabaseGroup(n *treeNode) {
-	s.arrangement.form = &databaseGroupForm{connection: n.at.ConnectionID, group: n.group, title: "Rename Group", name: n.label, renames: true}
+	scope, _ := n.scopeOf()
+	s.arrangement.form = &databaseGroupForm{scope: scope, group: n.group, title: "Rename Group", name: n.label, renames: true}
 }
 
 func (s *sidebar) toggleDatabaseGroup(n *treeNode) {
-	g := s.arrangement.databases[n.at.ConnectionID]
+	scope, _ := n.scopeOf()
+	g := s.groupsIn(scope)
 	if n.expanded {
 		g.collapse(n.group, true)
 	} else {
 		g.group(n.group).Collapsed = false
 	}
-	s.databasesArranged(n.at.ConnectionID)
+	s.regrouped(scope)
 }
 
 // databaseGroupForm asks for the name of a group.
 type databaseGroupForm struct {
-	connection string
-	group      string // it is in, or that is renamed
-	database   string // goes into it
-	title      string
-	name       string
-	renames    bool
+	scope   groupScope
+	group   string   // it is in, or that is renamed
+	members []string // go into it
+	title   string
+	name    string
+	renames bool
 }
 
 func (s *sidebar) declareDatabaseGroupForm() {
@@ -458,7 +540,7 @@ func (s *sidebar) declareDatabaseGroupForm() {
 }
 
 func (s *sidebar) finishDatabaseGroup(form *databaseGroupForm, name string) {
-	g := s.databaseGroups(form.connection)
+	g := s.groupsIn(form.scope)
 	if form.renames {
 		if group := g.group(form.group); group != nil {
 			group.Name = name
@@ -466,14 +548,14 @@ func (s *sidebar) finishDatabaseGroup(form *databaseGroupForm, name string) {
 	} else {
 		id := g.create(name, form.group)
 		g.hidden = false
-		if form.database != "" {
-			g.put(form.database, id)
+		for _, name := range form.members {
+			g.put(name, id)
 		}
-		if root := s.connectionRoot(form.connection); root != nil {
+		if root := s.connectionRoot(form.scope.at.ConnectionID); root != nil && form.scope.of == "" {
 			root.expanded = root.expanded || root.loaded
 		}
 	}
-	s.databasesArranged(form.connection)
+	s.regrouped(form.scope)
 }
 
 func (s *sidebar) declareDatabaseGroupDeletion() {
@@ -494,8 +576,9 @@ func (s *sidebar) declareDatabaseGroupDeletion() {
 	})
 	if confirmed {
 		ui.After(func() {
-			s.arrangement.databases[n.at.ConnectionID].dissolve(n.group)
-			s.databasesArranged(n.at.ConnectionID)
+			scope, _ := n.scopeOf()
+			s.groupsIn(scope).dissolve(n.group)
+			s.regrouped(scope)
 			s.workspace.toast("Group deleted")
 		})
 	}

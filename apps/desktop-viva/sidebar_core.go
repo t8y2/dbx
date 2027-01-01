@@ -13,6 +13,8 @@ type treeProfile struct {
 	TableGroups []objectKind `json:"tableGroups"`
 	Cascades    bool         `json:"cascades"`
 	Diagrams    bool         `json:"diagrams"`
+	// Upkeep is what can be done to its tables that changes no rows.
+	Upkeep []tableUpkeep `json:"upkeep"`
 	// Place is the database of the collections of vectors right below the connection.
 	Place string `json:"place"`
 }

@@ -1,5 +1,6 @@
-// Writes web-sql.js and web-ai.js: what of the web client's SQL editor and its AI
-// assistant has no counterpart in dbx-core, for script.rs and ai_context.rs to run. Run it after those sources change, with the web client's
+// Writes web-sql.js, web-ai.js and web-tables.js: what of the web client's SQL editor, its
+// AI assistant and its menus of tables has no counterpart in dbx-core, for script.rs,
+// ai_context.rs and tables.rs to run. Run it after those sources change, with the web client's
 // packages installed or with DIALECT_MODULES naming a directory that has them:
 //
 //   node crates/dbx-viva-ffi/js/build.mjs
@@ -83,9 +84,10 @@ async function write(name, globalName, hosted) {
   const hash = createHash("sha256");
   for (const file of sources) hash.update(await readFile(path.join(root, file)));
   const { version } = JSON.parse(await readFile(path.join(formatter, "package.json"), "utf8"));
-  const header = [`Made by build.mjs. Includes ${name === "web-sql" ? "sql-formatter and nearley, both" : "marked,"} under the MIT license.`, ...(name === "web-sql" ? [`sql-formatter ${version}`] : []), `sha256 ${hash.digest("hex")}`, ...sources];
+  const header = [`Made by build.mjs. Includes ${name === "web-ai" ? "marked," : "sql-formatter and nearley, both"} under the MIT license.`, ...(name === "web-sql" ? [`sql-formatter ${version}`] : []), `sha256 ${hash.digest("hex")}`, ...sources];
   await writeFile(path.join(here, `${name}.js`), `${header.map((line) => `// ${line}\n`).join("")}${bundle.outputFiles[0].text}`);
 }
 
 await write("web-sql", "webSql", false);
 await write("web-ai", "webAi", true);
+await write("web-tables", "webTables", true);

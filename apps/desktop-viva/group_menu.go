@@ -166,7 +166,7 @@ func (s *sidebar) declareManagement(menu *ui.MenuItems, n *treeNode) {
 		ui.After(func() { s.groups.moving = &newGroupQuestion{connections: ids} })
 	}
 	if len(ids) == 1 && n.loaded && slices.ContainsFunc(n.children, func(child *treeNode) bool { return child.kind == databaseNode }) {
-		s.groupsItems(menu, n.at.ConnectionID)
+		s.groupsItems(menu, n)
 	}
 	if menu.Item(ofSeveral("Duplicate Connection", "Duplicate Selected %d Connections", len(ids))).Icon(lucide.CopyPlus).Clicked() {
 		ui.After(func() { s.duplicate(ids) })

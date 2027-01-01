@@ -138,6 +138,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				if s.hasDiagram(n) && tools.Item(tr("View Diagram")).Icon(lucide.Workflow).Clicked() {
 					ui.After(func() { s.openDiagram(n) })
 				}
+				if data && defines && !looksOnly(s.workspace.databaseType(n.at)) {
+					s.structureItems(tools, n)
+				}
 				if defines && tools.Item(tr("View DDL")).Icon(lucide.FileCode).Keys(ui.Primary|gfx.ModifierShift, "d").Clicked() {
 					ui.After(func() { s.openSource(n) })
 				}
@@ -155,19 +158,32 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				}
 				s.workspace.declareCopies(copies, n.at.ConnectionID)
 			}
+			if data && !looksOnly(s.workspace.databaseType(n.at)) {
+				s.copyItems(copies, n)
+			}
 			if n.kind == databaseNode || n.kind == schemaNode || n.kind == objectNode {
 				if copies.Item(tr("Copy Name · Full Path")).Icon(lucide.Copy).Clicked() {
 					_ = app.SetClipboardText(n.path())
 				}
 			}
 		}).Icon(lucide.Clipboard)
-		if n.kind == databaseNode {
+		if n.kind == databaseNode || n.kind == objectNode {
 			s.moveItem(menu, n)
+		}
+		if n.kind == groupNode {
+			s.groupsItems(menu, n)
 		}
 		if n.kind == connectionNode {
 			menu.Sub(tr("Connection management"), func(manage *ui.MenuItems) { s.declareManagement(manage, n) }).Icon(lucide.Settings2)
 		}
 		s.declareDataTools(menu, n)
+		if data && !looksOnly(s.workspace.databaseType(n.at)) {
+			menu.Sub(tr("SQL and code"), func(tools *ui.MenuItems) {
+				tools.RowHeight(24)
+				tools.FontSize(13)
+				s.statementItems(tools, n)
+			}).Icon(lucide.CodeXml)
+		}
 		if s.droppable(n) || n.kind == connectionNode {
 			menu.Separator()
 			menu.Sub(tr("Dangerous operations"), func(dangers *ui.MenuItems) { s.declareDangers(dangers, n) }).
@@ -186,15 +202,19 @@ func (s *sidebar) declareDangers(menu *ui.MenuItems, n *treeNode) {
 		}
 		return
 	}
-	if n.of == tableKind {
-		if menu.Item(tr("Truncate Table")).Icon(lucide.Scissors).Destructive().Clicked() {
-			ui.After(func() { s.alter(n, truncateAction) })
-		}
-		if menu.Item(tr("Empty Table")).Icon(lucide.Eraser).Destructive().Clicked() {
-			ui.After(func() { s.alter(n, emptyAction) })
+	nodes := []*treeNode{n}
+	if n.kind == objectNode {
+		nodes = s.sameKind(n, s.droppable)
+		if !slices.ContainsFunc(nodes, func(other *treeNode) bool { return !isTable(other) }) {
+			if menu.Item(ofSeveral("Truncate Table", "Truncate selected (%d)", len(nodes))).Icon(lucide.Scissors).Destructive().Clicked() {
+				ui.After(func() { s.alter(nodes, truncateAction) })
+			}
+			if menu.Item(ofSeveral("Empty Table", "Empty selected (%d)", len(nodes))).Icon(lucide.Eraser).Destructive().Clicked() {
+				ui.After(func() { s.alter(nodes, emptyAction) })
+			}
 		}
 	}
-	if menu.Item(tr(n.dropTitle())).Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
+	if menu.Item(ofSeveral(n.dropTitle(), "Drop selected (%d)", len(nodes))).Icon(lucide.Trash2).Keys(0, "delete").Destructive().Clicked() {
 		ui.After(func() { s.drop(n) })
 	}
 }
@@ -218,8 +238,24 @@ func (s *sidebar) drop(n *treeNode) {
 		return
 	}
 	if !s.dropMongo(n) && !s.dropVectors(n) && !s.dropPlace(n) {
-		s.alter(n, dropAction)
+		s.alter(s.sameKind(n, s.droppable), dropAction)
 	}
+}
+
+// alter asks before it drops, truncates or empties objects.
+func (s *sidebar) alter(nodes []*treeNode, action alterAction) {
+	requests := make([]objectRequest, len(nodes))
+	for i, n := range nodes {
+		requests[i] = n.request()
+	}
+	s.workspace.alterObjects(fromSidebar, requests, action, func() {
+		if action == dropAction {
+			s.objects.clear()
+			if slices.Contains(nodes, s.selected) {
+				s.selected = nil
+			}
+		}
+	})
 }
 
 var dropNames = map[objectKind]string{
@@ -235,133 +271,6 @@ func (n *treeNode) dropTitle() string {
 		return tr("Drop Schema")
 	}
 	return tr("Drop " + dropNames[n.of])
-}
-
-// dangerDialog asks before a statement that cannot be undone, and shows the statement.
-type dangerDialog struct {
-	open    bool
-	node    *treeNode
-	action  alterAction
-	cascade bool
-	sql     string
-	title   string
-	message string
-	failure string
-	running bool
-}
-
-// alter asks for confirmation of an action, once the core has written its statement.
-func (s *sidebar) alter(n *treeNode, action alterAction) {
-	dialog := dangerDialog{open: true, node: n, action: action}
-	switch action {
-	case truncateAction:
-		dialog.title = tr("Truncate Table")
-		dialog.message = trf(`Are you sure you want to truncate "%s"? This will remove all rows.`, n.label)
-	case emptyAction:
-		dialog.title = tr("Empty Table")
-		dialog.message = trf(`Are you sure you want to delete all data from "%s"?`, n.label)
-	default:
-		dialog.title = n.dropTitle()
-		dialog.message = trf("Are you sure you want to drop "+lowerFirst(dropNames[n.of])+` "%s"?`, n.label)
-		if n.of == tableKind {
-			dialog.message = trf(`Are you sure you want to drop "%s"? This will permanently delete the table and all its data.`, n.label)
-		}
-	}
-	s.writeAlter(dialog)
-}
-
-func lowerFirst(name string) string { return string(name[0]+'a'-'A') + name[1:] }
-
-// writeAlter shows a dialog with the statement for what it is about to do.
-func (s *sidebar) writeAlter(dialog dangerDialog) {
-	n := dialog.node
-	request := alterRequest{objectRequest: n.request(), Action: dialog.action, Cascade: dialog.cascade}
-	s.ask(n, "tree.alter", request, func(sql string) {
-		dialog.sql = sql
-		s.danger = dialog
-	})
-}
-
-func (d *dangerDialog) declare(s *sidebar) {
-	if !d.open {
-		return
-	}
-	ui.Key("danger")
-	ui.Part("cancel")
-	cancelID := ui.ID()
-	cancel, confirmed := false, false
-	dismissed, closed := dialog{title: tr(d.title), icon: &lucide.TriangleAlert, danger: true, width: 480, focus: cancelID}.declare(func() {
-		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Wrap(tr(d.message)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
-			if d.offersCascade(s) {
-				d.declareCascade(s)
-			}
-			ui.Column().FillWidth().Radius(6).Background(muted).Pad(12).Children(func() {
-				ui.Wrap(d.sql).FontSize(12).Mono().Color(ink).FillWidth()
-			})
-			if d.failure != "" {
-				ui.Wrap(d.failure).FontSize(12).Color(danger).FillWidth()
-			}
-		})
-	}, func() {
-		ui.Spacer()
-		cancel = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
-		confirmed = enabled(textButton(tr(d.title), dangerButton, nil), !d.running).Clicked()
-	})
-	if confirmed {
-		ui.After(func() { d.execute(s) })
-	} else if cancel || dismissed || closed {
-		d.open = false
-	}
-}
-
-func (d *dangerDialog) offersCascade(s *sidebar) bool {
-	return d.node.of == tableKind && d.action != emptyAction && s.contents.profiles[d.node.at.ConnectionID].Cascades
-}
-
-func (d *dangerDialog) declareCascade(s *sidebar) {
-	hint := "Also drop dependent objects such as views. Leave off to use PostgreSQL's default RESTRICT behavior."
-	if d.action == truncateAction {
-		hint = "Also truncate tables that reference this table through foreign keys. Leave off to use PostgreSQL's default RESTRICT behavior."
-	}
-	ui.Column().FillWidth().Radius(6).Border(1, hairline).PadX(12).PadY(8).Children(func() {
-		cascade := d.cascade
-		if ui.Checkbox(&cascade, tr("Use CASCADE")).Disabled(d.running).Changed() {
-			dialog := *d
-			dialog.cascade = cascade
-			ui.After(func() { s.writeAlter(dialog) })
-		}
-		ui.Wrap(tr(hint)).FontSize(12).LineHeight(20).Color(mutedInk).PadLeft(22)
-	})
-}
-
-// execute runs the confirmed statement as it was shown, and lists the group again when
-// an object is gone.
-func (d *dangerDialog) execute(s *sidebar) {
-	dialog := *d
-	s.workspace.guardChange(dialog.node.at, fromSidebar, dialog.sql, func() { d.run(s, dialog) })
-}
-
-func (d *dangerDialog) run(s *sidebar, dialog dangerDialog) {
-	d.running, d.failure = true, ""
-	s.workspace.background.run(func() func() {
-		err := s.workspace.core.runStatement(dialog.node.at, dialog.sql, dialog.node.label)
-		return func() {
-			s.workspace.historyChanged()
-			d.running = false
-			if err != nil {
-				d.failure = err.Error()
-				return
-			}
-			d.open = false
-			if dialog.action == dropAction {
-				if s.selected == dialog.node {
-					s.selected = nil
-				}
-				s.refresh(dialog.node.parent)
-			}
-		}
-	})
 }
 
 // looksOnly reports whether the tables of a type of server are only looked at: what is in them

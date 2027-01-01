@@ -121,7 +121,7 @@ func (c *changes) declare(w *workspace) {
 	})
 	switch {
 	case rewrite:
-		ui.After(func() { q.rewrite(w) })
+		q.rewrite(w) // at once: ui.After does not run for what was typed
 	case agreed:
 		q.open = false
 		question := *q

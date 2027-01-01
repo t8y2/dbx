@@ -1332,6 +1332,26 @@
     "The page of the plugin did not load.": {
       "zh-CN": "插件的页面未能加载。",
       "zh-TW": "外掛的頁面未能載入。"
+    },
+    "Copy table: {name}": {
+      "zh-CN": "复制表：{name}",
+      "zh-TW": "複製資料表：{name}"
+    },
+    "Copy tables": {
+      "zh-CN": "复制多张表",
+      "zh-TW": "複製多個資料表"
+    },
+    "Indexes of \"{name}\" rebuilt": {
+      "zh-CN": "“{name}”的索引已重建",
+      "zh-TW": "「{name}」的索引已重建"
+    },
+    "Rebuild all indexes of \"{name}\"? The table cannot be written to while this runs.": {
+      "zh-CN": "重建“{name}”的所有索引？执行期间无法写入该表。",
+      "zh-TW": "重建「{name}」的所有索引？執行期間無法寫入該資料表。"
+    },
+    "Rebuild indexes": {
+      "zh-CN": "重建索引",
+      "zh-TW": "重建索引"
     }
   }
 }

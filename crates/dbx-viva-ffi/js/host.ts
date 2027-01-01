@@ -1,5 +1,5 @@
-// What the web client's AI code asks its backend for. The answers come from ai_context.rs:
-// it takes the questions that are open, finds the answers side by side and hands them back.
+// What the web client's code asks its backend for. The answers come from ai_context.rs and
+// tables.rs: they take the questions that are open, find the answers side by side and hand them back.
 interface Question {
   id: number;
   method: string;
@@ -41,6 +41,20 @@ export const vectorListCollections = ask("collections");
 export const loadDocsAnnotations = ask("annotations");
 export const aiComplete = ask("complete");
 export const tableReads = { getColumns: ask("columns"), listIndexes: ask("indexes"), listForeignKeys: ask("foreignKeys") };
+
+// What the menus of tables ask for; tables.rs answers.
+export const getColumns = ask("getColumns");
+export const getTableComment = ask("getTableComment");
+export const listIndexes = ask("listIndexes");
+export const listForeignKeys = ask("listForeignKeys");
+export const listTriggers = ask("listTriggers");
+export const getObjectSource = ask("getObjectSource");
+export const getTableDdl = ask("getTableDdl");
+export const getTableDisplayDdl = ask("getTableDisplayDdl");
+export const buildCreateTableSql = ask("buildCreateTableSql");
+export const buildViewDdlSql = ask("buildViewDdlSql");
+export const buildDuplicateTableStructureSql = ask("buildDuplicateTableStructureSql");
+export const buildCopyTableDataSql = ask("buildCopyTableDataSql");
 
 /** Tell which action was found for the question. */
 export const routed = ask("routed");

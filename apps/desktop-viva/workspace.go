@@ -119,6 +119,7 @@ type workspace struct {
 	tasks          taskList
 	dump           databaseExport
 	tableDump      tableDump
+	tableForms     tableForms
 	imports        tableImport
 	script         sqlFileRun
 	resultTransfer resultTransfer
@@ -230,6 +231,7 @@ func (w *workspace) view() {
 	w.declareDriverPrompt()
 	w.declareDatabaseExport()
 	w.declareTableExport()
+	w.tableForms.declare(w)
 	w.declareImport()
 	w.declareBackupForm()
 	w.declareBackupNaming()

@@ -10,17 +10,13 @@ use dbx_core::docs::annotations::{load_annotations, resolve_notes_path};
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::mongo_ops::mongo_list_collections_core;
 use dbx_core::schema;
-use futures::future::join_all;
-use rquickjs::{
-    CatchResultExt, CaughtError, Context, Error, FromJs, Function, Object, Promise, Runtime, function::IntoArgs,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::hosted::{Asked, Hosted, read};
 use crate::tasks::Task;
 
 pub(crate) const SOURCE: &str = include_str!("../js/web-ai.js");
-const MEMORY: usize = 256 << 20;
 /// INTENT_CLASSIFY_TIMEOUT_MS of aiIntentRouter.ts.
 const ROUTING: Duration = Duration::from_secs(3);
 
@@ -38,65 +34,8 @@ pub(crate) struct Request {
     pub(crate) selected_databases: Vec<String>,
 }
 
-/// Something the script wants to know.
-#[derive(Deserialize)]
-struct Asked {
-    id: u64,
-    method: String,
-    args: Vec<Value>,
-}
-
-#[derive(Serialize)]
-struct Answer {
-    id: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    value: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-}
-
-struct Script(Context);
-
-impl Script {
-    fn load() -> Result<Self, String> {
-        let runtime = Runtime::new().map_err(|error| error.to_string())?;
-        runtime.set_max_stack_size(1 << 20);
-        runtime.set_memory_limit(MEMORY);
-        let context = Context::full(&runtime).map_err(|error| error.to_string())?;
-        context.with(|ctx| ctx.eval::<(), _>(SOURCE).catch(&ctx).map_err(|error| error.to_string()))?;
-        Ok(Self(context))
-    }
-
-    fn call<'a, A, R>(&self, function: &str, arguments: A) -> Result<R, String>
-    where
-        A: for<'js> IntoArgs<'js>,
-        R: for<'js> FromJs<'js>,
-    {
-        self.0.with(|ctx| {
-            let run = || {
-                let script: Object = ctx.globals().get("webAi")?;
-                script.get::<_, Function>(function)?.call(arguments)
-            };
-            run().catch(&ctx).map_err(|error| error.to_string())
-        })
-    }
-
-    /// The request, or None while the script waits for answers.
-    fn prepared(&self) -> Result<Option<String>, String> {
-        self.0.with(|ctx| {
-            let run = || {
-                let script: Object = ctx.globals().get("webAi")?;
-                match script.get::<_, Function>("prepared")?.call::<_, Promise>(())?.finish() {
-                    Err(Error::WouldBlock) => Ok(None),
-                    request => request.map(Some),
-                }
-            };
-            run().catch(&ctx).map_err(|error| match error {
-                CaughtError::Exception(thrown) => thrown.message().unwrap_or_default(),
-                error => error.to_string(),
-            })
-        })
-    }
+fn script() -> Result<Hosted, String> {
+    Hosted::load(SOURCE, "webAi", 1 << 20)
 }
 
 pub(crate) async fn prepare(
@@ -114,16 +53,7 @@ pub(crate) async fn prepare(
     wanted.insert("timeZone".into(), time_zone().into());
     let wanted = Value::from(wanted).to_string();
 
-    let script = Script::load()?;
-    script.call::<_, ()>("prepare", (wanted,))?;
-    loop {
-        if let Some(request) = script.prepared()? {
-            return read(request);
-        }
-        let asked: Vec<Asked> = read(script.call("questions", ())?)?;
-        let answers = join_all(asked.into_iter().map(|asked| answer(state, task, config, connection, asked))).await;
-        script.call::<_, ()>("answer", (serde_json::to_string(&answers).map_err(|error| error.to_string())?,))?;
-    }
+    read(script()?.complete(wanted, async |asked| answer(state, task, config, connection, asked).await).await?)
 }
 
 /// What a reply asks the user to agree to: a statement, or nothing but to go on.
@@ -133,21 +63,21 @@ pub(crate) struct Proposal {
 }
 
 pub(crate) fn proposal(content: String, kind: Option<String>) -> Result<Option<Proposal>, String> {
-    read(Script::load()?.call("proposal", (content, kind))?)
+    read(script()?.call("proposal", (content, kind))?)
 }
 
 /// The document of a plugin's page, with what keeps it apart and the script it talks to DBX with.
 pub(crate) fn plugin_page(wanted: Value) -> Result<String, String> {
-    Script::load()?.call("pluginPage", (wanted.to_string(),))
+    script()?.call("pluginPage", (wanted.to_string(),))
 }
 
 pub(crate) fn exported(chat: Value) -> Result<Value, String> {
-    read(Script::load()?.call("exportChat", (chat.to_string(),))?)
+    read(script()?.call("exportChat", (chat.to_string(),))?)
 }
 
 /// The entries of another program that can be imported, as `importable` of js/web-ai.ts says.
 pub(crate) fn importable<T: for<'a> Deserialize<'a>>(found: Value) -> Result<T, String> {
-    read(Script::load()?.call("importable", (found.to_string(),))?)
+    read(script()?.call("importable", (found.to_string(),))?)
 }
 
 /// The name of the time zone. The variable comes first, as for browsers.
@@ -156,33 +86,24 @@ fn time_zone() -> String {
     chosen.or_else(|| iana_time_zone::get_timezone().ok()).unwrap_or_else(|| "UTC".into())
 }
 
-fn read<T: for<'a> Deserialize<'a>>(json: String) -> Result<T, String> {
-    serde_json::from_str(&json).map_err(|error| error.to_string())
-}
-
 async fn answer(
     state: &AppState,
     task: &Task,
     config: &AiConfig,
     connection: &ConnectionConfig,
-    asked: Asked,
-) -> Answer {
-    let result = match asked.method.as_str() {
+    asked: &Asked,
+) -> Result<Value, String> {
+    match asked.method.as_str() {
         "complete" => {
             task.tell(&json!({"type": "routing"}));
-            complete(config, asked.args).await.map(Value::from)
+            complete(config, asked.args.last().cloned()).await.map(Value::from)
         }
         "routed" => {
             task.tell(&json!({"type": "routed", "action": asked.args.first()}));
             Ok(Value::Null)
         }
-        _ => find(state, connection, &asked).await,
-    };
-    let (value, error) = match result {
-        Ok(value) => (Some(value), None),
-        Err(error) => (None, Some(error)),
-    };
-    Answer { id: asked.id, value, error }
+        _ => find(state, connection, asked).await,
+    }
 }
 
 #[derive(Deserialize)]
@@ -194,9 +115,8 @@ struct Completion {
 }
 
 /// A short question to the model itself, with the settings that the script does not have.
-async fn complete(config: &AiConfig, mut arguments: Vec<Value>) -> Result<String, String> {
-    let asked = arguments.pop().unwrap_or_default();
-    let asked: Completion = serde_json::from_value(asked).map_err(|error| error.to_string())?;
+async fn complete(config: &AiConfig, asked: Option<Value>) -> Result<String, String> {
+    let asked: Completion = serde_json::from_value(asked.unwrap_or_default()).map_err(|error| error.to_string())?;
     let request = AiCompletionRequest {
         config: config.clone(),
         system_prompt: asked.system_prompt,
@@ -210,8 +130,7 @@ async fn complete(config: &AiConfig, mut arguments: Vec<Value>) -> Result<String
 
 async fn find(state: &AppState, connection: &ConnectionConfig, asked: &Asked) -> Result<Value, String> {
     // Every question begins with the connection, which is the one of the chat.
-    let text = |index: usize| asked.args.get(index).and_then(Value::as_str).unwrap_or_default();
-    let (id, database, schema, table) = (connection.id.as_str(), text(1), text(2), text(3));
+    let (id, database, schema, table) = (connection.id.as_str(), asked.text(1), asked.text(2), asked.text(3));
     let found = match asked.method.as_str() {
         "tables" => {
             let filter = Some(table).filter(|filter| !filter.is_empty());

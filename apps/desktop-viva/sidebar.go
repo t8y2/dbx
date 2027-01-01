@@ -39,10 +39,11 @@ type sidebar struct {
 	activeOnly  bool
 	optionsOpen bool
 	opened      []openedObject
-	danger      dangerDialog
 	rowState    connectionRows
 	groups      connectionGroups
 	picks       pickedConnections
+	objects     pickedObjects
+	copied      []writtenTable // in the tree, to be pasted there
 	arrangement treeArrangement
 	indices     map[string]*indicesFilter // of the Elasticsearch connections, by their ID
 }
@@ -87,7 +88,7 @@ func (s *sidebar) init(w *workspace) {
 		row := s.rows[i]
 		return ui.TreeNode{
 			Depth: row.depth, Branch: row.node.branch(), Expanded: row.expanded,
-			Selected: row.node == s.selected || s.picks.ids[row.node.at.ConnectionID] && row.node.kind == connectionNode, Loading: row.node.loading,
+			Selected: row.node == s.selected || s.picks.ids[row.node.at.ConnectionID] && row.node.kind == connectionNode || s.objects.nodes[row.node], Loading: row.node.loading,
 		}
 	}
 	s.tree.Key = func(i int) int { return s.rows[i].node.id }
@@ -113,7 +114,6 @@ func (s *sidebar) declare(w *workspace) {
 		s.declareTree()
 		s.declareEndpoint()
 	})
-	s.danger.declare(s)
 	s.declareNewGroupQuestion()
 	s.declareGroupDeletion()
 	s.declareDatabaseGroupForm()
@@ -335,13 +335,14 @@ func (s *sidebar) declareTree() {
 	if i, ok := s.tree.Chosen(); ok {
 		click, _ := canvas.ClickInfo()
 		row := s.rows[i]
-		several := s.pickWith(click.Modifiers, row.node)
+		several := s.pickWith(click.Modifiers, row.node) || s.pickObject(click.Modifiers, row.node)
 		s.selected, s.used = row.node, true
 		ui.After(func() {
 			if several {
 				return
 			}
 			s.picks.clear()
+			s.objects.clear()
 			if click.Modifiers&gfx.ModifierAlt != 0 && row.node.kind == objectNode && row.node.of.opensData() {
 				s.openData(row.node, true)
 			} else {
@@ -407,8 +408,9 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	if area.Shortcut(0, "f5") {
 		ui.After(func() { s.refresh(n) })
 	}
-	if len(s.picks.ids) > 0 && area.Shortcut(0, "escape") {
+	if len(s.picks.ids)+len(s.objects.nodes) > 0 && area.Shortcut(0, "escape") {
 		s.picks.clear()
+		s.objects.clear()
 		ui.Canvas().RequestFrame()
 	}
 	// A key is for the first who asks for it, so each is asked for once.

@@ -66,7 +66,7 @@ func TestDatabasesAreShownInTheirGroups(t *testing.T) {
 	if again, _ := json.Marshal(g.stored("database")); string(again) != layout {
 		t.Errorf("the groups are stored as %s", again)
 	}
-	s.arrangement.databases = map[string]*databaseGroups{"c": g}
+	s.arrangement.groups = map[string]*databaseGroups{groupScope{at: target{ConnectionID: "c"}}.key(): g}
 	expect(t, s.arrangedRows(), `
 -Server
  +c
@@ -100,4 +100,40 @@ func TestDatabasesAreShownInTheirGroups(t *testing.T) {
  +d
   Users & Privileges
 `)
+}
+
+func TestTablesAreShownInTheirGroups(t *testing.T) {
+	at := target{ConnectionID: "c", Database: "shop", Schema: "s"}
+	tables := &treeNode{kind: groupNode, of: tableKind, label: "Tables", at: at}
+	tables.adopt(append(objectNodes(at, []treeObject{{Name: "a", Kind: tableKind}, {Name: "b", Kind: tableKind}, {Name: "c", Kind: tableKind}, {Name: "b_1", Kind: tableKind, ParentName: "b"}}), &treeNode{kind: moreNode, label: "Load more..."}))
+	s := &sidebar{contents: &sidebarTree{}}
+	scope, ok := tables.children[1].scopeOf()
+	if !ok || scope.key() != "c\x00\x00\x00shop\x00s" {
+		t.Errorf("the tables are grouped under %q", scope.key())
+	}
+	if _, ok := tables.children[1].partitions().children[0].scopeOf(); ok {
+		t.Error("a partition goes into no group")
+	}
+	if key := (groupScope{at, viewKind}).key(); key != "c\x00\x00\x00shop\x00s\x00views" {
+		t.Errorf("views are grouped under %q", key)
+	}
+	g := s.groupsIn(scope)
+	g.Order = []layoutEntry{{Type: connectionEntry, ID: "c"}} // moved out of a group once
+	g.put("b", g.create("Boats", ""))
+	labels := func() (labels string) {
+		for _, row := range s.below(tables) {
+			labels += row.label + " "
+		}
+		return labels
+	}
+	if got := labels(); got != "Boats a c Load more... " {
+		t.Errorf("got %s", got)
+	}
+	if stored := g.stored("table"); stored.Order[1].Children[0].Name != "b" || stored.Order[1].Children[0].RowType != "table" {
+		t.Errorf("stored as %+v", stored)
+	}
+	g.hidden = true
+	if got := labels(); got != "a b c Load more... " {
+		t.Errorf("got %s", got)
+	}
 }

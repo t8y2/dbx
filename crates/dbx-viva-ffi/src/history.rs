@@ -1,7 +1,7 @@
 //! The history of what ran, in the storage the other DBX clients share.
 
 use std::sync::{Arc, LazyLock};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use dbx_core::connection::AppState;
@@ -212,6 +212,28 @@ pub(crate) async fn record_command<T: serde::Serialize>(
         ..new_entry(target, if secret { format!("{name} {MASK}") } else { command })
     };
     record(state, HistoryEntry { operation: name, ..entry }).await;
+}
+
+/// Record statements that ran for the interface, with the rows they wrote.
+pub(crate) async fn record_statement(
+    state: &Arc<AppState>,
+    target: &Target,
+    sql: &str,
+    name: &str,
+    elapsed: Duration,
+    result: &Result<u64, String>,
+) {
+    let entry = HistoryEntry {
+        execution_time_ms: elapsed.as_millis(),
+        affected_rows: result.as_ref().ok().map(|rows| *rows as i64),
+        activity_kind: activity_kind(sql).into(),
+        operation: operation(sql),
+        target: name.into(),
+        success: result.is_ok(),
+        error: result.as_ref().err().cloned(),
+        ..new_entry(target, sql.into())
+    };
+    record(state, entry).await;
 }
 
 fn new_entry(target: &Target, sql: String) -> HistoryEntry {

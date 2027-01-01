@@ -82,6 +82,12 @@ func (w *workspace) transferFrom(at target, tables ...string) {
 	}
 }
 
+// goTo chooses where the tables go.
+func (d *dataTransfer) goTo(w *workspace, at target) {
+	d.to.at = at
+	d.to.load(w, func() { d.arrive(w, &d.to) })
+}
+
 // arrive takes in the lists of a side: it chooses a schema where there are some.
 func (d *dataTransfer) arrive(w *workspace, side *placeFields) {
 	if len(side.schemas) > 0 {

@@ -31,6 +31,7 @@ use crate::connections::editor_settings;
 use crate::elastic::speaks_elastic;
 use crate::session::{Session, Target};
 use crate::stores::{Store, store_place};
+use crate::tables::{Upkeep, upkeep};
 use crate::vectors::{keeps_vectors, vector_place};
 
 /// What the tree of a connection is made of.
@@ -49,6 +50,8 @@ pub(crate) struct TreeProfile {
     table_groups: Vec<&'static str>,
     /// Dropping or truncating a table can take what depends on it along.
     cascades: bool,
+    /// What can be done to its tables that changes no rows.
+    upkeep: Vec<Upkeep>,
     /// A diagram can show its tables and their relations.
     diagrams: bool,
     /// The database of what comes right below the connection, where there are none.
@@ -162,6 +165,7 @@ impl Session {
         let mut profile = profile(&database_type(&config));
         profile.table_groups.extend(partition_groups(&config));
         profile.place = vector_place(&config).or_else(|| store_place(&config));
+        profile.upkeep = upkeep(&config);
         Ok(profile)
     }
 
@@ -743,6 +747,7 @@ fn profile(database_type: &str) -> TreeProfile {
     let root_schemas = matches!(database_type, "oracle" | "dameng" | "oceanbase-oracle");
     TreeProfile {
         place: None,
+        upkeep: Vec::new(),
         root_schemas,
         schemas: !root_schemas && has_trait(database_type, "treeSchema"),
         groups: groups.to_vec(),

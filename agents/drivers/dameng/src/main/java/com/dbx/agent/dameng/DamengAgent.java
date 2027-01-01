@@ -3285,33 +3285,49 @@ public final class DamengAgent extends AbstractJdbcAgent {
      * takes the name of its constraint, which only getPrimaryKeys tells.
      */
     private List<IndexInfo> withPrimaryKeyFromJdbcMetadata(List<IndexInfo> indexes, String schema, String table) throws SQLException {
-        String name = null;
-        java.util.TreeMap<Short, String> columns = new java.util.TreeMap<>();
-        try (ResultSet rs = requireConnected().getMetaData().getPrimaryKeys(null, schema, table)) {
-            while (rs.next()) {
-                columns.put(rs.getShort("KEY_SEQ"), rs.getString("COLUMN_NAME"));
-                name = rs.getString("PK_NAME");
-            }
+        IndexInfo key = readNamedPrimaryKeyFromJdbcMetadata(null, schema, table);
+        String configuredDatabase = getConfiguredDatabase();
+        if (key == null && DM6_METADATA_PROFILE.getCatalogFallbackEnabled() && notBlank(configuredDatabase)) {
+            key = readNamedPrimaryKeyFromJdbcMetadata(configuredDatabase, schema, table);
         }
-        List<String> key = new ArrayList<>(columns.values());
-        if (key.isEmpty() || !notBlank(name)) {
+        if (key == null) {
             return indexes;
         }
+
+        String name = key.getName();
         List<IndexInfo> result = new ArrayList<>(indexes);
         IndexInfo primary = null;
         for (IndexInfo index : result) {
             boolean named = name.equals(index.getName());
-            if (named || (primary == null && index.getIs_unique() && key.equals(index.getColumns()))) {
+            if (named || (primary == null && index.getIs_unique() && key.getColumns().equals(index.getColumns()))) {
                 primary = index;
             }
         }
         if (primary == null) {
-            primary = new IndexInfo(name, key, true, true);
+            primary = key;
             result.add(primary);
         }
         primary.setIs_primary(true);
         primary.setPrimary_key_constraint_name(name);
         return result;
+    }
+
+    private IndexInfo readNamedPrimaryKeyFromJdbcMetadata(String catalog, String schema, String table) throws SQLException {
+        String name = null;
+        java.util.TreeMap<Short, String> columns = new java.util.TreeMap<>();
+        try (ResultSet rs = requireConnected().getMetaData().getPrimaryKeys(catalog, notBlank(schema) ? schema : null, table)) {
+            while (rs.next()) {
+                columns.put(rs.getShort("KEY_SEQ"), rs.getString("COLUMN_NAME"));
+                name = rs.getString("PK_NAME");
+            }
+        } catch (SQLException error) {
+            if (isDamengConnectionError(error) || isTimeoutError(error)) {
+                throw error;
+            }
+            // The legacy driver can still supply index metadata when a PK lookup is unavailable.
+            return null;
+        }
+        return columns.isEmpty() || !notBlank(name) ? null : new IndexInfo(name, new ArrayList<>(columns.values()), true, true);
     }
 
     private List<IndexInfo> tableIndexes(String schema, String table) throws Exception {

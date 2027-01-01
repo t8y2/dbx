@@ -7222,6 +7222,20 @@ export const useQueryStore = defineStore("query", () => {
     return !/\bsql_calc_found_rows\b|\b(?:get_lock|release_lock|release_all_locks|last_insert_id|found_rows|row_count|connection_id|ps_current_thread_id|current_role|service_get_\w+_locks|service_release_locks)\s*\(/i.test(text);
   }
 
+  function planParallelSelection(tab: QueryTab, sql: string) {
+    const dialect = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
+    if (dialect !== "mysql" && dialect !== "oracle") return;
+    if (tab.isExecuting || pendingResultRunPreparations.has(tab) || ambiguousSessionSql(sql, dialect)) return;
+    const statements = splitSqlStatementRanges(sql, dialect);
+    if (statements.length < 2 || !statements.every((statement) => independentRead(tab, statement.sql))) return;
+    const epoch = manualTransactionTargetEpoch(tab);
+    const cancelled = tab.cancelRequestCount;
+    return {
+      statements,
+      current: () => findExecutionTab(tab.id) === tab && manualTransactionTargetEpoch(tab) === epoch && tab.cancelRequestCount === cancelled,
+    };
+  }
+
   function canStartParallelRead(tab: QueryTab, sql: string) {
     if (!tab.isExecuting || pendingResultRunPreparations.has(tab) || !independentRead(tab, sql)) return false;
     if (!tab.executionId) return !!tab.parallelResultRuns?.length;
@@ -12391,6 +12405,7 @@ export const useQueryStore = defineStore("query", () => {
     captureResultLegacyValuesForExport,
     executeCurrentTab,
     canStartParallelRead,
+    planParallelSelection,
     executeCurrentSql,
     executeTabSql,
     recordResultPaginationFailure,

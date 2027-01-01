@@ -1,3 +1,6 @@
+import { computed, ref } from "vue";
+import { useSqlExecution } from "@/composables/useSqlExecution";
+import { useHistoryStore } from "../historyStore";
 import { resetRowIdLocatorStateForTests } from "@/lib/table/tableRowIdSupport";
 import { useToast } from "@/composables/useToast";
 import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
@@ -19,6 +22,7 @@ import { createTabWindowTransfer } from "@/lib/tabs/tabWindowTransfer";
 import * as cache from "@/lib/tabs/tabResultCache";
 import { useSettingsStore } from "../settingsStore";
 
+vi.mock("vue-i18n", async (load) => ({ ...(await load<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("@/lib/diagram/explainPlan", async (load) => ({ ...(await load<typeof import("@/lib/diagram/explainPlan")>()), buildExplainSql: vi.fn() }));
 vi.mock("@/lib/backend/api", async (load) => ({
   ...(await load<typeof import("@/lib/backend/api")>()),
@@ -409,6 +413,158 @@ describe("query execution ownership", () => {
         expect(tab.result?.hidden_column_indexes).toBeUndefined();
       }
     });
+  });
+
+  function parallelSelection(sql: string, dialect: "mysql" | "oracle" = "mysql") {
+    vi.spyOn(api, "executeMultiWithProgress").mockResolvedValue([emptyResult(), emptyResult()]);
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (statement) => analyzeEditableQueryEditability(statement));
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const { tab, id, store } = setupSql(dialect);
+    const history = vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+    const fullSql = "SELECT 0;\n" + sql;
+    tab.sql = fullSql;
+    const runner = useSqlExecution({
+      activeTab: computed(() => tab),
+      activeConnection: computed(() => useConnectionStore().connections[0]),
+      activeOutputView: ref("result"),
+      executableSql: computed(() => sql),
+    });
+    const snapshot = { fullSql, selectedSql: sql, selectionFrom: 10, selectionTo: fullSql.length, cursorPos: 10, manualSelection: true as const, parallelReads: true as const };
+    return { tab, store, id, history, run: () => runner.tryExecuteInNewResultTab(snapshot, { tabId: id }), ordinary: () => runner.tryExecuteInNewResultTab({ ...snapshot, parallelReads: undefined }, { tabId: id }) };
+  }
+
+  it.each(["mysql", "oracle"] as const)("starts a whole %s read selection before either result returns", async (dialect) => {
+    const { tab, run, id, history } = parallelSelection("SELECT 1 AS n FROM dual; SELECT 2 AS n FROM dual;", dialect);
+    const result = (n: number) => ({ ...emptyResult(), columns: ["n"], rows: [[n]] });
+    const first = deferred<ReturnType<typeof result>[]>();
+    const second = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const pending = run();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledTimes(2);
+    const runs = resultRunItems(tab);
+    expect(runs.map((entry) => entry.sequence)).toEqual([1, 2]);
+    expect(vi.mocked(api.executeMulti).mock.calls.map((call) => call[5]?.clientSessionId)).toEqual([id, runs[1]!.id]);
+    second.resolve([result(2)]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.result?.rows).toEqual([[2]]);
+    first.resolve([result(1)]);
+    await pending;
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.result?.rows).toEqual([[2]]);
+    expect(history).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["UPDATE t SET id=1", "SELECT @x", "SELECT * FROM t FOR UPDATE", "SELECT :id", "SELECT GET_LOCK('test', 0)"])("rejects the entire selection before starting a query alongside %s", async (other) => {
+    const { run } = parallelSelection("SELECT 1; " + other);
+    vi.stubGlobal("window", { setTimeout });
+    try {
+      expect((await run()).status).toBe("not-started");
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.executeMultiWithProgress).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { db_type: "jdbc", connection_string: "jdbc:mysql://example.invalid/demo" },
+    { db_type: "jdbc", connection_string: "jdbc:mariadb://example.invalid/demo" },
+    { db_type: "jdbc", connection_string: "jdbc:oracle:thin:@//example.invalid:1521/XE" },
+    { db_type: "gbase", driver_profile: "gbase8a" },
+  ] as const)("uses the same effective read dialect for $db_type $connection_string", async (config) => {
+    const { run } = parallelSelection("SELECT 1 FROM dual; SELECT 2 FROM dual");
+    Object.assign(useConnectionStore().connections[0]!, config);
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["n"], rows: [[1]] }]);
+    vi.stubGlobal("window", { setTimeout });
+    try {
+      await run();
+      expect(api.executeMulti).toHaveBeenCalledTimes(2);
+      expect(api.executeMultiWithProgress).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["mysql", "jdbc"] as const)("blocks both reads for a custom substitution parameter on %s", async (type) => {
+    const { run } = parallelSelection("SELECT 1; SELECT &name");
+    if (type === "jdbc") Object.assign(useConnectionStore().connections[0]!, { db_type: "jdbc", connection_string: "jdbc:mysql://example.invalid/demo" });
+    useSettingsStore().editorSettings.sqlVariableSyntaxOverrides = { mysql: { substitution: true } };
+    vi.stubGlobal("window", { setTimeout });
+    try {
+      expect((await run()).status).toBe("not-started");
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.executeMultiWithProgress).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps Oracle ampersands literal with substitution disabled", async () => {
+    const { run } = parallelSelection("SELECT 1 FROM dual; SELECT '&D' FROM dual", "oracle");
+    useSettingsStore().editorSettings.sqlVariableSyntaxOverrides = { oracle: { substitution: false } };
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["n"], rows: [[1]] }]);
+    await run();
+    expect(api.executeMulti).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.executeMulti).mock.calls[1]?.[2]).toContain("'&D'");
+  });
+
+  it("leaves the ordinary selection command on the existing batch path", async () => {
+    const { ordinary } = parallelSelection("SELECT 1; SELECT 2;");
+    await ordinary();
+    expect(api.executeMultiWithProgress).toHaveBeenCalledOnce();
+    expect(api.executeMulti).not.toHaveBeenCalled();
+  });
+
+  it.each(["manual", "autoTx", "session", "stale", "single"] as const)("does not launch reads for a %s selection", async (scenario) => {
+    const { tab, run } = parallelSelection(scenario === "single" ? "SELECT 'one;two';" : "SELECT 1; SELECT 2;");
+    if (scenario === "manual") tab.autoCommit = false;
+    if (scenario === "autoTx") tab.autoCommitOpenTransaction = true;
+    if (scenario === "session") tab.txnSessionId = "already-open";
+    if (scenario === "stale") tab.sql = "SELECT 3;";
+    vi.stubGlobal("window", { setTimeout });
+    try {
+      expect((await run()).status).toBe("not-started");
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.executeMultiWithProgress).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["complete", "switch", "cancel"] as const)("limits selected reads and checks target validity before launching the next group (%s)", async (scenario) => {
+    const sql = Array.from({ length: 5 }, (_, index) => `SELECT ${index + 1} AS n`).join("; ");
+    const { run, store, id, tab } = parallelSelection(sql);
+    const group = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValue(group.promise);
+    vi.mocked(api.cancelQuery).mockResolvedValue(true);
+    const pending = run();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledTimes(4);
+    if (scenario === "switch") store.updateDatabase(id, "other");
+    if (scenario === "cancel") await store.cancelTabExecution(id);
+    group.resolve([{ ...emptyResult(), columns: ["n"], rows: [[1]] }]);
+    await pending;
+    expect(api.executeMulti).toHaveBeenCalledTimes(scenario === "complete" ? 5 : 4);
+    if (scenario === "switch") expect(tab.result).toBeUndefined();
+  });
+
+  it.each([0, 1, 3])("does not issue a fifth read if request %i fails while another result is selected", async (failedIndex) => {
+    const { run, tab } = parallelSelection("SELECT 1; SELECT 2; SELECT 3; SELECT 4; SELECT 5");
+    const requests = Array.from({ length: 4 }, () => deferred<ReturnType<typeof emptyResult>[]>());
+    for (const request of requests) vi.mocked(api.executeMulti).mockReturnValueOnce(request.promise);
+    const pending = run();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledTimes(4);
+    requests[failedIndex]!.reject(new Error("read failed"));
+    await vi.advanceTimersByTimeAsync(0);
+    for (const [index, request] of requests.entries()) {
+      if (index !== failedIndex) request.resolve([{ ...emptyResult(), columns: ["n"], rows: [[index + 1]] }]);
+    }
+    const result = await pending;
+    expect(api.executeMulti).toHaveBeenCalledTimes(4);
+    expect(result).toMatchObject({ status: "started", ok: false });
+    expect(tab.isExecuting).toBe(false);
   });
 
   async function parallelReads(explicit = false, dialect: "mysql" | "oracle" | "hive" = "mysql") {

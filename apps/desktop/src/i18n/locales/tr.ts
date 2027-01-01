@@ -2054,6 +2054,8 @@ export default withEnglishFallback({
     previewChangesNoStatement: "Değişikliklerini önizlemek için bir UPDATE / INSERT / DELETE ifadesini seçin ya da imleci üzerine getirin.",
     contextMenu: {
       executeSelection: "Seçimi çalıştır",
+      parallelReads: "Seçili salt okunur sorguları paralel çalıştır",
+      parallelReadsUnavailable: "Otomatik kayıt modunda en az iki bağımsız salt okunur sorgu seçin. Yazma, kilit, parametre ve oturum değişkenleri desteklenmez.",
       executeCurrent: "SQL'i çalıştır",
       export: "Dışa Aktar",
       exportQueryResultTo: "Geçerli sorgu sonucunu {format} olarak dışa aktar",

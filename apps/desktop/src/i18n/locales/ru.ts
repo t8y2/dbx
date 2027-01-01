@@ -2670,6 +2670,8 @@ export default withEnglishFallback({
     previewChangesNoStatement: "Выделите оператор UPDATE / INSERT / DELETE или установите на него курсор, чтобы увидеть предпросмотр изменений.",
     contextMenu: {
       executeSelection: "Выполнить выделенное",
+      parallelReads: "Выполнить выбранные запросы на чтение параллельно",
+      parallelReadsUnavailable: "В режиме автофиксации выберите не менее двух независимых запросов на чтение. Запись, блокировки, параметры и переменные сеанса не поддерживаются.",
       executeCurrent: "Выполнить SQL",
       export: "Экспорт",
       exportQueryResultTo: "Экспортировать текущий результат запроса в {format}",

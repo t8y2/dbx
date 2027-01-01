@@ -2316,6 +2316,8 @@ export default withEnglishFallback({
     previewChangesNoStatement: "Pilih atau tempatkan kursor pada pernyataan UPDATE / INSERT / DELETE untuk melihat pratinjau perubahannya.",
     contextMenu: {
       executeSelection: "Eksekusi pilihan",
+      parallelReads: "Jalankan kueri baca-saja yang dipilih secara paralel",
+      parallelReadsUnavailable: "Pilih setidaknya dua kueri baca-saja independen dalam mode komit otomatis. Penulisan, kunci, parameter, dan variabel sesi tidak didukung.",
       executeCurrent: "Eksekusi SQL",
       export: "Ekspor",
       exportQueryResultTo: "Ekspor hasil kueri saat ini ke {format}",

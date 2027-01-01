@@ -64,6 +64,7 @@ export interface QueryEditorContextMenuState {
   contextObjectTarget: SqlObjectNavigationTarget | null;
   canImportTableData?: boolean;
   shortcuts: ShortcutSettings;
+  executeParallelReads?: () => void;
   expandSelectStar: (() => void) | undefined;
   renameAlias?: (() => void) | undefined;
   canExplain?: boolean;
@@ -262,6 +263,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
             icon: Play,
             shortcut: shortcuts.executeSqlInNewResultTab,
           },
+          ...(state.executeParallelReads ? [{ sidebarActionId: "editor.contextMenu.parallelReads", label: t("editor.contextMenu.parallelReads"), action: state.executeParallelReads, icon: Play }] : []),
           {
             sidebarActionId: "toolbar.explainPlan",
             label: t("toolbar.explainPlan"),

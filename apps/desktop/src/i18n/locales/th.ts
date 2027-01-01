@@ -2821,6 +2821,8 @@ export default withEnglishFallback({
     previewChangesNoStatement: "เลือกหรือวางเคอร์เซอร์บน Statement UPDATE / INSERT / DELETE เพื่อดูตัวอย่างการเปลี่ยนแปลง",
     contextMenu: {
       executeSelection: "เรียกใช้ Selection",
+      parallelReads: "เรียกใช้คิวรีแบบอ่านอย่างเดียวที่เลือกพร้อมกัน",
+      parallelReadsUnavailable: "เลือกคิวรีแบบอ่านอย่างเดียวที่เป็นอิสระต่อกันอย่างน้อยสองรายการในโหมดคอมมิตอัตโนมัติ ไม่รองรับการเขียน การล็อก พารามิเตอร์ และตัวแปรเซสชัน",
       executeCurrent: "เรียกใช้ SQL",
       export: "ส่งออก",
       exportQueryResultTo: "ส่งออกผลลัพธ์ Query ปัจจุบันเป็น {format}",

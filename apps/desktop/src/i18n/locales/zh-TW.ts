@@ -2652,6 +2652,8 @@ export default withEnglishFallback({
     },
     contextMenu: {
       executeSelection: "執行選取 SQL",
+      parallelReads: "平行執行所選唯讀查詢",
+      parallelReadsUnavailable: "請在自動提交模式下選取至少兩個獨立的唯讀查詢。不支援寫入、鎖定、參數或工作階段變數。",
       executeCurrent: "執行 SQL",
       executeScriptFromHere: "從此處執行 SQL 指令碼",
       executeCodeBlock: "執行程式碼區塊",

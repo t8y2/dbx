@@ -2350,6 +2350,8 @@ export default withEnglishFallback({
     previewChangesNoStatement: "Zaznacz instrukcję UPDATE / INSERT / DELETE lub umieść na niej kursor, aby wyświetlić podgląd zmian.",
     contextMenu: {
       executeSelection: "Wykonaj zaznaczenie",
+      parallelReads: "Uruchom wybrane zapytania tylko do odczytu równolegle",
+      parallelReadsUnavailable: "W trybie automatycznego zatwierdzania wybierz co najmniej dwa niezależne zapytania tylko do odczytu. Zapis, blokady, parametry i zmienne sesji nie są obsługiwane.",
       executeCurrent: "Wykonaj SQL",
       export: "Eksportuj",
       exportQueryResultTo: "Eksportuj bieżący wynik zapytania do formatu {format}",

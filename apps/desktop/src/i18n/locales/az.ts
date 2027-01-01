@@ -2056,6 +2056,8 @@ export default withEnglishFallback({
     previewChangesNoStatement: "Dəyişikliklərə önbaxış üçün UPDATE / INSERT / DELETE ifadəsini seçin və ya kursoru onun üzərinə yerləşdirin.",
     contextMenu: {
       executeSelection: "Seçimi icra et",
+      parallelReads: "Seçilmiş yalnız oxuma sorğularını paralel icra et",
+      parallelReadsUnavailable: "Avtomatik təsdiq rejimində ən azı iki müstəqil oxuma sorğusu seçin. Yazı, kilid, parametr və sessiya dəyişənləri dəstəklənmir.",
       executeCurrent: "SQL-i icra et",
       export: "İxrac et",
       exportQueryResultTo: "Cari sorğunun nəticəsini {format} formatına ixrac et",

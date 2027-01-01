@@ -1,3 +1,6 @@
+import { computed, ref } from "vue";
+import { useSqlExecution } from "@/composables/useSqlExecution";
+import { useHistoryStore } from "../historyStore";
 import { resetRowIdLocatorStateForTests } from "@/lib/table/tableRowIdSupport";
 import { useToast } from "@/composables/useToast";
 import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
@@ -19,6 +22,7 @@ import { createTabWindowTransfer } from "@/lib/tabs/tabWindowTransfer";
 import * as cache from "@/lib/tabs/tabResultCache";
 import { useSettingsStore } from "../settingsStore";
 
+vi.mock("vue-i18n", async (load) => ({ ...(await load<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("@/lib/diagram/explainPlan", async (load) => ({ ...(await load<typeof import("@/lib/diagram/explainPlan")>()), buildExplainSql: vi.fn() }));
 vi.mock("@/lib/backend/api", async (load) => ({
   ...(await load<typeof import("@/lib/backend/api")>()),
@@ -409,6 +413,53 @@ describe("query execution ownership", () => {
         expect(tab.result?.hidden_column_indexes).toBeUndefined();
       }
     });
+  });
+
+  function parallelSelection(sql: string, dialect: "mysql" | "oracle" = "mysql") {
+    vi.spyOn(api, "executeMultiWithProgress").mockResolvedValue([emptyResult(), emptyResult()]);
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (statement) => analyzeEditableQueryEditability(statement));
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const { tab, id, store } = setupSql(dialect);
+    const history = vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+    const fullSql = "SELECT 0;\n" + sql;
+    tab.sql = fullSql;
+    const runner = useSqlExecution({
+      activeTab: computed(() => tab),
+      activeConnection: computed(() => useConnectionStore().connections[0]),
+      activeOutputView: ref("result"),
+      executableSql: computed(() => sql),
+    });
+    const snapshot = { fullSql, selectedSql: sql, selectionFrom: 10, selectionTo: fullSql.length, cursorPos: 10, manualSelection: true as const, parallelReads: true as const };
+    return { tab, store, id, history, run: () => runner.tryExecuteInNewResultTab(snapshot, { tabId: id }) };
+  }
+
+  it.each(["mysql", "oracle"] as const)("starts a whole %s read selection before either result returns", async (dialect) => {
+    const { tab, run, id, history } = parallelSelection("SELECT 1 AS n FROM dual; SELECT 2 AS n FROM dual;", dialect);
+    const result = (n: number) => ({ ...emptyResult(), columns: ["n"], rows: [[n]] });
+    const first = deferred<ReturnType<typeof result>[]>();
+    const second = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const pending = run();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledTimes(2);
+    const runs = resultRunItems(tab);
+    expect(runs.map((entry) => entry.sequence)).toEqual([1, 2]);
+    expect(vi.mocked(api.executeMulti).mock.calls.map((call) => call[5]?.clientSessionId)).toEqual([id, runs[1]!.id]);
+    second.resolve([result(2)]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.result?.rows).toEqual([[2]]);
+    first.resolve([result(1)]);
+    await pending;
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.result?.rows).toEqual([[2]]);
+    expect(history).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["UPDATE t SET id=1", "SELECT @x", "SELECT * FROM t FOR UPDATE", "SELECT :id", "SELECT GET_LOCK('test', 0)"])("rejects the entire selection before starting a query alongside %s", async (other) => {
+    const { run } = parallelSelection("SELECT 1; " + other);
+    expect((await run()).status).toBe("not-started");
+    expect(api.executeMulti).not.toHaveBeenCalled();
+    expect(api.executeMultiWithProgress).not.toHaveBeenCalled();
   });
 
   async function parallelReads(explicit = false, dialect: "mysql" | "oracle" | "hive" = "mysql") {

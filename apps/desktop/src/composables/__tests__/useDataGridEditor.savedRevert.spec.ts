@@ -831,4 +831,27 @@ describe("keyless single-row update counts", () => {
     expect(onSaveConflict).not.toHaveBeenCalled();
     expect(mocks.executeBatch).toHaveBeenCalledOnce();
   });
+
+  it("does not display a stale PostgreSQL query update when the guarded ctid moved after preflight", async () => {
+    mocks.getConfig.mockReturnValue({ id: "conn-1", db_type: "postgres" });
+    const { editor, result, onSaveConflict } = editKeylessRow({
+      databaseType: "postgres",
+      columns: [
+        { name: "note", data_type: "text", is_nullable: true, is_primary_key: false },
+        { name: "__DBX_ROWID", data_type: "text", is_nullable: false, is_primary_key: false },
+      ],
+      rows: [["before", "(0,1)"]],
+      primaryKeys: ["__DBX_ROWID"],
+    });
+    mocks.prepareDataGridSave.mockResolvedValueOnce({
+      statements: ["UPDATE logs SET note = 'after' WHERE ctid = '(0,1)' AND xmin = '51';"],
+      rollbackStatements: [],
+      keylessGuards: [{ sql: "SELECT COUNT(*) FROM logs WHERE ctid = '(0,1)' AND xmin = '51'", minMatchedRows: 1, maxMatchedRows: 1, message: "stale" }],
+    });
+    mocks.executeBatch.mockResolvedValueOnce({ affected_rows: 0 });
+    await editor.saveChanges();
+    expect(mocks.executeBatch).toHaveBeenCalledOnce();
+    expect(onSaveConflict).toHaveBeenCalledExactlyOnceWith(i18n.global.t("grid.keylessUpdateCount", { count: 0 }));
+    expect(result.value.rows[0]).toEqual(["before", "(0,1)"]);
+  });
 });

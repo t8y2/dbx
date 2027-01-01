@@ -3148,7 +3148,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     const keylessCountMismatch =
       singleUpdate &&
       !joinedWriteTargets.value?.length &&
-      stmtOptions?.tableMeta.primaryKeys.length === 0 &&
+      (stmtOptions?.tableMeta.primaryKeys.length === 0 || (stmtOptions?.databaseType === "postgres" && usesSyntheticRowIdKey("postgres", stmtOptions.tableMeta.primaryKeys))) &&
       preparedSave?.keylessGuards?.length === 1 &&
       preparedSave.keylessGuards[0]?.maxMatchedRows === 1 &&
       typeof singleStatementAffectedRows === "number" &&

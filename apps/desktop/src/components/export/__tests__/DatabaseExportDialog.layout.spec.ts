@@ -71,7 +71,23 @@ vi.mock("@/components/ui/select", () => {
       },
     });
   return {
-    Select: passthrough("select"),
+    Select: defineComponent({
+      emits: ["update:modelValue"],
+      setup(_, { emit, slots }) {
+        return () =>
+          h(
+            "div",
+            {
+              "data-slot": "select",
+              onClick: (event: MouseEvent) => {
+                const item = (event.target as Element).closest('[data-slot="select-item"]');
+                if (item) emit("update:modelValue", item.getAttribute("value"));
+              },
+            },
+            slots.default?.(),
+          );
+      },
+    }),
     SelectContent: passthrough("select-content"),
     SelectItem: passthrough("select-item"),
     SelectTrigger: passthrough("select-trigger"),
@@ -117,7 +133,7 @@ afterEach(() => {
   }
 });
 
-async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string; prefillObjects?: DatabaseExportSelectedObject[] }) {
+async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase?: string; prefillAllDatabases?: boolean; prefillSchema?: string; prefillObjects?: DatabaseExportSelectedObject[] }) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
@@ -130,7 +146,7 @@ async function mountDialog(prefill: { prefillConnectionId: string; prefillDataba
   mounted.push({ app, host });
   app.mount(host);
   await vi.waitFor(() => {
-    const exportButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "databaseExport.export");
+    const exportButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === (prefill.prefillAllDatabases ? "databaseExport.exportAllDatabases" : "databaseExport.export"));
     expect(exportButton).toBeDefined();
     expect(exportButton!.disabled).toBe(false);
   });
@@ -263,4 +279,38 @@ it("keeps SQL as the only format for unsupported databases", async () => {
   mocks.connections = [{ ...mysqlConnection, db_type: "sqlite" }];
   const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillSchema: "order_center" });
   expect(host.querySelector('input[value="nb3"]')).toBeNull();
+});
+
+it.each([false, true])("exports SQL only when PostgreSQL spans schemas (all databases: %s)", async (allDatabases) => {
+  mocks.desktop = false;
+  mocks.exportDatabaseSql.mockImplementation(async (request, progress) => {
+    progress({ exportId: request.exportId, status: "Done", rowsExported: 1, objectIndex: 1, totalObjects: 1 });
+  });
+  const host = await mountDialog({ prefillConnectionId: postgresConnection.id, ...(allDatabases ? { prefillAllDatabases: true } : { prefillDatabase: "analytics_dw", prefillSchema: "reporting" }) });
+  if (!allDatabases) {
+    host.querySelector<HTMLInputElement>('input[value="nb3"]')!.click();
+    await nextTick();
+    expect(host.textContent).toContain("databaseExport.nb3RestoreHint");
+    const selectSchema = async (key: string) => {
+      [...host.querySelectorAll<HTMLElement>('[data-slot="select-item"]')].find((item) => item.textContent?.trim() === key)!.click();
+      await nextTick();
+    };
+    await selectSchema("databaseExport.allSchemas");
+    expect(host.querySelector('input[value="nb3"]')).toBeNull();
+    await selectSchema("reporting");
+    expect(host.querySelector<HTMLInputElement>('input[value="sql"]')?.checked).toBe(true);
+    await selectSchema("databaseExport.allSchemas");
+  }
+  expect(host.querySelector('input[value="nb3"]')).toBeNull();
+  const label = allDatabases ? "databaseExport.exportAllDatabases" : "databaseExport.export";
+  [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === label)!.click();
+  await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledTimes(allDatabases ? 2 : 1));
+  expect(mocks.exportDatabaseSql.mock.calls.map(([request]) => request.database)).toEqual(allDatabases ? ["analytics_dw", "order_center"] : ["analytics_dw"]);
+  for (const [request] of mocks.exportDatabaseSql.mock.calls) {
+    expect(request.schema).toBe("");
+    expect(request.filePath).toMatch(/\.sql$/);
+    expect(request.outputCompression).toBeUndefined();
+    expect(request.selectedTables).toBeUndefined();
+    expect(request.selectedObjects).toBeUndefined();
+  }
 });

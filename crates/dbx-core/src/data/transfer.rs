@@ -20120,6 +20120,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }
     }
 
@@ -27235,6 +27236,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             key_metadata_complete: true,
             included_columns: None,
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let pg_stmts = generate_postgres_index_ddl_with_source_quote(
             std::slice::from_ref(&index),
@@ -29394,6 +29396,7 @@ $body$"#;
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let foreign_keys = vec![
             db::ForeignKeyInfo {
@@ -29453,6 +29456,7 @@ $body$"#;
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", true);
@@ -29485,6 +29489,7 @@ $body$"#;
             column_opclasses: vec![None, None],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", false);
@@ -29524,6 +29529,7 @@ $body$"#;
             column_opclasses: vec![None, None],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", true);
@@ -29559,6 +29565,7 @@ $body$"#;
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", true);
@@ -29589,6 +29596,7 @@ $body$"#;
             column_opclasses: vec![Some("text_pattern_ops".to_string()), None],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", true);
@@ -29623,6 +29631,7 @@ $body$"#;
             column_opclasses: vec![None, None, None, None],
             key_options: vec![1, 0, 2, 3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "event_log", "public", true);
@@ -29652,6 +29661,7 @@ $body$"#;
             column_opclasses: vec![None],
             key_options: vec![3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "events", "public", true);
@@ -29682,6 +29692,7 @@ $body$"#;
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let sql = generate_postgres_index_ddl(&indexes, "users", "public", true);

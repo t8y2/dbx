@@ -10021,6 +10021,7 @@ fn append_mysql_index_row(
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
         index_position
     };

@@ -1646,6 +1646,8 @@ export interface IndexInfo {
    * Dameng only accepts `ALTER TABLE ... ADD/DROP CONSTRAINT` for those indexes.
    */
   constraint_backed?: boolean | null;
+  /** Name of the persisted primary-key constraint when distinct from its index. */
+  primary_key_constraint_name?: string | null;
 }
 
 export interface ReferenceKeyInfo {

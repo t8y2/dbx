@@ -18,6 +18,7 @@ vi.mock("@/lib/backend/api", () => ({
   executeOracleRoutineOperation: vi.fn(),
   observeOracleRoutineOperation: vi.fn(),
   executeQuery: vi.fn(),
+  executeBatch: vi.fn(),
   saveOpenTabsState: vi.fn(async () => {}),
 }));
 
@@ -287,8 +288,8 @@ describe("template draft Save handler", () => {
 
   // The sidebar's own sequence for "New procedure" (issue #16030): a plain query tab, the
   // template, then the draft identity. `sql` is what the user made of the template.
-  function openTemplateDraft(sql: string) {
-    const connection = { id: "template-draft-mysql", name: "Draft target", db_type: "mysql", is_production: false } as ConnectionConfig;
+  function openTemplateDraft(sql: string, overrides: Partial<ConnectionConfig> = {}) {
+    const connection = { id: "template-draft-mysql", name: "Draft target", db_type: "mysql", is_production: false, ...overrides } as ConnectionConfig;
     const connectionStore = useConnectionStore();
     connectionStore.connections.push(connection);
     const queryStore = useQueryStore();
@@ -336,9 +337,48 @@ describe("template draft Save handler", () => {
 
     expect(api.buildNewObjectSourceStatements).toHaveBeenCalledTimes(1);
     expect(api.buildExecutableObjectSourceStatements).toHaveBeenLastCalledWith({ databaseType: "mysql", objectType: "PROCEDURE", schema: "shop", name: "new_customer_report", source: edited });
-    const executed = api.executeQuery.mock.calls.map((call) => call[2]);
-    expect(executed).toEqual([created, ...replacement]);
-    expect(executed.some((sql) => sql.includes("new_procedure"))).toBe(false);
+    expect(api.executeQuery.mock.calls.map((call) => call[2])).toEqual([created]);
+    expect(api.executeBatch).toHaveBeenCalledExactlyOnceWith("template-draft-mysql", "shop", replacement, "shop", undefined, false);
+    expect(replacement.some((sql) => sql.includes("new_procedure"))).toBe(false);
+  });
+
+  it("keeps procedure bodies intact and preserves the dirty tab without replaying a failed batch", async () => {
+    const draft = openTemplateDraft(template.replace("new_procedure", "new_customer_report"));
+    createsReport();
+    await draft.save();
+    const edited = created.replace("  SELECT 1;", "  SELECT 'a;b';\n".repeat(1000));
+    draft.queryStore.updateSql(draft.tab.id, edited);
+    const cleanup = "DROP PROCEDURE IF EXISTS shop.dbx_routine_check_1;";
+    const plan = [cleanup, edited.replace("new_customer_report", "dbx_routine_check_1"), cleanup, "DROP PROCEDURE IF EXISTS shop.new_customer_report;", edited];
+    vi.mocked(api.buildExecutableObjectSourceStatements).mockResolvedValueOnce(plan);
+    vi.mocked(api.executeBatch).mockRejectedValueOnce(new Error("Statement 2 failed: 1064"));
+
+    await expect(draft.save()).resolves.toBe(false);
+
+    expect(api.executeBatch).toHaveBeenCalledExactlyOnceWith("template-draft-mysql", "shop", plan, "shop", undefined, false);
+    expect(api.executeQuery.mock.calls.map((call) => call[2])).toEqual([created]);
+    expect(draft.toast).toHaveBeenLastCalledWith("objects.sourceSaveFailed:Statement 2 failed: 1064", 5000);
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+    expect(draft.tab.sql).toBe(edited);
+  });
+
+  it.each([
+    ["JDBC", { db_type: "jdbc", jdbc_driver_class: "com.mysql.cj.jdbc.Driver" }],
+    ["HTTP tunnel", { transport_layers: [{ type: "http_tunnel", id: "tunnel", url: "https://example.invalid/" }] }],
+    ["compatible driver", { driver_profile: "mariadb" }],
+  ] satisfies [string, Partial<ConnectionConfig>][])("keeps per-statement saves for %s", async (_label, connection) => {
+    const draft = openTemplateDraft(template.replace("new_procedure", "new_customer_report"), connection);
+    createsReport();
+    await draft.save();
+    const edited = created.replace("SELECT 1", "SELECT 2");
+    draft.queryStore.updateSql(draft.tab.id, edited);
+    const replacement = ["DROP PROCEDURE IF EXISTS shop.new_customer_report;", edited];
+    vi.mocked(api.buildExecutableObjectSourceStatements).mockResolvedValueOnce(replacement);
+
+    await expect(draft.save()).resolves.toBe(true);
+
+    expect(api.executeBatch).not.toHaveBeenCalled();
+    expect(api.executeQuery.mock.calls.map((call) => call[2])).toEqual([created, ...replacement]);
   });
 
   // The tab only binds itself to an object it can place in its own schema. Anything else keeps

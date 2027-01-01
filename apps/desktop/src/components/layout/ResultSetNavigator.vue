@@ -3,6 +3,7 @@ import { computed, nextTick, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ChevronDown, Columns2, Copy, Download, FileCode2, Search } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { useTabScroll } from "@/composables/useTabScroll";
@@ -57,6 +58,8 @@ const allVisibleSelected = computed(() => filteredBatchItems.value.length > 0 &&
 // Search filters the list, but previously selected sheets remain in the export.
 const selectedSheets = computed(() => selectedBatchItems.value.filter((item) => !item.result.execution_error && !item.result.server_message));
 const loadedRowCount = computed(() => selectedSheets.value.reduce((sum, item) => sum + item.result.rows.length, 0).toLocaleString());
+// Compare needs two comparable result sets; explain the disabled button instead of failing silently.
+const compareDisabledReason = computed(() => (selectedSheets.value.length < 2 ? t("tabs.compareSelectAtLeastTwo") : undefined));
 const exportHint = computed(() => {
   const count = selectedSheets.value.length;
   if (!count) return t("tabs.batchExportEmpty");
@@ -287,26 +290,44 @@ watch(
           <p class="mt-1.5 text-[11px] text-muted-foreground" role="status">{{ exportHint }}</p>
         </div>
         <p v-else class="px-3.5 py-2 text-[11px] text-muted-foreground">{{ t("tabs.batchLoadedRowsOnly") }}</p>
-        <div class="flex shrink-0 flex-wrap items-center gap-1.5 border-t px-3 py-2.5">
-          <Button v-if="canCompare" variant="outline" size="sm" class="h-7 gap-1 px-2 text-xs" :disabled="busy || selectedSheets.length < 2" @click="compareSelected">
-            <Columns2 class="size-3.5" />
-            {{ t("tabs.compareSelectedResults") }}
-          </Button>
-          <Button variant="ghost" size="sm" class="h-7 px-1 text-xs" :disabled="!filteredBatchItems.length" @click="setVisibleBatchSelection(true)">{{ t("tabs.selectAllResults") }}</Button>
-          <Button variant="ghost" size="sm" class="h-7 px-1 text-xs" :disabled="!filteredBatchItems.length" @click="setVisibleBatchSelection(false)">{{ t("tabs.clearResultSelection") }}</Button>
-          <span class="flex-1" />
-          <Button variant="outline" size="sm" class="h-7 gap-1 px-2 text-xs" :disabled="busy || selectedBatchItems.length === 0" @click="emitBatch('copyQuerySql')">
-            <FileCode2 class="size-3.5" />
-            {{ t("tabs.copyResultQueries") }}
-          </Button>
-          <Button variant="outline" size="sm" class="h-7 gap-1 px-2 text-xs" :title="t('tabs.batchLoadedRowsOnly')" :disabled="busy || selectedBatchItems.length === 0" @click="emitBatch('copySql')">
-            <Copy class="size-3.5" />
-            {{ t("tabs.copyResultAsSql") }}
-          </Button>
-          <Button size="sm" class="h-7 gap-1 px-2 text-xs" :disabled="!canExportXlsx || busy || selectedSheets.length === 0" @click="emitBatch('exportXlsx')">
-            <Download class="size-3.5" />
-            {{ t("tabs.exportSelectedResultsXlsx") }}
-          </Button>
+        <!-- Selection management lives on the header checkbox; the footer only groups
+             copy (secondary, left) versus compare/export (primary, right). -->
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-t px-3 py-2.5">
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" :title="t('tabs.copyResultSql')" :disabled="busy || selectedBatchItems.length === 0">
+                <Copy class="size-3.5" />
+                {{ t("tabs.copyResultSql") }}
+                <ChevronDown class="size-3 opacity-70" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" class="w-auto min-w-44">
+              <DropdownMenuItem :disabled="busy" @select="emitBatch('copyQuerySql')">
+                <FileCode2 class="size-3.5" />
+                {{ t("tabs.copyResultQueries") }}
+              </DropdownMenuItem>
+              <DropdownMenuItem :disabled="busy" :title="t('tabs.batchLoadedRowsOnly')" @select="emitBatch('copySql')">
+                <Copy class="size-3.5" />
+                {{ t("tabs.copyResultAsSql") }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <div class="flex items-center gap-1.5">
+            <!-- The shared Button is pointer-events-none while disabled, so the reason tooltip
+                 hangs off a wrapper span that still receives hover. -->
+            <LightTooltip v-if="canCompare" :text="compareDisabledReason ?? ''" :disabled="!compareDisabledReason" :delay="150" :close-delay="0" nowrap>
+              <span class="inline-flex">
+                <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" :disabled="busy || selectedSheets.length < 2" @click="compareSelected">
+                  <Columns2 class="size-3.5" />
+                  {{ t("tabs.compareSelectedResults") }}
+                </Button>
+              </span>
+            </LightTooltip>
+            <Button size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" :disabled="!canExportXlsx || busy || selectedSheets.length === 0" @click="emitBatch('exportXlsx')">
+              <Download class="size-3.5" />
+              {{ t("tabs.exportSelectedResultsXlsx") }}
+            </Button>
+          </div>
         </div>
       </PopoverContent>
     </Popover>

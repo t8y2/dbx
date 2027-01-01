@@ -73,8 +73,24 @@ async function reload() {
     if (requested === revision) busy.value = false;
   }
 }
+function pickLink(link: OracleDatabaseLink) {
+  if (busy.value || mode.value) return;
+  selected.value = link;
+  error.value = "";
+  message.value = "";
+}
+function copyLink() {
+  const link = selected.value;
+  if (!link || oceanbase.value || busy.value || mode.value || !sessionUser.value) return;
+  begin("create");
+  // Metadata already contains the exact username. The create form folds bare
+  // input to uppercase, so quote names that must survive that conversion.
+  const user = link.username ?? "";
+  username.value = !user || /^[A-Z][A-Z0-9_$#]*$/.test(user) ? user : '"' + user.replaceAll('"', '""') + '"';
+  host.value = link.host ?? "";
+}
 function begin(next: "create" | "alter" | "drop") {
-  if (busy.value || !sessionUser.value || !props.open || (next === "alter" && oceanbase.value)) return;
+  if (mode.value || busy.value || !sessionUser.value || !props.open || (next === "alter" && oceanbase.value)) return;
   mode.value = next;
   password.value = "";
   error.value = "";
@@ -156,15 +172,15 @@ async function test() {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="emit('update:open', $event)">
-    <DialogContent class="sm:max-w-4xl max-h-[85vh] overflow-y-auto">
+  <Dialog :open="open" @update:open="!mode && emit('update:open', $event)">
+    <DialogContent class="sm:max-w-4xl max-h-[85vh] overflow-y-auto" :show-close-button="!mode" @interact-outside="mode && $event.preventDefault()" @escape-key-down="mode && $event.preventDefault()">
       <DialogHeader
         ><DialogTitle>{{ t("tree.databaseLinks") }}</DialogTitle></DialogHeader
       >
       <div class="flex gap-2">
         <Input v-model="search" :placeholder="t('databaseLinks.search')" :aria-label="t('databaseLinks.search')" />
-        <Button variant="outline" :disabled="busy" @click="reload">{{ t("common.refresh") }}</Button>
-        <Button :disabled="busy" @click="begin('create')">{{ t("databaseLinks.create") }}</Button>
+        <Button variant="outline" :disabled="busy || !!mode" @click="reload">{{ t("common.refresh") }}</Button>
+        <Button :disabled="busy || !!mode || !sessionUser" @click="begin('create')">{{ t("databaseLinks.create") }}</Button>
       </div>
       <div class="max-h-64 overflow-auto border rounded-md">
         <table class="w-full text-sm text-left">
@@ -177,19 +193,9 @@ async function test() {
             </tr>
           </thead>
           <tbody>
-            <tr
-              v-for="link in filtered"
-              :key="`${link.owner}:${link.name}`"
-              class="cursor-pointer hover:bg-muted/60"
-              :class="selected === link ? 'bg-muted' : ''"
-              @click="
-                selected = link;
-                mode = '';
-                password = '';
-              "
-            >
+            <tr v-for="link in filtered" :key="`${link.owner}:${link.name}`" :class="[selected === link ? 'bg-primary/15 text-primary font-semibold' : '', mode || busy ? '' : 'cursor-pointer hover:bg-primary/10']" :aria-selected="selected === link" @click="pickLink(link)">
               <td class="p-2">
-                <button class="text-left" @click="selected = link">{{ link.name }}</button>
+                <button class="text-left" :disabled="busy || !!mode">{{ link.name }}</button>
               </td>
               <td class="p-2">{{ link.owner }}</td>
               <td class="p-2">{{ link.username || "—" }}</td>
@@ -207,30 +213,33 @@ async function test() {
         <div class="flex gap-2">
           <Button variant="outline" :disabled="busy || selectedIsShadowed" @click="test">{{ t("databaseLinks.test") }}</Button
           ><Button v-if="!oceanbase" variant="outline" :disabled="busy || !selected.username" @click="begin('alter')">{{ t("databaseLinks.alter") }}</Button
-          ><Button variant="destructive" :disabled="busy || selected.canDrop === false" @click="begin('drop')">{{ t("common.delete") }}</Button>
+          ><Button v-if="!oceanbase" variant="outline" :disabled="busy || !sessionUser" @click="copyLink">{{ t("databaseLinks.copyLink") }}</Button>
+          <Button variant="destructive" :disabled="busy || selected.canDrop === false" @click="begin('drop')">{{ t("common.delete") }}</Button>
         </div>
       </template>
       <form v-if="mode" class="space-y-3 border-t pt-3" @submit.prevent="save">
-        <template v-if="mode === 'create'">
-          <label class="block text-sm">{{ t("databaseLinks.name") }}<Input v-model="linkName" required autocomplete="off" /></label>
-          <label class="block text-sm">{{ t("databaseLinks.username") }}<Input v-model="username" required autocomplete="off" /></label>
-          <label class="block text-sm">{{ t("databaseLinks.host") }}<Input v-model="host" required :placeholder="oceanbase ? 'host:2881 or host:1521/service' : '//host:1521/service'" autocomplete="off" /></label>
-          <template v-if="oceanbase">
-            <label class="block text-sm"
-              >{{ t("databaseLinks.remoteProtocol")
-              }}<select v-model="protocol" class="w-full rounded-md border p-2">
-                <option value="OB">OceanBase (OB)</option>
-                <option value="OCI">Oracle (OCI)</option>
-              </select></label
-            >
-            <label v-if="protocol === 'OB'" class="block text-sm">{{ t("databaseLinks.remoteTenant") }}<Input v-model="tenant" required autocomplete="off" /></label>
-            <label v-if="protocol === 'OB'" class="block text-sm">{{ t("databaseLinks.remoteCluster") }}<Input v-model="cluster" autocomplete="off" /></label>
+        <fieldset :disabled="busy" class="grid gap-3 sm:grid-cols-2">
+          <template v-if="mode === 'create'">
+            <label class="block text-sm">{{ t("databaseLinks.name") }}<Input v-model="linkName" required autocomplete="off" /></label>
+            <label class="block text-sm">{{ t("databaseLinks.username") }}<Input v-model="username" required autocomplete="off" /></label>
+            <label class="block text-sm">{{ t("databaseLinks.host") }}<Input v-model="host" required :placeholder="oceanbase ? 'host:2881 or host:1521/service' : '//host:1521/service'" autocomplete="off" /></label>
+            <template v-if="oceanbase">
+              <label class="block text-sm"
+                >{{ t("databaseLinks.remoteProtocol")
+                }}<select v-model="protocol" class="w-full rounded-md border p-2">
+                  <option value="OB">OceanBase (OB)</option>
+                  <option value="OCI">Oracle (OCI)</option>
+                </select></label
+              >
+              <label v-if="protocol === 'OB'" class="block text-sm">{{ t("databaseLinks.remoteTenant") }}<Input v-model="tenant" required autocomplete="off" /></label>
+              <label v-if="protocol === 'OB'" class="block text-sm">{{ t("databaseLinks.remoteCluster") }}<Input v-model="cluster" autocomplete="off" /></label>
+            </template>
+            <label class="flex items-center gap-2 text-sm"><input v-model="publicLink" type="checkbox" />{{ t(oceanbase ? "databaseLinks.oceanbasePublic" : "databaseLinks.public") }}</label>
           </template>
-          <label class="flex items-center gap-2 text-sm"><input v-model="publicLink" type="checkbox" />{{ t(oceanbase ? "databaseLinks.oceanbasePublic" : "databaseLinks.public") }}</label>
-        </template>
-        <p v-if="mode === 'alter'" class="text-sm">{{ t("databaseLinks.alterHint", { name: selected?.name }) }}</p>
-        <label v-if="mode !== 'drop'" class="block text-sm">{{ t("databaseLinks.password") }}<Input v-model="password" type="password" required autocomplete="new-password" /></label>
-        <p v-else class="text-sm">{{ t("databaseLinks.dropConfirm", { name: selected?.name, owner: selected?.owner }) }}</p>
+          <p v-if="mode === 'alter'" class="text-sm">{{ t("databaseLinks.alterHint", { name: selected?.name }) }}</p>
+          <label v-if="mode !== 'drop'" class="block text-sm">{{ t("databaseLinks.password") }}<Input v-model="password" type="password" required autocomplete="new-password" /></label>
+          <p v-else class="text-sm">{{ t("databaseLinks.dropConfirm", { name: selected?.name, owner: selected?.owner }) }}</p>
+        </fieldset>
         <div class="flex justify-end gap-2">
           <Button
             type="button"

@@ -4768,8 +4768,8 @@ function setSecondaryMetadataLoading(scope: TableStructureRefreshScope, value: b
   if (scope.partitions && tableMetadataCapabilities.value.partitions) partitionsLoading.value = value;
 }
 
-function withRequiredPostgresPrimaryKeyMetadata(scope: TableStructureRefreshScope): TableStructureRefreshScope {
-  if (isCreateMode.value || databaseType.value !== "postgres") return scope;
+function withRequiredPrimaryKeyMetadata(scope: TableStructureRefreshScope): TableStructureRefreshScope {
+  if (isCreateMode.value || (databaseType.value !== "postgres" && databaseType.value !== "dameng")) return scope;
   const needsPrimaryKeyMetadata = scope.columns || (activeTab.value === "columns" && !loadedMetadataFacets.has("indexes"));
   return needsPrimaryKeyMetadata && !scope.indexes ? { ...scope, indexes: true } : scope;
 }
@@ -4969,7 +4969,7 @@ async function loadStructure(
   const oracleIndexContext = !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle");
   const needsOracleIndexBaseline = oracleIndexContext && scope.indexes;
   const indexRefreshToken = scope.indexes ? pendingIndexRefreshToken() : undefined;
-  const effectiveScope = withRequiredPostgresPrimaryKeyMetadata(needsOracleIndexBaseline || (props.exactIdentity && scope.indexes) ? { ...scope, columns: true, indexes: true } : scope);
+  const effectiveScope = withRequiredPrimaryKeyMetadata(needsOracleIndexBaseline || (props.exactIdentity && scope.indexes) ? { ...scope, columns: true, indexes: true } : scope);
   if (effectiveScope.columns) columnsMetadataReadError.value = "";
   if (oracleIndexContext && (scope.columns || scope.indexes)) invalidateOracleIndexReady();
   let loadEpoch = oracleIndexEpoch.value;
@@ -9555,7 +9555,7 @@ async function loadActiveTableStructureMetadataIfNeeded() {
     return;
   }
   if (loading.value || secondaryMetadataLoading.value) return;
-  const scope = withRequiredPostgresPrimaryKeyMetadata(unloadedTableStructureRefreshScope(activeTab.value, loadedMetadataFacets));
+  const scope = withRequiredPrimaryKeyMetadata(unloadedTableStructureRefreshScope(activeTab.value, loadedMetadataFacets));
   if (scope.columns && columnsMetadataReadError.value) {
     errorMessage.value = columnsMetadataReadError.value;
     return;

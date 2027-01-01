@@ -733,6 +733,8 @@ export interface QueryPaginationExecutionPlan {
   useAgentResultSession: boolean;
   paginationRowNumberColumn?: string;
   paginationError?: string;
+  /** The statement changes data: it has no pages and must not run again unasked. */
+  changesData?: boolean;
 }
 
 export type QuerySortDirection = "asc" | "desc";
@@ -3320,6 +3322,10 @@ export async function getTableDisplayDdl(connectionId: string, database: string,
     ...(explicitOwner !== undefined ? { explicitOwner } : {}),
     portable: false,
   });
+}
+
+export async function getOpenGaussIntervalPartitionSnapshot(connectionId: string, database: string, schema: string, table: string): Promise<string> {
+  return invoke("get_table_ddl", { connectionId, database, schema, table, intervalPartitionSnapshotOnly: true });
 }
 
 export async function prepareSchemaDiff(options: SchemaDiffPreparationOptions): Promise<SchemaDiffPreparation> {
@@ -6806,6 +6812,7 @@ export interface TableImportParseOptions {
   dataStartRow?: number | null;
   lastDataRow?: number | null;
   trimValues?: boolean | null;
+  decodeFormulaGuard?: boolean | null;
   emptyStringAsNull?: boolean | null;
   /** 分隔文本里代表 NULL 的字面量。缺省表示用后端默认值 `\N`；空串表示关闭字面量，退回「空字段即 NULL」。 */
   nullLiteral?: string | null;

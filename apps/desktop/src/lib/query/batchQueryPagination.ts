@@ -13,10 +13,12 @@ export async function prepareBatchQueryPagination(
   prepare: (options: QueryPaginationExecutionPlanOptions) => Promise<QueryPaginationExecutionPlan>,
   parameterOptions?: SqlParameterOptions,
   isCancelled?: () => boolean,
+  trackChangesData = false,
 ): Promise<BatchQueryPaginationPlan | undefined> {
   // Cursor drivers and T-SQL batches have execution-unit semantics that cannot
-  // be replaced by independent SQL pages. Keep their existing execution path.
-  if (options.useAgentCursor || options.databaseType === "sqlserver" || options.pagination.sessionId) return;
+  // be replaced by independent SQL pages. They can still carry result metadata.
+  const canRewritePages = !options.useAgentCursor && options.databaseType !== "sqlserver" && !options.pagination.sessionId;
+  if (!canRewritePages && !trackChangesData) return;
   const ranges = splitSqlStatementRanges(options.sql, options.databaseType, parameterOptions);
   if (ranges.length < 2) return;
   const statements: BatchQueryPaginationPlan["statements"] = [];
@@ -28,6 +30,8 @@ export async function prepareBatchQueryPagination(
       ranges.slice(start, start + 4).map(async (range) => {
         try {
           const plan = await prepare({ ...options, sql: range.sql, queryBaseSql: range.sql, firstPageUsesActualSql: false });
+          if (plan.changesData) return plan;
+          if (!canRewritePages) return undefined;
           // Non-SELECT statements and unsupported rewrites stay byte-for-byte
           // intact. Never turn a per-statement cursor into a batch cursor.
           if (!plan.pageSql || plan.pageLimit === undefined || plan.pageOffset === undefined || plan.useAgentResultSession || plan.paginationError) return undefined;
@@ -57,7 +61,7 @@ export async function prepareBatchQueryPagination(
   let end = 0;
   ranges.forEach((range, index) => {
     const plan = statements[index];
-    const executedSql = options.databaseType === "mysql" ? (plan?.pageProbeSql ?? plan?.sqlToExecute) : plan?.sqlToExecute;
+    const executedSql = plan?.changesData ? undefined : options.databaseType === "mysql" ? (plan?.pageProbeSql ?? plan?.sqlToExecute) : plan?.sqlToExecute;
     chunks.push(options.sql.slice(end, range.from), executedSql ? executedSql.trimEnd().replace(/;$/, "") : range.sql);
     end = range.to;
   });

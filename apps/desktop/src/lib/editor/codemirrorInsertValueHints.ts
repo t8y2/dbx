@@ -1,7 +1,7 @@
 import { StateEffect, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { matchDollarQuoteTag } from "@/lib/sql/semantic/tokens";
-import { supportsInsertValueHints, buildInsertValueHints, expandToSqlStatementWindow, findEnclosingDollarQuoteStartInText, insertValueHintsNeedTableColumns, parseInsertValuesClauses, type InsertValueHint, type InsertValuesClause, type TextRange } from "@/lib/sql/insertValueHints";
+import { supportsInsertValueHints, buildInsertValueHints, expandToSqlStatementWindow, findEnclosingDollarQuoteStartInText, insertValueHintsNeedTableColumns, parseInsertValuesClauses, shiftInsertClause, type InsertValueHint, type InsertValuesClause, type TextRange } from "@/lib/sql/insertValueHints";
 
 export const refreshInsertValueHintsEffect = StateEffect.define<null>();
 
@@ -111,15 +111,6 @@ function insertHintInterestRanges({ visibleRanges, state }: HintView): TextRange
   return ranges;
 }
 
-function shiftClause(clause: InsertValuesClause, offset: number): InsertValuesClause {
-  if (offset === 0) return clause;
-  return {
-    ...clause,
-    span: { start: clause.span.start + offset, end: clause.span.end + offset },
-    rows: clause.rows.map((row) => row.map((source) => ({ ...source, from: source.from + offset }))),
-  };
-}
-
 /** Parse INSERT hints using only local slices around interest ranges — no full-document tokenize. */
 function parseClausesNearView(view: HintView, dialectId: string): InsertValuesClause[] {
   const doc = view.state.doc;
@@ -167,7 +158,7 @@ function parseClausesNearView(view: HintView, dialectId: string): InsertValuesCl
       const start = absStart + clause.span.start;
       const end = absStart + clause.span.end;
       if ((cursor >= start && cursor <= end) || view.visibleRanges.some((visible) => visible.to >= start && visible.from <= end)) {
-        clauses.push(shiftClause(clause, absStart));
+        clauses.push(shiftInsertClause(clause, absStart));
       }
     }
   }
@@ -175,7 +166,10 @@ function parseClausesNearView(view: HintView, dialectId: string): InsertValuesCl
 }
 
 export function visibleInsertValueHints(view: HintView, options: InsertValueHintsExtensionOptions): InsertValueHint[] {
-  const clauses = parseClausesNearView(view, options.getDialectId?.() ?? "mysql");
+  return hintsForClauses(view, options, parseClausesNearView(view, options.getDialectId?.() ?? "mysql"));
+}
+
+function hintsForClauses(view: HintView, options: InsertValueHintsExtensionOptions, clauses: InsertValuesClause[]): InsertValueHint[] {
   for (const clause of clauses) {
     if (clause.columns !== null) continue;
     const cached = options.getTableColumns?.(clause.table, clause.schema, clause.database);
@@ -189,7 +183,31 @@ export function visibleInsertValueHints(view: HintView, options: InsertValueHint
   return scoped.length > MAX_INSERT_VALUE_HINTS ? scoped.slice(0, MAX_INSERT_VALUE_HINTS) : scoped;
 }
 
+const pairMark = Decoration.mark({ class: "cm-insert-value-pair" });
+
+function pairedExpressions(view: EditorView, clauses: InsertValuesClause[]): DecorationSet {
+  const { head, empty } = view.state.selection.main;
+  if (!empty || view.state.selection.ranges.length !== 1) return Decoration.none;
+  const clause = clauses.find(({ span }) => head >= span.start && head <= span.end);
+  const targets = clause?.targets;
+  if (!clause || !targets?.length) return Decoration.none;
+  const contains = ({ from, to }: { from: number; to?: number }) => to !== undefined && head >= from && head <= to;
+  const column = targets.findIndex(contains);
+  const ranges = [];
+  for (const row of clause.rows) {
+    if (row.length !== targets.length) continue;
+    const index = column >= 0 ? column : row.findIndex(contains);
+    const value = row[index];
+    if (value?.to === undefined) continue;
+    if (!ranges.length) ranges.push(pairMark.range(targets[index]!.from, targets[index]!.to));
+    ranges.push(pairMark.range(value.from, value.to));
+    if (column < 0 || ranges.length >= MAX_INSERT_VALUE_HINTS) break;
+  }
+  return Decoration.set(ranges);
+}
+
 const insertValueHintsTheme = EditorView.baseTheme({
+  ".cm-insert-value-pair": { backgroundColor: "rgba(140, 140, 140, 0.3)", borderRadius: "2px" },
   ".cm-insert-value-hint": {
     display: "inline-block",
     marginRight: "0.35em",
@@ -215,6 +233,8 @@ export function createInsertValueHintsExtension(options: InsertValueHintsExtensi
   const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      pairs = Decoration.none;
+      private clauses: InsertValuesClause[] = [];
       private lastEnabled = true;
       private reparseTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -229,13 +249,18 @@ export function createInsertValueHintsExtension(options: InsertValueHintsExtensi
         if (!enabled) {
           this.clearTimer();
           this.lastEnabled = false;
-          this.decorations = Decoration.none;
+          this.decorations = this.pairs = Decoration.none;
+          this.clauses = [];
           return;
         }
 
         // Keep widget positions valid while a debounced reparse is pending.
         if (update.docChanged) {
           this.decorations = this.decorations.map(update.changes);
+          this.clauses = [];
+          this.pairs = Decoration.none;
+        } else if (update.selectionSet) {
+          this.pairs = pairedExpressions(update.view, this.clauses);
         }
 
         if (refreshed || enabled !== this.lastEnabled) {
@@ -277,10 +302,15 @@ export function createInsertValueHintsExtension(options: InsertValueHintsExtensi
 
       private compute(view: EditorView): DecorationSet {
         if (!(options.isEnabled?.() ?? true)) return Decoration.none;
-        return decorationsForHints(visibleInsertValueHints(view, options));
+        this.clauses = parseClausesNearView(view, options.getDialectId?.() ?? "mysql");
+        this.pairs = pairedExpressions(view, this.clauses);
+        return decorationsForHints(hintsForClauses(view, options, this.clauses));
       }
     },
-    { decorations: (value) => value.decorations },
+    {
+      decorations: (value) => value.decorations,
+      provide: (plugin) => EditorView.decorations.of((view) => view.plugin(plugin)?.pairs ?? Decoration.none),
+    },
   );
 
   // Let CodeMirror handle pointer selection near hints. Consuming mousedown

@@ -567,6 +567,7 @@ const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./Si
 const SidebarBatchForceRefreshStructuresDialog = defineAsyncComponent(() => import("./SidebarBatchForceRefreshStructuresDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
 const MongoCreateCollectionDialog = defineAsyncComponent(() => import("./MongoCreateCollectionDialog.vue"));
+const FirebirdObjectWizard = defineAsyncComponent(() => import("./FirebirdObjectWizard.vue"));
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
 const batchForceRefreshStructuresTarget = shallowRef<TreeNode | null>(null);
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
@@ -7383,6 +7384,25 @@ async function confirmDeleteHBaseTable() {
   }
 }
 
+const firebirdWizard = shallowRef<{ node: TreeNode; kind: "trigger" | "procedure"; database: string } | null>(null);
+
+function canUseFirebirdWizard(node: TreeNode): boolean {
+  if (!node.connectionId || !node.database || (node.type !== "group-triggers" && node.type !== "group-procedures")) return false;
+  const config = connectionStore.getConfig(node.connectionId);
+  return effectiveDatabaseTypeForConnection(config) === "firebird" && !connectionIsEffectivelyReadOnly(config);
+}
+
+function openFirebirdDraft(sql: string) {
+  const target = firebirdWizard.value;
+  if (!target) return;
+  firebirdWizard.value = null;
+  const { node, kind, database } = target;
+  if (!node.connectionId || !canUseFirebirdWizard(node)) return;
+  connectionStore.activeConnectionId = node.connectionId;
+  const tabId = queryStore.createTab(node.connectionId, database, t(kind === "trigger" ? "contextMenu.createTrigger" : "contextMenu.createProcedure"), "query", node.schema, undefined, node.catalog, { forceNew: true });
+  queryStore.updateSql(tabId, sql);
+}
+
 function createSidebarObjectTemplate() {
   const node = activeNode.value;
   if (!node.connectionId || !node.database) return;
@@ -9939,6 +9959,16 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
     }
     if (objectTemplate) {
       items.push({ label: t(objectTemplate.titleKey), action: createSidebarObjectTemplate, icon: Plus });
+      if (canUseFirebirdWizard(node) && node.database) {
+        const target = { node: { ...node }, database: node.database, kind: node.type === "group-triggers" ? ("trigger" as const) : ("procedure" as const) };
+        items.push({
+          label: t("contextMenu.firebirdWizard"),
+          icon: Plus,
+          action: () => {
+            firebirdWizard.value = target;
+          },
+        });
+      }
     }
     if (canCreateTrigger) items.push({ sidebarActionId: "contextMenu.createTrigger", label: t("contextMenu.createTrigger"), action: createOracleTrigger, icon: Plus });
     if (canCreateTableGroup) {
@@ -10538,6 +10568,7 @@ defineExpose({
   <SidebarBatchForceRefreshStructuresDialog v-if="batchForceRefreshStructuresTarget" :key="batchForceRefreshStructuresTarget.id" :node="batchForceRefreshStructuresTarget" @close="batchForceRefreshStructuresTarget = null" />
   <MongoCreateCollectionDialog v-if="mongoCreateCollectionTarget" v-model:open="mongoCreateCollectionOpen" :connection-id="mongoCreateCollectionTarget.connectionId" :database="mongoCreateCollectionTarget.database" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
+  <FirebirdObjectWizard v-if="firebirdWizard" :kind="firebirdWizard.kind" :table="firebirdWizard.node.tableName" :database="firebirdWizard.database" @close="firebirdWizard = null" @confirm="openFirebirdDraft" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
   <Dialog

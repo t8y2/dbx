@@ -55,6 +55,7 @@ export type ShortcutActionId =
   | "toggleFold"
   | "foldAll"
   | "unfoldAll"
+  | "saveGridChanges"
   | "editCell"
   | "openCellDetails"
   | "openRowDetails"
@@ -523,6 +524,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutUnfoldAll",
     scope: "editor",
     defaultShortcut: foldAllDefaultShortcut("unfoldAll"),
+  },
+  {
+    id: "saveGridChanges",
+    labelKey: "settings.shortcutSaveGridChanges",
+    scope: "grid",
+    defaultShortcut: "Mod+S",
   },
   {
     id: "editCell",
@@ -1231,6 +1238,12 @@ function computeNormalizedShortcutSettings(settings: Partial<ShortcutSettings> |
     const repairedValue = normalized[actionId];
     const occupiedByExistingAction = SHORTCUT_DEFINITIONS.some((item) => item.id !== actionId && item.scope === definition.scope && hasExplicitShortcut(settings, item.id) && shortcutsUseSameKeys(normalized[item.id], repairedValue, platform));
     if (occupiedByExistingAction) normalized[actionId] = "";
+  }
+
+  // 旧配置的保存键同时负责SQL和表格，仅在表格尚未单独绑定时继承。
+  // 以迁移后的完整键位表为准，避免覆盖旧配置未列出的网格默认键。
+  if (!hasExplicitShortcut(settings, "saveGridChanges")) {
+    normalized.saveGridChanges = findShortcutConflict("saveGridChanges", normalized.saveSql, normalized, platform) ? "" : normalized.saveSql;
   }
 
   return normalized;

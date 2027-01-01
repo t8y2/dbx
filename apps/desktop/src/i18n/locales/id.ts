@@ -10502,6 +10502,7 @@ export default withEnglishFallback({
     shortcutFind: "Cari",
     shortcutGotoLine: "Ke Baris",
     shortcutReplace: "Ganti",
+    shortcutSaveGridChanges: "Simpan perubahan tabel",
     shortcutSaveSql: "Simpan SQL",
     shortcutAcceptCompletion: "Terima pelengkapan",
     shortcutTriggerCompletion: "Picu pelengkapan",

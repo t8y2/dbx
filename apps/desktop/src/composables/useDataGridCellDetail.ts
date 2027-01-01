@@ -1,6 +1,6 @@
 import { ref, watch, type Ref } from "vue";
 import { useCellDetailEditor, type UseCellDetailEditorReturn } from "@/composables/useCellDetailEditor";
-import { isSaveShortcut } from "@/lib/editor/keyboardShortcuts";
+import { isGridSaveShortcut } from "@/lib/editor/keyboardShortcuts";
 import { useTheme } from "@/composables/useTheme";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { renderWktOnCanvas } from "@/lib/dataGrid/geometryPreview";
@@ -38,11 +38,11 @@ export function useDataGridCellDetail(options: { detail: Ref<DataGridCellDetail>
         onChange: (value) => (options.editValue.value = value),
         onEscape: options.onCancel,
         // 详情面板 CodeMirror 里的 Ctrl/Cmd+S：提交草稿成待保存变更并保存（#10515）。
-        // useCellDetailEditor 对每个 keydown 都会回调本钩子，必须先用 isSaveShortcut
+        // useCellDetailEditor 对每个 keydown 都会回调本钩子，必须先用 isGridSaveShortcut
         // 过滤，否则普通按键也会被吞掉（preventDefault）导致无法输入。
         onSaveShortcut: options.onSave
           ? (event) => {
-              if (!isSaveShortcut(event, settingsStore.editorSettings.shortcuts)) return false;
+              if (!isGridSaveShortcut(event, settingsStore.editorSettings.shortcuts)) return false;
               options.onSave?.();
               return true;
             }

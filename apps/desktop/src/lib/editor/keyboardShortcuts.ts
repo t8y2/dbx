@@ -421,8 +421,16 @@ export function isSaveShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<Sho
   return matchesShortcut(event, actionShortcut("saveSql", shortcuts));
 }
 
+export function isGridSaveShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("saveGridChanges", shortcuts));
+}
+
 export function isAcceptCompletionShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
   return matchesShortcut(event, actionShortcut("acceptCompletion", shortcuts));
+}
+
+export function isGridSaveShortcutTarget(target: Element): boolean {
+  return !!target.closest("[data-grid-root], [data-cell-detail-editor-root], [data-grid-detail-dialog]");
 }
 
 export function isObjectSourceSaveShortcutTarget(target: { closest(selector: string): unknown } | null | undefined): boolean {
@@ -446,6 +454,7 @@ export interface SaveShortcutSurfaceInput {
   driverStoreOpen?: boolean;
   activeTabMode?: string | null;
   saveSqlDialogOpen?: boolean;
+  gridFocused?: boolean;
 }
 
 export function saveShortcutSurface(input: SaveShortcutSurfaceInput): SaveShortcutSurface {
@@ -453,7 +462,7 @@ export function saveShortcutSurface(input: SaveShortcutSurfaceInput): SaveShortc
   // Browsing surfaces have nothing to save, and must not fall through to the
   // query branch just because a query tab is still the active tab.
   if (input.pluginCenterOpen || input.driverStoreOpen) return "none";
-  if (input.activeTabMode !== "query" || input.saveSqlDialogOpen) return "none";
+  if (input.gridFocused || input.activeTabMode !== "query" || input.saveSqlDialogOpen) return "none";
   return "query";
 }
 

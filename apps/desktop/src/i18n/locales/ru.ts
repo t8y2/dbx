@@ -12706,6 +12706,7 @@ export default withEnglishFallback({
     shortcutFind: "Найти",
     shortcutGotoLine: "Перейти к строке",
     shortcutReplace: "Заменить",
+    shortcutSaveGridChanges: "Сохранить изменения в таблице",
     shortcutSaveSql: "Сохранить SQL",
     shortcutAcceptCompletion: "Принять автодополнение",
     shortcutTriggerCompletion: "Вызвать автодополнение",

@@ -12666,6 +12666,7 @@ export default {
     shortcutGoToLastEditLocation: "Go to Last Edit Location",
     shortcutGoToObjectDefinition: "Go to Object Definition",
     shortcutReplace: "Replace",
+    shortcutSaveGridChanges: "Save grid changes",
     shortcutSaveSql: "Save SQL",
     shortcutAcceptCompletion: "Accept completion",
     shortcutTriggerCompletion: "Trigger completion",

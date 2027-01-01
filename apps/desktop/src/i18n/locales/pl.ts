@@ -10880,6 +10880,7 @@ export default withEnglishFallback({
     shortcutFind: "Znajdź",
     shortcutGotoLine: "Przejdź do linii",
     shortcutReplace: "Zastąp",
+    shortcutSaveGridChanges: "Zapisz zmiany w tabeli",
     shortcutSaveSql: "Zapisz SQL",
     shortcutAcceptCompletion: "Zaakceptuj autouzupełnianie",
     shortcutTriggerCompletion: "Wywołaj autouzupełnianie",

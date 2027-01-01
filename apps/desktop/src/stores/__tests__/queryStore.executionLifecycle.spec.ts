@@ -136,6 +136,27 @@ describe("query execution ownership", () => {
       expect(store.isTabDirty(tab)).toBe(true);
     });
 
+    it.each(["commitTransaction", "rollbackTransaction"] as const)("does not dispatch %s during draft persistence or active execution", async (action) => {
+      const { store, id, tab } = setupDraft();
+      tab.autoCommitOpenTransaction = true;
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      const disk = deferred<void>();
+      const pendingQuery = deferred<ReturnType<typeof emptyResult>[]>();
+      vi.mocked(api.saveOpenTabsState).mockReturnValueOnce(disk.promise);
+      vi.mocked(api.executeMulti).mockReturnValueOnce(pendingQuery.promise);
+      const run = store.executeCurrentSql("SELECT 71", { tabId: id });
+      await vi.waitFor(() => expect(api.saveOpenTabsState).toHaveBeenCalledOnce());
+      await store[action](id);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      disk.resolve();
+      await vi.waitFor(() => expect(api.executeMulti).toHaveBeenCalledOnce());
+      await store[action](id);
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2]).toContain("SELECT 71");
+      pendingQuery.resolve([emptyResult()]);
+      await run;
+    });
+
     it("still requires persistence when the editor selection itself contains transaction SQL", async () => {
       const { store, id, tab } = setupDraft();
       tab.autoCommitOpenTransaction = true;

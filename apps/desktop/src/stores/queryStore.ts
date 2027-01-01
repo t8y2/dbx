@@ -6473,7 +6473,7 @@ export const useQueryStore = defineStore("query", () => {
   } = createManualTransactions({
     tabs,
     defaultAutoCommitForDbTypeWithSetting,
-    executeCurrentSql,
+    executeCurrentSql: (sql, options) => executeOnCurrentTab(sql, options, "transaction"),
     flushTransactionIndexRefresh,
     discardTransactionIndexRefresh,
   });
@@ -7271,7 +7271,11 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  async function executeCurrentSql(sql: string, options?: EditorSqlOptions) {
+  function executeCurrentSql(sql: string, options?: EditorSqlOptions) {
+    return executeOnCurrentTab(sql, options, "editor");
+  }
+
+  async function executeOnCurrentTab(sql: string, options: EditorSqlOptions | undefined, origin: "editor" | "transaction") {
     // Execution targets the requesting tab; only fall back to the global
     // active tab when the caller did not (or could not) capture one.
     const executionTabId = options?.tabId ?? activeTabId.value;
@@ -7287,7 +7291,8 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultSortMode = undefined;
       tab.resultSortedSql = undefined;
     }
-    const editorRead: EditorRead = { draft: tab };
+    // 工具栏结束显式事务时不依赖草稿存储，编辑器选中的同名 SQL 仍按设置保存。
+    const editorRead: EditorRead = { draft: origin === "editor" ? tab : undefined };
     const producedResult = await executeTabSql(executionTabId, sql, { resultBaseSql: sql, resultSortedSql: undefined, editorRead, ...options });
     if (editorRead.parallel) return producedResult && editorRead.output ? editorRead.output : false;
     if (producedResult !== false) {

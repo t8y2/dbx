@@ -16,6 +16,7 @@ export function gateFailures(needs, mode) {
     "windows-standard-check": "windows_standard",
     "windows-win7-bundle": "windows_win7_bundle",
     "duckdb-windows-driver": "duckdb_windows",
+    "oracle-oci-windows": "oracle_oci_windows",
   };
   const routedJobs = {
     frontend: "frontend",

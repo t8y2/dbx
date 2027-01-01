@@ -1229,9 +1229,14 @@ test("a database-wide SQL Server index serves only entries from selected schemas
       indexEnvelope([
         { name: "orders", tableType: "TABLE", schema: "dbo" },
         { name: "orders", tableType: "TABLE", schema: "archive" },
+        { name: "unattributed", tableType: "TABLE" },
       ]),
     );
 
+    store.getConfig("conn-1")!.visible_schemas = { app: [] };
+    assert.deepEqual(await store.loadSidebarTableSearchIndexScopes(), []);
+    assert.equal(loadSchemaCacheMock.mock.calls.length, 1);
+    store.getConfig("conn-1")!.visible_schemas = { app: ["dbo"] };
     const selected = await store.loadSidebarTableSearchIndexScopes();
     assert.deepEqual(
       selected[0]?.entries.map((row) => row.schema),
@@ -1243,6 +1248,9 @@ test("a database-wide SQL Server index serves only entries from selected schemas
       restored[0]?.entries.map((row) => row.schema),
       ["archive"],
     );
+    store.getConfig("conn-1")!.visible_schemas = undefined;
+    const unfiltered = await store.loadSidebarTableSearchIndexScopes();
+    assert.equal(unfiltered[0]?.entries.length, 3);
     assert.equal(loadSchemaCacheMock.mock.calls.length, 2);
     assert.equal(saveSchemaCacheMock.mock.calls.length, 0);
   } finally {

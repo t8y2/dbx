@@ -3666,17 +3666,20 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!config) return true;
     const root = connectionUsesVisibleSchemaFilter(config);
     const owner = schema || (root ? scope.database : undefined);
-    if (!owner) return true;
     const database = (root ? config.database : scope.database) || "";
     const selected = sidebarTableSearchOwners.value.get(config.id)?.get(database === "_" ? "" : database);
+    if (!owner) return !selected || selected.size > 0;
     if (selected) return selected.has(owner);
     // 旧版根模式连接沿用可见数据库列表和通配符，不改变未手动筛选的系统模式策略。
     return !root || filterSchemaNamesForConnection([owner], config, database, { showSystemSchemas: true }).length > 0;
   }
 
   function visibleSidebarTableSearchEntries(scope: SidebarTableSearchScope, entries: TableInfo[]) {
-    if (scope.schema || !sidebarTableSearchOwners.value.has(scope.connectionId || "")) return entries;
-    return entries.filter((entry) => isSidebarTableSearchScopeVisible(scope, entry.schema));
+    if (scope.schema || !scope.connectionId || connectionUsesVisibleSchemaFilter(getConfig(scope.connectionId))) return entries;
+    const database = scope.database === "_" ? "" : scope.database || "";
+    const selected = sidebarTableSearchOwners.value.get(scope.connectionId)?.get(database);
+    // 库级旧索引可能混有多个模式，手动限缩时只采用能确认归属的行。
+    return selected ? entries.filter((entry) => entry.schema != null && selected.has(entry.schema)) : entries;
   }
 
   async function loadSidebarTableSearchIndex(parentNodeId: string, identity?: SidebarRegexScopeIdentity): Promise<TableInfo[] | null> {

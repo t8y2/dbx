@@ -10604,6 +10604,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB-də daxili dəyişən bəyannaməsi vasitəsilə $name istinadlarını genişləndirir.",
     dataGridAutoLoadTableText: "Cari səhifənin tam mətnini avtomatik yüklə",
     dataGridAutoLoadTableTextDescription: "Cədvəl məlumatlarına baxarkən cari səhifədəki uzun mətnin tam məzmununu avtomatik yükləyir. Böyük səhifələrdə yükləmə müddətini və yaddaş istifadəsini artıra bilər.",
+    compactColumnHeaderActionsConflict: "Bu seçimi aktivləşdirmək “{setting}” seçimini söndürür.",
     allowSmallMainWindow: "Pəncərə menecerinə əsas pəncərəni 760 × 600-dən kiçik etməyə icazə ver",
   },
   driverStore: {

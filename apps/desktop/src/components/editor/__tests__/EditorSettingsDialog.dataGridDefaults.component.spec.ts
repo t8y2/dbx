@@ -3,6 +3,8 @@ import { createApp, h, nextTick, ref } from "vue";
 import { createPinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import { expect, it, vi } from "vitest";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { tableColumnTemplateFieldNamesForDatabase } from "@/lib/table/tableColumnTemplates";
 import EditorSettingsDialog from "../EditorSettingsDialog.vue";
 
 // 重置设置草稿无需加载连接和查询会话。
@@ -16,6 +18,9 @@ vi.mock("@/lib/backend/api", async (load) => ({
   loadAiConfig: async () => null,
   loadAiChatSelection: async () => null,
   loadDesktopSettings: async () => null,
+  saveDesktopSettings: async () => undefined,
+  loadEditorSettings: async () => null,
+  saveEditorSettings: async (settings: unknown) => settings,
   loadMcpGlobalPolicy: async () => ({}),
 }));
 
@@ -74,6 +79,52 @@ it("resets a custom main window title both on appearance and from reset all", as
       await nextTick();
       expect(title().value).toBe("");
     }
+  } finally {
+    app.unmount();
+    host.remove();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("clears a group-only override without enabling a preset or removing explicit empty types", async () => {
+  const pinia = createPinia();
+  const settings = useSettingsStore(pinia);
+  await settings.initEditorSettings();
+  settings.editorSettings.tableColumnTemplateFields = ["pending", "empty | mysql:<empty>", "shared | mysql:int | group.mysql:old | postgres:uuid | group.postgres:pg"];
+  vi.stubGlobal("fetch", async () => new Response("null"));
+  const version = ref(0);
+  const app = createApp({ render: () => h(EditorSettingsDialog, { key: version.value, variant: "page", initialTab: "data" }) });
+  app.use(pinia);
+  app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false }));
+  const host = document.createElement("div");
+  document.body.append(host);
+  const group = (name: string) => host.querySelector<HTMLInputElement>(`[aria-label="connectionGroup.group ${name}"]`)!;
+  const enter = async (name: string, value: string) => {
+    const input = group(name);
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+  };
+  try {
+    app.mount(host);
+    await vi.waitFor(() => expect(group("shared")?.value).toBe("old"));
+    for (const name of ["pending", "empty"]) {
+      await enter(name, "temp");
+      await enter(name, "   ");
+    }
+    await enter("shared", "");
+    Array.from(host.querySelectorAll("button"))
+      .find((el) => el.textContent?.trim() === "settings.apply")!
+      .click();
+    await vi.waitFor(() => expect(settings.editorSettings.tableColumnTemplateFields.join("|")).not.toContain("group.mysql:old"));
+    version.value++;
+    await nextTick();
+    await vi.waitFor(() => expect(group("shared")?.value).toBe(""));
+    const fields = settings.editorSettings.tableColumnTemplateFields;
+    expect(tableColumnTemplateFieldNamesForDatabase(fields, "mysql")).toEqual(["empty", "shared"]);
+    expect(tableColumnTemplateFieldNamesForDatabase(fields, "postgres")).toEqual(["shared"]);
+    expect(fields).toEqual(["pending", "empty | mysql:<empty>", "shared | mysql:int | postgres:uuid | group.postgres:pg"]);
   } finally {
     app.unmount();
     host.remove();

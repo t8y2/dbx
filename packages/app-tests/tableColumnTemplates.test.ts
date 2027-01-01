@@ -8,6 +8,7 @@ import {
   PRESET_FIELDS_TEMPLATE_ID,
   tableColumnTemplateRowsToSettings,
   tableColumnTemplates,
+  tableColumnTemplateGroups,
   tableColumnTemplateFieldNamesForDatabase,
   TABLE_COLUMN_TEMPLATE_DATABASE_TYPES,
 } from "../../apps/desktop/src/lib/table/tableColumnTemplates.ts";
@@ -172,5 +173,34 @@ test("tableColumnTemplateRowsToSettings serializes multi-db rows and merges dupl
       },
     ]),
     ["id | sqlite:INTEGER | mysql:BIGINT | postgres:bigint | default:0 | comment:pk"],
+  );
+});
+
+test("selects preset groups per database after a settings round trip without duplicating existing fields", () => {
+  const field = { required: true, defaultValue: "", comment: "" };
+  const lines = tableColumnTemplateRowsToSettings([
+    { ...field, name: "operator_id", overrides: [{ databaseType: "sqlserver", dataType: "bigint", group: " 审核|100% " }] },
+    { ...field, name: "operator_id", overrides: [{ databaseType: "mysql", dataType: "int", group: "员工" }] },
+    { ...field, name: "reviewed_at", overrides: [{ databaseType: "sqlserver", dataType: "datetime", group: "审核|100%" }] },
+    { ...field, name: "customer_id", overrides: [{ databaseType: "sqlserver", dataType: "int", group: "客户" }] },
+    { ...field, name: "memo", overrides: [{ databaseType: "sqlserver", dataType: "varchar(40)" }] },
+  ]);
+  const columnNames = normalizeTableColumnTemplateFields(lines);
+  assert.deepEqual(columnNames, lines);
+  assert.deepEqual(tableColumnTemplateGroups(columnNames, "sqlserver"), ["审核|100%", "客户", ""]);
+  assert.deepEqual(tableColumnTemplateGroups(columnNames, "mysql"), ["员工"]);
+  assert.deepEqual(tableColumnTemplateGroups(sixCustomFields, "mysql"), []);
+  const options = { templateId: PRESET_FIELDS_TEMPLATE_ID, columnNames, databaseType: "sqlserver" as const, createId: () => "draft" };
+  const names = (group?: string, existingColumnNames: string[] = []) => createTableColumnTemplateDrafts({ ...options, group, existingColumnNames }).map((column) => column.name);
+  assert.deepEqual(names("审核|100%"), ["operator_id", "reviewed_at"]);
+  assert.deepEqual(names("审核|100%", ["OPERATOR_ID"]), ["reviewed_at"]);
+  assert.deepEqual(names("审核|100%", ["operator_id", "reviewed_at"]), []);
+  assert.deepEqual(names("员工"), []);
+  assert.deepEqual(names(""), ["memo"]);
+  assert.deepEqual(names(), ["operator_id", "reviewed_at", "customer_id", "memo"]);
+  const mysql = createTableColumnTemplateDrafts({ ...options, databaseType: "mysql", group: "员工" });
+  assert.deepEqual(
+    mysql.map((column) => [column.name, column.dataType]),
+    [["operator_id", "int"]],
   );
 });

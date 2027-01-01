@@ -91,7 +91,7 @@ import {
   UserRound,
   X,
 } from "@lucide/vue";
-import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { RovingFocusGroup, RovingFocusItem } from "reka-ui";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -175,7 +175,7 @@ import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysq
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOptions, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 import { assertMysqlOrderPreview, formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlIndexForSql, mysqlOrderChanged, mysqlOrderContext, mysqlOrderEditable, originalMysqlDirections, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
 import { INCEPTOR_PHYSICAL_OPTIONS, PAIMON_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
-import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
+import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, resolveHiddenCommonColumnNames, tableColumnTemplateGroups } from "@/lib/table/tableColumnTemplates";
 import { getMysqlDataTypeHelp } from "@/lib/table/mysqlDataTypeHelp";
 import { getPostgresDataTypeHelp, gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { getSqliteDataTypeHelp } from "@/lib/table/sqliteDataTypeHelp";
@@ -5879,11 +5879,14 @@ async function addColumn(afterColumn?: EditableStructureColumn) {
   await focusColumnNameInput(column.id);
 }
 
-function applyColumnTemplate(templateId: string) {
+const presetColumnGroups = computed(() => tableColumnTemplateGroups(settingsStore.editorSettings.tableColumnTemplateFields, databaseType.value));
+
+function applyColumnTemplate(templateId: string, group?: string) {
   if (!canAddColumn.value) return;
   activeTab.value = "columns";
   const templateColumns = createTableColumnTemplateDrafts({
     templateId,
+    group,
     databaseType: databaseType.value,
     columnNames: settingsStore.editorSettings.tableColumnTemplateFields,
     existingColumnNames: columns.value.map((column) => column.name),
@@ -10094,6 +10097,18 @@ watch(
                 <Plus :class="structureIconClass" />
                 <span class="structure-toolbar-label">{{ t("structureEditor.columnTemplates") }}</span>
               </Button>
+              <DropdownMenu v-if="activeTab === 'columns' && presetColumnGroups.length">
+                <DropdownMenuTrigger as-child>
+                  <Button size="sm" variant="outline" :class="structureToolbarButtonClass" :disabled="!canAddColumn" :title="t('structureEditor.presetFieldsTemplate')" :aria-label="t('structureEditor.presetFieldsTemplate')">
+                    <ChevronDown :class="structureIconClass" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" class="max-h-56 overflow-y-auto">
+                  <DropdownMenuItem v-for="group in presetColumnGroups" :key="group" @select="applyColumnTemplate(PRESET_FIELDS_TEMPLATE_ID, group)">
+                    <span class="max-w-64 truncate" :class="{ 'text-muted-foreground': !group }">{{ group || t("transfer.tasks.ungrouped") }}</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Tooltip v-if="activeTab === 'columns'">
                 <TooltipTrigger as-child>
                   <Button size="sm" variant="ghost" :class="structureToolbarButtonClass" :disabled="!canAddColumn" :aria-label="t('structureEditor.configureColumnTemplates')" @click="emit('openSettings', 'data', 'tableColumnTemplates')">

@@ -1615,12 +1615,8 @@ impl NacosOpenApiAdmin {
         &self,
         req: NacosInstanceUpdateRequest,
     ) -> Result<NacosInstanceUpdateRequest, String> {
-        // r-nacos lists a disabled instance only in its console, so it cannot be read here.
-        let is_whole = req.target.ephemeral.is_some()
-            && req.patch.enabled.is_some()
-            && req.patch.weight.is_some()
-            && req.patch.metadata.is_some();
-        if is_whole || self.is_rnacos_compatible() {
+        // r-nacos keeps the fields that an update leaves out.
+        if self.is_rnacos_compatible() {
             return Ok(req);
         }
         let target = &req.target;
@@ -6283,7 +6279,13 @@ mod tests {
                     cluster_name: None,
                     ephemeral: Some(false),
                 },
-                patch: NacosInstancePatch { enabled: Some(true), ..Default::default() },
+                // Also when the request itself holds every field.
+                patch: NacosInstancePatch {
+                    enabled: Some(true),
+                    weight: Some(1.0),
+                    metadata: Some(serde_json::json!({})),
+                    ..Default::default()
+                },
             })
             .await
             .unwrap_err();

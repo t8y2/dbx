@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, inject, onBeforeUnmount, ref, shallowRe
 import { useI18n } from "vue-i18n";
 import { Clipboard, Loader2, PencilLine, RefreshCw } from "@lucide/vue";
 import { useToast } from "@/composables/useToast";
+import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { copyToClipboard } from "@/lib/common/clipboard";
@@ -25,6 +26,8 @@ import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions
 import * as api from "@/lib/backend/api";
 import QueryEditor from "@/components/editor/QueryEditor.vue";
 import RoutineMetadataPanel from "@/components/objects/RoutineMetadataPanel.vue";
+import ObjectSourceSaveConfirmDialog from "@/components/objects/ObjectSourceSaveConfirmDialog.vue";
+import { useObjectSourceSaveConfirm } from "@/composables/useObjectSourceSaveConfirm";
 import ObjectSourceSqlPreview from "@/components/objects/ObjectSourceSqlPreview.vue";
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
@@ -403,6 +406,8 @@ async function refreshSource() {
   await loadSource(editing.value && canEdit.value, !!props.createTrigger);
 }
 
+const { preview: savePreview, request: requestSavePreview, resolve: resolveSavePreview } = useObjectSourceSaveConfirm();
+
 async function saveSource() {
   if (saving.value || loading.value || !props.open) return;
   if (!canEdit.value) {
@@ -443,20 +448,33 @@ async function saveSource() {
       await loadSource(false);
       return;
     }
+    const source = draft.value;
+    const connection = connectionStore.getConfig(connectionId);
+    const fingerprint = connection && connectionConfigFingerprint(connection);
+    const isCurrent = () => {
+      if (serial !== loadSerial || !props.open) return false;
+      if (objectType !== "PROCEDURE") return true;
+      const current = connectionStore.getConfig(connectionId);
+      return !!current && connectionConfigFingerprint(current) === fingerprint && sourceIdentity === identity && editing.value && draft.value === source;
+    };
+    if (objectType === "PROCEDURE") {
+      if (!(await requestSavePreview({ objectLabel: `${schema}.${name}`, objectType, beforeText: editableText.value, afterText: source }))) return;
+      if (!isCurrent()) return;
+    }
     const statements = await buildExecutableObjectSourceStatements({
       databaseType,
       objectType,
       schema,
       name,
-      source: draft.value,
+      source,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId),
     });
-    if (serial !== loadSerial) return;
+    if (!isCurrent()) return;
     save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType, name });
     const preparedSave = save;
     const executableSql = statements.filter((sql) => sql.trim()).join(";\n");
     const execute = async () => {
-      if (serial !== loadSerial || !props.open) return;
+      if (!isCurrent()) return;
       const release = beginSourceSave(identity);
       try {
         return { operation: await preparedSave() };
@@ -476,7 +494,7 @@ async function saveSource() {
     } else {
       result = await execute();
     }
-    if (!result || serial !== loadSerial) return;
+    if (!result || !isCurrent()) return;
     toast(objectSourceSaveSuccessMessage(t("objects.sourceSaved"), result.operation), result.operation?.readback?.compilerMessages.length ? 6000 : 2000);
     emit("saved");
     await loadSource(false);
@@ -586,6 +604,7 @@ defineExpose({ hasUnsavedDraft: () => hasUnsavedDraft.value });
 </script>
 
 <template>
+  <ObjectSourceSaveConfirmDialog v-if="savePreview" :open="true" v-bind="savePreview" @confirm="resolveSavePreview(true)" @cancel="resolveSavePreview(false)" />
   <OracleInvalidObjectsDialog
     v-if="triggerDiagnosticContext && triggerDiagnosticConnection"
     :open="triggerDiagnosticOpen && props.open && triggerDiagnosticContext.originRevision === loadSerial"

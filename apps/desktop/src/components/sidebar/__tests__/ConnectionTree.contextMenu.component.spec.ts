@@ -152,3 +152,69 @@ it("discards a pending response when its tree node disappears", async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(menu()).toBeNull();
 });
+
+it("keeps connection groups visible while isolating same-named objects and old selections", async () => {
+  const { store, open } = await mountTree(false);
+  const [first, second] = store.treeNodes;
+  for (const node of [first!, second!]) {
+    node.isExpanded = true;
+    node.children = [{ id: node.id + "-orders", label: "orders", type: "table", database: "sales", connectionId: node.id }];
+  }
+  store.treeNodes = [first!, { id: "group", label: "Archive", type: "connection-group", isExpanded: false, children: [second!] }];
+  store.selectedTreeNodeId = "a-orders";
+  store.selectedTreeNodeIds = ["a-orders"];
+  await nextTick();
+  const toggle = document.querySelector<HTMLButtonElement>("[data-split-connections]")!;
+  expect(toggle).toBeTruthy();
+  toggle.click();
+  await nextTick();
+  try {
+    expect(document.querySelector('[data-split-connection="b"]')?.textContent).toContain("Archive");
+    expect(document.querySelector('[data-node-id="a-orders"]')).toBeTruthy();
+    expect(document.querySelector('[data-node-id="b-orders"]')).toBeNull();
+    await open("a");
+    expect(disconnect()).toBeTruthy();
+    document.querySelector<HTMLButtonElement>('[data-split-connection="b"]')!.click();
+    await nextTick();
+    expect(menu()).toBeNull();
+    expect(document.querySelector('[data-node-id="a-orders"]')).toBeNull();
+    expect(document.querySelector('[data-node-id="b-orders"]')).toBeTruthy();
+    expect(store.selectedTreeNodeIds).toEqual(["b"]);
+    expect(store.treeSelectionAnchorId).toBe("b");
+    expect(store.connectedIds.has("b")).toBe(false);
+    store.treeNodes = [first!];
+    await nextTick();
+    expect(document.querySelector('[data-node-id="a-orders"]')).toBeNull();
+    expect(store.selectedTreeNodeIds).toEqual([]);
+  } finally {
+    toggle.click();
+    await nextTick();
+  }
+  expect(document.querySelector('[data-node-id="a-orders"]')).toBeTruthy();
+  expect(document.querySelector("[data-split-connection]")).toBeNull();
+});
+
+it("starts each object pane at its root and scopes remote search to the chosen connected row", async () => {
+  const { store } = await mountTree(false);
+  store.activeConnectionId = "a";
+  store.connectedIds.add("b");
+  store.treeNodes.forEach((node) => {
+    node.isExpanded = true;
+  });
+  const toggle = document.querySelector<HTMLButtonElement>("[data-split-connections]")!;
+  toggle.click();
+  await nextTick();
+  try {
+    const scroller = document.querySelector<HTMLElement>(".connection-tree-scroller")!;
+    scroller.scrollTop = 850;
+    scroller.scrollLeft = 42;
+    document.querySelector<HTMLButtonElement>('[data-split-connection="b"]')!.click();
+    await nextTick();
+    expect(store.activeConnectionId).toBe("b");
+    expect(scroller.scrollTop).toBe(0);
+    expect(scroller.scrollLeft).toBe(0);
+  } finally {
+    toggle.click();
+    await nextTick();
+  }
+});

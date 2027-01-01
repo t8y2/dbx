@@ -1970,7 +1970,10 @@ fn options_for_sequential_statements(
 ) -> QueryExecutionOptions {
     let mut statement_options = options.clone();
     if statement_count <= 1
-        || !matches!(db_type, Some(DatabaseType::Kingbase | DatabaseType::Vastbase | DatabaseType::Oracle))
+        || !matches!(
+            db_type,
+            Some(DatabaseType::Kingbase | DatabaseType::Vastbase | DatabaseType::Oracle | DatabaseType::Vertica)
+        )
         || statement_options.result_session_id.is_some()
     {
         return statement_options;

@@ -1,5 +1,6 @@
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
+import type { EditableStructureColumn } from "@/lib/table/tableStructureEditorSql";
 import type { SqlFilePreview } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
 import { ref, computed, watch, markRaw } from "vue";
@@ -458,6 +459,7 @@ export const useConnectionStore = defineStore("connection", () => {
   // selected ids against the saved connection list.
   const connectionMultiSelectActive = ref(false);
   const treeClipboard = ref<TreeClipboard | null>(null);
+  const copiedStructureFields = ref<{ connectionId: string; originTabId?: string; databaseType: DatabaseType; columns: EditableStructureColumn[] } | null>(null);
 
   watch(activeConnectionId, (id) => {
     try {
@@ -9564,6 +9566,7 @@ export const useConnectionStore = defineStore("connection", () => {
     treeSelectionAnchorId,
     connectionMultiSelectActive,
     treeClipboard,
+    copiedStructureFields,
     treeNodes,
     findConnectionNode,
     removePinnedTreeNodes,

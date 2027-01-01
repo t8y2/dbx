@@ -120,3 +120,9 @@ describe("tab menu preferences", () => {
     expect(render({ placements: { closeGroupOthers: "top" } }, hiddenWhenUngrouped).some((item) => item.tabActionId === "closeGroupOthers")).toBe(false);
   });
 });
+
+it("keeps the query group file command available and lets users hide it", () => {
+  const command: TabMenuItem = { tabActionId: "queryGroupFile", label: "SQL group" };
+  expect(render(undefined, [command])).toEqual([command]);
+  expect(render({ placements: { queryGroupFile: "hidden" } }, [command])).toEqual([]);
+});

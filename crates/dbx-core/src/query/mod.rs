@@ -7931,6 +7931,19 @@ fn mysql_transaction_isolation_sql(
     Some("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
 }
 
+fn mysql_backup_rejects_with_clause(
+    error: &mysql_async::Error,
+    begin_sql: &str,
+    catalog_dialect: Option<db::mysql::MySqlCatalogDialect>,
+) -> bool {
+    // 崖山通过 MySQL 协议把 WITH 的首字母报为多余文本。仅识别备份入口的这条诊断。
+    catalog_dialect.is_none()
+        && begin_sql.starts_with("START TRANSACTION WITH CONSISTENT SNAPSHOT")
+        && matches!(error, mysql_async::Error::Server(server)
+            if server.code == 207 && server.state == "HY000"
+                && server.message.trim() == "YAS-00207 end of text expected but W found")
+}
+
 fn mysql_error_is_syntax_error(error: &mysql_async::Error) -> bool {
     match error {
         mysql_async::Error::Server(server_error) if server_error.code == 1064 => true,
@@ -8100,11 +8113,20 @@ async fn begin_transaction_session(
                 conn.query_drop(isolation_sql).await.map_err(|e| format!("SET TRANSACTION failed: {e}"))?;
             }
             let mut syntax_errors = Vec::new();
+            let mut rejected_with = false;
             for begin_sql in mysql_transaction_begin_sql_candidates(consistent_snapshot, mysql_catalog_dialect) {
+                if rejected_with && *begin_sql != "START TRANSACTION" {
+                    continue;
+                }
                 match conn.query_drop(*begin_sql).await {
                     Ok(()) => {
                         syntax_errors.clear();
                         break;
+                    }
+                    Err(error) if mysql_backup_rejects_with_clause(&error, begin_sql, mysql_catalog_dialect) => {
+                        // 隔离级别已在本连接设置成功，只跳过同样以 WITH 开头的候选，仍须成功开启事务。
+                        rejected_with = true;
+                        syntax_errors.push(format!("{begin_sql}: {error}"));
                     }
                     Err(error) if mysql_error_is_syntax_error(&error) => {
                         syntax_errors.push(format!("{begin_sql}: {error}"));

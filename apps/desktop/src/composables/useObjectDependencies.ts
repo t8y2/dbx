@@ -5,7 +5,7 @@ import { uuid } from "@/lib/common/utils";
 import { objectDependencyRows, objectDependencySql, type ObjectDependencyRow, type ObjectDependencyTarget } from "@/lib/database/objectDependencyDetails";
 import type { ObjectRelationKind } from "@/lib/database/oracleObjectDependencies";
 import type { QueryResult } from "@/types/database";
-import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
+import { isQueryExecutionErrorResult, queryResultFailure } from "@/lib/query/queryResultError";
 
 export function useObjectDependencies<Row = ObjectDependencyRow>(target: Readonly<Ref<ObjectDependencyTarget | undefined>>, enabled: Readonly<Ref<boolean>>, options?: { kind: ObjectRelationKind; parse: (result: QueryResult) => Row[] }) {
   const connectionStore = useConnectionStore();
@@ -39,7 +39,7 @@ export function useObjectDependencies<Row = ObjectDependencyRow>(target: Readonl
       if (serial !== generation || requestKey !== key.value) return;
       const result = await api.executeQuery(identity.connectionId, identity.database, objectDependencySql(identity, options?.kind), identity.schema, id, { catalog: identity.catalog });
       if (serial !== generation || requestKey !== key.value) return;
-      if (isQueryExecutionErrorResult(result)) throw new Error(String(result.rows[0]?.[0] ?? "Unable to read object relations."));
+      if (isQueryExecutionErrorResult(result)) throw result.error ? queryResultFailure(result) : new Error(String(result.rows[0]?.[0] ?? "Unable to read object relations."));
       rows.value = options ? options.parse(result) : (objectDependencyRows(result) as Row[]);
       truncated.value = !!(result.truncated || result.has_more);
       loaded.value = true;

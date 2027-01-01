@@ -32,9 +32,10 @@ description: 为 DBX 开发与验证启动可重复创建的本地数据库实�
 | Redis | `redis/7.4` | `redis:7.4.9-alpine` | `docker.cnb.cool/znb/images/redis:7.4.9-alpine` | `10501` | `dbx-redis-7.4` |
 | r-nacos | `rnacos/0.8` | `qingpan/rnacos:v0.8.5` | `docker.cnb.cool/znb/images/rnacos:v0.8.5` | `11100` | `dbx-rnacos-0.8` |
 | SQL Server | `sqlserver/2022` | `mcr.microsoft.com/mssql/server:2022-latest` | `docker.cnb.cool/znb/images/server@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f` | `11600` | `dbx-sqlserver-2022` |
+| Weaviate | `weaviate/1.39` | `cr.weaviate.io/semitechnologies/weaviate:1.39.2` | 使用官方镜像 | `11700` | `dbx-weaviate-1.39` |
 | ZooKeeper | `zookeeper/3.9` | `zookeeper:3.9.5` | `docker.cnb.cool/znb/images/zookeeper:3.9.5` | `10800` | `dbx-zookeeper-3.9` |
 
-每个产品使用专属的 `101xx` 至 `116xx` 宿主端口段，校验器会验证全部声明的默认映射位于正确范围且全局唯一。默认密码统一为 `123456`（SQL Server 因密码策略使用 `Dbx@123456`），默认数据库名为 `dbx`。Redis 不支持命名数据库，因此使用 DB 0，并以 `dbx:` 作为冒烟键前缀。Compose 默认使用 CNB 镜像列；官方上游镜像列保留原始镜像地址，便于核对来源或直接拉取。Redis 3.0.7 和 SQL Server 2022 仅支持 amd64；在 arm64 主机上启动时会单独提醒，Docker 将使用模拟运行。其余配方均支持 amd64 和 arm64。
+每个产品使用专属的 `101xx` 至 `117xx` 宿主端口段，校验器会验证全部声明的默认映射位于正确范围且全局唯一。默认密码统一为 `123456`（SQL Server 因密码策略使用 `Dbx@123456`），默认数据库名为 `dbx`。Redis 不支持命名数据库，因此使用 DB 0，并以 `dbx:` 作为冒烟键前缀。Compose 默认使用 CNB 镜像列；官方上游镜像列保留原始镜像地址，便于核对来源或直接拉取。Redis 3.0.7 和 SQL Server 2022 仅支持 amd64；在 arm64 主机上启动时会单独提醒，Docker 将使用模拟运行。其余配方均支持 amd64 和 arm64。
 
 Nacos 使用管理员用户名 `nacos`、密码 `123456` 和默认 `public` 命名空间。V2 的 HTTP、gRPC 和 Raft 宿主端口为 `11000`、`11001`、`11002`；V3 的 HTTP、Web 控制台、gRPC 和 Raft 宿主端口为 `11003`、`11004`、`11005`、`11006`。两个版本默认即可并行运行。
 
@@ -59,6 +60,10 @@ Qdrant 将 `123456` 作为管理员 API Key。在 DBX 中请将用户名留空�
 ```bash
 DB_PORT=6333 QDRANT_GRPC_PORT=6334 make db DB=qdrant@1.8
 ```
+
+Weaviate 使用固定版本的官方镜像，关闭匿名访问和遥测，仅映射 HTTP 端口。新建 DBX 的 Weaviate 连接时，主机填 `127.0.0.1`，端口填 `11700`，密码填 API Key。默认密钥为 `123456`，对应的实验室用户为 `dbx`。驱动以 Bearer 方式发送密钥。可用 `DB_PORT` 和 `DB_PASSWORD` 覆盖端口及单个密钥，密钥不能含逗号。
+
+`make db-verify DB=weaviate@1.39` 会创建 `DbxSample` 集合和一条带三维向量的样例，确认匿名读取被拒绝，再验证服务器版本与对象读取。重新启动时复用原数据卷和样例。在 DBX 中打开该集合即可查看 `DBX smoke`。
 
 ZooKeeper 使用 Digest 凭据 `root` / `123456` 保护 `/dbx` 节点。默认主机端口为 `10800`；设置 `DB_PORT=2181` 即可匹配上游 Docker 命令。ZooKeeper 的 Digest ACL 模型保护单个节点，并不提供全局登录开关。
 

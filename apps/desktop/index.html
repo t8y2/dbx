@@ -119,6 +119,7 @@
           cornerStyle = localStorage.getItem("dbx-corner-style");
         } catch {}
 
+        mode = mode || root.dataset.dbxDefaultTheme;
         const followsSystem = mode === "system" || mode === "soft-system";
         let dark = mode === "dark" || mode === "soft-dark";
 

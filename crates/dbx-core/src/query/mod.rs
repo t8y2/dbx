@@ -1974,7 +1974,10 @@ fn options_for_sequential_statements(
 ) -> QueryExecutionOptions {
     let mut statement_options = options.clone();
     if statement_count <= 1
-        || !matches!(db_type, Some(DatabaseType::Kingbase | DatabaseType::Vastbase | DatabaseType::Oracle))
+        || !matches!(
+            db_type,
+            Some(DatabaseType::Kingbase | DatabaseType::Vastbase | DatabaseType::Oracle | DatabaseType::Vertica)
+        )
         || statement_options.result_session_id.is_some()
     {
         return statement_options;
@@ -12108,6 +12111,78 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn vertica_sequential_results_close_each_result_before_the_next_statement() {
+        let (state, dir, runtime) = query_agent_test_state(
+            DatabaseType::Vertica,
+            r#"import json, sys
+print(json.dumps({'ready': True}), flush=True)
+open_cursor = False
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['method']
+    with open(sys.argv[1], 'a') as calls:
+        calls.write(json.dumps(req) + '\n')
+    if method == 'handshake':
+        result = {'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': ['multi_session']}
+    elif method in ('execute_query', 'execute_query_page', 'fetch_query_page'):
+        if open_cursor and method != 'fetch_query_page':
+            print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'error': {
+                'code': -1, 'message': '[Vertica][VJDBC](100102) current open ResultSet'}}), flush=True)
+            continue
+        open_cursor = method == 'execute_query_page'
+        result = {'columns': ['value'], 'rows': [[req['params'].get('sql', 'next')]],
+                  'affected_rows': 0, 'execution_time_ms': 1, 'has_more': open_cursor,
+                  'session_id': 'first' if open_cursor else None}
+    else:
+        result = {}
+    print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"#,
+        )
+        .await;
+        let options = QueryExecutionOptions { page_size: Some(100), max_rows: Some(25), ..Default::default() };
+        let sql = "SELECT 1; SELECT 2";
+        let results = execute_multi_core_with_options_for_client_and_progress_typed(
+            &state,
+            "conn-1",
+            "",
+            sql,
+            None,
+            None,
+            options.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 2);
+        for (index, expected) in ["SELECT 1", "SELECT 2"].iter().enumerate() {
+            let result = &results[index].result;
+            assert_eq!(result.rows, vec![vec![serde_json::json!(expected)]]);
+            assert!(result.session_id.is_none());
+        }
+        let calls = query_agent_calls(&dir);
+        assert_eq!(calls.len(), 2);
+        for call in calls {
+            assert_eq!(call["method"], "execute_query");
+            assert_eq!(call["params"]["maxRows"], 25);
+        }
+        for session in [None, Some("first".to_string())] {
+            let options = QueryExecutionOptions { result_session_id: session, ..options.clone() };
+            execute_multi_core_with_options_for_client_and_progress_typed(
+                &state, "conn-1", "", "SELECT 3", None, None, options, None,
+            )
+            .await
+            .unwrap();
+        }
+        let calls = query_agent_calls(&dir);
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[2]["method"], "execute_query_page");
+        assert_eq!(calls[3]["method"], "fetch_query_page");
+        runtime.kill();
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn sqlserver_agent_multi_execution_collects_all_results_without_cursor_or_replay() {
         for page_size in [None, Some(100)] {
             let (state, dir, runtime) = sqlserver_agent_echo_state().await;
@@ -17545,7 +17620,7 @@ for line in sys.stdin:
             ..Default::default()
         };
 
-        for db_type in [DatabaseType::Kingbase, DatabaseType::Vastbase, DatabaseType::Oracle] {
+        for db_type in [DatabaseType::Kingbase, DatabaseType::Vastbase, DatabaseType::Oracle, DatabaseType::Vertica] {
             let adjusted = options_for_sequential_statements(&options, 2, Some(db_type));
 
             assert_eq!(adjusted.page_size, None);

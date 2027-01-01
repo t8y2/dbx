@@ -49,6 +49,19 @@ func TestASearchShowsTheRowsThatMatchAndReplacesInThem(t *testing.T) {
 		t.Errorf("the text is %q", got)
 	}
 	view.updateSearch()
+	// Numbers stay as they are, and one column can be all that is replaced in.
+	s.query.SetText("o")
+	s.scope, s.column = replaceColumn, 0
+	view.updateSearch()
+	if len(s.matches) != 0 {
+		t.Errorf("a column of numbers has %v to replace", s.matches)
+	}
+	s.column = 1
+	view.updateSearch()
+	if len(s.matches) != 2 {
+		t.Errorf("the column has %v to replace", s.matches)
+	}
+	s.scope = replaceLoaded
 	s.headings, s.replacing = true, false
 	s.query.SetText("STAT")
 	view.updateSearch()

@@ -81,3 +81,37 @@ func TestATransactionThatBeganForAClosedTabIsRolledBack(t *testing.T) {
 		t.Errorf("asked %s", got)
 	}
 }
+
+func TestAMySQLConnectionGoesAlongToAnotherDatabaseUnlessTheUserEndsItsTransactions(t *testing.T) {
+	var asked []string
+	w := testWorkspace()
+	w.core = sessionCore(`"open":true`, &asked)
+	w.connections = append(w.connections, connection{ID: "m", DatabaseType: "mysql"})
+	tab := w.openQuery("q", target{ConnectionID: "m", Database: "shop"}, "")
+	tab.follow()
+	tab.execute("begin")
+	w.settle()
+	client := tab.client()
+	tab.at.Database = "other"
+	tab.follow()
+	w.settle()
+	if tab.client() != client || !tab.uncommitted() || !tab.inSession(tab.at) {
+		t.Error("the connection did not go along")
+	}
+	tab.setManual(true)
+	tab.at.Database = "shop"
+	tab.follow()
+	if tab.client() == client {
+		t.Error("a manual transaction kept its connection")
+	}
+}
+
+func TestAResultAfterUSEBelongsToTheDatabaseItRanIn(t *testing.T) {
+	w := testWorkspace()
+	tab := w.openQuery("q", target{ConnectionID: "a", Database: "shop"}, "")
+	tab.results.show(tab.at, "use other; select 1", queryPageReply{Databases: []string{"", "other"},
+		Statements: []statementRun{{SQL: "use other"}, {SQL: "select 1"}}})
+	if got := []string{tab.results.results[0].at.Database, tab.results.results[1].at.Database}; got[0] != "shop" || got[1] != "other" {
+		t.Errorf("the results are of %q", got)
+	}
+}

@@ -11,7 +11,7 @@ use dbx_core::query_result_sql::{
 };
 use dbx_core::schema::{get_columns_core, list_indexes_core};
 use dbx_core::sql::{split_sql_statements_for_database, statement_ranges_for_database};
-use dbx_core::sql_editability::{QueryEditability, analyze_editable_query_editability};
+use dbx_core::sql_editability::{EditableQueryInfo, QueryEditability, analyze_editable_query_editability};
 use dbx_core::sql_error_position::encode_marker;
 use dbx_core::sql_risk::{NOT_REPEATED, repeating_changes_data};
 use serde::{Deserialize, Serialize};
@@ -83,6 +83,8 @@ pub(crate) struct QueryRun {
     pub(crate) database: Option<String>,
     #[serde(flatten)]
     pub(crate) aftermath: Aftermath,
+    /// For each statement the database that a `USE` before it went over to, or "".
+    pub(crate) databases: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -166,10 +168,23 @@ impl Session {
         {
             return self.elastic_select(request, size);
         }
-        let (target, place) = (request.target, request.place);
+        let (mut target, place) = (request.target, request.place);
         let script = request.sql.clone();
         let split = split_sql_statements_for_database(&request.sql, database_type);
-        let statements = if split.len() > 1 { split } else { vec![request.sql] };
+        let mut statements = if split.len() > 1 { split } else { vec![request.sql] };
+        // As in the web client, the query after the `USE`s of a SQL Server script runs by
+        // itself in that database, so that it has pages and can be edited.
+        let mut skipped = 0;
+        let mut switched = None;
+        if database_type == DatabaseType::SqlServer
+            && !place.holds_transaction()
+            && let Some(database) = leading_use(&statements)
+        {
+            skipped = statements.len() - 1;
+            statements.drain(..skipped);
+            target.database.clone_from(&database);
+            switched = Some(database);
+        }
         let mut runs = Vec::with_capacity(statements.len());
         for statement in statements {
             let writes = repeating_changes_data(&statement, database_type);
@@ -229,8 +244,10 @@ impl Session {
             results => results?,
         };
         let mut answers: Vec<Vec<StatementRun>> = runs.into_iter().map(|run| vec![run]).collect();
-        for item in results {
+        for mut item in results {
             let Some(answers) = answers.get_mut(item.statement_index.unwrap_or(0)) else { continue };
+            // The error is looked for in the whole script.
+            item.statement_index = Some(item.statement_index.unwrap_or(0) + skipped);
             // What a server says while a statement runs comes as results of its own.
             if item.server_message {
                 say(answers.last_mut().expect("a statement has a run"), item.result);
@@ -268,9 +285,12 @@ impl Session {
             run.query = Some(result);
         }
         let runs: Vec<StatementRun> = answers.into_iter().flatten().collect();
-        let database = runs.iter().rev().filter(|run| run.query.is_some() && run.error.is_none());
-        let database = database.filter_map(|run| used_database(&run.sql, database_type)).next();
-        Ok(QueryRun { statements: runs, database, aftermath })
+        let (mut databases, mut database) = databases_used(&runs, database_type);
+        if let Some(switched) = switched {
+            databases = vec![switched.clone(); runs.len()];
+            database.get_or_insert(switched);
+        }
+        Ok(QueryRun { statements: runs, database, databases, aftermath })
     }
 
     /// The number a count statement returns.
@@ -296,6 +316,10 @@ impl Session {
 
     pub(crate) fn describe(&self, request: StatementRequest) -> Result<ResultSource, String> {
         let mut editability = analyze_editable_query_editability(&request.sql);
+        let database_type = self.database_type(&request.target.connection_id)?;
+        if let Some(analysis) = &mut editability.analysis {
+            fold_unquoted(analysis, database_type);
+        }
         let connection_id = request.target.connection_id.clone();
         if self.run(move |state| async move { Ok(decodes(&configured(&state, &connection_id).await?)) })? {
             editability.editable = false; // what is shown is not what is stored
@@ -322,11 +346,66 @@ impl Session {
     }
 }
 
+/// Names that are not quoted are stored in the case the database folds them to, and what is
+/// saved quotes them (`normalizeUppercaseFoldedQueryAnalysis` in queryStore.ts and
+/// `foldUnquotedPostgresMetadataIdentifier` in sqlAnalysis.ts).
+fn fold_unquoted(query: &mut EditableQueryInfo, database_type: DatabaseType) {
+    use DatabaseType::*;
+    let fold: fn(&str) -> String = match database_type {
+        Oracle | Dameng | OceanbaseOracle | SapHana | Db2 => str::to_uppercase,
+        Postgres | Redshift | Gaussdb | OpenGauss | Highgo | Uxdb | Vastbase | Kwdb | Questdb => str::to_lowercase,
+        _ => return,
+    };
+    let folded = |name: &mut String, quoted: bool| {
+        if !quoted {
+            *name = fold(name);
+        }
+    };
+    folded(&mut query.table_name, query.table_name_quoted);
+    if let Some(schema) = &mut query.schema {
+        folded(schema, query.schema_quoted);
+    }
+    for column in &mut query.columns {
+        if let Some(name) = &mut column.source_name {
+            folded(name, column.source_name_quoted);
+        }
+    }
+}
+
+/// The database of the `USE`s that are all there is before the last statement.
+fn leading_use(statements: &[String]) -> Option<String> {
+    let (_, before) = statements.split_last()?;
+    let used = before.iter().map(|statement| used_database(statement, DatabaseType::SqlServer));
+    used.collect::<Option<Vec<_>>>()?.pop()
+}
+
+/// The database each statement ran in, as far as a `USE` before it chose another one, and
+/// the one the connection is in afterwards.
+fn databases_used(runs: &[StatementRun], database_type: DatabaseType) -> (Vec<String>, Option<String>) {
+    let mut database = None;
+    let databases = runs
+        .iter()
+        .map(|run| {
+            let before = database.clone().unwrap_or_default();
+            if run.query.is_some() && run.error.is_none() {
+                database = used_database(&run.sql, database_type).or(database.take());
+            }
+            before
+        })
+        .collect();
+    (databases, database)
+}
+
 /// The database a statement goes over to, for the servers whose USE does that
 /// (`switchesDatabaseWithUseStatement` in sqlCompletionLookupTarget.ts).
 fn used_database(sql: &str, database_type: DatabaseType) -> Option<String> {
     use DatabaseType::*;
-    if !matches!(database_type, Mysql | Doris | StarRocks | Goldendb | Gbase | ClickHouse) {
+    let quotes: &[(char, char)] = match database_type {
+        Mysql | Doris | StarRocks | Goldendb | Gbase | ClickHouse => &[('`', '`'), ('"', '"')],
+        SqlServer => &[('[', ']'), ('"', '"')],
+        _ => &[],
+    };
+    if quotes.is_empty() {
         return None;
     }
     let (word, name) = without_comments(sql).split_once(char::is_whitespace)?;
@@ -334,12 +413,13 @@ fn used_database(sql: &str, database_type: DatabaseType) -> Option<String> {
     if !word.eq_ignore_ascii_case("use") || name.is_empty() {
         return None;
     }
-    for quote in ['`', '"'] {
-        if let Some(inner) = name.strip_prefix(quote).and_then(|name| name.strip_suffix(quote)) {
-            return Some(inner.replace(&format!("{quote}{quote}"), &quote.to_string()));
+    for &(open, close) in quotes {
+        if let Some(inner) = name.strip_prefix(open).and_then(|name| name.strip_suffix(close)) {
+            return Some(inner.replace(&format!("{close}{close}"), &close.to_string()));
         }
     }
-    name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$').then(|| name.into())
+    let marks = if database_type == SqlServer { "_$@#" } else { "_$" };
+    name.chars().all(|c| c.is_alphanumeric() || marks.contains(c)).then(|| name.into())
 }
 
 /// `sql` from its first word on.
@@ -489,6 +569,19 @@ mod tests {
     }
 
     #[test]
+    fn unquoted_names_are_folded_as_the_database_stores_them() {
+        let names = |sql, database_type| {
+            let mut query = analyze_editable_query_editability(sql).analysis.unwrap();
+            fold_unquoted(&mut query, database_type);
+            (query.schema.unwrap_or_default(), query.table_name)
+        };
+        let pair = |schema: &str, table: &str| (schema.to_string(), table.to_string());
+        assert_eq!(names("select * from app.t", DatabaseType::Oracle), pair("APP", "T"));
+        assert_eq!(names(r#"select * from "app".T"#, DatabaseType::Postgres), pair("app", "t"));
+        assert_eq!(names("select * from App.T", DatabaseType::Mysql), pair("App", "T"));
+    }
+
+    #[test]
     fn use_goes_over_to_another_database() {
         let used = |sql| used_database(sql, DatabaseType::Mysql);
         assert_eq!(used("USE shop;").as_deref(), Some("shop"));
@@ -496,6 +589,13 @@ mod tests {
         assert_eq!(used("use a b"), None);
         assert_eq!(used("select 1"), None);
         assert_eq!(used_database("use shop", DatabaseType::Postgres), None);
+        let used = |sql| used_database(sql, DatabaseType::SqlServer);
+        assert_eq!(used("USE [my]]db];").as_deref(), Some("my]db"));
+        assert_eq!(used("use #a@b").as_deref(), Some("#a@b"));
+        let leading = |script: &[&str]| leading_use(&script.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(leading(&["use a", "use b", "select 1"]).as_deref(), Some("b"));
+        assert_eq!(leading(&["use a", "update t set v = 1", "select 1"]), None);
+        assert_eq!(leading(&["select 1"]), None);
     }
 
     #[test]

@@ -25,6 +25,7 @@ type gridSearch struct {
 	sensitive                 bool // to case, for columns and replacing
 	query, replacement        ui.Field
 	scope                     replaceScope
+	column                    int // of the result, when the scope is one column
 	focus                     bool
 	keys, replaceKeys         func(gfx.KeyEvent) gfx.EventResult
 
@@ -41,12 +42,14 @@ type searchQuery struct {
 	text                           string
 	headings, replacing, sensitive bool
 	scope                          replaceScope
+	column                         int
 }
 
 type replaceScope uint8
 
 const (
 	replaceLoaded replaceScope = iota
+	replaceColumn
 	replaceSelected
 )
 
@@ -132,7 +135,7 @@ func (view *resultGrid) updateSearch() {
 	if !s.open {
 		return
 	}
-	now := searchQuery{s.query.Text(), s.headings, s.replacing, s.sensitive, s.scope}
+	now := searchQuery{s.query.Text(), s.headings, s.replacing, s.sensitive, s.scope, s.column}
 	if !now.replacing {
 		now.text = strings.TrimSpace(now.text)
 	}
@@ -206,7 +209,7 @@ func (view *resultGrid) collectMatches() {
 		for column := range set.width() {
 			cell := datagrid.Cell{Row: row, Column: column}
 			v := set.at(cell)
-			if query.replacing && (v.kind != textValue || !set.canEdit(cell) || query.scope == replaceSelected && !view.grid.Selection.Contains(cell)) {
+			if query.replacing && !view.replaceable(cell, v) {
 				continue
 			}
 			if text := v.searched(); text != "" && holds(text) {
@@ -214,6 +217,34 @@ func (view *resultGrid) collectMatches() {
 			}
 		}
 	}
+}
+
+// replaceable reports whether a replacement may be written into a cell: into text only, as
+// canReplaceGridCell in DataGrid.vue has it, and within the scope.
+func (view *resultGrid) replaceable(cell datagrid.Cell, v value) bool {
+	s, set := &view.search, &view.set
+	switch column := set.column(cell.Column); {
+	case v.kind != textValue || !set.canEdit(cell) || set.added(cell.Row) != nil || isNumeric(set.typeName(column)):
+		return false
+	case s.asked.scope == replaceColumn:
+		return column == s.asked.column
+	case s.asked.scope == replaceSelected:
+		return view.grid.Selection.Contains(cell)
+	}
+	return true
+}
+
+// columnAtHand is the column to replace in before the user chooses one: that of the
+// selection, and otherwise of the match or the first.
+func (view *resultGrid) columnAtHand() int {
+	s, set := &view.search, &view.set
+	if area := view.grid.Selection.Area(); len(area) > 0 {
+		return set.column(area[0].From.Column)
+	}
+	if s.current < len(s.matches) {
+		return set.column(s.matches[s.current].Column)
+	}
+	return set.column(0)
 }
 
 func (view *resultGrid) revealMatch() {
@@ -430,12 +461,28 @@ func (view *resultGrid) declareReplace() {
 		}
 	})
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-		choice("Replacement scope", "", &s.scope, []replaceScope{replaceLoaded, replaceSelected}, func(scope replaceScope) string {
-			if scope == replaceSelected {
+		before := s.scope
+		choice("Replacement scope", "", &s.scope, []replaceScope{replaceLoaded, replaceColumn, replaceSelected}, func(scope replaceScope) string {
+			switch scope {
+			case replaceColumn:
+				return tr("Current column")
+			case replaceSelected:
 				return tr("Selected cells")
 			}
 			return tr("Loaded results")
 		}).Width(150).Height(24)
+		if s.scope == replaceColumn {
+			if before != replaceColumn {
+				s.column = view.columnAtHand()
+			}
+			columns := make([]int, view.set.width())
+			for i := range columns {
+				columns[i] = view.set.column(i)
+			}
+			choice("Current column", "Choose a column", &s.column, columns, func(column int) string {
+				return view.set.result.Columns[column]
+			}).Width(150).Height(24)
+		}
 		ui.Text(trf("%d matching cells", len(s.matches))).FontSize(12).Color(mutedInk)
 	})
 }

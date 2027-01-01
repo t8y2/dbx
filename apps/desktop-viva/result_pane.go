@@ -174,7 +174,12 @@ func (p *resultPane) show(at target, script string, reply queryPageReply) {
 	}
 	names := resultNames(before, script, reply.Statements, p.tab.databaseType() == "mysql")
 	for i, run := range reply.Statements {
-		p.results = append(p.results, p.newResult(at, run, len(reply.Statements) == 1))
+		// Its other pages and what is saved of it belong where it ran.
+		where := at
+		if i < len(reply.Databases) && reply.Databases[i] != "" {
+			where.Database, where.Schema = reply.Databases[i], ""
+		}
+		p.results = append(p.results, p.newResult(where, run, len(reply.Statements) == 1))
 		p.results[i].name = names[i]
 	}
 	p.shown = firstShown(reply.Statements)

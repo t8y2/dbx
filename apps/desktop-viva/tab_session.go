@@ -77,6 +77,13 @@ func (tab *queryTab) follow() {
 	if !moved && s.at.Database == tab.at.Database && (s.at.Schema == tab.at.Schema || s.transaction.ID == "") {
 		return
 	}
+	// A MySQL connection that commits by itself goes along to another database with its
+	// variables, temporary tables and a transaction that the SQL left open, as it does after
+	// USE. One that the user ends stays behind.
+	if !moved && !s.manual && tab.databaseType() == "mysql" {
+		s.at = tab.at
+		return
+	}
 	tab.leaveSession()
 	s.at = tab.at
 	if moved {

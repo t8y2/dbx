@@ -34,6 +34,8 @@ type queryPageReply struct {
 	Statements []statementRun `json:"statements"`
 	// Database is the one a command of the MongoDB shell went over to.
 	Database string `json:"database"`
+	// Databases has for each statement the one a USE before it went over to, or "".
+	Databases []string `json:"databases"`
 	aftermath
 }
 

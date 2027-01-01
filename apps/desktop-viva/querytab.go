@@ -295,8 +295,10 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 			shown := tab.results.shown
 			tab.results.imported = false
 			if reply.Database != "" && tab.at == at {
-				tab.at.Database = reply.Database
-				if tab.inSession(at) {
+				tab.at.Database, tab.at.Schema = reply.Database, ""
+				// A connection of SQL Server is not taken along: as in the web client, it
+				// is closed and what is open in it rolled back.
+				if tab.inSession(at) && tab.databaseType() != "sqlserver" {
 					tab.session.at.Database = reply.Database // the connection went along
 				}
 			}

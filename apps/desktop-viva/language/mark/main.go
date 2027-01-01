@@ -36,7 +36,7 @@ var keptInEnglish = []string{
 	"table_structure.go after", "table_structure.go column", "table_structure.go enum(%s)", "table_structure_columns.go preset[0]",
 	"redis_console.go db%d>", "redis_form.go insecure", "redis_sidebar.go label",
 	"mongo_field.go f.name", "mongo_gridfs.go field.label", "mongo_gridfs.go units[unit]", "mongo_gridfs.go about",
-	"table_suggest.go label", "ai_partner.go label", "settings_ai_search.go label",
+	"table_suggest.go label", "ai_partner.go label", "settings_ai_search.go label", "settings_about.go system",
 	"mq_browser.go problem", "mq_browser.go text", "mq_clients.go rate", "mq_core.go units[unit]", "mq_form.go sample", "mq_form.go Authorization", "mq_page.go text",
 	"mq_page.go name", "mq_page.go message", "mq_policies.go text", "mq_policies.go note", "mq_records.go Protobuf", "mq_send.go {\"key\": \"value\"}",
 	"mq_exchanges.go (AMQP default)", "mq_form_parts.go placeholder", "mq_form_parts.go title", "mq_host_policies.go ^dbx-", "mq_message_page.go application/json",

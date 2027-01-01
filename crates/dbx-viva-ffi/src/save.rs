@@ -81,7 +81,12 @@ impl Session {
             if statements.is_empty() {
                 return Ok(SaveReply::of(statements));
             }
-            let schema = prepared.execution_schema.as_deref();
+            // A transaction was begun with the schema of the result, and the core rolls it back
+            // when SQL Server gets another one. The statements name the schema of their table.
+            let schema = match place.holds_transaction() {
+                true => target.schema.as_deref(),
+                false => prepared.execution_schema.as_deref(),
+            };
             for guard in &prepared.keyless_guards {
                 verify(&state, &target, schema, guard, &place).await?;
             }
@@ -103,7 +108,6 @@ impl Session {
                     return Err("Commit or roll back the transaction before saving BLOB values.".into());
                 }
                 let sql = statements.join(";\n");
-                let target = Target { schema: prepared.execution_schema.clone(), ..target.clone() };
                 let (results, aftermath) = place.execute(&state, &target, &sql, &sql, Default::default()).await;
                 let failed = |results: &Vec<ExecuteMultiResult>| {
                     results.iter().find(|result| result.execution_error).map(statement_error)

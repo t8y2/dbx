@@ -6171,139 +6171,139 @@ async function refreshDropSchemaPreviewSql() {
   }).catch(() => "");
 }
 
-function databasePropertyName(): string {
-  return activeNode.value.database || activeNode.value.label;
-}
-
-function resultColumnValue(result: { columns?: string[]; rows?: unknown[] }, names: string[]): string {
+function resultColumnValue(result: { columns?: string[]; rows?: unknown[] }, names: string[], requireNamedColumn = false): string {
   const firstRow = result.rows?.[0];
+  let value: unknown;
   if (Array.isArray(firstRow)) {
     const lowerNames = names.map((name) => name.toLowerCase());
-    const index = Math.max(0, result.columns?.findIndex((column) => lowerNames.includes(column.toLowerCase())) ?? 0);
-    return firstRow[index] == null ? "" : String(firstRow[index]);
-  }
-  if (firstRow && typeof firstRow === "object") {
+    const index = result.columns?.findIndex((column) => lowerNames.includes(column.toLowerCase())) ?? -1;
+    if (index >= 0 || !requireNamedColumn) value = firstRow[Math.max(0, index)];
+  } else if (firstRow && typeof firstRow === "object") {
     const record = firstRow as Record<string, unknown>;
     const key = Object.keys(record).find((column) => names.some((name) => name.toLowerCase() === column.toLowerCase()));
-    const value = key ? record[key] : undefined;
-    return value == null ? "" : String(value);
+    if (key) value = record[key];
   }
-  return "";
+  // 注释允许为 SQL NULL，但缺少行或列时不能把未知值作为空注释保存。
+  if (requireNamedColumn && value === undefined) throw new Error(t("common.noResults"));
+  return value == null ? "" : String(value);
 }
 
-function databasePropertyEditOptions() {
-  if (!canEditDatabaseProperties.value) return null;
+const savingDatabaseProperties = ref(false);
+let editDatabaseTarget: TreeNode | undefined;
+let editDatabasePreviewRequest = 0;
+
+function databasePropertyEditOptions(node: TreeNode) {
+  const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
+  const groups = editableDatabasePropertyGroups(config, node);
   const base = {
-    databaseType: currentDatabaseType(),
-    driverProfile: activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId)?.driver_profile : undefined,
+    databaseType: databaseTypeForNode(node),
+    driverProfile: config?.driver_profile,
     target: "database" as const,
-    name: databasePropertyName(),
-    identifierQuote: connectionStore.connectionIdentifierQuote?.(activeNode.value.connectionId),
+    name: node.database || node.label,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
   };
-  if (canEditDatabaseCharsetCollation.value) {
-    return {
-      ...base,
-      charset: editDatabaseCharset.value,
-      collation: editDatabaseCollation.value,
-    };
+  if (groups.includes("charsetCollation")) {
+    if (!editDatabaseCharset.value || !editDatabaseCollation.value) return null;
+    return { ...base, charset: editDatabaseCharset.value, collation: editDatabaseCollation.value };
   }
-  if (canEditDatabaseComment.value) {
-    return {
-      ...base,
-      comment: editDatabaseCommentText.value,
-    };
-  }
-  return null;
+  return groups.includes("databaseComment") ? { ...base, comment: editDatabaseCommentText.value } : null;
+}
+
+function editingDatabase(node: TreeNode) {
+  return showEditDatabasePropertiesDialog.value && node === editDatabaseTarget;
 }
 
 async function refreshEditDatabasePropertiesPreviewSql() {
+  const node = editDatabaseTarget;
+  const request = ++editDatabasePreviewRequest;
   editDatabasePropertiesPreviewSql.value = "";
-  const options = databasePropertyEditOptions();
+  if (!node || !editingDatabase(node)) return;
+  const options = databasePropertyEditOptions(node);
   if (!options) return;
-  editDatabasePropertiesPreviewSql.value = await buildUpdateDatabasePropertiesSql(options).catch(() => "");
+  const sql = await buildUpdateDatabasePropertiesSql(options).catch(() => "");
+  if (editingDatabase(node) && request === editDatabasePreviewRequest) editDatabasePropertiesPreviewSql.value = sql;
 }
 
-async function loadDatabaseCharsetProperties() {
-  const node = activeNode.value;
-  if (!node.connectionId) return;
-  const sql = `SELECT DEFAULT_CHARACTER_SET_NAME AS charset, DEFAULT_COLLATION_NAME AS collation FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '${databasePropertyName().replace(/'/g, "''")}';`;
-  const result = await api.executeQuery(node.connectionId, databasePropertyName(), sql, undefined, undefined, { maxRows: 1 });
-  const charset = resultColumnValue(result, ["charset", "DEFAULT_CHARACTER_SET_NAME"]);
-  const collation = resultColumnValue(result, ["collation", "DEFAULT_COLLATION_NAME"]);
-  if (charset) editDatabaseCharset.value = charset;
-  if (collation) editDatabaseCollation.value = collation;
-}
-
-async function loadDatabaseCommentProperty() {
-  const node = activeNode.value;
-  if (!node.connectionId) return;
-  const sql = buildGetDatabaseCommentSql({
-    databaseType: currentDatabaseType(),
-    name: databasePropertyName(),
-  });
-  const result = await api.executeQuery(node.connectionId, databasePropertyName(), sql, undefined, undefined, { maxRows: 1 });
-  editDatabaseCommentText.value = resultColumnValue(result, ["comment"]);
+async function loadDatabaseCharsetProperties(connectionId: string, name: string) {
+  const sql = `SELECT DEFAULT_CHARACTER_SET_NAME AS charset, DEFAULT_COLLATION_NAME AS collation FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '${name.replace(/'/g, "''")}';`;
+  const result = await api.executeQuery(connectionId, name, sql, undefined, undefined, { maxRows: 1 });
+  const charset = resultColumnValue(result, ["charset", "DEFAULT_CHARACTER_SET_NAME"], true);
+  const collation = resultColumnValue(result, ["collation", "DEFAULT_COLLATION_NAME"], true);
+  if (!charset.trim() || !collation.trim()) throw new Error(t("common.noResults"));
+  return { charset, collation };
 }
 
 async function openEditDatabasePropertiesDialog() {
-  const node = activeNode.value;
+  const node = createSidebarActionTarget(activeNode.value);
   if (!canEditDatabaseProperties.value || !node.connectionId) return;
+  editDatabaseTarget = node;
+  savingDatabaseProperties.value = false;
+  const name = node.database || node.label;
+  const useCharset = canEditDatabaseCharsetCollation.value;
   editDatabasePropertiesLoading.value = true;
-  editDatabaseCharset.value = "utf8mb4";
-  editDatabaseCollation.value = "utf8mb4_unicode_ci";
+  editDatabaseCharset.value = "";
+  editDatabaseCollation.value = "";
   editDatabaseCommentText.value = "";
   editDatabasePropertiesPreviewSql.value = "";
-  createDatabaseCharsetOptions.value = fallbackCreateDatabaseCharset.charsets;
-  createDatabaseCollationsByCharset.value = fallbackCreateDatabaseCharset.collationsByCharset;
   showEditDatabasePropertiesDialog.value = true;
   try {
     await connectionStore.ensureConnected(node.connectionId);
-    if (canEditDatabaseCharsetCollation.value) {
-      await loadCreateDatabaseCharsetMetadata("edit");
-      await loadDatabaseCharsetProperties().catch(() => undefined);
-    } else if (canEditDatabaseComment.value) {
-      await loadDatabaseCommentProperty().catch(() => undefined);
+    if (!editingDatabase(node)) return;
+    if (useCharset) {
+      // 候选项可回退到内置列表，但当前库的属性必须以服务端返回为准。
+      const [properties, metadata] = await Promise.all([loadDatabaseCharsetProperties(node.connectionId, name), readDatabaseCharsetMetadata(node.connectionId).catch(() => fallbackCreateDatabaseCharset)]);
+      if (!editingDatabase(node)) return;
+      createDatabaseCharsetOptions.value = metadata.charsets;
+      createDatabaseCollationsByCharset.value = metadata.collationsByCharset;
+      editDatabaseCharset.value = properties.charset;
+      editDatabaseCollation.value = properties.collation;
+    } else {
+      const sql = buildGetDatabaseCommentSql({ databaseType: databaseTypeForNode(node), name });
+      const result = await api.executeQuery(node.connectionId, name, sql, undefined, undefined, { maxRows: 1 });
+      if (!editingDatabase(node)) return;
+      editDatabaseCommentText.value = resultColumnValue(result, ["comment"], true);
     }
     await refreshEditDatabasePropertiesPreviewSql();
+  } catch (error) {
+    if (!editingDatabase(node)) return;
+    showEditDatabasePropertiesDialog.value = false;
+    toast(`${t("contextMenu.editDatabasePropertiesTitle", { name })} · ${translateBackendError(t, error)}`, { persistent: true });
   } finally {
-    editDatabasePropertiesLoading.value = false;
+    if (node === editDatabaseTarget) editDatabasePropertiesLoading.value = false;
   }
 }
 
 async function confirmEditDatabaseProperties() {
-  const node = sidebarFormTarget.value ?? activeNode.value;
-  const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
-  const propertyGroups = editableDatabasePropertyGroups(config, node);
-  if (!propertyGroups.length || !node.connectionId || editDatabasePropertiesLoading.value) return;
+  const node = editDatabaseTarget;
+  if (!node?.connectionId || !editingDatabase(node) || editDatabasePropertiesLoading.value) return;
   editDatabasePropertiesLoading.value = true;
+  savingDatabaseProperties.value = true;
   try {
     await connectionStore.ensureConnected(node.connectionId);
-    const base = {
-      databaseType: databaseTypeForNode(node),
-      driverProfile: config?.driver_profile,
-      target: "database" as const,
-      name: node.database || node.label,
-      identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
-    };
-    const options = propertyGroups.includes("charsetCollation") ? { ...base, charset: editDatabaseCharset.value, collation: editDatabaseCollation.value } : propertyGroups.includes("databaseComment") ? { ...base, comment: editDatabaseCommentText.value } : null;
+    if (!editingDatabase(node)) return;
+    const options = databasePropertyEditOptions(node);
     if (!options) return;
     const sql = await buildUpdateDatabasePropertiesSql(options);
-    const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, { database: node.database || node.label });
+    if (!editingDatabase(node)) return;
+    const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, { database: node.database || node.label, isCancelledBeforeDispatch: () => !editingDatabase(node) });
     // The shared production gate declined the DDL (confirmation cancelled or a
     // read-only connection), so nothing was sent and nothing succeeded.
     if (!executed) return;
     toast(t("contextMenu.editDatabasePropertiesSuccess", { name: node.label }), 3000);
-    showEditDatabasePropertiesDialog.value = false;
+    if (editingDatabase(node)) showEditDatabasePropertiesDialog.value = false;
     await connectionStore.loadDatabases(node.connectionId, { force: true });
   } catch (e: any) {
     toast(t("contextMenu.tableOperationFailed", { message: translateBackendError(t, e) }), { persistent: true });
   } finally {
-    editDatabasePropertiesLoading.value = false;
+    if (node === editDatabaseTarget) {
+      savingDatabaseProperties.value = false;
+      editDatabasePropertiesLoading.value = false;
+    }
   }
 }
 
 watch([editDatabaseCharset, editDatabaseCollation, editDatabaseCommentText], () => {
-  if (showEditDatabasePropertiesDialog.value) void refreshEditDatabasePropertiesPreviewSql();
+  if (showEditDatabasePropertiesDialog.value && !editDatabasePropertiesLoading.value) void refreshEditDatabasePropertiesPreviewSql();
 });
 
 async function refreshSchemaCommentPreviewSql() {
@@ -6525,31 +6525,25 @@ function updateEditDatabaseCharset(value: string) {
   editDatabaseCollation.value = nextCreateDatabaseCollation(value, previousCharset, editDatabaseCollation.value, createDatabaseCollationsByCharset.value);
 }
 
-async function loadCreateDatabaseCharsetMetadata(target: "create" | "edit" = "create") {
+async function readDatabaseCharsetMetadata(connectionId: string) {
+  const [charsetResult, collationResult] = await Promise.all([api.executeQuery(connectionId, "", "SHOW CHARACTER SET", undefined, undefined, { maxRows: 1000 }), api.executeQuery(connectionId, "", "SHOW COLLATION", undefined, undefined, { maxRows: 10000 })]);
+  return parseCreateDatabaseCharsetMetadata(charsetResult, collationResult);
+}
+
+async function loadCreateDatabaseCharsetMetadata() {
   const node = activeNode.value;
   if (!node.connectionId || createDatabaseCharsetLoading.value) return;
   createDatabaseCharsetLoading.value = true;
   try {
     await connectionStore.ensureConnected(node.connectionId);
-    const [charsetResult, collationResult] = await Promise.all([api.executeQuery(node.connectionId, "", "SHOW CHARACTER SET", undefined, undefined, { maxRows: 1000 }), api.executeQuery(node.connectionId, "", "SHOW COLLATION", undefined, undefined, { maxRows: 10000 })]);
-    if (target === "create" && !showCreateDatabaseDialog.value) return;
-    if (target === "edit" && !showEditDatabasePropertiesDialog.value) return;
-    const metadata = parseCreateDatabaseCharsetMetadata(charsetResult, collationResult);
+    const metadata = await readDatabaseCharsetMetadata(node.connectionId);
+    if (!showCreateDatabaseDialog.value) return;
     createDatabaseCharsetOptions.value = metadata.charsets;
     createDatabaseCollationsByCharset.value = metadata.collationsByCharset;
-    const selectedCharset = target === "create" ? createDatabaseCharset.value : editDatabaseCharset.value;
-    if (!createDatabaseCharsetOptions.value.includes(selectedCharset) && createDatabaseCharsetOptions.value.length) {
-      if (target === "create") {
-        updateCreateDatabaseCharset(createDatabaseCharsetOptions.value[0]);
-      } else {
-        updateEditDatabaseCharset(createDatabaseCharsetOptions.value[0]);
-      }
+    if (!createDatabaseCharsetOptions.value.includes(createDatabaseCharset.value) && createDatabaseCharsetOptions.value.length) {
+      updateCreateDatabaseCharset(createDatabaseCharsetOptions.value[0]);
     } else {
-      if (target === "create") {
-        createDatabaseCollation.value = nextCreateDatabaseCollation(createDatabaseCharset.value, createDatabaseCharset.value, createDatabaseCollation.value, createDatabaseCollationsByCharset.value);
-      } else {
-        editDatabaseCollation.value = nextCreateDatabaseCollation(editDatabaseCharset.value, editDatabaseCharset.value, editDatabaseCollation.value, createDatabaseCollationsByCharset.value);
-      }
+      createDatabaseCollation.value = nextCreateDatabaseCollation(createDatabaseCharset.value, createDatabaseCharset.value, createDatabaseCollation.value, createDatabaseCollationsByCharset.value);
     }
   } catch {
     createDatabaseCharsetOptions.value = fallbackCreateDatabaseCharset.charsets;
@@ -8158,6 +8152,7 @@ function databaseDialogCapabilities() {
     canEditDatabaseCharsetCollation: canEditDatabaseCharsetCollation.value,
     updateEditDatabaseCharset,
     editDatabasePropertiesLoading,
+    savingDatabaseProperties,
     editDatabaseCharset,
     editDatabaseCollation,
     canEditDatabaseComment: canEditDatabaseComment.value,

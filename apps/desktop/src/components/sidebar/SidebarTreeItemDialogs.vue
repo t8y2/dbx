@@ -128,6 +128,7 @@ const {
   confirmCreateDatabase,
   showEditDatabasePropertiesDialog,
   editDatabasePropertiesLoading,
+  savingDatabaseProperties,
   editDatabaseCharset,
   editDatabaseCollation,
   canEditDatabaseComment,
@@ -244,6 +245,7 @@ function preventCreateMongoCollectionDialogDismiss(event: Event) {
   if (createMongoCollectionLoading.value) event.preventDefault();
 }
 
+const loadingDatabaseProperties = computed(() => editDatabasePropertiesLoading.value && !savingDatabaseProperties.value);
 const mongoIndexCollectionName = computed(() => node.value.tableName || node.value.label);
 
 function mongoIndexTypeLabel(type: string): string {
@@ -817,7 +819,8 @@ watch(
               :search-placeholder="t('contextMenu.createDatabaseCharsetSearchPlaceholder')"
               :empty-text="t('contextMenu.createDatabaseCharsetEmpty')"
               :loading-text="t('contextMenu.createDatabaseCharsetLoading')"
-              :loading="createDatabaseCharsetLoading"
+              :loading="loadingDatabaseProperties"
+              :disabled="editDatabasePropertiesLoading"
               :normalize-custom="normalizeCreateDatabaseCharset"
               allow-custom
               trigger-variant="outline"
@@ -839,7 +842,8 @@ watch(
               :search-placeholder="t('contextMenu.createDatabaseCollationSearchPlaceholder')"
               :empty-text="t('contextMenu.createDatabaseCollationEmpty')"
               :loading-text="t('contextMenu.createDatabaseCollationLoading')"
-              :loading="createDatabaseCharsetLoading"
+              :loading="loadingDatabaseProperties"
+              :disabled="editDatabasePropertiesLoading"
               :normalize-custom="normalizeCreateDatabaseCharset"
               allow-custom
               trigger-variant="outline"
@@ -866,9 +870,9 @@ watch(
         <pre v-if="editDatabasePropertiesPreviewSql" class="max-h-32 overflow-auto rounded bg-muted p-3 text-xs whitespace-pre-wrap" v-html="highlight(editDatabasePropertiesPreviewSql)"></pre>
       </div>
       <DialogFooter>
-        <Button variant="outline" :disabled="editDatabasePropertiesLoading" @click="showEditDatabasePropertiesDialog = false">{{ t("dangerDialog.cancel") }}</Button>
+        <Button variant="outline" :disabled="savingDatabaseProperties" @click="showEditDatabasePropertiesDialog = false">{{ t("dangerDialog.cancel") }}</Button>
         <Button :disabled="editDatabasePropertiesLoading" @click="confirmEditDatabaseProperties">
-          {{ editDatabasePropertiesLoading ? t("contextMenu.editDatabasePropertiesSaving") : t("dangerDialog.confirm") }}
+          {{ loadingDatabaseProperties ? t("common.loading") : editDatabasePropertiesLoading ? t("contextMenu.editDatabasePropertiesSaving") : t("dangerDialog.confirm") }}
         </Button>
       </DialogFooter>
     </DialogContent>

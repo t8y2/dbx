@@ -3645,17 +3645,33 @@ export const useConnectionStore = defineStore("connection", () => {
     return path?.[path.length - 1] ?? null;
   }
 
+  // Oracle 等连接把模式直接放在连接下，勾选项按连接配置的服务名保存，索引则按模式分组。
+  const sidebarTableSearchOwners = computed(() => {
+    const owners = new Map<string, Set<string>>();
+    for (const config of connections.value) {
+      const selected = config.visible_schemas?.[config.database || ""];
+      if (Array.isArray(selected) && connectionUsesVisibleSchemaFilter(config)) owners.set(config.id, new Set(selected));
+    }
+    return owners;
+  });
+
+  function isSidebarTableSearchScopeVisible(scope: Pick<TreeNode, "connectionId" | "database" | "schema">) {
+    const owners = sidebarTableSearchOwners.value.get(scope.connectionId || "");
+    return !owners || owners.has(scope.schema || scope.database || "");
+  }
+
   async function loadSidebarTableSearchIndex(parentNodeId: string, identity?: SidebarRegexScopeIdentity): Promise<TableInfo[] | null> {
     // The identity disambiguates same-id nodes (e.g. database "a:b" vs schema
     // "b" under database "a") so the correct cache key is read and registered.
     const parent = identity ? findSidebarTreeNodeByIdentity(parentNodeId, identity) : findNode(treeNodes.value, parentNodeId);
-    if (!parent) return null;
+    if (!parent || !isSidebarTableSearchScopeVisible(parent)) return null;
     const cacheKey = sidebarTableSearchIndexCacheKey(parent);
     if (!cacheKey) return null;
     const scope = { connectionId: parent.connectionId || "", database: parent.database ?? "", schema: parent.schema, catalog: parent.catalog, nodeType: parent.type };
     const updates = sidebarTableCommentUpdates.begin();
     try {
       const { entries } = await readSidebarTableSearchIndexCache(cacheKey, scope);
+      if (!isSidebarTableSearchScopeVisible(parent)) return null;
       if (entries) await registerSidebarTableSearchIndexScope(parent, cacheKey);
       return entries && updates.patchEntries(scope, entries);
     } finally {
@@ -3669,11 +3685,11 @@ export const useConnectionStore = defineStore("connection", () => {
       const manifest = await loadSidebarTableSearchIndexManifest();
       const scopes: Array<{ scope: TableSearchIndexManifestEntry; entries: TableInfo[]; stale: boolean }> = [];
       for (const scope of manifest) {
-        if (!includeScope(scope)) continue;
+        if (!includeScope(scope) || !isSidebarTableSearchScopeVisible(scope)) continue;
         const cached = await readSidebarTableSearchIndexCache(scope.cacheKey, scope);
         if (cached.entries) scopes.push({ scope, entries: cached.entries, stale: cached.stale });
       }
-      return scopes.map((result) => ({ ...result, entries: updates.patchEntries(result.scope, result.entries) }));
+      return scopes.filter(({ scope }) => isSidebarTableSearchScopeVisible(scope)).map((result) => ({ ...result, entries: updates.patchEntries(result.scope, result.entries) }));
     } finally {
       updates.finish();
     }
@@ -3681,7 +3697,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function ensureSidebarTableSearchIndex(parentNodeId: string, query: string, identity?: SidebarRegexScopeIdentity, options?: { refresh?: boolean; connectedOnly?: boolean }): Promise<TableInfo[] | null> {
     const parent = identity ? findSidebarTreeNodeByIdentity(parentNodeId, identity) : findNode(treeNodes.value, parentNodeId);
-    if (!parent) return null;
+    if (!parent || !isSidebarTableSearchScopeVisible(parent)) return null;
     const cacheKey = sidebarTableSearchIndexCacheKey(parent);
     if (!cacheKey) return null;
     return loadOrBuildSidebarTableSearchIndex(
@@ -3695,7 +3711,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function refreshSidebarTableSearchIndex(parentNodeId: string, identity?: SidebarRegexScopeIdentity): Promise<TableInfo[] | null> {
     const parent = identity ? findSidebarTreeNodeByIdentity(parentNodeId, identity) : findNode(treeNodes.value, parentNodeId);
-    const scope = parent && sidebarTableSearchIndexScopeForNode(parent);
+    const scope = parent && isSidebarTableSearchScopeVisible(parent) && sidebarTableSearchIndexScopeForNode(parent);
     if (!scope) return null;
     sidebarTableSearchBuildingScopes.set(scope.cacheKey, scope);
     const updates = sidebarTableCommentUpdates.begin();

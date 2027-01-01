@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { withBatchDropProgress } from "@/composables/useLiveOperations";
 import { objectContextMenuIcons } from "@/components/objects/objectContextMenuIcons";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
@@ -5678,29 +5679,34 @@ async function confirmBatchDrop() {
         database: first.database!,
         sql: batchSql,
         source: t("production.sourceSidebar"),
-        execute: async () => {
-          if (foreignKeyScope) {
-            const outcome = await runSidebarForeignKeyChecksBatch(
-              foreignKeyScope,
-              plan,
-              (completed) => {
-                batchDropProgress.value = { completed, total: targets.length };
-              },
-              { continueOnError: batchDropContinueOnError.value },
-            );
-            return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
-          }
-          return runBatchTableDrop({
-            databaseType: databaseTypeForNode(first),
-            plan,
-            continueOnError: batchDropContinueOnError.value,
-            executeStatement: (sql) => api.executeQuery(first.connectionId!, first.database!, sql),
-            executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(first.connectionId!, first.database!, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
-            onProgress: (progress) => {
-              batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
+        execute: () =>
+          withBatchDropProgress(
+            (count) => t("contextMenu.batchDrop", { count }),
+            batchDropProgress,
+            async () => {
+              if (foreignKeyScope) {
+                const outcome = await runSidebarForeignKeyChecksBatch(
+                  foreignKeyScope,
+                  plan,
+                  (completed) => {
+                    batchDropProgress.value = { completed, total: targets.length };
+                  },
+                  { continueOnError: batchDropContinueOnError.value },
+                );
+                return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
+              }
+              return runBatchTableDrop({
+                databaseType: databaseTypeForNode(first),
+                plan,
+                continueOnError: batchDropContinueOnError.value,
+                executeStatement: (sql) => api.executeQuery(first.connectionId!, first.database!, sql),
+                executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(first.connectionId!, first.database!, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
+                onProgress: (progress) => {
+                  batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
+                },
+              });
             },
-          });
-        },
+          ),
       });
       if (!result) return;
 
@@ -5802,15 +5808,17 @@ async function confirmExactBatchTriggerDrop() {
   batchDropProgress.value = { completed: 0, total: preview.entries.length };
   let retirePreview = false;
   try {
-    const result = await executeOracleTriggerDropBatchPlan(preview.plan, {
-      confirmed: true,
-      confirmationScope: scope,
-      isCurrent: current,
-      timeoutSecs: queryTimeoutSecsForConnection(connectionStore.getConfig(preview.plan.target.connectionId), settingsStore.editorSettings.globalQueryTimeoutSecs),
-      onProgress: (completed) => {
-        if (ownsView()) batchDropProgress.value = { completed, total: preview.entries.length };
-      },
-    });
+    const run = () =>
+      executeOracleTriggerDropBatchPlan(preview.plan, {
+        confirmed: true,
+        confirmationScope: scope,
+        isCurrent: current,
+        timeoutSecs: queryTimeoutSecsForConnection(connectionStore.getConfig(preview.plan.target.connectionId), settingsStore.editorSettings.globalQueryTimeoutSecs),
+        onProgress: (completed) => {
+          if (ownsView()) batchDropProgress.value = { completed, total: preview.entries.length };
+        },
+      });
+    const result = await withBatchDropProgress((count) => t("contextMenu.batchDrop", { count }), batchDropProgress, run);
     if (!triggerActionHostActive.value) return false;
     if (result.cancelled && result.steps.every((step) => step.state === "notExecuted")) return false;
     retirePreview = true;

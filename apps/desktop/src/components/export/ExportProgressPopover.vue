@@ -14,6 +14,7 @@ import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { queryResultExportFileUrl } from "@/lib/backend/http";
 import * as api from "@/lib/backend/api";
+import { liveOperations } from "@/composables/useLiveOperations";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 
 const { t } = useI18n();
@@ -358,7 +359,7 @@ function retryFailedTransfer(task: ExportTask): void {
 </script>
 
 <template>
-  <Popover v-if="tasks.length > 0" v-model:open="open">
+  <Popover v-if="tasks.length > 0 || liveOperations.length > 0" v-model:open="open">
     <PopoverTrigger as-child>
       <Button
         variant="ghost"
@@ -383,6 +384,10 @@ function retryFailedTransfer(task: ExportTask): void {
       </div>
 
       <div class="max-h-96 overflow-y-auto">
+        <div v-for="operation in liveOperations" :key="'live-' + operation.id" class="flex items-center gap-3 border-b px-4 py-3 text-xs">
+          <Loader2 class="size-4 shrink-0 animate-spin" /><span class="min-w-0 flex-1 break-all">{{ operation.label() }}</span>
+          <Button v-if="operation.cancel && (!operation.cancellable || operation.cancellable())" variant="outline" size="sm" @click="operation.cancel()">{{ t("common.cancel") }}</Button>
+        </div>
         <div v-for="task in visibleTasks" :key="task.exportId" class="flex items-start gap-3 border-b px-4 py-3 text-xs last:border-b-0">
           <div class="flex-1 min-w-0 flex flex-col gap-1.5">
             <div class="flex items-center gap-1.5">

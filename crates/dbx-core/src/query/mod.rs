@@ -17535,7 +17535,7 @@ for line in sys.stdin:
             ..Default::default()
         };
 
-        for db_type in [DatabaseType::Kingbase, DatabaseType::Vastbase, DatabaseType::Oracle] {
+        for db_type in [DatabaseType::Kingbase, DatabaseType::Vastbase, DatabaseType::Oracle, DatabaseType::Vertica] {
             let adjusted = options_for_sequential_statements(&options, 2, Some(db_type));
 
             assert_eq!(adjusted.page_size, None);

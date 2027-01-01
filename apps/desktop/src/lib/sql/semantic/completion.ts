@@ -342,7 +342,12 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
   const replacementRange = model.cursorIntent.replacementRange;
   // T-SQL EXEC only accepts stored procedures here, while the semantic routine
   // intent also covers functions and other dialects' routine-call syntax.
-  if (model.dialectId === "sqlserver" && base.contextKind === "exec") return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
+  // Without a semicolon the semantic span can still start at EXEC while
+  // the line-aware context has already moved to the next SELECT.
+  const selectAfterExec = model.statement.kind === "call" && model.cursorIntent.kind === "routine" && base.statementKind === "select";
+  if (model.dialectId === "sqlserver" && (base.contextKind === "exec" || selectAfterExec)) {
+    return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
+  }
   if (model.cursorIntent.confidence === "low") return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
   if ((base.suggestTables || base.exclusiveTableSuggestions) && model.cursorIntent.kind !== "table" && model.cursorIntent.kind !== "schema" && model.cursorIntent.kind !== "catalog" && model.cursorIntent.kind !== "delete_target") {
     return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };

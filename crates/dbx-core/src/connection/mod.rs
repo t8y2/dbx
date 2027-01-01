@@ -7111,11 +7111,7 @@ impl AppState {
         self.remove_stale_pool_if_current(pool_key, &snapshot.publication).await
     }
 
-    pub(crate) async fn remove_mysql_pool_if_current(
-        &self,
-        pool_key: &str,
-        pool: &db::mysql::MySqlPool,
-    ) -> bool {
+    pub(crate) async fn remove_mysql_pool_if_current(&self, pool_key: &str, pool: &db::mysql::MySqlPool) -> bool {
         let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return false };
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
             return false;

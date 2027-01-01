@@ -134,6 +134,7 @@ export function quoteTableIdentifier(databaseType: DatabaseType | undefined, nam
   )
     return `\`${name.replace(/`/g, "``")}\``;
   if ((databaseType === "informix" || databaseType === "gbase8s") && /^[A-Za-z_][A-Za-z0-9_$]*$/.test(name)) return name;
+  if (databaseType === "nebula") return `\`${name.replaceAll("\\", "\\\\").replaceAll("`", "\\`")}\``;
   if (databaseType === "neo4j") return quoteCypherIdentifier(name);
   if (databaseType === "sqlserver") return `[${name.replace(/\]/g, "]]")}]`;
   return `"${name.replace(/"/g, '""')}"`;

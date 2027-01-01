@@ -355,6 +355,11 @@ describe("quoteTableIdentifier", () => {
     expect(quoteTableIdentifier("kyuubi", "order`items")).toBe("`order``items`");
   });
 
+  it("quotes Nebula column names in nGQL order clauses", () => {
+    expect(quoteTableDataIdentifier("nebula", "score")).toBe("`score`");
+    expect(quoteTableDataIdentifier("nebula", "a\\b`c")).toBe("`a\\\\b\\`c`");
+  });
+
   it("backtick-quotes Databricks identifiers", () => {
     expect(quoteTableIdentifier("databricks", "order`items")).toBe("`order``items`");
     expect(quoteTableDataIdentifier("databricks", "order`items")).toBe("`order``items`");

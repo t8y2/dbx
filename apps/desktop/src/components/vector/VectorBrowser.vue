@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, toRaw, watch, defineAsyncComponent, onBeforeUnmount } from "vue";
+import { computed, ref, shallowRef, toRaw, nextTick, watch, defineAsyncComponent, onBeforeUnmount } from "vue";
 import { Play, RefreshCcw, RotateCcw, Save, Search, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,12 @@ const { initialState: restoredUiState, track: trackUiState } = useTabUiState<Vec
 
 const dataGridRef = ref<InstanceType<typeof DataGrid>>();
 const weaviateBrowseResult = shallowRef<QueryResult>();
+watch(
+  () => props.result,
+  (result) => {
+    if (toRaw(result) !== weaviateBrowseResult.value) weaviateBrowseResult.value = undefined;
+  },
+);
 const loading = ref(false);
 const cancelling = ref(false);
 const executionId = ref("");
@@ -108,17 +114,17 @@ const executeDisabled = computed(() => loading.value || !requestText.value.trim(
 
 // 只信任当前集合的默认对象列表，自定义 GraphQL 投影中的同名字段不代表对象身份。
 const selectedObject = computed(() => {
-  if (props.databaseType !== "weaviate" || operationMode.value !== "browse" || !requestIsDefault.value || loading.value || weaviateBrowseResult.value !== toRaw(result.value)) return;
+  if (props.databaseType !== "weaviate" || operationMode.value !== "browse" || !requestIsDefault.value || loading.value || weaviateBrowseResult.value !== toRaw(result.value)) return undefined;
   const grid = dataGridRef.value;
   const target = grid?.inspectSelectedRow();
-  if (!grid || !target || !/^[A-Z][A-Za-z0-9_]*$/.test(props.collection)) return;
+  if (!grid || !target || !/^[A-Z][A-Za-z0-9_]*$/.test(props.collection)) return undefined;
   const { columns, rows } = result.value;
   const idIndex = columns.indexOf("id");
   const classIndex = columns.indexOf("class");
-  if (idIndex < 0 || classIndex < 0 || columns.includes("tenant") || !grid.isColumnVisible(idIndex) || !grid.isColumnVisible(classIndex)) return;
+  if (idIndex < 0 || classIndex < 0 || columns.includes("tenant") || !grid.isColumnVisible(idIndex) || !grid.isColumnVisible(classIndex)) return undefined;
   const row = rows[target.sourceIndex];
   const id = row?.[idIndex];
-  if (row?.[classIndex] !== props.collection || typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return;
+  if (row?.[classIndex] !== props.collection || typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return undefined;
   return { id, openDetails: target.openDetails };
 });
 const canSearchObject = computed(() => Number.isInteger(searchTopK.value) && searchTopK.value >= 1 && searchTopK.value <= 1000);
@@ -441,13 +447,19 @@ function publishResult(next: QueryResult, browse = false) {
   emit("update:result", next);
 }
 
-function searchSelectedObject() {
+async function actOnObject(action: "search" | "details") {
   const target = selectedObject.value;
-  if (!target || !canSearchObject.value) return;
+  await nextTick();
+  if (!target || target !== selectedObject.value) return;
+  if (action === "details") return target.openDetails();
+  if (!canSearchObject.value) return;
   const query = `{ Get { ${props.collection}(limit: ${searchTopK.value}, nearObject: {id: "${target.id}"}) { _additional { distance id } } } }`;
   return withLoading(async (id) => {
-    const matches = await executeRequestText(`POST /v1/graphql\n${JSON.stringify({ query })}`);
+    const request = `POST /v1/graphql\n${JSON.stringify({ query })}`;
+    const matches = await executeRequestText(request);
     if (executionId.value !== id) return;
+    requestIsDefault.value = false;
+    requestText.value = request;
     publishResult(matches);
     statusMessage.value = `${t("vector.nearObject")} · ${target.id}`;
   });
@@ -559,12 +571,12 @@ onBeforeUnmount(() => {
 
     <div v-if="selectedObject" class="flex shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2 text-xs">
       <span class="break-all font-mono">{{ selectedObject.id }}</span>
-      <Button size="sm" variant="outline" class="h-7" data-object-details @click="selectedObject?.openDetails()">{{ t("grid.rowDetails") }}</Button>
+      <Button size="sm" variant="outline" class="h-7" data-object-details @click="actOnObject('details')">{{ t("grid.rowDetails") }}</Button>
       <label class="flex items-center gap-2">
         topK
         <input v-model.number="searchTopK" type="number" min="1" max="1000" class="h-7 w-16 rounded border bg-muted/30 px-2" />
       </label>
-      <Button size="sm" class="h-7" :disabled="!canSearchObject" data-near-object @click="searchSelectedObject">
+      <Button size="sm" class="h-7" :disabled="!canSearchObject" data-near-object @click="actOnObject('search')">
         <Search class="h-3.5 w-3.5" />
         {{ t("vector.nearObject") }}
       </Button>

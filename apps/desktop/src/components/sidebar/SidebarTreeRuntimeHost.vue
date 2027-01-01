@@ -5307,7 +5307,7 @@ async function confirmRenameObject() {
     return;
   }
   const request = structureRename;
-  const cancelled = () => !!request && (structureRename !== request || sidebarFormTarget.value !== node || !request.isCurrent());
+  const cancelled = () => !!request && (structureRename !== request || sidebarFormTarget.value !== node || renameObjectName.value.trim() !== newName || !request.isCurrent());
   if (cancelled()) {
     renameObjectError.value = t("objects.viewRenameRefresh");
     return;

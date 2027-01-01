@@ -69,7 +69,7 @@ async function mountEditor() {
   });
   const button = () => host.querySelector<HTMLButtonElement>("[data-rename-structure-table]")!;
   await vi.waitFor(() => expect(button()?.disabled).toBe(false));
-  expect(vi.mocked(api.executeQuery).mock.calls.every(([, , sql]) => /^SELECT/.test(sql))).toBe(true);
+  expect(vi.mocked(api.executeQuery).mock.calls.every(([, , sql]) => sql.startsWith("SELECT"))).toBe(true);
   vi.mocked(api.executeQuery).mockClear();
   async function preview() {
     button().click();
@@ -141,6 +141,24 @@ it("sends no SQL on production cancellation or a target change during review", a
   await vi.waitFor(() => expect(safety.pending?.database).toBe("db"));
   tab.schema = "audit";
   safety.confirm();
+  await pending;
+  expect(api.executeQuery).not.toHaveBeenCalled();
+  expect(tab.structureTableName).toBe("Orders");
+});
+
+it("ignores a repeated confirmation and stops when the proposed name changes while connecting", async () => {
+  const { preview, confirm, store, tab } = await mountEditor();
+  await preview();
+  let finish!: () => void;
+  vi.mocked(store.ensureConnected).mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const pending = confirm();
+  await confirm();
+  renameObjectName.value = "Other";
+  finish();
   await pending;
   expect(api.executeQuery).not.toHaveBeenCalled();
   expect(tab.structureTableName).toBe("Orders");

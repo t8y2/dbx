@@ -3297,12 +3297,21 @@ async fn list_postgres_extension_members(
     Ok(members)
 }
 
+// A Citus restore target already has the extension and its enum types.
+// Check ownership rather than skipping a schema or matching names of user types.
 const POSTGRES_EXPORT_ENUMS_SQL: &str = "SELECT t.typname, \
       COALESCE(array_to_json(array_agg(e.enumlabel ORDER BY e.enumsortorder))::text, '[]') \
      FROM pg_catalog.pg_type t \
      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
      LEFT JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid \
      WHERE n.nspname = $1 AND t.typtype = 'e' \
+       AND NOT EXISTS ( \
+         SELECT 1 FROM pg_catalog.pg_depend d \
+         JOIN pg_catalog.pg_extension x ON x.oid = d.refobjid \
+         WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid \
+           AND d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.deptype = 'e' \
+           AND x.extname = 'citus' \
+       ) \
      GROUP BY t.typname \
      ORDER BY t.typname";
 
@@ -3706,6 +3715,7 @@ impl Drop for AbortExportTaskOnDrop {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn get_export_table_ddl_isolated(
     state: Arc<crate::connection::AppState>,
     connection_id: String,
@@ -3714,6 +3724,7 @@ async fn get_export_table_ddl_isolated(
     table: String,
     client_session_id: String,
     separately_exported_or_excluded_tables: Option<Arc<[String]>>,
+    citus_distribution: Option<crate::db::postgres::CitusDistribution>,
 ) -> Result<String, String> {
     let task = tokio::spawn(async move {
         crate::schema::get_table_relation_export_ddl_core_for_session(
@@ -3724,6 +3735,7 @@ async fn get_export_table_ddl_isolated(
             &table,
             Some(&client_session_id),
             separately_exported_or_excluded_tables.as_deref(),
+            citus_distribution.as_ref(),
         )
         .await
     });
@@ -5689,6 +5701,7 @@ async fn export_postgres_schemas_sql_core(
     let result = async {
         let mut schema_outputs = Vec::with_capacity(schemas.len());
         let mut database_quote = None;
+        let mut citus_distributions = None;
         let mut rows_exported = 0_u64;
         let mut error_count = 0_u64;
         let mut error_summary = None;
@@ -5731,6 +5744,7 @@ async fn export_postgres_schemas_sql_core(
                 phases.as_mut(),
                 true,
                 &mut database_quote,
+                &mut citus_distributions,
             ))
             .await?;
             let terminal = terminal.lock().expect("export terminal mutex poisoned").clone();
@@ -5956,8 +5970,17 @@ async fn export_database_sql_core_inner(
     on_progress: impl Fn(ExportProgress) + Sync,
 ) -> Result<(), String> {
     let mut database_quote = None;
-    Box::pin(export_database_sql_core_inner_with_phases(state, request, on_progress, None, false, &mut database_quote))
-        .await
+    let mut citus_distributions = None;
+    Box::pin(export_database_sql_core_inner_with_phases(
+        state,
+        request,
+        on_progress,
+        None,
+        false,
+        &mut database_quote,
+        &mut citus_distributions,
+    ))
+    .await
 }
 
 async fn database_export_identifier_quote(
@@ -5983,6 +6006,7 @@ async fn export_database_sql_core_inner_with_phases(
     mut phases: Option<&mut PostgresSchemaExportPhases>,
     preserve_table_boundaries: bool,
     database_quote: &mut Option<String>,
+    citus_distributions: &mut Option<crate::db::postgres::CitusDistributions>,
 ) -> Result<(), String> {
     let _snapshot_keep_alive = if let Some(snapshot_session_id) = request.snapshot_session_id.as_deref() {
         Some(crate::query::keep_manual_transaction_alive(state, snapshot_session_id).await?)
@@ -5995,12 +6019,12 @@ async fn export_database_sql_core_inner_with_phases(
     emit_database_export_running(&on_progress, &request.export_id, "", 0, 0, 0, true);
 
     // 1. Get database type
-    let (db_type, tree_mode) = state
+    let (db_type, tree_mode, native_postgres) = state
         .configs
         .read()
         .await
         .get(&request.connection_id)
-        .map(|c| (c.db_type, iotdb_export::tree_mode(c)))
+        .map(|c| (c.db_type, iotdb_export::tree_mode(c), crate::schema::is_native_postgres_config(c)))
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
     let mut tree_request;
     let request = if tree_mode && request.schema.trim().is_empty() {
@@ -6479,6 +6503,34 @@ async fn export_database_sql_core_inner_with_phases(
     let table_ddl_dialect =
         export_table_ddl_dialect(db_type, metadata_prefetch_pool.as_ref(), identifier_quote, !functions.is_empty());
     let metadata_prefetch_capacity = metadata_prefetch_pool_capacity(metadata_prefetch_pool.as_ref());
+    if let Some(PoolKind::Postgres(pool)) = metadata_prefetch_pool.as_ref() {
+        if native_postgres
+            && request.include_structure
+            && exports_database_tables(request)
+            && !tables.is_empty()
+            && citus_distributions.is_none()
+        {
+            // Share the snapshot between all schemas, including the empty result on plain PostgreSQL.
+            *citus_distributions = Some(
+                match await_export_operation(
+                    &request.export_id,
+                    Box::pin(crate::db::postgres::list_citus_distributions(pool)),
+                )
+                .await
+                {
+                    Ok(distributions) => distributions,
+                    Err(error) if error == EXPORT_CANCELLED_ERROR => return Err(error),
+                    Err(error) => {
+                        log::debug!("[database-export] Citus metadata unavailable: {error}");
+                        Default::default()
+                    }
+                },
+            );
+        }
+    }
+    let citus_by_table = citus_distributions.as_ref().and_then(|distributions| distributions.get(&request.schema));
+    let citus_for_table = |table: &str| citus_by_table.and_then(|distributions| distributions.get(table)).cloned();
+
     let separately_exported_or_excluded_tables: Option<Arc<[String]>> = (db_type == DatabaseType::Postgres
         && request.include_structure
         && !exports_whole_schema(request))
@@ -6496,6 +6548,7 @@ async fn export_database_sql_core_inner_with_phases(
         let mut prefetch_stream = futures::stream::iter(prefetch_targets.into_iter().map(|(index, table_name)| {
             let client_session_id = client_session_id.clone();
             let separately_exported_or_excluded_tables = separately_exported_or_excluded_tables.clone();
+            let citus_distribution = citus_for_table(&table_name);
             Box::pin(async move {
                 if is_export_cancelled_now(&request.export_id) {
                     return (index, PrefetchedTableMetadata { ddl: None, columns: None });
@@ -6512,6 +6565,7 @@ async fn export_database_sql_core_inner_with_phases(
                                 table_name.clone(),
                                 client_session_id.clone(),
                                 separately_exported_or_excluded_tables,
+                                citus_distribution,
                             )),
                         )
                         .await,
@@ -6781,6 +6835,7 @@ async fn export_database_sql_core_inner_with_phases(
                             table_name.clone(),
                             client_session_id.clone(),
                             separately_exported_or_excluded_tables.clone(),
+                            citus_for_table(table_name),
                         )),
                     )
                     .await
@@ -6930,6 +6985,7 @@ async fn export_database_sql_core_inner_with_phases(
                         request.schema.clone(),
                         table_name.clone(),
                         client_session_id.clone(),
+                        None,
                         None,
                     )),
                 )

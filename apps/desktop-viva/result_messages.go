@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -49,7 +50,11 @@ func (p *resultPane) declareError(message string) {
 				_ = page.WriteClipboardText(message)
 				p.say(tr("Copied"))
 			}
-			p.declareLocate(func(label string, icon gfx.Icon, ink gfx.Color) ui.Box {
+			shown := -1
+			if p.current() != nil {
+				shown = p.shown
+			}
+			p.declareLocate(shown, func(label string, icon gfx.Icon, ink gfx.Color) ui.Box {
 				return outlined(resultButton(label, icon, ink))
 			})
 			if outlined(resultButton("Fix with AI", lucide.Bot, ink)).Clicked() {
@@ -130,28 +135,31 @@ const gridHeaderHeight = 41.2
 
 // declareSummary lists what each statement of the query did.
 func (p *resultPane) declareSummary() {
+	// A statement that failed has run too.
 	finished := 0
 	for _, result := range p.results {
-		if result.ran && result.Error == "" {
+		if result.ran || result.Error != "" {
 			finished++
 		}
 	}
+	percent := int(math.Round(float64(finished) * 100 / float64(max(len(p.results), 1))))
 	ui.Column().Fill().Children(func() {
 		ui.Column().FillWidth().Shrink(0).PadX(12).PadY(8).Gap(8).Children(func() {
 			ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
 				ui.Text(tr("Execution finished")).FontSize(12).Weight(gfx.WeightMedium)
 				ui.Text(fmt.Sprintf("%d / %d", finished, len(p.results))).FontSize(12).Color(mutedInk)
 				ui.Spacer()
-				ui.Text(fmt.Sprintf("%d%%", finished*100/max(len(p.results), 1))).FontSize(12).Color(mutedInk)
+				ui.Text(fmt.Sprintf("%d%%", percent)).FontSize(12).Color(mutedInk)
 			})
 			ui.Row().FillWidth().Height(6).Radius(3).Background(accent).Children(func() {
-				ui.Row().FillHeight().WidthPercent(float32(finished * 100 / max(len(p.results), 1))).Radius(3).Background(primaryInk)
+				ui.Row().FillHeight().WidthPercent(float32(percent)).Radius(3).Background(primaryInk)
 			})
 		})
 		rule()
+		p.declareRecovery()
 		summaryRow(33, func(cell func(width float32, end bool, text string)) {
 			cell(64, false, trIn("executionSummary.statement", "Statement"))
-			cell(0, false, "SQL")
+			cell(0, false, trIn("executionSummary.sql", "SQL"))
 			cell(110, false, trIn("executionSummary.status", "Status"))
 			cell(110, true, trIn("executionSummary.rows", "Rows"))
 			cell(90, true, trIn("executionSummary.time", "Time"))
@@ -163,6 +171,8 @@ func (p *resultPane) declareSummary() {
 				p.declareStatement(i, result)
 			}
 		})
+		ui.Text(tr("Click a row to preview its SQL; double-click to focus it in the editor.")).
+			FontSize(11).Color(mutedInk).PadX(12).PadY(8).Shrink(0)
 	})
 }
 
@@ -187,38 +197,71 @@ func (p *resultPane) declareStatement(index int, r *statementResult) {
 	if r.Error != "" {
 		height = 54
 	}
-	ui.Row().FillWidth().Height(height).Shrink(0).PadX(12).Items(ui.Center).Children(func() {
+	row := ui.ButtonBase(r.SQL).FillWidth().Height(height).Shrink(0).PadX(12).Items(ui.Center).Justify(ui.Start).
+		Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4))).Focus(focusLook())
+	row.Children(func() {
 		ui.Text("#" + strconv.Itoa(index+1)).FontSize(12).Color(mutedInk).Width(64).Shrink(0)
-		ui.Column().Basis(0).Grow(1).Gap(2).Children(func() {
+		ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(strings.Join(strings.Fields(r.SQL), " ")).FontSize(12).Mono().Ellipsis()
 			if r.Error != "" {
-				ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
-					ui.Text(strings.Join(strings.Fields(r.Error), " ")).FontSize(11).Color(danger).Ellipsis().Shrink(1)
-					p.declareLocate(func(label string, icon gfx.Icon, _ gfx.Color) ui.Box { return iconButton(label, icon) })
-				})
+				p.declareStatementError(index, r.Error)
 			}
 		})
 		ui.Row().Width(110).Shrink(0).Children(func() {
-			label, fill, line, text := "Success", successFill, successLine, successInk
+			label, fill, line, text := trIn("executionSummary.statuses.success", "Success"), successFill, successLine, successInk
 			switch {
 			case r.Error != "":
-				label, fill, line, text = "Error", errorFill, errorLine, danger
+				label, fill, line, text = trIn("executionSummary.statuses.error", "Error"), errorFill, errorLine, danger
 			case !r.ran:
-				label, fill, line, text = "Skipped", accent, hairline, mutedInk
+				label, fill, line, text = trIn("executionSummary.statuses.skipped", "Not run"), accent, hairline, mutedInk
 			}
 			ui.Row().Height(20).PadX(8).Gap(4).Radius(10).Border(1, line).Background(fill).Items(ui.Center).Children(func() {
 				if r.Error == "" && r.ran {
 					ui.Icon(lucide.Check).Size(12, 12).Color(text)
 				}
-				ui.Text(tr(label)).FontSize(11).Weight(gfx.WeightMedium).Color(text)
+				ui.Text(label).FontSize(11).Weight(gfx.WeightMedium).Color(text)
 			})
 		})
-		rows := int(r.result.AffectedRows)
-		if r.hasRows() {
-			rows = len(r.result.Rows)
+		rows, took := "—", "—"
+		if r.ran || r.Error != "" {
+			count := int(r.result.AffectedRows)
+			if r.hasRows() {
+				count = len(r.result.Rows)
+			}
+			rows, took = strconv.Itoa(count), tr(duration(r.result.ExecutionMS))
 		}
-		ui.Text(strconv.Itoa(rows)).FontSize(12).FontFace(gridFace).Width(110).Shrink(0).TextEnd()
-		ui.Text(tr(duration(r.result.ExecutionMS))).FontSize(12).FontFace(gridFace).Width(90).Shrink(0).TextEnd()
+		ui.Text(rows).FontSize(12).FontFace(gridFace).Width(110).Shrink(0).TextEnd()
+		ui.Text(took).FontSize(12).FontFace(gridFace).Width(90).Shrink(0).TextEnd()
+	})
+	switch {
+	case row.DoubleClicked():
+		if at, _, _, ok := p.errorPlace(index); ok {
+			p.tab.editor.goToError(at)
+		} else {
+			p.previewStatement(index, true)
+		}
+	case row.Clicked():
+		p.previewStatement(index, false)
+	}
+}
+
+// declareStatementError is the line of a statement that failed: where the error is, what
+// it says, and the ways to go there and to copy it.
+func (p *resultPane) declareStatementError(index int, message string) {
+	ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
+		if _, line, column, ok := p.errorPlace(index); ok {
+			ui.Row().Height(16).PadX(4).Shrink(0).Radius(4).Border(1, danger.WithAlpha(0.3)).Background(danger.WithAlpha(0.05)).
+				Items(ui.Center).Children(func() {
+				ui.Text(trf("line %d, col %d", line, column)).FontSize(11).Color(danger)
+			})
+		}
+		ui.Text(strings.Join(strings.Fields(message), " ")).FontSize(11).Color(danger).Ellipsis().Shrink(1).MinWidth(0)
+		p.declareLocate(index, func(label string, icon gfx.Icon, _ gfx.Color) ui.Box { return iconButton(label, icon) })
+		page := ui.CurrentPage()
+		if iconButton("Copy", lucide.Copy).Clicked() {
+			_ = page.WriteClipboardText(message)
+			p.say(tr("Copied"))
+		}
 	})
 }
 

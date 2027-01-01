@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"github.com/vivaui/viva/gfx"
 )
 
 func TestSnippetsOfTheSettings(t *testing.T) {
@@ -68,5 +70,31 @@ func TestPlaceholdersOfASnippet(t *testing.T) {
 	}
 	if at := e.selection(); e.text()[at.Start:at.End] != "id" {
 		t.Errorf("then %v", at)
+	}
+}
+
+// The list goes on being painted after the ticked snippets were deleted from it.
+func TestSeveralSnippetsAreDeletedAtOnce(t *testing.T) {
+	w := testWorkspace()
+	w.core = (&recordedCore{}).session(t)
+	w.openSettings()
+	w.settings.section = snippetSettings
+	w.settings.snippets.picked = map[string]bool{"builtin-sel": true, "builtin-ins": true, "builtin-upd": true}
+	canvas := &gfx.Canvas{}
+	driver := openWindow(t, w, canvas)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range canvas.Hits() {
+		if hit.Label == "Delete Selected (3)" {
+			driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2)
+			break
+		}
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if left := w.settings.draft.Snippets.list(); len(left) != len(builtSnippets)-3 {
+		t.Errorf("%d snippets are left", len(left))
 	}
 }

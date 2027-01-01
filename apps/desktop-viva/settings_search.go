@@ -38,6 +38,7 @@ var settingEntries = []settingEntry{
 	{editorSettings, "Default target for saved SQL", ""},
 	{editorSettings, "Target editor for AI-generated SQL", ""},
 	{editorSettings, "Confirm before closing unsaved SQL", "When disabled, SQL tabs with unsaved edits close or quit without the save confirmation dialog."},
+	{editorSettings, "Continue on Error", "When enabled, multi-statement execution continues after an error instead of stopping at the first failure."},
 	{formatterSettings, "Dialect", ""},
 	{formatterSettings, "Keyword case", ""},
 	{formatterSettings, "Function case", ""},

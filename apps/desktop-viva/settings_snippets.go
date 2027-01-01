@@ -52,7 +52,7 @@ func (w *workspace) declareSnippetSettings() {
 			if count := len(p.picked); count > 0 && textButton(trf("Delete Selected (%d)", count), outlineButton, &lucide.Trash2).Clicked() {
 				all = slices.DeleteFunc(all, func(one sqlSnippet) bool { return p.picked[one.ID] })
 				s.draftSnippets(all)
-				p.picked = nil
+				p.picked = map[string]bool{}
 				ui.Canvas().RequestFrame()
 			}
 			if textButton(tr("Import"), outlineButton, &lucide.Upload).Clicked() {
@@ -162,7 +162,7 @@ func (s *settingsPage) declareSnippets(all, shown []sqlSnippet) {
 				}
 				if toolIcon(tr("Delete"), lucide.Trash2, ink).Clicked() {
 					delete(p.picked, one.ID)
-					s.draftSnippets(slices.Delete(slices.Clone(all), place, place+1)) // the rows below are drawn from all
+					s.draftSnippets(slices.Delete(slices.Clone(all), place, place+1))
 				}
 			})
 		}

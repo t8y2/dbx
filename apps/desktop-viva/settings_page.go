@@ -505,7 +505,7 @@ func (w *workspace) declareEditorSettings() {
 	})
 	settingRow(func() {
 		switchCard("Keep explicit auto-commit transactions", keepTransactionsAbout, &d.KeepTransactions)
-		switchCard(trIn("settings.continueOnErrorOnBatch", "Continue on Error"), "When enabled, multi-statement execution continues after an error instead of stopping at the first failure.", &d.ContinueOnError)
+		switchCard("Continue on Error", "When enabled, multi-statement execution continues after an error instead of stopping at the first failure.", &d.ContinueOnError)
 	})
 	settingRow(func() {
 		switchCard("Auto-close brackets", "Automatically insert closing brackets and quotes when typing an opening one", &d.AutoClose)

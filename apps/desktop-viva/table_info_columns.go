@@ -20,7 +20,13 @@ const (
 	infoColumnCount
 )
 
-var infoColumnLabels = [infoColumnCount]string{"#", "Column", "Type", "Nullable", "Default"}
+// infoColumnNames are their headings.
+func infoColumnNames() [infoColumnCount]string {
+	return [infoColumnCount]string{
+		"#", trIn("grid.columnName", "Column"), trIn("grid.columnType", "Type"), trIn("grid.tableInfoNullable", "Nullable"),
+		trIn("structureEditor.defaultValue", "Default"),
+	}
+}
 
 // sortOrder is the order of a list by one of its columns.
 type sortOrder uint8
@@ -97,7 +103,7 @@ func (d *tableDrawer) declareColumns(t *tablePage, finds func(...string) bool) {
 	}
 	ui.Row().FillWidth().Height(32).Shrink(0).Clip().Background(muted).Children(func() {
 		ui.Row().Width(total).Shrink(0).FillHeight().MarginLeft(-across).Children(func() {
-			for i, label := range infoColumnLabels {
+			for i, label := range infoColumnNames() {
 				d.declareColumnHeading(infoColumn(i), label, widths[i])
 			}
 		})

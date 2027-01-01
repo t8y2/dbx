@@ -88,6 +88,7 @@ func (core *coreSession) runQuery(at target, where place, sql string, page resul
 			return reply, err
 		}
 	}
+	placeFailures(sql, reply.Statements)
 	reply.statementRun = reply.Statements[firstShown(reply.Statements)]
 	if len(reply.Statements) == 1 {
 		return reply, reply.failure

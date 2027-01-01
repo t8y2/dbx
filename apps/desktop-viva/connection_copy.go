@@ -421,7 +421,7 @@ func (w *workspace) copyConnection(id, database, label string) {
 // declareCopies adds them for a connection, or for a database of it.
 func (w *workspace) declareCopies(menu *ui.MenuItems, id, database string) {
 	for _, text := range w.copyLabels(id) {
-		if menu.Item(tr("Copy Connection Info") + " · " + tr(text.label)).Icon(lucide.Link).Clicked() {
+		if menu.Item(tr("Copy Connection Info") + " · " + tr(text.label)).Icon(lucide.Link2).Clicked() {
 			ui.After(func() {
 				if text.secret {
 					w.copying.asked, w.copying.database = &text, database

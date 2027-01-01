@@ -2,7 +2,7 @@ use std::{path::Path, sync::Arc};
 
 use dbx_core::cloud_sync::{
     apply_sync_snapshot_with_selection, build_sync_snapshot_with_selection, describe_sync_snapshot, read_local_backup,
-    write_local_backup, ApplySnapshotOptions, ApplySnapshotSummary, SyncExportOptions, SyncSelection, SyncSnapshot,
+    write_local_backup, ApplySnapshotOptions, ApplySnapshotSummary, SyncExportOptions, SyncSelection,
     SyncSnapshotCatalog,
 };
 use dbx_core::connection::AppState;

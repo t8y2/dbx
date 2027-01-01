@@ -244,14 +244,18 @@ func TestTheErrorIsFoundInTheScript(t *testing.T) {
 	editor.setText("select 1;\nselect é, nope")
 	at := strings.Index(editor.text(), "nope")
 	editor.outcome = outcome{script: editor.text(), result: failed, at: at}
-	if line, column, ok := editor.errorPlace(); line != 2 || column != 11 || !ok {
-		t.Errorf("the error is at line %d, column %d, %v", line, column, ok)
+	pane := &resultPane{tab: &queryTab{}}
+	pane.tab.editor = *editor
+	editor = &pane.tab.editor
+	found, line, column, ok := pane.errorPlace(-1)
+	if found != at || line != 2 || column != 11 || !ok {
+		t.Errorf("the error is at %d, line %d, column %d, %v", found, line, column, ok)
 	}
-	if editor.goToError(); editor.caret() != at {
+	if editor.goToError(found); editor.caret() != at {
 		t.Errorf("the caret went to %d", editor.caret())
 	}
 	editor.setText("select 2")
-	if _, _, ok := editor.errorPlace(); ok {
+	if _, _, _, ok := pane.errorPlace(-1); ok {
 		t.Error("a script that has changed still has the place of the error")
 	}
 }

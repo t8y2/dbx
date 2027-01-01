@@ -63,6 +63,7 @@ type resultPane struct {
 	batch     batchActions
 	lookup    cellLookup
 	archiving bool // the results go to a file
+	stopped   bool // the user does not go on with a script that failed
 }
 
 // runOutput is what one run of the editor's SQL gave.
@@ -168,7 +169,7 @@ func (p *resultPane) settle() {
 // show shows what each statement of a query did, and first the one that matters most.
 func (p *resultPane) show(at target, script string, reply queryPageReply) {
 	p.script, p.ranAt = script, at
-	p.loading, p.err = false, ""
+	p.loading, p.err, p.stopped = false, "", false
 	p.settle()
 	p.forget(p.results)
 	p.results = nil

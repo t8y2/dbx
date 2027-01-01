@@ -84,7 +84,7 @@ func (view *resultGrid) declareTransposed() {
 	style := gridStyle
 	style.RowHeight, style.HeaderHeight, style.HeadingWidth = 58, 28, 110
 	spec := datagrid.Spec{
-		Label: "Transposed rows", Corner: "Column", Columns: columns, Rows: set.width(), Style: style,
+		Label: "Transposed rows", Corner: tr("Column"), Columns: columns, Rows: set.width(), Style: style,
 		Text: func(cell datagrid.Cell) string { return view.text(t.cell(cell)) },
 		Look: func(cell datagrid.Cell) datagrid.Look { return view.look(t.cell(cell)) },
 		RowLook: func(row int) datagrid.RowLook {

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"strings"
-
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -63,29 +61,11 @@ func (v *sqlView) textEvent(event window.TextEvent) (window.TextState, error) {
 	return app.TextStateOf(v.document), nil
 }
 
-// errorPlace is the line and the column of the error of the last run, counted from one,
-// and false when the server gave none or the script was changed since.
-func (e *sqlEditor) errorPlace() (line, column int, ok bool) {
-	at := e.outcome.at
-	if e.outcome.result != failed || at < 0 || e.document == nil || e.text() != e.outcome.script {
-		return 0, 0, false
-	}
-	before := e.outcome.script[:at]
-	start := strings.LastIndexByte(before, '\n') + 1
-	return strings.Count(before, "\n") + 1, len([]rune(before[start:])) + 1, true
-}
-
-// goToError puts the caret where the server found the error.
-func (e *sqlEditor) goToError() {
-	e.selectBytes(e.outcome.at, e.outcome.at)
-	e.view.Code.Reveal(e.outcome.at)
-	e.focus = true
-}
-
-// declareLocate offers to go to the place of the error in the editor.
-func (p *resultPane) declareLocate(button func(label string, icon gfx.Icon, ink gfx.Color) ui.Box) {
-	line, column, ok := p.tab.editor.errorPlace()
+// declareLocate offers to go to the place of the error in the editor, of the result at
+// index or of a run that failed as a whole, which is -1.
+func (p *resultPane) declareLocate(index int, button func(label string, icon gfx.Icon, ink gfx.Color) ui.Box) {
+	at, line, column, ok := p.errorPlace(index)
 	if ok && button(trf("Locate error (line %d, col %d)", line, column), lucide.LocateFixed, ink).Clicked() {
-		p.tab.editor.goToError()
+		p.tab.editor.goToError(at)
 	}
 }

@@ -1,4 +1,5 @@
 import type { CellValue } from "@/lib/dataGrid/cellValue";
+import type { ColumnFormatterConfig } from "@/lib/dataGrid/columnFormatter";
 
 type RowLowerTextEntry = {
   /** 每列缓存时的源值引用：单元格被原地编辑后引用不再相等，仅重算该格 */
@@ -35,4 +36,14 @@ export function createRowLowerTextCache(format: (value: CellValue, columnIndex: 
   }
 
   return { get, clear };
+}
+
+/**
+ * Digit grouping only changes how a number looks, so a search finds the stored
+ * value (1234) as well as the displayed one (1,234) (#18171).
+ */
+export function dataGridCellSearchText(display: string, value: CellValue, formatter: ColumnFormatterConfig | undefined): string {
+  if (formatter?.kind !== "number" || !formatter.useGrouping || (typeof value !== "number" && typeof value !== "string")) return display;
+  const stored = String(value);
+  return stored === display ? display : `${display}\n${stored}`;
 }

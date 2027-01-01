@@ -255,11 +255,19 @@ fn resolve_requested_export_columns(
 
 /// A data-grid SQL export must resolve column metadata from the table when the
 /// result-set types cannot drive the INSERT-omission rules: MySQL and
-/// PostgreSQL (generated column extras), and SQL Server (TDS reports
+/// PostgreSQL and SQLite (generated column extras), and SQL Server (TDS reports
 /// `rowversion` as `varbinary`, never as `timestamp`).
 fn requested_sql_export_needs_column_metadata(database_type: DatabaseType, format: &str) -> bool {
-    matches!(database_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::SqlServer)
-        && format.eq_ignore_ascii_case("sql")
+    matches!(
+        database_type,
+        DatabaseType::Mysql
+            | DatabaseType::Postgres
+            | DatabaseType::SqlServer
+            | DatabaseType::Sqlite
+            | DatabaseType::Rqlite
+            | DatabaseType::Turso
+            | DatabaseType::CloudflareD1
+    ) && format.eq_ignore_ascii_case("sql")
 }
 
 fn ensure_sql_insert_export_types_supported(format: &str, column_types: &[Option<String>]) -> Result<(), String> {

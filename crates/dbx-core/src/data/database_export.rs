@@ -24,8 +24,9 @@ use crate::transfer::{
     format_ch_array_sql_literal, format_pg_array_sql_literal, format_postgres_vector_sql_literal,
     is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_computed_column_extra,
     is_postgres_generated_always_identity_extra, is_postgres_generated_column_extra, is_postgres_vector_type,
-    keyset_pagination_sql_with_identifier_quote, qualified_table_with_explicit_quote, quote_identifier,
-    quote_identifier_with_explicit_quote, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
+    is_sqlite_generated_column_extra, keyset_pagination_sql_with_identifier_quote, qualified_table_with_explicit_quote,
+    quote_identifier, quote_identifier_with_explicit_quote, quote_postgres_string_literal,
+    wrap_dameng_identity_insert_sql_for_table,
 };
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
 use dbx_sql::value_literals::format_pg_array_text;
@@ -2613,6 +2614,14 @@ fn is_export_insert_column(
         && (database_type != Some(DatabaseType::Postgres) || !is_postgres_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Mysql) || !is_mysql_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Kingbase) || !is_postgres_computed_column_extra(column_extra))
+        && !(is_sqlite_family(database_type) && is_sqlite_generated_column_extra(column_extra))
+}
+
+fn is_sqlite_family(database_type: Option<DatabaseType>) -> bool {
+    matches!(
+        database_type,
+        Some(DatabaseType::Sqlite | DatabaseType::Rqlite | DatabaseType::Turso | DatabaseType::CloudflareD1)
+    )
 }
 
 fn is_postgres_json_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {

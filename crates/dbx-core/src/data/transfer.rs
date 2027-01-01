@@ -2746,18 +2746,22 @@ pub(crate) fn is_postgres_computed_column_extra(extra: Option<&str>) -> bool {
     is_postgres_generated_column_extra(extra)
 }
 
-/// Target columns computed by the database itself (PostgreSQL and KingbaseES
-/// `GENERATED ALWAYS AS (...)`), which an INSERT must not address.
+/// SQLite drivers mark generated columns `generated always as virtual` or `... stored`.
+pub(crate) fn is_sqlite_generated_column_extra(extra: Option<&str>) -> bool {
+    extra.is_some_and(|value| value.starts_with("generated always as "))
+}
+
+/// Target columns computed by the database itself (`GENERATED ALWAYS AS (...)` of PostgreSQL, KingbaseES and
+/// SQLite), which an INSERT must not address.
 fn target_generated_columns(target_db_type: &DatabaseType, target_columns: &[db::ColumnInfo]) -> Vec<String> {
-    if matches!(target_db_type, DatabaseType::Postgres | DatabaseType::Kingbase) {
-        target_columns
-            .iter()
-            .filter(|column| is_postgres_generated_column(column))
-            .map(|column| column.name.clone())
-            .collect()
-    } else {
-        Vec::new()
-    }
+    let is_generated = match target_db_type {
+        DatabaseType::Postgres | DatabaseType::Kingbase => is_postgres_generated_column,
+        target if is_sqlite_transfer_dialect(target) => {
+            |column: &db::ColumnInfo| is_sqlite_generated_column_extra(column.extra.as_deref())
+        }
+        _ => return Vec::new(),
+    };
+    target_columns.iter().filter(|column| is_generated(column)).map(|column| column.name.clone()).collect()
 }
 
 fn mysql_generated_only_transfer(
@@ -17183,6 +17187,8 @@ where
         || default_rows_only
         || target_table_preexisting
         || (request.mode == TransferMode::Upsert && !transfer_upsert_falls_back_to_append(target_db_type))
+        // A new SQLite table made from the source's definition computes the same columns as the source.
+        || is_sqlite_transfer_dialect(target_db_type)
         || matches!(
             target_db_type,
             DatabaseType::Postgres
@@ -17282,15 +17288,12 @@ where
         apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
     }
 
-    // PostgreSQL and KingbaseES compute generated expressions at the target. Filter the
-    // resolved target names so a computed source stays writable into a plain target.
-    let postgres_generated_columns = target_generated_columns(target_db_type, &target_columns);
-    if write_col_names
-        .iter()
-        .any(|name| postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name)))
+    // The target computes its generated expressions. Filter the resolved target names so a computed source
+    // stays writable into a plain target.
+    let generated_columns = target_generated_columns(target_db_type, &target_columns);
+    if write_col_names.iter().any(|name| generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name)))
     {
-        let keep =
-            |name: &str| !postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name));
+        let keep = |name: &str| !generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name));
         let mut kept_columns = Vec::with_capacity(writable_columns.len());
         let mut kept_names = Vec::with_capacity(write_col_names.len());
         let mut kept_types = Vec::with_capacity(col_types.len());
@@ -17373,7 +17376,7 @@ where
             let pks: Vec<String> = transfer_key_columns(&target_columns, target_db_type)
                 .into_iter()
                 .filter(|name| {
-                    postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name))
+                    generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name))
                         || col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name))
                 })
                 .collect();
@@ -23507,6 +23510,16 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         assert!(!is_postgres_generated_column(&generated("id", "GENERATED ALWAYS AS IDENTITY")));
         assert!(!is_postgres_generated_column(&generated("id", "auto_increment")));
         assert!(!is_postgres_generated_column(&db::ColumnInfo { extra: None, ..test_column("plain", "int") }));
+    }
+
+    #[test]
+    fn target_generated_columns_of_sqlite_targets_are_those_its_drivers_mark() {
+        let target = vec![
+            db::ColumnInfo { extra: Some("generated always as stored".into()), ..test_column("g", "int") },
+            db::ColumnInfo { extra: Some("autoincrement".into()), ..test_column("id", "integer") },
+        ];
+        assert_eq!(target_generated_columns(&DatabaseType::Rqlite, &target), ["g"]);
+        assert!(target_generated_columns(&DatabaseType::Mysql, &target).is_empty());
     }
 
     #[test]

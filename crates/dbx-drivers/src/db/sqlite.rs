@@ -1974,7 +1974,7 @@ mod tests {
         let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
         execute_query(
             &pool,
-            "CREATE TABLE account(id INTEGER PRIMARY KEY, display_name TEXT); CREATE VIEW account_view AS SELECT id FROM account; CREATE TABLE audit_log(id INTEGER);",
+            "CREATE TABLE account(id INTEGER PRIMARY KEY, display_name TEXT, upper_name TEXT AS (upper(display_name))); CREATE VIEW account_view AS SELECT id FROM account; CREATE TABLE audit_log(id INTEGER);",
         )
         .await
         .expect("setup schema");
@@ -2026,8 +2026,8 @@ mod tests {
         .await
         .expect("column completion");
 
-        assert_eq!(columns.candidates.len(), 1);
-        assert_eq!(columns.candidates[0].name, "display_name");
+        let names = columns.candidates.iter().map(|candidate| candidate.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, ["display_name", "upper_name"]);
         assert_eq!(columns.candidates[0].data_type.as_deref(), Some("TEXT"));
     }
 
@@ -2236,10 +2236,11 @@ pub async fn list_tables(pool: &SqliteHandle, schema: &str) -> Result<Vec<TableI
 pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
     if pool.is_remote() {
         let schema = remote_schema_name(schema);
-        let sql = format!("PRAGMA {}.table_info({})", sqlite_quote_ident(&schema), sqlite_quote_string(table));
+        let sql = format!("PRAGMA {}.table_xinfo({})", sqlite_quote_ident(&schema), sqlite_quote_string(table));
         return Ok(query_remote_rows(pool, &sql)
             .await?
             .into_iter()
+            .filter(|row| i64::from(json_cell_i32(row, 6)) != super::SQLITE_HIDDEN_COLUMN)
             .map(|row| {
                 let name = json_cell_text(&row, 1);
                 let is_pk = json_cell_i32(&row, 5) > 0;
@@ -2256,7 +2257,7 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
                         }
                     },
                     is_primary_key: is_pk,
-                    extra: None,
+                    extra: super::sqlite_generated_column_extra(json_cell_i32(&row, 6).into()),
                     comment: None,
                     numeric_precision: None,
                     numeric_scale: None,
@@ -2274,19 +2275,23 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
     tokio::task::spawn_blocking(move || {
         pool.with_connection(|conn| {
             let schema = sqlite_schema_name_for_connection(conn, &requested_schema)?;
-            let sql = format!("PRAGMA {}.table_info({})", sqlite_quote_ident(&schema), sqlite_quote_string(&table));
+            let sql = format!("PRAGMA {}.table_xinfo({})", sqlite_quote_ident(&schema), sqlite_quote_string(&table));
             let autoincrement_columns = sqlite_autoincrement_pk_columns(conn, &schema, &table).unwrap_or_default();
             let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([], |row| {
+                    let hidden: i64 = row.get("hidden")?;
+                    if hidden == super::SQLITE_HIDDEN_COLUMN {
+                        return Ok(None);
+                    }
                     let name: String = row.get("name")?;
                     let is_pk = row.get::<_, i32>("pk")? > 0;
                     let extra = if is_pk && autoincrement_columns.contains(&name.to_ascii_lowercase()) {
                         Some("autoincrement".to_string())
                     } else {
-                        None
+                        super::sqlite_generated_column_extra(hidden)
                     };
-                    Ok(ColumnInfo {
+                    Ok(Some(ColumnInfo {
                         name,
                         data_type: row.get("type")?,
                         is_nullable: row.get::<_, i32>("notnull")? == 0,
@@ -2300,10 +2305,10 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
                         enum_values: None,
                         metadata_capabilities: Some(ColumnMetadataCapabilities::default_only()),
                         ..Default::default()
-                    })
+                    }))
                 })
                 .map_err(|e| e.to_string())?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+            rows.filter_map(Result::transpose).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
         })
     })
     .await
@@ -2467,15 +2472,17 @@ fn sqlite_completion_columns(
         return Ok(Vec::new());
     };
     let schema = sqlite_completion_schema(request);
-    let sql = format!("PRAGMA {}.table_info({})", sqlite_quote_ident(&schema), sqlite_quote_string(table));
+    let sql = format!("PRAGMA {}.table_xinfo({})", sqlite_quote_ident(&schema), sqlite_quote_string(table));
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |row| Ok((row.get::<_, String>("name")?, row.get::<_, String>("type")?)))
+        .query_map([], |row| {
+            Ok((row.get::<_, String>("name")?, row.get::<_, String>("type")?, row.get::<_, i64>("hidden")?))
+        })
         .map_err(|e| e.to_string())?;
     let mut candidates = Vec::new();
     for row in rows {
-        let (name, data_type) = row.map_err(|e| e.to_string())?;
-        if !sqlite_completion_name_matches(&name, request) {
+        let (name, data_type, hidden) = row.map_err(|e| e.to_string())?;
+        if hidden == super::SQLITE_HIDDEN_COLUMN || !sqlite_completion_name_matches(&name, request) {
             continue;
         }
         candidates.push(CompletionAssistantCandidate {

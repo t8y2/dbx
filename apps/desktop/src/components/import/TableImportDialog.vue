@@ -43,7 +43,7 @@ import {
 import { applyImportMappingTemplate, readImportMappingTemplates, withImportMappingTemplate, withoutImportMappingTemplate, writeImportMappingTemplates, type ImportMappingTemplate } from "@/lib/table/importMappingTemplates";
 import { importPreviewInput, importSourceDisplayName, uploadedImportSourceFromPreview } from "@/lib/import/importSource";
 import { getDataTypeOptions, isDataTypeLengthDisabled, splitDataType, combineDataTypeForDatabase } from "@/lib/table/tableStructureEditorState";
-import { uniqueKeyModelColumns } from "@/lib/table/tableEditing";
+import { isComputedOrGeneratedColumnInfo, uniqueKeyModelColumns } from "@/lib/table/tableEditing";
 import { connectionObjectTreeNodeSchema, metadataSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import { schemaOptionsForConnection } from "@/composables/useSchemaOptions";
@@ -1036,7 +1036,8 @@ async function loadTargetColumns() {
     // readers treat the column as a literal PRIMARY KEY.
     const keyColumns = uniqueKeyModelColumns(structureDatabaseType.value, indexes);
     const columns = keyColumns.size > 0 ? loadedColumns.map((column) => (keyColumns.has(column.name.toLowerCase()) ? { ...column, is_unique: true } : column)) : loadedColumns;
-    targetColumns.value = columns;
+    // The database computes generated columns: a file cannot be mapped onto them.
+    targetColumns.value = columns.filter((column) => !isComputedOrGeneratedColumnInfo(column));
     loadedTargetTableName.value = tableName;
     applyAutoMapping();
   } catch (e: any) {

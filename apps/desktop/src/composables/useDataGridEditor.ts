@@ -150,7 +150,7 @@ export interface SavedRowRefreshRequest {
 }
 
 export interface UseDataGridEditorOptions {
-  result: ComputedRef<Pick<QueryResult, "columns" | "rows" | "column_types" | "appended_from_row_count" | "raw_blob_cells">>;
+  result: ComputedRef<Pick<QueryResult, "columns" | "rows" | "column_types" | "appended_from_row_count" | "raw_blob_cells" | "raw_key_cells">>;
   editable: ComputedRef<boolean | undefined>;
   databaseType: ComputedRef<DatabaseType | undefined>;
   connectionId: ComputedRef<string | undefined>;
@@ -2113,7 +2113,10 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     return snapshot.newRows.length > 0 || snapshot.dirtyRows.size > 0 || snapshot.deletedRows.size > 0;
   }
 
+  const isSqliteSequence = computed(() => resolvedDatabaseType.value === "sqlite" && tableMeta.value?.tableName.toLowerCase() === "sqlite_sequence");
+
   function applyDirtyRowsToResult(snapshot: PendingSaveSnapshot) {
+    const sequenceKeys = isSqliteSequence.value ? (result.value.raw_key_cells ?? []).filter((cell) => !snapshot.dirtyRows.get(cell.row_index)?.has(cell.column_index)) : undefined;
     const blobCells = new Set(result.value.raw_blob_cells?.map((cell) => `${cell.row_index}:${cell.column_index}`));
     for (const [sourceIndex, changes] of snapshot.dirtyRows) {
       const row = result.value.rows[sourceIndex];
@@ -2127,10 +2130,17 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
             if (live) live.set(colIdx, previous);
             else dirtyRows.value.set(sourceIndex, new Map([[colIdx, previous]]));
           }
-          if (!blobCells.has(`${sourceIndex}:${colIdx}`)) row[colIdx] = value;
+          if (blobCells.has(`${sourceIndex}:${colIdx}`)) continue;
+          // 序列值按整数写入。刷新完成前再次保存时，沿用与驱动读取相同的精度和定位方式。
+          if (sequenceKeys && typeof value === "string") {
+            const integer = BigInt(value);
+            row[colIdx] = Number.isSafeInteger(Number(integer)) ? Number(integer) : integer.toString();
+            if (typeof row[colIdx] === "string") sequenceKeys.push({ row_index: sourceIndex, column_index: colIdx, value: row[colIdx] });
+          } else row[colIdx] = value;
         }
       }
     }
+    if (sequenceKeys) result.value.raw_key_cells = sequenceKeys;
   }
 
   function clearSavedPendingChanges(snapshot: PendingSaveSnapshot) {
@@ -2220,6 +2230,13 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       for (const index of new Set([...snapshot.dirtyRows.keys(), ...snapshot.deletedRows])) {
         const row = rows[index];
         if (row) saveRows[index] = row.map((value) => (typeof value === "string" ? { $dbxSqliteText: value } : value));
+      }
+      if (isSqliteSequence.value) {
+        // 只把驱动确认的原始大整数交给后端精确解析，文本序列值保留 SQLite 文本标记。
+        for (const { row_index, column_index, value } of result.value.raw_key_cells ?? []) {
+          const row = saveRows[row_index];
+          if (row && row !== rows[row_index] && rows[row_index]?.[column_index] === value) row[column_index] = value;
+        }
       }
       for (const { row_index, column_index, hex } of blobCells) {
         const row = saveRows[row_index];

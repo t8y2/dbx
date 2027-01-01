@@ -2060,11 +2060,15 @@ fn sql_import_number_value(raw: &str, context: &str) -> Result<serde_json::Value
     }
     if let Ok(float) = raw.parse::<f64>() {
         if float.is_finite() {
-            if float.fract() == 0.0 && float >= i64::MIN as f64 && float < -(i64::MIN as f64) {
-                let integer = float as i64;
-                if integer as f64 == float {
-                    return Ok(serde_json::Value::Number(integer.into()));
+            // BIGINT UNSIGNED and wide DECIMAL literals can exceed f64 precision; keep their exact digits.
+            if !crate::types::decimal_round_trips_through_f64(raw) {
+                if let Ok(number) = raw.parse::<serde_json::Number>() {
+                    return Ok(serde_json::Value::Number(number));
                 }
+            }
+            // Parse the shortest spelling: above 2^53 `float as i64` adds digits the literal does not have.
+            if let Ok(integer) = float.to_string().parse::<i64>() {
+                return Ok(serde_json::Value::Number(integer.into()));
             }
             if let Some(number) = serde_json::Number::from_f64(float) {
                 return Ok(serde_json::Value::Number(number));
@@ -13337,6 +13341,27 @@ second</t></si>
         assert_eq!(parsed.total_rows, 2);
         assert_eq!(parsed.rows[0], vec![serde_json::json!(1), serde_json::json!("it's")]);
         assert_eq!(parsed.rows[1], vec![serde_json::json!(2), serde_json::json!("back'slash")]);
+    }
+
+    #[test]
+    fn sql_import_keeps_numbers_beyond_f64_precision() {
+        let cases = [
+            ("18446744073709551615", "18446744073709551615"),
+            ("-9223372036854775809", "-9223372036854775809"),
+            ("12345678901234567890.123456789", "12345678901234567890.123456789"),
+            ("-1234567890123456.78", "-1234567890123456.78"),
+            ("0.1234567890123456789", "0.1234567890123456789"),
+            ("123456789012345678.000000", "123456789012345678.000000"),
+            ("4925419587990000000.00", "4925419587990000000"),
+            // Exactly representable literals keep their canonical spelling.
+            ("1234567890123456.00", "1234567890123456"),
+            ("1e3", "1000"),
+            ("-1.50", "-1.5"),
+        ];
+        let literals = cases.map(|(literal, _)| format!("({literal})")).join(", ");
+        let parsed = parse_sql_bytes(format!("INSERT INTO t (a) VALUES {literals};").as_bytes(), 20).unwrap();
+        let imported = parsed.rows.iter().map(|row| row[0].to_string()).collect::<Vec<_>>();
+        assert_eq!(imported, cases.map(|(_, expected)| expected));
     }
 
     #[test]

@@ -6070,6 +6070,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server mövcud sütunun IDENTITY başlanğıc və ya artım dəyərini ALTER COLUMN ilə dəyişməyi dəstəkləmir.",
     sqlServerIdentityReseedHint: "Cari identifikator dəyərini DBCC CHECKIDENT (..., RESEED, <dəyər>) ilə yenidən təyin edir. Əvvəllər sətir əlavə edilmiş cədvəllərdə növbəti dəyər cari dəyər + artım olacaq.",
     sqlServerIdentitySingleColumn: "SQL Server cədvəllərində yalnız bir identifikator sütunu ola bilər.",
+    sqlServerIdentityIntegerRange: "IDENTITY sütunu {column} üçün başlanğıc dəyər və artım -9007199254740991 ilə 9007199254740991 arasında tam ədədlər olmalıdır. Bu aralıqdan kənar dəyərlər üçün DDL-i SQL redaktorunda yazın.",
     sqlServerIdentityZeroIncrement: 'SQL Server identifikator sütunu "{column}" üçün artım dəyəri 0 ola bilməz.',
     sqlServerIdentityReseedIntegerHint: 'SQL Server identifikator sütunu "{column}" üçün sıfırlama dəyəri tam ədəd olmalıdır.',
     sqlServerIdentityExistingUnsupported: 'Mövcud "{column}" sütunu üçün SQL Server IDENTITY xüsusiyyətini bu redaktorda dəyişmək dəstəklənmir.',

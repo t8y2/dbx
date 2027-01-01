@@ -5975,6 +5975,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "SQL Server, mevcut bir sütundaki IDENTITY başlangıç veya artış değerini ALTER COLUMN ile değiştirmeyi desteklemez.",
     sqlServerIdentityReseedHint: "Geçerli kimlik değerini DBCC CHECKIDENT (..., RESEED, <değer>) ile yeniden başlatır. Daha önce satır eklenmiş tablolarda sonraki değer geçerli değer + artış olur.",
     sqlServerIdentitySingleColumn: "SQL Server tablolarında yalnızca bir kimlik sütunu olabilir.",
+    sqlServerIdentityIntegerRange: "IDENTITY sütunu {column} için başlangıç ve artış değerleri -9007199254740991 ile 9007199254740991 arasında tam sayılar olmalıdır. Bu aralık dışındaki değerler için DDL komutunu SQL düzenleyicisinde yazın.",
     sqlServerIdentityZeroIncrement: 'SQL Server kimlik sütunu "{column}" için artış değeri 0 olamaz.',
     sqlServerIdentityReseedIntegerHint: 'SQL Server kimlik sütunu "{column}" için yeni başlangıç değeri tam sayı olmalıdır.',
     sqlServerIdentityExistingUnsupported: 'Mevcut "{column}" sütununun SQL Server IDENTITY özelliği bu düzenleyicide değiştirilemez.',

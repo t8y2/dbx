@@ -7526,6 +7526,7 @@ export default withEnglishFallback({
     sqlServerIdentityExistingReadonlyHint: "O SQL Server não permite alterar a semente ou o incremento de IDENTITY em uma coluna existente via ALTER COLUMN.",
     sqlServerIdentityReseedHint: "Redefine o valor de identidade atual via DBCC CHECKIDENT (..., RESEED, <valor>). Em tabelas que já receberam linhas, o próximo valor será valor atual + incremento.",
     sqlServerIdentitySingleColumn: "As tabelas do SQL Server só podem ter uma coluna de identidade.",
+    sqlServerIdentityIntegerRange: "O valor inicial e o incremento da coluna IDENTITY {column} devem ser inteiros entre -9007199254740991 e 9007199254740991. Fora desse intervalo, escreva o DDL no editor SQL.",
     sqlServerIdentityZeroIncrement: 'O incremento da coluna de identidade do SQL Server "{column}" não pode ser 0.',
     sqlServerIdentityReseedIntegerHint: 'O valor de redefinição da coluna de identidade do SQL Server "{column}" deve ser um número inteiro.',
     sqlServerIdentityExistingUnsupported: 'Não é possível alterar o atributo SQL Server IDENTITY da coluna existente "{column}" neste editor.',

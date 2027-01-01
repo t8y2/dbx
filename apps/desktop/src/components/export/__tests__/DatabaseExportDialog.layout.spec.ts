@@ -5,6 +5,8 @@ import DatabaseExportDialog from "../DatabaseExportDialog.vue";
 import type { ConnectionConfig } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
+  desktop: true,
+  exportDatabaseSql: vi.fn(),
   listDatabases: vi.fn(),
   listSchemas: vi.fn(),
   listTables: vi.fn(),
@@ -15,7 +17,7 @@ vi.mock("@/lib/backend/api", () => ({
   listDatabases: mocks.listDatabases,
   listSchemas: mocks.listSchemas,
   listTables: mocks.listTables,
-  exportDatabaseSql: vi.fn(),
+  exportDatabaseSql: mocks.exportDatabaseSql,
   beginDatabaseBackupSnapshot: vi.fn(),
   rollbackManualTransaction: vi.fn(),
   cancelDatabaseExport: vi.fn(),
@@ -31,7 +33,7 @@ vi.mock("@/stores/connectionStore", () => ({
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({ editorSettings: { defaultExportMode: "immediate" } }),
 }));
-vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
+vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => mocks.desktop }));
 vi.mock("@/lib/export/exportPath", () => ({
   promptExportSavePath: vi.fn(async () => undefined),
   revealExportedPath: vi.fn(async () => undefined),
@@ -95,6 +97,7 @@ const mounted: Array<{ app: App; host: HTMLElement }> = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.desktop = true;
   localStorage.clear();
   mocks.connections = [mysqlConnection, postgresConnection];
   mocks.listDatabases.mockResolvedValue([{ name: "analytics_dw" }, { name: "order_center" }]);
@@ -112,7 +115,7 @@ afterEach(() => {
   }
 });
 
-async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string }) {
+async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string; prefillTable?: string; singleTableSql?: boolean }) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
@@ -190,4 +193,38 @@ it("avoids an orphan second column for single-level databases and keeps option i
   expect(limitRow.classList.contains("flex-wrap")).toBe(true);
   expect(limitRow.classList.contains("justify-between")).toBe(false);
   expect(host.querySelector('input[aria-label="databaseExport.rowsPerTableLimit"]')).not.toBeNull();
+});
+
+it("sends a single typed table with DDL and INSERT together without overwriting the regular export preferences", async () => {
+  const key = "dbx-database-export-last-options-v1";
+  const saved = JSON.stringify({ includeStructure: false, includeData: false, includeObjects: true, splitSqlOutput: "table", dropTableIfExists: true, includeCreateDatabase: true, limitRowsPerTable: true });
+  localStorage.setItem(key, saved);
+  mocks.desktop = false;
+  mocks.listTables.mockResolvedValue([{ name: "orders", table_type: "BASE TABLE" }]);
+  mocks.exportDatabaseSql.mockImplementation(async (request, notify) => notify({ exportId: request.exportId, status: "Done", totalObjects: 1, objectIndex: 1, rowsExported: 3 }));
+  const host = await mountDialog({ prefillConnectionId: postgresConnection.id, prefillDatabase: "analytics_dw", prefillSchema: "reporting", prefillTable: "orders", singleTableSql: true });
+  expect(host.textContent).toContain("orders");
+  expect(host.textContent).toContain("reporting");
+  expect(mocks.exportDatabaseSql).not.toHaveBeenCalled();
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "databaseExport.export")!;
+  button.click();
+  await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledTimes(1));
+  const request = mocks.exportDatabaseSql.mock.calls[0][0];
+  expect(request).toMatchObject({
+    connectionId: postgresConnection.id,
+    database: "analytics_dw",
+    schema: "reporting",
+    selectedObjects: [{ objectType: "TABLE", name: "orders" }],
+    includeStructure: true,
+    includeData: true,
+    includeObjects: false,
+    includeCreateDatabase: false,
+    dropTableIfExists: false,
+    insertDialect: "source",
+  });
+  expect(request.splitMaxMb).toBeUndefined();
+  expect(request.outputCompression).toBeUndefined();
+  expect(request.rowLimitPerTable).toBeUndefined();
+  expect(request.filePath).toMatch(/\.sql$/);
+  expect(localStorage.getItem(key)).toBe(saved);
 });

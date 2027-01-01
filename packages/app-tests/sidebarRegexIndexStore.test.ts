@@ -438,6 +438,68 @@ test("changing Oracle visibility during a cache read does not publish an older o
   }
 });
 
+test("table indexes respect each database's schema checkboxes and legacy root filters", async () => {
+  const restoreStorage = installMemoryStorage();
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    store.addEphemeralConnection({ ...conn("conn-1"), db_type: "oracle", database: "PDB", visible_databases: ["HR"], visible_database_patterns: ["LOG%"] });
+    store.addEphemeralConnection({ ...conn("conn-2"), visible_schemas: { app: ["public"], audit: [] } });
+    const scopes = [
+      ...["HR", "LOGS", "HIDDEN"].map((schema) => manifestScope(schema, schema, { database: schema, schema })),
+      ...["app", "audit", "other"].flatMap((database) => ["public", "hidden"].map((schema) => manifestScope(database + schema, database + schema, { connectionId: "conn-2", database, schema }))),
+    ];
+    persistedCache.set(MANIFEST_CACHE_KEY, encodeTableSearchIndexManifest(scopes));
+    for (const scope of scopes) persistedCache.set(scope.cacheKey, indexEnvelope([{ name: "orders", tableType: "TABLE", schema: scope.schema }]));
+
+    const result = await store.loadSidebarTableSearchIndexScopes();
+    assert.deepEqual(
+      result.map(({ scope }) => scope.cacheKey),
+      ["HR", "LOGS", "apppublic", "otherpublic", "otherhidden"],
+    );
+    assert.deepEqual(
+      loadSchemaCacheMock.mock.calls.map(([key]) => key),
+      [MANIFEST_CACHE_KEY, "HR", "LOGS", "apppublic", "otherpublic", "otherhidden"],
+    );
+    store.getConfig("conn-1")!.visible_schemas = { PDB: ["HIDDEN"] };
+    const oracle = await store.loadSidebarTableSearchIndexScopes((scope) => scope.connectionId === "conn-1");
+    assert.deepEqual(
+      oracle.map(({ scope }) => scope.cacheKey),
+      ["HIDDEN"],
+    );
+  } finally {
+    restoreStorage();
+  }
+});
+
+test("an Oracle schema hidden during index building is neither saved nor published", async () => {
+  const restoreStorage = installMemoryStorage();
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    store.addEphemeralConnection({ ...conn("conn-1"), db_type: "oracle", database: "PDB", visible_schemas: { PDB: ["SALES"] } });
+    const node: TreeNode = { id: "conn-1:SALES:SALES", type: "schema", label: "SALES", connectionId: "conn-1", database: "SALES", schema: "SALES", children: [] };
+    store.treeNodes = [{ id: "conn-1", label: "demo", type: "connection", connectionId: "conn-1", children: [node] }];
+    let resume!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    listTablesMock.mockImplementation(async () => {
+      await hold;
+      return [{ name: "STALE_ORDERS", table_type: "TABLE" }];
+    });
+    const pending = store.refreshSidebarTableSearchIndex(node.id);
+    await vi.waitFor(() => expect(listTablesMock).toHaveBeenCalledOnce());
+    store.getConfig("conn-1")!.visible_schemas = { PDB: ["ARCHIVE"] };
+    resume();
+    assert.deepEqual(await pending, []);
+    assert.equal(saveSchemaCacheMock.mock.calls.length, 0);
+    assert.equal(persistedCache.has(MANIFEST_CACHE_KEY), false);
+  } finally {
+    restoreStorage();
+  }
+});
+
 test("loadSidebarTableSearchIndexScopes reads only the local schema cache", async () => {
   const restoreStorage = installMemoryStorage();
   try {

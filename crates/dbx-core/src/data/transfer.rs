@@ -30,6 +30,7 @@ mod iris_tests;
 
 mod db2;
 mod ddl_plan;
+mod mongo_fields;
 mod mysql_batch;
 mod mysql_binary;
 mod mysql_dameng;
@@ -4550,7 +4551,14 @@ fn postgres_column_type_sql(
     source_db: &DatabaseType,
     target_db: &DatabaseType,
 ) -> String {
-    if let Some(mapped_type) = clickhouse_temporal_column_type(column, source_db, target_db) {
+    let clickhouse_temporal_type = clickhouse_temporal_column_type(column, source_db, target_db);
+    if is_mongodb_transfer_type(source_db) && *target_db == DatabaseType::ClickHouse {
+        // Any document can lack a field. ClickHouse would otherwise store 0 or the year 1970.
+        let mapped_type =
+            clickhouse_temporal_type.unwrap_or_else(|| map_column_type(&column.data_type, source_db, target_db));
+        return format!("Nullable({mapped_type})");
+    }
+    if let Some(mapped_type) = clickhouse_temporal_type {
         return mapped_type;
     }
     if is_postgres_compat_transfer(source_db, target_db) {
@@ -6901,7 +6909,9 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
     // `CHAR(1)` — every transferred value was blank-padded to the declared width and
     // anything longer than a single character was rejected outright. A real `char`
     // column still reports `character`, so it keeps taking the CHAR arm.
-    if is_postgres_transfer_dialect(source_db) && *target_db == DatabaseType::Mysql {
+    if (is_postgres_transfer_dialect(source_db) || is_mongodb_transfer_type(source_db))
+        && *target_db == DatabaseType::Mysql
+    {
         // MySQL keeps no decimals of a number and no fraction of a second unless the type says so.
         let digits = t.split(['(', ')']).nth(1).and_then(|digits| digits.trim().parse::<u8>().ok()).unwrap_or(6);
         match base.split(' ').next().unwrap_or(base) {
@@ -7102,6 +7112,10 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
             _ => "DATETIME".into(),
         },
         "timestamp" | "timestamptz" | "timestamp with time zone" | "timestamp without time zone" => match target_db {
+            // A MongoDB date is a moment, not a local time.
+            target_db if is_mongodb_transfer_type(source_db) && is_postgres_transfer_dialect(target_db) => {
+                "TIMESTAMPTZ".into()
+            }
             DatabaseType::Mysql => "DATETIME".into(),
             DatabaseType::SqlServer => "DATETIME2".into(),
             DatabaseType::ClickHouse => "DateTime64(6)".into(),
@@ -10897,26 +10911,11 @@ fn is_mongodb_transfer_type(db_type: &DatabaseType) -> bool {
     matches!(db_type, DatabaseType::MongoDb)
 }
 
-fn mongo_transfer_document_fields(documents: &[serde_json::Value]) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut seen = HashSet::new();
-    for document in documents {
-        let Some(object) = document.as_object() else {
-            continue;
-        };
-        for key in object.keys() {
-            if seen.insert(key.clone()) {
-                fields.push(key.clone());
-            }
-        }
-    }
-    fields
-}
-
 fn mongo_documents_to_rows(
     documents: &[serde_json::Value],
     columns: &[String],
     column_types: &[Option<String>],
+    target_db_type: &DatabaseType,
 ) -> Vec<Vec<serde_json::Value>> {
     documents
         .iter()
@@ -10927,14 +10926,8 @@ fn mongo_documents_to_rows(
                 .enumerate()
                 .map(|(index, column)| {
                     let value = object.and_then(|values| values.get(column)).cloned().unwrap_or_default();
-                    let is_scalar = !matches!(value, serde_json::Value::Null)
-                        && !matches!(value, serde_json::Value::Array(_) | serde_json::Value::Object(_));
-                    // A text or number next to arrays in the same field is JSON too.
-                    if is_scalar && column_types.get(index).and_then(Option::as_deref).is_some_and(is_json_type) {
-                        serde_json::Value::String(value.to_string())
-                    } else {
-                        value
-                    }
+                    let column_type = column_types.get(index).and_then(Option::as_deref);
+                    mongo_fields::sql_value(value, column_type, target_db_type)
                 })
                 .collect()
         })
@@ -10955,7 +10948,8 @@ fn sql_rows_to_mongo_documents(columns: &[String], rows: &[Vec<serde_json::Value
 
 /// Select the representation used by a MongoDB transfer. MongoDB-to-MongoDB
 /// writes consume canonical Extended JSON so BSON values (for example dates)
-/// keep their server-side types; SQL targets continue using the browser view.
+/// keep their server-side types. SQL targets use the browser view with the dates and ObjectIds
+/// of the Extended JSON.
 fn mongo_documents_for_transfer(result: MongoDocumentResult, preserve_bson_types: bool) -> Vec<serde_json::Value> {
     let MongoDocumentResult { documents, extended_documents, .. } = result;
     if preserve_bson_types {
@@ -10964,7 +10958,13 @@ fn mongo_documents_for_transfer(result: MongoDocumentResult, preserve_bson_types
             _ => documents,
         }
     } else {
+        let extended_documents =
+            extended_documents.filter(|extended| extended.len() == documents.len()).unwrap_or_default();
         documents
+            .into_iter()
+            .enumerate()
+            .map(|(index, document)| mongo_fields::typed_document(document, extended_documents.get(index)))
+            .collect()
     }
 }
 
@@ -10986,29 +10986,6 @@ async fn find_mongo_documents_extended_json(
         None,
         None,
         Some(r#"{"_id":1}"#),
-    )
-    .await
-}
-
-async fn find_mongo_documents_for_rows(
-    state: &AppState,
-    connection_id: &str,
-    database: &str,
-    collection: &str,
-    offset: u64,
-    batch_size: usize,
-) -> Result<MongoDocumentResult, String> {
-    crate::mongo_ops::mongo_find_documents_core(
-        state,
-        connection_id,
-        database,
-        collection,
-        offset,
-        batch_size as i64,
-        None,
-        None,
-        Some(r#"{"_id":1}"#),
-        None,
     )
     .await
 }
@@ -11078,61 +11055,6 @@ async fn overwrite_mongo_collection_for_transfer(
     crate::mongo_ops::mongo_delete_documents_core(state, connection_id, database, collection, "{}", true)
         .await
         .map(|_| ())
-}
-
-/// The browser view writes an integer that JavaScript cannot hold as `{"$numberLong": "…"}`.
-fn unwrap_mongo_long_integers(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Array(values) => values.iter_mut().for_each(unwrap_mongo_long_integers),
-        serde_json::Value::Object(fields) => {
-            let long = (fields.len() == 1).then(|| fields.get("$numberLong")?.as_str()?.parse::<i64>().ok()).flatten();
-            match long {
-                Some(long) => *value = long.into(),
-                None => fields.values_mut().for_each(unwrap_mongo_long_integers),
-            }
-        }
-        _ => {}
-    }
-}
-
-fn mongo_value_column_type(value: Option<&serde_json::Value>) -> String {
-    match value {
-        Some(serde_json::Value::Bool(_)) => "boolean".to_string(),
-        Some(serde_json::Value::Number(number)) if number.is_i64() || number.is_u64() => "bigint".to_string(),
-        Some(serde_json::Value::Number(_)) => "double".to_string(),
-        Some(serde_json::Value::Array(_) | serde_json::Value::Object(_)) => "json".to_string(),
-        _ => "text".to_string(),
-    }
-}
-
-fn mongo_columns_from_documents(documents: &[serde_json::Value]) -> Vec<db::ColumnInfo> {
-    mongo_transfer_document_fields(documents)
-        .into_iter()
-        .map(|name| {
-            let values = || {
-                documents
-                    .iter()
-                    .filter_map(|document| document.as_object()?.get(&name))
-                    .filter(|value| !value.is_null())
-            };
-            // One array or object makes the field JSON; only JSON also holds the other values.
-            let sample = values().find(|value| value.is_array() || value.is_object()).or_else(|| values().next());
-            db::ColumnInfo {
-                name,
-                data_type: mongo_value_column_type(sample),
-                is_nullable: true,
-                column_default: None,
-                is_primary_key: false,
-                extra: None,
-                comment: None,
-                numeric_precision: None,
-                numeric_scale: None,
-                character_maximum_length: None,
-                enum_values: None,
-                ..Default::default()
-            }
-        })
-        .collect()
 }
 
 pub async fn execute_on_pool(state: &AppState, pool_key: &str, sql: &str) -> Result<db::QueryResult, String> {
@@ -15363,33 +15285,17 @@ where
         }
 
         let documents = if is_mongodb_transfer_type(source_db_type) {
-            let result = if is_mongodb_transfer_type(target_db_type) {
-                find_mongo_documents_extended_json(
-                    state,
-                    &request.source_connection_id,
-                    &request.source_database,
-                    table,
-                    offset,
-                    batch_size,
-                )
-                .await?
-            } else {
-                find_mongo_documents_for_rows(
-                    state,
-                    &request.source_connection_id,
-                    &request.source_database,
-                    table,
-                    offset,
-                    batch_size,
-                )
-                .await?
-            };
+            let result = find_mongo_documents_extended_json(
+                state,
+                &request.source_connection_id,
+                &request.source_database,
+                table,
+                offset,
+                batch_size,
+            )
+            .await?;
             total_rows = Some(result.total);
-            let mut documents = mongo_documents_for_transfer(result, is_mongodb_transfer_type(target_db_type));
-            if !is_mongodb_transfer_type(target_db_type) {
-                documents.iter_mut().for_each(unwrap_mongo_long_integers);
-            }
-            documents
+            mongo_documents_for_transfer(result, is_mongodb_transfer_type(target_db_type))
         } else {
             let columns = get_columns_for_transfer(
                 state,
@@ -15498,7 +15404,18 @@ where
             .map_err(|e| format!("Insert failed for MongoDB collection '{target_table}' at offset {offset}: {e}"))?;
         } else {
             if !sql_target_prepared {
-                let mut sql_target_columns = mongo_columns_from_documents(&documents);
+                let fields = mongo_fields::read_mongo_fields(
+                    state,
+                    &request.source_connection_id,
+                    &request.source_database,
+                    table,
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    log::warn!("[transfer] {table}: column types come from the first documents only: {error}");
+                    mongo_fields::mongo_fields_from_documents(&documents)
+                });
+                let mut sql_target_columns = mongo_fields::sql_columns(&fields, target_db_type);
                 if sql_target_columns.is_empty() {
                     sql_target_columns.push(db::ColumnInfo {
                         name: "document".to_string(),
@@ -15572,7 +15489,7 @@ where
                     }
                 }
 
-                // MongoDB infers types from the first document batch. Resolve the SQL
+                // MongoDB fields suggest types for a new table. Resolve the SQL
                 // destination once after CREATE and before any destructive overwrite.
                 if *target_db_type == DatabaseType::SqlServer {
                     let target_columns = get_columns_for_transfer(
@@ -15637,7 +15554,7 @@ where
             let rows = if sql_target_column_names.len() == 1 && sql_target_column_names[0] == "document" {
                 documents.iter().map(|document| vec![document.clone()]).collect::<Vec<_>>()
             } else {
-                mongo_documents_to_rows(&documents, &sql_target_column_names, &sql_target_column_types)
+                mongo_documents_to_rows(&documents, &sql_target_column_names, &sql_target_column_types, target_db_type)
             };
             let write_hard_limit = transfer_write_mysql_hard_limit(state, target_pool_key).await;
             let write_statements = generate_transfer_write_sql_batches_with_column_quoting(
@@ -26144,18 +26061,12 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
-    fn mongo_transfer_document_fields_preserve_first_seen_order() {
-        let documents = vec![json!({"b": 1}), json!({"a": 2, "c": 3}), json!({"b": 4, "d": 5})];
-
-        assert_eq!(mongo_transfer_document_fields(&documents), vec!["b", "a", "c", "d"]);
-    }
-
-    #[test]
     fn mongo_transfer_rows_fill_missing_fields_with_null() {
         let rows = mongo_documents_to_rows(
             &[json!({"id": 1, "name": "Ada"}), json!({"id": 2})],
             &[String::from("id"), String::from("name")],
             &[Some(String::from("bigint")), Some(String::from("text"))],
+            &DatabaseType::Mysql,
         );
 
         assert_eq!(rows, vec![vec![json!(1), json!("Ada")], vec![json!(2), serde_json::Value::Null]]);
@@ -26167,14 +26078,15 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             json!({"tags": "none", "addr": {"city": "o'x \"y\" \\z\n", "no": {"$numberLong": "9007199254740993"}}}),
             json!({"tags": ["a", "q\"uote", "back\\slash", {"k": [1]}], "addr": null}),
         ];
-        documents.iter_mut().for_each(unwrap_mongo_long_integers);
-        let columns = mongo_columns_from_documents(&documents);
+        documents.iter_mut().for_each(|document| *document = mongo_fields::typed_document(document.take(), None));
+        let fields = mongo_fields::mongo_fields_from_documents(&documents);
+        let columns = mongo_fields::sql_columns(&fields, &DatabaseType::Mysql);
         let names = columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
         let types = columns.iter().map(|column| Some(column.data_type.clone())).collect::<Vec<_>>();
         let json = Some("json".to_string());
         assert_eq!(types, [json.clone(), json]);
 
-        let rows = mongo_documents_to_rows(&documents, &names, &types);
+        let rows = mongo_documents_to_rows(&documents, &names, &types, &DatabaseType::Mysql);
         let literals = |db: DatabaseType| {
             rows.iter()
                 .flat_map(|row| {
@@ -26240,7 +26152,12 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         );
         assert_eq!(types, ["integer[]", "jsonb", "bigint"].map(|kind| Some(kind.to_string())));
         assert_eq!(
-            mongo_documents_to_rows(&[json!({"doc": 5, "count": 5})], &["doc".into(), "count".into()], &types[1..]),
+            mongo_documents_to_rows(
+                &[json!({"doc": 5, "count": 5})],
+                &["doc".into(), "count".into()],
+                &types[1..],
+                &DatabaseType::Postgres
+            ),
             [[json!("5"), json!(5)]]
         );
     }
@@ -26278,7 +26195,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
-    fn mongo_transfer_keeps_browser_documents_for_sql_targets() {
+    fn mongo_transfer_keeps_dates_for_sql_targets() {
         let result = MongoDocumentResult {
             documents: vec![json!({"gmtModified": "ISODate(\"2026-08-31T10:14:01.105Z\")"})],
             raw_documents: None,
@@ -26292,8 +26209,25 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
 
         assert_eq!(
             mongo_documents_for_transfer(result, false),
-            vec![json!({"gmtModified": "ISODate(\"2026-08-31T10:14:01.105Z\")"})]
+            vec![json!({"gmtModified": {"$date": {"$numberLong": "1788161641105"}}})]
         );
+    }
+
+    #[test]
+    fn mongo_dates_and_object_ids_get_column_types_of_the_target() {
+        use DatabaseType::*;
+        for (target, time, id) in [
+            (Postgres, "TIMESTAMPTZ", "VARCHAR(24)"),
+            (Mysql, "DATETIME(3)", "VARCHAR(24)"),
+            (Sqlite, "TIMESTAMP", "VARCHAR(24)"),
+        ] {
+            assert_eq!(map_column_type("timestamp(3)", &MongoDb, &target), time, "{target:?}");
+            assert_eq!(map_column_type("varchar(24)", &MongoDb, &target), id, "{target:?}");
+        }
+        let column = test_column("t", "timestamp(3)");
+        assert_eq!(postgres_column_type_sql(&column, "", "", &MongoDb, &ClickHouse), "Nullable(DateTime64(3))");
+        let count = test_column("n", "bigint");
+        assert_eq!(postgres_column_type_sql(&count, "", "", &MongoDb, &ClickHouse), "Nullable(BIGINT)");
     }
 
     #[test]

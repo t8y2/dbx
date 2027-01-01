@@ -18344,15 +18344,35 @@ for line in sys.stdin:
             message: "YAS-00207 end of text expected but W found".to_string(),
         });
         let candidates = mysql_transaction_begin_sql_candidates(true, None);
-        assert_eq!(mysql_transaction_isolation_sql(true, None), Some("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"));
+        assert_eq!(
+            mysql_transaction_isolation_sql(true, None),
+            Some("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        );
         assert!(mysql_backup_rejects_with_clause(&error, candidates[0], None));
         assert!(mysql_backup_rejects_with_clause(&error, candidates[1], None));
         assert!(!mysql_backup_rejects_with_clause(&error, "START TRANSACTION", None));
-        assert!(!mysql_backup_rejects_with_clause(
-            &error,
-            candidates[1],
-            Some(db::mysql::MySqlCatalogDialect::Doris)
-        ));
+        assert!(!mysql_backup_rejects_with_clause(&error, candidates[1], Some(db::mysql::MySqlCatalogDialect::Doris)));
+    }
+
+    #[test]
+    fn mysql_backup_transaction_preserves_other_yashan_errors() {
+        let begin_sql = mysql_transaction_begin_sql_candidates(true, None)[0];
+        let message = "YAS-00207 end of text expected but W found";
+        for (code, state, diagnostic) in [
+            (1044, "HY000", message),
+            (207, "42000", message),
+            (207, "HY000", "YAS-00207 end of text expected but R found"),
+            (207, "HY000", "YAS-00207 permission denied"),
+            (207, "HY000", "end of text expected but W found"),
+        ] {
+            let error = mysql_async::Error::Server(mysql_async::ServerError {
+                code,
+                message: diagnostic.to_string(),
+                state: state.to_string(),
+            });
+            assert!(!mysql_backup_rejects_with_clause(&error, begin_sql, None));
+            assert!(!mysql_error_is_syntax_error(&error));
+        }
     }
 
     #[test]

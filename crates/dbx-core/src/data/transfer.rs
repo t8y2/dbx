@@ -6202,6 +6202,9 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             if let Some(temporal_literal) = format_oracle_temporal_sql_literal(s, db_type, column_type) {
                 return temporal_literal;
             }
+            if let Some(literal) = format_oracle_binary_or_lob_sql_literal(val, s, db_type, column_type) {
+                return literal;
+            }
             if matches!(db_type, DatabaseType::H2 | DatabaseType::Sqlite)
                 && column_type.is_some_and(is_binary_transfer_column_type)
             {
@@ -6446,6 +6449,31 @@ fn format_xugu_binary_sql_literal(value: &str, db_type: &DatabaseType, column_ty
     // Keeping binary bytes out of string literals avoids accidental charset
     // conversion while transferring BINARY/BLOB columns through the Agent.
     Some(format!("X'{hex}'"))
+}
+
+/// Oracle needs `HEXTORAW` for binary values, and character LOBs longer than a string literal
+/// are concatenated from pieces.
+fn format_oracle_binary_or_lob_sql_literal(
+    value: &serde_json::Value,
+    text: &str,
+    db_type: &DatabaseType,
+    column_type: Option<&str>,
+) -> Option<String> {
+    if !matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
+        return None;
+    }
+    let column_type = column_type?;
+    let base = column_type.trim().to_ascii_lowercase();
+    let base = base.split('(').next().unwrap_or("").trim();
+    if matches!(base, "raw" | "long raw") || is_binary_transfer_column_type(column_type) {
+        return crate::data_grid_sql::format_oracle_raw_literal_text(text);
+    }
+    if matches!(base, "clob" | "nclob") {
+        return crate::data_grid_sql::format_oracle_lob_export_literal(value, Some(*db_type), Some(column_type))
+            .ok()
+            .flatten();
+    }
+    None
 }
 
 fn format_xugu_typed_sql_literal(value: &str, db_type: &DatabaseType, column_type: Option<&str>) -> Option<String> {
@@ -32412,6 +32440,20 @@ SELECT 1 FROM dual"#
         assert!(ddl.contains("\"NOTE\" VARCHAR(255)"), "{ddl}");
         // A real char column still builds a fixed-width CHAR.
         assert!(ddl.contains("\"CODE\" CHAR(8 CHAR)"), "{ddl}");
+    }
+
+    #[test]
+    fn escape_value_typed_writes_binary_and_long_lob_values_oracle_accepts() {
+        let oracle = DatabaseType::Oracle;
+        for column_type in ["RAW(16)", "LONG RAW", "BLOB", "varbinary(16)"] {
+            let literal = escape_value_typed(&json!("0x00ffde"), &oracle, Some(column_type));
+            assert_eq!(literal, "HEXTORAW('00ffde')", "{column_type}");
+        }
+        assert_eq!(escape_value_typed(&json!("0x00ff"), &oracle, Some("VARCHAR2(20)")), "'0x00ff'");
+
+        let long = escape_value_typed(&json!("y".repeat(5000)), &oracle, Some("CLOB"));
+        assert!(long.starts_with("TO_CLOB('y") && long.contains("') || TO_CLOB('y"), "{}", &long[..40]);
+        assert_eq!(escape_value_typed(&json!("it's"), &oracle, Some("CLOB")), "'it''s'");
     }
 
     #[test]

@@ -5058,6 +5058,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    excludeSelected: "Seçili şemaları hariç tut",
+    excludedCount: "{count} şema hariç tutuldu",
     title: "Şema Filtresi",
     detailLabel: "Görünür şemalar",
     detailActionLabel: '"{connection}" için görünür şemaları yapılandır',

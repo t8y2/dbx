@@ -6249,6 +6249,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    excludeSelected: "Excluir los esquemas seleccionados",
+    excludedCount: "{count} esquemas excluidos",
     applyToOtherDatabases: "Aplicar a otras bases de datos visibles",
     applyToOtherDatabasesHint: "Reemplaza los filtros de las bases de datos visibles de esta conexión que contengan algún esquema seleccionado.",
     batchSaveFailed: "No se pudieron aplicar los filtros de esquemas: {message}",

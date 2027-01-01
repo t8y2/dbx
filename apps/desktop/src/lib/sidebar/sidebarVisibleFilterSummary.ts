@@ -2,7 +2,7 @@ import type { ConnectionConfig } from "@/types/database";
 import { connectionUsesVisibleSchemaFilter, databaseNameMatchesVisiblePatterns, filterDatabaseNamesForVisiblePicker, filterSchemaNamesForVisiblePicker, normalizeVisibleDatabaseSelection, visibleDatabasePatternsAreEnabled } from "@/lib/database/visibleDatabases";
 import { nacosNamespaceIdentity } from "@/lib/nacos/nacosNamespaceVisibility";
 
-type SidebarVisibleFilterConnection = Pick<ConnectionConfig, "database" | "db_type" | "driver_profile" | "show_system_schemas" | "username" | "visible_databases" | "visible_database_patterns" | "visible_schemas">;
+type SidebarVisibleFilterConnection = Pick<ConnectionConfig, "database" | "db_type" | "driver_profile" | "show_system_schemas" | "username" | "visible_databases" | "visible_database_patterns" | "visible_schemas" | "excluded_schemas">;
 
 export type SidebarVisibleFilterSummary = {
   mode: "database" | "schema" | "namespace";
@@ -13,7 +13,8 @@ export type SidebarVisibleFilterSummary = {
 
 export function connectionHasConfiguredSidebarVisibleFilter(connection: SidebarVisibleFilterConnection): boolean {
   if (connectionUsesVisibleSchemaFilter(connection)) {
-    return Array.isArray(connection.visible_schemas?.[connection.database || ""]);
+    const database = connection.database || "";
+    return Array.isArray(connection.visible_schemas?.[database]) || !!connection.excluded_schemas?.[database]?.length;
   }
   return Array.isArray(connection.visible_databases) || (connection.db_type !== "nacos" && visibleDatabasePatternsAreEnabled(connection.visible_database_patterns));
 }
@@ -28,6 +29,12 @@ export function sidebarVisibleFilterSummary(connection: SidebarVisibleFilterConn
 
   const names = [...objectNames];
   const defaultNames = mode === "schema" ? filterSchemaNamesForVisiblePicker(names, connection) : filterDatabaseNamesForVisiblePicker(names, connection);
+  const exclusions = mode === "schema" ? connection.excluded_schemas?.[connection.database || ""] : undefined;
+  if (exclusions?.length) {
+    const excluded = new Set(exclusions);
+    const selected = defaultNames.filter((name) => !excluded.has(name)).length;
+    return { mode, isActive: true, selected, total: defaultNames.length };
+  }
   if (!isExplicit) {
     return { mode, isActive: false, selected: defaultNames.length, total: defaultNames.length };
   }

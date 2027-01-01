@@ -6129,6 +6129,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    excludeSelected: "Exclure les schémas sélectionnés",
+    excludedCount: "{count} schémas exclus",
     title: "Filtre de schémas",
     detailLabel: "Schémas visibles",
     detailActionLabel: "Configurer les schémas visibles pour « {connection} »",

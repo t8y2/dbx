@@ -12,6 +12,7 @@ const props = defineProps<{
   patternMatches?: ReadonlySet<string>;
   searchHint: string;
   disabled?: boolean;
+  excludeSelected?: boolean;
 }>();
 
 const selection = defineModel<Set<string>>({ required: true });
@@ -133,9 +134,12 @@ function move(side: Side, names: readonly string[]) {
       </section>
     </div>
     <p class="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground" aria-live="polite" data-visible-transfer-summary>
-      <span>{{ t("visibleDatabases.transfer.manualCount", { count: selection.size }) }}</span>
-      <span v-if="patternMatches?.size" class="inline-flex items-center gap-1" :title="t('visibleDatabases.transfer.ruleMatch')"><Asterisk class="h-3.5 w-3.5" />{{ t("visibleDatabases.transfer.ruleCount", { count: patternOnly.length }) }}</span>
-      <span class="font-medium text-foreground">{{ t("visibleDatabases.transfer.visibleCount", { count: selection.size + patternOnly.length }) }}</span>
+      <span v-if="excludeSelected">{{ t("visibleSchemas.excludedCount", { count: selection.size }) }}</span>
+      <template v-else>
+        <span>{{ t("visibleDatabases.transfer.manualCount", { count: selection.size }) }}</span>
+        <span v-if="patternMatches?.size" class="inline-flex items-center gap-1" :title="t('visibleDatabases.transfer.ruleMatch')"><Asterisk class="h-3.5 w-3.5" />{{ t("visibleDatabases.transfer.ruleCount", { count: patternOnly.length }) }}</span>
+        <span class="font-medium text-foreground">{{ t("visibleDatabases.transfer.visibleCount", { count: selection.size + patternOnly.length }) }}</span>
+      </template>
     </p>
   </div>
 </template>

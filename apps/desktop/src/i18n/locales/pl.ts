@@ -5454,6 +5454,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    excludeSelected: "Wyklucz wybrane schematy",
+    excludedCount: "Wykluczone schematy: {count}",
     title: "Aktualizacja zabezpieczeń danych",
     detailLabel: "Widoczne schematy",
     detailActionLabel: "Skonfiguruj widoczne schematy dla „{connection}”",

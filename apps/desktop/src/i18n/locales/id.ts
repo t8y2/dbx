@@ -5407,6 +5407,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    excludeSelected: "Kecualikan skema yang dipilih",
+    excludedCount: "{count} skema dikecualikan",
     title: "Filter Skema",
     detailLabel: "Skema yang terlihat",
     detailActionLabel: 'Konfigurasikan skema yang terlihat untuk "{connection}"',

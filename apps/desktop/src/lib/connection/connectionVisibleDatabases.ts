@@ -12,7 +12,7 @@ type VisibleDatabaseConnectionFields = Pick<
   "db_type" | "driver_profile" | "host" | "port" | "username" | "database" | "connection_string" | "url_params" | "redis_connection_mode" | "redis_sentinel_master" | "redis_sentinel_nodes" | "redis_cluster_nodes" | "etcd_endpoints" | "jdbc_driver_class"
 >;
 
-type VisibleObjectFilterConnectionFields = VisibleDatabaseConnectionFields & Pick<ConnectionConfig, "visible_databases" | "visible_schemas">;
+type VisibleObjectFilterConnectionFields = VisibleDatabaseConnectionFields & Pick<ConnectionConfig, "visible_databases" | "visible_schemas" | "excluded_schemas">;
 
 export function buildDraftVisibleDatabasesConnectionId(seed: string): string {
   return `${DRAFT_VISIBLE_DATABASES_PREFIX}${seed}`;
@@ -45,7 +45,7 @@ export function visibleDatabaseSelectionIsStale(previous: VisibleDatabaseConnect
 
 export function visibleObjectFiltersNeedReset(previous: VisibleObjectFilterConnectionFields, current: VisibleObjectFilterConnectionFields): boolean {
   const hasVisibleDatabaseFilter = Array.isArray(current.visible_databases);
-  const hasVisibleSchemaFilter = !!current.visible_schemas && Object.keys(current.visible_schemas).length > 0;
+  const hasVisibleSchemaFilter = Object.keys(current.visible_schemas ?? {}).length > 0 || Object.keys(current.excluded_schemas ?? {}).length > 0;
   return (hasVisibleDatabaseFilter || hasVisibleSchemaFilter) && visibleDatabaseSelectionIsStale(previous, current);
 }
 

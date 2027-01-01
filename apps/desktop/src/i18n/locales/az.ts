@@ -5085,6 +5085,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    excludeSelected: "Seçilmiş sxemləri istisna et",
+    excludedCount: "{count} sxem istisna edilib",
     title: "Sxem süzgəci",
     detailLabel: "Görünən sxemlər",
     detailActionLabel: '"{connection}" üçün görünən sxemləri tənzimlə',

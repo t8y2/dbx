@@ -72,7 +72,20 @@ import {
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
-import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, canSerializeOpenTab, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
+import {
+  ACTIVE_TAB_STORAGE_KEY,
+  OPEN_TABS_STORAGE_KEY,
+  canSerializeOpenTab,
+  createCollapsedTabGroupRevealTracker,
+  planOpenTabSqlSpill,
+  restoreOpenTabsPayload,
+  restoreOpenTabsState,
+  restorePersistedEditorGroup,
+  serializeOpenTabs,
+  writeCollapsedTabGroupIds,
+  type OpenTabsStatePayload,
+  type SavedOpenTab,
+} from "@/lib/app/openTabsPersistence";
 import { createSqlRecoveryWriter } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
@@ -261,6 +274,8 @@ export interface EditorGroup {
   id: string;
   tabIds: string[];
   activeTabId: string | null;
+  /** Tab-bar group ids collapsed in this pane. Absent means every group is expanded. */
+  collapsedTabGroupIds?: string[];
 }
 
 export interface EditorWorkspacePersistState {
@@ -1419,6 +1434,7 @@ export const useQueryStore = defineStore("query", () => {
   const orientation = ref<"vertical" | "horizontal">("vertical");
   const sizes = ref<number[]>([100]);
   const isOpenTabsLoaded = ref(false);
+  const collapsedTabGroupReveals = createCollapsedTabGroupRevealTracker();
   const activeTabHistory = ref<string[]>([]);
   // Most-recently-activated tab ids, oldest first. Read-only view for the
   // Ctrl+Tab switcher, which renders them in reverse.
@@ -2419,13 +2435,7 @@ export const useQueryStore = defineStore("query", () => {
       focusedGroupId.value = "main";
     } else if (workspace) {
       if (Array.isArray(workspace.groups)) {
-        groups.value = (workspace.groups as Array<Record<string, unknown>>)
-          .filter((group) => group && typeof group.id === "string")
-          .map((group) => ({
-            id: group.id as string,
-            tabIds: Array.isArray(group.tabIds) ? (group.tabIds as unknown[]).map(String) : [],
-            activeTabId: typeof group.activeTabId === "string" ? group.activeTabId : null,
-          }));
+        groups.value = (workspace.groups as Array<Record<string, unknown>>).filter((group) => group && typeof group.id === "string").map(restorePersistedEditorGroup);
       }
       if (typeof workspace.focusedGroupId === "string") {
         focusedGroupId.value = workspace.focusedGroupId;
@@ -2441,6 +2451,7 @@ export const useQueryStore = defineStore("query", () => {
     // value as authoritative over the restored focused group.
     activeTabId.value = null;
     normalizeGroups();
+    collapsedTabGroupReveals.arm(groups.value);
     activeTabHistory.value = activeTabId.value ? [activeTabId.value] : [];
   }
 
@@ -2569,6 +2580,15 @@ export const useQueryStore = defineStore("query", () => {
   async function saveWorkspaceTabs(): Promise<void> {
     tabs.value.forEach(queueSqlDocumentBookmarks);
     await persistWorkspaceAndBookmarks(() => saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }, persistedClosedQueryDrafts.value));
+  }
+
+  function setCollapsedTabGroupIds(groupId: string, ids: Iterable<string>) {
+    const group = groups.value.find((item) => item.id === groupId);
+    if (group) writeCollapsedTabGroupIds(group, ids);
+  }
+
+  function consumeCollapsedTabGroupReveal(groupId: string): boolean {
+    return collapsedTabGroupReveals.consume(groupId);
   }
 
   async function persistWorkspaceAndBookmarks(saveWorkspace: () => Promise<void>): Promise<void> {
@@ -12175,6 +12195,8 @@ export const useQueryStore = defineStore("query", () => {
     orientation,
     sizes,
     isOpenTabsLoaded,
+    setCollapsedTabGroupIds,
+    consumeCollapsedTabGroupReveal,
     recentTabIds,
     initOpenTabs,
     prepareDetachedTab,

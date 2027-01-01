@@ -1,3 +1,6 @@
+# Machine-local overrides (for example build.target-dir). Missing file is fine.
+include = [{ path = "config.local.toml", optional = true }]
+
 # === Optional build speed-ups (add to your ~/.zshrc or ~/.bashrc; do NOT commit) ===
 #
 # 1. sccache — compile cache, skips recompiling unchanged deps

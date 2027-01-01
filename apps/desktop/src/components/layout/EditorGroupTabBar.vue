@@ -95,6 +95,7 @@ import { QUERY_TAB_GROUP_SELECT_EVENT, QUERY_TAB_REVEAL_EVENT, useQueryStore } f
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
 import { TAB_HOVER_TOOLTIP_DEFAULT_DELAY_MS, resolveHoverTooltipDelayMs } from "@/lib/sidebar/sidebarHoverSettings";
+import { useCollapsedTabGroups } from "@/composables/useCollapsedTabGroups";
 import { useTabScroll } from "@/composables/useTabScroll";
 import { TAB_WINDOW_TRANSFER } from "@/composables/useTabWindowTransfer";
 import { canSerializeOpenTab } from "@/lib/app/openTabsPersistence";
@@ -1028,7 +1029,13 @@ function sortDisplayedTabs(tabs: QueryTab[]) {
 const sortedPinnedTabs = computed(() => sortDisplayedTabs(props.tabs.filter((tab) => tab.pinned)));
 const sortedRegularTabs = computed(() => sortDisplayedTabs(props.tabs.filter((tab) => !tab.pinned)));
 
-const collapsedTabGroups = ref<Set<string>>(new Set());
+const { collapsedTabGroups, syncWithWorkspace: syncCollapsedTabGroupsWithWorkspace } = useCollapsedTabGroups({
+  storedIds: () => queryStore.groups.find((group) => group.id === props.groupId)?.collapsedTabGroupIds ?? [],
+  isWorkspaceLoaded: () => queryStore.isOpenTabsLoaded,
+  writeIds: (ids) => queryStore.setCollapsedTabGroupIds(props.groupId, ids),
+  consumeReveal: () => queryStore.consumeCollapsedTabGroupReveal(props.groupId),
+});
+
 const collapsingTabGroups = ref<Set<string>>(new Set());
 const tabGroupCollapseTimers = new Map<string, number>();
 const TAB_GROUP_COLLAPSE_MS = 140;
@@ -1894,6 +1901,9 @@ const stripSections = computed(() => {
   if (!hasHorizontalFixedRows.value) return [regular];
   return settingsStore.editorSettings.tabPlacement === "top" ? [regular, fixed] : [fixed, regular];
 });
+
+// Restored folds must not hide the active tab; every other restored group keeps its fold.
+syncCollapsedTabGroupsWithWorkspace(() => expandTabGroupForTab(props.activeTabId));
 
 const tabIdsInDisplayOrder = computed(() => stripSections.value.flatMap(({ entries }) => entries.flatMap((entry) => (entry.kind === "tab" && !(entry.grouping && isEntryHidden(entry)) ? [entry.tab.id] : []))));
 

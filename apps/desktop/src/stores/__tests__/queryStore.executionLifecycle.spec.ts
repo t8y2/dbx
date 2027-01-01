@@ -14,7 +14,7 @@ import { firstCompilerErrorPosition } from "@/lib/query/routineCompilation";
 import { useQueryStore } from "../queryStore";
 import { useConnectionStore } from "../connectionStore";
 import { resultRunItems } from "@/lib/tabs/tabPresentation";
-import { restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
+import { MAX_PERSISTED_TAB_SQL_CHARS, restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { createTabWindowTransfer } from "@/lib/tabs/tabWindowTransfer";
 import * as cache from "@/lib/tabs/tabResultCache";
 import { useSettingsStore } from "../settingsStore";
@@ -82,6 +82,13 @@ describe("query execution ownership", () => {
     vi.restoreAllMocks();
   });
   describe("editor draft before execution", () => {
+    beforeEach(() => {
+      vi.stubGlobal("window", { setTimeout, dispatchEvent: () => true });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
     function setupDraft() {
       const context = setupSql();
       context.tab.sql = "SELECT :customer;\\nSELECT 2;";
@@ -113,6 +120,16 @@ describe("query execution ownership", () => {
       expect(api.executeMulti).toHaveBeenCalledOnce();
       expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2]).toContain("SELECT 71");
       expect(store.isTabDirty(tab)).toBe(true);
+    });
+
+    it("does not run when only the truncated preview could be saved", async () => {
+      const { store, id, tab } = setupDraft();
+      tab.sql = "x".repeat(MAX_PERSISTED_TAB_SQL_CHARS + 1);
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      expect(await store.executeCurrentSql("SELECT 71", { tabId: id })).toBe(false);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(useToast().message.value).toBe(i18n.global.t("settings.saveDraftBeforeRunFailed"));
+      expect(tab.isExecuting).toBe(false);
     });
 
     it.each(["cancel", "edit", "database", "error"])("does not dispatch stale SQL on %s", async (reason) => {

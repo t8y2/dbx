@@ -55,6 +55,33 @@ describe("connectionStore: passive reconnect backoff", () => {
     setActivePinia(createPinia());
   });
 
+  it("keeps manual profiles offline at startup until a deliberate connection succeeds", async () => {
+    const { store, connectDb } = await setup();
+    const { CONNECTION_CLOSED_BY_USER_MESSAGE } = await import("@/stores/connection/connectionLifecycle");
+    store.connections.push(pgConnection("conn-b"));
+    localStorage.setItem("dbx-manual-start:conn-a", "1");
+    store.prepareStartupConnections();
+    expect(store.isConnectionClosedByUser("conn-a")).toBe(true);
+    expect(store.waitingForStartupOpen.has("conn-a")).toBe(true);
+    expect(store.isConnectionClosedByUser("conn-b")).toBe(false);
+    await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow(CONNECTION_CLOSED_BY_USER_MESSAGE);
+    await expect(store.listCompletionSchemas("conn-a", "app")).rejects.toThrow(CONNECTION_CLOSED_BY_USER_MESSAGE);
+    expect(connectDb).not.toHaveBeenCalled();
+    await expect(store.ensureConnected("conn-a")).rejects.toThrow("ORA-12541");
+    expect(store.isConnectionClosedByUser("conn-a")).toBe(true);
+    await expect(store.ensureConnected("conn-a", { skipIfClosedByUser: true })).rejects.toThrow(CONNECTION_CLOSED_BY_USER_MESSAGE);
+    expect(connectDb).toHaveBeenCalledTimes(1);
+    await store.ensureConnected("conn-b", { passive: true });
+    await store.ensureConnected("conn-a");
+    expect(store.isConnectionClosedByUser("conn-a")).toBe(false);
+    expect(store.connectedIds.has("conn-a")).toBe(true);
+    expect(connectDb.mock.calls.map(([config]) => config.id)).toEqual(["conn-a", "conn-b", "conn-a"]);
+    expect(localStorage.getItem("dbx-manual-start:conn-a")).toBe("1");
+    expect(store.waitingForStartupOpen.has("conn-a")).toBe(false);
+    store.prepareStartupConnections();
+    expect(store.isConnectionClosedByUser("conn-a")).toBe(false);
+  }, 20_000);
+
   it("does not open a second connection for passive callers inside the backoff window", async () => {
     const { store, connectDb } = await setup();
 

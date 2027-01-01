@@ -264,7 +264,7 @@ pub async fn export_sql_file_failure_log(
     Ok(SqlFileFailureLogExportPayload { records: summary.records, bytes: summary.bytes, format: format_name })
 }
 
-/// Derived TXT/CSV text for the clipboard, capped so a huge log cannot be
+/// Derived TXT/CSV/SQL text for the clipboard, capped so a huge log cannot be
 /// pushed into the clipboard (and into the frontend) by accident.
 #[tauri::command]
 pub async fn read_sql_file_failure_log_text(
@@ -337,7 +337,13 @@ async fn start_execution_failure_log(
     // Retention runs before the new file exists, so it can never delete the log
     // this execution is about to write.
     prune_desktop_sql_file_failure_logs(state.storage.data_dir());
-    let connection_name = state.configs.read().await.get(&request.connection_id).map(|config| config.name.clone());
+    let (connection_name, database_type) = {
+        let configs = state.configs.read().await;
+        match configs.get(&request.connection_id) {
+            Some(config) => (Some(config.name.clone()), Some(dbx_core::query::statement_split_database_type(config))),
+            None => (None, None),
+        }
+    };
     let mut files = Vec::with_capacity(file_paths.len());
     for (index, file_path) in file_paths.iter().enumerate() {
         let path = PathBuf::from(file_path);
@@ -349,6 +355,8 @@ async fn start_execution_failure_log(
         execution_id: request.execution_id.clone(),
         connection_id: request.connection_id.clone(),
         connection_name,
+        database_type,
+        sql_compatibility_mode: None,
         database: request.database.clone(),
         schema: request.schema.clone(),
         files,
@@ -647,6 +655,7 @@ mod execution_tests {
             file_index: None,
             file_name: None,
             failure_sql: None,
+            failure_sql_compatibility_mode: None,
         }
     }
 

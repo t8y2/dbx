@@ -10,6 +10,10 @@
 
 import type { SqlFileFailure } from "@/composables/useExportTracker";
 import type { SqlFileFailureLogKey } from "@/lib/backend/api";
+import { sanitizeExportBaseName } from "@/lib/export/saveTextFile";
+
+export type FailureLogExportFormat = "txt" | "csv" | "sql";
+export type FailureLogExportScope = "all" | "selected";
 
 /** Raised when a selected subset exceeds the text cap and must be exported instead. */
 export const FAILURE_LOG_TEXT_TOO_LARGE = "FAILURE_LOG_TEXT_TOO_LARGE";
@@ -57,4 +61,15 @@ export function selectedFailureLogKeys(failures: SqlFileFailure[], selected: Rea
 export function failureLogListCoverage(loggedFailures: number, visibleFailures: number): { truncated: boolean; hidden: number } {
   const hidden = Math.max(0, loggedFailures - visibleFailures);
   return { truncated: hidden > 0, hidden };
+}
+
+/** Default exported file name for a failure log format, e.g. `dump-failures.sql`. */
+export function failureLogExportFileName(fileNameHint: string, format: FailureLogExportFormat): string {
+  const baseName = sanitizeExportBaseName(fileNameHint) || "sql-file";
+  return `${baseName}-failures.${format}`;
+}
+
+/** Native save-dialog file filter for a failure log export format. */
+export function failureLogSaveDialogFilter(format: FailureLogExportFormat): { name: string; extensions: string[] } {
+  return { name: format.toUpperCase(), extensions: [format] };
 }

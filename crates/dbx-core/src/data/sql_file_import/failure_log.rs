@@ -22,6 +22,7 @@ use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::models::connection::DatabaseType;
 use crate::sql::{SqlFileProgress, SqlFileStatus};
 
 /// Sub-directory of the application data directory holding the logs.
@@ -76,6 +77,11 @@ pub struct SqlFileFailureLogMeta {
     pub execution_id: String,
     pub connection_id: String,
     pub connection_name: Option<String>,
+    /// Statement-splitting SQL dialect active for this execution (e.g. `SqlServer`,
+    /// `Mysql`, `Postgres`, `Oracle`), used when exporting failed statements as `.sql`.
+    pub database_type: Option<DatabaseType>,
+    /// Optional compatibility mode (`Kingbase`/`OpenGauss`) if already known at start.
+    pub sql_compatibility_mode: Option<String>,
     pub database: String,
     pub schema: Option<String>,
     pub files: Vec<SqlFileFailureLogFileInfo>,
@@ -117,6 +123,10 @@ enum LogRecord<'a> {
         connection_id: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         connection_name: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        database_type: Option<DatabaseType>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sql_compatibility_mode: Option<&'a str>,
         database: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         schema: Option<&'a str>,
@@ -138,6 +148,8 @@ enum LogRecord<'a> {
         /// distinguishes a truncated log entry from a truncated execution.
         sql_bytes: usize,
         sql_truncated: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sql_compatibility_mode: Option<&'a str>,
         error: &'a str,
         recorded_at_ms: i64,
     },
@@ -479,6 +491,7 @@ impl SqlFileFailureLogHandle {
             sql,
             sql_bytes,
             sql_truncated,
+            sql_compatibility_mode: progress.failure_sql_compatibility_mode.as_deref(),
             error,
             recorded_at_ms: now_ms(),
         };
@@ -599,6 +612,8 @@ pub async fn start_sql_file_failure_log(dir: &Path, meta: SqlFileFailureLogMeta)
                 execution_id: &meta.execution_id,
                 connection_id: &meta.connection_id,
                 connection_name: meta.connection_name.as_deref(),
+                database_type: meta.database_type,
+                sql_compatibility_mode: meta.sql_compatibility_mode.as_deref(),
                 database: &meta.database,
                 schema: meta.schema.as_deref(),
                 started_at_ms: now_ms(),
@@ -831,6 +846,7 @@ mod tests {
             file_index: None,
             file_name: None,
             failure_sql: None,
+            failure_sql_compatibility_mode: None,
         }
     }
 
@@ -846,6 +862,8 @@ mod tests {
             execution_id: "exec-1".to_string(),
             connection_id: "conn-1".to_string(),
             connection_name: Some("MySQL".to_string()),
+            database_type: Some(DatabaseType::Mysql),
+            sql_compatibility_mode: None,
             database: "shop".to_string(),
             schema: None,
             files,
@@ -889,6 +907,7 @@ mod tests {
         let records = lines(&path);
         assert_eq!(records.len(), 3);
         assert_eq!(records[0]["type"], "meta");
+        assert_eq!(records[0]["databaseType"], "mysql");
         assert_eq!(records[0]["files"][0]["name"], "a.sql");
         assert_eq!(records[1]["type"], "failure");
         assert_eq!(records[1]["statementIndex"], 7);

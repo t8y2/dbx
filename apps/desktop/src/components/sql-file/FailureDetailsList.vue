@@ -84,9 +84,11 @@ async function copyRow(failure: SqlFileFailure): Promise<void> {
         </label>
         <span v-if="selectedCount > 0" class="text-xs text-muted-foreground">{{ t("exportProgress.failureLog.selectedCount", { count: selectedCount }) }}</span>
         <Button variant="outline" size="sm" class="h-6 px-2 text-xs" :disabled="selectedCount === 0 || busy" @click="failureLog.copySelected()">{{ t("exportProgress.failureLog.copySelected") }}</Button>
+        <Button variant="outline" size="sm" class="h-6 px-2 text-xs" :disabled="busy || logUnavailable" :title="t('exportProgress.failureLog.exportSqlHint')" @click="failureLog.exportLog('sql', 'all')">{{ t("exportProgress.failureLog.exportSql") }}</Button>
         <Button variant="outline" size="sm" class="h-6 px-2 text-xs" :disabled="busy || logUnavailable" @click="failureLog.exportLog('txt', 'all')">{{ t("exportProgress.failureLog.exportTxt") }}</Button>
         <Button variant="outline" size="sm" class="h-6 px-2 text-xs" :disabled="busy || logUnavailable" @click="failureLog.exportLog('csv', 'all')">{{ t("exportProgress.failureLog.exportCsv") }}</Button>
         <Button v-if="selectedCount > 0" variant="outline" size="sm" class="h-6 px-2 text-xs" :disabled="busy || logUnavailable" @click="failureLog.exportLog('txt', 'selected')">{{ t("exportProgress.failureLog.exportSelected") }}</Button>
+        <Button v-if="selectedCount > 0" variant="outline" size="sm" class="h-6 px-2 text-xs" :disabled="busy || logUnavailable" :title="t('exportProgress.failureLog.exportSqlHint')" @click="failureLog.exportLog('sql', 'selected')">{{ t("exportProgress.failureLog.exportSelectedSql") }}</Button>
         <Button v-if="info?.path" variant="outline" size="sm" class="h-6 px-2 text-xs" @click="failureLog.openLogFolder()">{{ t("exportProgress.failureLog.openFolder") }}</Button>
       </div>
     </div>

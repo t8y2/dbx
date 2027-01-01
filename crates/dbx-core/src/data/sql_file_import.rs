@@ -985,6 +985,14 @@ async fn execute_sql_file_content_inner(
     mut emit: impl FnMut(SqlFileProgress),
 ) -> Result<(), String> {
     let import_target = sql_file_import_target(state, &request.connection_id, &request.database).await;
+    let compatibility_mode =
+        import_target.as_ref().and_then(|target| target.compatibility_mode.as_mode_str()).map(str::to_string);
+    let mut emit = move |mut progress: SqlFileProgress| {
+        if progress.status == SqlFileStatus::StatementFailed && progress.failure_sql_compatibility_mode.is_none() {
+            progress.failure_sql_compatibility_mode = compatibility_mode.clone();
+        }
+        emit(progress);
+    };
     validate_table_restore_target(request, import_target.as_ref(), 1)?;
     let mut check = SqlFileDirectiveCheck::new(import_target.as_ref(), false);
     if let Err(error) = check.push(file_content).and_then(|()| check.finish()) {
@@ -1240,6 +1248,14 @@ async fn execute_sql_file_paths_inner(
     emit(sql_file_progress(&request.execution_id, SqlFileStatus::Started, 0, 0, 0, 0, started_at, "", None));
 
     let import_target = sql_file_import_target(state, &request.connection_id, &request.database).await;
+    let compatibility_mode =
+        import_target.as_ref().and_then(|target| target.compatibility_mode.as_mode_str()).map(str::to_string);
+    let mut emit = move |mut progress: SqlFileProgress| {
+        if progress.status == SqlFileStatus::StatementFailed && progress.failure_sql_compatibility_mode.is_none() {
+            progress.failure_sql_compatibility_mode = compatibility_mode.clone();
+        }
+        emit(progress);
+    };
     let database_type = import_target.as_ref().map(|target| target.db_type);
     let normalize_mysql_binary_literals = import_target.as_ref().is_some_and(|target| {
         crate::sql::is_mysql_compatible_import_target(&target.db_type, target.driver_profile.as_deref())
@@ -1325,6 +1341,7 @@ async fn execute_sql_file_paths_inner(
     let mut prev_affected_rows = 0u64;
     let mut splitter = zip_package.then(|| StreamingSqlFileSplitter::for_import(import_target.as_ref(), true));
     let mut pending_statements = Vec::with_capacity(SQL_FILE_STATEMENT_BATCH_SIZE);
+    // 文件循环和批次执行都持有较大的异步状态，避免在小栈线程中层层累积。
     let import_result = Box::pin(async {
         for (file_index, file_path) in file_paths.iter().enumerate() {
             if !zip_package {
@@ -1351,6 +1368,7 @@ async fn execute_sql_file_paths_inner(
                     file_index: Some(file_index),
                     file_name: Some(file_name.clone()),
                     failure_sql: None,
+                    failure_sql_compatibility_mode: None,
                 });
             }
 
@@ -1549,6 +1567,7 @@ async fn execute_sql_file_paths_inner(
                     file_index: Some(file_index),
                     file_name: Some(file_name),
                     failure_sql: None,
+                    failure_sql_compatibility_mode: None,
                 });
                 prev_statement_index = progress.statement_index;
                 prev_success_count = progress.success_count;
@@ -2650,7 +2669,7 @@ impl StreamingSqlFileSplitter {
         }
     }
 
-    fn is_at_file_directive_boundary(&self) -> bool {
+    pub(crate) fn is_at_file_directive_boundary(&self) -> bool {
         self.can_start_file_directive()
             && match &self.0 {
                 StreamingSqlFileSplitterKind::Statements(splitter) => splitter.is_at_file_directive_boundary(),
@@ -2665,7 +2684,7 @@ impl StreamingSqlFileSplitter {
     /// See [`SqlStatementSplitter::incomplete_tail_reason`]. A file that ends
     /// inside a literal or block comment must not send its fragment to the
     /// database (#14455).
-    fn incomplete_tail_reason(&self) -> Option<&'static str> {
+    pub(crate) fn incomplete_tail_reason(&self) -> Option<&'static str> {
         self.0.incomplete_tail_reason()
     }
 
@@ -2878,7 +2897,7 @@ impl SqlServerBatchSplitter {
 
     fn push_batch(&mut self, batches: &mut Vec<String>) {
         let batch = self.batch.trim();
-        if !batch.is_empty() {
+        if self.batch_has_sql && !batch.is_empty() {
             batches.push(batch.to_string());
         }
         self.batch.clear();
@@ -3095,6 +3114,7 @@ pub fn sql_file_progress(
         file_index: None,
         file_name: None,
         failure_sql: None,
+        failure_sql_compatibility_mode: None,
     }
 }
 
@@ -4293,6 +4313,7 @@ mod tests {
             file_index: None,
             file_name: None,
             failure_sql: None,
+            failure_sql_compatibility_mode: None,
         }
     }
 
@@ -5744,5 +5765,188 @@ end;";
             let _ = tokio::fs::remove_file(path).await;
             let _ = tokio::fs::remove_dir_all(dir).await;
         }
+    }
+
+    #[test]
+    fn streaming_sqlserver_splitter_skips_comment_only_batches_and_tracks_nested_block_comments() {
+        let mut splitter = StreamingSqlFileSplitter::new(
+            Some(DatabaseType::SqlServer),
+            SqlParsingOptions::for_database_type(DatabaseType::SqlServer),
+            false,
+        );
+        let mut batches = splitter.push_chunk(
+            "-- header\nCREATE VIEW dbo.v1 AS SELECT /* outer /* GO */ still comment */ 1;\nGO\n\
+             -- Run summary: 0 succeeded, 1 failed\n",
+        );
+        assert_eq!(splitter.incomplete_tail_reason(), None);
+        batches.extend(splitter.finish());
+        let sqls: Vec<String> = batches.into_iter().map(|batch| batch.sql).collect();
+        assert_eq!(sqls.len(), 1, "comment-only trailing footer must not become an extra batch: {sqls:?}");
+        assert!(sqls[0].contains("CREATE VIEW dbo.v1 AS SELECT /* outer /* GO */ still comment */ 1;"));
+    }
+
+    #[tokio::test]
+    async fn sqlserver_failed_two_go_batches_export_and_rerun_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("dbx-sql-file-mssql-rerun-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = crate::connection::AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "mssql-rerun-conn",
+            "name": "Prod SQL Server",
+            "db_type": DatabaseType::SqlServer,
+            "host": "localhost",
+            "port": 1433,
+            "username": "sa",
+            "password": "",
+            "database": "app"
+        }))
+        .unwrap();
+        let dialect = crate::query::statement_split_database_type(&config);
+        state.configs.write().await.insert(config.id.clone(), config);
+
+        let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+        // Pre-create conflicting objects so both CREATE VIEW GO batches fail on
+        // the first run while the middle INSERT batch succeeds.
+        crate::db::sqlite::execute_query(&pool, "CREATE TABLE ok_items (id INTEGER)").await.unwrap();
+        crate::db::sqlite::execute_query(&pool, "CREATE TABLE v_first (id INTEGER)").await.unwrap();
+        crate::db::sqlite::execute_query(&pool, "CREATE TABLE v_second (id INTEGER)").await.unwrap();
+
+        let run1_session =
+            state.session_pool_key_for_test("mssql-rerun-conn", Some("app"), "sql-file-mssql-run-1").await;
+        let run2_session =
+            state.session_pool_key_for_test("mssql-rerun-conn", Some("app"), "sql-file-mssql-run-2").await;
+        state
+            .update_connection_pools(|connections| {
+                connections
+                    .insert("mssql-rerun-conn:app".to_string(), crate::connection::PoolKind::Sqlite(pool.clone()));
+                connections.insert("mssql-rerun-conn".to_string(), crate::connection::PoolKind::Sqlite(pool.clone()));
+                connections.insert(run1_session, crate::connection::PoolKind::Sqlite(pool.clone()));
+                connections.insert(run2_session, crate::connection::PoolKind::Sqlite(pool.clone()));
+            })
+            .await;
+
+        let source_path = dir.join("views.sql");
+        std::fs::write(
+            &source_path,
+            "CREATE VIEW v_first AS\nSELECT 1 AS id;\nGO\n\
+             INSERT INTO ok_items VALUES (10);\nGO\n\
+             CREATE VIEW v_second AS\nSELECT 2 AS id;\nGO\n",
+        )
+        .unwrap();
+
+        let log_dir = dir.join(SQL_FILE_FAILURE_LOG_DIR);
+        let mut failure_log = start_sql_file_failure_log(
+            &log_dir,
+            SqlFileFailureLogMeta {
+                execution_id: "mssql-run-1".to_string(),
+                connection_id: "mssql-rerun-conn".to_string(),
+                connection_name: Some("Prod SQL Server".to_string()),
+                database_type: Some(dialect),
+                sql_compatibility_mode: None,
+                database: "app".to_string(),
+                schema: None,
+                files: vec![SqlFileFailureLogFileInfo {
+                    index: 0,
+                    name: "views.sql".to_string(),
+                    path: source_path.to_string_lossy().to_string(),
+                    size_bytes: Some(std::fs::metadata(&source_path).unwrap().len()),
+                }],
+                limits: Default::default(),
+            },
+        )
+        .await;
+        let mut counters = SqlFileFailureLogRunCounters::default();
+
+        let run1_request = SqlFileRequest {
+            txn_session_id: None,
+            execution_id: "mssql-run-1".to_string(),
+            connection_id: "mssql-rerun-conn".to_string(),
+            database: "app".to_string(),
+            schema: None,
+            file_path: source_path.to_string_lossy().to_string(),
+            continue_on_error: true,
+            selected_tables: None,
+            part_cooldown_ms: 0,
+            skip_relational_constraints: false,
+            failure_log_enabled: true,
+            resolve_includes: false,
+            mysql_disable_autocommit: false,
+            encoding: Default::default(),
+        };
+        let started_at = Instant::now();
+        execute_sql_file_path(&state, &run1_request, &source_path, CancellationToken::new(), started_at, |event| {
+            counters.observe(&event);
+            failure_log.record(&event);
+        })
+        .await
+        .unwrap();
+        failure_log.finish(counters.summary(started_at.elapsed().as_millis() as u64)).await;
+
+        assert_eq!(counters.success_count, 1);
+        assert_eq!(counters.failure_count, 2);
+
+        let exported_path = dir.join("views-failures.sql");
+        let export_summary = export_sql_file_failure_log(
+            failure_log.path().expect("failure log file"),
+            &exported_path,
+            SqlFileFailureLogFormat::Sql,
+            None,
+        )
+        .unwrap();
+        assert_eq!(export_summary.records, 2);
+        let exported_sql = std::fs::read_to_string(&exported_path).unwrap();
+        assert!(exported_sql.contains("-- Dialect: sqlserver\n"), "{exported_sql}");
+        assert!(exported_sql.contains("CREATE VIEW v_first AS\nSELECT 1 AS id;\nGO\n"), "{exported_sql}");
+        assert!(exported_sql.contains("CREATE VIEW v_second AS\nSELECT 2 AS id;\nGO\n"), "{exported_sql}");
+        assert!(!exported_sql.contains("INSERT INTO ok_items"), "{exported_sql}");
+        let batches = split_sql_batches(&exported_sql);
+        assert_eq!(batches.len(), 2, "expected 2 GO batches:\n{exported_sql}");
+        assert!(batches[0].ends_with("CREATE VIEW v_first AS\nSELECT 1 AS id;") && !batches[0].contains("v_second"));
+        assert!(batches[1].ends_with("CREATE VIEW v_second AS\nSELECT 2 AS id;") && !batches[1].contains("v_first"));
+
+        // Resolve the original errors and rerun the exported `.sql` file directly.
+        crate::db::sqlite::execute_query(&pool, "DROP TABLE v_first").await.unwrap();
+        crate::db::sqlite::execute_query(&pool, "DROP TABLE v_second").await.unwrap();
+
+        let run2_request = SqlFileRequest {
+            execution_id: "mssql-run-2".to_string(),
+            file_path: exported_path.to_string_lossy().to_string(),
+            continue_on_error: false,
+            ..run1_request
+        };
+        let mut run2_progress = Vec::new();
+        execute_sql_file_path(
+            &state,
+            &run2_request,
+            &exported_path,
+            CancellationToken::new(),
+            Instant::now(),
+            |event| {
+                run2_progress.push(event);
+            },
+        )
+        .await
+        .unwrap();
+
+        let terminal = run2_progress.last().expect("run2 terminal progress");
+        assert_eq!(terminal.status, SqlFileStatus::Done);
+        assert_eq!(terminal.success_count, 2, "exported file should rerun as exactly 2 GO batches");
+        assert_eq!(terminal.failure_count, 0);
+        assert_eq!(
+            crate::db::sqlite::execute_query(&pool, "SELECT id FROM v_first").await.unwrap().rows[0][0].as_i64(),
+            Some(1)
+        );
+        assert_eq!(
+            crate::db::sqlite::execute_query(&pool, "SELECT id FROM v_second").await.unwrap().rows[0][0].as_i64(),
+            Some(2)
+        );
+        assert_eq!(
+            crate::db::sqlite::execute_query(&pool, "SELECT COUNT(*) FROM ok_items").await.unwrap().rows[0][0].as_i64(),
+            Some(1),
+            "previously succeeded batch must not be re-executed"
+        );
+
+        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 }

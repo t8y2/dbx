@@ -25,6 +25,9 @@ pub struct AgentUpdateBlocker {
     pub db_type: String,
     pub label: String,
     pub connections: Vec<String>,
+    /// Connection ids matching `connections`, so the UI can disconnect exactly
+    /// the connections that block the update after the user confirms.
+    pub connection_ids: Vec<String>,
 }
 
 #[tauri::command]
@@ -110,6 +113,7 @@ pub async fn upgrade_all_agents(
     state: State<'_, Arc<AppState>>,
     source: Option<DownloadSource>,
     operation_id: Option<String>,
+    db_types: Option<Vec<String>>,
 ) -> Result<UpgradeAllAgentDriversResult, String> {
     let source = source.unwrap_or_default();
     // Resolve the batch operation id first, then register the batch token under
@@ -120,8 +124,15 @@ pub async fn upgrade_all_agents(
     let result = async {
         let registry = fetch_registry_from_claimed(source, &[cancellation.as_ref()]).await?;
         let agents = build_agent_list(&state.agent_manager, Some(&registry));
-        let updatable: Vec<String> =
-            agents.iter().filter(|agent| agent.update_available).map(|agent| agent.db_type.clone()).collect();
+        let requested: Option<std::collections::HashSet<&str>> =
+            db_types.as_ref().map(|types| types.iter().map(String::as_str).collect());
+        let updatable: Vec<String> = agents
+            .iter()
+            .filter(|agent| {
+                agent.update_available && requested.as_ref().map_or(true, |set| set.contains(agent.db_type.as_str()))
+            })
+            .map(|agent| agent.db_type.clone())
+            .collect();
         ensure_no_agent_update_blockers(state.inner().as_ref(), &updatable).await?;
         let app_handle = app.clone();
         let progress_operation_id = operation_id.clone();
@@ -131,6 +142,7 @@ pub async fn upgrade_all_agents(
             move |event| emit_agent_progress(&app_handle, &progress_operation_id, event),
             &cancellation,
             &operation_id,
+            db_types.as_deref(),
         )
         .await
     }
@@ -357,7 +369,7 @@ async fn agent_update_blockers(state: &AppState, db_types: &[String]) -> Vec<Age
 }
 
 fn update_blockers_from_connections(
-    active_connections: std::collections::HashMap<String, Vec<String>>,
+    active_connections: std::collections::HashMap<String, Vec<dbx_core::connection::ActiveAgentConnection>>,
     db_types: &[String],
 ) -> Vec<AgentUpdateBlocker> {
     let candidate_keys: std::collections::HashSet<&str> = db_types.iter().map(String::as_str).collect();
@@ -370,7 +382,8 @@ fn update_blockers_from_connections(
         .map(|(db_type, connections)| AgentUpdateBlocker {
             label: dbx_core::agent_catalog::label_for_key(&db_type).unwrap_or(&db_type).to_string(),
             db_type,
-            connections,
+            connection_ids: connections.iter().map(|connection| connection.connection_id.clone()).collect(),
+            connections: connections.into_iter().map(|connection| connection.name).collect(),
         })
         .collect::<Vec<_>>();
     blockers.sort_by(|left, right| left.label.cmp(&right.label));
@@ -379,7 +392,26 @@ fn update_blockers_from_connections(
 
 #[cfg(test)]
 mod tests {
-    use super::run_blocking_agent_task;
+    use super::{run_blocking_agent_task, update_blockers_from_connections};
+    use dbx_core::connection::ActiveAgentConnection;
+
+    #[test]
+    fn update_blockers_carry_connection_ids_aligned_with_names() {
+        let active = std::collections::HashMap::from([(
+            "dameng".to_string(),
+            vec![
+                ActiveAgentConnection { connection_id: "conn-b".to_string(), name: "报表".to_string() },
+                ActiveAgentConnection { connection_id: "conn-a".to_string(), name: "生产".to_string() },
+            ],
+        )]);
+
+        let blockers = update_blockers_from_connections(active, &["dameng".to_string()]);
+
+        assert_eq!(blockers.len(), 1);
+        assert_eq!(blockers[0].db_type, "dameng");
+        assert_eq!(blockers[0].connections, vec!["报表".to_string(), "生产".to_string()]);
+        assert_eq!(blockers[0].connection_ids, vec!["conn-b".to_string(), "conn-a".to_string()]);
+    }
 
     #[tokio::test]
     async fn blocking_agent_task_returns_successful_value() {

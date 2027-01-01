@@ -84,3 +84,15 @@ test("round-trips the default DDL display mode through the editor settings draft
   assert.deepEqual(patch, { ddlDisplayMode: "original" });
   assert.equal(editorSettingsDraftFromSettings({ ...DEFAULT_EDITOR_SETTINGS, ...patch }).ddlDisplayMode, "original");
 });
+
+test("applies indentation guides independently of visible whitespace and formatter settings", () => {
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  const base = editorSettingsDraftFromSettings(store.editorSettings);
+  assert.equal(base.showIndentGuides, false);
+  const patch = editorSettingsPatchFromDraft({ ...base, showIndentGuides: true }, base);
+  assert.deepEqual(patch, { showIndentGuides: true });
+  store.updateEditorSettings(patch);
+  assert.equal(store.editorSettings.showIndentGuides, true);
+  assert.equal(store.editorSettings.showWhitespace, false);
+});

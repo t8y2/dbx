@@ -220,6 +220,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "excludedCompletionItems",
     "wordWrap",
     "showWhitespace",
+    "showIndentGuides",
     "vimModeEnabled",
     "caretBrowsingEnabled",
     "doubleClickStringSelectionMode",
@@ -477,6 +478,7 @@ const EXPECTED_JSON_KINDS = new Map<string, string>(EDITOR_SETTINGS_DRAFT_KEYS.m
 const PASS_THROUGH_BOOLEAN_KEYS = [
   "wordWrap",
   "showWhitespace",
+  "showIndentGuides",
   "showExecutionTargetPicker",
   "autoAliasTables",
   "qualifyColumnCompletions",

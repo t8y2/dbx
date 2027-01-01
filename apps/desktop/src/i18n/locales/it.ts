@@ -8966,6 +8966,8 @@ export default withEnglishFallback({
     encodingDetected: "Rilevata: {encoding}",
     hasHeader: "First row is header",
     trimValues: "Trim values",
+    decodeFormulaGuard: "Decodifica la protezione per fogli di calcolo di DBX",
+    decodeFormulaGuardHint: "Attiva l’opzione solo per i file delimitati esportati da DBX.",
     emptyStringAsNull: "Empty string as NULL",
     emptyStringAsNullHint: "Se attivo, i campi vuoti vengono importati come NULL e \\N diventa testo normale; altrimenti restano stringhe vuote e \\N viene importato come NULL.",
     emptyStringAsNullExcelHint: "Se attivo, le stringhe vuote vengono importate come NULL; altrimenti rimangono stringhe vuote.",

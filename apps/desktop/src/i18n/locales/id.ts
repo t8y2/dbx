@@ -8366,6 +8366,8 @@ export default withEnglishFallback({
     dataStartRow: "Baris awal data",
     lastDataRow: "Baris akhir data (0 untuk sampai akhir)",
     trimValues: "Pangkas nilai",
+    decodeFormulaGuard: "Dekode perlindungan spreadsheet DBX",
+    decodeFormulaGuardHint: "Aktifkan hanya untuk berkas berpemisah yang diekspor oleh DBX.",
     emptyStringAsNull: "String kosong sebagai NULL",
     emptyStringAsNullHint: "Jika dicentang, bidang kosong diimpor sebagai NULL dan \\N menjadi teks biasa; jika tidak, bidang kosong tetap berupa string kosong dan \\N diimpor sebagai NULL.",
     emptyStringAsNullExcelHint: "Jika dicentang, string kosong diimpor sebagai NULL; jika tidak, tetap berupa string kosong.",

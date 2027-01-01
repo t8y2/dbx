@@ -27,6 +27,7 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::connection::{task_client_session_id, AppState, PoolKind};
+use crate::csv_export::strip_formula_guard;
 #[cfg(feature = "duckdb-sidecar")]
 use crate::db;
 use crate::db::agent_driver::AgentCapability;
@@ -338,6 +339,9 @@ pub struct TableImportParseOptions {
     pub data_start_row: Option<usize>,
     pub last_data_row: Option<usize>,
     pub trim_values: Option<bool>,
+    /// Decode the apostrophe guard used by DBX's delimited exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode_formula_guard: Option<bool>,
     pub empty_string_as_null: Option<bool>,
     /// 分隔文本里代表 NULL 的字面量。缺省表示使用与导出端一致的默认字面量（`\N`）；
     /// 显式配置空串表示关闭字面量，退回「空字段即 NULL」的旧行为。
@@ -362,6 +366,7 @@ impl Default for TableImportParseOptions {
             data_start_row: None,
             last_data_row: None,
             trim_values: Some(false),
+            decode_formula_guard: None,
             empty_string_as_null: Some(true),
             null_literal: None,
             sheet_name: None,
@@ -879,6 +884,7 @@ pub struct DelimitedParseConfig {
     pub delimiter: Vec<u8>,
     pub decimal_separator: char,
     pub trim_values: bool,
+    pub decode_formula_guard: bool,
     pub empty_string_as_null: bool,
     /// 命中的字段按 NULL 处理；`None` 表示不按字面量识别 NULL。
     pub null_literal: Option<String>,
@@ -951,6 +957,7 @@ pub fn effective_delimited_config(
         delimiter: delimiter.to_vec(),
         decimal_separator,
         trim_values: options.trim_values.unwrap_or(false),
+        decode_formula_guard: options.decode_formula_guard.unwrap_or(false),
         // 配了 NULL 字面量时空字段一律是空串：否则字面量刚把 NULL 和空串分开，
         // 这里又会把空串重新当成 NULL。
         empty_string_as_null: null_literal.is_none() && options.empty_string_as_null.unwrap_or(true),
@@ -978,6 +985,20 @@ fn unwrap_csv_force_text(value: &str) -> &str {
     inner
 }
 
+fn decode_delimited_formula_guard<'a>(value: &'a str, config: &DelimitedParseConfig) -> &'a str {
+    if config.decode_formula_guard {
+        strip_formula_guard(value)
+    } else {
+        value
+    }
+}
+
+fn delimited_import_headers(record: &csv::StringRecord, config: &DelimitedParseConfig) -> Vec<String> {
+    unique_import_headers(record.iter().enumerate().map(|(index, header)| {
+        normalize_header(decode_delimited_formula_guard(header.trim_start_matches('\u{feff}'), config), index)
+    }))
+}
+
 pub fn csv_value_with_config(value: &str, config: &DelimitedParseConfig) -> serde_json::Value {
     let value = if config.trim_values { value.trim() } else { value };
     let value = unwrap_csv_force_text(value);
@@ -985,6 +1006,7 @@ pub fn csv_value_with_config(value: &str, config: &DelimitedParseConfig) -> serd
     if config.null_literal.as_deref() == Some(value) {
         return serde_json::Value::Null;
     }
+    let value = decode_delimited_formula_guard(value, config);
     if config.empty_string_as_null && value.is_empty() {
         serde_json::Value::Null
     } else {
@@ -1008,6 +1030,7 @@ pub fn csv_value(value: &str) -> serde_json::Value {
             delimiter: b",".to_vec(),
             decimal_separator: '.',
             trim_values: false,
+            decode_formula_guard: false,
             empty_string_as_null: true,
             null_literal: None,
             row_range: ImportRowRange { title_row: Some(1), data_start_row: 2, last_data_row: None },
@@ -1451,12 +1474,7 @@ fn parse_csv_reader_inner<R: IoRead>(
         index += 1;
         let row_number = index;
         if config.row_range.title_row == Some(row_number) {
-            columns = unique_import_headers(
-                record
-                    .iter()
-                    .enumerate()
-                    .map(|(index, header)| normalize_header(header.trim_start_matches('\u{feff}'), index)),
-            );
+            columns = delimited_import_headers(&record, config);
             continue;
         }
         if row_number < config.row_range.data_start_row {
@@ -8314,12 +8332,7 @@ fn delimited_columns_and_first_record<R: std::io::Read>(
     while reader.read_record(&mut record)? {
         row_number += 1;
         if config.row_range.title_row == Some(row_number) {
-            columns = unique_import_headers(
-                record
-                    .iter()
-                    .enumerate()
-                    .map(|(index, header)| normalize_header(header.trim_start_matches('\u{feff}'), index)),
-            );
+            columns = delimited_import_headers(&record, config);
             continue;
         }
         if row_number < config.row_range.data_start_row {
@@ -15464,6 +15477,24 @@ second</t></si>
             batches[0].sql,
             "INSERT INTO `issue_8803` (`insert_time`, `id`) VALUES\n('2026-06-24 02:00:07', 695350)"
         );
+    }
+
+    #[test]
+    fn delimited_import_decodes_dbx_formula_guards_only_on_request() {
+        let values = ["-9007199254740993", "-1.5", "=1+1", "+4912345", "-x", "'-1", "''", "'plain", "it's"];
+        let row: Vec<_> = values.iter().map(|value| serde_json::json!(value)).collect();
+        let encoded = crate::csv_export::format_csv(&values.map(String::from), std::slice::from_ref(&row));
+
+        let original = parse_csv_bytes(encoded.as_bytes(), 10).unwrap();
+        assert_eq!(original.columns[0], "'-9007199254740993");
+        assert_eq!(original.rows[0][2], serde_json::json!("'=1+1"));
+        assert_eq!(original.rows[0][5], serde_json::json!("'-1"));
+
+        let options = TableImportParseOptions { decode_formula_guard: Some(true), ..Default::default() };
+        let decoded =
+            parse_delimited_bytes_with_options(encoded.as_bytes(), TableImportSourceFormat::Csv, &options, 10).unwrap();
+        assert_eq!(decoded.columns, values.map(String::from));
+        assert_eq!(decoded.rows, vec![row]);
     }
 
     #[test]

@@ -290,7 +290,19 @@ pub(super) mod test_helpers {
 
     /// 构造一张可被 `rustls-webpki` 解析的最小自签名 X.509 v3 证书（DER）。
     pub fn build_self_signed_ec_cert_der(curve: TestEcCurve, key_pair: &EcdsaKeyPair, cn: &str) -> Vec<u8> {
-        let version_v3 = der_tlv(0xa0, &[0x02, 0x01, 0x02]);
+        build_test_certificate(curve, key_pair, cn, key_pair, cn, true, None)
+    }
+
+    pub fn build_test_certificate(
+        curve: TestEcCurve,
+        key_pair: &EcdsaKeyPair,
+        cn: &str,
+        issuer: &EcdsaKeyPair,
+        issuer_cn: &str,
+        v3: bool,
+        ip: Option<[u8; 4]>,
+    ) -> Vec<u8> {
+        let version_v3 = if v3 { der_tlv(0xa0, &[0x02, 0x01, 0x02]) } else { Vec::new() };
         let serial = [0x02u8, 0x01, 0x01];
         let sig_alg = der_sequence(&[curve.sig_alg_oid()]);
         let cn_attr = der_sequence(&[OID_COMMON_NAME, &der_tlv(0x0c, cn.as_bytes())]);
@@ -303,8 +315,17 @@ pub(super) mod test_helpers {
         let spki_key = der_bit_string(key_pair.public_key().as_ref());
         let spki = der_sequence(&[&spki_alg, &spki_key]);
 
-        let tbs = der_sequence(&[&version_v3, &serial, &sig_alg, &name, &validity, &name, &spki]);
-        let signature = key_pair.sign(&SystemRandom::new(), &tbs).unwrap();
+        let issuer_attr = der_sequence(&[OID_COMMON_NAME, &der_tlv(0x0c, issuer_cn.as_bytes())]);
+        let issuer_name = der_sequence(&[&der_tlv(0x31, &issuer_attr)]);
+        let extensions = ip
+            .map(|ip| {
+                let san = der_sequence(&[&der_tlv(0x87, &ip)]);
+                let extension = der_sequence(&[&[0x06, 0x03, 0x55, 0x1d, 0x11], &der_tlv(0x04, &san)]);
+                der_tlv(0xa3, &der_sequence(&[&extension]))
+            })
+            .unwrap_or_default();
+        let tbs = der_sequence(&[&version_v3, &serial, &sig_alg, &issuer_name, &validity, &name, &spki, &extensions]);
+        let signature = issuer.sign(&SystemRandom::new(), &tbs).unwrap();
         let sig_bits = der_bit_string(signature.as_ref());
         der_sequence(&[&tbs, &sig_alg, &sig_bits])
     }

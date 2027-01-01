@@ -28,7 +28,7 @@ use crate::database_export::{
 use crate::models::connection::DatabaseType;
 use crate::query::{
     await_stream_with_progress_timeout, canceled_error, close_manual_transaction_query_session, close_query_session,
-    execute_in_manual_transaction_with_options, execute_sql_statement_with_options, operation_budget_for_pool_key,
+    execute_in_manual_transaction_with_cancel, execute_sql_statement_with_options, operation_budget_for_pool_key,
     query_pool_database, wait_for_result_opt, ManualTransactionExecutionOptions, QueryExecutionMode,
     QueryExecutionOptions, StreamProgressClock, QUERY_CANCELED,
 };
@@ -1507,6 +1507,9 @@ async fn export_query_result_core_inner(
     if format != "csv" && format != "xlsx" && format != "json" && format != "txt" && format != "sql" {
         return Err(format!("Unsupported streaming query-result export format: {format}"));
     }
+    if build_export_query_pagination_plan(request, request.page_size, 0, None, false).changes_data {
+        return Err(crate::sql_risk::NOT_REPEATED.into());
+    }
 
     let page_size = request.page_size.max(1);
     let effective_row_limit = effective_row_limit(request);
@@ -1742,7 +1745,7 @@ async fn export_query_result_core_inner(
         let page_result = if let Some(snapshot) = duckdb_snapshot.as_ref() {
             snapshot.page(state, offset as u64, this_page, cancel_token.clone()).await
         } else if let Some(txn_session_id) = txn_session_id {
-            execute_in_manual_transaction_with_options(
+            execute_in_manual_transaction_with_cancel(
                 state,
                 txn_session_id,
                 &sql_to_execute,
@@ -1755,6 +1758,7 @@ async fn export_query_result_core_inner(
                     agent_max_rows,
                     session_id.as_deref(),
                 ),
+                cancel_token.clone(),
             )
             .await
             .and_then(|results| {
@@ -4303,6 +4307,19 @@ mod tests {
                 streaming_pagination_preflight_error(&req, 100, false, false, req.use_agent_cursor),
                 Some(STREAMING_PAGINATION_UNSUPPORTED_ERROR)
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_export_does_not_run_a_statement_that_changes_data_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        // The connection is unknown, so anything that would run fails with another error.
+        let state = AppState::new(storage);
+        for sql in ["WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", "DELETE FROM t RETURNING *"] {
+            let request = query_request(DatabaseType::Postgres, sql);
+            let error = export_query_result_core(&state, &request, None, |_| {}).await.unwrap_err();
+            assert_eq!(error, crate::sql_risk::NOT_REPEATED);
         }
     }
 

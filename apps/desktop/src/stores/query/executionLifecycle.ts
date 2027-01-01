@@ -1,3 +1,4 @@
+import { useToast } from "@/composables/useToast";
 import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { canCancelQueryExecution } from "@/lib/sql/queryExecutionState";
@@ -139,16 +140,24 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
       finish();
     }
 
+    // A cancellation acknowledgement only means the request reached DBX.
+    // Keep ownership until MySQL replies, including a possible rollback result.
+    function pendingMysqlCancel() {
+      if (!current() || run.resultFinalized) return;
+      tab.isCancelling = false;
+      useToast().toast(i18n.global.t("contextMenu.tableOperationOutcomeUnknown", { name: tab.title || tab.database }), 6000);
+    }
+
     function acknowledge() {
       // Allow a normal response to win before falling back to local cleanup.
       if (!current()) {
         finish();
         return;
       }
-      settleTimer = setTimeout(() => settle("acknowledged"), CANCEL_ACK_SETTLE_TIMEOUT_MS);
+      settleTimer = setTimeout(() => (run.waitForMysqlResponse ? pendingMysqlCancel() : settle("acknowledged")), CANCEL_ACK_SETTLE_TIMEOUT_MS);
     }
 
-    const run = { executionId, current, cancelled, retire, finish, settle, acknowledge, onPageCancel, resultFinalized: false };
+    const run = { executionId, current, cancelled, retire, finish, settle, acknowledge, pendingMysqlCancel, onPageCancel, resultFinalized: false, waitForMysqlResponse: false };
     active.set(tab, run);
     return run;
   }
@@ -233,10 +242,12 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
     try {
       const canceled = await withFrontendQueryTimeout(api.cancelQuery(executionId), CANCEL_QUERY_TIMEOUT_SECS, "Cancel request timed out after 10s.");
       if (canceled) run.acknowledge();
+      else if (run.waitForMysqlResponse) run.pendingMysqlCancel();
       else run.settle("missing");
       return canceled;
     } catch (error) {
-      run.settle("failed", error);
+      if (run.waitForMysqlResponse) run.pendingMysqlCancel();
+      else run.settle("failed", error);
       return false;
     } finally {
       recordQueryCancellationLatency(performance.now() - cancellationStartedAt);

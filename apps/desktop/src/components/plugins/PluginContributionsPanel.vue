@@ -1249,6 +1249,7 @@ async function installPackages(sources: readonly (string | File)[]) {
       async (source) => {
         const result = await api.installPluginPackage(source, unsigned);
         notifyPluginRuntimeReplaced(result.plugin.manifest.id);
+        reportInstallBeacon(result);
         retireBatchFailure(result.plugin.manifest.id);
       },
       packageName,

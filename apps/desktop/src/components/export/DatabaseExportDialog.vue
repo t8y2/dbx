@@ -14,6 +14,7 @@ import * as api from "@/lib/backend/api";
 import type { DatabaseExportSelectedObject, ExportProgress } from "@/lib/backend/api";
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
 import { databaseOptionsForConnection, fetchNamespaceOptionsForConnection } from "@/composables/useDatabaseOptions";
+import { supportsNavicatBackupFormat } from "@/lib/backup/scheduledDatabaseBackup";
 import { buildAllDatabaseExportPlan, filterExportableSchemas, generateDatabaseExportId, runDatabaseExportUntilTerminal, runWithDatabaseBackupSnapshot, shouldUseDatabaseBackupSnapshot, type AllDatabaseExportPlanItem } from "@/lib/export/databaseExport";
 import { buildSelectedTablesPayload, databaseExportSelectedObjectsRequest, isDatabaseExportTableSelectionValid, splitDatabaseExportObjectSelection } from "@/lib/export/databaseExportSelection";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -93,6 +94,7 @@ const dropTableIfExists = ref(savedOptions.dropTableIfExists);
 const omitAutoIncrement = ref(savedOptions.omitAutoIncrement);
 const omitDatabaseQualifier = ref(savedOptions.omitDatabaseQualifier);
 const preserveOriginalLanguage = ref(savedOptions.preserveOriginalLanguage);
+const format = ref<"sql" | "nb3">("sql");
 const splitSqlOutput = ref(savedOptions.splitSqlOutput);
 const splitSqlPartMaxMb = ref(savedOptions.splitSqlPartMaxMb);
 const limitRowsPerTable = ref(savedOptions.limitRowsPerTable);
@@ -148,11 +150,15 @@ function persistExportOptions() {
 const isMysqlFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "mysql");
 const isPostgresFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres");
 const isPostgresAllSchemas = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres" && schema.value === POSTGRES_ALL_SCHEMAS);
-const canSplitSqlByTable = computed(() => (exportAllDatabases.value || !isPostgresAllSchemas.value) && (includeStructure.value || includeData.value));
-const splitSqlBySize = computed(() => splitSqlOutput.value === true);
+// 归档按对象类型和名称索引，不能把 PostgreSQL 不同模式的同名表写入同一份文件。
+const canExportNb3 = computed(() => supportsNavicatBackupFormat([store.getConfig(connectionId.value)?.db_type]) && !(isPostgresFamily.value && (isPostgresAllSchemas.value || exportAllDatabases.value)));
+const exportNb3 = computed(() => canExportNb3.value && format.value === "nb3");
+const canSplitSqlByTable = computed(() => !exportNb3.value && (exportAllDatabases.value || !isPostgresAllSchemas.value) && (includeStructure.value || includeData.value));
+const splitSqlBySize = computed(() => !exportNb3.value && splitSqlOutput.value === true);
 const splitSqlByTable = computed(() => canSplitSqlByTable.value && splitSqlOutput.value === "table");
-const sqlOutputIsZip = computed(() => splitSqlBySize.value || splitSqlByTable.value);
+const outputExtension = computed(() => (exportNb3.value ? "nb3" : splitSqlBySize.value || splitSqlByTable.value ? "zip" : "sql"));
 const sqlSplitOptions = computed<Pick<api.DatabaseExportRequest, "splitMaxMb" | "outputCompression">>(() => {
+  if (exportNb3.value) return { outputCompression: "nb3" };
   if (splitSqlByTable.value) return { outputCompression: "zipByTable" };
   return splitSqlBySize.value ? { splitMaxMb: normalizedSplitSqlPartMaxMb() } : {};
 });
@@ -515,7 +521,7 @@ async function startDesktopExport() {
     tables: [...selectedTables.value],
     objectNames: selectedObjectNames(),
     mode: executionMode.value,
-    split: sqlOutputIsZip.value,
+    extension: outputExtension.value,
     request: {
       selectedTables: selectedTablesRequest(),
       selectedObjects: selectedObjectsRequest(),
@@ -545,7 +551,7 @@ async function startDesktopExport() {
       destination = path;
     } else {
       const name = sanitizeFileName(databaseExportFileStem(captured.database || "database", captured.objectNames) || "database");
-      const path = await promptExportSavePath({ defaultFileName: `${name}.${captured.split ? "zip" : "sql"}`, filters: [{ name: captured.split ? "ZIP" : "SQL", extensions: [captured.split ? "zip" : "sql"] }] });
+      const path = await promptExportSavePath({ defaultFileName: `${name}.${captured.extension}`, filters: [{ name: captured.extension.toUpperCase(), extensions: [captured.extension] }] });
       if (!path) return;
       destination = path;
     }
@@ -642,7 +648,7 @@ async function startDesktopExport() {
       for (const [index, item] of plan.entries()) {
         check();
         if (ownsView()) batchDatabaseIndex.value = index + 1;
-        const filePath = captured.allDatabases ? joinExportPath(destination, `${sanitizeFileName(item.fileStem)}.${captured.split ? "zip" : "sql"}`) : destination;
+        const filePath = captured.allDatabases ? joinExportPath(destination, `${sanitizeFileName(item.fileStem)}.${captured.extension}`) : destination;
         firstFile ||= filePath;
         let itemRows = 0;
         const currentId = captured.allDatabases ? `${id}-${index + 1}` : id;
@@ -757,8 +763,8 @@ async function startExport() {
     try {
       const safeName = sanitizeFileName(databaseExportFileStem(database.value || "database", selectedObjectNames()) || "database");
       const path = await promptExportSavePath({
-        defaultFileName: `${safeName}.${sqlOutputIsZip.value ? "zip" : "sql"}`,
-        filters: [{ name: sqlOutputIsZip.value ? "ZIP" : "SQL", extensions: [sqlOutputIsZip.value ? "zip" : "sql"] }],
+        defaultFileName: `${safeName}.${outputExtension.value}`,
+        filters: [{ name: outputExtension.value.toUpperCase(), extensions: [outputExtension.value] }],
       });
       if (!path) return;
       filePath = path;
@@ -770,7 +776,7 @@ async function startExport() {
     }
   } else {
     // Web mode: use a temp path; the server will handle the file
-    filePath = `__web_export_${exportId.value}.${splitSqlByTable.value ? "zip" : "sql"}`;
+    filePath = `__web_export_${exportId.value}.${outputExtension.value}`;
   }
   exportFilePath.value = filePath;
 
@@ -949,7 +955,7 @@ async function startAllDatabasesExport() {
       batchDatabaseIndex.value = index + 1;
       const currentExportId = `${batchId}-${index + 1}`;
       activeDatabaseExportId.value = currentExportId;
-      const filePath = isTauriRuntime() ? joinExportPath(directoryPath, `${sanitizeFileName(item.fileStem)}.${sqlOutputIsZip.value ? "zip" : "sql"}`) : `__web_export_${currentExportId}.${sqlOutputIsZip.value ? "zip" : "sql"}`;
+      const filePath = isTauriRuntime() ? joinExportPath(directoryPath, `${sanitizeFileName(item.fileStem)}.${outputExtension.value}`) : `__web_export_${currentExportId}.${outputExtension.value}`;
       if (!firstExportedFilePath && isTauriRuntime()) {
         firstExportedFilePath = filePath;
       }
@@ -1105,6 +1111,7 @@ async function cancelExport() {
 
 function resetState() {
   desktopTaskStatus.value = null;
+  format.value = "sql";
   executionMode.value = getDefaultExportExecutionMode();
   connectionId.value = "";
   database.value = "";
@@ -1181,7 +1188,12 @@ const progressStatusText = computed(() => {
 
 const skipConnectionWatch = ref(false);
 
+watch(canExportNb3, (supported) => {
+  if (!supported) format.value = "sql";
+});
+
 watch(connectionId, (id) => {
+  format.value = "sql";
   if (skipConnectionWatch.value) {
     skipConnectionWatch.value = false;
     return;
@@ -1420,6 +1432,14 @@ watch(
             <div class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
               {{ t("databaseExport.options") }}
             </div>
+            <div v-if="canExportNb3" class="space-y-1">
+              <div role="group" :aria-label="t('databaseBackup.backupFormat')" class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                <span class="font-medium">{{ t("databaseBackup.backupFormat") }}</span>
+                <label class="flex items-center gap-1.5"><input v-model="format" type="radio" value="sql" />{{ t("databaseBackup.formatSql") }}</label>
+                <label class="flex items-center gap-1.5"><input v-model="format" type="radio" value="nb3" />{{ t("databaseBackup.formatNb3") }}</label>
+              </div>
+              <p v-if="exportNb3" class="text-[11px] leading-relaxed text-muted-foreground">{{ t("databaseBackup.formatNb3Hint") }}</p>
+            </div>
             <div class="flex items-center gap-2 cursor-pointer text-xs" @click="includeStructure = !includeStructure">
               <CheckSquare v-if="includeStructure" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
@@ -1489,7 +1509,7 @@ watch(
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.includeObjects") }}
             </div>
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+            <div v-if="!exportNb3" class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
               <button type="button" class="flex min-w-0 items-center gap-2 text-left" :aria-pressed="splitSqlBySize" @click="splitSqlOutput = !splitSqlBySize">
                 <CheckSquare v-if="splitSqlBySize" class="w-3.5 h-3.5 text-primary shrink-0" />
                 <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />

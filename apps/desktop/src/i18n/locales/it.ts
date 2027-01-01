@@ -319,6 +319,7 @@ export default withEnglishFallback({
     dependents: "Oggetti dipendenti",
     viewSql: "Mostra SQL",
     visibility: "Mostra le dipendenze dirette visibili all'account corrente in ALL_DEPENDENCIES.",
+    sqlServerVisibility: "Sono mostrate solo le dipendenze dirette delle espressioni e le chiavi esterne visibili e risolte nel database corrente. Sono esclusi SQL dinamico e riferimenti tra database.",
     packageScope: "Specifica e corpo del package sono combinati; i singoli membri non sono distinti.",
     partial: "I risultati sono stati troncati; l'elenco potrebbe essere incompleto.",
     notUpdated: "Aggiornamento non riuscito. Sono mostrati i risultati precedenti.",

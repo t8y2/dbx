@@ -319,6 +319,7 @@ export default withEnglishFallback({
     dependents: "의존받는 객체",
     viewSql: "SQL 보기",
     visibility: "ALL_DEPENDENCIES에서 현재 계정에 보이는 직접 의존 관계를 표시합니다.",
+    sqlServerVisibility: "현재 데이터베이스에서 확인 가능한 직접 식 종속성과 외래 키만 표시합니다. 동적 SQL 및 데이터베이스 간 참조는 제외됩니다.",
     packageScope: "패키지 명세와 본문을 합쳐 표시하며 개별 멤버는 구분하지 않습니다.",
     partial: "결과가 잘려 목록이 불완전할 수 있습니다.",
     notUpdated: "새로 고침에 실패했습니다. 이전 결과를 표시합니다.",

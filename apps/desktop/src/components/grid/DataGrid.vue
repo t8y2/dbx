@@ -1067,6 +1067,7 @@ const tableDependencyTarget = computed(() => {
   const metadata = props.tableMeta;
   const database = metadata?.database || props.database;
   if (!metadata?.tableName || !props.connectionId || !database) return undefined;
+  if (resolvedDatabaseType.value === "sqlserver" && !metadata.schema && !props.schema) return undefined;
   return objectDependencyTarget({ connectionId: props.connectionId, database, catalog: metadata.catalog, schema: metadata.schema || props.schema || database, name: metadata.tableName, objectType: (metadata.tableType || "TABLE").toUpperCase().replaceAll(" ", "_") }, resolvedDatabaseType.value);
 });
 function viewRelationSql(context: ObjectDependencyTarget, sql: string) {

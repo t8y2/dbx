@@ -321,6 +321,7 @@ export default withEnglishFallback({
     dependents: "被依赖对象",
     viewSql: "查看 SQL",
     visibility: "仅显示 ALL_DEPENDENCIES 中当前账号可见的直接依赖。",
+    sqlServerVisibility: "仅显示当前库内可见且已解析的直接表达式依赖和外键。动态SQL及跨库引用不在此列。",
     packageScope: "包规范与包体合并显示；不区分包内成员。",
     partial: "结果已截断，列表可能不完整。",
     notUpdated: "刷新失败，仍显示上次结果。",

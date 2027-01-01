@@ -230,6 +230,7 @@ export default withEnglishFallback({
     dependents: "Objek yang bergantung",
     viewSql: "Lihat SQL",
     visibility: "Menampilkan dependensi langsung yang terlihat oleh akun saat ini di ALL_DEPENDENCIES.",
+    sqlServerVisibility: "Hanya dependensi ekspresi langsung dan kunci asing yang terlihat dan dapat diidentifikasi di basis data ini yang ditampilkan. SQL dinamis dan referensi lintas basis data tidak disertakan.",
     packageScope: "Spesifikasi dan isi paket digabung; anggota individual tidak dibedakan.",
     partial: "Hasil terpotong; daftar mungkin tidak lengkap.",
     notUpdated: "Penyegaran gagal. Hasil sebelumnya tetap ditampilkan.",

@@ -82,7 +82,7 @@ const queryStore = useQueryStore();
 const toolbarActions = inject(EDITOR_TOOLBAR_ACTIONS, null);
 const section = ref<ObjectDetailsSection>(props.initialSection || "source");
 const dependencyTarget = computed(() =>
-  props.createTrigger && !triggerSnapshot.value?.exists
+  (props.databaseType === "sqlserver" && !props.schema) || (props.createTrigger && !triggerSnapshot.value?.exists)
     ? undefined
     : objectDependencyTarget(
         { connectionId: props.connectionId, database: props.database, schema: triggerOwner.value, catalog: props.catalog, name: triggerName.value, objectType: resolvedObjectType.value, section: section.value },

@@ -1,6 +1,7 @@
 import type { DatabaseType, QueryResult, QueryTab, TriggerInfo } from "@/types/database";
 import type { SqlObjectNavigationTarget, SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import { BackendErrorException } from "@/lib/backend/errorUtils";
+import { sqlServerTarget, sqlServerObjectDependenciesSql } from "@/lib/database/sqlServerObjectDependencies";
 import { exactOracleTriggerMetadata } from "@/lib/database/oracleTriggerIdentity";
 import { oracleObjectRelationsSql, oracleObjectRelationKinds, type ObjectRelationKind, type OracleDependencyObjectType } from "@/lib/database/oracleObjectDependencies";
 
@@ -32,6 +33,12 @@ export interface ObjectDependencyRow {
 
 export function objectDependencyTarget(details: (Omit<ObjectDependencyTarget, "objectType"> & { objectType: string; section?: ObjectDetailsSection }) | undefined, databaseType?: DatabaseType, trigger?: Pick<TriggerInfo, "name" | "oracle_metadata"> | null): ObjectDependencyTarget | undefined {
   if (!details) return;
+  if (databaseType === "sqlserver") {
+    const target = sqlServerTarget(details.schema, details.name, details.objectType);
+    if (!target) return;
+    const { section: _section, ...identity } = details;
+    return { ...identity, objectType: target.type, databaseType };
+  }
   const type = details.objectType === "PACKAGE_BODY" ? "PACKAGE" : details.objectType;
   if (type === "TRIGGER") {
     const metadata = exactOracleTriggerMetadata(trigger);
@@ -45,10 +52,15 @@ export function objectDependencyTarget(details: (Omit<ObjectDependencyTarget, "o
 
 export function objectDependencySql(target: ObjectDependencyTarget, kind: ObjectRelationKind = "dependencies"): string {
   if (!objectRelationKinds(target).includes(kind)) throw new Error("This relation kind is not supported for this object.");
+  if (target.databaseType === "sqlserver") {
+    const object = sqlServerTarget(target.schema, target.name, target.objectType);
+    if (!object) throw new Error("Invalid SQL Server dependency target.");
+    return sqlServerObjectDependenciesSql(object);
+  }
   return oracleObjectRelationsSql({ schema: target.schema, objectName: target.name, objectType: target.objectType }, kind);
 }
 
-export const objectRelationKinds = (target: ObjectDependencyTarget): ObjectRelationKind[] => (target.databaseType === "dameng" ? ["dependencies"] : oracleObjectRelationKinds(target.objectType));
+export const objectRelationKinds = (target: ObjectDependencyTarget): ObjectRelationKind[] => (target.databaseType === "dameng" || target.databaseType === "sqlserver" ? ["dependencies"] : oracleObjectRelationKinds(target.objectType));
 
 export interface RelationObjectIdentity {
   schema: string;

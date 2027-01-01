@@ -285,6 +285,7 @@ export default withEnglishFallback({
     dependents: "Bağımlı nesneler",
     viewSql: "SQL'i göster",
     visibility: "ALL_DEPENDENCIES içinde geçerli hesabın görebildiği doğrudan bağımlılıkları gösterir.",
+    sqlServerVisibility: "Yalnızca bu veritabanındaki görünür ve çözümlenmiş doğrudan ifade bağımlılıkları ve yabancı anahtarlar gösterilir. Dinamik SQL ve veritabanları arası başvurular dahil değildir.",
     packageScope: "Paket bildirimi ve gövdesi birlikte gösterilir; tek tek üyeler ayrılmaz.",
     partial: "Sonuçlar kesildi; liste eksik olabilir.",
     notUpdated: "Yenileme başarısız. Önceki sonuçlar gösteriliyor.",

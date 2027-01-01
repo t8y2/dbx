@@ -285,6 +285,7 @@ export default withEnglishFallback({
     dependents: "Asılı obyektlər",
     viewSql: "SQL-ə bax",
     visibility: "ALL_DEPENDENCIES-də cari hesaba görünən birbaşa asılılıqları göstərir.",
+    sqlServerVisibility: "Yalnız bu bazada görünən və müəyyən edilmiş birbaşa ifadə asılılıqları və xarici açarlar göstərilir. Dinamik SQL və bazalararası istinadlar daxil deyil.",
     packageScope: "Paketin spesifikasiyası və gövdəsi birlikdə göstərilir; ayrı-ayrı üzvlər fərqləndirilmir.",
     partial: "Nəticələr kəsilib; siyahı natamam ola bilər.",
     notUpdated: "Yenilənmə alınmadı. Əvvəlki nəticələr göstərilir.",

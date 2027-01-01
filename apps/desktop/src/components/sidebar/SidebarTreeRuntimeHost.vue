@@ -147,6 +147,7 @@ import { canBatchForceRefreshTreeNode } from "@/lib/sidebar/batchForceRefreshTab
 import { buildXuguSchedulerJobSql, type XuguSchedulerJobAction } from "@/lib/database/xuguSchedulerJobSql";
 import { nativeJobAdminSupported } from "@/lib/database/nativeJobAdmin";
 import { canViewDatabaseObjectDependencies, databaseDependencyProviderFor } from "@/lib/database/databaseObjectDependencies";
+import { sqlServerTreeTarget } from "@/lib/database/sqlServerObjectDependencies";
 import { oracleTarget } from "@/lib/database/oracleObjectDependencies";
 import { exactOracleTriggerNodeMetadata, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import type { OracleTriggerSqlBinding } from "@/lib/database/oracleTriggerSql";
@@ -3776,8 +3777,8 @@ async function openDatabaseObjectDependencies() {
   const node = activeNode.value;
   const provider = databaseDependencyProviderFor(currentDatabaseType());
   if (!provider || !node.connectionId || !node.database || !provider.supports(node)) return;
-  if (currentDatabaseType() === "oracle" || currentDatabaseType() === "oceanbase-oracle" || (currentDatabaseType() === "dameng" && node.type === "trigger")) {
-    const target = oracleTarget(node);
+  if (provider.databaseType === "sqlserver" || currentDatabaseType() === "oracle" || currentDatabaseType() === "oceanbase-oracle" || (currentDatabaseType() === "dameng" && node.type === "trigger")) {
+    const target = provider.databaseType === "sqlserver" ? sqlServerTreeTarget(node) : oracleTarget(node);
     if (!target) return;
     const connection = connectionStore.getConfig(node.connectionId);
     const propertyDatabase = connection && node.schema && connectionUsesVisibleSchemaFilter(connection) ? connection.database || node.database : node.database;

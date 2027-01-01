@@ -1240,10 +1240,12 @@ const { tier: resultToolbarTier } = useToolbarOverflow(resultToolbarRef, [
   () => dataGridRef.value?.defaultCopyPreferenceLabel,
 ]);
 // 并行执行时，整个标签仍在运行，当前选中的结果可能已经只有消息或执行摘要。
-const canShowResultOutput = computed(() => hasTabularResult.value || activeResultIsLoading.value || (props.activeTab.redisMonitorActive && props.activeTab.isExecuting));
-const emptyResultView = computed(
-  () => props.activeOutputView === "result" && !!props.activeTab.result && !canShowResultOutput.value && !activeElasticsearchJsonResponse.value && !(showElasticsearchRawJson.value && activeElasticsearchRawBody.value) && !(redisResultViewMode.value === "console" && canShowRedisConsoleOutput.value),
-);
+const canShowResultOutput = computed(() => hasTabularResult.value || (props.activeTab.redisMonitorActive ? props.activeTab.isExecuting : activeResultIsLoading.value));
+const emptyResultView = computed(() => {
+  if (props.activeOutputView !== "result" || !props.activeTab.result || canShowResultOutput.value) return false;
+  if (activeElasticsearchJsonResponse.value || (showElasticsearchRawJson.value && activeElasticsearchRawBody.value)) return false;
+  return redisResultViewMode.value !== "console" || !canShowRedisConsoleOutput.value;
+});
 const activeGraphAdapter = computed(() => graphAdapterForDatabase(activeEffectiveDatabaseType.value));
 const canShowGraphOutput = computed(() => !!activeGraphAdapter.value && !!props.activeTab.result?.graph_data?.nodes.length);
 const canShowExplainOutput = computed(() => !!props.activeTab.explainPlan || !!props.activeTab.explainError || !!props.activeTab.explainTableResult || !!props.activeTab.explainTableError || props.activeTab.isExplaining === true);

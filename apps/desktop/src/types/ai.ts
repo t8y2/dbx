@@ -95,6 +95,17 @@ export interface AiTestConnectionResult {
   errorCategory?: string;
 }
 
+export type CodexRuntimeSource = "native-cli" | "desktop-app" | "wsl";
+
+export interface DiscoveredCodexRuntime {
+  path: string;
+  source: CodexRuntimeSource;
+  label: string;
+  distro?: string;
+  isDefaultDistro?: boolean;
+  recommended?: boolean;
+}
+
 export interface AiConfigItem extends AiConfig {
   id: string;
   name: string;

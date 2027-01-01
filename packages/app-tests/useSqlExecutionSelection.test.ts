@@ -402,3 +402,34 @@ test("a request rejected by the execution store leaves the selected output alone
   assert.equal(result.status, "not-started");
   assert.equal(activeOutputView.value, "summary");
 });
+
+test("a three-second background query signals once without exposing SQL or connection details", async () => {
+  const sql = "SELECT SLEEP(3)";
+  const config = connection();
+  const store = useQueryStore();
+  const settings = useSettingsStore();
+  settings.editorSettings.notifySlowQueryCompletion = true;
+  settings.editorSettings.notifyBackgroundTaskCompletion = true;
+  store.tabs.push({ id: "bg-query", connectionId: config.id, database: "shop", title: "private", sql, mode: "query", isExecuting: false } as any);
+  const tab = store.tabs.at(-1)!;
+  vi.spyOn(useConnectionStore(), "getConfig").mockReturnValue(config as any);
+  vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+  vi.spyOn(store, "executeCurrentSql").mockImplementation(async () => {
+    tab.result = { columns: ["n"], rows: [[0]], affected_rows: 0, execution_time_ms: 3000 };
+    return tab;
+  });
+  const execution = useSqlExecution({ activeTab: computed(() => tab), activeConnection: computed(() => config as any), executableSql: computed(() => sql), activeOutputView: ref("result") });
+  const window = new EventTarget();
+  const document = { title: "DBX", hasFocus: () => false };
+  vi.stubGlobal("window", window);
+  vi.stubGlobal("document", document);
+  try {
+    await execution.tryExecute({ fullSql: sql, selectedSql: sql, cursorPos: 0, manualSelection: true });
+    assert.equal(document.title, "grid.querySuccess · DBX");
+    assert.equal(toastMock.mock.calls.filter(([label]) => label === "grid.querySuccess").length, 1);
+    window.dispatchEvent(new Event("focus"));
+    assert.equal(document.title, "DBX");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

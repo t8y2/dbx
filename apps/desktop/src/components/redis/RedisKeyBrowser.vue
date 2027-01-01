@@ -1430,9 +1430,43 @@ function clearAllCheckedKeys() {
   resetCheckedKeys();
 }
 
+let lastNavigationIndex = -1;
+
+function moveKeySelection(step: -1 | 1) {
+  const grouped = groupedKeyListRef.value;
+  const rows = grouped?.getDisplayedRows() ?? visibleRows.value;
+  const rawAt = (index: number) => {
+    const row = rows[index];
+    if ("node" in row) return row.node.kind === "leaf" ? row.node.keyRaw : null;
+    return row.kind === "key" ? row.key.key_raw : null;
+  };
+  const current = displayedDetailKey.value?.key_raw;
+  let index = lastNavigationIndex;
+  // 连续按键时只检查上一次的位置，筛选、折叠或重新排序后再定位当前键。
+  if (current === undefined || index < 0 || index >= rows.length || rawAt(index) !== current) {
+    index = current === undefined ? -1 : rows.findIndex((_, i) => rawAt(i) === current);
+  }
+  if (index < 0 && step < 0) index = rows.length;
+  for (index += step; index >= 0 && index < rows.length; index += step) {
+    const raw = rawAt(index);
+    if (raw === null || !flatKeyByRaw.has(raw)) continue;
+    lastNavigationIndex = index;
+    selectKeyDetail(raw);
+    activeSidePanel.value = "detail";
+    if (grouped) grouped.revealKey(index);
+    else redisKeyScroller()?.scrollToItem?.(index, { align: "nearest" });
+    return;
+  }
+}
+
 function onKeyPaneKeydown(event: KeyboardEvent) {
   if (selectionBusy.value || event.isComposing) return;
   if ((event.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable='true']")) return;
+  if (event.target === keyPaneRef.value && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    event.preventDefault();
+    moveKeySelection(event.key === "ArrowDown" ? 1 : -1);
+    return;
+  }
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "a") return;
   event.preventDefault();
   if (allKeysSelected.value) clearAllCheckedKeys();

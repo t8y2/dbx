@@ -1062,6 +1062,7 @@ const editQueryResultMaxRows = ref(settingsStore.editorSettings.queryResultMaxRo
 const editExternalSqlEditorMaxMb = ref(settingsStore.editorSettings.externalSqlEditorMaxMb);
 const editInfiniteScroll = ref(settingsStore.editorSettings.infiniteScroll);
 const editRegexMaxMatchCount = ref(settingsStore.editorSettings.regexMaxMatchCount);
+const editReviewGridChanges = ref(settingsStore.editorSettings.reviewGridChanges);
 const editAutoCalculateTotalRows = ref(settingsStore.editorSettings.autoCalculateTotalRows);
 const editFlatteningMultiLineText = ref(settingsStore.editorSettings.flatteningMultiLineText);
 const editDataGridShowWhitespace = ref(settingsStore.editorSettings.dataGridShowWhitespace);
@@ -1648,6 +1649,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     externalSqlEditorMaxMb: editExternalSqlEditorMaxMb.value,
     infiniteScroll: editInfiniteScroll.value,
     regexMaxMatchCount: editRegexMaxMatchCount.value,
+    reviewGridChanges: editReviewGridChanges.value,
     autoCalculateTotalRows: editAutoCalculateTotalRows.value,
     hideCommonColumns: editHideCommonColumns.value,
     hiddenCommonColumnNames: normalizeHiddenCommonColumnNames(editHiddenCommonColumnNames.value?.split("\n")),
@@ -2552,6 +2554,7 @@ function syncEditorSettingsDraftFromStore() {
   editExternalSqlEditorMaxMb.value = settingsStore.editorSettings.externalSqlEditorMaxMb;
   editInfiniteScroll.value = settingsStore.editorSettings.infiniteScroll;
   editRegexMaxMatchCount.value = settingsStore.editorSettings.regexMaxMatchCount;
+  editReviewGridChanges.value = settingsStore.editorSettings.reviewGridChanges;
   editAutoCalculateTotalRows.value = settingsStore.editorSettings.autoCalculateTotalRows;
   editHideCommonColumns.value = settingsStore.editorSettings.hideCommonColumns;
   editHiddenCommonColumnNames.value = settingsStore.editorSettings.hiddenCommonColumnNames?.join("\n") ?? null;
@@ -2786,6 +2789,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   externalSqlEditorMaxMb: editExternalSqlEditorMaxMb,
   infiniteScroll: editInfiniteScroll,
   regexMaxMatchCount: editRegexMaxMatchCount,
+  reviewGridChanges: editReviewGridChanges,
   autoCalculateTotalRows: editAutoCalculateTotalRows,
   flatteningMultiLineText: editFlatteningMultiLineText,
   dataGridShowWhitespace: editDataGridShowWhitespace,
@@ -3596,6 +3600,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editQueryResultMaxRows.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRows;
     editInfiniteScroll.value = DEFAULT_EDITOR_SETTINGS.infiniteScroll;
     editRegexMaxMatchCount.value = DEFAULT_EDITOR_SETTINGS.regexMaxMatchCount;
+    editReviewGridChanges.value = DEFAULT_EDITOR_SETTINGS.reviewGridChanges;
     editAutoCalculateTotalRows.value = DEFAULT_EDITOR_SETTINGS.autoCalculateTotalRows;
     editDuckDbWorkerProcessIsolation.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_process_isolation;
     editDuckDbWorkerMaxProcesses.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_max_processes;
@@ -3778,6 +3783,7 @@ function resetAllDefaults() {
   editExternalSqlEditorMaxMb.value = DEFAULT_EDITOR_SETTINGS.externalSqlEditorMaxMb;
   editInfiniteScroll.value = DEFAULT_EDITOR_SETTINGS.infiniteScroll;
   editRegexMaxMatchCount.value = DEFAULT_EDITOR_SETTINGS.regexMaxMatchCount;
+  editReviewGridChanges.value = DEFAULT_EDITOR_SETTINGS.reviewGridChanges;
   editAutoCalculateTotalRows.value = DEFAULT_EDITOR_SETTINGS.autoCalculateTotalRows;
   editHideCommonColumns.value = DEFAULT_EDITOR_SETTINGS.hideCommonColumns;
   editHiddenCommonColumnNames.value = null;
@@ -12555,6 +12561,13 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="infinite-scroll" v-model="editInfiniteScroll" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="review-grid-changes">{{ t("settings.reviewGridChanges") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.reviewGridChangesDescription") }}</p>
+                  </div>
+                  <Switch id="review-grid-changes" v-model="editReviewGridChanges" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">

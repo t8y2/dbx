@@ -4500,6 +4500,9 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
     postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
     copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
+    reviewApply: "ยืนยันการดำเนินการ",
+    reviewMessage: "จะแก้ไข {count} แถวตามแผนใน {table} โปรดตรวจสอบ SQL ด้านล่าง จำนวนแถวที่ได้รับผลกระทบจริงให้ยึดตามฐานข้อมูล",
+    reviewTitle: "ตรวจสอบการแก้ไขตาราง",
     loadedViewPage: "ในเครื่อง {page}/{pages}",
     loadedViewPages: "ระบุตำแหน่งแถวของมุมมองที่โหลดแล้ว โดยไม่ต้องสืบค้นฐานข้อมูล",
   },
@@ -14065,6 +14068,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "ขยายการอ้างอิง $name ผ่านการประกาศตัวแปรแบบอินไลน์ใน DuckDB",
     dataGridAutoLoadTableText: "โหลดข้อความเต็มของหน้าปัจจุบันอัตโนมัติ",
     dataGridAutoLoadTableTextDescription: "เมื่อเรียกดูข้อมูลในตาราง จะโหลดเนื้อหาเต็มของข้อความยาวในหน้าปัจจุบันโดยอัตโนมัติ เมื่อพบหน้าขนาดใหญ่อาจทำให้เวลาโหลดและการใช้หน่วยความจำเพิ่มขึ้น",
+    reviewGridChangesDescription: "แสดงจำนวนแถวที่วางแผนจะแก้ไขและ SQL ต้องส่งด้วยตนเอง หากมีระบบป้องกัน production หรือการยืนยันเฉพาะอยู่แล้ว ให้ใช้กระบวนการเดิม",
+    reviewGridChanges: "ตรวจสอบ SQL ก่อนส่งการแก้ไขตาราง",
     allowSmallMainWindow: "อนุญาตให้ตัวจัดการหน้าต่างย่อหน้าต่างหลักให้เล็กลงต่ำกว่า 760 × 600",
   },
   driverStore: {

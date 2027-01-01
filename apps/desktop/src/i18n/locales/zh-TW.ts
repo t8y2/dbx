@@ -4219,6 +4219,9 @@ export default withEnglishFallback({
     collectionQueryDefaults: "集合預設查詢",
     collectionQueryDefaultsSave: "儲存目前篩選、排序和頁面大小",
     collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
+    reviewApply: "確認執行",
+    reviewMessage: "將修改 {table} 中計畫的 {count} 列。請核對下方 SQL，實際影響列數以資料庫為準。",
+    reviewTitle: "核對表格修改",
     loadedViewPage: "本機 {page}/{pages}",
     loadedViewPages: "定位已載入的檢視列，不再查詢資料庫",
   },
@@ -11192,6 +11195,8 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    reviewGridChangesDescription: "顯示計畫修改列數及 SQL，需手動提交。已有正式環境保護或專用確認時沿用原流程。",
+    reviewGridChanges: "提交表格修改前核對 SQL",
     allowSmallMainWindow: "允許視窗管理員將主視窗縮小至 760 × 600 以下",
   },
   driverStore: {

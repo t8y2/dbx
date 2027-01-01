@@ -3755,6 +3755,9 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Widoczne bezpośrednie uprawnienia",
     postgresTablePrivilegesReview: "Potwierdź zmiany uprawnień, które zostaną zastosowane do bieżącej tabeli.",
     copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
+    reviewApply: "Potwierdź wykonanie",
+    reviewMessage: "Zostanie zmodyfikowanych {count} zaplanowanych wierszy w tabeli {table}. Sprawdź poniższy SQL; rzeczywista liczba zmienionych wierszy zależy od bazy danych.",
+    reviewTitle: "Weryfikacja zmian w tabeli",
     loadedViewPage: "Lokalnie {page}/{pages}",
     loadedViewPages: "Lokalizuj załadowane wiersze widoku bez ponownego odpytywania bazy danych",
   },
@@ -11499,6 +11502,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "W DuckDB rozwijaj odwołania $name za pomocą deklaracji zmiennej inline.",
     dataGridAutoLoadTableText: "Automatycznie wczytuj pełny tekst bieżącej strony",
     dataGridAutoLoadTableTextDescription: "Podczas przeglądania danych tabeli automatycznie ładuj pełną zawartość długiego tekstu na bieżącej stronie. W przypadku dużych stron może to zwiększyć czas ładowania i zużycie pamięci.",
+    reviewGridChangesDescription: "Wyświetl liczbę planowanych zmodyfikowanych wierszy i SQL; wymagane jest ręczne zatwierdzenie. Jeśli istnieje ochrona produkcyjna lub dedykowane potwierdzenie, stosuj istniejący proces.",
+    reviewGridChanges: "Sprawdź SQL przed zatwierdzeniem zmian w tabeli",
     allowSmallMainWindow: "Zezwalaj menedżerowi okien na zmniejszanie okna głównego poniżej 760 × 600",
   },
   driverStore: {

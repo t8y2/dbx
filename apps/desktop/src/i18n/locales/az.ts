@@ -3384,6 +3384,9 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünən birbaşa icazələr",
     postgresTablePrivilegesReview: "Cari cədvələ tətbiq ediləcək icazə dəyişikliklərini təsdiqləyin.",
     copyExtractorMultiColumnFormat: "Ağıllı kopyalama üçün çoxsütunlu format",
+    reviewApply: "İcranı təsdiqlə",
+    reviewMessage: "{table} cədvəlində planlaşdırılmış {count} sətir dəyişdiriləcək. Aşağıdakı SQL-i yoxlayın; faktiki təsirlənən sətir sayı verilənlər bazasına əsasən müəyyən edilir.",
+    reviewTitle: "Cədvəl dəyişikliklərini yoxla",
     loadedViewPage: "Yerli {page}/{pages}",
     loadedViewPages: "Yüklənmiş görünüş sətirlərini müəyyənləşdirir, verilənlər bazasına yenidən sorğu göndərmir",
   },
@@ -10604,6 +10607,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB-də daxili dəyişən bəyannaməsi vasitəsilə $name istinadlarını genişləndirir.",
     dataGridAutoLoadTableText: "Cari səhifənin tam mətnini avtomatik yüklə",
     dataGridAutoLoadTableTextDescription: "Cədvəl məlumatlarına baxarkən cari səhifədəki uzun mətnin tam məzmununu avtomatik yükləyir. Böyük səhifələrdə yükləmə müddətini və yaddaş istifadəsini artıra bilər.",
+    reviewGridChangesDescription: "Planlaşdırılmış dəyişdirilən sətirlərin sayını və SQL-i göstərir; əl ilə təqdim etmək tələb olunur. İstehsal qorunması və ya xüsusi təsdiq artıq mövcud olduqda əvvəlki axın istifadə olunur.",
+    reviewGridChanges: "Cədvəl dəyişikliklərini təqdim etməzdən əvvəl SQL-i yoxla",
     allowSmallMainWindow: "Pəncərə menecerinə əsas pəncərəni 760 × 600-dən kiçik etməyə icazə ver",
   },
   driverStore: {

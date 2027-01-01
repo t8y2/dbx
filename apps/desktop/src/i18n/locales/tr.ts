@@ -3377,6 +3377,9 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
+    reviewApply: "Uygulamayı onayla",
+    reviewMessage: "{table} tablosundaki planlanan {count} satır değiştirilecek. Lütfen aşağıdaki SQL'i kontrol edin; gerçekte etkilenen satır sayısı veritabanına göre belirlenir.",
+    reviewTitle: "Tablo değişikliklerini gözden geçir",
     loadedViewPage: "Yerel {page}/{pages}",
     loadedViewPages: "Yüklenmiş görünüm satırlarını konumlandırır, veritabanını yeniden sorgulamaz",
   },
@@ -10499,6 +10502,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
     dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
     dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
+    reviewGridChangesDescription: "Planlanan değişiklik satır sayısını ve SQL'i gösterir; elle gönderim gerekir. Mevcut üretim koruması veya özel onay varsa önceki akış kullanılır.",
+    reviewGridChanges: "Tablo değişikliklerini göndermeden önce SQL'i gözden geçir",
     allowSmallMainWindow: "Pencere yöneticisinin ana pencereyi 760 × 600'ün altına küçültmesine izin ver",
   },
   driverStore: {

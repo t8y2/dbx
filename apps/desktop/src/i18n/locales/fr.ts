@@ -4253,6 +4253,9 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Autorisations directes visibles",
     postgresTablePrivilegesReview: "Veuillez confirmer les modifications de privilèges à appliquer à la table actuelle.",
     copyExtractorMultiColumnFormat: "Format multicolonnes pour la copie intelligente",
+    reviewApply: "Confirmer l'exécution",
+    reviewMessage: "Va modifier les {count} lignes planifiées dans {table}. Veuillez vérifier le SQL ci-dessous ; le nombre de lignes réellement affectées dépend de la base de données.",
+    reviewTitle: "Vérifier les modifications du tableau",
     loadedViewPage: "Local {page}/{pages}",
     loadedViewPages: "Localise les lignes de vue chargées, sans interroger à nouveau la base de données",
   },
@@ -12780,6 +12783,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "Dans DuckDB, développe les références $name via des déclarations de variables en ligne.",
     dataGridAutoLoadTableText: "Charger automatiquement le texte complet de la page actuelle",
     dataGridAutoLoadTableTextDescription: "Lorsque vous parcourez les données d'une table, charge automatiquement le contenu intégral des textes longs de la page actuelle. Pour les pages volumineuses, cela peut augmenter le temps de chargement et la consommation de mémoire.",
+    reviewGridChangesDescription: "Affiche le nombre de lignes modifiées prévues et le SQL, avec soumission manuelle requise. Le flux existant est conservé en cas de protection de production ou de confirmation dédiée.",
+    reviewGridChanges: "Vérifier le SQL avant de soumettre les modifications du tableau",
     allowSmallMainWindow: "Autoriser le gestionnaire de fenêtres à réduire la fenêtre principale en dessous de 760 × 600",
   },
   driverStore: {

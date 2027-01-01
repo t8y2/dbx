@@ -445,21 +445,9 @@ async fn execute_partiql(
         let truncated =
             omitted_items || next_token.is_some() || output.last_evaluated_key().is_some_and(|key| !key.is_empty());
         if !read || !truncated || next_token.is_none() || documents.len() >= limit || page == 999 {
-            let mut result = documents_query_result(documents, truncated, started);
+            let mut result = partiql_query_result(documents, truncated, started);
             if !read {
                 result.affected_rows = 1;
-            }
-            if truncated {
-                result.messages.push(crate::types::QueryMessage {
-                    severity: "WARNING".to_string(),
-                    message: "DynamoDB PartiQL result is incomplete: row, page, or service pagination limit reached."
-                        .to_string(),
-                    code: Some("DYNAMODB_PARTIQL_TRUNCATED".to_string()),
-                    detail: None,
-                    hint: Some(
-                        "Increase the result row limit or use a more selective partition-key condition.".to_string(),
-                    ),
-                });
             }
             return Ok(result);
         }
@@ -482,6 +470,7 @@ pub async fn execute_statement_page(
     let mut documents = Vec::new();
     let mut next_token = token.map(str::to_string);
     let mut seen_tokens = HashSet::new();
+    let mut truncated = false;
     // `Limit` counts the items read, so a page of a selective WHERE takes more requests. After
     // many of them the page stays short, and the next one continues there.
     for _ in 0..1000 {
@@ -493,7 +482,11 @@ pub async fn execute_statement_page(
             documents.push(Value::Object(attribute_map_to_json(item)?));
         }
         next_token = output.next_token().filter(|token| !token.is_empty()).map(str::to_string);
-        let Some(token) = &next_token else { break };
+        let Some(token) = &next_token else {
+            // ExecuteStatement cannot resume from LastEvaluatedKey alone.
+            truncated = output.last_evaluated_key().is_some_and(|key| !key.is_empty());
+            break;
+        };
         if documents.len() >= page_size {
             break;
         }
@@ -501,10 +494,25 @@ pub async fn execute_statement_page(
             return Err("DynamoDB PartiQL returned a repeated pagination token".to_string());
         }
     }
-    let mut result = documents_query_result(documents, false, started);
+    let mut result = partiql_query_result(documents, truncated, started);
     result.has_more = next_token.is_some();
     result.session_id = next_token;
     Ok(result)
+}
+
+fn partiql_query_result(documents: Vec<Value>, truncated: bool, started: Instant) -> QueryResult {
+    let mut result = documents_query_result(documents, truncated, started);
+    if truncated {
+        result.messages.push(crate::types::QueryMessage {
+            severity: "WARNING".to_string(),
+            message: "DynamoDB PartiQL result is incomplete: row, page, or service pagination limit reached."
+                .to_string(),
+            code: Some("DYNAMODB_PARTIQL_TRUNCATED".to_string()),
+            detail: None,
+            hint: Some("Increase the result row limit or use a more selective partition-key condition.".to_string()),
+        });
+    }
+    result
 }
 
 fn parse_dynamodb_statement(source: &str) -> Result<DynamoDbStatement, String> {
@@ -1762,6 +1770,23 @@ mod tests {
         let sent = requests.iter().map(|request| (request["Limit"].clone(), request["NextToken"].clone()));
         let expected = [(2, Value::Null), (1, "second".into()), (2, "third".into())];
         assert!(sent.eq(expected.map(|(limit, token)| (Value::from(limit), token))));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn partiql_page_marks_a_key_without_a_token_as_incomplete() {
+        let (client, requests, server) = partiql_test_server(vec![serde_json::json!({
+            "Items": [{"pk": {"S": "one"}}],
+            "LastEvaluatedKey": {"pk": {"S": "one"}}
+        })])
+        .await;
+        let result = execute_statement_page(&client, "SELECT * FROM \"items\"", 100, None).await.unwrap();
+        assert_eq!(result.rows, [vec![Value::String("one".into())]]);
+        assert!(result.truncated);
+        assert!(!result.has_more);
+        assert!(result.session_id.is_none());
+        assert_eq!(result.messages[0].code.as_deref(), Some("DYNAMODB_PARTIQL_TRUNCATED"));
+        assert_eq!(requests.lock().await.len(), 1);
         server.abort();
     }
 

@@ -2646,7 +2646,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             ...projected,
             databaseType: databaseType.value,
             identifierQuote: identifierQuote?.value,
-            schema: sqlInsertTargetSchema(tableMeta),
+            schema: tableMeta?.schema,
             tableName: tableMeta?.tableName ?? `query_result_${index + 1}`,
             qualifiedTableName,
             insertMode: mode.insertMode,

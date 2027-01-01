@@ -44,7 +44,7 @@ func (server *server) executeQuery(options queryOptions) (queryResult, error) {
 	ctx, cancel := queryContext(options.TimeoutSecs)
 	server.setActiveOperation(cancel)
 	defer server.clearActiveOperation(cancel)
-	if err := server.applySchemaContext(ctx, connection, effectiveSchema(options)); err != nil {
+	if err := server.applySchemaContext(ctx, connection, options.Database, options.Schema); err != nil {
 		return queryResult{}, err
 	}
 	rows, affected, hasResultSet, err := executeHiveStatement(ctx, connection, sqlText, options.FetchSize)
@@ -104,7 +104,7 @@ func (server *server) executeQueryPage(options queryOptions, requestedPageSize i
 	}
 	ctx, cancel := queryContext(options.TimeoutSecs)
 	server.setActiveOperation(cancel)
-	if err := server.applySchemaContext(ctx, connection, effectiveSchema(options)); err != nil {
+	if err := server.applySchemaContext(ctx, connection, options.Database, options.Schema); err != nil {
 		server.clearActiveOperation(cancel)
 		return queryPageResult{}, err
 	}
@@ -307,7 +307,7 @@ func (server *server) executeStatements(params map[string]json.RawMessage, trans
 	ctx, cancel := queryContext(intParam(params, "timeoutSecs"))
 	server.setActiveOperation(cancel)
 	defer server.clearActiveOperation(cancel)
-	if err := server.applySchemaContext(ctx, connection, firstNonEmpty(stringParam(params, "schema"), stringParam(params, "database"))); err != nil {
+	if err := server.applySchemaContext(ctx, connection, server.executionDatabase(params), stringParam(params, "schema")); err != nil {
 		return queryResult{}, err
 	}
 
@@ -381,8 +381,21 @@ func emptyQueryResult(affected int64, started time.Time) queryResult {
 	}
 }
 
-func (server *server) applySchemaContext(ctx context.Context, connection *sql.Conn, schema string) error {
-	schema = strings.TrimSpace(schema)
+func (server *server) applySchemaContext(ctx context.Context, connection *sql.Conn, database, schema string) error {
+	if server.config.isKyuubiTrino() {
+		if strings.TrimSpace(schema) == "" {
+			if strings.TrimSpace(database) == "" {
+				return nil
+			}
+			// Trino cannot USE a catalog alone. Its metadata schema keeps
+			// SHOW SCHEMAS and schema-qualified queries in this catalog
+			// without inheriting the previous session's business schema.
+			schema = "information_schema"
+		}
+		_, err := connection.ExecContext(ctx, "USE "+server.qualifiedName(database, schema))
+		return err
+	}
+	schema = firstNonEmpty(schema, database)
 	if schema == "" || strings.EqualFold(schema, server.config.Database) {
 		return nil
 	}
@@ -517,10 +530,6 @@ func (server *server) effectiveFetchSize() int {
 		return server.config.FetchSize
 	}
 	return defaultFetchSize
-}
-
-func effectiveSchema(options queryOptions) string {
-	return firstNonEmpty(options.Schema, options.Database)
 }
 
 func trimStatementSQL(sqlText string) string {

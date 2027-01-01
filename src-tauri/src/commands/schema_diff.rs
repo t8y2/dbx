@@ -24,8 +24,9 @@ pub fn generate_schema_sync_sql(
     field_mappings: Option<Vec<dbx_core::schema_diff::FieldMapping>>,
     compare_charset: Option<bool>,
     include_database_name: Option<bool>,
+    target_server_version: Option<String>,
 ) -> Result<String, String> {
-    Ok(dbx_core::schema_diff::generate_schema_sync_sql_plan_with_charset(
+    Ok(dbx_core::schema_diff::generate_schema_sync_sql_plan_with_target_options(
         &diffs,
         function_diffs.as_deref().unwrap_or_default(),
         sequence_diffs.as_deref().unwrap_or_default(),
@@ -41,6 +42,7 @@ pub fn generate_schema_sync_sql(
         None,
         compare_charset.unwrap_or(true),
         include_database_name,
+        target_server_version.as_deref(),
     )
     .sync_sql)
 }
@@ -66,6 +68,7 @@ pub async fn generate_schema_sync_plan(
     oracle_ddl: Option<dbx_core::schema_diff::OracleSchemaSyncDdlOptions>,
     compare_charset: Option<bool>,
     include_database_name: Option<bool>,
+    target_server_version: Option<String>,
 ) -> Result<dbx_core::schema_diff::SchemaSyncSqlPlan, String> {
     let oracle_ddl = if let Some(options) = oracle_ddl.as_ref().filter(|options| options.separate_indexes) {
         if options.target.as_ref().is_none_or(|target| Some(target.schema.as_str()) != target_schema.as_deref())
@@ -89,7 +92,7 @@ pub async fn generate_schema_sync_plan(
     } else {
         None
     };
-    Ok(dbx_core::schema_diff::generate_schema_sync_sql_plan_with_charset(
+    Ok(dbx_core::schema_diff::generate_schema_sync_sql_plan_with_target_options(
         &diffs,
         function_diffs.as_deref().unwrap_or_default(),
         sequence_diffs.as_deref().unwrap_or_default(),
@@ -105,5 +108,6 @@ pub async fn generate_schema_sync_plan(
         oracle_ddl.as_ref(),
         compare_charset.unwrap_or(true),
         include_database_name,
+        target_server_version.as_deref(),
     ))
 }

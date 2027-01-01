@@ -797,6 +797,7 @@ function discardUnsavedSettingsAndClose() {
 
 interface TableColumnTemplateOverrideRow {
   id: string;
+  group?: string;
   databaseType: DatabaseType;
   dataType: string;
 }
@@ -833,6 +834,7 @@ function tableColumnTemplateRowsFromSettings(lines: readonly string[]): TableCol
       id: uuid(),
       databaseType: databaseType as DatabaseType,
       dataType: dataType === EMPTY_TABLE_COLUMN_TEMPLATE_DATA_TYPE ? "" : dataType,
+      group: field.groupsByDatabase?.[databaseType as DatabaseType],
     })),
   }));
 }
@@ -3954,11 +3956,18 @@ function tableColumnTemplateLengthForSelectedDatabase(row: TableColumnTemplateGr
   return dataTypeLengthInputValue(editTableColumnTemplateDatabaseType.value, tableColumnTemplateDataTypeForSelectedDatabase(row));
 }
 
+function setTableColumnTemplateGroup(row: TableColumnTemplateGridRow, group: string) {
+  const databaseType = editTableColumnTemplateDatabaseType.value;
+  const existing = row.overrides.find((override) => override.databaseType === databaseType);
+  if (existing) existing.group = group;
+  else if (group.trim()) row.overrides.push({ id: uuid(), databaseType, dataType: "", group });
+}
+
 function setTableColumnTemplateDataTypeForSelectedDatabase(row: TableColumnTemplateGridRow, value: string) {
   const dataType = value.trim();
   const databaseType = editTableColumnTemplateDatabaseType.value;
   const existing = row.overrides.find((override) => override.databaseType === databaseType);
-  if (!dataType) {
+  if (!dataType && !existing?.group?.trim()) {
     row.overrides = row.overrides.filter((override) => override.databaseType !== databaseType);
     return;
   }
@@ -13370,6 +13379,9 @@ onUnmounted(() => {
                             {{ t("settings.tableColumnTemplateColumn") }}
                           </th>
                           <th class="border-b px-2 py-1.5 text-left font-medium">
+                            {{ t("connectionGroup.group") }}
+                          </th>
+                          <th class="border-b px-2 py-1.5 text-left font-medium">
                             {{ t("settings.tableColumnTemplateType") }}
                           </th>
                           <th class="border-b px-2 py-1.5 text-left font-medium">
@@ -13401,6 +13413,15 @@ onUnmounted(() => {
                           </td>
                           <td class="border-b px-2 py-1.5">
                             <Input v-model="row.name" class="h-7 px-2 text-xs" />
+                          </td>
+                          <td class="border-b px-2 py-1.5">
+                            <Input
+                              :model-value="row.overrides.find((override) => override.databaseType === editTableColumnTemplateDatabaseType)?.group ?? ''"
+                              class="h-7 min-w-24 px-2 text-xs"
+                              :aria-label="t('connectionGroup.group') + ' ' + row.name"
+                              :placeholder="t('transfer.tasks.ungrouped')"
+                              @update:model-value="setTableColumnTemplateGroup(row, String($event))"
+                            />
                           </td>
                           <td class="border-b px-2 py-1.5">
                             <SearchableSelect

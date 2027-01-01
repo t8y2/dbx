@@ -2557,6 +2557,7 @@ pub fn run() {
                 // Transparency must be chosen before creating the native window. Read the saved
                 // preference first so a disabled frame is never briefly shown during startup.
                 create_linux_main_window(app, desktop_settings.linux_floating_frame_enabled, linux_gpu_trial)?;
+                commands::window_controls::watch_linux_window_button_layout(app.handle());
                 if !start_in_tray {
                     window_state_guard::restore_main_window_state(app.handle());
                     window_state_guard::track_main_window_geometry(app.handle());
@@ -2945,6 +2946,7 @@ pub fn run() {
             commands::app_settings::request_app_close_from_window_controls,
             commands::window_controls::set_macos_traffic_light_position,
             commands::window_controls::get_linux_window_control_icons,
+            commands::window_controls::get_linux_window_button_layout,
             commands::app_settings::set_driver_store_dir,
             commands::app_settings::set_plugin_store_dir,
             commands::app_settings::set_agent_store_dir,

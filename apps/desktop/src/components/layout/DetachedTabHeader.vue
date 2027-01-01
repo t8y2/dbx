@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted } from "vue";
 import { ArrowLeft, X, Grip, Pin, PinOff, Bot } from "@lucide/vue";
 import WindowControls from "@/components/layout/WindowControls.vue";
 import { useI18n } from "vue-i18n";
+import { useWindowButtonLayout } from "@/composables/useWindowButtonLayout";
 import { useWindowControls } from "@/composables/useWindowControls";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { ALWAYS_ON_TOP_TOOLBAR_VISIBILITY_CHANGED_EVENT } from "@/lib/app/windowAlwaysOnTop";
@@ -25,6 +26,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const { isMac, isMaximized, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop } = useWindowControls();
+const windowButtonLayout = useWindowButtonLayout();
 const settingsStore = useSettingsStore();
 // Mirrors the main toolbar: the pin control is opt-in, and it keeps showing
 // whenever this window is pinned so the user can always unpin it again.
@@ -89,6 +91,7 @@ async function handleDragEnd(event: PointerEvent) {
 
 <template>
   <div class="flex h-10 shrink-0 items-center border-b bg-background/95 text-xs" :class="isMac ? 'pl-20' : ''">
+    <WindowControls v-if="!isMac && windowButtonLayout.left.length" :buttons="windowButtonLayout.left" :is-maximized="isMaximized" class="ml-2" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="emit('close')" />
     <div class="flex min-w-0 flex-1 items-center gap-2 px-3" data-tauri-drag-region>
       <button
         type="button"
@@ -133,7 +136,7 @@ async function handleDragEnd(event: PointerEvent) {
       <Pin v-if="isAlwaysOnTop" class="h-3.5 w-3.5 fill-current" />
       <PinOff v-else class="h-3.5 w-3.5" />
     </button>
-    <WindowControls v-if="!isMac" :is-maximized="isMaximized" class="mr-2" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="emit('close')" />
-    <button v-else type="button" class="mr-2 inline-flex h-7 w-7 items-center justify-center rounded hover:bg-red-500 hover:text-white" :title="t('tabs.closeWindow')" @click="emit('close')"><X class="h-4 w-4" /></button>
+    <WindowControls v-if="!isMac && windowButtonLayout.right.length" :buttons="windowButtonLayout.right" :is-maximized="isMaximized" class="mr-2" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="emit('close')" />
+    <button v-if="isMac" type="button" class="mr-2 inline-flex h-7 w-7 items-center justify-center rounded hover:bg-red-500 hover:text-white" :title="t('tabs.closeWindow')" @click="emit('close')"><X class="h-4 w-4" /></button>
   </div>
 </template>

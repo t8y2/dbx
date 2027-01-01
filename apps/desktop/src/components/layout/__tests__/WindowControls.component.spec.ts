@@ -18,6 +18,7 @@ vi.mock("vue-i18n", () => ({
 }));
 
 import WindowControls from "../WindowControls.vue";
+import type { WindowButton } from "@/lib/app/windowButtonLayout";
 import { useSettingsStore, type WindowControlsStyle } from "@/stores/settingsStore";
 
 describe("WindowControls component", () => {
@@ -37,7 +38,7 @@ describe("WindowControls component", () => {
     host = undefined;
   });
 
-  function mountControls(options: { isMaximized?: boolean; controlsStyle?: WindowControlsStyle } = {}) {
+  function mountControls(options: { isMaximized?: boolean; controlsStyle?: WindowControlsStyle; buttons?: WindowButton[] } = {}) {
     const isMaximized = ref(options.isMaximized ?? false);
     const onMinimize = vi.fn();
     const onToggleMaximize = vi.fn();
@@ -49,6 +50,7 @@ describe("WindowControls component", () => {
         h(WindowControls, {
           isMaximized: isMaximized.value,
           ...(options.controlsStyle !== undefined ? { controlsStyle: options.controlsStyle } : {}),
+          ...(options.buttons ? { buttons: options.buttons } : {}),
           onMinimize,
           onToggleMaximize,
           onClose,
@@ -102,6 +104,16 @@ describe("WindowControls component", () => {
     expect(onMinimize).toHaveBeenCalledTimes(1);
     expect(onToggleMaximize).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["native", "traffic-lights"] as const)("draws only the requested buttons in order with the %s style", (controlsStyle) => {
+    platformMock.mockReturnValue("linux");
+    const { host: el, onClose, onMinimize } = mountControls({ controlsStyle, buttons: ["close", "minimize"] });
+    const buttons = [...el.querySelectorAll("button")];
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(["tabs.closeWindow", "tabs.minimizeWindow"]);
+    buttons[0]?.click();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onMinimize).not.toHaveBeenCalled();
   });
 
   it("supports Linux native GNOME fallback and switches to traffic lights when enabled", () => {

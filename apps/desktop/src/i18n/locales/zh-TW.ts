@@ -9274,7 +9274,7 @@ export default withEnglishFallback({
     webLogoPositionRight: "右側",
     webLogoPositionHidden: "隱藏",
     windowControlsStyle: "視窗控制按鈕樣式",
-    windowControlsStyleDescription: "自訂右上角最小化、最大化與關閉按鈕的顯示樣式。",
+    windowControlsStyleDescription: "自訂最小化、最大化與關閉按鈕的顯示樣式。",
     windowControlsStyleNative: "系統預設",
     windowControlsStyleTrafficLights: "紅綠燈",
     exclusiveRightSidebarPanels: "右側邊欄一次僅顯示一個面板",

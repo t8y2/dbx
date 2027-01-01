@@ -12150,7 +12150,7 @@ export default withEnglishFallback({
     webLogoPositionRight: "ขวา",
     webLogoPositionHidden: "ซ่อนอยู่",
     windowControlsStyle: "รูปแบบปุ่มควบคุมหน้าต่าง",
-    windowControlsStyleDescription: "เลือกรูปแบบของปุ่มย่อ ขยาย และปิดที่มุมขวาบน",
+    windowControlsStyleDescription: "เลือกรูปแบบของปุ่มย่อ ขยาย และปิด",
     windowControlsStyleNative: "ค่าเริ่มต้นของระบบ",
     windowControlsStyleTrafficLights: "ไฟจราจร",
     exclusiveRightSidebarPanels: "แสดงแผง Sidebar ขวาทีละหนึ่งแผง",

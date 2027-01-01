@@ -10545,7 +10545,7 @@ export default withEnglishFallback({
     webLogoPositionRight: "Direita",
     webLogoPositionHidden: "Oculto",
     windowControlsStyle: "Estilo dos botões da janela",
-    windowControlsStyleDescription: "Escolha o estilo dos botões minimizar, maximizar e fechar no canto superior direito.",
+    windowControlsStyleDescription: "Escolha o estilo dos botões minimizar, maximizar e fechar.",
     windowControlsStyleNative: "Padrão do sistema",
     windowControlsStyleTrafficLights: "Semáforo",
     exclusiveRightSidebarPanels: "Mostrar um painel lateral direito por vez",

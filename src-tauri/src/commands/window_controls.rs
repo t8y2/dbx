@@ -225,3 +225,42 @@ pub fn get_linux_window_control_icons() -> Option<LinuxWindowControlIcons> {
         None
     }
 }
+
+#[cfg(target_os = "linux")]
+const LINUX_WINDOW_BUTTON_LAYOUT_CHANGED_EVENT: &str = "linux-window-button-layout-changed";
+
+#[cfg(target_os = "linux")]
+fn linux_window_button_layout() -> Option<String> {
+    use gtk::prelude::*;
+
+    gtk::Settings::default()?.gtk_decoration_layout().map(Into::into)
+}
+
+/// Returns GTK's `gtk-decoration-layout` (e.g. `close,minimize,maximize:appmenu`), which
+/// desktops keep in sync with their own title bar button setting.
+/// Sync command: GTK must be used from the main thread.
+#[tauri::command]
+pub fn get_linux_window_button_layout() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_window_button_layout()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Tells every window when the user moves the title bar buttons in the desktop settings.
+/// Must be called from the main thread.
+#[cfg(target_os = "linux")]
+pub fn watch_linux_window_button_layout(app: &tauri::AppHandle) {
+    use gtk::prelude::*;
+    use tauri::Emitter;
+
+    let Some(settings) = gtk::Settings::default() else { return };
+    let app = app.clone();
+    settings.connect_gtk_decoration_layout_notify(move |_| {
+        let _ = app.emit(LINUX_WINDOW_BUTTON_LAYOUT_CHANGED_EVENT, linux_window_button_layout());
+    });
+}

@@ -10693,7 +10693,7 @@ export default withEnglishFallback({
     webLogoPositionRight: "Droite",
     webLogoPositionHidden: "Masqué",
     windowControlsStyle: "Style des boutons de fenêtre",
-    windowControlsStyleDescription: "Choisissez le style des boutons réduire, agrandir et fermer en haut à droite.",
+    windowControlsStyleDescription: "Choisissez le style des boutons réduire, agrandir et fermer.",
     windowControlsStyleNative: "Par défaut du système",
     windowControlsStyleTrafficLights: "Feux tricolores",
     exclusiveRightSidebarPanels: "Afficher un seul panneau de la barre latérale droite à la fois",

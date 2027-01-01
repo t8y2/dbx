@@ -10174,7 +10174,7 @@ export default withEnglishFallback({
     webLogoPositionRight: "Destra",
     webLogoPositionHidden: "Nascosto",
     windowControlsStyle: "Stile pulsanti finestra",
-    windowControlsStyleDescription: "Scegli lo stile dei pulsanti riduci a icona, ingrandisci e chiudi in alto a destra.",
+    windowControlsStyleDescription: "Scegli lo stile dei pulsanti riduci a icona, ingrandisci e chiudi.",
     windowControlsStyleNative: "Predefinito di sistema",
     windowControlsStyleTrafficLights: "Semaforo",
     exclusiveRightSidebarPanels: "Mostra un pannello laterale destro alla volta",

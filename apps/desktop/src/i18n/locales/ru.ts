@@ -11775,7 +11775,7 @@ export default withEnglishFallback({
     webLogoPositionRight: "Справа",
     webLogoPositionHidden: "Скрыть",
     windowControlsStyle: "Стиль кнопок окна",
-    windowControlsStyleDescription: "Выберите стиль кнопок сворачивания, разворачивания и закрытия в правом верхнем углу.",
+    windowControlsStyleDescription: "Выберите стиль кнопок сворачивания, разворачивания и закрытия.",
     windowControlsStyleNative: "Системный по умолчанию",
     windowControlsStyleTrafficLights: "Светофор",
     exclusiveRightSidebarPanels: "Показывать по одной панели правой боковой панели за раз",

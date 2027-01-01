@@ -8367,6 +8367,15 @@ export default withEnglishFallback({
       batchSection: "Toplu iş",
       batchPatterns: "Tablo desenleri (virgülle ayrılmış)",
       dialectAuto: "otomatik",
+      objectScopeHelp: "Seçili nesnelerin tanımlarını satır verileri olmadan karşılaştırın. Tabloların seçimini değiştirdiğinizde kısıtlama seçenekleri de değişir. Kısa çizgi, seçeneklerin bir kısmının seçildiğini gösterir.",
+      tableStructureHelp:
+        "Birincil anahtarlar satırları tanımlar. Yabancı anahtarlar tablolara başvurur. Benzersizlik, denetim ve dışlama kısıtlamaları yinelenen kayıtları, geçersiz değerleri ve çakışan birleşimleri önler. Sütun sırası karşılaştırması yalnızca konumdan kaynaklanan farkları da gösterir.",
+      renameThresholdHelp: "Yüksek değer tablo veya sütun adı değişikliğini algılamak için daha fazla benzerlik gerektirir.",
+      compatibilityThresholdHelp: "Tür uyumluluğu bu değerin altına düştüğünde uyar.",
+      dialectHelp: "Türleri bağlantının SQL lehçesiyle karşılaştırmak için boş bırakın.",
+      batchPatternsHelp: "Tablo veya görünüm adlarını virgülle ayırın. * sıfır veya daha çok karakterle, ? tek karakterle eşleşir. Ek filtre istemiyorsanız boş bırakın.",
+      refreshMetadataHelp: "Karşılaştırmadan önce güncel şemayı okumak için meta verileri yenileyin.",
+      behaviorHelp: "Büyük ve küçük harf ayrımının yok sayılması ad eşleştirmeyi etkiler. Yeniden adlandırma benzerliğe göre algılandığından oluşturulan SQL kodunu gözden geçirin. CASCADE bağımlı nesneleri silebilir. Geri alma betikleri silinen verileri geri getiremeyebilir.",
     },
   },
   tableMultiSelect: {

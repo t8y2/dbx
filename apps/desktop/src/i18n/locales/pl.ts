@@ -9277,6 +9277,15 @@ export default withEnglishFallback({
       batchSection: "Partia",
       batchPatterns: "Wzorce tabel (rozdzielane przecinkami)",
       dialectAuto: "automatycznie",
+      objectScopeHelp: "Porównaj definicje wybranych obiektów bez danych wierszy. Zaznaczenie lub odznaczenie tabel zmienia też wybór opcji ich ograniczeń. Kreska oznacza częściowe zaznaczenie.",
+      tableStructureHelp:
+        "Klucze główne identyfikują wiersze. Klucze obce odwołują się do tabel. Ograniczenia unikatowości, sprawdzające i wykluczające zapobiegają duplikatom, nieprawidłowym wartościom i sprzecznym kombinacjom. Porównywanie kolejności kolumn wykazuje również różnice dotyczące wyłącznie ich pozycji.",
+      renameThresholdHelp: "Wyższa wartość wymaga większego podobieństwa do wykrycia zmiany nazwy tabeli lub kolumny.",
+      compatibilityThresholdHelp: "Ostrzegaj, gdy zgodność typów spadnie poniżej tej wartości.",
+      dialectHelp: "Pozostaw puste, aby porównać typy w dialekcie SQL połączenia.",
+      batchPatternsHelp: "Oddziel nazwy tabel lub widoków przecinkami. * zastępuje dowolną liczbę znaków, a ? jeden znak. Puste pole nie dodaje filtra.",
+      refreshMetadataHelp: "Odśwież metadane, aby wczytać bieżący schemat przed porównaniem.",
+      behaviorHelp: "Ignorowanie wielkości liter wpływa na dopasowywanie nazw. Wykrywanie zmian nazw opiera się na podobieństwie, dlatego sprawdź wygenerowany kod SQL. CASCADE może usunąć obiekty zależne. Skrypty wycofujące zmiany mogą nie przywrócić usuniętych danych.",
     },
   },
   tableMultiSelect: {

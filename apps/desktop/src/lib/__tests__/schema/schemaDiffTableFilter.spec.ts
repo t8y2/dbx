@@ -156,3 +156,24 @@ describe("schemaDiffTableFilter", () => {
     expect(result.targetTables.map((t) => t.name)).toEqual(["a"]);
   });
 });
+
+describe("schema diff batch table patterns", () => {
+  const list = (...names: string[]) => names.map((name) => ({ name, table_type: "BASE TABLE" }));
+  it("matches whole names on both sides without interpreting regex punctuation or overriding exclusions", () => {
+    const options = { ...DEFAULT_MYSQL_OPTIONS, batchPatterns: " log_* , , db.[a]?,report ", tableExcludePattern: "_bak$", ignoreTableNameCase: true };
+    const input = list("LOG_", "log_1", "log_bak", "db.[a]🐈", "dbZa1", "db.[a]12", "reports", "report");
+    const expected = list("LOG_", "log_1", "db.[a]🐈", "report");
+    expect(filterSchemaDiffTables(input, input, compileSchemaDiffTableFilter(options), options)).toEqual({ sourceTables: expected, targetTables: expected });
+  });
+  it("retains explicitly mapped targets and drops unselected names", () => {
+    const options = { ...DEFAULT_MYSQL_OPTIONS, batchPatterns: "log_*", tableMappings: [{ sourceTable: "log_1", targetTable: "archive" }] };
+    expect(filterSchemaDiffTables(list("log_1", "log_2", "other"), list("other", "archive", "log_2"), compileSchemaDiffTableFilter(options), options, ["log_1", "other"])).toEqual({ sourceTables: list("log_1"), targetTables: list("archive") });
+  });
+  it("treats blank entries as unrestricted and supports repeated stars without widening the scope", () => {
+    const source = list("aaa", "ab", "aXb", "AB", "before");
+    const compare = (batchPatterns: string) => filterSchemaDiffTables(source, [], compileSchemaDiffTableFilter({ ...DEFAULT_MYSQL_OPTIONS, batchPatterns })).sourceTables;
+    expect(compare(" , , ")).toEqual(source);
+    expect(compare("a**b")).toEqual(list("ab", "aXb"));
+    expect(compare("**a*a*b")).toEqual([]);
+  });
+});

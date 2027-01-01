@@ -5,6 +5,7 @@ import type { SchemaDiffCompareOptions } from "@/types/schemaDiff";
 export interface CompiledSchemaDiffTableFilter {
   include?: RegExp[];
   exclude?: RegExp[];
+  matchesBatch?: (name: string) => boolean;
   priority: SchemaDiffCompareOptions["tableFilterPriority"];
 }
 
@@ -74,10 +75,48 @@ function compilePatterns(input: string, label: "include" | "exclude"): RegExp[] 
   return patterns.length ? patterns : undefined;
 }
 
+// Match whole names. A literal dot or bracket in a table name is not a
+// regular expression, and repeated stars must not cause regex backtracking.
+function matchesBatchPattern(name: string[], pattern: string[]): boolean {
+  let i = 0;
+  let j = 0;
+  let star = -1;
+  let retry = 0;
+  while (i < name.length) {
+    if (pattern[j] === "*") {
+      star = j++;
+      retry = i;
+    } else if (pattern[j] === "?" || pattern[j] === name[i]) {
+      i++;
+      j++;
+    } else if (star >= 0) {
+      j = star + 1;
+      i = ++retry;
+    } else return false;
+  }
+  while (pattern[j] === "*") j++;
+  return j === pattern.length;
+}
+
+function compileBatchPatterns(options: SchemaDiffCompareOptions) {
+  const characters = (value: string) => Array.from(options.ignoreTableNameCase ? value.toLowerCase() : value);
+  const patterns = (options.batchPatterns ?? "")
+    .split(",")
+    .map((pattern) => pattern.trim())
+    .filter(Boolean)
+    .map(characters);
+  if (!patterns.length) return;
+  return (name: string) => {
+    const chars = characters(name);
+    return patterns.some((pattern) => matchesBatchPattern(chars, pattern));
+  };
+}
+
 export function compileSchemaDiffTableFilter(options: SchemaDiffCompareOptions): CompiledSchemaDiffTableFilter {
   return {
     include: compilePatterns(options.tableIncludePattern, "include"),
     exclude: compilePatterns(options.tableExcludePattern, "exclude"),
+    matchesBatch: compileBatchPatterns(options),
     priority: options.tableFilterPriority,
   };
 }
@@ -110,8 +149,11 @@ export function filterSchemaDiffTables(sourceTables: TableInfo[], targetTables: 
   // source→target mapping; without one, the legacy all-tables path is unchanged.
   const selectedSet = selectedTables === undefined ? null : new Set(selectedTables);
   const includeTable = (table: TableInfo) => isSchemaDiffObjectEnabled(table, options) && matchesSchemaDiffTableFilter(table.name, filter);
-  const filteredSourceTables = sourceTables.filter((table) => includeTable(table) && (!selectedSet || selectedSet.has(table.name)));
-  const filteredTargetTables = targetTables.filter(includeTable);
+  // In explicit mode match the source name and keep its mapped target even
+  // when the target has a different name. Otherwise scope both sides equally.
+  const inBatch = (table: TableInfo) => filter.matchesBatch?.(table.name) ?? true;
+  const filteredSourceTables = sourceTables.filter((table) => includeTable(table) && inBatch(table) && (!selectedSet || selectedSet.has(table.name)));
+  const filteredTargetTables = targetTables.filter((table) => includeTable(table) && (selectedSet || inBatch(table)));
 
   if (!selectedSet) {
     return { sourceTables: filteredSourceTables, targetTables: filteredTargetTables };

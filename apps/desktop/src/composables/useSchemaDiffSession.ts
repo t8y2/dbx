@@ -3,8 +3,8 @@ import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
 import { openSchemaDiffSession } from "@/composables/useDialogSources";
 import { useExportTracker } from "@/composables/useExportTracker";
-import { filterSchemaDiffTables } from "@/lib/schema/schemaDiffTableFilter";
-import { compileSchemaDiffTableFilter } from "@/lib/schema/schemaDiffTableFilter";
+import { filterSchemaDiffTables, compileSchemaDiffTableFilter } from "@/lib/schema/schemaDiffTableFilter";
+import { pruneSchemaDiffTableMappings } from "@/lib/schema/schemaDiffTableMapping";
 import { filterSchemaDiffFunctions, schemaDiffRoutineKeyFromFunction } from "@/lib/schema/schemaDiffRoutine";
 import { loadSchemaDetails, schemaDiffDeferredDdlTables } from "@/lib/schema/schemaDiffMetadataLoad";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
@@ -365,7 +365,15 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
       targetRules,
       sourceOwners,
       targetOwners,
-      tableMappings: sessionOptions.selectedTables === undefined ? undefined : sessionOptions.tableMappings,
+      tableMappings:
+        sessionOptions.selectedTables === undefined
+          ? undefined
+          : tableFilter.matchesBatch
+            ? pruneSchemaDiffTableMappings(
+                sourceTables.map((table) => table.name),
+                sessionOptions.tableMappings ?? [],
+              )
+            : sessionOptions.tableMappings,
       databaseType: targetEngine,
       targetSchema: schemaDiffDeployTargetSchema(targetEngine, input.targetDatabase, input.targetSchema),
       ...(targetServerVersion ? { targetServerVersion } : {}),
@@ -379,12 +387,6 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
       detectTableRenames: sessionOptions.detectTableRenames ?? false,
       renameThreshold: sessionOptions.renameThreshold ?? 0.5,
       enableRollback: sessionOptions.enableRollback ?? false,
-      batchPatterns: sessionOptions.batchPatterns
-        ? sessionOptions.batchPatterns
-            .split(",")
-            .map((value) => value.trim())
-            .filter(Boolean)
-        : undefined,
       sourceDialect: schemaDiffDialect(input.sourceEngineDbType ?? input.sourceDbType, sessionOptions.sourceDialect),
       targetDialect: schemaDiffDialect(input.targetEngineDbType ?? input.targetDbType, sessionOptions.targetDialect),
       compatibilityThreshold: sessionOptions.compatibilityThreshold ?? 0.5,

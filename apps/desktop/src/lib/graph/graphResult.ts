@@ -111,16 +111,22 @@ export function graphResultRows(graph: GraphResult | undefined, count: number): 
   return { nodes: graph.nodes.filter((node) => nodeIds.has(node.id)), edges, cells };
 }
 
-export function extractGraphCells(result: QueryResult): QueryResult {
+export function extractGraphCells(result: QueryResult, collectNode?: (value: unknown, row: number, column: number) => string | undefined): QueryResult {
   let rows: QueryResult["rows"] | undefined;
   const nodes = new Map<string, GraphNode>();
   const edges = new Map<string, GraphEdge>();
   const cells: GraphCellRef[] = [];
   result.rows.forEach((row, rowIndex) => {
-    row.forEach((value, columnIndex) => {
-      if (!isGraphCellEnvelope(value)) return;
-      rows ??= result.rows.map((original) => [...original]);
-      rows[rowIndex][columnIndex] = value.display;
+    row.forEach((value: unknown, columnIndex) => {
+      if (value === null || typeof value !== "object") return;
+      // A Neo4j vertex can carry both node-table properties and graph data.
+      const nodeDisplay = collectNode?.(value, rowIndex, columnIndex);
+      const graph = isGraphCellEnvelope(value);
+      if (!graph && nodeDisplay === undefined) return;
+      rows ??= result.rows.slice();
+      if (rows[rowIndex] === row) rows[rowIndex] = row.slice();
+      rows[rowIndex][columnIndex] = graph ? value.display : nodeDisplay!;
+      if (!graph) return;
       for (const node of value.nodes) {
         nodes.set(node.id, mergeNode(nodes.get(node.id), node));
       }

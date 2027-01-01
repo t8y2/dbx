@@ -36,6 +36,8 @@ export interface FlatTreeNode {
   renderKey: string;
   type: TreeNodeType;
   poolType: string;
+  size?: number;
+  offset?: number;
 }
 
 export interface FlatTreeIndex {

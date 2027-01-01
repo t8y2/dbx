@@ -21,6 +21,7 @@ const props = defineProps<{
   databaseType?: DatabaseType;
   schema?: string;
   routineName: string;
+  routineSignature?: string;
   packageProcedure?: OraclePackageProcedureTarget;
 }>();
 
@@ -31,6 +32,7 @@ const emit = defineEmits<{
 
 const loading = ref(false);
 const loadError = ref(false);
+const loadErrorDetail = ref("");
 const packageError = ref<"notCallable" | "overloaded">();
 const parameters = ref<RoutineParameterValue[]>([]);
 const sqlDraft = ref("");
@@ -58,11 +60,12 @@ const loadErrorMessage = computed(() => {
 });
 
 const inputParameterCount = computed(() => parameters.value.filter(acceptsRoutineInput).length);
-const outputParameterCount = computed(() => parameters.value.filter((parameter) => parameter.mode === "OUT" || ((props.packageProcedure || props.databaseType === "xugu") && parameter.mode === "INOUT")).length);
+const outputParameterCount = computed(() => parameters.value.filter((parameter) => parameter.mode === "OUT" || ((props.packageProcedure || props.databaseType === "xugu" || isGaussFamily.value) && parameter.mode === "INOUT")).length);
 const isXugu = computed(() => props.databaseType === "xugu");
+const isGaussFamily = computed(() => props.databaseType === "gaussdb" || props.databaseType === "opengauss");
 
 watch(
-  () => [open.value, props.connectionId, props.database, props.databaseType, props.schema, props.routineName, props.packageProcedure] as const,
+  () => [open.value, props.connectionId, props.database, props.databaseType, props.schema, props.routineName, props.routineSignature, props.packageProcedure] as const,
   ([isOpen]) => {
     if (!isOpen || !props.connectionId || props.database == null || !props.routineName) {
       loadToken += 1;
@@ -85,6 +88,7 @@ async function refreshParameters() {
   const token = ++loadToken;
   loading.value = true;
   loadError.value = false;
+  loadErrorDetail.value = "";
   packageError.value = undefined;
   parameters.value = [];
   manualSqlDirty.value = false;
@@ -96,6 +100,7 @@ async function refreshParameters() {
       databaseType: props.databaseType,
       schema: props.schema,
       routineName: props.routineName,
+      routineSignature: props.routineSignature,
     };
     const result = props.packageProcedure ? await loadOraclePackageProcedureParameters(props.packageProcedure) : { parameters: await loadRoutineParameters(options) };
     if (token !== loadToken) return;
@@ -109,9 +114,10 @@ async function refreshParameters() {
       useNull: false,
       useDefault: !!parameter.hasDefault,
     }));
-  } catch {
+  } catch (error) {
     if (token !== loadToken) return;
     loadError.value = true;
+    loadErrorDetail.value = error instanceof Error ? error.message : String(error);
   } finally {
     if (token === loadToken) {
       loading.value = false;
@@ -230,9 +236,10 @@ function displayParameterDefault(parameter: RoutineParameterValue): string {
           </div>
         </div>
 
-        <p v-else-if="loadError || packageError" class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          {{ loadErrorMessage }}
-        </p>
+        <div v-else-if="loadError || packageError" class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          <p>{{ loadErrorMessage }}</p>
+          <p v-if="loadErrorDetail" class="mt-1 break-words font-mono text-xs">{{ loadErrorDetail }}</p>
+        </div>
 
         <p v-else class="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
           {{ t("contextMenu.noProcedureParameters") }}

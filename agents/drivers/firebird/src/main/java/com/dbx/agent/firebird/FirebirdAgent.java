@@ -374,6 +374,34 @@ public final class FirebirdAgent extends ConfiguredJdbcAgent {
         ORDER BY PARAMETER_TYPE, PARAMETER_NUMBER
         """.stripIndent().trim();
 
+    // Firebird 2.5 has neither window functions nor package columns. Return the body only
+    // for the first input, the first output if there are no inputs, or the parameterless row.
+    private static final String PROCEDURE_SOURCE_SQL_LEGACY = """
+        SELECT
+            CASE WHEN PP.RDB$PARAMETER_NUMBER IS NULL
+                   OR (PP.RDB$PARAMETER_NUMBER = 0 AND
+                       (PP.RDB$PARAMETER_TYPE = 0 OR COALESCE(P.RDB$PROCEDURE_INPUTS, 0) = 0))
+                 THEN P.RDB$PROCEDURE_SOURCE END AS PROCEDURE_SOURCE,
+            TRIM(PP.RDB$PARAMETER_NAME) AS PARAMETER_NAME,
+            PP.RDB$PARAMETER_TYPE AS PARAMETER_TYPE,
+            PP.RDB$PARAMETER_NUMBER AS PARAMETER_NUMBER,
+            TRIM(PP.RDB$FIELD_SOURCE) AS FIELD_SOURCE,
+            PP.RDB$DEFAULT_SOURCE AS PARAMETER_DEFAULT,
+            F.RDB$DEFAULT_SOURCE AS FIELD_DEFAULT,
+            PP.RDB$NULL_FLAG AS PARAMETER_NULL_FLAG,
+            F.RDB$FIELD_TYPE AS FIELD_TYPE,
+            F.RDB$FIELD_SUB_TYPE AS FIELD_SUB_TYPE,
+            F.RDB$FIELD_PRECISION AS FIELD_PRECISION,
+            F.RDB$FIELD_SCALE AS FIELD_SCALE,
+            F.RDB$FIELD_LENGTH AS FIELD_LENGTH,
+            F.RDB$CHARACTER_LENGTH AS CHAR_COUNT
+        FROM RDB$PROCEDURES P
+        LEFT JOIN RDB$PROCEDURE_PARAMETERS PP ON PP.RDB$PROCEDURE_NAME = P.RDB$PROCEDURE_NAME
+        LEFT JOIN RDB$FIELDS F ON F.RDB$FIELD_NAME = PP.RDB$FIELD_SOURCE
+        WHERE P.RDB$PROCEDURE_NAME = ?
+        ORDER BY PP.RDB$PARAMETER_TYPE, PP.RDB$PARAMETER_NUMBER
+        """.stripIndent().trim();
+
     public static final JdbcAgentProfile FIREBIRD_PROFILE = new JdbcAgentProfile(
         "org.firebirdsql.jdbc.FBDriver",
         "jdbc:firebirdsql://{host}:{port}/{database}",
@@ -402,7 +430,10 @@ public final class FirebirdAgent extends ConfiguredJdbcAgent {
             boolean found = false;
             List<ProcedureParameter> inputs = new ArrayList<>();
             List<ProcedureParameter> outputs = new ArrayList<>();
-            try (PreparedStatement statement = requireConnection().prepareStatement(PROCEDURE_SOURCE_SQL)) {
+            Connection connection = requireConnection();
+            boolean legacy = connection.getMetaData().getDatabaseMajorVersion() < 3;
+            String sql = legacy ? PROCEDURE_SOURCE_SQL_LEGACY : PROCEDURE_SOURCE_SQL;
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
                 statement.setString(1, name);
                 try (ResultSet resultSet = statement.executeQuery()) {
                     while (resultSet.next()) {
@@ -414,10 +445,19 @@ public final class FirebirdAgent extends ConfiguredJdbcAgent {
                         if (parameterName == null) {
                             continue;
                         }
+                        int parameterType = resultSet.getInt("PARAMETER_TYPE");
+                        String fieldSource = trimToNull(resultSet.getString("FIELD_SOURCE"));
+                        String defaultSource = trimToNull(resultSet.getString("PARAMETER_DEFAULT"));
+                        // 2.5 can store an input default on its implicit field, not on the parameter.
+                        // A named domain's own default is not a procedure parameter default.
+                        if (legacy && parameterType == 0 && defaultSource == null
+                            && fieldSource != null && fieldSource.matches("RDB\\$[0-9]+")) {
+                            defaultSource = trimToNull(resultSet.getString("FIELD_DEFAULT"));
+                        }
                         ProcedureParameter parameter = new ProcedureParameter(
                             parameterName,
-                            trimToNull(resultSet.getString("FIELD_SOURCE")),
-                            trimToNull(resultSet.getString("PARAMETER_DEFAULT")),
+                            fieldSource,
+                            defaultSource,
                             nullableInt(resultSet, "PARAMETER_NULL_FLAG"),
                             nullableInt(resultSet, "FIELD_TYPE"),
                             nullableInt(resultSet, "FIELD_SUB_TYPE"),
@@ -426,7 +466,6 @@ public final class FirebirdAgent extends ConfiguredJdbcAgent {
                             nullableInt(resultSet, "FIELD_LENGTH"),
                             nullableInt(resultSet, "CHAR_COUNT")
                         );
-                        int parameterType = resultSet.getInt("PARAMETER_TYPE");
                         if (parameterType == 0) {
                             inputs.add(parameter);
                         } else if (parameterType == 1) {

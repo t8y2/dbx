@@ -10,7 +10,9 @@ services:
       # - DBX_PUBLIC_BASE_PATH=/dbx
     volumes:
       - dbx-data:/app/data
+      - dbx-backups:/app/backups
     restart: unless-stopped
 
 volumes:
   dbx-data:
+  dbx-backups:

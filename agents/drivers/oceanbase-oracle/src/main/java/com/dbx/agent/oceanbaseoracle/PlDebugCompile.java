@@ -169,10 +169,19 @@ final class PlDebugCompile {
                     if (closeAllowed) update("ddlState", "failed");
                 }
                 if ("executed".equals(receipt.get("ddlState"))) {
+                    List<PlDebugSource.Version> compiledSources = null;
+                    try { compiledSources = sources(connection, unit, deadlineNanos); }
+                    catch (SQLException error) {
+                        if (PlDebugNative.connectionUnsafe(error)) closeAllowed = false;
+                        update("sourceVersionError", error.getMessage());
+                    }
                     try {
-                        Map<String, Object> observed = readback(connection, unit, deadlineNanos);
-                        update("readback", observed);
-                        if (Boolean.TRUE.equals(observed.get("connectionUnsafe"))) closeAllowed = false;
+                        if (closeAllowed) {
+                            Map<String, Object> observed = readback(connection, unit, deadlineNanos);
+                            update("readback", observed);
+                            if (Boolean.TRUE.equals(observed.get("connectionUnsafe"))) closeAllowed = false;
+                            else if (compiledSources != null && Boolean.TRUE.equals(observed.get("diagnosticsComplete"))) update("postCompileSources", compiledSources);
+                        }
                     }
                     catch (SQLException error) {
                         if (PlDebugNative.connectionUnsafe(error)) closeAllowed = false;

@@ -1315,14 +1315,15 @@ export interface ColumnAttrs {
   uniqueConstraint?: boolean;
 }
 
-function oracleCharacterLimit(attrs: ColumnAttrs, databaseType?: DatabaseType) {
+function characterLimit(attrs: ColumnAttrs, databaseType?: DatabaseType) {
   const match = /^\s*(n?(?:varchar2?|char))\s*(?:\(\s*(\d+)\s*(byte|char)?\s*\))?\s*$/i.exec(attrs.dataType);
   if (!match) return null;
   const type = match[1].toLowerCase();
   const unit = match[3]?.toLowerCase();
-  if (!unit && !type.endsWith("2") && databaseType !== "oracle" && databaseType !== "oceanbase-oracle") return null;
   const length = attrs.characterMaximumLength && attrs.characterMaximumLength > 0 ? attrs.characterMaximumLength : Number(match[2]);
   if (!(length > 0)) return null;
+  if (databaseType === "mysql") return { length, bytes: false };
+  if (!unit && !type.endsWith("2") && databaseType !== "oracle" && databaseType !== "oceanbase-oracle") return null;
   // Older Oracle metadata may omit the unit. Use the conservative byte budget
   // for regular character columns, never for NCHAR/NVARCHAR2 or explicit CHAR.
   return { length, bytes: unit !== "char" && !type.startsWith("n") };
@@ -1414,7 +1415,7 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
   const type = attrs.dataType.toLowerCase();
   const precision = attrs.numericPrecision ?? null;
   const scale = attrs.numericScale ?? null;
-  const charLen = oracleCharacterLimit(attrs)?.length ?? attrs.characterMaximumLength ?? null;
+  const charLen = characterLimit(attrs, databaseType)?.length ?? attrs.characterMaximumLength ?? null;
   if (!attrs.isAutoIncrement && generatedDefaultValue(attrs.columnDefault, attrs.dataType) !== undefined) {
     params.includeDefault = false;
     params.defaultPercent = 100;
@@ -1967,7 +1968,7 @@ function sampleWithoutReplacement<T>(size: bigint, valueAt: (index: bigint) => T
   };
 }
 
-function finiteUniqueGenerator(key: string, params: GeneratorParams | undefined, limit: ReturnType<typeof oracleCharacterLimit>): (() => unknown) | undefined {
+function finiteUniqueGenerator(key: string, params: GeneratorParams | undefined, limit: ReturnType<typeof characterLimit>): (() => unknown) | undefined {
   if (key === "enum") {
     const values = [...new Set(enumGeneratorValues(params).map((value) => (limit ? fitCharacterValue(value, limit) : value)))];
     return sampleWithoutReplacement(BigInt(values.length), (index) => values[Number(index)]);
@@ -1986,7 +1987,7 @@ function createColumnGenerator(column: Omit<ColumnGenerateConfig, "rowCount">, d
   const key = column.generatorKey ?? findGeneratorKey(columnName, dataType);
   const shape = key === "number" ? oracleNumberShape(column, databaseType) : null;
   let params = shape ? constrainOracleNumber(column.generatorParams ?? {}, shape) : column.generatorParams;
-  const limit = oracleCharacterLimit(column, databaseType);
+  const limit = characterLimit(column, databaseType);
   if (limit && key === "text") {
     const maxLength = Math.min(params?.maxLength ?? 500, limit.length);
     const minLength = Math.min(params?.minLength ?? 50, maxLength);

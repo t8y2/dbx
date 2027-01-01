@@ -57,6 +57,9 @@ const PREPARATION_ALLOWED_COMMANDS = new Set([
   "save_open_tabs_state",
   "save_detached_tab_handoff",
   "load_detached_tab_handoff",
+  "save_workspace_window_snapshot",
+  "load_workspace_window_snapshot",
+  "list_workspace_window_snapshots",
   "save_tab_result_snapshot",
   // Draft flush: default-query content, its optional directory mirror, and the
   // saved-SQL editor positions queued by the same persist pass.

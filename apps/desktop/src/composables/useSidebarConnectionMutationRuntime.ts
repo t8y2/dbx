@@ -2,6 +2,7 @@ import { computed, ref, type ShallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { connectionErrorMessage, isCancelledConnectionAttempt } from "@/stores/connection/connectionStatus";
 import { useQueryStore } from "@/stores/queryStore";
 import type { TreeNode } from "@/types/database";
 import * as api from "@/lib/backend/api";
@@ -40,6 +41,7 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
   const { toast } = useToast();
   const { activeNode, selectedTreeNodesInVisibleOrder, connectionStore, queryStore } = options;
   const deletingConnectionGroups = ref(false);
+  const cloningConnectionGroup = ref(false);
 
   async function setNodeAsDefaultDatabase() {
     const node = activeNode.value;
@@ -270,6 +272,19 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     }
   }
 
+  async function reconnectConnection(connectionId: string) {
+    const config = connectionStore.getConfig(connectionId);
+    if (!config || !connectionStore.connectedIds.has(connectionId) || connectionStore.connectingIds.has(connectionId)) return;
+    if (!window.confirm(t("contextMenu.reconnectConnectionConfirm", { name: config.name }))) return;
+    try {
+      await connectionStore.reconnectConnection(connectionId);
+      toast(t("connection.connected"), 2000);
+    } catch (error) {
+      if (isCancelledConnectionAttempt(error)) return;
+      toast(t("connection.connectFailed", { message: connectionErrorMessage(error) }), 5000);
+    }
+  }
+
   async function disconnectConnection() {
     const connectionIds = selectedConnectionDisconnectTargets(activeNode.value, selectedTreeNodesInVisibleOrder())
       .filter((target) => connectionStore.connectedIds.has(target.connectionId))
@@ -445,6 +460,22 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     connectionStore.startCreatingConnectionInGroup(activeNode.value.id);
   }
 
+  async function cloneConnectionGroup() {
+    const node = activeNode.value;
+    if (node.type !== "connection-group" || cloningConnectionGroup.value) return;
+    cloningConnectionGroup.value = true;
+    try {
+      const groupId = await connectionStore.cloneConnectionGroup(node.id);
+      if (!groupId) return;
+      const count = connectionStore.connectionIdsInGroups([groupId]).length;
+      toast(t("connectionGroup.cloned", { count }), 2000);
+    } catch (error) {
+      toast(t("connection.saveFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+    } finally {
+      cloningConnectionGroup.value = false;
+    }
+  }
+
   function newSubgroup() {
     const groupId = connectionStore.createConnectionGroup(t("connectionGroup.newGroupDefault"), activeNode.value.id);
     options.requestGroupRename(groupId);
@@ -515,6 +546,7 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     canBackupSqliteDatabase,
     backupSqliteDatabase,
     restoreSqliteDatabase,
+    reconnectConnection,
     disconnectConnection,
     connectionDisconnectMenuLabel,
     canDisconnectConnection,
@@ -548,6 +580,8 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     deleteConnectionGroup,
     newConnectionInGroup,
     newSubgroup,
+    cloneConnectionGroup,
+    cloningConnectionGroup,
     confirmDeleteGroup,
     deletingConnectionGroups,
     moveToGroup,

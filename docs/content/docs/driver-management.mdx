@@ -99,6 +99,16 @@ Generic JDBC connections (custom JDBC URL + imported driver JAR) run through a s
 
 Importing the actual driver JAR (e.g. an Oracle `ojdbc*.jar`) is always local and does not require this plugin package or any network access — use **Import JAR** in the same tab, regardless of whether the JDBC plugin itself is installed.
 
+## Reusing a driver store offline
+
+Prepare a clean, trusted store for compatible DBX versions on the same OS and CPU architecture. Exit DBX and copy only components you may redistribute, keeping their layout in a separate writable directory on each machine. Do not distribute your everyday settings database, connections, keys, or personal launch configuration. DBX does not discover loose files or unpacked ZIPs beside the executable.
+
+- On Windows portable builds, use `data/` beside `DBX.exe` with `portable.dbx` present and `uninstall.exe` absent. Alternatively, set `DBX_DATA_DIR` to an absolute path for the launching process. It overrides portable mode and switches **all application data**, not just drivers. See the [data directory FAQ](/en/docs/faq).
+- Under that data directory, retain `agents/drivers/<key>/`, the required managed state and a matching Java runtime. Generic JDBC needs a compatible `plugins/jdbc/` plugin and Java. Place standalone vendor JARs in `plugins/jdbc/drivers/`. Copy each `plugins/jdbc/drivers/local/<id>/` or `plugins/jdbc/drivers/maven/<id>/` bundle in full, including `manifest.json` and all dependencies in `jars/`. Use regular files and directories, not symbolic links or junctions.
+- Check the effective directories under **Driver Manager → Storage → Driver Store Path**. Standard installations use separate defaults for Agents and plugins. Saved custom store paths still take precedence. Changing a store path migrates files rather than attaching an existing directory.
+
+After a move, select the complete bundle in a new connection. Desktop verifies relocated files against the sizes and SHA-256 hashes in the manifest and uses the current files in manifest order, without modifying the manifest or consulting the old location. Restore a trusted copy or reimport a skipped bundle if it is incomplete, corrupt, or contains unsafe paths. Checksums do not establish trust. For existing connections, remove stale manual paths before selecting the new bundle and saving.
+
 ## Plugin Updates
 
 For databases supported by the [JDBC Plugin](/en/docs/plugins), DBX shows update notices when a new plugin version is available. Plugin updates follow the same install flow as built-in agent drivers.

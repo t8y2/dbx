@@ -1,17 +1,18 @@
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import * as langSql from "@codemirror/lang-sql";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { describe, expect, it, vi } from "vitest";
-import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
+import { createDbxCodeMirrorSqlDialect, sqlRegionDialectSpec } from "@/lib/editor/codemirrorSqlDialect";
 import { analyzeSqlCompletion, SqlCompletionAnalysisEngine, type SqlCompletionAnalysisRequest } from "@/lib/sql/sqlCompletionAnalysis";
 import { completionCursorSyntax } from "@/lib/sql/sqlCompletionAnalysisWorker";
-import { analyzeSqlStatements } from "@/lib/sql/sqlStatementAnalysis";
+import { analyzeSqlStatements, SqlStatementAnalysisEngine } from "@/lib/sql/sqlStatementAnalysis";
 import { executableStatementRangeCacheForDoc } from "@/lib/sql/executableStatementRangeCache";
 import { analyzeSqlDiagnostics } from "@/lib/sql/sqlDiagnosticAnalysis";
 import { sqlSemanticDiagnosticRangesForViewport, sqlServerRoutineDefinitionRangesForViewport } from "@/lib/sql/semantic/diagnostics";
 import type { DatabaseType } from "@/types/database";
 import { computeBlockFoldRanges } from "@/lib/editor/codemirrorSqlBlockFolding";
 import { QUERY_EDITOR_SYNTAX_PARSE_MAX_DOCUMENT_LENGTH } from "@/lib/editor/queryEditorLargeDocument";
+import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 
 describe("background SQL completion parity", () => {
   function parsedScript(tail: string) {
@@ -127,11 +128,14 @@ describe("background statement and diagnostic parity", () => {
     ["sqlserver", "CREATE PROCEDURE p AS\nBEGIN\n SELECT 1;\n SELECT 2;\nEND\nGO\nSELECT 3;"],
     ["mysql", "/*+ optimizer hint */ SELECT #{value};\nSELECT 'escaped;literal';"],
   ] as const)("keeps exact %s execution boundaries and viewport diagnostics", (databaseType, sql) => {
-    const request = { sql, databaseType: databaseType as DatabaseType, parameterOptions: { enabledSyntaxes: ["mybatis" as const] } };
-    const { doc: _doc, ...expected } = executableStatementRangeCacheForDoc(null, EditorState.create({ doc: sql }).doc, databaseType, request.parameterOptions);
+    const dialectName = databaseType === "oracle" ? "mysql" : databaseType;
+    const parameterOptions = { enabledSyntaxes: ["mybatis" as const] };
+    const regionDialect = sqlRegionDialectSpec(createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType), dialectName, databaseType);
+    const request = { sql, databaseType: databaseType as DatabaseType, parameterOptions, regionDialect };
+    const { doc: _doc, ...expected } = executableStatementRangeCacheForDoc(null, EditorState.create({ doc: sql }).doc, databaseType, parameterOptions, undefined, regionDialect);
     const result = structuredClone(analyzeSqlStatements(request));
     expect(result).toEqual(expected);
-    const dialect = databaseType === "oracle" ? "mysql" : databaseType;
+    const dialect = dialectName;
     const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialect, databaseType) })] });
     ensureSyntaxTree(state, sql.length, 1000);
     expect(analyzeSqlStatements({ ...request, includeFolds: true, syntaxDialect: dialect }).folds).toEqual(computeBlockFoldRanges(state, databaseType));
@@ -140,5 +144,83 @@ describe("background statement and diagnostic parity", () => {
     expect(diagnostics.shouldRun).toBe(true);
     expect(diagnostics.diagnosticRanges).toEqual(sqlSemanticDiagnosticRangesForViewport(sql, visibleRanges, databaseType, undefined, request.parameterOptions));
     expect(diagnostics.sqlServerRoutineRanges).toEqual(databaseType === "sqlserver" ? sqlServerRoutineDefinitionRangesForViewport(sql, visibleRanges) : []);
+  });
+
+  it("keeps named-region metadata and upstream DO folding aligned after incremental worker edits", () => {
+    const sql = ["/*" + "x".repeat(132_000) + "*/", "SELECT 101;", "-- region A", "DO $$", "BEGIN", "  NULL;", "END;", "$$;", "SELECT 303;", "-- endregion", "SELECT 404;"].join("\n");
+    const doc = Text.of(sql.split("\n"));
+    const request = { sql, databaseType: "postgres", syntaxDialect: "postgres", includeFolds: true } as const;
+    const worker = new SqlStatementAnalysisEngine();
+    const initial = worker.analyze(request, doc);
+    expect(initial.codeBlocks).toHaveLength(1);
+    expect(initial.executableCodeBlockByHeaderFrom.size).toBe(1);
+    expect(initial.folds?.get(4)).toBeDefined();
+    const state = EditorState.create({ doc });
+    const edit = state.update({ changes: { from: 0, insert: "-- prefix\n" } });
+    const next = { ...request, sql: edit.state.doc.toString() };
+    const actual = worker.analyze(next, edit.state.doc, edit.changes);
+    expect(actual).toEqual(analyzeSqlStatements(next));
+    const block = actual.codeBlocks[0]!;
+    expect(actual.folds?.get(block.startLine)).toEqual({ from: block.headerTo, to: block.footerTo });
+    expect(actual.executableCodeBlockByHeaderFrom.get(block.headerFrom)).toEqual(block);
+    expect(edit.state.doc.sliceString(block.bodyFrom, block.bodyTo)).toBe("DO $$\nBEGIN\n  NULL;\nEND;\n$$;\nSELECT 303;");
+    expect(actual.folds?.get(5)).toBeDefined();
+  });
+
+  it.each([
+    ["postgres", "BEGIN"],
+    ["mysql", "START TRANSACTION"],
+  ] as const)("keeps upstream %s transaction folds independent of named region execution", (databaseType, begin) => {
+    const sql = [`${begin};`, "-- region Named", "SELECT 1;", "SELECT 2;", "-- endregion", "COMMIT;", "SELECT 3;"].join("\n");
+    const doc = Text.of(sql.split("\n"));
+    const request = { sql, databaseType, syntaxDialect: databaseType } as const;
+    const fast = analyzeSqlStatements({ ...request, includeFolds: false });
+    const full = analyzeSqlStatements({ ...request, includeFolds: true });
+    const transaction = { from: doc.line(1).to, to: doc.line(6).from };
+    expect(fast.folds?.get(1)).toEqual(transaction);
+    expect(full.folds?.get(1)).toEqual(transaction);
+    expect(full.codeBlocks).toHaveLength(1);
+    expect(fast.codeBlocks).toEqual(full.codeBlocks);
+    expect(fast.executableCodeBlockByHeaderFrom).toEqual(full.executableCodeBlockByHeaderFrom);
+    const block = full.codeBlocks[0]!;
+    expect(full.executableCodeBlockByHeaderFrom.get(block.headerFrom)).toEqual(block);
+    expect(full.folds?.get(block.startLine)).toEqual({ from: block.headerTo, to: block.footerTo });
+    expect(doc.sliceString(block.bodyFrom, block.bodyTo)).toBe("SELECT 1;\nSELECT 2;");
+    expect(full.executableCodeBlockByHeaderFrom.has(doc.line(1).from)).toBe(false);
+  });
+
+  it("keeps editor-supplied region rules in the worker result", () => {
+    const sql = ["/* outer /* inner */", "-- region Nested", "SELECT 1;", "-- endregion", "*/"].join("\n");
+    const regionDialect = { regionNestedBlockComments: true };
+    const analysis = analyzeSqlStatements({ sql, databaseType: "postgres", regionDialect });
+    const expected = executableStatementRangeCacheForDoc(null, Text.of(sql.split("\n")), "postgres", undefined, undefined, { ...regionDialect });
+
+    expect(analysis.codeBlocks).toEqual([]);
+    expect(analysis.regionDialectKey).toBe(expected.regionDialectKey);
+  });
+
+  it("keeps upstream region recognition independent of MyBatis parameter options", () => {
+    const sql = ["SELECT #{value}, 'first line", "-- region A", "SELECT 1;", "-- endregion", "last line';"].join("\n");
+    const enabled = analyzeSqlStatements({ sql, databaseType: "mysql", parameterOptions: { enabledSyntaxes: ["mybatis"] } });
+    const disabled = analyzeSqlStatements({ sql, databaseType: "mysql", parameterOptions: { enabledSyntaxes: ["shell"] } });
+
+    expect(enabled.codeBlocks).toEqual(disabled.codeBlocks);
+    expect(disabled.codeBlocks).toHaveLength(1);
+    expect(enabled.executableCodeBlockByHeaderFrom.size).toBe(0);
+  });
+
+  it("uses the same region policy for MongoDB SQL and Shell statement modes", () => {
+    const sql = ["-- region A", "SELECT * FROM users;", "-- endregion"].join("\n");
+    const sqlDatabaseType = queryEditorStatementDatabaseType("mongodb", "sql");
+    const sqlDialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", sqlDatabaseType);
+    const sqlRegionDialect = sqlRegionDialectSpec(sqlDialect, "mysql", sqlDatabaseType);
+    const sqlAnalysis = analyzeSqlStatements({ sql, databaseType: sqlDatabaseType, syntaxDialect: "mysql", regionDialect: sqlRegionDialect });
+    const shellRegionDialect = sqlRegionDialectSpec(createDbxCodeMirrorSqlDialect(langSql, "mysql", "mongodb"), "mysql", "mongodb");
+    const shellAnalysis = analyzeSqlStatements({ sql, databaseType: "mongodb", syntaxDialect: "mysql", regionDialect: shellRegionDialect });
+
+    expect(sqlDatabaseType).toBeUndefined();
+    expect(sqlAnalysis.codeBlocks).toHaveLength(1);
+    expect(sqlAnalysis.executableCodeBlockByHeaderFrom.size).toBe(1);
+    expect(shellAnalysis.codeBlocks).toEqual([]);
   });
 });

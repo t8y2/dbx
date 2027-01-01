@@ -70,6 +70,7 @@ interface QueryEditorStatementBoundariesOptions {
   runtime: QueryEditorCodeMirrorRuntime;
   driverProfile?: () => string | undefined;
   syntaxDialect?: () => QueryEditorProps["syntaxDialect"];
+  onAnalysisInstalled?: () => void;
 }
 
 export function useQueryEditorStatementBoundaries(options: QueryEditorStatementBoundariesOptions) {
@@ -147,6 +148,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
           includeFolds: shouldParseQueryEditorSyntax(state.doc.length),
           syntaxDialect: options.syntaxDialect?.() ?? props.syntaxDialect ?? props.dialect,
           driverProfile: options.driverProfile?.(),
+          regionDialect: state.facet(sqlRegionDialect),
         },
         undefined,
         state.doc,
@@ -158,6 +160,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
         installStatementBoundaries(state, resolved, analysis.folds);
         const refreshEffect = codeMirrorRuntime.statementBoundariesRefreshEffect;
         if (refreshEffect) currentView.dispatch({ effects: refreshEffect.of(null) });
+        options.onAnalysisInstalled?.();
         return resolved;
       });
     pendingAnalysis = { doc: state.doc, generation, result };
@@ -168,7 +171,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
     if (shouldAnalyzeSqlInBackground(state.doc.length, state.doc.lines)) {
       void ensureStatementCache(state);
     } else {
-      installStatementBoundaries(state, executableStatementRangeCacheForDoc(cache.value, state.doc, queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage), sqlStatementParameterOptions()));
+      installStatementBoundaries(state, executableStatementRangeCacheForDoc(cache.value, state.doc, queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage), sqlStatementParameterOptions(), undefined, state.facet(sqlRegionDialect)));
     }
   }
 
@@ -190,7 +193,17 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
   // reference current through ChangeSet mapping, so this stays cheap.
   function statementBoundariesForState(state: import("@codemirror/state").EditorState): StatementBoundariesView {
     if (statementBoundariesView && statementBoundariesView.doc === state.doc && statementBoundariesView.generation === statementBoundariesGeneration) return statementBoundariesView;
-    statementBoundariesView = { doc: state.doc, startsIndex: { starts: RangeSet.empty, executableLineStarts: RangeSet.empty }, folds: RangeSet.empty, endingFolds: RangeSet.empty, frameRange: null, fresh: false, generation: statementBoundariesGeneration, windowFolded: new Set(), foldsTree: null };
+    statementBoundariesView = {
+      doc: state.doc,
+      startsIndex: { starts: RangeSet.empty, executableLineStarts: RangeSet.empty, codeBlockStarts: RangeSet.empty },
+      folds: RangeSet.empty,
+      endingFolds: RangeSet.empty,
+      frameRange: null,
+      fresh: false,
+      generation: statementBoundariesGeneration,
+      windowFolded: new Set(),
+      foldsTree: null,
+    };
     refreshStatementBoundaries(state);
     return statementBoundariesView!;
   }
@@ -380,6 +393,14 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
     statementBoundariesForState,
     createTrackingPlugin,
     ensureStatementCache,
+    refreshNow(currentView: EditorViewType) {
+      cancelStatementBoundariesRefresh();
+      if (!currentView.dom.isConnected) return;
+      refreshStatementBoundaries(currentView.state);
+      if (codeMirrorRuntime.statementBoundariesRefreshEffect && !shouldAnalyzeSqlInBackground(currentView.state.doc.length, currentView.state.doc.lines)) {
+        currentView.dispatch({ effects: codeMirrorRuntime.statementBoundariesRefreshEffect.of(null) });
+      }
+    },
     clear: clearStatementBoundaries,
     invalidate() {
       analysisWorker.cancel();

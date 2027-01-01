@@ -246,9 +246,11 @@ mod tests {
         DuckDbWorkerClient::new_unconnected_with_timeouts(
             PathBuf::from("must-not-start"),
             vec![],
-            ":memory:".into(),
-            vec![],
-            None,
+            DuckDbWorkerConnectParams {
+                path: DuckDbWorkerPath::ReadWrite(":memory:".into()),
+                attached_databases: vec![],
+                init_script: None,
+            },
             1,
             Duration::from_secs(60),
             Duration::from_secs(5),

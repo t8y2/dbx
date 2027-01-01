@@ -16,6 +16,8 @@ use std::time::Instant;
 extern crate libsqlite3_hotbundle;
 
 use super::file_validator::validate_file_path;
+use crate::models::connection::{ConnectionConfig, DatabaseConnectionInfo};
+use crate::path_utils::expand_tilde;
 use crate::sql::starts_with_executable_sql_keyword;
 use crate::types::{
     ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate, CompletionAssistantCandidateKind,
@@ -32,6 +34,8 @@ const SQLITE_LEGACY_PAGE_SIZES: &[i64] = &[4096, 1024, 512, 2048, 8192, 16384, 3
 pub struct SqliteHandle {
     conn: Option<Arc<Mutex<Connection>>>,
     worker: Option<Arc<super::sqlite_worker::SqliteWorkerClient>>,
+    // Once set, the main file's encoding cannot change. Do not cache a new file's preference.
+    file_encoding: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +46,7 @@ pub struct SqliteExtensionSpec {
 
 impl SqliteHandle {
     pub fn from_worker(worker: Arc<super::sqlite_worker::SqliteWorkerClient>) -> Self {
-        Self { conn: None, worker: Some(worker) }
+        Self { conn: None, worker: Some(worker), file_encoding: None }
     }
 
     pub fn is_remote(&self) -> bool {
@@ -109,6 +113,87 @@ pub fn validate_persistent_attachments(main_path: &str, cipher_key: &str, has_at
     Ok(())
 }
 
+/// Shared by desktop test/connect and core's lazy pool creation. SSH is routed separately.
+pub async fn connect_local(config: &ConnectionConfig) -> Result<SqliteHandle, String> {
+    let path = expand_tilde(&config.host);
+    validate_persistent_attachments(&path, &config.password, !config.attached_databases.is_empty())?;
+    let params = config.url_params.as_deref();
+    let mut extensions = sqlite_extension_specs_from_url_params(params);
+    for extension in &mut extensions {
+        extension.path = expand_tilde(&extension.path);
+    }
+    let encoding = if config.read_only { None } else { sqlite_creation_encoding(params)? };
+    let key = sqlite_cipher_key(&config.password);
+    let attachments = config.attached_databases.clone();
+    tokio::task::spawn_blocking(move || {
+        let pool = open_sqlite_handle(&path, false, key, extensions, encoding)?;
+        for attached in attachments {
+            attach_database(&pool, &attached.name, &expand_tilde(&attached.path))?;
+        }
+        Ok(pool)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn sqlite_creation_encoding(params: Option<&str>) -> Result<Option<&'static str>, String> {
+    let mut encoding = None;
+    for part in params.unwrap_or_default().trim().trim_start_matches('?').split('&') {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        if decode_url_param(key) != "dbx_sqlite_encoding" {
+            continue;
+        }
+        let value = decode_url_param(value);
+        if value.trim().is_empty() {
+            continue;
+        }
+        if encoding.is_some() {
+            return Err("Duplicate SQLite database encoding".to_string());
+        }
+        encoding = Some(match value.trim().to_ascii_uppercase().as_str() {
+            "UTF-8" => "UTF-8",
+            "UTF-16LE" => "UTF-16LE",
+            "UTF-16BE" => "UTF-16BE",
+            _ => return Err("SQLite database encoding must be UTF-8, UTF-16LE or UTF-16BE".to_string()),
+        });
+    }
+    Ok(encoding)
+}
+
+fn main_has_pages(conn: &Connection) -> Result<bool, String> {
+    conn.query_row("PRAGMA main.page_count", [], |row| row.get::<_, i64>(0))
+        .map(|count| count > 0)
+        .map_err(|e| e.to_string())
+}
+
+pub async fn database_connection_info(pool: &SqliteHandle) -> Result<Option<DatabaseConnectionInfo>, String> {
+    if pool.is_remote() {
+        return Ok(None);
+    }
+    let pool = pool.clone();
+    tokio::task::spawn_blocking(move || {
+        let server_charset = match pool.file_encoding {
+            Some(encoding) => Some(encoding.to_string()),
+            None => pool.with_connection(|conn| {
+                // Before the first schema write PRAGMA encoding is only a session preference.
+                if !main_has_pages(conn)? {
+                    return Ok(None);
+                }
+                conn.query_row("PRAGMA main.encoding", [], |row| row.get::<_, String>(0))
+                    .map(|value| Some(value.to_ascii_uppercase()))
+                    .map_err(|e| e.to_string())
+            })?,
+        };
+        Ok(Some(DatabaseConnectionInfo {
+            product_name: Some("SQLite".to_string()),
+            server_charset,
+            ..Default::default()
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 pub async fn connect_path(path: &str) -> Result<SqliteHandle, String> {
     connect_path_with_options(path, false, None, Vec::new()).await
 }
@@ -153,7 +238,7 @@ async fn connect_path_with_options(
     extensions: Vec<SqliteExtensionSpec>,
 ) -> Result<SqliteHandle, String> {
     let path = path.to_string();
-    tokio::task::spawn_blocking(move || open_sqlite_handle(&path, create_if_missing, cipher_key, extensions))
+    tokio::task::spawn_blocking(move || open_sqlite_handle(&path, create_if_missing, cipher_key, extensions, None))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -163,6 +248,7 @@ fn open_sqlite_handle(
     create_if_missing: bool,
     cipher_key: Option<String>,
     extensions: Vec<SqliteExtensionSpec>,
+    creation_encoding: Option<&str>,
 ) -> Result<SqliteHandle, String> {
     let is_memory = is_memory_database_path(path);
     let encrypted = cipher_key.as_deref().is_some_and(|key| !key.is_empty());
@@ -174,9 +260,8 @@ fn open_sqlite_handle(
     if !is_memory && create_if_missing {
         ensure_parent_dir(path)?;
     }
-    if !is_memory && !is_network_path(path) && !encrypted {
-        validate_existing_sqlite_file(path)?;
-    }
+    let file_encoding =
+        if !is_memory && !is_network_path(path) && !encrypted { validate_existing_sqlite_file(path)? } else { None };
 
     let cipher_attempts = if !encrypted {
         vec![SqliteCipherAttempt::Plain]
@@ -198,18 +283,30 @@ fn open_sqlite_handle(
         attempts
     };
     let mut unlock_error: Option<String> = None;
+    let is_wal = is_network_path(path) && sqlite_file_uses_wal_journal(path);
 
     for attempt in cipher_attempts {
-        let conn = open_sqlite_connection(path, create_if_missing)?;
+        let conn = open_sqlite_connection(path, create_if_missing, is_wal)?;
         if let Err(err) = apply_sqlite_cipher_key(&conn, cipher_key.as_deref(), attempt) {
             unlock_error = Some(err);
             continue;
         }
+        if should_probe_network_wal(path, is_wal) {
+            // WAL shared memory may not be opened until the first schema read.
+            probe_sqlite_schema(&conn).map_err(|error| sqlite_open_error(path, is_wal, &error))?;
+        }
         conn.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
+        // Apply on the actual handle before an extension or ATTACH can initialize main.
+        // A database with all its tables dropped still has pages and a fixed encoding.
+        if let Some(encoding) = creation_encoding.filter(|_| file_encoding.is_none()) {
+            if !conn.is_readonly(rusqlite::MAIN_DB).map_err(|e| e.to_string())? && !main_has_pages(&conn)? {
+                conn.pragma_update(None, "encoding", encoding).map_err(|e| e.to_string())?;
+            }
+        }
         load_sqlite_extensions(&conn, &extensions)?;
         register_sqlite_compat_functions(&conn)?;
 
-        return Ok(SqliteHandle { conn: Some(Arc::new(Mutex::new(conn))), worker: None });
+        return Ok(SqliteHandle { conn: Some(Arc::new(Mutex::new(conn))), worker: None, file_encoding });
     }
 
     Err(unlock_error.unwrap_or_else(|| "Encrypted SQLite database unlock failed.".to_string()))
@@ -224,7 +321,7 @@ enum SqliteCipherAttempt {
     Rc4Legacy(i64),
 }
 
-fn open_sqlite_connection(path: &str, create_if_missing: bool) -> Result<Connection, String> {
+fn open_sqlite_connection(path: &str, create_if_missing: bool, is_wal: bool) -> Result<Connection, String> {
     if is_memory_database_path(path) {
         return Connection::open_in_memory().map_err(|e| format!("SQLite connection failed: {e}"));
     }
@@ -235,11 +332,40 @@ fn open_sqlite_connection(path: &str, create_if_missing: bool) -> Result<Connect
     }
     if is_network_path(path) {
         flags |= OpenFlags::SQLITE_OPEN_URI;
-        Connection::open_with_flags(sqlite_network_path_uri(path), flags)
-            .map_err(|e| format!("SQLite connection failed: {e}"))
+        let uri = sqlite_network_path_uri_with_journal(path, is_wal);
+        Connection::open_with_flags(&uri, flags).map_err(|error| sqlite_open_error(path, is_wal, &error))
     } else {
-        Connection::open_with_flags(path, flags).map_err(|e| format!("SQLite connection failed: {e}"))
+        Connection::open_with_flags(path, flags).map_err(|error| format!("SQLite connection failed: {error}"))
     }
+}
+
+fn probe_sqlite_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0)).map(|_| ())
+}
+
+/// SQLite WAL needs shared-memory locking that WSL's 9p share does not provide,
+/// so schema reads report `database is locked`. Refuse the connection with
+/// actionable guidance; an automatic `immutable=1` fallback is unsafe because
+/// WSL writers can change the file after open.
+fn should_probe_network_wal(path: &str, is_wal: bool) -> bool {
+    is_wal && is_wsl_network_path(path)
+}
+
+fn sqlite_open_error(path: &str, is_wal: bool, error: &rusqlite::Error) -> String {
+    use rusqlite::ffi::{SQLITE_IOERR_SHMLOCK, SQLITE_IOERR_SHMMAP, SQLITE_IOERR_SHMOPEN, SQLITE_IOERR_SHMSIZE};
+
+    let lacks_wal_locking = matches!(
+        error,
+        rusqlite::Error::SqliteFailure(inner, _)
+            if matches!(inner.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                || matches!(inner.extended_code, SQLITE_IOERR_SHMOPEN | SQLITE_IOERR_SHMSIZE | SQLITE_IOERR_SHMLOCK | SQLITE_IOERR_SHMMAP)
+    );
+    if should_probe_network_wal(path, is_wal) && lacks_wal_locking {
+        return format!(
+            "SQLite connection failed: {error}. WAL databases on WSL UNC shares need shared-memory locking. Use SQLite's backup API to copy the database to a local path, switch it to journal_mode=DELETE from WSL, or append ?immutable=1 only if the file is guaranteed to stay unchanged while connected."
+        );
+    }
+    format!("SQLite connection failed: {error}")
 }
 
 fn sqlite_cipher_key(cipher_key: &str) -> Option<String> {
@@ -502,6 +628,10 @@ fn sqlite_function_error(message: impl Into<String>) -> rusqlite::Error {
 
 pub fn path_has_sqlite_header(path: &Path) -> Result<bool, String> {
     let mut file = std::fs::File::open(path).map_err(|e| format!("failed to open file: {e}"))?;
+    has_sqlite_header(&mut file)
+}
+
+fn has_sqlite_header(file: &mut std::fs::File) -> Result<bool, String> {
     let mut header = [0_u8; 16];
     match file.read_exact(&mut header) {
         Ok(()) => Ok(&header == SQLITE_DATABASE_HEADER),
@@ -510,19 +640,32 @@ pub fn path_has_sqlite_header(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn validate_existing_sqlite_file(path: &str) -> Result<(), String> {
+fn validate_existing_sqlite_file(path: &str) -> Result<Option<&'static str>, String> {
     let path = Path::new(path);
     if !path.exists() {
-        return Ok(());
+        return Ok(None);
     }
     let metadata = path.metadata().map_err(|e| format!("failed to inspect SQLite database file: {e}"))?;
     if metadata.len() == 0 {
-        return Ok(());
+        return Ok(None);
     }
-    if path_has_sqlite_header(path)? {
-        return Ok(());
+    let mut file = std::fs::File::open(path).map_err(|e| format!("failed to open file: {e}"))?;
+    if !has_sqlite_header(&mut file)? {
+        return Err("Selected file is not a valid SQLite database file.".to_string());
     }
-    Err("Selected file is not a valid SQLite database file.".to_string())
+    // SQLite file format §1.3.13: big-endian encoding at offset 56. Reuse header
+    // validation so testing an idle WAL file need not create -wal/-shm sidecars.
+    // A zero field (e.g. page one is still in WAL) must be resolved by SQLite.
+    let mut rest = [0; 44];
+    if file.read_exact(&mut rest).is_err() {
+        return Ok(None);
+    }
+    Ok(match &rest[40..] {
+        [0, 0, 0, 1] => Some("UTF-8"),
+        [0, 0, 0, 2] => Some("UTF-16LE"),
+        [0, 0, 0, 3] => Some("UTF-16BE"),
+        _ => None,
+    })
 }
 
 fn load_sqlite_extensions(conn: &Connection, extensions: &[SqliteExtensionSpec]) -> Result<(), String> {
@@ -585,13 +728,21 @@ fn ensure_parent_dir(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_wsl_network_path(path: &str) -> bool {
+    let normalized = sqlite_input_path(path).replace('/', "\\");
+    let Some(rest) = normalized.strip_prefix("\\\\") else {
+        return false;
+    };
+    let host = rest.split('\\').next().unwrap_or("");
+    host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$")
+}
+
 fn is_network_path(path: &str) -> bool {
     let normalized = path.replace('/', "\\");
     let is_verbatim_unc = normalized.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("\\\\?\\UNC\\"));
     is_verbatim_unc
         || (normalized.starts_with("\\\\") && !normalized.starts_with("\\\\?\\"))
-        || normalized.contains("wsl.localhost")
-        || normalized.contains("wsl$")
+        || is_wsl_network_path(path)
 }
 
 /// `\\?\UNC\server\share` (or the `/`-separated spelling, as produced by
@@ -609,20 +760,59 @@ fn restore_plain_unc_path(path: &str) -> String {
     format!("\\\\{share}")
 }
 
+fn sqlite_input_path(path: &str) -> String {
+    let restored = restore_plain_unc_path(path);
+    let path_and_query = restored.split('#').next().unwrap_or(restored.as_str());
+    path_and_query.split('?').next().unwrap_or(path_and_query).to_string()
+}
+
+/// SQLite marks the database header with file format version 2 in both bytes
+/// 18 and 19 while the database is in WAL mode.
+fn sqlite_file_uses_wal_journal(path: &str) -> bool {
+    let file_path = sqlite_input_path(path);
+    let Ok(mut file) = std::fs::File::open(file_path) else {
+        return false;
+    };
+    let mut header = [0_u8; 20];
+    if file.read_exact(&mut header).is_err() {
+        return false;
+    }
+    header[..16] == SQLITE_DATABASE_HEADER[..] && header[18] == 2 && header[19] == 2
+}
+
+#[cfg(test)]
 fn sqlite_network_path_uri(path: &str) -> String {
+    sqlite_network_path_uri_with_journal(path, sqlite_file_uses_wal_journal(path))
+}
+
+fn sqlite_network_path_uri_with_journal(path: &str, is_wal: bool) -> String {
+    if is_wal {
+        // WAL requires shared-memory locking and fails to open with `nolock=1`.
+        sqlite_network_path_uri_with_defaults(path, &[])
+    } else {
+        // UNC/WSL shares may not support SQLite byte-range locks reliably. Use
+        // the cross-platform URI flag; unix-nolock is unavailable on Windows.
+        sqlite_network_path_uri_with_defaults(path, &[("nolock", "1")])
+    }
+}
+
+fn sqlite_network_path_uri_with_defaults(path: &str, defaults: &[(&str, &str)]) -> String {
     let restored = restore_plain_unc_path(path);
     let path = restored.as_str();
     let (path_and_query, fragment) =
         path.split_once('#').map_or((path, None), |(prefix, suffix)| (prefix, Some(suffix)));
     let (file_path, query) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
     let mut query = query.to_string();
-    if !sqlite_uri_query_has_param(&query, "nolock") {
+    for (name, value) in defaults {
+        if sqlite_uri_query_has_param(&query, name) {
+            continue;
+        }
         if !query.is_empty() {
             query.push('&');
         }
-        // UNC/WSL shares may not support SQLite byte-range locks reliably. Use
-        // the cross-platform URI flag; unix-nolock is unavailable on Windows.
-        query.push_str("nolock=1");
+        query.push_str(name);
+        query.push('=');
+        query.push_str(value);
     }
 
     let mut uri = format!("file:{file_path}");
@@ -637,11 +827,15 @@ fn sqlite_network_path_uri(path: &str) -> String {
     uri
 }
 
-fn sqlite_uri_query_has_param(query: &str, name: &str) -> bool {
-    query.split('&').any(|part| {
-        let key = part.split_once('=').map_or(part, |(key, _)| key);
-        key.eq_ignore_ascii_case(name)
+fn sqlite_uri_query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').find_map(|part| {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        key.eq_ignore_ascii_case(name).then_some(value)
     })
+}
+
+fn sqlite_uri_query_has_param(query: &str, name: &str) -> bool {
+    sqlite_uri_query_param(query, name).is_some()
 }
 
 pub fn is_memory_database_path(path: &str) -> bool {
@@ -697,6 +891,35 @@ mod tests {
         let result = execute_query(&pool, "SELECT name FROM memory_probe WHERE id = 1;").await.expect("select row");
 
         assert_eq!(result.rows[0][0], serde_json::json!("Ada"));
+    }
+
+    #[tokio::test]
+    async fn snapshot_wide_rows_stop_sqlite_at_the_first_over_budget_row() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let pool = connect_path(":memory:").await.unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        pool.with_connection(|conn| {
+            conn.create_scalar_function("wide_row", 1, FunctionFlags::SQLITE_UTF8, move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok("x".repeat(64 * 1024))
+            })
+            .map_err(|error| error.to_string())
+        })
+        .unwrap();
+        let sql = "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+                   SELECT wide_row(n) AS payload FROM seq";
+        let query = execute_query_with_max_rows(&pool, sql, Some(1));
+        let result = crate::db::QuerySnapshotBudget::new(10_000, 16 * 1024 * 1024).scope(query).await.unwrap();
+        assert!(result.truncated);
+        assert_eq!(result.rows.len(), 255);
+        assert_eq!(reads.load(Ordering::SeqCst), 256);
+
+        reads.store(0, Ordering::SeqCst);
+        let plain = execute_query_with_max_rows(&pool, sql, Some(1)).await.unwrap();
+        assert_eq!(plain.rows.len(), 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
@@ -791,6 +1014,178 @@ mod tests {
         let result = execute_query(&pool, "SELECT data FROM goods").await.expect("select data");
 
         assert_eq!(result.rows[0][0], serde_json::json!("0x7b227469746c65223a22e4b8ade69687227d"));
+    }
+
+    #[tokio::test]
+    async fn blob_locators_distinguish_identical_grid_values() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        execute_query(
+            &pool,
+            "CREATE TABLE threads (id BLOB PRIMARY KEY) WITHOUT ROWID;
+             INSERT INTO threads VALUES ('0x00abff'), (X'00ABFF');",
+        )
+        .await
+        .unwrap();
+        let result = execute_query(&pool, "SELECT id FROM threads ORDER BY id").await.unwrap();
+        assert_eq!(result.rows, vec![vec![serde_json::json!("0x00abff")]; 2]);
+        assert_eq!(
+            serde_json::to_value(&result).unwrap()["raw_blob_cells"],
+            serde_json::json!([{"row_index": 1, "column_index": 0, "hex": "00abff"}]),
+        );
+        assert!(result.raw_key_cells.is_empty());
+        assert_eq!(execute_query(&pool, "SELECT 1").await.unwrap().raw_blob_cells, Some(Vec::new()));
+
+        let result = execute_query(&pool, "SELECT zeroblob(524288), zeroblob(524289)").await.unwrap();
+        let cells = result.raw_blob_cells.unwrap();
+        assert_eq!(cells[0].hex.as_ref().unwrap().len(), 2 * 524288);
+        assert_eq!(cells[1].hex, None);
+    }
+
+    #[tokio::test]
+    async fn blob_locators_are_omitted_from_byte_limited_read_only_snapshots() {
+        let pool = connect_path(":memory:").await.unwrap();
+        let sql = "SELECT X'AB', 'ok' UNION ALL SELECT X'CD', zeroblob(65536)";
+        let query = execute_query_with_max_rows(&pool, sql, Some(10));
+        let snapshot = crate::db::QuerySnapshotBudget::new(10, 4096).scope(query).await.unwrap();
+        assert!(snapshot.truncated);
+        assert_eq!(snapshot.rows.len(), 1);
+        assert!(snapshot.raw_blob_cells.is_none());
+        assert_eq!(execute_query(&pool, sql).await.unwrap().raw_blob_cells.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn blob_locators_respect_the_result_wide_budget() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        let sql = "SELECT zeroblob(524288) UNION ALL SELECT zeroblob(524288) UNION ALL SELECT zeroblob(524288) \
+                   UNION ALL SELECT zeroblob(524288) UNION ALL SELECT x'ff'";
+        let cells = execute_query(&pool, sql).await.unwrap().raw_blob_cells.unwrap();
+        let hex_lens: Vec<_> = cells.iter().map(|cell| cell.hex.as_ref().map(String::len)).collect();
+        assert_eq!(hex_lens, vec![Some(1_048_576), Some(1_048_576), Some(1_048_576), None, Some(2)]);
+
+        let overflowing = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000) \
+                           SELECT randomblob(4096) FROM c";
+        let result = execute_query(&pool, overflowing).await.unwrap();
+        assert_eq!(result.rows.len(), 1000);
+        let cells = result.raw_blob_cells.expect("BLOB markers remain available");
+        assert_eq!(cells.len(), 1000);
+        assert_eq!(cells.last().unwrap().hex, None);
+    }
+
+    fn encoding_config(path: &Path, params: Option<&str>) -> ConnectionConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": "encoding", "name": "SQLite", "db_type": "sqlite", "host": path,
+            "username": "", "password": "", "port": 0, "ssl": false, "url_params": params,
+        }))
+        .unwrap()
+    }
+
+    async fn stored_encoding(pool: &SqliteHandle) -> Option<String> {
+        database_connection_info(pool).await.unwrap().unwrap().server_charset
+    }
+
+    #[tokio::test]
+    async fn sqlite_encoding_applies_on_first_write_not_test_or_save() {
+        let dir = tempfile::tempdir().unwrap();
+        for (index, (params, expected)) in [
+            (None, "UTF-8"),
+            (Some("dbx_sqlite_encoding=UTF-8"), "UTF-8"),
+            (Some("?cache=shared&dbx_sqlite_encoding=utf%2D16le"), "UTF-16LE"),
+            (Some("dbx_sqlite_encoding=UTF-16BE"), "UTF-16BE"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(format!("{index}.db"));
+            let config = encoding_config(&path, params);
+            assert!(connect_local(&config).await.is_err());
+            assert!(!path.exists());
+            std::fs::File::create_new(&path).unwrap();
+            let test = connect_local(&config).await.unwrap();
+            assert_eq!(stored_encoding(&test).await, None);
+            drop(test);
+            assert_eq!(path.metadata().unwrap().len(), 0);
+
+            let saved = serde_json::to_string(&config).unwrap();
+            let restored = serde_json::from_str(&saved).unwrap();
+            let pool = connect_local(&restored).await.unwrap();
+            execute_query(&pool, "CREATE TABLE notes(text_value TEXT)").await.unwrap();
+            assert_eq!(stored_encoding(&pool).await.as_deref(), Some(expected));
+            execute_query(&pool, "INSERT INTO notes VALUES ('中文🐱')").await.unwrap();
+            drop(pool);
+
+            let before = std::fs::read(&path).unwrap();
+            let mut existing = encoding_config(&path, Some("dbx_sqlite_encoding=UTF-16LE"));
+            existing.read_only = true;
+            let pool = connect_local(&existing).await.unwrap();
+            assert_eq!(stored_encoding(&pool).await.as_deref(), Some(expected));
+            let pragma = execute_query(&pool, "PRAGMA main.encoding").await.unwrap();
+            assert_eq!(pragma.rows[0][0].as_str().unwrap().to_ascii_uppercase(), expected);
+            let data = execute_query(&pool, "SELECT text_value FROM notes").await.unwrap();
+            assert_eq!(data.rows[0][0], "中文🐱");
+            drop(pool);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_encoding_respects_initialized_empty_and_wal_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for (index, ddl) in ["", "DROP TABLE t", "DROP TABLE t; PRAGMA journal_mode=WAL"].iter().enumerate() {
+            let path = dir.path().join(format!("{index}.db"));
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA encoding='UTF-16be'; CREATE TABLE t(x);").unwrap();
+            conn.execute_batch(ddl).unwrap();
+            drop(conn);
+            let before = std::fs::read(&path).unwrap();
+            let config = encoding_config(&path, Some("dbx_sqlite_encoding=UTF-16LE"));
+            let pool = connect_local(&config).await.unwrap();
+            // SQLite3MC can open transient WAL sidecars during compatibility function
+            // registration. Fetching connection info must not create additional files.
+            let sidecars = || [path.with_extension("db-wal").exists(), path.with_extension("db-shm").exists()];
+            let opened = sidecars();
+            assert_eq!(stored_encoding(&pool).await.as_deref(), Some("UTF-16BE"));
+            assert_eq!(sidecars(), opened);
+            drop(pool);
+            assert_eq!(sidecars(), [false, false]);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            let pool = connect_local(&config).await.unwrap();
+            execute_query(&pool, "CREATE TABLE second(x)").await.unwrap();
+            drop(pool);
+            let reopened = Connection::open(&path).unwrap();
+            let actual: String = reopened.query_row("PRAGMA encoding", [], |row| row.get(0)).unwrap();
+            assert_eq!(actual, "UTF-16be");
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_encoding_reads_uncheckpointed_page_one_from_the_live_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.db");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA encoding='UTF-16le'; CREATE TABLE t(x);").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(&before[56..60], &[0; 4]);
+        let pool = connect_local(&encoding_config(&path, Some("dbx_sqlite_encoding=UTF-16BE"))).await.unwrap();
+        assert_eq!(stored_encoding(&pool).await.as_deref(), Some("UTF-16LE"));
+        drop(pool);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn sqlite_encoding_rejects_unknown_values_and_skips_read_only_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.db");
+        std::fs::File::create_new(&path).unwrap();
+        for params in ["dbx_sqlite_encoding=GBK", "dbx_sqlite_encoding=UTF-8&dbx_sqlite_encoding=UTF-16BE"] {
+            assert!(connect_local(&encoding_config(&path, Some(params))).await.is_err());
+        }
+        let mut config = encoding_config(&path, Some("dbx_sqlite_encoding=UTF-16BE"));
+        config.read_only = true;
+        let pool = connect_local(&config).await.unwrap();
+        assert_eq!(stored_encoding(&pool).await, None);
+        assert_eq!(execute_query(&pool, "PRAGMA encoding").await.unwrap().rows[0][0], "UTF-8");
+        drop(pool);
+        assert_eq!(path.metadata().unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -1026,6 +1421,124 @@ mod tests {
             sqlite_network_path_uri(r"\\?\UNC\server\share\dbx.db?mode=ro"),
             r"file:\\server\share\dbx.db?mode=ro&nolock=1"
         );
+    }
+
+    fn sqlite_header_fixture(directory: &tempfile::TempDir, name: &str, write_version: u8, read_version: u8) -> String {
+        let path = directory.path().join(name);
+        let mut bytes = vec![0_u8; 128];
+        bytes[..16].copy_from_slice(SQLITE_DATABASE_HEADER);
+        bytes[18] = write_version;
+        bytes[19] = read_version;
+        std::fs::write(&path, bytes).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn sqlite_network_path_uri_skips_nolock_for_wal_databases() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = sqlite_header_fixture(&directory, "wal.db", 2, 2);
+
+        assert!(sqlite_file_uses_wal_journal(&path));
+        assert_eq!(sqlite_network_path_uri(&path), format!("file:{path}"));
+        assert_eq!(sqlite_network_path_uri(&format!("{path}?cache=shared")), format!("file:{path}?cache=shared"));
+        assert_eq!(
+            sqlite_network_path_uri(&format!("{path}?nolock=1&cache=shared")),
+            format!("file:{path}?nolock=1&cache=shared")
+        );
+    }
+
+    #[test]
+    fn sqlite_network_path_uri_keeps_nolock_for_rollback_journal_databases() {
+        let directory = tempfile::tempdir().unwrap();
+        let rollback = sqlite_header_fixture(&directory, "rollback.db", 1, 1);
+        assert!(!sqlite_file_uses_wal_journal(&rollback));
+        assert_eq!(sqlite_network_path_uri(&rollback), format!("file:{rollback}?nolock=1"));
+
+        let junk_path = directory.path().join("not-sqlite.db");
+        std::fs::write(&junk_path, b"not a database").unwrap();
+        let junk = junk_path.to_string_lossy().into_owned();
+        assert!(!sqlite_file_uses_wal_journal(&junk));
+        assert_eq!(sqlite_network_path_uri(&junk), format!("file:{junk}?nolock=1"));
+
+        let missing = directory.path().join("missing.db").to_string_lossy().into_owned();
+        assert!(!sqlite_file_uses_wal_journal(&missing));
+        assert_eq!(sqlite_network_path_uri(&missing), format!("file:{missing}?nolock=1"));
+    }
+
+    #[test]
+    fn wsl_network_path_matches_only_unc_host() {
+        assert!(is_wsl_network_path(r"\\wsl.localhost\Ubuntu\home\app\wal.db"));
+        assert!(is_wsl_network_path(r"\\WSL$\Ubuntu\home\app\wal.db"));
+        assert!(is_wsl_network_path(r"\\?\UNC\wsl.localhost\Ubuntu\home\app\wal.db"));
+        assert!(is_wsl_network_path(r"//wsl.localhost/Ubuntu/home/app/wal.db"));
+        assert!(is_wsl_network_path(r"\\wsl.localhost\Ubuntu\home\app\wal.db?mode=ro"));
+        assert!(is_wsl_network_path(r"\\wsl.localhost\Ubuntu\home\app\wal.db#frag"));
+
+        assert!(!is_wsl_network_path(r"\\server\share\wsl.localhost\wal.db"));
+        assert!(!is_wsl_network_path(r"\\server\share\dir\wsl$\wal.db"));
+        assert!(!is_wsl_network_path(r"C:\data\wsl.localhost\wal.db"));
+        assert!(!is_wsl_network_path(r"\\localhost\C$\wsl.localhost\wal.db"));
+        assert!(!is_wsl_network_path(r"\\server\share\wal.db?dir=wsl.localhost"));
+        assert!(!is_wsl_network_path("/home/app/wsl.localhost/wal.db"));
+    }
+
+    #[test]
+    fn wal_network_probe_is_limited_to_wsl_wal_paths() {
+        let wsl = r"\\wsl.localhost\Ubuntu\home\app\wal.db";
+        assert!(should_probe_network_wal(wsl, true));
+        assert!(!should_probe_network_wal(wsl, false));
+        assert!(!should_probe_network_wal(r"\\server\share\wal.db", true));
+        assert!(!should_probe_network_wal(r"\\server\share\wsl.localhost\wal.db", true));
+        assert!(!should_probe_network_wal(r"C:\wsl.localhost\wal.db", true));
+    }
+
+    #[test]
+    fn wal_open_guidance_is_limited_to_lock_and_shared_memory_errors() {
+        let path = "//wsl.localhost/Ubuntu/home/app/wal.db";
+        for code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_IOERR_SHMMAP] {
+            let error = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+            assert!(sqlite_open_error(path, true, &error).contains("backup API"));
+            assert!(!sqlite_open_error(path, false, &error).contains("backup API"));
+        }
+        let corrupt = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT), None);
+        assert_eq!(sqlite_open_error(path, true, &corrupt), format!("SQLite connection failed: {corrupt}"));
+    }
+
+    #[test]
+    fn wal_database_opens_without_nolock_and_preserves_explicit_immutable() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("wal.db").to_string_lossy().into_owned();
+        {
+            let conn = Connection::open(&path).unwrap();
+            let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)).unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+            conn.execute_batch(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'alpha');",
+            )
+            .unwrap();
+        }
+        assert!(sqlite_file_uses_wal_journal(&path));
+
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI;
+        let uri = sqlite_network_path_uri_with_journal(&path, true);
+        let conn = Connection::open_with_flags(&uri, flags).unwrap();
+        conn.execute("INSERT INTO items VALUES (2, 'beta')", []).unwrap();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 2);
+        drop(conn);
+
+        let immutable_uri = sqlite_network_path_uri_with_journal(&format!("{path}?immutable=1"), true);
+        assert_eq!(immutable_uri, format!("file:{path}?immutable=1"));
+        let conn = Connection::open_with_flags(&immutable_uri, flags).unwrap();
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM items ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(names, vec!["alpha", "beta"]);
+        assert!(conn.execute("INSERT INTO items VALUES (3, 'gamma')", []).is_err());
     }
 
     #[cfg(target_os = "windows")]
@@ -1367,6 +1880,23 @@ mod tests {
             name TEXT
         )"#;
         assert_eq!(parse_pk(sql), vec!["id".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn query_results_report_declared_column_types() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        execute_query(&pool, "CREATE TABLE t (id INTEGER PRIMARY KEY, price DECIMAL(10,2), note, day date)")
+            .await
+            .expect("create");
+        execute_query(&pool, "INSERT INTO t VALUES (1, 2.5, NULL, NULL), (2, 3, 'text', NULL)").await.expect("insert");
+
+        // An export stops when two pages of a result differ in their types, so a column without a
+        // declared type must not take one from the values of a page.
+        for page in ["LIMIT 1", "LIMIT 1 OFFSET 1", "LIMIT 0"] {
+            let sql = format!("SELECT id, price, note, day, price * 2 AS twice FROM t ORDER BY id {page}");
+            let result = execute_query(&pool, &sql).await.expect("query");
+            assert_eq!(result.column_types, ["INTEGER", "DECIMAL(10,2)", "", "date", ""], "{page}");
+        }
     }
 
     #[tokio::test]
@@ -3033,7 +3563,9 @@ pub async fn execute_query_with_max_rows(
         return worker.query(&sql, max_rows).await;
     }
     let pool = pool.clone();
-    tokio::task::spawn_blocking(move || execute_query_blocking(&pool, &sql, max_rows, None))
+    // 阻塞线程不继承异步任务上下文，远程worker仍只请求当前页。
+    let budget = super::QuerySnapshotBudget::current();
+    tokio::task::spawn_blocking(move || execute_query_blocking(&pool, &sql, max_rows, budget))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -3084,6 +3616,7 @@ pub async fn execute_query_with_max_rows_progress_and_foreign_key_policy(
                     max_rows,
                     Some(&clock_for_query),
                     skip_foreign_key_checks,
+                    None,
                 )
             })
             .await
@@ -3147,9 +3680,9 @@ fn execute_query_blocking(
     pool: &SqliteHandle,
     sql: &str,
     max_rows: Option<usize>,
-    progress_clock: Option<&crate::execution::StreamProgressClock>,
+    budget: Option<super::QuerySnapshotBudget>,
 ) -> Result<QueryResult, String> {
-    execute_query_blocking_with_foreign_key_policy(pool, sql, max_rows, progress_clock, false)
+    execute_query_blocking_with_foreign_key_policy(pool, sql, max_rows, None, false, budget)
 }
 
 fn execute_query_blocking_with_foreign_key_policy(
@@ -3158,6 +3691,7 @@ fn execute_query_blocking_with_foreign_key_policy(
     max_rows: Option<usize>,
     progress_clock: Option<&crate::execution::StreamProgressClock>,
     skip_foreign_key_checks: bool,
+    mut budget: Option<super::QuerySnapshotBudget>,
 ) -> Result<QueryResult, String> {
     let start = Instant::now();
     let row_limit = query_result_row_limit(max_rows);
@@ -3167,40 +3701,74 @@ fn execute_query_blocking_with_foreign_key_policy(
         let query_result = if sqlite_statement_returns_rows(sql) {
             let mut stmt = fk_guard.conn.prepare(sql).map_err(|e| e.to_string())?;
             let columns = stmt.column_names().iter().map(|name| name.to_string()).collect::<Vec<_>>();
-            let column_decl_types =
-                stmt.columns().iter().map(|column| column.decl_type().map(str::to_string)).collect::<Vec<_>>();
+            let column_types = stmt
+                .columns()
+                .iter()
+                .map(|column| column.decl_type().unwrap_or_default().to_string())
+                .collect::<Vec<_>>();
+            let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
             let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
             let mut result_rows = Vec::new();
+            // Bounded MCP/AI snapshots are read-only. Do not allocate grid-only metadata outside their byte budget.
+            let mut locators = budget.is_none().then(super::SqliteBlobLocators::default);
 
-            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let mut truncated = false;
+            'read: while let Some(row) = rows.next().map_err(|e| e.to_string())? {
                 if let Some(progress_clock) = progress_clock {
                     progress_clock.mark();
                 }
-                let mut values = Vec::with_capacity(columns.len());
-                for i in 0..columns.len() {
-                    values.push(value_ref_to_json(
-                        row.get_ref(i).map_err(|e| e.to_string())?,
-                        column_decl_types.get(i).and_then(Option::as_deref),
-                    ));
-                }
-                result_rows.push(values);
-                if result_rows.len() > row_limit {
+                if result_rows.len() >= row_limit {
+                    truncated = true;
                     break;
                 }
-            }
-
-            let truncated = result_rows.len() > row_limit;
-            if truncated {
-                result_rows.truncate(row_limit);
+                let mut values = Vec::with_capacity(columns.len());
+                if let Some(limit) = &mut budget {
+                    if !limit.charge(size_of::<Vec<serde_json::Value>>()) {
+                        truncated = true;
+                        break;
+                    }
+                }
+                for (i, column_type) in column_types.iter().enumerate() {
+                    let raw = row.get_ref(i).map_err(|e| e.to_string())?;
+                    if let Some(limit) = &budget {
+                        // 先检查借用的数据，避免为超限的文本或二进制单元格分配副本。
+                        let bytes = match raw {
+                            ValueRef::Text(bytes) => bytes.len(),
+                            ValueRef::Blob(bytes)
+                                if is_sqlite_text_affinity(Some(column_type)) && std::str::from_utf8(bytes).is_ok() =>
+                            {
+                                bytes.len()
+                            }
+                            ValueRef::Blob(bytes) => bytes.len().saturating_mul(2).saturating_add(2),
+                            _ => 0,
+                        };
+                        if bytes > limit.remaining_bytes {
+                            truncated = true;
+                            break 'read;
+                        }
+                    }
+                    let value = value_ref_to_json(raw, Some(column_type));
+                    if budget.as_mut().is_some_and(|limit| !limit.charge(super::snapshot_value_bytes(&value))) {
+                        truncated = true;
+                        break 'read;
+                    }
+                    if let (Some(locators), ValueRef::Blob(bytes)) = (&mut locators, raw) {
+                        locators.record(result_rows.len(), i, Some(bytes));
+                    }
+                    values.push(value);
+                }
+                result_rows.push(values);
             }
 
             QueryResult {
                 columns,
-                column_types: Vec::new(),
+                // Not guessed from the values: an export compares the types of every page.
+                column_types,
                 deferred_large_value_cells: Vec::new(),
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: locators.and_then(super::SqliteBlobLocators::finish),
                 spatial_values: vec![],
                 rows: result_rows,
                 affected_rows: 0,
@@ -3222,6 +3790,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: Some(Vec::new()),
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: fk_guard.conn.changes(),

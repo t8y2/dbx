@@ -1,3 +1,4 @@
+import { decodeSnapshot } from "@/lib/query/results/resultCodec";
 import { afterEach, expect, it, vi } from "vitest";
 import { decode, encode } from "@msgpack/msgpack";
 import { reactive } from "vue";
@@ -119,4 +120,56 @@ it("does not reuse reads across queued writes, deletes or completed misses", asy
   expect(await missing).toBeUndefined();
   bytes = encodeTabResultSnapshot(sample(3)).slice().buffer;
   expect((await read())?.result?.rows).toEqual([[3]]);
+});
+
+it("bounds portable aliases without limiting the number of projected results", () => {
+  const result = sample(1).result!;
+  const snapshot = { cachedAt: 1, result, results: Array(9).fill(result) };
+  const bytes = encodeTabResultSnapshot(snapshot, { shareResults: true, portable: true });
+  const corrupt = vi.fn();
+  const decoded = decodeSnapshot(bytes, corrupt, true)!;
+  expect(decoded.results).toHaveLength(9);
+  expect(new Set(decoded.results?.map((entry) => entry.rows[0])).size).toBe(9);
+  expect(corrupt).not.toHaveBeenCalled();
+  const invalid = encodeTabResultSnapshot(snapshot, { shareResults: true });
+  expect(decodeSnapshot(invalid, corrupt, true)).toBeUndefined();
+  expect(corrupt).toHaveBeenCalledTimes(1);
+  expect(decodeTabResultSnapshot(invalid)?.results).toHaveLength(9);
+});
+
+it("can cancel a large cache write between transpose and serialization", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.stubGlobal("window", globalThis);
+  const key = "large";
+  const snapshot = sample(2);
+  const rows = Array(250_000).fill([2]);
+  let deletion: Promise<void> | undefined;
+  Object.defineProperty(rows, 0, {
+    get() {
+      queueMicrotask(() => {
+        deletion = deleteTabResultSnapshot(key);
+      });
+      return [1];
+    },
+  });
+  snapshot.result!.rows = rows;
+  const before = getResultCacheDiagnostics().serializationCount;
+  expect(await writeTabResultSnapshot(key, snapshot)).toBe(false);
+  await deletion;
+  expect(getResultCacheDiagnostics().serializationCount).toBe(before);
+  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual(["delete_tab_runtime_cache"]);
+});
+
+it("preserves the exact Web cache payload across multiple binary chunks", async () => {
+  const snapshot = sample(1);
+  snapshot.result!.rows = [["数据".repeat(20_000)]];
+  const bytes = encodeTabResultSnapshot(snapshot, { shareResults: true });
+  let payload = "";
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    if (init?.method === "POST") payload = JSON.parse(String(init.body)).payloadBase64;
+    return Response.json({ payloadBase64: payload });
+  });
+  expect(await writeTabResultSnapshot("wide-web", snapshot)).toBe(true);
+  expect(atob(payload).length).toBe(bytes.length);
+  expect((await readTabResultSnapshot("wide-web"))?.result?.rows).toEqual(snapshot.result!.rows);
 });

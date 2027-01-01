@@ -25,7 +25,13 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipContent: { name: "TooltipContentStub", template: "<span><slot /></span>" },
 }));
 
-vi.mock("@/components/ui/LightTooltip.vue", () => ({ default: { name: "LightTooltipStub", template: '<span><slot /><slot name="content" /></span>' } }));
+vi.mock("@/components/ui/LightTooltip.vue", () => ({
+  default: {
+    name: "LightTooltipStub",
+    props: ["delay"],
+    template: '<span :data-light-tooltip-delay="delay"><slot /><slot name="content" /></span>',
+  },
+}));
 vi.mock("@/components/ui/TruncatedTextTooltip.vue", () => ({ default: { name: "TruncatedTextTooltipStub", template: "<span />" } }));
 vi.mock("@/components/icons/DatabaseIcon.vue", () => ({ default: { name: "DatabaseIconStub", template: "<span />" } }));
 vi.mock("@/components/icons/ConnectionPickerIcon.vue", () => ({ default: { name: "ConnectionPickerIconStub", template: "<span />" } }));
@@ -44,6 +50,7 @@ vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) 
 
 import EditorToolbar from "../EditorToolbar.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 describe("EditorToolbar execute-all selection snapshot", () => {
   let app: ReturnType<typeof createApp> | undefined;
@@ -112,5 +119,44 @@ describe("EditorToolbar execute-all selection snapshot", () => {
     expect(onToolbarExecuteAll).toHaveBeenCalledWith("pointer");
     expect(onExecutePointerDown.mock.invocationCallOrder[0]).toBeLessThan(onToolbarExecuteAll.mock.invocationCallOrder[0]!);
     expect(executedSql).toBe(selectedSql);
+  });
+
+  it("resolves connection tooltip delay monotonically from hoverTooltipDelayMs", async () => {
+    const connectionStore = useConnectionStore();
+    const settingsStore = useSettingsStore();
+    connectionStore.connections = [{ id: "conn-1", name: "conn", db_type: "postgres", color: "" } as never];
+
+    host = document.createElement("div");
+    document.body.append(host);
+    app = createApp(EditorToolbar, {
+      activeTab: { id: "tab-1", title: "SQL", connectionId: "conn-1", database: "db", sql: "SELECT 1;", mode: "query", isExecuting: false, isCancelling: false, isExplaining: false },
+      activeConnection: connectionStore.getConfig("conn-1"),
+      hasExecutableSql: true,
+      executableSqlMayContainDml: false,
+      explainMode: "explain",
+      blockDangerousRedisCommands: false,
+      sqlKeywordCase: "preserve",
+      databaseRequiredSignal: 0,
+      autoCommit: true,
+    });
+    app.use(createI18n({ legacy: false, locale: "en", messages: { en: {} } }));
+    app.mount(host);
+    await nextTick();
+
+    const tooltipDelay = () => Number(host?.querySelector("[data-light-tooltip-delay]")?.getAttribute("data-light-tooltip-delay"));
+
+    expect(tooltipDelay()).toBe(250);
+
+    settingsStore.updateEditorSettings({ hoverTooltipDelayMs: 100 });
+    await nextTick();
+    expect(tooltipDelay()).toBe(250);
+
+    settingsStore.updateEditorSettings({ hoverTooltipDelayMs: 1200 });
+    await nextTick();
+    expect(tooltipDelay()).toBe(1200);
+
+    settingsStore.updateEditorSettings({ hoverTooltipDelayMs: 0 });
+    await nextTick();
+    expect(tooltipDelay()).toBe(250);
   });
 });

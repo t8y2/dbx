@@ -68,7 +68,8 @@ export function mergeCachedRunMetadata(tab: QueryTab, runs: QueryResultRun[]): Q
 }
 
 export function nextResultRunSequence(tab: QueryTab): number {
-  return (tab.resultRuns ?? []).reduce((max, run) => Math.max(max, run.sequence), tab.pendingResultRun?.sequence ?? 0) + 1;
+  const pending = (tab.parallelResultRuns ?? []).reduce((max, run) => Math.max(max, run.sequence), tab.pendingResultRun?.sequence ?? 0);
+  return (tab.resultRuns ?? []).reduce((max, run) => Math.max(max, run.sequence), pending) + 1;
 }
 
 // Background workers can finish after a foreground tab reserves its position.
@@ -123,5 +124,7 @@ export function projectResultRun(tab: QueryTab, run: QueryResultRun) {
   state.resultViewGeneration ??= uuid();
   tab.activeResultRunId = run.id;
   Object.assign(tab, state);
+  const selectedView = state.resultOutput?.selectedViewWhileRunning;
+  if (selectedView) tab.uiState = { ...tab.uiState, activeOutputView: selectedView };
   touchResult(tab, Date.now(), { reuseEstimatedBytes: true });
 }

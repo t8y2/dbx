@@ -41,7 +41,7 @@ function legacyClipboardEnvironment(activeDialog?: { appendChild: ReturnType<typ
   return { body, env, textarea };
 }
 
-describe("Linux desktop clipboard limit", () => {
+describe("Linux desktop clipboard", () => {
   function linuxDesktopEnvironment() {
     vi.resetModules();
     invoke.mockReset();
@@ -52,29 +52,47 @@ describe("Linux desktop clipboard limit", () => {
     return { ...env, __TAURI_INTERNALS__: {} };
   }
 
-  it("checks UTF-8 bytes before writing and skips clipboard fallbacks on overflow", async () => {
+  it("uses the GTK text targets on X11 and rejects oversized UTF-8 text before any write", async () => {
     const env = linuxDesktopEnvironment();
-    const { copyToClipboard } = await import("@/lib/common/clipboard");
-    invoke.mockResolvedValue(6);
+    const { copyToClipboard, getClipboardWriteRevision } = await import("@/lib/common/clipboard");
+    invoke.mockResolvedValueOnce(6).mockResolvedValueOnce(true);
 
     await copyToClipboard("数据", env);
     await expect(copyToClipboard("数据1", env)).rejects.toThrow(/export.*file/i);
 
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("get_x11_clipboard_text_limit");
-    expect(nativeWriteText).toHaveBeenCalledExactlyOnceWith("数据");
+    expect(invoke.mock.calls).toEqual([["get_x11_clipboard_text_limit"], ["write_x11_clipboard", { text: "数据" }]]);
+    expect(getClipboardWriteRevision()).toBe(1);
+    expect(nativeWriteText).not.toHaveBeenCalled();
     expect(env.navigator?.clipboard?.writeText).not.toHaveBeenCalled();
     expect(env.document?.execCommand).not.toHaveBeenCalled();
   });
 
-  it("checks the HTML flavor separately", async () => {
+  it("sends HTML with its plain-text alternative and checks the HTML size separately", async () => {
     const env = linuxDesktopEnvironment();
-    const { copyRichTextToClipboard } = await import("@/lib/common/clipboard");
-    invoke.mockResolvedValue(8);
+    const { copyRichTextToClipboard, getClipboardWriteRevision } = await import("@/lib/common/clipboard");
+    invoke.mockResolvedValueOnce(8).mockResolvedValueOnce(true);
 
     await copyRichTextToClipboard("<b>x</b>", "x", env);
     await expect(copyRichTextToClipboard("<b>xy</b>", "xy", env)).rejects.toThrow(/export.*file/i);
 
-    expect(nativeWriteHtml).toHaveBeenCalledExactlyOnceWith("<b>x</b>", "x");
+    expect(invoke.mock.calls).toEqual([["get_x11_clipboard_text_limit"], ["write_x11_clipboard", { text: "x", html: "<b>x</b>" }]]);
+    expect(getClipboardWriteRevision()).toBe(1);
+    expect(nativeWriteHtml).not.toHaveBeenCalled();
+    expect(env.navigator?.clipboard?.writeText).not.toHaveBeenCalled();
+    expect(env.document?.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the clipboard plugin when GTK cannot claim the clipboard or the command is missing", async () => {
+    const env = linuxDesktopEnvironment();
+    const { copyToClipboard, copyRichTextToClipboard, getClipboardWriteRevision } = await import("@/lib/common/clipboard");
+    invoke.mockResolvedValueOnce(128).mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("unknown command"));
+
+    await copyToClipboard("plain", env);
+    await copyRichTextToClipboard("<b>rich</b>", "rich", env);
+
+    expect(nativeWriteText).toHaveBeenCalledExactlyOnceWith("plain");
+    expect(nativeWriteHtml).toHaveBeenCalledExactlyOnceWith("<b>rich</b>", "rich");
+    expect(getClipboardWriteRevision()).toBe(2);
     expect(env.navigator?.clipboard?.writeText).not.toHaveBeenCalled();
     expect(env.document?.execCommand).not.toHaveBeenCalled();
   });

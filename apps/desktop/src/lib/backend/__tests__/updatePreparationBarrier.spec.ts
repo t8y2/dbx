@@ -45,6 +45,18 @@ describe("update preparation command barrier", () => {
     }
   });
 
+  it("allows workspace snapshot persistence through the update barrier", async () => {
+    const { acquireUpdateBarrier, assertUpdateAllowsCommand } = await import("@/lib/app/updatePreparation");
+    const release = acquireUpdateBarrier();
+    try {
+      for (const command of ["save_workspace_window_snapshot", "load_workspace_window_snapshot", "list_workspace_window_snapshots"]) {
+        expect(() => assertUpdateAllowsCommand(command)).not.toThrow();
+      }
+    } finally {
+      release();
+    }
+  });
+
   it("still rejects non-durable commands while the barrier is held", async () => {
     const { loadOpenTabsState } = await import("@/lib/backend/tauri");
     const { acquireUpdateBarrier } = await import("@/lib/app/updatePreparation");

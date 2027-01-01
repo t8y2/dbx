@@ -104,10 +104,11 @@ description: 安装 DBX、创建第一个连接，并了解桌面版、Docker �
       --name dbx \
       -p 4224:4224 \
       -v dbx-data:/app/data \
+      -v dbx-backups:/app/backups \
       t8y2/dbx:latest
     ```
 
-    `latest` 标签会拉取当前发布版本。这里使用跨平台的 `dbx-data` 命名卷；中国大陆用户可改用 `docker.cnb.cool/dbxio.com/dbx:latest`，以获得更快的拉取速度。
+    `latest` 标签会拉取当前发布版本。示例使用 `dbx-data` 和 `dbx-backups` 两个命名卷。中国大陆用户可改用 `docker.cnb.cool/dbxio.com/dbx:latest`，以获得更快的拉取速度。
 
     ### 环境变量
 
@@ -121,6 +122,7 @@ description: 安装 DBX、创建第一个连接，并了解桌面版、Docker �
     | `DBX_WEB_CAPTCHA` | 未设置（界面默认 `auto`） | 固定登录验证码策略并置灰「设置 → 安全」中的选项：`always`（每次登录都要）、`auto`（默认，仅在上一次失败后要求）、`off`（可信网络中关闭，失败锁定仍然生效）。不设置则由界面管理 |
     | `DBX_WEB_LOGIN_NAME` | `DBX` | 登录页和首次设置密码页显示的名称，例如 `开发数据台` |
     | `DBX_WEB_LOGIN_LOGO` | 内置图标 | Web 静态目录下的图片文件名。例如添加 `-v "$PWD/team.png:/app/static/team.png:ro" -e DBX_WEB_LOGIN_LOGO=team.png`。文件主名限英文字母、数字、连字符和下划线，支持 PNG、JPG、JPEG 和 WebP。图片公开可读，加载失败时显示内置图标 |
+    | `DBX_BACKUP_ROOT` | `/app/backups` | 容器内允许写入数据库备份的根目录 |
     | `DBX_DATA_DIR` | `/app/data` | 持久化数据目录 |
     | `DBX_PORT` | `4224` | 容器内监听端口 |
     | `DBX_PUBLIC_BASE_PATH` | `/` | 子路径部署，例如 `/dbx` |
@@ -146,11 +148,60 @@ description: 安装 DBX、创建第一个连接，并了解桌面版、Docker �
           - "4224:4224"
         volumes:
           - dbx-data:/app/data
+          - dbx-backups:/app/backups
         restart: unless-stopped
 
     volumes:
       dbx-data:
+      dbx-backups:
     ```
+
+    ### 挂载数据库备份目录
+
+    Docker 镜像默认只允许将数据库备份写入 `/app/backups`（`DBX_BACKUP_ROOT`）及其子目录。`/app/data` 用于存放应用数据，填写 `/app/data/xxx` 会导致备份路径校验失败。
+
+    上面的 Compose 配置使用命名卷保存备份。如需直接在宿主机上查看备份文件，可将以下配置保存为 `compose.yaml`。
+
+    **已有部署**请保留原来的 `/app/data` 挂载。若备份仅保存在容器内，请在重建容器前将 `/app/backups` 下的文件复制到新挂载的宿主机目录。
+
+    ```yaml
+    services:
+      dbx:
+        image: docker.cnb.cool/dbxio.com/dbx:latest
+        pull_policy: always
+        ports:
+          - "4224:4224"
+        volumes:
+          - ./data:/app/data
+          - ./dbx-backups:/app/backups
+        restart: unless-stopped
+    ```
+
+    在 `compose.yaml` 所在目录执行以下命令，并确保容器内的 DBX 进程对 `./dbx-backups/xxx` 有写入权限。
+
+    ```bash
+    mkdir -p ./dbx-backups/xxx
+    docker compose up -d
+    ```
+
+    启动后，在 **设置 → 数据库备份** 中填写容器路径 `/app/backups/xxx`，备份文件会写入宿主机的 `./dbx-backups/xxx`。
+
+    ### 自定义备份根目录（可选）
+
+    `DBX_BACKUP_ROOT` 指定容器内的备份根目录，默认值为 `/app/backups`。只想更换宿主机上的存储位置时，修改挂载冒号左侧的路径即可。
+
+    如果希望将备份保存在已有数据卷的 `/app/data/xxx` 下，可将上例中 `services.dbx` 的挂载配置替换为以下内容，保留原有的数据卷映射：
+
+    ```yaml
+    environment:
+      DBX_BACKUP_ROOT: /app/data/xxx
+    volumes:
+      - ./data:/app/data
+    ```
+
+    **切换根目录前，请先另存并核对已有备份。** DBX 不会自动迁移文件。切换后，若历史记录中的原路径位于新根目录之外，即使文件仍在，也无法通过该记录下载或恢复备份。
+
+    执行 `docker compose up -d` 应用配置。DBX 启动时会创建备份根目录。在 **设置 → 数据库备份** 中确认服务器备份根目录已变为 `/app/data/xxx`，并将已有计划的目标路径调整到新根目录或其下已存在且可写的子目录。使用根目录时，文件会保存到宿主机的 `./data/xxx`。
 
   </Tab>
 </Tabs>

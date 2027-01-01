@@ -314,4 +314,12 @@ test("maps DBX formatter settings to sql-formatter options", () => {
   const roundTrip = parseSqlFormatterConfig(serializeSqlFormatterConfig({ ...DEFAULT_SQL_FORMATTER_SETTINGS, indentStyle: "tabularRightFirstKeyword" }));
   assert.equal(roundTrip.ok, true);
   if (roundTrip.ok) assert.equal(roundTrip.settings.indentStyle, "tabularRightFirstKeyword");
+
+  assert.equal(DEFAULT_SQL_FORMATTER_SETTINGS.caseWhenLayout, "auto");
+  assert.equal("caseWhenLayout" in sqlFormatterOptions({ ...DEFAULT_SQL_FORMATTER_SETTINGS, caseWhenLayout: "inline" }), false);
+  assert.equal(normalizeSqlFormatterSettings({ caseWhenLayout: "inline" }).caseWhenLayout, "inline");
+  assert.equal(normalizeSqlFormatterSettings({ caseWhenLayout: "invalid" }).caseWhenLayout, "auto");
+  const caseRoundTrip = parseSqlFormatterConfig(serializeSqlFormatterConfig({ ...DEFAULT_SQL_FORMATTER_SETTINGS, caseWhenLayout: "inline" }));
+  assert.equal(caseRoundTrip.ok, true);
+  if (caseRoundTrip.ok) assert.equal(caseRoundTrip.settings.caseWhenLayout, "inline");
 });

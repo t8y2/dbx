@@ -1114,7 +1114,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 [[package]]
 name = "mdsn"
 version = "0.2.25"
-source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=679da85d07785ac20c94316cc747e771e9dc3386#679da85d07785ac20c94316cc747e771e9dc3386"
+source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=b502e33b6ccfa2f51c7119b2fe28b80c73508224#b502e33b6ccfa2f51c7119b2fe28b80c73508224"
 dependencies = [
  "itertools",
  "lazy_static",
@@ -2064,7 +2064,7 @@ dependencies = [
 [[package]]
 name = "taos"
 version = "0.12.4"
-source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=679da85d07785ac20c94316cc747e771e9dc3386#679da85d07785ac20c94316cc747e771e9dc3386"
+source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=b502e33b6ccfa2f51c7119b2fe28b80c73508224#b502e33b6ccfa2f51c7119b2fe28b80c73508224"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2079,7 +2079,7 @@ dependencies = [
 [[package]]
 name = "taos-error"
 version = "0.12.4"
-source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=679da85d07785ac20c94316cc747e771e9dc3386#679da85d07785ac20c94316cc747e771e9dc3386"
+source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=b502e33b6ccfa2f51c7119b2fe28b80c73508224#b502e33b6ccfa2f51c7119b2fe28b80c73508224"
 dependencies = [
  "anyhow",
  "derive_more",
@@ -2092,7 +2092,7 @@ dependencies = [
 [[package]]
 name = "taos-query"
 version = "0.12.4"
-source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=679da85d07785ac20c94316cc747e771e9dc3386#679da85d07785ac20c94316cc747e771e9dc3386"
+source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=b502e33b6ccfa2f51c7119b2fe28b80c73508224#b502e33b6ccfa2f51c7119b2fe28b80c73508224"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2135,7 +2135,7 @@ dependencies = [
 [[package]]
 name = "taos-ws"
 version = "0.12.4"
-source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=679da85d07785ac20c94316cc747e771e9dc3386#679da85d07785ac20c94316cc747e771e9dc3386"
+source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=b502e33b6ccfa2f51c7119b2fe28b80c73508224#b502e33b6ccfa2f51c7119b2fe28b80c73508224"
 dependencies = [
  "anyhow",
  "async-trait",

@@ -2494,14 +2494,9 @@ public final class KafkaAgent {
     ) {
         Map<TopicPartition, Long> rangeStartOffsets = new LinkedHashMap<>(initialSeekOffsets);
         Map<TopicPartition, Long> rangeEndOffsets = new LinkedHashMap<>(snapshotEndOffsets);
-        Map<TopicPartition, Long> rangeWidths = new LinkedHashMap<>();
-        for (TopicPartition partition : partitions) {
-            long rangeStart = rangeStartOffsets.getOrDefault(partition, 0L);
-            long rangeEnd = rangeEndOffsets.getOrDefault(partition, rangeStart);
-            rangeWidths.put(partition, Math.max(1L, rangeEnd - rangeStart));
-        }
-
         PeekCollectionState collection = new PeekCollectionState(partitions, messagesPerPartition);
+        Map<TopicPartition, Integer> scanBudgets = new HashMap<>();
+        shareLatestPeekBudget(scanBudgets, partitions, maxScanRecords);
         while (!collection.allPartitionQuotasSatisfied()) {
             PeekCollectionCompletionChecker rangeComplete = state -> allPeekPartitionsComplete(
                 partitions,
@@ -2509,10 +2504,15 @@ public final class KafkaAgent {
                 currentPeekPositions(positionReader, partitions),
                 rangeEndOffsets
             );
+            int scannedBeforeRange = collection.scannedRecords;
             if (!collectLatestPeekRange(
                 poller,
+                positionReader,
+                seeker,
                 rangeComplete,
+                rangeStartOffsets,
                 rangeEndOffsets,
+                scanBudgets,
                 recordFilter,
                 collection,
                 maxScanRecords,
@@ -2526,34 +2526,63 @@ public final class KafkaAgent {
                 break;
             }
 
-            boolean expanded = false;
+            List<TopicPartition> expandable = new ArrayList<>();
+            int releasedBudget = 0;
             for (TopicPartition partition : partitions) {
-                if (collection.remainingByPartition.getOrDefault(partition, 0) <= 0) {
+                if (collection.remainingByPartition.getOrDefault(partition, 0) <= 0
+                    || rangeStartOffsets.get(partition) <= beginningOffsets.getOrDefault(partition, 0L)) {
                     partitionPauser.pause(partition);
-                    continue;
+                    Integer unused = scanBudgets.remove(partition);
+                    if (unused != null) {
+                        releasedBudget += unused;
+                    }
+                } else {
+                    expandable.add(partition);
                 }
-                long beginningOffset = beginningOffsets.getOrDefault(partition, 0L);
-                long currentStart = rangeStartOffsets.getOrDefault(partition, beginningOffset);
-                if (currentStart <= beginningOffset) {
-                    partitionPauser.pause(partition);
-                    continue;
-                }
-                long nextStart = previousLatestPeekStartOffset(
-                    beginningOffset,
-                    currentStart,
-                    rangeWidths.getOrDefault(partition, 1L)
-                );
-                rangeEndOffsets.put(partition, currentStart);
-                rangeStartOffsets.put(partition, nextStart);
-                rangeWidths.put(partition, Math.max(1L, currentStart - nextStart));
-                seeker.seek(partition, nextStart);
-                expanded = true;
             }
-            if (!expanded) {
+            if (expandable.isEmpty()) {
                 break;
+            }
+            int remainingBudget = maxScanRecords - collection.scannedRecords;
+            if (remainingBudget <= 0) {
+                collection.incomplete = true;
+                break;
+            }
+
+            // Kafka 从 seek 位点正向拉取，窗口超过剩余额度会先读旧消息，漏掉更近的 key。
+            // 稀疏分区尚未扫描的额度不能被密集分区抢占。仅分配已完成分区退回的额度。
+            shareLatestPeekBudget(scanBudgets, expandable, releasedBudget);
+            for (TopicPartition partition : expandable) {
+                long currentStart = rangeStartOffsets.get(partition);
+                long rangeWidth = rangeEndOffsets.get(partition) - currentStart;
+                rangeEndOffsets.put(partition, currentStart);
+                int perPartitionBudget = scanBudgets.get(partition);
+                if (perPartitionBudget == 0) {
+                    continue;
+                }
+                long floor = beginningOffsets.getOrDefault(partition, 0L);
+                // 整轮没有读到记录且窗口已覆盖分摊额度时，继续倍增以跨过压缩产生的空洞。
+                if (collection.scannedRecords > scannedBeforeRange || rangeWidth < perPartitionBudget) {
+                    floor = Math.max(floor, currentStart - perPartitionBudget);
+                }
+                long nextStart = previousLatestPeekStartOffset(floor, currentStart, rangeWidth);
+                rangeStartOffsets.put(partition, nextStart);
+                seeker.seek(partition, nextStart);
             }
         }
         return collection;
+    }
+
+    private static void shareLatestPeekBudget(
+        Map<TopicPartition, Integer> budgets,
+        List<TopicPartition> partitions,
+        int available
+    ) {
+        for (int i = 0; i < partitions.size() && available > 0; i++) {
+            int share = available / (partitions.size() - i);
+            budgets.merge(partitions.get(i), share, Integer::sum);
+            available -= share;
+        }
     }
 
     /**
@@ -2562,8 +2591,12 @@ public final class KafkaAgent {
      */
     private static boolean collectLatestPeekRange(
         PeekRecordPoller poller,
+        PeekBatchPositionReader positionReader,
+        PeekBatchSeeker seeker,
         PeekCollectionCompletionChecker rangeComplete,
+        Map<TopicPartition, Long> rangeStartOffsets,
         Map<TopicPartition, Long> rangeEndOffsets,
+        Map<TopicPartition, Integer> scanBudgets,
         PeekRecordFilter recordFilter,
         PeekCollectionState collection,
         int maxScanRecords,
@@ -2583,27 +2616,47 @@ public final class KafkaAgent {
                 ? Duration.ofNanos(remainingNs)
                 : pollTimeout;
             ConsumerRecords<String, byte[]> records = poller.poll(timeout);
-            for (ConsumerRecord<String, byte[]> record : records) {
-                // Skip records past the current slice's end offset (already scanned in a
-                // newer slice or appended after snapshot) without double-counting them.
-                if (!recordIsBeforeEndOffset(record, rangeEndOffsets)) {
+            for (TopicPartition partition : records.partitions()) {
+                List<ConsumerRecord<String, byte[]>> batch = records.records(partition);
+                Long end = rangeEndOffsets.get(partition);
+                int budget = scanBudgets.getOrDefault(partition, 0);
+                if (end == null || batch.isEmpty() || budget == 0) {
                     continue;
                 }
-                if (collection.scannedRecords >= maxScanRecords) {
-                    commitLatestPeekRange(rangeMessages, collection);
-                    return false;
-                }
-                collection.scannedRecords++;
-                TopicPartition partition = new TopicPartition(record.topic(), record.partition());
-                int remaining = collection.remainingByPartition.getOrDefault(partition, 0);
-                if (remaining <= 0 || !recordFilter.include(record)) {
+                long first = batch.get(0).offset();
+                // 空洞后的首批可能离右端很远。用实际返回条数和未读取区间的上界判断能否完整扫描。
+                if (end - first > budget && (batch.size() > budget
+                    ? batch.get(budget).offset() < end
+                    : end - positionReader.position(partition) > budget - batch.size())) {
+                    // 从较新的一半继续定位，未检查的旧区间保留给后续回扫，不消耗其他分区的额度。
+                    long nextStart = Math.min(end - budget, first + (end - first) / 2);
+                    rangeStartOffsets.put(partition, nextStart);
+                    seeker.seek(partition, nextStart);
                     continue;
                 }
-                Deque<Map<String, Object>> latestRecords = rangeMessages.computeIfAbsent(
-                    partition,
-                    ignored -> new ArrayDeque<>()
-                );
-                retainLatestPeekRecord(latestRecords, peekedMessageFromRecord(record), remaining);
+                for (ConsumerRecord<String, byte[]> record : batch) {
+                    // Skip records past the current slice's end offset (already scanned in a
+                    // newer slice or appended after snapshot) without double-counting them.
+                    if (record.offset() >= end) {
+                        continue;
+                    }
+                    if (collection.scannedRecords >= maxScanRecords) {
+                        commitLatestPeekRange(rangeMessages, collection);
+                        return false;
+                    }
+                    collection.scannedRecords++;
+                    budget--;
+                    int remaining = collection.remainingByPartition.getOrDefault(partition, 0);
+                    if (remaining <= 0 || !recordFilter.include(record)) {
+                        continue;
+                    }
+                    Deque<Map<String, Object>> latestRecords = rangeMessages.computeIfAbsent(
+                        partition,
+                        ignored -> new ArrayDeque<>()
+                    );
+                    retainLatestPeekRecord(latestRecords, peekedMessageFromRecord(record), remaining);
+                }
+                scanBudgets.put(partition, budget);
             }
         }
         boolean complete = rangeComplete.isComplete(collection);

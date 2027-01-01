@@ -16,4 +16,7 @@ serde_json = { version = "1.0", features = ["arbitrary_precision", "preserve_ord
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
+rustls = { version = "0.23", features = ["ring"] }
+rustls-pemfile = "2.2"
+tokio-rustls = "0.26"
 uuid = { version = "1", features = ["v4"] }

@@ -255,6 +255,7 @@ import {
   elasticsearchConnectivityCheckDisabledFromConfig,
   elasticsearchConnectivityCheckPathFromConfig,
   elasticsearchIndexGroupingPatternFromConfig,
+  elasticsearchSkipVerifyEnabled,
   elasticsearchKibanaBasePathFromConfig,
   type ElasticsearchConnectionMode,
 } from "@/lib/connection/elasticsearchKibanaProxy";
@@ -579,6 +580,7 @@ const elasticsearchKibanaBasePath = ref("");
 const elasticsearchConnectivityCheckPath = ref("");
 const elasticsearchConnectivityCheckDisabled = ref(false);
 const elasticsearchIndexGroupingPattern = ref("");
+const elasticsearchSkipVerify = ref(false);
 const elasticsearchConnectionPorts = ref<Record<ElasticsearchConnectionMode, number>>({
   direct: 9200,
   kibana: 5601,
@@ -590,7 +592,8 @@ function switchElasticsearchAuthType(authType: ElasticsearchAuthType) {
   resetTestState();
 }
 
-function resetElasticsearchProxyFields(externalConfig?: unknown) {
+function resetElasticsearchProxyFields(config?: { ssl?: boolean; url_params?: string; external_config?: unknown }) {
+  const externalConfig = config?.external_config;
   elasticsearchAuthType.value = elasticsearchAuthTypeFromConfig(externalConfig);
   const mode = elasticsearchConnectionModeFromConfig(externalConfig);
   elasticsearchConnectionMode.value = mode;
@@ -598,6 +601,7 @@ function resetElasticsearchProxyFields(externalConfig?: unknown) {
   elasticsearchConnectivityCheckPath.value = elasticsearchConnectivityCheckPathFromConfig(externalConfig);
   elasticsearchConnectivityCheckDisabled.value = elasticsearchConnectivityCheckDisabledFromConfig(externalConfig);
   elasticsearchIndexGroupingPattern.value = elasticsearchIndexGroupingPatternFromConfig(externalConfig);
+  elasticsearchSkipVerify.value = elasticsearchSkipVerifyEnabled(config ?? {});
   elasticsearchConnectionPorts.value = {
     direct: mode === "direct" ? form.value.port : 9200,
     kibana: mode === "kibana" ? form.value.port : 5601,
@@ -3591,7 +3595,7 @@ watch(
       } else {
         resetSalesforceOAuthFields(undefined, undefined);
       }
-      resetElasticsearchProxyFields(config.db_type === "elasticsearch" ? config.external_config : undefined);
+      resetElasticsearchProxyFields(config.db_type === "elasticsearch" ? config : undefined);
       resetHiveKerberosFields(usesHiveKerberosParams(config.db_type) ? config : undefined);
       resetDamengJvmOptions(config.db_type === "dameng" ? config : undefined);
       h2ConnectionMode.value = h2ConnectionModeForConfig(config);
@@ -5795,7 +5799,15 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
       config.external_config = { ...existing, auth };
     }
   } else if (config.db_type === "elasticsearch") {
-    config.external_config = buildElasticsearchExternalConfig(elasticsearchConnectionMode.value, elasticsearchKibanaBasePath.value, elasticsearchConnectivityCheckPath.value, elasticsearchIndexGroupingPattern.value, elasticsearchConnectivityCheckDisabled.value, elasticsearchAuthType.value);
+    config.external_config = buildElasticsearchExternalConfig(
+      elasticsearchConnectionMode.value,
+      elasticsearchKibanaBasePath.value,
+      elasticsearchConnectivityCheckPath.value,
+      elasticsearchIndexGroupingPattern.value,
+      elasticsearchConnectivityCheckDisabled.value,
+      elasticsearchAuthType.value,
+      elasticsearchSkipVerify.value,
+    );
     if (elasticsearchAuthType.value === "apiKey") {
       config.username = "";
       config.password = config.password.trim();
@@ -10915,6 +10927,14 @@ function openExternalUrl(url: string) {
                   <label class="col-span-3 flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" v-model="tlsEnabled" class="mr-0" />
                     <span class="text-sm text-muted-foreground">{{ t("connection.sslEnable") }}</span>
+                  </label>
+                </div>
+
+                <div v-if="form.db_type === 'elasticsearch'" class="grid grid-cols-4 items-start gap-4">
+                  <Label :class="connectionLabelSmallClass">{{ t("connection.elasticsearchSkipVerify") }}</Label>
+                  <label class="col-span-3 flex items-start gap-2 cursor-pointer">
+                    <input type="checkbox" v-model="elasticsearchSkipVerify" class="mr-0 mt-0.5" @change="resetTestState" />
+                    <span class="text-xs leading-5 text-muted-foreground">{{ t("connection.elasticsearchSkipVerifyHint") }}</span>
                   </label>
                 </div>
 

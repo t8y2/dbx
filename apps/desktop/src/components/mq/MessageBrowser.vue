@@ -254,7 +254,10 @@ watch([() => props.connectionId, () => props.mqSystemKind], () => {
   invalidateMessageRequest();
 });
 
-watch(topicKey, () => {
+watch(topicKey, (key) => {
+  // 重新访问主题也刷新使用顺序，优先淘汰最久未使用的选择。
+  const selection = topicSchemas.get(key);
+  if (selection) kafkaProtobuf.value = selection;
   partition.value = "";
   offset.value = "";
   kafkaKeyword.value = "";

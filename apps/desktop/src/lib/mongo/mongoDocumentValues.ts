@@ -360,6 +360,7 @@ export function mongoDocumentGridDisplayText(value: unknown, formatter?: ColumnF
 }
 
 function formatMongoDocumentGridJson(json: string, formatter: ColumnFormatterConfig | undefined): string {
+  if (formatter?.kind === "mask") return applyColumnFormatter(json, formatter);
   let value: unknown;
   try {
     value = JSON.parse(json);

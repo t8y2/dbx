@@ -4600,7 +4600,7 @@ fn rewrite_postgres_executable_sql(
     rendered
 }
 
-fn postgres_column_type_sql(
+pub(crate) fn postgres_column_type_sql(
     column: &db::ColumnInfo,
     source_schema: &str,
     target_schema: &str,

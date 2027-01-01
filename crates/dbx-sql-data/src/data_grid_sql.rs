@@ -1725,9 +1725,7 @@ fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<Str
             !column.is_nullable
                 && column.column_default.is_none()
                 && !is_auto_generated_column(column)
-                && !is_non_identity_generated_column(Some(column))
-                && !is_sqlserver_computed_column(options.database_type, Some(column))
-                && !is_synthetic_row_id(options.database_type, Some(&column.name))
+                && !is_grid_insert_omitted_column(options.database_type, Some(column), Some(&column.name), false)
         })
         .map(|column| normalize_column_name(&column.name))
         .collect();
@@ -5712,6 +5710,7 @@ fn is_grid_update_omitted_column(
     primary_key_set: &[String],
 ) -> bool {
     is_synthetic_row_id(database_type, name)
+        || is_sqlserver_rowversion_column(database_type, column_info)
         || is_clickhouse_key_column(database_type, column_info, name, primary_key_set)
         || is_non_identity_generated_column(column_info)
         || is_sqlserver_computed_column(database_type, column_info)
@@ -5747,7 +5746,7 @@ fn is_clickhouse_partition_key_column(
 /// grid copy path carries table metadata (sys.columns) types here, where the
 /// column surfaces as `timestamp`; result-set types (`varbinary` on TDS) would
 /// not identify it.
-fn is_sqlserver_rowversion_column(
+pub fn is_sqlserver_rowversion_column(
     database_type: Option<DatabaseType>,
     column_info: Option<&DataGridColumnInfo>,
 ) -> bool {
@@ -17708,6 +17707,72 @@ mod tests {
 
         assert_eq!(result.validation_error, Some(r#"Column "LogTime" does not allow NULL."#.to_string()));
         assert!(result.statements.is_empty());
+    }
+
+    #[test]
+    fn a_new_row_needs_no_value_for_a_not_null_sqlserver_rowversion() {
+        for data_type in ["timestamp", "rowversion"] {
+            let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+                database_type: Some(DatabaseType::SqlServer),
+                identifier_quote: None,
+                compatibility_mode: None,
+                server_version: None,
+                table_meta: DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some("dbo".to_string()),
+                    table_name: "t".to_string(),
+                    primary_keys: vec!["id".to_string()],
+                    columns: Some(vec![
+                        pk_column("id", "int", false, Some("identity(1,1)")),
+                        column("name", "nvarchar", true, None),
+                        column("version", data_type, false, None),
+                    ]),
+                },
+                columns: vec!["id".to_string(), "name".to_string(), "version".to_string()],
+                source_columns: None,
+                rows: vec![],
+                dirty_rows: vec![],
+                deleted_rows: vec![],
+                new_rows: vec![vec![Value::Null, json!("new"), Value::Null]],
+                include_database_name: false,
+            });
+
+            assert_eq!(result.validation_error, None, "{data_type}");
+            assert_eq!(result.statements, ["INSERT INTO [dbo].[t] ([name]) VALUES (N'new');"], "{data_type}");
+        }
+    }
+
+    #[test]
+    fn editing_a_sqlserver_row_ignores_the_generated_rowversion() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::SqlServer),
+            identifier_quote: None,
+            compatibility_mode: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("dbo".to_string()),
+                table_name: "t".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![
+                    pk_column("id", "int", false, None),
+                    column("name", "nvarchar", true, None),
+                    column("version", "timestamp", false, None),
+                ]),
+            },
+            columns: ["id", "name", "version"].map(String::from).to_vec(),
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("old"), json!("0x0000000000000001")]],
+            dirty_rows: vec![(0, vec![(1, json!("new")), (2, Value::Null)])],
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(result.statements, ["UPDATE [dbo].[t] SET [name] = N'new' WHERE [id] = 1;"]);
     }
 
     #[test]

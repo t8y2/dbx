@@ -49,6 +49,9 @@ import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import { schemaOptionsForConnection } from "@/composables/useSchemaOptions";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 import * as api from "@/lib/backend/api";
+import { isSqlServerInsertableColumn } from "@/lib/sql/insertValueHintColumns";
+import { loadSqlServerGenerateColumns } from "@/lib/dataGrid/sqlServerGenerateColumns";
+import { SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 
 const { t } = useI18n();
 const store = useConnectionStore();
@@ -327,7 +330,8 @@ const updateExistingMappingError = computed(() => {
 const conflictPolicyError = computed(() => (conflictPolicy.value === "updateExisting" ? updateExistingDisabledReason.value || updateExistingMappingError.value : ""));
 const requiredUnmappedColumns = computed(() =>
   requiredImportTargetColumns(
-    targetColumns.value,
+    // SQL Server fills identity, computed and rowversion columns itself.
+    structureDatabaseType.value === "sqlserver" ? targetColumns.value.filter(isSqlServerInsertableColumn) : targetColumns.value,
     mappedColumns.value.map((mapping) => mapping.targetColumn),
   ),
 );
@@ -1020,7 +1024,14 @@ async function loadTargetColumns() {
   errorMessage.value = "";
   try {
     await store.ensureConnected(props.prefillConnectionId);
-    const columnsPromise = withTimeout(api.getColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value, tableName), TARGET_COLUMNS_TIMEOUT_MS);
+    const connection = selectedConnection.value;
+    const isSqlServerJdbc = connection?.db_type === "jdbc" || connection?.driver_profile?.trim().toLowerCase() === SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
+    const columnsPromise = withTimeout(
+      structureDatabaseType.value === "sqlserver"
+        ? loadSqlServerGenerateColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value || "dbo", tableName, isSqlServerJdbc)
+        : api.getColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value, tableName),
+      TARGET_COLUMNS_TIMEOUT_MS,
+    );
     const indexesPromise =
       isUniqueKeyModelDatabase.value && typeof api.listIndexes === "function"
         ? withTimeout(

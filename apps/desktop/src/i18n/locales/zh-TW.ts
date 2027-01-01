@@ -8970,6 +8970,7 @@ export default withEnglishFallback({
     batchSummary: "已比較 {tables} 張資料表：{different} 張有差異，{same} 張一致，{failed} 張失敗；新增 {added} 列，刪除 {removed} 列，修改 {modified} 列",
     comparingTable: "正在比較 {current}/{total}：{table}",
     keyColumnsInline: "鍵欄位：{columns}",
+    rowversionSyncBlocked: "請選擇穩定的配對欄位後再同步。SQL Server 會在各資料庫中獨立產生 ROWVERSION。",
     selectedInline: "已選擇 {selected}/{total}",
     selectedSummary: "目前選擇：新增 {added} 列，刪除 {removed} 列，修改 {modified} 列",
     selectAllKind: "全選{kind}",

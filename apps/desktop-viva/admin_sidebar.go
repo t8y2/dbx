@@ -25,6 +25,40 @@ func (w *workspace) applyChange(at target, change adminChange, name, value strin
 	})
 }
 
+// holdsTables reports whether tables are made in what a node stands for.
+func (s *sidebar) holdsTables(n *treeNode) bool {
+	return n.kind == schemaNode || n.kind == groupNode && n.of == tableKind || n.kind == databaseNode && !s.contents.profiles[n.at.ConnectionID].Schemas
+}
+
+// renames reports whether the core writes the statement that gives an object another name.
+func (s *sidebar) renames(n *treeNode) bool {
+	kinds := map[string][]objectKind{"mysql": {tableKind, viewKind}, "postgres": {tableKind, viewKind, materializedViewKind}, "kingbase": {tableKind, viewKind, materializedViewKind}}
+	return n.kind == objectNode && slices.Contains(kinds[s.workspace.databaseType(n.at)], n.of)
+}
+
+// renameObject asks for another name of a table or a view.
+func (w *workspace) renameObject(object objectRequest) {
+	w.renameForm("Rename Object", object.Name, func(value string, done func(error)) {
+		w.background.run(func() func() {
+			var sql string
+			err := w.core.call("tree.rename", struct {
+				objectRequest
+				NewName string `json:"newName"`
+			}{object, value}, &sql)
+			return func() {
+				if err != nil {
+					done(err)
+					return
+				}
+				w.runChange(changeQuestion{at: object.target, source: fromSidebar, subject: object.Name, statements: []string{sql}, done: func(outcome []error) { done(outcome[0]) }})
+			}
+		})
+	}, func() {
+		w.forgetObject(object.target, treeObject{Name: object.Name, Kind: object.Kind})
+		w.tablesChanged(object.target)
+	})
+}
+
 // databasesChanged lists the databases of a connection again wherever they show.
 func (w *workspace) databasesChanged(connectionID string) {
 	w.sidebar.schemaChanged(target{ConnectionID: connectionID})
@@ -225,14 +259,22 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 		}
 		return
 	}
-	if !s.administered(n) {
-		return
-	}
 	w, at := s.workspace, n.at
 	item := func(menu *ui.MenuItems, name string, icon gfx.Icon, act func()) {
 		if menu.Item(tr(name)).Icon(icon).Clicked() {
 			ui.After(act)
 		}
+	}
+	if w.databaseType(at) == "mysql" {
+		switch {
+		case n.kind == connectionNode && s.connected(n), n.kind == databaseNode:
+			item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
+		case n.kind == groupNode && n.of == viewKind:
+			item(menu, "Create View", lucide.Plus, func() { w.openTemplate(at, "Create View", newView) })
+		}
+	}
+	if !s.administered(n) {
+		return
 	}
 	settings := func(title string, items func(menu *ui.MenuItems)) {
 		menu.Sub(tr(title), func(menu *ui.MenuItems) {
@@ -283,11 +325,11 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 // whether it is one.
 func (s *sidebar) dropPlace(n *treeNode) bool {
 	switch {
-	case !s.administered(n):
+	case !s.droppable(n):
 		return false
 	case n.kind == databaseNode:
 		s.workspace.dropDatabase(n.at)
-	case n.kind == schemaNode:
+	case n.kind == schemaNode && s.administered(n):
 		s.workspace.dropSchema(n.at)
 	default:
 		return false

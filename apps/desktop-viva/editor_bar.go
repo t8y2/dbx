@@ -161,7 +161,7 @@ func (e *sqlEditor) narrowness() int {
 		if i > 0 && e.tab.speaksElastic() {
 			break
 		}
-		if (e.tab.speaksMongo() || e.tab.speaksRedis()) && label == tr("Select schema") {
+		if i == 2 && !(e.tab.hasSchemas() && e.tab.workspace.hasSchemas(at.ConnectionID)) {
 			continue
 		}
 		pickers += 52 + ui.Canvas().TextWidthStyle(label, gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium})

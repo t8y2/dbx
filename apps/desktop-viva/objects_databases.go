@@ -143,7 +143,7 @@ func (p *databasesPage) allHeadings() []browserHeading {
 	headings := []browserHeading{{objectNameColumn, "Name", ""}}
 	for _, heading := range []browserHeading{
 		{sizeColumn, "Size", ""}, {createdColumn, "Created", ""}, {updatedColumn, "Updated", ""},
-		{charsetColumn, "Charset", ""}, {collationColumn, "Collation", ""}, {commentColumn, "Comment", ""},
+		{charsetColumn, trIn("databaseBrowser.defaultCharset", "Charset"), ""}, {collationColumn, trIn("databaseBrowser.defaultCollation", "Collation"), ""}, {commentColumn, "Comment", ""},
 	} {
 		if slices.ContainsFunc(p.rows, func(d browserDatabase) bool { return d.text(heading.column) != "" }) {
 			headings = append(headings, heading)

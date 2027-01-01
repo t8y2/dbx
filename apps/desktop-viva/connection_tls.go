@@ -38,7 +38,7 @@ func (d *connectionDialog) declareTLS() {
 		if d.kind.isType("dameng") {
 			d.declareDamengTLS()
 		}
-		if d.kind.isType("clickhouse", "tdengine") {
+		if d.kind.isType("clickhouse", "tdengine", "victoriametrics") {
 			grid.row(tr("CA Certificate"), func() { d.path(&config.CACert, "CA Certificate", "Optional, e.g. ~/.yandex/RootCA.crt", config.SSL) })
 		}
 		if speaksElastic(d.kind.databaseType) {

@@ -135,7 +135,7 @@ func choices(value string, about string, from options) string {
 // declareModes offers the kinds that share an entry of the list with this one.
 func (d *connectionDialog) declareModes() {
 	for _, shared := range kindModes {
-		if d.kind.entry().profile != shared.modes[0].value || d.kind.isType("ignite", "ignite3") {
+		if d.kind.entry().profile != shared.modes[0].value || d.kind.isType("ignite", "ignite3", "influxdb", "influxdb3") {
 			continue
 		}
 		basicGrid.row(shared.label, func() {

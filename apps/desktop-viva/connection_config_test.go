@@ -66,14 +66,14 @@ func TestConnectionURLs(t *testing.T) {
 		want   connectionURL
 	}{
 		{"postgresql://re%40der:p%23a:ss@db.example.com:6432/orders?sslmode=require&name=Shop", postgres,
-			connectionURL{kindByProfile("postgres"), "Shop", "db.example.com", 6432, "re@der", "p#a:ss", "orders", "sslmode=require", true, "", ""}},
-		{"mysql://root:a#b@[::1]/", postgres, connectionURL{kindByProfile("mysql"), "", "::1", 3306, "root", "a#b", "", "", false, "", ""}},
-		{"mysql://h/d", kindByProfile("starrocks"), connectionURL{kindByProfile("starrocks"), "", "h", 9030, "", "", "d", "", false, "", ""}},
-		{"jdbc:mysql://h:3307/d?user=u&password=p%20w&useSSL=false", postgres, connectionURL{kindByProfile("mysql"), "", "h", 3307, "u", "p w", "d", "useSSL=false", false, "", ""}},
+			connectionURL{kindByProfile("postgres"), "Shop", "db.example.com", 6432, "re@der", "p#a:ss", "orders", "sslmode=require", true, "", "", ""}},
+		{"mysql://root:a#b@[::1]/", postgres, connectionURL{kindByProfile("mysql"), "", "::1", 3306, "root", "a#b", "", "", false, "", "", ""}},
+		{"mysql://h/d", kindByProfile("starrocks"), connectionURL{kindByProfile("starrocks"), "", "h", 9030, "", "", "d", "", false, "", "", ""}},
+		{"jdbc:mysql://h:3307/d?user=u&password=p%20w&useSSL=false", postgres, connectionURL{kindByProfile("mysql"), "", "h", 3307, "u", "p w", "d", "useSSL=false", false, "", "", ""}},
 		{"jdbc:sqlserver://h:1444;databaseName=d;user=u;password={p;w};encrypt=false", postgres,
-			connectionURL{kindByProfile("sqlserver"), "", "h", 1444, "u", "p;w", "d", "encrypt=false", false, "", ""}},
-		{"https://ch.example.com:8443/logs", clickhouse, connectionURL{clickhouse, "", "ch.example.com", 8443, "", "", "logs", "", true, "", ""}},
-		{"postgres://h/d", kindByProfile("cloudberry"), connectionURL{kindByProfile("cloudberry"), "", "h", 5432, "", "", "d", "", false, "", ""}},
+			connectionURL{kindByProfile("sqlserver"), "", "h", 1444, "u", "p;w", "d", "encrypt=false", false, "", "", ""}},
+		{"https://ch.example.com:8443/logs", clickhouse, connectionURL{clickhouse, "", "ch.example.com", 8443, "", "", "logs", "", true, "", "", ""}},
+		{"postgres://h/d", kindByProfile("cloudberry"), connectionURL{kindByProfile("cloudberry"), "", "h", 5432, "", "", "d", "", false, "", "", ""}},
 	} {
 		if got, err := parseConnectionURL(test.url, test.chosen); err != nil || got != test.want {
 			t.Errorf("%s is %+v, %v", test.url, got, err)

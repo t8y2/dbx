@@ -177,7 +177,7 @@ func quietBox(text string) {
 }
 
 func (r *transferReview) declareQuestion(w *workspace) {
-	frame := dialog{title: tr("Confirm transfer"), width: 420, compact: true, foot: workFoot, focus: dialogPart("transfer question", "cancel")}
+	frame := dialog{title: trIn("transfer.startConfirmTitle", "Confirm transfer"), width: 420, compact: true, foot: workFoot, focus: dialogPart("transfer question", "cancel")}
 	action := primaryButton
 	planned := r.step == planQuestion
 	if planned {

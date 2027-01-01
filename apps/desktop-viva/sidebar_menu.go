@@ -71,9 +71,6 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				ui.After(act)
 			}
 		}
-		if _, ok := s.pinOf(n); ok {
-			s.pinItem(menu, n)
-		}
 		s.browseItems(n, item)
 		s.triggerItems(n, menu)
 		data := n.kind == objectNode && n.of.opensData()
@@ -94,11 +91,17 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		case data:
 			item("View Data", lucide.TableProperties, func() { s.openData(n, false) })
 			item("View in New Tab", lucide.Table, func() { s.openData(n, true) })
+			if n.of == tableKind && s.workspace.changesTables(n.at) {
+				item("Edit Table Structure", lucide.PencilRuler, func() { s.workspace.openStructure(n.request()) })
+			}
 		case n.kind == objectNode && n.of.hasSource():
 			item("View Source", lucide.FileCode, func() { s.openSource(n) })
 		}
 		if n.kind == connectionNode && s.workspace.queryable(n.at) || n.kind == databaseNode || n.kind == schemaNode || data {
 			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
+		}
+		if s.holdsTables(n) && s.workspace.changesTables(n.at) {
+			item("Create Table", lucide.Plus, func() { s.workspace.createTable(n.at) })
 		}
 		if n.kind == connectionNode {
 			if menu.Item(tr("Edit Connection")).Icon(lucide.Pencil).Keys(ui.Primary, "e").Clicked() {
@@ -116,6 +119,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.databaseExportMenu(n, item)
 		s.adminItems(n, menu)
 		s.nacosItems(n, item)
+		if _, ok := s.pinOf(n); ok {
+			s.pinItem(menu, n)
+		}
 		menu.Separator()
 		compares := s.comparesSchema(n)
 		if data || compares || s.hasDiagram(n) {
@@ -124,6 +130,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				tools.FontSize(13)
 				if compares {
 					s.compareMenu(tools, n)
+				}
+				if s.renames(n) && tools.Item(tr("Rename")).Icon(lucide.Pencil).Keys(0, "f2").Clicked() {
+					ui.After(func() { s.workspace.renameObject(n.request()) })
 				}
 				if s.hasDiagram(n) && tools.Item(tr("View Diagram")).Icon(lucide.Workflow).Clicked() {
 					ui.After(func() { s.openDiagram(n) })
@@ -197,7 +206,7 @@ func (s *sidebar) droppable(n *treeNode) bool {
 	if s.hasVectors(n) {
 		return s.vectorsDroppable(n)
 	}
-	return n.kind == objectNode && n.of.hasSource() || (n.kind == databaseNode || n.kind == schemaNode) && s.administered(n)
+	return n.kind == objectNode && n.of.hasSource() || (n.kind == databaseNode || n.kind == schemaNode) && s.administered(n) || n.kind == databaseNode && s.workspace.databaseType(n.at) == "mysql"
 }
 
 func (s *sidebar) drop(n *treeNode) {

@@ -68,7 +68,7 @@ func (d *databaseExport) declareFields(w *workspace) {
 		}).FillWidth()
 		switch {
 		case d.whole && len(d.databases.names) > 0:
-			d.declarePicks("Databases", &d.databases, func() {
+			d.declarePicks(trIn("databaseExport.databaseSelection", "Databases"), &d.databases, func() {
 				d.databases.declare("Search databases...", 176, nil, ink)
 			})
 		case !d.whole && len(d.databaseNames) > 0:
@@ -131,7 +131,7 @@ func (d *databaseExport) declarePicks(label string, list *pickList, body func())
 }
 
 func (d *databaseExport) declareTables() {
-	d.declarePicks("Tables", &d.tables, func() {
+	d.declarePicks(trIn("databaseExport.tableSelection", "Tables"), &d.tables, func() {
 		switch {
 		case d.loading:
 			smallText(tr("Loading tables..."))

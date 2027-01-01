@@ -207,7 +207,7 @@ func (w *workspace) toast(text string) { w.toaster.Show(tr(text), "", ui.ToastDe
 
 // reportOperation tells why a change failed.
 func (w *workspace) reportOperation(err error) {
-	w.toaster.Show(trf("Operation failed: %s", err.Error()), "", ui.ToastError)
+	w.toaster.Show(trf("Operation failed: %s", said(err.Error())), "", ui.ToastError)
 }
 
 // changed is what follows statements that all have to run: a word about it and then, or

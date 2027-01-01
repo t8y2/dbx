@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -84,7 +83,7 @@ func (view *resultGrid) cellItems(menu *ui.MenuItems, at datagrid.Cell) {
 	if menu.Item(tr("Transpose Row")).Icon(lucide.Rows3).Clicked() {
 		view.transpose()
 	}
-	if inColumn && menu.Item(tr("Clear Selection")).Icon(lucide.SquareDashed).Clicked() {
+	if inColumn && menu.Item(trIn("grid.clearSelection", "Clear Selection")).Icon(lucide.SquareDashed).Clicked() {
 		view.grid.Selection.Clear()
 	}
 	if set.editable {
@@ -128,11 +127,11 @@ func (view *resultGrid) rowItems(menu *ui.MenuItems) {
 	deletable := set.deletable(rows)
 	several := func(one, many string, count int) string {
 		if count > 1 {
-			return fmt.Sprintf(many, count)
+			return trf(many, count)
 		}
 		return one
 	}
-	if menu.Item(tr(several("Clone as New Row", "Clone %d as New Rows", len(rows)))).Icon(lucide.CopyPlus).Disabled(set.saving).Clicked() {
+	if !set.fixed && menu.Item(tr(several("Clone as New Row", "Clone %d as New Rows", len(rows)))).Icon(lucide.CopyPlus).Disabled(set.saving).Clicked() {
 		view.inFull(rows, func() {
 			set.clone(rows)
 			view.last = true
@@ -231,7 +230,7 @@ func (view *resultGrid) headingItems(menu *ui.MenuItems, column int) {
 	view.freezeItems(menu, column, places)
 	menu.Separator()
 	view.changeItems(menu, false)
-	if menu.Item(tr("Clear Selection")).Icon(lucide.SquareDashed).Clicked() {
+	if menu.Item(trIn("grid.clearSelection", "Clear Selection")).Icon(lucide.SquareDashed).Clicked() {
 		view.grid.Selection.Clear()
 	}
 }
@@ -239,7 +238,7 @@ func (view *resultGrid) headingItems(menu *ui.MenuItems, column int) {
 // columnMetadata is a table of what is known of columns, for a spreadsheet.
 func (view *resultGrid) columnMetadata(places []int) string {
 	set := &view.set
-	rows := [][]string{{"Name", "Type", "Source", "Nullable", "Comment"}}
+	rows := [][]string{{"Name", "Type", "Source", trIn("contextMenu.structureDocNullable", "Nullable"), "Comment"}}
 	for _, place := range places {
 		row := []string{set.result.Columns[place], set.typeOf(place), "", "", ""}
 		if described := set.described(place); described != nil {

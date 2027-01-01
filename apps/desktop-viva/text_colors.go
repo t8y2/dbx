@@ -79,6 +79,10 @@ var textGrammars = map[string]textGrammar{
 	"yaml":       {regexp.MustCompile(`(?m)(\B#[^\n]*)|^(?:[ \t]*(?:- +)*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|[^\s#'"\[\]{},&*!|>%@-][^\n:#]*?|-[^\s][^\n:#]*?)\s*:(?:\s|$)|("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')|(?:^|\s)([&*!][^\s,\]}]+)|^(---|\.\.\.)\s*$`), []codeInk{noteInk, identifierInk, stringInk, typeInk, operatorInk}},
 	"properties": {regexp.MustCompile(`(?m)^[ \t\f]*([#!][^\n]*)|^[ \t\f]*((?:[^\\\s=:\n]|\\.)+)[ \t\f]*(?:[=:]|[ \t\f]|$)[ \t\f]*((?:[^\\\n]|\\(?:.|\n))*)`), []codeInk{noteInk, identifierInk, stringInk}},
 	"toml":       {regexp.MustCompile(`(?m)(#[^\n]*)|^[ \t]*(\[\[?[^\]\n]*\]\]?)|^[ \t]*((?:[\w-]+|"[^"\n]*"|'[^'\n]*')(?:\s*\.\s*(?:[\w-]+|"[^"\n]*"|'[^'\n]*'))*)\s*=|("""(?s:.*?)"""|'''(?s:.*?)'''|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')|\b(true|false)\b|([+-]?\b\d[\w:.+-]*)`), []codeInk{noteInk, typeInk, identifierInk, stringInk, builtinInk, numberInk}},
+	"sql":        {regexp.MustCompile(`(?i)(--[^\n]*|/\*(?s:.*?)(?:\*/|$))|('(?:[^']|'')*'|"(?:[^"]|"")*")|\b(select|from|where|insert|into|values|update|set|delete|create|alter|drop|table|view|index|join|left|right|inner|outer|on|and|or|not|in|is|as|order|group|by|having|limit|offset|union|all|distinct|with|grant|revoke|case|when|then|else|end|between|like|exists|primary|key|default|references)\b|\b(null|true|false)\b|\b(\d[\d.]*)\b`), []codeInk{noteInk, stringInk, keywordInk, builtinInk, numberInk}},
+	"shell":      {regexp.MustCompile(`(?m)((?:^|[ \t;])#[^\n]*)|("(?:[^"\\]|\\(?s:.))*"|'[^']*')|(\$(?:\{[^}\n]*\}|\w+|[#?@*!$-]))|^[ \t]*(?:export[ \t]+)?(\w+)=|\b(if|then|else|elif|fi|for|while|until|do|done|case|esac|in|function|return|exit|export|local|source|set|unset)\b`), []codeInk{noteInk, stringInk, builtinInk, identifierInk, keywordInk}},
+	"dockerfile": {regexp.MustCompile(`(?im)^[ \t]*(#[^\n]*)|^[ \t]*(add|arg|cmd|copy|entrypoint|env|expose|from|healthcheck|label|maintainer|onbuild|run|shell|stopsignal|user|volume|workdir)\b|("(?:[^"\\\n]|\\.)*"|'[^'\n]*')|(\$(?:\{[^}\n]*\}|\w+))`), []codeInk{noteInk, keywordInk, stringInk, builtinInk}},
+	"nginx":      {regexp.MustCompile(`(?m)(#[^\n]*)|(?:^|[;{}])[ \t]*([A-Za-z_]\w*)|("(?:[^"\\]|\\.)*"|'[^']*')|(\$\w+)|\b(\d+[kmgsdhKMG]?)\b`), []codeInk{noteInk, keywordInk, stringInk, builtinInk, numberInk}},
 	"xml":        markup,
 	"html":       markup,
 }
@@ -88,8 +92,10 @@ var markup = textGrammar{regexp.MustCompile(`(<!--(?s:.*?)(?:-->|$))|(<[!?][^>]*
 // lineComment is what starts a comment in a format, or "".
 func lineComment(format string) string {
 	switch format {
-	case "yaml", "properties", "toml":
+	case "yaml", "properties", "toml", "shell", "dockerfile", "nginx":
 		return "#"
+	case "sql":
+		return "--"
 	}
 	return ""
 }
@@ -101,6 +107,8 @@ func blockOpeners(format string) string {
 		return ":{["
 	case "json", "toml":
 		return "{["
+	case "nginx", "shell":
+		return "{"
 	}
 	return ""
 }

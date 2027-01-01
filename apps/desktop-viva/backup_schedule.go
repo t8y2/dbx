@@ -273,11 +273,11 @@ func (t *scheduleTimes) declareTimes() {
 		ui.Column().Gap(8).Children(func() {
 			backupLabel("Frequency")
 			choice("Frequency", "", &t.Frequency, []backupFrequency{everyHours, everyDay, everyWeek}, func(frequency backupFrequency) string {
-				return tr(map[backupFrequency]string{everyHours: "Every few hours", everyDay: "Daily", everyWeek: "Weekly"}[frequency])
+				return tr(map[backupFrequency]string{everyHours: "Every few hours", everyDay: "Daily", everyWeek: trIn("databaseBackup.frequencyWeekly", "Weekly")}[frequency])
 			}).FontSize(14)
 		})
 		ui.Column().Gap(8).Children(func() {
-			label, value := "Time", &t.TimeOfDay
+			label, value := trIn("databaseBackup.time", "Time"), &t.TimeOfDay
 			if t.Frequency == everyHours {
 				label, value = "Interval (hours)", &t.interval
 			}
@@ -343,9 +343,9 @@ func (b *backups) declareSchedules(w *workspace, usable bool) {
 func (b *backups) declareNoSchedules(w *workspace, usable bool) {
 	ui.Column().FillWidth().MinHeight(176).PadX(16).PadY(32).Gap(12).Center().Children(func() {
 		ui.Icon(lucide.DatabaseBackup).Size(32, 32).Color(mutedInk.WithAlpha(0.6))
-		ui.Column().Gap(4).Items(ui.Center).Children(func() {
+		ui.Column().FillWidth().Gap(4).Items(ui.Center).Children(func() {
 			ui.Text(tr("No backup schedules")).FontSize(14).LineHeight(20).Weight(gfx.WeightMedium).Color(ink)
-			ui.Wrap(tr("Create a recurring backup schedule, or run a one-time backup now.")).FontSize(14).LineHeight(20).Color(mutedInk).TextCenter()
+			ui.Wrap(tr("Create a recurring backup schedule, or run a one-time backup now.")).FillWidth().FontSize(14).LineHeight(20).Color(mutedInk).TextCenter()
 		})
 		ui.Row().Gap(8).Children(func() { w.declareBackupStarts(usable) })
 	})

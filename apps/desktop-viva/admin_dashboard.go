@@ -263,7 +263,7 @@ func (p *dashboardPage) declareCharts() {
 	row := func(charts func()) { ui.Row().FillWidth().Gap(12).Children(charts) }
 	row(func() {
 		chart(0, "Server sessions", p.lines([]string{"Total", "Active", "Idle"}, value("connections"), value("active_connections"), value("idle_connections")))
-		chart(1, "Block I/O", p.lines([]string{"Read", "Hits"}, rate("blks_read"), rate("blks_hit")))
+		chart(1, "Block I/O", p.lines([]string{"Read", trIn("serverDashboard.hits", "Hits")}, rate("blks_read"), rate("blks_hit")))
 	})
 	row(func() {
 		chart(2, "Tuples in", p.lines([]string{"INSERT", "UPDATE", "DELETE"}, rate("tup_inserted"), rate("tup_updated"), rate("tup_deleted")))

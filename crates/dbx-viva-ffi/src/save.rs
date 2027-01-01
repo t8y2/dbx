@@ -4,7 +4,7 @@ use dbx_core::connection::AppState;
 use dbx_core::data_grid_sql::{
     DataGridSaveGuard, DataGridSavePreparation, DataGridSaveStatementOptions, prepare_data_grid_save_for_driver_profile,
 };
-use dbx_core::models::connection::ConnectionConfig;
+use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::production_safety::is_production_database;
 use dbx_core::query::{
     execute_blob_bound_statements, execute_multi_core, execute_statements_in_transaction,
@@ -73,6 +73,11 @@ impl Session {
             // statement needs none.
             let (id, database, several) = (&target.connection_id, &target.database, statements.len() > 1);
             let bound = &prepared.bound_statements;
+            if connection.db_type == DatabaseType::InfluxDb {
+                let deleted = crate::influx::delete(&state, &target, &statements).await;
+                record.finish(&state, deleted.as_ref().map(|rows| *rows).map_err(Clone::clone)).await;
+                return Ok(SaveReply { statements, needs_confirmation: false, affected_rows: deleted? });
+            }
             let result = if !bound.is_empty() {
                 execute_blob_bound_statements(&state, id, database, &statements, bound, schema, several, None).await
             } else if several {
@@ -94,7 +99,23 @@ async fn connection(state: &AppState, request: &SaveRequest) -> Result<Connectio
 
 fn prepare(connection: &ConnectionConfig, request: SaveRequest) -> Result<DataGridSavePreparation, String> {
     let mut changes = request.changes;
+    if connection.db_type == DatabaseType::InfluxDb {
+        let statements = crate::influx::delete_statements(connection, &changes)?;
+        return Ok(DataGridSavePreparation {
+            validation_error: None,
+            statements,
+            rollback_statements: Vec::new(),
+            execution_schema: None,
+            keyless_guards: Vec::new(),
+            bound_statements: Vec::new(),
+            rollback_guards: Vec::new(),
+            rollback_bound_statements: Vec::new(),
+            rollback_expected_affected_rows: None,
+            rollback_unavailable_reason: None,
+        });
+    }
     changes.database_type = Some(connection.db_type);
+    changes.server_version = crate::table::server_version(connection).map(Into::into);
     let prepared = prepare_data_grid_save_for_driver_profile(changes, connection.driver_profile.as_deref());
     match prepared.validation_error {
         Some(error) => Err(error),

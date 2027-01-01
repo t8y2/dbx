@@ -20,6 +20,7 @@ type connectionURL struct {
 	ssl                bool
 	connectionString   string // for the driver, when the URL says more than the rest
 	oracleType         string
+	path               string // where others have the database
 }
 
 // urlSchemes are the kinds by the scheme of their URLs, from connectionUrl.ts.
@@ -31,6 +32,7 @@ var urlSchemes = map[string]string{
 	"kingbase": "kingbase", "kingbase8": "kingbase", "gaussdb": "gaussdb", "gbase": "gbase", "yashandb": "yashandb", "tdengine": "tdengine",
 	"taosws": "tdengine", "taoswss": "tdengine", "taos-ws": "tdengine", "taos-rs": "tdengine", "oscar": "oscar", "xugu": "xugu", "iotdb": "iotdb",
 	"iris": "iris", "cache": "cache", "etcd": "etcd", "zookeeper": "zookeeper", "redis": "redis", "rediss": "redis", "elasticsearch": "elasticsearch", "easysearch": "easysearch",
+	"influxdb": "influxdb", "influxdb3": "influxdb3", "victoriametrics": "victoriametrics",
 	"qdrant": "qdrant", "milvus": "milvus", "weaviate": "weaviate", "chromadb": "chromadb",
 }
 
@@ -48,7 +50,7 @@ func kindOfScheme(scheme string, chosen *connectionKind) *connectionKind {
 	postgres := scheme == "postgres" || scheme == "postgresql"
 	switch {
 	case scheme == "http" || scheme == "https":
-		if chosen.is("clickhouse", "rqlite", "elasticsearch", "easysearch") || chosen.hasVectors() {
+		if chosen.is("clickhouse", "rqlite", "elasticsearch", "easysearch") || chosen.hasVectors() || chosen.hasPath() {
 			return chosen
 		}
 		return nil
@@ -123,6 +125,9 @@ func parseConnectionURL(text string, chosen *connectionKind) (connectionURL, err
 		parsed.host = rest // several servers, each with its port
 	} else if err := parsed.address(rest); err != nil {
 		return connectionURL{}, err
+	}
+	if kind.hasPath() {
+		parsed.path, path = unescapeURL(path), ""
 	}
 	path, _, _ = strings.Cut(path, "/")
 	parsed.database = unescapeURL(path)
@@ -253,6 +258,7 @@ func (u *connectionURL) apply(config *connectionConfig) {
 		config.become(u.kind)
 	}
 	config.ConnectionString = u.connectionString
+	database := config.Database
 	if u.kind.isType("oracle") {
 		config.OracleType = u.oracleType
 	}
@@ -264,6 +270,12 @@ func (u *connectionURL) apply(config *connectionConfig) {
 		config.Username, config.Password = u.username, u.password
 	}
 	config.Name = firstText(u.name, config.Name)
+	if u.kind.hasPath() {
+		config.takePath(u.path)
+		if u.database == "" {
+			config.Database = database
+		}
+	}
 }
 
 // generatedURL is the URL other programs take for a connection. It has no password.
@@ -318,7 +330,7 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 		scheme, tls = "clickhouse", "secure=1"
 	case kind.isType("rqlite"):
 		scheme = "http"
-	case speaksElastic(kind.databaseType) || kind.hasVectors():
+	case speaksElastic(kind.databaseType) || kind.hasVectors() || kind.hasPath():
 		if scheme = "http"; c.SSL {
 			scheme = "https"
 		}
@@ -372,7 +384,9 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 	if database == "" && kind.isType("oracle") {
 		database = "ORCL"
 	}
-	if database != "" {
+	if kind.hasPath() {
+		out.WriteString(c.httpPath())
+	} else if database != "" {
 		out.WriteString("/" + escapeURL(database))
 	}
 	if params != "" {
@@ -388,7 +402,7 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 var urlSchemeOf = map[string]string{
 	"goldendb": "mysql", "yashandb": "postgresql", "highgo": "postgresql", "uxdb": "postgresql", "vastbase": "postgresql", "sundb": "postgresql",
 	"gaussdb": "postgresql", "kingbase": "kingbase8", "oracle": "oracle", "dameng": "dm", "cassandra": "cassandra", "oscar": "oscar", "xugu": "xugu",
-	"iotdb": "iotdb", "iris": "iris", "trino": "trino", "databend": "databend", "tdengine": "taosws",
+	"iotdb": "iotdb", "iris": "iris", "trino": "trino", "databend": "databend", "tdengine": "taosws", "neo4j": "bolt",
 }
 
 // address is the host and the port, as they are in a URL. Several hosts have their own ports.

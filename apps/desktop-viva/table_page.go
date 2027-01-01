@@ -235,6 +235,9 @@ func (t *tablePage) sorts(by *columnSort) bool {
 
 func (t *tablePage) declare() {
 	switch {
+	case t.waiting && t.structure != nil: // it has no rows, which can be many
+		t.open()
+		t.structure.declare()
 	case t.waiting:
 		t.declareReload()
 	case t.structure != nil:

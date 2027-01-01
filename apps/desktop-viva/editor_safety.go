@@ -172,7 +172,7 @@ func (g *safetyGate) declare() {
 		message = trf("“Block interactive DDL execution (mistake guard)” is enabled and blocked the %s statement. To proceed, disable this guardrail in Settings → Editor.", strings.Join(g.questions.Blocked, ", "))
 		details = blockDDLScope
 	case unlockQuestion:
-		title, action = "Unlock writes", "Unlock writes"
+		title, action = "Unlock writes", trIn("readOnlyUnlock.confirmAction", "Unlock writes")
 		message = "This connection is read-only. Writes stay blocked unless you unlock them for a short window. The saved read-only setting will not be turned off."
 		details = trf("Connection: %s\nSource: %s\nWrites will be allowed for the selected duration, then read-only resumes automatically.", name, tr(g.source))
 	case productionQuestion:

@@ -128,7 +128,7 @@ func (s *sidebar) declareBar() {
 		}
 		s.workspace.declareTransferMenu()
 		ui.Spacer()
-		if sidebarButton("Collapse all", 20, lucide.ChevronsDownUp) {
+		if sidebarButton(trIn("sidebar.collapseAll", "Collapse all"), 20, lucide.ChevronsDownUp) {
 			ui.After(s.collapseAll)
 		}
 		if sidebarButton("New Group", 20, lucide.FolderPlus) {
@@ -416,6 +416,8 @@ func (s *sidebar) shortcuts(area ui.Box) {
 		switch {
 		case n.object.ordinary() && n.kind == objectNode && n.of == collectionKind:
 			s.workspace.renameCollection(n.request())
+		case s.renames(n):
+			s.workspace.renameObject(n.request())
 		case n.kind == connectionGroupNode:
 			s.renameGroup(n)
 		case n.kind == databaseGroupNode:

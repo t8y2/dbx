@@ -77,7 +77,7 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 		tab.retarget(target{ConnectionID: at.ConnectionID})
 	}
 
-	if narrow > 2 || tab.speaksMongo() || tab.speaksRedis() {
+	if narrow > 2 || !tab.hasSchemas() || !w.hasSchemas(at.ConnectionID) {
 		return
 	}
 	b.schema.load(w, target{ConnectionID: at.ConnectionID, Database: at.Database}, w.core.schemas)
@@ -89,6 +89,19 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 		at.Schema = b.schema.names[i]
 		tab.retarget(at)
 	}
+}
+
+// hasSchemas reports whether the databases of the connection have schemas to choose from.
+func (tab *queryTab) hasSchemas() bool {
+	kind := kindOf(tab.databaseType(), "")
+	return kind == nil || kind.hasSchemas()
+}
+
+// hasSchemas reports whether the databases of a connection have schemas. It is false until
+// that is known.
+func (w *workspace) hasSchemas(connectionID string) bool {
+	w.sidebar.contents.tableGroups(connectionID) // has the core asked
+	return w.sidebar.contents.profiles[connectionID].Schemas
 }
 
 // retarget points the tab at another database. What it shows stays until the next run.

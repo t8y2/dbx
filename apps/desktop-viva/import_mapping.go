@@ -122,7 +122,7 @@ func (d *tableImport) declareColumns() {
 	heading := func(text string) func() {
 		return func() { ui.Text(tr(text)).FontSize(11).Weight(gfx.WeightMedium).Color(mutedInk) }
 	}
-	line(func() { d.declareTickAll() }, heading("Source"), heading("Target"), heading("Type"))
+	line(func() { d.declareTickAll() }, heading("Source"), heading(trIn("tableImport.targetColumn", "Target")), heading("Type"))
 	ui.Slot().FillWidth().Height(1).MarginX(8).Background(hairline)
 	names := append([]string{""}, d.columnNames()...)
 	ui.Scroll().FillWidth().MaxHeight(mappingHeight - 37).Lazy().Children(func() {

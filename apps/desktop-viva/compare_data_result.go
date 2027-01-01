@@ -215,7 +215,7 @@ func (r *dataRun) declareTables() {
 				}, func() {
 					ui.Text(table.Target).FontSize(12).LineHeight(16).Mono().Color(mutedInk).Ellipsis()
 				}, func() {
-					label, tint, fill := "Same", success, success
+					label, tint, fill := trIn("dataCompare.statusSame", "Same"), success, success
 					switch table.Status {
 					case "different":
 						label, tint, fill = "Different", noticeInk, amber500
@@ -504,7 +504,7 @@ func (d *dataCompare) declareButtons(w *workspace, held bool) {
 		if workButton(tr("Close"), outlineButton, nil).Clicked() {
 			ui.After(d.leave)
 		}
-		if enabled(workButton(tr("Compare Data"), primaryButton, &lucide.GitCompareArrows), d.ready()).Clicked() {
+		if enabled(workButton(trIn("dataCompare.compare", "Compare Data"), primaryButton, &lucide.GitCompareArrows), d.ready()).Clicked() {
 			ui.After(func() { d.compare(w) })
 		}
 		return

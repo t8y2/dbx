@@ -371,10 +371,10 @@ func (d *schemaDiagram) declareCanvas(w *workspace) {
 				return ui.ButtonBase(tr(label)).Size(28, 28).Radius(6).Center().Border(1, hairline).Background(raised).Hover(ui.Look{}.Background(accent)).
 					Tooltip(tr(label)).Disabled(!enabled).Children(func() { ui.Icon(icon).Size(14, 14).Color(faint(ink, enabled)) }).Clicked()
 			}
-			if tool("Undo", lucide.Undo2, len(d.undo) > 0) {
+			if tool(trIn("diagram.undo", "Undo"), lucide.Undo2, len(d.undo) > 0) {
 				d.step(w, &d.undo, &d.redo)
 			}
-			if tool("Redo", lucide.RotateCw, len(d.redo) > 0) {
+			if tool(trIn("diagram.redo", "Redo"), lucide.RotateCw, len(d.redo) > 0) {
 				d.step(w, &d.redo, &d.undo)
 			}
 			if tool("Zoom in", lucide.ZoomIn, d.view.Zoom() < 2) {

@@ -43,6 +43,8 @@ type keyEditor struct {
 	creating bool
 	key      string
 	text     string
+	code     codeText // the text while it is edited
+	shown    bool     // the code has the text
 	format   string
 	mode     string // of a new node of ZooKeeper
 	expiry   string
@@ -270,16 +272,24 @@ func (p *keysPage) declareEditor() {
 				ui.Spacer()
 				if e.format == kvJSON && compactButton("Pretty", nil).Clicked() {
 					if laid, ok := prettyKey(e.text); ok {
-						e.text, e.problem = laid, ""
+						e.text, e.problem, e.shown = laid, "", false
 					} else {
 						e.problem = tr("Invalid JSON")
 					}
 				}
 				if format, _ := choose("Value format", e.format, formatsOf(server)); format != e.format {
 					e.format, e.problem = format, ""
+					e.code.speak(keyGrammar(format))
 				}
 			})
-			ui.TextArea(&e.text, tr("Value content"), "").Mono().FillWidth().Height(260)
+			if !e.shown {
+				e.shown = true
+				e.code.show(e.text, keyGrammar(e.format))
+			}
+			ui.Column().FillWidth().Height(260).Radius(6).Border(1, hairline).Clip().Children(func() {
+				e.code.declare(tr("Value content"))
+			})
+			e.text = e.code.text()
 			if e.problem != "" {
 				ui.Wrap(e.problem).FontSize(12).LineHeight(20).Color(danger).FillWidth()
 			}

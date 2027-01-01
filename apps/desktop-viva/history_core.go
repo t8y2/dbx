@@ -165,15 +165,29 @@ func (e *historyEntry) kind() string {
 	return "query"
 }
 
-// kindNames are the names of a kind of activity, in full and as a badge.
-var kindNames = map[string][2]string{
-	"query":         {"Query", "SQL"},
-	"data_change":   {"Data change", "Data"},
-	"schema_change": {"Schema change", "DDL"},
-	"import":        {"Import", "Import"},
-	"transfer":      {"Transfer", "Move"},
-	"redis_command": {"Redis Command", "Redis"},
-	"mcp":           {"MCP call", "MCP"},
+// kindNames are the names of a kind of activity.
+var kindNames = map[string]string{
+	"query": "Query", "data_change": "Data change", "schema_change": "Schema change", "import": "Import", "transfer": "Transfer",
+	"redis_command": "Redis Command", "mcp": "MCP call",
+}
+
+// kindBadge is such a kind in a word.
+func kindBadge(kind string) string {
+	switch kind {
+	case "query":
+		return trIn("history.kindShort.query", "SQL")
+	case "data_change":
+		return trIn("history.kindShort.data_change", "Data")
+	case "schema_change":
+		return trIn("history.kindShort.schema_change", "DDL")
+	case "import":
+		return trIn("history.kindShort.import", "Import")
+	case "transfer":
+		return trIn("history.kindShort.transfer", "Move")
+	case "redis_command":
+		return "Redis"
+	}
+	return "MCP"
 }
 
 // formatDuration is formatQueryDuration of the web client.

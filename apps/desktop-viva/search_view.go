@@ -73,8 +73,8 @@ func searchBadge(text string, filled bool) {
 func (tab *searchTab) declareForm() {
 	start := false
 	ui.Row().FillWidth().Shrink(0).Gap(12).Items(ui.End).Children(func() {
-		labelled("Keyword", func() {
-			field := ui.TextField(&tab.searches.Keyword, tr("Keyword"), tr("Enter a user ID, email, order number...")).
+		labelled(trIn("databaseSearch.keyword", "Keyword"), func() {
+			field := ui.TextField(&tab.searches.Keyword, trIn("databaseSearch.keyword", "Keyword"), tr("Enter a user ID, email, order number...")).
 				FillWidth().Height(36).FontSize(14).Focus(focusLook()).Disabled(tab.running)
 			if tab.focus {
 				tab.focus = false
@@ -98,7 +98,7 @@ func (tab *searchTab) declareForm() {
 				FillWidth().Height(36).FontSize(14).Focus(focusLook()).Disabled(tab.running).Submitted() || start
 		}).Width(90)
 		ready := !tab.running && tab.searches.Keyword != ""
-		label, icon := "Search", &lucide.Search
+		label, icon := trIn("databaseSearch.search", "Search"), &lucide.Search
 		if tab.running {
 			label, icon = "Searching", nil
 		}
@@ -140,12 +140,12 @@ func (tab *searchTab) declareProgress() {
 func (tab *searchTab) declareResults() {
 	ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(112).Gap(8).Children(func() {
 		ui.Row().FillWidth().Height(20).Shrink(0).Items(ui.Center).Children(func() {
-			ui.Text(tr("Results")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+			ui.Text(trIn("databaseSearch.results", "Results")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 			ui.Spacer()
 			searchBadge(strconv.Itoa(len(tab.hits)), false)
 		})
 		if len(tab.hits) > 0 {
-			ui.List(&tab.list, len(tab.hits), tab.declareHit).Label(tr("Results")).FillWidth().Basis(0).Grow(1)
+			ui.List(&tab.list, len(tab.hits), tab.declareHit).Label(trIn("databaseSearch.results", "Results")).FillWidth().Basis(0).Grow(1)
 			return
 		}
 		text := "No matches yet"

@@ -339,7 +339,7 @@ func (d *resultTransfer) declareReview(w *workspace) {
 	}
 	title, about := "Execution preview", "Review this transfer. Preview does not write to the target database."
 	if d.review == lookToConfirm {
-		title, about = "Confirm transfer", "Review the destination and operations. Confirming will start writing to the target database."
+		title, about = trIn("grid.exportDatabaseConfirmTitle", "Confirm transfer"), "Review the destination and operations. Confirming will start writing to the target database."
 	}
 	plan := "Append rows to the existing target table (INSERT), preserving existing data"
 	switch {
@@ -365,10 +365,10 @@ func (d *resultTransfer) declareReview(w *workspace) {
 		ui.Column().FillWidth().Gap(12).Children(func() {
 			ui.Wrap(tr(about)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			for _, fact := range [][2]string{
-				{"Source", placeName(w, d.result.at, source)},
-				{"Destination", placeName(w, d.to.at, strings.TrimSpace(d.table))},
+				{trIn("grid.exportDatabaseSource", "Source"), placeName(w, d.result.at, source)},
+				{trIn("grid.exportDatabaseTarget", "Destination"), placeName(w, d.to.at, strings.TrimSpace(d.table))},
 				{"Data size", trf("Currently loaded: %d rows · %d columns", len(d.result.result.Rows), len(columns))},
-				{"Planned operations", tr(plan)},
+				{trIn("grid.exportDatabaseOperations", "Planned operations"), tr(plan)},
 				{"Source result columns", strings.Join(columns, ", ")},
 			} {
 				ui.Key(fact[0])
@@ -387,13 +387,13 @@ func (d *resultTransfer) declareReview(w *workspace) {
 		})
 	}, func() {
 		ui.Spacer()
-		back = workButton("Back to settings", outlineButton, nil).Clicked()
+		back = workButton(trIn("grid.exportDatabaseBack", "Back to settings"), outlineButton, nil).Clicked()
 		if d.review == lookToConfirm {
 			kind := primaryButton
 			if d.overwrite && !d.create {
 				kind = dangerButton
 			}
-			agreed = workButton("Confirm transfer", kind, nil).Clicked()
+			agreed = workButton(trIn("grid.exportDatabaseConfirm", "Confirm transfer"), kind, nil).Clicked()
 		}
 	})
 	if agreed {

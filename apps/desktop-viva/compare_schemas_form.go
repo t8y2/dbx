@@ -261,7 +261,7 @@ func (d *schemaCompare) declareFormButtons(w *workspace) {
 		ui.After(func() { d.form = false })
 	}
 	ui.Spacer()
-	if enabled(workButton(tr("Compare"), primaryButton, &lucide.GitCompareArrows), d.ready()).Clicked() {
+	if enabled(workButton(trIn("diff.compare", "Compare"), primaryButton, &lucide.GitCompareArrows), d.ready()).Clicked() {
 		ui.After(func() { d.unlessEdited(func() { d.compare(w) }) })
 	}
 }

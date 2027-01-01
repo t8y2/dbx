@@ -196,7 +196,7 @@ func (p *objectsPage) alterRows(rows []*objectRow, action alterAction) {
 			changed = checkOption(&cascade, "Use CASCADE", cascadeHint(action))
 		}
 		if action == dropAction && tables && !single {
-			checkOption(&keepGoing, "Continue on error", "Keep dropping remaining tables even if one fails (e.g., due to foreign key constraints).")
+			checkOption(&keepGoing, trIn("contextMenu.batchDropContinueOnError", "Continue on error"), "Keep dropping remaining tables even if one fails (e.g., due to foreign key constraints).")
 			w.changes.question.keepGoing = keepGoing
 		}
 		return changed

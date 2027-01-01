@@ -175,10 +175,10 @@ func (r *schemaRun) declareConfirm(w *workspace) {
 				})
 			}
 			ui.Row().FillWidth().Pad(12).Gap(8).Radius(4).Border(1, cancelledFill.WithAlpha(0.4)).Background(cancelledFill.WithAlpha(0.08)).Items(ui.Start).Children(func() {
-				box := ui.ToggleBase(&r.keepGoing, tr("Continue on error")).Size(16, 16).Shrink(0).Center().Focus(focusLook())
+				box := ui.ToggleBase(&r.keepGoing, trIn("diff.continueOnError", "Continue on error")).Size(16, 16).Shrink(0).Center().Focus(focusLook())
 				box.Children(func() { tickBox(r.keepGoing) })
 				ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					ui.Text(tr("Continue on error")).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(noticeInk)
+					ui.Text(trIn("diff.continueOnError", "Continue on error")).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(noticeInk)
 					ui.Wrap(tr("Runs the script statement by statement: failed statements are skipped so later statements still run; already executed statements are not rolled back.")).
 						FontSize(12).LineHeight(16).Color(noticeInk).FillWidth()
 				})

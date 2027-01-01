@@ -10,6 +10,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/app/singleinstance"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 )
@@ -25,6 +26,21 @@ var ownTitlebar = runtime.GOOS != "linux"
 
 func (w *workspace) window() (app.Config, ui.PageConfig) {
 	config := app.Config{Title: cmp.Or(prefs.WindowTitle, defaultTitle), Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit}
+	place := &w.panes.layout.Window
+	if place.Width > 0 && place.Height > 0 {
+		config.Width, config.Height, config.Maximized = place.Width, place.Height, place.Maximized
+		config.Origin = &gfx.Point{X: place.X, Y: place.Y}
+	}
+	// It is written with the next change of the layout, and as the client ends.
+	config.OnFrameChange = func(r gfx.Rect) {
+		place.X, place.Y, place.Width, place.Height = r.X, r.Y, int(r.Width), int(r.Height)
+	}
+	config.OnResize = func(size gfx.Size) {
+		if !place.Maximized {
+			place.Width, place.Height = int(size.Width), int(size.Height)
+		}
+	}
+	config.OnMaximize = func(maximized bool) { place.Maximized = maximized }
 	if !prefs.SmallWindow { // pages are made for no less, but a tiling window manager may know better
 		config.MinWidth, config.MinHeight = 760, 600
 	}

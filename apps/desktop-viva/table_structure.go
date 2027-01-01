@@ -221,21 +221,35 @@ func (s *tableStructure) limits() *structureLimits { return limitsOf[s.page.tab.
 
 func (s *tableStructure) mysql() bool { return s.page.tab.databaseType() == "mysql" }
 
-// openStructure shows the tab that changes the table, and opens it when there is none.
-func (t *tablePage) openStructure() {
-	w := t.tab.workspace
+func (t *tablePage) openStructure() { t.tab.workspace.openStructure(t.object) }
+
+// openStructure shows the tab that changes a table, and opens it when there is none.
+func (w *workspace) openStructure(object objectRequest) {
 	for _, tab := range w.queryTabs() {
-		if tab.table != nil && tab.table.structure != nil && tab.table.object == t.object {
+		if tab.table != nil && tab.table.structure != nil && tab.table.object == object {
 			w.activate(tab)
 			return
 		}
 	}
-	tab := w.newTab(trf("Edit: %s", t.object.Name), t.object.target, "")
-	tab.showTable(t.object)
+	w.structureTab(trf("Edit: %s", object.Name), object, false)
+}
+
+// createTable opens a tab for a table that is not there yet.
+func (w *workspace) createTable(at target) {
+	w.structureTab(tr("Create Table"), objectRequest{target: at, Kind: tableKind}, true)
+}
+
+func (w *workspace) structureTab(title string, object objectRequest, creating bool) {
+	tab := w.newTab(title, object.target, "")
+	tab.showTable(object)
 	tab.table.changeStructure()
+	tab.table.structure.creating = creating
 	w.insertTab(len(w.tabs), tab)
 	tab.table.open()
 }
+
+// changesTables reports whether tables of a database can be made and changed here.
+func (w *workspace) changesTables(at target) bool { return limitsOf[w.databaseType(at)] != nil }
 
 func (t *tablePage) changeStructure() { t.structure = &tableStructure{page: t, lists: lists{font: 11}} }
 
@@ -365,6 +379,9 @@ func (s *tableStructure) ready() bool {
 }
 
 func (s *tableStructure) changed() bool {
+	if s.creating && strings.TrimSpace(s.page.object.Name) == "" {
+		return false // it always has something to say
+	}
 	return s.was != nil && (len(s.plan.Statements) > 0 || len(s.plan.Warnings) > 0)
 }
 
@@ -407,6 +424,7 @@ func (s *tableStructure) run(plan changePlan, draft string, done func(applied bo
 			}
 			if s.plan = (changePlan{}); s.creating {
 				s.creating = false
+				s.page.tab.title = trf("Edit: %s", object.Name)
 				w.toaster.Show(tr("Table created successfully"), "", ui.ToastDefault)
 				w.tablesChanged(object.target)
 			} else {

@@ -91,7 +91,7 @@ var kindTitles = map[objectKind]string{
 func (d *dataTransfer) declareObjects() {
 	tables := d.of(tableKind)
 	ui.Row().Gap(4).Children(func() {
-		ui.Text(strings.ToUpper(tr("Objects"))).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
+		ui.Text(strings.ToUpper(trIn("transfer.objects", "Objects"))).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
 		if len(tables.names) > 0 {
 			ui.Textf("(%d/%d)", len(tables.chosen()), len(tables.names)).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk.WithAlpha(0.6))
 		}
@@ -112,7 +112,7 @@ func (d *dataTransfer) declareObjects() {
 		smallCheck(&d.onlyPicked, "Selected only")
 		label := "Select All"
 		if all {
-			label = "Deselect All"
+			label = trIn("transfer.deselectAll", "Deselect All")
 		}
 		if workButton(label, outlineButton, nil).Clicked() {
 			for _, group := range d.kinds {
@@ -274,7 +274,7 @@ func (d *dataTransfer) declareOptions(w *workspace) {
 	}
 	cases := []string{"preserve", "lower", "upper"}
 	caseName := func(id string) string {
-		return tr(map[string]string{"preserve": "Preserve", "lower": "Lowercase", "upper": "Uppercase"}[id])
+		return tr(map[string]string{"preserve": "Preserve", "lower": trIn("transfer.tableNameCaseLower", "Lowercase"), "upper": trIn("transfer.tableNameCaseUpper", "Uppercase")}[id])
 	}
 	line("Target table name case", func() { fitting("Target table name case", &d.tableCase, cases, caseName).Self(ui.Center) })
 	line("Target column name case", func() { fitting("Target column name case", &d.columnCase, cases, caseName).Self(ui.Center) })

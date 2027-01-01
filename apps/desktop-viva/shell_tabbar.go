@@ -127,7 +127,13 @@ func (w *workspace) declareTabs(group *editorGroup, row tabRow) {
 	}
 	var act func()
 	area := ui.Scroll().Basis(0).Grow(1).FillHeight().WheelSideways()
-	area.Draw(func(d *ui.DrawContext) { scroller.view = d.Rect }).Children(func() {
+	area.Draw(func(d *ui.DrawContext) {
+		if narrower := d.Rect.Width < scroller.view.Width; narrower { // the tab in front may be out of sight now
+			group.strip.reveal, w.asideFront = group.active, ""
+			d.Canvas.RequestFrame()
+		}
+		scroller.view = d.Rect
+	}).Children(func() {
 		ui.Row().Height(tabBarHeight).DrawOver(func(d *ui.DrawContext) { w.drawGroupDrop(d, group, row.pinned) }).Children(func() {
 			for _, entry := range row.entries {
 				switch {
@@ -137,13 +143,13 @@ func (w *workspace) declareTabs(group *editorGroup, row tabRow) {
 					w.declareTabGroup(group, entry.group)
 				default:
 					ui.KeyInt(entry.tab.head().id)
-					if do := w.declareTab(group, entry, scroller, area.ScrollState()); do != nil {
+					if do := w.declareTab(group, entry, area); do != nil {
 						act = do
 					}
 				}
 			}
 			if !row.pinned && group == w.group() {
-				w.declareAsideTabs()
+				w.declareAsideTabs(area)
 			}
 		})
 	})
@@ -154,7 +160,7 @@ func (w *workspace) declareTabs(group *editorGroup, row tabRow) {
 }
 
 // declareTab shows one tab and returns what the user asked of it.
-func (w *workspace) declareTab(group *editorGroup, entry tabEntry, scroller *tabScroller, scroll *ui.ScrollState) (act func()) {
+func (w *workspace) declareTab(group *editorGroup, entry tabEntry, area ui.Box) (act func()) {
 	tab, drag := entry.tab, &w.tabDrag
 	connection, hit := w.connection(tab.place().ConnectionID), ui.ID()
 	shown := tab == group.active && !w.aside()
@@ -180,10 +186,6 @@ func (w *workspace) declareTab(group *editorGroup, entry tabEntry, scroller *tab
 		pill.Opacity(0.4)
 	}
 	pill.Draw(func(d *ui.DrawContext) {
-		if group.strip.reveal == tab {
-			group.strip.reveal = nil
-			revealAcross(d.Canvas, scroll, scroller.view, d.Rect)
-		}
 		look.draw(d)
 		if over && !dragged {
 			drag.after = drag.state.At().X >= d.Rect.X+d.Rect.Width/2
@@ -194,6 +196,9 @@ func (w *workspace) declareTab(group *editorGroup, entry tabEntry, scroller *tab
 			d.Canvas.Fill(edge, ring)
 		}
 	})
+	if group.strip.reveal == tab {
+		reveal(area, pill, func() { group.strip.reveal = nil })
+	}
 	pill.Children(func() {
 		w.declareTabIcon(tab)
 		if w.renaming.tab == tab {
@@ -363,19 +368,6 @@ func (w *workspace) describeTab(tab tabPage, pill ui.Box) {
 		},
 	}
 	hovercard.View(fullTitle(tab), card.Width(204).Delays(300*time.Millisecond, 0))
-}
-
-// revealAcross scrolls a strip as little as shows all of r.
-func revealAcross(canvas *gfx.Canvas, scroll *ui.ScrollState, view, r gfx.Rect) {
-	switch {
-	case r.X < view.X:
-		scroll.ScrollToX(scroll.OffsetX + r.X - view.X)
-	case r.X+r.Width > view.X+view.Width:
-		scroll.ScrollToX(scroll.OffsetX + r.X + r.Width - view.X - view.Width)
-	default:
-		return
-	}
-	canvas.RequestFrame()
 }
 
 // declareBar is the thin scrollbar over a strip that is longer than its room, while

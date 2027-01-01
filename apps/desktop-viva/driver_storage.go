@@ -135,9 +135,9 @@ func (w *workspace) controlRuntime(runtime driverRuntime, restart bool) {
 		err := w.core.call(method, map[string]string{"driver": runtime.ID}, new(any))
 		return func() {
 			if r.busy = ""; err != nil {
-				w.warn(fmt.Sprintf(failed, runtime.Label, err.Error()))
+				w.warn(trf(failed, runtime.Label, err.Error()))
 			} else {
-				w.say(fmt.Sprintf(done, runtime.Label))
+				w.say(trf(done, runtime.Label))
 			}
 			w.readRuntimes(false)
 		}

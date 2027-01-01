@@ -54,11 +54,13 @@ const (
 	draftExtended
 )
 
-var columnTable = []structureColumn{
-	draftPlace: {"#", 38, true}, draftActions: {"Actions", 86, true}, draftName: {"Column", 168, false}, draftType: {"Type", 136, false},
-	draftLength: {"Length", 82, false}, draftNotNull: {"Not null", 60, true}, draftKey: {"Primary Key", 52, true},
-	draftDefault: {"Default", 108, false}, draftComment: {"Comment", 220, false},
-	draftCharset: {"Charset", 92, false}, draftCollation: {"Collation", 150, false}, draftExtended: {"Extended", 144, false},
+func columnTable() []structureColumn {
+	return []structureColumn{
+		draftPlace: {"#", 38, true}, draftActions: {"Actions", 86, true}, draftName: {trIn("structureEditor.columnName", "Column"), 168, false}, draftType: {"Type", 136, false},
+		draftLength: {"Length", 82, false}, draftNotNull: {"Not null", 60, true}, draftKey: {"Primary Key", 52, true},
+		draftDefault: {trIn("structureEditor.defaultValue", "Default"), 108, false}, draftComment: {"Comment", 220, false},
+		draftCharset: {"Charset", 92, false}, draftCollation: {"Collation", 150, false}, draftExtended: {"Extended", 144, false},
+	}
 }
 
 func (s *tableStructure) declareColumns() {
@@ -69,7 +71,7 @@ func (s *tableStructure) declareColumns() {
 			return !strings.Contains(strings.ToLower(c.Name), search) && !strings.Contains(strings.ToLower(c.Comment), search)
 		})
 	}
-	columns := slices.Clone(columnTable)
+	columns := columnTable()
 	if slices.ContainsFunc(shown, func(c *columnDraft) bool { return c.Extra.Identity != nil }) {
 		columns[draftExtended].width = 252 // the start and the step are beside the choice
 	}
@@ -114,14 +116,14 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 			case c.Original == nil:
 				label, icon, able = "Remove", lucide.X, true
 			case c.Dropped:
-				label, icon = "Restore", lucide.RefreshCw
+				label, icon = trIn("structureEditor.restore", "Restore"), lucide.RefreshCw
 			}
 			if structureIcon(tr(label), icon, able && !s.saving).Clicked() {
 				ui.After(func() { s.dropColumn(c) })
 			}
 		})
 		cell(draftName).Children(func() {
-			field := structureField(&c.Name, "Column", "", enabled)
+			field := structureField(&c.Name, trIn("structureEditor.columnName", "Column"), "", enabled)
 			if key != noKey {
 				field.Color(faint(keyInks[key], enabled)).Weight(gfx.WeightSemibold)
 			}
@@ -239,7 +241,7 @@ var timePresets = append(slices.Clone(defaultPresets[:6]), [2]string{"CURRENT_TI
 var oraclePresets = append(slices.Clone(defaultPresets[:4]), [2]string{"SYSDATE", "date"}, [2]string{"SYSTIMESTAMP", "timestamp"}, defaultPresets[4])
 
 func (s *tableStructure) declareDefault(c *columnDraft, name string, enabled bool) {
-	field := structureField(&c.Default, "Default", "", enabled)
+	field := structureField(&c.Default, trIn("structureEditor.defaultValue", "Default"), "", enabled)
 	if c.Default != "" && !strings.EqualFold(strings.TrimSpace(c.Default), "null") {
 		field.Color(faint(structureInk(c.DataType), enabled))
 	}
@@ -295,7 +297,7 @@ func (s *tableStructure) declareIdentity(c *columnDraft, name string, enabled bo
 	for _, number := range []struct {
 		text  *string
 		label string
-	}{{&c.seed, "Seed"}, {&c.increment, "Increment"}} {
+	}{{&c.seed, "Seed"}, {&c.increment, trIn("structureEditor.identityIncrement", "Increment")}} {
 		ui.Row().Width(56).Shrink(0).Children(func() {
 			if structureField(number.text, number.label, number.label, enabled).Border(1, hairline).Changed() {
 				c.setIdentity(generation)
@@ -456,7 +458,7 @@ func (s *tableStructure) declareDamengIdentity(c *columnDraft, enabled bool) {
 	for _, number := range []struct {
 		text  *string
 		label string
-	}{{&c.seed, "Seed"}, {&c.increment, "Increment"}} {
+	}{{&c.seed, "Seed"}, {&c.increment, trIn("structureEditor.identityIncrement", "Increment")}} {
 		ui.Row().Width(56).Shrink(0).Children(func() {
 			if structureField(number.text, number.label, number.label, asked).Border(1, hairline).Changed() {
 				c.readCounting()

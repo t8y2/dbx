@@ -45,6 +45,15 @@ func (d *resultDialog) confirmProduction(statements []string, proceed, refuse fu
 	}
 }
 
+// confirmPoints asks before points of InfluxDB are deleted, which is one by one.
+func (d *resultDialog) confirmPoints(set *resultSet, proceed, refuse func()) {
+	*d = resultDialog{
+		open: true, danger: true, title: "Delete InfluxDB Points", action: "Delete Points", proceed: proceed, refuse: refuse,
+		message: trf("Permanently delete %d selected point(s) from InfluxDB 1.x? Each predicate uses the exact time and every available tag. Deletes cannot be undone, and an error may occur after earlier points were deleted.", set.pending()),
+		details: trf("Measurement: %s", set.source.Name),
+	}
+}
+
 // confirmDelete asks before rows of the database are marked to be deleted.
 func (d *resultDialog) confirmDelete(view *resultGrid, rows []int) {
 	message := "This row will be marked for deletion and removed from the database after saving. Continue?"

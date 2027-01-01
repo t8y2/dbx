@@ -33,6 +33,10 @@ func (c *connectionConfig) completeDriver(kind *connectionKind) error {
 		return c.completeDameng()
 	case "etcd", "zookeeper":
 		return c.completeKeyServer()
+	case "influxdb", "influxdb3":
+		return c.completeInflux()
+	case "victoriametrics":
+		return c.completeMetrics()
 	case "gaussdb":
 		return c.completeGaussDB()
 	case "cassandra":

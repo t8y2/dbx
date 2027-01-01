@@ -70,6 +70,10 @@ func (w *workspace) declareBasics() {
 		w.declareKeyServer()
 	case kind.isRedis():
 		d.declareRedis()
+	case kind.isType("influxdb", "influxdb3"):
+		d.declareInflux()
+	case kind.isType("victoriametrics"):
+		d.declareVictoriaMetrics()
 	case kind.isNacos():
 		d.declareNacos()
 	case kind.isMq():

@@ -154,8 +154,10 @@ func (c *columnChoice) declare(w *workspace, anchor ui.Box, open *bool, headings
 			ui.Slot().FillWidth().Height(1).MarginTop(4).Background(hairline)
 			ui.Row().FillWidth().PadTop(4).Children(func() {
 				ui.Spacer()
-				reset := ui.ButtonBase(tr("Reset order")).Height(28).PadX(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
-				reset.Children(func() { ui.Text(tr("Reset order")).FontSize(12).Weight(gfx.WeightMedium).Color(ink) })
+				reset := ui.ButtonBase(trIn("grid.resetColumnOrder", "Reset order")).Height(28).PadX(8).Radius(6).Items(ui.Center).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+				reset.Children(func() {
+					ui.Text(trIn("grid.resetColumnOrder", "Reset order")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+				})
 				if enabled(reset, len(c.Order) > 0).Clicked() {
 					c.Order = nil
 					c.keep(w)

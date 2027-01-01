@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use dbx_core::data_grid_sql::{
-    DataGridColumnInfo, DataGridContextFilterConditionOptions, DataGridContextFilterMode, DataGridCountSqlOptions,
-    build_data_grid_context_filter_condition, build_data_grid_count_sql,
+    DBX_NEO4J_ELEMENT_ID_COLUMN, DataGridColumnInfo, DataGridContextFilterConditionOptions, DataGridContextFilterMode,
+    DataGridCountSqlOptions, build_data_grid_context_filter_condition, build_data_grid_count_sql,
 };
 use dbx_core::db::{ColumnInfo, IndexInfo, LargeValueCell, ObjectStatistics, QueryResult};
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
@@ -19,8 +19,9 @@ use dbx_core::schema::{
 };
 use dbx_core::sql::split_sql_statements_for_database;
 use dbx_core::sql_dialect::{
-    DBX_ROWID_COLUMN, TableDataSelectSqlOptions, build_table_data_select_sql_with_database,
-    quote_table_data_identifier, uses_oracle_row_id, uses_postgres_ctid, uses_synthetic_row_id,
+    DBX_ROWID_COLUMN, NEO4J_LEGACY_ELEMENT_ID_FUNCTION, TableDataSelectSqlOptions,
+    build_table_data_select_sql_with_database, neo4j_element_id_function, quote_table_data_identifier,
+    uses_oracle_row_id, uses_postgres_ctid, uses_synthetic_row_id,
 };
 use dbx_core::sql_risk::{SqlRisk, classify_sql_risk_for_database};
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,8 @@ pub(crate) struct TablePage {
     addressed: bool,
     /// It has no key of its own, and the user can name one.
     unkeyed: bool,
+    /// Its rows can be deleted, and nothing in them changed.
+    deletes_only: bool,
     /// A row is only found by all of its values.
     keyless: bool,
     table: Table,
@@ -169,8 +172,15 @@ impl Session {
             if unkeyed && identifier.iter().all(|name| columns.iter().any(|column| column.name == *name)) {
                 primary_keys = identifier; // one that names a column that is gone is forgotten
             }
-            let addressed =
-                !view && !decodes(&config) && (!primary_keys.is_empty() || matches_whole_rows(database_type));
+            let details: Vec<_> = columns.iter().map(details).collect();
+            let deletes_only = !view && crate::influx::deletes_points(&config, &details);
+            let fixed = shows_only(database_type);
+            let unkeyed = unkeyed && !fixed;
+            let addressed = deletes_only
+                || !view
+                    && !fixed
+                    && !decodes(&config)
+                    && (!primary_keys.is_empty() || matches_whole_rows(database_type));
             let names = columns
                 .iter()
                 .map(|column| ColumnName {
@@ -191,7 +201,18 @@ impl Session {
                 json!({ "editable": addressed, "analysis": { "selectStar": true, "multiSource": false } });
             let keyless = addressed && table.primary_keys.is_empty() && !has_locator(database_type, &table);
             let filters = filter_modes(database_type);
-            Ok(TablePage { editability, addressed, unkeyed, keyless, table, indexes, names, quote, filters })
+            Ok(TablePage {
+                editability,
+                addressed,
+                unkeyed,
+                deletes_only,
+                keyless,
+                table,
+                indexes,
+                names,
+                quote,
+                filters,
+            })
         })
     }
 
@@ -202,7 +223,8 @@ impl Session {
             let mut limit = page_size;
             if !keys.is_empty() {
                 limit = keys.len() + 1; // one more shows that a key is of several rows
-                let rows = keys.into_iter().map(|key| key_condition(config.db_type, &table, key));
+                let rows =
+                    keys.into_iter().map(|key| key_condition(config.db_type, server_version(&config), &table, key));
                 let rows = rows.collect::<Result<Vec<_>, _>>()?;
                 condition = if let [row] = &rows[..] { row.clone() } else { format!("({})", rows.join(") OR (")) };
             }
@@ -296,7 +318,7 @@ impl Session {
             let config = configured(&state, &target.connection_id).await?;
             let mut rows = Vec::with_capacity(keys.len());
             for key in keys {
-                let condition = key_condition(config.db_type, &table, key)?;
+                let condition = key_condition(config.db_type, server_version(&config), &table, key)?;
                 let sql = build_table_data_select_sql_with_database(
                     TableDataSelectSqlOptions {
                         where_input: Some(condition),
@@ -360,6 +382,7 @@ fn select(config: &ConnectionConfig, table: &Table) -> TableDataSelectSqlOptions
     TableDataSelectSqlOptions {
         database_type: Some(config.db_type),
         driver_profile: config.driver_profile.clone(),
+        server_version: server_version(config).map(Into::into),
         schema: table.schema.clone(),
         database: Some(table.database.clone()),
         table_name: table.table_name.clone(),
@@ -391,10 +414,26 @@ fn row_key(database_type: DatabaseType, columns: &[ColumnInfo], indexes: &[Index
     {
         return index.columns.iter().map(|name| by_name[&name.to_lowercase()].name.clone()).collect();
     }
+    if database_type == DatabaseType::Neo4j {
+        return vec![DBX_NEO4J_ELEMENT_ID_COLUMN.into()];
+    }
     if uses_synthetic_row_id(Some(database_type)) && !uses_postgres_ctid(Some(database_type)) {
         return vec![DBX_ROWID_COLUMN.into()];
     }
     Vec::new()
+}
+
+/// Servers whose rows stay as they are (`readonly` in databaseTableDataCapabilities.ts).
+fn shows_only(database_type: DatabaseType) -> bool {
+    matches!(
+        database_type,
+        DatabaseType::InfluxDb
+            | DatabaseType::InfluxDb3
+            | DatabaseType::VictoriaMetrics
+            | DatabaseType::Nebula
+            | DatabaseType::Kyuubi
+            | DatabaseType::Impala
+    )
 }
 
 /// Servers whose rows are found by all of their values when they have no key. The save
@@ -421,13 +460,16 @@ fn has_locator(database_type: DatabaseType, table: &Table) -> bool {
     if uses_postgres_ctid(Some(database_type)) {
         return table.primary_keys.is_empty() && matches!(kind.as_str(), "TABLE" | "BASE TABLE");
     }
+    if database_type == DatabaseType::Neo4j {
+        return true; // its builder always reads it
+    }
     table.primary_keys.iter().any(|key| key == DBX_ROWID_COLUMN)
         && (kind == "TABLE" || !uses_oracle_row_id(Some(database_type)))
 }
 
 /// Take the locators, the first column, out of a result.
 fn take_locators(query: &mut QueryResult) -> Vec<Value> {
-    if query.columns.first().is_none_or(|name| name != DBX_ROWID_COLUMN) {
+    if query.columns.first().is_none_or(|name| name != DBX_ROWID_COLUMN && name != DBX_NEO4J_ELEMENT_ID_COLUMN) {
         return Vec::new();
     }
     query.columns.remove(0);
@@ -514,8 +556,11 @@ fn mysql_value_is_long(data_type: &str, size: usize) -> bool {
 
 /// What the statements of the grid need to know of a column.
 pub(crate) fn column_details(table: &Table, name: &str) -> Option<DataGridColumnInfo> {
-    let column = table.columns.iter().find(|column| column.name.eq_ignore_ascii_case(name))?;
-    Some(DataGridColumnInfo {
+    table.columns.iter().find(|column| column.name.eq_ignore_ascii_case(name)).map(details)
+}
+
+fn details(column: &ColumnInfo) -> DataGridColumnInfo {
+    DataGridColumnInfo {
         name: column.name.clone(),
         data_type: column.data_type.clone(),
         is_nullable: column.is_nullable,
@@ -523,12 +568,36 @@ pub(crate) fn column_details(table: &Table, name: &str) -> Option<DataGridColumn
         column_default: column.column_default.clone(),
         extra: column.extra.clone(),
         collation: column.collation.clone(),
-    })
+    }
+}
+
+/// The version the server told when it was last tested. Neo4j names nodes by it.
+pub(crate) fn server_version(config: &ConnectionConfig) -> Option<&str> {
+    config.database_info.as_ref()?.product_version.as_deref()
+}
+
+/// The condition that finds a node of Neo4j. Before version 5 it was a number.
+fn node_condition(server_version: Option<&str>, id: &Value) -> String {
+    let text = id.as_str().map_or_else(|| id.to_string(), Into::into);
+    let function = neo4j_element_id_function(server_version);
+    if function == NEO4J_LEGACY_ELEMENT_ID_FUNCTION && text.parse::<i64>().is_ok() {
+        return format!("{function}(n) = {text}");
+    }
+    let text = text.replace('\\', "\\\\").replace('\'', "\\'");
+    format!("{function}(n) = '{text}'")
 }
 
 /// The condition that finds a row by its key.
-fn key_condition(database_type: DatabaseType, table: &Table, key: Vec<Value>) -> Result<String, String> {
+fn key_condition(
+    database_type: DatabaseType,
+    server_version: Option<&str>,
+    table: &Table,
+    key: Vec<Value>,
+) -> Result<String, String> {
     let conditions = table.primary_keys.iter().zip(key).map(|(name, value)| {
+        if database_type == DatabaseType::Neo4j && name == DBX_NEO4J_ELEMENT_ID_COLUMN {
+            return Some(node_condition(server_version, &value));
+        }
         let condition = build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
             database_type: Some(database_type),
             identifier_quote: None,
@@ -552,6 +621,14 @@ fn key_condition(database_type: DatabaseType, table: &Table, key: Vec<Value>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_is_found_as_its_server_names_it() {
+        let node = |version, id| node_condition(version, &id);
+        assert_eq!(node(Some("Neo4j/5.26.0"), json!("4:a'b:1")), "elementId(n) = '4:a\\'b:1'");
+        assert_eq!(node(Some("4.4.44"), json!("17")), "id(n) = 17");
+        assert_eq!(node(Some("4.4.44"), json!("1 OR true")), "id(n) = '1 OR true'");
+    }
 
     #[test]
     fn a_uuid_is_read_from_its_bytes() {

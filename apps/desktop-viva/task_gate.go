@@ -91,7 +91,7 @@ func (g *writeGate) declare(w *workspace) {
 	if c := w.connection(g.at.ConnectionID); c != nil {
 		name = c.Name
 	}
-	title, action := "Unlock writes", "Unlock writes"
+	title, action := "Unlock writes", trIn("readOnlyUnlock.confirmAction", "Unlock writes")
 	message := "This connection is read-only. Writes stay blocked unless you unlock them for a short window. The saved read-only setting will not be turned off."
 	details := trf("Connection: %s\nSource: %s\nWrites will be allowed for the selected duration, then read-only resumes automatically.", name, tr(g.source))
 	if g.shown == productionQuestion {

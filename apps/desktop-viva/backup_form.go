@@ -481,7 +481,7 @@ func (f *backupForm) declareConnections(w *workspace, several bool) {
 			})
 		})
 		if !found {
-			ui.Text(tr("No matching connections")).FontSize(14).Color(mutedInk).PadX(8).PadY(8)
+			ui.Text(trIn("databaseBackup.noMatchingConnections", "No matching connections")).FontSize(14).Color(mutedInk).PadX(8).PadY(8)
 		}
 	})
 }
@@ -641,9 +641,9 @@ func (f *backupForm) declareChosen() {
 	}
 	ui.Column().FillWidth().Pad(10).Gap(6).Radius(6).Border(1, hairline.WithAlpha(hairline.Alpha*0.7)).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 		ui.Row().FillWidth().Items(ui.Center).Children(func() {
-			ui.Text(tr("Selected databases")).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
+			ui.Text(trIn("databaseBackup.selectedDatabasesList", "Selected databases")).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(mutedInk)
 			ui.Spacer()
-			if linkText("Clear selection").Clicked() {
+			if linkText(trIn("databaseBackup.clearSelection", "Clear selection")).Clicked() {
 				clear(f.databases.picked)
 			}
 		})
@@ -732,7 +732,7 @@ func (f *backupForm) declareDatabaseList() {
 			return
 		}
 		if len(shown) == 0 {
-			nothing := "No matching databases"
+			nothing := trIn("databaseBackup.noMatchingDatabases", "No matching databases")
 			if f.onlyOn {
 				nothing = "No selected databases match the current filter"
 			}

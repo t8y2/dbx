@@ -200,10 +200,25 @@ func driverButton(label string, kind buttonKind, icon *gfx.Icon, height float32)
 }
 
 // declareAsideTabs are the tabs of the pages that are no tab of a group, after the others.
-func (w *workspace) declareAsideTabs() {
+func (w *workspace) declareAsideTabs(area ui.Box) {
+	front := ""
+	switch {
+	case w.drivers.front:
+		front = "drivers"
+	case w.settings.front:
+		front = "settings"
+	}
+	if front == "" {
+		w.asideFront = ""
+	}
+	show := func(tab ui.Box) {
+		if front != w.asideFront { // it was not in front before
+			reveal(area, tab, func() { w.asideFront = front })
+		}
+	}
 	if s := &w.drivers; s.open {
 		ui.Key("drivers")
-		chosen, closing := asideTab("Driver Manager", lucide.Package, driverIconColor, s.front, w.panes.layout.TabsAtBottom)
+		chosen, closing := asideTab("Driver Manager", lucide.Package, driverIconColor, s.front, w.panes.layout.TabsAtBottom, show)
 		if closing {
 			w.closeDrivers()
 		} else if chosen {
@@ -211,20 +226,23 @@ func (w *workspace) declareAsideTabs() {
 		}
 	}
 	if w.settings.open {
-		w.declareSettingsTab()
+		w.declareSettingsTab(show)
 	}
 }
 
 var driverIconColor = gfx.RGB(225, 113, 0)
 
 // asideTab is such a tab. It reports what the user asked of it.
-func asideTab(label string, icon gfx.Icon, tint gfx.Color, front, bottom bool) (chosen, closing bool) {
+func asideTab(label string, icon gfx.Icon, tint gfx.Color, front, bottom bool, show func(tab ui.Box)) (chosen, closing bool) {
 	id := ui.ID()
 	pill := ui.Row().Height(tabBarHeight).Shrink(0).PadX(8.5).Gap(4).Items(ui.Center).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: front})
 	pill.Draw(func(d *ui.DrawContext) {
 		tabLook{shown: front, bottom: bottom, color: tabLineActive}.draw(d)
 	})
+	if front {
+		show(pill)
+	}
 	pill.Children(func() {
 		ui.Icon(icon).Size(14, 14).Color(tint)
 		ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium).Color(ink).MarginBottom(2)

@@ -158,10 +158,10 @@ func (w *workspace) applySettings() {
 }
 
 // declareSettingsTab is the page's tab, after those of the queries.
-func (w *workspace) declareSettingsTab() {
+func (w *workspace) declareSettingsTab(show func(tab ui.Box)) {
 	p := &w.settings
 	ui.Key("settings")
-	chosen, closing := asideTab(tr("Settings"), lucide.Settings, settingsIconColor, p.front, w.panes.layout.TabsAtBottom)
+	chosen, closing := asideTab(tr("Settings"), lucide.Settings, settingsIconColor, p.front, w.panes.layout.TabsAtBottom, show)
 	if closing {
 		w.closeSettings()
 	} else if chosen {
@@ -391,7 +391,7 @@ func (w *workspace) declareAppearanceSettings() {
 				mode  themeMode
 				label string
 				icon  gfx.Icon
-			}{{lightMode, "Light", lucide.Sun}, {darkMode, "Dark", lucide.Moon}, {systemMode, "Follow System", lucide.SunMoon}} {
+			}{{lightMode, trIn("toolbar.themeLight", "Light"), lucide.Sun}, {darkMode, trIn("toolbar.themeDark", "Dark"), lucide.Moon}, {systemMode, "Follow System", lucide.SunMoon}} {
 				button := ui.ButtonBase(tr(choice.label)).Height(32).PadX(12).Gap(6).Items(ui.Center).Radius(6).Border(1, hairline).
 					Background(paper).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 				if w.look.mode == choice.mode {
@@ -452,7 +452,9 @@ func (w *workspace) declareEditorSettings() {
 			settingSelect("Default target for saved SQL", 144, &d.SavedTarget, []string{savedTarget, currentTarget},
 				map[string]string{savedTarget: tr("Saved target"), currentTarget: tr("Current tab")})
 		})
-		about = map[string]string{
+	})
+	settingRow(func() {
+		about := map[string]string{
 			currentTab: "Prioritize the currently active editor when its connection, database, and schema match; otherwise reuse the first matching editor or create a new tab.",
 			firstTab:   "Always apply to the first query editor matching the connection and database; create a new tab if none exists.",
 			anotherTab: "Always open and apply AI-generated SQL in a newly created query tab.",
@@ -461,6 +463,8 @@ func (w *workspace) declareEditorSettings() {
 			settingSelect("Target editor for AI-generated SQL", 192, &d.AssistantTab, []string{currentTab, firstTab, anotherTab},
 				map[string]string{currentTab: tr("Current editor (Recommended)"), firstTab: tr("First matching editor"), anotherTab: tr("Always new tab")})
 		})
+	})
+	settingRow(func() {
 		switchCard("Confirm before closing unsaved SQL", "When disabled, SQL tabs with unsaved edits close or quit without the save confirmation dialog.", &d.ConfirmClose)
 	})
 	w.declareProductionScopes()
@@ -558,7 +562,7 @@ func (p *settingsPage) declareDataSettings() {
 	settingRow(func() {
 		settingCard("Default view for execution plan", tr("Choose the default view displayed after running an execution plan (canvas, tree, summary, table, or raw)."), func() {
 			settingSelect("Default view for execution plan", 128, &d.PlanView, []string{string(planCanvas), string(planTree), string(planSummary), string(planTable), string(planRaw)},
-				map[string]string{string(planCanvas): tr("Canvas"), string(planTree): tr("Tree"), string(planSummary): tr("Summary"), string(planTable): tr("Table"), string(planRaw): tr("Raw")})
+				map[string]string{string(planCanvas): trIn("explain.canvas", "Canvas"), string(planTree): tr("Tree"), string(planSummary): tr("Summary"), string(planTable): trIn("explain.standardTable", "Table"), string(planRaw): trIn("explain.raw", "Raw")})
 		})
 	})
 	settingRow(func() {
@@ -601,7 +605,7 @@ func (w *workspace) declareSettingsQuestion() {
 	}, func() {
 		ui.Spacer()
 		keep = textButton(tr("Keep editing"), outlineButton, nil).Hit(keepID, tr("Keep editing")).Clicked()
-		if textButton(tr("Discard changes"), dangerButton, nil).Clicked() {
+		if textButton(trIn("settings.unsavedChangesCloseDiscard", "Discard changes"), dangerButton, nil).Clicked() {
 			p.edit(p.current())
 			w.closeSettings()
 		}

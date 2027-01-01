@@ -156,12 +156,12 @@ func (s *tableStructure) declareComment() {
 func (s *tableStructure) declareOptions() {
 	choices := &s.was.Choices
 	row := func(label string, width float32, choice func()) {
-		ui.Row().Shrink(0).Gap(8).Items(ui.Center).Children(func() {
+		ui.Row().Height(structureControl).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
 			ui.Text(tr(label)).FontSize(11).Color(mutedInk).Shrink(0)
 			ui.Row().Width(width).Radius(6).Border(1, hairline).Children(choice)
 		})
 	}
-	ui.Row().Height(structureControl).Shrink(0).Gap(16).Items(ui.Center).Children(func() {
+	ui.Flow().FillWidth().Shrink(0).Gap(12).Items(ui.Center).Children(func() {
 		row("Storage engine", 180, func() {
 			s.nameChoice("engine", "Storage engine", s.options.Engine, "Select a storage engine", choices.Engines, !s.saving, func(engine string) { s.options.Engine = engine })
 		})
@@ -457,7 +457,7 @@ func (s *tableStructure) declarePlan() {
 			if len(statements) > 0 && len(warnings) == 0 {
 				ui.Row().Height(16).PadX(6).Gap(4).Radius(8).Border(1, hairline).Items(ui.Center).Children(func() {
 					ui.Icon(lucide.Check).Size(10, 10).Color(ink)
-					ui.Text(tr("Ready")).FontSize(11).Weight(gfx.WeightMedium)
+					ui.Text(trIn("structureEditor.ready", "Ready")).FontSize(11).Weight(gfx.WeightMedium)
 				})
 			}
 			ui.Row().Basis(0).Grow(1)
@@ -498,7 +498,7 @@ func (s *tableStructure) declarePlan() {
 							ui.KeyInt(i)
 							ui.Row().FillWidth().PadX(6).PadY(5).Gap(6).Radius(6).Border(1, cautionLine).Background(cautionFill).Children(func() {
 								ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(cautionInk)
-								ui.Wrap(warning).Basis(0).Grow(1).FontSize(11).LineHeight(14.85).Color(cautionInk)
+								ui.Wrap(said(warning)).Basis(0).Grow(1).FontSize(11).LineHeight(14.85).Color(cautionInk)
 							})
 						}
 					})

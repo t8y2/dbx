@@ -124,6 +124,8 @@ func run() error {
 	w.tasks.stop()
 	w.hangUp()
 	w.background.pending.Wait()
+	w.panes.file.set(w.panes.layout)
+	err = errors.Join(err, w.panes.file.write())
 	return errors.Join(err, w.endSession())
 }
 

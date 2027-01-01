@@ -33,6 +33,11 @@ func (p *placeFields) load(w *workspace, then func()) {
 	p.loads++
 	p.loading, p.failure, p.shown = true, "", p.at
 	load, at := p.loads, p.at
+	if at.ConnectionID == "" {
+		p.loading, p.databases, p.schemas = false, nil, nil
+		then()
+		return
+	}
 	usual := ""
 	if c := w.connection(at.ConnectionID); c != nil {
 		usual = c.Database

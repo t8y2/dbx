@@ -418,7 +418,7 @@ func (h *historyPanel) declareRow(w *workspace, row ui.ListRow) {
 
 func (e *historyEntry) declareCard() {
 	ui.Row().FillWidth().Height(20).Shrink(0).Gap(4).Items(ui.Center).Children(func() {
-		badge := kindNames[e.kind()][1]
+		badge := kindBadge(e.kind())
 		if e.fromMCP() {
 			badge = "MCP"
 		}

@@ -116,7 +116,7 @@ func (view *resultGrid) hideIdenticalItem(menu *ui.MenuItems) {
 // declareColumnButtons are at the right end of the tabs of the results.
 func (p *resultPane) declareColumnButtons(view *resultGrid) {
 	panels, shown, all := &p.columns, view.set.width(), len(view.set.result.Columns)
-	label := "Columns"
+	label := trIn("grid.columnVisibility", "Columns")
 	if shown < all {
 		label = trf("Columns %d/%d", shown, all)
 	}
@@ -162,7 +162,7 @@ func (panels *columnPanels) declareList(view *resultGrid) {
 		return ui.Button(tr(label)).Ghost().Small().FontSize(12).Disabled(!enabled).Clicked()
 	}
 	ui.Row().FillWidth().Height(29).Shrink(0).PadX(8).Items(ui.Center).Background(barFill).Children(func() {
-		ui.Text(tr("Columns")).FontSize(12).Weight(gfx.WeightSemibold).Basis(0).Grow(1)
+		ui.Text(trIn("grid.columnVisibility", "Columns")).FontSize(12).Weight(gfx.WeightSemibold).Basis(0).Grow(1)
 		ui.Text(fmt.Sprintf("%d/%d", set.width(), len(order))).FontSize(10).FontFace(gridFace).Color(mutedInk)
 	})
 	rule()
@@ -256,7 +256,7 @@ func (panels *columnPanels) declareList(view *resultGrid) {
 	ui.Column().FillWidth().PadX(8).PadY(6).Gap(4).Background(barFill).Children(func() {
 		ui.Text(tr("At least one column stays visible.")).FontSize(11).Color(mutedInk)
 		ui.Row().FillWidth().Gap(4).Items(ui.Center).Justify(ui.End).Children(func() {
-			if small("Reset order", !slices.Equal(order, numbersTo(len(order)))) {
+			if small(trIn("grid.resetColumnOrder", "Reset order"), !slices.Equal(order, numbersTo(len(order)))) {
 				view.order = nil
 				view.arrangeColumns(slices.Sorted(slices.Values(view.shownColumns())))
 			}

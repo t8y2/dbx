@@ -282,11 +282,15 @@ func sizeButton(label string, tint ui.Color) ui.Box {
 		Children(func() { ui.Text(tr(label)).FontSize(12).Color(tint) })
 }
 
+func pageSizeName(size int) string {
+	return strconv.Itoa(size) + trIn("grid.rowsPerPageShort", " rows")
+}
+
 func (p *resultPane) declarePageSize(r *statementResult) {
 	pages := &p.pages
 	trigger := ui.ButtonBase(tr("Rows per page")).Height(20).Shrink(0).PadX(6).Gap(4).Radius(6).Items(ui.Center).
 		Hover(ui.Look{}.Background(accent)).Children(func() {
-		ui.Text(trf("%s rows", strconv.Itoa(r.page.Size))).FontSize(12).Color(mutedInk)
+		ui.Text(pageSizeName(r.page.Size)).FontSize(12).Color(mutedInk)
 		ui.Icon(ChevronDown).Size(12, 12).Color(faint(mutedInk, false))
 	})
 	if trigger.Clicked() {
@@ -300,9 +304,9 @@ func (p *resultPane) declarePageSize(r *statementResult) {
 	ui.Popover(trigger, &pages.sizes, ui.PopoverSpec{Width: 208, Side: ui.PopoverTop, Align: ui.End, Padding: 4}, func() {
 		for _, size := range pageSizes {
 			ui.KeyInt(size)
-			label := trf("%d rows", size)
-			if ui.ButtonBase(tr(label)).FillWidth().Height(28).PadX(8).Radius(4).Items(ui.Center).Justify(ui.Start).
-				Hover(ui.Look{}.Background(accent)).Children(func() { ui.Text(tr(label)).FontSize(14) }).Clicked() {
+			label := pageSizeName(size)
+			if ui.ButtonBase(label).FillWidth().Height(28).PadX(8).Radius(4).Items(ui.Center).Justify(ui.Start).
+				Hover(ui.Look{}.Background(accent)).Children(func() { ui.Text(label).FontSize(14) }).Clicked() {
 				apply(size)
 			}
 		}

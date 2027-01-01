@@ -20,7 +20,6 @@ type keeper struct {
 	naming *keptRun
 	name   ui.Field
 
-	view     gfx.Rect // the part of the row of tabs that is seen
 	revealed *keptRun // the tab that was last scrolled into view
 }
 
@@ -240,11 +239,11 @@ func (p *resultPane) declareRuns() {
 	}
 	var act func()
 	runs := ui.Scroll().FillHeight().Basis(0).Grow(1).MinWidth(160).WheelSideways()
-	runs.Draw(func(d *ui.DrawContext) { k.view = d.Rect }).Children(func() {
+	runs.Children(func() {
 		ui.Row().FillHeight().Gap(4).PadX(4).Items(ui.Center).Children(func() {
 			for i, run := range k.runs {
 				ui.KeyInt(run.number)
-				if asked := p.declareRun(i, run, runs.ScrollState()); asked != nil {
+				if asked := p.declareRun(i, run, runs); asked != nil {
 					act = asked
 				}
 			}
@@ -258,7 +257,7 @@ func (p *resultPane) declareRuns() {
 	}
 }
 
-func (p *resultPane) declareRun(i int, run *keptRun, scroll *ui.ScrollState) (act func()) {
+func (p *resultPane) declareRun(i int, run *keptRun, runs ui.Box) (act func()) {
 	k, front := &p.keeper, run == p.keeper.front
 	title := run.title(p.output(run))
 	remove := func() { p.closeRuns([]*keptRun{run}) }
@@ -270,12 +269,10 @@ func (p *resultPane) declareRun(i int, run *keptRun, scroll *ui.ScrollState) (ac
 	} else {
 		tab.Hover(ui.Look{}.Background(paper).Border(hairline))
 	}
-	tab.DrawOver(func(d *ui.DrawContext) {
-		if front && k.revealed != run {
-			k.revealed = run
-			revealAcross(d.Canvas, scroll, k.view, d.Rect)
-		}
-	}).Children(func() {
+	if front && k.revealed != run {
+		reveal(runs, tab, func() { k.revealed = run })
+	}
+	tab.Children(func() {
 		if run.pinned {
 			pinIcon(12, primaryInk, true)
 		}

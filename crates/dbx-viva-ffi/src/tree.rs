@@ -15,9 +15,9 @@ use dbx_core::db::{
     ObjectInfo, ObjectSourceKind, PartitionInfo, SchemaInfo, SubpartitionInfo, TableInfo, TriggerInfo,
 };
 use dbx_core::db_admin_sql::{
-    DatabaseObjectType, DropObjectSqlOptions, DropTableChildObjectSqlOptions, TableAdminSqlOptions,
-    TableChildObjectType, build_drop_object_sql, build_drop_table_child_object_sql, build_drop_table_sql,
-    build_empty_table_sql, build_truncate_table_sql,
+    DatabaseObjectType, DropObjectSqlOptions, DropTableChildObjectSqlOptions, RenameObjectSqlOptions,
+    TableAdminSqlOptions, TableChildObjectType, build_drop_object_sql, build_drop_table_child_object_sql,
+    build_drop_table_sql, build_empty_table_sql, build_rename_object_sql, build_truncate_table_sql,
 };
 use dbx_core::document_ops;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
@@ -144,6 +144,14 @@ impl AlterRequest {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RenameRequest {
+    #[serde(flatten)]
+    object: ObjectRequest,
+    new_name: String,
+}
+
 /// How many objects a group shows at first, the web client's default.
 const PAGE_SIZE: usize = 1000;
 
@@ -159,14 +167,26 @@ impl Session {
     pub(crate) fn tree_databases(&self, target: Target) -> Result<Vec<TreeDatabase>, String> {
         let config = self.connection(&target.connection_id)?;
         let id = target.connection_id;
-        let mongo = config.db_type == DatabaseType::MongoDb;
-        let vectors = keeps_vectors(config.db_type);
+        let config_type = config.db_type;
+        let mongo = config_type == DatabaseType::MongoDb;
+        let vectors = keeps_vectors(config_type);
         let (databases, settings) = self.run(move |state| async move {
             let databases = if mongo {
                 mongo_ops::mongo_list_databases_core(&state, &id).await?
             } else if vectors {
                 document_ops::list_databases_core(&state, &id).await?
             } else {
+                // The core lists the databases of these only once they are connected.
+                if matches!(
+                    config_type,
+                    DatabaseType::ClickHouse
+                        | DatabaseType::InfluxDb
+                        | DatabaseType::InfluxDb3
+                        | DatabaseType::VictoriaMetrics
+                        | DatabaseType::Salesforce
+                ) {
+                    state.get_or_create_pool(&id, None).await?;
+                }
                 schema::list_databases_core(&state, &id).await?.into_iter().map(|database| database.name).collect()
             };
             Ok((databases, editor_settings(&state).await?))
@@ -398,6 +418,25 @@ impl Session {
     pub(crate) fn tree_alter(&self, request: AlterRequest) -> Result<String, String> {
         let config = self.connection(&request.object.target.connection_id)?;
         alter_statement(&config, request)
+    }
+
+    /// The statement that gives a table or a view another name.
+    pub(crate) fn tree_rename(&self, request: RenameRequest) -> Result<String, String> {
+        let config = self.connection(&request.object.target.connection_id)?;
+        let object_type = match request.object.kind.as_str() {
+            "TABLE" => DatabaseObjectType::Table,
+            "VIEW" => DatabaseObjectType::View,
+            "MATERIALIZED_VIEW" => DatabaseObjectType::MaterializedView,
+            kind => return Err(format!("Renaming {kind} is not supported.")),
+        };
+        build_rename_object_sql(RenameObjectSqlOptions {
+            database_type: Some(config.db_type),
+            object_type,
+            schema: statement_schema(&config, &request.object.target),
+            old_name: request.object.name,
+            new_name: request.new_name,
+            identifier_quote: None,
+        })
     }
 
     /// Close what is open to a connection. It opens again when it is next used.

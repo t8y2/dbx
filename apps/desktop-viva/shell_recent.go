@@ -186,7 +186,7 @@ func (r *recents) declareTab(w *workspace, tab *recentTab, i int, list ui.Box) b
 	if i == r.chosen {
 		row.Background(accent)
 		if r.reveal {
-			row.Draw(func(d *ui.DrawContext) { r.reveal = false; revealDown(d.Canvas, list, d.Rect) })
+			reveal(list, row, func() { r.reveal = false })
 		}
 	}
 	row.Children(func() {
@@ -211,16 +211,17 @@ func (r *recents) declareTab(w *workspace, tab *recentTab, i int, list ui.Box) b
 	return row.Clicked()
 }
 
-// revealDown scrolls a list as little as shows all of r.
-func revealDown(canvas *gfx.Canvas, list ui.Box, r gfx.Rect) {
-	view, scroll := list.Rect(), list.ScrollState()
-	switch {
-	case r.Y < view.Y:
-		scroll.ScrollTo(scroll.Offset + r.Y - view.Y)
-	case r.Y+r.Height > view.Y+view.Height:
-		scroll.ScrollTo(scroll.Offset + r.Y + r.Height - view.Y - view.Height)
-	default:
-		return
-	}
-	canvas.RequestFrame()
+// reveal scrolls an area as little as shows all of a part inside it, and then calls done.
+// The area does it, because a part that is out of sight is not painted.
+func reveal(area, part ui.Box, done func()) {
+	area.DrawOver(func(d *ui.DrawContext) {
+		done()
+		view, r, scroll := d.Rect, part.Rect(), area.ScrollState()
+		x, y := scroll.OffsetX, scroll.Offset
+		scroll.ScrollToX(x + max(r.X+r.Width-view.X-view.Width, 0) + min(r.X-view.X, 0))
+		scroll.ScrollTo(y + max(r.Y+r.Height-view.Y-view.Height, 0) + min(r.Y-view.Y, 0))
+		if scroll.OffsetX != x || scroll.Offset != y {
+			d.Canvas.RequestFrame()
+		}
+	})
 }

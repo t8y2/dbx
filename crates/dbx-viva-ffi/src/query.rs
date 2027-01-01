@@ -217,6 +217,9 @@ impl Session {
                 item.execution_error.then(|| statement_error(&item) + &error_marker(&item, &script, database_type));
             let mut result = item.result;
             drop_row_number(&mut result, &run.executed_sql, &run.sql);
+            if matches!(database_type, DatabaseType::Neo4j | DatabaseType::Nebula) {
+                crate::graph::show_cells(&mut result);
+            }
             run.query = Some(result);
         }
         Ok(QueryRun { statements: runs, database: None })

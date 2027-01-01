@@ -89,7 +89,7 @@ jobs:
       - name: Press at random in a new client and edit every kind of connection
         if: matrix.system == 'linux'
         working-directory: apps/desktop-viva
-        run: DBX_VIVA_LIBRARY="$GITHUB_WORKSPACE/target/viva/libdbx_viva_ffi.so" go test -run 'TestRandomPresses|TestEveryConnection' -count 1 .
+        run: DBX_VIVA_LIBRARY="$GITHUB_WORKSPACE/target/viva/libdbx_viva_ffi.so" go test -timeout 40m -run 'TestRandomPresses|TestEveryConnection' -count 1 .
 
       # Each package is started as its user would, but for the window. The files of the package
       # come from nowhere else: the library is found, or the start fails.

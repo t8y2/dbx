@@ -42,9 +42,9 @@ func (d *dataTransfer) declareEdits(table string) {
 			delete(kept, table)
 		}
 	}
-	edits(d.newNames, "→ ", "Rename", "Target name", "Reset name", false)
+	edits(d.newNames, "→ ", trIn("transfer.tableRenameSet", "Rename"), "Target name", "Reset name", false)
 	if d.abilities.Filters && d.content != structureOnly {
-		edits(d.filters, "", "Set filter", "Filter", "Clear filter", true)
+		edits(d.filters, "", "Set filter", trIn("transfer.tableFilterEdit", "Filter"), trIn("transfer.tableFilterClear", "Clear filter"), true)
 	}
 }
 
@@ -70,7 +70,7 @@ func (e *tableEdit) declare(d *dataTransfer) {
 	hint, kept, clear := "The table is created and loaded under this name on the target. Enter the source name to keep it.", d.newNames, "Reset name"
 	if e.filter {
 		frame.title, frame.width = trf("Transfer filter for %q", e.table), 560
-		hint, kept, clear = "Empty transfers the whole table. Enter a WHERE predicate or a complete SELECT. MySQL / PostgreSQL-family sources only.", d.filters, "Clear filter"
+		hint, kept, clear = "Empty transfers the whole table. Enter a WHERE predicate or a complete SELECT. MySQL / PostgreSQL-family sources only.", d.filters, trIn("transfer.tableFilterClear", "Clear filter")
 	}
 	text := strings.TrimSpace(e.text)
 	taken := ""
@@ -89,7 +89,7 @@ func (e *tableEdit) declare(d *dataTransfer) {
 				}
 				return
 			}
-			ui.TextArea(&e.text, tr("Filter"), tr("e.g. id <= 90000   or   select * from t_order where id <= 90000")).Mono().FontSize(12).FillWidth().Height(92)
+			ui.TextArea(&e.text, trIn("transfer.tableFilterEdit", "Filter"), tr("e.g. id <= 90000   or   select * from t_order where id <= 90000")).Mono().FontSize(12).FillWidth().Height(92)
 			ui.Wrap(tr("Two forms are supported: a WHERE predicate (id <= 90000) or a complete SELECT (select * from t_order where id <= 90000). Prefer select * and include every transferred column.")).
 				FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 		})

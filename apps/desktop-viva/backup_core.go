@@ -131,7 +131,7 @@ const (
 )
 
 func (m backupMethod) label() string {
-	return map[backupMethod]string{byHand: "Manual", onSchedule: "Scheduled", oneTime: "One-time", imported: "Imported"}[m]
+	return map[backupMethod]string{byHand: trIn("databaseBackup.manualTrigger", "Manual"), onSchedule: "Scheduled", oneTime: "One-time", imported: "Imported"}[m]
 }
 
 func (r *backupRun) method() backupMethod {
@@ -423,7 +423,7 @@ func tablePatterns(typed string) []string {
 // shownMoment is a time as the web client shows it, in the zone of this computer.
 func shownMoment(at time.Time) string {
 	if at.IsZero() {
-		return tr("Never")
+		return trIn("databaseBackup.never", "Never")
 	}
 	if language.Code() == "en" {
 		return at.Local().Format("Jan 2, 2006, 3:04 PM")

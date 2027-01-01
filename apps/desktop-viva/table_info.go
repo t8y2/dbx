@@ -299,8 +299,11 @@ func (d *tableDrawer) declareTabs(t *tablePage) {
 				continue
 			}
 			ui.KeyInt(i)
-			color := mutedInk
-			button := ui.ButtonBase(tr(tab.label)).Basis(0).Grow(1).FillHeight().PadX(6).Tooltip(tr(tab.label))
+			color, label := mutedInk, tr(tab.label)
+			if infoTab(i) == overviewTab {
+				label = trIn("grid.tableInfoOverview", "Overview")
+			}
+			button := ui.ButtonBase(label).Basis(0).Grow(1).FillHeight().PadX(6).Tooltip(label)
 			chosen := d.tab == infoTab(i)
 			if chosen {
 				color = ink
@@ -314,7 +317,7 @@ func (d *tableDrawer) declareTabs(t *tablePage) {
 				ui.Column().Basis(0).Grow(1).FillHeight().PadTop(2).Items(ui.Center).Children(func() {
 					ui.Icon(*tab.icon).Size(14, 14).Color(color)
 					ui.Row().FillWidth().Height(16).Justify(ui.Center).Items(ui.Center).Children(func() {
-						ui.Text(tr(tab.label)).FontSize(11).Color(color).Ellipsis()
+						ui.Text(label).FontSize(11).Color(color).Ellipsis()
 					})
 				})
 			})
@@ -408,7 +411,7 @@ func declareInfoList[T any](d *tableDrawer, search string, items []T, matches fu
 func declareNoInfo(search string) {
 	message := "No metadata"
 	if search != "" {
-		message = "No results"
+		message = trIn("grid.tableInfoNoResults", "No results")
 	}
 	ui.Row().FillWidth().Pad(24).Justify(ui.Center).Children(func() { ui.Text(tr(message)).FontSize(12).Color(mutedInk) })
 }

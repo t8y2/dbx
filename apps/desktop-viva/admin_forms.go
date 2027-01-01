@@ -167,14 +167,16 @@ func formLabel(text string) {
 
 // databaseForm asks what a new database is like. Its statements are shown before they run.
 type databaseForm struct {
-	open     bool
-	at       target // the connection
-	name     string
-	encoding string
-	loading  bool
-	loads    int
-	roles    []string
-	chosen   map[string]bool
+	open      bool
+	at        target // the connection
+	name      string
+	encoding  string
+	charsets  tableChoices // of MySQL
+	collation string
+	loading   bool
+	loads     int
+	roles     []string
+	chosen    map[string]bool
 }
 
 // createDatabase asks for a new database on a connection.
@@ -182,6 +184,10 @@ func (w *workspace) createDatabase(connectionID string) {
 	f := &w.admin.database
 	*f = databaseForm{open: true, at: target{ConnectionID: connectionID}, loading: true, loads: f.loads + 1, chosen: map[string]bool{}}
 	load := f.loads
+	if w.databaseType(f.at) == "mysql" {
+		f.loadCharsets(w)
+		return
+	}
 	w.background.run(func() func() {
 		roles, err := w.core.roles(connectionID)
 		return func() {
@@ -196,6 +202,45 @@ func (w *workspace) createDatabase(connectionID string) {
 				f.roles = append(f.roles, role.Name)
 			}
 		}
+	})
+}
+
+// loadCharsets reads what MySQL can write text in. Its users are given databases elsewhere.
+func (f *databaseForm) loadCharsets(w *workspace) {
+	load, at := f.loads, f.at
+	w.background.run(func() func() {
+		info := new(structureInfo)
+		err := w.core.call("table.newStructure", at, info)
+		return func() {
+			if f.loads != load {
+				return
+			}
+			f.loading = false
+			if err != nil {
+				w.reportOperation(err)
+				return
+			}
+			f.charsets = info.Choices
+		}
+	})
+}
+
+func (f *databaseForm) declareCharsets() {
+	named := func(name string) string {
+		if name == "" {
+			return tr("Default")
+		}
+		return name
+	}
+	ui.Column().FillWidth().Gap(6).Children(func() {
+		formLabel("Character set")
+		if ui.Select(&f.encoding, append([]string{""}, f.charsets.charsets()...), named).Label(tr("Character set")).FillWidth().Height(36).Changed() {
+			f.collation = ""
+		}
+	})
+	ui.Column().FillWidth().Gap(6).Children(func() {
+		formLabel("Collation")
+		ui.Select(&f.collation, append([]string{""}, f.charsets.collations(f.encoding)...), named).Label(tr("Collation")).FillWidth().Height(36).Disabled(f.encoding == "")
 	})
 }
 
@@ -221,7 +266,9 @@ func (f *databaseForm) declare(w *workspace) {
 					ui.Wrap(tr("An explicit encoding uses template0 and must be compatible with its locale.")).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 				})
 			}
-			if f.loading || len(f.roles) > 0 {
+			if w.databaseType(f.at) == "mysql" {
+				f.declareCharsets()
+			} else if f.loading || len(f.roles) > 0 {
 				f.declareRoles()
 			}
 		})
@@ -282,14 +329,19 @@ func (f *databaseForm) selected() []string {
 
 func (f *databaseForm) preview(w *workspace, name string) {
 	form, roles := *f, append([]string{}, f.selected()...)
+	action := "Create Database"
+	if len(roles) > 0 {
+		action = "Create and Grant"
+	}
 	w.background.run(func() func() {
 		var plan statementPlan
 		err := w.core.call("admin.planDatabase", struct {
 			target
-			Name     string   `json:"name"`
-			Encoding string   `json:"encoding"`
-			Roles    []string `json:"roles"`
-		}{form.at, name, form.encoding, roles}, &plan)
+			Name      string   `json:"name"`
+			Encoding  string   `json:"encoding"`
+			Collation string   `json:"collation,omitempty"`
+			Roles     []string `json:"roles"`
+		}{form.at, name, form.encoding, form.collation, roles}, &plan)
 		return func() {
 			if err != nil {
 				w.reportOperation(err)
@@ -297,7 +349,7 @@ func (f *databaseForm) preview(w *workspace, name string) {
 			}
 			f.open = false
 			w.admin.plan.show(w, planDialog{
-				at: form.at, source: fromSidebar, title: "Create Database SQL Preview", action: "Create and Grant", plan: plan, subject: name,
+				at: form.at, source: fromSidebar, title: "Create Database SQL Preview", action: action, plan: plan, subject: name,
 				done: func(results []stepResult) {
 					message, kind := trf(`Database "%s" created`, name), ui.ToastDefault
 					switch created, failed := planOutcome(results); {

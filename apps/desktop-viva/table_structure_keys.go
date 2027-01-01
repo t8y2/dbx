@@ -82,7 +82,7 @@ func (s *tableStructure) declareForeignKey(key *foreignKeyDraft) {
 				label string
 				share float32
 			}{
-				{&key.Name, "Foreign key", 1.25}, {&key.Column, "Column", 1.25}, {&key.RefTable, "Ref table", 1.25},
+				{&key.Name, trIn("structureEditor.foreignKeyName", "Foreign key"), 1.25}, {&key.Column, "Column", 1.25}, {&key.RefTable, "Ref table", 1.25},
 				{&key.RefColumn, "Ref column", 1}, {&key.RefSchema, "Ref schema", 1},
 			} {
 				ui.Row().Basis(0).Grow(part.share).Children(func() {
@@ -94,7 +94,7 @@ func (s *tableStructure) declareForeignKey(key *foreignKeyDraft) {
 			case key.Original == nil:
 				label, icon = "Remove", lucide.X
 			case key.Dropped:
-				label = "Restore"
+				label = trIn("structureEditor.restore", "Restore")
 			}
 			if s.limits().foreignKeys && s.rowCommand(label, icon).Clicked() {
 				ui.After(func() { s.dropForeignKey(key) })

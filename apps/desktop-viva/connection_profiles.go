@@ -105,9 +105,9 @@ func (w *workspace) testTunnelProfile(profile transportLayer) {
 				return
 			}
 			m.testing, m.failed, m.tested = false, err != nil, profile.fingerprint()
-			m.outcome = trf("Tunnel test successful: %s", message)
+			m.outcome = trf("Tunnel test successful: %s", said(message))
 			if err != nil {
-				m.outcome = trf("Tunnel test failed: %s", err.Error())
+				m.outcome = trf("Tunnel test failed: %s", said(err.Error()))
 			}
 		}
 	})

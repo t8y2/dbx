@@ -24,6 +24,17 @@ func formatsOf(server *keyServer) options {
 	return formats
 }
 
+// keyGrammar is what the code editor calls a format.
+func keyGrammar(format string) string {
+	switch format {
+	case "kubernetes":
+		return "yaml"
+	case kvBinary:
+		return "text"
+	}
+	return format
+}
+
 var dockerfileWords = strings.Fields("ADD ARG CMD COPY ENTRYPOINT ENV EXPOSE FROM HEALTHCHECK LABEL MAINTAINER ONBUILD RUN SHELL STOPSIGNAL USER VOLUME WORKDIR")
 
 var (

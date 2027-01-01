@@ -136,7 +136,7 @@ func (c *chartPane) declareBar(result *queryResult, looks chartLooks, oneRow boo
 		ui.Row().Gap(6).Items(ui.Center).Shrink(0).Children(func() {
 			quiet("Type")
 			ui.Row().Gap(2).Children(func() {
-				for i, label := range []string{"Bar", "Line", "Pie"} {
+				for i, label := range []string{"Bar", trIn("chart.line", "Line"), "Pie"} {
 					ui.KeyInt(i)
 					button := chartButton(label, c.kind == plot.Kind(i))
 					if button.Clicked() {
@@ -161,7 +161,7 @@ func (c *chartPane) declareBar(result *queryResult, looks chartLooks, oneRow boo
 		}
 		ui.Row().Gap(6).Items(ui.Center).Shrink(0).Children(func() {
 			if c.named {
-				quiet("Columns")
+				quiet(trIn("grid.columnVisibility", "Columns"))
 			} else {
 				quiet("Y")
 			}

@@ -92,7 +92,7 @@ func redactString(text string) string {
 var jdbcPrefixes = map[string]string{
 	"goldendb": "mysql", "gaussdb": "postgresql", "kingbase": "kingbase8", "highgo": "highgo", "dameng": "dm", "hive": "hive2", "kyuubi": "hive2",
 	"argo": "hive2", "impala": "impala", "trino": "trino", "prestosql": "presto", "vertica": "vertica", "firebird": "firebirdsql", "databend": "databend",
-	"cassandra": "cassandra", "ignite": "ignite:thin", "ignite3": "ignite:thin", "iotdb": "iotdb", "iris": "IRIS", "oscar": "oscar", "xugu": "xugu", "tdengine": "TAOS-RS",
+	"cassandra": "cassandra", "neo4j": "neo4j:bolt", "ignite": "ignite:thin", "ignite3": "ignite:thin", "iotdb": "iotdb", "iris": "IRIS", "oscar": "oscar", "xugu": "xugu", "tdengine": "TAOS-RS",
 }
 
 // specialJDBC is the URL of a driver with a form of its own for it. ok is false for the

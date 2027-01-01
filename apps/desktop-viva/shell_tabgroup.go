@@ -441,7 +441,7 @@ func (e *tabGroupEditor) declare(w *workspace) {
 		save = textButton(tr("Save"), primaryButton, nil).Clicked() || save
 		if group.look != (tabGroupLook{}) {
 			ui.Spacer()
-			reset = textButton(tr("Reset"), quietButton, nil).Clicked()
+			reset = textButton(trIn("tabs.resetGroup", "Reset"), quietButton, nil).Clicked()
 		}
 	})
 	if save || reset {

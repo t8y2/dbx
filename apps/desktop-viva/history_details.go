@@ -53,7 +53,7 @@ func (e *historyEntry) facts() [][2]string {
 	if e.Success {
 		status = "Succeeded"
 	}
-	facts := [][2]string{{"Type", kindNames[e.kind()][0]}}
+	facts := [][2]string{{"Type", tr(kindNames[e.kind()])}}
 	if e.fromMCP() {
 		facts = append(facts, [2]string{"MCP tool", cmp.Or(e.Tool, e.Operation, "-")})
 		for _, fact := range [][2]string{{"MCP client", e.client()}, {"MCP transport", e.detail("transport")}, {"MCP access", e.detail("accessLevel")}, {"MCP confirmation", e.detail("confirmation")}} {
@@ -66,7 +66,7 @@ func (e *historyEntry) facts() [][2]string {
 		{"Operation", cmp.Or(e.Operation, "-")},
 		{"Connection", cmp.Or(e.ConnectionName, "-")},
 		{"Database", cmp.Or(e.Database, "-")},
-		{"Target", cmp.Or(e.Target, "-")},
+		{trIn("history.detail.target", "Target"), cmp.Or(e.Target, "-")},
 		{"Time", e.time().Format("1/2/2006, 3:04:05 PM")},
 		{"Duration", formatDuration(e.Milliseconds)},
 		{"Affected rows", affected},

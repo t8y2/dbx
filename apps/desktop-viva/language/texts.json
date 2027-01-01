@@ -21,7 +21,8 @@
     "Revoke": "userAdmin.revoke",
     "Read Only": "userAdmin.presetReadOnly",
     "Review": "tableImport.stepReview",
-    "Run": "tableImport.stepExecution"
+    "Run": "tableImport.stepExecution",
+    "Next: {time}": "databaseBackup.nextRun"
   },
   "add": {
     "\n\nYour SQL is kept and comes back the next time DBX starts. What happened is in {log}": {
@@ -171,6 +172,18 @@
     "Huawei Cloud": {
       "zh-CN": "华为云",
       "zh-TW": "華為雲"
+    },
+    "InfluxDB 2.x bucket is required": {
+      "zh-CN": "InfluxDB 2.x 需要填写 Bucket",
+      "zh-TW": "InfluxDB 2.x 需要填寫 Bucket"
+    },
+    "InfluxDB 2.x organization is required": {
+      "zh-CN": "InfluxDB 2.x 需要填写组织",
+      "zh-TW": "InfluxDB 2.x 需要填寫組織"
+    },
+    "InfluxDB 2.x token is required": {
+      "zh-CN": "InfluxDB 2.x 需要填写 Token",
+      "zh-TW": "InfluxDB 2.x 需要填寫 Token"
     },
     "Invalid connection URL": {
       "zh-CN": "连接 URL 无效",

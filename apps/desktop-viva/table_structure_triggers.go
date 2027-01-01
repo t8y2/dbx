@@ -61,7 +61,7 @@ func (s *tableStructure) declareTrigger(trigger *triggerDraft) {
 	}
 	card.Children(func() {
 		ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
-			name := structureField(&trigger.Name, "Trigger", "Trigger", enabled).Mono().Border(1, hairline)
+			name := structureField(&trigger.Name, trIn("structureEditor.triggerName", "Trigger"), trIn("structureEditor.triggerName", "Trigger"), enabled).Mono().Border(1, hairline)
 			if s.focus == trigger.number {
 				s.focus = 0
 				ui.Canvas().RequestFocus(name.N().ID)
@@ -87,7 +87,7 @@ func (s *tableStructure) declareTrigger(trigger *triggerDraft) {
 			case trigger.Original == nil:
 				label, icon = "Remove", lucide.X
 			case trigger.Dropped:
-				label = "Restore"
+				label = trIn("structureEditor.restore", "Restore")
 			}
 			if s.rowCommand(label, icon).Clicked() {
 				ui.After(func() { s.dropTrigger(trigger) })

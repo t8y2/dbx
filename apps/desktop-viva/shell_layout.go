@@ -26,14 +26,15 @@ const (
 
 // layout is how the user arranged the window. It is kept between runs.
 type layout struct {
-	SidebarWidth  float32 `json:"sidebarWidth"`
-	SidebarHidden bool    `json:"sidebarHidden"`
-	ResultShare   float32 `json:"resultShare"`
-	ToolbarLabels bool    `json:"toolbarLabels"`
-	TabSort       tabSort `json:"tabSort"`
-	TabMaxWidth   float32 `json:"tabMaxWidth"`
-	FullTabTitles bool    `json:"fullTabTitles"`
-	TabsAtBottom  bool    `json:"tabsAtBottom"`
+	Window        windowPlace `json:"window"`
+	SidebarWidth  float32     `json:"sidebarWidth"`
+	SidebarHidden bool        `json:"sidebarHidden"`
+	ResultShare   float32     `json:"resultShare"`
+	ToolbarLabels bool        `json:"toolbarLabels"`
+	TabSort       tabSort     `json:"tabSort"`
+	TabMaxWidth   float32     `json:"tabMaxWidth"`
+	FullTabTitles bool        `json:"fullTabTitles"`
+	TabsAtBottom  bool        `json:"tabsAtBottom"`
 
 	TabGrouping tabGrouping             `json:"tabGroupMode"`
 	TabGroups   map[string]tabGroupLook `json:"tabGroupCustomizations,omitempty"` // by what the tabs have in common
@@ -72,6 +73,15 @@ type layout struct {
 	NacosPageSize  int                         `json:"nacosPageSize,omitempty"`
 	NacosPins      map[string][]nacosConfigKey `json:"nacosPins,omitempty"`     // by connection and namespace
 	Mq             string                      `json:"messageQueues,omitempty"` // an mqLayout, as JSON for the same reason
+}
+
+// windowPlace is where the window was. Its size is 0 before it was ever open.
+type windowPlace struct {
+	X         float32 `json:"x"`
+	Y         float32 `json:"y"`
+	Width     int     `json:"width"`
+	Height    int     `json:"height"`
+	Maximized bool    `json:"maximized,omitempty"`
 }
 
 // withDefaults fills in what a file does not have and brings the rest into range.

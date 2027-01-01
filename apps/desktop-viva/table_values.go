@@ -150,8 +150,7 @@ func (view *resultGrid) shortenedRows(area datagrid.Area) []int {
 }
 
 // locate gives the changes the locators of the rows, as a column after the others.
-func (changes *tableChanges) locate(locators []value) {
-	name := "__DBX_ROWID" // the core's name of the column
+func (changes *tableChanges) locate(name string, locators []value) {
 	changes.Columns = append(slices.Clone(changes.Columns), name)
 	changes.SourceColumns = append(changes.SourceColumns, &name)
 	rows := make([][]value, len(changes.Rows))

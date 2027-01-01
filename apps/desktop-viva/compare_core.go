@@ -266,8 +266,10 @@ const (
 
 var differenceKinds = [3]differenceKind{addedRows, removedRows, modifiedRows}
 
-func (k differenceKind) id() string   { return [3]string{"added", "removed", "modified"}[k] }
-func (k differenceKind) name() string { return tr([3]string{"Added", "Removed", "Modified"}[k]) }
+func (k differenceKind) id() string { return [3]string{"added", "removed", "modified"}[k] }
+func (k differenceKind) name() string {
+	return tr([3]string{"Added", trIn("diff.removed", "Removed"), "Modified"}[k])
+}
 
 // comparedValue is a value as the core writes it in JSON.
 type comparedValue = json.RawMessage

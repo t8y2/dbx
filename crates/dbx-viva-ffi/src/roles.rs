@@ -46,6 +46,8 @@ pub(crate) struct NewDatabase {
     name: String,
     /// The default of the server when empty.
     encoding: String,
+    #[serde(default)]
+    collation: Option<String>,
     /// The roles that get all privileges on it.
     roles: Vec<String>,
 }
@@ -269,7 +271,7 @@ WHERE table_schema = {} AND table_name = {} AND grantee = {} ORDER BY 1",
             parent: None,
             name: new.name.clone(),
             charset: Some(new.encoding),
-            collation: None,
+            collation: new.collation,
             identifier_quote: None,
         })?;
         Ok(Plan::new(database_steps(&new.name, sql, &new.roles)))

@@ -235,7 +235,7 @@ func transformUnit(unit string) string {
 func (t *transformView) declareText(p *resultPane) {
 	page := ui.CurrentPage()
 	ui.Row().FillWidth().Height(24).Gap(8).Items(ui.Center).Children(func() {
-		title := tr("Result")
+		title := trIn("cellTransform.result", "Result")
 		if t.result.unit != "" {
 			title += " · " + transformUnit(t.result.unit)
 		}
@@ -245,7 +245,7 @@ func (t *transformView) declareText(p *resultPane) {
 			p.say(tr("Copied"))
 		}
 	})
-	ui.TextArea(&t.text, tr("Result"), "").ReadOnly(true).FillWidth().Height(96).FontSize(12).FontFace(gridFace)
+	ui.TextArea(&t.text, trIn("cellTransform.result", "Result"), "").ReadOnly(true).FillWidth().Height(96).FontSize(12).FontFace(gridFace)
 }
 
 func (t *transformView) declareFile(p *resultPane, view *resultGrid, cell datagrid.Cell) {

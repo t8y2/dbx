@@ -153,8 +153,8 @@ func (p *resultPane) declareSummary() {
 			cell(64, false, "Statement")
 			cell(0, false, "SQL")
 			cell(110, false, "Status")
-			cell(110, true, "Rows")
-			cell(90, true, "Time")
+			cell(110, true, trIn("executionSummary.rows", "Rows"))
+			cell(90, true, trIn("executionSummary.time", "Time"))
 		})
 		rule()
 		ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {

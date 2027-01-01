@@ -335,7 +335,7 @@ func (w *workspace) declareBackupFiles(run *backupRun) {
 				if backupIcon("Show in file manager", lucide.FolderOpen, 28, true).Clicked() {
 					w.reveal(file.Path)
 				}
-				if enabled(workButton("Restore", outlineButton, &lucide.RotateCcw), run.Status == backupDone).Clicked() {
+				if enabled(workButton(trIn("databaseBackup.restore", "Restore"), outlineButton, &lucide.RotateCcw), run.Status == backupDone).Clicked() {
 					at := target{ConnectionID: run.ConnectionID, Database: file.Database}
 					ui.After(func() { w.restoreBackup(run.ID, i, at) })
 				}

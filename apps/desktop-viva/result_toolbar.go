@@ -284,10 +284,12 @@ func (p *resultPane) declareActions(current *statementResult) {
 	if !set.editable {
 		return
 	}
-	add := p.actionButton("Add Row", lucide.Plus, faint(ink, idle)).Border(1, hairline).Disabled(!idle).Tooltip(trf("Add Row (%s)", keyWords("Mod+N")))
-	if add.Clicked() {
-		view.finish()
-		view.addRow()
+	if !set.fixed {
+		add := p.actionButton("Add Row", lucide.Plus, faint(ink, idle)).Border(1, hairline).Disabled(!idle).Tooltip(trf("Add Row (%s)", keyWords("Mod+N")))
+		if add.Clicked() {
+			view.finish()
+			view.addRow()
+		}
 	}
 	p.declareDocumentRows(current, idle)
 	turn := p.actionButton("Transpose Row", lucide.Rows3, ink)

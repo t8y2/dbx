@@ -76,6 +76,8 @@ type resultSource struct {
 	Addressed bool `json:"addressed"`
 	// Unkeyed is a table without a key of its own. The user can have named one.
 	Unkeyed bool `json:"unkeyed"`
+	// DeletesOnly is a table of which rows can be deleted, and nothing else changed.
+	DeletesOnly bool `json:"deletesOnly"`
 }
 
 // resultTable is the table of a result. DBX core takes it back as it gave it to
@@ -137,6 +139,8 @@ type resultSet struct {
 	source   *resultTable
 	indexes  map[string]indexKind
 	editable bool
+	fixed    bool // only to delete rows
+	agreed   bool // to delete those of a server that cannot take it back
 	// saving holds the drafts still while they are being written.
 	saving bool
 
@@ -212,6 +216,7 @@ func (set *resultSet) describe(source resultSource) {
 			mark(name, kind)
 		}
 	}
+	set.fixed = source.DeletesOnly
 	set.editable = source.Editability.Editable && (source.Addressed || keys > 0 && found >= keys)
 }
 
@@ -309,7 +314,7 @@ func (set *resultSet) canEdit(cell datagrid.Cell) bool {
 
 // takesInput reports whether the cells of a column of the result can be changed.
 func (set *resultSet) takesInput(column int) bool {
-	return set.editable && !set.saving && column < len(set.table) && set.table[column] != nil && !set.table[column].generated()
+	return set.editable && !set.fixed && !set.saving && column < len(set.table) && set.table[column] != nil && !set.table[column].generated()
 }
 
 func (set *resultSet) typeName(column int) string {
@@ -693,7 +698,11 @@ func (set *resultSet) changes() tableChanges {
 		}
 	}
 	if len(set.result.locators) > 0 {
-		changes.locate(set.result.locators)
+		name := "__DBX_ROWID" // the core's name of the column
+		if keys := set.source.PrimaryKeys; len(keys) == 1 && strings.HasPrefix(keys[0], "__DBX_") {
+			name = keys[0] // as a node of Neo4j has
+		}
+		changes.locate(name, set.result.locators)
 	}
 	return changes
 }

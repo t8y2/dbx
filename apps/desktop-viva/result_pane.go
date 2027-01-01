@@ -371,7 +371,7 @@ func (p *resultPane) declareShortcuts(pane ui.Box, current *statementResult) {
 	switch editable := current.grid.set.editable; {
 	case refresh:
 		p.refresh()
-	case add && editable && !p.saving:
+	case add && editable && !p.saving && !current.grid.set.fixed:
 		ui.After(current.grid.addRow)
 	case commit:
 		p.save()

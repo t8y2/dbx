@@ -42,7 +42,7 @@ func (w *workspace) declareImport() {
 			return
 		}
 		d.open = !wizardButton("Cancel", outlineButton, lucide.X).Hit(frame.focus, tr("Cancel")).Clicked()
-		if d.step > sourceStep && wizardButton("Back", outlineButton, lucide.ArrowLeft).Clicked() {
+		if d.step > sourceStep && wizardButton(trIn("tableImport.back", "Back"), outlineButton, lucide.ArrowLeft).Clicked() {
 			d.step--
 		}
 		if d.step == reviewStep {
@@ -230,7 +230,7 @@ func (d *tableImport) declareTarget(w *workspace) {
 				if optionCard("Existing table", about, nil, !d.create).Height(67).Disabled(d.given == "" && len(d.tables) == 0).Clicked() {
 					d.create = false
 				}
-				if optionCard("Create table", tr("Infer columns from the file"), nil, d.create).Height(67).Clicked() {
+				if optionCard(trIn("tableImport.createTable", "Create table"), tr("Infer columns from the file"), nil, d.create).Height(67).Clicked() {
 					d.create = true
 				}
 			})

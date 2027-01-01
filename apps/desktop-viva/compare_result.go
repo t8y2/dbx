@@ -753,7 +753,7 @@ func (r *schemaRun) declareButtons(d *schemaCompare) {
 				})
 			}
 		}
-		smallCheck(&r.keepGoing, tr("Continue on error")).Tooltip(tr("Runs the script statement by statement: failed statements are skipped so later statements still run; already executed statements are not rolled back."))
+		smallCheck(&r.keepGoing, trIn("diff.continueOnError", "Continue on error")).Tooltip(tr("Runs the script statement by statement: failed statements are skipped so later statements still run; already executed statements are not rolled back."))
 		ui.Spacer()
 		if r.deploying {
 			ui.Spinner().Size(14, 14)

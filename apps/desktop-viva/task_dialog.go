@@ -118,7 +118,7 @@ func warningLine(text string) {
 // failureLine is what went wrong. It can be selected and copied.
 func failureLine(text string, selection *ui.TextSelectionState) {
 	ui.TextSelectionArea(selection).FillWidth().PadX(12).PadY(8).Radius(6).Border(1, danger.WithAlpha(0.3)).Background(danger.WithAlpha(0.1)).Children(func() {
-		ui.Wrap(text).FontSize(12).LineHeight(16).Color(danger).FillWidth()
+		ui.Wrap(said(text)).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 	})
 }
 

@@ -230,7 +230,7 @@ func (l *taskList) declareTask(w *workspace, task *backgroundTask) {
 				}
 			})
 			if task.state == taskFailed && task.failure != "" {
-				ui.Wrap(task.failure).FontSize(12).LineHeight(16).Color(danger).FillWidth()
+				ui.Wrap(said(task.failure)).FontSize(12).LineHeight(16).Color(danger).FillWidth()
 			}
 			if task.detail != nil {
 				task.detail()
@@ -245,7 +245,7 @@ func (l *taskList) declareTask(w *workspace, task *backgroundTask) {
 				task.show()
 			}
 			if !task.running() {
-				if taskButton("Remove", lucide.X).Clicked() {
+				if taskButton(trIn("exportProgress.delete", "Remove"), lucide.X).Clicked() {
 					ui.After(func() { l.remove(func(other *backgroundTask) bool { return other == task }) })
 				}
 				return

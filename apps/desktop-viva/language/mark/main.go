@@ -32,7 +32,7 @@ var keptInEnglish = []string{
 	"connection_kinds.go name", "connection_params.go name", "connection_params.go fallback",
 	"diagram_sync.go %s (DROP TABLE)", "diagram_sync.go %s (ALTER)", "diagram_sync.go %s (%d cols, CREATE)", "diagram_sync.go %s (%s cols, ALTER)", // as the web client writes them
 	"result_binary.go text + \" \" + name", "result_binary.go name", "result_binary.go %d bytes", "result_transform_view.go why", "result_transform_view.go problem", "result_transform.go extension", "result_transform_view.go kind.extension", "result_transform_view.go file.kind.extension",
-	"sidebar_node.go label",
+	"sidebar_node.go label", "history_panel.go badge", "say_core.go message",
 	"table_structure.go after", "table_structure.go column", "table_structure.go enum(%s)", "table_structure_columns.go preset[0]",
 	"redis_console.go db%d>", "redis_form.go insecure", "redis_sidebar.go label",
 	"mongo_field.go f.name", "mongo_gridfs.go field.label", "mongo_gridfs.go units[unit]", "mongo_gridfs.go about",

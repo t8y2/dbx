@@ -143,11 +143,10 @@ func (s *tabSwitcher) declareTab(w *workspace, i int, list ui.Box) bool {
 		if colored {
 			d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: 3, Height: d.Rect.Height}, color)
 		}
-		if chosen && s.reveal {
-			s.reveal = false
-			revealDown(d.Canvas, list, d.Rect)
-		}
 	})
+	if chosen && s.reveal {
+		reveal(list, row, func() { s.reveal = false })
+	}
 	row.Children(func() {
 		icon, _ := tab.icon()
 		ui.Icon(icon).Size(16, 16).Shrink(0).Color(ink)

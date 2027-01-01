@@ -118,6 +118,7 @@ var connectionKinds = []connectionKind{
 	{"etcd", "etcd", "etcd", registries, 2379, "", "", "http://user:password@host:2379"},
 	{"zookeeper", "ZooKeeper", "zookeeper", registries, 2181, "", "", "zookeeper://zk-1:2181,zk-2:2181/app"},
 	{"redis", "Redis", "redis", documents, 6379, "", "", "redis://:password@host:port/0"},
+	{"valkey", "Valkey", "redis", documents, 6379, "", "", "redis://:password@host:port/0"},
 	{"mongodb", "MongoDB", "mongodb", documents, 27017, "", "", "mongodb://user:password@host:port/database"},
 	{"elasticsearch", "Elasticsearch", "elasticsearch", documents, 9200, "", "", "http://user:password@host:port"},
 	{"easysearch", "Easysearch", "easysearch", documents, 9200, "", "", "http://user:password@host:port"},
@@ -129,10 +130,15 @@ var connectionKinds = []connectionKind{
 	{"weaviate", "Weaviate", "weaviate", graphs, 8080, "", "", "http://user:password@host:port"},
 	{"chromadb", "ChromaDB", "chromadb", graphs, 8000, "", "", "http://user:password@host:port"},
 
+	{"influxdb", "InfluxDB", "influxdb", timeSeries, influxPort, "", "", "influxdb://user:password@host:port"},
+	{"influxdb3", "InfluxDB", "influxdb3", timeSeries, influxPort3, "", "", "influxdb3://token@host:8181"}, // a version of it
+	{"victoriametrics", "VictoriaMetrics", "victoriametrics", timeSeries, 8428, "", "metrics", "http://user:password@host:port/prometheus"},
 	{"questdb", "QuestDB", "questdb", timeSeries, 8812, "questdb", "", postgresURL},
 	{"tdengine", "TDengine", "tdengine", timeSeries, 6041, "root", "", "tdengine://user:password@host:6041/database"},
 	{"cnosdb", "CnosDB", "cnosdb", timeSeries, 8902, "root", "", postgresURL},
 	{"iotdb", "Apache IoTDB", "iotdb", timeSeries, 6667, "root", "", "iotdb://user:password@host:6667/root.test"},
+
+	{"neo4j", "Neo4j", "neo4j", graphs, 7687, "neo4j", "", postgresURL},
 
 	{"nacos", "Nacos", "nacos", registries, 8848, "", "", ""},
 	{"pulsar", "Apache Pulsar", "mq", queues, 8080, "", "", ""},
@@ -176,6 +182,7 @@ var kindModes = []struct {
 	{"Connection Mode", options{{"oceanbase", "MySQL Mode"}, {"oceanbase-oracle", "Oracle Mode"}}},
 	{"Version", options{{"gbase", "GBase 8a"}, {"gbase8s", "GBase 8s"}, {"gbase8c", "GBase 8c"}}},
 	{"Ignite version", options{{"ignite", "Ignite 2.x"}, {"ignite3", "Ignite 3.x"}}},
+	{"Version", options{{"influxdb", "InfluxDB 1.x"}, {"influxdb3", "InfluxDB 3.x"}}}, // with one in between
 }
 
 // entry is the kind that stands for this one in the list.
@@ -218,6 +225,9 @@ func (k *connectionKind) storedProfile() string {
 	if k.is("gbase") {
 		return "gbase8a"
 	}
+	if k.isType("influxdb3") {
+		return "influxdb"
+	}
 	return k.profile
 }
 
@@ -245,7 +255,7 @@ func (k *connectionKind) hasPostgresTLS() bool {
 }
 
 func (k *connectionKind) hasPlainTLS() bool {
-	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper", "elasticsearch", "easysearch") || k.hasVectors()
+	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper", "elasticsearch", "easysearch", "influxdb", "influxdb3", "victoriametrics") || k.hasVectors()
 }
 
 // hasVectors reports whether it is a database that searches vectors.
@@ -261,7 +271,7 @@ func (k *connectionKind) hasClearPassword() bool {
 }
 
 func (k *connectionKind) hasParameters() bool {
-	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis", "mq", "mqtt", "nacos", "etcd", "zookeeper")
+	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis", "mq", "mqtt", "nacos", "etcd", "zookeeper", "influxdb", "influxdb3", "victoriametrics")
 }
 
 // hasDatabase reports whether the form asks for a database.
@@ -271,11 +281,11 @@ func (k *connectionKind) hasDatabase() bool {
 
 // singleDatabase reports whether a connection is to one database.
 func (k *connectionKind) singleDatabase() bool {
-	return k.isType("sqlite", "rqlite", "turso", "questdb", "oracle", "dameng", "firebird", "oceanbase-oracle", "access", "mq", "mqtt", "etcd", "zookeeper")
+	return k.isType("sqlite", "rqlite", "turso", "questdb", "oracle", "dameng", "firebird", "oceanbase-oracle", "access", "mq", "mqtt", "etcd", "zookeeper", "victoriametrics")
 }
 
 func (k *connectionKind) hasSchemas() bool {
-	return !k.hasVectors() && !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
+	return !k.hasVectors() && !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", "neo4j", "influxdb", "influxdb3", "victoriametrics")
 }
 
 // hidesSystem reports whether what belongs to the server can be shown.
@@ -316,5 +326,5 @@ func (k *connectionKind) hasIdleTimeout() bool {
 }
 
 func (k *connectionKind) choosesDatabases() bool {
-	return !k.hasVectors() && !k.isType("turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
+	return !k.hasVectors() && !k.isType("victoriametrics", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
 }

@@ -178,7 +178,7 @@ func (r *dumpRun) declareProgress() {
 			result(trf("Export failed: %s", task.failure), danger)
 			smallText(tr(r.remains()))
 		case taskCancelled:
-			result(tr("Export cancelled"), stoppedInk)
+			result(trIn("databaseExport.exportCancelled", "Export cancelled"), stoppedInk)
 			smallText(tr(r.remains()))
 		}
 	})

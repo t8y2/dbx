@@ -8,6 +8,7 @@ type tableState struct {
 	Where   string          `json:"whereInput,omitempty"`
 	OrderBy string          `json:"orderByInput,omitempty"`
 	Draft   *structureDraft `json:"structureDraft,omitempty"`
+	Creates bool            `json:"createsTable,omitempty"` // there is no such table yet
 }
 
 // structureDraft is changes of a table that were not applied: the table as it shall be,
@@ -20,6 +21,7 @@ type structureDraft struct {
 
 func (t *tablePage) state() json.RawMessage {
 	state := tableState{Object: t.object, Where: t.where.text(), OrderBy: t.order.text()}
+	state.Creates = t.structure != nil && t.structure.creating
 	if t.structure != nil && t.structure.changed() {
 		state.Draft = t.structure.kept()
 	}
@@ -31,7 +33,7 @@ func (t *tablePage) state() json.RawMessage {
 // tab without a state is one of an earlier version, which had the SQL in an editor.
 func (w *workspace) reopenTable(saved savedTab) *queryTab {
 	var state tableState
-	if err := json.Unmarshal(saved.State, &state); err != nil || state.Object.Name == "" {
+	if err := json.Unmarshal(saved.State, &state); err != nil || state.Object.Name == "" && !state.Creates {
 		object := saved.Object
 		if object == nil || saved.Original != nil {
 			return w.reopenQuery(saved) // with the SQL, which may be the user's
@@ -46,6 +48,7 @@ func (w *workspace) reopenTable(saved savedTab) *queryTab {
 	page.waiting = true
 	if saved.Kind == structureKind {
 		page.changeStructure()
+		page.structure.creating = state.Creates
 		if state.Draft != nil {
 			page.waiting = false
 			page.structure.resume(state.Draft)

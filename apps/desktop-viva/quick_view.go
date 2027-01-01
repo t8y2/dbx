@@ -153,7 +153,7 @@ func (q *quickOpen) declareHints() {
 			ui.Text(tr("Supports kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files")).FontSize(12).Color(mutedInk).Ellipsis()
 			return
 		}
-		ui.Text(tr("Filters")).FontSize(12).Color(mutedInk).MarginRight(4)
+		ui.Text(trIn("quickOpen.filterLabel", "Filters")).FontSize(12).Color(mutedInk).MarginRight(4)
 		for i, filter := range filters {
 			ui.KeyInt(i)
 			ui.Row().Height(20).PadX(8).Items(ui.Center).Radius(10).Background(muted).Children(func() {
@@ -315,7 +315,7 @@ func (q *quickOpen) declareHome(w *workspace, items []quickResult, picked *quick
 				ui.Text(tr("No recent work yet. Start with one of the shortcuts above.")).FontSize(12).Color(mutedInk).FillWidth().TextCenter().MarginTop(20).PadY(16)
 				return
 			}
-			quickHeading("RECENT AND CURRENT CONTEXT").Bold().MarginTop(12)
+			quickHeading(strings.ToUpper(tr("Recent and current context"))).Bold().MarginTop(12)
 			for i, part := range []struct {
 				label string
 				has   func(quickKind) bool
@@ -478,11 +478,10 @@ func (q *quickOpen) declareResult(w *workspace, item *quickResult, at int, list 
 	q.follow(row, id, at)
 	row.DrawOver(func(d *ui.DrawContext) {
 		d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + d.Rect.Height - 1, Width: d.Rect.Width, Height: 1}, hairline.WithAlpha(hairline.Alpha*0.6))
-		if q.reveal && q.at == at {
-			q.reveal = false
-			revealDown(d.Canvas, list, d.Rect)
-		}
 	})
+	if q.reveal && q.at == at {
+		reveal(list, row, func() { q.reveal = false })
+	}
 	row.Children(func() {
 		ui.Icon(item.Kind.icon()).Size(16, 16).Shrink(0).Color(mutedInk).MarginRight(-4)
 		ui.Column().Basis(0).Grow(1).MinWidth(0).Children(func() {
@@ -548,7 +547,7 @@ func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bo
 				ui.Slot().Height(8)
 			}
 			if item.Kind == quickColumn {
-				quickHeading("FIELD INFORMATION").FontSize(10)
+				quickHeading(strings.ToUpper(tr("Field information"))).FontSize(10)
 				ui.Wrap(item.Name).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).FillWidth().MarginTop(4)
 				if item.Comment != "" {
 					ui.Wrap(item.Comment).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth().MarginTop(4)

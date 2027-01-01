@@ -93,7 +93,7 @@ func (r *scriptRun) declare() {
 			case task.state == taskCancelled:
 				state, tint, icon = "Cancelled", stoppedInk, &lucide.CircleAlert
 			case p.Status == "started":
-				state = "Started"
+				state = trIn("sqlFile.status.started", "Started")
 			}
 			if icon == nil {
 				turning(14, tint)

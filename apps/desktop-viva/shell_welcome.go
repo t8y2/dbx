@@ -100,7 +100,7 @@ func (w *workspace) declareQuickStart() {
 
 func (w *workspace) declareStartActions() {
 	startCard().Basis(0).Grow(0.8).Shrink(1).Children(func() {
-		cardTitle("Shortcuts")
+		cardTitle(trIn("welcome.shortcuts", "Shortcuts"))
 		ui.Column().FillWidth().Pad(8).Gap(4).Children(func() {
 			if startAction("New Connection", lucide.Plus) {
 				w.newConnection()

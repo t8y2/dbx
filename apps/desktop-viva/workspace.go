@@ -54,6 +54,7 @@ type workspace struct {
 	parameters     parameterHistory
 	rowKeys        map[string][]string // the columns that tell rows apart, by rowKeyOf
 	sidebar        sidebar
+	asideFront     string // the page beside the tabs that was drawn last
 	backups        backups
 	tabs           []tabPage // of all groups
 	groups         []*editorGroup
@@ -187,7 +188,7 @@ func (w *workspace) forgetConnection(id string) {
 // report shows an error the user did not see happen. It ignores nil.
 func (w *workspace) report(err error) {
 	if err != nil && !isCancelled(err) {
-		w.toaster.Show(err.Error(), "", ui.ToastError)
+		w.toaster.Show(said(err.Error()), "", ui.ToastError)
 	}
 }
 

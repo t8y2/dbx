@@ -96,7 +96,7 @@ func (p *resultPane) declarePlan() {
 				}
 			}
 			if drawn {
-				segment(planCanvas, "Canvas", lucide.Workflow)
+				segment(planCanvas, trIn("explain.canvas", "Canvas"), lucide.Workflow)
 				segment(planTree, "Tree", lucide.GitBranch)
 				segment(planSummary, "Summary", lucide.Table2)
 				if plan.JSON {
@@ -106,7 +106,7 @@ func (p *resultPane) declarePlan() {
 				}
 			}
 			if tabular {
-				segment(planTable, "Table", lucide.Table2)
+				segment(planTable, trIn("explain.standardTable", "Table"), lucide.Table2)
 			}
 		})
 	})

@@ -69,7 +69,7 @@ func (d *dataTransfer) run(w *workspace, job transferJob) {
 }
 
 func (r *transferRun) note(tint *gfx.Color, format string, args ...any) {
-	r.log = append(r.log, logLine{time.Now(), fmt.Sprintf(format, args...), tint})
+	r.log = append(r.log, logLine{time.Now(), trf(format, args...), tint})
 }
 
 func (r *transferRun) hear(progress transferProgress) {

@@ -64,6 +64,9 @@ func (s *sidebar) openData(n *treeNode, another bool) {
 			same := opened.tab.kind() == dataKind && opened.at == n.at && opened.object.Name == n.object.Name && opened.object.Kind == n.object.Kind
 			if same && slices.Contains(s.workspace.queryTabs(), opened.tab) {
 				s.workspace.activate(opened.tab)
+				if t := opened.tab.table; t != nil && t.waiting { // the tab is of the last session
+					t.open()
+				}
 				return
 			}
 		}

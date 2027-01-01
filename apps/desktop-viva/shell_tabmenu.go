@@ -161,10 +161,10 @@ func (w *workspace) tabOrderMenu(menu *ui.MenuItems) {
 	menu.RowHeight(28)
 	menu.Label(tr("Tab bar position"))
 	bottom := w.panes.layout.TabsAtBottom
-	if menu.Item(tr("Top")).Icon(lucide.PanelTop).Chosen(!bottom).Toggled() {
+	if menu.Item(trIn("settings.tabPlacementTop", "Top")).Icon(lucide.PanelTop).Chosen(!bottom).Toggled() {
 		w.keepLayout(func(l *layout) { l.TabsAtBottom = false })
 	}
-	if menu.Item(tr("Bottom")).Icon(lucide.PanelBottom).Chosen(bottom).Toggled() {
+	if menu.Item(trIn("settings.tabPlacementBottom", "Bottom")).Icon(lucide.PanelBottom).Chosen(bottom).Toggled() {
 		w.keepLayout(func(l *layout) { l.TabsAtBottom = true })
 	}
 	menu.Separator()

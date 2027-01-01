@@ -35,10 +35,12 @@ const (
 	indexActions
 )
 
-var indexTable = []structureColumn{
-	indexName: {"Index", 280, false}, indexColumns: {"Columns", 180, false}, indexUnique: {"Unique", 60, true}, indexType: {"Type", 88, false},
-	indexIncluded: {"Included", 124, false}, indexFilter: {"Filter", 144, false}, indexComment: {"Comment", 120, false},
-	indexConcurrent: {"Concurrent", 84, true}, indexActions: {"Actions", 90, false},
+func indexTable() []structureColumn {
+	return []structureColumn{
+		indexName: {trIn("structureEditor.indexName", "Index"), 280, false}, indexColumns: {trIn("structureEditor.indexColumns", "Columns"), 180, false}, indexUnique: {"Unique", 60, true}, indexType: {"Type", 88, false},
+		indexIncluded: {"Included", 124, false}, indexFilter: {trIn("structureEditor.filter", "Filter"), 144, false}, indexComment: {"Comment", 120, false},
+		indexConcurrent: {"Concurrent", 84, true}, indexActions: {"Actions", 90, false},
+	}
 }
 
 func (s *tableStructure) addIndex() {
@@ -177,7 +179,7 @@ func (s *tableStructure) declareIndexes() {
 			return !strings.Contains(strings.ToLower(strings.Join(append(slices.Clone(index.Columns), index.Name, index.Filter, index.Comment), "\n")), search)
 		})
 	}
-	s.declareTable(indexTable, 28, len(shown), func(i int, cell func(int) ui.Box) {
+	s.declareTable(indexTable(), 28, len(shown), func(i int, cell func(int) ui.Box) {
 		s.declareIndex(shown[i], cell)
 	})
 }
@@ -195,7 +197,7 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 				ui.Text(index.Name).FontSize(11).Weight(gfx.WeightSemibold).Color(color).Ellipsis().MarginLeft(9)
 				return
 			}
-			field := structureField(&index.Name, "Index", "", enabled).Color(color).Weight(gfx.WeightSemibold)
+			field := structureField(&index.Name, trIn("structureEditor.indexName", "Index"), "", enabled).Color(color).Weight(gfx.WeightSemibold)
 			if s.focus == index.number {
 				field.AutoFocus()
 			}
@@ -215,7 +217,7 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 				structureText(strings.Join(index.Columns, ", "))
 				return
 			}
-			s.declarePicker(name("columns"), "Columns", index.Columns, func(column string) { s.toggleColumn(index, column) })
+			s.declarePicker(name("columns"), trIn("structureEditor.indexColumns", "Columns"), index.Columns, func(column string) { s.toggleColumn(index, column) })
 		})
 		cell(indexUnique).Justify(ui.Center).Children(func() {
 			if structureCheck(&index.Unique, "Unique", enabled) {
@@ -250,7 +252,9 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 				}
 			})
 		})
-		cell(indexFilter).Children(func() { structureField(&index.Filter, "Filter", "", enabled && limits.indexFilter).Mono() })
+		cell(indexFilter).Children(func() {
+			structureField(&index.Filter, trIn("structureEditor.filter", "Filter"), "", enabled && limits.indexFilter).Mono()
+		})
 		cell(indexComment).Children(func() { structureField(&index.Comment, "Comment", "", enabled && limits.comments) })
 		cell(indexConcurrent).Justify(ui.Center).Children(func() {
 			if !limits.concurrent {
@@ -271,7 +275,7 @@ func (s *tableStructure) declareIndex(index *indexDraft, cell func(int) ui.Box) 
 			case index.Original == nil:
 				label, icon = "Remove", lucide.X
 			case index.Dropped:
-				label = "Restore"
+				label = trIn("structureEditor.restore", "Restore")
 			}
 			if s.rowCommand(label, icon).Clicked() {
 				ui.After(func() { s.dropIndex(index) })

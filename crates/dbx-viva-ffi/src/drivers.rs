@@ -290,6 +290,8 @@ fn required_driver(config: &ConnectionConfig) -> Option<String> {
             let legacy = ["mongodb-legacy", "mongodb_legacy", "legacy"];
             return profile.filter(|profile| legacy.contains(profile)).map(|_| "mongodb".into());
         }
+        // The manifest still names an agent, which there is none of: the core speaks HTTP to it.
+        DatabaseType::InfluxDb => return None,
         DatabaseType::MessageQueue => return agent_catalog::agent_key(&config.db_type, profile).map(Into::into),
         // The JARs of the user's own take the place of the managed ones.
         DatabaseType::PrestoSql if config.jdbc_driver_paths.is_empty() => "prestosql",

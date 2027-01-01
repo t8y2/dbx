@@ -184,7 +184,7 @@ func (d *sqlFileRun) declare(w *workspace) {
 	dialogSection("Target", func() { d.declareTarget(w) })
 	dialogSection("Options", func() {
 		ui.Column().Gap(10).Children(func() {
-			smallCheck(&d.goOn, "Continue on error").Disabled(d.running())
+			smallCheck(&d.goOn, trIn("sqlFile.continueOnError", "Continue on error")).Disabled(d.running())
 			if canSkipConstraints(w.connection(d.place.at.ConnectionID)) {
 				smallCheck(&d.skipConstraints, "Temporarily disable relational constraints during import").Disabled(d.running())
 			}
@@ -249,7 +249,7 @@ func (d *sqlFileRun) declarePreview(w *workspace) {
 			if d.file.Truncated {
 				about = "Previewing first %d lines"
 			}
-			smallText(fmt.Sprintf(about, lines))
+			smallText(trf(about, lines))
 			ui.Slot().Size(1, 12).Background(hairline)
 			smallText(fileSize(d.file.Size))
 		})

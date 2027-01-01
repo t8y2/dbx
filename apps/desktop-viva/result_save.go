@@ -93,6 +93,13 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 		})
 		return
 	}
+	if set.fixed && !set.agreed {
+		p.dialog.confirmPoints(set, func() {
+			set.agreed = true
+			p.write(result, confirmed, func(saved bool) { set.agreed = false; done(saved) })
+		}, func() { done(false) })
+		return
+	}
 	save := p.saver(result, confirmed)
 	p.problem.message = ""
 	p.saving, set.saving = true, true
@@ -104,7 +111,11 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 			switch {
 			case err != nil:
 				result.grid.unsaved = true
-				p.report("Failed to Save Changes", err)
+				if set.fixed { // some can be gone
+					p.reread(result, func() { p.report("Failed to Save Changes", err) })
+				} else {
+					p.report("Failed to Save Changes", err)
+				}
 				done(false)
 			case reply.NeedsConfirmation:
 				p.dialog.confirmProduction(reply.Statements, func() { p.write(result, true, done) }, func() { done(false) })

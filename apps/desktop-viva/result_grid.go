@@ -191,7 +191,9 @@ func (view *resultGrid) declare() ui.Box {
 		spec.Undo, spec.Redo = set.undoChange, set.redoChange
 		spec.Choices, spec.Choose = view.choices, view.choose
 		spec.DeleteRows = view.askToDelete
-		spec.Below = view.addRow
+		if spec.Below = view.addRow; set.fixed {
+			spec.Below, spec.Paste = nil, nil
+		}
 		spec.FillFrom, spec.Fill = view.countsFrom, view.countDown
 	}
 	// The grid knows how many rows there are only once it has been declared with them.

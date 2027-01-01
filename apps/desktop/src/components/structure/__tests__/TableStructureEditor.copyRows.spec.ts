@@ -52,7 +52,7 @@ async function openEditors(targetNames: string[]) {
     };
     const host = document.createElement("div");
     document.body.append(host);
-    const app = createApp({ render: () => h(TooltipProvider, {}, () => h(TableStructureEditor, { connectionId: "db", database: "demo", tableName, draft })) })
+    const app = createApp({ render: () => h(TooltipProvider, {}, () => h(TableStructureEditor, { connectionId: "db", database: "demo", tableName, originTabId: tableName, draft })) })
       .use(pinia)
       .use(i18n);
     app.mount(host);
@@ -78,8 +78,13 @@ async function openEditors(targetNames: string[]) {
   return { source, target, store };
 }
 
-it("appends selected fields in source order as independent drafts and never executes SQL", async () => {
-  const { source, target } = await openEditors(["region", "year"]);
+it("appends selected fields in source order as independent drafts without sending DDL", async () => {
+  const { source, target, store } = await openEditors(["region", "year"]);
+  expect(source.paste()).toBeNull();
+  const copied = store.copiedStructureFields!.columns;
+  expect(copied[0]).toMatchObject({ name: "id", isPrimaryKey: false, comment: "id field" });
+  expect(copied[0].extra.autoIncrement).toBeUndefined();
+  expect(copied[0].original).toBeUndefined();
   target.row(0).click();
   await nextTick();
   target.paste()!.click();
@@ -88,7 +93,7 @@ it("appends selected fields in source order as independent drafts and never exec
   expect([0, 1, 2].map(source.name)).toEqual(["id", "quantity", "cost"]);
   expect(target.row(2).dataset.newColumnRow).toBe("true");
   expect(target.row(2).querySelector('[data-index-kind="primary"]')).toBeNull();
-  expect(api.executeQuery).not.toHaveBeenCalled();
+  for (const [, , sql] of vi.mocked(api.executeQuery).mock.calls) expect(sql).toMatch(/^(SELECT|SHOW) /i);
   expect(api.executeScript).not.toHaveBeenCalled();
 });
 
@@ -98,4 +103,17 @@ it("rejects a case-insensitive conflict without appending the first field", asyn
   await nextTick();
   expect(target.name(0)).toBe("QUANTITY");
   expect(target.row(1)).toBeNull();
+});
+
+it("disables appending when the target becomes read-only or switches to a different dialect", async () => {
+  const { target, store } = await openEditors(["other"]);
+  expect(target.paste()).toBeTruthy();
+  store.connections[0]!.read_only = true;
+  await nextTick();
+  expect(target.paste()).toBeNull();
+  store.connections[0]!.read_only = false;
+  store.connections[0]!.db_type = "postgres";
+  await nextTick();
+  expect(target.paste()).toBeNull();
+  expect(api.executeScript).not.toHaveBeenCalled();
 });

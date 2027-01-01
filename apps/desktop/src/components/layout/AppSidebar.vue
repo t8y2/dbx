@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { Upload, Download, ArrowDownUp, FolderPlus, FolderOpen, RefreshCw, ChevronsLeft, ChevronsDownUp, Trash2, FolderInput, Check, Minus, Square, X, Server } from "@lucide/vue";
@@ -13,7 +13,7 @@ import PluginShortcutBar from "@/components/plugins/PluginShortcutBar.vue";
 import { useSettingsStore } from "@/stores/settingsStore";
 import ConnectionTree from "@/components/sidebar/ConnectionTree.vue";
 import { applyConnectionMultiSelection, emptyConnectionMultiSelection, isExitConnectionMultiSelectionShortcut } from "@/lib/sidebar/sidebarConnectionMultiSelect";
-import { connectionGroupDestinationRows } from "@/lib/sidebar/sidebarLayout";
+import { connectionGroupDestinationRows, connectionIdsUnderGroup } from "@/lib/sidebar/sidebarLayout";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useToast } from "@/composables/useToast";
@@ -84,8 +84,27 @@ const activeConnectionEndpoint = computed(() => {
   const host = connection.host?.trim();
   return host ? `${host}:${connection.port}` : "";
 });
-const connectionIdSet = computed(() => new Set(connectionStore.connections.map((connection) => connection.id)));
-const allConnectionIds = computed(() => connectionStore.connections.map((connection) => connection.id));
+const projectId = ref("");
+const projects = computed(() => connectionGroupDestinationRows(connectionStore.sidebarLayout).filter((group) => group.depth === 0));
+const projectItems = computed(() => [
+  { value: "", label: t("sidebar.allProjects"), role: "menuitemradio" as const },
+  { value: UNGROUPED_GROUP_VALUE, label: t("sidebar.globalConnections"), role: "menuitemradio" as const },
+  ...projects.value.map(({ id, name }) => ({ value: id, label: name, icon: FolderOpen, role: "menuitemradio" as const })),
+]);
+const currentProjectLabel = computed(() => projectItems.value.find((item) => item.value === projectId.value)?.label);
+watch(projects, (groups) => {
+  if (projectId.value && !groups.some((group) => group.id === projectId.value)) projectId.value = UNGROUPED_GROUP_VALUE;
+});
+const project = computed(() => {
+  if (!projectId.value) return;
+  const layout = connectionStore.sidebarLayout;
+  // 一级分组是项目，未分组的连接在各项目共用，不另存连接副本。
+  const ids = new Set(connectionIdsUnderGroup(layout, projectId.value));
+  for (const item of layout.order) if (item.type === "connection") ids.add(item.id);
+  return { id: projectId.value, ids };
+});
+const allConnectionIds = computed(() => connectionStore.connections.map((connection) => connection.id).filter((id) => !project.value || project.value.ids.has(id)));
+const connectionIdSet = computed(() => new Set(allConnectionIds.value));
 const selectedConnectionIds = computed(() => (connectionStore.connectionMultiSelectActive ? connectionStore.selectedTreeNodeIds.filter((id) => connectionIdSet.value.has(id)) : []));
 const selectedConnectionCount = computed(() => selectedConnectionIds.value.length);
 const showConnectionMultiSelectToolbar = computed(() => connectionStore.connectionMultiSelectActive && selectedConnectionCount.value > 0);
@@ -338,9 +357,28 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
           </span>
         </template>
       </div>
+      <div v-if="projects.length || project" data-sidebar-project class="shrink-0 border-b border-border px-2 py-1">
+        <LightDropdown
+          v-model="projectId"
+          :items="projectItems"
+          :aria-label="currentProjectLabel"
+          :trigger-title="t('sidebar.projectHint')"
+          :label="t('sidebar.projectHint')"
+          content-class="w-60"
+          label-class="px-1.5 py-1 text-xs leading-5 text-muted-foreground"
+          :trigger-icon="FolderOpen"
+          trigger-class="flex h-6 w-full min-w-0 items-center gap-1.5 rounded px-1 text-xs hover:bg-muted"
+          trigger-icon-class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+        >
+          <template #trigger-label>
+            <span class="flex-1 truncate text-left">{{ currentProjectLabel }}</span>
+          </template>
+        </LightDropdown>
+      </div>
       <div data-sidebar-connection-tree class="flex-1 min-h-0">
         <ConnectionTree
           ref="connectionTreeRef"
+          :project="project"
           @open-settings="(initialTab) => emit('open-settings', initialTab)"
           @open-connection-settings="(connectionId) => emit('open-connection-settings', connectionId)"
           @add-to-ai="(nodes) => emit('add-to-ai', nodes)"

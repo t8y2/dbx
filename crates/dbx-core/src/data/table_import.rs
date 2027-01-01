@@ -18036,6 +18036,63 @@ second</t></si>
     }
 
     #[tokio::test]
+    async fn oracle_update_existing_continue_on_error_records_each_merge_once() {
+        // 用不支持 MERGE 的隔离 SQLite 目标稳定触发语句错误，验证实际派发次数及源行偏移。
+        let mut context = SqliteAppendTestContext::new("oracle-merge-failure", 2).await;
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1],
+            vec!["id".into(), "name".into()],
+            vec![Some("NUMBER".into()), Some("VARCHAR2(20)".into())],
+        );
+        let rows = vec![
+            vec![serde_json::json!(1), serde_json::json!("first")],
+            vec![serde_json::json!(2), serde_json::json!("second")],
+        ];
+        let mut failures = ImportFailureSink::new("items");
+        let imported = Box::pin(execute_import_rows_batch(
+            &context.state,
+            &context.pool_key,
+            "oracle-merge-failure",
+            &|_| Box::pin(async { false }),
+            "oracle-merge-failure",
+            "",
+            &rows,
+            Some(&plan),
+            None,
+            &[],
+            &[],
+            &[],
+            "items",
+            "",
+            &DatabaseType::Oracle,
+            &TableImportMode::Append,
+            false,
+            &mut None,
+            &mut None,
+            false,
+            None,
+            TableImportConflictPolicy::UpdateExisting,
+            &["id".into()],
+            None,
+            None,
+            40,
+            true,
+            &mut failures,
+            &mut context.db_write_ms,
+            &mut context.statement_count,
+        ))
+        .await
+        .unwrap();
+
+        assert_eq!(imported, 0);
+        assert_eq!(context.statement_count, 2);
+        assert_eq!(failures.failed, 2);
+        assert_eq!(failures.failures.iter().map(|item| item.row).collect::<Vec<_>>(), [41, 42]);
+        assert!(failures.failures.iter().all(|item| item.table == "items" && !item.error.is_empty()));
+        assert!(context.ids().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn sqlite_append_commits_only_bounded_row_windows() {
         let mut context = SqliteAppendTestContext::new("sqlite-append-window", 3).await;
         let first = context.append(&[1, 2]).await.unwrap();

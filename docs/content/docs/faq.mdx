@@ -42,6 +42,18 @@ description: Frequently asked questions about DBX, including where connection da
   <p>See the [Data Security Upgrade and Migration guide](/en/docs/data-security-migration) before upgrading an existing installation.</p>
 </Accordions>
 
+## Can I switch to the standard Windows installer for an offline upgrade?
+
+**Yes, if WebView2 is available to the Windows user running DBX and meets the new release’s requirements.** On Windows 10/11 x64, the offline installer can install the system runtime. The standard installer checks for that runtime on subsequent installations. DBX still needs WebView2 to start.
+
+1. On the target machine, sign in as the usual DBX user and confirm the current version starts. Check the target release’s Windows, architecture and runtime requirements. An older DBX version may run with a runtime that no longer meets those requirements.
+2. On a machine with internet access, download both `x64-setup.exe` and `x64-offline-setup.exe` from the same target release. Transfer them to the offline machine. Back up your configuration, quit all DBX instances and update using the same installation method. If the runtime is missing, outdated or uncertain, use the offline installer. The standard installer may need internet access to install the runtime.
+3. Reopen DBX under the same account and check the version in About. If DBX reports a missing or outdated runtime, run the matching offline installer on a supported system and try again.
+
+The `x64-win7-server2008r2-offline-setup.exe` package ships a fixed runtime with DBX. Having this package installed on a legacy system does not establish that the system runtime is available. Keep using the package for that legacy system.
+
+This guidance covers manually chosen Windows EXE installers. Portable ZIPs, MSI packages and in-app updates follow separate paths. Prepare offline database drivers separately.
+
 ## NVIDIA acceleration and startup recovery on Linux
 
 On native Wayland, DBX tries GPU acceleration with a usable NVIDIA render device, driver 555 or later and WebKitGTK 2.52.6 or later. AppImages, known affected distribution builds and NVIDIA setups with an unknown device or version keep compatibility mode. Existing protections for Nouveau, software rendering and affected AMD devices still apply.
@@ -80,6 +92,19 @@ To force the opaque window on GNOME Wayland, for example if you see flickering, 
 DBX prints how it built the window to the terminal at startup: `[WINDOW] Linux main window compositing=…; native_wayland=…; dmabuf_renderer_disabled=…; floating_frame=…`. Include that line in bug reports.
 
 If the default opaque window still has problems, include the DBX version, installation format, KDE/Plasma version, Wayland/X11 session type, graphics hardware and driver details, and system WebKitGTK version in your report.
+
+## Which database should I check when a PostgreSQL foreign table fails?
+
+If the tree opens the table but the SQL tab reports `relation does not exist` (`42P01`), or the structure view opened from SQL cannot find it, [verify the current database in the query editor](/en/docs/query-editor). In the same tab, check the local object type. Replace `ext.orders` with your schema and table name.
+
+```sql
+SELECT c.relkind FROM pg_catalog.pg_class c
+WHERE c.oid = to_regclass('ext.orders');
+```
+
+- No rows indicate that the name did not resolve. Check the destination database and schema used for `IMPORT FOREIGN SCHEMA`. After `ALTER FOREIGN TABLE ... RENAME TO`, use the new name. Reopen the structure view from the intended database.
+- A value of `f` confirms a local foreign table. This check does not contact the remote server. If reading data still fails, keep the full error and check the foreign server, user mapping, remote object name and read permissions.
+- Any other value identifies another kind of object with the same name. Verify the target before running further SQL.
 
 ## Garbled PostgreSQL / openGauss text
 

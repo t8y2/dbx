@@ -29,6 +29,7 @@ public final class IndexInfo {
     // (#7959). Mirrors crate::types::IndexInfo::constraint_backed on the Rust side; false
     // when the introspection source doesn't report it.
     private boolean constraint_backed;
+    private String primary_key_constraint_name;
 
     public IndexInfo() {
         this("", Collections.emptyList(), false, false);
@@ -133,6 +134,14 @@ public final class IndexInfo {
         return constraint_backed;
     }
 
+    public String getPrimary_key_constraint_name() {
+        return primary_key_constraint_name;
+    }
+
+    public void setPrimary_key_constraint_name(String primary_key_constraint_name) {
+        this.primary_key_constraint_name = primary_key_constraint_name;
+    }
+
     public void setName(String name) {
         this.name = name;
     }
@@ -208,7 +217,8 @@ public final class IndexInfo {
             && Objects.equals(key_directions, that.key_directions)
             && Objects.equals(visibility, that.visibility)
             && key_metadata_complete == that.key_metadata_complete
-            && Objects.equals(key_options, that.key_options);
+            && Objects.equals(key_options, that.key_options)
+            && Objects.equals(primary_key_constraint_name, that.primary_key_constraint_name);
     }
 
     @Override
@@ -228,7 +238,8 @@ public final class IndexInfo {
             visibility,
             key_metadata_complete,
             key_options,
-            constraint_backed
+            constraint_backed,
+            primary_key_constraint_name
         );
     }
 
@@ -248,6 +259,7 @@ public final class IndexInfo {
             + ", key_metadata_complete=" + key_metadata_complete
             + ", key_options=" + key_options
             + ", constraint_backed=" + constraint_backed
+            + ", primary_key_constraint_name=" + primary_key_constraint_name
             + ")";
     }
 }

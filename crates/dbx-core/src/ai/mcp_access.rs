@@ -24,6 +24,44 @@ use crate::storage::{McpDatabaseScope, McpGlobalPolicy};
 
 pub const MCP_ACCESS_POLICY_VERSION: u8 = 2;
 
+/// ZooKeeper's Agent normalizes empty, relative and slash-terminated keys.
+/// Reject aliases before either storing a grant or dispatching a read. The
+/// explicit root is a single node, not a prefix. Match ZooKeeper PathUtils'
+/// character restrictions on UTF-16 code units.
+pub fn valid_zookeeper_path(path: &str) -> bool {
+    path == "/"
+        || (path.len() <= 4096
+            && path.trim() == path
+            && path.strip_prefix('/').is_some_and(|rest| rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
+            && !path.encode_utf16().any(|c| matches!(c, 0..=0x1f | 0x7f..=0x9f | 0xd800..=0xf8ff | 0xfff0..=0xffff)))
+}
+
+#[test]
+fn zookeeper_grants_require_an_unambiguous_absolute_path() {
+    for path in ["/", "/中文/.config", "/a b/%2f", "/a...", &format!("/{}", "a".repeat(4095))] {
+        assert!(valid_zookeeper_path(path));
+    }
+    for path in [
+        "",
+        "  ",
+        "a",
+        " /a",
+        "/a ",
+        "//",
+        "/a/",
+        "/a//b",
+        "/.",
+        "/a/../b",
+        "/a\0b",
+        "/a\nb",
+        "/\u{e000}",
+        "/😀",
+        &format!("/{}", "a".repeat(4096)),
+    ] {
+        assert!(!valid_zookeeper_path(path));
+    }
+}
+
 /// How plugin MCP tools are exposed to clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]

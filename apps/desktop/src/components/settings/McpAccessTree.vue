@@ -9,6 +9,7 @@ import type { McpConnectionPolicy, McpGlobalPolicy } from "@/lib/backend/tauri";
 import { buildMcpAccessTreeRows, countMcpTreeExceptions, type McpTreeConnectionRow, type McpTreeLevel, type McpTreeRow, type McpTreeSetting } from "@/lib/mcp/mcpAccessTree";
 import type { ConnectionConfig, SidebarLayout } from "@/types/database";
 import type { McpAccessPolicy, McpAccessRule, McpSubScopeMode } from "@/types/mcpCatalog";
+import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import McpPluginScopeEditor from "@/components/settings/McpPluginScopeEditor.vue";
 import McpDatabaseAccessDialog from "./McpDatabaseAccessDialog.vue";
 import { databaseConnectionRow, editableDatabaseAccess, type McpDatabaseAccess, type McpDatabaseAccessPolicy } from "@/lib/mcp/mcpDatabaseAccess";
@@ -58,10 +59,13 @@ const emit = defineEmits<{
 // Consul's datacenter is the connection's own setting, so it has none here.
 const PRODUCT_SCOPES: Partial<Record<string, { kind: string; titleKey: string }>> = {
   nacos: { kind: "namespace", titleKey: "settings.mcpAccessTreeNacosNamespace" },
+  zookeeper: { kind: "path", titleKey: "settings.mcpToolset.zookeeperNode.title" },
 };
 
 function pluginScopeFor(row: Pick<McpTreeConnectionRow, "connection">): { kind: string; title: string } | null {
-  const product = PRODUCT_SCOPES[row.connection.db_type];
+  const nativeZooKeeper = row.connection.db_type === "zookeeper" && !row.connection.plugin_id;
+  if (nativeZooKeeper && !isTauriRuntime()) return null;
+  const product = row.connection.db_type === "zookeeper" && !nativeZooKeeper ? undefined : PRODUCT_SCOPES[row.connection.db_type];
   if (product) return { kind: product.kind, title: t(product.titleKey) };
   const pluginId = row.connection.plugin_id;
   return pluginId ? (props.pluginScopes[pluginId] ?? null) : null;
@@ -346,6 +350,7 @@ function openResourceHistory(row: McpTreeRow) {
                     :connection-id="row.id"
                     :plugin-id="row.connection.plugin_id ?? ''"
                     :kind="pluginScopeFor(row)!.kind"
+                    :exact-paths="row.connection.db_type === 'zookeeper' && !row.connection.plugin_id"
                     :title="pluginScopeFor(row)!.title"
                     :policy="accessPolicy"
                     :disabled="disabled"

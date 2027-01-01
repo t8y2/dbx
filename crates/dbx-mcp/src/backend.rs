@@ -640,6 +640,11 @@ pub trait DbxBackend: Send + Sync {
         let _ = (token, connection_id, database, sql);
         Err("SQL_BLOCKED: Desktop approval is unavailable for this MCP backend.".to_string())
     }
+    /// Only a backend with the native ZooKeeper KV read path may advertise it.
+    fn supports_zookeeper_get(&self) -> bool {
+        false
+    }
+
     /// Runs one product-provider operation (Nacos, Consul, …) on a resolved
     /// connection. Policy, scope and access level are checked by the server
     /// before this is reached.
@@ -1511,6 +1516,10 @@ fn local_agent_dir(settings: &DesktopSettings, data_dir: &Path) -> PathBuf {
 
 #[async_trait]
 impl DbxBackend for LocalBackend {
+    fn supports_zookeeper_get(&self) -> bool {
+        true
+    }
+
     async fn load_docs_annotations(
         &self,
         connection: &ConnectionConfig,

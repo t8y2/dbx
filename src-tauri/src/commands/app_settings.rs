@@ -519,8 +519,16 @@ pub async fn set_mcp_plugin_scope_rule(
     rule: Option<dbx_core::mcp_access::McpAccessRule>,
     sub_scope: Option<dbx_core::mcp_access::McpSubScopeMode>,
 ) -> Result<dbx_core::mcp_access::McpAccessPolicy, String> {
-    let access =
-        dbx_core::plugin_mcp::set_scope_rule(&state, &connection_id, &kind, value.as_deref(), rule, sub_scope).await?;
+    let access = dbx_core::plugin_mcp::set_scope_rule(
+        &state,
+        dbx_core::plugin_mcp::ScopeRuleHost::Desktop,
+        &connection_id,
+        &kind,
+        value.as_deref(),
+        rule,
+        sub_scope,
+    )
+    .await?;
     super::mcp_bridge::clear_mcp_sql_approvals();
     Ok(access)
 }

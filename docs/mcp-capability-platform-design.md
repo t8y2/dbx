@@ -257,7 +257,7 @@ argument = "namespace"         # 工具调用里承载范围的参数，由宿�
 
 ### 5.3 示例
 
-以下两个示例说明规范如何落到具体产品上。后续产品按同样的格式在本节补一张表即可。
+以下示例说明规范如何落到具体产品上。后续产品按同样的格式在本节补一张表即可。
 
 #### 示例一：Nacos
 
@@ -305,6 +305,16 @@ argument = "namespace"         # 工具调用里承载范围的参数，由宿�
 - 快照恢复、Raft 操作、License 写入这类集群级危险操作**不暴露给 MCP**。
 - 已有的 `ensure_writable_core`（连接只读保护）继续作为硬保护生效。
 
+#### 示例三：ZooKeeper
+
+本地 `builtin:zookeeper`（stdio 或绑定回环地址的独立 MCP HTTP 服务）的子范围是 `path`。访问控制树只展示本地明确添加的绝对路径，不向集群枚举节点。默认无授权；开启工具集和连接后仍须逐条添加路径。`/` 仅代表该连接的根节点，任何路径都不包含后代。数据库或 schema 受限会话、Web 后端、非回环或未知监听地址均不可用。路径最多 4096 字节，不自动补斜线或去除空白；拒绝首尾空白、空段和 `.`、`..` 段。
+
+| 工具集 | 工具 | 级别 | 对应现有实现 |
+|---|---|---|---|
+| ZooKeeper 节点（`zookeeper.node`） | `dbx_zookeeper_get_node` | Read | `agent_kv::kv_get_core` |
+
+传入 `connection_id` 和 `path`，返回 `path`、`found`、`value`。缺失为 `found=false, value=null`；存在时沿用 Agent 的 `utf8` 或 `base64`，空数据为 UTF-8 空串。编码后数据超过 64 KiB 或紧凑 JSON 超过 128 KiB 时拒绝返回，不截断。调用历史不保存该工具的请求或响应正文。
+
 ### 5.4 已有产品对齐与后续产品
 
 | 产品 | 现状 | 对齐方式 |
@@ -312,7 +322,7 @@ argument = "namespace"         # 工具调用里承载范围的参数，由宿�
 | Redis | `dbx_execute_redis_command` | 归入 `builtin:redis`；命令分类器给出级别；子范围为 db index |
 | 消息队列 | `dbx_peek_messages` / `dbx_send_message` | 归入 `builtin:mq`；子范围为 topic / queue；补充描述符 |
 | Salesforce | 3 个专用工具 + `allow_salesforce_dml` 字段 | 归入 `builtin:salesforce`；写入由访问级别控制，专用字段按 §6.2 迁移后移除 |
-| etcd、ZooKeeper、Elasticsearch、MQTT、向量库等 | 未接入 MCP | 按需排期，接入时按 §5.2 清单执行，并在 §5.3 补示例表 |
+| etcd、Elasticsearch、MQTT、向量库等 | 未接入 MCP | 按需排期，接入时按 §5.2 清单执行，并在 §5.3 补示例表 |
 
 插件提供的产品能力通过 manifest（§4.1）声明同样的信息：工具集、访问级别、子范围。内置产品和插件产品遵守同一份规范。
 

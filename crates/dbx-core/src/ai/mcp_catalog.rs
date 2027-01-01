@@ -87,6 +87,7 @@ pub const TOOLSETS: &[McpToolsetDescriptor] = &[
     // separate MCP sub-scope to authorize here.
     McpToolsetDescriptor { id: "consul.kv", provider: "builtin:consul", scope_kinds: NO_SCOPE },
     McpToolsetDescriptor { id: "consul.service", provider: "builtin:consul", scope_kinds: NO_SCOPE },
+    McpToolsetDescriptor { id: "zookeeper.node", provider: "builtin:zookeeper", scope_kinds: &["path"] },
     McpToolsetDescriptor { id: "workbench", provider: "builtin:workbench", scope_kinds: NO_SCOPE },
     McpToolsetDescriptor { id: "admin.connections", provider: "builtin:admin", scope_kinds: NO_SCOPE },
     McpToolsetDescriptor { id: "plugin.router", provider: "builtin:plugin", scope_kinds: NO_SCOPE },
@@ -233,6 +234,7 @@ pub const TOOLS: &[McpToolDescriptor] = &[
     tool("dbx_consul_list_nodes", "consul.service", Read, CONSUL),
     tool("dbx_consul_service_health", "consul.service", Read, CONSUL),
     tool("dbx_consul_set_maintenance", "consul.service", Write, CONSUL),
+    tool("dbx_zookeeper_get_node", "zookeeper.node", Read, McpCoverage::Types(&[DatabaseType::ZooKeeper])),
     tool("dbx_open_table", "workbench", Read, TABLE_METADATA),
     classified(
         "dbx_execute_and_show",
@@ -415,6 +417,7 @@ fn human_database_type(kind: DatabaseType) -> String {
         "redis" => "Redis".into(),
         "nacos" => "Nacos".into(),
         "consul" => "Consul".into(),
+        "zookeeper" => "ZooKeeper".into(),
         value => value
             .replace('_', " ")
             .split_whitespace()
@@ -646,6 +649,10 @@ mod tests {
         assert_eq!(scope_kinds("mq"), serde_json::json!(["topic", "queue"]));
         assert_eq!(scope_kinds("nacos.config"), serde_json::json!(["namespace"]));
         assert_eq!(scope_kinds("consul.kv"), serde_json::json!([]));
+        assert_eq!(scope_kinds("zookeeper.node"), serde_json::json!(["path"]));
+        let node = descriptor("dbx_zookeeper_get_node").unwrap();
+        assert_eq!(node.access, McpAccessLevel::Read);
+        assert_eq!(node.coverage.database_types(), vec![DatabaseType::ZooKeeper]);
         assert_eq!(scope_kinds("plugin.router"), serde_json::json!([]));
     }
 

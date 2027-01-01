@@ -19,6 +19,8 @@ const props = withDefaults(
     pluginId?: string;
     kind: string;
     title: string;
+    /** Built-in ZooKeeper only: no remote discovery, All, or write grants. */
+    exactPaths?: boolean;
     policy: McpAccessPolicy | null;
     disabled?: boolean;
     save: (connectionId: string, kind: string, value: string | null, rule: McpAccessRule | null, subScope: McpSubScopeMode | null) => Promise<McpAccessPolicy>;
@@ -72,12 +74,26 @@ function savedRule(value: string): McpAccessRule | undefined {
   return rule;
 }
 
-const canAdd = computed(() => !mutationBlocked.value && !!newValue.value.trim() && !savedRule(newValue.value.trim()));
+const canAdd = computed(() => {
+  const value = newValue.value.trim();
+  if (
+    props.exactPaths &&
+    (value !== newValue.value ||
+      !value.startsWith("/") ||
+      (value !== "/" &&
+        value
+          .slice(1)
+          .split("/")
+          .some((part) => !part || part === "." || part === "..")))
+  )
+    return false;
+  return !mutationBlocked.value && !!value && !savedRule(value);
+});
 
 async function addValue() {
   if (!canAdd.value) return;
   const value = newValue.value.trim();
-  if (await run(value, { visible: true }, mode.value === "all" ? "selected" : null)) {
+  if (await run(value, { visible: true }, props.exactPaths || mode.value === "all" ? "selected" : null)) {
     if (newValue.value.trim() === value) newValue.value = "";
   }
 }
@@ -90,7 +106,7 @@ function setAccess(value: string, access: string) {
 }
 
 function removeValue(value: string) {
-  void run(value, null, null);
+  void run(value, null, props.exactPaths ? "selected" : null);
 }
 
 async function loadValues() {
@@ -132,7 +148,8 @@ function accessLabel(access: string): string {
   <div class="space-y-1.5" :data-mcp-plugin-scope="connectionId">
     <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
       <span>{{ title }}</span>
-      <Select :model-value="mode" :disabled="mutationBlocked" @update:model-value="(value) => setMode(value as McpSubScopeMode)">
+      <span v-if="exactPaths">{{ t("settings.mcpToolset.zookeeperNode.description") }}</span>
+      <Select v-else :model-value="mode" :disabled="mutationBlocked" @update:model-value="(value) => setMode(value as McpSubScopeMode)">
         <SelectTrigger size="sm" class="h-6 text-[11px]" :data-mcp-plugin-scope-mode="connectionId">
           <SelectValue>{{ t(mode === "all" ? "settings.mcpPluginScopeAll" : mode === "none" ? "settings.mcpPluginScopeNone" : "settings.mcpPluginScopeSelected", { title, count: values.length }) }}</SelectValue>
         </SelectTrigger>
@@ -145,10 +162,10 @@ function accessLabel(access: string): string {
       <Loader2 v-if="saving" class="size-3 animate-spin" />
     </div>
     <p class="text-[11px] leading-relaxed text-muted-foreground">{{ t("settings.mcpBrowser.pluginImmediate") }}</p>
-    <div v-if="mode !== 'none'" class="flex flex-wrap items-center gap-1.5">
+    <div v-if="exactPaths || mode !== 'none'" class="flex flex-wrap items-center gap-1.5">
       <span v-for="entry in values" :key="entry.value" class="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5 text-[11px]" :data-mcp-plugin-scope-value="entry.value">
-        <span class="font-mono">{{ entry.value }}</span>
-        <Select :model-value="entry.access" :disabled="mutationBlocked" @update:model-value="(value) => setAccess(entry.value, String(value))">
+        <span class="font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{{ entry.value }}</span>
+        <Select v-if="!exactPaths" :model-value="entry.access" :disabled="mutationBlocked" @update:model-value="(value) => setAccess(entry.value, String(value))">
           <SelectTrigger size="sm" class="h-5 border-0 px-1 text-[10px]">
             <SelectValue>{{ accessLabel(entry.access) }}</SelectValue>
           </SelectTrigger>
@@ -163,7 +180,7 @@ function accessLabel(access: string): string {
         <Button variant="ghost" size="sm" class="h-6 px-1.5" :disabled="!canAdd" :data-mcp-plugin-scope-add="connectionId" @click="addValue"><Plus class="size-3" /></Button>
       </span>
     </div>
-    <div v-if="listValues && pluginId" class="space-y-1.5">
+    <div v-if="!exactPaths && listValues && pluginId" class="space-y-1.5">
       <Button variant="outline" size="sm" class="h-6 text-[11px]" :disabled="disabled || saving || loadingValues" data-mcp-plugin-scope-list @click="loadValues"> <Loader2 v-if="loadingValues" class="mr-1 size-3 animate-spin" />{{ t("settings.mcpPluginScopeLoad") }} </Button>
       <div v-if="listedValues.length" class="grid max-h-36 gap-1 overflow-y-auto rounded border p-1.5 sm:grid-cols-2">
         <label v-for="value in listedValues" :key="value" class="flex items-center gap-1.5 text-[11px]"><input type="checkbox" :checked="isSelected(value)" :disabled="mutationBlocked" @change="toggleListedValue(value)" />{{ value }}</label>

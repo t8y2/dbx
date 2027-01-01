@@ -9698,6 +9698,7 @@ export default withEnglishFallback({
         title: "Zarządzanie usługami",
         description: "Wyświetlaj usługi i instancje; włączaj, wyłączaj lub zmieniaj wagi instancji.",
       },
+      zookeeperNode: { title: "Ścieżki ZooKeeper", description: "Lokalny MCP może odczytywać tylko dodane ścieżki bezwzględne, bez węzłów podrzędnych." },
       consulKv: {
         title: "Zarządzanie KV",
         description: "Wyświetlaj, odczytuj, zapisuj i usuwaj klucze Consul KV z porównaniem i zamianą.",
@@ -9722,6 +9723,7 @@ export default withEnglishFallback({
     mcpToolNacosRegisterInstance: "Rejestracja instancji Nacos",
     mcpToolNacosDeregisterInstance: "Wyrejestrowanie instancji Nacos",
     mcpToolConsulKvList: "Lista kluczy Consul KV",
+    mcpToolZookeeperGetNode: "Odczytaj jeden węzeł ZooKeeper",
     mcpToolConsulKvGet: "Odczyt klucza Consul KV",
     mcpToolConsulKvPut: "Zapis klucza Consul KV",
     mcpToolConsulKvDelete: "Usuwanie klucza Consul KV",

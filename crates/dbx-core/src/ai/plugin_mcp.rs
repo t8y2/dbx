@@ -398,6 +398,8 @@ fn validate_scope_kind(
             .map(|scope| scope.kind.as_str())
     } else if db_type == crate::models::connection::DatabaseType::Nacos {
         Some("namespace")
+    } else if db_type == crate::models::connection::DatabaseType::ZooKeeper {
+        Some("path")
     } else {
         None
     };
@@ -407,8 +409,15 @@ fn validate_scope_kind(
     Ok(())
 }
 
+/// Supplied by the host, never by the incoming settings payload.
+pub enum ScopeRuleHost {
+    Desktop,
+    Web,
+}
+
 pub async fn set_scope_rule(
     state: &crate::connection::AppState,
+    host: ScopeRuleHost,
     connection_id: &str,
     kind: &str,
     value: Option<&str>,
@@ -432,6 +441,20 @@ pub async fn set_scope_rule(
         None => None,
     };
     validate_scope_kind(connection.db_type, connection.plugin_id.as_deref(), manifest.as_ref(), kind.trim())?;
+    if connection.plugin_id.is_none() && connection.db_type == crate::models::connection::DatabaseType::ZooKeeper {
+        use crate::mcp_access::{valid_zookeeper_path, McpAccessRule, McpSubScopeMode};
+        // The generic store trims scope values. Reject ambiguous inputs before
+        // that boundary and only allow adding/removing an exact read grant.
+        if !matches!(host, ScopeRuleHost::Desktop)
+            || connection.one_time
+            || connection.id != connection_id
+            || !value.is_some_and(valid_zookeeper_path)
+            || sub_scope != Some(McpSubScopeMode::Selected)
+            || rule.as_ref().is_some_and(|r| *r != (McpAccessRule { visible: Some(true), ..Default::default() }))
+        {
+            return Err("MCP_SCOPE_INVALID: Expected an exact absolute ZooKeeper path and selected scope".into());
+        }
+    }
     if rule.as_ref().is_some_and(|rule| {
         rule.sub_scope.is_some() || rule.sub_scope_kind.is_some() || !rule.toolset_ceilings.is_empty()
     }) {
@@ -709,6 +732,7 @@ mod tests {
     async fn scope_service_rejects_invalid_provider_and_child_fields_without_mutation() {
         use crate::mcp_access::{McpAccessRule, McpSubScopeMode};
         use crate::models::connection::{ConnectionConfig, DatabaseType};
+        use ScopeRuleHost::{Desktop, Web};
         let dir = tempfile::tempdir().unwrap();
         let storage = crate::persistence::test_storage::open(&dir.path().join("state.db")).await.unwrap();
         let state = crate::connection::AppState::new_with_plugin_and_agent_dir_and_app_version(
@@ -717,7 +741,7 @@ mod tests {
             dir.path().join("agents"),
             "test",
         );
-        let connections = [DatabaseType::Mysql, DatabaseType::Nacos]
+        let connections = [DatabaseType::Mysql, DatabaseType::Nacos, DatabaseType::ZooKeeper]
             .into_iter()
             .enumerate()
             .map(|(i, db_type)| {
@@ -731,10 +755,11 @@ mod tests {
         state.storage.save_connections(&connections).await.unwrap();
         let before = state.storage.load_mcp_access_policy().await.unwrap();
         for (id, kind) in [("missing", "namespace"), ("0", "topic"), ("1", "topic")] {
-            assert!(set_scope_rule(&state, id, kind, None, None, Some(McpSubScopeMode::None)).await.is_err());
+            assert!(set_scope_rule(&state, Desktop, id, kind, None, None, Some(McpSubScopeMode::None)).await.is_err());
         }
         assert!(set_scope_rule(
             &state,
+            Desktop,
             "1",
             "namespace",
             Some("team"),
@@ -743,10 +768,19 @@ mod tests {
         )
         .await
         .is_err());
-        assert!(set_scope_rule(&state, "1", "namespace", None, Some(McpAccessRule::default()), None).await.is_err());
+        assert!(set_scope_rule(&state, Desktop, "1", "namespace", None, Some(McpAccessRule::default()), None)
+            .await
+            .is_err());
+        let grant = McpAccessRule { visible: Some(true), ..Default::default() };
+        let selected = Some(McpSubScopeMode::Selected);
+        for (path, mode) in [("/app ", selected), ("app", selected), ("/app", Some(McpSubScopeMode::All))] {
+            assert!(set_scope_rule(&state, Desktop, "2", "path", Some(path), Some(grant.clone()), mode).await.is_err());
+        }
+        assert!(set_scope_rule(&state, Web, "2", "path", Some("/app"), Some(grant.clone()), selected).await.is_err());
         assert_eq!(state.storage.load_mcp_access_policy().await.unwrap(), before);
         let saved = set_scope_rule(
             &state,
+            Web,
             "1",
             "namespace",
             Some("team"),
@@ -757,6 +791,16 @@ mod tests {
         .unwrap();
         assert!(saved.sub_scope_visible("1", "namespace", "team"));
         assert!(!saved.sub_scope_visible("1", "namespace", "other"));
+        let saved = set_scope_rule(&state, Desktop, "2", "path", Some("/app"), Some(grant), selected).await.unwrap();
+        assert!(saved.sub_scope_visible("2", "path", "/app"));
+        assert!(!saved.sub_scope_visible("2", "path", "/app/child"));
+        // Applying a stale settings draft must not discard the immediate grant.
+        state.storage.save_mcp_global_policy(&before.to_v1()).await.unwrap();
+        let merged = state.storage.load_mcp_access_policy().await.unwrap();
+        assert!(merged.sub_scope_visible("2", "path", "/app"));
+        assert!(!merged.sub_scope_visible("2", "path", "/"));
+        let removed = set_scope_rule(&state, Desktop, "2", "path", Some("/app"), None, selected).await.unwrap();
+        assert!(!removed.sub_scope_visible("2", "path", "/app"));
     }
 
     /// Author opt-in with all three tools declared.

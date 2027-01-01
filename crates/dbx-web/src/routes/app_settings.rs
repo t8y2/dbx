@@ -98,7 +98,9 @@ pub async fn load_mcp_global_policy(
 }
 
 pub async fn load_mcp_tool_catalog() -> Json<dbx_core::mcp_catalog::McpToolCatalog> {
-    Json(dbx_mcp::DbxMcpServer::tool_catalog())
+    let mut catalog = dbx_mcp::DbxMcpServer::tool_catalog();
+    catalog.toolsets.retain(|set| set.provider != "builtin:zookeeper");
+    Json(catalog)
 }
 
 pub async fn list_plugin_mcp_views(
@@ -225,6 +227,7 @@ pub async fn set_mcp_plugin_scope_rule(
 ) -> Result<Json<dbx_core::mcp_access::McpAccessPolicy>, AppError> {
     dbx_core::plugin_mcp::set_scope_rule(
         &state.app,
+        dbx_core::plugin_mcp::ScopeRuleHost::Web,
         &body.connection_id,
         &body.kind,
         body.value.as_deref(),

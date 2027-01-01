@@ -3698,6 +3698,7 @@ export default withEnglishFallback({
     clearElasticsearchTextSearch: "ล้างการค้นหาในดัชนี",
     filterBuilderNoMatchingColumns: "ไม่มีคอลัมน์ที่ตรงกัน",
     filterBuilderValue: "ค่า",
+    filterLiteralType: "ชนิดของค่าตัวกรอง",
     filterBuilderTextValue: "<?>",
     filterBuilderValueTypeAuto: "อัตโนมัติ",
     filterBuilderValueTypeString: "String",

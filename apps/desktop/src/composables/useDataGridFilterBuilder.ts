@@ -1,5 +1,5 @@
 import { computed, ref, toValue, watch, type MaybeRefOrGetter } from "vue";
-import { filterModeNeedsValue, filterModeUsesRange } from "@/lib/dataGrid/dataGridColumnFilter";
+import { filterModeSupportsLiteralType, filterModeNeedsValue, filterModeUsesRange } from "@/lib/dataGrid/dataGridColumnFilter";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import { uuid } from "@/lib/common/utils";
@@ -10,6 +10,7 @@ export type DataGridStructuredFilterRule = {
   mode: DataGridContextFilterMode;
   rawValue: string;
   rawEndValue: string;
+  valueType?: "string";
   conjunction: "AND" | "OR";
   disabled?: boolean;
 };
@@ -107,6 +108,7 @@ export function useDataGridFilterBuilder(options: UseDataGridFilterBuilderOption
     rules.value = rules.value.map((rule) => {
       if (rule.id !== id) return rule;
       const next = { ...rule, ...patch };
+      if (rule.columnName !== next.columnName || !filterModeSupportsLiteralType(next.mode)) delete next.valueType;
       if (!filterModeNeedsValue(next.mode)) next.rawValue = next.rawEndValue = "";
       else if (!filterModeUsesRange(next.mode)) next.rawEndValue = "";
       return next;

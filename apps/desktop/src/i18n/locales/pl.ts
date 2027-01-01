@@ -3075,6 +3075,7 @@ export default withEnglishFallback({
     filterBuilderSearchColumns: "Szukaj kolumn...",
     filterBuilderNoMatchingColumns: "Brak pasujących kolumn",
     filterBuilderValue: "Wartość",
+    filterLiteralType: "Typ wartości filtra",
     filterBuilderTextValue: "<?>",
     filterBuilderValueTypeAuto: "Automatycznie",
     filterBuilderValueTypeString: "Tekst",

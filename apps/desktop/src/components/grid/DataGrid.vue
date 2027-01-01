@@ -382,10 +382,13 @@ import {
   filterModeIsSupportedForDatabase,
   filterModeNeedsValue,
   filterModeUsesLikePattern,
+  literalLikeModes,
   filterModeUsesList,
   filterModeUsesRange,
   parseFilterValue,
   parseFilterValues,
+  filterLiteralColumn,
+  initialFilterSuggestionValues,
   removeColumnValueFilterCondition,
 } from "@/lib/dataGrid/dataGridColumnFilter";
 import { normalizeResultPageSize, resultPageSizeMenuOptions } from "@/lib/dataGrid/paginationPageSize";
@@ -1680,8 +1683,6 @@ function isStructuredFilterRuleComplete(rule: StructuredFilterRule): boolean {
   return filterModeIsSupportedForDatabase(rule.mode, resolvedDatabaseType.value) && filterModeHasCompleteValue(rule.mode, rule.rawValue, rule.rawEndValue);
 }
 
-const literalLikeModes = new Set<FilterMode>(["like", "not-like", "ilike", "not-ilike", "begins-with", "not-begins-with", "ends-with", "not-ends-with"]);
-
 function structuredFilterValue(rule: StructuredFilterRule, columnInfo: DataGridColumnInfo | undefined) {
   if (filterModeUsesLikePattern(rule.mode)) return rule.rawValue;
   if (filterModeUsesList(rule.mode) || !filterModeNeedsValue(rule.mode)) return null;
@@ -1693,7 +1694,8 @@ function structuredFilterValue(rule: StructuredFilterRule, columnInfo: DataGridC
 }
 
 async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promise<string | undefined> {
-  const columnInfo = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
+  const physicalColumn = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
+  const columnInfo = literalLikeModes.has(rule.mode) ? physicalColumn : filterLiteralColumn(rule, physicalColumn);
   const usesList = filterModeUsesList(rule.mode);
   const usesRange = filterModeUsesRange(rule.mode);
   return (
@@ -1978,6 +1980,7 @@ const {
   localFilterOptions,
   localFilterSort,
   toggleLocalFilterSort,
+  typedFilterAsString,
   localFilterTypedValue,
   canApplyTypedLocalFilterValue,
   serverFilterLoading,
@@ -2132,7 +2135,8 @@ async function buildStructuredWhereFromRules(rules: StructuredFilterRule[]): Pro
         if (!rule.columnName) return { rule, condition: null };
         if (!filterModeIsSupportedForDatabase(rule.mode, resolvedDatabaseType.value)) return { rule, condition: null };
         if (!filterModeHasCompleteValue(rule.mode, rule.rawValue, rule.rawEndValue)) return { rule, condition: null };
-        const columnInfo = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
+        const physicalColumn = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
+        const columnInfo = literalLikeModes.has(rule.mode) ? physicalColumn : filterLiteralColumn(rule, physicalColumn);
         const usesList = filterModeUsesList(rule.mode);
         const usesRange = filterModeUsesRange(rule.mode);
         const options = {
@@ -2197,11 +2201,10 @@ async function openFilterValueSuggestions(ruleId: string, target: DataGridDistin
   const rule = filterEditorRules.value.find((item) => item.id === ruleId);
   if (!rule || rule.disabled || !rule.columnName || !filterModeNeedsValue(rule.mode)) return;
   const columnInfo = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
-  const currentValues = filterModeUsesList(rule.mode) ? parseFilterValues(rule.rawValue, columnInfo, resolvedDatabaseType.value) : [];
   filterValueSuggestionRuleId.value = ruleId;
   filterValueSuggestionTarget.value = target;
   filterValueSuggestionSearch.value = "";
-  filterValueSuggestionDraftValues.value = new Map(currentValues.filter((value) => value === null || typeof value !== "object").map((value): [string, CellValue] => [dataGridDistinctValueKey(value, columnInfo), value]));
+  filterValueSuggestionDraftValues.value = initialFilterSuggestionValues(rule, columnInfo, resolvedDatabaseType.value);
   if (effectiveFilterValueSuggestionSource.value === "database") {
     filterValueSuggestionLoader.reset();
     const request = filterValueSuggestionRequest();
@@ -19539,6 +19542,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           :all-options-count="localFilterAllOptions.length"
                           :can-apply-typed-value="canApplyTypedLocalFilterValue"
                           :typed-value="localFilterTypedValue"
+                          :allow-typed-filter="canUseWhereSearch"
+                          v-model:typed-as-string="typedFilterAsString"
                           :server-loading="serverFilterLoading"
                           :server-error="serverFilterError"
                           :server-limited="serverFilterLimited"

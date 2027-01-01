@@ -3370,6 +3370,7 @@ export default withEnglishFallback({
     filterBuilderSearchColumns: "Rechercher des colonnes...",
     filterBuilderNoMatchingColumns: "Aucune colonne correspondante",
     filterBuilderValue: "Valeur",
+    filterLiteralType: "Type de valeur du filtre",
     filterBuilderTextValue: "<?>",
     filterBuilderValueTypeAuto: "Auto",
     filterBuilderValueTypeString: "Chaîne",

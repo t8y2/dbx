@@ -2716,6 +2716,7 @@ export default withEnglishFallback({
     filterBuilderSearchColumns: "Sütunları axtar...",
     filterBuilderNoMatchingColumns: "Uyğun sütun yoxdur",
     filterBuilderValue: "Dəyər",
+    filterLiteralType: "Filtr dəyərinin növü",
     filterBuilderTextValue: "<?>",
     filterBuilderValueTypeAuto: "Avtomatik",
     filterBuilderValueTypeString: "Mətn",

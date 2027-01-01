@@ -80,6 +80,7 @@ function sanitizeRule(value: unknown): DataGridStructuredFilterRule | undefined 
     mode: rule.mode,
     rawValue: rule.rawValue,
     rawEndValue: rule.rawEndValue,
+    ...(rule.valueType === "string" ? { valueType: rule.valueType } : {}),
     conjunction: rule.conjunction,
     ...(rule.disabled === true ? { disabled: true } : {}),
   };

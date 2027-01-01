@@ -2709,6 +2709,7 @@ export default withEnglishFallback({
     filterBuilderSearchColumns: "Sütunlarda ara...",
     filterBuilderNoMatchingColumns: "Eşleşen sütun yok",
     filterBuilderValue: "Değer",
+    filterLiteralType: "Filtre değeri türü",
     filterBuilderTextValue: "<?>",
     filterBuilderValueTypeAuto: "Otomatik",
     filterBuilderValueTypeString: "Dize",

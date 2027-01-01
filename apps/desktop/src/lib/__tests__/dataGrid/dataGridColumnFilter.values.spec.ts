@@ -1,9 +1,43 @@
-import { describe, expect, it } from "vitest";
-import { filterModeIsSupportedForDatabase, filterModeNeedsValue, filterModeUsesList, filterModeUsesRange, formatFilterRawValue, formatFilterRawValues, parseFilterValue, parseFilterValues } from "@/lib/dataGrid/dataGridColumnFilter";
-import { dataGridNullSuggestionFilterMode, toggleAllDataGridDistinctValueOptions } from "@/lib/dataGrid/dataGridDistinctValueSuggestions";
+import { describe, expect, it, vi } from "vitest";
+import { ref, computed } from "vue";
+import { useDataGridColumnFilters, type UseDataGridColumnFiltersOptions } from "@/composables/useDataGridColumnFilters";
+import { buildDataGridColumnValuesFilterCondition } from "@/lib/dataGrid/dataGridSql";
+vi.mock("@/lib/dataGrid/dataGridSql", () => ({ buildDataGridColumnValuesFilterCondition: vi.fn(async () => "condition") }));
+vi.mock("@/composables/useDataGridDistinctValueLoader", () => ({
+  DATA_GRID_DISTINCT_VALUE_DEFAULT_LIMIT: 1000,
+  useDataGridDistinctValueLoader: () => ({ options: ref([]), reset: vi.fn(), schedule: vi.fn() }),
+}));
+import { initialFilterSuggestionValues, filterLiteralColumn, filterModeIsSupportedForDatabase, filterModeNeedsValue, filterModeUsesList, filterModeUsesRange, formatFilterRawValue, formatFilterRawValues, parseFilterValue, parseFilterValues } from "@/lib/dataGrid/dataGridColumnFilter";
+import { dataGridDistinctValueKey, dataGridNullSuggestionFilterMode, toggleAllDataGridDistinctValueOptions } from "@/lib/dataGrid/dataGridDistinctValueSuggestions";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 
 describe("data grid filter candidate value serialization", () => {
+  it("can explicitly treat numeric-looking scalar, range and list inputs as strings", () => {
+    const rule = { columnName: "code" };
+    expect(parseFilterValue("1", filterLiteralColumn(rule))).toBe(1);
+    const catalog = { name: "code", is_nullable: false, data_type: "int" };
+    for (const column of [undefined, catalog]) {
+      const info = filterLiteralColumn({ ...rule, valueType: "string" }, column);
+      expect(info?.data_type).toBe("text");
+      expect(parseFilterValue("1", info)).toBe("1");
+      expect(parseFilterValues("1,001,9007199254740993,null,'null'", info)).toEqual(["1", "001", "9007199254740993", null, "null"]);
+      expect(filterLiteralColumn(rule, column)).toBe(column);
+    }
+    expect(catalog.data_type).toBe("int");
+  });
+
+  it("reopens a string IN draft with the same selected keys as the catalog candidates", () => {
+    const rule = { columnName: "code", valueType: "string", mode: "in", rawValue: "1, 001, null, 'null'" } as const;
+    const column = { name: "code", is_nullable: true, data_type: "int" };
+    const selected = initialFilterSuggestionValues(rule, column, "mysql");
+    expect(selected.get(dataGridDistinctValueKey(1, column))).toBe("1");
+    expect(selected.get(dataGridDistinctValueKey("001", column))).toBe("001");
+    expect(selected.get(dataGridDistinctValueKey(null, column))).toBeNull();
+    expect(selected.get(dataGridDistinctValueKey("null", column))).toBe("null");
+    const flag = { ...column, data_type: "boolean" };
+    expect(initialFilterSuggestionValues({ ...rule, rawValue: "true" }, flag, "postgres").get(dataGridDistinctValueKey(true, flag))).toBe("true");
+  });
+
   it("keeps simple single values readable and quotes surrounding whitespace", () => {
     expect(formatFilterRawValue("active")).toBe("active");
     const raw = formatFilterRawValue(" active ");
@@ -111,4 +145,39 @@ describe("data grid filter candidate value serialization", () => {
       expect(filterModeUsesRange(mode)).toBe(false);
     }
   });
+});
+
+it.each(["local", "server"] as const)("applies a typed column header value literally in %s mode", async (mode) => {
+  const state = {
+    localColumnFilters: ref({}),
+    serverColumnFilters: ref({}),
+    localFilterSearch: ref(""),
+    localFilterDraft: ref(null),
+    localFilterOpenColumn: ref(null),
+  };
+  const runtime = useDataGridColumnFilters({
+    state,
+    canUseWhereSearch: computed(() => true),
+    canUseServerColumnFilter: computed(() => true),
+    resolvedDatabaseType: computed(() => "postgres"),
+    getResult: () => ({ columns: ["code"], column_types: ["int"], rows: [[1]] }),
+    getConnectionId: () => undefined,
+    getTableMeta: () => undefined,
+    getNewRows: () => [],
+    getRowData: (row: unknown[]) => row,
+    getIdentifierQuote: () => undefined,
+    getCompatibilityMode: () => undefined,
+    formatValue: String,
+    whereFilterInput: ref(""),
+    applyWhereFilter: vi.fn(),
+    emitLocalFiltersChange: vi.fn(),
+  } as unknown as UseDataGridColumnFiltersOptions);
+  vi.mocked(buildDataGridColumnValuesFilterCondition).mockClear();
+  runtime.openLocalFilter(0, mode);
+  state.localFilterSearch.value = "001";
+  runtime.typedFilterAsString.value = true;
+  await runtime.applyLocalFilter();
+  expect(buildDataGridColumnValuesFilterCondition).toHaveBeenCalledWith(expect.objectContaining({ values: ["001"], columnInfo: expect.objectContaining({ data_type: "text" }) }));
+  runtime.openLocalFilter(0, mode);
+  expect(runtime.typedFilterAsString.value).toBe(false);
 });

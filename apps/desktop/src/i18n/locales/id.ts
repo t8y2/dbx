@@ -3008,6 +3008,7 @@ export default withEnglishFallback({
     filterBuilderSearchColumns: "Cari kolom...",
     filterBuilderNoMatchingColumns: "Tidak ada kolom yang cocok",
     filterBuilderValue: "Nilai",
+    filterLiteralType: "Jenis nilai filter",
     filterBuilderTextValue: "<?>",
     filterBuilderValueTypeAuto: "Otomatis",
     filterBuilderValueTypeString: "String",

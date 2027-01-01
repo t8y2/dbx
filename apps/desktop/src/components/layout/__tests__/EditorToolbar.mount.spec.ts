@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createApp, nextTick } from "vue";
+import { createApp, nextTick, reactive } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -119,6 +119,54 @@ describe("EditorToolbar execute-all selection snapshot", () => {
     expect(onToolbarExecuteAll).toHaveBeenCalledWith("pointer");
     expect(onExecutePointerDown.mock.invocationCallOrder[0]).toBeLessThan(onToolbarExecuteAll.mock.invocationCallOrder[0]!);
     expect(executedSql).toBe(selectedSql);
+  });
+
+  it("moves helpers to More without changing the labeled execute, stop, explain or format actions", async () => {
+    const settings = useSettingsStore();
+    const onToolbarExecute = vi.fn();
+    const onCancel = vi.fn();
+    const onExplain = vi.fn();
+    const onFormatSql = vi.fn();
+    const activeTab = reactive({ id: "tab-1", title: "SQL", connectionId: "conn-1", database: "db", sql: "SELECT 1", mode: "query" as const, isExecuting: false, isCancelling: false, isExplaining: false });
+    host = document.createElement("div");
+    document.body.append(host);
+    app = createApp(EditorToolbar, {
+      activeTab,
+      activeConnection: { id: "conn-1", db_type: "postgres", name: "PG" },
+      hasExecutableSql: true,
+      executableSqlMayContainDml: false,
+      explainMode: "explain",
+      blockDangerousRedisCommands: false,
+      sqlKeywordCase: "preserve",
+      databaseRequiredSignal: 0,
+      autoCommit: true,
+      onToolbarExecute,
+      onCancel,
+      onExplain,
+      onFormatSql,
+    });
+    app.use(createI18n({ legacy: false, locale: "en", messages: { en: {} } }));
+    app.mount(host);
+    const action = (key: string) => Array.from(host!.querySelectorAll("button")).find((button) => button.textContent?.trim() === key);
+    expect(action("settings.shortcutExecuteSql")).toBeUndefined();
+    settings.updateEditorSettings({ compactQueryToolbar: true });
+    await nextTick();
+    expect(host.querySelector('button[aria-label="toolbar.moreActions"]')).not.toBeNull();
+    action("settings.shortcutExecuteSql")!.click();
+    action("toolbar.explainPlan")!.click();
+    action("toolbar.formatSql")!.click();
+    expect(onToolbarExecute).toHaveBeenCalledTimes(1);
+    expect(onExplain).toHaveBeenCalledTimes(1);
+    expect(onFormatSql).toHaveBeenCalledTimes(1);
+    activeTab.isExecuting = true;
+    await nextTick();
+    expect(action("toolbar.formatSql")!.disabled).toBe(true);
+    action("toolbar.stopQuery")!.click();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onToolbarExecute).toHaveBeenCalledTimes(1);
+    settings.updateEditorSettings({ compactQueryToolbar: false });
+    await nextTick();
+    expect(action("toolbar.stopQuery")).toBeUndefined();
   });
 
   it("resolves connection tooltip delay monotonically from hoverTooltipDelayMs", async () => {

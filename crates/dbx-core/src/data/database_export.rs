@@ -4011,7 +4011,10 @@ fn record_export_error<W: Write>(
         Err(message)
     } else {
         lenient_errors.record(message.clone());
-        writeln!(file, "-- ERROR {message}").map_err(|error| format!("Failed to write file: {error}"))
+        // Driver errors have several lines. Each must stay a comment, or the script runs it
+        // together with the statement that follows.
+        let commented = message.split(['\r', '\n']).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n-- ");
+        writeln!(file, "-- ERROR {commented}").map_err(|error| format!("Failed to write file: {error}"))
     }
 }
 
@@ -14747,6 +14750,23 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 "SELECT setval(pg_get_serial_sequence('\"public\".\"permissions\"', 'id'), GREATEST(COALESCE(MAX(\"id\"), 42), 42), true) FROM \"public\".\"permissions\""
             )
         );
+    }
+
+    #[test]
+    fn export_errors_of_several_lines_stay_comments() {
+        use super::record_export_error;
+
+        let mut file = Vec::new();
+        let mut errors = LenientExportErrors::default();
+        record_export_error(
+            &mut file,
+            false,
+            "exporting t: {\n\"a\": 1;\r\n\r\nDROP TABLE x;".to_string(),
+            &mut errors,
+        )
+        .unwrap();
+
+        assert_eq!(String::from_utf8(file).unwrap(), "-- ERROR exporting t: {\n-- \"a\": 1;\n-- DROP TABLE x;\n");
     }
 
     #[test]

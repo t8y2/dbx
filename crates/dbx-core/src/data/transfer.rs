@@ -4552,14 +4552,27 @@ fn postgres_column_type_sql(
     source_db: &DatabaseType,
     target_db: &DatabaseType,
 ) -> String {
-    let clickhouse_temporal_type = clickhouse_temporal_column_type(column, source_db, target_db);
-    if is_mongodb_transfer_type(source_db) && *target_db == DatabaseType::ClickHouse {
-        // Any document can lack a field. ClickHouse would otherwise store 0 or the year 1970.
-        let mapped_type =
-            clickhouse_temporal_type.unwrap_or_else(|| map_column_type(&column.data_type, source_db, target_db));
-        return format!("Nullable({mapped_type})");
+    let mapped_type = mapped_column_type_sql(column, source_schema, target_schema, source_db, target_db);
+    // A ClickHouse column takes no NULL unless its type says so: it would store 0, an empty text
+    // or the year 1970 instead. Types from ClickHouse already encode their nullability.
+    let needs_nullable = *target_db == DatabaseType::ClickHouse && source_db != target_db;
+    if needs_nullable && column.is_nullable {
+        format!("Nullable({mapped_type})")
+    } else {
+        mapped_type
     }
-    if let Some(mapped_type) = clickhouse_temporal_type {
+}
+
+fn mapped_column_type_sql(
+    column: &db::ColumnInfo,
+    source_schema: &str,
+    target_schema: &str,
+    source_db: &DatabaseType,
+    target_db: &DatabaseType,
+) -> String {
+    let clickhouse_type = clickhouse_temporal_column_type(column, source_db, target_db)
+        .or_else(|| clickhouse_numeric_column_type(column, source_db, target_db));
+    if let Some(mapped_type) = clickhouse_type {
         return mapped_type;
     }
     if is_postgres_compat_transfer(source_db, target_db) {
@@ -4617,6 +4630,80 @@ fn clickhouse_temporal_column_type(
     // A point in time reads the same everywhere only if the column names its zone.
     let zone = if is_time_with_zone_type(source_type) { ", 'UTC'" } else { "" };
     Some(format!("DateTime64({scale}{zone})"))
+}
+
+/// The number types that hold every value of the source column. In ClickHouse `NUMERIC` has no
+/// decimals, and a value outside the range of an integer type becomes another number.
+fn clickhouse_numeric_column_type(
+    column: &db::ColumnInfo,
+    source_db: &DatabaseType,
+    target_db: &DatabaseType,
+) -> Option<String> {
+    let source_type = column.data_type.trim().to_ascii_lowercase();
+    if *target_db != DatabaseType::ClickHouse || source_db == target_db || is_postgres_array_type(&source_type) {
+        return None;
+    }
+    let base = source_type.split(['(', ' ']).next().unwrap_or_default();
+    let integer = match base {
+        // SQLite's precision and scale are part of its affinity declaration, not constraints.
+        "decimal" | "numeric" | "number" if is_sqlite_transfer_dialect(source_db) => {
+            return Some(target_text_type(target_db).into());
+        }
+        "decimal" | "numeric" | "number" => return Some(clickhouse_decimal_type(column, &source_type)),
+        "real" | "float" if is_sqlite_transfer_dialect(source_db) => return Some("Float64".into()),
+        "tinyint" => "UInt8",
+        "smallint" => "UInt16",
+        "mediumint" | "int" | "integer" => "UInt32",
+        "bigint" => "UInt64",
+        _ => return None,
+    };
+    // SQLite's declared type only selects affinity and does not imply an unsigned range.
+    (is_mysql_family_target(source_db) && source_type.split_ascii_whitespace().any(|part| part == "unsigned"))
+        .then(|| integer.to_string())
+}
+
+fn apply_sqlite_clickhouse_numeric_write_types(
+    source_db: &DatabaseType,
+    source_columns: &[db::ColumnInfo],
+    write_names: &[String],
+    write_types: &mut [Option<String>],
+    existing_target_columns: Option<&[db::ColumnInfo]>,
+) {
+    let text_type = target_text_type(&DatabaseType::ClickHouse);
+    for ((column, name), write_type) in source_columns.iter().zip(write_names).zip(write_types) {
+        let mapped_type = clickhouse_numeric_column_type(column, source_db, &DatabaseType::ClickHouse);
+        if mapped_type.as_deref() == Some(text_type)
+            && existing_target_columns.is_none_or(|columns| {
+                transfer_target_column(columns, name)
+                    .is_some_and(|target| matches!(target.data_type.as_str(), "String" | "Nullable(String)"))
+            })
+        {
+            *write_type = mapped_type;
+        }
+    }
+}
+
+fn clickhouse_decimal_type(column: &db::ColumnInfo, source_type: &str) -> String {
+    const MAX_DIGITS: i32 = 76;
+    let parameters = source_type.split_once('(').and_then(|(_, rest)| rest.split_once(')')).map(|(text, _)| text);
+    let mut parameters = parameters.into_iter().flat_map(|text| text.split(',')).map(|text| text.trim().parse().ok());
+    let bounds = match parameters.next().flatten() {
+        Some(precision) => Some((precision, parameters.next().flatten().unwrap_or(0))),
+        None => column.numeric_precision.zip(column.numeric_scale),
+    };
+    match bounds.filter(|(precision, _)| *precision > 0) {
+        // A negative scale adds zeros before the point; a scale beyond the precision only after it.
+        Some((precision, scale)) => {
+            let (digits, scale) = (precision.saturating_sub(scale.min(0)).max(scale), scale.max(0));
+            if digits <= MAX_DIGITS {
+                format!("Decimal({digits}, {scale})")
+            } else {
+                target_text_type(&DatabaseType::ClickHouse).to_string()
+            }
+        }
+        // A fixed scale can silently truncate an unconstrained source value.
+        None => target_text_type(&DatabaseType::ClickHouse).to_string(),
+    }
 }
 
 fn clickhouse_datetime64_scale(column: &db::ColumnInfo) -> u8 {
@@ -6105,6 +6192,12 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
                 }
             }
         },
+        serde_json::Value::Number(n)
+            if *db_type == DatabaseType::ClickHouse
+                && column_type.is_some_and(|kind| kind.eq_ignore_ascii_case(target_text_type(db_type))) =>
+        {
+            format!("'{n}'")
+        }
         serde_json::Value::Number(n) => {
             if *db_type == DatabaseType::Db2 {
                 return db2::numeric_literal(&n.to_string(), column_type);
@@ -7570,6 +7663,9 @@ fn generate_create_table_ddl_with_source_profile(
             ddl.push_str(" ENGINE = MergeTree() ORDER BY tuple()");
         } else {
             ddl.push_str(&format!(" ENGINE = MergeTree() ORDER BY ({})", pks.join(", ")));
+            if columns.iter().any(|column| column.is_primary_key && column.is_nullable) {
+                ddl.push_str(" SETTINGS allow_nullable_key = 1");
+            }
         }
     }
 
@@ -12301,7 +12397,7 @@ pub async fn get_columns_for_transfer(
         }
         PoolKind::Sqlite(p) => {
             let p = p.clone();
-            db::sqlite::get_columns(&p, &schema, &table).await
+            db::sqlite::get_columns_with_effective_nullability(&p, &schema, &table).await
         }
         _ => Err("Unsupported database type".to_string()),
     }
@@ -17269,6 +17365,15 @@ where
 
     if *target_db_type == DatabaseType::SqlServer {
         apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
+    }
+    if *target_db_type == DatabaseType::ClickHouse && is_sqlite_transfer_dialect(source_db_type) {
+        apply_sqlite_clickhouse_numeric_write_types(
+            source_db_type,
+            &writable_columns,
+            &write_col_names,
+            &mut col_types,
+            target_table_preexisting.then_some(target_columns.as_slice()),
+        );
     }
 
     // PostgreSQL and KingbaseES compute generated expressions at the target. Filter the
@@ -25153,7 +25258,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             None,
         );
 
-        assert!(ddl.contains("`created_at` DateTime64(6)"), "ddl: {ddl}");
+        assert!(ddl.contains("`created_at` Nullable(DateTime64(6))"), "ddl: {ddl}");
     }
 
     #[test]
@@ -26348,6 +26453,96 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
+    fn clickhouse_columns_hold_every_number_of_the_source() {
+        use DatabaseType::*;
+        for (source, source_type, expected) in [
+            (Postgres, "numeric(10,2)", "Decimal(10, 2)"),
+            (Mysql, "decimal(65,30)", "Decimal(65, 30)"),
+            (Mysql, "decimal(10,2) unsigned", "Decimal(10, 2)"),
+            (Postgres, "numeric", "TEXT"),
+            (Oracle, "NUMBER", "TEXT"),
+            (Oracle, "NUMBER(5)", "Decimal(5, 0)"),
+            (Oracle, "NUMBER(5,-2)", "Decimal(7, 0)"),
+            (Postgres, "numeric(3,5)", "Decimal(5, 5)"),
+            (Postgres, "numeric(100,2)", "TEXT"),
+            (Postgres, "numeric(10,2)[]", "TEXT"),
+            (Mysql, "tinyint unsigned", "UInt8"),
+            (Mysql, "smallint(5) unsigned", "UInt16"),
+            (Mysql, "mediumint unsigned", "UInt32"),
+            (Mysql, "int(10) unsigned zerofill", "UInt32"),
+            (Mysql, "bigint(20) unsigned", "UInt64"),
+            (Mysql, "bigint", "BIGINT"),
+            (Mysql, "float", "FLOAT"),
+            (Sqlite, "REAL", "Float64"),
+            (Sqlite, "DECIMAL(5,2)", "TEXT"),
+            (Rqlite, "NUMERIC(5,2)", "TEXT"),
+            (Turso, "NUMBER(5,2)", "TEXT"),
+            (CloudflareD1, "DECIMAL(5,2)", "TEXT"),
+            (Sqlite, "int unsigned", "BIGINT"),
+            (Sqlite, "bigint unsigned", "BIGINT"),
+        ] {
+            let column = db::ColumnInfo { is_nullable: false, ..test_column("c", source_type) };
+            assert_eq!(postgres_column_type_sql(&column, "", "", &source, &ClickHouse), expected, "{source_type}");
+        }
+        let column = db::ColumnInfo {
+            numeric_precision: Some(12),
+            numeric_scale: Some(4),
+            is_nullable: false,
+            ..test_column("c", "NUMBER")
+        };
+        assert_eq!(postgres_column_type_sql(&column, "", "", &Oracle, &ClickHouse), "Decimal(12, 4)");
+        let unspecified_scale = db::ColumnInfo { numeric_scale: None, ..column };
+        assert_eq!(postgres_column_type_sql(&unspecified_scale, "", "", &Oracle, &ClickHouse), "TEXT");
+    }
+
+    #[tokio::test]
+    async fn clickhouse_preserves_sqlite_numbers_outside_declared_precision_and_scale() {
+        use DatabaseType::{ClickHouse, Sqlite};
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE amounts (value DECIMAL(5,2));
+             INSERT INTO amounts VALUES (123456789), (1.2345), ('not numeric'), (NULL);",
+        )
+        .await
+        .unwrap();
+        let source_columns = db::sqlite::get_columns(&pool, "main", "amounts").await.unwrap();
+        assert_eq!(clickhouse_numeric_column_type(&source_columns[0], &Sqlite, &ClickHouse).as_deref(), Some("TEXT"));
+        let result = db::sqlite::execute_query(&pool, "SELECT value FROM amounts ORDER BY rowid").await.unwrap();
+        let names = ["value".into()];
+        let text_target = [test_column("value", "Nullable(String)")];
+        for target in [None, Some(text_target.as_slice())] {
+            let mut write_types = [Some(source_columns[0].data_type.clone())];
+            apply_sqlite_clickhouse_numeric_write_types(&Sqlite, &source_columns, &names, &mut write_types, target);
+            assert_eq!(
+                value_rows_sql(&result.rows, &write_types, &ClickHouse, false),
+                ["('123456789')", "('1.2345')", "('not numeric')", "(NULL)"]
+            );
+        }
+
+        let mut write_types = [Some(source_columns[0].data_type.clone())];
+        let numeric_target = [test_column("value", "Decimal(20,4)")];
+        apply_sqlite_clickhouse_numeric_write_types(
+            &Sqlite,
+            &source_columns,
+            &names,
+            &mut write_types,
+            Some(&numeric_target),
+        );
+        assert_eq!(value_rows_sql(&result.rows[..2], &write_types, &ClickHouse, false), ["(123456789)", "(1.2345)"]);
+    }
+
+    #[test]
+    fn clickhouse_quotes_unconstrained_postgres_numeric_without_rounding() {
+        // The PostgreSQL driver supplies numeric values as strings.
+        let fractional_value = format!("0.{}1", "0".repeat(38));
+        for value in [fractional_value.as_str(), "10000000000000000000000000000000000000000", "NaN"] {
+            let literal = escape_value_typed(&json!(value), &DatabaseType::ClickHouse, Some("numeric"));
+            assert_eq!(literal, format!("'{value}'"));
+        }
+    }
+
+    #[test]
     fn clickhouse_reads_the_offset_of_a_time_with_zone() {
         let insert_value = |value: &str, column_type: &str, target: DatabaseType| {
             let rows = [vec![json!(value)]];
@@ -26388,6 +26583,88 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             |column| clickhouse_temporal_column_type(column, &DatabaseType::Postgres, &DatabaseType::ClickHouse);
         assert_eq!(ddl_type(&zoned).as_deref(), Some("DateTime64(3, 'UTC')"));
         assert_eq!(ddl_type(&test_column("t", "timestamp(3)")).as_deref(), Some("DateTime64(3)"));
+    }
+
+    #[test]
+    fn only_columns_that_can_be_null_are_nullable_in_clickhouse() {
+        use DatabaseType::*;
+        let column = |data_type: &str, is_nullable: bool, is_primary_key: bool| db::ColumnInfo {
+            is_nullable,
+            is_primary_key,
+            ..test_column("c", data_type)
+        };
+        for (source, column, expected) in [
+            (Postgres, column("integer", true, false), "Nullable(INTEGER)"),
+            (Postgres, column("integer", false, false), "INTEGER"),
+            (Sqlite, column("text", true, true), "Nullable(TEXT)"),
+            (Mysql, column("datetime(3)", true, false), "Nullable(DateTime64(3))"),
+            (Postgres, column("integer[]", true, false), "Nullable(TEXT)"),
+            (ClickHouse, column("Array(Int32)", true, false), "Array(Int32)"),
+            (ClickHouse, column("Nullable(Int32)", true, false), "Nullable(Int32)"),
+        ] {
+            assert_eq!(postgres_column_type_sql(&column, "", "", &source, &ClickHouse), expected, "{source:?}");
+        }
+        assert_eq!(postgres_column_type_sql(&column("integer", true, false), "", "", &Postgres, &Mysql), "INT");
+    }
+
+    #[tokio::test]
+    async fn clickhouse_ddl_keeps_sqlite_nullable_sorting_keys() {
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE nullable_key (id TEXT PRIMARY KEY);
+             CREATE TABLE indexed_integer_key (id INTEGER PRIMARY KEY DESC);
+             CREATE TABLE rowid_key (id INTEGER PRIMARY KEY);
+             CREATE TABLE required_key (id TEXT NOT NULL PRIMARY KEY);",
+        )
+        .await
+        .unwrap();
+
+        for (table, nullable) in
+            [("nullable_key", true), ("indexed_integer_key", true), ("rowid_key", false), ("required_key", false)]
+        {
+            let columns = db::sqlite::get_columns_with_effective_nullability(&pool, "main", table).await.unwrap();
+            assert_eq!(columns[0].is_nullable, nullable, "{table}");
+            let ddl = generate_create_table_ddl(
+                &columns,
+                table,
+                "",
+                "",
+                &DatabaseType::ClickHouse,
+                &DatabaseType::Sqlite,
+                None,
+                None,
+            );
+            assert_eq!(ddl.contains("Nullable("), nullable, "{ddl}");
+            assert_eq!(ddl.contains("SETTINGS allow_nullable_key = 1"), nullable, "{ddl}");
+        }
+    }
+
+    #[tokio::test]
+    async fn transfer_accepts_omitted_sqlite_rowid_alias_but_requires_indexed_keys() {
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE rowid_key (id INTEGER NOT NULL PRIMARY KEY, value TEXT);
+             CREATE TABLE indexed_key (id INTEGER PRIMARY KEY DESC NOT NULL, value TEXT);
+             CREATE TABLE without_rowid (id INTEGER PRIMARY KEY, value TEXT) WITHOUT ROWID;",
+        )
+        .await
+        .unwrap();
+
+        for (table, generated) in [("rowid_key", true), ("indexed_key", false), ("without_rowid", false)] {
+            let columns = db::sqlite::get_columns_with_effective_nullability(&pool, "main", table).await.unwrap();
+            assert!(!columns[0].is_nullable, "{table}");
+            assert_eq!(column_is_auto_increment(&columns[0]), generated, "{table}");
+            let validation =
+                validate_preexisting_target_columns(&columns, &["value".into()], &DatabaseType::Sqlite, true, table);
+            assert_eq!(validation.is_ok(), generated, "{table}: {validation:?}");
+        }
+
+        let result = db::sqlite::execute_query(&pool, "INSERT INTO rowid_key (value) VALUES ('copied') RETURNING id;")
+            .await
+            .unwrap();
+        assert_eq!(result.rows, vec![vec![serde_json::json!(1)]]);
     }
 
     #[test]

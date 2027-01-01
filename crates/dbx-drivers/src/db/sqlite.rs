@@ -2234,10 +2234,28 @@ pub async fn list_tables(pool: &SqliteHandle, schema: &str) -> Result<Vec<TableI
 }
 
 pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
+    get_columns_with_nullability(pool, schema, table, false).await
+}
+
+/// Include the effective nullability and generated values of SQLite rowid aliases.
+pub async fn get_columns_with_effective_nullability(
+    pool: &SqliteHandle,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<ColumnInfo>, String> {
+    get_columns_with_nullability(pool, schema, table, true).await
+}
+
+async fn get_columns_with_nullability(
+    pool: &SqliteHandle,
+    schema: &str,
+    table: &str,
+    effective_nullability: bool,
+) -> Result<Vec<ColumnInfo>, String> {
     if pool.is_remote() {
         let schema = remote_schema_name(schema);
         let sql = format!("PRAGMA {}.table_info({})", sqlite_quote_ident(&schema), sqlite_quote_string(table));
-        return Ok(query_remote_rows(pool, &sql)
+        let mut columns = query_remote_rows(pool, &sql)
             .await?
             .into_iter()
             .map(|row| {
@@ -2266,7 +2284,12 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
                     ..Default::default()
                 }
             })
-            .collect());
+            .collect::<Vec<_>>();
+        if let Some(column) = effective_nullability.then(|| rowid_alias_candidate(&mut columns)).flatten() {
+            let indexes = query_remote_rows(pool, &sqlite_index_list_sql(&schema, table)).await?;
+            apply_rowid_alias_metadata(column, indexes.iter().any(|row| json_cell_text(row, 3) == "pk"));
+        }
+        return Ok(columns);
     }
     let pool = pool.clone();
     let requested_schema = schema.to_string();
@@ -2275,7 +2298,11 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
         pool.with_connection(|conn| {
             let schema = sqlite_schema_name_for_connection(conn, &requested_schema)?;
             let sql = format!("PRAGMA {}.table_info({})", sqlite_quote_ident(&schema), sqlite_quote_string(&table));
-            let autoincrement_columns = sqlite_autoincrement_pk_columns(conn, &schema, &table).unwrap_or_default();
+            let autoincrement_columns = if effective_nullability {
+                HashSet::new()
+            } else {
+                sqlite_autoincrement_pk_columns(conn, &schema, &table).unwrap_or_default()
+            };
             let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([], |row| {
@@ -2303,11 +2330,43 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
                     })
                 })
                 .map_err(|e| e.to_string())?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+            let mut columns = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+            if let Some(column) = effective_nullability.then(|| rowid_alias_candidate(&mut columns)).flatten() {
+                let mut indexes = conn.prepare(&sqlite_index_list_sql(&schema, &table)).map_err(|e| e.to_string())?;
+                let mut rows = indexes.query([]).map_err(|e| e.to_string())?;
+                let mut has_primary_key_index = false;
+                while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                    if row.get::<_, String>("origin").map_err(|e| e.to_string())? == "pk" {
+                        has_primary_key_index = true;
+                        break;
+                    }
+                }
+                apply_rowid_alias_metadata(column, has_primary_key_index);
+            }
+            Ok(columns)
         })
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn rowid_alias_candidate(columns: &mut [ColumnInfo]) -> Option<&mut ColumnInfo> {
+    let mut keys = columns.iter_mut().filter(|column| column.is_primary_key);
+    let candidate = keys.next()?;
+    (candidate.data_type.eq_ignore_ascii_case("INTEGER") && keys.next().is_none()).then_some(candidate)
+}
+
+fn apply_rowid_alias_metadata(column: &mut ColumnInfo, has_primary_key_index: bool) {
+    // Indexed INTEGER keys, including inline PRIMARY KEY DESC and WITHOUT ROWID
+    // tables, do not alias the rowid and keep their declared nullability.
+    if !has_primary_key_index {
+        column.is_nullable = false;
+        column.extra = Some("autoincrement".to_string());
+    }
+}
+
+fn sqlite_index_list_sql(schema: &str, table: &str) -> String {
+    format!("PRAGMA {}.index_list({})", sqlite_quote_ident(schema), sqlite_quote_string(table))
 }
 
 pub async fn completion_assistant_search(
@@ -3170,7 +3229,7 @@ fn is_sql_keyword(value: &str) -> bool {
 pub async fn list_indexes(pool: &SqliteHandle, schema: &str, table: &str) -> Result<Vec<IndexInfo>, String> {
     if pool.is_remote() {
         let schema = remote_schema_name(schema);
-        let list_sql = format!("PRAGMA {}.index_list({})", sqlite_quote_ident(&schema), sqlite_quote_string(table));
+        let list_sql = sqlite_index_list_sql(&schema, table);
         let mut indexes = Vec::new();
         for row in query_remote_rows(pool, &list_sql).await? {
             let name = json_cell_text(&row, 1);
@@ -3217,9 +3276,7 @@ pub async fn list_indexes(pool: &SqliteHandle, schema: &str, table: &str) -> Res
     tokio::task::spawn_blocking(move || {
         pool.with_connection(|conn| {
             let schema = sqlite_schema_name_for_connection(conn, &requested_schema)?;
-            let mut stmt = conn
-                .prepare(&format!("PRAGMA {}.index_list({})", sqlite_quote_ident(&schema), sqlite_quote_string(&table)))
-                .map_err(|e| e.to_string())?;
+            let mut stmt = conn.prepare(&sqlite_index_list_sql(&schema, &table)).map_err(|e| e.to_string())?;
             let idx_rows = stmt
                 .query_map([], |row| {
                     Ok((

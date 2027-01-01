@@ -27,6 +27,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Context menu, copying, details of a row or column | `result_menu.go`, `result_copy.go`, `result_record.go` | `grid.extract` in `query.rs` |
 | Drafts and values | `resultset.go`, `result_change.go`, `value.go`, `columntype.go` | |
 | Panels on the right | `library_dock.go` | |
+| AI assistant and its providers | `ai_*.go`, `settings_ai.go` | `ai.*` in `ai.rs` and `ai_context.rs`, `js/web-ai.ts` |
 | History of what ran | `history_*.go` | `history.*` in `history.rs` |
 | SQL library: saved queries | `library_*.go` | `library.*` in `library.rs` |
 | Object and database browsers | `objects_*.go` | `objects.*` in `objects.rs` |
@@ -92,6 +93,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - `lucide/*.go` are made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `logos/` has the web client's pictures of databases and `brand/` that of DBX.
 - `dialects.json` has the words the editor highlights and completes, by database type. `dialects.mjs` writes it from the web client's sources; run it after those change.
 - `js/web-sql.js` of the Rust library is the web client's SQL formatter and its parameters of a statement, which `script.rs` runs in QuickJS. `js/build.mjs` makes it from the web client's sources, with a lookahead for the parser of sql-formatter (`js/lookahead.js`) and sets for its word lists (`js/fast-words.js`), which change its speed and not its result. Its first lines have a hash of the sources: `cargo test -p dbx-viva-ffi` fails when one of them, or the version of sql-formatter, changed since. Then run `node crates/dbx-viva-ffi/js/build.mjs` and commit the result. A call has a deadline, a memory limit and a number to cancel it by (`scriptCall` in `editor_script.go`).
+- What a model is told is made by the web client's `ai.ts`: `js/web-ai.js`, built and checked like `web-sql.js`, makes the request, and `js/host.ts` stands in for the backend it asks. Such a question waits while `ai_context.rs` answers it, several at a time. Do not put a prompt together anywhere else. The loop of an agent and its tools are `run_agent_loop` of dbx-core, and `ai.ask` is a task that tells its events.
+- The keys of AI providers stay in the core. `ai.load` says only that there is one, `ai.saveConfig` keeps what the form did not change, and what a provider answers loses its secrets before it is shown. Nothing the assistant wants to write runs: `ai.ask` allows no write.
 - `js/mongo.js` is the web client's rules for documents: what a grid shows of a BSON value and what an edit of it means, how a filter is read and completed. `mongo_script.rs` keeps it in one engine. It is made by `js/build-mongo.mjs`, and `cargo test` tells when that has to run again, as for `web-sql.js`.
 - A `documentsPage` keeps the grid in a `queryTab` of its own that is not among the tabs of the window. The result area asks `tab.documents` where that is about documents and not SQL: for a page, a count, a sort and a save.
 - Documents come twice: as the web client shows them, where all numbers look alike, and with every type written out. A save goes by the second, so what was not edited keeps its type, also inside of an edited object. A document whose `_id` is an object, a date, a binary or a decimal is found by a condition; the web client does not find those to update.
@@ -108,7 +111,7 @@ The code is written in English, and `say.go` has what shows it in the language o
 - Never put `tr` around a name, a value, SQL or what a server says. A table can be called "Users". A helper that draws both takes texts that are translated already.
 - Write a sentence as one text: `trf("Failed to save SQL: %s", err)`, not two pieces and a `+`, because other languages have another order. `tr("Drop " + kind)` is fine when each of the results is a text of the web client. The keys of a command and what follows a colon need no text of their own: "Refresh (%s)" is found by "Refresh".
 - The words are those of the web client. Use its exact English, and they are there in 14 languages. `language/make.mjs` makes the tables in `language/tables` from its locale files; a test fails when one of them changed since. Then run `node apps/desktop-viva/language/make.mjs`, which needs no packages, also after a merge that has a conflict in a table.
-- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 245 texts in it are in English in the other languages.
+- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 248 texts in it are in English in the other languages.
 
 `language/mark` finds the texts that are drawn without `tr`, and puts it there:
 

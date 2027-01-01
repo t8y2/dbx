@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	textedit "github.com/vivaui/viva/text"
@@ -202,7 +203,7 @@ func (v *ddlView) key(event gfx.KeyEvent) gfx.EventResult {
 	case "c":
 		selected := v.doc.Selection()
 		if text := v.sql[v.doc.ByteOffset(selected.Start):v.doc.ByteOffset(selected.End)]; text != "" {
-			_ = ui.SetClipboardText(text)
+			_ = app.SetClipboardText(text)
 		}
 	default:
 		return gfx.EventResult{}

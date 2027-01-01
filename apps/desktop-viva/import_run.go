@@ -187,7 +187,7 @@ func (r *importRun) declareFailures() {
 			ui.Icon(lucide.TriangleAlert).Size(14, 14).Color(warnInk)
 			fieldLabel(tr("Failed rows")).Basis(0).Grow(1)
 			if workButton("Copy failed rows", outlineButton, nil).Clicked() {
-				_ = ui.SetClipboardText(strings.Join(lines, "\n"))
+				_ = app.SetClipboardText(strings.Join(lines, "\n"))
 			}
 			if workButton("Export JSON", outlineButton, nil).Clicked() {
 				ui.After(r.exportFailures)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/codeeditor"
@@ -278,7 +279,7 @@ func (d *schemaDiagram) declareSync(w *workspace) {
 	}, func() {
 		ui.Spacer()
 		if enabled(textButton(tr("Copy SQL"), outlineButton, nil), s.sql.sql != "").Clicked() {
-			_ = ui.SetClipboardText(s.sql.sql)
+			_ = app.SetClipboardText(s.sql.sql)
 			w.toaster.Show(tr("Copied"), "", ui.ToastSuccess)
 		}
 		cancelled = enabled(textButton(tr("Cancel"), quietButton, nil), !s.running).Clicked()

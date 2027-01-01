@@ -92,7 +92,7 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 
 // copySpan puts a part of the script on the clipboard and reports whether it is there.
 func (e *sqlEditor) copySpan(span textedit.Span) bool {
-	err := ui.SetClipboardText(e.text()[span.Start:span.End])
+	err := app.SetClipboardText(e.text()[span.Start:span.End])
 	if err != nil {
 		e.tab.workspace.toaster.Show(trf("Copy failed: %s", err.Error()), "", ui.ToastError)
 	}

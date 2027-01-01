@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -105,7 +106,7 @@ func (d *connectionDialog) declareInfo() {
 					ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
 				})
 				if glyphButton("Copy database information", 28, lucide.Copy, 14).Clicked() {
-					_ = ui.SetClipboardText(info.text())
+					_ = app.SetClipboardText(info.text())
 				}
 			})
 			ui.Column().FillWidth().MarginTop(12).Gap(8).Children(func() {

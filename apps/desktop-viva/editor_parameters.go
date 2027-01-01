@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -248,7 +249,7 @@ func (d *parameterDialog) declare() {
 		ignored = textButton(tr("Ignore"), outlineButton, nil).Clicked()
 		cancelled = textButton(tr("Cancel"), outlineButton, nil).Clicked()
 		if textButton(tr("Copy"), outlineButton, &lucide.Copy).Clicked() {
-			if err := ui.SetClipboardText(d.filled); err != nil {
+			if err := app.SetClipboardText(d.filled); err != nil {
 				d.tab.workspace.toaster.Show(trf("Copy failed: %s", err.Error()), "", ui.ToastError)
 			} else {
 				d.tab.workspace.toaster.Show(tr("Copied"), "", ui.ToastDefault)

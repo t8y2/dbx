@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -472,7 +473,7 @@ func declareErrorText(title, text, action string) (done, acted bool) {
 	}, func() {
 		ui.Spacer()
 		if textButton("Copy error", outlineButton, &lucide.Copy).Clicked() {
-			_ = ui.SetClipboardText(text)
+			_ = app.SetClipboardText(text)
 		}
 		if action != "" {
 			acted = textButton(action, outlineButton, &lucide.FolderOpen).Clicked()

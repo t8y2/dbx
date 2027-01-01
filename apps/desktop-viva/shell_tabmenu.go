@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -67,7 +68,7 @@ func (w *workspace) tabMenuEntries(tab tabPage) []menuEntry {
 		add(suffixAction, "Set Tab Suffix", &lucide.Tag, func() { w.suffixEditor.start(tab) })
 	}
 	add(copyNameAction, "Copy Tab Name", &lucide.Copy, func() {
-		if err := ui.SetClipboardText(fullTitle(tab)); err != nil {
+		if err := app.SetClipboardText(fullTitle(tab)); err != nil {
 			w.toaster.Show(trf("Copy failed: %s", err.Error()), "", ui.ToastError)
 		} else {
 			w.toaster.Show(tr("Copied"), "", ui.ToastDefault)

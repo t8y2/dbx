@@ -15,12 +15,14 @@ const (
 	noDock      dockPanel = ""
 	historyDock dockPanel = "history"
 	libraryDock dockPanel = "sqlLibrary"
+	aiDock      dockPanel = "ai"
 )
 
 // The widths of the panels: usePanelResize.ts.
 const (
 	dockMin      = 240
 	libraryWidth = 288 // at first
+	aiWidth      = 360 // at first
 	historyShare = 0.6 // of the window, at each start
 )
 
@@ -55,6 +57,10 @@ func (w *workspace) openDock(panel dockPanel) {
 	} else if panel == libraryDock {
 		d.width = cmp.Or(w.panes.layout.LibraryWidth, libraryWidth)
 		w.loadLibrary() // another client may have changed it
+	} else if panel == aiDock {
+		d.width = cmp.Or(w.panes.layout.AIWidth, aiWidth)
+		w.ai.panel.focus = true
+		w.loadAI() // another client may have changed them
 	}
 	if open := panel == libraryDock; open != w.panes.layout.LibraryOpen {
 		w.keepLayout(func(l *layout) { l.LibraryOpen = open })
@@ -78,6 +84,9 @@ func (w *workspace) declareDock(page func()) {
 		width := d.resize()
 		if d.open == libraryDock && !d.split.Dragging() && d.width != cmp.Or(w.panes.layout.LibraryWidth, libraryWidth) {
 			w.keepLayout(func(l *layout) { l.LibraryWidth = d.width })
+		}
+		if d.open == aiDock && !d.split.Dragging() && d.width != cmp.Or(w.panes.layout.AIWidth, aiWidth) {
+			w.keepLayout(func(l *layout) { l.AIWidth = d.width })
 		}
 		ui.Column().Basis(0).Grow(1).MinWidth(0).FillHeight().Children(page)
 		handle := ui.SplitterBase(&d.split).Mins(dockMin, dockMin).Label(tr("Resize panel")).
@@ -116,6 +125,8 @@ func (d *dock) declarePanel(w *workspace) {
 		d.history.declare(w)
 	case libraryDock:
 		w.library.panel.declare(w)
+	case aiDock:
+		w.ai.panel.declare(w)
 	}
 }
 

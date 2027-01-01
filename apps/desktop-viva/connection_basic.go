@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -104,7 +105,7 @@ func (d *connectionDialog) declareURL() {
 				ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
 					ui.TextField(&generated, tr("Generated URL"), "").Basis(0).Grow(1).ReadOnly(true)
 					if squareButton(tr("Copy Connection URL"), lucide.Copy).Size(36, 36).Clicked() {
-						_ = ui.SetClipboardText(generated)
+						_ = app.SetClipboardText(generated)
 					}
 				})
 			})

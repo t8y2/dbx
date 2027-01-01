@@ -426,21 +426,25 @@ mod tests {
         assert!(format_in_parts(&request, &limits(TIMEOUT)).unwrap().is_none());
     }
 
-    /// web-sql.js begins with what it was made from.
+    /// web-sql.js and web-ai.js begin with what they were made from.
     #[test]
-    fn the_script_is_made_from_the_sources_as_they_are() {
+    fn the_scripts_are_made_from_the_sources_as_they_are() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let header: Vec<_> = SOURCE.lines().map_while(|line| line.strip_prefix("// ")).collect();
-        let [_, formatter, hash, sources @ ..] = &header[..] else { panic!("web-sql.js has no header") };
-        let mut found = Sha256::new();
-        for file in sources {
-            found.update(std::fs::read(root.join(file)).unwrap_or_default());
+        for script in [SOURCE, crate::ai_context::SOURCE] {
+            let header = script.lines().map_while(|line| line.strip_prefix("// "));
+            let mut header = header.skip_while(|line| !line.starts_with("sha256 "));
+            let hash = header.next().expect("the script has no header");
+            let mut found = Sha256::new();
+            for file in header {
+                found.update(std::fs::read(root.join(file)).unwrap_or_default());
+            }
+            let found = format!("sha256 {:x}", found.finalize());
+            assert_eq!(hash, found, "The web client's code has changed: run crates/dbx-viva-ffi/js/build.mjs");
         }
-        let found = format!("sha256 {:x}", found.finalize());
-        assert_eq!(*hash, found, "The web client's SQL code has changed: run crates/dbx-viva-ffi/js/build.mjs");
 
+        let formatter = SOURCE.lines().find_map(|line| line.strip_prefix("// sql-formatter ")).unwrap();
         let package = std::fs::read_to_string(root.join("package.json")).unwrap();
-        let version = formatter.replace(' ', "\": \"");
+        let version = format!("sql-formatter\": \"{formatter}");
         assert!(
             package.contains(&version),
             "The web client has another sql-formatter: run crates/dbx-viva-ffi/js/build.mjs"

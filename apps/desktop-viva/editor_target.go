@@ -62,7 +62,7 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 		tab.retarget(target{ConnectionID: chosen.ID, Database: chosen.Database})
 	}
 
-	b.database.load(tab, target{ConnectionID: at.ConnectionID}, w.core.databases)
+	b.database.load(w, target{ConnectionID: at.ConnectionID}, w.core.databases)
 	look := pickerLook{icon: &lucide.Database, tint: databaseTint, label: at.Database, width: 239, search: "Search databases...", empty: "No matches"}
 	if look.label == "" {
 		look.label = tr("Select database")
@@ -77,7 +77,7 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 	if narrow > 2 || tab.speaksMongo() || tab.speaksRedis() {
 		return
 	}
-	b.schema.load(tab, target{ConnectionID: at.ConnectionID, Database: at.Database}, w.core.schemas)
+	b.schema.load(w, target{ConnectionID: at.ConnectionID, Database: at.Database}, w.core.schemas)
 	look = pickerLook{icon: &EditorFolderClosed, tint: schemaTint, label: at.Schema, width: 239, search: "Search schemas...", empty: "No matches"}
 	if look.label == "" {
 		look.label = tr("Select schema")
@@ -96,7 +96,7 @@ func (tab *queryTab) retarget(at target) {
 }
 
 // load reads the names again when the list opens, and keeps the old ones until then.
-func (p *picker) load(tab *queryTab, from target, read func(target) ([]string, error)) {
+func (p *picker) load(w *workspace, from target, read func(target) ([]string, error)) {
 	if p.from != from {
 		p.names, p.from, p.failure, p.stale, p.loading = nil, from, "", true, false
 	}
@@ -104,7 +104,7 @@ func (p *picker) load(tab *queryTab, from target, read func(target) ([]string, e
 		return
 	}
 	p.loading, p.stale = true, false
-	tab.workspace.background.run(func() func() {
+	w.background.run(func() func() {
 		names, err := read(from)
 		return func() {
 			if p.from != from {
@@ -126,6 +126,7 @@ type pickerLook struct {
 	tint          ui.Color
 	label         string
 	strong        bool
+	tight         bool // it has little room
 	width         float32
 	search, empty string
 }
@@ -145,7 +146,11 @@ func (p *picker) declare(look pickerLook, selected string) (int, bool) {
 	if p.open {
 		color = ink
 	}
-	button := ui.ButtonBase(look.label).Height(24).PadX(6).Gap(6).Radius(8).Items(ui.Center).Shrink(1).MinWidth(26).Clip().
+	pad := float32(6)
+	if look.tight {
+		pad = 4
+	}
+	button := ui.ButtonBase(look.label).Height(24).PadX(pad).Gap(pad).Radius(8).Items(ui.Center).Shrink(1).MinWidth(26).Clip().
 		Hover(ui.Look{}.Background(muted))
 	if p.open {
 		button = button.Background(muted)

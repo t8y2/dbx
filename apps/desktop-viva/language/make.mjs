@@ -18,7 +18,7 @@ const languages = ["az", "es", "fr", "id", "it", "ja", "ko", "pl", "pt-BR", "ru"
 
 // The parts of the web client this client does not have. Their texts are a third of all.
 const unused = new Set(
-  "ai consul damengDump damengUserAdmin docs doltVersionControl etcd meilisearch migration mqMessages mqSubscriptions mqTopics nacos nativeJobs oceanbaseCloneDialog oceanbasePrimaryKey oracleDatapump oracleSecurity plDebug pluginPlatform sqlServerTrace starrocksLayout xuguUserPermissions".split(" "),
+  "consul damengDump damengUserAdmin docs doltVersionControl etcd meilisearch migration mqMessages mqSubscriptions mqTopics nacos nativeJobs oceanbaseCloneDialog oceanbasePrimaryKey oracleDatapump oracleSecurity plDebug pluginPlatform sqlServerTrace starrocksLayout xuguUserPermissions".split(" "),
 );
 
 // The locale files import each other the way a bundler reads it, without extensions.

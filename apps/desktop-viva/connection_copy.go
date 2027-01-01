@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
 
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
@@ -405,7 +406,7 @@ func (w *workspace) copyConnection(id, label string) {
 			}
 			for _, text := range texts {
 				if text.label == label {
-					_ = ui.SetClipboardText(text.text)
+					_ = app.SetClipboardText(text.text)
 					w.toaster.Show(tr("Copied"), "", ui.ToastSuccess)
 				}
 			}

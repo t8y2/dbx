@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -201,7 +202,7 @@ func (r *scriptRun) declareFailures() {
 				}
 			}
 			if enabled(workButton("Copy selected", outlineButton, nil).Height(24).PadX(8), len(texts) > 0).Clicked() {
-				_ = ui.SetClipboardText(strings.Join(texts, "\n\n"))
+				_ = app.SetClipboardText(strings.Join(texts, "\n\n"))
 			}
 		})
 		if r.folded {
@@ -232,7 +233,7 @@ func (r *scriptRun) declareFailure(i int, failure scriptFailure) {
 			smallCheck(&r.picked[i], fmt.Sprintf("#%d", failure.statement))
 			ui.Spacer()
 			if (toolButton{icon: &lucide.Copy, label: "Copy failure details", tip: "Copy failure details", color: mutedInk, hover: muted}).clicked() {
-				_ = ui.SetClipboardText(failure.String())
+				_ = app.SetClipboardText(failure.String())
 			}
 		})
 		ui.Wrap(failure.summary).FontSize(12).LineHeight(16).Mono().Color(ink).FillWidth()

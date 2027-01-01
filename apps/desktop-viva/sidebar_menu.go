@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -107,17 +108,17 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			copies.RowHeight(24)
 			copies.FontSize(13)
 			if copies.Item(tr("Copy Name · Name")).Icon(lucide.Copy).Keys(ui.Primary, "c").Clicked() {
-				_ = ui.SetClipboardText(n.copyName())
+				_ = app.SetClipboardText(n.copyName())
 			}
 			if n.kind == connectionNode {
 				if copies.Item(tr("Copy Name · Connection ID")).Icon(lucide.Copy).Clicked() {
-					_ = ui.SetClipboardText(n.at.ConnectionID)
+					_ = app.SetClipboardText(n.at.ConnectionID)
 				}
 				s.workspace.declareCopies(copies, n.at.ConnectionID)
 			}
 			if n.kind == databaseNode || n.kind == schemaNode || n.kind == objectNode {
 				if copies.Item(tr("Copy Name · Full Path")).Icon(lucide.Copy).Clicked() {
-					_ = ui.SetClipboardText(n.path())
+					_ = app.SetClipboardText(n.path())
 				}
 			}
 		}).Icon(lucide.Clipboard)

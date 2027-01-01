@@ -1,6 +1,8 @@
 //! The C ABI of dbx-core for the Viva desktop client. See `include/dbx_viva.h`.
 
 mod admin;
+mod ai;
+mod ai_context;
 mod bundles;
 mod connections;
 mod diagram;

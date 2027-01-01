@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -37,7 +38,7 @@ func (s *sidebar) declareGroupMenu(row ui.Box, n *treeNode) {
 			}
 		}
 		do(item(pin, lucide.Pin), func() { s.pin(!pinned, n.group) })
-		do(item("Copy Name", lucide.Copy).Keys(ui.Primary, "c"), func() { _ = ui.SetClipboardText(n.label) })
+		do(item("Copy Name", lucide.Copy).Keys(ui.Primary, "c"), func() { _ = app.SetClipboardText(n.label) })
 		do(item("Expand All", lucide.ChevronsDown), func() { s.groups.layout.collapse(n.group, false); s.arranged() })
 		do(item("Collapse All", lucide.ChevronsUp), func() { s.groups.layout.collapse(n.group, true); n.close(); s.arranged() })
 		menu.Separator()

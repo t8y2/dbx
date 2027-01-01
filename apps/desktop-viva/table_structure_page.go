@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -474,7 +475,7 @@ func (s *tableStructure) declarePlan() {
 				ui.Text(tr("Copy SQL")).FontSize(11).Color(faint(ink, some))
 			})
 			if copied.Clicked() {
-				_ = ui.SetClipboardText(s.sql.sql)
+				_ = app.SetClipboardText(s.sql.sql)
 				s.page.tab.results.say(tr("Copied"))
 			}
 			ui.Row().Height(20).MinWidth(20).PadX(7).Radius(10).Center().Background(muted).Children(func() {

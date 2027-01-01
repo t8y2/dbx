@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -482,7 +483,7 @@ func (p *objectsPage) copyTable(rows []*objectRow) {
 
 // copyAs puts text on the clipboard and says what it was.
 func (w *workspace) copyAs(text, done string) {
-	if err := ui.SetClipboardText(text); err != nil {
+	if err := app.SetClipboardText(text); err != nil {
 		w.toaster.Show(trf("Copy failed: %s", err.Error()), "", ui.ToastError)
 		return
 	}

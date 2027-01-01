@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/datagrid"
@@ -112,7 +113,7 @@ func (f *fullValues) holdsCopy(t *tablePage, view *resultGrid, area datagrid.Are
 	}
 	f.complete(t, rows, func() {
 		if text, ok := view.copy(area); ok {
-			t.tab.workspace.report(ui.SetClipboardText(text))
+			t.tab.workspace.report(app.SetClipboardText(text))
 		}
 	})
 	return true

@@ -1,0 +1,334 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	textedit "github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/codeeditor"
+	"github.com/vivaui/viva/ui/markdown"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
+)
+
+// messageLook is what a message is painted with.
+type messageLook struct {
+	source   string
+	parts    []*messagePart
+	thoughts bool // its reasoning is on screen
+	copied   copyMark
+}
+
+// messagePart is text in Markdown, or the code between two fences.
+type messagePart struct {
+	code     bool
+	language string
+	source   string
+
+	text markdown.State
+	view codeView
+}
+
+// messageParts splits a reply at its code. Code that has no end yet, as the reply is still
+// coming, goes to the end.
+func messageParts(source string) []*messagePart {
+	var parts []*messagePart
+	add := func(part messagePart) {
+		part.source = strings.Trim(part.source, "\n")
+		if part.code || strings.TrimSpace(part.source) != "" {
+			parts = append(parts, &part)
+		}
+	}
+	text, code := messagePart{}, messagePart{}
+	fence := ""
+	for line := range strings.Lines(source) {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case fence == "" && strings.HasPrefix(trimmed, "```"):
+			name := strings.TrimLeft(trimmed, "`")
+			fence = trimmed[:len(trimmed)-len(name)]
+			add(text)
+			text, code = messagePart{}, messagePart{code: true, language: strings.ToLower(strings.TrimSpace(name))}
+		case fence != "" && trimmed == fence:
+			add(code)
+			fence = ""
+		case fence != "":
+			code.source += line
+		default:
+			text.source += line
+		}
+	}
+	if fence != "" {
+		add(code)
+	}
+	add(text)
+	return parts
+}
+
+// update splits the text anew when more of it has come. A part that did not change keeps
+// what it was laid out with.
+func (l *messageLook) update(source string) {
+	if l.source == source && l.parts != nil {
+		return
+	}
+	l.source = source
+	parts := messageParts(source)
+	for i, part := range parts {
+		if i < len(l.parts) && l.parts[i].code == part.code && l.parts[i].language == part.language {
+			l.parts[i].source = part.source
+			parts[i] = l.parts[i]
+		}
+	}
+	l.parts = parts
+}
+
+const aiFont, aiLine = 12, 19.5
+
+func (w *workspace) declareQuestion(at int) {
+	c := &w.ai.chat
+	message := c.messages[at]
+	ui.Column().FillWidth().Items(ui.End).Gap(6).Children(func() {
+		ui.Column().MaxWidth(0.9 * w.dock.messageRoom()).PadX(12).PadY(8).Radius(10).Background(primaryInk).Children(func() {
+			ui.Wrap(message.text).FontSize(aiFont).LineHeight(16).Color(onPrimary)
+		})
+		ui.Row().Gap(8).Children(func() {
+			if c.run == nil && replyButton("Resend this message", lucide.RefreshCw) {
+				ui.After(func() { w.askAgain(at) })
+			}
+			message.look.copied.declare("Copy message", message.text)
+		})
+	})
+}
+
+// messageRoom is the width of the chat.
+func (d *dock) messageRoom() float32 {
+	if d.maximized {
+		return d.room - 24
+	}
+	return d.width - 24
+}
+
+func replyButton(label string, icon gfx.Icon) bool {
+	button := ui.ButtonBase(tr(label)).Size(14, 14).Shrink(0).HitOutset(4, 4, 4, 4).Tooltip(tr(label))
+	color := mutedInk
+	if button.State().Hovered {
+		color = ink
+	}
+	button.Children(func() { ui.Icon(icon).Size(14, 14).Color(color) })
+	return button.Clicked()
+}
+
+// copyMark is a button that copies, and shows for a moment that it has.
+type copyMark struct{ done bool }
+
+func (m *copyMark) declare(label, text string) {
+	icon := lucide.Copy
+	if m.done {
+		icon = lucide.Check
+	}
+	if replyButton(label, icon) {
+		m.done = app.SetClipboardText(text) == nil
+	}
+}
+
+func (w *workspace) declareReply(message *aiMessage) {
+	look := &message.look
+	look.update(message.text)
+	if message.text == "" && message.reasoning == "" && len(message.steps) == 0 {
+		return
+	}
+	ui.Column().FillWidth().Items(ui.Start).Gap(6).Children(func() {
+		ui.Column().Width(0.95 * w.dock.messageRoom()).PadX(12).PadY(8).Gap(8).Radius(10).Background(muted).Children(func() {
+			if message.reasoning != "" {
+				look.declareThoughts(message.reasoning)
+			}
+			for i, step := range message.steps {
+				ui.KeyInt(i)
+				step.declare()
+			}
+			for i, part := range look.parts {
+				ui.KeyInt(1000 + i)
+				if part.code {
+					part.declareCode(w)
+				} else {
+					part.declareText(w)
+				}
+			}
+			if message.kind == truncatedKind {
+				ui.Wrap(tr("Output reached the model limit and is incomplete. Continue to generate the rest.")).FontSize(11).LineHeight(16).Color(warning).FillWidth()
+			}
+		})
+		ui.Row().Width(0.95 * w.dock.messageRoom()).Gap(8).Items(ui.Center).Children(func() {
+			if message.input+message.output > 0 {
+				ui.Text(fmt.Sprintf("↑%s ↓%s tokens", grouped(message.input), grouped(message.output))).FontSize(10).Color(mutedInk)
+			}
+			ui.Spacer()
+			if message.text != "" {
+				look.copied.declare("Copy message", message.text)
+			}
+		})
+	})
+}
+
+func (l *messageLook) declareThoughts(text string) {
+	icon := lucide.ChevronRight
+	if l.thoughts {
+		icon = lucide.ChevronDown
+	}
+	head := ui.DisclosureBase(&l.thoughts, tr("Thinking process")).Height(18).Gap(4).Items(ui.Center).Justify(ui.Start).Focus(focusLook())
+	head.Children(func() {
+		ui.Icon(icon).Size(12, 12).Color(mutedInk)
+		ui.Text(tr("Thinking process")).FontSize(11).Color(mutedInk)
+		if !l.thoughts {
+			ui.Textf("%d %s", len([]rune(text)), tr("chars")).FontSize(11).Color(mutedInk.WithAlpha(mutedInk.Alpha * 0.7))
+		}
+	})
+	if l.thoughts {
+		ui.Row().FillWidth().PadLeft(16).Draw(func(d *ui.DrawContext) {
+			d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: 2, Height: d.Rect.Height}, hairline)
+		}).Children(func() { ui.Wrap(strings.TrimSpace(text)).FontSize(11).LineHeight(18).Color(mutedInk).Basis(0).Grow(1) })
+	}
+}
+
+// declare shows a tool that was used. What it was given and gave is under it on demand.
+func (s *aiStep) declare() {
+	label, tint, icon := "Calling tool...", mutedInk, lucide.Wrench
+	switch {
+	case s.failed:
+		label, tint, icon = "Tool error", danger, lucide.TriangleAlert
+	case s.done:
+		label, tint, icon = "Tool completed", succeededFill, lucide.ShieldCheck
+	}
+	ui.Column().FillWidth().Radius(6).Border(1, tint.WithAlpha(0.3)).Background(tint.WithAlpha(0.1)).Children(func() {
+		head := ui.DisclosureBase(&s.open, tr(label)+": "+s.tool).FillWidth().Height(28).PadX(8).Gap(4).Items(ui.Center).Radius(6).Focus(focusLook())
+		head.Children(func() {
+			if s.done {
+				ui.Icon(icon).Size(12, 12).Color(tint)
+			} else {
+				ui.Spinner().Size(12, 12)
+			}
+			ui.Text(tr(label)).FontSize(10).Weight(gfx.WeightMedium).Color(tint)
+			ui.Text(": " + s.tool).FontSize(10).Color(mutedInk).Ellipsis().Basis(0).Grow(1)
+			if s.done {
+				ui.Textf("%.1fs", s.took.Seconds()).FontSize(10).Color(mutedInk)
+			}
+			arrow := lucide.ChevronRight
+			if s.open {
+				arrow = lucide.ChevronDown
+			}
+			ui.Icon(arrow).Size(12, 12).Color(tint)
+		})
+		if !s.open {
+			return
+		}
+		ui.Column().FillWidth().PadSides(2, 8, 8, 8).Gap(6).Children(func() {
+			for _, text := range []string{s.args, s.result} {
+				if text == "" || text == "{}" {
+					continue
+				}
+				ui.Scroll().FillWidth().MaxHeight(160).Radius(4).Background(paper).Children(func() {
+					ui.Wrap(text).FontSize(10).Mono().LineHeight(15).Color(ink).FillWidth().Pad(6)
+				})
+			}
+		})
+	})
+}
+
+func (p *messagePart) declareText(w *workspace) {
+	state := &p.text
+	state.Source, state.AutoHeight = p.source, true
+	state.Style = markdown.Style{Size: aiFont, CodeSize: 11, LineHeight: aiLine, FillTables: true, InlineCodePadX: 4}
+	state.Look = markdownLook
+	if state.Pointer == nil {
+		state.Pointer = func(event gfx.PointerEvent) gfx.EventResult {
+			if i, ok := state.LinkIndex(event.Target); ok && event.Kind == gfx.PointerUp {
+				if link := state.Link(i); strings.HasPrefix(link, "https://") || strings.HasPrefix(link, "http://") {
+					w.openURL(link)
+				}
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+			return gfx.EventResult{}
+		}
+	}
+	markdown.View(tr("AI"), state).FillWidth()
+}
+
+var markdownLook markdown.Look
+
+var _ = themed(func(pick shades) {
+	markdownLook = markdown.Look{
+		Text: ink, Muted: mutedInk, Link: pick(gfx.RGB(37, 99, 235), gfx.RGB(96, 165, 250)), CodeFill: paper, InlineCodeFill: muted.Mix(ink, 0.04), Line: hairline.Mix(ink, 0.06),
+		Selection: accent, Radius: 6,
+	}
+})
+
+// codeView shows code in a card, as high as it is.
+type codeView struct {
+	editor    *codeeditor.Editor
+	highlight highlighter
+	style     components.CodeEditorStyle
+	source    string
+	copied    bool
+}
+
+// speaksSQL reports whether the name after a fence is one of SQL: aiMessageRender.ts.
+func speaksSQL(language string) bool {
+	switch language {
+	case "sql", "mysql", "postgresql", "postgres", "sqlite", "tsql", "plsql", "clickhouse", "":
+		return true
+	}
+	return false
+}
+
+func (p *messagePart) declareCode(w *workspace) {
+	v, name := &p.view, strings.ToUpper(p.language)
+	if name == "" {
+		name = "SQL"
+	}
+	if v.editor == nil || v.source != p.source {
+		v.source, v.copied = p.source, false
+		v.editor = codeeditor.New(textedit.NewEditor(p.source))
+		v.editor.Document.SetSelection(textedit.Range{})
+		v.editor.Snapshot = components.CodeEditorSnapshot{
+			Style: &v.style, Gutter: &components.CodeEditorGutter{}, FontSize: aiFont, ReadOnly: true,
+			ScrollbarID: codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown,
+		}
+		if speaksSQL(p.language) {
+			databaseType := ""
+			if connection := w.connection(w.ai.chat.at.ConnectionID); connection != nil {
+				databaseType = connection.DatabaseType
+			}
+			v.highlight.update(dialectFor(databaseType), p.source)
+			v.editor.Snapshot.HighlightLine = v.highlight.line
+		}
+	}
+	v.style = codeStyle
+	v.style.ScrollPastEnd, v.style.GutterBorder, v.style.CurrentLine, v.style.TextInset = false, ui.Color{}, ui.Color{}, 0
+	v.style.LineHeight, v.style.Background = aiLine, barFill
+	ui.Column().FillWidth().Radius(6).Border(1, hairline).Background(barFill).Children(func() {
+		ui.Row().FillWidth().Height(30).PadLeft(12).PadRight(8).Gap(6).Items(ui.Center).Children(func() {
+			ui.Icon(lucide.Database).Size(12, 12).Color(mutedInk)
+			ui.Text(name).FontSize(10).Weight(gfx.WeightMedium).Color(mutedInk)
+			ui.Spacer()
+			icon, label := lucide.Copy, "Copy Code"
+			if speaksSQL(p.language) {
+				label = "Copy SQL"
+			}
+			if v.copied {
+				icon = lucide.Check
+			}
+			if replyButton(label, icon) {
+				v.copied = app.SetClipboardText(p.source) == nil
+			}
+		})
+		rule()
+		rows := strings.Count(p.source, "\n") + 1
+		ui.Column().FillWidth().PadX(12).PadY(8).Height(float32(rows)*aiLine + 24).Children(func() {
+			codeeditor.View(name, v.editor).Fill()
+		})
+	})
+}

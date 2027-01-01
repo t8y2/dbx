@@ -1,0 +1,51 @@
+// What the web client's AI code asks its backend for. The answers come from ai_context.rs:
+// it takes the questions that are open, finds the answers side by side and hands them back.
+interface Question {
+  id: number;
+  method: string;
+  args: unknown[];
+}
+
+let open: Question[] = [];
+let asked = 0;
+const waiting = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+
+const ask =
+  (method: string) =>
+  (...args: unknown[]): Promise<any> =>
+    new Promise((resolve, reject) => {
+      const id = ++asked;
+      waiting.set(id, { resolve, reject });
+      open.push({ id, method, args });
+    });
+
+export function questions(): string {
+  const taken = open;
+  open = [];
+  return JSON.stringify(taken);
+}
+
+export function answer(json: string): void {
+  for (const { id, value, error } of JSON.parse(json)) {
+    const question = waiting.get(id)!;
+    waiting.delete(id);
+    if (error === undefined) question.resolve(value);
+    else question.reject(new Error(error));
+  }
+}
+
+// In place of @/lib/backend/api, @/lib/metadata/tableMetadataReads and @/i18n.
+export const listTables = ask("tables");
+export const listSchemas = ask("schemas");
+export const vectorListCollections = ask("collections");
+export const loadDocsAnnotations = ask("annotations");
+export const tableReads = { getColumns: ask("columns"), listIndexes: ask("indexes"), listForeignKeys: ask("foreignKeys") };
+
+let locale = "en";
+export const currentLocale = () => locale;
+
+/** Say where the user is, which the engine does not know. */
+export function locate(code: string, timeZone: string): void {
+  locale = code;
+  Object.assign(globalThis, { Intl: { DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone }) }) } });
+}

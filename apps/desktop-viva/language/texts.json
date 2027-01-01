@@ -60,6 +60,10 @@
       "zh-CN": "向服务端报告的应用名称。",
       "zh-TW": "向伺服器回報的應用程式名稱。"
     },
+    "Ask a question": {
+      "zh-CN": "提问",
+      "zh-TW": "提問"
+    },
     "Auth Token": {
       "zh-CN": "认证令牌",
       "zh-TW": "認證權杖"
@@ -188,6 +192,10 @@
       "zh-CN": "多会话 · {count} 个会话",
       "zh-TW": "多工作階段 · {count} 個工作階段"
     },
+    "only in the DBX desktop client": {
+      "zh-CN": "仅限 DBX 桌面客户端",
+      "zh-TW": "僅限 DBX 桌面客戶端"
+    },
     "Optional, defaults to ORCL": {
       "zh-CN": "可选，默认为 ORCL",
       "zh-TW": "選填，預設為 ORCL"
@@ -211,6 +219,10 @@
     "Root CA certificate path.": {
       "zh-CN": "根 CA 证书路径。",
       "zh-TW": "根 CA 憑證路徑。"
+    },
+    "Saved. Type to replace it.": {
+      "zh-CN": "已保存，输入可替换。",
+      "zh-TW": "已儲存，輸入可取代。"
     },
     "Server startup options, such as -c search_path=app,public.": {
       "zh-CN": "服务端启动选项，例如 -c search_path=app,public。",

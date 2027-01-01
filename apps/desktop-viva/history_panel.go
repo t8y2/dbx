@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -480,7 +481,7 @@ func (h *historyPanel) declareMenu(w *workspace, card ui.Box, entry *historyEntr
 
 // copyText puts text on the clipboard and says so.
 func (w *workspace) copyText(text string) {
-	if err := ui.SetClipboardText(text); err != nil {
+	if err := app.SetClipboardText(text); err != nil {
 		w.toaster.Show(trf("Copy failed: %s", err.Error()), "", ui.ToastError)
 		return
 	}

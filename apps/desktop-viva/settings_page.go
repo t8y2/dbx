@@ -23,6 +23,7 @@ const (
 	formatterSettings  settingsSection = "SQL Formatter"
 	dataSettings       settingsSection = "Data"
 	tunnelSettings     settingsSection = "Tunnels"
+	aiSection          settingsSection = "AI"
 )
 
 // settingsDraft is what the page changes: nothing of it counts before Apply.
@@ -34,6 +35,7 @@ type settingsDraft struct {
 // settingsPage is the settings in a tab of their own, as in the web client.
 type settingsPage struct {
 	tunnels tunnelManager
+	ai      aiPage
 	stored  storedSettings
 	open    bool
 	front   bool // it is the tab on screen
@@ -106,6 +108,7 @@ func (w *workspace) openSettings() {
 		p.section = appearanceSettings
 	}
 	p.edit(p.current())
+	w.loadAI()
 	w.background.run(func() func() {
 		stored, err := w.core.settings()
 		return func() {
@@ -209,7 +212,7 @@ func (w *workspace) declareSettings() {
 					row = ui.Row().Gap(4)
 				}
 				row.Children(func() {
-					for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, tunnelSettings} {
+					for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, tunnelSettings, aiSection} {
 						p.declareSection(section)
 					}
 				})
@@ -243,6 +246,8 @@ func (w *workspace) declareSettings() {
 						p.declareDataSettings()
 					case tunnelSettings:
 						w.declareTunnelSettings()
+					case aiSection:
+						w.declareAISettings()
 					}
 				})
 			})
@@ -255,7 +260,7 @@ func (w *workspace) declareSettings() {
 			buttons = ui.Row().Height(32).Items(ui.Center)
 		}
 		buttons.FillWidth().MarginTop(12).Shrink(0).Gap(8).Children(func() {
-			if p.section != appearanceSettings && p.section != tunnelSettings && textButton(tr("Reset Defaults"), outlineButton, nil).Clicked() {
+			if p.section != appearanceSettings && p.section != tunnelSettings && p.section != aiSection && textButton(tr("Reset Defaults"), outlineButton, nil).Clicked() {
 				p.reset()
 			}
 			if !settingsSlim {

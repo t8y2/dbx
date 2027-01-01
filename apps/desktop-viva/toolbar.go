@@ -67,6 +67,7 @@ func (w *workspace) declareToolbar() {
 			w.declareTasks(labels)
 			w.dockToggle("SQL Library", lucide.BookMarked, labels, libraryDock)
 			w.dockToggle("History", lucide.History, labels, historyDock)
+			w.dockToggle("AI", lucide.Bot, labels, aiDock)
 			icon := map[themeMode]gfx.Icon{lightMode: lucide.Sun, darkMode: lucide.Moon, systemMode: lucide.SunMoon}[w.look.mode]
 			if toolbarIcon("Theme", icon, labels).Tooltip(tr("Theme")).Clicked() {
 				mode := w.look.mode.next()

@@ -91,6 +91,7 @@ type workspace struct {
 	batch        *batchTest
 	copying      connectionCopy
 	dock         dock
+	ai           assistant
 	library      sqlLibrary
 	settings     settingsPage
 	drivers      driverStore

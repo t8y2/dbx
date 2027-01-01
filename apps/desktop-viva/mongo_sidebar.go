@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -56,7 +57,7 @@ func (s *sidebar) declareMongoMenu(row ui.Box, n *treeNode) bool {
 			return item
 		}
 		copyName := func() {
-			item("Copy Name", lucide.Copy, func() { _ = ui.SetClipboardText(n.copyName()) }).Keys(ui.Primary, "c")
+			item("Copy Name", lucide.Copy, func() { _ = app.SetClipboardText(n.copyName()) }).Keys(ui.Primary, "c")
 		}
 		refresh := func() { item("Refresh", lucide.RefreshCw, func() { s.refresh(n) }).Keys(0, "f5") }
 		s.pinItem(menu, n)

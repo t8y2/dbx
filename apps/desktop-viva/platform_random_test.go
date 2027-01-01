@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,4 +131,22 @@ func pressAtRandom(t *testing.T, library string, seed uint64, connections []json
 		}
 	}
 	return true
+}
+
+// ui.SetClipboardText works while the page is declared and panics in ui.After and in what
+// the background reports: a menu that copies does so there.
+func TestTextIsCopiedWithApp(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files {
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(name, "_test.go") && strings.Contains(string(source), "ui.SetClipboardText") {
+			t.Errorf("%s: use app.SetClipboardText", name)
+		}
+	}
 }

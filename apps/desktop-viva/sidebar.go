@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -400,7 +401,7 @@ func (s *sidebar) shortcuts(area ui.Box) {
 		s.openSource(n)
 	}
 	if area.Shortcut(ui.Primary, "c") {
-		_ = ui.SetClipboardText(n.copyName())
+		_ = app.SetClipboardText(n.copyName())
 	}
 	if area.Shortcut(0, "f5") {
 		ui.After(func() { s.refresh(n) })

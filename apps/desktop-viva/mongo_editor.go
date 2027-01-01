@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	textedit "github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
@@ -164,7 +165,7 @@ func (e *sqlEditor) declareLanguage() {
 		}
 	})
 	if shell.sql && shell.generated != "" && (toolButton{icon: &lucide.Copy, label: "Copy generated shell", tip: "Copy generated shell", color: mutedInk, hover: muted}).clicked() {
-		if err := ui.SetClipboardText(shell.generated); err == nil {
+		if err := app.SetClipboardText(shell.generated); err == nil {
 			e.tab.workspace.toaster.Show(tr("Mongo shell command copied"), "", ui.ToastDefault)
 		}
 	}

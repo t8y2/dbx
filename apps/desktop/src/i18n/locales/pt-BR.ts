@@ -10221,6 +10221,7 @@ export default withEnglishFallback({
     ignoreAuditColumns: "Ignorar colunas de auditoria",
     auditColumnsNoneFound: "Nenhuma coluna de auditoria (criação/atualização) encontrada nas tabelas selecionadas",
     ignoredColumnKeyExcluded: "Colunas de comparação não podem ser ignoradas",
+    keyFilterIgnoredSummary: "Na tabela inteira, {count} linhas diferem apenas nas colunas ignoradas. Não há contagem para a chave selecionada.",
     ignoredOnlySummary: "{count} linhas a mais diferem apenas em colunas ignoradas e são consideradas idênticas",
     ignoredColumnsNotFound: "Colunas ignoradas não encontradas em nenhuma tabela comparada: {columns}",
     rowCounts: "Origem com {source} linhas, destino com {target} linhas; comparação completa concluída",

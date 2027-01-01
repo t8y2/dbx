@@ -110,5 +110,6 @@ it("keeps the table-wide ignored total separate from scoped differences and neve
   expect(onlyIgnored.tables).toEqual([]);
   const all = await compare({}, { result: diff });
   expect(all.result).toMatchObject({ added: 2, ignoredOnlyCount: 3 });
-  expect(all.tables[0].diff.ignoredOnlyCount).toBe(3);
+  expect(all.result.diff.ignoredOnlyCount).toBe(3);
+  expect(all.tables[0].diff.ignoredOnlyCount).toBeUndefined();
 });

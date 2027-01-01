@@ -274,10 +274,10 @@ function filterKeyDifferences(diff: DataCompareResult, filter: NonNullable<DataC
   return { added: diff.added.filter(matches), removed: diff.removed.filter(matches), modified: diff.modified.filter(matches) };
 }
 
-function buildTableResult(task: DataCompareTableTask, preparation: DataCompareFromTablesPreparation, keyColumns: string[], columns: string[], columnInfo: CompareColumn[], databaseType: DatabaseType | undefined): DataCompareTableResult {
-  const added = preparation.result.added.length;
-  const removed = preparation.result.removed.length;
-  const modified = preparation.result.modified.length;
+function buildTableResult(task: DataCompareTableTask, preparation: DataCompareFromTablesPreparation, keyColumns: string[], columns: string[], columnInfo: CompareColumn[], databaseType: DatabaseType | undefined, diff: DataCompareResult): DataCompareTableResult {
+  const added = diff.added.length;
+  const removed = diff.removed.length;
+  const modified = diff.modified.length;
   const status: DataCompareTableStatus = added || removed || modified ? "different" : "same";
   return tableResult({
     sourceTable: task.sourceTable,
@@ -289,6 +289,7 @@ function buildTableResult(task: DataCompareTableTask, preparation: DataCompareFr
     added,
     removed,
     modified,
+    // 后端只汇总整表忽略行数，筛选后的差异没有这些行的匹配键。
     ignoredOnlyCount: preparation.result.ignoredOnlyCount ?? 0,
     sourceRowCount: preparation.sourceRowCount,
     targetRowCount: preparation.targetRowCount,
@@ -298,7 +299,7 @@ function buildTableResult(task: DataCompareTableTask, preparation: DataCompareFr
     syncEligible: preparation.syncEligible,
     databaseType,
     preSyncStatements: preparation.preSyncStatements,
-    diff: preparation.result,
+    diff,
     expanded: status === "different",
     showAll: { added: false, removed: false, modified: false },
   });
@@ -429,12 +430,13 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
             }),
             sourceColumns: matched.sourceColumns,
           });
+          let diff = preparation.result;
           if (filter && filterColumn) {
             if (!preparation.syncEligible || preparation.sourceTruncated || preparation.targetTruncated || preparation.preSyncStatements.length) throw new Error(compareErrorMessage(dependencies, "invalidKeyFilter"));
-            preparation.result = filterKeyDifferences(preparation.result, { ...filter, column: filterColumn }, dependencies);
+            diff = filterKeyDifferences(preparation.result, { ...filter, column: filterColumn }, dependencies);
           }
           keyColumns = canonicalKeyColumns;
-          results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType));
+          results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType, diff));
         } else {
           const sourceColumns = await loadColumnsWithCache(sourceColumnCache, input.sourceConnectionId, input.sourceDatabase, input.sourceSchema, task.sourceTable);
           const resolvedKeys = configuredTaskKeyColumns(input, task) ?? [];

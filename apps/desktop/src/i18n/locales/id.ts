@@ -9254,6 +9254,7 @@ export default withEnglishFallback({
     matchedTables: "{matched}/{total} tabel cocok",
     missingTargetTables: "Tabel target dengan nama yang sama tidak ditemukan: {tables}",
     keyFilter: "Batasi perbedaan dan sinkronisasi menurut kunci",
+    keyFilterIgnoredSummary: "Di seluruh tabel, {count} baris hanya berbeda pada kolom yang diabaikan. Jumlah untuk kunci terpilih tidak tersedia.",
     keyFilterHint: "Kedua tabel tetap dibaca penuh. Hanya teks tidak kosong atau bilangan bulat yang sama persis. Filter tidak disimpan.",
     keyFilterInvalid: "Bandingkan dua tabel yang ada secara penuh. Periksa kunci dan nilai teks tidak kosong atau bilangan bulat.",
     keyColumns: "Kolom Kunci",

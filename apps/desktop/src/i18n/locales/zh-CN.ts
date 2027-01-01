@@ -11270,6 +11270,7 @@ export default withEnglishFallback({
     ignoreAuditColumns: "忽略审计字段",
     auditColumnsNoneFound: "所选表中没有发现审计字段（含 create/update）",
     ignoredColumnKeyExcluded: "匹配字段不可忽略",
+    keyFilterIgnoredSummary: "全表有 {count} 行仅在忽略字段上有差异，无法按当前键值单独统计。",
     ignoredOnlySummary: "另有 {count} 行仅在忽略字段上有差异（视为一致）",
     ignoredColumnsNotFound: "忽略字段未在任何对比表中找到：{columns}",
     rowCounts: "源表 {source} 行，目标表 {target} 行；已完成全量比较",

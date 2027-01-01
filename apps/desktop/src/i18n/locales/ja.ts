@@ -10220,6 +10220,7 @@ export default withEnglishFallback({
     matchedTables: "{matched}/{total}テーブルがマッチしました",
     missingTargetTables: "同名のターゲットテーブルが見つかりません: {tables}",
     keyFilter: "照合列で差分と同期を絞り込む",
+    keyFilterIgnoredSummary: "テーブル全体で {count} 行が無視した列のみ異なります。選択したキー別の件数は取得できません。",
     keyFilterHint: "両テーブルを全件読み込みます。空でない文字列または整数の完全一致のみ対象です。条件は設定に保存されません。",
     keyFilterInvalid: "既存の2テーブルを全件比較してください。照合列と空でない文字列または整数値を確認してください。",
     keyColumns: "キー列",

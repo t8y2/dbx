@@ -9956,6 +9956,7 @@ export default withEnglishFallback({
     matchedTables: "{matched}/{total}개 테이블 매칭됨",
     missingTargetTables: "같은 이름의 대상 테이블 누락: {tables}",
     keyFilter: "일치 열로 차이 및 동기화 제한",
+    keyFilterIgnoredSummary: "전체 테이블에서 무시한 열만 다른 행은 {count}개입니다. 선택한 키별 개수는 확인할 수 없습니다.",
     keyFilterHint: "두 테이블 전체를 읽습니다. 비어 있지 않은 문자열이나 정수의 정확한 일치만 적용됩니다. 필터는 저장되지 않습니다.",
     keyFilterInvalid: "기존 두 테이블을 완전히 비교하세요. 일치 열과 비어 있지 않은 문자열 또는 정수를 확인하세요.",
     keyColumns: "키 컬럼",

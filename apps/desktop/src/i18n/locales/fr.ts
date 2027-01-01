@@ -10474,6 +10474,7 @@ export default withEnglishFallback({
     ignoredColumnsNotFound: "Colonnes ignorées introuvables dans les tables comparées : {columns}",
     ignoredColumnsPerTableHint: "Chaque table ajoute ses propres colonnes ignorées en plus de la liste globale.",
     ignoredColumnsSelectPlaceholder: "Sélectionner les colonnes ignorées",
+    keyFilterIgnoredSummary: "Dans la table entière, {count} lignes diffèrent uniquement dans les colonnes ignorées. Le décompte par clé est indisponible.",
     ignoredOnlySummary: "{count} lignes supplémentaires ne diffèrent que dans les colonnes ignorées et sont comptées comme identiques",
     sideBySideDiff: "Comparaison côte à côte",
     noRowOnSide: "Aucun enregistrement",

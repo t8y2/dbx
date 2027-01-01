@@ -8950,6 +8950,7 @@ export default withEnglishFallback({
     ignoreAuditColumns: "忽略稽核欄位",
     auditColumnsNoneFound: "所選資料表中沒有發現稽核欄位（含建立/更新）",
     ignoredColumnKeyExcluded: "匹配欄位不可忽略",
+    keyFilterIgnoredSummary: "全表有 {count} 筆資料僅在忽略欄位上有差異，無法依目前鍵值單獨統計。",
     ignoredOnlySummary: "另有 {count} 列僅在忽略欄位上有差異（視為一致）",
     ignoredColumnsNotFound: "忽略欄位未在任何對比表中找到：{columns}",
     rowCounts: "來源 {source} 列，目標 {target} 列；已完成完整比較",

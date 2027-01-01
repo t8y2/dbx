@@ -11315,6 +11315,7 @@ export default {
     ignoreAuditColumns: "Ignore audit columns",
     auditColumnsNoneFound: "No audit columns (create/update) found in the selected tables",
     ignoredColumnKeyExcluded: "Match columns cannot be ignored",
+    keyFilterIgnoredSummary: "Across the full table, {count} rows differ only in ignored columns. A count for the selected key is unavailable.",
     ignoredOnlySummary: "{count} more rows differ only in ignored columns and count as identical",
     ignoredColumnsNotFound: "Ignored columns not found in any compared table: {columns}",
     rowCounts: "Source {source} rows, target {target} rows; full compare completed",

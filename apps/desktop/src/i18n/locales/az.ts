@@ -8503,6 +8503,7 @@ export default withEnglishFallback({
     matchedTables: "{matched}/{total} cədvəl uyğunlaşdırılıb",
     missingTargetTables: "Eyni adlı hədəf cədvəllər çatışmır: {tables}",
     keyFilter: "Fərqləri və sinxronizasiyanı açara görə məhdudlaşdır",
+    keyFilterIgnoredSummary: "Bütün cədvəl üzrə {count} sətir yalnız nəzərə alınmayan sütunlarda fərqlənir. Seçilmiş açar üzrə say mövcud deyil.",
     keyFilterHint: "Hər iki cədvəl tam oxunur. Yalnız dəqiq, boş olmayan mətn və ya tam ədəd uyğun gəlir. Filtr saxlanmır.",
     keyFilterInvalid: "İki mövcud cədvəli tam müqayisə edin. Açarı və boş olmayan mətni və ya tam ədədi yoxlayın.",
     keyColumns: "Açar sütunlar",

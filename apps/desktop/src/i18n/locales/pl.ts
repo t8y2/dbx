@@ -9302,6 +9302,7 @@ export default withEnglishFallback({
     matchedTables: "Dopasowano {matched} z {total} tabel",
     missingTargetTables: "Brak docelowych tabel o tych samych nazwach: {tables}",
     keyFilter: "Ogranicz różnice i synchronizację według klucza",
+    keyFilterIgnoredSummary: "W całej tabeli {count} wierszy różni się tylko w pomijanych kolumnach. Liczba dla wybranego klucza jest niedostępna.",
     keyFilterHint: "Obie tabele są odczytywane w całości. Tylko dokładny niepusty tekst lub liczba całkowita. Filtr nie jest zapisywany.",
     keyFilterInvalid: "Porównaj w całości dwie istniejące tabele. Sprawdź klucz i jego niepusty tekst lub liczbę całkowitą.",
     keyColumns: "Kolumny klucza",

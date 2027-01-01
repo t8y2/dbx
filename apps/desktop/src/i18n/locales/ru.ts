@@ -11451,6 +11451,7 @@ export default withEnglishFallback({
     ignoreAuditColumns: "Игнорировать столбцы аудита",
     auditColumnsNoneFound: "В выбранных таблицах не найдены столбцы аудита (создание/обновление)",
     ignoredColumnKeyExcluded: "Столбцы сопоставления нельзя игнорировать",
+    keyFilterIgnoredSummary: "Во всей таблице {count} строк различаются только в пропущенных столбцах. Подсчёт для выбранного ключа недоступен.",
     ignoredOnlySummary: "Ещё {count} строк отличаются только в игнорируемых столбцах и считаются идентичными",
     ignoredColumnsNotFound: "Игнорируемые столбцы не найдены ни в одной сравниваемой таблице: {columns}",
     rowCounts: "Строк в источнике: {source}, в цели: {target}; полное сравнение завершено",

@@ -1807,7 +1807,7 @@ onBeforeUnmount(() => {
                   <div>{{ summary }}</div>
                   <div class="text-xs text-muted-foreground">{{ selectedSummary }}</div>
                   <div v-if="totalIgnoredOnlyCount > 0" class="text-xs text-muted-foreground" data-ignored-only-summary>
-                    {{ t("dataCompare.ignoredOnlySummary", { count: totalIgnoredOnlyCount }) }}
+                    {{ t(filterColumn ? "dataCompare.keyFilterIgnoredSummary" : "dataCompare.ignoredOnlySummary", { count: totalIgnoredOnlyCount }) }}
                   </div>
                   <div v-if="unmatchedIgnoredColumns.length" class="text-xs text-amber-700 dark:text-amber-400" data-ignored-columns-warning>
                     {{ t("dataCompare.ignoredColumnsNotFound", { columns: unmatchedIgnoredColumns.join(", ") }) }}

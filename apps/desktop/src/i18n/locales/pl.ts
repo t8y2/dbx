@@ -287,6 +287,7 @@ export default withEnglishFallback({
     dependents: "Obiekty zależne",
     viewSql: "Pokaż SQL",
     visibility: "Pokazuje bezpośrednie zależności widoczne dla bieżącego konta w ALL_DEPENDENCIES.",
+    sqlServerVisibility: "Widoczne są tylko rozpoznane bezpośrednie zależności wyrażeń i klucze obce w tej bazie. Nie obejmuje dynamicznego SQL ani odwołań między bazami.",
     packageScope: "Specyfikacja i treść pakietu są połączone; poszczególne elementy nie są rozróżniane.",
     partial: "Wyniki zostały obcięte; lista może być niepełna.",
     notUpdated: "Odświeżenie nie powiodło się. Pokazane są poprzednie wyniki.",

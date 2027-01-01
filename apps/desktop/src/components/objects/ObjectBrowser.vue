@@ -621,6 +621,7 @@ const dependencyTarget = computed(() => {
   const row = sidePanelRow.value;
   if (row && sidePanelMode.value === "table-info" && propertyFocus.value)
     return objectDependencyTarget({ connectionId: props.connection.id, database: props.database, catalog: props.catalog, schema: propertyFocus.value.owner, name: propertyFocus.value.name, objectType: propertyFocus.value.type }, effectiveDatabaseType.value);
+  if (effectiveDatabaseType.value === "sqlserver" && !row?.schema && !selectedSchema.value) return undefined;
   return row ? objectDependencyTarget({ connectionId: props.connection.id, database: props.database, catalog: props.catalog, schema: row.schema || selectedSchema.value || props.database, name: row.name, objectType: row.type }, effectiveDatabaseType.value) : undefined;
 });
 function viewRelationSql(context: ObjectDependencyTarget, sql: string) {
@@ -730,6 +731,7 @@ const sourceTriggerSnapshot = ref<OracleTriggerSnapshot>();
 const sourceDependencyTarget = computed(() => {
   const row = sourceRow.value;
   if (!row) return undefined;
+  if (effectiveDatabaseType.value === "sqlserver" && !row.schema && !selectedSchema.value) return undefined;
   return objectDependencyTarget({ connectionId: props.connection.id, database: props.database, catalog: props.catalog, schema: row.schema ?? selectedSchema.value ?? props.database, name: row.name, objectType: row.type }, effectiveDatabaseType.value, row.trigger);
 });
 watch(

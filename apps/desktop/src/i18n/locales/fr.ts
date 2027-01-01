@@ -15424,6 +15424,7 @@ export default withEnglishFallback({
     unsupportedObject: "L'ouverture de ce type d'objet n'est pas encore prise en charge. Vous pouvez copier son nom.",
     viewSql: "Voir le SQL",
     visibility: "Affiche les dépendances directes visibles par le compte actuel dans ALL_DEPENDENCIES.",
+    sqlServerVisibility: "Seules les dépendances directes des expressions et les clés étrangères visibles et résolues dans cette base sont affichées. Les requêtes SQL dynamiques et les références entre bases sont exclues.",
   },
   objectRelations: {
     empty: "Aucun enregistrement n'est visible pour le compte actuel.",

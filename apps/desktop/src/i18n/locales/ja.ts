@@ -495,6 +495,7 @@ export default withEnglishFallback({
     dependents: "依存元",
     viewSql: "SQL を表示",
     visibility: "ALL_DEPENDENCIES で現在のアカウントから参照できる直接の依存関係を表示します。",
+    sqlServerVisibility: "現在のデータベースで表示可能かつ解決済みの式の直接依存関係と外部キーのみ表示します。動的SQLとデータベース間の参照は含みません。",
     packageScope: "パッケージ仕様部と本体をまとめて表示します。個々のメンバーは区別しません。",
     partial: "結果が切り詰められたため、一覧が不完全な可能性があります。",
     notUpdated: "更新に失敗しました。前回の結果を表示しています。",

@@ -375,6 +375,7 @@ export default {
     dependents: "Dependents",
     viewSql: "View SQL",
     visibility: "Shows direct dependencies visible to the current account in ALL_DEPENDENCIES.",
+    sqlServerVisibility: "Only visible, resolved direct expression dependencies and foreign keys in this database are shown. Dynamic SQL and cross-database references are excluded.",
     packageScope: "Package specification and body are combined; individual members are not distinguished.",
     partial: "Results were truncated; the list may be incomplete.",
     notUpdated: "Refresh failed. The previous results are still shown.",

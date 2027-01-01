@@ -304,6 +304,7 @@ export default withEnglishFallback({
     dependents: "被依賴物件",
     viewSql: "檢視 SQL",
     visibility: "僅顯示 ALL_DEPENDENCIES 中目前帳號可見的直接依賴。",
+    sqlServerVisibility: "僅顯示目前資料庫內可見且已解析的直接運算式相依性及外鍵。不含動態SQL和跨資料庫參照。",
     packageScope: "套件規格與本體合併顯示；不區分套件內成員。",
     partial: "結果已截斷，清單可能不完整。",
     notUpdated: "重新整理失敗，仍顯示上次結果。",

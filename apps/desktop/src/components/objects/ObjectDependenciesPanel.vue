@@ -141,7 +141,8 @@ async function copyName(row: ObjectDependencyRow) {
         </div>
       </div>
       <div class="shrink-0 space-y-1 px-4 py-2 text-sm text-muted-foreground">
-        <p>{{ t(activeKind === "dependencies" ? "objectDependencies.visibility" : "objectRelations.visibility") }}</p>
+        <p v-if="target.databaseType === 'sqlserver'">{{ t("objectDependencies.sqlServerVisibility") }}</p>
+        <p v-else>{{ t(activeKind === "dependencies" ? "objectDependencies.visibility" : "objectRelations.visibility") }}</p>
         <p v-if="target.objectType === 'PACKAGE'">{{ t("objectDependencies.packageScope") }}</p>
         <p v-if="truncated" class="text-amber-700 dark:text-amber-400">{{ t("objectDependencies.partial") }}</p>
       </div>

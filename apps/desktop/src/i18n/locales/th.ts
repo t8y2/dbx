@@ -4500,6 +4500,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
     postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
     copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
+    clipboardFilterEmpty: "กรุณาคัดลอกข้อความที่ไม่ว่างจำนวน 1 ถึง 1000 แถว สูงสุด 65536 อักขระ",
+    clipboardFilterSelect: "กรุณาทำการแก้ไข WHERE ให้เสร็จสิ้นและเลือกหนึ่งคอลัมน์ก่อน",
     loadedViewPage: "ในเครื่อง {page}/{pages}",
     loadedViewPages: "ระบุตำแหน่งแถวของมุมมองที่โหลดแล้ว โดยไม่ต้องสืบค้นฐานข้อมูล",
   },
@@ -14065,6 +14067,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "ขยายการอ้างอิง $name ผ่านการประกาศตัวแปรแบบอินไลน์ใน DuckDB",
     dataGridAutoLoadTableText: "โหลดข้อความเต็มของหน้าปัจจุบันอัตโนมัติ",
     dataGridAutoLoadTableTextDescription: "เมื่อเรียกดูข้อมูลในตาราง จะโหลดเนื้อหาเต็มของข้อความยาวในหน้าปัจจุบันโดยอัตโนมัติ เมื่อพบหน้าขนาดใหญ่อาจทำให้เวลาโหลดและการใช้หน่วยความจำเพิ่มขึ้น",
+    shortcutFilterFromClipboard: "กรองคอลัมน์ที่เลือกด้วยค่าจากคลิปบอร์ด",
     allowSmallMainWindow: "อนุญาตให้ตัวจัดการหน้าต่างย่อหน้าต่างหลักให้เล็กลงต่ำกว่า 760 × 600",
   },
   driverStore: {

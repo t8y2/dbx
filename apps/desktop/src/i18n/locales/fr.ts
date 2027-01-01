@@ -4253,6 +4253,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Autorisations directes visibles",
     postgresTablePrivilegesReview: "Veuillez confirmer les modifications de privilèges à appliquer à la table actuelle.",
     copyExtractorMultiColumnFormat: "Format multicolonnes pour la copie intelligente",
+    clipboardFilterEmpty: "Veuillez copier de 1 à 1000 lignes de texte non vide, avec un maximum de 65536 caractères.",
+    clipboardFilterSelect: "Veuillez d'abord terminer la modification du WHERE et sélectionner une colonne.",
     loadedViewPage: "Local {page}/{pages}",
     loadedViewPages: "Localise les lignes de vue chargées, sans interroger à nouveau la base de données",
   },
@@ -12780,6 +12782,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "Dans DuckDB, développe les références $name via des déclarations de variables en ligne.",
     dataGridAutoLoadTableText: "Charger automatiquement le texte complet de la page actuelle",
     dataGridAutoLoadTableTextDescription: "Lorsque vous parcourez les données d'une table, charge automatiquement le contenu intégral des textes longs de la page actuelle. Pour les pages volumineuses, cela peut augmenter le temps de chargement et la consommation de mémoire.",
+    shortcutFilterFromClipboard: "Filtrer la colonne sélectionnée avec les valeurs du presse-papiers",
     allowSmallMainWindow: "Autoriser le gestionnaire de fenêtres à réduire la fenêtre principale en dessous de 760 × 600",
   },
   driverStore: {

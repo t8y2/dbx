@@ -4219,6 +4219,8 @@ export default withEnglishFallback({
     collectionQueryDefaults: "集合預設查詢",
     collectionQueryDefaultsSave: "儲存目前篩選、排序和頁面大小",
     collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
+    clipboardFilterEmpty: "請複製 1 至 1000 行非空文字，最多 65536 個字元。",
+    clipboardFilterSelect: "請先完成 WHERE 編輯並選擇一個欄位。",
     loadedViewPage: "本機 {page}/{pages}",
     loadedViewPages: "定位已載入的檢視列，不再查詢資料庫",
   },
@@ -11192,6 +11194,7 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    shortcutFilterFromClipboard: "用剪貼簿值篩選選取的欄位",
     allowSmallMainWindow: "允許視窗管理員將主視窗縮小至 760 × 600 以下",
   },
   driverStore: {

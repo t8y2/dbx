@@ -437,6 +437,7 @@ import { useDataGridExport, type DataGridExportSheet, type DataGridTabularExport
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { canReadClipboardText, clipboardLineEndings, copyToClipboard, eventTargetAllowsNativeClipboard, isPlainClipboardShortcut, readTextFromClipboard } from "@/lib/common/clipboard";
+import { supportedClipboardFilterDraft } from "@/lib/dataGrid/clipboardFilterDraft";
 import { claimDataGridPaste, claimDataGridSelectAll, clearDataGridClipboardCopy, parseDataGridClipboard, parseDataGridClipboardInBatches, planDataGridPaste } from "@/lib/dataGrid/dataGridClipboard";
 import { parseInsertStatementPaste, parseInsertStatementPasteInBatches } from "@/lib/dataGrid/dataGridInsertPaste";
 import { beginDataGridNativeSelectionBlock, finishDataGridNativeSelectionBlock } from "@/lib/dataGrid/dataGridNativeSelection";
@@ -9604,6 +9605,53 @@ WHERE ${condition}`);
   }
 }
 
+const clipboardFilterColumn = computed(() => {
+  const index = selection.singleSelectedColumnIndex();
+  const column = index === undefined ? undefined : visibleColumns.value[index];
+  return column && filterBuilderColumnOptions.value.includes(column) ? column : undefined;
+});
+let clipboardFilterRequest = 0;
+async function filterFromClipboard() {
+  if (!canReadClipboardText()) {
+    toast(t("settings.shortcutFilterFromClipboard") + " · " + t("common.disabled"));
+    return;
+  }
+  const columnName = clipboardFilterColumn.value;
+  if (!canUseWhereSearch.value || !columnName || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) {
+    toast(t("grid.clipboardFilterSelect"));
+    return;
+  }
+  const token = ++clipboardFilterRequest;
+  const operation = dataGridResultLifecycle.beginOperation();
+  const lifecycle = gridClipboardLifecycle;
+  const rules = structuredFilterRules.value;
+  const where = whereFilterInput.value;
+  const isCurrent = () =>
+    gridClipboardActive && lifecycle === gridClipboardLifecycle && dataGridResultLifecycle.isCurrent(operation) && token === clipboardFilterRequest && canUseWhereSearch.value && columnName === clipboardFilterColumn.value && rules === structuredFilterRules.value && where === whereFilterInput.value;
+  let text: string;
+  try {
+    text = await readTextFromClipboard();
+  } catch (error) {
+    if (isCurrent()) toast(t("grid.pasteCellTextFailed", { message: error instanceof Error ? error.message : String(error) }));
+    return;
+  }
+  if (!isCurrent()) return;
+  const { draft: patch, error } = supportedClipboardFilterDraft(text, resolvedDatabaseType.value);
+  if (!patch) {
+    const label = error === "in" ? t("grid.filterBuilderIn") : t("settings.shortcutFilterFromClipboard");
+    toast(error === "empty" ? t("grid.clipboardFilterEmpty") : label + " · " + t("common.disabled"));
+    return;
+  }
+  const existing = filterRulesPristine.value ? rules[0] : undefined;
+  const next = { ...patch, columnName };
+  if (existing) updateStructuredFilterRule(existing.id, next);
+  else {
+    startStructuredWhereDraft();
+    filterBuilder.addRule(next);
+  }
+  sortBuilder.setOpen(false);
+  filterBuilderOpen.value = true;
+}
 async function openContextCustomFilter() {
   if (!canUseWhereSearch.value) return;
   const target = contextFilterTarget.value;
@@ -13988,6 +14036,12 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
   }
 
   const targetAllowsNativeClipboard = eventTargetAllowsNativeClipboard(event);
+  if (!targetAllowsNativeClipboard && !event.isComposing && canUseWhereSearch.value && matchesShortcut(event, settingsStore.editorSettings.shortcuts.filterFromClipboard ?? "")) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) await filterFromClipboard();
+    return;
+  }
   if (!targetAllowsNativeClipboard && props.context === "table-data" && isEditTableStructureShortcut(event, settingsStore.editorSettings.shortcuts) && openTableStructureEditor("columns")) {
     event.preventDefault();
     event.stopPropagation();
@@ -18333,6 +18387,14 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 <div class="flex shrink-0 items-center border-r px-1">
                   <Tooltip>
                     <TooltipTrigger as-child>
+                      <Button type="button" variant="ghost" size="icon" class="h-5 w-5" :disabled="!canUseWhereSearch || !canReadClipboardText()" :title="t('settings.shortcutFilterFromClipboard')" :aria-label="t('settings.shortcutFilterFromClipboard')" @click="filterFromClipboard"
+                        ><ClipboardPaste class="h-3 w-3"
+                      /></Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">{{ t("settings.shortcutFilterFromClipboard") }}</TooltipContent>
+                  </Tooltip>
+                  <Tooltip
+                    ><TooltipTrigger as-child>
                       <Button data-grid-copy-query-sql type="button" variant="ghost" size="icon" class="h-5 w-5" :disabled="!canUseWhereSearch || !canCopyQuickQuerySql" :aria-label="t('grid.copyQuerySql')" @click="copyQuickQuerySql">
                         <Copy class="h-3 w-3" />
                       </Button>

@@ -61,6 +61,7 @@ export type ShortcutActionId =
   | "editTableStructure"
   | "copyCurrentRow"
   | "deleteCurrentRow"
+  | "filterFromClipboard"
   | "focusWhere"
   | "goToColumn"
   | "selectNextGridColumn"
@@ -559,6 +560,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutDeleteCurrentRow",
     scope: "grid",
     defaultShortcut: "Delete",
+  },
+  {
+    id: "filterFromClipboard",
+    labelKey: "settings.shortcutFilterFromClipboard",
+    scope: "grid",
+    defaultShortcut: "",
   },
   {
     id: "focusWhere",

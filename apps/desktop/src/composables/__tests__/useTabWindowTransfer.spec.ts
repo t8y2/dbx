@@ -11,8 +11,9 @@ vi.mock("@/stores/queryStore", () => ({
   useQueryStore: () => ({
     activeTabId: "routine",
     tabs: [
-      { id: "routine", mode: "pl-routine", title: "Procedure", sql: "" },
-      { id: "sql", mode: "query", title: "Query", sql: "select 1" },
+      { id: "routine", connectionId: "saved", mode: "pl-routine", title: "Procedure", sql: "" },
+      { id: "temporary", connectionId: "plugin-temporary-test", mode: "query", title: "Temporary", sql: "select 1" },
+      { id: "sql", connectionId: "saved", mode: "query", title: "Query", sql: "select 1" },
     ],
   }),
 }));
@@ -27,7 +28,7 @@ vi.mock("@/lib/tabs/tabWindowTransfer", async (importOriginal) => ({
   storeDetachedTabTransfer: vi.fn(),
 }));
 
-it("leaves routine drags to the local tab bar and never sends a partial group", async () => {
+it("leaves routine and temporary plugin drags to the local tab bar and never sends a partial group", async () => {
   let transfer!: ReturnType<typeof useTabWindowTransfer>;
   const app = createApp({
     setup() {
@@ -40,14 +41,16 @@ it("leaves routine drags to the local tab bar and never sends a partial group", 
   try {
     vi.mocked(isTauriRuntime).mockReturnValue(true);
     const event = new PointerEvent("pointermove", { clientX: 800, clientY: 600 });
-    const [routine, sql] = useQueryStore().tabs;
-    expect(transfer.move(routine.id, event, vi.fn())).toBe(false);
-    expect(transfer.end(routine.id, event)).toBe(false);
-    expect(storeDetachedTabTransfer).not.toHaveBeenCalled();
-    await transfer.openTabInNewWindow(routine);
-    await transfer.moveTabToWindow(routine, "other");
-    await transfer.openTabsInNewWindow([routine, sql]);
-    await transfer.moveTabsToWindow([sql, routine], "other");
+    const [routine, temporary, sql] = useQueryStore().tabs;
+    for (const tab of [routine, temporary]) {
+      expect(transfer.move(tab.id, event, vi.fn())).toBe(false);
+      expect(transfer.end(tab.id, event)).toBe(false);
+      expect(storeDetachedTabTransfer).not.toHaveBeenCalled();
+      await transfer.openTabInNewWindow(tab);
+      await transfer.moveTabToWindow(tab, "other");
+      await transfer.openTabsInNewWindow([tab, sql]);
+      await transfer.moveTabsToWindow([sql, tab], "other");
+    }
     expect(createDetachedTabWindow).not.toHaveBeenCalled();
     expect(sendTabWindowTransfer).not.toHaveBeenCalled();
     await transfer.openTabInNewWindow(sql);

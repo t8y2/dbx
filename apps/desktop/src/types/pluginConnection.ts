@@ -16,6 +16,13 @@ export const PLUGIN_CONNECTIONS_CAPABILITY = "connectionsApi";
 export const PLUGIN_CONNECTION_EDIT_PERMISSION = "host.connections:edit";
 export const PLUGIN_CONNECTION_EDIT_CAPABILITY = "connectionEditApi";
 
+export const PLUGIN_TEMPORARY_CONNECTION_PERMISSION = "host.connections:temporary-read";
+export const PLUGIN_TEMPORARY_CONNECTION_CAPABILITY = "temporaryReadOnlyQuery";
+
+export function isPluginTemporaryConnectionId(connectionId: string): boolean {
+  return connectionId.startsWith("plugin-temporary-");
+}
+
 export interface PluginConnectionEditFields {
   name?: string;
   note?: string;

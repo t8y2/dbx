@@ -1,3 +1,4 @@
+import { isPluginTemporaryConnectionId } from "@/types/pluginConnection";
 import type { SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
@@ -139,6 +140,7 @@ export function detachedTabTransferToken(): string | null {
 }
 
 function createTransferEntry(tab: QueryTab): TabWindowTransferEntry | null {
+  if (isPluginTemporaryConnectionId(tab.connectionId)) return null;
   const [saved] = serializeOpenTabs([tab]);
   if (!saved) return null;
   return { tab: saved, liveTab: JSON.parse(JSON.stringify(tab, jsonSafeReplacer)) as QueryTab };

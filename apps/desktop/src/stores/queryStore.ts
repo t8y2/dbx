@@ -181,6 +181,7 @@ import * as api from "@/lib/backend/api";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { snapshotPluginWorkbenchContext } from "@/lib/plugins/pluginData";
 import { usePluginBottomDock } from "@/lib/plugins/pluginBottomDock";
+import { isPluginTemporaryConnectionId } from "@/types/pluginConnection";
 import { anySurfaceReferencesPluginConnection, pluginWorkbenchTitlesForConnection } from "@/lib/plugins/pluginConnectionSurfaces";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
@@ -1316,6 +1317,22 @@ export const useQueryStore = defineStore("query", () => {
   const t = getI18nT();
   const settingsStore = useSettingsStore();
   const tabs = ref<QueryTab[]>([]);
+  const temporaryPluginConnections = new Set<string>();
+
+  // A session can be used by multiple editors. Release it on the last close
+  // or when the last tab is rebound to a different connection.
+  watch(
+    () => tabs.value.map((tab) => tab.connectionId),
+    (connectionIds) => {
+      if (temporaryPluginConnections.size === 0) return;
+      const referenced = new Set(connectionIds);
+      for (const id of temporaryPluginConnections) {
+        if (referenced.has(id)) continue;
+        temporaryPluginConnections.delete(id);
+        useConnectionStore().removePluginTemporaryConnection(id);
+      }
+    },
+  );
   /** Runtime authority is never restored from persisted tabs or cached SQL. */
   const oracleTriggerSources = reactive<Record<string, { baseline?: OracleTriggerSnapshot; profile?: ObjectSource["trigger"]; result?: OracleTriggerExecutionResult; error?: string; busy?: boolean; readVersion?: number }>>({});
   let triggerSourceReadVersion = 0;
@@ -2808,6 +2825,7 @@ export const useQueryStore = defineStore("query", () => {
   async function prepareDetachedTab(tabId: string, runtime: DetachedTabRuntimeState = {}): Promise<DetachedTabHandoff> {
     const tab = tabs.value.find((candidate) => candidate.id === tabId);
     if (!tab) throw new Error("Tab is no longer open");
+    if (isPluginTemporaryConnectionId(tab.connectionId)) throw new Error("Temporary plugin connections stay in the main workspace");
     if (tab.typeManagementDraft?.state !== undefined && tab.typeManagementDraft.state !== "complete") throw new Error("Keep the unfinished TYPE change in the main workspace for durable recovery.");
     if (tab.mode !== "query" && tab.mode !== "data") throw new Error("Only SQL and data tabs can be detached");
     if (tab.isExecuting || tab.isCancelling || tab.isExplaining) throw new Error("Wait for the current operation to finish before detaching this tab");
@@ -2934,6 +2952,19 @@ export const useQueryStore = defineStore("query", () => {
       return tabs.value.find((tab) => tab.connectionId === connectionId && tab.mode === mode);
     }
     return tabs.value.find((tab) => tab.connectionId === connectionId && tab.database === database && tab.title === title && tab.mode === mode && (tab.schema || "") === (schema || "") && (tab.catalog || "") === (catalog || ""));
+  }
+
+  function openPluginTemporaryQuery(config: ConnectionConfig) {
+    const connections = useConnectionStore();
+    connections.addEphemeralConnection(config);
+    try {
+      const tabId = createTab(config.id, config.database ?? "", config.name);
+      temporaryPluginConnections.add(config.id);
+      return tabId;
+    } catch (error) {
+      connections.removePluginTemporaryConnection(config.id);
+      throw error;
+    }
   }
 
   function createTab(
@@ -12125,6 +12156,7 @@ export const useQueryStore = defineStore("query", () => {
     requiresAppCloseDraftPersist,
     isConfirmingAppClose,
     createTab,
+    openPluginTemporaryQuery,
     openObjectSourceTab,
     openObjectSourceTabPending,
     revealPendingPackageMember,

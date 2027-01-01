@@ -13,6 +13,7 @@ import { MAX_PLUGIN_SCHEMA_METADATA_NAME_CHARS, PLUGIN_SCHEMA_METADATA_CAPABILIT
 import { MAX_PLUGIN_DATA_MAX_ROWS, MAX_PLUGIN_DATA_NAME_CHARS, MAX_PLUGIN_DATA_SQL_CHARS, MAX_PLUGIN_DATA_TIMEOUT_MS, PLUGIN_DATA_ACCESS_NOT_GRANTED, PLUGIN_DATA_CAPABILITY, PLUGIN_DATA_READ_PERMISSION, type PluginDataQueryRequest, type PluginDataQueryResult } from "@/types/pluginData";
 import { PLUGIN_CONNECTIONS_CAPABILITY, PLUGIN_CONNECTIONS_READ_PERMISSION, PLUGIN_CONNECTION_EDIT_CAPABILITY, PLUGIN_CONNECTION_EDIT_PERMISSION, type PluginConnectionEditor, type PluginConnectionEditRequest, type PluginConnectionSummary } from "@/types/pluginConnection";
 import { requirePluginConnectionEditFields } from "@/lib/connection/pluginConnectionEdit";
+import { PLUGIN_TEMPORARY_CONNECTION_CAPABILITY, PLUGIN_TEMPORARY_CONNECTION_PERMISSION } from "@/types/pluginConnection";
 import { floatingWindowLabel } from "@/lib/app/windowContext";
 import { parseFloatingWindowRequest, type FloatingRect, type OpenFloatingWindowRequest, type OpenFloatingWindowResult } from "@/lib/plugins/pluginFloatingWindow";
 import { declaresAnyObservationPermission, pluginObservationPermission } from "./pluginObservation";
@@ -223,6 +224,7 @@ export interface PluginHostBridgeApi {
   openFilesystem?(pluginId: string, providerId: string, context?: PluginWorkbenchContext): Promise<void> | void;
   /** Explicit user-triggered reconnect of an owned plugin connection (full flow, interactive password prompt allowed). */
   reopenConnection?(pluginId: string, connectionId: string): Promise<void>;
+  openTemporaryReadOnlyQuery?(pluginId: string, params: Record<string, unknown>): Promise<boolean>;
   /**
    * PR-A4 generic extension point: a read-only, secret-free connection list scoped to the calling plugin's own
    * connection-providers, so plugins can implement their own connection switching inside panels/workbenches and
@@ -568,6 +570,7 @@ export class PluginHostBridge {
         },
         [PLUGIN_CONNECTIONS_CAPABILITY]: !!this.api.listConnections || !!this.api.listAllConnections,
         [PLUGIN_CONNECTION_EDIT_CAPABILITY]: !!this.api.connectionEditor && this.hasPermission(PLUGIN_CONNECTION_EDIT_PERMISSION),
+        [PLUGIN_TEMPORARY_CONNECTION_CAPABILITY]: !!this.api.openTemporaryReadOnlyQuery && this.hasPermission(PLUGIN_TEMPORARY_CONNECTION_PERMISSION),
         // Host observation bus: advertised only to a plugin that declared a
         // host.observe:* permission on a host that can subscribe; each event is
         // still filtered by the matching permission in forwardObservation.
@@ -709,6 +712,8 @@ export class PluginHostBridge {
   }
 
   private async handleRequest(request: PluginRequestMessage, target: Window): Promise<void> {
+    // A reloaded iframe reuses the WindowProxy and restarts its request IDs.
+    const generation = this.initGeneration;
     try {
       // Image base64 has its own bounded limit; keep all other metadata under
       // the normal bridge cap without serializing the larger image twice.
@@ -717,9 +722,9 @@ export class PluginHostBridge {
         enforcePayloadLimit(metadata);
       } else enforcePayloadLimit(request.params);
       const result = await this.dispatch(request.method, request.params, request.data);
-      this.respond(target, request.id, { result: result ?? null });
+      if (!this.disposed && generation === this.initGeneration) this.respond(target, request.id, { result: result ?? null });
     } catch (error) {
-      this.respond(target, request.id, { error: error instanceof Error ? error.message : String(error) });
+      if (!this.disposed && generation === this.initGeneration) this.respond(target, request.id, { error: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -935,6 +940,13 @@ export class PluginHostBridge {
       const input = requireRecord(params, "host.reopenConnection params");
       await this.api.reopenConnection(this.plugin.manifest.id, requireProtocolName(input.connectionId, "connectionId"));
       return { ok: true };
+    }
+    if (method === "host.openTemporaryReadOnlyQuery") {
+      this.requirePermission(PLUGIN_TEMPORARY_CONNECTION_PERMISSION);
+      if (!this.api.openTemporaryReadOnlyQuery) throw new Error("Temporary read-only queries require the main desktop workspace");
+      const input = requireRecord(params, "Temporary query request");
+      const opened = await this.api.openTemporaryReadOnlyQuery(this.plugin.manifest.id, input);
+      return { opened };
     }
     if (method === "host.getConnectionEditFields" || method === "host.openConnectionEdit") {
       this.requirePermission(PLUGIN_CONNECTION_EDIT_PERMISSION);
@@ -1634,6 +1646,7 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
         getAll: () => request('host.getConnections', {}),
         getEditFields: (connectionId) => request('host.getConnectionEditFields', { connectionId }),
         openEdit: (editRequest) => request('host.openConnectionEdit', editRequest),
+        openTemporaryReadOnlyQuery: (params) => request('host.openTemporaryReadOnlyQuery', params || {}),
       }),
       // Estimated plans only: mode must be sent explicitly so a plugin states
       // its intent, and the host refuses anything other than "estimated".

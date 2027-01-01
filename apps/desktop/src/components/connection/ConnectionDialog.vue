@@ -85,6 +85,7 @@ import {
 } from "@/lib/plugins/frontendPlugin";
 import type { PluginCenterFocus } from "@/lib/plugins/pluginCenterNavigation";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { autoConnectOnRestore, saveAutoConnectOnRestore } from "@/lib/connection/startupConnection";
 import { getSqlFileDefaultSaveDirectory, saveSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
 import { isWindows } from "@/lib/backend/platform";
 import { applyCnosdbTenantToExternalConfig, CNOSDB_DEFAULT_TENANT, cnosdbTenantFromExternalConfig } from "@/lib/connection/cnosdbTenant";
@@ -390,6 +391,8 @@ const editGlobalKeepaliveIntervalSecs = ref(settingsStore.editorSettings.globalK
 const editRedisValuePreviewLimitKiB = ref(settingsStore.editorSettings.redisValuePreviewLimitKiB);
 const open = defineModel<boolean>("open", { default: false });
 const isDesktop = isTauriRuntime();
+const restoreConnection = ref(true);
+let initialRestoreConnection = true;
 const sqlSaveDirectory = ref("");
 let initialSqlSaveDirectory = "";
 
@@ -3429,6 +3432,10 @@ watch(
   [() => props.editConfig, open],
   ([savedConfig, isOpen], [, wasOpen]) => {
     const syncAction = connectionEditDraftSyncAction(savedConfig?.id ?? null, isOpen, editingId.value);
+    if (isOpen && (!wasOpen || syncAction !== "preserve")) {
+      initialRestoreConnection = autoConnectOnRestore(savedConfig?.id);
+      restoreConnection.value = initialRestoreConnection;
+    }
     if (isDesktop && isOpen && (!wasOpen || syncAction !== "preserve")) {
       initialSqlSaveDirectory = getSqlFileDefaultSaveDirectory(savedConfig?.id) ?? "";
       sqlSaveDirectory.value = initialSqlSaveDirectory;
@@ -7547,6 +7554,7 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
     return false;
   }
   const wasEditing = !!editingId.value;
+  const changedRestore = restoreConnection.value !== initialRestoreConnection ? restoreConnection.value : undefined;
   const changedSqlSaveDirectory = isDesktop && sqlSaveDirectory.value !== initialSqlSaveDirectory ? sqlSaveDirectory.value : undefined;
   const connectAfterSave = options.connectAfterSave ?? (!wasEditing && !isJdbcConnection.value);
   const closeOnSuccess = options.closeOnSuccess ?? true;
@@ -7582,6 +7590,10 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       connectionSaved = true;
       await persistConnectionNoteVisibilityDraft();
       draftTestConnectionId.value = uuid();
+    }
+    if (!savedConfig.one_time && changedRestore !== undefined) {
+      if (saveAutoConnectOnRestore(savedConfig.id, changedRestore)) initialRestoreConnection = changedRestore;
+      else toast(t("connection.restoreConnectionSaveFailed"), 5000);
     }
     if (closeOnSuccess) {
       if (wasEditing) store.stopEditing();
@@ -11320,6 +11332,13 @@ function openExternalUrl(url: string) {
 
             <TabsContent value="advanced" class="m-0 flex min-h-0 flex-1 flex-col overflow-hidden">
               <div class="connection-form-body grid min-h-0 flex-1 scroll-pb-6 gap-4 overflow-y-auto pt-4 pr-2 pb-6" :class="{ 'connection-form-body--nacos': form.db_type === 'nacos' }">
+                <div v-if="!form.one_time" class="grid grid-cols-4 items-center gap-4">
+                  <Label for="connection-auto-restore" :class="connectionLabelSmallClass">{{ t("connection.restoreConnection") }}</Label>
+                  <label class="col-span-3 flex cursor-pointer items-center gap-2">
+                    <input id="connection-auto-restore" type="checkbox" v-model="restoreConnection" :disabled="isSaving" />
+                    <span class="text-xs text-muted-foreground">{{ t("connection.restoreConnectionHint") }}</span>
+                  </label>
+                </div>
                 <div v-if="isDesktop && editingId" class="grid grid-cols-4 items-center gap-4">
                   <Label for="connection-default-sql-save-directory" :class="connectionLabelSmallClass">{{ t("connection.defaultSqlSaveDirectory") }}</Label>
                   <div class="col-span-3 flex min-w-0 items-center gap-2">

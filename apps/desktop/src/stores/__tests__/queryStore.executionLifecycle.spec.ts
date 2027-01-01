@@ -1091,6 +1091,44 @@ describe("query execution ownership", () => {
     expect(statementExecutionMarkers(tab.sql, tab.results, "mysql", "SELECT 3", undefined, tab.batchSqlExecution)).toMatchObject([{ from: sourceOffset, status: "success" }]);
   });
 
+  it.each(["sqlserver", "mysql"] as const)("maps parameterized %s results without live progress, retaining submitted SQL", async (driver) => {
+    const { store, id, tab } = setupSql(driver);
+    const prefix = "SELECT 9;\n";
+    const template = "SELECT :id;\nSELECT :qty";
+    const submitted = "SELECT 123456789;\nSELECT 3";
+    tab.sql = prefix + template;
+    const one = { ...emptyResult(), columns: ["n"], rows: [[123456789]] };
+    const two = { ...emptyResult(), columns: ["n"], rows: [[3]] };
+    if (driver === "mysql") {
+      tab.autoCommit = false;
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("mysql-manual");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([one, two]);
+    } else {
+      vi.mocked(api.executeMulti).mockResolvedValueOnce([one, two]);
+    }
+    await store.executeCurrentSql(submitted, { tabId: id, sourceOffset: prefix.length, parameterTemplate: template });
+    expect(tab.batchSqlExecution).toBeUndefined();
+    expect(tab.results?.map((result) => result.sourceStatement)).toEqual(["SELECT 123456789", "SELECT 3"]);
+    const markers = () => statementExecutionMarkers(tab.sql, tab.results, driver, tab.resultBaseSql, tab.resultEditorFingerprint);
+    expect(markers()).toMatchObject([
+      { from: prefix.length, status: "success" },
+      { from: tab.sql.indexOf("SELECT :qty"), status: "success" },
+    ]);
+    tab.sql += " ";
+    expect(markers()).toEqual([]);
+  });
+
+  it.each([undefined, 1])("uses only an explicit statement index for a partial manual batch (%s)", async (index) => {
+    const { store, id, tab } = setupSql();
+    tab.autoCommit = false;
+    tab.sql = "SELECT :a;\nSELECT :b";
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("mysql-manual");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), statement_index: index, execution_error: true, manual_transaction_session_ended: true }]);
+    await store.executeCurrentSql("SELECT 123456789;\nSELECT 3", { tabId: id, parameterTemplate: tab.sql });
+    const markers = statementExecutionMarkers(tab.sql, tab.results, "mysql", tab.resultBaseSql, tab.resultEditorFingerprint);
+    expect(markers).toMatchObject(index === undefined ? [] : [{ from: tab.sql.indexOf("SELECT :b"), status: "error" }]);
+  });
+
   it("anchors parameterized progress to the selected template while keeping the submitted SQL for retries", async () => {
     const { store, id, tab } = setupSql();
     const prefix = "SELECT 0;\n";

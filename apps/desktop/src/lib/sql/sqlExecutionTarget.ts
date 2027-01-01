@@ -21,6 +21,8 @@ export interface SqlExecutionSnapshot {
    * comment line above it in the document (#17237).
    */
   manualSelection?: true;
+  /** 用户从选区菜单明确要求并行运行独立读取。 */
+  parallelReads?: true;
   syntaxDialect?: SqlStatementSyntaxDialect;
   editorViewportRequestId?: number;
   /** This run must not be stopped by the client-side query deadline. */

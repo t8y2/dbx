@@ -457,9 +457,31 @@ describe("query execution ownership", () => {
 
   it.each(["UPDATE t SET id=1", "SELECT @x", "SELECT * FROM t FOR UPDATE", "SELECT :id", "SELECT GET_LOCK('test', 0)"])("rejects the entire selection before starting a query alongside %s", async (other) => {
     const { run } = parallelSelection("SELECT 1; " + other);
-    expect((await run()).status).toBe("not-started");
-    expect(api.executeMulti).not.toHaveBeenCalled();
-    expect(api.executeMultiWithProgress).not.toHaveBeenCalled();
+    vi.stubGlobal("window", { setTimeout });
+    try {
+      expect((await run()).status).toBe("not-started");
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.executeMultiWithProgress).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["complete", "switch", "cancel"] as const)("limits selected reads and checks target validity before launching the next group (%s)", async (scenario) => {
+    const sql = Array.from({ length: 5 }, (_, index) => `SELECT ${index + 1} AS n`).join("; ");
+    const { run, store, id, tab } = parallelSelection(sql);
+    const group = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValue(group.promise);
+    vi.mocked(api.cancelQuery).mockResolvedValue(true);
+    const pending = run();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledTimes(4);
+    if (scenario === "switch") store.updateDatabase(id, "other");
+    if (scenario === "cancel") await store.cancelTabExecution(id);
+    group.resolve([{ ...emptyResult(), columns: ["n"], rows: [[1]] }]);
+    await pending;
+    expect(api.executeMulti).toHaveBeenCalledTimes(scenario === "complete" ? 5 : 4);
+    if (scenario === "switch") expect(tab.result).toBeUndefined();
   });
 
   async function parallelReads(explicit = false, dialect: "mysql" | "oracle" | "hive" = "mysql") {

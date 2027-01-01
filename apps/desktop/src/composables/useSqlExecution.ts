@@ -23,6 +23,7 @@ import { classifyRedisCommandSafety } from "@/lib/redis/redisCommandSafety";
 import { isRedisCommentLine } from "@/lib/redis/redisCommandTokenizer";
 import { isDangerousSolrRequest } from "@/lib/solr/solrRequestRisk";
 import { isDangerousCouchDbRequest } from "@/lib/couchdb/couchdbRequestRisk";
+import { normalizeQueryEditorPasteText } from "@/lib/editor/queryEditorLargePaste";
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { isElasticsearchRestRequestText, parseElasticsearchRestRequestTarget, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility } from "@/lib/sql/sqlStatementRanges";
 import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlParameterSyntax } from "@/lib/sql/sqlParameters";
@@ -47,6 +48,8 @@ import { isObjectDependencySection } from "@/lib/database/objectDependencyDetail
 const DANGER_RE = /^\s*(DROP|DELETE|TRUNCATE|ALTER|UPDATE|MERGE|REPLACE)\b/i;
 
 interface SqlExecutionOptions {
+  onReadStarted?: () => void;
+  selectionCurrent?: () => boolean;
   openInNewResultTab?: boolean;
   editorViewportRequestId?: number;
   syntaxDialect?: SqlExecutionSnapshot["syntaxDialect"];
@@ -483,6 +486,9 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(editorViewportRequestId);
       return notStarted("missing-database", context.tabId);
     }
+    if (isSqlExecutionSnapshot(sqlOverride) && sqlOverride.parallelReads) {
+      return executeSelectedReads(context, tab, sqlOverride, sql, sourceOffset, executionOptions);
+    }
     if (tab.objectSource?.objectType === "TRIGGER" && oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(context.connection))) {
       const guardDecision = assessSqlDangerGuard(sql, context.connection);
       if (guardDecision.action === "block-ddl") {
@@ -508,6 +514,38 @@ export function useSqlExecution(deps: {
       }
     }
     return continueExecute(context, sql, sourceOffset, executionOptions);
+  }
+
+  async function executeSelectedReads(context: SqlExecutionContext, tab: QueryTab, snapshot: SqlExecutionSnapshot, sql: string, sourceOffset: number | undefined, options: SqlExecutionOptions): Promise<SqlExecutionOutcome> {
+    const plan = queryStore.planParallelSelection(tab, sql);
+    const source = normalizeQueryEditorPasteText(tab.sql);
+    const validSelection = options.manualSelection && !snapshot.disjointSelection && source === snapshot.fullSql && snapshot.selectedSql === source.slice(snapshot.selectionFrom, snapshot.selectionTo) && snapshot.selectedSql.trim() === sql;
+    if (!plan || !validSelection || !options.openInNewResultTab || plan.statements.some((part) => extractSqlParameterDescriptors(part.sql, { databaseType: context.connection?.db_type }).length || assessSqlDangerGuard(part.sql, context.connection).action !== "allow")) {
+      toast(t("editor.contextMenu.parallelReadsUnavailable"), 5000);
+      cancelEditorViewportRequest(options.editorViewportRequestId);
+      return notStarted("blocked", tab.id);
+    }
+
+    // 首条读取保留编辑器会话，实际占用结果槽后再启动同组查询。分组限制同时打开的独立会话数。
+    const width = 4;
+    let outcome = notStarted("cancelled", tab.id);
+    for (let index = 0; index < plan.statements.length; index += width) {
+      if (!plan.current() || tab.isExecuting) return notStarted("cancelled", tab.id);
+      const [first, ...others] = plan.statements.slice(index, index + width);
+      const launch = (part: typeof first, onReadStarted?: () => void) =>
+        continueExecute(context, part.sql, (sourceOffset ?? snapshot.selectionFrom) + part.from, { ...options, onReadStarted, selectionCurrent: plan.current });
+      let siblings: Promise<PromiseSettledResult<SqlExecutionOutcome>[]> = Promise.resolve([]);
+      outcome = await launch(first, () => {
+        if (plan.current()) siblings = Promise.allSettled(others.map((part) => launch(part)));
+      });
+      const results = await siblings;
+      for (const result of results) {
+        if (result.status === "rejected") throw result.reason;
+        if (result.value.status !== "started" || !result.value.ok) return result.value;
+      }
+      if (outcome.status !== "started" || !outcome.ok) return outcome;
+    }
+    return outcome;
   }
 
   function tryExecuteInNewResultTab(sqlOverride?: SqlExecutionOverride, options: SqlExecutionOptions = {}) {
@@ -817,6 +855,7 @@ export function useSqlExecution(deps: {
     const connName = executionConnection?.name || "";
     const start = Date.now();
     const isRedis = executionDatabaseType === "redis";
+    if (options.selectionCurrent && !options.selectionCurrent()) return notStarted("cancelled", executionTabId);
     const producedResult = await queryStore.executeCurrentSql(sql, {
       tabId: executionTabId,
       ...(isRedis ? { skipRedisSafetyCheck: deps.blockDangerousRedisCommands?.value === false } : {}),
@@ -827,6 +866,7 @@ export function useSqlExecution(deps: {
       ...(options.timeoutSecsOverride !== undefined ? { timeoutSecsOverride: options.timeoutSecsOverride } : {}),
       resultOutput: { statementCount },
       onExecutionStarted: (owner) => {
+        options.onReadStarted?.();
         if (deps.activeTab.value?.id === executionTabId && (owner.id === executionTabId || tab.activeResultRunId === owner.id)) {
           deps.activeOutputView.value = redisConsoleSelected ? "result" : statementCount > 1 ? settingsStore.editorSettings.multiStatementDefaultView : autoSummaryWhileRunning ? "summary" : "result";
         }

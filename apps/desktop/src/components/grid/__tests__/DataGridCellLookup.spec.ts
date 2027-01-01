@@ -6,6 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import i18n from "@/i18n";
 import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useSqlResultListStore } from "@/stores/sqlResultListStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { CellMenuItem } from "@/lib/dataGrid/cellMenuPreferences";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
@@ -55,7 +56,15 @@ async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-dat
   await nextTick();
   const state = (
     grid.value!.$ as unknown as {
-      setupState: { onCellContext: (id: number, row: number, col: number, visible: number) => void; onGridContextMenuOpen: () => void; onGridContextMenuClose: () => void; gridContextMenuItems: CellMenuItem[]; formatterKeyForColumn: (index: number) => string; statisticsColumnIndexes: number[] };
+      setupState: {
+        resultListMenuItem: () => CellMenuItem | undefined;
+        onCellContext: (id: number, row: number, col: number, visible: number) => void;
+        onGridContextMenuOpen: () => void;
+        onGridContextMenuClose: () => void;
+        gridContextMenuItems: CellMenuItem[];
+        formatterKeyForColumn: (index: number) => string;
+        statisticsColumnIndexes: number[];
+      };
     }
   ).setupState;
   function mask() {
@@ -67,7 +76,7 @@ async function mountGrid(value: CellValue, type = "VARCHAR", context: "table-dat
   state.onGridContextMenuOpen();
   const item = state.gridContextMenuItems.find((entry) => entry.cellMenuActionId === "cellLookup");
   state.onGridContextMenuClose();
-  return { item, tables, columns, condition, result, database, mask, tableName };
+  return { item, tables, columns, condition, result, database, mask, tableName, listMenu: () => state.resultListMenuItem(), listStore: useSqlResultListStore(pinia) };
 }
 
 async function click(selector: string) {
@@ -370,4 +379,34 @@ it("resolves custom, date and number formats without looking up another target f
   expect(execute).toHaveBeenCalledOnce();
   expect(columns).toHaveBeenCalledOnce();
   expect(openTableTarget).not.toHaveBeenCalled();
+});
+
+it("captures the clicked result cell only, and invalidates the variable and stale menu on masking", async () => {
+  const { listMenu, listStore, mask } = await mountGrid("private-example", "VARCHAR", "results");
+  const item = listMenu()!;
+  expect(item).toBeDefined();
+  item.action!();
+  expect(listStore.list?.items).toEqual([{ kind: "string", value: "private-example" }]);
+  mask();
+  expect(listMenu()).toBeUndefined();
+  expect(listStore.list).toBeUndefined();
+  item.action!();
+  expect(listStore.list).toBeUndefined();
+});
+
+it("does not capture a replacement result from an old menu", async () => {
+  const { listMenu, listStore, result } = await mountGrid("old", "VARCHAR", "results");
+  const item = listMenu()!;
+  result.value = { ...result.value, rows: [["ignored"], ["other"]] };
+  await nextTick();
+  item.action!();
+  expect(listStore.list).toBeUndefined();
+});
+
+it("keeps a referenced result list intact when a new selection has ambiguous escapes", async () => {
+  const { listMenu, listStore } = await mountGrid("a\\b", "VARCHAR", "results");
+  listStore.list = { column: "old", items: [{ kind: "string", value: "kept" }] };
+  const previous = listStore.list;
+  listMenu()!.action!();
+  expect(listStore.list).toBe(previous);
 });

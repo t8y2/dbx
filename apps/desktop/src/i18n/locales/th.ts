@@ -3261,6 +3261,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "ใช้ชื่อคอลัมน์บนแกน X",
   },
   grid: {
+    saveInVariable: "บันทึกคอลัมน์เป็นตัวแปร IN ชั่วคราว",
+    invalidInVariable: "รองรับตัวเลข ข้อความ และ NULL ที่ครบถ้วน ตรวจสอบการตัดข้อมูล อักขระหลีก และความยาว",
+    savedInVariable: "บันทึกแล้ว {count} ค่า ใช้ IN (:ids) แล้วเลือกตัวแปรในหน้าต่างพารามิเตอร์",
+    inVariable: "ตัวแปรชั่วคราว · {column} ({count} ค่า)",
+    clearInVariable: "ล้างตัวแปร",
+    useInVariable: "ใช้ตัวแปร",
     insertFileTargetHint: "ใช้กับการส่งออก INSERT ครั้งนี้เท่านั้น ป้อนชื่อโดยไม่ใส่เครื่องหมายคำพูด เว้นสคีมาว่างไว้เพื่อใช้เฉพาะชื่อตาราง",
     formatterEnumMapping: "การแมปค่า Enum",
     formatterEnumMappingInvalid: "ป้อนอ็อบเจ็กต์ JSON ที่มีป้ายกำกับเป็นข้อความที่ไม่ว่าง",

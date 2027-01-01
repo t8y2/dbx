@@ -3117,6 +3117,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nombres de columnas en el eje X",
   },
   grid: {
+    saveInVariable: "Guardar columna seleccionada como variable IN temporal",
+    invalidInVariable: "Solo números, texto o NULL completos. Compruebe truncamientos, escapes y longitud.",
+    savedInVariable: "Se guardaron {count} valores. Use IN (:ids) y elija la variable en los parámetros.",
+    inVariable: "Variable temporal · {column} ({count} valores)",
+    clearInVariable: "Borrar variable",
+    useInVariable: "Usar variable",
     insertFileTargetHint: "Solo para esta exportación INSERT. Escribe los nombres sin comillas. Deja el esquema vacío para usar solo el nombre de la tabla.",
     formatterEnumMapping: "Mapeo de valores",
     formatterEnumMappingInvalid: "Introduce un objeto JSON con etiquetas de texto no vacías.",

@@ -3017,6 +3017,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nomi delle colonne sull’asse X",
   },
   grid: {
+    saveInVariable: "Salva la colonna selezionata come variabile IN temporanea",
+    invalidInVariable: "Solo numeri, testo e NULL completi. Controlla troncamenti, escape e lunghezza.",
+    savedInVariable: "Salvati {count} valori. Usa IN (:ids) e scegli la variabile nei parametri.",
+    inVariable: "Variabile temporanea · {column} ({count} valori)",
+    clearInVariable: "Cancella variabile",
+    useInVariable: "Usa variabile",
     insertFileTargetHint: "Solo per questa esportazione INSERT. Inserisci i nomi senza virgolette. Lascia vuoto lo schema per usare solo il nome della tabella.",
     formatterEnumMapping: "Mappatura dei valori",
     formatterEnumMappingInvalid: "Inserisci un oggetto JSON con etichette di testo non vuote.",

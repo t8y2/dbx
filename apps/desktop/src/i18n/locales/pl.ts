@@ -2713,6 +2713,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nazwy kolumn na osi X",
   },
   grid: {
+    saveInVariable: "Zapisz zaznaczoną kolumnę jako tymczasową zmienną IN",
+    invalidInVariable: "Tylko pełne liczby, tekst i NULL. Sprawdź obcięcie, znaki ucieczki i długość.",
+    savedInVariable: "Zapisano wartości ({count}). Użyj IN (:ids) i wybierz zmienną w oknie parametrów.",
+    inVariable: "Zmienna tymczasowa · {column} ({count} wartości)",
+    clearInVariable: "Wyczyść zmienną",
+    useInVariable: "Użyj zmiennej",
     insertFileTargetHint: "Tylko dla tego eksportu INSERT. Podaj nazwy bez cudzysłowów. Pozostaw schemat pusty, aby użyć samej nazwy tabeli.",
     formatterEnumMapping: "Mapowanie wartości",
     formatterEnumMappingInvalid: "Wpisz obiekt JSON z niepustymi etykietami tekstowymi.",

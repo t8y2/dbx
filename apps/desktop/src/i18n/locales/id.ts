@@ -2643,6 +2643,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nama kolom pada sumbu X",
   },
   grid: {
+    saveInVariable: "Simpan kolom terpilih sebagai variabel IN sementara",
+    invalidInVariable: "Hanya angka, teks, dan NULL lengkap. Periksa pemotongan, escape, atau panjang.",
+    savedInVariable: "{count} nilai disimpan. Gunakan IN (:ids) lalu pilih variabel di dialog parameter.",
+    inVariable: "Variabel sementara · {column} ({count} nilai)",
+    clearInVariable: "Hapus variabel",
+    useInVariable: "Gunakan variabel",
     insertFileTargetHint: "Hanya untuk ekspor INSERT ini. Ketik nama tanpa tanda kutip. Kosongkan skema untuk menggunakan nama tabel saja.",
     formatterEnumMapping: "Pemetaan Enum",
     formatterEnumMappingInvalid: "Masukkan objek JSON dengan label teks yang tidak kosong.",

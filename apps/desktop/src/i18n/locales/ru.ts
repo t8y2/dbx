@@ -3111,6 +3111,12 @@ export default withEnglishFallback({
     columnsAsXAxis: "Названия столбцов на оси X",
   },
   grid: {
+    saveInVariable: "Сохранить выбранный столбец как временную переменную IN",
+    invalidInVariable: "Только полные числа, текст и NULL. Проверьте усечение, экранирование и длину.",
+    savedInVariable: "Сохранено значений: {count}. Используйте IN (:ids) и выберите переменную в параметрах.",
+    inVariable: "Временная переменная · {column} ({count} значений)",
+    clearInVariable: "Очистить переменную",
+    useInVariable: "Использовать переменную",
     insertFileTargetHint: "Только для этого экспорта INSERT. Введите имена без кавычек. Оставьте схему пустой, чтобы использовать только имя таблицы.",
     formatterEnumMapping: "Сопоставление значений",
     formatterEnumMappingInvalid: "Введите объект JSON с непустыми текстовыми метками.",

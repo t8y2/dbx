@@ -500,6 +500,8 @@ import { useDataGridCellDetailEdit } from "@/composables/useDataGridCellDetailEd
 import { useTheme } from "@/composables/useTheme";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { SQL_RESULT_LIST_LIMIT, createSqlResultList } from "@/lib/sql/sqlResultList";
+import { useSqlResultListStore } from "@/stores/sqlResultListStore";
 import { TABLE_FONT_SIZE_DEFAULT, useSettingsStore } from "@/stores/settingsStore";
 import { databaseSortSupportedForDatabase, simpleDataGridOrderByMatchesSort, simpleDataGridOrderByReferencesMissingColumn, type DataGridSortDirection, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import { prependSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
@@ -17542,6 +17544,35 @@ function defaultCopyPreferenceContextItem(): ContextMenuItem {
   };
 }
 
+function resultListMenuItem(): ContextMenuItem | undefined {
+  if (!isResultsContext.value || compatibilityReadOnly.value || hasRowSelection.value || !selectedCellCount.value || selectedCellCount.value > SQL_RESULT_LIST_LIMIT) return;
+  const matrix = selectedCellMatrix.value;
+  if (!matrix || matrix.columnIndexes.length !== 1 || matrix.rowIndexes.length !== selectedCellCount.value) return;
+  const visibleIndex = matrix.columnIndexes[0]!;
+  const index = actualColumnIndex(visibleIndex);
+  const source = props.result;
+  const tabId = queryStore.activeTabId;
+  const type = allColumnTypes.value[index];
+  const blocked = () => columnFormatter(index)?.kind === "mask" || isBinaryCellColumnType(type) || allColumnTypeVisualKinds.value[index] === "spatial" || source.spatial_columns?.some((entry) => entry.column_index === index);
+  if (blocked()) return;
+  const store = useSqlResultListStore();
+  return {
+    label: t("grid.saveInVariable"),
+    action: () => {
+      if (source !== props.result || tabId !== queryStore.activeTabId || matrix !== selectedCellMatrix.value || visibleColumnIndexes.value[visibleIndex] !== index || blocked()) return;
+      const values = matrix.rowIndexes.map((rowIndex) => {
+        const item = displayItemAt(rowIndex);
+        if (!item || item.isDraft || item.isDeleted || item.isNew || item.isDirtyCol[index] || isLargeValuePreview(item, index) || isPendingDecode(item, index)) return undefined;
+        return item.data[index];
+      });
+      const list = createSqlResultList(source.columns[index]!, values, type);
+      if (!list) return toast(t("grid.invalidInVariable"), 5000);
+      store.list = list;
+      toast(t("grid.savedInVariable", { count: values.length }), 5000);
+    },
+  };
+}
+
 function copySubmenu(): ContextMenuItem {
   const items: ContextMenuItem[] = [
     {
@@ -17573,6 +17604,8 @@ function copySubmenu(): ContextMenuItem {
       disabled: !canCopyWithExtractor("sql-in-list"),
     });
   }
+  const resultList = resultListMenuItem();
+  if (resultList) items.push(resultList);
   items.push({ label: "", separator: true });
   items.push(...buildExtractorContextItems());
   items.push({ label: "", separator: true });

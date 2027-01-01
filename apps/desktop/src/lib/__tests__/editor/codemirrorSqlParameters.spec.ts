@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as langSql from "@codemirror/lang-sql";
 import { EditorState } from "@codemirror/state";
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags } from "@lezer/highlight";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
 
@@ -56,8 +56,9 @@ describe("MyBatis parameter SQL highlighting", () => {
     const state = EditorState.create({ doc: sql, extensions: [dialect.extension] });
     ensureSyntaxTree(state, sql.length, 1000);
     const changed = state.update({ changes: { from: sql.indexOf("{"), to: sql.indexOf("{") + 1, insert: " " } }).state;
-    ensureSyntaxTree(changed, changed.doc.length, 1000);
-    expect(syntaxTree(changed).resolveInner(changed.doc.toString().indexOf("AND"), 1).name).toBe("LineComment");
+    // 编辑时限内可能只生成部分语法树，使用补全解析后返回的树验证注释。
+    const tree = ensureSyntaxTree(changed, changed.doc.length, 1000);
+    expect(tree?.resolveInner(changed.doc.toString().indexOf("AND"), 1).name).toBe("LineComment");
   });
   it("handles many placeholders on one line without recursive nesting", () => {
     const sql = `SELECT 1 WHERE ${Array.from({ length: 1000 }, (_, index) => `c${index} = #{p${index}}`).join(" AND ")}`;

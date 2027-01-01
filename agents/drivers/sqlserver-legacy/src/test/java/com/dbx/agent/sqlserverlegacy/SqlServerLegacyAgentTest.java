@@ -8,11 +8,13 @@ import com.dbx.agent.test.TestSupport;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import javax.net.ssl.SSLException;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.security.Security;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
@@ -287,6 +289,87 @@ class SqlServerLegacyAgentTest {
         Assertions.assertFalse(SqlServerLegacyAgent.shouldFallbackToJtds(
             new SQLException("TLS 交握失敗：此驅動程式不支援 TLSv1。")
         ));
+    }
+
+    @Test
+    void tlsTimeoutLoginAndTunnelResetsDoNotTriggerJtdsFallback() {
+        Assertions.assertFalse(SqlServerLegacyAgent.shouldFallbackToJtds(
+            new SQLException(
+                "The driver could not establish a secure connection to SQL Server by using Secure Sockets Layer (SSL) encryption. Error: \"Connection reset\".",
+                new SSLException("Connection reset", new SocketException("Connection reset"))
+            )
+        ));
+        Assertions.assertFalse(SqlServerLegacyAgent.shouldFallbackToJtds(
+            new SQLException(
+                "The driver could not establish a secure connection to SQL Server by using Secure Sockets Layer (SSL) encryption. Error: \"An existing connection was forcibly closed by the remote host\"."
+            )
+        ));
+        Assertions.assertFalse(SqlServerLegacyAgent.shouldFallbackToJtds(
+            new SQLException(
+                "驱动程序无法通过使用安全套接字层(SSL)加密与 SQL Server 建立安全连接。错误:“Connection reset”。",
+                new SocketException("Connection reset")
+            )
+        ));
+        Assertions.assertFalse(SqlServerLegacyAgent.shouldFallbackToJtds(
+            new SQLException(
+                "驅動程式無法使用安全通訊端層 (SSL) 加密與 SQL Server 建立安全連線。錯誤: \"Connection reset\"。"
+            )
+        ));
+        Assertions.assertFalse(SqlServerLegacyAgent.shouldFallbackToJtds(
+            new SQLException("Connection reset while waiting for server", new SocketTimeoutException("Read timed out"))
+        ));
+        Assertions.assertFalse(SqlServerLegacyAgent.shouldFallbackToJtds(
+            new SQLException("Login failed for user 'sa'", new SocketException("Connection reset"))
+        ));
+        Assertions.assertFalse(SqlServerLegacyAgent.shouldFallbackToJtds(
+            new SQLException("Failed to open HTTP tunnel script session: HTTP 502 Bad Gateway", new SocketException("Connection reset"))
+        ));
+        // Words merely containing "ssl" as an internal substring must not block a genuine prelogin reset.
+        Assertions.assertTrue(SqlServerLegacyAgent.shouldFallbackToJtds(
+            new SQLException("classloader initialized; Connection reset")
+        ));
+        // Cyclic nextException chains terminate cleanly.
+        SQLException a = new SQLException("outer error");
+        SQLException b = new SQLException("inner error");
+        a.setNextException(b);
+        b.setNextException(a);
+        Assertions.assertFalse(SqlServerLegacyAgent.shouldFallbackToJtds(a));
+    }
+
+    @Test
+    void combineFallbackFailurePreservesPrimaryErrorAndConfiguredTlsProtocol() {
+        SQLException primary = new SQLException("The TCP/IP connection to 127.0.0.1 failed: Connection reset", "08S01", 0);
+        SQLException fallback = new SQLException("Network error IOException: Connection reset", "08S01", 0);
+        ConnectParams disabledEncrypt = new ConnectParams(
+            "127.0.0.1",
+            14330,
+            "appdb",
+            "sa",
+            "secret",
+            "encrypt=false",
+            "",
+            false
+        );
+
+        SQLException combined = SqlServerLegacyAgent.combineFallbackFailure(primary, fallback, disabledEncrypt);
+
+        Assertions.assertTrue(combined.getMessage().contains("The TCP/IP connection to 127.0.0.1 failed: Connection reset"));
+        Assertions.assertTrue(combined.getMessage().contains("SQL Server 2000 fallback (jTDS 1.3.1) also failed: Network error IOException: Connection reset"));
+        Assertions.assertTrue(combined.getMessage().contains("sslProtocol=disabled"));
+        Assertions.assertSame(primary, combined.getCause().getCause());
+
+        ConnectParams tls12 = new ConnectParams(
+            "db.example.com",
+            1433,
+            "appdb",
+            "sa",
+            "secret",
+            "sslProtocol=TLSv1.2",
+            "",
+            false
+        );
+        SQLException combinedTls12 = SqlServerLegacyAgent.combineFallbackFailure(primary, fallback, tls12);
+        Assertions.assertTrue(combinedTls12.getMessage().contains("sslProtocol=TLSv1.2"));
     }
 
     @Test

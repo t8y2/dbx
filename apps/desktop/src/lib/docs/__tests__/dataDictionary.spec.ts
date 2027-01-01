@@ -11,6 +11,7 @@ import {
   orderDictionaryTables,
   resolveDictionaryExportPath,
   toggleOrderedKey,
+  typeLabel,
   warningsForSelection,
   type DictionaryLayout,
   type DictionaryTable,
@@ -358,6 +359,36 @@ describe("drawTable cell baselines", () => {
     expect(tall).not.toBeNull();
     expect(Number(tall![2])).toBeCloseTo(shared, 1);
   });
+});
+
+it("omits MySQL storage limits without dropping declared lengths and decimal precision", () => {
+  const items = table({
+    name: "items",
+    columns: [
+      column({ name: "id", data_type: "int", numeric_precision: 10, numeric_scale: 0 }),
+      column({ name: "count", data_type: "bigint", numeric_precision: 19, numeric_scale: 0 }),
+      column({ name: "note", data_type: "text", character_maximum_length: 65535 }),
+      column({ name: "label", data_type: "varchar", character_maximum_length: 64 }),
+      column({ name: "price", data_type: "decimal", numeric_precision: 10, numeric_scale: 2 }),
+    ],
+  });
+  const [display] = displayDictionaryTables([items], "mysql");
+  expect(display!.columns.map(typeLabel)).toEqual(["int", "bigint", "text", "varchar(64)", "decimal(10,2)"]);
+  expect(items.columns[0]!.numeric_precision).toBe(10);
+});
+
+it("omits MySQL floating-point storage precision but keeps explicit declarations", () => {
+  const items = table({
+    name: "items",
+    columns: [
+      column({ name: "ratio", data_type: "float", numeric_precision: 12 }),
+      column({ name: "distance", data_type: "double", numeric_precision: 22 }),
+      column({ name: "score", data_type: "float(7,2)", numeric_precision: 7, numeric_scale: 2 }),
+      column({ name: "weight", data_type: "double(12,4)", numeric_precision: 12, numeric_scale: 4 }),
+    ],
+  });
+  const [display] = displayDictionaryTables([items], "mysql");
+  expect(display!.columns.map(typeLabel)).toEqual(["float", "double", "float(7,2)", "double(12,4)"]);
 });
 
 describe("mixed-script cell runs", () => {

@@ -3,7 +3,7 @@ import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmou
 import { Switch } from "@/components/ui/switch";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
+import { ScanSearch, Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useReadOnlyUnlockStore } from "@/stores/readOnlyUnlockStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -34,7 +34,7 @@ import {
   type SidebarRegexScopeIdentity,
   localTableSearchParentTypes,
 } from "@/lib/sidebar/sidebarSearchTree";
-import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
+import { createSidebarHighlightMatcher, createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
 import { collectScopedSidebarSearchQueries, createSidebarSearchHighlightResolver } from "@/lib/sidebar/sidebarSearchHighlight";
 import { filterConnectionIndexes, hideSimpleSidebarIndexes, insertConnectionIndexSearchControls } from "@/lib/sidebar/sidebarIndexSearch";
 import { hideSidebarCommonColumns } from "@/lib/sidebar/sidebarCommonColumns";
@@ -74,9 +74,9 @@ import { formatSidebarTableCopyText } from "@/lib/sidebar/sidebarTableNameCopy";
 import { pruneTreeSelectionToVisibleNodeIds } from "@/lib/sidebar/sidebarTreeSelection";
 import { sidebarUserAdminVisibility } from "@/lib/sidebar/sidebarUserAdminVisibility";
 import { isEditableSidebarTypeSearchTarget, sidebarTypeSearchNextQuery } from "@/lib/sidebar/sidebarTypeSearch";
-import { isInternalDorisCatalog, supportsObjectBrowserTreeNode, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { isInternalDorisCatalog, supportsObjectBrowserTreeNode } from "@/lib/database/databaseFeatureSupport";
 import { pinnedTreeNodeIdentityMatches, treeNodePinIdentity, type PinnedTreeNodeIdentity } from "@/lib/app/pinnedItems";
-import { connectionObjectTreeNodeSchema, connectionShouldDiscoverJdbcSchemas, connectionUsesConnectionRootSchemaMode, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { connectionObjectTreeNodeSchema, connectionShouldDiscoverJdbcSchemas, connectionUsesConnectionRootSchemaMode, connectionUsesTreeSchemaMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import {
   activeTabSidebarTarget,
   expandSidebarLocatePath,
@@ -105,6 +105,7 @@ import { resolvePlainStickyContainerIndex } from "@/lib/sidebar/sidebarStickyPro
 import ActiveConnectionFilterButton from "./ActiveConnectionFilterButton.vue";
 import SidebarListOptionsIcon from "./SidebarListOptionsIcon.vue";
 import SidebarLocateButton from "./SidebarLocateButton.vue";
+import { useObjectQuickLocate } from "@/composables/useObjectQuickLocate";
 import SidebarRegexToggleButton from "./SidebarRegexToggleButton.vue";
 import SidebarTreeRuntimeHost from "./SidebarTreeRuntimeHost.vue";
 import SidebarTreeItemDialogs from "./SidebarTreeItemDialogs.vue";
@@ -149,7 +150,7 @@ import { orderSidebarConnectionUtilitiesForDisplay } from "@/lib/sidebar/sidebar
 import { sidebarDisplayTableName } from "@/lib/sidebar/sidebarTableNameDisplay";
 import { refreshSidebarDatabaseAliases } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
-import { canTreeNodePin, sidebarPinnedActionSlotWidthPx, alignedSidebarCommentLabelWidths, isSidebarCommentAlignableNode, sidebarTreeNaturalContentWidth, sidebarTreeNodeComment, usesFullWidthTreeLabel } from "@/lib/sidebar/sidebarTreeItemLayout";
+import { canTreeNodePin, sidebarPinnedActionSlotWidthPx, alignedSidebarCommentLabelWidths, isSidebarCommentAlignableNode, sidebarTreeNaturalContentWidth, sidebarTreeCommentBelowName, sidebarTreeNodeComment, usesFullWidthTreeLabel } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarHorizontalWheelDelta } from "@/lib/sidebar/sidebarScrollbar";
 import { formatSidebarObjectStorage, sidebarTableStorageScopes, supportsSidebarTableStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { sidebarScrollbarGeometry as calculateSidebarScrollbarGeometry } from "@/lib/sidebar/sidebarScrollbar";
@@ -658,6 +659,7 @@ function restoreTableSearchInput(focusRestore: TableSearchFocusRestore) {
         currentScrollTop: scroller.scrollTop,
         viewportHeight: scroller.clientHeight,
         scrollHeight: scroller.scrollHeight,
+        rowTop: sidebarRowOffset(searchIndex),
         rowHeight: sidebarTreeRowHeight.value,
         topOcclusionHeight: sidebarTreeRowHeight.value + connectionHeaderHeight,
         align: "nearest",
@@ -754,6 +756,8 @@ const qualifiedGlobalSearch = computed(() => {
   return splitQualifiedTableQuery(deferredSearchQuery.value);
 });
 
+const keepSearchNavigation = computed(() => !qualifiedGlobalSearch.value && !searchableNodeTypes.value);
+
 // Paged database lists (huge ProxySQL schema counts) keep most databases out of
 // the tree; mount the ones this search matches so the filter below can show
 // them. In `schema.table` the first segment names the MySQL database.
@@ -827,7 +831,7 @@ function isGlobalTableIndexParent(node: TreeNode): boolean {
   if (node.type === "schema" || node.type === "linked-server-schema") return true;
   if (node.type !== "database") return false;
   const config = store.getConfig(node.connectionId || "");
-  return config?.db_type !== "sqlserver" && !(usesTreeSchemaMode(effectiveDatabaseTypeForConnection(config)) && !connectionUsesDatabaseObjectTreeMode(config)) && !connectionShouldDiscoverJdbcSchemas(config);
+  return config?.db_type !== "sqlserver" && !connectionUsesTreeSchemaMode(config) && !connectionShouldDiscoverJdbcSchemas(config);
 }
 
 // Discovery can outlive the search scope. Metadata loaders expand their targets,
@@ -921,7 +925,7 @@ function filterGloballyIndexedTables(nodes: TreeNode[], literalConnectionMatches
     .filter((scope) => !database || (scope.connectionId === database.connectionId && scope.database === database.database && scope.catalog === database.catalog))
     .map((scope) => ({
       ...scope,
-      entries: scope.entries.filter((entry) => (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) && (!!matcher(entry.name) || (includeComment && !!matcher(entry.comment || "")))),
+      entries: scope.entries.filter((entry) => (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) && (!!matcher(entry.name, "object") || (includeComment && !!matcher(entry.comment || "", "object")))),
     }))
     .filter((scope) => scope.entries.length > 0);
   // Keep the matched namespace and connections that match the literal query.
@@ -1042,6 +1046,7 @@ const filteredNodes = computed(() => {
   });
   const qualified = qualifiedGlobalSearch.value;
   const treeSearchOptions = {
+    keepNavigation: keepSearchNavigation.value && !activeSearchDatabase.value,
     regexMode: regexMode.value,
     matchMode: searchMatchMode.value,
     expandedOnly: searchOnlyExpandedBranches.value,
@@ -1101,7 +1106,7 @@ const sidebarSearchHighlightResolver = computed(() => {
     indexSearchConnectionIds: indexSearchConnectionIds.value,
     includeIndexSearch: !isTreeSearchFiltering.value,
   });
-  return createSidebarSearchHighlightResolver({
+  const resolveSearchHighlight = createSidebarSearchHighlightResolver({
     globalQuery: deferredSearchQuery.value,
     regexMode: regexMode.value,
     matchMode: searchMatchMode.value,
@@ -1110,6 +1115,19 @@ const sidebarSearchHighlightResolver = computed(() => {
     scopedTableQueries: scoped.scopedTableQueries,
     scopedIndexQueries: scoped.scopedIndexQueries,
   });
+  const query = quickLocate.query.value.trim();
+  if (!query) return resolveSearchHighlight;
+
+  const locateName = createSidebarHighlightMatcher(query, { matchMode: "fuzzy" });
+  return (node: TreeNode) => {
+    const previous = resolveSearchHighlight?.(node) ?? null;
+    if (!sidebarTableNameDisplayTypes.has(node.type)) return previous;
+    return {
+      matchLabel: (label: string) => [...locateName(label), ...(previous?.matchLabel(label) ?? [])],
+      matchComment: previous?.matchComment ?? null,
+      matchSecondary: previous?.matchSecondary ?? null,
+    };
+  };
 });
 
 const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
@@ -1131,8 +1149,27 @@ const flatNodes = computed<FlatTreeNode[]>(() => {
     sidebarObjectDisplay: settingsStore.editorSettings.sidebarObjectDisplay,
     activeQueries: store.sidebarTableSearchQueries,
   });
-  return isTreeSearchFiltering.value ? nodes : insertConnectionIndexSearchControls(nodes, indexSearchConnectionIds.value);
+  const visibleRows = isTreeSearchFiltering.value ? nodes : insertConnectionIndexSearchControls(nodes, indexSearchConnectionIds.value);
+  if (settingsStore.editorSettings.sidebarObjectInfoMode !== "comment-below") return visibleRows;
+  const rowHeight = sidebarTreeRowHeight.value;
+  const fontSize = settingsStore.editorSettings.sidebarFontSize;
+  // A two-line row needs space for the name, scaled comment and row padding.
+  const commentRowHeight = Math.max(rowHeight + 12, Math.ceil(fontSize * 2.5 + 8));
+  let offset = 0;
+  return visibleRows.map((item) => {
+    const size = sidebarTreeCommentBelowName(item.node) ? commentRowHeight : rowHeight;
+    const row = { ...item, size, offset };
+    offset += size;
+    return row;
+  });
 });
+
+function sidebarRowOffset(index: number): number {
+  const rows = flatNodes.value;
+  const last = rows[rows.length - 1];
+  if (index === rows.length && last?.offset !== undefined) return last.offset + (last.size ?? sidebarTreeRowHeight.value);
+  return rows[index]?.offset ?? index * sidebarTreeRowHeight.value;
+}
 
 // Debug instrumentation for the "expanded tree leaves the scroll shell stuck
 // (e.g. Dameng connection expanded and the viewport froze near half height)"
@@ -1192,6 +1229,20 @@ let sidebarCommentMeasureFrame = 0;
 const sidebarTreeContentWidth = ref(0);
 let sidebarTreeContentMeasureFrame = 0;
 const sidebarTableNameDisplayTypes = new Set<TreeNodeType>(["table", "view", "materialized_view", "mongo-collection", "dynamodb-table", "vector-collection", "elasticsearch-index"]);
+const quickLocateItems = computed(() => flatNodes.value.filter(({ node }) => sidebarTableNameDisplayTypes.has(node.type)).map(({ node }) => ({ id: node.id, name: node.tableName ?? node.label })));
+const quickLocate = useObjectQuickLocate(quickLocateItems, locateSidebarObject);
+const { active: quickLocateActive, query: quickLocateQuery, status: quickLocateStatus } = quickLocate;
+const visibleSearchInput = computed({
+  get: () => (quickLocateActive.value ? quickLocateQuery.value : searchQuery.value),
+  set: (value: string) => {
+    if (quickLocateActive.value) quickLocateQuery.value = value;
+    else searchQuery.value = value;
+  },
+});
+function toggleQuickLocate() {
+  quickLocate.toggle();
+  nextTick(() => searchInputRef.value?.focus());
+}
 const sidebarStorageDisplayTypes = new Set<TreeNodeType>(["database", "table", "materialized_view"]);
 
 function sidebarCommentLabel(node: TreeNode): string {
@@ -1274,7 +1325,7 @@ const sidebarTreeNaturalWidthItems = computed(() => {
   return sidebarTreeLeadingWidthItems.value.map((item) => {
     const { depth, node } = item;
     const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
-    const comment = mode.startsWith("comment-") ? (sidebarTreeNodeComment(node, settingsStore.editorSettings.sidebarShowConnectionNotes) ?? undefined) : undefined;
+    const comment = mode.startsWith("comment-") && !(mode === "comment-below" && sidebarTreeCommentBelowName(node)) ? (sidebarTreeNodeComment(node, settingsStore.editorSettings.sidebarShowConnectionNotes) ?? undefined) : undefined;
     const config = node.connectionId ? store.getConfig(node.connectionId) : undefined;
     const leadingExtraWidth = item.leadingExtraWidth + (node.pinned || store.isTreeNodePinned(node) ? sidebarPinnedActionSlotWidthPx : 0);
     let trailingWidth = showSidebarRowProductionBadge(node, config) && !isSidebarProductionContainer(node) ? 24 : 0;
@@ -1424,6 +1475,7 @@ async function restoreSidebarTreeScrollAfterRendererSwitch(virtual: boolean, sna
       virtual,
       scroller: next,
       rowHeight: sidebarTreeRowHeight.value,
+      getRowOffset: sidebarRowOffset,
       getNodeIndex: (nodeId) => flatTreeIndex.value.flatNodeIndexById.get(nodeId),
     });
     if (snapshot.scrollLeft > 0) next.scrollLeft = snapshot.scrollLeft;
@@ -1646,26 +1698,34 @@ watch(
 );
 
 const stickyContainerIndex = computed(() => {
-  if (isTreeSearchFiltering.value) return -1;
-  if (!useVirtualTree.value) return plainStickyContainerIndex.value;
   const nodes = flatNodes.value;
-  const len = nodes.length;
-  if (len === 0) return -1;
-
-  const topIndex = Math.min(Math.floor(stickyScrollTop.value / sidebarTreeRowHeight.value), len - 1);
+  const rowHeight = sidebarTreeRowHeight.value;
+  const scrollTop = stickyScrollTop.value;
+  let topIndex = Math.min(Math.floor(scrollTop / rowHeight), nodes.length - 1);
+  if (nodes[0]?.offset !== undefined) {
+    let start = 0;
+    let end = nodes.length;
+    while (end - start > 1) {
+      const middle = Math.floor((start + end) / 2);
+      if (nodes[middle]!.offset! <= scrollTop) start = middle;
+      else end = middle;
+    }
+    topIndex = start;
+  }
+  if (isTreeSearchFiltering.value) return { index: -1, topIndex };
+  if (!useVirtualTree.value) return { index: plainStickyContainerIndex.value, topIndex };
   const containerIndex = flatTreeIndex.value.stickyContainerIndexByIndex[topIndex] ?? -1;
-  if (containerIndex < 0) return -1;
-  return stickyScrollTop.value > containerIndex * sidebarTreeRowHeight.value ? containerIndex : -1;
+  const containerTop = nodes[containerIndex]?.offset ?? containerIndex * rowHeight;
+  return { index: containerIndex >= 0 && scrollTop > containerTop ? containerIndex : -1, topIndex };
 });
 
-const stickyNode = computed<FlatTreeNode | null>(() => flatNodes.value[stickyContainerIndex.value] ?? null);
+const stickyNode = computed<FlatTreeNode | null>(() => flatNodes.value[stickyContainerIndex.value.index] ?? null);
 
 const stickyConnectionIndex = computed(() => {
   if (isTreeSearchFiltering.value || stickyScrollTop.value <= 0) return -1;
   if (!useVirtualTree.value) return plainStickyConnectionIndex.value;
-  const topIndex = Math.min(Math.floor(stickyScrollTop.value / sidebarTreeRowHeight.value), flatNodes.value.length - 1);
-  const index = flatTreeIndex.value.connectionIndexByIndex[topIndex] ?? -1;
-  return index >= 0 && stickyScrollTop.value > index * sidebarTreeRowHeight.value ? index : -1;
+  const index = flatTreeIndex.value.connectionIndexByIndex[stickyContainerIndex.value.topIndex] ?? -1;
+  return index >= 0 && stickyScrollTop.value > sidebarRowOffset(index) ? index : -1;
 });
 const stickyConnection = computed(() => {
   const connection = flatNodes.value[stickyConnectionIndex.value];
@@ -1676,7 +1736,7 @@ const stickyConnectionStyle = computed<CSSProperties>(() => {
   const height = sidebarTreeRowHeight.value;
   const nextBoundary = flatTreeIndex.value.nextBoundaryIndexByIndex[stickyConnectionIndex.value] ?? -1;
   if (nextBoundary < 0) return { height: `${height}px` };
-  let distance = nextBoundary * height - stickyScrollTop.value;
+  let distance = sidebarRowOffset(nextBoundary) - stickyScrollTop.value;
   if (!useVirtualTree.value) {
     const scroller = plainTreeScrollerRef.value;
     const nextId = flatNodes.value[nextBoundary]?.id;
@@ -1709,10 +1769,9 @@ function buildTableSearchScopeIndex(nodes: readonly FlatTreeNode[]): (StickyTabl
 const tableSearchScopeByIndex = computed(() => buildTableSearchScopeIndex(flatNodes.value));
 
 const stickyTableSearchScope = computed(() => {
-  const containerIndex = stickyContainerIndex.value;
+  const { index: containerIndex, topIndex } = stickyContainerIndex.value;
   if (containerIndex < 0) return null;
   // The search row pins as it reaches the bottom of the database header.
-  const topIndex = Math.min(Math.floor(stickyScrollTop.value / sidebarTreeRowHeight.value), flatNodes.value.length - 1);
   const nextNode = flatNodes.value[topIndex + 1];
   const index = nextNode && isSidebarTableSearchControlNode(nextNode.node) ? topIndex + 1 : topIndex;
   const scope = tableSearchScopeByIndex.value[index];
@@ -1721,7 +1780,8 @@ const stickyTableSearchScope = computed(() => {
   // Remove only the search row before it would cover that sibling. Database
   // and connection boundaries still push the complete overlay out below.
   const scopeEndsInSameContainer = flatTreeIndex.value.stickyContainerIndexByIndex[scope.endIndex] === containerIndex;
-  if (scopeEndsInSameContainer && scope.endIndex * sidebarTreeRowHeight.value - stickyScrollTop.value <= 2 * sidebarTreeRowHeight.value) return null;
+  const scopeEndTop = flatNodes.value[scope.endIndex]?.offset ?? scope.endIndex * sidebarTreeRowHeight.value;
+  if (scopeEndsInSameContainer && scopeEndTop - stickyScrollTop.value <= 2 * sidebarTreeRowHeight.value) return null;
   return scope;
 });
 const stickyTableSearchNode = computed(() => stickyTableSearchScope.value?.item ?? null);
@@ -1749,7 +1809,7 @@ watch(
 const stickyHeaderHeight = computed(() => sidebarTreeRowHeight.value * (stickyTableSearchNode.value ? 2 : 1));
 
 const stickyHeaderStyle = computed<CSSProperties>(() => {
-  const currentIndex = stickyContainerIndex.value;
+  const currentIndex = stickyContainerIndex.value.index;
   if (currentIndex < 0) return {};
   const node = flatNodes.value[currentIndex];
   if (!node) return {};
@@ -1757,7 +1817,8 @@ const stickyHeaderStyle = computed<CSSProperties>(() => {
   const nextBoundaryIndex = flatTreeIndex.value.nextBoundaryIndexByIndex[currentIndex] ?? -1;
   const nextCollisionIndex = nextContainerIndex < 0 ? nextBoundaryIndex : nextBoundaryIndex < 0 ? nextContainerIndex : Math.min(nextContainerIndex, nextBoundaryIndex);
   if (nextCollisionIndex < 0) return {};
-  let distanceToNext = nextCollisionIndex * sidebarTreeRowHeight.value - stickyScrollTop.value;
+  const nextTop = flatNodes.value[nextCollisionIndex]?.offset ?? nextCollisionIndex * sidebarTreeRowHeight.value;
+  let distanceToNext = nextTop - stickyScrollTop.value;
   if (!useVirtualTree.value) {
     const scroller = plainTreeScrollerRef.value;
     const nextNodeId = flatNodes.value[nextCollisionIndex]?.id;
@@ -1814,7 +1875,7 @@ watch(flatNodes, (nodes, previousNodes) => {
       clearSidebarContextMenu();
     }
   }
-  stickyScrollTop.value = Math.min(stickyScrollTop.value, Math.max(0, nodes.length * sidebarTreeRowHeight.value - sidebarScrollMetrics.value.clientHeight));
+  stickyScrollTop.value = Math.min(stickyScrollTop.value, Math.max(0, sidebarRowOffset(nodes.length) - sidebarScrollMetrics.value.clientHeight));
   void nextTick(scheduleSidebarScrollMetricsUpdate);
   // After a structural change (list grew/shrunk, e.g. a Dameng connection
   // expands or collapses) or a same-length search projection replacement,
@@ -2142,13 +2203,22 @@ async function scrollToSidebarNode(nodeId: string, options?: { align?: SidebarNo
     currentScrollTop: scroller.scrollTop,
     viewportHeight: scroller.clientHeight,
     scrollHeight: scroller.scrollHeight,
-    rowHeight: sidebarTreeRowHeight.value,
+    rowTop: sidebarRowOffset(index),
+    rowHeight: flatNodes.value[index]?.size ?? sidebarTreeRowHeight.value,
     topOcclusionHeight: topOcclusionHeightForSidebarNode(nodeId),
     ...(options?.align ? { align: options.align } : {}),
   });
   if (nextScrollTop !== scroller.scrollTop) {
     scroller.scrollTop = nextScrollTop;
   }
+}
+
+function locateSidebarObject(id: string) {
+  store.selectedTreeNodeId = id;
+  store.selectedTreeNodeIds = [id];
+  store.treeSelectionAnchorId = id;
+  store.connectionMultiSelectActive = false;
+  void scrollToSidebarNode(id, { align: "smart" });
 }
 
 // Arrow-key navigation moves the selection first; only after the row re-renders
@@ -2566,7 +2636,6 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
 
   // Find the database node
   const targetSchema = "schema" in target ? target.schema : undefined;
-  const effectiveDbType = effectiveDatabaseTypeForConnection(config);
   if ((target.type === "table" || target.type === "query-context") && connectionUsesConnectionRootSchemaMode(config)) {
     const schemaName = targetSchema || target.database;
     if (!schemaName) return;
@@ -2593,7 +2662,7 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
   }
   // Runtime Queries children do not mean that the database metadata was loaded.
   const databaseChildrenLoaded = opts?.requireDatabaseChildren ? store.canUseLoadedTreeNodeToggle(dbNode) : !!dbNode.children && dbNode.children.length > 0;
-  const usesSchemaTree = (usesTreeSchemaMode(effectiveDbType) && !connectionUsesDatabaseObjectTreeMode(config)) || connectionShouldDiscoverJdbcSchemas(config);
+  const usesSchemaTree = connectionUsesTreeSchemaMode(config) || connectionShouldDiscoverJdbcSchemas(config);
   const shouldLoadSchemaTables = target.type === "table" && !!targetSchema && usesSchemaTree;
   // A huge schema list mounts one page; bring the target schema into view.
   const revealTargetSchema = async () => {
@@ -2729,7 +2798,7 @@ function onSearchToggle(node: TreeNode) {
     if (node.children?.length) collectDescendants(node.children);
   } else {
     next.delete(node.id);
-    if (node.type === "group-partitions" || (keepInactiveVisible.value && node.children?.length)) expanded.add(node.id);
+    expanded.add(node.id);
   }
   searchCollapsedIds.value = next;
   searchExpandedIds.value = expanded;
@@ -3272,7 +3341,8 @@ async function selectActiveTabSidebarNode(options: { scroll: boolean }): Promise
     currentScrollTop: scroller.scrollTop,
     viewportHeight: scroller.clientHeight,
     scrollHeight: scroller.scrollHeight,
-    rowHeight: sidebarTreeRowHeight.value,
+    rowTop: sidebarRowOffset(index),
+    rowHeight: flatNodes.value[index]?.size ?? sidebarTreeRowHeight.value,
     topOcclusionHeight: topOcclusionHeightForSidebarNode(match.id),
   });
   if (nextScrollTop !== scroller.scrollTop) {
@@ -3429,6 +3499,7 @@ function focusSearch(target: Element | null = null): boolean {
 }
 
 function recordSearch() {
+  if (quickLocateActive.value) return;
   if (!regexMode.value || !compileSearchRegex(searchQuery.value).invalid) searchHistory.value?.record(searchQuery.value);
 }
 
@@ -3438,7 +3509,7 @@ function selectSearchHistory(query: string) {
 }
 
 function onSearchKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || quickLocate.onKeydown(event)) return;
   if (event.key === "Enter" && !event.isComposing) {
     recordSearch();
     const node = firstSidebarSearchMatchDataNode(visibleNodes.value, hasActiveSidebarSearch(searchQuery.value, store.sidebarTableSearchQueries));
@@ -3826,24 +3897,43 @@ defineExpose({
       <div class="relative flex items-center gap-1">
         <div class="@container relative min-w-0 flex-1">
           <Loader2 v-if="isSidebarSearchLoading" class="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 animate-spin text-muted-foreground" />
-          <Search v-else class="pointer-events-none absolute left-2 top-1/2 hidden -translate-y-1/2 h-3 w-3 text-muted-foreground @min-[144px]:block" />
-          <ObjectSearchHistory ref="searchHistory" :scope="regexMode ? 'sidebar-regex' : 'sidebar'" @select="selectSearchHistory" v-slot="{ inputProps }">
+          <button
+            v-else
+            type="button"
+            class="absolute left-0.5 top-1/2 hidden h-5 w-5 @min-[144px]:flex -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent"
+            :title="t('common.quickLocateByName') + ' (' + quickLocate.title + ')'"
+            :aria-label="t('common.quickLocateByName')"
+            :aria-pressed="quickLocateActive"
+            @mousedown.prevent
+            @click="toggleQuickLocate"
+          >
+            <ScanSearch v-if="quickLocateActive" class="h-3 w-3 text-primary" />
+            <Search v-else class="h-3 w-3" />
+          </button>
+          <ObjectSearchHistory ref="searchHistory" :disabled="quickLocateActive" :scope="regexMode ? 'sidebar-regex' : 'sidebar'" @select="selectSearchHistory" v-slot="{ inputProps }">
             <input
-              v-bind="inputProps"
               ref="searchInputRef"
-              v-model="searchQuery"
+              v-bind="inputProps"
+              v-model="visibleSearchInput"
               autocapitalize="off"
               autocorrect="off"
               spellcheck="false"
               class="w-full h-6 text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring dark:selection:bg-foreground dark:selection:text-background"
-              :class="[isSidebarSearchLoading ? 'pl-6' : 'pl-2 @min-[144px]:pl-6', searchQuery ? 'pr-11 @min-[280px]/sidebar:pr-20' : 'pr-6 @min-[280px]/sidebar:pr-14', regexMode && compileSearchRegex(searchQuery).invalid ? 'border-destructive focus:ring-destructive' : 'border-border']"
-              :aria-invalid="regexMode && compileSearchRegex(searchQuery).invalid ? 'true' : 'false'"
-              :placeholder="activeSearchDatabase ? t('sidebar.searchInSelectedDatabase', { name: activeSearchDatabase.label }) : t('grid.search')"
+              :class="[
+                isSidebarSearchLoading ? 'pl-6' : 'pl-2 @min-[144px]:pl-6',
+                quickLocateActive ? 'pr-14 @min-[144px]:pr-[4.75rem]' : searchQuery ? 'pr-11 @min-[280px]/sidebar:pr-20' : 'pr-6 @min-[280px]/sidebar:pr-14',
+                !quickLocateActive && regexMode && compileSearchRegex(searchQuery).invalid ? 'border-destructive focus:ring-destructive' : 'border-border',
+              ]"
+              :aria-invalid="!quickLocateActive && regexMode && compileSearchRegex(searchQuery).invalid ? 'true' : 'false'"
+              :aria-label="quickLocateActive ? t('common.quickLocatePlaceholder') : t('grid.search')"
+              @blur="quickLocate.stop"
+              :placeholder="quickLocateActive ? t('common.quickLocatePlaceholder') : activeSearchDatabase ? t('sidebar.searchInSelectedDatabase', { name: activeSearchDatabase.label }) : t('grid.search')"
               @change="recordSearch"
               @keydown="onSearchKeydown"
             />
           </ObjectSearchHistory>
-          <div class="absolute inset-y-0 right-0.5 flex items-center">
+          <span v-if="quickLocateActive" role="status" class="pointer-events-none absolute inset-y-0 right-2 flex items-center text-xs tabular-nums text-muted-foreground">{{ quickLocateStatus }}</span>
+          <div v-else class="absolute inset-y-0 right-0.5 flex items-center">
             <button v-if="searchQuery" type="button" class="flex h-5 w-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground" :aria-label="t('common.clear')" @mousedown.prevent @click="searchQuery = ''">
               <X class="h-3 w-3" />
             </button>
@@ -3931,7 +4021,8 @@ defineExpose({
           @click="clearSidebarSelection"
           @wheel="onTreeWheel"
           :items="flatNodes"
-          :item-size="sidebarTreeRowHeight"
+          :item-size="flatNodes[0]?.size === undefined ? sidebarTreeRowHeight : null"
+          :min-item-size="sidebarTreeRowHeight"
           :buffer="SIDEBAR_TREE_SCROLL_BUFFER"
           :prerender="SIDEBAR_TREE_PRERENDER_COUNT"
           :skip-hover="true"
@@ -3948,6 +4039,7 @@ defineExpose({
               :pending-rename="pendingRenameNodeId === item.node.id"
               :highlighted="highlightedNodeId === item.node.id"
               :comment-label-width="sidebarCommentLabelWidths.get(item.node.id)"
+              :row-size="item.size"
               @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
               @rename-started="pendingRenameNodeId = null"
               @group-created="startRenamingCreatedGroup"
@@ -4010,6 +4102,7 @@ defineExpose({
               :pending-rename="pendingRenameNodeId === item.node.id"
               :highlighted="highlightedNodeId === item.id"
               :comment-label-width="sidebarCommentLabelWidths.get(item.node.id)"
+              :row-size="item.size"
               @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
               @rename-started="pendingRenameNodeId = null"
               @group-created="startRenamingCreatedGroup"
@@ -4302,6 +4395,10 @@ defineExpose({
      any overflow instead of letting the layout drift. */
   height: var(--sidebar-tree-row-height, 28px);
   overflow: clip;
+}
+
+.connection-tree-scroller :deep(.vue-recycle-scroller__item-view:has([data-sidebar-comment-below])) {
+  height: auto;
 }
 
 .connection-tree-scroller.sidebar-tree-horizontal-scroll :deep(.vue-recycle-scroller__item-view) {

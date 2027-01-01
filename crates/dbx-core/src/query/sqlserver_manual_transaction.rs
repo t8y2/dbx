@@ -305,6 +305,7 @@ pub async fn begin(
     let metadata = SessionMetadata { lifecycle, driver, ends: state.sqlserver_transaction_ends.clone() };
     let session = TransactionSession {
         mysql_data_charset: None,
+        workspace_client_session_id: None,
         sqlserver: Some(metadata.clone()),
         connection: Arc::new(tokio::sync::Mutex::new(conn)),
         pool_key,
@@ -1046,6 +1047,7 @@ for line in sys.stdin:
             id.clone(),
             TransactionSession {
                 mysql_data_charset: None,
+                workspace_client_session_id: None,
                 sqlserver: Some(SessionMetadata {
                     lifecycle: state.connection_lifecycle_snapshot("mock-sqlserver"),
                     driver: DriverInfo::default(),

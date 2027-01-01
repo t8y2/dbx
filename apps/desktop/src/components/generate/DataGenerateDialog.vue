@@ -2,6 +2,7 @@
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { reactive, ref, computed, watch, type ComponentPublicInstance } from "vue";
 import { useI18n } from "vue-i18n";
+import dayjs from "dayjs";
 import { useConnectionStore } from "@/stores/connectionStore";
 import * as api from "@/lib/backend/api";
 import { BackendErrorException } from "@/lib/backend/errorUtils";
@@ -766,7 +767,7 @@ function defaultProfileFilename(): string {
   const payload = buildProfilePayload();
   const tableNames = Object.keys(payload.configs);
   const firstTableName = tableNames[0]?.split(".").pop() || "profile";
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const timestamp = dayjs().format("YYYY-MM-DDTHH-mm-ss");
   return tableNames.length === 1 ? `${firstTableName}-${timestamp}.json` : `data-generate-${timestamp}.json`;
 }
 

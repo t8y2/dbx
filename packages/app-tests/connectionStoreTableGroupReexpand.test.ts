@@ -400,6 +400,63 @@ test("re-expanding a collapsed table after refreshTreeNode clears cached childre
   }
 });
 
+test.each(["dameng", "oceanbase-oracle"] as const)("%s loads partition groups lazily and retains raw object names across re-expansion", async (dbType) => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  const scope = { connectionId: dbType, database: "SHOP_DEMO", schema: "SYSDBA" };
+  const table: TreeNode = { ...scope, id: `${dbType}:SHOP_DEMO:SYSDBA:SHOP_ORDERS`, type: "table", label: "SHOP_ORDERS", children: [] };
+  const partition = { name: "P2025", position: 1, value: "DATETIME'2026-01-01 00:00:00'", partition_type: "RANGE", partition_key: '"SALE_DATE"' };
+  const hash = { name: "DMHASHPART0", position: 2, value: "", partition_type: "", partition_key: '"ID"' };
+  const subpartition = { name: "P2025_EAST", position: 1, value: "'EAST'", partition_type: "LIST", partition_key: '"REGION"' };
+  const requests: URL[] = [];
+  globalThis.fetch = (async (input) => {
+    const url = new URL(String(input), "http://localhost");
+    if (!["/api/schema/partitions", "/api/schema/subpartitions"].includes(url.pathname)) return jsonResponse(null);
+    requests.push(url);
+    return jsonResponse(url.pathname === "/api/schema/partitions" ? [partition, hash] : [subpartition]);
+  }) as typeof fetch;
+
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    store.addEphemeralConnection({ id: dbType, name: dbType, db_type: dbType, host: "localhost", port: 5236, username: "SYSDBA", password: "", database: scope.database });
+    store.treeNodes.push({ id: dbType, label: dbType, type: "connection", connectionId: dbType, isExpanded: true, children: [table] });
+    const expand = () => store.loadTableGroups(dbType, scope.database, table.label, scope.schema, table.id);
+    await expand();
+    const partitions = table.children!.find((child) => child.type === "group-table-partitions")!;
+    const subpartitions = table.children!.find((child) => child.type === "group-table-subpartitions")!;
+    assert.ok(partitions && subpartitions);
+    assert.equal(requests.length, 0);
+    await store.loadTreeNodeChildren(partitions);
+    assert.equal(requests.length, 1);
+    await store.loadTreeNodeChildren(subpartitions);
+    assert.deepEqual(
+      requests.map((url) => url.pathname),
+      ["/api/schema/partitions", "/api/schema/subpartitions"],
+    );
+    for (const url of requests) {
+      assert.deepEqual(Object.fromEntries(url.searchParams), { connection_id: dbType, database: scope.database, schema: scope.schema, table: table.label });
+    }
+    assert.equal(partitions.objectCount, 2);
+    assert.equal(subpartitions.objectCount, 1);
+    const rows = (group: TreeNode) => group.children!.map(({ type, objectName, label, meta }) => ({ type, objectName, label, meta }));
+    assert.deepEqual(rows(partitions), [
+      { type: "partition", objectName: "P2025", label: "P2025 (RANGE: DATETIME'2026-01-01 00:00:00')", meta: partition },
+      { type: "partition", objectName: "DMHASHPART0", label: "DMHASHPART0", meta: hash },
+    ]);
+    assert.deepEqual(rows(subpartitions), [{ type: "subpartition", objectName: "P2025_EAST", label: "P2025_EAST (LIST: 'EAST')", meta: subpartition }]);
+    collapseSubtreeDescendants(table);
+    await expand();
+    for (const group of [partitions, subpartitions]) {
+      assert.deepEqual(rows(table.children!.find((child) => child.type === group.type)!), rows(group));
+    }
+    assert.equal(requests.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test("SunDB shows sequences after upgrading a cached schema and loads their comments and source targets (#17646)", async () => {
   const restoreStorage = installMemoryStorage();
   const originalFetch = globalThis.fetch;
@@ -440,6 +497,42 @@ test("SunDB shows sequences after upgrading a cached schema and loads their comm
     assert.equal(child.comment, "Order numbers");
     assert.equal(treeNodeRowAction(child.type, false, "single", "sundb"), "open-source");
     assert.deepEqual(objectSourceTargetForTreeNode(child), { name: "S_ORDER", schema: "APP", objectType: "SEQUENCE", signature: undefined });
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test("MariaDB loads the selected table's parent partitions only when the group is expanded", async () => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  const requests: URL[] = [];
+  const partition = { name: "p_recent", position: 1, value: "202601", partition_type: "RANGE", partition_key: "period", estimated_rows: 42 };
+  globalThis.fetch = (async (input) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname !== "/api/schema/partitions" && url.pathname !== "/api/schema/subpartitions") return jsonResponse(null);
+    requests.push(url);
+    return jsonResponse([partition]);
+  }) as typeof fetch;
+
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    const table: TreeNode = { id: "maria:shop:orders", connectionId: "maria", database: "shop", type: "table", label: "orders", children: [] };
+    store.addEphemeralConnection({ id: "maria", name: "MariaDB", db_type: "mysql", driver_profile: "mariadb", host: "localhost", port: 3306, username: "viewer", password: "", database: "shop" });
+    store.treeNodes.push({ id: "maria", label: "MariaDB", type: "connection", connectionId: "maria", isExpanded: true, children: [table] });
+    await store.loadTableGroups("maria", "shop", table.label, undefined, table.id);
+    const group = table.children!.find((child) => child.type === "group-table-partitions");
+    assert.ok(group);
+    assert.ok(!table.children!.some((child) => child.type === "group-table-subpartitions"));
+    assert.equal(requests.length, 0);
+    await store.loadTreeNodeChildren(group);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]!.pathname, "/api/schema/partitions");
+    assert.equal(requests[0]!.searchParams.get("database"), "shop");
+    assert.equal(requests[0]!.searchParams.get("table"), "orders");
+    assert.equal(group.children![0]!.objectName, partition.name);
+    assert.deepEqual(group.children![0]!.meta, partition);
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();

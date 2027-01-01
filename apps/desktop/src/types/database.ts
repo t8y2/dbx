@@ -1607,6 +1607,9 @@ export interface ColumnInfo {
   enum_values?: string[] | null;
   character_set?: string | null;
   collation?: string | null;
+  identity_seed?: string | null;
+  identity_increment?: string | null;
+  identity_current?: string | null;
 }
 
 export interface SqlServerColumnMetadata extends ColumnInfo {
@@ -1629,9 +1632,9 @@ export interface IndexInfo {
   comment?: string | null;
   /** Parallel to `columns`: true at index i means columns[i] is a raw expression, not a plain column name. */
   key_is_expression?: boolean[] | null;
-  /** Parallel to `columns`: Oracle-family key ordering (`ASC` or `DESC`). */
+  /** Parallel to `columns`: MySQL or Oracle-family key ordering (`ASC` or `DESC`). */
   key_directions?: string[] | null;
-  /** Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
+  /** MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
   visibility?: string | null;
   /** True only when expression, direction and visibility metadata are aligned and complete. */
   key_metadata_complete?: boolean;
@@ -1895,6 +1898,8 @@ export interface QueryResult {
   statement_index?: number;
   /** Internal row identifiers appended to editable query results. */
   hidden_column_indexes?: number[];
+  /** Verified Oracle locator and its unpaged projection SQL. Replay still uses sourceStatement. */
+  oracleRowIdProjection?: { sql: string; alias: string };
   /** Local value filters survive DataGrid component eviction when switching tabs. */
   local_column_filters?: Record<string, string[]>;
   /** Manually hidden columns survive DataGrid component eviction when switching tabs. */
@@ -1943,6 +1948,8 @@ export interface QueryResult {
     value_ref?: string;
     pending_decode?: boolean;
   }>;
+  /** Missing means unknown storage types. An empty list confirms no BLOBs. */
+  raw_blob_cells?: Array<{ row_index: number; column_index: number; hex: string | null }>;
   /** Authoritative original keys for internal reads; never derive these from interpreted display text. */
   raw_key_cells?: Array<{ row_index: number; column_index: number; value: string | number | boolean | null }>;
   /** Frontend-only original result connection, independent of the currently active tab. */
@@ -1998,6 +2005,12 @@ export interface QueryResult {
   /** 结果集来源的对象名（通常为表名），关闭“结果集名称包含数据库名”时用于展示短名称。 */
   sourceName?: string;
   sourceStatement?: string;
+  /**
+   * Leading T-SQL batch variable declarations/assignments (`DECLARE`/`SET`/`SELECT @... = ...`)
+   * from the same `GO` batch that must stay outside the query when re-executing `sourceStatement`
+   * independently (post-edit reload, database sort, pagination, export).
+   */
+  sourcePreamble?: string;
   /** Execution target of this statement, independent of the editor's current database. */
   sourceExecutionTarget?: MultiDbExecutionTarget;
   /** Original execution target of the whole batch, stored on its first result. */
@@ -2183,7 +2196,15 @@ export interface LegacyResultSort {
   resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
 }
 
+export interface ResultOutputState {
+  statementCount?: number;
+  selectedViewWhileRunning?: TabOutputView;
+  autoSwitchedToMessages?: boolean;
+}
+
 export interface ResultViewState extends LegacyResultSort {
+  /** Output routing for the execution that owns this result. */
+  resultOutput?: ResultOutputState;
   resultBaseSql?: string;
   /** Fingerprint of the complete editor document when the displayed result started. */
   resultEditorFingerprint?: string;
@@ -2602,6 +2623,7 @@ export interface PgPartitionNode {
   isLeaf: boolean;
   rowEstimate?: number;
   totalBytes?: number;
+  tablespace?: string;
   children: PgPartitionNode[];
 }
 
@@ -2712,6 +2734,7 @@ export interface TableStructureEditorDraft {
   includeDdlStorage?: boolean;
   compactDdlSql?: boolean;
   separateDdlIndexes?: boolean;
+  includeDdlSchema?: boolean;
   /** Edited DDL script, or null/undefined when the DDL tab was left untouched. */
   ddlDraft?: string | null;
   /** The database definition must be reread when the DDL draft can be safely refreshed. */
@@ -2736,6 +2759,8 @@ export interface TableStructureEditorDraft {
   originalTableOwner?: string;
   columns: import("@/lib/table/tableStructureEditorSql").EditableStructureColumn[];
   indexes: import("@/lib/table/tableStructureEditorSql").EditableStructureIndex[];
+  /** Ordered primary-key column draft ids (#17603); omitted by older drafts. */
+  primaryKeyOrder?: string[];
   foreignKeys: import("@/lib/table/tableStructureEditorSql").EditableStructureForeignKey[];
   constraints?: ConstraintInfo[];
   existingPrimaryKey?: NonNullable<import("@/lib/table/tableStructureEditorSql").BuildTableStructureChangeSqlOptions["primaryKeyChange"]>;
@@ -2830,8 +2855,6 @@ export interface TabUiState {
   redisResultViewMode?: RedisResultViewMode;
   resultTransposeEnabled?: boolean;
   resultPaneOpen?: boolean;
-  /** Tracks whether the active output view was auto-switched to "messages" by live server output during execution. */
-  autoSwitchedToMessagesDuringExecution?: boolean;
   /**
    * Execution id whose batch run already auto-switched the output view to the
    * summary. Keying the switch by run keeps it to once per execution, so a user
@@ -2881,6 +2904,11 @@ export interface DatabaseSearchTabState {
   nextTableIndex: number;
   activeKeyword: string;
   activePerTableLimit: number;
+}
+
+export interface DdlViewerColumn {
+  name: string;
+  quoted: boolean;
 }
 
 export interface QueryTab extends ResultPayload, ResultViewState, ResultResidency {
@@ -3040,6 +3068,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
     | "processlist"
     | "sqlserver-trace"
     | "pl-debug"
+    | "pl-routine"
     | "mysql-dashboard"
     | "postgres-dashboard"
     | "xugu-dashboard"
@@ -3048,6 +3077,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
     | "plugin-workbench"
     | "plugin-filesystem"
     | "database-search";
+  routineExecutionTarget?: { connectionId: string; database: string; schema?: string | null; objectType: string; objectName: string; packageName?: string | null };
   pluginWorkbench?: {
     /** Host command that created this tab; distinct commands can share a workbench. */
     commandId?: string;
@@ -3082,6 +3112,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   structureTableType?: "table" | "view" | "materialized_view";
   structureInitialTab?: TableInfoTab;
   structureInitialTabRequestId?: number;
+  /** Runtime-only monotonically increasing token requesting a clean-only reload after batch structure refresh. */
+  structureForceSyncVersion?: number;
   structureInitialTarget?: TableStructureEditorTarget;
   /** Runtime-only request to locate an object in the existing read-only properties. */
   objectPropertiesRequest?: {
@@ -3133,6 +3165,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
     schema?: string;
     explicitOwner?: string;
     tableName: string;
+    column?: DdlViewerColumn;
     objectType?: ObjectSourceKind;
     formatDialect?: SqlFormatDialect;
     displaySource?: string;
@@ -3180,10 +3213,13 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
    * 带上对象标识：tab 可能被复用去看另一个对象，那时旧错误必须丢弃，否则会把错误行
    * 指到一份无关的源码上。纯运行期字段，不进落盘白名单。
    */
+  objectSourceEditorRevision?: number;
   objectSourceCompileErrors?: {
     name: string;
     objectType: ObjectSourceKind;
-    messages: { attribute: string; line: number; position: number; text: string }[];
+    editorRevision?: number;
+    executionId?: string;
+    messages: { attribute: string; line: number; position: number; text: string; unlocated?: boolean }[];
   };
   /**
    * 保存对象源码的进行态。保存要先校验、再提交 DDL、最后读回验证，每一步都是一次

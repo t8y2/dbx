@@ -4,7 +4,8 @@ description: 使用 WebDAV、GitHub Gist、Gitee 或 GitLab Snippets 同步 DBX 
 ---
 
 <Callout type="info">
-DBX 可以把连接配置、界面设置和保存的 SQL 组成一个快照。桌面端可通过 WebDAV 或私有代码片段同步，Web/Docker 可通过 WebDAV 同步，并在另一个 DBX 实例恢复。
+DBX 可以把连接配置、界面设置和保存的 SQL 组成一个快照。桌面端和 Web/Docker 都可通过 WebDAV 或私有代码片段同步，并在另一个 DBX 实例恢复。
+Web/Docker 端支持手动上传和下载代码片段快照，不会自动合并。
 </Callout>
 
 <Callout type="warn">云同步备份的是 DBX 配置，不会读取或备份连接中的业务数据库。表结构和数据请使用 [数据库导出](/cn/docs/database-export)；Desktop 定时 MySQL/PostgreSQL 备份请使用 [数据库备份](/cn/docs/database-backup)。</Callout>

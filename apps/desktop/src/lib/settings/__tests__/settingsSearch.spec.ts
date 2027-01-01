@@ -290,7 +290,7 @@ describe("settings search", () => {
     expect(searchSettings(webEntries, "desktop", "en")).toEqual([]);
   });
 
-  it("exposes WebDAV and S3 sync in Web settings without exposing snippet sync", () => {
+  it("exposes WebDAV, S3, and manual snippet sync in Web settings", () => {
     const webEntries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: true, visibleCategories: new Set<SettingsCategory>(["sync"]) }, translate, categoryLabels);
 
     expect(webEntries.map((entry) => entry.id)).toEqual([
@@ -311,10 +311,21 @@ describe("settings search", () => {
       "sync-s3-object-key",
       "sync-s3-force-path-style",
       "sync-s3-auto-upload",
+      "sync-snippet",
+      "sync-snippet-provider",
+      "sync-snippet-id",
+      "sync-snippet-token",
       "sync-secrets",
       "sync-secrets-passphrase",
       "sync-sync-remember-web-dav-password",
       "sync-sync-auto-upload",
+      "sync-sync-git-lab-instance",
+      "sync-sync-snippet-remember-token",
+      "sync-sync-snippet-passphrase",
+      "sync-sync-snippet-remember-passphrase",
+      "sync-sync-snippet-include-secrets",
+      "sync-sync-snippet-restore-secrets",
+      "sync-sync-snippet-secrets-passphrase",
     ]);
   });
 
@@ -421,6 +432,7 @@ describe("settings search", () => {
       { titleKey: "settings.savedSqlOpenTarget", category: "editor", targetId: "editor" },
       { titleKey: "settings.confirmDangerousSqlExecution", category: "editor", targetId: "editor" },
       { titleKey: "settings.blockDdlExecution", category: "editor", targetId: "editor-block-ddl-execution" },
+      { titleKey: "production.title", category: "editor", targetId: "production-scope-overview" },
       { titleKey: "settings.continueOnErrorOnBatch", category: "editor", targetId: "editor" },
       { titleKey: "settings.dataGridQuickEntry", category: "data", targetId: "data" },
       { titleKey: "settings.dataGridToolbarLayout", category: "data", targetId: "data-grid-toolbar-layout" },
@@ -456,6 +468,7 @@ describe("settings search", () => {
       { titleKey: "settings.sqlFormatterLogicalOperatorNewline", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterCommaPosition", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterFromClauseLayout", category: "formatter", targetId: "formatter" },
+      { titleKey: "settings.sqlFormatterCaseWhenLayout", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterExpressionWidth", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterLinesBetweenQueries", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterPreserveEmptyLines", category: "formatter", targetId: "formatter" },
@@ -508,6 +521,18 @@ describe("settings search", () => {
   it("indexes the clauseNewline option under the SQL formatter layout style entry", () => {
     const layoutStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-layout-style");
     expect(layoutStyleDef?.keywordKeys).toContain("settings.sqlFormatterLayoutStyleClauseNewline");
+  });
+
+  it("indexes the CASE WHEN layout option and all of its choices under the SQL formatter group", () => {
+    const caseWhenDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-case-when-layout");
+    expect(caseWhenDef).toEqual({
+      id: "formatter-case-when-layout",
+      category: "formatter",
+      titleKey: "settings.sqlFormatterCaseWhenLayout",
+      targetId: "formatter",
+      route: { formatterMode: "form" },
+      keywordKeys: ["settings.sqlFormatterCaseWhenAuto", "settings.sqlFormatterCaseWhenInline", "settings.sqlFormatterCaseWhenNewLine"],
+    });
   });
 
   it("finds duplicate tab title mode by its 'none' option label", () => {

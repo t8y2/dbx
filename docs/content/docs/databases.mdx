@@ -97,7 +97,7 @@ Redis, MongoDB, search, vector, HBase, configuration-center, and message-queue w
 ### Backup and Export
 
 - [Database Export](/en/docs/database-export) is a capability-driven logical SQL export
-- [Database Backup](/en/docs/database-backup) currently schedules consistent MySQL, PostgreSQL, and openGauss backups in Desktop only
+- [Database Backup](/en/docs/database-backup) currently schedules consistent MySQL, PostgreSQL, and openGauss backups in Desktop and Web
 - Cloud Sync and configuration export migrate DBX settings, not business database contents
 
 ### Native Job and Scheduler Management
@@ -154,7 +154,7 @@ For a partial or unknown result, use **Read again**, **Correct draft**, and **Ch
 
 ### Desktop and Docker/Web
 
-Both runtimes share most Rust core query, metadata, and safety policy, but are not feature-identical. Local SQL folders, system file selection, Deep Links, local CLI Agents, and scheduled database backup are Desktop-only. Web files, drivers, and Agents live in the server data directory.
+Both runtimes share most Rust core query, metadata, and safety policy, but are not feature-identical. Local SQL folders, system file selection, Deep Links, and local CLI Agents are Desktop-only. Web files, drivers, and Agents live in the server data directory.
 
 ## Default Ports and Connection URLs
 
@@ -164,11 +164,23 @@ Services such as RabbitMQ may expose separate business and management ports. A c
 
 DBX parses many common DSNs and URLs, but parameters vary by version and cloud vendor. After a successful connection test, still verify the actual database, schema, SSL, and privilege scope.
 
+### MySQL proxies that do not answer connection resets
+
+If proxy logs confirm that login and queries succeed but `COM_RESET_CONNECTION` or `COM_CHANGE_USER` is rejected or receives no reply, add `reset_connection=false` to **URL parameters** for the native MySQL connection. Save and reconnect. This pool skips the reset probe and automatic resets when connections return to the pool. Remove the parameter and reconnect to restore the default probe.
+
+Use this option only for a proxy known to lack reset support. Reused connections can retain session variables and temporary tables. Sharing a pool across tabs under a connection limit requires resets and is incompatible with this option.
+
 ### PolarDB Connection Mode
 
 Choose **PolarDB** when creating a connection, then select **MySQL** or **PostgreSQL** under **Connection Mode**. The default is MySQL (port `3306`, user `root`). Search for `PolarDB PG` and open PolarDB to start in PostgreSQL mode (port `5432`, user `postgres`).
 
 Switching modes keeps custom ports and usernames and resets driver-specific URL parameters. Check connection parameters and TLS settings against your instance before testing. Existing PolarDB MySQL connections continue to work.
+
+### Elasticsearch behind a reverse proxy
+
+If Nginx forwards `https://search.example.com/es/` to Elasticsearch, choose a direct connection, enter `search.example.com` as the host and `443` as the port, and enable HTTPS. Under **Connection parameters → Add parameter**, set `pathPrefix` to `/es`. Enter only the path. DBX rejects full URLs, query strings, and relative path segments.
+
+Leave the connectivity check path blank to probe `/es/`. To probe `/es/_cluster/health`, enter `/_cluster/health`. Expanding the index list requests `/es/_cat/indices`. In the query editor, use `GET /orders/_search` without repeating `/es`. The connectivity check path alone affects only the probe. Kibana proxy connections keep their own base path.
 
 ### Elasticsearch API Key Authentication
 

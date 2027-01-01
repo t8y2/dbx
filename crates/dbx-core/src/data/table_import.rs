@@ -17224,6 +17224,8 @@ second</t></si>
             is_hidden,
             generated_always_type: i32::from(is_hidden),
             computed_clause: None,
+            alias_type: None,
+            default_constraint_name: None,
         }
     }
 

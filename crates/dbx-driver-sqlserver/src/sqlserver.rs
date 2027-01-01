@@ -243,6 +243,38 @@ pub struct SqlServerColumnMetadata {
     /// `CREATE TABLE` has to use this definition instead of the type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computed_clause: Option<String>,
+    /// Set when `column.data_type` names an alias type, which only exists in the database that created it.
+    #[serde(skip)]
+    pub alias_type: Option<SqlServerAliasType>,
+    /// The name of the default constraint, unless the server made it up.
+    #[serde(skip)]
+    pub default_constraint_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SqlServerAliasType {
+    pub schema: String,
+    pub name: String,
+    /// The built-in type behind it, with its length or precision.
+    pub base_type: String,
+    pub nullable: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SqlServerTableConstraints {
+    /// `None` when there is no primary key or the server named it.
+    pub primary_key_name: Option<String>,
+    pub checks: Vec<SqlServerCheckConstraint>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlServerCheckConstraint {
+    pub name: String,
+    pub system_named: bool,
+    pub definition: String,
+    pub disabled: bool,
+    /// Added `WITH NOCHECK`, so existing rows may not satisfy it.
+    pub not_trusted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -3841,33 +3873,15 @@ pub async fn get_temporal_table_metadata(
     Ok(Some(metadata))
 }
 
-fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
-    let base = row.get::<&str, _>(1).unwrap_or("").to_string();
-    let max_len = row
-        .try_get::<i32, _>(7)
-        .ok()
-        .flatten()
-        .or_else(|| row.try_get::<i16, _>(7).ok().flatten().map(|v| v as i32))
-        .or_else(|| row.try_get::<u8, _>(7).ok().flatten().map(|v| v as i32));
-    let dt_prec = row
-        .try_get::<i32, _>(8)
-        .ok()
-        .flatten()
-        .or_else(|| row.try_get::<i16, _>(8).ok().flatten().map(|v| v as i32))
-        .or_else(|| row.try_get::<u8, _>(8).ok().flatten().map(|v| v as i32));
-    let num_prec = row
-        .try_get::<i32, _>(5)
-        .ok()
-        .flatten()
-        .or_else(|| row.try_get::<i16, _>(5).ok().flatten().map(|v| v as i32))
-        .or_else(|| row.try_get::<u8, _>(5).ok().flatten().map(|v| v as i32));
-    let num_scale = row
-        .try_get::<i32, _>(6)
-        .ok()
-        .flatten()
-        .or_else(|| row.try_get::<i16, _>(6).ok().flatten().map(|v| v as i32))
-        .or_else(|| row.try_get::<u8, _>(6).ok().flatten().map(|v| v as i32));
-    let data_type = match base.to_lowercase().as_str() {
+/// The type as a column declaration spells it. `max_len` counts characters for the national character types.
+fn sqlserver_type_declaration(
+    base: String,
+    max_len: Option<i32>,
+    num_prec: Option<i32>,
+    num_scale: Option<i32>,
+    dt_prec: Option<i32>,
+) -> String {
+    match base.to_lowercase().as_str() {
         "varchar" => match max_len {
             Some(-1) => "varchar(max)".to_string(),
             Some(n) => format!("varchar({n})"),
@@ -3896,6 +3910,45 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
             _ => base,
         },
         _ => base,
+    }
+}
+
+fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
+    let base = row.get::<&str, _>(1).unwrap_or("").to_string();
+    let max_len = row
+        .try_get::<i32, _>(7)
+        .ok()
+        .flatten()
+        .or_else(|| row.try_get::<i16, _>(7).ok().flatten().map(|v| v as i32))
+        .or_else(|| row.try_get::<u8, _>(7).ok().flatten().map(|v| v as i32));
+    let dt_prec = row
+        .try_get::<i32, _>(8)
+        .ok()
+        .flatten()
+        .or_else(|| row.try_get::<i16, _>(8).ok().flatten().map(|v| v as i32))
+        .or_else(|| row.try_get::<u8, _>(8).ok().flatten().map(|v| v as i32));
+    let num_prec = row
+        .try_get::<i32, _>(5)
+        .ok()
+        .flatten()
+        .or_else(|| row.try_get::<i16, _>(5).ok().flatten().map(|v| v as i32))
+        .or_else(|| row.try_get::<u8, _>(5).ok().flatten().map(|v| v as i32));
+    let num_scale = row
+        .try_get::<i32, _>(6)
+        .ok()
+        .flatten()
+        .or_else(|| row.try_get::<i16, _>(6).ok().flatten().map(|v| v as i32))
+        .or_else(|| row.try_get::<u8, _>(6).ok().flatten().map(|v| v as i32));
+    let text = |index: usize| row.get::<&str, _>(index).filter(|text| !text.is_empty()).map(str::to_string);
+    let alias_type = text(20).zip(text(21)).map(|(schema, base_type)| SqlServerAliasType {
+        schema,
+        name: base.clone(),
+        base_type: sqlserver_type_declaration(base_type, max_len, num_prec, num_scale, dt_prec),
+        nullable: row.get::<i32, _>(22).unwrap_or(1) == 1,
+    });
+    let data_type = match alias_type {
+        Some(_) => base,
+        None => sqlserver_type_declaration(base, max_len, num_prec, num_scale, dt_prec),
     };
     let is_computed = row.get::<i32, _>(12).unwrap_or(0) == 1;
     let computed_clause = if is_computed {
@@ -3947,6 +4000,8 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
         is_hidden: row.get::<i32, _>(13).unwrap_or(0) == 1,
         generated_always_type: row.get::<i32, _>(14).unwrap_or(0),
         computed_clause,
+        alias_type,
+        default_constraint_name: text(23),
     }
 }
 
@@ -4030,7 +4085,7 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, c.precision) AS NUMERIC_PRECISION, \
          CONVERT(INT, c.scale) AS NUMERIC_SCALE, \
          CASE \
-           WHEN ty.name IN ('nchar','nvarchar') AND c.max_length > 0 THEN CONVERT(INT, c.max_length / 2) \
+           WHEN TYPE_NAME(ty.system_type_id) IN ('nchar','nvarchar') AND c.max_length > 0 THEN CONVERT(INT, c.max_length / 2) \
            WHEN c.max_length = -1 THEN -1 \
            ELSE CONVERT(INT, c.max_length) \
          END AS CHARACTER_MAXIMUM_LENGTH, \
@@ -4049,7 +4104,11 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED, \
          CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED, \
          CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT, \
-         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT";
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT, \
+         CASE WHEN ty.is_user_defined = 1 AND ty.is_assembly_type = 0 THEN SCHEMA_NAME(ty.schema_id) END AS ALIAS_SCHEMA, \
+         CASE WHEN ty.is_user_defined = 1 AND ty.is_assembly_type = 0 THEN TYPE_NAME(ty.system_type_id) END AS ALIAS_BASE_TYPE, \
+         CONVERT(INT, ty.is_nullable) AS ALIAS_NULLABLE, \
+         CASE WHEN dc.is_system_named = 0 THEN dc.name END AS DEFAULT_NAME";
 
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
     let table_name = sqlserver_nstring_literal(table);
@@ -4224,6 +4283,45 @@ fn sqlserver_referential_action(code: i32) -> Option<String> {
         3 => Some("SET DEFAULT".to_string()),
         _ => None,
     }
+}
+
+/// The constraints of a table that its columns and indexes do not describe.
+pub async fn get_table_constraints(
+    client: &mut SqlServerClient,
+    schema: &str,
+    table: &str,
+) -> Result<SqlServerTableConstraints, String> {
+    let sql = sqlserver_table_constraints_sql(schema, table);
+    let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
+    let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
+    let mut constraints = SqlServerTableConstraints::default();
+    for row in &rows {
+        let name = row.get::<&str, _>(0).unwrap_or_default().to_string();
+        let system_named = row.get::<i32, _>(2).unwrap_or(0) == 1;
+        match row.get::<&str, _>(1) {
+            Some(definition) => constraints.checks.push(SqlServerCheckConstraint {
+                name,
+                system_named,
+                definition: definition.to_string(),
+                disabled: row.get::<i32, _>(3).unwrap_or(0) == 1,
+                not_trusted: row.get::<i32, _>(4).unwrap_or(0) == 1,
+            }),
+            None => constraints.primary_key_name = (!system_named).then_some(name),
+        }
+    }
+    Ok(constraints)
+}
+
+fn sqlserver_table_constraints_sql(schema: &str, table: &str) -> String {
+    let object_id = sqlserver_object_id_expression(schema, table);
+    format!(
+        "SELECT name, definition, CONVERT(INT, is_system_named), CONVERT(INT, is_disabled), \
+         CONVERT(INT, is_not_trusted) FROM sys.check_constraints WHERE parent_object_id = {object_id} \
+         UNION ALL \
+         SELECT name, CAST(NULL AS NVARCHAR(MAX)), CONVERT(INT, is_system_named), 0, 0 \
+         FROM sys.key_constraints WHERE parent_object_id = {object_id} AND type = 'PK' \
+         ORDER BY 1"
+    )
 }
 
 pub async fn get_table_comment(

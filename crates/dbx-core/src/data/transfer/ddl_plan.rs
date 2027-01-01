@@ -460,6 +460,11 @@ pub(super) async fn prepare_table_ddl_for_session(
             generate_mysql_foreign_key_alter_statements(&foreign_keys, request, target_table, target_db_type);
     }
 
+    // A check that is disabled or was added without validating the rows would stop the copy.
+    if reused_source_ddl && matches!(target_db_type, DatabaseType::SqlServer) {
+        (ddl, deferred_fk_alters) = crate::schema::split_sqlserver_after_data_ddl(&ddl);
+    }
+
     let source_evidence = source_columns.map(|columns| {
         serde_json::json!({
             "columns": columns,

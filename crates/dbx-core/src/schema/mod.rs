@@ -13073,6 +13073,8 @@ struct TableDdlOptions {
     include_partitions: bool,
     portable_oracle: bool,
     include_sqlserver_temporal: bool,
+    /// Create the alias types a SQL Server table uses ahead of it. Only for DDL that is run elsewhere.
+    include_sqlserver_alias_types: bool,
     /// Repair MySQL comments that look wrongly encoded. Only for what is shown.
     repair_comments: bool,
 }
@@ -13083,6 +13085,7 @@ impl TableDdlOptions {
         include_partitions: false,
         portable_oracle: false,
         include_sqlserver_temporal: false,
+        include_sqlserver_alias_types: false,
         repair_comments: true,
     };
     const RELATION_EXPORT: Self = Self {
@@ -13090,6 +13093,7 @@ impl TableDdlOptions {
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        include_sqlserver_alias_types: true,
         repair_comments: false,
     };
     const TRANSFER: Self = Self {
@@ -13097,6 +13101,7 @@ impl TableDdlOptions {
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        include_sqlserver_alias_types: true,
         repair_comments: false,
     };
     const EXPORT: Self = Self {
@@ -13104,6 +13109,7 @@ impl TableDdlOptions {
         include_partitions: true,
         portable_oracle: true,
         include_sqlserver_temporal: false,
+        include_sqlserver_alias_types: true,
         repair_comments: false,
     };
     const DISPLAY: Self = Self {
@@ -13111,6 +13117,7 @@ impl TableDdlOptions {
         include_partitions: true,
         portable_oracle: false,
         include_sqlserver_temporal: true,
+        include_sqlserver_alias_types: false,
         repair_comments: true,
     };
 }
@@ -13661,8 +13668,14 @@ async fn get_table_ddl_once(
         }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) {
             let mut client = lock_sqlserver_metadata_client(&client).await?;
-            return build_sqlserver_ddl_with_temporal(&mut client, schema, table, options.include_sqlserver_temporal)
-                .await;
+            return build_sqlserver_ddl_with_temporal(
+                &mut client,
+                schema,
+                table,
+                options.include_sqlserver_temporal,
+                options.include_sqlserver_alias_types,
+            )
+            .await;
         }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
             if let Some(config) = db_config.as_ref().filter(|config| is_agent_postgres_metadata_fallback_config(config))
@@ -19782,6 +19795,109 @@ mod ddl_tests {
         assert_eq!(ddl.matches("CREATE ").count(), 1, "primary index stays in the constraint: {ddl}");
     }
 
+    fn sqlserver_index(name: &str, column: &str, kind: &str, is_primary: bool) -> db::IndexInfo {
+        db::IndexInfo {
+            owner: None,
+            name: name.to_string(),
+            columns: vec![column.to_string()],
+            is_unique: is_primary,
+            is_primary,
+            filter: None,
+            index_type: Some(kind.to_string()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            key_directions: Vec::new(),
+            visibility: None,
+            key_metadata_complete: false,
+            column_opclasses: Vec::new(),
+            key_options: Vec::new(),
+            constraint_backed: false,
+            primary_key_constraint_name: None,
+        }
+    }
+
+    #[test]
+    fn sqlserver_table_ddl_keeps_constraint_names_and_checks() {
+        let mut columns = vec![column("id", "int"), column("phone", "Phone"), column("balance", "int")];
+        columns[0].is_primary_key = true;
+        columns[0].is_nullable = false;
+        columns[2].column_default = Some("((0))".to_string());
+        let indexes = [sqlserver_index("pk_customers", "id", "NONCLUSTERED", true)];
+        let alias = db::sqlserver::SqlServerAliasType {
+            schema: "sales".to_string(),
+            name: "Phone".to_string(),
+            base_type: "nvarchar(20)".to_string(),
+            nullable: false,
+        };
+        let alias_types = HashMap::from([("phone".to_string(), alias.clone())]);
+        let default_names = HashMap::from([("balance".to_string(), "df_balance".to_string())]);
+        let check = |name: &str, system_named, disabled, not_trusted| db::sqlserver::SqlServerCheckConstraint {
+            name: name.to_string(),
+            system_named,
+            definition: format!("([{name}]>(0))"),
+            disabled,
+            not_trusted,
+        };
+        let constraints = db::sqlserver::SqlServerTableConstraints {
+            primary_key_name: Some("pk_customers".to_string()),
+            checks: vec![
+                check("ck", false, false, false),
+                check("CK__1", true, false, false),
+                check("off", false, true, true),
+                check("old", false, false, true),
+            ],
+        };
+
+        let ddl = render_sqlserver_table_ddl_details(
+            "dbo",
+            "customers",
+            &columns,
+            &indexes,
+            &[],
+            None,
+            SqlServerDdlDetails {
+                alias_types: Some(&alias_types),
+                default_names: Some(&default_names),
+                constraints: Some(&constraints),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            ddl,
+            "CREATE TABLE [dbo].[customers] (\n  [id] int NOT NULL,\n  [phone] [sales].[Phone] NULL,\n  \
+             [balance] int CONSTRAINT [df_balance] DEFAULT ((0)),\n  \
+             CONSTRAINT [pk_customers] PRIMARY KEY NONCLUSTERED ([id]),\n  \
+             CONSTRAINT [ck] CHECK ([ck]>(0)),\n  CHECK ([CK__1]>(0))\n);\n\
+             \nGO\nALTER TABLE [dbo].[customers] WITH NOCHECK ADD CONSTRAINT [off] CHECK ([off]>(0));\
+             \nALTER TABLE [dbo].[customers] NOCHECK CONSTRAINT [off];\
+             \nGO\nALTER TABLE [dbo].[customers] WITH NOCHECK ADD CONSTRAINT [old] CHECK ([old]>(0));"
+        );
+
+        let types = render_sqlserver_alias_types("dbo", [&alias, &alias].into_iter());
+        assert_eq!(
+            types,
+            "IF SCHEMA_ID(N'sales') IS NULL EXEC (N'CREATE SCHEMA [sales]');\n\
+             IF TYPE_ID(N'[sales].[Phone]') IS NULL CREATE TYPE [sales].[Phone] FROM nvarchar(20) NOT NULL;\nGO\n"
+        );
+        let (table, after_data) = split_sqlserver_after_data_ddl(&format!("{types}{ddl}"));
+        assert!(table.starts_with("IF SCHEMA_ID") && table.contains("\nGO\nCREATE TABLE"), "{table}");
+        assert!(!table.contains("ALTER TABLE"), "{table}");
+        assert_eq!(after_data.len(), 2);
+        assert!(after_data[0].ends_with("NOCHECK CONSTRAINT [off];"), "{after_data:?}");
+    }
+
+    #[test]
+    fn sqlserver_view_indexes_start_with_the_clustered_one() {
+        let index = |name, kind| sqlserver_index(name, "a", kind, false);
+
+        assert_eq!(
+            render_sqlserver_view_indexes("dbo", "v", &[index("a", "NONCLUSTERED"), index("b", "CLUSTERED")]),
+            "CREATE CLUSTERED INDEX [b] ON [dbo].[v] ([a]);\nCREATE NONCLUSTERED INDEX [a] ON [dbo].[v] ([a]);"
+        );
+    }
+
     #[test]
     fn opengauss_table_ddl_uses_native_tabledef_function() {
         assert_eq!(
@@ -22573,7 +22689,7 @@ pub async fn build_sqlserver_ddl(
     schema: &str,
     table: &str,
 ) -> Result<String, String> {
-    build_sqlserver_ddl_with_temporal(client, schema, table, false).await
+    build_sqlserver_ddl_with_temporal(client, schema, table, false, false).await
 }
 
 async fn build_sqlserver_ddl_with_temporal(
@@ -22581,6 +22697,7 @@ async fn build_sqlserver_ddl_with_temporal(
     schema: &str,
     table: &str,
     include_temporal: bool,
+    include_alias_types: bool,
 ) -> Result<String, String> {
     // The computed-column definitions come from the same metadata query as the
     // columns, so the DDL path reads the richer driver record instead of the
@@ -22589,6 +22706,7 @@ async fn build_sqlserver_ddl_with_temporal(
     let indexes = db::sqlserver::list_indexes(client, schema, table).await?;
     let fkeys = db::sqlserver::list_foreign_keys(client, schema, table).await?;
     let table_comment = db::sqlserver::get_table_comment(client, schema, table).await?;
+    let constraints = db::sqlserver::get_table_constraints(client, schema, table).await?;
     let temporal =
         if include_temporal { db::sqlserver::get_temporal_table_metadata(client, schema, table).await? } else { None };
 
@@ -22603,6 +22721,16 @@ async fn build_sqlserver_ddl_with_temporal(
                 .filter(|clause| !clause.is_empty())
                 .map(|clause| (metadata.column.name.clone(), clause.to_string()))
         })
+        .collect::<HashMap<_, _>>();
+
+    let alias_types = metadata
+        .iter()
+        .filter(|metadata| metadata.computed_clause.is_none())
+        .filter_map(|metadata| Some((metadata.column.name.clone(), metadata.alias_type.clone()?)))
+        .collect::<HashMap<_, _>>();
+    let default_names = metadata
+        .iter()
+        .filter_map(|metadata| Some((metadata.column.name.clone(), metadata.default_constraint_name.clone()?)))
         .collect::<HashMap<_, _>>();
 
     let generated_clauses = if include_temporal {
@@ -22633,7 +22761,7 @@ async fn build_sqlserver_ddl_with_temporal(
             );
         }
     }
-    Ok(render_sqlserver_table_ddl_details(
+    let ddl = render_sqlserver_table_ddl_details(
         schema,
         table,
         &columns,
@@ -22644,8 +22772,63 @@ async fn build_sqlserver_ddl_with_temporal(
             computed_clauses: Some(&computed_clauses),
             generated_clauses: Some(&generated_clauses),
             temporal: temporal.as_ref(),
+            alias_types: Some(&alias_types),
+            default_names: Some(&default_names),
+            constraints: Some(&constraints),
         },
-    ))
+    );
+    let prerequisites = if include_alias_types {
+        render_sqlserver_alias_types(schema, columns.iter().filter_map(|column| alias_types.get(&column.name)))
+    } else {
+        String::new()
+    };
+    Ok(format!("{prerequisites}{ddl}"))
+}
+
+/// A batch that creates the alias types a table uses where they are missing. A type cannot be
+/// used by the batch that creates it, so the batch ends with `GO`.
+fn render_sqlserver_alias_types<'a>(
+    table_schema: &str,
+    alias_types: impl Iterator<Item = &'a db::sqlserver::SqlServerAliasType>,
+) -> String {
+    let mut statements: Vec<String> = Vec::new();
+    for alias in alias_types {
+        if !alias.schema.eq_ignore_ascii_case(table_schema) && !alias.schema.eq_ignore_ascii_case("dbo") {
+            let create_schema = format!("CREATE SCHEMA {}", sqlserver_ident(&alias.schema));
+            statements.push(format!(
+                "IF SCHEMA_ID({}) IS NULL EXEC ({});",
+                sqlserver_n_string(&alias.schema),
+                sqlserver_n_string(&create_schema)
+            ));
+        }
+        let name = format!("{}.{}", sqlserver_ident(&alias.schema), sqlserver_ident(&alias.name));
+        statements.push(format!(
+            "IF TYPE_ID({}) IS NULL CREATE TYPE {name} FROM {} {};",
+            sqlserver_n_string(&name),
+            alias.base_type,
+            if alias.nullable { "NULL" } else { "NOT NULL" }
+        ));
+    }
+    let mut seen = HashSet::new();
+    statements.retain(|statement| seen.insert(statement.clone()));
+    if statements.is_empty() {
+        String::new()
+    } else {
+        format!("{}\nGO\n", statements.join("\n"))
+    }
+}
+
+/// Separates the constraints that must not be checked while rows are copied, which
+/// `render_sqlserver_table_ddl_details` writes as batches of their own, from the table definition.
+pub(crate) fn split_sqlserver_after_data_ddl(ddl: &str) -> (String, Vec<String>) {
+    let (after_data, table): (Vec<_>, Vec<_>) = crate::sql::split_sql_batches(ddl)
+        .into_iter()
+        .partition(|batch| batch.starts_with("ALTER TABLE ") && batch.contains(" WITH NOCHECK ADD CONSTRAINT "));
+    if after_data.is_empty() {
+        (ddl.to_string(), after_data)
+    } else {
+        (table.join("\nGO\n"), after_data)
+    }
 }
 
 #[derive(Default)]
@@ -22653,6 +22836,9 @@ struct SqlServerDdlDetails<'a> {
     computed_clauses: Option<&'a HashMap<String, String>>,
     generated_clauses: Option<&'a HashMap<String, String>>,
     temporal: Option<&'a db::sqlserver::SqlServerTemporalTableMetadata>,
+    alias_types: Option<&'a HashMap<String, db::sqlserver::SqlServerAliasType>>,
+    default_names: Option<&'a HashMap<String, String>>,
+    constraints: Option<&'a db::sqlserver::SqlServerTableConstraints>,
 }
 
 fn sqlserver_fk_action_clause(kind: &str, value: Option<&str>) -> String {
@@ -22748,7 +22934,12 @@ fn render_sqlserver_table_ddl_details(
                 }
                 return line;
             }
-            let mut line = format!("  {} {}", sqlserver_ident(&c.name), c.data_type);
+            let alias = details.alias_types.and_then(|types| types.get(&c.name));
+            let data_type = match alias {
+                Some(alias) => format!("{}.{}", sqlserver_ident(&alias.schema), sqlserver_ident(&alias.name)),
+                None => c.data_type.clone(),
+            };
+            let mut line = format!("  {} {data_type}", sqlserver_ident(&c.name));
             if let Some(identity) = sqlserver_identity_clause(c.extra.as_deref()) {
                 line.push_str(&format!(" {identity}"));
             }
@@ -22757,8 +22948,14 @@ fn render_sqlserver_table_ddl_details(
             }
             if !c.is_nullable {
                 line.push_str(" NOT NULL");
+            } else if alias.is_some() {
+                // Left out, the column takes the nullability of its alias type.
+                line.push_str(" NULL");
             }
             if let Some(ref def) = c.column_default {
+                if let Some(name) = details.default_names.and_then(|names| names.get(&c.name)) {
+                    line.push_str(&format!(" CONSTRAINT {}", sqlserver_ident(name)));
+                }
                 line.push_str(&format!(" DEFAULT {def}"));
             }
             line
@@ -22775,7 +22972,26 @@ fn render_sqlserver_table_ddl_details(
         None => columns.iter().filter(|c| c.is_primary_key).map(|c| sqlserver_ident(&c.name)).collect(),
     };
     if !primary_keys.is_empty() {
-        ddl.push_str(&format!(",\n  PRIMARY KEY ({})", primary_keys.join(", ")));
+        let name = details
+            .constraints
+            .and_then(|constraints| constraints.primary_key_name.as_deref())
+            .map(|name| format!("CONSTRAINT {} ", sqlserver_ident(name)))
+            .unwrap_or_default();
+        // A primary key is clustered unless it says otherwise, which would collide
+        // with a clustered index created after the table.
+        let nonclustered = primary_index
+            .and_then(|index| index.index_type.as_deref())
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("NONCLUSTERED"));
+        let clustering = if nonclustered { " NONCLUSTERED" } else { "" };
+        ddl.push_str(&format!(",\n  {name}PRIMARY KEY{clustering} ({})", primary_keys.join(", ")));
+    }
+    let checks = details.constraints.map(|constraints| constraints.checks.as_slice()).unwrap_or_default();
+    let (after_data_checks, inline_checks): (Vec<_>, Vec<_>) =
+        checks.iter().partition(|check| check.disabled || check.not_trusted);
+    for check in inline_checks {
+        let name =
+            if check.system_named { String::new() } else { format!("CONSTRAINT {} ", sqlserver_ident(&check.name)) };
+        ddl.push_str(&format!(",\n  {name}CHECK {}", check.definition));
     }
     for fk_group in group_foreign_keys_by_name(fkeys) {
         let Some(first_fk) = fk_group.first() else {
@@ -22849,28 +23065,44 @@ fn render_sqlserver_table_ddl_details(
         }
     }
 
-    for idx in indexes {
-        if idx.is_primary {
-            continue;
-        }
-        let unique = if idx.is_unique { "UNIQUE " } else { "" };
-        let idx_type = idx.index_type.as_deref().map(|t| format!("{t} ")).unwrap_or_default();
-        let cols = crate::schema_diff::sqlserver_index_keys(idx).join(", ");
-        let include = idx
-            .included_columns
-            .as_deref()
-            .filter(|c| !c.is_empty())
-            .map(|cols| {
-                format!(" INCLUDE ({})", cols.iter().map(|c| sqlserver_ident(c)).collect::<Vec<_>>().join(", "))
-            })
-            .unwrap_or_default();
-        let filter = idx.filter.as_deref().map(|f| format!(" WHERE {f}")).unwrap_or_default();
+    for index in indexes.iter().filter(|index| !index.is_primary) {
+        ddl.push('\n');
+        ddl.push_str(&render_sqlserver_index(&table_name, index));
+    }
+    for check in after_data_checks {
+        let name = sqlserver_ident(&check.name);
         ddl.push_str(&format!(
-            "\nCREATE {unique}{idx_type}INDEX {} ON {table_name} ({cols}){include}{filter};",
-            sqlserver_ident(&idx.name)
+            "\nGO\nALTER TABLE {table_name} WITH NOCHECK ADD CONSTRAINT {name} CHECK {};",
+            check.definition
         ));
+        if check.disabled {
+            ddl.push_str(&format!("\nALTER TABLE {table_name} NOCHECK CONSTRAINT {name};"));
+        }
     }
     ddl
+}
+
+fn render_sqlserver_index(table_name: &str, idx: &db::IndexInfo) -> String {
+    let unique = if idx.is_unique { "UNIQUE " } else { "" };
+    let idx_type = idx.index_type.as_deref().map(|t| format!("{t} ")).unwrap_or_default();
+    let cols = crate::schema_diff::sqlserver_index_keys(idx).join(", ");
+    let include = idx
+        .included_columns
+        .as_deref()
+        .filter(|c| !c.is_empty())
+        .map(|cols| format!(" INCLUDE ({})", cols.iter().map(|c| sqlserver_ident(c)).collect::<Vec<_>>().join(", ")))
+        .unwrap_or_default();
+    let filter = idx.filter.as_deref().map(|f| format!(" WHERE {f}")).unwrap_or_default();
+    format!("CREATE {unique}{idx_type}INDEX {} ON {table_name} ({cols}){include}{filter};", sqlserver_ident(&idx.name))
+}
+
+/// The indexes of an indexed view, the clustered one first because the others depend on it.
+pub(crate) fn render_sqlserver_view_indexes(schema: &str, view: &str, indexes: &[db::IndexInfo]) -> String {
+    let view_name = format!("{}.{}", sqlserver_ident(schema), sqlserver_ident(view));
+    let mut indexes = indexes.iter().collect::<Vec<_>>();
+    indexes
+        .sort_by_key(|index| !index.index_type.as_deref().is_some_and(|kind| kind.eq_ignore_ascii_case("CLUSTERED")));
+    indexes.iter().map(|index| render_sqlserver_index(&view_name, index)).collect::<Vec<_>>().join("\n")
 }
 
 #[test]

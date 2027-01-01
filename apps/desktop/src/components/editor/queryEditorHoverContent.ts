@@ -3,6 +3,8 @@ import { normalizeAlignedSqlWhitespace } from "@/lib/editor/hoverTableSql";
 import { constrainSqlHoverLayout } from "@/lib/editor/sqlHoverLayout";
 import { createHoverSearch, type HoverSearchController } from "@/lib/editor/sqlHoverSearch";
 import { clampEditorFontSize } from "@/lib/editor/editorZoom";
+import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType";
+import type { ColumnInfo, DatabaseType } from "@/types/database";
 import type { SqlHighlighter } from "@/lib/sql/sqlHighlighter";
 import { watch, type Ref } from "vue";
 import type { Composer } from "vue-i18n";
@@ -45,7 +47,7 @@ export function createQueryEditorHoverContent(options: QueryEditorHoverContentOp
     let searchController: HoverSearchController | null = null;
     let stopWatchingFontSize: (() => void) | undefined;
 
-    if (sqlContent) {
+    if (sqlContent || onPin) {
       heading.className = "flex items-center justify-between gap-3 font-medium";
       const headingText = document.createElement("span");
       headingText.className = "min-w-0 truncate";
@@ -77,16 +79,19 @@ export function createQueryEditorHoverContent(options: QueryEditorHoverContentOp
         actions.appendChild(button);
       }
 
-      addAction(t("grid.copyDdl"), async () => {
-        try {
-          await copyToClipboard(normalizeAlignedSqlWhitespace(sqlContent));
-          toast(t("contextMenu.ddlCopied"), 2000);
-        } catch (error: any) {
-          toast(t("grid.copyFailed", { message: error?.message || String(error) }), 5000);
-        }
-      });
+      if (sqlContent)
+        addAction(t("grid.copyDdl"), async () => {
+          try {
+            await copyToClipboard(normalizeAlignedSqlWhitespace(sqlContent));
+            toast(t("contextMenu.ddlCopied"), 2000);
+          } catch (error: any) {
+            toast(t("grid.copyFailed", { message: error?.message || String(error) }), 5000);
+          }
+        });
       if (onPin) addAction(t("editor.structurePeek.pinPreview"), onPin);
+    }
 
+    if (sqlContent) {
       const separator = document.createElement("div");
       separator.className = "mt-2 border-t border-border/60";
       dom.appendChild(separator);
@@ -176,6 +181,47 @@ export function createQueryEditorHoverContent(options: QueryEditorHoverContentOp
     };
   }
 
+  function createTableHoverDom(title: string, detail: string, columns: ColumnInfo[], databaseType?: DatabaseType, onPin?: () => void) {
+    const tooltip = createHoverDom(title, detail, undefined, [], onPin);
+    const wrapper = document.createElement("div");
+    wrapper.className = "mt-2 max-h-[min(35vh,15rem)] overflow-auto overscroll-contain rounded border";
+    const table = document.createElement("table");
+    table.className = "w-full text-left";
+    const header = table.createTHead();
+    header.className = "sticky top-0 bg-muted text-muted-foreground";
+    const heading = header.insertRow();
+    for (const label of [t("grid.columnName"), t("grid.columnType"), t("structureEditor.comment")]) {
+      const cell = document.createElement("th");
+      cell.className = "whitespace-nowrap px-2 py-1 font-medium";
+      cell.scope = "col";
+      cell.textContent = label;
+      heading.appendChild(cell);
+    }
+    const body = table.createTBody();
+    for (const column of columns) {
+      const row = body.insertRow();
+      row.className = "border-t";
+      const name = row.insertCell();
+      name.className = "whitespace-nowrap px-2 py-1 font-medium";
+      name.textContent = column.name;
+      const type = row.insertCell();
+      type.className = "whitespace-nowrap px-2 py-1 font-mono text-muted-foreground";
+      type.textContent = formatMetadataColumnTypeLabel({
+        dataType: column.data_type,
+        characterMaximumLength: column.character_maximum_length,
+        numericPrecision: column.numeric_precision,
+        numericScale: column.numeric_scale,
+        databaseType,
+      });
+      const comment = row.insertCell();
+      comment.className = "min-w-0 px-2 py-1 text-muted-foreground";
+      comment.textContent = column.comment || "";
+    }
+    wrapper.appendChild(table);
+    tooltip.dom.appendChild(wrapper);
+    return tooltip;
+  }
+
   function initializeHighlighter() {
     void (async () => {
       try {
@@ -189,5 +235,5 @@ export function createQueryEditorHoverContent(options: QueryEditorHoverContentOp
     })();
   }
 
-  return { createHoverDom, initializeHighlighter };
+  return { createHoverDom, createTableHoverDom, initializeHighlighter };
 }

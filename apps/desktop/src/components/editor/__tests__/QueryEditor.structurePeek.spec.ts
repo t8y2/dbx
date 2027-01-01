@@ -118,6 +118,7 @@ it("does not replace the comment on a case-insensitive panel match with a differ
 it.each(["menu", "pin"])("retains a loaded comment when reopening the same %s preview without metadata", async (entry) => {
   const sql = "SELECT * FROM orders";
   const { lookup, setupHover, view, openFromMenu } = await mountEditor(sql, "mysql");
+  const metadata = vi.mocked(loadObjectMetadataFacet);
   const pos = sql.indexOf("orders") + 1;
   const open = async (comment?: string) => {
     const table = { name: "orders", database: "shop", comment };
@@ -125,15 +126,19 @@ it.each(["menu", "pin"])("retains a loaded comment when reopening the same %s pr
       setupHover.mock.calls[0]![0].metadata.cachedTables = [table];
       const result = setupHover.mock.results[0]!;
       if (result.type !== "return") throw new Error("Hover setup failed");
+      const callsBeforeHover = metadata.mock.calls.length;
       const tooltip = await result.value.resolveSqlHoverTooltip(view, pos);
       const content = tooltip!.create();
+      expect(metadata.mock.calls.slice(callsBeforeHover).map(([, facet]) => facet)).toEqual(["columns"]);
+      const callsBeforePin = metadata.mock.calls.length;
       content.dom.querySelector<HTMLButtonElement>('button[aria-label="固定表结构预览"]')!.click();
       content.destroy?.();
+      await nextTick();
+      expect(metadata).toHaveBeenCalledTimes(callsBeforePin);
     } else {
       lookup.mockReturnValue([table]);
       await openFromMenu(pos);
     }
-    await nextTick();
     const panels = document.querySelectorAll("[data-structure-peek-panel]");
     expect(panels).toHaveLength(1);
     return panels[0]!.getAttribute("aria-label");
@@ -143,7 +148,7 @@ it.each(["menu", "pin"])("retains a loaded comment when reopening the same %s pr
   expect(await open()).toBe("表结构：orders — 客户订单");
   expect(await open("  ")).toBe("表结构：orders — 客户订单");
   expect(await open("已归档订单")).toBe("表结构：orders — 已归档订单");
-  expect(vi.mocked(loadObjectMetadataFacet).mock.calls.map(([, facet]) => facet)).toEqual(entry === "menu" ? ["columns"] : []);
+  if (entry === "menu") expect(metadata.mock.calls.map(([, facet]) => facet)).toEqual(["columns"]);
 
   document.querySelector<HTMLButtonElement>('[data-structure-peek-panel] button[aria-label="关闭"]')!.click();
   await nextTick();

@@ -88,7 +88,7 @@ const queryStore = useQueryStore();
 const connectionStore = useConnectionStore();
 const settingsStore = useSettingsStore();
 const { presentMenu, SidebarMenuPreferencesDialog, sidebarMenuPreferencesOpen, sidebarMenuPreferences } = useSidebarMenuPresentation();
-const { target: tableStructureTarget, columns: tableStructureColumns, loading: tableStructureLoading, error: tableStructureError, open: openTableStructurePeek, close: closeTableStructurePeek } = useTableStructurePeek();
+const { target: tableStructureTarget, metadataRequest: tableStructureMetadataRequest, columns: tableStructureColumns, loading: tableStructureLoading, error: tableStructureError, open: openTableStructurePeek, close: closeTableStructurePeek } = useTableStructurePeek();
 const searchInput = ref<InstanceType<typeof Input>>();
 const search = ref(restoredUiState.search ?? "");
 const rows = ref<DatabaseRow[]>([]);
@@ -1187,6 +1187,7 @@ defineExpose({ focusSearch, refresh });
       :table-name="tableStructureTarget.objectName || tableStructureTarget.label"
       :table-comment="tableStructureTarget.comment"
       :schema="tableStructureTarget.schema"
+      :metadata-request="tableStructureMetadataRequest"
       :columns="tableStructureColumns"
       :loading="tableStructureLoading"
       :error="tableStructureError"

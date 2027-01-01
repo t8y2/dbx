@@ -65,7 +65,7 @@ import type { ColumnInfo } from "@/types/database";
 import { createColumnReferencePayload, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 import { cutQueryEditorLine } from "@/lib/editor/queryEditorCutLine";
 import { clearRememberedFocusedQueryEditorView, focusedQueryEditorView, queryEditorInsertContext, registerQueryEditorInsertContext, rememberFocusedQueryEditorView, rememberedQueryEditorView, unregisterQueryEditorInsertContext } from "@/lib/editor/focusedQueryEditorView";
-import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
+import { loadObjectMetadataFacet, type ObjectMetadataRequest } from "@/lib/metadata/objectMetadataCache";
 import { structurePeekPanelId, structurePeekZIndexesByOrder } from "@/lib/editor/structurePeekPanel";
 import { createQueryEditorNativeSelectionGuard, parkEditorNativeSelection, type EditorNativeSelectionPark } from "@/lib/editor/queryEditorNativeSelection";
 import { createQueryEditorMultilineImeExtension } from "@/lib/editor/queryEditorMultilineIme";
@@ -449,6 +449,7 @@ interface StructurePeekPanelState {
   id: string;
   tableId: string;
   target: QueryContextObjectTarget;
+  metadataRequest: ObjectMetadataRequest;
   columns: ColumnInfo[];
   ddl?: string;
   minimized?: boolean;
@@ -490,20 +491,10 @@ function closeStructurePeekPanel(panelId: string) {
   restackStructurePeekPanels();
 }
 
-async function loadStructurePeekColumns(panelId: string, requestId: number, target: SqlObjectNavigationTarget, database: string, schema: string) {
-  if (!props.connectionId) return;
+async function loadStructurePeekColumns(panelId: string, requestId: number, request: ObjectMetadataRequest) {
+  const { connectionId, database, schema, tableName, catalog, clientSessionId } = request;
   try {
-    const objectMetadataRequest = {
-      connectionId: props.connectionId,
-      queryTimeoutSecs: connectionStore.getConfig(props.connectionId)?.query_timeout_secs,
-      database,
-      schema,
-      tableName: target.name,
-      catalog: props.catalog,
-      clientSessionId: props.clientSessionId,
-      objectType: sqlObjectNavigationSourceKind(target),
-    };
-    const { value } = await loadObjectMetadataFacet(objectMetadataRequest, "columns", () => tableReads.getColumns(props.connectionId!, database, schema, target.name, props.catalog, props.clientSessionId));
+    const { value } = await loadObjectMetadataFacet(request, "columns", () => tableReads.getColumns(connectionId, database, schema, tableName, catalog, clientSessionId));
     const current = structurePeekPanels.value.find((item) => item.id === panelId && item.requestId === requestId);
     if (!current) return;
     current.columns = value;
@@ -518,11 +509,21 @@ async function loadStructurePeekColumns(panelId: string, requestId: number, targ
   }
 }
 
-async function openTableStructurePeek(target: QueryContextObjectTarget, preview?: { ddl: string; catalog?: string }) {
+async function openTableStructurePeek(target: QueryContextObjectTarget, preview?: { ddl?: string; columns?: ColumnInfo[]; catalog?: string }) {
   if (!props.connectionId) return;
   const database = target.database || props.database || "";
   const schema = target.schema ?? props.schema ?? "";
   const catalog = preview ? preview.catalog : props.catalog;
+  const metadataRequest = {
+    connectionId: props.connectionId,
+    queryTimeoutSecs: connectionStore.getConfig(props.connectionId)?.query_timeout_secs,
+    database,
+    schema,
+    tableName: target.name,
+    catalog,
+    clientSessionId: props.clientSessionId,
+    objectType: sqlObjectNavigationSourceKind(target),
+  };
   const tableIdFor = (name: string, owner: string) => JSON.stringify([props.connectionId, catalog ?? "", database, owner, name]);
   const tableId = tableIdFor(target.name, schema);
   const id = preview ? `ddl:${tableId}` : exactContextIdentifiers.value ? tableId : structurePeekPanelId(props.connectionId, database, schema, target.name, catalog);
@@ -539,7 +540,11 @@ async function openTableStructurePeek(target: QueryContextObjectTarget, preview?
       }
     }
     if (preview) {
+      existing.requestId = ++structurePeekRequestSeq;
       existing.ddl = preview.ddl;
+      existing.columns = preview.columns ?? [];
+      existing.loading = false;
+      existing.error = "";
       existing.minimized = false;
       return;
     }
@@ -550,7 +555,7 @@ async function openTableStructurePeek(target: QueryContextObjectTarget, preview?
       existing.loading = true;
       existing.error = "";
       existing.columns = [];
-      await loadStructurePeekColumns(existing.id, requestId, existing.target, database, schema);
+      await loadStructurePeekColumns(existing.id, requestId, existing.metadataRequest);
     }
     return;
   }
@@ -561,7 +566,8 @@ async function openTableStructurePeek(target: QueryContextObjectTarget, preview?
     id,
     tableId,
     target: { ...target, database, schema: schema || target.schema },
-    columns: [],
+    metadataRequest,
+    columns: preview?.columns ?? [],
     ddl: preview?.ddl,
     loading: !preview,
     error: "",
@@ -571,7 +577,7 @@ async function openTableStructurePeek(target: QueryContextObjectTarget, preview?
   };
   structurePeekPanels.value = [...structurePeekPanels.value, panel];
   restackStructurePeekPanels();
-  if (!preview) await loadStructurePeekColumns(id, requestId, panel.target, database, schema);
+  if (!preview) await loadStructurePeekColumns(id, requestId, metadataRequest);
 }
 
 function syncQueryEditorInsertContext(currentView: EditorViewType | null = view.value) {
@@ -748,6 +754,7 @@ const { resolveSqlHoverTooltip } = useQueryEditorHover({
   connectionStore,
   metadata: completionMetadata,
   createHoverDom: hoverContent.createHoverDom,
+  createTableHoverDom: hoverContent.createTableHoverDom,
   pinTablePreview: (target, preview) => {
     void openTableStructurePeek(target, preview);
     dismissHoverTooltip();
@@ -4036,6 +4043,7 @@ defineExpose({
       :insert-enabled="!panel.ddl"
       :table-name="panel.target.name"
       :table-comment="panel.target.comment"
+      :metadata-request="panel.metadataRequest"
       :schema="panel.target.schema"
       :columns="panel.columns"
       :loading="panel.loading"

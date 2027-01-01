@@ -7506,7 +7506,11 @@ fn retryable_transfer_checkout(error: &super::PoolCheckoutError) -> bool {
     )
 }
 
-async fn transfer_mysql_connection<P: MySqlPoolAccess + ?Sized>(pool: &P) -> Result<mysql_async::Conn, String> {
+/// 仅供数据传输在发送首条语句前借用，不重试已交给驱动的语句。
+pub(crate) async fn transfer_mysql_connection<P: MySqlPoolAccess + ?Sized>(
+    pool: &P,
+    health_check: bool,
+) -> Result<mysql_async::Conn, String> {
     let start = Instant::now();
     let timeout = pool.checkout_timeout();
     // 只在首次借用超时、尚未发送传输语句时重试。与健康检查共用一次重试机会。
@@ -7518,7 +7522,11 @@ async fn transfer_mysql_connection<P: MySqlPoolAccess + ?Sized>(pool: &P) -> Res
         }
         Err(error) => return Err(error.to_string()),
     };
-    verify_mysql_checkout(pool, conn, start, timeout, timeout, None, retried).await
+    if health_check {
+        verify_mysql_checkout(pool, conn, start, timeout, timeout, None, retried).await
+    } else {
+        Ok(conn)
+    }
 }
 
 async fn verify_mysql_checkout<P: MySqlPoolAccess + ?Sized>(
@@ -8520,7 +8528,7 @@ pub async fn execute_query_with_max_rows_progress_and_foreign_key_policy<P>(
 where
     P: MySqlPoolAccess + ?Sized,
 {
-    let mut conn = transfer_mysql_connection(pool).await?;
+    let mut conn = transfer_mysql_connection(pool, true).await?;
     let timeout_error = format!("Query timed out after {} seconds", timeout.map_or(0, |timeout| timeout.as_secs()));
     let clock_for_query = progress_clock.clone();
     let data_charset = pool.data_charset();
@@ -11005,7 +11013,7 @@ mod tests {
         let mut pool = MySqlPool::new(opts, 3);
         pool.checkout_timeout = Duration::from_millis(150);
         let mut accepted = Vec::new();
-        let checkout = transfer_mysql_connection(&pool);
+        let checkout = transfer_mysql_connection(&pool, true);
         tokio::pin!(checkout);
         let error = loop {
             tokio::select! {

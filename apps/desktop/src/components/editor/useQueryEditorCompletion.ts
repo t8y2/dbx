@@ -1343,6 +1343,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       // 后台刷新同一文档的候选菜单时直接使用已完成的结果，避免重复查询
       if (typedActivation && ready && ready.epoch === epoch - 1 && ready.doc === currentState.doc && ready.position === position) return ready.result;
       const localResult = buildLocalSqlCompletionResult(completionContext, fullDoc, position, completionScope, localSchema);
+      const indexed = tableNameCompletion && introspectedTableIndex(completionContext, completionScope);
+      if (indexed && localResult?.options.some((option) => option.type === "table")) return localResult;
       // 预加载只包含部分表，即使本地有候选也要按当前前缀查询，避免同时启动两次刷新
       const searchTablePrefix = tableNameCompletion && !!completionContext.prefix && !usesLocalOnlyCompletionMetadata();
       if (localResult && !searchTablePrefix) {
@@ -1637,6 +1639,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return (crossSchemaFallback || unscoped) && mode !== "never" ? "always" : mode;
   }
 
+  function introspectedTableIndex(context: SqlCompletionContext, scope: CompletionMetadataScope) {
+    if (!context.suggestTables) return;
+    return completionMetadata.introspectionIndex?.(context.qualifier || scope.schema, context.qualifier ? !!context.qualifierQuoted?.[0] : undefined);
+  }
+
   function buildLocalSqlCompletionResult(completionContext: ReturnType<typeof getSqlCompletionContext>, fullDoc: string, position: number, scope: CompletionMetadataScope, localSchema: SqlLocalSchemaOverlay) {
     if (!props.connectionId || props.database == null) return null;
     const catalogCapable = supportsCatalogDatabaseQualifierCompletion();
@@ -1672,12 +1679,15 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       knownCatalogDatabases: localDatabasesForTwoPartCatalogQualifier(completionContext, knownCatalogs),
     });
     const tableCatalog = catalogCapable ? tableLookupTarget.catalog : props.catalog;
-    const globalOracleTableSearch = isOracleCompletionDatabase(props.databaseType) && completionContext.suggestTables && !completionContext.qualifier;
-    const tables = skipTablesForQualifier
-      ? []
-      : shouldLoadTables
-        ? connectionStore.lookupLocalCompletionTables(props.connectionId, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, globalOracleTableSearch ? undefined : tableLookupTarget.schema, tableCatalog)
-        : completionMetadata.cachedTables;
+    const globalOracleTableSearch = props.databaseType === "oceanbase-oracle" && completionContext.suggestTables && !completionContext.qualifier;
+    const introspected = shouldLoadTables && introspectedTableIndex(completionContext, scope);
+    const tables = introspected
+      ? connectionStore.rankCompletionTables(introspected.tables, tableLookupTarget.filter, MAX_COMPLETION_TABLES, { unique: true })
+      : skipTablesForQualifier
+        ? []
+        : shouldLoadTables
+          ? connectionStore.lookupLocalCompletionTables(props.connectionId, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, globalOracleTableSearch ? undefined : tableLookupTarget.schema, tableCatalog)
+          : completionMetadata.cachedTables;
 
     const shouldLoadObjects = !catalogDatabaseLookup && !tableCatalog && shouldLoadCompletionObjects(completionContext);
     const completionObjectScope = routineCompletionScopeForContext(completionContext, scope);
@@ -1862,8 +1872,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       knownCatalogDatabases: localDatabasesForTwoPartCatalogQualifier(completionContext, knownCatalogs),
     });
     const tableCatalog = catalogCapable ? tableLookupTarget.catalog : props.catalog;
-    if (!localOnlyMetadata && !skipTablesForQualifier && (completionContext.suggestTables || (!!completionContext.qualifier && !isReferencedTableQualifier(completionContext)))) {
-      const globalOracleSearch = isOracleCompletionDatabase(props.databaseType) && completionContext.suggestTables && !completionContext.qualifier;
+    if (!localOnlyMetadata && !introspectedTableIndex(completionContext, scope) && !skipTablesForQualifier && (completionContext.suggestTables || (!!completionContext.qualifier && !isReferencedTableQualifier(completionContext)))) {
+      const globalOracleSearch = props.databaseType === "oceanbase-oracle" && completionContext.suggestTables && !completionContext.qualifier;
       const globalTableSearch = searchesAcrossPostgresSchemas(completionContext, scope) || globalOracleSearch;
       const lookupLocalTables = () => connectionStore.lookupLocalCompletionTables(connectionId, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, globalOracleSearch ? undefined : tableLookupTarget.schema, tableCatalog);
       const localTableKeys = tableNameCompletion ? new Set(lookupLocalTables().map(localSchemaTableKey)) : undefined;
@@ -2275,7 +2285,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       knownCatalogDatabases: localDatabasesForTwoPartCatalogQualifier(completionContext, knownCatalogs),
     });
     const tableCatalog = catalogCapable ? tableLookupTarget.catalog : props.catalog;
-    const globalOracleTableSearch = isOracleCompletionDatabase(props.databaseType) && completionContext.suggestTables && !completionContext.qualifier;
+    const globalOracleTableSearch = props.databaseType === "oceanbase-oracle" && completionContext.suggestTables && !completionContext.qualifier;
     const globalTableSearch = globalOracleTableSearch || searchesAcrossPostgresSchemas(completionContext, scope);
     const tableNameCompletion = isTableNameCompletionContext(completionContext);
     let tables = skipTablesForQualifier
@@ -2287,7 +2297,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         : completionMetadata.cachedTables;
     if (epoch !== completionEpoch) return null;
     let crossSchemaFallback = false;
-    if (tableNameCompletion && shouldLoadTables && !localOnlyMetadata && tableLookupTarget.filter) {
+    if (tableNameCompletion && shouldLoadTables && !localOnlyMetadata && !introspectedTableIndex(completionContext, scope) && tableLookupTarget.filter) {
       const { database, filter, schema } = tableLookupTarget;
       const cached = connectionStore.lookupLocalCompletionTables(props.connectionId!, database, filter, MAX_COMPLETION_TABLES, globalTableSearch ? undefined : schema, tableCatalog);
       tables = mergeCompletionTables(
@@ -2295,7 +2305,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         tables,
       );
       // 已明确指定 schema 时不能放宽范围；跨 schema 兜底必须等到当前前缀的远端结果
-      if (schema && !globalTableSearch && !completionContext.qualifier && !props.catalog && isSchemaAware(props.databaseType) && !tables.some((table) => matchesTableSearch(table, filter, settingsStore.editorSettings.completionMatchMode))) {
+      if (props.databaseType !== "oracle" && schema && !globalTableSearch && !completionContext.qualifier && !props.catalog && isSchemaAware(props.databaseType) && !tables.some((table) => matchesTableSearch(table, filter, settingsStore.editorSettings.completionMatchMode))) {
         tables = await listCompletionTablesWithLatencyBudget(props.connectionId!, database, filter, MAX_COMPLETION_TABLES, undefined, true, props.catalog, scope.schema, false);
         crossSchemaFallback = true;
       }

@@ -50,6 +50,26 @@ async function mountTree(dynamic = true) {
 const menu = () => document.querySelector<HTMLElement>("[data-dbx-context-menu]");
 const disconnect = () => menu()?.querySelector('[data-menu-action="contextMenu.disconnectConnection"]');
 
+it.each(["oracle", "mysql", "postgres"] as const)("offers introspection on %s connections", async (db_type) => {
+  const { open, store } = await mountTree(false);
+  store.connections[0]!.db_type = db_type;
+  await open();
+  expect(menu()?.querySelector('[data-menu-action="contextMenu.schemaIntrospection"]')).toBeTruthy();
+});
+
+it.each([
+  ["oracle", "schema"],
+  ["postgres", "schema"],
+  ["mysql", "database"],
+] as const)("offers introspection on %s %s nodes", async (db_type, type) => {
+  const { open, store } = await mountTree(false);
+  store.connections[0]!.db_type = db_type;
+  store.treeNodes = [{ id: "target", connectionId: "a", type, database: "sales", schema: type === "schema" ? "reports" : undefined, label: "reports" }];
+  await nextTick();
+  await open("target");
+  expect(menu()?.querySelector('[data-menu-action="contextMenu.schemaIntrospection"]')).toBeTruthy();
+});
+
 const pluginResult = (label: string) => ({ items: [{ label, action: { type: "invoke", id: "inspect" } }] });
 
 it("opens static contributions with the built-in actions without calling a resolver", async () => {

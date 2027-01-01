@@ -46,6 +46,9 @@ import ConnectionDetailContent from "@/components/connection/ConnectionDetailCon
 import ConnectionGroupPath from "@/components/connection/ConnectionGroupPath.vue";
 import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { supportsSchemaIntrospection } from "@/lib/metadata/schemaIntrospection";
+import SchemaIntrospection from "./SchemaIntrospection.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { isCompletedParallelResult } from "@/lib/sql/queryExecutionState";
 import { useQueryStore } from "@/stores/queryStore";
@@ -283,6 +286,10 @@ const catalogSelectorAvailable = computed(() => connectionIsDorisFamilyCatalogCa
 const showCatalogSelector = computed(() => catalogSelectorAvailable.value);
 const activeCatalogValue = computed(() => selectedQueryCatalogName(activeCatalogs.value, props.activeTab.catalog));
 const activeCatalogDatabaseKey = computed(() => (props.activeConnection && props.activeTab.catalog ? catalogDatabaseOptionsKey(props.activeConnection.id, props.activeTab.catalog) : ""));
+const introspectionEngine = computed(() => {
+  const type = effectiveDatabaseTypeForConnection(props.activeConnection ?? undefined);
+  return supportsSchemaIntrospection(type) ? type : undefined;
+});
 const activeDatabaseOptions = computed(() => {
   const connection = props.activeConnection;
   if (!connection) return [];
@@ -1314,6 +1321,14 @@ defineExpose({
           {{ isActiveDatabaseDefault ? t("editor.defaultDatabase") : t("editor.setDefaultDatabase") }}
         </Button>
       </div>
+      <SchemaIntrospection
+        v-if="activeConnection && introspectionEngine && activeTab.mode === 'query' && activeTab.database != null"
+        :key="JSON.stringify([activeConnection.id, activeTab.database])"
+        :id="activeConnection.id"
+        :database="activeTab.database"
+        :engine="introspectionEngine"
+        :schemas="introspectionEngine === 'mysql' ? activeDatabaseOptions : activeSchemaOptions"
+      />
       <div v-if="showSchemaSelector" class="flex min-w-7 items-center gap-1">
         <SearchableSelect
           object-kind="SCHEMA"

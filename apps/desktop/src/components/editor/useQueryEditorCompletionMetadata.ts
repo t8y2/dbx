@@ -14,6 +14,7 @@ import { isDorisFamilyCatalogCapable, isSchemaAware, isSingleDatabase, normalize
 import { metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
 import { usesLocalOnlyEditorCompletionMetadata, usesOnDemandOnlyEditorColumnMetadata } from "@/lib/metadata/completionMetadataPolicy";
 import { completionTableIdentity } from "@/lib/metadata/completionTreeIndex";
+import { supportsSchemaIntrospection } from "@/lib/metadata/schemaIntrospection";
 import { COMPLETION_TABLE_PREFETCH_LIMIT } from "@/lib/metadata/completionCachePersistence";
 import * as api from "@/lib/backend/api";
 import { isSqlVirtualTableReference } from "@/lib/sql/semantic/diagnostics";
@@ -275,8 +276,24 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     };
   }
 
+  function introspectionIndex(schema?: string, quoted?: boolean) {
+    if (!supportsSchemaIntrospection(props.databaseType) || !props.connectionId || props.database == null) return;
+    // ALTER SESSION can change the resolution of unqualified references in just this tab.
+    if (props.databaseType === "oracle" && !schema && props.completionContextVersion) return;
+    return connectionStore.schemaIntrospection?.lookup(props.connectionId, props.database, schema, quoted);
+  }
+
+  function introspectedColumns(database: string, table: string, schema?: string, reference?: { nameQuoted?: boolean; schemaQuoted?: boolean }) {
+    const index = introspectionIndex(props.databaseType === "mysql" ? database : schema, reference?.schemaQuoted);
+    if (!index) return;
+    if (reference?.nameQuoted || props.databaseType === "mysql") return index.columns.get(table);
+    return index.columns.get(props.databaseType === "postgres" ? table.toLowerCase() : table.toUpperCase());
+  }
+
   async function listCompletionColumnsForEditor(connectionId: string, database: string, table: string, schema?: string, catalog: string | null = props.catalog ?? null, reference?: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted">, prefix?: string) {
     cache.value.trackDatabase(database);
+    const local = introspectedColumns(database, table, schema, reference);
+    if (local) return local;
     const requestedVersion = props.completionContextVersion;
     const sessionScoped = usesOracleSessionCompletionColumns(schema);
     const context = completionColumnRequestContext(reference);
@@ -297,6 +314,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
 
   async function refreshCompletionColumnsForEditor(connectionId: string, database: string, table: string, schema?: string, catalog: string | null = props.catalog ?? null, reference?: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted">) {
     cache.value.trackDatabase(database);
+    const local = introspectedColumns(database, table, schema, reference);
+    if (local) return local;
     const requestedVersion = props.completionContextVersion;
     const sessionScoped = usesOracleSessionCompletionColumns(schema);
     const columns = await connectionStore.refreshCompletionColumns(connectionId, database, table, schema, completionColumnRequestContext(reference), catalog || undefined);
@@ -340,6 +359,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     target = completionMetadataTarget(table, scope),
     exactKey = completionCacheKey(table, scope, target),
   ): SqlCompletionColumn[] | undefined {
+    const local = target && introspectedColumns(target.database, table.name, target.schema, table);
+    if (local) return local;
     const exact = cache.value.cachedColumnsByTable.get(exactKey);
     if (exact) return exact;
     // Background revalidation writes into the connection store's completion
@@ -560,6 +581,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     if (!props.connectionId || props.database == null) return null;
     const target = completionMetadataTarget(table, scope);
     if (!target) return null;
+    const indexed = introspectionIndex(props.databaseType === "mysql" ? target.database : target.schema)?.tables.find((item) => item.name === table.name);
+    if (indexed) return indexed;
     const localMatches = connectionStore.lookupLocalCompletionTables(props.connectionId, target.database, table.name, MAX_COMPLETION_TABLES, target.schema, target.catalog);
     const matchTarget = supportsCatalogDatabaseQualifierCompletion() ? { name: table.name, catalog: target.catalog, database: target.database } : table;
     // Native Oracle diagnostic references have already been folded using their SQL quote flags.
@@ -743,6 +766,19 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
   async function prefetchCompletionTables(): Promise<void> {
     if (!props.connectionId || props.database == null || usesLocalOnlyCompletionMetadata() || connectionStore.isConnectionClosedByUser(props.connectionId)) return;
     const owner = cache.value;
+    if (supportsSchemaIntrospection(props.databaseType) && connectionStore.schemaIntrospection) {
+      const { connectionId, database } = props;
+      if (!connectionStore.connectedIds.has(connectionId)) {
+        if (props.databaseType === "oracle") return;
+        try {
+          await connectionStore.ensureConnected(connectionId, { activate: false });
+        } catch {
+          return;
+        }
+      }
+      if (owner === cache.value && !connectionStore.isConnectionClosedByUser(connectionId)) return connectionStore.schemaIntrospection.warm(connectionId, database);
+      return;
+    }
     if (owner.prefetch) return owner.prefetch;
     if (owner.warmed && owner.cachedTables.length) return;
     const { connectionId, database, schema, catalog } = props;
@@ -899,6 +935,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     isMissingTableMetadataError,
     listCompletionColumnsForEditor,
     listCompletionTablesWithLatencyBudget,
+    introspectionIndex,
     prefetchCompletionTables,
     allowsOnDemandQualifiedTableCompletion,
     completionPrefixCacheKey,

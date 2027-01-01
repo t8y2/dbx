@@ -35,6 +35,8 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { assessProductionSql, productionContextForDatabase } from "@/lib/database/productionSafety";
 import { ensureReadOnlyWriteAccess, isWriteUnlockActive } from "@/lib/database/readOnlyWriteAccess";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
+import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
 import type { ColumnInfo, DatabaseType, QueryResult } from "@/types/database";
 import { DBX_NEO4J_ELEMENT_ID_COLUMN, DBX_ROWID_COLUMN, isComputedOrGeneratedColumnInfo, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
@@ -3135,12 +3137,26 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         return;
       }
     }
-    const missedSingleRowIdUpdate = usesRowId && snapshot.dirtyRows.size === 1 && snapshot.newRows.length === 0 && snapshot.deletedRows.size === 0 && stmts.length === 1 && /^\s*UPDATE\b/i.test(stmts[0]!) && singleStatementAffectedRows === 0;
+    const singleUpdate = snapshot.dirtyRows.size === 1 && snapshot.newRows.length === 0 && snapshot.deletedRows.size === 0 && stmts.length === 1 && /^\s*UPDATE\b/i.test(stmts[0]!);
+    const missedSingleRowIdUpdate = usesRowId && singleUpdate && singleStatementAffectedRows === 0;
     if (missedSingleRowIdUpdate) {
       if (isCurrent()) manualSaveRequired.value = true;
       await failExecution(new Error(i18n.global.t("grid.rowIdUpdateConflict")));
       return;
     }
+    // 预检到写入之间匹配行可能变化。MySQL 写回相同值也可返回零，只报告驱动的实际计数，不重试已执行语句。
+    const keylessCountMismatch =
+      singleUpdate &&
+      !joinedWriteTargets.value?.length &&
+      stmtOptions?.tableMeta.primaryKeys.length === 0 &&
+      preparedSave?.keylessGuards?.length === 1 &&
+      preparedSave.keylessGuards[0]?.maxMatchedRows === 1 &&
+      typeof singleStatementAffectedRows === "number" &&
+      Number.isSafeInteger(singleStatementAffectedRows) &&
+      singleStatementAffectedRows >= 0 &&
+      singleStatementAffectedRows !== 1 &&
+      connection &&
+      (usesLightweightMysqlBrowser(connection) || isNativePostgresProfile(connection.db_type, connection.driver_profile) || connection.db_type === "sqlite");
     // Anonymous PL/SQL reports zero for an unknown JDBC update count; its
     // SQL%ROWCOUNT guard owns concurrency checks. Only compare plain DELETEs.
     const rowIdDeleteCountKnown = usesRowId && snapshot.dirtyRows.size === 0 && snapshot.newRows.length === 0 && snapshot.deletedRows.size > 0 && stmts.length === snapshot.deletedRows.size && stmts.every((statement) => /^\s*DELETE\s+FROM\b/i.test(statement));
@@ -3183,10 +3199,10 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       });
       touchSavedRevertHistory();
     }
-    applyDirtyRowsToResult(snapshot);
+    if (!keylessCountMismatch || singleStatementAffectedRows !== 0) applyDirtyRowsToResult(snapshot);
     options.onResultPayloadMutated?.();
     let savedRowsRefreshed = false;
-    if (!joinedWriteTargets.value?.length && !txnSessionId && !shouldReloadAfterSave && snapshot.dirtyRows.size > 0 && options.refreshSavedRows) {
+    if (!keylessCountMismatch && !joinedWriteTargets.value?.length && !txnSessionId && !shouldReloadAfterSave && snapshot.dirtyRows.size > 0 && options.refreshSavedRows) {
       try {
         savedRowsRefreshed = await options.refreshSavedRows({
           isCurrent,
@@ -3205,6 +3221,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     clearPendingChangeHistory();
     // Notify before reload can replace the rows and clear their error state.
     if (deleteConflict) options.onSaveConflict?.(deleteConflict);
+    if (keylessCountMismatch) options.onSaveConflict?.(i18n.global.t("grid.keylessUpdateCount", { count: singleStatementAffectedRows }));
     reloadWhenClean(shouldReloadAfterSqlSave && !savedRowsRefreshed, () => reloadAfterSave(saveRecord));
     // Settle first: a queued quick-entry auto-save must start after this save,
     // not be swallowed by the still-running registry record (#13226).

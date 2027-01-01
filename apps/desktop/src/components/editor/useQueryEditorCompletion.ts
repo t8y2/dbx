@@ -64,6 +64,7 @@ import { loadRoutineParameters } from "@/lib/table/routineParameters";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { currentExecutableStatementRange } from "@/lib/sql/sqlStatementRanges";
 import { isSchemaAware, normalizeDorisExternalCatalogName, shouldShowDorisCatalogTree, supportsDatabaseNameCompletion } from "@/lib/database/databaseFeatureSupport";
+import { customSqlFunctionsForEditor } from "@/lib/sql/customSqlFunctions";
 import { sqlSnippetDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { oracleDatabaseLinkCompletionItems } from "@/lib/sql/oracleDatabaseLinkCompletion";
 import { isOracleCompletionDatabase, isSequenceCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
@@ -230,10 +231,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   const PRESTO_ON_DEMAND_TABLE_COMPLETION_LIMIT = options.onDemandTableLimit;
   let analyzedCtes: { sql: string; definitions: ReturnType<typeof extractCteDefinitions> } | null = null;
 
-  const snippetDatabaseType = computed(() => {
-    const connection = props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined;
-    return sqlSnippetDatabaseTypeForConnection(connection) ?? props.databaseType;
-  });
+  const connection = computed(() => (props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined));
+  const snippetDatabaseType = computed(() => sqlSnippetDatabaseTypeForConnection(connection.value) ?? props.databaseType);
+  const customFunctions = computed(() => customSqlFunctionsForEditor(settingsStore.sqlFunctionSignatures, connection.value?.db_type, snippetDatabaseType.value));
 
   const SQL_FUNCTION_NAMES = [
     "COUNT",
@@ -1244,6 +1244,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
           functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
           sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+          customFunctions: customFunctions.value,
           snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
           completionMatchMode: settingsStore.editorSettings.completionMatchMode,
         });
@@ -1316,6 +1317,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
           functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
           sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+          customFunctions: customFunctions.value,
           snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
           completionMatchMode: settingsStore.editorSettings.completionMatchMode,
         });
@@ -1816,6 +1818,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
       sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+      customFunctions: customFunctions.value,
       snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
       completionMatchMode: settingsStore.editorSettings.completionMatchMode,
     });
@@ -2569,6 +2572,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
       sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+      customFunctions: customFunctions.value,
       snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
       completionMatchMode: settingsStore.editorSettings.completionMatchMode,
     });
@@ -2612,6 +2616,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   return {
+    customFunctions,
     triggerSqlCompletion,
     markCompletionAccepted,
     shouldTriggerSqlCompletionForPosition,

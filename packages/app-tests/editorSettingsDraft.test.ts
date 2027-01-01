@@ -84,3 +84,15 @@ test("round-trips the default DDL display mode through the editor settings draft
   assert.deepEqual(patch, { ddlDisplayMode: "original" });
   assert.equal(editorSettingsDraftFromSettings({ ...DEFAULT_EDITOR_SETTINGS, ...patch }).ddlDisplayMode, "original");
 });
+
+test("keeps per-database SQL function signatures across settings edits and reset", () => {
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  const base = editorSettingsDraftFromSettings(store.editorSettings);
+  const customSqlFunctions = "mysql:JSON_SCORE(doc, path)\npostgres:JSON_SCORE(doc)";
+  store.updateEditorSettings(editorSettingsPatchFromDraft({ ...base, customSqlFunctions }, base));
+  assert.deepEqual(store.sqlFunctionSignatures?.get("mysql")?.get("JSON_SCORE"), ["doc", "path"]);
+  assert.deepEqual(store.sqlFunctionSignatures?.get("postgres")?.get("JSON_SCORE"), ["doc"]);
+  store.updateEditorSettings({ customSqlFunctions: "" });
+  assert.equal(store.sqlFunctionSignatures.size, 0);
+});

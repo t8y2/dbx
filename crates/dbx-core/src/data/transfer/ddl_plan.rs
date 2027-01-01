@@ -22,6 +22,26 @@ pub(crate) struct PreparedTableDdl {
     pub source_evidence: Option<serde_json::Value>,
 }
 
+async fn target_takes_expression_defaults(state: &AppState, request: &TransferRequest) -> bool {
+    let catalog = request.target_catalog.as_deref();
+    let Ok(pool) = ensure_transfer_pool(state, &request.target_connection_id, &request.target_database, catalog).await
+    else {
+        return false;
+    };
+    // Cross-dialect CREATE TABLE leaves engine selection to the target session.
+    let Ok(result) = execute_read_on_pool(state, &pool, "SELECT VERSION(), @@SESSION.default_storage_engine").await
+    else {
+        return false;
+    };
+    result.rows.first().is_some_and(|row| match row.as_slice() {
+        [version, engine] => version
+            .as_str()
+            .zip(engine.as_str())
+            .is_some_and(|(version, engine)| mysql_takes_expression_defaults(version, engine)),
+        _ => false,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn prepare_table_ddl(
     state: &AppState,
@@ -372,6 +392,10 @@ pub(super) async fn prepare_table_ddl_for_session(
             )
         }
     } else {
+        let expression_defaults = is_postgres_transfer_dialect(source_db_type)
+            && *target_db_type == DatabaseType::Mysql
+            && columns.iter().any(|column| column.column_default.is_some())
+            && target_takes_expression_defaults(state, request).await;
         generate_create_table_ddl_with_source_profile(
             columns,
             staged_table.as_ref().map_or(target_table, |stage| stage.name.as_str()),
@@ -384,6 +408,7 @@ pub(super) async fn prepare_table_ddl_for_session(
             request.target_catalog.as_deref(),
             request.quote_target_column_names,
             effective_strip_not_null,
+            expression_defaults,
         )
     };
 

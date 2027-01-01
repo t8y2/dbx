@@ -27,6 +27,7 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::connection::{task_client_session_id, AppState, PoolKind};
+use crate::csv_export::strip_formula_guard;
 #[cfg(feature = "duckdb-sidecar")]
 use crate::db;
 use crate::db::agent_driver::AgentCapability;
@@ -338,6 +339,9 @@ pub struct TableImportParseOptions {
     pub data_start_row: Option<usize>,
     pub last_data_row: Option<usize>,
     pub trim_values: Option<bool>,
+    /// Decode the apostrophe guard used by DBX's delimited exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode_formula_guard: Option<bool>,
     pub empty_string_as_null: Option<bool>,
     /// 分隔文本里代表 NULL 的字面量。缺省表示使用与导出端一致的默认字面量（`\N`）；
     /// 显式配置空串表示关闭字面量，退回「空字段即 NULL」的旧行为。
@@ -362,6 +366,7 @@ impl Default for TableImportParseOptions {
             data_start_row: None,
             last_data_row: None,
             trim_values: Some(false),
+            decode_formula_guard: None,
             empty_string_as_null: Some(true),
             null_literal: None,
             sheet_name: None,
@@ -879,6 +884,7 @@ pub struct DelimitedParseConfig {
     pub delimiter: Vec<u8>,
     pub decimal_separator: char,
     pub trim_values: bool,
+    pub decode_formula_guard: bool,
     pub empty_string_as_null: bool,
     /// 命中的字段按 NULL 处理；`None` 表示不按字面量识别 NULL。
     pub null_literal: Option<String>,
@@ -951,6 +957,7 @@ pub fn effective_delimited_config(
         delimiter: delimiter.to_vec(),
         decimal_separator,
         trim_values: options.trim_values.unwrap_or(false),
+        decode_formula_guard: options.decode_formula_guard.unwrap_or(false),
         // 配了 NULL 字面量时空字段一律是空串：否则字面量刚把 NULL 和空串分开，
         // 这里又会把空串重新当成 NULL。
         empty_string_as_null: null_literal.is_none() && options.empty_string_as_null.unwrap_or(true),
@@ -978,6 +985,20 @@ fn unwrap_csv_force_text(value: &str) -> &str {
     inner
 }
 
+fn decode_delimited_formula_guard<'a>(value: &'a str, config: &DelimitedParseConfig) -> &'a str {
+    if config.decode_formula_guard {
+        strip_formula_guard(value)
+    } else {
+        value
+    }
+}
+
+fn delimited_import_headers(record: &csv::StringRecord, config: &DelimitedParseConfig) -> Vec<String> {
+    unique_import_headers(record.iter().enumerate().map(|(index, header)| {
+        normalize_header(decode_delimited_formula_guard(header.trim_start_matches('\u{feff}'), config), index)
+    }))
+}
+
 pub fn csv_value_with_config(value: &str, config: &DelimitedParseConfig) -> serde_json::Value {
     let value = if config.trim_values { value.trim() } else { value };
     let value = unwrap_csv_force_text(value);
@@ -985,6 +1006,7 @@ pub fn csv_value_with_config(value: &str, config: &DelimitedParseConfig) -> serd
     if config.null_literal.as_deref() == Some(value) {
         return serde_json::Value::Null;
     }
+    let value = decode_delimited_formula_guard(value, config);
     if config.empty_string_as_null && value.is_empty() {
         serde_json::Value::Null
     } else {
@@ -1008,6 +1030,7 @@ pub fn csv_value(value: &str) -> serde_json::Value {
             delimiter: b",".to_vec(),
             decimal_separator: '.',
             trim_values: false,
+            decode_formula_guard: false,
             empty_string_as_null: true,
             null_literal: None,
             row_range: ImportRowRange { title_row: Some(1), data_start_row: 2, last_data_row: None },
@@ -1451,12 +1474,7 @@ fn parse_csv_reader_inner<R: IoRead>(
         index += 1;
         let row_number = index;
         if config.row_range.title_row == Some(row_number) {
-            columns = unique_import_headers(
-                record
-                    .iter()
-                    .enumerate()
-                    .map(|(index, header)| normalize_header(header.trim_start_matches('\u{feff}'), index)),
-            );
+            columns = delimited_import_headers(&record, config);
             continue;
         }
         if row_number < config.row_range.data_start_row {
@@ -3149,10 +3167,40 @@ enum XlsxTemporalKind {
     Duration,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct XlsxTemporalSection {
+    condition: Option<ssfmt::ast::Condition>,
+    kind: Option<XlsxTemporalKind>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 struct XlsxCellStyle {
     temporal_kind: Option<XlsxTemporalKind>,
+    temporal_sections: Option<Arc<[XlsxTemporalSection]>>,
     number_format: Option<Arc<str>>,
+}
+
+impl XlsxCellStyle {
+    fn temporal_kind_for(&self, value: f64) -> Option<XlsxTemporalKind> {
+        let Some(sections) = self.temporal_sections.as_deref() else {
+            return self.temporal_kind;
+        };
+
+        // Explicit conditions replace the positive/negative/zero section order.
+        let section = if sections.iter().any(|section| section.condition.is_some()) {
+            sections.iter().find(|section| section.condition.is_none_or(|condition| condition.evaluate(value)))
+        } else {
+            let index = if value < 0.0 && sections.len() > 1 {
+                1
+            } else if value == 0.0 && sections.len() == 3 {
+                2
+            } else {
+                0
+            };
+            sections.get(index)
+        };
+        section.and_then(|section| section.kind)
+    }
 }
 
 fn format_chrono_duration_hms(duration: chrono::Duration, wrap_to_day: bool) -> String {
@@ -3483,6 +3531,11 @@ fn xlsx_builtin_temporal_kind(num_fmt_id: u16) -> Option<XlsxTemporalKind> {
         18..=21 | 45 | 47 => Some(XlsxTemporalKind::Time),
         22 => Some(XlsxTemporalKind::DateTime),
         46 => Some(XlsxTemporalKind::Duration),
+        // Chinese, Japanese and Korean Excel also reserve 27-36 and 50-58 (ECMA-376 Part 1, 18.8.30)
+        // and save them without a format code. 34, 35, 52, 53, 55 and 56 are left out because they
+        // are a date in some of these languages and a time in others.
+        27..=31 | 36 | 50 | 51 | 54 | 57 | 58 => Some(XlsxTemporalKind::Date),
+        32 | 33 => Some(XlsxTemporalKind::Time),
         _ => None,
     }
 }
@@ -3534,6 +3587,63 @@ fn xlsx_temporal_kind_from_format_code(format_code: &str) -> Option<XlsxTemporal
     }
 }
 
+fn xlsx_temporal_kind_from_section(section: &ssfmt::Section) -> Option<XlsxTemporalKind> {
+    use ssfmt::ast::{DatePart, FormatPart};
+
+    let mut has_date = false;
+    let mut has_time = false;
+    for part in &section.parts {
+        match part {
+            FormatPart::Elapsed(_) => return Some(XlsxTemporalKind::Duration),
+            FormatPart::DatePart(
+                DatePart::Hour
+                | DatePart::Hour2
+                | DatePart::Minute
+                | DatePart::Minute2
+                | DatePart::Second
+                | DatePart::Second2
+                | DatePart::SubSecond(_),
+            )
+            | FormatPart::AmPm(_) => has_time = true,
+            FormatPart::DatePart(_) => has_date = true,
+            _ => {}
+        }
+    }
+    match (has_date, has_time) {
+        (true, true) => Some(XlsxTemporalKind::DateTime),
+        (true, false) => Some(XlsxTemporalKind::Date),
+        (false, true) => Some(XlsxTemporalKind::Time),
+        (false, false) => None,
+    }
+}
+
+fn xlsx_temporal_sections(format_code: &str) -> Option<Arc<[XlsxTemporalSection]>> {
+    // Single unconditioned formats already have a value-independent classification.
+    if !format_code.contains([';', '<', '>', '=']) {
+        return None;
+    }
+
+    let format = ssfmt::NumberFormat::parse(format_code).ok()?;
+    let sections = format.sections();
+    let mut numeric_count = sections.len().min(3);
+    if sections.len() == numeric_count && numeric_count > 1 && sections[numeric_count - 1].has_text_placeholder() {
+        numeric_count -= 1;
+    }
+    let numeric = &sections[..numeric_count];
+    if numeric.len() < 2 && numeric.first().is_none_or(|section| section.condition.is_none()) {
+        return None;
+    }
+
+    let classified = numeric
+        .iter()
+        .map(|section| XlsxTemporalSection {
+            condition: section.condition,
+            kind: xlsx_temporal_kind_from_section(section),
+        })
+        .collect::<Vec<_>>();
+    classified.iter().any(|section| section.kind.is_some()).then(|| Arc::from(classified))
+}
+
 fn parse_xlsx_styles(styles_xml: &str) -> Vec<XlsxCellStyle> {
     let mut reader = XmlReader::from_str(styles_xml);
     reader.config_mut().trim_text(true);
@@ -3548,7 +3658,7 @@ fn parse_xlsx_styles(styles_xml: &str) -> Vec<XlsxCellStyle> {
                 if xml_local_name_eq(element.name().as_ref(), b"numFmt") =>
             {
                 let id = xml_attr_value(&reader, &element, b"numFmtId").and_then(|value| value.parse::<u16>().ok());
-                let format_code = xml_attr_value(&reader, &element, b"formatCode");
+                let format_code = xml_attr_value(&reader, &element, b"formatCode").filter(|code| !code.is_empty());
                 if let (Some(id), Some(format_code)) = (id, format_code) {
                     custom_formats.insert(id, format_code);
                 }
@@ -3565,22 +3675,19 @@ fn parse_xlsx_styles(styles_xml: &str) -> Vec<XlsxCellStyle> {
                 let num_fmt_id =
                     xml_attr_value(&reader, &element, b"numFmtId").and_then(|value| value.parse::<u16>().ok());
                 let custom_format_code = num_fmt_id.and_then(|id| custom_formats.get(&id).map(String::as_str));
-                let temporal_kind = num_fmt_id.and_then(|id| {
-                    custom_formats
-                        .get(&id)
-                        .and_then(|code| xlsx_temporal_kind_from_format_code(code))
-                        .or_else(|| xlsx_builtin_temporal_kind(id))
-                });
-                styles.push(XlsxCellStyle {
-                    temporal_kind,
-                    number_format: if temporal_kind.is_none() {
-                        custom_format_code
-                            .or_else(|| num_fmt_id.and_then(|id| ssfmt::format_code_from_id(id as u32)))
-                            .map(Arc::<str>::from)
-                    } else {
-                        None
-                    },
-                });
+                let temporal_kind = match custom_format_code {
+                    Some(code) => xlsx_temporal_kind_from_format_code(code),
+                    None => num_fmt_id.and_then(xlsx_builtin_temporal_kind),
+                };
+                let temporal_sections = custom_format_code.and_then(xlsx_temporal_sections);
+                let number_format = if temporal_kind.is_none() || temporal_sections.is_some() {
+                    custom_format_code
+                        .or_else(|| num_fmt_id.and_then(|id| ssfmt::format_code_from_id(id as u32)))
+                        .map(Arc::<str>::from)
+                } else {
+                    None
+                };
+                styles.push(XlsxCellStyle { temporal_kind, temporal_sections, number_format });
             }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
@@ -3759,7 +3866,10 @@ fn parse_xlsx_sheet_cell_styles<R: BufRead>(
                     buf.clear();
                     continue;
                 };
-                if style.temporal_kind.is_some() || text_columns.contains(&position.1) {
+                if style.temporal_kind.is_some()
+                    || style.temporal_sections.is_some()
+                    || text_columns.contains(&position.1)
+                {
                     cell_styles.insert(position, style.clone());
                 }
             }
@@ -4025,6 +4135,27 @@ fn open_xlsx_shared_strings_with_control(
     Ok(strings)
 }
 
+fn xlsx_styled_number_value(
+    number: f64,
+    style: Option<&XlsxCellStyle>,
+    date_1904: bool,
+    format_as_text: bool,
+) -> serde_json::Value {
+    if let Some(kind) = style.and_then(|style| style.temporal_kind_for(number)) {
+        let date_type = if kind == XlsxTemporalKind::Duration {
+            calamine::ExcelDateTimeType::TimeDelta
+        } else {
+            calamine::ExcelDateTimeType::DateTime
+        };
+        let value = ExcelDateTime::new(number, date_type, date_1904);
+        return serde_json::Value::String(xlsx_datetime_label(&value, Some(kind)));
+    }
+    if format_as_text {
+        return serde_json::Value::String(xlsx_numeric_display_text(number, style));
+    }
+    xlsx_number_value(number)
+}
+
 fn xlsx_preview_cell_value(
     cell: &XlsxPreviewRawCell,
     shared_strings: &HashMap<usize, String>,
@@ -4052,17 +4183,8 @@ fn xlsx_preview_cell_value(
             let Some(number) = cell.value.trim().parse::<f64>().ok() else {
                 return if cell.value.is_empty() { serde_json::Value::Null } else { csv_value(&cell.value) };
             };
-            let temporal_kind = cell.style_id.and_then(|style| styles.get(style)?.temporal_kind);
-            if let Some(kind) = temporal_kind {
-                let date_type = if kind == XlsxTemporalKind::Duration {
-                    calamine::ExcelDateTimeType::TimeDelta
-                } else {
-                    calamine::ExcelDateTimeType::DateTime
-                };
-                let value = ExcelDateTime::new(number, date_type, date_1904);
-                return serde_json::Value::String(xlsx_datetime_label(&value, Some(kind)));
-            }
-            xlsx_number_value(number)
+            let style = cell.style_id.and_then(|index| styles.get(index));
+            xlsx_styled_number_value(number, style, date_1904, false)
         }
     }
 }
@@ -4335,26 +4457,33 @@ fn parse_xlsx_preview_file_with_options(
     ))
 }
 
+#[derive(Default)]
+struct XlsxSheetCellStyles {
+    cells: HashMap<(usize, usize), XlsxCellStyle>,
+    date_1904: bool,
+}
+
 fn xlsx_cell_styles(
     path: &str,
     sheet_name: &str,
     text_columns: &HashSet<usize>,
-) -> Result<HashMap<(usize, usize), XlsxCellStyle>, String> {
+) -> Result<XlsxSheetCellStyles, String> {
     let file = File::open(path).map_err(|err| err.to_string())?;
     let mut zip = zip::ZipArchive::new(file).map_err(|err| err.to_string())?;
     let styles_xml = read_xlsx_zip_text(&mut zip, "xl/styles.xml").unwrap_or_default();
     let styles = parse_xlsx_styles(&styles_xml);
     if styles.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(XlsxSheetCellStyles::default());
     }
 
     let workbook_xml = read_xlsx_zip_text(&mut zip, "xl/workbook.xml")?;
     let rels_xml = read_xlsx_zip_text(&mut zip, "xl/_rels/workbook.xml.rels").unwrap_or_default();
     let Some(sheet_path) = xlsx_sheet_path_for_name(&workbook_xml, &rels_xml, sheet_name) else {
-        return Ok(HashMap::new());
+        return Ok(XlsxSheetCellStyles::default());
     };
     let sheet = zip.by_name(&sheet_path).map_err(|error| error.to_string())?;
-    parse_xlsx_sheet_cell_styles(BufReader::new(sheet), &styles, text_columns)
+    let cells = parse_xlsx_sheet_cell_styles(BufReader::new(sheet), &styles, text_columns)?;
+    Ok(XlsxSheetCellStyles { cells, date_1904: xlsx_workbook_uses_1904_date_system(&workbook_xml) })
 }
 
 fn is_legacy_xls_path(path: &str) -> bool {
@@ -4541,8 +4670,11 @@ fn parse_xlsx_file_with_options_and_text_columns(
                     .then_some(range.start().map_or(index + 1, |(_, start)| start as usize + index + 1))
             })
             .collect::<HashSet<_>>();
-        let cell_styles =
-            if legacy_xls { HashMap::new() } else { xlsx_cell_styles(path, &sheet_name, &text_worksheet_columns)? };
+        let cell_styles = if legacy_xls {
+            XlsxSheetCellStyles::default()
+        } else {
+            xlsx_cell_styles(path, &sheet_name, &text_worksheet_columns)?
+        };
         return parse_xlsx_range(
             &range,
             options,
@@ -4570,8 +4702,11 @@ fn parse_xlsx_file_with_options_and_text_columns(
                 .then_some(range.start().map_or(index + 1, |(_, start)| start as usize + index + 1))
         })
         .collect::<HashSet<_>>();
-    let cell_styles =
-        if legacy_xls { HashMap::new() } else { xlsx_cell_styles(path, &sheet_name, &text_worksheet_columns)? };
+    let cell_styles = if legacy_xls {
+        XlsxSheetCellStyles::default()
+    } else {
+        xlsx_cell_styles(path, &sheet_name, &text_worksheet_columns)?
+    };
     parse_xlsx_range(
         &range,
         options,
@@ -4605,10 +4740,8 @@ fn xlsx_stream_cell_value(
 ) -> Result<serde_json::Value, String> {
     if format_as_text && cell.cell_type.as_deref().unwrap_or_default().is_empty() {
         if let Ok(number) = cell.value.trim().parse::<f64>() {
-            let style = cell.style_id.and_then(|style| styles.get(style));
-            if style.and_then(|style| style.temporal_kind).is_none() {
-                return Ok(serde_json::Value::String(xlsx_numeric_display_text(number, style)));
-            }
+            let style = cell.style_id.and_then(|index| styles.get(index));
+            return Ok(xlsx_styled_number_value(number, style, date_1904, true));
         }
     }
     if cell.cell_type.as_deref() != Some("s") {
@@ -5153,12 +5286,21 @@ async fn validate_xlsx_worksheet_for_import(
     columns.ok_or_else(|| "Excel stream ended before providing a header".to_string())
 }
 
+fn xlsx_calamine_dynamic_serial(cell: &impl calamine::DataType, style: Option<&XlsxCellStyle>) -> Option<f64> {
+    // Calamine assigns one format to a style. Reinterpret its preserved numeric serial only
+    // when our style has sections selected per value. A cell stored as text stays text.
+    style?.temporal_sections.as_ref()?;
+    cell.get_float()
+        .or_else(|| cell.get_int().map(|value| value as f64))
+        .or_else(|| cell.get_datetime().map(|value| value.as_f64()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn parse_xlsx_range<T, Label, Value, TextValue, IsNumeric, IsEmpty>(
     range: &Range<T>,
     options: &TableImportParseOptions,
     preview_limit: usize,
-    cell_styles: &HashMap<(usize, usize), XlsxCellStyle>,
+    cell_styles: &XlsxSheetCellStyles,
     text_source_columns: &HashSet<String>,
     legacy_xls: bool,
     cell_label: Label,
@@ -5168,7 +5310,7 @@ fn parse_xlsx_range<T, Label, Value, TextValue, IsNumeric, IsEmpty>(
     is_empty: IsEmpty,
 ) -> Result<ParsedImportFile, String>
 where
-    T: CellType,
+    T: CellType + calamine::DataType,
     Label: Fn(&T, Option<XlsxTemporalKind>) -> String,
     Value: Fn(&T, Option<XlsxTemporalKind>, bool) -> serde_json::Value,
     TextValue: Fn(&T, Option<&XlsxCellStyle>) -> Option<String>,
@@ -5188,10 +5330,13 @@ where
         if row_range.title_row == Some(row_number) {
             columns = unique_import_headers(source_row.iter().enumerate().map(|(index, cell)| {
                 let cell_position = (row_number, range_start_column + index + 1);
-                normalize_header(
-                    &cell_label(cell, cell_styles.get(&cell_position).and_then(|style| style.temporal_kind)),
-                    index,
-                )
+                let style = cell_styles.cells.get(&cell_position);
+                let label = if let Some(number) = xlsx_calamine_dynamic_serial(cell, style) {
+                    xlsx_preview_cell_label(&xlsx_styled_number_value(number, style, cell_styles.date_1904, false))
+                } else {
+                    cell_label(cell, style.and_then(|style| style.temporal_kind))
+                };
+                normalize_header(&label, index)
             }));
             continue;
         }
@@ -5216,11 +5361,15 @@ where
         let mut row = Vec::with_capacity(columns.len());
         for (index, column) in columns.iter().enumerate() {
             let cell_position = (row_number, range_start_column + index + 1);
-            let style = cell_styles.get(&cell_position);
+            let style = cell_styles.cells.get(&cell_position);
+            let format_as_text = text_source_columns.contains(column);
             let value = source_row
                 .get(index)
                 .map(|cell| {
-                    if text_source_columns.contains(column) {
+                    if let Some(number) = xlsx_calamine_dynamic_serial(cell, style) {
+                        return Ok(xlsx_styled_number_value(number, style, cell_styles.date_1904, format_as_text));
+                    }
+                    if format_as_text {
                         if legacy_xls && is_numeric(cell) {
                             return Err(format!(
                                 "Legacy .xls files cannot preserve numeric display formatting for text target column '{column}'. Save the workbook as .xlsx or map this source column to a numeric target."
@@ -8183,12 +8332,7 @@ fn delimited_columns_and_first_record<R: std::io::Read>(
     while reader.read_record(&mut record)? {
         row_number += 1;
         if config.row_range.title_row == Some(row_number) {
-            columns = unique_import_headers(
-                record
-                    .iter()
-                    .enumerate()
-                    .map(|(index, header)| normalize_header(header.trim_start_matches('\u{feff}'), index)),
-            );
+            columns = delimited_import_headers(&record, config);
             continue;
         }
         if row_number < config.row_range.data_start_row {
@@ -8213,6 +8357,17 @@ enum DelimitedStreamMessage {
     Header(Vec<String>),
     Rows { rows: Vec<Vec<serde_json::Value>>, bytes_read: u64 },
     Done,
+}
+
+fn delimited_batch_target_bytes(db_type: &DatabaseType, default_batch_size: usize) -> usize {
+    // Oracle 的行数上限无法约束宽行的内存占用，解析队列也需要按字节提前交付整行。
+    if matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+        || default_batch_size > DEFAULT_BATCH_SIZE
+    {
+        ROW_BATCH_TARGET_BYTES
+    } else {
+        usize::MAX
+    }
 }
 
 fn stream_delimited_rows_to_channel(
@@ -9240,8 +9395,7 @@ where
         let path = request.file_path.clone();
         let producer_options = streaming_options.clone();
         // Limit buffered data for the larger defaults without changing other targets' batch boundaries.
-        let target_batch_bytes =
-            if default_batch_size > DEFAULT_BATCH_SIZE { ROW_BATCH_TARGET_BYTES } else { usize::MAX };
+        let target_batch_bytes = delimited_batch_target_bytes(db_type, default_batch_size);
         let producer = tokio::task::spawn_blocking(move || {
             stream_delimited_rows_to_channel(
                 &path,
@@ -10877,6 +11031,15 @@ mod tests {
     }
 
     fn build_styled_test_xlsx_with_sheet_data(date1904: bool, dimension_ref: Option<&str>, rows_xml: &str) -> Vec<u8> {
+        build_test_xlsx_with_styles(date1904, dimension_ref, rows_xml, None)
+    }
+
+    fn build_test_xlsx_with_styles(
+        date1904: bool,
+        dimension_ref: Option<&str>,
+        rows_xml: &str,
+        styles_xml: Option<&str>,
+    ) -> Vec<u8> {
         let cursor = Cursor::new(Vec::new());
         let mut zip = zip::ZipWriter::new(cursor);
         let workbook_pr = if date1904 { r#"<workbookPr date1904="1"/>"# } else { "" };
@@ -10923,7 +11086,7 @@ mod tests {
         write_xlsx_test_entry(
             &mut zip,
             "xl/styles.xml",
-            r##"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            styles_xml.unwrap_or(r##"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <numFmts count="12">
     <numFmt numFmtId="164" formatCode="yyyy-mm-dd"/>
@@ -10943,7 +11106,7 @@ mod tests {
   <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
   <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="13">
+  <cellXfs count="17">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
@@ -10957,9 +11120,13 @@ mod tests {
     <xf numFmtId="173" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="174" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="175" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="31" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="57" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="58" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="32" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
-  </styleSheet>"##,
+  </styleSheet>"##),
         );
         let dimension_xml = dimension_ref.map(|d| format!(r#"<dimension ref="{d}"/>"#)).unwrap_or_default();
         write_xlsx_test_entry(
@@ -11918,10 +12085,128 @@ second</t></si>
     }
 
     #[test]
+    fn xlsx_east_asian_builtin_date_formats_import_as_dates() {
+        for (date1904, day) in [(false, 45996.0), (true, 44534.0)] {
+            let path = std::env::temp_dir().join(format!("dbx-east-asian-dates-{}.xlsx", uuid::Uuid::new_v4()));
+            let sheet = build_styled_test_xlsx(
+                date1904,
+                &[("A2", 13, day), ("B2", 14, day), ("C2", 15, day), ("D2", 16, 0.5625)],
+            );
+            std::fs::write(&path, sheet).unwrap();
+            let path_text = path.to_string_lossy();
+            let options = TableImportParseOptions { title_row: Some(0), ..TableImportParseOptions::default() };
+            let expected = serde_json::json!([["2025-12-05", "2025-12-05", "2025-12-05", "13:30:00"]]);
+
+            let (preview, _) = parse_xlsx_preview_file_with_options(&path_text, &options, 10).unwrap();
+            assert_eq!(serde_json::json!(preview.rows), expected, "preview, date1904 {date1904}");
+
+            let text_columns = preview.columns.iter().cloned().collect::<HashSet<_>>();
+            for text_columns in [HashSet::new(), text_columns] {
+                let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+                stream_xlsx_rows_to_channel(&path_text, &options, 500, None, text_columns, false, sender).unwrap();
+                let mut streamed = Vec::new();
+                while let Some(message) = receiver.blocking_recv() {
+                    if let XlsxStreamMessage::Rows(rows) = message.unwrap() {
+                        streamed.extend(rows);
+                    }
+                }
+                assert_eq!(serde_json::json!(streamed), expected, "stream, date1904 {date1904}");
+            }
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn xlsx_builtin_date_ids_yield_to_the_format_code_of_the_workbook() {
+        let kind = |id: u16, num_fmts: &str| {
+            let xml = format!(
+                r#"<styleSheet><numFmts>{num_fmts}</numFmts><cellXfs><xf numFmtId="{id}"/></cellXfs></styleSheet>"#
+            );
+            parse_xlsx_styles(&xml)[0].temporal_kind
+        };
+        for id in [27, 28, 29, 30, 31, 36, 50, 51, 54, 57, 58] {
+            assert_eq!(kind(id, ""), Some(XlsxTemporalKind::Date), "id {id}");
+        }
+        for id in [32, 33] {
+            assert_eq!(kind(id, ""), Some(XlsxTemporalKind::Time), "id {id}");
+        }
+        // A date or a time depending on the language, and the plain number formats around them.
+        for id in [34, 35, 52, 53, 55, 56, 26, 37, 49, 59] {
+            assert_eq!(kind(id, ""), None, "id {id}");
+        }
+        assert_eq!(kind(50, r#"<numFmt numFmtId="50" formatCode="0.000"/>"#), None);
+        assert_eq!(kind(50, r#"<numFmt numFmtId="50" formatCode="h:mm"/>"#), Some(XlsxTemporalKind::Time));
+        assert_eq!(kind(14, r#"<numFmt numFmtId="14" formatCode=""/>"#), Some(XlsxTemporalKind::Date));
+    }
+
+    const XLSX_CONDITIONAL_TEST_STYLES: &str = r#"<styleSheet><numFmts>
+        <numFmt numFmtId="14" formatCode="[&lt;1]0.000;yyyy-mm-dd"/>
+        <numFmt numFmtId="50" formatCode="[&gt;=1]yyyy-mm-dd;0.000"/>
+        <numFmt numFmtId="164" formatCode="0.0&quot;; units&quot;;0.0;hh:mm;@"/>
+    </numFmts><cellXfs><xf numFmtId="14"/><xf numFmtId="50"/><xf numFmtId="164"/></cellXfs></styleSheet>"#;
+
+    #[test]
+    fn xlsx_conditional_formats_select_the_same_section_for_preview_and_streaming() {
+        let styles = parse_xlsx_styles(XLSX_CONDITIONAL_TEST_STYLES);
+        let mut stream_strings = XlsxSharedStrings::Memory(Vec::new());
+        for (style, serial, value, text_value) in [
+            (0, "45996", serde_json::json!("2025-12-05"), serde_json::json!("2025-12-05")),
+            (0, "0.5", serde_json::json!(0.5), serde_json::json!("0.500")),
+            (1, "45996", serde_json::json!("2025-12-05"), serde_json::json!("2025-12-05")),
+            (1, "0.5", serde_json::json!(0.5), serde_json::json!("0.500")),
+            (2, "0", serde_json::json!("00:00:00"), serde_json::json!("00:00:00")),
+        ] {
+            let cell = XlsxPreviewRawCell {
+                style_id: Some(style),
+                value: serial.to_owned(),
+                has_value: true,
+                ..Default::default()
+            };
+            assert_eq!(xlsx_preview_cell_value(&cell, &HashMap::new(), &styles, false, false), value);
+            assert_eq!(
+                xlsx_stream_cell_value(&cell, &mut stream_strings, &styles, false, false, false).unwrap(),
+                value
+            );
+            assert_eq!(
+                xlsx_stream_cell_value(&cell, &mut stream_strings, &styles, false, true, false).unwrap(),
+                text_value
+            );
+        }
+    }
+
+    #[test]
+    fn xlsx_conditional_formats_are_honored_by_full_workbook_parse() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("conditional.xlsx");
+        let path_text = path.to_str().unwrap();
+        let options = TableImportParseOptions { has_header: Some(false), ..TableImportParseOptions::default() };
+        let text_columns = HashSet::from(["column_1".to_string(), "column_2".to_string()]);
+        for (date_1904, day) in [(false, 45996), (true, 44534)] {
+            let rows = format!(
+                r#"<row r="1"><c r="A1" s="0"><v>{day}</v></c><c r="B1" s="1"><v>0.5</v></c></row>
+                <row r="2"><c r="A2" s="0"><v>0.5</v></c><c r="B2" s="1"><v>{day}</v></c></row>"#
+            );
+            let workbook = build_test_xlsx_with_styles(date_1904, None, &rows, Some(XLSX_CONDITIONAL_TEST_STYLES));
+            std::fs::write(&path, workbook).unwrap();
+
+            let parsed = parse_xlsx_file_with_options(path_text, &options, 10).unwrap();
+            let (preview, _) = parse_xlsx_preview_file_with_options(path_text, &options, 10).unwrap();
+            assert_eq!(serde_json::json!(parsed.rows), serde_json::json!([["2025-12-05", 0.5], [0.5, "2025-12-05"]]));
+            assert_eq!(parsed.rows, preview.rows);
+
+            let text = parse_xlsx_file_with_options_and_text_columns(path_text, &options, 10, &text_columns).unwrap();
+            assert_eq!(
+                serde_json::json!(text.rows),
+                serde_json::json!([["2025-12-05", "0.500"], ["0.500", "2025-12-05"]])
+            );
+        }
+    }
+
+    #[test]
     fn retains_only_temporal_and_text_target_xlsx_styles() {
         let styles = vec![
-            XlsxCellStyle { temporal_kind: None, number_format: Some(Arc::from("0.00")) },
-            XlsxCellStyle { temporal_kind: Some(XlsxTemporalKind::Date), number_format: None },
+            XlsxCellStyle { number_format: Some(Arc::from("0.00")), ..Default::default() },
+            XlsxCellStyle { temporal_kind: Some(XlsxTemporalKind::Date), ..Default::default() },
         ];
         let sheet = r#"<worksheet><sheetData><row r="1">
             <c r="A1" s="0"><v>10</v></c>
@@ -12009,7 +12294,7 @@ second</t></si>
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
 
-        let styles = [XlsxCellStyle { temporal_kind: None, number_format: Some(Arc::from("0.00")) }];
+        let styles = [XlsxCellStyle { number_format: Some(Arc::from("0.00")), ..Default::default() }];
         let sheet = BufReader::new(File::open(sheet_path).unwrap());
         let retained = parse_xlsx_sheet_cell_styles(sheet, &styles, &HashSet::new()).unwrap();
         assert!(retained.is_empty());
@@ -12554,6 +12839,47 @@ second</t></si>
         assert!(bytes_read.windows(2).all(|window| window[0] <= window[1]));
         assert!(bytes_read.last().copied().unwrap_or_default() <= bytes.len() as u64);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn oceanbase_oracle_delimited_batches_share_oracle_byte_target() {
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            let default = default_import_batch_size(&db_type, None);
+            assert_eq!(delimited_batch_target_bytes(&db_type, default), ROW_BATCH_TARGET_BYTES);
+            assert_eq!(effective_import_batch_size(&db_type, 50), 50);
+        }
+        assert_eq!(delimited_batch_target_bytes(&DatabaseType::Sqlite, DEFAULT_BATCH_SIZE), usize::MAX);
+    }
+
+    #[test]
+    fn oracle_delimited_batches_bound_wide_rows_without_losing_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.csv");
+        let payload = "x".repeat(ROW_BATCH_TARGET_BYTES / 2);
+        std::fs::write(&path, format!("id,payload\n1,{payload}\n2,{payload}\n3,end\n")).unwrap();
+        let batch_size = default_import_batch_size(&DatabaseType::Oracle, None);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(5);
+        stream_delimited_rows_to_channel(
+            path.to_str().unwrap(),
+            TableImportSourceFormat::Csv,
+            &TableImportParseOptions::default(),
+            batch_size,
+            delimited_batch_target_bytes(&DatabaseType::Oracle, batch_size),
+            sender,
+        )
+        .unwrap();
+        let batches = std::iter::from_fn(|| receiver.blocking_recv())
+            .filter_map(|message| match message.unwrap() {
+                DelimitedStreamMessage::Rows { rows, .. } => Some(rows),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].len(), 2);
+        assert_eq!(batches[0][0][0], "1");
+        assert_eq!(batches[0][1][0], "2");
+        assert_eq!(batches[0][1][1], payload);
+        assert_eq!(batches[1], vec![vec![serde_json::json!("3"), serde_json::json!("end")]]);
     }
 
     #[test]
@@ -14663,7 +14989,7 @@ second</t></si>
         let display = |value, format_code: &str| {
             xlsx_numeric_display_text(
                 value,
-                Some(&XlsxCellStyle { temporal_kind: None, number_format: Some(Arc::from(format_code)) }),
+                Some(&XlsxCellStyle { number_format: Some(Arc::from(format_code)), ..Default::default() }),
             )
         };
 
@@ -15151,6 +15477,24 @@ second</t></si>
             batches[0].sql,
             "INSERT INTO `issue_8803` (`insert_time`, `id`) VALUES\n('2026-06-24 02:00:07', 695350)"
         );
+    }
+
+    #[test]
+    fn delimited_import_decodes_dbx_formula_guards_only_on_request() {
+        let values = ["-9007199254740993", "-1.5", "=1+1", "+4912345", "-x", "'-1", "''", "'plain", "it's"];
+        let row: Vec<_> = values.iter().map(|value| serde_json::json!(value)).collect();
+        let encoded = crate::csv_export::format_csv(&values.map(String::from), std::slice::from_ref(&row));
+
+        let original = parse_csv_bytes(encoded.as_bytes(), 10).unwrap();
+        assert_eq!(original.columns[0], "'-9007199254740993");
+        assert_eq!(original.rows[0][2], serde_json::json!("'=1+1"));
+        assert_eq!(original.rows[0][5], serde_json::json!("'-1"));
+
+        let options = TableImportParseOptions { decode_formula_guard: Some(true), ..Default::default() };
+        let decoded =
+            parse_delimited_bytes_with_options(encoded.as_bytes(), TableImportSourceFormat::Csv, &options, 10).unwrap();
+        assert_eq!(decoded.columns, values.map(String::from));
+        assert_eq!(decoded.rows, vec![row]);
     }
 
     #[test]

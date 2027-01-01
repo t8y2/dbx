@@ -204,6 +204,9 @@ pub struct IndexInfo {
     /// report it) behaves exactly as before.
     #[serde(default)]
     pub constraint_backed: bool,
+    /// Name of the persisted primary-key constraint when distinct from its index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_key_constraint_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

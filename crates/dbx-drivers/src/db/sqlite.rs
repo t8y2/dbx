@@ -16,6 +16,8 @@ use std::time::Instant;
 extern crate libsqlite3_hotbundle;
 
 use super::file_validator::validate_file_path;
+use crate::models::connection::{ConnectionConfig, DatabaseConnectionInfo};
+use crate::path_utils::expand_tilde;
 use crate::sql::starts_with_executable_sql_keyword;
 use crate::types::{
     ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate, CompletionAssistantCandidateKind,
@@ -32,6 +34,8 @@ const SQLITE_LEGACY_PAGE_SIZES: &[i64] = &[4096, 1024, 512, 2048, 8192, 16384, 3
 pub struct SqliteHandle {
     conn: Option<Arc<Mutex<Connection>>>,
     worker: Option<Arc<super::sqlite_worker::SqliteWorkerClient>>,
+    // Once set, the main file's encoding cannot change. Do not cache a new file's preference.
+    file_encoding: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +46,7 @@ pub struct SqliteExtensionSpec {
 
 impl SqliteHandle {
     pub fn from_worker(worker: Arc<super::sqlite_worker::SqliteWorkerClient>) -> Self {
-        Self { conn: None, worker: Some(worker) }
+        Self { conn: None, worker: Some(worker), file_encoding: None }
     }
 
     pub fn is_remote(&self) -> bool {
@@ -109,6 +113,87 @@ pub fn validate_persistent_attachments(main_path: &str, cipher_key: &str, has_at
     Ok(())
 }
 
+/// Shared by desktop test/connect and core's lazy pool creation. SSH is routed separately.
+pub async fn connect_local(config: &ConnectionConfig) -> Result<SqliteHandle, String> {
+    let path = expand_tilde(&config.host);
+    validate_persistent_attachments(&path, &config.password, !config.attached_databases.is_empty())?;
+    let params = config.url_params.as_deref();
+    let mut extensions = sqlite_extension_specs_from_url_params(params);
+    for extension in &mut extensions {
+        extension.path = expand_tilde(&extension.path);
+    }
+    let encoding = if config.read_only { None } else { sqlite_creation_encoding(params)? };
+    let key = sqlite_cipher_key(&config.password);
+    let attachments = config.attached_databases.clone();
+    tokio::task::spawn_blocking(move || {
+        let pool = open_sqlite_handle(&path, false, key, extensions, encoding)?;
+        for attached in attachments {
+            attach_database(&pool, &attached.name, &expand_tilde(&attached.path))?;
+        }
+        Ok(pool)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn sqlite_creation_encoding(params: Option<&str>) -> Result<Option<&'static str>, String> {
+    let mut encoding = None;
+    for part in params.unwrap_or_default().trim().trim_start_matches('?').split('&') {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        if decode_url_param(key) != "dbx_sqlite_encoding" {
+            continue;
+        }
+        let value = decode_url_param(value);
+        if value.trim().is_empty() {
+            continue;
+        }
+        if encoding.is_some() {
+            return Err("Duplicate SQLite database encoding".to_string());
+        }
+        encoding = Some(match value.trim().to_ascii_uppercase().as_str() {
+            "UTF-8" => "UTF-8",
+            "UTF-16LE" => "UTF-16LE",
+            "UTF-16BE" => "UTF-16BE",
+            _ => return Err("SQLite database encoding must be UTF-8, UTF-16LE or UTF-16BE".to_string()),
+        });
+    }
+    Ok(encoding)
+}
+
+fn main_has_pages(conn: &Connection) -> Result<bool, String> {
+    conn.query_row("PRAGMA main.page_count", [], |row| row.get::<_, i64>(0))
+        .map(|count| count > 0)
+        .map_err(|e| e.to_string())
+}
+
+pub async fn database_connection_info(pool: &SqliteHandle) -> Result<Option<DatabaseConnectionInfo>, String> {
+    if pool.is_remote() {
+        return Ok(None);
+    }
+    let pool = pool.clone();
+    tokio::task::spawn_blocking(move || {
+        let server_charset = match pool.file_encoding {
+            Some(encoding) => Some(encoding.to_string()),
+            None => pool.with_connection(|conn| {
+                // Before the first schema write PRAGMA encoding is only a session preference.
+                if !main_has_pages(conn)? {
+                    return Ok(None);
+                }
+                conn.query_row("PRAGMA main.encoding", [], |row| row.get::<_, String>(0))
+                    .map(|value| Some(value.to_ascii_uppercase()))
+                    .map_err(|e| e.to_string())
+            })?,
+        };
+        Ok(Some(DatabaseConnectionInfo {
+            product_name: Some("SQLite".to_string()),
+            server_charset,
+            ..Default::default()
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 pub async fn connect_path(path: &str) -> Result<SqliteHandle, String> {
     connect_path_with_options(path, false, None, Vec::new()).await
 }
@@ -153,7 +238,7 @@ async fn connect_path_with_options(
     extensions: Vec<SqliteExtensionSpec>,
 ) -> Result<SqliteHandle, String> {
     let path = path.to_string();
-    tokio::task::spawn_blocking(move || open_sqlite_handle(&path, create_if_missing, cipher_key, extensions))
+    tokio::task::spawn_blocking(move || open_sqlite_handle(&path, create_if_missing, cipher_key, extensions, None))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -163,6 +248,7 @@ fn open_sqlite_handle(
     create_if_missing: bool,
     cipher_key: Option<String>,
     extensions: Vec<SqliteExtensionSpec>,
+    creation_encoding: Option<&str>,
 ) -> Result<SqliteHandle, String> {
     let is_memory = is_memory_database_path(path);
     let encrypted = cipher_key.as_deref().is_some_and(|key| !key.is_empty());
@@ -174,9 +260,8 @@ fn open_sqlite_handle(
     if !is_memory && create_if_missing {
         ensure_parent_dir(path)?;
     }
-    if !is_memory && !is_network_path(path) && !encrypted {
-        validate_existing_sqlite_file(path)?;
-    }
+    let file_encoding =
+        if !is_memory && !is_network_path(path) && !encrypted { validate_existing_sqlite_file(path)? } else { None };
 
     let cipher_attempts = if !encrypted {
         vec![SqliteCipherAttempt::Plain]
@@ -211,10 +296,17 @@ fn open_sqlite_handle(
             probe_sqlite_schema(&conn).map_err(|error| sqlite_open_error(path, is_wal, &error))?;
         }
         conn.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
+        // Apply on the actual handle before an extension or ATTACH can initialize main.
+        // A database with all its tables dropped still has pages and a fixed encoding.
+        if let Some(encoding) = creation_encoding.filter(|_| file_encoding.is_none()) {
+            if !conn.is_readonly(rusqlite::MAIN_DB).map_err(|e| e.to_string())? && !main_has_pages(&conn)? {
+                conn.pragma_update(None, "encoding", encoding).map_err(|e| e.to_string())?;
+            }
+        }
         load_sqlite_extensions(&conn, &extensions)?;
         register_sqlite_compat_functions(&conn)?;
 
-        return Ok(SqliteHandle { conn: Some(Arc::new(Mutex::new(conn))), worker: None });
+        return Ok(SqliteHandle { conn: Some(Arc::new(Mutex::new(conn))), worker: None, file_encoding });
     }
 
     Err(unlock_error.unwrap_or_else(|| "Encrypted SQLite database unlock failed.".to_string()))
@@ -536,6 +628,10 @@ fn sqlite_function_error(message: impl Into<String>) -> rusqlite::Error {
 
 pub fn path_has_sqlite_header(path: &Path) -> Result<bool, String> {
     let mut file = std::fs::File::open(path).map_err(|e| format!("failed to open file: {e}"))?;
+    has_sqlite_header(&mut file)
+}
+
+fn has_sqlite_header(file: &mut std::fs::File) -> Result<bool, String> {
     let mut header = [0_u8; 16];
     match file.read_exact(&mut header) {
         Ok(()) => Ok(&header == SQLITE_DATABASE_HEADER),
@@ -544,19 +640,32 @@ pub fn path_has_sqlite_header(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn validate_existing_sqlite_file(path: &str) -> Result<(), String> {
+fn validate_existing_sqlite_file(path: &str) -> Result<Option<&'static str>, String> {
     let path = Path::new(path);
     if !path.exists() {
-        return Ok(());
+        return Ok(None);
     }
     let metadata = path.metadata().map_err(|e| format!("failed to inspect SQLite database file: {e}"))?;
     if metadata.len() == 0 {
-        return Ok(());
+        return Ok(None);
     }
-    if path_has_sqlite_header(path)? {
-        return Ok(());
+    let mut file = std::fs::File::open(path).map_err(|e| format!("failed to open file: {e}"))?;
+    if !has_sqlite_header(&mut file)? {
+        return Err("Selected file is not a valid SQLite database file.".to_string());
     }
-    Err("Selected file is not a valid SQLite database file.".to_string())
+    // SQLite file format §1.3.13: big-endian encoding at offset 56. Reuse header
+    // validation so testing an idle WAL file need not create -wal/-shm sidecars.
+    // A zero field (e.g. page one is still in WAL) must be resolved by SQLite.
+    let mut rest = [0; 44];
+    if file.read_exact(&mut rest).is_err() {
+        return Ok(None);
+    }
+    Ok(match &rest[40..] {
+        [0, 0, 0, 1] => Some("UTF-8"),
+        [0, 0, 0, 2] => Some("UTF-16LE"),
+        [0, 0, 0, 3] => Some("UTF-16BE"),
+        _ => None,
+    })
 }
 
 fn load_sqlite_extensions(conn: &Connection, extensions: &[SqliteExtensionSpec]) -> Result<(), String> {
@@ -960,6 +1069,123 @@ mod tests {
         let cells = result.raw_blob_cells.expect("BLOB markers remain available");
         assert_eq!(cells.len(), 1000);
         assert_eq!(cells.last().unwrap().hex, None);
+    }
+
+    fn encoding_config(path: &Path, params: Option<&str>) -> ConnectionConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": "encoding", "name": "SQLite", "db_type": "sqlite", "host": path,
+            "username": "", "password": "", "port": 0, "ssl": false, "url_params": params,
+        }))
+        .unwrap()
+    }
+
+    async fn stored_encoding(pool: &SqliteHandle) -> Option<String> {
+        database_connection_info(pool).await.unwrap().unwrap().server_charset
+    }
+
+    #[tokio::test]
+    async fn sqlite_encoding_applies_on_first_write_not_test_or_save() {
+        let dir = tempfile::tempdir().unwrap();
+        for (index, (params, expected)) in [
+            (None, "UTF-8"),
+            (Some("dbx_sqlite_encoding=UTF-8"), "UTF-8"),
+            (Some("?cache=shared&dbx_sqlite_encoding=utf%2D16le"), "UTF-16LE"),
+            (Some("dbx_sqlite_encoding=UTF-16BE"), "UTF-16BE"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(format!("{index}.db"));
+            let config = encoding_config(&path, params);
+            assert!(connect_local(&config).await.is_err());
+            assert!(!path.exists());
+            std::fs::File::create_new(&path).unwrap();
+            let test = connect_local(&config).await.unwrap();
+            assert_eq!(stored_encoding(&test).await, None);
+            drop(test);
+            assert_eq!(path.metadata().unwrap().len(), 0);
+
+            let saved = serde_json::to_string(&config).unwrap();
+            let restored = serde_json::from_str(&saved).unwrap();
+            let pool = connect_local(&restored).await.unwrap();
+            execute_query(&pool, "CREATE TABLE notes(text_value TEXT)").await.unwrap();
+            assert_eq!(stored_encoding(&pool).await.as_deref(), Some(expected));
+            execute_query(&pool, "INSERT INTO notes VALUES ('中文🐱')").await.unwrap();
+            drop(pool);
+
+            let before = std::fs::read(&path).unwrap();
+            let mut existing = encoding_config(&path, Some("dbx_sqlite_encoding=UTF-16LE"));
+            existing.read_only = true;
+            let pool = connect_local(&existing).await.unwrap();
+            assert_eq!(stored_encoding(&pool).await.as_deref(), Some(expected));
+            let pragma = execute_query(&pool, "PRAGMA main.encoding").await.unwrap();
+            assert_eq!(pragma.rows[0][0].as_str().unwrap().to_ascii_uppercase(), expected);
+            let data = execute_query(&pool, "SELECT text_value FROM notes").await.unwrap();
+            assert_eq!(data.rows[0][0], "中文🐱");
+            drop(pool);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_encoding_respects_initialized_empty_and_wal_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for (index, ddl) in ["", "DROP TABLE t", "DROP TABLE t; PRAGMA journal_mode=WAL"].iter().enumerate() {
+            let path = dir.path().join(format!("{index}.db"));
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA encoding='UTF-16be'; CREATE TABLE t(x);").unwrap();
+            conn.execute_batch(ddl).unwrap();
+            drop(conn);
+            let before = std::fs::read(&path).unwrap();
+            let config = encoding_config(&path, Some("dbx_sqlite_encoding=UTF-16LE"));
+            let pool = connect_local(&config).await.unwrap();
+            // SQLite3MC can open transient WAL sidecars during compatibility function
+            // registration. Fetching connection info must not create additional files.
+            let sidecars = || [path.with_extension("db-wal").exists(), path.with_extension("db-shm").exists()];
+            let opened = sidecars();
+            assert_eq!(stored_encoding(&pool).await.as_deref(), Some("UTF-16BE"));
+            assert_eq!(sidecars(), opened);
+            drop(pool);
+            assert_eq!(sidecars(), [false, false]);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            let pool = connect_local(&config).await.unwrap();
+            execute_query(&pool, "CREATE TABLE second(x)").await.unwrap();
+            drop(pool);
+            let reopened = Connection::open(&path).unwrap();
+            let actual: String = reopened.query_row("PRAGMA encoding", [], |row| row.get(0)).unwrap();
+            assert_eq!(actual, "UTF-16be");
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_encoding_reads_uncheckpointed_page_one_from_the_live_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.db");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA encoding='UTF-16le'; CREATE TABLE t(x);").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(&before[56..60], &[0; 4]);
+        let pool = connect_local(&encoding_config(&path, Some("dbx_sqlite_encoding=UTF-16BE"))).await.unwrap();
+        assert_eq!(stored_encoding(&pool).await.as_deref(), Some("UTF-16LE"));
+        drop(pool);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn sqlite_encoding_rejects_unknown_values_and_skips_read_only_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.db");
+        std::fs::File::create_new(&path).unwrap();
+        for params in ["dbx_sqlite_encoding=GBK", "dbx_sqlite_encoding=UTF-8&dbx_sqlite_encoding=UTF-16BE"] {
+            assert!(connect_local(&encoding_config(&path, Some(params))).await.is_err());
+        }
+        let mut config = encoding_config(&path, Some("dbx_sqlite_encoding=UTF-16BE"));
+        config.read_only = true;
+        let pool = connect_local(&config).await.unwrap();
+        assert_eq!(stored_encoding(&pool).await, None);
+        assert_eq!(execute_query(&pool, "PRAGMA encoding").await.unwrap().rows[0][0], "UTF-8");
+        drop(pool);
+        assert_eq!(path.metadata().unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -2980,6 +3206,7 @@ pub async fn list_indexes(pool: &SqliteHandle, schema: &str, table: &str) -> Res
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             });
         }
         return Ok(indexes);
@@ -3040,6 +3267,7 @@ pub async fn list_indexes(pool: &SqliteHandle, schema: &str, table: &str) -> Res
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 });
             }
             Ok(indexes)

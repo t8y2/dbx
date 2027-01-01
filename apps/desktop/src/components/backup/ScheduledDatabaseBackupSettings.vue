@@ -14,6 +14,8 @@ import { Check, ChevronDown, ChevronRight, DatabaseBackup, Download, FileInput, 
 import * as api from "@/lib/backend/api";
 import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
 import DatabaseBackupConfigFields from "@/components/backup/DatabaseBackupConfigFields.vue";
+import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { BACKUP_COMPLETION_NOTICES } from "@/lib/backup/databaseBackupCompletion";
 import { useToast } from "@/composables/useToast";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { generateDatabaseExportId } from "@/lib/export/databaseExport";
@@ -69,6 +71,8 @@ const {
 } = useScheduledDatabaseBackups();
 const desktop = isTauriRuntime();
 const desktopBackupRunning = computed(() => desktop && activeRuns.value.some((run) => run.desktopFallback));
+const notifyOnCompletion = ref(safeLocalStorageGet(BACKUP_COMPLETION_NOTICES) === "true");
+watch(notifyOnCompletion, (enabled) => safeLocalStorageSet(BACKUP_COMPLETION_NOTICES, String(enabled)));
 const backgroundEnabled = ref(false);
 const backgroundBusy = ref(false);
 onMounted(async () => {
@@ -945,6 +949,10 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
         <p v-if="destinationRoot" class="break-all text-xs text-muted-foreground">{{ t("databaseBackup.serverDestination", { path: destinationRoot }) }}</p>
       </div>
       <Switch v-if="desktop" :model-value="backgroundEnabled" :disabled="backgroundBusy" :aria-label="t('databaseBackup.backgroundWorker')" @update:model-value="changeBackground" />
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
+      <Label for="notify-backup-completion">{{ t("databaseBackup.notifyOnCompletion") }}</Label>
+      <Switch id="notify-backup-completion" v-model="notifyOnCompletion" />
     </div>
     <p v-if="backupError" class="break-words text-sm text-destructive">{{ backupError }}</p>
     <div class="overflow-hidden rounded-md border border-border/70">

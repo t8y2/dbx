@@ -10907,6 +10907,8 @@ export default withEnglishFallback({
       friday: "Cuma",
       saturday: "Cumartesi",
     },
+    notifyOnCompletion: "Uygulama açıldığında zamanlanmış yedekleme sonuçlarını bana bildir",
+    completionNotice: "Zamanlanmış yedekleme «{name}» {status}, toplam {count} dosya",
   },
   mqTopics: {
     title: "Konular",

@@ -1896,6 +1896,8 @@ export default withEnglishFallback({
       "Agent başlatma uğursuzluğu təhlükəsizlik proqramının DBX-in Agent fayllarını skan etməsi və ya bloklaması səbəbindən baş verə bilər. Zəhmət olmasa aşağıdakı qovluğu təhlükəsizlik proqramının etibarlı zonalarına (ağ siyahıya) əlavə edin və sonra yenidən cəhd edin: {dir}",
     disconnectSelectedPartialFailures: "{succeeded} bağlantı ayrıldı, {failed} uğursuz oldu: {failures}",
     disconnectAllFailed: "Bağlantıların ayrılması uğursuz oldu: {failures}",
+    sshKeyPathPlaceholder: "Boş buraxdıqda avtomatik seçməyə cəhd edilir",
+    sshKeyPathAutomatic: "Qoşularkən avtomatik olaraq {path} istifadə edilir",
     oraclePasswordExpiredHint: "Bu Oracle hesabının parolu müddəti bitib (ORA-28001). Zəhmət olmasa açılan pəncərədə yeni parol təyin edin və ya serverdə parolu sıfırlayıb yenidən cəhd edin.",
   },
   editor: {

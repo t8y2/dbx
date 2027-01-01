@@ -2661,6 +2661,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent อาจเริ่มทำงานไม่สำเร็จ เนื่องจากซอฟต์แวร์ความปลอดภัยกำลังสแกนหรือบล็อกไฟล์ Agent ของ DBX โปรดเพิ่มไดเรกทอรีต่อไปนี้ในพื้นที่ที่เชื่อถือได้ (รายการขาว) ของซอฟต์แวร์ความปลอดภัย แล้วลองอีกครั้ง: {dir}",
     disconnectSelectedPartialFailures: "ตัดการเชื่อมต่อแล้ว {succeeded} รายการ ล้มเหลว {failed} รายการ: {failures}",
     disconnectAllFailed: "ตัดการเชื่อมต่อล้มเหลว: {failures}",
+    sshKeyPathPlaceholder: "เมื่อเว้นว่างไว้ จะลองเลือกให้อัตโนมัติ",
+    sshKeyPathAutomatic: "ใช้ {path} โดยอัตโนมัติเมื่อเชื่อมต่อ",
     oraclePasswordExpiredHint: "รหัสผ่านของบัญชี Oracle นี้หมดอายุแล้ว (ORA-28001) โปรดตั้งรหัสผ่านใหม่ในหน้าต่างป๊อปอัป หรือรีเซ็ตรหัสผ่านบนเซิร์ฟเวอร์แล้วลองอีกครั้ง",
   },
   editor: {

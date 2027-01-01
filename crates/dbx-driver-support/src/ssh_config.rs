@@ -78,6 +78,15 @@ pub fn resolve_ssh_tunnel_config(ssh: &SshTunnelConfig) -> SshTunnelConfig {
 /// OpenSSH's default identity files, in its own preference order.
 const DEFAULT_IDENTITY_FILE_NAMES: [&str; 4] = ["id_ed25519", "id_ecdsa", "id_ecdsa_sk", "id_rsa"];
 
+/// The same default used by key-auth connections when no identity is configured.
+pub fn default_identity_file() -> Option<String> {
+    find_default_identity_file(default_identity_file_exists)
+}
+
+fn default_identity_file_exists(candidate: &str) -> bool {
+    Path::new(&expand_tilde(candidate)).is_file()
+}
+
 /// Fills an empty `key_path` when the connection is set up for key auth, using
 /// the first default identity file that exists.
 ///
@@ -88,7 +97,7 @@ const DEFAULT_IDENTITY_FILE_NAMES: [&str; 4] = ["id_ed25519", "id_ecdsa", "id_ec
 /// gets the original "no key configured" behavior instead of a path that
 /// cannot be read.
 fn apply_default_identity_file(ssh: SshTunnelConfig) -> SshTunnelConfig {
-    apply_default_identity_file_with(ssh, |candidate| Path::new(&expand_tilde(candidate)).is_file())
+    apply_default_identity_file_with(ssh, default_identity_file_exists)
 }
 
 /// Same as [`apply_default_identity_file`] with an injectable existence probe,
@@ -100,12 +109,14 @@ fn apply_default_identity_file_with(mut ssh: SshTunnelConfig, exists: impl Fn(&s
     if ssh.auth_method != "key" && ssh.auth_method != "key+password" {
         return ssh;
     }
-    if let Some(path) =
-        DEFAULT_IDENTITY_FILE_NAMES.iter().map(|name| format!("~/.ssh/{name}")).find(|candidate| exists(candidate))
-    {
+    if let Some(path) = find_default_identity_file(exists) {
         ssh.key_path = path;
     }
     ssh
+}
+
+fn find_default_identity_file(exists: impl Fn(&str) -> bool) -> Option<String> {
+    DEFAULT_IDENTITY_FILE_NAMES.iter().map(|name| format!("~/.ssh/{name}")).find(|candidate| exists(candidate))
 }
 
 /// Resolves `ssh.host` plus, when its `~/.ssh/config` entry (or an ancestor

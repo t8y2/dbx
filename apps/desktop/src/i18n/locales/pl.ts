@@ -2190,6 +2190,8 @@ export default withEnglishFallback({
       "Uruchomienie komponentu Agent nie powiodło się — być może oprogramowanie zabezpieczające skanuje lub blokuje pliki komponentu Agent aplikacji DBX. Dodaj poniższy katalog do zaufanych obszarów (listy dozwolonych) w oprogramowaniu zabezpieczającym, a następnie spróbuj ponownie: {dir}",
     disconnectSelectedPartialFailures: "Rozłączono {succeeded} połączeń; niepowodzenia ({failed}): {failures}",
     disconnectAllFailed: "Rozłączenie nie powiodło się: {failures}",
+    sshKeyPathPlaceholder: "Pozostaw puste, aby spróbować wybrać automatycznie",
+    sshKeyPathAutomatic: "Podczas połączenia automatycznie używaj {path}",
     oraclePasswordExpiredHint: "Hasło tego konta Oracle wygasło (ORA-28001). Ustaw nowe hasło w oknie dialogowym lub zresetuj hasło po stronie serwera, a następnie spróbuj ponownie.",
   },
   editor: {

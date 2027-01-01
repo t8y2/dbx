@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
+import SshPrivateKeyPathInput from "@/components/connection/SshPrivateKeyPathInput.vue";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -397,8 +398,7 @@ async function testSelected() {
         </div>
         <div v-if="selectedSsh.auth_method === 'key' || selectedSsh.auth_method === 'key+password'" class="grid grid-cols-4 items-center gap-4">
           <Label class="text-xs">{{ t("connection.sshKeyPath") }}</Label>
-          <div class="col-span-3 flex items-center gap-1">
-            <Input v-model="selectedSsh.key_path" class="flex-1" placeholder="~/.ssh/id_rsa" />
+          <SshPrivateKeyPathInput v-model="selectedSsh.key_path" class="col-span-3" :host="selectedSsh.host" :hosts="sshConfigHosts">
             <Tooltip v-if="isTauriRuntime()">
               <TooltipTrigger as-child>
                 <Button variant="outline" size="icon" class="h-9 w-9 shrink-0" @click="browseSshKeyPath(selectedSsh)">
@@ -407,7 +407,7 @@ async function testSelected() {
               </TooltipTrigger>
               <TooltipContent>{{ t("connection.sshKeyPathBrowse") }}</TooltipContent>
             </Tooltip>
-          </div>
+          </SshPrivateKeyPathInput>
         </div>
         <div v-if="selectedSsh.auth_method === 'key' || selectedSsh.auth_method === 'key+password'" class="grid grid-cols-4 items-center gap-4">
           <Label class="text-xs">{{ t("connection.sshKeyPassphrase") }}</Label>

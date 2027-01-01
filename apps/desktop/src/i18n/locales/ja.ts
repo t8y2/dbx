@@ -6210,7 +6210,8 @@ export default withEnglishFallback({
     elasticsearchClearIndexDone: "{index} をクリアしました: {deleted} 件のドキュメントを削除",
     elasticsearchClearIndexPartial: "{index} は完全にはクリアされていません: {total} 件中 {deleted} 件を削除。競合やシャード障害を確認して再実行してください。",
     clonePostgresDatabase: "データベースを複製",
-    clonePostgresDatabaseHint: "管理用データベース {database} で SQL の下書きを開きます。作成権限と複製権限を確認し、複製元に他の接続がない状態でトランザクション外から実行してください。",
+    clonePostgresDatabaseHint:
+      "管理用データベース {database} で SQL の下書きを開きます。作成権限と複製権限を確認し、複製元に他の接続がない状態でトランザクション外から実行してください。DBX の接続プールがコピー元への接続を保持している場合があります。作業を保存してトランザクションを終了し、サイドバーでコピー元を右クリックして「{closeAction}」があれば選択してください。",
     clonePostgresDatabaseInvalid: "未使用で保護対象外の名前を UTF-8 で 63 バイト以内で入力してください。",
     cloneCollection: "コレクションを複製",
     cloneCollectionTitle: "新しいコレクションとして複製",

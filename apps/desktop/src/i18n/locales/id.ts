@@ -5323,7 +5323,8 @@ export default withEnglishFallback({
     elasticsearchClearIndexDone: "{index} dibersihkan: {deleted} dokumen dihapus",
     elasticsearchClearIndexPartial: "{index} dibersihkan sebagian: {deleted} dari {total} dokumen dihapus. Periksa konflik atau kegagalan shard dan jalankan lagi.",
     clonePostgresDatabase: "Klon basis data",
-    clonePostgresDatabaseHint: "Buka draf SQL di basis data pemeliharaan {database}. Jalankan di luar transaksi dengan izin untuk membuat basis data dan menyalin sumber. Tidak boleh ada sesi lain di sumber.",
+    clonePostgresDatabaseHint:
+      "Buka draf SQL di basis data pemeliharaan {database}. Jalankan di luar transaksi dengan izin untuk membuat basis data dan menyalin sumber. Tidak boleh ada sesi lain di sumber. Pool DBX dapat mempertahankan koneksi ke sumber. Simpan pekerjaan dan selesaikan transaksi. Klik kanan sumber di bilah sisi dan pilih “{closeAction}” jika tersedia.",
     clonePostgresDatabaseInvalid: "Masukkan nama basis data yang belum dipakai dan tidak dilindungi, maksimal 63 bita UTF-8.",
     cloneCollection: "Klon Koleksi",
     cloneCollectionTitle: "Klon sebagai Koleksi Baru",

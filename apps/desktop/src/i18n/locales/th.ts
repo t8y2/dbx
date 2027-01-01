@@ -6231,7 +6231,7 @@ export default withEnglishFallback({
     elasticsearchClearIndexDone: "ล้าง {index} แล้ว: ลบ Document {deleted} รายการ",
     elasticsearchClearIndexPartial: "ล้าง {index} บางส่วน: ลบ Document {deleted} จากทั้งหมด {total} รายการ ตรวจสอบ Conflict หรือ Shard Failure แล้วเรียกใช้อีกครั้ง",
     clonePostgresDatabase: "โคลนฐานข้อมูล",
-    clonePostgresDatabaseHint: "เปิดร่าง SQL ในฐานข้อมูลบำรุงรักษา {database} เรียกใช้นอกธุรกรรมด้วยสิทธิ์สร้างฐานข้อมูลและคัดลอกต้นทาง โดยต้องไม่มีเซสชันอื่นเชื่อมต่อกับต้นทาง",
+    clonePostgresDatabaseHint: "เปิดร่าง SQL ในฐานข้อมูลบำรุงรักษา {database} เรียกใช้นอกธุรกรรมด้วยสิทธิ์สร้างฐานข้อมูลและคัดลอกต้นทาง โดยต้องไม่มีเซสชันอื่นเชื่อมต่อกับต้นทาง พูลการเชื่อมต่อของ DBX อาจยังเชื่อมต่อกับต้นทางอยู่ บันทึกงานและจบธุรกรรมก่อน แล้วคลิกขวาที่ต้นทางในแถบด้านข้างและเลือก “{closeAction}” หากมีตัวเลือกนี้",
     clonePostgresDatabaseInvalid: "ป้อนชื่อฐานข้อมูลที่ยังไม่ได้ใช้และไม่ได้รับการป้องกัน ไม่เกิน 63 ไบต์ UTF-8",
     cloneCollection: "Clone Collection",
     cloneCollectionTitle: "Clone เป็น Collection ใหม่",

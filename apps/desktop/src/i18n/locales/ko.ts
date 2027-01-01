@@ -5832,7 +5832,8 @@ export default withEnglishFallback({
     elasticsearchClearIndexDone: "{index} 비움: 문서 {deleted}건 삭제",
     elasticsearchClearIndexPartial: "{index}가 완전히 비워지지 않았습니다: {total}건 중 {deleted}건 삭제. 충돌 또는 샤드 실패를 확인한 뒤 다시 실행하세요.",
     clonePostgresDatabase: "데이터베이스 복제",
-    clonePostgresDatabaseHint: "관리 데이터베이스 {database}에서 SQL 초안을 엽니다. 생성 및 복제 권한을 확인하고 원본에 다른 세션이 없는 상태로 트랜잭션 외부에서 실행하세요.",
+    clonePostgresDatabaseHint:
+      "관리 데이터베이스 {database}에서 SQL 초안을 엽니다. 생성 및 복제 권한을 확인하고 원본에 다른 세션이 없는 상태로 트랜잭션 외부에서 실행하세요. DBX 연결 풀이 원본에 대한 연결을 유지할 수 있습니다. 작업을 저장하고 트랜잭션을 종료한 후 사이드바에서 원본을 마우스 오른쪽 버튼으로 클릭하여 “{closeAction}” 항목이 있으면 선택하세요.",
     clonePostgresDatabaseInvalid: "사용 중이 아니며 보호되지 않은 이름을 UTF-8 기준 63바이트 이내로 입력하세요.",
     cloneCollection: "컬렉션 복제",
     cloneCollectionTitle: "새 컬렉션으로 복제",

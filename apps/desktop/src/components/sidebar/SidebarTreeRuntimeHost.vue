@@ -10593,7 +10593,7 @@ defineExpose({
     <DialogContent v-if="databaseClone" class="max-w-lg">
       <DialogHeader>
         <DialogTitle class="break-all">{{ t("contextMenu.clonePostgresDatabase") }} · {{ databaseClone.source }}</DialogTitle>
-        <DialogDescription class="break-words">{{ t("contextMenu.clonePostgresDatabaseHint", { database: databaseClone.maintenance }) }}</DialogDescription>
+        <DialogDescription class="break-words">{{ t("contextMenu.clonePostgresDatabaseHint", { database: databaseClone.maintenance, closeAction: t("contextMenu.closeDatabaseConnection") }) }}</DialogDescription>
       </DialogHeader>
       <form class="min-w-0 space-y-4" @submit.prevent="openDatabaseCloneDraft">
         <Input v-model="databaseClone.target" :aria-label="t('transfer.targetDatabase')" :placeholder="t('contextMenu.createDatabaseNamePlaceholder')" />

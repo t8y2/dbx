@@ -5370,7 +5370,8 @@ export default withEnglishFallback({
     elasticsearchClearIndexDone: "Wyczyszczono {index}: usunięto dokumentów: {deleted}",
     elasticsearchClearIndexPartial: "Wyczyszczono częściowo {index}: usunięto {deleted} z {total} dokumentów. Sprawdź konflikty lub błędy shardów i uruchom ponownie.",
     clonePostgresDatabase: "Klonuj bazę danych",
-    clonePostgresDatabaseHint: "Otwiera szkic SQL w bazie administracyjnej {database}. Uruchom poza transakcją z uprawnieniami do tworzenia baz i kopiowania źródła. Źródło nie może mieć innych sesji.",
+    clonePostgresDatabaseHint:
+      "Otwiera szkic SQL w bazie administracyjnej {database}. Uruchom poza transakcją z uprawnieniami do tworzenia baz i kopiowania źródła. Źródło nie może mieć innych sesji. Pula DBX może utrzymywać połączenie ze źródłem. Zapisz pracę i zakończ transakcje. Kliknij źródło prawym przyciskiem na pasku bocznym i wybierz „{closeAction}”, jeśli jest dostępne.",
     clonePostgresDatabaseInvalid: "Podaj wolną, niechronioną nazwę bazy o długości do 63 bajtów UTF-8.",
     cloneCollection: "Klonuj kolekcję",
     cloneCollectionTitle: "Klonuj jako nową kolekcję",

@@ -61,6 +61,19 @@ class HighgoAgentTest extends JdbcFakeExecutionBehaviorTest {
     }
 
     @Test
+    void combinedLoginBannerDoesNotExposeOtherLines() {
+        SQLWarning warning = new SQLWarning(
+            "Login User: sample\nWARNING: Your password has expired.\nValid Until: 2026-08-30 12:30:07+08\nLogin Address: private",
+            "01000", 42
+        );
+        SQLInvalidAuthorizationSpecException error = Assertions.assertThrows(
+            SQLInvalidAuthorizationSpecException.class, () -> HighgoAgent.checkLoginWarnings(warning)
+        );
+        Assertions.assertEquals("WARNING: Your password has expired. Valid Until: 2026-08-30 12:30:07+08", error.getMessage());
+        Assertions.assertEquals(42, error.getErrorCode());
+    }
+
+    @Test
     void normalLoginNoticesAndUpcomingExpiryAreNotErrors() {
         Assertions.assertDoesNotThrow(() -> HighgoAgent.checkLoginWarnings(null));
         Assertions.assertDoesNotThrow(() -> HighgoAgent.checkLoginWarnings(

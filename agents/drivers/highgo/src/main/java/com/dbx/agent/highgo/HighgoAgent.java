@@ -9,11 +9,11 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLInvalidAuthorizationSpecException;
 import java.sql.SQLWarning;
-import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class HighgoAgent extends PostgresLikeAgent {
+    private static final Pattern EXPIRED_LOGIN = Pattern.compile("(?im)^\\h*(?:(?:WARNING|FATAL|ERROR):\\h*)?Your password has expired\\b.*$");
     private static final Pattern VALID_UNTIL = Pattern.compile(
         "(?im)^\\h*Vali(?:ed|d) Until:\\h*(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:[+-]\\d\\d(?::?\\d\\d)?)?)\\h*$"
     );
@@ -37,9 +37,10 @@ public final class HighgoAgent extends PostgresLikeAgent {
         try {
             return super.openConnection(params);
         } catch (SQLException error) {
-            if ("08P02".equals(error.getSQLState()) && expired(error)) {
+            String rejection = expiryLine(error, "08P02");
+            if (rejection != null) {
                 throw new SQLInvalidAuthorizationSpecException(
-                    error.getMessage(), error.getSQLState(), error.getErrorCode(), error
+                    rejection, error.getSQLState(), error.getErrorCode(), error
                 );
             }
             throw error;
@@ -53,26 +54,30 @@ public final class HighgoAgent extends PostgresLikeAgent {
     }
 
     static void checkLoginWarnings(SQLWarning warnings) throws SQLInvalidAuthorizationSpecException {
-        SQLWarning rejection = null;
+        String rejection = null;
+        int vendorCode = 0;
         String until = "";
         for (SQLWarning warning = warnings; warning != null; warning = warning.getNextWarning()) {
-            if ("01000".equals(warning.getSQLState()) && expired(warning)) {
-                rejection = warning;
-            } else if (warning.getMessage() != null) {
+            String line = expiryLine(warning, "01000");
+            if (line != null) {
+                rejection = line;
+                vendorCode = warning.getErrorCode();
+            }
+            if (warning.getMessage() != null) {
                 // 登录横幅同时含账号和地址，只提取到期时间，兼容服务端 Valied 的拼写。
                 Matcher matcher = VALID_UNTIL.matcher(warning.getMessage());
                 if (matcher.find()) until = " Valid Until: " + matcher.group(1);
             }
         }
         if (rejection != null) {
-            throw new SQLInvalidAuthorizationSpecException(
-                rejection.getMessage() + until, rejection.getSQLState(), rejection.getErrorCode()
-            );
+            throw new SQLInvalidAuthorizationSpecException(rejection + until, "01000", vendorCode);
         }
     }
 
-    private static boolean expired(SQLException error) {
-        return error.getMessage() != null && error.getMessage().toLowerCase(Locale.ROOT).contains("your password has expired");
+    private static String expiryLine(SQLException error, String sqlState) {
+        if (!sqlState.equals(error.getSQLState()) || error.getMessage() == null) return null;
+        Matcher matcher = EXPIRED_LOGIN.matcher(error.getMessage());
+        return matcher.find() ? matcher.group().strip() : null;
     }
 
     @Override

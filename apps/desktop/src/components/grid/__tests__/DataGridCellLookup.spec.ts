@@ -379,8 +379,9 @@ it("opens a referencing MySQL table by a chosen key without rounding the source 
     "order details": [{ name: "fk_detail", column: "user`key", ref_schema: "sales", ref_table: "orders", ref_column: "customer" }],
   });
   item!.action!();
-  await click("[data-lookup-table]");
+  await nextTick();
   expect(metadata).not.toHaveBeenCalled();
+  expect(columns).not.toHaveBeenCalled();
   await click("[data-lookup-relations]");
   await vi.waitFor(() => expect(document.querySelectorAll("[data-lookup-relation]")).toHaveLength(2));
   expect(metadata).toHaveBeenCalledOnce();
@@ -394,7 +395,8 @@ it("opens a referencing MySQL table by a chosen key without rounding the source 
 });
 
 it("offers both outgoing constraints on one field and never selects by matching names alone", async () => {
-  const { item } = await mountGrid(0, "INT");
+  const { item, columns, condition } = await mountGrid(0, "INT");
+  columns.mockResolvedValueOnce([{ name: "uid", data_type: "INT", is_nullable: false, is_primary_key: true, column_default: null, extra: null }]);
   vi.spyOn(api, "listForeignKeysForDatabase").mockResolvedValue({
     orders: [
       { name: "fk_a", column: "customer", ref_schema: "sales", ref_table: "users", ref_column: "uid" },
@@ -413,5 +415,65 @@ it("offers both outgoing constraints on one field and never selects by matching 
   const text = [...document.querySelectorAll("[data-lookup-relation]")].map((entry) => entry.textContent).join(" ");
   expect(text).toContain("fk_a");
   expect(text).toContain("fk_b");
+  expect(openTableTarget).not.toHaveBeenCalled();
+  await click("[data-lookup-relation]:last-child");
+  await vi.waitFor(() => expect(openTableTarget).toHaveBeenCalledOnce());
+  expect(condition).toHaveBeenCalledWith(expect.objectContaining({ columnName: "uid", mode: "equals", value: "0" }));
+  expect(openTableTarget.mock.calls[0]![0]).toMatchObject({ tableName: "contacts", columnName: "uid", whereInput: "predicate" });
+});
+
+it.each([null, Number.MAX_SAFE_INTEGER + 1])("does not use a null or imprecise numeric key (%j) for relationship navigation", async (value) => {
+  const { item } = await mountGrid(value, "BIGINT");
+  item!.action!();
+  await vi.waitFor(() => expect(document.querySelector("[data-lookup-table]")).toBeTruthy());
+  expect(document.querySelector("[data-lookup-relations]")).toBeNull();
+});
+
+it("does not repeat the existing arrow for a single outgoing FK", async () => {
+  const { item } = await mountGrid("204");
+  vi.spyOn(api, "listForeignKeysForDatabase").mockResolvedValue({ orders: [{ name: "fk", column: "customer", ref_schema: "sales", ref_table: "users", ref_column: "uid" }] });
+  item!.action!();
+  await click("[data-lookup-relations]");
+  await vi.waitFor(() => expect(document.querySelector("[data-lookup-relations]")).toBeNull());
+  expect(document.querySelector("[data-lookup-relation]")).toBeNull();
+  expect(openTableTarget).not.toHaveBeenCalled();
+});
+
+it("preserves metadata errors and never falls back to an unrelated column or an unfiltered table", async () => {
+  const { item, columns, condition } = await mountGrid("not a number");
+  vi.spyOn(api, "listForeignKeysForDatabase")
+    .mockRejectedValueOnce(new Error("Access denied"))
+    .mockResolvedValue({
+      details: [{ name: "fk", column: "id", ref_schema: "sales", ref_table: "orders", ref_column: "customer" }],
+    });
+  item!.action!();
+  await click("[data-lookup-relations]");
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("Access denied"));
+  await click("[data-lookup-relations]");
+  await click("[data-lookup-relation]");
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')).toBeTruthy());
+  columns.mockResolvedValueOnce([{ name: "id", data_type: "INT", is_nullable: false, is_primary_key: true, column_default: null, extra: null }]);
+  await click("[data-lookup-relation]");
+  await vi.waitFor(() => expect(columns).toHaveBeenCalledTimes(2));
+  expect(condition).not.toHaveBeenCalled();
+  expect(openTableTarget).not.toHaveBeenCalled();
+});
+
+it.each(["switch", "mask"])("cancels pending foreign key metadata after %s and ignores late rows", async (reason) => {
+  const { item, tableName, mask, columns } = await mountGrid("204");
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof api.listForeignKeysForDatabase>>>();
+  const metadata = vi.spyOn(api, "listForeignKeysForDatabase").mockReturnValueOnce(pending.promise);
+  const cancel = vi.spyOn(api, "cancelQuery").mockResolvedValue(true);
+  item!.action!();
+  await click("[data-lookup-relations]");
+  if (reason === "switch") tableName.value = "other";
+  else mask();
+  await nextTick();
+  expect(cancel).toHaveBeenCalledWith(metadata.mock.calls[0]![4]);
+  pending.resolve({ details: [{ name: "fk", column: "id", ref_schema: "sales", ref_table: "orders", ref_column: "customer" }] });
+  await pending.promise;
+  await nextTick();
+  expect(document.querySelector("[data-lookup-relation]")).toBeNull();
+  expect(columns).not.toHaveBeenCalled();
   expect(openTableTarget).not.toHaveBeenCalled();
 });

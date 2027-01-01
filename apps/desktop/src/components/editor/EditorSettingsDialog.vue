@@ -15053,12 +15053,17 @@ LIMIT 100;</pre>
                           {{ mcpStatusLabel }}
                         </Badge>
                       </div>
-                      <p class="leading-relaxed">
+                      <p v-if="aiIsQoderCli && isWindows()" class="leading-relaxed">{{ t("ai.qoderWindowsMcpScope") }}</p>
+                      <p v-else class="leading-relaxed">
                         {{
                           t("ai.cliMcpRequiredDescription", {
                             provider: aiCliProviderLabel,
                           })
                         }}
+                      </p>
+                      <p v-if="mcpInstallError && mcpInstallMessage && aiCliMcpCanInstall" role="alert" class="select-text leading-relaxed text-destructive">
+                        {{ mcpInstallMessage }}
+                        <button type="button" class="ml-2 underline" @click="mcpInstallMessage = ''">{{ t("common.close") }}</button>
                       </p>
                       <p v-if="mcpStatus?.error || mcpStatusError" class="select-text leading-relaxed">
                         {{ mcpStatusError || mcpStatus?.error }}

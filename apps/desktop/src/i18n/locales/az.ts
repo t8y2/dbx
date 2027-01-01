@@ -4252,6 +4252,7 @@ export default withEnglishFallback({
     maxRetriesSaved: "Maksimum təkrar cəhd sayı yadda saxlanıldı",
     cliMcpRequiredTitle: "DBX MCP Server tələb olunur",
     cliMcpRequiredDescription: "{provider} verilənlər bazası sxeminə və sorğu alətlərinə daxil olmaq üçün DBX MCP Server-dən istifadə edir. Bu provayderi AI köməkçisində istifadə etməzdən əvvəl onu quraşdırın.",
+    qoderWindowsMcpScope: "Burada yalnız Windows-da DBX MCP Server yoxlanılır. WSL quraşdırmaları avtomatik istifadə edilmir. Windows-da Qoder CLI-ni quraşdırıb daxil olun, MCP-ni yerli olaraq quraşdırın və yenidən yoxlayın.",
     cliPath: "{provider} yolu",
     cliPathHint: "PATH-dən {command} əmrindən istifadə etmək üçün boş saxlayın. {loginCommand} ilə ayrıca daxil olun.",
     cliPathEnvError: "{provider} yolu yalnız icra faylının yolunu ehtiva etməlidir. Mühit dəyişənlərini aşağıda əlavə edin.",

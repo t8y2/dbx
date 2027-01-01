@@ -5283,6 +5283,7 @@ export default withEnglishFallback({
     maxRetriesSaved: "Макс. число повторов сохранено",
     cliMcpRequiredTitle: "Требуется DBX MCP Server",
     cliMcpRequiredDescription: "{provider} использует DBX MCP Server для доступа к схеме базы данных и инструментам запросов. Установите его перед использованием этого провайдера в ИИ-ассистенте.",
+    qoderWindowsMcpScope: "Здесь проверяется только DBX MCP Server в Windows. Установки в WSL автоматически не используются. Установите Qoder CLI в Windows и войдите в систему, установите MCP локально и повторите проверку.",
     cliPath: "Путь к {provider}",
     cliPathHint: "Оставьте пустым, чтобы использовать {command} из PATH. Войдите отдельно командой {loginCommand}.",
     cliPathEnvError: "Путь к {provider} должен содержать только путь к исполняемому файлу. Добавьте переменные окружения ниже.",

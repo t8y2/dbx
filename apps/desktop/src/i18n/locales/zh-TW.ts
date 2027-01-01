@@ -5285,6 +5285,7 @@ export default withEnglishFallback({
     maxRetriesSaved: "最大重試次數已儲存",
     cliMcpRequiredTitle: "需要 DBX MCP Server",
     cliMcpRequiredDescription: "{provider} 会通过 DBX MCP Server 访问数据库结构和查询工具。请先安装后再在 AI 助手中使用该提供商。",
+    qoderWindowsMcpScope: "此處只檢查 Windows 本機的 DBX MCP Server，無法自動使用 WSL 中的安裝。請在 Windows 上安裝並登入 Qoder CLI，在本機安裝 MCP 後重新檢查。",
     cliPath: "{provider} 路径",
     cliPathHint: "留空则使用 PATH 中的 {command}。请先在终端执行 {loginCommand} 登录。",
     cliPathEnvError: "{provider} 路径只能填写可执行文件路径。请在下方添加环境变量。",

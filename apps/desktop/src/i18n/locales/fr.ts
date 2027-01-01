@@ -5212,6 +5212,7 @@ export default withEnglishFallback({
     maxRetriesSaved: "Nombre max. de tentatives enregistré",
     cliMcpRequiredTitle: "DBX MCP Server requis",
     cliMcpRequiredDescription: "{provider} utilise le DBX MCP Server pour accéder au schéma de la base de données et aux outils de requête. Installez-le avant d'utiliser ce fournisseur dans l'assistant IA.",
+    qoderWindowsMcpScope: "Seul DBX MCP Server sous Windows est vérifié ici. Les installations dans WSL ne sont pas utilisées automatiquement. Installez Qoder CLI sous Windows, connectez-vous, installez MCP localement puis relancez la vérification.",
     cliPath: "Chemin de {provider}",
     cliPathHint: "Laissez vide pour utiliser {command} depuis le PATH. Connectez-vous séparément avec {loginCommand}.",
     cliPathEnvError: "Le chemin de {provider} ne doit contenir que le chemin de l'exécutable. Ajoutez les variables d'environnement ci-dessous.",

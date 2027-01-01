@@ -5122,6 +5122,7 @@ export default withEnglishFallback({
     maxOutputTokensHint: "공급자에게 전송되는 선택적 구성별 출력 토큰 제한입니다. 범위: {min}–{max}. 사고 요청은 여전히 최소 8192 토큰을 사용합니다.",
     cliMcpRequiredTitle: "DBX MCP 서버 필요",
     cliMcpRequiredDescription: "{provider}은(는) 데이터베이스 스키마와 쿼리 도구에 접근하기 위해 DBX MCP 서버를 사용합니다. AI 어시스턴트에서 이 공급자를 사용하기 전에 설치하세요.",
+    qoderWindowsMcpScope: "여기서는 Windows의 DBX MCP Server만 확인합니다. WSL에 설치된 프로그램은 자동으로 사용되지 않습니다. Windows에 Qoder CLI를 설치하고 로그인한 다음 로컬에 MCP를 설치하고 다시 확인하세요.",
     cliPath: "{provider} 경로",
     cliPathHint: "PATH의 {command}를 사용하려면 비워 두세요. {loginCommand}로 별도로 로그인하세요.",
     cliPathEnvError: "{provider} 경로에는 실행 파일 경로만 포함해야 합니다. 환경 변수는 아래에 추가하세요.",

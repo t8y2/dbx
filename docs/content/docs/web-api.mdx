@@ -89,6 +89,8 @@ Cookie: dbx_session=...
 | `DBX_DISABLE_PASSWORD=1` | Disable password protection entirely |
 | `DBX_PORT` | Change the listen port (default `4224`) |
 | `DBX_DATA_DIR` | Data directory containing `dbx.db` |
+| `DBX_WEB_LOCALE` | Default UI locale for the official Docker image, such as `zh-CN`, `en` or `pt-BR`. A saved browser language takes precedence. |
+| `DBX_WEB_THEME` | Default theme mode for the official Docker image. Accepts `light`, `dark` or `system`. A saved browser preference takes precedence. |
 | `DBX_PUBLIC_BASE_PATH` | Serve DBX under a subpath such as `/dbx` |
 | `DBX_MAX_UPLOAD_MB` | Override the general request and uploaded-file limit; default 1024 MB. Multipart routes reserve fixed protocol overhead (set at least `4096` for a 4 GiB file) |
 | `DBX_AGENT_DIR` | Override the Web Agent/driver directory; defaults to `agents` under the data directory |

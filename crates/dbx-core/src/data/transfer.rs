@@ -6,7 +6,7 @@ pub use dbx_sql::value_literals::{
 };
 
 use dbx_sql::postgres_index_key::decorate_postgres_index_key;
-use dbx_sql::value_literals::format_pg_array_text;
+use dbx_sql::value_literals::{format_clickhouse_nested_sql_literal, format_pg_array_text, ClickHouseMapSyntax};
 use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -6039,6 +6039,13 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
     {
         let json = val.as_str().map(str::to_string).unwrap_or_else(|| val.to_string());
         return format!("JSON {}", quote_string_literal(&json));
+    }
+    if *db_type == DatabaseType::ClickHouse {
+        if let Some(literal) = column_type
+            .and_then(|kind| format_clickhouse_nested_sql_literal(val, kind, ClickHouseMapSyntax::InsertValues))
+        {
+            return literal;
+        }
     }
     // The text of an array is no value of its element type: `bit(3)[]` must not become a bit.
     if val.is_string() && !is_postgres_family_target(db_type) && column_type.is_some_and(is_postgres_array_type) {
@@ -26242,6 +26249,10 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     fn arrays_follow_the_target_database() {
         use DatabaseType::*;
         let literal = |db: DatabaseType, kind: &str| escape_value_typed(&json!(["a\\b", "o'c", null]), &db, Some(kind));
+        assert_eq!(
+            escape_value_typed(&json!({"a": 1, "b": "x"}), &ClickHouse, Some("Tuple(a Int32, b String)")),
+            "(1,'x')"
+        );
         assert_eq!(literal(Postgres, "text[]"), r#"E'{"a\\\\b","o''c",NULL}'"#);
         assert_eq!(literal(ClickHouse, "Array(String)"), r"['a\\b','o''c',NULL]");
         for db in [Mysql, ClickHouse] {

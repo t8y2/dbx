@@ -50,6 +50,34 @@ export function parseStatusResult(result: QueryResult | null | undefined): Statu
   return map;
 }
 
+export function parseInnodbStatus(result: QueryResult) {
+  const raw = result.rows[0]?.[result.columns.findIndex((column) => column.toLowerCase() === "status")];
+  if (result.execution_error || result.truncated || result.has_more || result.large_value_cells?.length || typeof raw !== "string" || !raw.trim()) return null;
+  const text = raw.replace(/\r\n?/g, "\n");
+  // 只解析全局缓冲池段，避免把死锁中的 SQL 或单个缓冲池的数值当成全局指标。
+  const sections = text.split(/^-{3,}\n([A-Z][A-Z /]+)\n-{3,}$/m);
+  const buffer = sections.indexOf("BUFFER POOL AND MEMORY");
+  const pool = buffer >= 0 ? sections[buffer + 1] : "";
+  const metric = (pattern: RegExp) => {
+    const match = pattern.exec(pool);
+    return match ? Number(match[1]) : undefined;
+  };
+  // MariaDB 仅报告前两项，MySQL 还会单列单页写入数。
+  const writes = /^Pending writes:\s*LRU (\d+), flush list (\d+)(?:, single page (\d+))?[ \t]*$/m.exec(pool);
+  const hit = /^Buffer pool hit rate\s+(\d+)\s*\/\s*(\d+)/m.exec(pool);
+  const deadlock = sections.indexOf("LATEST DETECTED DEADLOCK");
+  return {
+    raw,
+    deadlock: deadlock >= 0 ? sections[deadlock + 1]?.trim() : undefined,
+    pages: metric(/^Buffer pool size\s+(\d+)/m),
+    free: metric(/^Free buffers\s+(\d+)/m),
+    dirty: metric(/^Modified db pages\s+(\d+)/m),
+    reads: metric(/^Pending reads\s+(\d+)/m),
+    writes: writes ? Number(writes[1]) + Number(writes[2]) + Number(writes[3] ?? 0) : undefined,
+    hit: hit && Number(hit[2]) > 0 ? (100 * Number(hit[1])) / Number(hit[2]) : undefined,
+  };
+}
+
 /** QPS between two samples, preferring `Queries` and falling back to `Questions`. */
 export function computeQps(prev: StatusSample, curr: StatusSample): number {
   const hasQueries = curr.status.Queries !== undefined;
@@ -80,4 +108,12 @@ export function connectionSupportsServerDashboard(connection: ConnectionConfig |
   if (connection.db_type !== "jdbc") return true;
   const profile = [connection.driver_profile, connection.connection_string, connection.jdbc_driver_class, ...(connection.jdbc_driver_paths ?? [])].filter(Boolean).join("\n");
   return !/(?:kyuubi|hive2|org\.apache\.hive\.jdbc\.HiveDriver|hive-jdbc)/i.test(profile);
+}
+
+export function connectionSupportsInnodbStatus(connection: ConnectionConfig | undefined): boolean {
+  if (!connection || !connectionSupportsServerDashboard(connection)) return false;
+  const profile = connection.driver_profile?.trim().toLowerCase();
+  if (profile && profile !== "mysql" && profile !== "mariadb" && !(connection.db_type === "jdbc" && profile === "jdbc")) return false;
+  if (connection.db_type === "mysql") return true;
+  return connection.db_type === "jdbc" && /^jdbc:(?:mysql|mariadb):/i.test(connection.connection_string?.trim() ?? "");
 }

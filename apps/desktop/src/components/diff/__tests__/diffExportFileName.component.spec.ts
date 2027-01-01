@@ -338,7 +338,7 @@ it("reports the actual transaction outcome and counts without retaining script t
   expect(row.textContent).not.toMatch(/CREATE TABLE|sensitive detail/);
 });
 
-it("tracks a data batch while running, then reports a manual rollback separately from execution", async () => {
+it.each(["rollback", "rollbackError", "commitError"])("tracks a data batch and finishes its history after %s", async (action) => {
   const session = dataSession();
   Object.assign(session.config, { sourceConnectionId: "src", sourceDatabase: "orders", targetConnectionId: "target", targetDatabase: "backup" });
   session.syncPlan = { ...emptyDataCompareSyncPlan(), statementCount: 1, syncStatements: ["INSERT INTO items VALUES ('private sample')"], syncSql: "INSERT INTO items VALUES ('private sample');" };
@@ -357,7 +357,10 @@ it("tracks a data batch while running, then reports a manual rollback separately
       }),
   );
   const rollback = vi.spyOn(api, "rollbackManualTransaction").mockResolvedValue({ columns: [], rows: [], execution_time_ms: 0, affected_rows: 0 });
+  const commit = vi.spyOn(api, "commitManualTransaction").mockRejectedValue(new Error("commit timeout"));
+  if (action === "rollbackError") rollback.mockRejectedValueOnce(new Error("rollback timeout"));
   onTestFinished(() => {
+    commit.mockRestore();
     begin.mockRestore();
     execute.mockRestore();
     rollback.mockRestore();
@@ -376,9 +379,14 @@ it("tracks a data batch while running, then reports a manual rollback separately
   await vi.waitFor(() => expect(row.dataset.status).toBe("pendingCommit"));
   expect(row.textContent).toContain("1/1");
   expect(row.textContent).not.toContain("private sample");
-  button(en.toolbar.rollback).click();
-  await vi.waitFor(() => expect(row.dataset.status).toBe("rolledBack"));
-  expect(rollback).toHaveBeenCalledOnce();
+  const history = useCompareSyncHistory();
+  button(action === "commitError" ? en.toolbar.commit : en.toolbar.rollback).click();
+  await vi.waitFor(() => expect(row.dataset.status).toBe(action === "rollback" ? "rolledBack" : "unknown"));
+  expect(commit).toHaveBeenCalledTimes(action === "commitError" ? 1 : 0);
+  expect(rollback).toHaveBeenCalledTimes(action === "commitError" ? 0 : 1);
+  expect(history.runs[0].ended).toBeDefined();
+  history.clear();
+  expect(history.runs).toEqual([]);
 });
 
 it("retains unresolved entries through the rolling window and clear without crossing app instances", () => {

@@ -133,6 +133,7 @@ import {
   tabIconClass,
   tabTooltipLines,
 } from "@/lib/tabs/tabPresentation";
+import { assignTabWorkspace, tabWorkspace, workspaceTabs } from "@/lib/tabs/tabWorkspace";
 import { queryTabExternalFilePath } from "@/lib/sql/sqlFileOpen";
 import { activeTabSidebarTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import "./appTabBar.css";
@@ -177,7 +178,52 @@ const { t } = useI18n();
 const queryStore = useQueryStore();
 const settingsStore = useSettingsStore();
 const connectionStore = useConnectionStore();
-const productionTabs = computed(() => new Set(props.tabs.filter((tab) => productionContextForDatabase(connectionStore.getConfig(tab.connectionId), tab.database).active).map((tab) => tab.id)));
+const visibleWorkspaceTabs = computed(() => workspaceTabs(props.tabs, props.activeTabId));
+const activeWorkspace = computed(() => tabWorkspace(visibleWorkspaceTabs.value[0]));
+const workspaceChoices = computed(() => {
+  const byName = new Map<string, string[]>();
+  for (const tab of props.tabs) {
+    const name = tabWorkspace(tab);
+    const ids = byName.get(name);
+    if (ids) ids.push(tab.id);
+    else byName.set(name, [tab.id]);
+  }
+  return byName;
+});
+const workspaceTargetId = ref("");
+const workspaceDraft = ref("");
+const workspaceTarget = computed(() => props.tabs.find((tab) => tab.id === workspaceTargetId.value));
+const workspaceOpen = computed({
+  get: () => !!workspaceTarget.value,
+  set: (open: boolean) => {
+    if (!open) workspaceTargetId.value = "";
+  },
+});
+
+function editWorkspace(tab: QueryTab) {
+  workspaceTargetId.value = tab.id;
+  workspaceDraft.value = tabWorkspace(tab);
+}
+
+function saveWorkspace() {
+  const target = workspaceTarget.value;
+  if (!target) return;
+  if (!assignTabWorkspace(target, workspaceDraft.value)) {
+    toast(t("tabs.workspaceSaveFailed"), 4000);
+    return;
+  }
+  workspaceOpen.value = false;
+  activateTab(target.id);
+}
+
+function switchWorkspace(event: Event) {
+  const ids = workspaceChoices.value.get((event.target as HTMLSelectElement).value);
+  if (!ids?.length) return;
+  const previous = [...queryStore.recentTabIds].reverse().find((id) => ids.includes(id));
+  activateTab(previous ?? ids[0]!);
+}
+
+const productionTabs = computed(() => new Set(visibleWorkspaceTabs.value.filter((tab) => productionContextForDatabase(connectionStore.getConfig(tab.connectionId), tab.database).active).map((tab) => tab.id)));
 const toolbar = inject(EDITOR_TOOLBAR_ACTIONS, null);
 const tabWindowTransfer = inject(TAB_WINDOW_TRANSFER, null);
 let releaseTabDragSelection: (() => void) | undefined;
@@ -312,7 +358,7 @@ function getSpecialPageTabMenuItems(surface: "settings" | "driverStore" | "plugi
   ];
 }
 
-const hasHorizontalFixedRows = computed(() => !isVerticalLayout.value && !isTwoRowLayout.value && props.tabs.some((tab) => tab.pinned) && (props.tabs.some((tab) => !tab.pinned) || showSpecialPageTabs.value));
+const hasHorizontalFixedRows = computed(() => !isVerticalLayout.value && !isTwoRowLayout.value && visibleWorkspaceTabs.value.some((tab) => tab.pinned) && (visibleWorkspaceTabs.value.some((tab) => !tab.pinned) || showSpecialPageTabs.value));
 const tabBarClass = computed(() => [
   isClassicLayout.value ? "classic-tab-layout" : "separated-tab-layout",
   isVerticalLayout.value
@@ -341,8 +387,8 @@ const tabScrollbarThumbStyle = computed<CSSProperties>(() => ({
 // mirror that group instead of reaching into the pane's other groups (#15821).
 // Other layouts have no selected group and keep the whole pane's tabs.
 const overflowScopeTabs = computed(() => {
-  if (!isTwoRowLayout.value || twoRowSelectedKey.value === null) return props.tabs;
-  return props.tabs.filter((tab) => tabGroupKey(tab) === twoRowSelectedKey.value);
+  if (!isTwoRowLayout.value || twoRowSelectedKey.value === null) return visibleWorkspaceTabs.value;
+  return visibleWorkspaceTabs.value.filter((tab) => tabGroupKey(tab) === twoRowSelectedKey.value);
 });
 const tabOverflowOpen = ref(false);
 const tabLayoutRevision = ref(0);
@@ -464,7 +510,7 @@ const showOverflowControl = computed(() => {
   // clipping back into the arrow there would rebuild the loop that the
   // constant reservation exists to break.
   const hasHiddenTab = hasHorizontalFixedRows.value ? fixedTabsScroll.hasTabOverflow.value || regularTabsScroll.hasTabOverflow.value || hasHorizontalRowOverflow() : hasTabOverflow.value || hasTruncatedTabTitle.value;
-  return props.tabs.length > 0 && hasHiddenTab && !isWrapLayout.value && !isVerticalLayout.value;
+  return visibleWorkspaceTabs.value.length > 0 && hasHiddenTab && !isWrapLayout.value && !isVerticalLayout.value;
 });
 // The custom horizontal drag scrollbar only makes sense for a single-row
 // horizontally scrollable strip that actually overflows. Two-row mode keeps
@@ -834,7 +880,7 @@ function commitTabGroupReorder(sourceKey: string, targetKey: string, section: st
   if (mode !== settingsStore.editorSettings.tabGroupMode || sourceKey === targetKey) return;
   const visibleKeys = visibleTabGroupKeysForSection(section);
   if (!visibleKeys.includes(sourceKey) || !visibleKeys.includes(targetKey)) return;
-  const currentKeys = [...new Set(props.tabs.map(tabGroupKey))].sort(compareTabGroupKeys);
+  const currentKeys = [...new Set(visibleWorkspaceTabs.value.map(tabGroupKey))].sort(compareTabGroupKeys);
   const orders = settingsStore.editorSettings.tabGroupOrders;
   const order = [...new Set([...(orders?.[mode] ?? []), ...currentKeys])];
   const next = order.filter((item) => item !== sourceKey);
@@ -981,7 +1027,7 @@ function hierarchyDatabaseLabel(tab: QueryTab) {
 
 const databaseTabGroupIdentityDisplaysByLabel = computed(() => {
   const identitiesByLabel = new Map<string, Map<string, { connectionLabel: string; connectionTargetLabel: string }>>();
-  for (const tab of props.tabs) {
+  for (const tab of visibleWorkspaceTabs.value) {
     const label = databaseTabGroupBaseLabel(tab);
     const identities = identitiesByLabel.get(label) ?? new Map<string, { connectionLabel: string; connectionTargetLabel: string }>();
     identities.set(databaseTabGroupKey(tab), {
@@ -1025,8 +1071,8 @@ function sortDisplayedTabs(tabs: QueryTab[]) {
     .map(({ tab }) => tab);
 }
 
-const sortedPinnedTabs = computed(() => sortDisplayedTabs(props.tabs.filter((tab) => tab.pinned)));
-const sortedRegularTabs = computed(() => sortDisplayedTabs(props.tabs.filter((tab) => !tab.pinned)));
+const sortedPinnedTabs = computed(() => sortDisplayedTabs(visibleWorkspaceTabs.value.filter((tab) => tab.pinned)));
+const sortedRegularTabs = computed(() => sortDisplayedTabs(visibleWorkspaceTabs.value.filter((tab) => !tab.pinned)));
 
 const collapsedTabGroups = ref<Set<string>>(new Set());
 const collapsingTabGroups = ref<Set<string>>(new Set());
@@ -1084,7 +1130,7 @@ function isGroupCollapsed(groupId: string) {
 }
 
 const activeTabGroupIds = computed(() => {
-  const activeTab = props.tabs.find((item) => isTabActive(item));
+  const activeTab = visibleWorkspaceTabs.value.find((item) => isTabActive(item));
   if (!activeTab) return new Set<string>();
   if (settingsStore.editorSettings.tabGroupMode !== "sidebar") return new Set([tabGroupId(activeTab)]);
   const ids = new Set<string>();
@@ -1224,7 +1270,7 @@ function tabGroupIdsInPane() {
   if (settingsStore.editorSettings.tabGroupMode === "sidebar") {
     return [...new Set(stripSections.value.flatMap((section) => section.entries.filter((entry) => entry.kind === "header").map((entry) => entry.groupId)))];
   }
-  return [...new Set(props.tabs.map((tab) => tabGroupId(tab)))];
+  return [...new Set(visibleWorkspaceTabs.value.map((tab) => tabGroupId(tab)))];
 }
 
 function collapseAllTabGroups() {
@@ -1382,7 +1428,7 @@ function tabsInSemanticGroup(tab: QueryTab) {
   if (settingsStore.editorSettings.tabGroupMode === "none") return [];
   const groupKey = tabGroupKey(tab);
   const pinned = Boolean(tab.pinned);
-  return props.tabs.filter((item) => Boolean(item.pinned) === pinned && tabGroupKey(item) === groupKey);
+  return visibleWorkspaceTabs.value.filter((item) => Boolean(item.pinned) === pinned && tabGroupKey(item) === groupKey);
 }
 
 function isTabInDisplayedGroup(tab: QueryTab): boolean {
@@ -1404,7 +1450,7 @@ function tabsInTabGroup(tab: QueryTab): QueryTab[] {
   if (settingsStore.editorSettings.tabGroupMode === "sidebar" && tab.connectionId) {
     const pinned = Boolean(tab.pinned);
     const dbKey = sidebarDatabaseTabGroupKey(tab);
-    return props.tabs.filter((item) => Boolean(item.pinned) === pinned && Boolean(item.connectionId) && sidebarDatabaseTabGroupKey(item) === dbKey);
+    return visibleWorkspaceTabs.value.filter((item) => Boolean(item.pinned) === pinned && Boolean(item.connectionId) && sidebarDatabaseTabGroupKey(item) === dbKey);
   }
   return tabsInSemanticGroup(tab);
 }
@@ -1419,17 +1465,17 @@ function tabsInHeaderGroup(entry: Extract<StripEntry, { kind: "header" }>): Quer
     // selected connection; single-row/vertical strips keep sections separate.
     const matchesSection = (item: QueryTab) => (isTwoRowLayout.value ? true : Boolean(item.pinned) === Boolean(entry.pinned));
     if (entry.level === "connection") {
-      return props.tabs.filter((item) => matchesSection(item) && item.connectionId === entry.tab.connectionId);
+      return visibleWorkspaceTabs.value.filter((item) => matchesSection(item) && item.connectionId === entry.tab.connectionId);
     }
     const dbKey = sidebarDatabaseTabGroupKey(entry.tab);
-    return props.tabs.filter((item) => matchesSection(item) && Boolean(item.connectionId) && sidebarDatabaseTabGroupKey(item) === dbKey);
+    return visibleWorkspaceTabs.value.filter((item) => matchesSection(item) && Boolean(item.connectionId) && sidebarDatabaseTabGroupKey(item) === dbKey);
   }
   return tabsInSemanticGroup(entry.tab);
 }
 
 function otherTabIdsOutsideGroup(keptTabIds: readonly string[], scope: { pinnedSection?: boolean } = {}): string[] {
   const kept = new Set(keptTabIds);
-  return props.tabs
+  return visibleWorkspaceTabs.value
     .filter((item) => {
       if (kept.has(item.id)) return false;
       // Single-row/vertical headers live inside either the pinned or regular
@@ -1470,7 +1516,7 @@ function closeOtherTabGroups(keptTabIds: readonly string[], otherTabIds: readonl
   } else {
     const remembered = preferredGroupKey !== undefined ? twoRowGroupActiveTabs.get(preferredGroupKey) : undefined;
     const preferredCandidates = [remembered, props.activeTabId, ...keptTabIds];
-    finalActiveTabId = preferredCandidates.find((id): id is string => !!id && !closing.has(id) && props.tabs.some((item) => item.id === id)) ?? queryStore.tabs.find((item) => !closing.has(item.id))?.id ?? null;
+    finalActiveTabId = preferredCandidates.find((id): id is string => !!id && !closing.has(id) && visibleWorkspaceTabs.value.some((item) => item.id === id)) ?? queryStore.tabs.find((item) => !closing.has(item.id))?.id ?? null;
   }
   queryStore.closeTabsByIds(uniqueIds, finalActiveTabId);
 }
@@ -1520,7 +1566,7 @@ function selectTabOrganizationItem(value: string) {
 }
 
 function getTabGroupWindowMenuItems(tabIds: readonly string[]): ContextMenuItem[] {
-  const tabs = [...new Set(tabIds)].map((id) => props.tabs.find((tab) => tab.id === id)).filter((tab): tab is QueryTab => !!tab);
+  const tabs = [...new Set(tabIds)].map((id) => visibleWorkspaceTabs.value.find((tab) => tab.id === id)).filter((tab): tab is QueryTab => !!tab);
   const enabled = !!props.canDetachTabs && !!tabWindowTransfer && tabs.length > 0 && tabs.every(canSerializeOpenTab);
   return [
     { label: t("contextMenu.openTabGroupInNewWindow"), action: () => void tabWindowTransfer?.openTabsInNewWindow(tabs), icon: ExternalLink, visible: enabled },
@@ -1778,7 +1824,7 @@ const railScrollbarThumbStyle = computed<CSSProperties>(() => ({
 const twoRowSelectedKey = computed<string | null>(() => {
   const items = twoRowGroupItems.value;
   if (!items.length) return null;
-  const activeTab = props.tabs.find((tab) => isTabActive(tab));
+  const activeTab = visibleWorkspaceTabs.value.find((tab) => isTabActive(tab));
   if (activeTab) {
     const key = tabGroupKey(activeTab);
     if (items.some((item) => item.key === key)) return key;
@@ -1864,7 +1910,7 @@ const twoRowTabEntries = computed<StripEntry[]>(() => {
 
 function getTwoRowGroupMenuItems(group: TwoRowGroupItem): ContextMenuItem[] {
   const customization = group.key ? tabGroupCustomization(group.tab) : undefined;
-  const groupTabIds = props.tabs.filter((item) => tabGroupKey(item) === group.key).map((item) => item.id);
+  const groupTabIds = visibleWorkspaceTabs.value.filter((item) => tabGroupKey(item) === group.key).map((item) => item.id);
   const otherTabIds = otherTabIdsOutsideGroup(groupTabIds);
   return [
     ...getTabGroupWindowMenuItems(group.tabIds),
@@ -1890,7 +1936,7 @@ const stripSections = computed(() => {
   const fixed = { key: "fixed", pinned: true, entries: pinnedStripEntries.value };
   const regular = { key: "regular", pinned: false, entries: regularStripEntries.value };
   if (isVerticalLayout.value) return [fixed, regular];
-  if (props.tabs.some((tab) => tab.pinned) && !props.tabs.some((tab) => !tab.pinned) && !showSpecialPageTabs.value) return [fixed];
+  if (visibleWorkspaceTabs.value.some((tab) => tab.pinned) && !visibleWorkspaceTabs.value.some((tab) => !tab.pinned) && !showSpecialPageTabs.value) return [fixed];
   if (!hasHorizontalFixedRows.value) return [regular];
   return settingsStore.editorSettings.tabPlacement === "top" ? [regular, fixed] : [fixed, regular];
 });
@@ -2256,6 +2302,12 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       onRename: () => startRenameTab(tab),
       onDuplicate: () => queryStore.duplicateTab(tab.id),
     }),
+    {
+      tabActionId: "workspace",
+      label: t("tabs.moveWorkspace"),
+      action: () => editWorkspace(tab),
+      icon: Blocks,
+    },
     {
       tabActionId: "suffix",
       label: t("contextMenu.setTabSuffix"),
@@ -2725,7 +2777,7 @@ watch([twoRowGroupItems, railSpecialPageItems], () => updateRailScroll(), { flus
 
 watch(
   () => [
-    props.tabs.map((tab) => `${tab.id}:${tab.pinned ? "1" : "0"}:${tab.title}:${tab.mode}`).join("|"),
+    visibleWorkspaceTabs.value.map((tab) => `${tab.id}:${tab.pinned ? "1" : "0"}:${tab.title}:${tab.mode}`).join("|"),
     props.specialPageTabs?.settingsOpen,
     props.specialPageTabs?.driverStoreOpen,
     settingsStore.editorSettings.tabLayout,
@@ -2926,6 +2978,18 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
       class="relative flex w-full min-w-0 shrink-0 overflow-hidden"
       :class="[isVerticalLayout ? ['min-h-0 flex-1 flex-col items-stretch'] : isClassicLayout ? 'h-9 items-stretch' : 'h-10 items-center px-2', { 'has-tab-overflow-control': showOverflowControl, 'has-tab-action-controls': canNewQuery && !isVerticalLayout && isNewQueryActionOverlay }]"
     >
+      <select
+        v-if="workspaceChoices.size > 1 || activeWorkspace"
+        data-tab-workspace
+        :aria-label="t('tabs.workspace')"
+        :title="activeWorkspace || t('tabs.defaultWorkspace')"
+        :value="activeWorkspace"
+        class="mx-1 h-7 min-w-0 shrink-0 self-center rounded-md border border-input bg-background px-1 text-xs"
+        :class="isVerticalLayout ? 'w-[calc(100%-0.5rem)]' : 'max-w-[30%]'"
+        @change="switchWorkspace"
+      >
+        <option v-for="[name, ids] in workspaceChoices" :key="name" :value="name">{{ name || t("tabs.defaultWorkspace") }} · {{ ids.length }}</option>
+      </select>
       <LightDropdown
         v-if="!isVerticalLayout && !isTwoRowLayout"
         model-value=""
@@ -3295,6 +3359,27 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
     <div v-if="isVerticalLayout && !isTabBarCollapsed" class="panel-resize-handle" :class="settingsStore.editorSettings.tabPlacement === 'right' ? 'panel-resize-handle--left' : 'panel-resize-handle--right'" @pointerdown="emit('start-resize', $event)" />
     <TabMenuPreferencesDialog v-if="tabMenuPreferencesOpen" v-model:open="tabMenuPreferencesOpen" :vertical="isVerticalLayout" />
 
+    <Dialog v-model:open="workspaceOpen">
+      <DialogContent class="sm:max-w-[420px]">
+        <DialogHeader>
+          <DialogTitle>{{ t("tabs.moveWorkspace") }}</DialogTitle>
+        </DialogHeader>
+        <label class="grid gap-2 text-sm">
+          <span class="truncate">{{ workspaceTarget?.title }}</span>
+          <Input v-model="workspaceDraft" data-workspace-name maxlength="80" :placeholder="t('tabs.defaultWorkspace')" :aria-label="t('tabs.workspace')" @keydown.enter.prevent="!$event.isComposing && saveWorkspace()" />
+          <span class="text-xs text-muted-foreground">{{ t("tabs.workspaceHint") }}</span>
+        </label>
+        <div class="flex max-h-40 flex-wrap gap-1 overflow-auto">
+          <Button v-for="name in new Set(['', ...workspaceChoices.keys()])" :key="name" variant="outline" size="sm" class="max-w-full" @click="workspaceDraft = name">
+            <span class="truncate">{{ name || t("tabs.defaultWorkspace") }}</span>
+          </Button>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" @click="workspaceOpen = false">{{ t("common.cancel") }}</Button>
+          <Button :disabled="workspaceDraft.trim() === tabWorkspace(workspaceTarget)" @click="saveWorkspace">{{ t("common.save") }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <Dialog v-model:open="tabGroupEditorOpen">
       <DialogContent class="sm:max-w-[400px]">
         <DialogHeader>

@@ -299,6 +299,7 @@ export default withEnglishFallback({
   sidebarMenu,
   oracleIndex: { mixedDraft: "Oracle indeks değişikliklerini diğer tablo yapısı değişikliklerinden ayrı uygulayın." },
   pluginPlatform: {
+    batchPackageConfirm: "Bu {count} eklenti paketi kurulsun veya güncellensin mi? Hatalardan sonra işlem devam eder ve başarılı değişiklikler korunur.",
     marketplaceStatus: { "requires-newer-dbx": "Daha yeni DBX gerekli", incompatible: "Uyumsuz" },
     requiresNewerDbx: "Bu sürüm daha yeni bir DBX sürümü gerektiriyor.",
     requiresNewerDbxWithRequirement: "Bu sürüm {requirement} gerektiriyor.",

@@ -348,6 +348,7 @@ export default withEnglishFallback({
   docs,
   dataDictionary,
   pluginPlatform: {
+    batchPackageConfirm: "Pasang atau perbarui {count} paket plugin ini? Proses berlanjut setelah kegagalan dan perubahan yang berhasil tetap disimpan.",
     openUrlTitle: "Buka URL eksternal",
     openUrlPrompt: "Plugin {name} ingin membuka URL ini di browser Anda.",
     dataAccessConsent: '"{name}" ingin membaca data dari koneksi "{connection}". Selama koneksi tersebut terbuka, plugin dapat menjalankan kueri read-only pada koneksi itu hingga Anda mencabut aksesnya di Plugin Center. Izinkan?',

@@ -505,6 +505,7 @@ export default withEnglishFallback({
   docs,
   dataDictionary,
   pluginPlatform: {
+    batchPackageConfirm: "Installer ou mettre à jour ces {count} extensions ? Les échecs n’interrompent pas le traitement et les modifications réussies sont conservées.",
     dataAccessConsent: "« {name} » souhaite lire des données de la connexion « {connection} ». Tant que cette connexion est ouverte, le plugin peut y exécuter des requêtes en lecture seule jusqu'à ce que vous révoquiez l'accès dans le Centre des plugins. Autoriser ?",
     dataAccessConsentTitle: "Demande d'accès aux données",
     aiTools: {

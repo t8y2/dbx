@@ -657,6 +657,7 @@ export default withEnglishFallback({
   docs,
   dataDictionary,
   pluginPlatform: {
+    batchPackageConfirm: "Instalar ou atualizar estes {count} plugins? O processo continuará após falhas e as alterações bem-sucedidas serão mantidas.",
     openUrlTitle: "Abrir URL externa",
     openUrlPrompt: "O plugin {name} deseja abrir esta URL no seu navegador.",
     dataAccessConsent: '"{name}" quer ler dados da conexão "{connection}". Enquanto essa conexão estiver aberta, o plugin poderá executar consultas somente leitura nela até você revogar o acesso na Central de plugins. Permitir?',

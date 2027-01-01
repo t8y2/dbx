@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import i18n from "@/i18n";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { useQueryStore } from "@/stores/queryStore";
 import * as api from "@/lib/backend/api";
 import { createColumnDrafts } from "@/lib/table/tableStructureEditorState";
@@ -19,12 +20,13 @@ vi.mock("@/lib/backend/api", async (original) => ({
   listDataTypes: async () => [],
   getTableOwner: async () => "sales",
   loadSchemaCache: async () => null,
+  deleteSchemaCachePrefix: vi.fn(async () => {}),
   saveSchemaCache: async () => {},
   getTablePartitionStatus: async () => ({ isPartitionedParent: false, isPartition: false, isForeign: false }),
   listPlugins: async () => [],
   listInstalledAgents: async () => [],
   listInstalledAgentsLocal: async () => [],
-  buildRenameObjectSql: vi.fn(async () => 'ALTER TABLE "sales"."Orders" RENAME TO "Orders 2"'),
+  buildRenameObjectSql: vi.fn(async () => 'ALTER TABLE "sales"."Orders" RENAME TO "Orders 2";'),
   executeQuery: vi.fn(async () => ({ columns: [], rows: [] })),
 }));
 
@@ -67,6 +69,8 @@ async function mountEditor() {
   });
   const button = () => host.querySelector<HTMLButtonElement>("[data-rename-structure-table]")!;
   await vi.waitFor(() => expect(button()?.disabled).toBe(false));
+  expect(vi.mocked(api.executeQuery).mock.calls.every(([, , sql]) => /^SELECT/.test(sql))).toBe(true);
+  vi.mocked(api.executeQuery).mockClear();
   async function preview() {
     button().click();
     expect(showRenameObjectDialog.value).toBe(true);
@@ -76,17 +80,19 @@ async function mountEditor() {
     expect(api.buildRenameObjectSql).toHaveBeenCalledWith(expect.objectContaining({ oldName: "Orders", newName: "Orders 2", schema: "sales", objectType: "TABLE" }));
     expect(api.executeQuery).not.toHaveBeenCalled();
   }
-  return { store, host, button, preview, tab, other: query.tabs.find((t) => t.id === other)!, confirm: () => onOpenDialogController.mock.lastCall![0].confirmRenameObject() };
+  return { store, host, button, preview, tab, safety: useProductionSafetyStore(pinia), other: query.tabs.find((t) => t.id === other)!, confirm: () => onOpenDialogController.mock.lastCall![0].confirmRenameObject() };
 }
 
 it("uses the editor's schema rather than the selected sidebar node and follows the successful rename", async () => {
   const { preview, confirm, tab, other } = await mountEditor();
   await preview();
   await confirm();
-  expect(api.executeQuery).toHaveBeenCalledExactlyOnceWith("conn", "db", 'ALTER TABLE "sales"."Orders" RENAME TO "Orders 2"', "sales", undefined, expect.anything());
+  expect(api.executeQuery).toHaveBeenCalledExactlyOnceWith("conn", "db", 'ALTER TABLE "sales"."Orders" RENAME TO "Orders 2";', "sales", undefined, expect.anything());
   expect(tab.structureTableName).toBe("Orders 2");
   expect(tab.title).toContain("Orders 2");
   expect(other.structureTableName).toBe("Orders");
+  expect(api.deleteSchemaCachePrefix).toHaveBeenCalledWith(expect.stringContaining(":sales:Orders:"));
+  expect(api.deleteSchemaCachePrefix).toHaveBeenCalledWith(expect.stringContaining(":sales:Orders%202:"));
 });
 
 it("preserves the old name on cancel and on a failed statement", async () => {
@@ -117,6 +123,25 @@ it("blocks unsaved edits and rechecks read-only status before dispatch", async (
   await preview();
   store.connections[0]!.read_only = true;
   await confirm();
+  expect(api.executeQuery).not.toHaveBeenCalled();
+  expect(tab.structureTableName).toBe("Orders");
+});
+
+it("sends no SQL on production cancellation or a target change during review", async () => {
+  const { store, safety, tab, preview, confirm } = await mountEditor();
+  store.connections[0]!.production_databases = ["db"];
+  await preview();
+  const cancelled = confirm();
+  await vi.waitFor(() => expect(safety.pending?.sql).toContain('"sales"."Orders"'));
+  safety.cancel();
+  await cancelled;
+  expect(api.executeQuery).not.toHaveBeenCalled();
+
+  const pending = confirm();
+  await vi.waitFor(() => expect(safety.pending?.database).toBe("db"));
+  tab.schema = "audit";
+  safety.confirm();
+  await pending;
   expect(api.executeQuery).not.toHaveBeenCalled();
   expect(tab.structureTableName).toBe("Orders");
 });

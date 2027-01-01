@@ -7890,6 +7890,55 @@ fn postgres_transaction_begin_sql(consistent_snapshot: bool) -> &'static str {
     }
 }
 
+trait MysqlTransactionSetup {
+    fn execute_setup(
+        &mut self,
+        sql: &'static str,
+    ) -> impl std::future::Future<Output = Result<(), mysql_async::Error>> + Send;
+}
+
+impl MysqlTransactionSetup for mysql_async::Conn {
+    async fn execute_setup(&mut self, sql: &'static str) -> Result<(), mysql_async::Error> {
+        self.query_drop(sql).await
+    }
+}
+
+async fn mysql_begin_with_session_settings(
+    consistent_snapshot: bool,
+    mysql_catalog_dialect: Option<db::mysql::MySqlCatalogDialect>,
+    conn: &mut impl MysqlTransactionSetup,
+) -> Result<(), String> {
+    if let Some(isolation_sql) = mysql_transaction_isolation_sql(consistent_snapshot, mysql_catalog_dialect) {
+        conn.execute_setup(isolation_sql).await.map_err(|e| format!("SET TRANSACTION failed: {e}"))?;
+    }
+    let mut syntax_errors = Vec::new();
+    let mut rejected_with = false;
+    for begin_sql in mysql_transaction_begin_sql_candidates(consistent_snapshot, mysql_catalog_dialect) {
+        if rejected_with && *begin_sql != "START TRANSACTION" {
+            continue;
+        }
+        match conn.execute_setup(begin_sql).await {
+            Ok(()) => {
+                syntax_errors.clear();
+                break;
+            }
+            Err(error) if mysql_backup_rejects_with_clause(&error, begin_sql, mysql_catalog_dialect) => {
+                // 隔离级别已在本连接设置成功，只跳过同样以 WITH 开头的候选，仍须成功开启事务。
+                rejected_with = true;
+                syntax_errors.push(format!("{begin_sql}: {error}"));
+            }
+            Err(error) if mysql_error_is_syntax_error(&error) => {
+                syntax_errors.push(format!("{begin_sql}: {error}"));
+            }
+            Err(error) => return Err(format!("START TRANSACTION failed: {error}")),
+        }
+    }
+    if !syntax_errors.is_empty() {
+        return Err(format!("START TRANSACTION failed for all compatible forms: {}", syntax_errors.join("; ")));
+    }
+    Ok(())
+}
+
 fn mysql_transaction_begin_sql_candidates(
     consistent_snapshot: bool,
     catalog_dialect: Option<db::mysql::MySqlCatalogDialect>,
@@ -8109,34 +8158,7 @@ async fn begin_transaction_session(
                 db::mysql::select_session_database(&mut conn, database).await?;
             }
             db::mysql::apply_catalog_database_context(&mut conn, mysql_catalog_dialect, catalog, database).await?;
-            if let Some(isolation_sql) = mysql_transaction_isolation_sql(consistent_snapshot, mysql_catalog_dialect) {
-                conn.query_drop(isolation_sql).await.map_err(|e| format!("SET TRANSACTION failed: {e}"))?;
-            }
-            let mut syntax_errors = Vec::new();
-            let mut rejected_with = false;
-            for begin_sql in mysql_transaction_begin_sql_candidates(consistent_snapshot, mysql_catalog_dialect) {
-                if rejected_with && *begin_sql != "START TRANSACTION" {
-                    continue;
-                }
-                match conn.query_drop(*begin_sql).await {
-                    Ok(()) => {
-                        syntax_errors.clear();
-                        break;
-                    }
-                    Err(error) if mysql_backup_rejects_with_clause(&error, begin_sql, mysql_catalog_dialect) => {
-                        // 隔离级别已在本连接设置成功，只跳过同样以 WITH 开头的候选，仍须成功开启事务。
-                        rejected_with = true;
-                        syntax_errors.push(format!("{begin_sql}: {error}"));
-                    }
-                    Err(error) if mysql_error_is_syntax_error(&error) => {
-                        syntax_errors.push(format!("{begin_sql}: {error}"));
-                    }
-                    Err(error) => return Err(format!("START TRANSACTION failed: {error}")),
-                }
-            }
-            if !syntax_errors.is_empty() {
-                return Err(format!("START TRANSACTION failed for all compatible forms: {}", syntax_errors.join("; ")));
-            }
+            mysql_begin_with_session_settings(consistent_snapshot, mysql_catalog_dialect, &mut conn).await?;
             (TxnConnection::Mysql(Some(conn)), probe_pool_key.clone())
         }
         TxnPoolHandle::Agent => {

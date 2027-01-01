@@ -2153,9 +2153,11 @@ function reloadUnavailableDataTab() {
 }
 
 watch(
-  () => props.activeTab.id,
-  () => {
-    if (!settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen) return;
+  [() => props.activeTab.id, () => connectionStore.waitingForStartupOpen.has(props.activeTab.connectionId)],
+  ([tabId, waiting], [previousId, wasWaiting]) => {
+    if (waiting || !settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen) return;
+    // 删除或编辑配置也会清除等待标记，只有实际连上才能补发原页的恢复请求。
+    if (wasWaiting && tabId === previousId && !connectionStore.connectedIds.has(props.activeTab.connectionId)) return;
     if (canReloadUnavailableDataTab(props.activeTab)) reloadUnavailableDataTab();
   },
   { immediate: true },

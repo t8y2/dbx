@@ -167,6 +167,19 @@ describe("query execution ownership", () => {
       expect(api.executeMulti).not.toHaveBeenCalled();
     });
 
+    it("persists the full Web draft at the UTF-16 limit before executing its selection", async () => {
+      const { store, id, tab } = setupDraft();
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      const prefix = "SELECT 71; -- ";
+      tab.sql = prefix + "🌐".repeat((MAX_PERSISTED_TAB_SQL_CHARS - prefix.length) / 2);
+      expect(tab.sql.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
+      await store.executeCurrentSql("SELECT 71", { tabId: id, manualSelection: true });
+      const saved = vi.mocked(api.saveOpenTabsState).mock.calls[0]?.[0].tabs.find((item) => item.id === id);
+      expect(saved?.sql === tab.sql).toBe(true);
+      expect(saved?.sqlTruncated).not.toBe(true);
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+    });
+
     it("does not run when only the truncated preview could be saved", async () => {
       const { store, id, tab } = setupDraft();
       tab.sql = "x".repeat(MAX_PERSISTED_TAB_SQL_CHARS + 1);
@@ -175,6 +188,11 @@ describe("query execution ownership", () => {
       expect(api.executeMulti).not.toHaveBeenCalled();
       expect(useToast().message.value).toBe(i18n.global.t("settings.saveDraftBeforeRunWebLimit", { limit: MAX_PERSISTED_TAB_SQL_CHARS }));
       expect(tab.isExecuting).toBe(false);
+      expect(api.saveOpenTabsState).not.toHaveBeenCalled();
+      useSettingsStore().editorSettings.saveDraftBeforeRun = false;
+      await store.executeCurrentSql("SELECT 71", { tabId: id, manualSelection: true });
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(store.isTabDirty(tab)).toBe(true);
     });
 
     it.each(["cancel", "edit", "database", "error"])("does not dispatch stale SQL on %s", async (reason) => {

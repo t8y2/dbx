@@ -11605,6 +11605,7 @@ export default withEnglishFallback({
     mcpUnavailable: "利用不可",
     mcpBinPath: "コマンドパス",
     mcpInstallCommand: "インストールコマンド",
+    mcpWebNpmUpdateHint: "npm でグローバルにインストールしたローカル stdio サーバー専用です。MCP クライアントの端末で実行してください。内蔵 HTTP サービスは DBX Web とともに更新されます。",
     mcpUpdateCommand: "アップグレードコマンド",
     mcpInstallButton: "インストール",
     mcpUpdateButton: "アップグレード",

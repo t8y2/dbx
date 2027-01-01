@@ -1638,6 +1638,7 @@ const STRUCTURE_INDEX_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-index-c
 const STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY = "dbx-structure-editor-sql-preview-collapsed";
 const FIELD_SHORTCUT_TOOLTIP_DELAY_MS = 500;
 const addColumnShortcutLabel = computed(() => formatShortcutDisplay("Shift+Enter"));
+const copyColumnsShortcutLabel = computed(() => formatShortcutDisplay(ADVANCED_COLUMN_COPY_SHORTCUT));
 const COLUMN_GRID_SHORTCUT_NATIVE_TEXT_SELECTOR = "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='combobox']";
 // WebKitGTK pays for every mounted control, including off-screen rows. Let
 // the scroller measure tall viewports instead of always constructing 24 rows.
@@ -10132,6 +10133,7 @@ watch(
                 <TooltipContent side="bottom" data-copy-columns-shortcut-content>
                   <div class="flex items-center gap-2">
                     <span>{{ t("structureEditor.copyColumns") }}</span>
+                    <kbd class="font-mono font-medium">{{ copyColumnsShortcutLabel }}</kbd>
                   </div>
                 </TooltipContent>
               </Tooltip>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
+import { useUiFontFamilyPreview } from "@/composables/useUiFontFamilyPreview";
 import {
   Play,
   FastForward,
@@ -150,7 +151,8 @@ const emit = defineEmits<{
   dismissAutoCommitSessionTxnRolledBack: [];
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const { uiFontFamilyPreview } = useUiFontFamilyPreview();
 const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
@@ -597,7 +599,7 @@ const compactQueryToolbar = computed(() => props.activeTab.mode === "query" && s
 const showActionLabels = computed(() => compactQueryToolbar.value && toolbarTier.value === 0);
 const actionButtonSize = computed(() => (showActionLabels.value ? "h-6 w-auto gap-1 px-1.5 text-xs" : "h-6 w-6"));
 const showOverflowMenu = computed(() => compactQueryToolbar.value || toolbarTier.value >= 1);
-watch(compactQueryToolbar, () => {
+watch([compactQueryToolbar, locale, uiFontFamilyPreview, () => settingsStore.editorSettings.uiFontFamily, () => settingsStore.editorSettings.uiScale], () => {
   // 两种布局的展开宽度不同，切换时重新测量，避免沿用上一种布局的折叠阈值。
   expandedTierRequiredWidths = {};
   condensedAtWidth.value = 0;

@@ -72,6 +72,7 @@ describe("background SQL completion parity", () => {
     ["oracle", "SELECT * FROM orders@remote"],
     ["sqlserver", "USE reporting; SELECT * FROM dbo.orders WHERE "],
     ["mysql", "SELECT 'literal; still literal' -- comment"],
+    ["mysql", "SELECT 1;\n".repeat(350) + "SELECT 'literal; still literal' -- comment"],
   ] as const)("preserves %s context and trigger policy", (databaseType, sql) => {
     const dialect = databaseType === "oracle" ? "mysql" : databaseType;
     const request: SqlCompletionAnalysisRequest = { sql, cursor: sql.indexOf("recent.") >= 0 ? sql.indexOf("recent.") + 7 : sql.length, databaseType, dialect, semanticCompletionEnabled: true };
@@ -125,6 +126,7 @@ describe("background statement and diagnostic parity", () => {
     ["postgres", "DO $body$ BEGIN PERFORM 1; PERFORM 2; END $body$;\nSELECT 3;"],
     ["mysql", "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END$$\nDELIMITER ;\nSELECT 3;"],
     ["oracle", "BEGIN\n NULL;\n NULL;\nEND;\n/\nSELECT 3 FROM dual;"],
+    ["oracle", "SELECT 1 FROM dual;\n".repeat(180) + "BEGIN\n NULL;\n NULL;\nEND;\n/"],
     ["sqlserver", "CREATE PROCEDURE p AS\nBEGIN\n SELECT 1;\n SELECT 2;\nEND\nGO\nSELECT 3;"],
     ["mysql", "/*+ optimizer hint */ SELECT #{value};\nSELECT 'escaped;literal';"],
   ] as const)("keeps exact %s execution boundaries and viewport diagnostics", (databaseType, sql) => {

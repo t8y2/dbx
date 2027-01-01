@@ -6547,6 +6547,10 @@ export default withEnglishFallback({
     summarySize: "boyut",
   },
   redis: {
+    pluginCodecRemember: "Bu bağlantı için hatırla",
+    pluginCodecForget: "Bağlantı varsayılanını temizle",
+    pluginCodecManual: "Geçerli değeri seçilen eklentiye göndermek için kod çözme düğmesine tıklayın.",
+    pluginCodecSaveFailed: "Bu bağlantı için kod çözücü tercihi kaydedilemedi.",
     runCollectionInNewQuery: "Yeni sorguda çalıştır",
     setDatabaseAlias: "Veritabanı Takma Adı Ayarla",
     databaseAliasTitle: "db{db} için takma ad",

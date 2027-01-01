@@ -7319,6 +7319,10 @@ export default withEnglishFallback({
     summarySize: "ukuran",
   },
   redis: {
+    pluginCodecRemember: "Ingat untuk koneksi ini",
+    pluginCodecForget: "Hapus pilihan baku koneksi",
+    pluginCodecManual: "Klik Dekode untuk mengirim nilai saat ini ke plugin yang dipilih.",
+    pluginCodecSaveFailed: "Tidak dapat menyimpan pilihan dekoder untuk koneksi ini.",
     runCollectionInNewQuery: "Jalankan di kueri baru",
     monitorStop: "Hentikan mendengarkan",
     monitorListening: "MONITOR sedang mendengarkan · 1.000 entri terbaru · entri panjang dipotong",

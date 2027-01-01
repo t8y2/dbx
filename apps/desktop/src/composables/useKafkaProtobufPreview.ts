@@ -9,7 +9,12 @@ export interface KafkaProtobufSchema {
 export function useKafkaProtobufPreview(schema: Ref<KafkaProtobufSchema | undefined>, payload: Ref<string | undefined>) {
   // WebKit can read a selected file here but fail to read its clone inside a worker.
   // The lazy read runs after the size check and is shared across row changes.
-  const source = computed(() => schema.value?.file.text());
+  const source = computed(() => {
+    const file = schema.value?.file;
+    if (!file) return;
+    // protoc 的描述符输出没有固定后缀，只有 .proto 按源文件读取。
+    return /\.proto$/i.test(file.name) ? file.text() : file.arrayBuffer().then((buffer) => new Uint8Array(buffer));
+  });
   const preview = shallowRef<KafkaProtobufPreview>();
   watch(
     [schema, payload],

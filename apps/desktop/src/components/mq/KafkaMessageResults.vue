@@ -186,7 +186,7 @@ function preview(text?: string): string {
               {{ t("mqMessages.kafkaRaw") }}
             </Button>
             <template v-if="activeTab === 'value'">
-              <input ref="protoInput" type="file" accept=".proto" hidden @change="chooseProtoFile" />
+              <input ref="protoInput" type="file" hidden @change="chooseProtoFile" />
               <Button type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :aria-pressed="!!protobuf" :title="t(protobuf ? 'mqMessages.kafkaRaw' : 'mqMessages.kafkaProtoFile')" @click="toggleProtobuf">Protobuf</Button>
             </template>
             <Button type="button" variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="copyText === undefined" :aria-label="`${t('grid.copy')} ${detailLabel}`" @click="copyText !== undefined && emit('copy', copyText)">

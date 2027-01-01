@@ -1,4 +1,5 @@
 import protobuf from "protobufjs";
+import "protobufjs/ext/descriptor";
 
 export interface KafkaProtobufPreview {
   types?: string[];
@@ -7,7 +8,7 @@ export interface KafkaProtobufPreview {
 }
 
 interface Request {
-  text: string;
+  text: string | Uint8Array;
   messageType?: string;
   payloadBase64: string;
 }
@@ -23,9 +24,16 @@ function messageTypes(scope: protobuf.NamespaceBase): string[] {
 
 function preview({ text: source, messageType, payloadBase64 }: Request): KafkaProtobufPreview {
   // Parse the chosen file only. Never resolve imports from the network or disk.
-  const { root, imports, weakImports } = protobuf.parse(source, { keepCase: true });
-  if (imports?.length || weakImports?.length) return { error: "kafkaProtoInvalid" };
-  root.resolveAll();
+  let root: protobuf.Root;
+  if (typeof source === "string") {
+    const parsed = protobuf.parse(source, { keepCase: true });
+    if (parsed.imports?.length || parsed.weakImports?.length) return { error: "kafkaProtoInvalid" };
+    root = parsed.root;
+    root.resolveAll();
+  } else {
+    // 描述符集自带依赖的消息定义，缺失类型由 fromDescriptor 在内存中解析时报错。
+    root = protobuf.Root.fromDescriptor(source, { keepCase: true });
+  }
   const types = messageTypes(root);
   if (!types.length) return { error: "kafkaProtoInvalid" };
   const name = messageType ?? (types.length === 1 ? types[0] : undefined);

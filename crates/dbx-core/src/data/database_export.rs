@@ -156,7 +156,7 @@ pub struct DatabaseExportRequest {
     #[serde(default)]
     pub drop_table_if_exists: bool,
     /// Omit the database qualifier from MySQL-family table references in the
-    /// exported SQL (INSERT targets keep plain `table` names; the `USE`
+    /// exported SQL (INSERT targets and views keep plain `table` names; the `USE`
     /// preamble stays the authority for the database). Defaults to `false`
     /// (preserve `db`.`table`) for callers that import into a different
     /// database than the one named by the dump (issue #13509).
@@ -7429,6 +7429,11 @@ async fn export_database_sql_core_inner_with_phases(
                         request.drop_table_if_exists,
                         identifier_quote,
                     );
+                    let source = if request.omit_database_qualifier && supports_database_qualifier_omission(&db_type) {
+                        mysql_view_without_database(&source, &request.schema)
+                    } else {
+                        source
+                    };
                     let source = if db_type == DatabaseType::Postgres && !source.is_empty() {
                         let result = await_export_operation(
                             &request.export_id,
@@ -7729,6 +7734,30 @@ fn drop_table_if_exists_sql(
         "DROP TABLE IF EXISTS {};",
         qualified_table_with_explicit_quote(table_name, schema, db_type, None, identifier_quote)
     )
+}
+
+/// Takes the exported database out of the definition of a MySQL view, so that the script can
+/// be restored into a database of another name. MySQL writes it before every table, unless it
+/// is the current one: `db`.`table`.`column`. A table may also have the alias `db`.
+fn mysql_view_without_database(definition: &str, database: &str) -> String {
+    let database = crate::transfer::quote_identifier(database, &DatabaseType::Mysql);
+    let name = r"`(?:``|[^`])*`";
+    let parts = regex::Regex::new(&format!(r"'(?:''|\\.|[^'\\])*'|{name}(?:\.{name})*")).expect("valid pattern");
+    // After a table or a subquery, or as the name of a common table expression.
+    let aliased =
+        regex::Regex::new(&format!(r"[`)]\s+{0}(?:[^.]|$)|{0}\s*(?:\([^)]*\)\s*)?as\s*\(", regex::escape(&database)))
+            .expect("valid pattern");
+    let aliased = aliased.is_match(definition);
+    parts
+        .replace_all(definition, |found: &regex::Captures<'_>| {
+            let text = &found[0];
+            match text.strip_prefix(&database).and_then(|rest| rest.strip_prefix('.')) {
+                // Two names may be a column of that alias.
+                Some(rest) if !aliased || rest.contains("`.`") => rest.to_string(),
+                _ => text.to_string(),
+            }
+        })
+        .into_owned()
 }
 
 /// 构建写入导出文件的对象 DDL。
@@ -14736,6 +14765,25 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         assert_eq!(directory_identity, file_identity);
 
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_view_can_be_restored_into_a_database_of_another_name() {
+        for (definition, expected) in [
+            (
+                "CREATE VIEW `src`.`v` AS select `src`.`t`.`n` AS `n`,'`src`.`x`' AS `s` from (`src`.`t` join `other`.`u`)",
+                "CREATE VIEW `v` AS select `t`.`n` AS `n`,'`src`.`x`' AS `s` from (`t` join `other`.`u`)",
+            ),
+            ("CREATE VIEW `src`.`v` AS select `src`.`src`.`n` AS `n` from `src`.`src`", "CREATE VIEW `v` AS select `src`.`n` AS `n` from `src`"),
+            ("select `src`.`f`(`a`.`n`) AS `n` from `src`.`t` `a`", "select `f`(`a`.`n`) AS `n` from `t` `a`"),
+            ("select `s`.`n` from (select `src`.`t`.`n` from `src`.`t`) `s`", "select `s`.`n` from (select `t`.`n` from `t`) `s`"),
+            // `src` is a name of something else here, and its column must stay that.
+            ("select `src`.`n` from (select `src`.`t`.`n` from `src`.`t`) `src`", "select `src`.`n` from (select `t`.`n` from `src`.`t`) `src`"),
+            ("with `src` as (select 1 AS `n`) select `src`.`n` from `src`", "with `src` as (select 1 AS `n`) select `src`.`n` from `src`"),
+            ("select `src`.`n` AS `n`,`src`.`u`.`n` from `src`.`t` `src`", "select `src`.`n` AS `n`,`u`.`n` from `src`.`t` `src`"),
+        ] {
+            assert_eq!(crate::database_export::mysql_view_without_database(definition, "src"), expected);
+        }
     }
 
     // #14007 review: `omit_database_qualifier` only strips the `db.` qualifier

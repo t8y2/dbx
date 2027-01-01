@@ -1,4 +1,5 @@
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
+import { replaceSidebarFilterGroups, type SidebarFilterGroup } from "@/lib/sidebar/sidebarObjectNameFilter";
 import { defineStore } from "pinia";
 import type { SqlFilePreview } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
@@ -75,6 +76,7 @@ import {
   missingTableVGroupMemberNames,
   moveTableToVGroup as moveTableToVGroupOp,
   normalizeTableVGroupLayout as normalizeTableVGroupLayoutOp,
+  matchesTableNameFilter,
   pruneTableVGroupMembers as pruneTableVGroupMembersOp,
   reorderTableVGroupEntry as reorderTableVGroupEntryOp,
   renameTableVGroup as renameTableVGroupOp,
@@ -2335,13 +2337,14 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
-  function setSidebarTableNameFilter(scopeKey: string, filter: TableNameFilter) {
+  function setSidebarTableNameFilter(scopeKey: string, filter: TableNameFilter, groups?: SidebarFilterGroup[]) {
     const normalized = normalizeTableNameFilter(filter);
     const next = { ...sidebarTableNameFilters.value };
     if (tableNameFilterIsEmpty(normalized)) delete next[scopeKey];
     else next[scopeKey] = normalized;
-    sidebarTableNameFilters.value = next;
+    if (groups) replaceSidebarFilterGroups(next, scopeKey, groups);
     saveSidebarTableNameFilters(next);
+    sidebarTableNameFilters.value = next;
     const revision = (sidebarTableNameFilterRevisions.get(scopeKey) ?? 0) + 1;
     sidebarTableNameFilterRevisions.set(scopeKey, revision);
     return revision;
@@ -5913,7 +5916,9 @@ export const useConnectionStore = defineStore("connection", () => {
       const collections = isMeilisearch
         ? sortSidebarNames(await withMetadataLoadTimeout(connectionId, api.meilisearchListIndexes(connectionId), "Meilisearch indexes")).map((name) => ({ name, aliases: [] as string[] }))
         : [...(await withMetadataLoadTimeout(connectionId, api.documentListCollections(connectionId, "default"), isSolr ? "Solr cores" : isCouchDb ? "CouchDB databases" : "Elasticsearch indices"))].sort((left, right) => compareSidebarNames(left.name, right.name));
-      const indexNodes = collections.map((collection) => {
+      const filter = getConfig(connectionId)?.db_type === "elasticsearch" ? activeTableNameFilterForScope({ connectionId, nodeKind: "connection" }) : undefined;
+      const visible = filter ? collections.filter((collection) => matchesTableNameFilter(collection.name, filter)) : collections;
+      const indexNodes = visible.map((collection) => {
         const aliases = collection.aliases?.filter((alias) => alias.trim());
         return {
           id: `${connectionId}:__collection:${collection.name}`,
@@ -5948,6 +5953,7 @@ export const useConnectionStore = defineStore("connection", () => {
           ],
           targetNode,
         ),
+        { trustEmptyConnectionChildren: !!filter },
       );
       targetNode.isExpanded = true;
     } catch (e) {

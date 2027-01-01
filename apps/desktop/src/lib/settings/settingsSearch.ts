@@ -174,6 +174,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "editor-run-buttons", category: "editor", titleKey: "settings.showStatementRunButtons", descriptionKey: "settings.showStatementRunButtonsDescription", targetId: "editor" },
   { id: "editor-locate-cursor-on-gutter-execute", category: "editor", titleKey: "settings.locateCursorOnGutterExecute", descriptionKey: "settings.locateCursorOnGutterExecuteDescription", targetId: "editor" },
   { id: "editor-notify-slow-query-completion", category: "editor", titleKey: "settings.notifySlowQueryCompletion", descriptionKey: "settings.notifySlowQueryCompletionDescription", targetId: "editor" },
+  { id: "editor-notify-background-task-completion", category: "editor", titleKey: "settings.notifyBackgroundTaskCompletion", descriptionKey: "settings.notifyBackgroundTaskCompletionDescription", targetId: "editor-notify-background-task-completion" },
   { id: "editor-line-numbers", category: "editor", titleKey: "settings.showLineNumbers", descriptionKey: "settings.showLineNumbersDescription", targetId: "editor" },
   { id: "editor-statement-end-fold-markers", category: "editor", titleKey: "settings.showStatementEndFoldMarkers", descriptionKey: "settings.showStatementEndFoldMarkersDescription", targetId: "editor" },
   { id: "editor-statement-frame", category: "editor", titleKey: "settings.showCurrentStatementFrame", descriptionKey: "settings.showCurrentStatementFrameDescription", targetId: "editor" },

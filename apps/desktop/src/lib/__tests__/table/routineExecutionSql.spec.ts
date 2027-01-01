@@ -422,3 +422,40 @@ describe("XuguDB procedure execution SQL", () => {
     expect(sql).toBe("CALL \"AppSchema\".\"save_label\"('O''Reilly');");
   });
 });
+
+describe("达梦过程执行SQL", () => {
+  const target = { databaseType: "dameng", schema: "APP", routineName: "ADJUST" } as const;
+
+  it("按序绑定出参和双向参数，转义名称、字符串并保留NULL", () => {
+    const sql = buildProcedureExecutionSqlFromValues({
+      ...target,
+      parameters: [
+        { name: 'O"MSG', dataType: "VARCHAR2", mode: "OUT", ordinal: 3, value: "ignored" },
+        { name: "P_TOTAL", dataType: "DEC(9, 2)", mode: "INOUT", ordinal: 2, value: "1.5", useNull: true },
+        { name: "P_NOTE", dataType: "VARCHAR(40)", mode: "INOUT", ordinal: 1, value: "it's ready" },
+      ],
+    });
+    expect(sql).toBe(
+      [
+        "DECLARE",
+        "  dbx_output_1 VARCHAR(40) := 'it''s ready';",
+        "  dbx_output_2 DEC(9, 2) := NULL;",
+        "  dbx_output_3 VARCHAR2(32767);",
+        "BEGIN",
+        '  "APP"."ADJUST"(dbx_output_1, dbx_output_2, dbx_output_3);',
+        '  SELECT dbx_output_1 AS "P_NOTE", dbx_output_2 AS "P_TOTAL", dbx_output_3 AS "O""MSG" FROM DUAL;',
+        "END;",
+      ].join("\n"),
+    );
+  });
+
+  it.each(["INT; BEGIN NULL; END; --", "VARCHAR(20) := dangerous()", "SYS_REFCURSOR", ""])("不将不支持的出参类型写入声明 %s", (dataType) => {
+    expect(buildProcedureExecutionSqlFromValues({ ...target, parameters: [{ name: "O", dataType, mode: "OUT", ordinal: 1, value: "" }] })).toBe("");
+  });
+
+  it.each(["IN", "INOUT"] as const)("不将%s数字输入当作SQL片段执行", (mode) => {
+    const value = "1); DELETE FROM T; --";
+    const sql = buildProcedureExecutionSqlFromValues({ ...target, parameters: [{ name: "P", dataType: "INT", mode, ordinal: 1, value }] });
+    expect(sql).toContain(`'${value}'`);
+  });
+});

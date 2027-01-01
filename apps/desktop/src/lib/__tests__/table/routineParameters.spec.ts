@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
@@ -8,6 +9,7 @@ const apiMocks = vi.hoisted(() => ({
 vi.mock("@/lib/backend/api", () => apiMocks);
 
 import { oraclePackageMemberEntries } from "@/lib/sql/oraclePackageMembers";
+import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { buildProcedureExecutionSqlFromValues } from "@/lib/table/routineExecutionSql";
 import { loadOraclePackageProcedureParameters, loadRoutineParameters, routineParametersQuery, supportsRoutineParameterMetadata } from "@/lib/table/routineParameters";
 import type { QueryResult } from "@/types/database";
@@ -183,11 +185,11 @@ describe("GaussDB routine parameter metadata", () => {
   });
 });
 
-describe("OceanBase-Oracle and Dameng routine parameter SQL (unchanged)", () => {
-  it.each(["oceanbase-oracle", "dameng"] as const)("keeps the standalone shape for %s", (databaseType) => {
+describe("OceanBase-Oracle routine parameter SQL", () => {
+  it("keeps the standalone shape for OceanBase-Oracle", () => {
     expect(
       routineParametersQuery({
-        databaseType,
+        databaseType: "oceanbase-oracle",
         schema: "DBX_DEBUG",
         routineName: "DBX_PROBE",
       }),
@@ -320,5 +322,212 @@ describe("Oracle package procedure execution", () => {
   it("blocks a partial protocol result for a procedure with parameters", async () => {
     apiMocks.executeQuery.mockResolvedValue(queryResult(columns, [["inValue", "NUMBER", "IN", 1, "Y", 1]]));
     await expect(loadOraclePackageProcedureParameters(target)).resolves.toEqual({ unavailable: "notCallable" });
+  });
+});
+
+describe("达梦过程参数", () => {
+  const target = { databaseType: "dameng", connectionId: "dm", database: "demo", schema: "APP", routineName: "FIND_VALUE" } as const;
+  const columns = ["name", "data_type", "mode", "ordinal", "has_default"];
+
+  beforeEach(() => {
+    apiMocks.executeQuery.mockReset();
+    apiMocks.getObjectSource.mockReset();
+  });
+
+  it("字典为空时从声明读取参数，忽略示例调用和正文", async () => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({
+      source: `CREATE OR REPLACE PROCEDURE "APP"."FIND_VALUE"(
+        -- CALL FIND_VALUE('demo');
+        search_string VARCHAR2, -- 查询内容
+        p_limit IN NUMBER(9, 2) DEFAULT 1.5,
+        p_result OUT VARCHAR2
+      ) AS BEGIN NULL; END;`,
+    });
+
+    const parameters = await loadRoutineParameters(target);
+    expect(apiMocks.getObjectSource).toHaveBeenCalledWith("dm", "demo", "APP", "FIND_VALUE", "PROCEDURE");
+    expect(parameters).toMatchObject([
+      { name: "SEARCH_STRING", mode: "IN", ordinal: 1, dataType: "VARCHAR2" },
+      { name: "P_LIMIT", mode: "IN", ordinal: 2, dataType: "NUMBER(9, 2)", hasDefault: true, defaultValue: "1.5" },
+      { name: "P_RESULT", mode: "OUT", ordinal: 3, dataType: "VARCHAR2" },
+    ]);
+    const sql = buildProcedureExecutionSqlFromValues({ ...target, parameters: parameters.map((parameter) => ({ ...parameter, value: "demo", useDefault: !!parameter.hasDefault })) });
+    expect(sql).toContain(`"APP"."FIND_VALUE"("SEARCH_STRING" => 'demo', "P_RESULT" => dbx_output_3)`);
+    expect(sql).toContain('SELECT dbx_output_3 AS "P_RESULT" FROM DUAL;');
+  });
+
+  it.each(["IF NOT EXISTS APP.FIND_VALUE", '"APP"."FIND_VALUE" WITH ENCRYPTION', "IF NOT EXISTS APP.FIND_VALUE WITH ENCRYPTION", "FIND_VALUE"])("识别达梦过程声明 %s 和OUT IN参数", async (header) => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({ source: `CREATE PROCEDURE ${header}(price OUT IN DEC(9, 2), note OUT VARCHAR2) AS BEGIN NULL; END;` });
+    const parameters = await loadRoutineParameters(target);
+    expect(parameters).toMatchObject([
+      { name: "PRICE", mode: "INOUT", dataType: "DEC(9, 2)", ordinal: 1 },
+      { name: "NOTE", mode: "OUT", dataType: "VARCHAR2", ordinal: 2 },
+    ]);
+  });
+
+  it("跳过中间默认参数时按达梦规则折叠普通名称，保留显式引用的大小写和双引号", async () => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({ source: 'PROCEDURE FIND_VALUE(p_step INT, p_delta INT DEFAULT 3, "pTotal" IN OUT DEC(9, 2), "p""Text" OUT VARCHAR2) AS BEGIN NULL; END;' });
+    const parameters = await loadRoutineParameters(target);
+    const sql = buildProcedureExecutionSqlFromValues({ ...target, parameters: parameters.map((parameter, index) => ({ ...parameter, value: ["5", "", "7.25", ""][index], useDefault: parameter.hasDefault })) });
+    expect(sql).toContain('"APP"."FIND_VALUE"("P_STEP" => 5, "pTotal" => dbx_output_3, "p""Text" => dbx_output_4);');
+    expect(sql).toContain('SELECT dbx_output_3 AS "pTotal", dbx_output_4 AS "p""Text" FROM DUAL;');
+  });
+
+  it("优先按顺序使用通用JDBC的结构化元数据，排除返回值", async () => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({
+      source: "",
+      routine_parameters: [
+        { mode: "OUT", name: "RESULT", type_name: "INTEGER", ordinal: 2 },
+        { mode: "RETURN", type_name: "INTEGER", ordinal: 0 },
+        { mode: "IN", name: "WORD", type_name: "VARCHAR", jdbc_type: 12, length: 100, ordinal: 1 },
+      ],
+    });
+    await expect(loadRoutineParameters(target)).resolves.toMatchObject([
+      { name: "WORD", mode: "IN", dataType: "VARCHAR(100)", ordinal: 1 },
+      { name: "RESULT", mode: "OUT", dataType: "INTEGER", ordinal: 2 },
+    ]);
+  });
+
+  it("空JDBC参数列表不能掩盖缺失的声明或声明中的参数", async () => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValueOnce({ source: "", routine_parameters: [] });
+    await expect(loadRoutineParameters(target)).rejects.toThrow(SyntaxError);
+    apiMocks.getObjectSource.mockResolvedValueOnce({ source: "PROCEDURE FIND_VALUE(p_label VARCHAR(40) DEFAULT q'[it's // (a,b)]') AS BEGIN NULL; END;", routine_parameters: [] });
+    await expect(loadRoutineParameters(target)).resolves.toMatchObject([{ name: "P_LABEL", defaultValue: "q'[it's // (a,b)]'" }]);
+  });
+
+  it("字典为空且读取声明失败时保留错误，避免误判为无参过程", async () => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockRejectedValue(new Error("source unavailable"));
+    await expect(loadRoutineParameters(target)).rejects.toThrow("source unavailable");
+  });
+
+  it("字典已返回参数时不加载源码", async () => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, [["P_ID", "INTEGER", "IN", 1, "N"]]));
+    await expect(loadRoutineParameters(target)).resolves.toMatchObject([{ name: "P_ID", dataType: "INTEGER" }]);
+    expect(apiMocks.getObjectSource).not.toHaveBeenCalled();
+  });
+
+  it("达梦优先使用明确的精度，保留零标度、字符长度单位和时间精度", async () => {
+    apiMocks.executeQuery.mockResolvedValue(
+      queryResult(
+        [...columns, "data_length", "data_precision", "data_scale"],
+        [
+          ["P_RATE", "NUMERIC", "IN/OUT", 1, "N", 16, "9", "2"],
+          ["P_ZERO", "NUMBER", "OUT", 2, "N", 5, null, 0],
+          ["P_TEXT", "VARCHAR", "OUT", 3, "N", 7, null, 7],
+          ["P_TIME", "TIMESTAMP", "OUT", 4, "N", 8, null, 3],
+        ],
+      ),
+    );
+    const parameters = await loadRoutineParameters(target);
+    expect(parameters.map((parameter) => parameter.dataType)).toEqual(["NUMERIC(9,2)", "NUMBER(5,0)", "VARCHAR(7 CHAR)", "TIMESTAMP(3)"]);
+  });
+
+  it.each([
+    [null, null, 2],
+    [0, null, 0],
+    [39, null, 2],
+    [9, 39, 2],
+    [9, null, null],
+    [9, null, ""],
+    [9, null, 10],
+    [9, null, "2); DELETE FROM T; --"],
+  ])("达梦定点出参尺寸不可信时阻止调用，长度%s，精度%s，标度%s", async (length, precision, scale) => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult([...columns, "data_length", "data_precision", "data_scale"], [["P_TOTAL", "DECIMAL", "IN/OUT", 1, "N", length, precision, scale]]));
+    await expect(loadRoutineParameters(target)).rejects.toThrow(SyntaxError);
+  });
+
+  it("达梦DM8集成用例从声明和非空字典生成相同的定点参数调用块", async () => {
+    const fixture = readFileSync(new URL("../../../../../../agents/drivers/dameng/src/test/resources/routine-call.sql", import.meta.url), "utf8");
+    const [source, call] = fixture.trim().split(/\r?\n\/\r?\n/);
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({ source });
+    const options = { ...target, routineName: "DBX_DM_12147" };
+    const parameters = await loadRoutineParameters(options);
+    expect(parameters.map(({ name, mode }) => [name, mode])).toEqual([
+      ["P_STEP", "IN"],
+      ["P_TOTAL", "INOUT"],
+      ["P_TEXT", "OUT"],
+      ["P_INPUT", "OUT"],
+    ]);
+    const build = (params: typeof parameters) => buildProcedureExecutionSqlFromValues({ databaseType: options.databaseType, routineName: options.routineName, parameters: params.map((parameter, index) => ({ ...parameter, value: ["5", "7.25", "", ""][index] })) });
+    expect(build(parameters)).toBe(call);
+    apiMocks.getObjectSource.mockClear();
+    apiMocks.executeQuery.mockResolvedValue(
+      queryResult(
+        [...columns, "data_length", "data_precision", "data_scale"],
+        [
+          ["P_STEP", "INT", "IN", 1, "N", 4, null, 0],
+          ["P_TOTAL", "DECIMAL", "IN/OUT", 2, "N", 9, null, 2],
+          ["P_TEXT", "VARCHAR", "OUT", 3, "N", 100, null, 0],
+          ["P_INPUT", "DECIMAL", "OUT", 4, "N", 9, null, 2],
+        ],
+      ),
+    );
+    const sql = build(await loadRoutineParameters(options));
+    const query = apiMocks.executeQuery.mock.calls[1][2];
+    expect(query).toContain('SEQUENCE AS "ordinal"');
+    expect(query).toContain('DATA_LENGTH AS "data_length"');
+    expect(query).toContain('DATA_PRECISION AS "data_precision"');
+    expect(query).toContain('DATA_SCALE AS "data_scale"');
+    expect(query).toContain("POSITION >= 0");
+    expect(apiMocks.getObjectSource).not.toHaveBeenCalled();
+    expect(sql).toBe(call);
+    expect(splitSqlStatementRanges(sql, "dameng").map((range) => range.sql)).toEqual([sql]);
+  });
+
+  it("只读取声明头，跳过双斜线注释并保留字符串中的斜线", async () => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({
+      source: `// PROCEDURE bad(a INTEGER)
+        CREATE PROCEDURE FIND_VALUE(p_url VARCHAR(30) DEFAULT 'https://dbx', // , )
+          p_count IN // 方向
+          OUT DEC(9, // 精度
+          2)) AUTHID CURRENT_USER IS BEGIN PRINT q'[it's (a,b)]'; END;`,
+    });
+    await expect(loadRoutineParameters(target)).resolves.toMatchObject([
+      { name: "P_URL", defaultValue: "'https://dbx'" },
+      { name: "P_COUNT", mode: "INOUT", dataType: "DEC(9, 2)" },
+    ]);
+  });
+
+  it.each(["PROCEDURE FIND_VALUE AS BEGIN helper(42); END;", "PROCEDURE FIND_VALUE() AUTHID DEFINER IS BEGIN PRINT q'[it's ok]'; END;"])("确认无参后才允许空参数 %s", async (source) => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({ source });
+    await expect(loadRoutineParameters(target)).resolves.toEqual([]);
+  });
+
+  it.each([
+    "",
+    "FUNCTION FIND_VALUE(p INTEGER) RETURN INT AS BEGIN RETURN p; END;",
+    "PROCEDURE FIND_VALUE(p INTEGER, broken) AS BEGIN NULL; END;",
+    "PROCEDURE FIND_VALUE(p INTEGER, ) AS BEGIN NULL; END;",
+    "PROCEDURE FIND_VALUE(p INTEGER AS BEGIN NULL; END;",
+    "PROCEDURE FIND_VALUE(p IN INT DEFAULT ) AS BEGIN NULL; END;",
+    "PROCEDURE FIND_VALUE(p IN ???) AS BEGIN NULL; END;",
+    "PROCEDURE FIND_VALUE",
+    "PROCEDURE FIND_VALUE WITH ENCRYPTION ***",
+    "PROCEDURE FIND_VALUE(p INT) /*",
+  ])("无法确认过程声明时报告失败 %s", async (source) => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({ source });
+    await expect(loadRoutineParameters(target)).rejects.toThrow();
+  });
+
+  it("不把字典返回的错误行当作参数", async () => {
+    apiMocks.executeQuery.mockResolvedValue({ ...queryResult(columns, [["read denied"]]), execution_error: true, error: { detail: "read denied" } });
+    await expect(loadRoutineParameters(target)).rejects.toThrow("read denied");
+    expect(apiMocks.getObjectSource).not.toHaveBeenCalled();
+  });
+
+  it("字典查询失败时保留原始错误", async () => {
+    apiMocks.executeQuery.mockRejectedValue(new Error("read denied"));
+    await expect(loadRoutineParameters(target)).rejects.toThrow("read denied");
+    expect(apiMocks.getObjectSource).not.toHaveBeenCalled();
   });
 });

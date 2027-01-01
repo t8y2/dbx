@@ -1553,6 +1553,10 @@ export default {
     locateActiveTab: "Locate in sidebar",
   },
   savedSql: {
+    tableFolder: "Table SQL folder",
+    tableFolderHint: "The link is local. Files and subfolders stay in the SQL library. Only queries with the same connection, catalog, database and schema appear here.",
+    unlinkTableFolder: "Unlink and keep library files",
+    tableFolderUnavailable: "Folder unavailable or link could not be saved. Check the SQL library and local storage.",
     mysqlReplacementScript: "MySQL replacement script",
     mysqlReplacementInvalidSource: "Use one CREATE definition for the current MySQL routine.",
     openDefaultQuery: "Open Default Query",

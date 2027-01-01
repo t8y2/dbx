@@ -1487,6 +1487,10 @@ export default withEnglishFallback({
     locateActiveTab: "在侧边栏中定位",
   },
   savedSql: {
+    tableFolder: "表的 SQL 文件夹",
+    tableFolderHint: "关联仅保存在本机。文件和子目录保留在 SQL 库中，仅显示连接、目录、数据库和模式一致的查询。",
+    unlinkTableFolder: "取消关联（保留 SQL 库文件）",
+    tableFolderUnavailable: "目录已失效或无法保存本机关联，请检查 SQL 库和本地存储。",
     mysqlReplacementScript: "MySQL 替换脚本",
     mysqlReplacementInvalidSource: "请保留当前 MySQL 存储过程或函数的一条 CREATE 定义。",
     openDefaultQuery: "打开默认查询",

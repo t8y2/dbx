@@ -827,6 +827,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Axtar: {name}",
   },
   savedSql: {
+    tableFolder: "Cədvəlin SQL qovluğu",
+    tableFolderHint: "Əlaqə yerli saxlanılır. Fayllar və alt qovluqlar SQL kitabxanasında qalır. Yalnız eyni bağlantı, kataloq, verilənlər bazası və sxemə aid sorğular göstərilir.",
+    unlinkTableFolder: "Əlaqəni sil, faylları saxla",
+    tableFolderUnavailable: "SQL kitabxanası qovluğunu və yerli yaddaşı yoxlayın.",
     mysqlReplacementScript: "MySQL əvəzləmə skripti",
     mysqlReplacementInvalidSource: "Cari MySQL rutini üçün yalnız bir CREATE tərifi daxil edin.",
     openDefaultQuery: "Standart sorğunu aç",

@@ -1205,6 +1205,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Rechercher {name}",
   },
   savedSql: {
+    tableFolder: "Dossier SQL de la table",
+    tableFolderHint: "Le lien est local. Les fichiers et sous-dossiers restent dans la bibliothèque SQL. Seules les requêtes de la même connexion, du même catalogue, de la même base et du même schéma sont affichées.",
+    unlinkTableFolder: "Dissocier et conserver les fichiers",
+    tableFolderUnavailable: "Vérifiez le dossier de la bibliothèque SQL et le stockage local.",
     mysqlReplacementScript: "Script de remplacement MySQL",
     mysqlReplacementInvalidSource: "Utilisez une seule définition CREATE de la routine MySQL actuelle.",
     openDefaultQuery: "Ouvrir la requête par défaut",

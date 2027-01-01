@@ -1314,6 +1314,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Поиск {name}",
   },
   savedSql: {
+    tableFolder: "Папка SQL таблицы",
+    tableFolderHint: "Привязка локальная. Файлы и подпапки остаются в библиотеке SQL. Показаны только запросы с тем же подключением, каталогом, базой и схемой.",
+    unlinkTableFolder: "Отвязать и сохранить файлы",
+    tableFolderUnavailable: "Проверьте папку библиотеки SQL и локальное хранилище.",
     mysqlReplacementScript: "Скрипт замены MySQL",
     mysqlReplacementInvalidSource: "Укажите одно определение CREATE для текущей процедуры или функции MySQL.",
     openDefaultQuery: "Открыть запрос по умолчанию",

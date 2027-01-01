@@ -1342,6 +1342,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "검색: {name}",
   },
   savedSql: {
+    tableFolder: "테이블 SQL 폴더",
+    tableFolderHint: "연결 정보는 로컬에만 저장됩니다. 파일과 하위 폴더는 SQL 라이브러리에 남으며 연결, 카탈로그, 데이터베이스, 스키마가 같은 쿼리만 표시됩니다.",
+    unlinkTableFolder: "연결 해제 및 파일 유지",
+    tableFolderUnavailable: "폴더를 사용할 수 없거나 연결을 저장하지 못했습니다. SQL 라이브러리 및 로컬 저장소를 확인하세요.",
     mysqlReplacementScript: "MySQL 교체 스크립트",
     mysqlReplacementInvalidSource: "현재 MySQL 루틴에 대한 CREATE 정의 하나를 사용하세요.",
     openDefaultQuery: "기본 쿼리 열기",

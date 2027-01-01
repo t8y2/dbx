@@ -827,6 +827,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "{name} içinde ara",
   },
   savedSql: {
+    tableFolder: "Tablo SQL klasörü",
+    tableFolderHint: "Bağlantı yereldir. Dosyalar ve alt klasörler SQL kitaplığında kalır. Yalnızca aynı bağlantı, katalog, veritabanı ve şemadaki sorgular görünür.",
+    unlinkTableFolder: "Bağı kaldır ve dosyaları koru",
+    tableFolderUnavailable: "SQL kitaplığı klasörünü ve yerel depolamayı kontrol edin.",
     mysqlReplacementScript: "MySQL değiştirme betiği",
     mysqlReplacementInvalidSource: "Geçerli MySQL yordamı için tek bir CREATE tanımı kullanın.",
     openDefaultQuery: "Varsayılan sorguyu aç",

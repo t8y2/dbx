@@ -1517,6 +1517,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "{name} を検索",
   },
   savedSql: {
+    tableFolder: "テーブルの SQL フォルダー",
+    tableFolderHint: "関連付けは端末内に保存します。ファイルとサブフォルダーは SQL ライブラリに残り、同じ接続、カタログ、データベース、スキーマのクエリのみ表示されます。",
+    unlinkTableFolder: "関連付けを解除してファイルを保持",
+    tableFolderUnavailable: "フォルダーまたは関連付けを確認できません。SQL ライブラリとローカルストレージを確認してください。",
     mysqlReplacementScript: "MySQL 置換スクリプト",
     mysqlReplacementInvalidSource: "現在の MySQL ルーチンの CREATE 定義を 1 つ指定してください。",
     openDefaultQuery: "既定のクエリを開く",

@@ -1087,6 +1087,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Szukaj w {name}",
   },
   savedSql: {
+    tableFolder: "Folder SQL tabeli",
+    tableFolderHint: "Powiązanie jest lokalne. Pliki i podfoldery pozostają w bibliotece SQL. Widoczne są tylko zapytania o tym samym połączeniu, katalogu, bazie i schemacie.",
+    unlinkTableFolder: "Odłącz i zachowaj pliki",
+    tableFolderUnavailable: "Sprawdź folder biblioteki SQL i pamięć lokalną.",
     mysqlReplacementScript: "Skrypt zastąpienia MySQL",
     mysqlReplacementInvalidSource: "Użyj jednej definicji CREATE dla bieżącej procedury lub funkcji MySQL.",
     saveToLibrary: "Zapisz w bibliotece SQL",

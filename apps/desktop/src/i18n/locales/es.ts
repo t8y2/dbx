@@ -1344,6 +1344,10 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Buscar en {name}",
   },
   savedSql: {
+    tableFolder: "Carpeta SQL de la tabla",
+    tableFolderHint: "El vínculo es local. Los archivos y subcarpetas permanecen en la biblioteca SQL. Solo se muestran consultas con la misma conexión, catálogo, base de datos y esquema.",
+    unlinkTableFolder: "Desvincular y conservar archivos",
+    tableFolderUnavailable: "Compruebe la carpeta de la biblioteca SQL y el almacenamiento local.",
     mysqlReplacementScript: "Script de reemplazo para MySQL",
     mysqlReplacementInvalidSource: "Usa una única definición CREATE de la rutina MySQL actual.",
     openDefaultQuery: "Abrir consulta predeterminada",

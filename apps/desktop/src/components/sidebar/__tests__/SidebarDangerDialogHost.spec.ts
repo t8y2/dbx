@@ -562,14 +562,14 @@ it("emits dirty-change from ObjectSourceDialog when Oracle trigger Full Source h
   app.mount(document.createElement("div"));
   onTestFinished(() => app.unmount());
 
-  let editor: HTMLElement | null = null;
-  await vi.waitFor(() => {
-    editor = document.querySelector<HTMLElement>('[role="dialog"] .cm-content');
-    expect(editor).not.toBeNull();
-  });
+  // Wait for the editable source to mount before draining CodeMirror's lazy imports.
+  const source = await vi.waitUntil(() => document.querySelector<HTMLElement>('[role="dialog"] [data-object-source-editor]'));
+  await vi.dynamicImportSettled();
+  const editor = await vi.waitUntil(() => source.querySelector<HTMLElement>(".cm-content"));
   expect(dialogRef.value?.hasUnsavedDraft()).toBe(false);
-  const editorView = EditorView.findFromDOM(editor!);
+  const editorView = EditorView.findFromDOM(editor);
   expect(editorView).not.toBeNull();
+  expect(editorView!.state.doc.toString()).toBe(triggerSql);
   editorView!.dispatch({ changes: { from: editorView!.state.doc.length, insert: "\n-- edit" } });
   await vi.waitFor(() => expect(dialogRef.value?.hasUnsavedDraft()).toBe(true));
   expect(dirtyEvents.at(-1)).toBe(true);

@@ -14536,6 +14536,7 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    mysqlLockHint: "waiting_pid は待機側、blocking_pid はロック保持側です。メタデータロックでは同一オブジェクトの保持候補を表示します。現在の SQL は空の場合やロック取得時と異なる場合があります。",
     activeSql: "実行中のSQLのみ",
     stateTime: "現在の状態の継続時間",
     queryTime: "クエリ実行時間",

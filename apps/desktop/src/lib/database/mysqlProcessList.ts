@@ -21,6 +21,24 @@ const PROCESS_LIST_DB_TYPES = new Set<DatabaseType>(["mysql"]);
  */
 export const PROCESS_LIST_SQL = "SHOW FULL PROCESSLIST";
 
+// 使用当前进程编号同时查等待方和持锁方。元数据锁视图按对象配对，持锁方只是候选。
+export function buildMysqlLockDetailsSql(id: number | string): string {
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) throw new Error("Invalid session id");
+  return `SELECT 'InnoDB' AS wait_kind, w.waiting_pid, w.blocking_pid, w.locked_table AS locked_object,
+       w.waiting_lock_mode AS waiting_mode, w.blocking_lock_mode AS holding_mode,
+       w.waiting_query AS waiting_sql, w.blocking_query AS holder_current_sql
+FROM sys.innodb_lock_waits w
+WHERE w.waiting_pid = ${id} OR w.blocking_pid = ${id}
+UNION ALL
+SELECT 'Metadata', m.waiting_pid, m.blocking_pid, CONCAT(m.object_schema, '.', m.object_name),
+       m.waiting_lock_type, m.blocking_lock_type, m.waiting_query, t.PROCESSLIST_INFO
+FROM sys.schema_table_lock_waits m
+LEFT JOIN performance_schema.threads t ON t.THREAD_ID = m.blocking_thread_id
+WHERE (m.waiting_pid = ${id} OR m.blocking_pid = ${id})
+  AND m.waiting_thread_id <> m.blocking_thread_id
+LIMIT 1001`;
+}
+
 /** Bounds for the auto-refresh interval, in seconds. */
 export const MIN_REFRESH_SECONDS = 1;
 export const MAX_REFRESH_SECONDS = 3600;

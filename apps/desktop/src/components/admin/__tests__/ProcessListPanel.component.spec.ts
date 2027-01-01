@@ -92,3 +92,43 @@ it("shows active SQL filters for the native PolarDB PostgreSQL profile", async (
   await nextTick();
   expect(host.querySelector("[data-active-sql]")).not.toBeNull();
 });
+
+it("inspects an idle holder on demand without dispatching management statements", async () => {
+  const { host, query, connection } = await mountPanel();
+  expect(query).toHaveBeenCalledTimes(2);
+  const writes = vi.spyOn(api, "executeMulti").mockRejectedValue(new Error("no writes"));
+  query.mockResolvedValueOnce({ columns: ["waiting_pid", "blocking_pid", "waiting_sql", "holder_current_sql"], rows: [[3, 2, "SELECT id FROM orders FOR UPDATE", null]], affected_rows: 0, execution_time_ms: 1 });
+  const row = [...host.querySelectorAll("tbody tr")].find((tr) => tr.textContent.includes("Sleep"))!;
+  const button = row.querySelector<HTMLButtonElement>(`button[title="${i18n.global.t("processList.oracleLockDetails")}"]`)!;
+  expect(button).toBeTruthy();
+  button.click();
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("SELECT id FROM orders FOR UPDATE"));
+  expect(query).toHaveBeenCalledTimes(3);
+  expect(query.mock.calls[2]![2]).toContain("w.blocking_pid = 2");
+  expect(writes).not.toHaveBeenCalled();
+  connection.value = { ...connection.value, driver_profile: "tidb" };
+  await vi.waitFor(() => expect(host.querySelectorAll("tbody tr")).toHaveLength(4));
+  expect(host.querySelector(`button[title="${i18n.global.t("processList.oracleLockDetails")}"]`)).toBeNull();
+});
+
+it("shows lock metadata permission errors instead of presenting a successful empty result", async () => {
+  const { host, query } = await mountPanel();
+  query.mockResolvedValueOnce({ columns: ["error"], rows: [["permission denied"]], execution_error: true, affected_rows: 0, execution_time_ms: 1 });
+  host.querySelector<HTMLButtonElement>(`button[title="${i18n.global.t("processList.oracleLockDetails")}"]`)!.click();
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"] .text-destructive')?.textContent).toContain("permission denied"));
+  expect(query).toHaveBeenCalledTimes(3);
+});
+
+it("discards lock details arriving from a previous connection", async () => {
+  const { host, query, connection } = await mountPanel();
+  const pending = Promise.withResolvers<QueryResult>();
+  query.mockReturnValueOnce(pending.promise);
+  host.querySelector<HTMLButtonElement>(`button[title="${i18n.global.t("processList.oracleLockDetails")}"]`)!.click();
+  await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(3));
+  connection.value = { ...connection.value, id: "after" };
+  await nextTick();
+  pending.resolve({ columns: ["blocking_pid"], rows: [[887766]], affected_rows: 0, execution_time_ms: 1 });
+  await pending.promise;
+  await nextTick();
+  expect(document.body.textContent).not.toContain("887766");
+});

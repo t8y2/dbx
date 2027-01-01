@@ -6831,6 +6831,7 @@ export default {
     },
   },
   processList: {
+    mysqlLockHint: "waiting_pid is waiting for blocking_pid. For metadata locks, holders on the same object are candidates. The holder’s current SQL may be empty or differ from the statement that acquired the lock.",
     activeSql: "Active SQL only",
     stateTime: "Time in current state",
     queryTime: "Query duration",

@@ -6635,6 +6635,7 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    mysqlLockHint: "waiting_pid กำลังรอ blocking_pid สำหรับล็อกข้อมูลเมตาจะแสดงผู้ที่อาจถือล็อกบนวัตถุเดียวกัน SQL ปัจจุบันอาจว่างหรือไม่ใช่คำสั่งที่ได้ล็อก",
     activeSql: "เฉพาะ SQL ที่กำลังทำงาน",
     stateTime: "เวลาในสถานะปัจจุบัน",
     queryTime: "ระยะเวลาคิวรี",

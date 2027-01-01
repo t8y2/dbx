@@ -14084,6 +14084,7 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    mysqlLockHint: "waiting_pid attende blocking_pid. Per i blocchi sui metadati sono indicati i possibili titolari sullo stesso oggetto. L’SQL corrente può essere vuoto o diverso da quello che ha acquisito il blocco.",
     activeSql: "Solo SQL attivo",
     stateTime: "Tempo nello stato attuale",
     queryTime: "Durata query",

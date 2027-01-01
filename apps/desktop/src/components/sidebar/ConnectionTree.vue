@@ -62,6 +62,7 @@ import {
   isRefreshDataShortcut,
   isViewTableDdlShortcut,
 } from "@/lib/editor/keyboardShortcuts";
+import { nextActiveConnectionFilter } from "@/lib/sidebar/activeConnectionFilter";
 import { sidebarNodeSupportsDdlView } from "@/lib/sidebar/sidebarTreeDdlShortcut";
 import { DEFAULT_DATABASE_TREE_LABEL, hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
@@ -356,6 +357,10 @@ watch(
   },
   { flush: "sync" },
 );
+
+function toggleActiveConnectionFilter() {
+  showConnectedConnectionsOnly.value = nextActiveConnectionFilter(showConnectedConnectionsOnly.value, store.connectedIds.size);
+}
 
 async function disconnectAllActiveConnections() {
   if (isDisconnectingAllActiveConnections.value) return;
@@ -3853,6 +3858,7 @@ defineExpose({
   collapseAllTreeNodes,
   locateTabInSidebar,
   disconnectAllActiveConnections,
+  toggleActiveConnectionFilter,
   focusSelectedNode,
   openTableStructureForSelection: openSidebarTableStructureForSelection,
   refreshSidebar: requestSelectedSidebarRefresh,
@@ -3975,7 +3981,7 @@ defineExpose({
             </LightDropdown>
           </span>
         </LightTooltip>
-        <ActiveConnectionFilterButton :active-connection-count="store.connectedIds.size" :pressed="showConnectedConnectionsOnly" @toggle="showConnectedConnectionsOnly = !showConnectedConnectionsOnly" />
+        <ActiveConnectionFilterButton :active-connection-count="store.connectedIds.size" :pressed="showConnectedConnectionsOnly" :shortcut="settingsStore.editorSettings.shortcuts.toggleActiveConnectionFilter" @toggle="toggleActiveConnectionFilter" />
       </div>
     </div>
     <section v-if="settingsStore.editorSettings.sidebarShowPinnedObjects !== false && pinnedSidebarItems.length && !isTreeSearchFiltering" class="shrink-0 border-b border-border">

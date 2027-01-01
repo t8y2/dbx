@@ -7042,9 +7042,39 @@ fn dameng_adds_new_primary_key_column_before_adding_constraint() {
     );
 }
 
+const DAMENG_DROP_USERS_KEY: &str = r#"DECLARE
+  key_name VARCHAR(128);
+BEGIN
+  SELECT CONSTRAINT_NAME INTO key_name FROM ALL_CONSTRAINTS
+  WHERE OWNER = 'SYSDBA' AND TABLE_NAME = 'users' AND CONSTRAINT_TYPE = 'P';
+  EXECUTE IMMEDIATE 'ALTER TABLE "SYSDBA"."users" DROP CONSTRAINT "' || REPLACE(key_name, '"', '""') || '"';
+END;"#;
+
+#[test]
+fn dameng_drop_primary_key_quotes_names_and_falls_back_to_the_current_schema() {
+    let drop = |schema: Option<&str>, table: &str| {
+        let result = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Dameng,
+            schema,
+            table,
+            vec![existing_pk_column("id", "INT", true, false)],
+        ));
+        assert_eq!(result.warnings, Vec::<String>::new());
+        result.statements.join("\n")
+    };
+
+    let quoted = drop(Some("it's"), "my \"t'");
+    assert!(quoted.contains("OWNER = 'it''s' AND TABLE_NAME = 'my \"t''' AND"), "{quoted}");
+    assert!(quoted.contains(r#"'ALTER TABLE "it''s"."my ""t''" DROP CONSTRAINT "'"#), "{quoted}");
+
+    let current = drop(None, "users");
+    assert!(current.contains("OWNER = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AND TABLE_NAME = 'users'"), "{current}");
+    assert!(current.contains(r#"'ALTER TABLE "users" DROP CONSTRAINT "'"#), "{current}");
+}
+
 #[test]
 fn builds_dameng_alter_table_drop_primary_key() {
-    // DM8 official: DROP PRIMARY KEY [RESTRICT|CASCADE]; default RESTRICT (no CASCADE from editor).
+    // Some DM8 builds reject DROP PRIMARY KEY, and the index metadata lacks the constraint's name.
     let result = build_table_structure_change_sql(structure_change_options(
         DatabaseType::Dameng,
         Some("SYSDBA"),
@@ -7053,7 +7083,7 @@ fn builds_dameng_alter_table_drop_primary_key() {
     ));
 
     assert_eq!(result.warnings, Vec::<String>::new());
-    assert_eq!(result.statements, vec!["ALTER TABLE \"SYSDBA\".\"users\" DROP PRIMARY KEY;"]);
+    assert_eq!(result.statements, vec![DAMENG_DROP_USERS_KEY]);
 }
 
 #[test]
@@ -7074,10 +7104,7 @@ fn builds_dameng_alter_table_change_primary_key() {
     assert_eq!(result.warnings, Vec::<String>::new());
     assert_eq!(
         result.statements,
-        vec![
-            "ALTER TABLE \"SYSDBA\".\"users\" DROP PRIMARY KEY;",
-            "ALTER TABLE \"SYSDBA\".\"users\" ADD PRIMARY KEY (\"code\");",
-        ]
+        vec![DAMENG_DROP_USERS_KEY, "ALTER TABLE \"SYSDBA\".\"users\" ADD PRIMARY KEY (\"code\");",]
     );
 }
 
@@ -7152,7 +7179,7 @@ fn dameng_validates_new_primary_key_column_before_replacing_existing_key() {
         result.statements,
         vec![
             "ALTER TABLE \"SYSDBA\".\"users\" MODIFY (\"code\" VARCHAR(50) NOT NULL);",
-            "ALTER TABLE \"SYSDBA\".\"users\" DROP PRIMARY KEY;",
+            DAMENG_DROP_USERS_KEY,
             "ALTER TABLE \"SYSDBA\".\"users\" ADD PRIMARY KEY (\"code\");",
         ]
     );

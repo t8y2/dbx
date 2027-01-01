@@ -162,7 +162,7 @@ watch(editConfig, (v) => {
 });
 
 watch(
-  () => connectionStore.newConnectionGroupId,
+  () => connectionStore.newConnectionGroupId || connectionStore.newConnectionAccountId,
   (v) => {
     if (v) emit("update:showConnectionDialog", true);
   },

@@ -490,6 +490,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const confirmedEmptyTreeNodeIds = ref<Set<string>>(new Set());
   const editingConnectionId = ref<string | null>(null);
   const newConnectionGroupId = ref<string | null>(null);
+  const newConnectionAccountId = ref<string | null>(null);
   const primaryVisibleObjectNames = ref<Record<string, string[]>>({});
   const sidebarSearchQuery = ref("");
   const sidebarTableSearchQueries = ref<Record<string, string>>({});
@@ -913,7 +914,13 @@ export const useConnectionStore = defineStore("connection", () => {
     newConnectionGroupId.value = groupId;
   }
 
+  function startCreatingAccountProfile(id: string) {
+    stopEditing();
+    newConnectionAccountId.value = id;
+  }
+
   function stopCreatingConnectionInGroup() {
+    newConnectionAccountId.value = null;
     newConnectionGroupId.value = null;
   }
 
@@ -9651,6 +9658,8 @@ export const useConnectionStore = defineStore("connection", () => {
     removeConnections,
     editingConnectionId,
     newConnectionGroupId,
+    newConnectionAccountId,
+    startCreatingAccountProfile,
     startEditing,
     stopEditing,
     startCreatingConnectionInGroup,

@@ -146,6 +146,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { buildConnectionUrlCopy, connectionUrlCopyFormats } from "@/lib/connection/connectionUrlBuilder";
 import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
+import { directAccountEndpoint, newAccountFields } from "@/lib/connection/directAccountProfiles";
 import { configuredCurrentDatabase, configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, parseSapHanaUrlParameters, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
 import { agentDriverInstallKey, appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, showAgentDriverInstallHint, type AgentDriverInstallState, type DriverStoreFocus } from "@/lib/connection/agentDriverInstallHint";
 import { prestoSqlBuiltinDriverPaths } from "@/lib/database/prestoSqlBuiltinDriver";
@@ -7085,6 +7086,16 @@ watch(
     if (!props.editConfig) {
       resetForm();
       if (props.prefillConfig) applyConnectionPrefill(props.prefillConfig);
+      else if (store.newConnectionAccountId) {
+        const source = store.getConfig(store.newConnectionAccountId);
+        if (source && directAccountEndpoint(source)) {
+          applyProfile(source.db_type);
+          Object.assign(form.value, newAccountFields(source));
+          productionProtectionEnabled.value = !!source.is_production || !!source.production_databases?.length;
+          selectedConnectionGroupId.value = store.groupIdForConnection(source.id);
+          dialogStep.value = "config";
+        }
+      }
     }
     applyFavoritesCategoryDefault();
     void loadInstalledPlugins().then(() => {

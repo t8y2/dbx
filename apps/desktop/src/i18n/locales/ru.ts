@@ -3591,6 +3591,7 @@ export default withEnglishFallback({
     columnActions: "Действия со столбцом",
     localFilter: "Локальный фильтр значений",
     localFilterFor: "Локальные значения для «{column}»",
+    headerFilterRow: "Строка фильтров столбцов",
     databaseValueFilter: "Фильтр значений базы данных",
     databaseValueFilterFor: "Значения базы данных для «{column}»",
     filterFromCurrentPage: "Получать значения с текущей страницы",

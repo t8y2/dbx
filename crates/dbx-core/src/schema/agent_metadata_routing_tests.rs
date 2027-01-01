@@ -911,6 +911,21 @@ async fn sundb_table_comment_uses_the_agent_metadata_endpoint() {
 }
 
 #[tokio::test]
+async fn dameng_table_comment_reads_the_dictionary_view() {
+    let fixture = AgentFixture::new(DatabaseType::Dameng).await;
+
+    let comment = get_table_comment_core(&fixture.state, "conn", "configured", "APP", "ORDERS").await.unwrap();
+
+    // The fixture answers Dameng queries with a first string cell of `ORDERS`.
+    assert_eq!(comment.as_deref(), Some("ORDERS"));
+    let queries = fixture.requests("execute_query");
+    assert_eq!(queries.len(), 1);
+    let sql = queries[0]["params"]["sql"].as_str().unwrap();
+    assert!(sql.contains("FROM ALL_TAB_COMMENTS WHERE OWNER = 'APP' AND TABLE_NAME = 'ORDERS'"), "{sql}");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn legacy_sqlserver_table_comment_reads_extended_property_through_agent_query() {
     let fixture = AgentFixture::new(DatabaseType::SqlServer).await;
 

@@ -128,6 +128,8 @@ def handle(request):
             else:
                 control = root / 'statistics'
                 mode = control.read_text() if control.exists() else 'success'
+                if mode == 'block' and params['sql'].startswith('SELECT COMMENTS FROM ALL_TAB_COMMENTS'):
+                    mode = 'success'  # Only statistics are slow, not the comment of one table.
                 while mode == 'block' and not (root / 'release-statistics').exists():
                     if cancelled[session].wait(0.01):
                         respond(request, error=rpc_error('canceled'))

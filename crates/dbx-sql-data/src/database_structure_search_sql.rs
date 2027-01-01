@@ -280,8 +280,9 @@ fn sqlite_family_structure_search_sql(namespace: Option<&str>, pattern_literal: 
     format!(
         "SELECT {object_schema} AS object_schema, m.name AS object_name, p.name AS column_name, NULL AS column_comment, \
          CASE m.type WHEN 'view' THEN 'VIEW' ELSE 'TABLE' END AS object_type \
-         FROM {catalog} AS m, pragma_table_info(m.name{pragma_namespace}) AS p \
+         FROM {catalog} AS m, pragma_table_xinfo(m.name{pragma_namespace}) AS p \
          WHERE m.type IN ('table', 'view') \
+         AND p.hidden <> 1 \
          AND m.name NOT LIKE 'sqlite_%' \
          AND LOWER(p.name) LIKE LOWER({pattern}) ESCAPE '~' \
          ORDER BY m.name, p.cid \
@@ -629,9 +630,10 @@ mod tests {
             .unwrap()
             .sql;
             let catalog = format!("FROM \"{}\".sqlite_schema AS m", namespace.replace('"', "\"\""));
-            let pragma = format!("pragma_table_info(m.name, {}) AS p", sql_string_literal(namespace));
+            let pragma = format!("pragma_table_xinfo(m.name, {}) AS p", sql_string_literal(namespace));
             assert!(sql.contains(&catalog), "{sql}");
             assert!(sql.contains(&pragma), "{sql}");
+            assert!(sql.contains("p.hidden <> 1"), "{sql}");
             Parser::parse_sql(&SQLiteDialect {}, &sql).unwrap();
         }
     }
@@ -650,7 +652,8 @@ mod tests {
             })
             .unwrap()
             .sql;
-            assert!(sql.contains("FROM sqlite_schema AS m, pragma_table_info(m.name) AS p"));
+            assert!(sql.contains("FROM sqlite_schema AS m, pragma_table_xinfo(m.name) AS p"));
+            assert!(sql.contains("p.hidden <> 1"), "{sql}");
             assert!(!sql.contains("server.example"));
             assert!(!sql.contains("remote-id"));
         }

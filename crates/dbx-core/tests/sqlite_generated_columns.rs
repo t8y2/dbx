@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use dbx_core::connection::AppState;
 use dbx_core::database_export::{export_database_sql_core, DatabaseExportRequest};
+use dbx_core::database_structure_search_sql::{build_database_structure_search_sql, DatabaseStructureSearchSqlOptions};
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::table_export::{export_table_data_core, TableExportRequest};
 use dbx_core::transfer::{ensure_transfer_pool, TransferRequest};
@@ -77,6 +78,37 @@ fn columns_list_generated_columns() {
             ]
         );
     });
+}
+
+#[test]
+fn structure_search_lists_generated_columns_without_virtual_table_internals() {
+    let connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(TABLE).unwrap();
+    connection.execute_batch("CREATE VIRTUAL TABLE documents USING fts5(content)").unwrap();
+
+    let matches = |term: &str| {
+        let query = build_database_structure_search_sql(DatabaseStructureSearchSqlOptions {
+            database_type: Some(DatabaseType::Sqlite),
+            driver_profile: None,
+            database: "main".into(),
+            schema: None,
+            term: term.into(),
+            limit: None,
+            classify_dameng_materialized_views: None,
+        })
+        .unwrap();
+        let mut statement = connection.prepare(&query.sql).unwrap();
+        statement
+            .query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+
+    assert!(matches("b").contains(&("t".into(), "b".into())));
+    assert!(matches("c").contains(&("t".into(), "c".into())));
+    assert!(matches("content").contains(&("documents".into(), "content".into())));
+    assert!(!matches("rank").contains(&("documents".into(), "rank".into())));
 }
 
 #[test]

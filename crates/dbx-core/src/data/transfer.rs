@@ -4554,10 +4554,9 @@ fn postgres_column_type_sql(
 ) -> String {
     let mapped_type = mapped_column_type_sql(column, source_schema, target_schema, source_db, target_db);
     // A ClickHouse column takes no NULL unless its type says so: it would store 0, an empty text
-    // or the year 1970 instead. A type of ClickHouse itself already says it, and a key column
-    // must not be Nullable.
+    // or the year 1970 instead. Types from ClickHouse already encode their nullability.
     let needs_nullable = *target_db == DatabaseType::ClickHouse && source_db != target_db;
-    if needs_nullable && column.is_nullable && !column.is_primary_key {
+    if needs_nullable && column.is_nullable {
         format!("Nullable({mapped_type})")
     } else {
         mapped_type
@@ -7632,6 +7631,9 @@ fn generate_create_table_ddl_with_source_profile(
             ddl.push_str(" ENGINE = MergeTree() ORDER BY tuple()");
         } else {
             ddl.push_str(&format!(" ENGINE = MergeTree() ORDER BY ({})", pks.join(", ")));
+            if columns.iter().any(|column| column.is_primary_key && column.is_nullable) {
+                ddl.push_str(" SETTINGS allow_nullable_key = 1");
+            }
         }
     }
 
@@ -12363,7 +12365,7 @@ pub async fn get_columns_for_transfer(
         }
         PoolKind::Sqlite(p) => {
             let p = p.clone();
-            db::sqlite::get_columns(&p, &schema, &table).await
+            db::sqlite::get_columns_with_effective_nullability(&p, &schema, &table).await
         }
         _ => Err("Unsupported database type".to_string()),
     }
@@ -26497,7 +26499,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         for (source, column, expected) in [
             (Postgres, column("integer", true, false), "Nullable(INTEGER)"),
             (Postgres, column("integer", false, false), "INTEGER"),
-            (Postgres, column("integer", true, true), "INTEGER"),
+            (Sqlite, column("text", true, true), "Nullable(TEXT)"),
             (Mysql, column("datetime(3)", true, false), "Nullable(DateTime64(3))"),
             (Postgres, column("integer[]", true, false), "Nullable(TEXT)"),
             (ClickHouse, column("Array(Int32)", true, false), "Array(Int32)"),
@@ -26506,6 +26508,39 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             assert_eq!(postgres_column_type_sql(&column, "", "", &source, &ClickHouse), expected, "{source:?}");
         }
         assert_eq!(postgres_column_type_sql(&column("integer", true, false), "", "", &Postgres, &Mysql), "INT");
+    }
+
+    #[tokio::test]
+    async fn clickhouse_ddl_keeps_sqlite_nullable_sorting_keys() {
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE nullable_key (id TEXT PRIMARY KEY);
+             CREATE TABLE indexed_integer_key (id INTEGER PRIMARY KEY DESC);
+             CREATE TABLE rowid_key (id INTEGER PRIMARY KEY);
+             CREATE TABLE required_key (id TEXT NOT NULL PRIMARY KEY);",
+        )
+        .await
+        .unwrap();
+
+        for (table, nullable) in
+            [("nullable_key", true), ("indexed_integer_key", true), ("rowid_key", false), ("required_key", false)]
+        {
+            let columns = db::sqlite::get_columns_with_effective_nullability(&pool, "main", table).await.unwrap();
+            assert_eq!(columns[0].is_nullable, nullable, "{table}");
+            let ddl = generate_create_table_ddl(
+                &columns,
+                table,
+                "",
+                "",
+                &DatabaseType::ClickHouse,
+                &DatabaseType::Sqlite,
+                None,
+                None,
+            );
+            assert_eq!(ddl.contains("Nullable("), nullable, "{ddl}");
+            assert_eq!(ddl.contains("SETTINGS allow_nullable_key = 1"), nullable, "{ddl}");
+        }
     }
 
     #[test]

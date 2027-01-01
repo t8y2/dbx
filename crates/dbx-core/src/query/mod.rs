@@ -18358,6 +18358,51 @@ for line in sys.stdin:
         assert_eq!(mysql_transaction_begin_sql_candidates(false, doris), ["START TRANSACTION"]);
     }
 
+    #[tokio::test]
+    async fn mysql_backup_transaction_skips_duplicate_with_and_propagates_final_error() {
+        struct RecordingConnection {
+            calls: Vec<&'static str>,
+            fail_plain: bool,
+        }
+        impl MysqlTransactionSetup for RecordingConnection {
+            async fn execute_setup(&mut self, sql: &'static str) -> Result<(), mysql_async::Error> {
+                self.calls.push(sql);
+                let (code, message) = match sql {
+                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" => return Ok(()),
+                    "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY" => {
+                        (207, "YAS-00207 end of text expected but W found")
+                    }
+                    "START TRANSACTION" if self.fail_plain => (1017, "transaction refused"),
+                    "START TRANSACTION" => return Ok(()),
+                    other => panic!("unexpected transaction statement: {other}"),
+                };
+                Err(mysql_async::Error::Server(mysql_async::ServerError {
+                    code,
+                    state: "HY000".to_string(),
+                    message: message.to_string(),
+                }))
+            }
+        }
+        for fail_plain in [false, true] {
+            let mut conn = RecordingConnection { calls: Vec::new(), fail_plain };
+            let result = mysql_begin_with_session_settings(true, None, &mut conn).await;
+            assert_eq!(
+                conn.calls,
+                [
+                    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+                    "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY",
+                    "START TRANSACTION",
+                ]
+            );
+            if fail_plain {
+                let error = result.unwrap_err();
+                assert!(error.contains("1017") && error.contains("transaction refused"), "{error}");
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
     #[test]
     fn mysql_backup_transaction_recognizes_yashan_rejected_with_clause() {
         let error = mysql_async::Error::Server(mysql_async::ServerError {

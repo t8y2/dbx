@@ -4855,6 +4855,9 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Gagal menyegarkan schema, hasil sebelumnya telah ditampilkan.",
   },
   contextMenu: {
+    ddlReferencePreview: "Pratinjau dari kolom",
+    ddlReferenceWarning: "Hanya untuk referensi. Batasan, indeks, ekspresi pembangkitan, dan atribut penyimpanan mungkin tidak lengkap. Jangan gunakan untuk pemulihan.",
+    ddlReferenceUnavailable: "Tidak ada kolom terbaca yang sesuai dengan tabel terpilih.",
     renameWorkspaceWindow: "Ubah nama jendela: {name}",
     workspaceWindowName: "Nama jendela",
     openConnection: "Buka Koneksi",

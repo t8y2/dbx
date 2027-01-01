@@ -100,6 +100,7 @@ it.each([
   if (!header) {
     find('input[type="checkbox"]').click();
     await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(find("[data-next-range]").hasAttribute("disabled")).toBe(false));
   }
   preview.mockRejectedValueOnce(new Error(`Import file has no ${missing} in the selected row range`));
   find("[data-next-range]").click();

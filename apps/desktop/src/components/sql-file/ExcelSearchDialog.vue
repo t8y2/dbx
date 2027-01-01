@@ -18,7 +18,9 @@ const header = ref(true);
 const first = computed(() => (header.value ? 2 : 1));
 const start = ref(2);
 const requestedStart = ref<number | string>(2);
+const windows = [5, 10, 100, 500, 1000];
 const size = ref(1000);
+const emptyRange = ref(false);
 const search = ref("");
 const page = ref(0);
 const preview = shallowRef<TableImportPreview>();
@@ -45,7 +47,7 @@ function jump() {
   else requestedStart.value = start.value;
 }
 
-async function read(from: number) {
+async function read(from: number, fit = false) {
   if (!filePath.value || !Number.isInteger(from) || from < first.value || from > 1048576) return;
   const id = ++request;
   start.value = from;
@@ -53,6 +55,7 @@ async function read(from: number) {
   page.value = 0;
   busy.value = true;
   error.value = "";
+  emptyRange.value = false;
   preview.value = undefined;
   try {
     // 两端都指定物理行号，避免空行被解析器跳过后，下一段重复读取上段末尾。
@@ -67,7 +70,29 @@ async function read(from: number) {
     if (!sheet.value) sheet.value = sheets.value[0] ?? "";
     preview.value = result;
   } catch (e) {
-    if (id === request) error.value = formatError(e);
+    if (id !== request) return;
+    const message = formatError(e);
+    // 旧版工作簿把表尾无数据和无列的空段作为错误返回。其他解析错误仍需展示。
+    if (/\.xls$/i.test(filePath.value) && /^Import file has no (?:data rows|columns) in the selected row range$/.test(message)) {
+      emptyRange.value = true;
+      return;
+    }
+    // 首次打开按后端给出的单元格预算缩小一次，保留物理起始行。手选范围不自动改动。
+    const budget = fit && /Excel preview grid is too large: (\d+) columns across \d+ preview rows exceed the (\d+) cell limit/.exec(message);
+    if (budget) {
+      const columns = Number(budget[1]);
+      const limit = Number(budget[2]);
+      const smaller = windows
+        .slice()
+        .reverse()
+        .find((count) => count < size.value && (count + Number(header.value)) * columns <= limit);
+      if (smaller) {
+        size.value = smaller;
+        await read(from);
+        return;
+      }
+    }
+    error.value = message;
   } finally {
     if (id === request) busy.value = false;
   }
@@ -81,7 +106,7 @@ async function chooseFile() {
     filePath.value = path;
     sheets.value = [];
     sheet.value = "";
-    await read(first.value);
+    await read(first.value, true);
   } catch (e) {
     if (id === request) error.value = formatError(e);
   }
@@ -100,17 +125,17 @@ async function chooseFile() {
         <span class="max-w-60 truncate font-mono">{{ filePath.split(/[\\/]/).pop() }}</span>
         <label v-if="sheets.length" class="flex items-center gap-1"
           >{{ t("tableImport.sheet") }}
-          <select v-model="sheet" data-sheet class="h-7 max-w-64 rounded-md border bg-background px-2" @change="read(first)">
+          <select v-model="sheet" data-sheet class="h-7 max-w-64 rounded-md border bg-background px-2" @change="read(first, true)">
             <option v-for="name in sheets" :key="name" :value="name">{{ name }}</option>
           </select>
         </label>
-        <label class="flex items-center gap-1"><input v-model="header" type="checkbox" @change="read(first)" />{{ t("tableImport.hasHeader") }}</label>
+        <label class="flex items-center gap-1"><input v-model="header" type="checkbox" @change="read(first, true)" />{{ t("tableImport.hasHeader") }}</label>
       </div>
       <div v-if="filePath" class="flex flex-wrap items-center gap-2 text-xs">
         <label class="flex items-center gap-1"
           >{{ t("tableImport.rows") }}
           <select v-model.number="size" data-window-size class="h-7 rounded-md border bg-background px-2" @change="read(start)">
-            <option v-for="n in [10, 100, 500, 1000]" :key="n" :value="n">{{ n }}</option>
+            <option v-for="n in windows" :key="n" :value="n">{{ n }}</option>
           </select>
         </label>
         <Button variant="outline" size="icon-sm" :aria-label="t('toolbar.excelPrevious')" :disabled="start <= first || busy" @click="read(Math.max(first, start - size))"><ChevronLeft /></Button>
@@ -123,7 +148,7 @@ async function chooseFile() {
       </div>
       <p v-if="error" role="alert" class="text-xs text-destructive">{{ error }}</p>
       <p v-else-if="busy" class="text-sm">{{ t("common.loading") }}</p>
-      <p v-else-if="preview && !matches.length" class="text-sm">{{ t("common.noResults") }}</p>
+      <p v-else-if="emptyRange || (preview && !matches.length)" class="text-sm">{{ t("common.noResults") }}</p>
       <div v-else-if="preview" :key="page" class="min-h-0 flex-1 overflow-auto rounded-md border select-text">
         <table class="w-full text-left text-xs">
           <thead class="sticky top-0 bg-muted">

@@ -36,6 +36,8 @@ async function mountGrid() {
     edit = vi.fn();
   const generation = ref("first"),
     custom = ref(false);
+  const controlled = ref<{ sortColumn?: string; sortColumnIndex?: number; sortDirection?: "asc" | "desc"; sortMode?: "local" | "database" }>({});
+  const sort = vi.fn();
   const grid = shallowRef<InstanceType<typeof DataGrid>>();
   const app = createApp({
     render: () =>
@@ -52,6 +54,8 @@ async function mountGrid() {
             databaseType: "oracle",
             result: source.value,
             viewGeneration: generation.value,
+            ...controlled.value,
+            onSort: sort,
             onExecuteSql: exec,
             onEditResultFilter: edit,
             onExecuteResultFilter: exec,
@@ -83,7 +87,7 @@ async function mountGrid() {
     await nextTick();
   };
   const state = (grid.value!.$ as unknown as { setupState: { formatterKeyForColumn: (index: number) => string; resultClientFilters: Record<number, unknown>; sortColIndex: number; sortDir: string } }).setupState;
-  return { root, pick, click, source, exec, edit, generation, custom, settings, state };
+  return { root, pick, click, source, exec, edit, generation, custom, settings, state, controlled, sort };
 }
 
 it("shows the configured editor for SQL results and filters duplicate names by source index without replay", async () => {
@@ -157,4 +161,30 @@ it("keeps the filter and selected field through real local sort publications, bu
   generation.value = "other";
   await nextTick();
   expect(state.resultClientFilters).toEqual({});
+});
+
+it.each(["database", undefined] as const)("reserves ordering for header sorting when sort mode is %s", async (sortMode) => {
+  const { root, controlled, sort, pick, click, state } = await mountGrid();
+  controlled.value = { sortColumn: "ID", sortColumnIndex: 0, sortDirection: "desc", sortMode };
+  await nextTick();
+  const descending = () => root.querySelector<HTMLButtonElement>("[data-result-sort=desc]");
+  descending()?.click();
+  expect(sort).not.toHaveBeenCalled();
+  expect(descending()).toBeNull();
+  await pick("[data-result-value]", "2");
+  await click("[data-result-apply]");
+  expect(state.resultClientFilters[0]).toMatchObject({ value: "2" });
+  expect(state).toMatchObject({ sortColIndex: 0, sortDir: "desc" });
+  controlled.value = {};
+  await nextTick();
+  expect(descending()?.getAttribute("aria-pressed")).toBe("false");
+  await click("[data-result-sort=desc]");
+  expect(descending()?.getAttribute("aria-pressed")).toBe("true");
+  await click("[data-result-sort=asc]");
+  await click("[data-result-sort=asc]");
+  expect(sort.mock.calls.map(([, , direction, , mode]) => [direction, mode])).toEqual([
+    ["desc", "local"],
+    ["asc", "local"],
+    [null, "local"],
+  ]);
 });

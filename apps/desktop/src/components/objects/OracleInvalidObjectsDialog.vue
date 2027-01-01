@@ -14,6 +14,7 @@ import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutio
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { uuid } from "@/lib/common/utils";
 import { formatError, normalizeBackendError } from "@/lib/backend/errorUtils";
+import { damengCompileRejected } from "@/lib/database/damengCompileSql";
 import { oracleWriteRejected } from "@/lib/database/oracleSecurity";
 import { readOracleTriggerSnapshot, prepareOracleTriggerPlan, type OracleTriggerSnapshot, type OracleTriggerTarget, type OracleTriggerExecutionResult } from "@/lib/database/oracleTriggerPlan";
 import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
@@ -581,6 +582,7 @@ function writeErrorMessage(value: unknown): string {
 function knownWriteRejection(value: unknown): boolean {
   const backendError = normalizeBackendError(value);
   if (backendError?.operationOutcome === "not_started") return true;
+  if (compileDatabaseType.value === "dameng") return damengCompileRejected(backendError);
   const message = backendError?.detail ?? writeErrorMessage(value);
   return oracleWriteRejected(message, true);
 }

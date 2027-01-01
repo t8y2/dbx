@@ -5805,6 +5805,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "スキーマの更新に失敗しました。前回の結果を表示しています。",
   },
   contextMenu: {
+    compileInvalidDameng: "無効なオブジェクトをコンパイル",
     customizeCellMenu: "セルメニューをカスタマイズ…",
     customizeCellMenuTitle: "セルメニューをカスタマイズ",
     customizeTabMenu: "タブメニューをカスタマイズ…",

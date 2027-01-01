@@ -5468,6 +5468,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Aggiornamento dello schema non riuscito; sono mostrati i risultati precedenti.",
   },
   contextMenu: {
+    compileInvalidDameng: "Compila oggetti non validi",
     customizeCellMenu: "Personalizza menu delle celle…",
     customizeCellMenuTitle: "Personalizza menu delle celle",
     customizeTabMenu: "Personalizza menu delle schede…",

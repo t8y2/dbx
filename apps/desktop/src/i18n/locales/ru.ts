@@ -5579,6 +5579,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Не удалось обновить схему, показаны результаты предыдущего обновления.",
   },
   contextMenu: {
+    compileInvalidDameng: "Скомпилировать недействительные объекты",
     customizeCellMenu: "Настроить меню ячеек…",
     customizeCellMenuTitle: "Настроить меню ячеек",
     customizeTabMenu: "Настроить меню вкладок…",

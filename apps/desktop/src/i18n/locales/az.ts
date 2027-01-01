@@ -4543,6 +4543,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Sxemi yeniləmək alınmadı, əvvəlki nəticələr göstərilir.",
   },
   contextMenu: {
+    compileInvalidDameng: "Etibarsız obyektləri kompilyasiya et",
     renameWorkspaceWindow: "Pəncərənin adını dəyiş: {name}",
     workspaceWindowName: "Pəncərənin adı",
     openConnection: "Əlaqəni aç",

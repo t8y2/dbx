@@ -4855,6 +4855,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Gagal menyegarkan schema, hasil sebelumnya telah ditampilkan.",
   },
   contextMenu: {
+    compileInvalidDameng: "Kompilasi objek tidak valid",
     renameWorkspaceWindow: "Ubah nama jendela: {name}",
     workspaceWindowName: "Nama jendela",
     openConnection: "Buka Koneksi",

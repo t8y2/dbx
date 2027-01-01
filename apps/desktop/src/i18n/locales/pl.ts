@@ -4907,6 +4907,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Nie udało się odświeżyć schema; wyświetlono poprzednie wyniki.",
   },
   contextMenu: {
+    compileInvalidDameng: "Kompiluj nieprawidłowe obiekty",
     renameWorkspaceWindow: "Zmień nazwę okna: {name}",
     workspaceWindowName: "Nazwa okna",
     openConnection: "Otwórz połączenie",

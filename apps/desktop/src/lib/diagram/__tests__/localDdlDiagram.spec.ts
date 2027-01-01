@@ -63,3 +63,20 @@ describe("local SQL relationship diagram", () => {
     },
   );
 });
+
+it("matches MySQL column references without changing the display case or guessing table name case", () => {
+  const result = parseLocalDdlDiagram("CREATE TABLE t (id int, PRIMARY KEY (ID)); CREATE TABLE c (TId int, FOREIGN KEY (tid) REFERENCES t(ID), bad int REFERENCES T(id));", "mysql");
+  expect(result.tables[0].columns[0]).toMatchObject({ name: "id", is_primary_key: true });
+  expect(result.relationships).toMatchObject([{ sourceColumn: "TId", targetColumn: "id", targetTable: "t" }]);
+  expect(result.skipped).toBe(1);
+  expect(() => parseLocalDdlDiagram("CREATE TABLE t (id int, ID int)", "mysql")).toThrow();
+});
+
+it("resolves unqualified pairs beside schema-qualified tables with identical names", () => {
+  const result = parseLocalDdlDiagram("CREATE TABLE public.d (id int); CREATE TABLE c (d_id int REFERENCES d(id), ref int REFERENCES public.d(id)); CREATE TABLE d (id int);", "postgres");
+  expect(result.relationships.map((r) => [r.sourceColumn, r.targetTable])).toEqual([
+    ["d_id", "d"],
+    ["ref", "public.d"],
+  ]);
+  expect(result.skipped).toBe(0);
+});

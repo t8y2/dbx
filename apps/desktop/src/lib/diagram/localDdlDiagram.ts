@@ -36,6 +36,7 @@ export function parseLocalDdlDiagram(sql: string, dialect: "mysql" | "postgres")
   const adapter = sqlSemanticDialectFor({ dialect });
   const tokens = tokenizeSqlSemantic(sql, dialect, { mysqlBackslashEscape: dialect === "mysql", mysqlDashCommentRequiresWhitespace: dialect === "mysql", nestedBlockComments: dialect === "postgres" });
   requireDdl(!tokens.some((token) => token.closed === false));
+  const columnKey = (name: string) => (dialect === "mysql" ? name.toLowerCase() : name);
   const tables: DiagramTable[] = [];
   const byName = new Map<string, DiagramTable>();
   const fields = new Map<DiagramTable, Map<string, DiagramTable["columns"][number]>>();
@@ -52,10 +53,10 @@ export function parseLocalDdlDiagram(sql: string, dialect: "mysql" | "postgres")
     const column = !alter && columnDefinition(part, table.name, table.schema, adapter);
     if (column) {
       columnCount++;
-      requireDdl(column.dataType && !columns.has(column.name) && columnCount <= 2000);
+      requireDdl(column.dataType && !columns.has(columnKey(column.name)) && columnCount <= 2000);
       const primary = part.some((t, i) => t.depth === depth && t.normalized === "primary" && part[i + 1]?.normalized === "key");
       const field = { name: column.name, data_type: column.dataType, is_primary_key: primary, is_nullable: column.isNullable !== false, column_default: null, extra: null };
-      columns.set(column.name, field);
+      columns.set(columnKey(column.name), field);
       table.columns.push(field);
     } else if (first === "primary" && part[offset + 1]?.normalized === "key") {
       requireDdl(!primaryKeys.has(table));
@@ -114,7 +115,7 @@ export function parseLocalDdlDiagram(sql: string, dialect: "mysql" | "postgres")
   requireDdl(tables.length);
   for (const [table, keys] of primaryKeys) {
     for (const key of keys) {
-      const field = fields.get(table)!.get(key);
+      const field = fields.get(table)!.get(columnKey(key));
       requireDdl(field);
       field.is_primary_key = true;
       field.is_nullable = false;
@@ -125,14 +126,22 @@ export function parseLocalDdlDiagram(sql: string, dialect: "mysql" | "postgres")
     const schema = target.schema ?? table.schema;
     const parent = byName.get(diagramTableId({ schema, name: target.name }, true));
     const targetKeys = columns.length || !parent ? columns : (primaryKeys.get(parent) ?? parent.columns.filter((c) => c.is_primary_key).map((c) => c.name));
-    if (!parent || parent.schema !== schema || source.length !== targetKeys.length || source.some((field, i) => !fields.get(table)!.has(field) || !fields.get(parent)!.has(targetKeys[i]))) {
+    const pairs = source.map((field, i) => ({
+      column: fields.get(table)!.get(columnKey(field))?.name,
+      ref: parent && targetKeys[i] ? fields.get(parent)!.get(columnKey(targetKeys[i]))?.name : undefined,
+    }));
+    if (!parent || parent.schema !== schema || source.length !== targetKeys.length || pairs.some(({ column, ref }) => !column || !ref)) {
       skipped++;
       continue;
     }
-    source.forEach((column, i) => table.foreignKeys.push({ name, column, ref_schema: schema, ref_table: target.name, ref_column: targetKeys[i] }));
+    for (const { column, ref } of pairs) table.foreignKeys.push({ name, column: column!, ref_schema: schema, ref_table: target.name, ref_column: ref! });
   }
-  const scoped = tables.some((table) => table.schema);
-  const relationships = buildDiagramRelationships(tables, [], scoped);
-  if (scoped) skipped += tables.reduce((total, table) => total + table.foreignKeys.length, 0) - relationships.length;
-  return { tables, relationships, skipped };
+  // 文件没有运行时默认模式，使用已核实的画布标识匹配，避免纯表名引用被其他模式遮蔽。
+  const resolved = tables.map((table) => ({
+    ...table,
+    name: diagramTableId(table, true),
+    schema: undefined,
+    foreignKeys: table.foreignKeys.map((key) => ({ ...key, ref_schema: undefined, ref_table: diagramTableId({ name: key.ref_table, schema: key.ref_schema ?? undefined }, true) })),
+  }));
+  return { tables, relationships: buildDiagramRelationships(resolved), skipped };
 }

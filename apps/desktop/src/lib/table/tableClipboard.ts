@@ -93,10 +93,11 @@ export function tableDataCopyColumnOptions(databaseType: DatabaseType | undefine
   };
 }
 
-function isWritableTableDataCopyColumn(databaseType: DatabaseType | undefined, column: ColumnInfo): boolean {
-  const extra = (column.extra ?? "").toLowerCase();
+/** False for a column whose value only the server computes; an identity column is writable. */
+export function isWritableTableDataCopyColumn(databaseType: DatabaseType | undefined, column: ColumnInfo): boolean {
+  // DEFAULT_GENERATED marks a writable expression default, not a generated column.
+  const extra = (column.extra ?? "").toLowerCase().replace("default_generated", "");
   if (databaseType === "mysql") {
-    // DEFAULT_GENERATED marks a writable expression default, not a generated column.
     // Accept both raw EXTRA metadata and the backend's expanded generation clause.
     return !/\b(?:virtual|stored|persistent)\s+generated\b|\bgenerated\s+always\s+as\s*\(/.test(extra);
   }
@@ -104,7 +105,7 @@ function isWritableTableDataCopyColumn(databaseType: DatabaseType | undefined, c
     return !extra.includes("generated always as (");
   }
   if (databaseType === "sqlserver") {
-    const baseDataType = column.data_type.trim().toLowerCase().split(/[\s(]/, 1)[0] ?? "";
+    const baseDataType = (column.data_type ?? "").trim().toLowerCase().split(/[\s(]/, 1)[0] ?? "";
     return !extra.includes("computed") && !/^as\s*\(/.test(extra.trim()) && baseDataType !== "timestamp" && baseDataType !== "rowversion";
   }
   return !extra.includes("computed") && !(extra.includes("generated") && !extra.includes("identity"));

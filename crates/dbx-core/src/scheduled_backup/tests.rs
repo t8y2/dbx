@@ -194,6 +194,20 @@ async fn hourly_stale_edit_after_enqueue_cannot_replay_the_finished_run() {
     assert_eq!(snapshot.schedules[0].next_run_at, advanced.next_run_at);
 }
 
+#[test]
+fn hourly_advance_changes_revision_even_in_the_same_clock_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut due = schedule(dir.path());
+    due.frequency = "hourly".into();
+    due.interval_hours = 8;
+    let now = utc("2030-01-01T10:00:00Z");
+    due.updated_at = now.to_rfc3339();
+    due.next_run_at = now.to_rfc3339();
+    due.advance_due(now).unwrap();
+    assert!(utc(&due.updated_at) > now);
+    assert_eq!(utc(&due.next_run_at), utc("2030-01-01T18:00:00Z"));
+}
+
 #[tokio::test]
 async fn hourly_queued_and_manual_catchups_reject_still_future_drafts() {
     for manual in [false, true] {

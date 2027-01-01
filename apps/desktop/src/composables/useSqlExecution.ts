@@ -1,3 +1,4 @@
+import { recordTransactionSql } from "@/stores/query/manualTransactionHistory";
 import { shouldReportOracleCompilationErrors } from "@/lib/query/oracleCompilationErrors";
 import { getCurrentScope, onScopeDispose, ref, watch, type Ref, type ComputedRef } from "vue";
 import { useI18n } from "vue-i18n";
@@ -808,7 +809,8 @@ export function useSqlExecution(deps: {
       syntaxDialect: options.syntaxDialect,
       rangeDialect: jdbcStatementRangeDialect(executionConnection),
     };
-    const statementCount = splitSqlStatementRanges(sql, executionDatabaseType, sqlStatementParameterOptions).length;
+    const statements = splitSqlStatementRanges(sql, executionDatabaseType, sqlStatementParameterOptions);
+    const statementCount = statements.length;
     const redisConsoleSelected = executionDatabaseType === "redis" && tab.uiState?.redisResultViewMode === "console";
     // A single write/DDL statement has no result grid to show while it runs, so
     // it starts on the summary tab where the in-flight status is rendered
@@ -888,16 +890,37 @@ export function useSqlExecution(deps: {
       toast(message, { persistent: true });
       void requestQueryAttention(message);
     }
+    const transaction = recordTransactionSql(displayed, currentTab, connName, statements, kingbaseSqlDatabaseType(executionConnection) ?? effectiveDatabaseTypeForConnection(executionConnection) ?? executionDatabaseType);
+    let offset = 0;
+    // Each committed prefix belongs to its own group, even when a later
+    // statement fails. Keep the original SQL slices and charge timing once.
+    for (const { target, end } of transaction?.boundaries ?? []) {
+      const prefix = sql.slice(offset, end);
+      historyStore.add({
+        connection_id: currentTab.connectionId,
+        connection_name: connName,
+        database: currentTab.database,
+        sql: prefix,
+        target,
+        execution_time_ms: 0,
+        success: true,
+        activity_kind: classifySqlActivityKind(prefix),
+        operation: primarySqlOperation(prefix),
+      });
+      offset = end;
+    }
+    const finalSql = sql.slice(offset);
     historyStore.add({
+      ...(transaction && { target: transaction.target }),
       connection_id: currentTab.connectionId,
       connection_name: connName,
       database: currentTab.database,
-      sql,
+      sql: finalSql,
       execution_time_ms: executionTimeMs,
       success,
       error: failure ? (failure.error ? translateBackendError(t, failure.error, failure.rows?.[0]?.[0]) : String(failure.rows?.[0]?.[0] ?? "")) : undefined,
-      activity_kind: classifySqlActivityKind(sql),
-      operation: primarySqlOperation(sql),
+      activity_kind: classifySqlActivityKind(finalSql),
+      operation: primarySqlOperation(finalSql),
       affected_rows: success ? currentTab.result?.affected_rows : undefined,
     });
     if (success) {

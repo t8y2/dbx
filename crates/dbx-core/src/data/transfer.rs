@@ -4633,37 +4633,38 @@ fn clickhouse_numeric_column_type(
     let base = source_type.split(['(', ' ']).next().unwrap_or_default();
     let integer = match base {
         "decimal" | "numeric" | "number" => return Some(clickhouse_decimal_type(column, &source_type)),
-        // SQLite stores every one of these as a double.
-        "real" | "float" if is_sqlite_transfer_dialect(source_db) => "Float64",
+        "real" | "float" if is_sqlite_transfer_dialect(source_db) => return Some("Float64".into()),
         "tinyint" => "UInt8",
         "smallint" => "UInt16",
         "mediumint" | "int" | "integer" => "UInt32",
         "bigint" => "UInt64",
         _ => return None,
     };
-    (integer == "Float64" || source_type.contains("unsigned")).then(|| integer.to_string())
+    // SQLite's declared type only selects affinity and does not imply an unsigned range.
+    (is_mysql_family_target(source_db) && source_type.split_ascii_whitespace().any(|part| part == "unsigned"))
+        .then(|| integer.to_string())
 }
 
 fn clickhouse_decimal_type(column: &db::ColumnInfo, source_type: &str) -> String {
     const MAX_DIGITS: i32 = 76;
     let parameters = source_type.split_once('(').and_then(|(_, rest)| rest.split_once(')')).map(|(text, _)| text);
     let mut parameters = parameters.into_iter().flat_map(|text| text.split(',')).map(|text| text.trim().parse().ok());
-    let (precision, scale) = match parameters.next().flatten() {
-        Some(precision) => (Some(precision), parameters.next().flatten()),
-        None => (column.numeric_precision, column.numeric_scale),
+    let bounds = match parameters.next().flatten() {
+        Some(precision) => Some((precision, parameters.next().flatten().unwrap_or(0))),
+        None => column.numeric_precision.zip(column.numeric_scale),
     };
-    let scale = scale.unwrap_or(0);
-    match precision.filter(|precision| *precision > 0) {
+    match bounds.filter(|(precision, _)| *precision > 0) {
         // A negative scale adds zeros before the point; a scale beyond the precision only after it.
-        Some(precision) => {
-            let (digits, scale) = ((precision - scale.min(0)).max(scale), scale.max(0));
+        Some((precision, scale)) => {
+            let (digits, scale) = (precision.saturating_sub(scale.min(0)).max(scale), scale.max(0));
             if digits <= MAX_DIGITS {
                 format!("Decimal({digits}, {scale})")
             } else {
                 target_text_type(&DatabaseType::ClickHouse).to_string()
             }
         }
-        None => format!("Decimal({MAX_DIGITS}, {})", MAX_DIGITS / 2),
+        // A fixed scale can silently truncate an unconstrained source value.
+        None => target_text_type(&DatabaseType::ClickHouse).to_string(),
     }
 }
 
@@ -26402,7 +26403,8 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             (Postgres, "numeric(10,2)", "Decimal(10, 2)"),
             (Mysql, "decimal(65,30)", "Decimal(65, 30)"),
             (Mysql, "decimal(10,2) unsigned", "Decimal(10, 2)"),
-            (Postgres, "numeric", "Decimal(76, 38)"),
+            (Postgres, "numeric", "TEXT"),
+            (Oracle, "NUMBER", "TEXT"),
             (Oracle, "NUMBER(5)", "Decimal(5, 0)"),
             (Oracle, "NUMBER(5,-2)", "Decimal(7, 0)"),
             (Postgres, "numeric(3,5)", "Decimal(5, 5)"),
@@ -26416,6 +26418,8 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             (Mysql, "bigint", "BIGINT"),
             (Mysql, "float", "FLOAT"),
             (Sqlite, "REAL", "Float64"),
+            (Sqlite, "int unsigned", "BIGINT"),
+            (Sqlite, "bigint unsigned", "BIGINT"),
         ] {
             let column = db::ColumnInfo { is_nullable: false, ..test_column("c", source_type) };
             assert_eq!(postgres_column_type_sql(&column, "", "", &source, &ClickHouse), expected, "{source_type}");
@@ -26427,6 +26431,18 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             ..test_column("c", "NUMBER")
         };
         assert_eq!(postgres_column_type_sql(&column, "", "", &Oracle, &ClickHouse), "Decimal(12, 4)");
+        let unspecified_scale = db::ColumnInfo { numeric_scale: None, ..column };
+        assert_eq!(postgres_column_type_sql(&unspecified_scale, "", "", &Oracle, &ClickHouse), "TEXT");
+    }
+
+    #[test]
+    fn clickhouse_quotes_unconstrained_postgres_numeric_without_rounding() {
+        // The PostgreSQL driver supplies numeric values as strings.
+        let fractional_value = format!("0.{}1", "0".repeat(38));
+        for value in [fractional_value.as_str(), "10000000000000000000000000000000000000000", "NaN"] {
+            let literal = escape_value_typed(&json!(value), &DatabaseType::ClickHouse, Some("numeric"));
+            assert_eq!(literal, format!("'{value}'"));
+        }
     }
 
     #[test]

@@ -8063,42 +8063,14 @@ fn generate_upsert_typed_for_transfer(
                 using_rows.push(format!("SELECT {} FROM dual", vals.join(", ")));
             }
 
-            let on_clause = pk_columns
-                .iter()
-                .map(|c| {
-                    let qc = transfer_column_identifier(c, db_type, quote_target_column_names);
-                    format!("t.{qc} = s.{qc}")
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ");
-
-            let mut sql =
-                format!("MERGE INTO {full_table} t USING ({}) s ON ({on_clause})", using_rows.join(" UNION ALL "));
-
-            if !non_pk_columns.is_empty() {
-                let update_set = non_pk_columns
-                    .iter()
-                    .map(|c| {
-                        let qc = transfer_column_identifier(c, db_type, quote_target_column_names);
-                        format!("t.{qc} = s.{qc}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                sql.push_str(&format!("\nWHEN MATCHED THEN UPDATE SET {update_set}"));
-            }
-
-            let insert_cols = columns
-                .iter()
-                .map(|column| transfer_column_identifier(column, db_type, quote_target_column_names))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let insert_vals = columns
-                .iter()
-                .map(|column| format!("s.{}", transfer_column_identifier(column, db_type, quote_target_column_names)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            sql.push_str(&format!("\nWHEN NOT MATCHED THEN INSERT ({insert_cols}) VALUES ({insert_vals})"));
-            sql
+            oracle_merge_sql(
+                &full_table,
+                columns,
+                db_type,
+                pk_columns,
+                quote_target_column_names,
+                &using_rows.join(" UNION ALL "),
+            )
         }
         _ => {
             let template = InsertSqlTemplate::new_with_column_quoting(
@@ -8114,6 +8086,52 @@ fn generate_upsert_typed_for_transfer(
             template.build(&value_rows_sql(rows, column_types, db_type, mysql_spatial_markers))
         }
     }
+}
+
+pub(super) fn oracle_merge_sql(
+    full_table: &str,
+    columns: &[String],
+    db_type: &DatabaseType,
+    pk_columns: &[String],
+    quote_target_column_names: bool,
+    source: &str,
+) -> String {
+    let on_clause = pk_columns
+        .iter()
+        .map(|c| {
+            let qc = transfer_column_identifier(c, db_type, quote_target_column_names);
+            format!("t.{qc} = s.{qc}")
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+
+    let mut sql = format!("MERGE INTO {full_table} t USING ({source}) s ON ({on_clause})");
+
+    let non_pk_columns = columns.iter().filter(|column| !pk_columns.contains(column)).collect::<Vec<_>>();
+    if !non_pk_columns.is_empty() {
+        let update_set = non_pk_columns
+            .iter()
+            .map(|c| {
+                let qc = transfer_column_identifier(c, db_type, quote_target_column_names);
+                format!("t.{qc} = s.{qc}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        sql.push_str(&format!("\nWHEN MATCHED THEN UPDATE SET {update_set}"));
+    }
+
+    let insert_cols = columns
+        .iter()
+        .map(|column| transfer_column_identifier(column, db_type, quote_target_column_names))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let insert_vals = columns
+        .iter()
+        .map(|column| format!("s.{}", transfer_column_identifier(column, db_type, quote_target_column_names)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    sql.push_str(&format!("\nWHEN NOT MATCHED THEN INSERT ({insert_cols}) VALUES ({insert_vals})"));
+    sql
 }
 
 fn max_transfer_write_rows(db_type: &DatabaseType, mode: &TransferMode) -> usize {

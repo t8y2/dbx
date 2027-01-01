@@ -191,11 +191,33 @@ describe("ObjectBrowser table-info advanced column copy", () => {
     await nextTick();
     const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]");
     if (!menu) throw new Error("Missing table-info context menu");
+    expect([...menu.querySelectorAll("kbd")].map((item) => item.textContent)).toEqual(["Ctrl", "Shift", "C"]);
     const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("contextMenu.copyAdvancedInfo"));
     if (!action) throw new Error("Missing advanced copy action");
     expect(mocks.copyToClipboard).not.toHaveBeenCalled();
     action.click();
     await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
     expect(mocks.copyToClipboard).toHaveBeenCalledWith([expectedHeader, "3\tCREATION_DATE\tDATE\tYES\tsysdate\tcreated at\t\tstructureEditor.no"].join("\n"));
+  });
+
+  it("uses the same display-type normalization for PostgreSQL types and length/precision", async () => {
+    connection.db_type = "postgres";
+    connection.id = "postgres-copy-columns-keyboard";
+    mocks.getColumns.mockResolvedValue([
+      { name: "title", data_type: "character varying(30)", is_nullable: true, column_default: null, is_primary_key: false, extra: null, comment: null },
+      { name: "created_at", data_type: "timestamp(3) with time zone[]", is_nullable: false, column_default: null, is_primary_key: false, extra: null, comment: "created" },
+    ]);
+    const host = await mountBrowser();
+    const panel = await openColumnInfo(host, 2);
+    const columns = [...panel.querySelectorAll<HTMLElement>("[data-table-info-column]")];
+    columns[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    columns[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    const columnsArea = panel.querySelector<HTMLElement>("[data-table-info-columns]")!;
+    columnsArea.focus();
+    const shortcut = new KeyboardEvent("keydown", { key: "c", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    columnsArea.dispatchEvent(shortcut);
+    expect(shortcut.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith([expectedHeader, "1\ttitle\tvarchar(30)\tYES\t—\t\t30\tstructureEditor.no", "2\tcreated_at\ttimestamptz(3)[]\tNO\t—\tcreated\t3\tstructureEditor.no"].join("\n"));
   });
 });

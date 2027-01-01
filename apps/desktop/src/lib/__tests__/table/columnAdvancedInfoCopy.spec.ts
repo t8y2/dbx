@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildAdvancedColumnInfoCopyText, type AdvancedColumnInfoCopyLabels, type AdvancedColumnInfoCopyRow } from "@/lib/table/columnAdvancedInfoCopy";
-import { columnDataTypeWithMetadata, columnLengthPrecisionForCopy, createColumnDrafts } from "@/lib/table/tableStructureEditorState";
+import { buildAdvancedColumnInfoCopyText, buildAdvancedColumnInfoCopyTextForColumns, type AdvancedColumnInfoCopyLabels, type AdvancedColumnInfoCopyRow } from "@/lib/table/columnAdvancedInfoCopy";
+import { columnDataTypeWithMetadata, columnLengthPrecisionForColumn, columnLengthPrecisionForCopy, createColumnDrafts } from "@/lib/table/tableStructureEditorState";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 
 const zhLabels: AdvancedColumnInfoCopyLabels = {
@@ -35,7 +35,7 @@ function viewRow(columnInfo: ColumnInfo, databaseType: DatabaseType, index: numb
     nullable: columnInfo.is_nullable,
     defaultValue: columnInfo.column_default ?? "—",
     comment: columnInfo.comment ?? "",
-    lengthPrecision: columnLengthPrecisionForCopy(databaseType, columnDataTypeWithMetadata(columnInfo, databaseType)),
+    lengthPrecision: columnLengthPrecisionForColumn(columnInfo, databaseType),
     primaryKey: columnInfo.is_primary_key,
   };
 }
@@ -69,6 +69,11 @@ describe("advanced column info copy TSV", () => {
     expect(columnLengthPrecisionForCopy("oracle", "INTERVAL YEAR(4) TO MONTH")).toBe("4");
     expect(columnLengthPrecisionForCopy("oracle", "INTERVAL DAY TO SECOND(6)")).toBe("6");
     expect(columnLengthPrecisionForCopy("oracle", "INTERVAL DAY TO SECOND")).toBe("");
+    expect(columnLengthPrecisionForCopy("oracle", "INTERVAL DAY(2) TO HOUR")).toBe("2");
+    expect(columnLengthPrecisionForCopy("oracle", "INTERVAL(2) DAY")).toBe("2");
+    expect(columnLengthPrecisionForCopy("oracle", "INTERVAL YEAR TO MONTH(2)")).toBe("2");
+    expect(columnLengthPrecisionForCopy("oracle", "INTERVAL DAY(2) TO SECOND(6) WITH TIME ZONE")).toBe("2,6");
+    expect(columnLengthPrecisionForCopy("oracle", "INTERVAL DAY(2) TO SECOND(6)[]")).toBe("2,6");
     expect(columnLengthPrecisionForCopy("postgres", "timestamp(3) with time zone[]")).toBe("3");
     expect(columnLengthPrecisionForCopy("postgres", "timestamptz(6)[][]")).toBe("6");
     expect(columnLengthPrecisionForCopy("postgres", "numeric(10,2)[]")).toBe("10,2");
@@ -81,6 +86,12 @@ describe("advanced column info copy TSV", () => {
     expect(columnLengthPrecisionForCopy("mysql", "set('x','y')")).toBe("");
     expect(columnLengthPrecisionForCopy("mysql", "set('x','y')[]")).toBe("");
     expect(columnLengthPrecisionForCopy("gbase", "enum('a','b')")).toBe("");
+    expect(columnLengthPrecisionForCopy("duckdb", "DECIMAL(10,2)[]")).toBe("10,2");
+    expect(columnLengthPrecisionForCopy("duckdb", "FLOAT(24)[]")).toBe("24");
+    expect(columnLengthPrecisionForCopy("duckdb", "FLOAT(999)[]")).toBe("");
+    expect(columnLengthPrecisionForCopy("starrocks", "struct<name VARCHAR(64), amount DECIMAL(18,2)>")).toBe("");
+    expect(columnLengthPrecisionForCopy("clickhouse", "Nullable(Decimal(10,2))")).toBe("");
+    expect(columnLengthPrecisionForCopy("postgres", "geometry(Point,4326)")).toBe("");
   });
 
   it("prepares the same effective type for drafts and the object-browser copy path", () => {
@@ -88,6 +99,7 @@ describe("advanced column info copy TSV", () => {
     const drafts = createColumnDrafts(columns, "mysql");
     expect(drafts.map((draft) => draft.dataType)).toEqual(["varchar(30)", "decimal(10,2)", "enum('a','b')"]);
     expect(drafts.map((draft) => columnLengthPrecisionForCopy("mysql", draft.dataType))).toEqual(columns.map((item) => columnLengthPrecisionForCopy("mysql", columnDataTypeWithMetadata(item, "mysql"))));
+    expect(columns.map((item) => columnLengthPrecisionForColumn(item, "mysql"))).toEqual(["30", "10,2", ""]);
     expect(drafts.map((draft) => columnLengthPrecisionForCopy("mysql", draft.dataType))).toEqual(["30", "10,2", ""]);
   });
 
@@ -104,7 +116,26 @@ describe("advanced column info copy TSV", () => {
         primaryKey: true,
       },
     ];
-    expect(buildAdvancedColumnInfoCopyText(rows, { ...zhLabels, primaryKeyYes: "Yes", primaryKeyNo: "No" })).toBe(["#\t列名\t类型\t可空\t默认值\t注释\t长度/精度\t主键", "1\t'=1+1\tVARCHAR(20)\tNO\t' +SUM(1,1)\t\"line 1\nline 2\tCMD\"\t20\tYes"].join("\n"));
+    expect(buildAdvancedColumnInfoCopyText(rows, { ...zhLabels, nullableYes: "Yes", nullableNo: "No", primaryKeyYes: "Yes", primaryKeyNo: "No" })).toBe(["#\t列名\t类型\t可空\t默认值\t注释\t长度/精度\t主键", "1\t'=1+1\tVARCHAR(20)\tNo\t' +SUM(1,1)\t\"line 1\nline 2\tCMD\"\t20\tYes"].join("\n"));
+  });
+
+  it("builds the shared labels through the exported translator factory", () => {
+    const translate = (key: string) =>
+      (
+        {
+          "grid.columnName": "列名",
+          "grid.columnType": "类型",
+          "grid.tableInfoNullable": "可空",
+          "structureEditor.defaultValue": "默认值",
+          "grid.columnComment": "注释",
+          "structureEditor.lengthPrecision": "长度/精度",
+          "structureEditor.primaryKey": "主键",
+          "structureEditor.yes": "是",
+          "structureEditor.no": "否",
+        } as Record<string, string>
+      )[key] ?? key;
+    const rows: AdvancedColumnInfoCopyRow[] = [{ index: 1, name: "ID", type: "NUMBER(10)", nullable: false, defaultValue: "—", comment: "", lengthPrecision: "10", primaryKey: true }];
+    expect(buildAdvancedColumnInfoCopyTextForColumns(rows, translate)).toBe(["#\t列名\t类型\t可空\t默认值\t注释\t长度/精度\t主键", "1\tID\tNUMBER(10)\tNO\t—\t\t10\t是"].join("\n"));
   });
 
   it("returns an empty document when no column is selected", () => {

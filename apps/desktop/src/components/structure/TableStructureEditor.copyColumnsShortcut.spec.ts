@@ -523,6 +523,7 @@ describe("TableStructureEditor advanced column info copy", () => {
     await nextTick();
     const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]");
     if (!menu) throw new Error("Missing shared column context menu");
+    expect([...menu.querySelectorAll("kbd")].map((item) => item.textContent)).toEqual(["Ctrl", "Shift", "C"]);
     const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("contextMenu.copyAdvancedInfo"));
     if (!action) throw new Error("Missing advanced copy action");
     expect(mocks.copyToClipboard).not.toHaveBeenCalled();
@@ -578,5 +579,23 @@ describe("TableStructureEditor advanced column info copy", () => {
     action.click();
     await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(2));
     expect(mocks.copyToClipboard).toHaveBeenLastCalledWith(expectedDocument);
+  });
+
+  it("lets row controls keep the editor copy-columns dialog shortcut", async () => {
+    mocks.connection.db_type = "oracle";
+    const root = await mountEditor({ draft: makeOracleDraft() });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="existing:PROGRESS_ID"]');
+    if (!row) throw new Error("Missing row");
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    const control = row.querySelector<HTMLButtonElement>("[data-copy-column-shortcut-button]");
+    if (!control) throw new Error("Missing row control");
+    const event = new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    control.dispatchEvent(event);
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+    expect(event.defaultPrevented).toBe(true);
+    expect(mocks.copyToClipboard).not.toHaveBeenCalled();
+    expect(root.querySelector('[data-testid="open-dialog"]')).not.toBeNull();
   });
 });

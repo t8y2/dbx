@@ -5,7 +5,11 @@ const LEGACY_NULLABLE_YES = "YES";
 const LEGACY_NULLABLE_NO = "NO";
 
 export interface AdvancedColumnInfoCopyRow {
-  /** One-based position in the currently displayed column list. */
+  /**
+   * One-based row number shown by the source tab (grid draft row number or
+   * object-browser display position). Preserved as-is for partial selections,
+   * so exported numbers may be non-contiguous; they are not renumbered.
+   */
   index: number;
   name: string;
   /** Displayed column type, already formatted by the current dialect. */
@@ -32,6 +36,25 @@ export interface AdvancedColumnInfoCopyLabels {
   primaryKey: string;
   primaryKeyYes: string;
   primaryKeyNo: string;
+  /** Overrides for the historical English nullable cells; defaults to `YES`/`NO`. */
+  nullableYes?: string;
+  nullableNo?: string;
+}
+
+/** Build the shared column labels from the active translator. */
+export function advancedColumnInfoCopyLabels(translate: (key: string) => string): AdvancedColumnInfoCopyLabels {
+  return {
+    index: "#",
+    name: translate("grid.columnName"),
+    type: translate("grid.columnType"),
+    nullable: translate("grid.tableInfoNullable"),
+    defaultValue: translate("structureEditor.defaultValue"),
+    comment: translate("grid.columnComment"),
+    lengthPrecision: translate("structureEditor.lengthPrecision"),
+    primaryKey: translate("structureEditor.primaryKey"),
+    primaryKeyYes: translate("structureEditor.yes"),
+    primaryKeyNo: translate("structureEditor.no"),
+  };
 }
 
 /**
@@ -45,9 +68,16 @@ export interface AdvancedColumnInfoCopyLabels {
 export function buildAdvancedColumnInfoCopyText(rows: readonly AdvancedColumnInfoCopyRow[], labels: AdvancedColumnInfoCopyLabels): string {
   if (rows.length === 0) return "";
   const headers = [labels.index, labels.name, labels.type, labels.nullable, labels.defaultValue, labels.comment, labels.lengthPrecision, labels.primaryKey];
+  const nullableYes = labels.nullableYes ?? LEGACY_NULLABLE_YES;
+  const nullableNo = labels.nullableNo ?? LEGACY_NULLABLE_NO;
   const lines = rows.map((row) => {
-    const cells = [String(row.index), row.name, row.type, row.nullable ? LEGACY_NULLABLE_YES : LEGACY_NULLABLE_NO, row.defaultValue, row.comment ?? "", row.lengthPrecision, row.primaryKey ? labels.primaryKeyYes : labels.primaryKeyNo];
+    const cells = [String(row.index), row.name, row.type, row.nullable ? nullableYes : nullableNo, row.defaultValue, row.comment ?? "", row.lengthPrecision, row.primaryKey ? labels.primaryKeyYes : labels.primaryKeyNo];
     return cells.map(encodeSpreadsheetTsvCell).join("\t");
   });
   return [headers.map(encodeSpreadsheetTsvCell).join("\t"), ...lines].join("\n");
+}
+
+/** Shared entry point for both tabs: row building stays in callers, labels/TSV formatting live here. */
+export function buildAdvancedColumnInfoCopyTextForColumns(rows: readonly AdvancedColumnInfoCopyRow[], translate: (key: string) => string): string {
+  return buildAdvancedColumnInfoCopyText(rows, advancedColumnInfoCopyLabels(translate));
 }

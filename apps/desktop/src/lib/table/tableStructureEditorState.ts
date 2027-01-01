@@ -1376,6 +1376,8 @@ function columnDataTypeWithEnumValues(column: ColumnInfo, databaseType: Database
 }
 
 const ARRAY_SUFFIX_PATTERN = /(?:\s*\[\s*\])+\s*$/;
+const LENGTH_PRECISION_PARAMS_PATTERN = /^(?:(?:\*|-?\d+)(?:\s*,\s*(?:\*|-?\d+))?|max)(?:\s+(?:BYTE|CHAR))?$/i;
+const INTERVAL_TYPE_PATTERN = /^interval(?:\s*\(\s*(\d+)\s*\))?(?:\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s+to\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s+(?:with|without)\s+time\s+zone)?(?:\s*\[\s*\])*$/i;
 
 /**
  * Length/precision cell for advanced column info copy. Keeps the dialect's
@@ -1385,38 +1387,61 @@ const ARRAY_SUFFIX_PATTERN = /(?:\s*\[\s*\])+\s*$/;
  * (`INTERVAL DAY(2) TO SECOND(6)` → `2,6`), PostgreSQL array columns keep
  * their explicit typmod precision (`timestamp(3) with time zone[]` → `3`)
  * even though array length editing is disabled, and enum/set member lists are
- * never reported as lengths. `rawDataType` must be the effective type string
- * the tab displays (metadata-enriched via `columnDataTypeWithMetadata`, or a
- * draft's `dataType`), not a bare base name without its length metadata.
+ * never reported as lengths. Parameters that are not pure length/precision
+ * values (nested type declarations, geometry subtypes, enum members, SQL
+ * fragments) are rejected instead of being exported.
+ *
+ * `rawDataType` must be the effective type string for the tab
+ * (metadata-enriched via `columnDataTypeWithMetadata`, or a draft's
+ * `dataType`), not a bare base name without its length metadata. For metadata
+ * columns prefer `columnLengthPrecisionForColumn()`, which accepts the
+ * `ColumnInfo` directly and can apply the tab's display-type normalization.
  */
 export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefined, rawDataType: string): string {
   const intervalPrecision = intervalLengthPrecisionForCopy(rawDataType);
   if (intervalPrecision !== undefined) return intervalPrecision;
   const parsed = splitDataTypeForDatabase(databaseType, rawDataType);
   const baseType = parsed.baseType.trim().replace(/\s+/g, " ").toLowerCase();
+  // enum/set parentheses hold member lists, not lengths. Keep this explicit
+  // even for MySQL-compatible profiles that isDataTypeLengthDisabled does not
+  // classify as length-disabled (for example gbase).
   if (baseType === "enum" || baseType === "set") return "";
   if (!parsed.params) return "";
+  const trimmedParams = parsed.params.trim();
+  if (!LENGTH_PRECISION_PARAMS_PATTERN.test(trimmedParams)) return "";
   if (ARRAY_SUFFIX_PATTERN.test(rawDataType) || ARRAY_SUFFIX_PATTERN.test(parsed.baseType)) {
     const elementType = parsed.baseType.replace(ARRAY_SUFFIX_PATTERN, "").trim();
-    return isDataTypeLengthDisabled(databaseType, elementType) ? "" : parsed.params;
+    if (isDataTypeLengthDisabled(databaseType, elementType)) return "";
+    return normalizeDataTypeParams(databaseType, elementType, trimmedParams);
   }
-  return [dataTypeLengthInputValue(databaseType, rawDataType), dataTypeLengthUnitValue(databaseType, rawDataType)].filter(Boolean).join(" ");
+  const combined = [dataTypeLengthInputValue(databaseType, rawDataType), dataTypeLengthUnitValue(databaseType, rawDataType)].filter(Boolean).join(" ");
+  return LENGTH_PRECISION_PARAMS_PATTERN.test(combined) ? combined : "";
+}
+
+/**
+ * Metadata-column entry point for advanced copy. Enriches bare metadata types
+ * with length/enum information and applies the tab's display-type
+ * normalization (when provided) before extracting length/precision.
+ */
+export function columnLengthPrecisionForColumn(column: ColumnInfo, databaseType?: DatabaseType, normalizeDisplayType?: (dataType: string) => string): string {
+  const effectiveType = columnDataTypeWithMetadata(column, databaseType);
+  return columnLengthPrecisionForCopy(databaseType, normalizeDisplayType ? normalizeDisplayType(effectiveType) : effectiveType);
 }
 
 /**
  * Return the interval's leading-field and fractional-second precisions.
- * `undefined` means the type is not an interval; an empty string means it is a
- * handled interval declaration without precision, so callers must not fall
- * back to the generic parser for it.
+ * `undefined` means the declaration is not a recognized interval form, so the
+ * generic parser can still handle it; an empty string means a valid interval
+ * declaration without explicit precision.
  */
 function intervalLengthPrecisionForCopy(rawDataType: string): string | undefined {
   const trimmed = rawDataType.trim();
   if (!/^interval\b/i.test(trimmed)) return undefined;
   // Do not let the generic "first parenthesis to last parenthesis" parser turn
   // `DAY(2) TO SECOND(6)` into a SQL fragment.
-  const match = trimmed.match(/^interval(?:\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s+to\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s*\[\s*\])*$/i);
-  if (!match) return "";
-  return [match[1], match[2]].filter(Boolean).join(",");
+  const match = trimmed.match(INTERVAL_TYPE_PATTERN);
+  if (!match) return undefined;
+  return [match[1], match[2], match[3]].filter(Boolean).join(",");
 }
 
 /**

@@ -120,7 +120,7 @@ import { useHistoryStore } from "@/stores/historyStore";
 import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
 import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { handleTextInputCaseShortcut } from "@/lib/editor/textInputCaseShortcut";
-import { formatShortcut, selectLineEndsDefaultShortcut, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
+import { selectLineEndsDefaultShortcut, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
 import { selectLineEnds } from "@/lib/editor/selectLineEnds";
 import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
 import { useSettingsStore, type StructureEditorDensity } from "@/stores/settingsStore";
@@ -285,7 +285,7 @@ import {
   draftColumnNameForSql,
   columnLengthPrecisionForCopy,
 } from "@/lib/table/tableStructureEditorState";
-import { buildAdvancedColumnInfoCopyText } from "@/lib/table/columnAdvancedInfoCopy";
+import { buildAdvancedColumnInfoCopyTextForColumns } from "@/lib/table/columnAdvancedInfoCopy";
 import { adoptPrimaryKeyOrderOnBaselineChange, createPrimaryKeyColumnIdMapper, movePrimaryKeyOrderId, orderedPrimaryKeyColumns, originalPrimaryKeyOrderIds, reconcilePrimaryKeyOrderIds, sameColumnIdList } from "@/lib/table/tableStructurePrimaryKeyOrder";
 import { CREATE_DATABASE_CHARSET_OPTIONS, createDatabaseCollationOptionsForCharset, normalizeCreateDatabaseCharsetKey, parseCreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import type { CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
@@ -6671,20 +6671,25 @@ function displayStructureColumnType(dataType: string): string {
 }
 
 function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
-  const draftIndexById = new Map(columns.value.map((column, index) => [column.id, index]));
+  const draftIndexById = new Map<string, number>();
+  for (const { column, index } of visibleColumnEntries.value) draftIndexById.set(column.id, index);
+  for (const [index, column] of columns.value.entries()) {
+    if (!draftIndexById.has(column.id)) draftIndexById.set(column.id, index);
+  }
   const dbType = databaseType.value;
   return targets.flatMap((column) => {
     const draftIndex = draftIndexById.get(column.id);
     if (draftIndex === undefined) return [];
+    const displayType = displayStructureColumnType(column.dataType);
     return [
       {
         index: draftIndex + 1,
         name: column.name,
-        type: displayStructureColumnType(column.dataType),
+        type: displayType,
         nullable: column.isNullable,
         defaultValue: tableColumnDefaultDisplayValue(column.defaultValue === "" ? null : column.defaultValue),
         comment: column.comment,
-        lengthPrecision: columnLengthPrecisionForCopy(dbType, column.dataType),
+        lengthPrecision: columnLengthPrecisionForCopy(dbType, displayType),
         primaryKey: column.isPrimaryKey,
       },
     ];
@@ -6694,18 +6699,7 @@ function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
 async function copyColumnAdvancedInfo(targets: EditableStructureColumn[]) {
   const rows = structureColumnAdvancedInfoRows(targets);
   if (rows.length === 0) return;
-  const text = buildAdvancedColumnInfoCopyText(rows, {
-    index: "#",
-    name: t("grid.columnName"),
-    type: t("grid.columnType"),
-    nullable: t("grid.tableInfoNullable"),
-    defaultValue: t("structureEditor.defaultValue"),
-    comment: t("grid.columnComment"),
-    lengthPrecision: t("structureEditor.lengthPrecision"),
-    primaryKey: t("structureEditor.primaryKey"),
-    primaryKeyYes: t("structureEditor.yes"),
-    primaryKeyNo: t("structureEditor.no"),
-  });
+  const text = buildAdvancedColumnInfoCopyTextForColumns(rows, (key) => t(key));
   if (!text) return;
   try {
     await copyToClipboard(text);
@@ -6722,12 +6716,11 @@ function onColumnGridKeydown(event: KeyboardEvent) {
   // copy-fields-from-another-table picker (#13719). Column field inputs are
   // excluded by the native-clipboard guard above and keep the window-level
   // dialog shortcut for that input focus case.
-  if (isModShiftShortcut(event, "c")) {
-    const targets = columnGridAdvancedCopyTargets(event);
-    if (targets.length === 0) return;
+  const advancedTargets = columnGridAdvancedCopyTargets(event);
+  if (advancedTargets.length > 0) {
     event.preventDefault();
     event.stopPropagation();
-    void copyColumnAdvancedInfo(targets);
+    void copyColumnAdvancedInfo(advancedTargets);
     return;
   }
   if (!isPlainClipboardShortcut(event, "c")) return;
@@ -6746,7 +6739,7 @@ function onColumnGridKeydown(event: KeyboardEvent) {
 function columnGridAdvancedCopyTargets(event: KeyboardEvent): EditableStructureColumn[] {
   if (!isModShiftShortcut(event, "c") || event.repeat) return [];
   const target = event.target;
-  if (!(target instanceof Element) || !target.closest("[data-column-shortcut-grid]") || eventTargetUsesNativeClipboard(event)) return [];
+  if (!(target instanceof Element) || !target.closest("[data-column-shortcut-grid]") || !isColumnGridShortcutTarget(target) || eventTargetUsesNativeClipboard(event)) return [];
   return selectedColumnsInOrder();
 }
 
@@ -6775,7 +6768,7 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
     {
       label: t("contextMenu.copyAdvancedInfo"),
       icon: ClipboardList,
-      shortcut: formatShortcut(COPY_COLUMNS_SHORTCUT),
+      shortcut: COPY_COLUMNS_SHORTCUT,
       disabled: targets.length === 0,
       action: () => void copyColumnAdvancedInfo(targets),
     },
@@ -8961,7 +8954,7 @@ function onStructureEditorKeydown(event: KeyboardEvent) {
     // the native-clipboard guard below so it still works while a column field input
     // has focus, but still only inside this editor instance and outside dialogs/popovers.
     const target = event.target;
-    if (target instanceof Element && rootRef.value?.contains(target) && !target.closest('[role="dialog"], [role="alertdialog"]') && columnGridAdvancedCopyTargets(event).length === 0) {
+    if (target instanceof Element && rootRef.value?.contains(target) && !target.closest('[role="dialog"], [role="alertdialog"]')) {
       event.preventDefault();
       event.stopPropagation();
       void openCopyColumnsDialog();

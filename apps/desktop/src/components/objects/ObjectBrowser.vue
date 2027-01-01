@@ -254,8 +254,8 @@ import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import { COLUMN_NAME_COPY_SEPARATOR_VALUES } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { buildTableStructureCopyText, type TableStructureCopyFormat } from "@/lib/table/tableStructureCopy";
-import { buildAdvancedColumnInfoCopyText } from "@/lib/table/columnAdvancedInfoCopy";
-import { columnDataTypeWithMetadata, columnLengthPrecisionForCopy } from "@/lib/table/tableStructureEditorState";
+import { buildAdvancedColumnInfoCopyTextForColumns } from "@/lib/table/columnAdvancedInfoCopy";
+import { columnLengthPrecisionForColumn } from "@/lib/table/tableStructureEditorState";
 import { batchTableEmptyFeedback, buildBatchTableEmptyPlan, runBatchTableEmpty, type BatchTableEmptyPlanItem } from "@/lib/sidebar/batchTableEmpty";
 import { orderObjectBrowserDropRows, runBatchTableDrop } from "@/lib/table/batchTableDrop";
 import { foreignKeyChecksPreview, foreignKeyChecksTargetResults, isForeignKeyChecksOverride, runForeignKeyChecksBatch, supportsForeignKeyChecksOption, type ForeignKeyChecksMode } from "@/lib/table/foreignKeyChecks";
@@ -1972,39 +1972,25 @@ function onTableInfoColumnContextMenu(name: string, event: MouseEvent, openMenu:
 }
 
 function copyTableInfoColumnDetails() {
-  const ordered = sortedTableColumns.value.filter((column) => selectedTableInfoColumns.value.includes(column.name));
-  if (ordered.length === 0) return;
   const databaseType = tableStructureDatabaseType.value;
-  const positionByColumn = new Map(sortedTableColumns.value.map((column, index) => [column, index + 1] as const));
-  const rows = ordered.flatMap((column) => {
-    const index = positionByColumn.get(column);
-    if (index === undefined) return [];
-    return [
-      {
-        index,
-        name: column.name,
-        type: tableInfoColumnType(column.data_type),
-        nullable: column.is_nullable,
-        defaultValue: tableColumnDefaultDisplayValue(column.column_default),
-        comment: column.comment ?? "",
-        lengthPrecision: columnLengthPrecisionForCopy(databaseType, columnDataTypeWithMetadata(column, databaseType)),
-        primaryKey: column.is_primary_key,
-      },
-    ];
-  });
+  const rows = sortedTableColumns.value.flatMap((column, position) =>
+    selectedTableInfoColumns.value.includes(column.name)
+      ? [
+          {
+            index: position + 1,
+            name: column.name,
+            type: tableInfoColumnType(column.data_type),
+            nullable: column.is_nullable,
+            defaultValue: tableColumnDefaultDisplayValue(column.column_default),
+            comment: column.comment ?? "",
+            lengthPrecision: columnLengthPrecisionForColumn(column, databaseType, tableInfoColumnType),
+            primaryKey: column.is_primary_key,
+          },
+        ]
+      : [],
+  );
   if (rows.length === 0) return;
-  const text = buildAdvancedColumnInfoCopyText(rows, {
-    index: "#",
-    name: t("grid.columnName"),
-    type: t("grid.columnType"),
-    nullable: t("grid.tableInfoNullable"),
-    defaultValue: t("structureEditor.defaultValue"),
-    comment: t("grid.columnComment"),
-    lengthPrecision: t("structureEditor.lengthPrecision"),
-    primaryKey: t("structureEditor.primaryKey"),
-    primaryKeyYes: t("structureEditor.yes"),
-    primaryKeyNo: t("structureEditor.no"),
-  });
+  const text = buildAdvancedColumnInfoCopyTextForColumns(rows, (key) => t(key));
   if (!text) return;
   void copyToClipboard(text)
     .then(() => toast(t("contextMenu.copyAdvancedInfo"), 2000))
@@ -2012,7 +1998,7 @@ function copyTableInfoColumnDetails() {
 }
 
 function tableInfoColumnContextMenuItems(): ContextMenuItem[] {
-  return [{ label: t("contextMenu.copyAdvancedInfo"), icon: Copy, shortcut: formatShortcut("Mod+Shift+C"), action: copyTableInfoColumnDetails }];
+  return [{ label: t("contextMenu.copyAdvancedInfo"), icon: Copy, shortcut: "Mod+Shift+C", action: copyTableInfoColumnDetails }];
 }
 
 function onTableInfoColumnsCopy(event: ClipboardEvent) {

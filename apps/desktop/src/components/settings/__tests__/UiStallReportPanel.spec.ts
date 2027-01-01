@@ -55,5 +55,8 @@ it.each([false, true])("exports only timing data, independently of debug logging
   recordStallSample({ ...raw, startTime: performance.now() });
   expect(stallSamples.value).toHaveLength(1);
   clearDebugLogs();
+  await nextTick();
+  expect(stallSamples.value).toHaveLength(1);
+  clear.click();
   expect(stallSamples.value).toHaveLength(0);
 });

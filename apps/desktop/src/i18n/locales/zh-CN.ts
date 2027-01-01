@@ -6220,6 +6220,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: "确认执行存储过程「{name}」？可先补充或调整参数值。",
     loadingProcedureParameters: "正在读取参数...",
     procedureParametersUnavailable: "未能读取参数信息，仍可直接编辑下方 SQL 后执行。",
+    procedureExecutionBlocked: "未能确认存储过程参数，已禁用SQL预览和执行。",
     noProcedureParameters: "未读取到参数，确认后将直接执行当前 SQL。",
     inputParameters: "{count} 个输入参数",
     outputParameters: "{count} 个输出参数",

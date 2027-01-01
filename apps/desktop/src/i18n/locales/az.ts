@@ -4829,6 +4829,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: '"{name}" proseduru icra edilsin? Əvvəlcə parametr dəyərlərini doldura və ya dəyişdirə bilərsiniz.',
     loadingProcedureParameters: "Parametrlər yüklənir...",
     procedureParametersUnavailable: "Parametrlərin metaverilənlərini yükləmək mümkün olmadı. Yenə də aşağıdakı SQL-i redaktə edib icra edə bilərsiniz.",
+    procedureExecutionBlocked: "Prosedurun parametrlərini təsdiqləmək mümkün olmadı. SQL-ə önbaxış və icra deaktiv edilib.",
     noProcedureParameters: "Parametr tapılmadı. Cari SQL göstərildiyi kimi icra ediləcək.",
     inputParameters: "{count} giriş parametri",
     outputParameters: "{count} çıxış parametri",

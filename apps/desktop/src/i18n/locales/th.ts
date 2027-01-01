@@ -6072,6 +6072,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: "เรียกใช้ Procedure “{name}” หรือไม่ คุณกรอกหรือปรับค่า Parameter ก่อนได้",
     loadingProcedureParameters: "กำลังโหลด Parameters...",
     procedureParametersUnavailable: "โหลด Metadata ของ Parameter ไม่ได้ คุณยังแก้ไข SQL ด้านล่างและเรียกใช้ได้",
+    procedureExecutionBlocked: "ไม่สามารถตรวจสอบ Parameter ของ Procedure ได้ จึงไม่สามารถดูตัวอย่างหรือเรียกใช้ SQL ได้",
     noProcedureParameters: "ไม่พบ Parameter SQL ปัจจุบันจะถูกเรียกใช้ตามที่แสดง",
     inputParameters: "Input Parameters {count} รายการ",
     outputParameters: "Output Parameters {count} รายการ",

@@ -5678,6 +5678,7 @@ export default withEnglishFallback({
     confirmExecuteProcedureMessage: "確認執行預存程序「{name}」？可先補充或調整參數值。",
     loadingProcedureParameters: "正在讀取參數……",
     procedureParametersUnavailable: "未能讀取參數資訊，仍可直接編輯下方 SQL 後執行。",
+    procedureExecutionBlocked: "無法確認預存程序的參數，已停用SQL預覽和執行。",
     noProcedureParameters: "未讀取到參數，確認後將直接執行目前 SQL。",
     inputParameters: "{count} 個輸入參數",
     outputParameters: "{count} 個輸出參數",

@@ -39,7 +39,8 @@ const sqlDraft = ref("");
 const manualSqlDirty = ref(false);
 let loadToken = 0;
 
-const parametersReady = computed(() => (!props.packageProcedure && props.databaseType !== "postgres") || (!loading.value && !loadError.value && !packageError.value));
+const isPostgresFamily = computed(() => props.databaseType === "postgres" || props.databaseType === "gaussdb" || props.databaseType === "opengauss");
+const parametersReady = computed(() => (!props.packageProcedure && !isPostgresFamily.value) || (!loading.value && !loadError.value && !packageError.value));
 const generatedSql = computed(() => {
   if (!parametersReady.value) return "";
   return buildProcedureExecutionSqlFromValues({
@@ -56,13 +57,13 @@ const canSubmit = computed(() => parametersReady.value && !!sqlDraft.value.trim(
 const loadErrorMessage = computed(() => {
   if (packageError.value === "overloaded") return t("objects.packageProcedureOverloaded");
   if (packageError.value === "notCallable") return t("objects.packageProcedureNotCallable");
-  return t(props.packageProcedure ? "objects.packageProcedureMetadataUnavailable" : "contextMenu.procedureParametersUnavailable");
+  if (props.packageProcedure) return t("objects.packageProcedureMetadataUnavailable");
+  return t(isPostgresFamily.value ? "contextMenu.procedureExecutionBlocked" : "contextMenu.procedureParametersUnavailable");
 });
 
 const inputParameterCount = computed(() => parameters.value.filter(acceptsRoutineInput).length);
 const outputParameterCount = computed(() => parameters.value.filter((parameter) => parameter.mode === "OUT" || ((props.packageProcedure || props.databaseType === "xugu" || isPostgresFamily.value) && parameter.mode === "INOUT")).length);
 const isXugu = computed(() => props.databaseType === "xugu");
-const isPostgresFamily = computed(() => props.databaseType === "postgres" || props.databaseType === "gaussdb" || props.databaseType === "opengauss");
 
 watch(
   () => [open.value, props.connectionId, props.database, props.databaseType, props.schema, props.routineName, props.routineSignature, props.packageProcedure] as const,

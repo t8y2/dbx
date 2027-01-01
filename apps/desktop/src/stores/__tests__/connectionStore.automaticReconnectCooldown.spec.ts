@@ -82,6 +82,23 @@ describe("connectionStore: passive reconnect backoff", () => {
     expect(store.isConnectionClosedByUser("conn-a")).toBe(false);
   }, 20_000);
 
+  it("keeps the startup wait through a runtime profile edit and resumes only after a successful open", async () => {
+    const { store, connectDb } = await setup();
+    const { CONNECTION_CLOSED_BY_USER_MESSAGE } = await import("@/stores/connection/connectionLifecycle");
+    localStorage.setItem("dbx-manual-start:conn-a", "1");
+    store.prepareStartupConnections();
+    await store.updateConnection({ ...store.connections[0], port: 5433 });
+    expect(store.waitingForStartupOpen.has("conn-a")).toBe(true);
+    await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow(CONNECTION_CLOSED_BY_USER_MESSAGE);
+    expect(connectDb).not.toHaveBeenCalled();
+    await expect(store.ensureConnected("conn-a")).rejects.toThrow("ORA-12541");
+    expect(store.waitingForStartupOpen.has("conn-a")).toBe(true);
+    await store.ensureConnected("conn-a");
+    expect(connectDb.mock.calls.map(([config]) => config.port)).toEqual([5433, 5433]);
+    expect(store.connectedIds.has("conn-a")).toBe(true);
+    expect(store.waitingForStartupOpen.has("conn-a")).toBe(false);
+  }, 20_000);
+
   it("does not open a second connection for passive callers inside the backoff window", async () => {
     const { store, connectDb } = await setup();
 

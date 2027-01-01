@@ -122,6 +122,14 @@ describe("visibleDatabases schema filtering", () => {
     expect(isSystemSchemaName("kingbase", "xlog_record_read")).toBe(true);
     expect(isSystemSchemaName("opengauss", "dbe_pldeveloper")).toBe(true);
     expect(isSystemSchemaName("kingbase", "public")).toBe(false);
+    expect(isSystemSchemaName("uxdb", "pg_catalog")).toBe(true);
+    expect(isSystemSchemaName("uxdb", "pg_temp_3")).toBe(true);
+    expect(isSystemSchemaName("redshift", "pg_internal")).toBe(true);
+    expect(isSystemSchemaName("redshift", "catalog_history")).toBe(true);
+    expect(isSystemSchemaName("gbase8c", "dbe_perf")).toBe(true);
+    expect(isSystemSchemaName("vastbase", "cstore")).toBe(true);
+    expect(isSystemSchemaName("kwdb", "crdb_internal")).toBe(true);
+    expect(isSystemSchemaName("kwdb", "pg_extension")).toBe(true);
   });
 });
 

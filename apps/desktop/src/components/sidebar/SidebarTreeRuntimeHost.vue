@@ -26,7 +26,6 @@ import { canDropDatabaseTables, canEmptyDatabaseTables, useDatabaseTableEmpty } 
 import { useI18n } from "vue-i18n";
 import { launchPlDebug, openPlDebugRecovery } from "@/components/debug/plDebugLaunch";
 import { supportsPlDebugRoutine } from "@/lib/database/databaseFeatureSupport";
-import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/oracleObjectExport";
@@ -118,7 +117,7 @@ import type { ElasticsearchIndexMetadataKind } from "@/lib/backend/tauri";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { supportsShowCreateDatabase } from "@/lib/database/databaseDdl";
-import { connectionUsesVisibleSchemaFilter, isSystemSchemaName } from "@/lib/database/visibleDatabases";
+import { connectionUsesVisibleSchemaFilter } from "@/lib/database/visibleDatabases";
 import { canSidebarTreeNodeShowExpander, canTreeNodeExpand, canTreeNodePin } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarConnectionVisibleFilterMenu } from "@/lib/sidebar/sidebarVisibleFilterMenu";
 import { supportsSidebarObjectNameFilter } from "@/lib/sidebar/sidebarObjectNameFilter";
@@ -232,6 +231,9 @@ import {
   buildDropSchemaSql,
   buildRenamePostgresSchemaSql,
   damengDropSchemaExecutionSchema,
+  isProtectedPostgresSchemaForRename,
+  isValidPostgresSchemaRenameName,
+  supportsPostgresSchemaRename,
   buildGetDatabaseCommentSql,
   buildGetSchemaCommentSql,
   buildUpdateDatabasePropertiesSql,
@@ -4661,11 +4663,11 @@ const canRenameObject = computed(() => {
 function canRenamePostgresSchema(node: TreeNode): boolean {
   if (node.type !== "schema" || !node.connectionId || !node.database || !node.schema) return false;
   const config = connectionStore.getConfig(node.connectionId);
-  return isNativePostgresProfile(config?.db_type, config?.driver_profile) && !connectionIsEffectivelyReadOnly(config) && !isSystemSchemaName("postgres", node.schema);
+  return !!config && !connectionIsEffectivelyReadOnly(config) && supportsPostgresSchemaRename(config) && !isProtectedPostgresSchemaForRename(config, node.schema);
 }
 
-function isValidPostgresSchemaRenameName(name: string): boolean {
-  return !name.startsWith("pg_") && !name.includes("\0") && new TextEncoder().encode(name).length <= 63;
+function schemaRenameIdentifierQuote(connectionId: string, database: string): string | undefined {
+  return connectionStore.connectionIdentifierQuote?.(connectionId, database) ?? connectionStore.connectionIdentifierQuote?.(connectionId);
 }
 
 // Target whose name the rename dialog last showed. Kept apart from currentSidebarViewRenameTargetKey,
@@ -4685,6 +4687,14 @@ function openRenameObjectDialog() {
   routineRenamePlan.value = undefined;
   tableRenamePlan.value = undefined;
   showRenameObjectDialog.value = true;
+  if (node.type === "schema" && node.connectionId && node.database) {
+    const quoteLoad = connectionStore.ensureConnectionIdentifierQuote?.(node.connectionId, node.database);
+    if (quoteLoad) {
+      void quoteLoad.then(() => {
+        if (showRenameObjectDialog.value) void refreshRenameObjectPreviewSql();
+      });
+    }
+  }
 }
 
 let currentPackageSaveAsSourceKey = "";
@@ -4832,6 +4842,7 @@ async function refreshRenameObjectPreviewSql() {
   const newName = renameObjectName.value.trim();
   if (!showRenameObjectDialog.value || !newName || newName === (node.objectName || node.label)) {
     renameObjectPreviewSql.value = "";
+    if (node.type === "schema") renameObjectError.value = "";
     viewRenamePlan.value = undefined;
     routineRenamePlan.value = undefined;
     tableRenamePlan.value = undefined;
@@ -4839,7 +4850,8 @@ async function refreshRenameObjectPreviewSql() {
   }
   if (node.type === "schema") {
     const valid = isValidPostgresSchemaRenameName(newName);
-    renameObjectPreviewSql.value = valid && node.schema ? buildRenamePostgresSchemaSql(node.schema, newName) : "";
+    const identifierQuote = node.connectionId && node.database ? schemaRenameIdentifierQuote(node.connectionId, node.database) : undefined;
+    renameObjectPreviewSql.value = valid && node.schema ? buildRenamePostgresSchemaSql(node.schema, newName, identifierQuote) : "";
     renameObjectError.value = valid ? "" : t("contextMenu.renameSchemaInvalidName");
     return;
   }
@@ -5180,7 +5192,8 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
   try {
     ensureSchemaTabsAreClosed();
     await connectionStore.ensureConnected(connectionId);
-    const sql = buildRenamePostgresSchemaSql(schema, newName);
+    const identifierQuote = (await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database)) ?? schemaRenameIdentifierQuote(connectionId, database);
+    const sql = buildRenamePostgresSchemaSql(schema, newName, identifierQuote);
     const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
       database,
       schema: null,

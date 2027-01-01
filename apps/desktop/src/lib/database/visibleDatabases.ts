@@ -82,6 +82,11 @@ const POSTGRES_LIKE_SYSTEM_SCHEMA_RULES: SystemNameRules = {
   prefixes: ["pg_temp_", "pg_toast_temp_"],
 };
 
+const OPENGAUSS_LIKE_SYSTEM_SCHEMA_RULES: SystemNameRules = {
+  exact: new Set(["blockchain", "coverage", "cstore", "db4ai", "dbe_perf", "dbe_pldebugger", "dbe_pldeveloper", "dbe_sql_util", "information_schema", "pg_catalog", "pg_toast", "pkg_service", "snapshot", "sqladvisor", "xmltype"]),
+  prefixes: ["pg_temp_", "pg_toast_temp_", "dbe_"],
+};
+
 const ORACLE_SYSTEM_SCHEMA_NAMES = new Set([
   "anonymous",
   "appqossys",
@@ -129,22 +134,25 @@ const SYSTEM_SCHEMA_RULES: Partial<Record<DatabaseType, SystemNameRules>> = {
     exact: new Set(["_sys_statistics", "ctisys", "dba", "sys", "sys_dba", "sys_phm", "sysauditor", "sysdba", "sysdbo", "syssso", "system"]),
   },
   postgres: POSTGRES_LIKE_SYSTEM_SCHEMA_RULES,
-  gaussdb: {
-    exact: new Set(["blockchain", "coverage", "cstore", "db4ai", "dbe_perf", "dbe_pldebugger", "dbe_pldeveloper", "dbe_sql_util", "information_schema", "pg_catalog", "pg_toast", "pkg_service", "snapshot", "sqladvisor", "xmltype"]),
-    prefixes: ["pg_temp_", "pg_toast_temp_", "dbe_"],
+  redshift: {
+    exact: new Set(["catalog_history", "information_schema", "pg_catalog", "pg_internal", "pg_toast"]),
+    prefixes: ["pg_temp_", "pg_toast_temp_"],
   },
-  kwdb: POSTGRES_LIKE_SYSTEM_SCHEMA_RULES,
-  opengauss: {
-    exact: new Set(["blockchain", "coverage", "cstore", "db4ai", "dbe_perf", "dbe_pldebugger", "dbe_pldeveloper", "dbe_sql_util", "information_schema", "pg_catalog", "pg_toast", "pkg_service", "snapshot", "sqladvisor", "xmltype"]),
-    prefixes: ["pg_temp_", "pg_toast_temp_", "dbe_"],
+  gaussdb: OPENGAUSS_LIKE_SYSTEM_SCHEMA_RULES,
+  kwdb: {
+    exact: new Set(["crdb_internal", "information_schema", "pg_catalog", "pg_extension", "pg_toast"]),
+    prefixes: ["pg_temp_", "pg_toast_temp_"],
   },
+  opengauss: OPENGAUSS_LIKE_SYSTEM_SCHEMA_RULES,
   questdb: POSTGRES_LIKE_SYSTEM_SCHEMA_RULES,
   kingbase: {
     exact: new Set(["anon", "dbms_job", "dbms_scheduler", "dbms_sql", "information_schema", "kdb_schedule", "perf", "pg_bitmapindex", "pg_catalog", "pg_toast", "src_restrict", "sys", "sys_catalog", "sys_hm", "sysaudit", "sysmac", "wmsys"]),
     prefixes: ["dbms_", "pg_temp_", "pg_toast_temp_", "sys_temp_", "sys_toast_temp_", "xlog_"],
   },
   highgo: POSTGRES_LIKE_SYSTEM_SCHEMA_RULES,
-  vastbase: POSTGRES_LIKE_SYSTEM_SCHEMA_RULES,
+  uxdb: POSTGRES_LIKE_SYSTEM_SCHEMA_RULES,
+  vastbase: OPENGAUSS_LIKE_SYSTEM_SCHEMA_RULES,
+  gbase8c: OPENGAUSS_LIKE_SYSTEM_SCHEMA_RULES,
 };
 
 export function visibleDatabaseFilterIsEnabled(visibleDatabases: string[] | undefined): boolean {

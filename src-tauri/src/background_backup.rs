@@ -30,13 +30,13 @@ pub struct BackgroundStatus {
 }
 
 impl BackgroundBackup {
-    pub fn new(state: Arc<AppState>, data_dir: PathBuf, app_identifier: String) -> Result<Self, String> {
+    pub async fn new(state: Arc<AppState>, data_dir: PathBuf, app_identifier: String) -> Result<Self, String> {
         let service = BackupService::new(state, &data_dir, None);
         let stop = CancellationToken::new();
-        Self::with_mode(service, data_dir, app_identifier, stop, crate::data_dir::is_portable_mode())
+        Self::with_mode(service, data_dir, app_identifier, stop, crate::data_dir::is_portable_mode()).await
     }
 
-    fn with_mode(
+    async fn with_mode(
         service: BackupService,
         data_dir: PathBuf,
         app_identifier: String,
@@ -45,11 +45,14 @@ impl BackgroundBackup {
     ) -> Result<Self, String> {
         let directory = data_dir.join("database-backups");
         let lease = directory.join(format!("ui-{}.lease", uuid::Uuid::new_v4().simple()));
-        let worker = if portable && !directory.try_exists().map_err(|e| e.to_string())? {
-            None
-        } else {
-            Some(Self::start_worker(&service, &data_dir, &stop, &lease)?)
-        };
+        let start_worker = !portable
+            || marker(&data_dir).try_exists().map_err(|e| e.to_string())?
+            || service.store.needs_worker().await.unwrap_or_else(|error| {
+                log::warn!("[database-backup] could not inspect portable backup state: {error}");
+                // Keep the normal worker and command error paths for unreadable existing stores.
+                true
+            });
+        let worker = if start_worker { Some(Self::start_worker(&service, &data_dir, &stop, &lease)?) } else { None };
         Ok(Self { service, data_dir, app_identifier, stop, worker: tokio::sync::Mutex::new(worker), lease })
     }
 
@@ -59,24 +62,24 @@ impl BackgroundBackup {
             return Err("Backup service is stopping".into());
         }
         if worker.is_none() {
-            // The UI polls even when backups have never been configured. Keep
-            // migrated=false so a real legacy schedule is still imported.
-            if !self.data_dir.join("database-backups").try_exists().map_err(|e| e.to_string())? {
-                match command {
-                    Some(BackupCommand::Snapshot) => {
+            match command {
+                Some(BackupCommand::Snapshot) => {
+                    if !self.service.store.state_exists()? {
                         return Ok(Some(serde_json::json!({
                             "runs": [], "schedules": [], "queuedRunIds": [], "heartbeat": null, "migrated": false,
                             "destinationRoot": null
-                        })))
+                        })));
                     }
-                    Some(BackupCommand::Migrate { migration })
-                        if migration.schedules.is_empty() && migration.runs.is_empty() =>
-                    {
-                        return Ok(Some(serde_json::Value::Null))
-                    }
-                    Some(BackupCommand::Preview { .. }) => return Ok(None),
-                    _ => {}
+                    return Ok(None);
                 }
+                Some(BackupCommand::Migrate { migration })
+                    if migration.schedules.is_empty() && migration.runs.is_empty() =>
+                {
+                    // With no store, keep migrated=false so a subsequent legacy schedule can be imported.
+                    return Ok((!self.service.store.state_exists()?).then_some(serde_json::Value::Null));
+                }
+                Some(BackupCommand::Preview { .. }) => return Ok(None),
+                _ => {}
             }
             *worker = Some(Self::start_worker(&self.service, &self.data_dir, &self.stop, &self.lease)?);
         }
@@ -629,6 +632,7 @@ mod tests {
         let service = BackupService::new(Arc::new(AppState::new(storage)), dir.path(), None);
         let backup =
             BackgroundBackup::with_mode(service, dir.path().to_owned(), String::new(), CancellationToken::new(), true)
+                .await
                 .unwrap();
         let empty = BackupCommand::Migrate { migration: Default::default() };
         for _ in 0..2 {
@@ -641,6 +645,42 @@ mod tests {
         backup.shutdown().await;
         assert!(backup.prepare(None).await.is_err());
         assert!(!dir.path().join("database-backups").exists());
+    }
+
+    #[tokio::test]
+    async fn portable_worker_stays_idle_for_backup_state_created_by_older_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        let service = BackupService::new(Arc::new(AppState::new(storage)), dir.path(), None);
+        let backup_dir = dir.path().join("database-backups");
+        std::fs::create_dir(&backup_dir).unwrap();
+
+        for has_state in [false, true] {
+            if has_state {
+                service.store.migrate(Default::default()).await.unwrap();
+            }
+            let backup = BackgroundBackup::with_mode(
+                service.clone(),
+                dir.path().to_owned(),
+                String::new(),
+                CancellationToken::new(),
+                true,
+            )
+            .await
+            .unwrap();
+            let command = BackupCommand::Snapshot;
+            let value = match backup.prepare(Some(&command)).await.unwrap() {
+                Some(value) => value,
+                None => backup.service.command(command).await.unwrap(),
+            };
+            let snapshot: dbx_core::scheduled_backup::BackupSnapshot = serde_json::from_value(value).unwrap();
+            assert_eq!(snapshot.migrated, has_state);
+            assert!(snapshot.schedules.is_empty() && snapshot.runs.is_empty());
+            assert!(backup.worker.lock().await.is_none());
+            assert!(!backup.lease.exists());
+            assert_eq!(service.store.state_exists().unwrap(), has_state);
+            backup.shutdown().await;
+        }
     }
 
     #[tokio::test]

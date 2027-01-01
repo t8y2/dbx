@@ -2669,7 +2669,7 @@ pub fn run() {
             if !temporary {
                 let app_identifier = app.config().identifier.clone();
                 let backups = tauri::async_runtime::block_on(async {
-                    background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier)
+                    background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier).await
                 });
                 match backups {
                     Ok(backups) => {

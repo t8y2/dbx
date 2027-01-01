@@ -20,6 +20,25 @@ fn request(config: BackupConfig) -> RunRequest {
     RunRequest { schedule_id: None, config: Some(config), display_name: None, time_zone: None }
 }
 
+#[tokio::test]
+async fn backup_worker_is_needed_for_enabled_schedules_or_active_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BackupStore::new(dir.path());
+    assert!(!store.needs_worker().await.unwrap());
+    assert!(!store.state_exists().unwrap());
+    store.snapshot().await.unwrap();
+    assert!(!store.needs_worker().await.unwrap());
+
+    let mut schedule = store.save_schedule(schedule(dir.path())).await.unwrap();
+    assert!(store.needs_worker().await.unwrap());
+    schedule.enabled = false;
+    store.save_schedule(schedule.clone()).await.unwrap();
+    assert!(!store.needs_worker().await.unwrap());
+
+    store.enqueue(request(schedule.config)).await.unwrap();
+    assert!(store.needs_worker().await.unwrap());
+}
+
 #[test]
 fn wall_clock_schedule_handles_dst_and_does_not_repeat_ambiguous_time() {
     let dir = tempfile::tempdir().unwrap();

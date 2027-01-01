@@ -88,3 +88,36 @@ it("clears old rows on parse failure and allows retry with a smaller range", asy
   await vi.waitFor(() => expect(find("tbody")).toBeTruthy());
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ previewLimit: 100 }));
 });
+
+it.each([
+  ["data rows", true],
+  ["columns", false],
+] as const)("treats an empty legacy xls range without %s as empty and can navigate back", async (missing, header) => {
+  const { find, open } = await mount();
+  pick.mockResolvedValueOnce("archive.XLS");
+  open();
+  await vi.waitFor(() => expect(find("tbody")).toBeTruthy());
+  if (!header) {
+    find('input[type="checkbox"]').click();
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+  }
+  preview.mockRejectedValueOnce(new Error(`Import file has no ${missing} in the selected row range`));
+  find("[data-next-range]").click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain(i18n.global.t("common.noResults")));
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  expect(document.querySelector("tbody")).toBeNull();
+  expect(find("[data-sheet]").textContent).toContain("archive");
+  find(`button[aria-label="${i18n.global.t("toolbar.excelPrevious")}"]`).click();
+  await vi.waitFor(() => expect(find("tbody")).toBeTruthy());
+});
+
+it("fits the first window to the backend cell budget without skipping the next physical row", async () => {
+  const { find, open } = await mount();
+  preview.mockRejectedValueOnce(new Error("Excel preview grid is too large: 120 columns across 1001 preview rows exceed the 100000 cell limit"));
+  open();
+  await vi.waitFor(() => expect(find("tbody")).toBeTruthy());
+  expect(preview).toHaveBeenCalledTimes(2);
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ previewLimit: 500, parseOptions: expect.objectContaining({ dataStartRow: 2, lastDataRow: 501 }) }));
+  find("[data-next-range]").click();
+  await vi.waitFor(() => expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ previewLimit: 500, parseOptions: expect.objectContaining({ dataStartRow: 502, lastDataRow: 1001 }) })));
+});

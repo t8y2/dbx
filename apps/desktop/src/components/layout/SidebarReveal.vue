@@ -4,7 +4,7 @@ import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/s
 import { isPanelResizing } from "@/lib/app/panelResizeState";
 import { workspaceSidebarPanelClasses } from "@/lib/layout/workspaceMinimums";
 
-const props = withDefaults(defineProps<{ pinned: boolean; enabled: boolean; classicLayout: boolean; overlayPinned?: boolean; workspaceMinimums?: boolean; hoverEnabled?: boolean; hoverDelay?: number }>(), { hoverEnabled: true, hoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT });
+const props = withDefaults(defineProps<{ pinned: boolean; dockRight?: boolean; enabled: boolean; classicLayout: boolean; overlayPinned?: boolean; workspaceMinimums?: boolean; hoverEnabled?: boolean; hoverDelay?: number }>(), { hoverEnabled: true, hoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT });
 const pinnedPanelClass = computed(() => workspaceSidebarPanelClasses({ minimumsActive: props.workspaceMinimums === true }));
 const panel = ref<HTMLElement | null>(null);
 const revealed = ref(false);
@@ -83,7 +83,7 @@ function pointerUp() {
   scheduleClose();
 }
 
-watch(() => [props.pinned, props.enabled, props.hoverEnabled, props.hoverDelay], dismiss, { flush: "sync" });
+watch(() => [props.pinned, props.dockRight, props.enabled, props.hoverEnabled, props.hoverDelay], dismiss, { flush: "sync" });
 watch(isPanelResizing, (resizing) => {
   if (!resizing) scheduleClose();
 });
@@ -105,12 +105,13 @@ defineExpose({ dismiss });
 </script>
 
 <template>
-  <div v-if="enabled && hoverEnabled && !pinned" data-sidebar-reveal-edge aria-hidden="true" class="sidebar-reveal-edge" @pointerenter="enterEdge" @pointerleave="leave" />
+  <div v-if="enabled && hoverEnabled && !pinned" data-sidebar-reveal-edge :data-sidebar-right="dockRight ? '' : undefined" aria-hidden="true" class="sidebar-reveal-edge" @pointerenter="enterEdge" @pointerleave="leave" />
   <Transition :name="pinned && !overlayPinned ? '' : 'sidebar-reveal'">
     <div
       v-show="visible"
       ref="panel"
       data-sidebar-reveal-panel
+      :data-sidebar-right="dockRight ? '' : undefined"
       :data-sidebar-preview="!pinned && revealed ? '' : undefined"
       :class="pinned && !overlayPinned ? pinnedPanelClass : ['sidebar-reveal-overlay bg-background-solid', { 'sidebar-reveal-inset': !classicLayout }]"
       @pointerenter="enterPanel"
@@ -140,6 +141,17 @@ defineExpose({ dismiss });
   left: 4px;
   border-radius: var(--radius);
 }
+[data-sidebar-reveal-panel][data-sidebar-right] {
+  order: 1;
+}
+.sidebar-reveal-edge[data-sidebar-right],
+.sidebar-reveal-overlay[data-sidebar-right] {
+  left: auto;
+  right: 0;
+}
+.sidebar-reveal-inset[data-sidebar-right] {
+  right: 4px;
+}
 .sidebar-reveal-enter-active,
 .sidebar-reveal-leave-active {
   transition:
@@ -150,6 +162,10 @@ defineExpose({ dismiss });
 .sidebar-reveal-leave-to {
   transform: translateX(-100%);
   opacity: 0;
+}
+.sidebar-reveal-enter-from[data-sidebar-right],
+.sidebar-reveal-leave-to[data-sidebar-right] {
+  transform: translateX(100%);
 }
 .sidebar-reveal-leave-active {
   pointer-events: none;

@@ -35,7 +35,7 @@ it("moves the pinned panel and collapsed reveal edge without replacing the mount
   const right = ref(false);
   const overlay = ref(false);
   const root = document.createElement("div");
-  const app = createApp({ render: () => h(SidebarReveal, { pinned: pinned.value, enabled: true, classicLayout: false, overlayPinned: overlay.value, onRight: right.value }, () => h("input")) });
+  const app = createApp({ render: () => h(SidebarReveal, { pinned: pinned.value, enabled: true, classicLayout: false, overlayPinned: overlay.value, dockRight: right.value }, () => h("input")) });
   app.mount(root);
   onTestFinished(() => app.unmount());
   const input = root.querySelector("input")!;

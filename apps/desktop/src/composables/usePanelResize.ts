@@ -56,6 +56,12 @@ function availableHistoryPanelMaxWidth(handle: HTMLElement | null) {
 }
 
 export function usePanelResize() {
+  const sidebarOnRight = ref(safeLocalStorageGet("dbx-sidebar-side") === "right");
+  function toggleSidebarSide() {
+    sidebarOnRight.value = !sidebarOnRight.value;
+    safeLocalStorageSet("dbx-sidebar-side", sidebarOnRight.value ? "right" : "left");
+  }
+
   const sidebarWidth = ref(restoredPanelWidth("dbx-sidebar-width", 260));
   const aiPanelWidth = ref(restoredPanelWidth("dbx-ai-panel-width", 360));
   // History opens at a comfortable content-area width; users can still resize
@@ -136,7 +142,9 @@ export function usePanelResize() {
     };
   }
 
-  const startSidebarResize = startPanelResize(sidebarWidth, "dbx-sidebar-width", "right");
+  function startSidebarResize(event: PointerEvent) {
+    startPanelResize(sidebarWidth, "dbx-sidebar-width", sidebarOnRight.value ? "left" : "right")(event);
+  }
   const startAiPanelResize = startPanelResize(aiPanelWidth, "dbx-ai-panel-width", "left", availableAiPanelMaxWidth);
   const startHistoryResize = startPanelResize(historyWidth, "dbx-history-width", "left", availableHistoryPanelMaxWidth);
   const startSqlLibraryResize = startPanelResize(sqlLibraryWidth, "dbx-sql-library-width", "left");
@@ -151,6 +159,8 @@ export function usePanelResize() {
 
   return {
     sidebarWidth,
+    sidebarOnRight,
+    toggleSidebarSide,
     aiPanelWidth,
     historyWidth,
     sqlLibraryWidth,

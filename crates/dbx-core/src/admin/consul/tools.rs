@@ -105,7 +105,7 @@ pub struct ConsulPreparedServiceIdentity {
 pub struct ConsulPreparedQueryExecuteResponse {
     #[serde(default)]
     pub service: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub nodes: Vec<ConsulPreparedQueryNode>,
     #[serde(rename = "DNS", alias = "Dns", default)]
     pub dns: ConsulPreparedQueryDns,
@@ -166,7 +166,7 @@ pub struct ConsulCoordinate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct ConsulCoordinateValue {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub vec: Vec<f64>,
     pub error: f64,
     pub adjustment: f64,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlignLeft, Copy, ChevronDown, Undo2, Redo2 } from "@lucide/vue";
+import { AlignLeft, Copy, ChevronDown, History, Loader2, Undo2, Redo2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { useTheme } from "@/composables/useTheme";
@@ -19,12 +19,17 @@ const props = defineProps<{
   emptyMessage?: string;
   canUndo?: boolean;
   canRedo?: boolean;
+  canRevertSaved?: boolean;
+  revertSavedDisabledReason?: string;
+  revertingSaved?: boolean;
+  savedRollbackSql?: string;
 }>();
 
 const emit = defineEmits<{
   close: [];
   undo: [];
   redo: [];
+  revertSaved: [];
 }>();
 
 const { t } = useI18n();
@@ -48,6 +53,9 @@ const displaySql = computed(() => {
 });
 
 const hasSql = computed(() => props.sql.trim().length > 0);
+const showRevertSavedControl = computed(() => Boolean(props.canRevertSaved || props.revertSavedDisabledReason));
+const hasSavedRollbackSql = computed(() => Boolean(props.savedRollbackSql?.trim()));
+const revertSavedTooltip = computed(() => props.revertSavedDisabledReason || t("grid.revertSavedChange"));
 
 const contentRef = ref<HTMLPreElement | null>(null);
 
@@ -198,6 +206,26 @@ onMounted(() => {
     <div class="h-8 shrink-0 border-b bg-muted/30 px-2 flex items-center gap-1 text-xs text-muted-foreground">
       <span class="font-medium text-muted-foreground/70 select-none">SQL</span>
       <span class="flex-1 min-w-0" />
+      <Tooltip v-if="showRevertSavedControl">
+        <TooltipTrigger as-child>
+          <span class="inline-flex shrink-0" :title="revertSavedTooltip">
+            <Button
+              data-testid="sql-preview-revert-saved"
+              variant="ghost"
+              size="sm"
+              class="h-6 gap-1 px-1.5 text-xs text-amber-700 hover:bg-amber-500/10 hover:text-amber-800 dark:text-amber-400 dark:hover:text-amber-300"
+              :disabled="!canRevertSaved || revertingSaved"
+              :aria-label="t('grid.revertSavedChange')"
+              @click="emit('revertSaved')"
+            >
+              <Loader2 v-if="revertingSaved" class="h-3.5 w-3.5 animate-spin" />
+              <History v-else class="h-3.5 w-3.5" />
+              <span>{{ t("grid.revertSavedChange") }}</span>
+            </Button>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent class="max-w-sm">{{ revertSavedTooltip }}</TooltipContent>
+      </Tooltip>
       <Tooltip>
         <TooltipTrigger as-child>
           <Button variant="ghost" size="icon" class="h-6 w-6" :class="isFormatted ? 'text-amber-600 bg-amber-500/10' : 'text-amber-600/60 hover:text-amber-700 hover:bg-amber-500/10'" :disabled="formatting || !hasSql" :aria-label="t('toolbar.formatSql')" @click="toggleFormat">
@@ -245,6 +273,27 @@ onMounted(() => {
       <!-- Loading -->
       <div v-if="loading" class="flex items-center justify-center h-full text-xs text-muted-foreground">
         {{ t("common.loading") }}
+      </div>
+
+      <!-- Empty pending SQL, with optional last saved rollback snapshot -->
+      <div v-else-if="!hasSql && (hasSavedRollbackSql || revertSavedDisabledReason)" data-testid="saved-rollback-preview" class="flex h-full flex-col gap-2 p-3 text-xs">
+        <div class="flex items-center justify-between gap-2 text-muted-foreground">
+          <span>{{ revertSavedDisabledReason || t("grid.revertSavedPreviewHint") }}</span>
+          <Button
+            v-if="canRevertSaved"
+            data-testid="saved-rollback-preview-action"
+            variant="outline"
+            size="sm"
+            class="h-6 shrink-0 gap-1 px-2 text-xs text-amber-700 hover:bg-amber-500/10 hover:text-amber-800 dark:text-amber-400 dark:hover:text-amber-300"
+            :disabled="revertingSaved"
+            @click="emit('revertSaved')"
+          >
+            <Loader2 v-if="revertingSaved" class="h-3 w-3 animate-spin" />
+            <History v-else class="h-3 w-3" />
+            <span>{{ t("grid.revertSavedChange") }}</span>
+          </Button>
+        </div>
+        <pre v-if="hasSavedRollbackSql" data-native-clipboard class="m-0 flex-1 overflow-auto rounded border bg-muted/30 p-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words select-text">{{ savedRollbackSql }}</pre>
       </div>
 
       <!-- Empty -->

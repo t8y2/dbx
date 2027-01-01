@@ -226,6 +226,7 @@ pub async fn get_columns_show_from(
                     .filter(|s| !s.is_empty()),
                 collation,
                 metadata_capabilities: None,
+                ..Default::default()
             })
         })
         .collect())
@@ -357,6 +358,7 @@ fn table_key_index(name: &str, line: &str, is_unique: bool, is_primary: bool, in
         column_opclasses: vec![],
         key_options: Vec::new(),
         constraint_backed: false,
+        primary_key_constraint_name: None,
     })
 }
 
@@ -384,6 +386,7 @@ fn secondary_index(line: &str) -> Option<IndexInfo> {
         column_opclasses: vec![],
         key_options: Vec::new(),
         constraint_backed: false,
+        primary_key_constraint_name: None,
     })
 }
 

@@ -130,7 +130,9 @@ import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitia
 import { canReuseTabForHistoryRestore, resolveHistorySqlRestoreTarget } from "@/lib/history/historyRestoreTarget";
 import { executionDeadlineOverride, resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { uuid } from "@/lib/common/utils";
+import { followMainWindowTitle } from "@/lib/settings/mainWindowTitle";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
+import { followWindowLimit } from "@/lib/settings/mainWindowSize";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
@@ -253,9 +255,9 @@ import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
 import { objectBrowserTablesToAiTreeNodes } from "@/lib/ai/objectBrowserToAiTargets";
 import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
-import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions } from "@/lib/database/databaseFeatureSupport";
 import { editorTableImportFailureMessage, runQueryTabTableImport, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType, quoteFoldingDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesTreeSchemaMode, effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType, quoteFoldingDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { detectBlockedDdl, isInteractiveDdlBlockingEnabled } from "@/lib/sql/ddlExecutionGuard";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { canFormatSqlForDatabaseType, formatSqlForEditing, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -440,7 +442,22 @@ const { openSqlFile } = useSqlFilePicker();
 const isDesktop = isTauriRuntime();
 const componentUpdates = useComponentUpdates({ isDesktop: isDesktop || isUpdatePreviewMockEnabled() });
 const windowContext = resolveWindowContext();
+followMainWindowTitle(
+  isDesktop && windowContext.kind === "main",
+  () => settingsStore.editorSettings.mainWindowTitle,
+  async (title) => (await import("@tauri-apps/api/window")).getCurrentWindow().setTitle(title),
+);
 const isDetachedWindowContext = windowContext.kind === "detached-tab";
+if (isDesktop && windowContext.kind === "main") {
+  followWindowLimit(
+    () => settingsStore.editorSettings.allowSmallMainWindow,
+    async (size) => {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const { LogicalSize } = await import("@tauri-apps/api/dpi");
+      await getCurrentWindow().setMinSize(size ? new LogicalSize(...size) : null);
+    },
+  );
+}
 const detachedContextTabId = windowContext.kind === "detached-tab" ? windowContext.tabId : undefined;
 let updateWindowReady = false;
 let updatePreparation: Awaited<ReturnType<typeof setupUpdatePreparation>> | undefined;
@@ -781,7 +798,7 @@ const activeOutputView = computed<TabOutputView>({
     if (tab) queryStore.updateTabUiState(tab.id, { activeOutputView: view });
   },
 });
-const queryEditorDdlTarget = ref<{ connectionId: string; database: string; catalog?: string; schema?: string; tableName: string; objectType?: ObjectSourceKind } | null>(null);
+const queryEditorDdlTarget = ref<{ connectionId: string; database: string; catalog?: string; schema?: string; tableName: string; objectType?: ObjectSourceKind; column?: SqlObjectNavigationTarget["ddlColumn"] } | null>(null);
 const queryEditorObjectSourceTarget = ref<{
   connectionId: string;
   database: string;
@@ -1357,11 +1374,13 @@ function promptActiveConnectionSelection(tabId?: string) {
 
 const {
   dangerSql,
+  pendingDangerKind,
   dangerDialogMode,
   dangerBlockedOperations,
   showResultChangesDialog,
   onResultChangesConfirm,
   confirmReplaceResultGroupChanges,
+  confirmRepeatedStatement,
   showDangerDialog,
   suppressDangerConfirm,
   tryExecute,
@@ -1657,6 +1676,7 @@ const { getDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { openLineageTarget, openDatabaseSearchTarget, openDiagramTarget, openObjectBrowserTableTarget, onStructureEditorSaved, openTableTarget } = useNavigationTargets(dialogs);
 const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab, {
   confirmReplacePendingResultChanges: confirmReplaceResultGroupChanges,
+  confirmRepeatedStatement,
 });
 const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
   openTableTarget,
@@ -2237,7 +2257,8 @@ function applyDataGridFontFamily(fontFamily: string) {
 function applyDataGridTypeColors() {
   if (typeof document === "undefined") return;
   const style = document.documentElement.style;
-  const colors = resolveActiveDataGridTypeColors(settingsStore.editorSettings.dataGridTypeColorSchemes, settingsStore.editorSettings.activeDataGridTypeColorSchemeId);
+  const settings = settingsStore.editorSettings;
+  const colors = resolveActiveDataGridTypeColors(settings.dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId, settings.dataGridThemeTypeColorSchemeIds[isDark.value ? "dark" : "light"]);
   for (const key of DATA_GRID_TYPE_COLOR_KEYS) {
     const varName = dataGridTypeColorCssVar(key);
     if (colors) style.setProperty(varName, colors[key]);
@@ -2410,7 +2431,7 @@ watch(
 );
 
 watch(
-  [() => settingsStore.editorSettings.activeDataGridTypeColorSchemeId, () => settingsStore.editorSettings.dataGridTypeColorSchemes],
+  [() => settingsStore.editorSettings.activeDataGridTypeColorSchemeId, () => settingsStore.editorSettings.dataGridTypeColorSchemes, () => settingsStore.editorSettings.dataGridThemeTypeColorSchemeIds, isDark],
   () => {
     applyDataGridTypeColors();
   },
@@ -2984,12 +3005,21 @@ function handleCloseActionPromptOpenChange(open: boolean) {
 async function writeExternalSqlTab(tab: QueryTab, options: { closeAfterSave?: boolean; expectedContentHash?: string; expectedMissing?: boolean } = {}): Promise<"saved" | "retry" | "failed"> {
   if (!tab.externalSqlPath || !isTauriRuntime()) return "failed";
   try {
-    const result = await api.writeExternalSqlFile(tab.externalSqlPath, await formattedSqlForSave(tab), {
-      expectedContentHash: options.expectedContentHash,
-      expectedMissing: options.expectedMissing,
-      // "auto" tells the backend to keep the file's current encoding (#17041).
-      encoding: tab.externalSqlEncoding ?? "auto",
-    });
+    if (tab.externalSqlFolderEntry?.blocked) {
+      throw new Error("The granted folder target is no longer available. Use Save As to choose a new file.");
+    }
+    const content = await formattedSqlForSave(tab);
+    const result = tab.externalSqlFolderEntry
+      ? await api.writePluginLocalFolderEditorEntry(tab.externalSqlFolderEntry.pluginId, tab.externalSqlFolderEntry.folderHandleId, tab.externalSqlFolderEntry.relativePath, content, tab.externalSqlEncoding ?? "auto", {
+          expectedContentHash: options.expectedContentHash,
+          expectedMissing: options.expectedMissing,
+        })
+      : await api.writeExternalSqlFile(tab.externalSqlPath, content, {
+          expectedContentHash: options.expectedContentHash,
+          expectedMissing: options.expectedMissing,
+          // "auto" tells the backend to keep the file's current encoding (#17041).
+          encoding: tab.externalSqlEncoding ?? "auto",
+        });
     if (result.kind !== "written") return "retry";
     rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema });
     queryStore.markExternalSqlFileSaved(tab.id, result.version);
@@ -4246,7 +4276,7 @@ async function onViewTableData(table: SqlObjectNavigationTarget) {
 function onViewTableDdl(table: SqlObjectNavigationTarget) {
   const target = tableTargetFromActiveTab(table);
   if (!target) return;
-  queryEditorDdlTarget.value = { ...target, objectType: sqlObjectNavigationSourceKind(table) };
+  queryEditorDdlTarget.value = { ...target, objectType: sqlObjectNavigationSourceKind(table), column: table.ddlColumn };
   showQueryEditorDdlDialog.value = true;
 }
 
@@ -4972,10 +5002,9 @@ async function handleQuickOpenSelect(item: any) {
     const dbNode = findTreeNodeById(connectionStore.treeNodes, dbNodeId);
     if (dbNode && !dbNode.isExpanded) {
       const config = connectionStore.getConfig(item.connectionId);
-      const effectiveDbType = effectiveDatabaseTypeForConnection(config);
       if (config?.db_type === "sqlserver") {
         await connectionStore.loadSqlServerDatabaseObjects(item.connectionId, item.database);
-      } else if (usesTreeSchemaMode(effectiveDbType) && !connectionUsesDatabaseObjectTreeMode(config)) {
+      } else if (connectionUsesTreeSchemaMode(config)) {
         await connectionStore.loadSchemas(item.connectionId, item.database);
       } else {
         await connectionStore.loadTables(item.connectionId, item.database);
@@ -6852,6 +6881,7 @@ onUnmounted(() => {
           :connection-initial-tab="connectionDialogInitialTab"
           :show-danger-dialog="showDangerDialog"
           :danger-sql="dangerSql"
+          :danger-kind="pendingDangerKind"
           :danger-dialog-mode="dangerDialogMode"
           :danger-blocked-operations="dangerBlockedOperations"
           :suppress-danger-confirm="suppressDangerConfirm"
@@ -7091,6 +7121,7 @@ onUnmounted(() => {
         :catalog="queryEditorDdlTarget.catalog"
         :schema="queryEditorDdlTarget.schema"
         :table-name="queryEditorDdlTarget.tableName"
+        :column="queryEditorDdlTarget.column"
         :object-type="queryEditorDdlTarget.objectType"
         :database-type="queryEditorDdlDatabaseType"
         :dialect="queryEditorDdlDialect"

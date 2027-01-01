@@ -656,6 +656,7 @@ fn clickhouse_index_from_skipping_row(row: &[serde_json::Value]) -> IndexInfo {
         column_opclasses: vec![],
         key_options: Vec::new(),
         constraint_backed: false,
+        primary_key_constraint_name: None,
     }
 }
 
@@ -699,6 +700,7 @@ fn limited_query_result(result: ChJsonResult, execution_time_ms: u128, max_rows:
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: vec![],
         rows,
         affected_rows: 0,
@@ -936,6 +938,7 @@ pub async fn list_indexes(client: &ChClient, database: &str, table: &str) -> Res
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
     }
 
@@ -1010,6 +1013,7 @@ pub async fn execute_query_with_max_rows(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows: 0,

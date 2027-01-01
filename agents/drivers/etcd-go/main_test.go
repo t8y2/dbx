@@ -677,3 +677,29 @@ func base64Decode(value string) ([]byte, error) {
 func base64Encode(value []byte) string {
 	return base64.StdEncoding.EncodeToString(value)
 }
+
+func TestNumbersCanBeText(t *testing.T) {
+	params := map[string]json.RawMessage{
+		"text":     json.RawMessage(`"9223372036854775807"`),
+		"number":   json.RawMessage(`0`),
+		"escaped":  json.RawMessage(`"\u0034\u0032"`),
+		"word":     json.RawMessage(`"x"`),
+		"overflow": json.RawMessage(`"9223372036854775808"`),
+		"null":     json.RawMessage(`null`),
+	}
+	for name, expected := range map[string]int64{"text": 9223372036854775807, "number": 0, "escaped": 42} {
+		if value, err := longOrNull(params, name); err != nil || value == nil || *value != expected {
+			t.Errorf("%s: expected %d, got %v, %v", name, expected, value, err)
+		}
+	}
+	for _, name := range []string{"word", "overflow"} {
+		if _, err := longOrNull(params, name); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	for _, name := range []string{"null", "none"} {
+		if value, err := longOrNull(params, name); value != nil || err != nil {
+			t.Errorf("%s: expected an omitted number, got %v, %v", name, value, err)
+		}
+	}
+}

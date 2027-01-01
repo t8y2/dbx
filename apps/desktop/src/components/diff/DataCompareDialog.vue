@@ -1272,7 +1272,7 @@ async function finishTransaction(commit: boolean): Promise<boolean> {
     }
     return true;
   } catch (error) {
-    if (syncRun) syncRun.state = "unknown";
+    if (syncRun) finishSyncRun(syncRun, "unknown");
     toast(formatError(error), 5000);
     return false;
   } finally {

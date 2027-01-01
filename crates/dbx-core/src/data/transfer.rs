@@ -4632,6 +4632,10 @@ fn clickhouse_numeric_column_type(
     }
     let base = source_type.split(['(', ' ']).next().unwrap_or_default();
     let integer = match base {
+        // SQLite's precision and scale are part of its affinity declaration, not constraints.
+        "decimal" | "numeric" | "number" if is_sqlite_transfer_dialect(source_db) => {
+            return Some(target_text_type(target_db).into());
+        }
         "decimal" | "numeric" | "number" => return Some(clickhouse_decimal_type(column, &source_type)),
         "real" | "float" if is_sqlite_transfer_dialect(source_db) => return Some("Float64".into()),
         "tinyint" => "UInt8",
@@ -4643,6 +4647,27 @@ fn clickhouse_numeric_column_type(
     // SQLite's declared type only selects affinity and does not imply an unsigned range.
     (is_mysql_family_target(source_db) && source_type.split_ascii_whitespace().any(|part| part == "unsigned"))
         .then(|| integer.to_string())
+}
+
+fn apply_sqlite_clickhouse_numeric_write_types(
+    source_db: &DatabaseType,
+    source_columns: &[db::ColumnInfo],
+    write_names: &[String],
+    write_types: &mut [Option<String>],
+    existing_target_columns: Option<&[db::ColumnInfo]>,
+) {
+    let text_type = target_text_type(&DatabaseType::ClickHouse);
+    for ((column, name), write_type) in source_columns.iter().zip(write_names).zip(write_types) {
+        let mapped_type = clickhouse_numeric_column_type(column, source_db, &DatabaseType::ClickHouse);
+        if mapped_type.as_deref() == Some(text_type)
+            && existing_target_columns.is_none_or(|columns| {
+                transfer_target_column(columns, name)
+                    .is_some_and(|target| matches!(target.data_type.as_str(), "String" | "Nullable(String)"))
+            })
+        {
+            *write_type = mapped_type;
+        }
+    }
 }
 
 fn clickhouse_decimal_type(column: &db::ColumnInfo, source_type: &str) -> String {
@@ -6154,6 +6179,12 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
                 }
             }
         },
+        serde_json::Value::Number(n)
+            if *db_type == DatabaseType::ClickHouse
+                && column_type.is_some_and(|kind| kind.eq_ignore_ascii_case(target_text_type(db_type))) =>
+        {
+            format!("'{n}'")
+        }
         serde_json::Value::Number(n) => {
             if *db_type == DatabaseType::Db2 {
                 return db2::numeric_literal(&n.to_string(), column_type);
@@ -17319,6 +17350,15 @@ where
     if *target_db_type == DatabaseType::SqlServer {
         apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
     }
+    if *target_db_type == DatabaseType::ClickHouse && is_sqlite_transfer_dialect(source_db_type) {
+        apply_sqlite_clickhouse_numeric_write_types(
+            source_db_type,
+            &writable_columns,
+            &write_col_names,
+            &mut col_types,
+            target_table_preexisting.then_some(target_columns.as_slice()),
+        );
+    }
 
     // PostgreSQL and KingbaseES compute generated expressions at the target. Filter the
     // resolved target names so a computed source stays writable into a plain target.
@@ -26418,6 +26458,10 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             (Mysql, "bigint", "BIGINT"),
             (Mysql, "float", "FLOAT"),
             (Sqlite, "REAL", "Float64"),
+            (Sqlite, "DECIMAL(5,2)", "TEXT"),
+            (Rqlite, "NUMERIC(5,2)", "TEXT"),
+            (Turso, "NUMBER(5,2)", "TEXT"),
+            (CloudflareD1, "DECIMAL(5,2)", "TEXT"),
             (Sqlite, "int unsigned", "BIGINT"),
             (Sqlite, "bigint unsigned", "BIGINT"),
         ] {
@@ -26433,6 +26477,43 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         assert_eq!(postgres_column_type_sql(&column, "", "", &Oracle, &ClickHouse), "Decimal(12, 4)");
         let unspecified_scale = db::ColumnInfo { numeric_scale: None, ..column };
         assert_eq!(postgres_column_type_sql(&unspecified_scale, "", "", &Oracle, &ClickHouse), "TEXT");
+    }
+
+    #[tokio::test]
+    async fn clickhouse_preserves_sqlite_numbers_outside_declared_precision_and_scale() {
+        use DatabaseType::{ClickHouse, Sqlite};
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE amounts (value DECIMAL(5,2));
+             INSERT INTO amounts VALUES (123456789), (1.2345), ('not numeric'), (NULL);",
+        )
+        .await
+        .unwrap();
+        let source_columns = db::sqlite::get_columns(&pool, "main", "amounts").await.unwrap();
+        assert_eq!(clickhouse_numeric_column_type(&source_columns[0], &Sqlite, &ClickHouse).as_deref(), Some("TEXT"));
+        let result = db::sqlite::execute_query(&pool, "SELECT value FROM amounts ORDER BY rowid").await.unwrap();
+        let names = ["value".into()];
+        let text_target = [test_column("value", "Nullable(String)")];
+        for target in [None, Some(text_target.as_slice())] {
+            let mut write_types = [Some(source_columns[0].data_type.clone())];
+            apply_sqlite_clickhouse_numeric_write_types(&Sqlite, &source_columns, &names, &mut write_types, target);
+            assert_eq!(
+                value_rows_sql(&result.rows, &write_types, &ClickHouse, false),
+                ["('123456789')", "('1.2345')", "('not numeric')", "(NULL)"]
+            );
+        }
+
+        let mut write_types = [Some(source_columns[0].data_type.clone())];
+        let numeric_target = [test_column("value", "Decimal(20,4)")];
+        apply_sqlite_clickhouse_numeric_write_types(
+            &Sqlite,
+            &source_columns,
+            &names,
+            &mut write_types,
+            Some(&numeric_target),
+        );
+        assert_eq!(value_rows_sql(&result.rows[..2], &write_types, &ClickHouse, false), ["(123456789)", "(1.2345)"]);
     }
 
     #[test]

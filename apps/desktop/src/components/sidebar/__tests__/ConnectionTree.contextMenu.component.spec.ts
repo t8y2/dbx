@@ -3,7 +3,7 @@ import { createPinia } from "pinia";
 import { createApp, nextTick } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
-import { invokePlugin, listPlugins } from "@/lib/backend/api";
+import { documentListCollections, invokePlugin, listPlugins } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import ConnectionTree from "../ConnectionTree.vue";
@@ -12,6 +12,8 @@ vi.mock("@/lib/backend/api", async (original) => ({
   ...(await original<typeof import("@/lib/backend/api")>()),
   listPlugins: vi.fn(),
   invokePlugin: vi.fn(),
+  checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+  documentListCollections: vi.fn(),
   listInstalledAgents: async () => [],
   listInstalledAgentsLocal: async () => [],
 }));
@@ -151,4 +153,27 @@ it("discards a pending response when its tree node disappears", async () => {
   pending.resolve(pluginResult("Removed"));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(menu()).toBeNull();
+});
+
+it("filters Elasticsearch index names before paging without reviving old results on zero matches", async () => {
+  const { store, open } = await mountTree(false);
+  const key = store.tableNameFilterScopeKey({ connectionId: "a", nodeKind: "connection" });
+  onTestFinished(() => store.setSidebarTableNameFilter(key, { includePatterns: [], excludePatterns: [] }));
+  store.connections[0]!.db_type = "elasticsearch";
+  await nextTick();
+  await open();
+  expect(menu()?.querySelector('[data-menu-action="contextMenu.tableNameFilters"]')).toBeTruthy();
+  const rows = Array.from({ length: 2000 }, (_, i) => ({ name: "archive-" + i, id: String(i) }));
+  vi.mocked(documentListCollections).mockResolvedValue([...rows, { name: "orders-prod", id: "prod", aliases: ["order_lookup"] }, { name: "orders-test", id: "test" }]);
+  store.setSidebarTableNameFilter(key, { includePatterns: ["orders-%"], excludePatterns: ["%-test"] });
+  const indices = () => store.treeNodes[0]!.children?.filter((node) => node.type === "elasticsearch-index");
+  await store.loadElasticsearchIndices("a");
+  expect(indices()).toMatchObject([{ label: "orders-prod", searchAliases: ["order_lookup"] }]);
+  expect(documentListCollections).toHaveBeenCalledWith("a", "default");
+  store.setSidebarTableNameFilter(key, { includePatterns: ["absent%"], excludePatterns: [] });
+  await store.loadElasticsearchIndices("a");
+  expect(indices()).toEqual([]);
+  store.setSidebarTableNameFilter(key, { includePatterns: [], excludePatterns: [] });
+  await store.loadElasticsearchIndices("a");
+  expect(indices()?.some((row) => row.label.startsWith("archive-"))).toBe(true);
 });

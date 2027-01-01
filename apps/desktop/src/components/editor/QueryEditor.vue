@@ -436,6 +436,8 @@ const {
   sqlBehaviorDialect,
   focusEditor,
   getEditorSelection: () => codeMirrorRuntime.codeMirrorEditorSelection,
+  sqlStatementParameterOptions,
+  parseSqlWindowTree: (text) => codeMirrorRuntime.parseSqlWindowTree?.(text),
   toggleLineComment: (currentView) => {
     codeMirrorRuntime.codeMirrorToggleLineComment?.(currentView);
   },

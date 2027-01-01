@@ -11115,6 +11115,7 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "Desactiva esta opción para ver las flechas de plegado solo al inicio de las sentencias SQL.",
     showCurrentStatementFrame: "Mostrar marco de la sentencia actual",
     showCurrentStatementFrameDescription: "Al activarlo, el editor SQL dibuja un contorno alrededor de la sentencia ejecutable actual; al desactivarlo, se oculta.",
+    multilineInListPaste: "Pegar listas IN con un valor por línea",
     showInsertValueHints: "Mostrar pistas de columnas en VALUES de INSERT",
     showInsertValueHintsDescription: "Al activarlo, el editor SQL muestra el nombre de columna junto a cada valor o proyección SELECT en cláusulas INSERT ... VALUES e INSERT ... SELECT.",
     previewStatementRunButton: "Botón de ejecución de sentencia en vista previa",

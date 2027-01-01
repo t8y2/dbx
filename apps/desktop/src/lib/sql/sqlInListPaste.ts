@@ -29,7 +29,7 @@ interface ParsedPasteValues {
 
 const SIMPLE_SLASH_LIST_VALUE_RE = /^[A-Za-z0-9_.:-]+$/;
 
-export function buildSqlInConditionFromPasteSource(source: string, keywordCase: SqlFormatterCase = "upper"): SqlInListPasteResult {
+export function buildSqlInConditionFromPasteSource(source: string, keywordCase: SqlFormatterCase = "upper", multiline?: { baseIndent: string; indentUnit: string }): SqlInListPasteResult {
   if (source.length > SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH) {
     return { ok: false, reason: "too-large", limit: SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH };
   }
@@ -43,9 +43,17 @@ export function buildSqlInConditionFromPasteSource(source: string, keywordCase: 
   }
 
   const literals = values.map(formatSqlLiteral);
+  const keyword = sqlKeywordCaseText("IN", keywordCase);
+  if (multiline) {
+    const { baseIndent, indentUnit } = multiline;
+    const indent = baseIndent + indentUnit;
+    // A very long line of whitespace must not be repeated thousands of times.
+    if (indent.length * values.length > SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH) return { ok: false, reason: "too-large", limit: SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH };
+    return { ok: true, sql: `${keyword} (\n${indent}${literals.join(",\n" + indent)}\n${baseIndent})`, valueCount: values.length };
+  }
   return {
     ok: true,
-    sql: `${sqlKeywordCaseText("IN", keywordCase)} (${literals.join(", ")})`,
+    sql: `${keyword} (${literals.join(", ")})`,
     valueCount: values.length,
   };
 }
@@ -54,7 +62,9 @@ export function sqlInConditionNeedsListOnly(prefix: string): boolean {
   return /\b(?:not\s+)?in\s*$/i.test(prefix);
 }
 
-export function insertTextForSqlInCondition(condition: string, prefix: string): string {
+export function insertTextForSqlInCondition(condition: string, prefix: string, insideParentheses = false): string {
+  // The editor can auto-close the opening parenthesis after IN.
+  if (insideParentheses) return condition.slice(condition.indexOf("(") + 1, -1);
   if (sqlInConditionNeedsListOnly(prefix)) return condition.replace(/^IN\s+/i, "");
   if (!prefix || /\s$|\($/.test(prefix)) return condition;
   return ` ${condition}`;

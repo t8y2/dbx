@@ -9466,6 +9466,7 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "Söndürdükdə yalnız SQL ifadələrinin əvvəlindəki oxlar qalır.",
     showCurrentStatementFrame: "Cari əmrin çərçivəsini göstər",
     showCurrentStatementFrameDescription: "Aktiv olduqda SQL redaktoru cari icra oluna bilən əmrin ətrafında çərçivə çəkir; deaktiv olduqda çərçivə gizlədilir.",
+    multilineInListPaste: "IN siyahısını hər sətirdə bir dəyərlə yapışdır",
     showInsertValueHints: "INSERT dəyərləri üçün sütun ipuclarını göstər",
     showInsertValueHintsDescription: "Aktiv olduqda SQL redaktoru INSERT ... VALUES və INSERT ... SELECT bəndlərində hər dəyərin və ya SELECT proyeksiyasının yanında sütun adı ipuclarını göstərir.",
     previewStatementRunButton: "Əmri işlətmə düyməsinə önbaxış",

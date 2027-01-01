@@ -11029,6 +11029,7 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "끄면 SQL 문 시작 부분에만 접기 화살표가 표시됩니다.",
     showCurrentStatementFrame: "현재 구문 프레임 표시",
     showCurrentStatementFrameDescription: "활성화하면 SQL 편집기가 현재 실행 가능한 구문 주위에 윤곽선을 그립니다. 비활성화하면 윤곽선이 숨겨집니다.",
+    multilineInListPaste: "IN 조건을 붙여넣을 때 한 줄에 값 하나씩 표시",
     showInsertValueHints: "INSERT 값 컬럼 힌트 표시",
     showInsertValueHintsDescription: "활성화하면 SQL 편집기가 INSERT ... VALUES 또는 INSERT ... SELECT 절의 각 값/프로젝션 옆에 컬럼 이름 힌트를 표시합니다.",
     previewStatementRunButton: "구문 실행 버튼 미리보기",

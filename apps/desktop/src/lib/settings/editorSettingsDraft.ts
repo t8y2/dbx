@@ -38,6 +38,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "showStatementEndFoldMarkers",
   "showCurrentStatementFrame",
   "showInsertValueHints",
+  "multilineInListPaste",
   "showConnectionGroupPath",
   "autoAliasTables",
   "preferredTableAlias",

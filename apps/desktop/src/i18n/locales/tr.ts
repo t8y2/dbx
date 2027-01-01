@@ -9384,6 +9384,7 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "Katlama oklarını yalnızca SQL ifadelerinin başında göstermek için kapatın.",
     showCurrentStatementFrame: "Geçerli ifade çerçevesini göster",
     showCurrentStatementFrameDescription: "Etkinleştirildiğinde SQL düzenleyici, geçerli çalıştırılabilir ifadenin çevresine bir çerçeve çizer; kapatıldığında çerçeve gizlenir.",
+    multilineInListPaste: "IN listesini her satıra tek değer gelecek şekilde yapıştır",
     showInsertValueHints: "INSERT değer sütunu ipuçlarını göster",
     showInsertValueHintsDescription: "Etkinleştirildiğinde SQL düzenleyici, INSERT ... VALUES ve INSERT ... SELECT yan tümcelerinde her değerin veya SELECT izdüşümünün yanında sütun adı ipuçları gösterir.",
     previewStatementRunButton: "İfade çalıştırma düğmesini önizle",

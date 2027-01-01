@@ -58,8 +58,12 @@ async function type(dialog: HTMLElement, name: string) {
 }
 
 it("previews raw database names and opens a distinct maintenance draft without connecting or executing", async () => {
-  const { open, queries, execute, connect } = await setup();
+  const { open, queries, execute, connect, store } = await setup();
+  const close = vi.spyOn(store, "closeDatabaseConnection").mockResolvedValue(undefined);
   const dialog = await open();
+  expect(dialog.textContent).toContain("DBX");
+  expect(dialog.textContent).toContain(i18n.global.t("contextMenu.closeDatabaseConnection"));
+  expect(dialog.textContent).toContain("postgres");
   for (const name of ["", 'Sales."West"', "archive", "postgres", "库".repeat(22)]) {
     expect((await type(dialog, name)).disabled).toBe(true);
   }
@@ -72,6 +76,7 @@ it("previews raw database names and opens a distinct maintenance draft without c
   expect(queries.tabs).toHaveLength(1);
   expect(queries.tabs[0]).toMatchObject({ connectionId: "pg", database: "postgres", sql: expected });
   expect(connect).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
   expect(execute).not.toHaveBeenCalled();
 });
 

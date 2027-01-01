@@ -283,6 +283,7 @@ import {
   matchesCopySourceColumnSearch,
   foldCreatedTableName,
   draftColumnNameForSql,
+  columnDataTypeWithMetadata,
   columnLengthPrecisionForColumn,
   columnLengthPrecisionForCopy,
 } from "@/lib/table/tableStructureEditorState";
@@ -1636,9 +1637,7 @@ const STRUCTURE_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-column-widths
 const STRUCTURE_INDEX_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-index-column-widths";
 const STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY = "dbx-structure-editor-sql-preview-collapsed";
 const FIELD_SHORTCUT_TOOLTIP_DELAY_MS = 500;
-const COPY_COLUMNS_SHORTCUT = ADVANCED_COLUMN_COPY_SHORTCUT;
 const addColumnShortcutLabel = computed(() => formatShortcutDisplay("Shift+Enter"));
-const copyColumnsShortcutLabel = computed(() => formatShortcutDisplay(COPY_COLUMNS_SHORTCUT));
 const COLUMN_GRID_SHORTCUT_NATIVE_TEXT_SELECTOR = "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='combobox']";
 // WebKitGTK pays for every mounted control, including off-screen rows. Let
 // the scroller measure tall viewports instead of always constructing 24 rows.
@@ -6691,6 +6690,7 @@ function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
     const draftIndex = columnDraftIndexById.value.get(column.id);
     if (draftIndex === undefined) return [];
     const displayType = displayStructureColumnType(column.dataType);
+    const originalType = column.original ? columnDataTypeWithMetadata(column.original, dbType) : undefined;
     return [
       {
         index: draftIndex + 1,
@@ -6699,7 +6699,7 @@ function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
         nullable: column.isNullable,
         defaultValue: structureColumnDefaultDisplayValue(column),
         comment: column.comment,
-        lengthPrecision: column.original ? columnLengthPrecisionForColumn(column.original, dbType) : columnLengthPrecisionForCopy(dbType, column.dataType),
+        lengthPrecision: column.original && column.dataType === originalType ? columnLengthPrecisionForColumn(column.original, dbType) : columnLengthPrecisionForCopy(dbType, column.dataType),
         primaryKey: column.isPrimaryKey,
       },
     ];
@@ -6707,10 +6707,10 @@ function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
 }
 
 async function copyColumnAdvancedInfo(targets: EditableStructureColumn[]) {
-  const rows = structureColumnAdvancedInfoRows(targets);
-  if (rows.length === 0) return;
-  const text = buildAdvancedColumnInfoCopyTextForColumns(rows, (key) => t(key));
   try {
+    const rows = structureColumnAdvancedInfoRows(targets);
+    if (rows.length === 0) return;
+    const text = buildAdvancedColumnInfoCopyTextForColumns(rows, (key) => t(key));
     await copyToClipboard(text);
     toast(t("contextMenu.copyAdvancedInfo"), 2000);
   } catch (error) {
@@ -6747,6 +6747,9 @@ function onColumnGridKeydown(event: KeyboardEvent) {
  * editor-level "copy fields from another table" dialog (#13719).
  */
 function columnGridAdvancedCopyTargets(event: KeyboardEvent): EditableStructureColumn[] {
+  // Repeated keydowns and empty/hidden-only selections return no targets and
+  // deliberately fall through; the window handler also ignores repeats and
+  // opens the #13719 dialog only for events the grid did not consume.
   if (!isModShiftShortcut(event, "c") || event.repeat) return [];
   const target = event.target;
   if (!(target instanceof Element) || !target.closest("[data-column-shortcut-grid]") || !isColumnGridShortcutTarget(target)) return [];
@@ -6782,7 +6785,7 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
       // The grid shortcut acts on the current selection, so only advertise it
       // when this right-clicked row belongs to that selection; single-row menus
       // on an unselected row omit the hint to avoid implying a different target.
-      shortcut: selectedColumnIds.value.has(column.id) ? COPY_COLUMNS_SHORTCUT : undefined,
+      shortcut: selectedColumnIds.value.has(column.id) ? ADVANCED_COLUMN_COPY_SHORTCUT : undefined,
       disabled: advancedRows.length === 0,
       action: () => void copyColumnAdvancedInfo(targets),
     },
@@ -10129,7 +10132,6 @@ watch(
                 <TooltipContent side="bottom" data-copy-columns-shortcut-content>
                   <div class="flex items-center gap-2">
                     <span>{{ t("structureEditor.copyColumns") }}</span>
-                    <kbd class="font-mono font-medium">{{ copyColumnsShortcutLabel }}</kbd>
                   </div>
                 </TooltipContent>
               </Tooltip>

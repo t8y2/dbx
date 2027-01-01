@@ -640,4 +640,19 @@ describe("TableStructureEditor advanced column info copy", () => {
     await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
     expect(mocks.copyToClipboard).toHaveBeenLastCalledWith([expectedHeader, "1\tid\tINT\tNO\tCURRENT_TIMESTAMP\t\t\tstructureEditor.yes"].join("\n"));
   });
+
+  it("copies the current draft type and length/precision after an existing column's type is edited", async () => {
+    mocks.connection.db_type = "oracle";
+    const draft = makeOracleDraft();
+    draft.columns[0]!.dataType = "NUMBER(12,4)";
+    const root = await mountEditor({ draft });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="existing:PROGRESS_ID"]');
+    if (!row) throw new Error("Missing row");
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    const scroller = root.querySelector<HTMLElement>("[data-column-shortcut-grid]");
+    if (!scroller) throw new Error("Missing column grid");
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenLastCalledWith([expectedHeader, "1\tPROGRESS_ID\tNUMBER(12,4)\tNO\t—\tprogress id\t12,4\tstructureEditor.yes"].join("\n"));
+  });
 });

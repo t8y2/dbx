@@ -1402,7 +1402,9 @@ export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefi
   const intervalPrecision = intervalLengthPrecisionForCopy(rawDataType);
   if (intervalPrecision !== undefined) return intervalPrecision;
   const parsed = splitDataTypeForDatabase(databaseType, rawDataType);
-  const baseType = parsed.baseType.trim().replace(/\s+/g, " ").toLowerCase();
+  const parsedBaseType = parsed.baseType.trim().replace(/\s+/g, " ").toLowerCase();
+  const hasArraySuffix = ARRAY_SUFFIX_PATTERN.test(rawDataType) || ARRAY_SUFFIX_PATTERN.test(parsed.baseType);
+  const baseType = (hasArraySuffix ? parsedBaseType.replace(ARRAY_SUFFIX_PATTERN, "").trim() : parsedBaseType).trim();
   // enum/set parentheses hold member lists, not lengths. Keep this explicit
   // even for MySQL-compatible profiles that isDataTypeLengthDisabled does not
   // classify as length-disabled (for example gbase).
@@ -1413,13 +1415,8 @@ export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefi
     return /^(\d+)(?:\s*,|$)/.exec(trimmedParams)?.[1] ?? "";
   }
   if (!isCopyLengthPrecisionParams(trimmedParams, databaseType, baseType)) return "";
-  if (ARRAY_SUFFIX_PATTERN.test(rawDataType) || ARRAY_SUFFIX_PATTERN.test(parsed.baseType)) {
-    const elementType = parsed.baseType.replace(ARRAY_SUFFIX_PATTERN, "").trim().toLowerCase();
-    if (isDataTypeLengthDisabled(databaseType, elementType)) return "";
-    if (!isCopyLengthPrecisionParams(trimmedParams, databaseType, elementType)) return "";
-    return normalizeDataTypeParams(databaseType, elementType, trimmedParams);
-  }
   if (isDataTypeLengthDisabled(databaseType, baseType)) return "";
+  if (hasArraySuffix) return normalizeDataTypeParams(databaseType, baseType, trimmedParams);
   const combined = [dataTypeLengthInputValue(databaseType, rawDataType), dataTypeLengthUnitValue(databaseType, rawDataType)].filter(Boolean).join(" ");
   return isCopyLengthPrecisionParams(combined, databaseType, baseType) ? combined : "";
 }

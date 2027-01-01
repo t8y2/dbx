@@ -722,6 +722,9 @@ function tableInfoColumnType(dataType: string): string {
   }
   // PostgreSQL metadata reports format_type() spellings; show pg_type.typname
   // (udt_name) so the column list agrees with query-result types (#15861).
+  // Use the structure/metadata dialect here (the same computed feeds
+  // length/precision) so both cells share one basis; for gbase,
+  // displayColumnDataType preserves the raw spelling just like mysql.
   return displayColumnDataType(tableStructureDatabaseType.value, dataType);
 }
 const sourceEditableText = ref("");

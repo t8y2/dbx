@@ -776,4 +776,42 @@ mod tests {
         .unwrap();
         assert_eq!(state.app.storage.load_tunnel_profiles().await.unwrap()[0], profile);
     }
+
+    #[tokio::test]
+    async fn inline_ssh_private_key_is_redacted_restored_and_bound_to_tunnel_target() {
+        let (state, _dir) = web_state().await;
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nWEB-REDACTED-KEY-BODY\n-----END OPENSSH PRIVATE KEY-----";
+        let mut original = config();
+        if let TransportLayerConfig::Ssh(ssh) = &mut original.transport_layers[0] {
+            ssh.auth_method = "key".into();
+            ssh.private_key = pem.into();
+        }
+        let profile = original.transport_layers[0].clone();
+
+        // Connection redaction & restore
+        let public = redact(&original);
+        let public_json = serde_json::to_string(&public).unwrap();
+        assert!(!public_json.contains("WEB-REDACTED-KEY-BODY"));
+        let saved = HashMap::from([(original.id.clone(), original.clone())]);
+        assert_eq!(restore(public.clone(), &saved).unwrap(), original);
+
+        let mut retargeted = public;
+        if let TransportLayerConfig::Ssh(ssh) = &mut retargeted.transport_layers[0] {
+            ssh.host = "attacker.example".into();
+        }
+        assert!(restore(retargeted, &saved).is_err());
+
+        // Shared tunnel profile redaction & restore through web routes
+        state.app.storage.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
+        let Json(profiles) = crate::routes::tunnel_profiles::load_tunnel_profiles(State(state.clone())).await.unwrap();
+        assert!(!serde_json::to_string(&profiles).unwrap().contains("WEB-REDACTED-KEY-BODY"));
+        let _ = crate::routes::tunnel_profiles::save_tunnel_profiles(
+            State(state.clone()),
+            axum::http::HeaderMap::new(),
+            Json(crate::routes::tunnel_profiles::SaveTunnelProfilesRequest { profiles }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(state.app.storage.load_tunnel_profiles().await.unwrap()[0], profile);
+    }
 }

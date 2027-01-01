@@ -60,3 +60,17 @@ test("leaves the form unchanged when no config alias matches", () => {
 
   assert.deepEqual(target, before);
 });
+
+test("does not prefill identity file when inline private_key is already set", () => {
+  const target = sshConfig({
+    auth_method: "key",
+    private_key: "-----BEGIN OPENSSH PRIVATE KEY-----\ninline\n-----END OPENSSH PRIVATE KEY-----",
+  });
+
+  applySshConfigHostAliasPrefill(target, hosts);
+
+  assert.equal(target.port, 2222);
+  assert.equal(target.user, "deploy");
+  assert.equal(target.key_path, "");
+  assert.equal(target.auth_method, "key");
+});

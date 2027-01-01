@@ -19,6 +19,7 @@ import { useSidebarTableMutationRuntime } from "@/composables/useSidebarTableMut
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { connectionColorOptions } from "@/lib/connection/connectionColors";
+import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { useSidebarTreeToolRuntime } from "@/composables/useSidebarTreeToolRuntime";
 import { canDropDatabaseNode, notifyDatabaseBrowserMutation } from "@/lib/database/databaseBrowserActions";
 import { dropDatabaseOtherSessionCount } from "@/lib/database/dropDatabaseError";
@@ -6391,9 +6392,11 @@ async function openCreateDatabase() {
 }
 
 const gaussdbCompatibility = ref("");
+let createDatabasePreviewRequestId = 0;
 let gaussdbPlanCurrent: (() => boolean) | undefined;
 
 function openCreateDatabaseDialog() {
+  ++createDatabasePreviewRequestId;
   gaussdbCompatibility.value = "";
   gaussdbPlanCurrent = undefined;
   createDatabaseName.value = "";
@@ -6693,14 +6696,37 @@ async function attachSqliteDatabaseFile() {
 }
 
 async function confirmCreateDatabase() {
-  const node = sidebarFormTarget.value ?? activeNode.value;
+  const node = sidebarFormTarget.value ?? createSidebarActionTarget(activeNode.value);
+  const connectionId = node.connectionId;
   const name = createDatabaseName.value.trim();
-  if (!name || !node.connectionId) return;
+  if (!name || !connectionId) return;
+  const requestId = ++createDatabasePreviewRequestId;
   const mode = gaussdbCompatibility.value;
-  const current = () => (sidebarFormTarget.value ?? activeNode.value) === node && name === createDatabaseName.value.trim() && mode === gaussdbCompatibility.value;
+  const initial = connectionStore.getConfig(connectionId);
+  const fingerprint = initial?.db_type === "gaussdb" ? connectionConfigFingerprint(initial) : undefined;
   try {
-    await connectionStore.ensureConnected(node.connectionId);
-    const config = connectionStore.getConfig(node.connectionId);
+    await connectionStore.ensureConnected(connectionId);
+    const config = connectionStore.getConfig(connectionId);
+    let current: (() => boolean) | undefined;
+    if (fingerprint || mode || config?.db_type === "gaussdb") {
+      // 建连可能更新会话版本和数据库信息，配置以提交时为准，会话以建连成功后为准。
+      const revision = connectionStore.connectionStateRevision(connectionId);
+      current = () => {
+        const latest = connectionStore.getConfig(connectionId);
+        return (
+          triggerActionHostActive.value &&
+          requestId === createDatabasePreviewRequestId &&
+          sidebarTreeDialogOwner.value === treeItemDialogOwner &&
+          matchesSidebarActionTarget(sidebarFormTarget.value ?? activeNode.value, node) &&
+          name === createDatabaseName.value.trim() &&
+          mode === gaussdbCompatibility.value &&
+          !!latest &&
+          connectionConfigFingerprint(latest) === fingerprint &&
+          connectionStore.isCurrentConnectionStateRevision(connectionId, revision)
+        );
+      };
+      if (!showCreateDatabaseDialog.value || !current()) return;
+    }
     if (config?.db_type === "mongodb") {
       const plan: AuthorizationPlan = {
         steps: [
@@ -6728,11 +6754,11 @@ async function confirmCreateDatabase() {
       name,
       charset: createDatabaseCharset.value,
       collation: createDatabaseCollation.value,
-      identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
+      identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId),
     });
-    if ((mode || canSetGaussdbCompatibility(config)) && (!showCreateDatabaseDialog.value || !current() || config !== connectionStore.getConfig(node.connectionId))) return;
+    if (current && (!showCreateDatabaseDialog.value || !current())) return;
     const sql = withGaussdbCompatibility(statement, config, mode);
-    gaussdbPlanCurrent = mode ? () => current() && config === connectionStore.getConfig(node.connectionId!) : undefined;
+    gaussdbPlanCurrent = current;
     const provider = resolveDatabaseUserAdminProviderForConnection(config);
     const plan: AuthorizationPlan = provider
       ? buildCreateDatabaseAuthorizationPlan({ provider, database: name, createSql: sql, users: createDatabaseSelectedUsers.value })
@@ -6757,9 +6783,11 @@ async function applyCreateDatabaseAuthorizationPlan() {
     const config = connectionStore.getConfig(node.connectionId);
     const isMongoDatabaseCreation = config?.db_type === "mongodb";
     const planCurrent = gaussdbPlanCurrent;
+    const current = () => !planCurrent || (showCreateDatabasePreviewDialog.value && plan === createDatabaseAuthorizationPlan.value && planCurrent());
+    if (!current()) throw new Error(t("objects.viewRenameRefresh"));
     const executePlan = () =>
       executeAuthorizationPlan(plan, async (step) => {
-        if (planCurrent && (!planCurrent() || plan !== createDatabaseAuthorizationPlan.value)) throw new Error(t("objects.viewRenameRefresh"));
+        if (!current()) throw new Error(t("objects.viewRenameRefresh"));
         if (isMongoDatabaseCreation && step.operation === "createDatabase") {
           await api.mongoCreateDatabase(node.connectionId!, name);
           return [];
@@ -6781,7 +6809,7 @@ async function applyCreateDatabaseAuthorizationPlan() {
           source: t("production.sourceSidebar"),
           execute: executePlan,
         });
-    if (!results) return;
+    if (!results || !current()) return;
     const displayResults = results.map((result) => ({
       ...result,
       message: result.message && result.step.operation === "createDatabase" ? appendCreateDatabaseErrorHint(config?.db_type, result.message, t) : result.message,

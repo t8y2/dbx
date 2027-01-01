@@ -33,6 +33,7 @@ import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDete
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { formatError, isManualTransactionSessionExpired } from "@/lib/backend/errorUtils";
 import { fetchSqlFileTargetOptions, namespaceOptionsAreSchemas } from "@/composables/useDatabaseOptions";
+import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { requiresSqlFileTargetDatabaseSelection, supportsConnectionLevelDatabaseBootstrap } from "@/lib/connection/connectionLevelDatabaseBootstrap";
 import {
   beginManualTransaction,
@@ -1066,10 +1067,23 @@ async function createTargetDatabase() {
   const name = newDatabaseName.value.trim();
   if (!id || !connection || !name || creatingDatabase.value) return;
   const mode = gaussdbCompatibility.value;
-  const current = () => open.value && newDatabaseOpen.value && connectionId.value === id && selectedConnection.value === connection && gaussdbCompatibility.value === mode && newDatabaseName.value.trim() === name;
+  const fingerprint = connection.db_type === "gaussdb" || mode ? connectionConfigFingerprint(connection) : undefined;
+  const token = databaseLoadToken;
   creatingDatabase.value = true;
   try {
     await store.ensureConnected(id);
+    const revision = fingerprint ? store.connectionStateRevision(id) : undefined;
+    const currentForm = () => {
+      if (!open.value || connectionId.value !== id) return false;
+      if (revision === undefined) return true;
+      return !disposed && newDatabaseOpen.value && databaseLoadToken === token && gaussdbCompatibility.value === mode && newDatabaseName.value.trim() === name && store.isCurrentConnectionStateRevision(id, revision);
+    };
+    const current = () => {
+      if (!fingerprint) return true;
+      const latest = store.getConfig(id);
+      return currentForm() && !!latest && connectionConfigFingerprint(latest) === fingerprint;
+    };
+    if (!current()) return;
     const statement = await buildCreateDatabaseSql({
       databaseType: connection.db_type,
       driverProfile: connection.driver_profile,
@@ -1077,19 +1091,20 @@ async function createTargetDatabase() {
       name,
       identifierQuote: store.connectionIdentifierQuote?.(id),
     });
-    if (mode && !current()) return;
+    if (!current()) return;
     const sql = withGaussdbCompatibility(statement, connection, mode);
     const result = await executeWithProductionSqlGuard({
       connection,
       database: "",
       sql,
       source: t("sqlFile.title"),
-      execute: async () => (mode && !current() ? undefined : executeQuery(id, "", sql)),
+      execute: async () => (current() ? executeQuery(id, "", sql) : undefined),
     });
-    if (result === undefined) return;
+    if (result === undefined || !current()) return;
+    // 让新库可见可能更新连接的可见库列表，之后只核对表单和会话归属。
     await store.ensureVisibleDatabase(id, name);
     await store.loadDatabases(id, { force: true });
-    if (!open.value || connectionId.value !== id) return;
+    if (!currentForm()) return;
     newDatabaseOpen.value = false;
     newDatabaseName.value = "";
     // The reload keeps the current namespace when the list contains it, so select the new database first.

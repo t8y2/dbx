@@ -6188,6 +6188,7 @@ function resultColumnValue(result: { columns?: string[]; rows?: unknown[] }, nam
   return value == null ? "" : String(value);
 }
 
+const savingDatabaseProperties = ref(false);
 let editDatabaseTarget: TreeNode | undefined;
 let editDatabasePreviewRequest = 0;
 
@@ -6236,6 +6237,7 @@ async function openEditDatabasePropertiesDialog() {
   const node = createSidebarActionTarget(activeNode.value);
   if (!canEditDatabaseProperties.value || !node.connectionId) return;
   editDatabaseTarget = node;
+  savingDatabaseProperties.value = false;
   const name = node.database || node.label;
   const useCharset = canEditDatabaseCharsetCollation.value;
   editDatabasePropertiesLoading.value = true;
@@ -6275,6 +6277,7 @@ async function confirmEditDatabaseProperties() {
   const node = editDatabaseTarget;
   if (!node?.connectionId || !editingDatabase(node) || editDatabasePropertiesLoading.value) return;
   editDatabasePropertiesLoading.value = true;
+  savingDatabaseProperties.value = true;
   try {
     await connectionStore.ensureConnected(node.connectionId);
     if (!editingDatabase(node)) return;
@@ -6292,7 +6295,10 @@ async function confirmEditDatabaseProperties() {
   } catch (e: any) {
     toast(t("contextMenu.tableOperationFailed", { message: translateBackendError(t, e) }), { persistent: true });
   } finally {
-    if (node === editDatabaseTarget) editDatabasePropertiesLoading.value = false;
+    if (node === editDatabaseTarget) {
+      savingDatabaseProperties.value = false;
+      editDatabasePropertiesLoading.value = false;
+    }
   }
 }
 
@@ -8146,6 +8152,7 @@ function databaseDialogCapabilities() {
     canEditDatabaseCharsetCollation: canEditDatabaseCharsetCollation.value,
     updateEditDatabaseCharset,
     editDatabasePropertiesLoading,
+    savingDatabaseProperties,
     editDatabaseCharset,
     editDatabaseCollation,
     canEditDatabaseComment: canEditDatabaseComment.value,

@@ -480,6 +480,9 @@ async fn check_clickhouse_response(resp: reqwest::Response) -> Result<reqwest::R
 
 fn legacy_stream_exception(body: &[u8]) -> Option<String> {
     let message = body.strip_prefix(b"\r\n").unwrap_or(body).strip_prefix(b"__exception__\r\n")?;
+    if body.len() > MAX_EXCEPTION_FRAME_BYTES {
+        return Some("ClickHouse exception response exceeds 16 KiB".to_string());
+    }
     (!message.is_empty()).then(|| format!("ClickHouse error: {}", String::from_utf8_lossy(message)))
 }
 
@@ -2014,6 +2017,20 @@ mod tests {
             process_stream_buffer(&mut buffer, &mut parser, Some(&exception), &mut on_item).unwrap_err(),
             "ClickHouse exception frame exceeds 16 KiB"
         );
+    }
+
+    #[test]
+    fn legacy_stream_exception_collection_enforces_the_same_size_limit() {
+        let mut buffer = b"\r\n__exception__\r\n".to_vec();
+        buffer.resize(MAX_EXCEPTION_FRAME_BYTES, b'a');
+        let mut parser = ClickHouseStreamParser::default();
+        let mut on_item = |_| panic!("an exception frame must not emit rows");
+        process_stream_buffer(&mut buffer, &mut parser, None, &mut on_item).unwrap();
+        assert!(legacy_stream_exception(&buffer).unwrap().starts_with("ClickHouse error: "));
+        buffer.push(b'a');
+        let expected = "ClickHouse exception response exceeds 16 KiB";
+        assert_eq!(legacy_stream_exception(&buffer).as_deref(), Some(expected));
+        assert_eq!(process_stream_buffer(&mut buffer, &mut parser, None, &mut on_item).unwrap_err(), expected);
     }
 
     #[test]

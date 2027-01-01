@@ -21,6 +21,8 @@ type statementRun struct {
 	rowsOfTable
 	mongoRun
 	elasticRun
+	// Graph has the nodes and edges of a graph database.
+	Graph *graphResult `json:"graph"`
 
 	result  queryResult // Query as it is shown
 	ran     bool

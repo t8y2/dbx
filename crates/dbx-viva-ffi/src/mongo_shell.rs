@@ -431,6 +431,7 @@ impl Session {
                 error: None,
                 mongo: Some(MongoRun { database: ran_on, ..MongoRun::default() }),
                 elastic: None,
+                graph: None,
             };
             match ran {
                 Ok((mut result, mongo)) => {

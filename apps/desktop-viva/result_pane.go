@@ -16,6 +16,7 @@ const (
 	explainPlan
 	resultChart
 	searchProfile // of Elasticsearch
+	resultGraph   // of a graph database
 )
 
 // resultPane is everything under the editor: the bars around the grid, the grid of the
@@ -30,7 +31,9 @@ type resultPane struct {
 	loading, saving bool
 	copying         bool // the list of copy formats is open
 	apart           bool // the run that starts gets a tab of its own
-	size            int  // rows on a page
+	rows            rowMenu
+	archiveMenu     bool
+	size            int // rows on a page
 
 	// problem is what went wrong with the result while it stays on screen.
 	problem struct{ title, message string }
@@ -49,6 +52,7 @@ type resultPane struct {
 	details   ui.TextSelectionState
 	plan      planPane
 	response  responsePane
+	graph     graphView
 	side      documentSide
 	chart     chartPane
 	timer     refreshTimer
@@ -312,6 +316,7 @@ func (p *resultPane) declare(*queryTab) {
 		p.declareShortcuts(pane, current)
 	}
 	p.dialog.declare()
+	p.rows.declare()
 	p.declareExportOptions()
 	p.declareExportRun()
 	p.changes.declare()
@@ -334,6 +339,8 @@ func (p *resultPane) declareView() {
 		p.response.declare(p, current)
 	case p.view == resultChart && p.chart.follow(current):
 		p.declareChart(current)
+	case p.view == resultGraph && p.graph.has(current):
+		p.declareGraph(current)
 	case p.loading && (current == nil || !current.hasRows()):
 		p.tab.declareRunning()
 	case p.view == runSummary:
@@ -392,7 +399,7 @@ func (p *resultPane) declareGrid(current *statementResult) {
 func (view *resultGrid) shortcuts(grid ui.Box) {
 	at, rows := view.grid.Selection.Focus(), view.set.rows()
 	if pressedIn(grid, "openCellDetails") && at.Row >= 0 && at.Row < rows && at.Column >= 0 {
-		view.pane.detail.open = true
+		view.openDetail(at)
 	}
 	if pressedIn(grid, "openRowDetails") && at.Row >= 0 && at.Row < rows {
 		ui.After(func() { view.inFull([]int{at.Row}, func() { view.pane.record.openRow(view, at.Row) }) })

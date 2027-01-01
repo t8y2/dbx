@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +37,8 @@ type gridSearch struct {
 	version int
 	matches []datagrid.Cell // from the top and the left; a heading has row headingRow
 	current int
+	// suggestion is the chosen one of the column names that are offered.
+	suggestion int
 }
 
 type searchQuery struct {
@@ -140,7 +143,7 @@ func (view *resultGrid) updateSearch() {
 		now.text = strings.TrimSpace(now.text)
 	}
 	if now != s.typed {
-		s.typed, s.since = now, time.Now()
+		s.typed, s.since, s.suggestion = now, time.Now(), 0
 	}
 	if now != s.asked {
 		if left := searchPause - time.Since(s.since); left > 0 && now.text != "" && len(set.result.Rows)*set.width() > longResult {
@@ -330,11 +333,80 @@ func (view *resultGrid) replaceCurrent() {
 	}
 }
 
+// lastWord is what a column name can be suggested for (SEARCH_TOKEN_SUFFIX in
+// useDataGridSearch.ts).
+var lastWord = regexp.MustCompile(`[^\s,()<>=!&|]+$`)
+
+// suggestions are the names of columns that the last word of a search in the data begins.
+func (view *resultGrid) suggestions() []string {
+	s, set := &view.search, &view.set
+	if s.headings || s.replacing {
+		return nil
+	}
+	word := strings.ToLower(lastWord.FindString(strings.TrimSpace(s.query.Text())))
+	if word == "" {
+		return nil
+	}
+	var names []string
+	for column := range set.width() {
+		name := set.result.Columns[set.column(column)]
+		if lower := strings.ToLower(name); len(names) < 8 && lower != word && strings.HasPrefix(lower, word) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// accept writes a suggested name in place of the word it was suggested for.
+func (s *gridSearch) accept(name string) {
+	text := strings.TrimSpace(s.query.Text())
+	s.query.SetText(text[:len(text)-len(lastWord.FindString(text))] + name)
+	end := utf8.RuneCountInString(s.query.Text())
+	s.query.Select(end, end)
+}
+
+func (view *resultGrid) declareSuggestions() {
+	s := &view.search
+	names := view.suggestions()
+	if len(names) == 0 {
+		return
+	}
+	ui.Column().Absolute().Right(8).Top(36).Width(180).PadY(1).Radius(6).Border(1, hairline).Background(paper).Shadow(gfx.ShadowMD).Children(func() {
+		for i, name := range names {
+			ui.KeyInt(i)
+			row := ui.ButtonBase(name).FillWidth().Height(28).PadX(12).Gap(8).Items(ui.Center).Justify(ui.Start)
+			if i == s.suggestion {
+				row.Background(accent)
+			} else {
+				row.Hover(ui.Look{}.Background(muted))
+			}
+			row.Children(func() {
+				ui.Icon(lucide.Search).Size(12, 12).Shrink(0).Color(mutedInk)
+				ui.Text(name).FontSize(12).Color(ink).Ellipsis()
+			})
+			if row.Clicked() {
+				s.accept(name)
+				s.focus = true
+			}
+		}
+	})
+}
+
 func (view *resultGrid) searchKey(event gfx.KeyEvent, replacing bool) gfx.EventResult {
 	s := &view.search
+	var names []string
+	if !replacing {
+		names = view.suggestions()
+	}
 	switch {
 	case event.Release:
 		return gfx.EventResult{}
+	case len(names) > 0 && event.Key == gfx.KeyTab && event.Modifiers == 0:
+		s.accept(names[min(s.suggestion, len(names)-1)])
+	case len(names) > 0 && event.Key == gfx.KeyDown && event.Modifiers == 0:
+		s.suggestion = min(s.suggestion+1, len(names)-1)
+	case len(names) > 0 && event.Key == gfx.KeyUp && event.Modifiers == 0:
+		s.suggestion = max(s.suggestion-1, 0)
 	case event.Key == gfx.KeyEscape:
 		view.closeSearch()
 	case event.Key == gfx.KeyEnter && event.Modifiers == primary|alt:
@@ -445,6 +517,7 @@ func (view *resultGrid) declareSearch(e *sqlEditor) {
 			view.declareReplace()
 		}
 	})
+	view.declareSuggestions()
 }
 
 func (view *resultGrid) declareReplace() {

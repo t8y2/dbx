@@ -118,7 +118,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			keyed("New Query", lucide.FilePlus2, "newQuery", func() { s.newQuery(n) })
 		}
 		if s.offers(n, "defaultQuery") {
-			item("Open Default Query", lucide.SquareTerminal, func() { s.workspace.openDefaultQuery(s.queriedAt(n)) })
+			keyed("Open Default Query", lucide.SquareTerminal, "executeSql", func() { s.workspace.openDefaultQuery(s.queriedAt(n)) })
 		}
 		if n.kind == connectionNode {
 			s.browseItems(n, item)

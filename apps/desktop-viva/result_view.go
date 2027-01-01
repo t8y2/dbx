@@ -54,6 +54,9 @@ func (set *resultSet) arrange() {
 	sorted := set.view.sort != nil && set.view.sort.local
 	if !sorted && !set.view.filtered() {
 		set.order = nil
+		if set.anchored() {
+			set.order = set.withAdded(numbersTo(len(set.result.Rows)))
+		}
 		return
 	}
 	edited := map[int]bool{}
@@ -93,9 +96,7 @@ func (set *resultSet) arrange() {
 		sortRows(order, set.result.Rows, *set.view.sort, set.typeOf(set.view.sort.column))
 	}
 	if set.view.status != editedRows && set.view.status != deletedRows {
-		for i := range set.drafts.added {
-			order = append(order, len(set.result.Rows)+i)
-		}
+		order = set.withAdded(order)
 	}
 	set.order = order
 }

@@ -29,6 +29,9 @@ pub(crate) fn dispatch(session: &Session, method: &str, params: &str) -> Result<
 fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, String> {
     match method {
         "query.run" => with(params, |request| session.user_query(request)),
+        "graph.expand" => with(params, |request| session.expand_graph(request)),
+        "graph.planProperty" => with(params, |request| session.plan_property(request)),
+        "graph.changeProperty" => with(params, |request| session.change_property(request)),
         "query.cancel" => with(params, |execution| session.cancel_query(execution)),
         "query.leave" => with(params, |client| session.leave_client(client)),
         "transaction.end" => with(params, |end| session.end_transaction(end)),

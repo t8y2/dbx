@@ -21,6 +21,9 @@ type savedDraft struct {
 	Config  json.RawMessage `json:"config"`
 	Follows []string        `json:"follows"`
 	Globals map[string]int  `json:"globals"`
+	Paged   []string        `json:"paged"` // the database types whose tables can all be read at once
+	// Documented are those that have documentation notes, which a file keeps.
+	Documented []string `json:"documented"`
 }
 
 type connectionRef struct {

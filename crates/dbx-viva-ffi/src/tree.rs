@@ -799,7 +799,7 @@ fn profile(database_type: &str) -> TreeProfile {
 }
 
 /// Whether the shared driver manifest gives a type a behaviour.
-fn has_trait(database_type: &str, name: &str) -> bool {
+pub(crate) fn has_trait(database_type: &str, name: &str) -> bool {
     #[derive(Deserialize)]
     struct Manifest {
         drivers: Vec<Driver>,

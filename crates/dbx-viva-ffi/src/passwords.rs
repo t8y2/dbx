@@ -22,6 +22,8 @@ const CANCELLED: &str = "Connection attempt cancelled";
 const OPENING: &[&str] = &[
     "query.run",
     "query.count",
+    "graph.expand",
+    "graph.changeProperty",
     "tree.databases",
     "tree.schemas",
     "tree.linked",

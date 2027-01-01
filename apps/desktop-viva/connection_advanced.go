@@ -17,6 +17,8 @@ type timeLimits struct {
 	globals map[string]int
 	before  map[string]int // the globals as they are stored
 	follows map[string]bool
+	// What the core tells along with them: see savedDraft.
+	paged, documented []string
 }
 
 type timeLimit struct {
@@ -38,7 +40,7 @@ var timeLimitFields = []timeLimit{
 // load takes up the limits of a connection. One of its own that follows a global one
 // shows that.
 func (l *timeLimits) load(config *connectionConfig, draft savedDraft) {
-	*l = timeLimits{loaded: true, globals: map[string]int{}, before: draft.Globals, follows: map[string]bool{}}
+	*l = timeLimits{loaded: true, globals: map[string]int{}, before: draft.Globals, follows: map[string]bool{}, paged: draft.Paged, documented: draft.Documented}
 	for _, limit := range timeLimitFields {
 		l.globals[limit.name] = draft.Globals[limit.name]
 		if l.follows[limit.name] = slices.Contains(draft.Follows, limit.name); l.follows[limit.name] {
@@ -98,7 +100,7 @@ func (w *workspace) declareAdvanced() {
 	})
 	if d.kind.isRedis() {
 		section("Object browsing", w.declareRedisBrowsing)
-	} else if d.kind.hidesSystem() || d.kind.isType("postgres") || d.kind.groupsTables() {
+	} else if d.kind.hidesSystem() || d.kind.showsUsers() || d.pagesTables() || d.hasNotesFile() {
 		section("Object browsing", func() {
 			defer d.declareTree()
 			if !d.kind.hidesSystem() {
@@ -113,10 +115,31 @@ func (w *workspace) declareAdvanced() {
 	}
 }
 
+// pagesTables reports whether the tree reads the tables page by page.
+func (d *connectionDialog) pagesTables() bool {
+	return slices.Contains(d.limits.paged, d.config.DatabaseType)
+}
+
+// hasNotesFile reports whether the documentation of its databases takes notes.
+func (d *connectionDialog) hasNotesFile() bool {
+	return slices.Contains(d.limits.documented, d.config.DatabaseType)
+}
+
+// declareNotesFile is where those notes are.
+func (d *connectionDialog) declareNotesFile() {
+	if !d.hasNotesFile() {
+		return
+	}
+	advancedGrid.tall("Notes file", func() {
+		lineField(&d.config.NotesFile, "Notes file", "docs/dbx-docs.json").FillWidth()
+		hint(tr("Where documentation notes are stored. Leave empty to keep them in the app data directory, or point this at a file in your repository to review schema documentation in pull requests."))
+	})
+}
+
 // declareTree is what the sidebar has of the server.
 func (d *connectionDialog) declareTree() {
 	config := &d.config
-	if d.kind.isType("postgres") {
+	if d.kind.showsUsers() {
 		advancedGrid.row(tr("Show Users & Privileges"), func() {
 			shows := config.ShowUsers == nil || *config.ShowUsers
 			if checkRow(&shows, "Show Users & Privileges", "Show the users and privileges entry in the sidebar for this connection.").Changed() {
@@ -126,7 +149,7 @@ func (d *connectionDialog) declareTree() {
 			}
 		})
 	}
-	if d.kind.groupsTables() {
+	if d.pagesTables() {
 		advancedGrid.tall("Table loading", func() {
 			ui.Row().Gap(8).Items(ui.Center).Children(func() {
 				settingSwitch("Load all tables automatically", &config.LoadsAll, 32, 18)
@@ -135,6 +158,7 @@ func (d *connectionDialog) declareTree() {
 			hint("In Advanced sidebar view, opening a Tables group loads every page for this connection so table-name filtering covers all tables. Large schemas may take longer.")
 		})
 	}
+	d.declareNotesFile()
 }
 
 func (d *connectionDialog) declareBehavior() {
@@ -170,6 +194,13 @@ func (d *connectionDialog) declareBehavior() {
 		grid.tall("Idle Timeout (seconds)", func() {
 			d.number("idle", "Idle Timeout (seconds)", &config.IdleTimeout).FillWidth()
 			hint(tr("Only applies to MySQL-family and MongoDB: reclaims idle physical connections inside the pool without changing the connection state (it stays connected)."))
+		})
+	}
+	if slices.Contains(transactional, config.DatabaseType) {
+		grid.tall("Transaction Idle Timeout (seconds)", func() {
+			d.number("transaction", "Transaction Idle Timeout (seconds)", &config.TransactionTimeout).FillWidth()
+			hint(trf("A manual transaction with no statement executed for this long is rolled back automatically. Allowed range: %d–%d seconds.",
+				leastTransactionTimeout, mostTransactionTimeout))
 		})
 	}
 	for _, l := range timeLimitFields[3:] {

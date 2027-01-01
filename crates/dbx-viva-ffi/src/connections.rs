@@ -8,6 +8,7 @@ use std::sync::Arc;
 use dbx_core::connection::{
     AppState, connection_configs_pool_equivalent, connection_configs_session_credentials_compatible,
 };
+use dbx_core::database_manifest::{DatabaseCapability, DatabaseManifestEntry, entries};
 use dbx_core::models::connection::{ConnectionConfig, ConnectionTestResult, DatabaseType, TransportLayerConfig};
 use dbx_core::nacos::config::take_transient_passwords;
 use dbx_core::query::mysql_data_charset_policy;
@@ -19,6 +20,7 @@ use uuid::Uuid;
 use crate::session::{Session, Target, configured};
 use crate::settings::EDITOR_SETTINGS;
 use crate::timeouts::TIMEOUTS;
+use crate::tree::has_trait;
 
 /// Session credentials are kept per login on the web. A desktop has one user, whom the
 /// core names with an empty owner.
@@ -110,6 +112,48 @@ pub(crate) struct SavedDraft {
     config: Option<ConnectionConfig>,
     follows: Vec<&'static str>,
     globals: BTreeMap<&'static str, u64>,
+    /// The database types whose tables are read page by page, which can all be read at once.
+    paged: Vec<&'static DatabaseType>,
+    /// The database types that have documentation notes, which a file keeps.
+    documented: Vec<&'static DatabaseType>,
+}
+
+/// Those with schemas, as the dialog of the web client has it.
+fn documented_types() -> Vec<&'static DatabaseType> {
+    let schema_aware = |kind: &&DatabaseType| {
+        let name = serde_json::to_value(kind).unwrap_or_default();
+        has_trait(name.as_str().unwrap_or_default(), "schemaAware")
+    };
+    entries().iter().map(|entry| &entry.db_type).filter(schema_aware).collect()
+}
+
+/// Those the web client has the switch for: supportsAutomaticTableLoading of ConnectionDialog.vue.
+fn paged_types() -> Vec<&'static DatabaseType> {
+    use DatabaseType::*;
+    // What these have is directly below the connection, or is no table.
+    let direct = [
+        Redis,
+        Etcd,
+        ZooKeeper,
+        Consul,
+        MongoDb,
+        DynamoDb,
+        Elasticsearch,
+        Easysearch,
+        Meilisearch,
+        Solr,
+        Milvus,
+        Qdrant,
+        Weaviate,
+        ChromaDb,
+        MessageQueue,
+        Mqtt,
+        Nacos,
+        Plugin,
+        Nebula,
+    ];
+    let browsed = |entry: &&DatabaseManifestEntry| entry.capability(DatabaseCapability::MetadataBrowse);
+    entries().iter().filter(browsed).map(|entry| &entry.db_type).filter(|kind| !direct.contains(kind)).collect()
 }
 
 #[derive(Deserialize)]
@@ -383,6 +427,8 @@ impl Session {
                 config: None,
                 follows: TIMEOUTS.iter().map(|timeout| timeout.name).collect(),
                 globals: TIMEOUTS.iter().map(|timeout| (timeout.name, timeout.global(&settings))).collect(),
+                paged: paged_types(),
+                documented: documented_types(),
             };
             if let Some(id) = request.id {
                 let mut config = configured(&state, &id).await?;
@@ -641,6 +687,24 @@ mod tests {
 
     fn reopen(state_dir: &std::path::Path) -> Session {
         Session::open(serde_json::from_value(json!({"stateDir": state_dir, "connections": []})).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn tables_are_paged_where_the_web_client_says_so() {
+        let paged = paged_types();
+        for kind in [DatabaseType::Mysql, DatabaseType::Postgres, DatabaseType::InfluxDb, DatabaseType::Neo4j] {
+            assert!(paged.contains(&&kind), "{kind:?}");
+        }
+        for kind in [DatabaseType::Redis, DatabaseType::DynamoDb, DatabaseType::Nebula, DatabaseType::Consul] {
+            assert!(!paged.contains(&&kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn schema_databases_have_a_notes_file() {
+        let documented = documented_types();
+        assert!(documented.contains(&&DatabaseType::Postgres));
+        assert!(!documented.contains(&&DatabaseType::Mysql));
     }
 
     #[test]

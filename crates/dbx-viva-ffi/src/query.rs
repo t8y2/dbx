@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::connections::decodes;
 use crate::elastic::speaks_elastic;
 use crate::elastic_editor::{self, ElasticRun};
+use crate::graph::{Graph, show_cells};
 use crate::mongo_shell::MongoRun;
 use crate::partiql;
 use crate::session::{Session, Target, configured};
@@ -104,6 +105,9 @@ pub(crate) struct StatementRun {
     pub(crate) mongo: Option<MongoRun>,
     #[serde(flatten)]
     pub(crate) elastic: Option<ElasticRun>,
+    /// The nodes and edges of a graph database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) graph: Option<Graph>,
 }
 
 /// What a result grid needs to know about the table a query reads.
@@ -212,6 +216,7 @@ impl Session {
                 error: None,
                 mongo: None,
                 elastic: None,
+                graph: None,
             });
         }
 
@@ -267,6 +272,7 @@ impl Session {
                     error: None,
                     mongo: None,
                     elastic: None,
+                    graph: None,
                 };
                 answers.push(more);
             }
@@ -277,7 +283,7 @@ impl Session {
             let mut result = item.result;
             drop_row_number(&mut result, &run.executed_sql, &run.sql);
             if matches!(database_type, DatabaseType::Neo4j | DatabaseType::Nebula) {
-                crate::graph::show_cells(&mut result);
+                run.graph = show_cells(&mut result);
             }
             if let Some(said) = run.query.take() {
                 result.messages.splice(0..0, said.messages);

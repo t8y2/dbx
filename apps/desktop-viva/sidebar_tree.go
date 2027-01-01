@@ -221,8 +221,6 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		for _, node := range nodes {
 			node.vectors = databaseType == "milvus"
 		}
-		if (databaseType == "postgres" || databaseType == "mysql") && !t.look(n).HidesUsers {
-		}
 		if databaseType == "sqlserver" {
 			linked := &treeNode{kind: linkedNode, label: "Linked Servers", at: target{ConnectionID: n.at.ConnectionID, Database: "master"}}
 			for _, database := range databases { // queries on a linked server go through it
@@ -232,7 +230,7 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 			}
 			nodes = append(nodes, linked)
 		}
-		if databaseType == "postgres" || databaseType == "mysql" {
+		if hasUserEntry(databaseType) && !t.look(n).HidesUsers {
 			nodes = append(nodes, &treeNode{kind: usersNode, label: "Users & Privileges", at: n.at})
 		}
 		return nodes, err

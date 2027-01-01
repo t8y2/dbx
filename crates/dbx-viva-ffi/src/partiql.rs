@@ -53,6 +53,7 @@ impl Session {
             }
         };
         let statement = StatementRun {
+            graph: None,
             sql: sql.clone(),
             executed_sql: sql.clone(),
             count_sql: Some(sql),

@@ -32,8 +32,9 @@ type dialect struct {
 	Complete         []string          `json:"complete"`  // keywords offered while typing
 	Functions        map[string]string `json:"functions"` // names and the parameters they are completed with
 
-	slashComments bool // // begins a comment, and -- does not
-	requests      bool // it is no SQL but requests to Elasticsearch
+	slashComments bool          // // begins a comment, and -- does not
+	language      queryLanguage // what it is instead of SQL, or nil
+	requests      bool          // it is no SQL but requests to Elasticsearch
 
 	words    map[string]wordClass
 	builtins map[string]bool
@@ -79,6 +80,12 @@ var loadVocabulary = sync.OnceValue(func() *vocabulary {
 	v.ByType["mongodb"] = len(v.Dialects)
 	v.ByType[requestLanguage] = len(v.Dialects) + 1
 	v.Dialects = append(v.Dialects, shell, dialect{requests: true})
+	for name, language := range loadGraphLanguages() {
+		v.ByType[name] = len(v.Dialects)
+		v.Dialects = append(v.Dialects, language.dialect())
+	}
+	v.ByType["victoriametrics"] = len(v.Dialects)
+	v.Dialects = append(v.Dialects, metricLanguage{}.dialect())
 	return v
 })
 

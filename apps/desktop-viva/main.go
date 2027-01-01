@@ -136,7 +136,7 @@ func run() error {
 	w.hangUp()
 	w.background.pending.Wait()
 	w.panes.file.set(w.panes.layout)
-	err = errors.Join(err, w.panes.file.write())
+	err = errors.Join(err, w.panes.file.write(), w.writeDefaultQueries())
 	return errors.Join(err, w.endSession())
 }
 

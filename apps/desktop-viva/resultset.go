@@ -115,6 +115,7 @@ type addedRow struct {
 	values  []value
 	touched bool
 	copyOf  int // the row of the result it was copied from, counted from one
+	rowAnchor
 }
 
 // resultSet is a result with its drafts and what is known of the table it came from.
@@ -512,16 +513,7 @@ func (set *resultSet) paste(area datagrid.Area, rows [][]field, wholeColumns boo
 func (set *resultSet) grows() bool { return set.editable && !set.fixed && !set.full }
 
 // addRow adds an empty row after the last and returns its place in the grid.
-func (set *resultSet) addRow() int {
-	if set.view.status == editedRows || set.view.status == deletedRows {
-		set.view.status = allRows // or the row would not be seen
-	}
-	set.change(func() bool {
-		set.drafts.added = append(set.drafts.added, addedRow{values: make([]value, len(set.result.Columns))})
-		return true
-	})
-	return set.rows() - 1
-}
+func (set *resultSet) addRow() int { return set.insertRows(1, -1, rowAtEnd) }
 
 // revert takes back the change of one cell, and an added row nothing was put in.
 func (set *resultSet) revert(cell datagrid.Cell) {

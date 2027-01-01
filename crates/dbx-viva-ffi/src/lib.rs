@@ -34,6 +34,7 @@ mod export_tables;
 mod foreign;
 mod formats;
 mod graph;
+mod graph_edit;
 mod groups;
 mod hbase;
 mod history;

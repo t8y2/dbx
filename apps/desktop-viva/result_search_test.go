@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/ui/datagrid"
@@ -71,5 +72,23 @@ func TestASearchShowsTheRowsThatMatchAndReplacesInThem(t *testing.T) {
 	view.closeSearch()
 	if view.set.rows() != 4 {
 		t.Errorf("%d rows are shown after the search", view.set.rows())
+	}
+}
+
+func TestColumnNamesAreSuggestedForTheLastWord(t *testing.T) {
+	view := &resultGrid{pane: &resultPane{}}
+	view.set.result = queryResult{Columns: []string{"id", "Name", "name_id", "qty"}}
+	s := &view.search
+	s.open = true
+	for query, want := range map[string]string{"": "", "na": "Name name_id", "name": "name_id", "qty > 1 and na": "Name name_id", "id=": "", "x": ""} {
+		s.query.SetText(query)
+		if got := strings.Join(view.suggestions(), " "); got != want {
+			t.Errorf("%q suggests %q, want %q", query, got, want)
+		}
+	}
+	s.query.SetText("qty > 1 and na ")
+	s.accept("Name")
+	if got := s.query.Text(); got != "qty > 1 and Name" {
+		t.Errorf("accepting gives %q", got)
 	}
 }

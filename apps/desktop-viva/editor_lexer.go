@@ -26,6 +26,9 @@ type token struct {
 // tokenize splits SQL the way the web client's highlighter does. Text that is not
 // finished, such as an open string, ends with the text.
 func (d *dialect) tokenize(sql string) []token {
+	if d.language != nil {
+		return d.language.tokenize(sql)
+	}
 	tokens := make([]token, 0, len(sql)/5)
 	for at := 0; at < len(sql); {
 		start := at

@@ -337,8 +337,9 @@ func (k *connectionKind) choosesDatabases() bool {
 	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "victoriametrics", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", pluginDatabase, "cloudflare-d1", "salesforce", "consul", "solr", "meilisearch")
 }
 
-// groupsTables reports whether the tables of a database are in a group of the tree, which is
-// read page by page.
-func (k *connectionKind) groupsTables() bool {
-	return !k.hasVectors() && !k.isType("redis", "mongodb", "elasticsearch", "easysearch", "mq", "mqtt", "nacos", "etcd", "zookeeper", "nebula", pluginDatabase)
+// showsUsers reports whether the tree has an entry for the users of the server.
+func (k *connectionKind) showsUsers() bool { return hasUserEntry(k.databaseType) }
+
+func hasUserEntry(databaseType string) bool {
+	return databaseType == "postgres" || databaseType == "mysql"
 }

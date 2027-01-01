@@ -60,7 +60,7 @@ func (view *resultGrid) cellItems(menu *ui.MenuItems, at datagrid.Cell) {
 			if !view.grid.Selection.Contains(at) || len(view.grid.Selection.Columns()) > 0 {
 				view.grid.Selection.Select(at)
 			}
-			view.pane.detail.open = true
+			view.openDetail(at)
 		}
 		if menu.Item(tr("Open Column Details")).Icon(lucide.TableProperties).Clicked() {
 			view.inFull(numbersTo(set.rows()), func() { view.pane.record.openColumn(view, place) })

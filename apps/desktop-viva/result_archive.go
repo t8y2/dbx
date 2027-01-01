@@ -46,20 +46,25 @@ func (p *resultPane) archive() archive {
 	return a
 }
 
-func (a archive) encode(now time.Time) ([]byte, error) {
+// encode writes the file. The compact one, which older versions of DBX do not open, has
+// the result that is shown only once.
+func (a archive) encode(now time.Time, compact bool) ([]byte, error) {
 	var results []any
 	for i, run := range a.results {
 		results = append(results, packResult(i, run))
 	}
-	created := float64(now.UnixMilli())
+	created, version, first := float64(now.UnixMilli()), 1, results[a.shown]
+	if compact {
+		version, results[a.shown] = 2, 0 // the number of the first that was written
+	}
 	shown := &a.results[a.shown].result
 	snapshot := packed{
-		{"magic", snapshotMagic}, {"version", 1}, {"codec", snapshotCodec}, {"cachedAt", created},
+		{"magic", snapshotMagic}, {"version", version}, {"codec", snapshotCodec}, {"cachedAt", created},
 		{"rowCount", len(shown.Rows)}, {"columnCount", len(shown.Columns)},
-		{"payload", packed{{"result", results[a.shown]}, {"results", results}, {"activeResultIndex", a.shown}, {"cachedAt", created}}},
+		{"payload", packed{{"result", first}, {"results", results}, {"activeResultIndex", a.shown}, {"cachedAt", created}}},
 	}
 	envelope := packed{
-		{"magic", archiveMagic}, {"version", 1}, {"codec", archiveCodec}, {"createdAt", created},
+		{"magic", archiveMagic}, {"version", version}, {"codec", archiveCodec}, {"createdAt", created},
 		{"tab", packed{
 			{"title", a.title}, {"connectionId", a.at.ConnectionID}, {"database", a.at.Database}, {"schema", a.at.Schema},
 			{"sql", a.editor}, {"lastExecutedSql", a.ran}, {"resultBaseSql", a.ran},
@@ -284,8 +289,26 @@ func archiveName(title string) string {
 	return cmp.Or(name[:min(len(name), 80)], "query-results") + ".dbxresults"
 }
 
+// declareArchiveMenu is the arrow beside Save Results.
+func (p *resultPane) declareArchiveMenu() {
+	arrow := arrowButton("Save compact results (older versions may not open them)", faint(mutedInk, !p.archiving)).Disabled(p.archiving).MarginLeft(-4)
+	if arrow.Clicked() {
+		p.archiveMenu = !p.archiveMenu
+	}
+	ui.Menu(arrow, &p.archiveMenu, func(menu *ui.MenuItems) {
+		menu.Align(ui.End)
+		menu.WidthRange(160, 0)
+		if menu.Item(tr("Save Results")).Clicked() {
+			ui.After(func() { p.saveArchive(false) })
+		}
+		if menu.Item(tr("Save compact results (older versions may not open them)")).Clicked() {
+			ui.After(func() { p.saveArchive(true) })
+		}
+	})
+}
+
 // saveArchive writes the results of the tab, as the database returned them, to a file.
-func (p *resultPane) saveArchive() {
+func (p *resultPane) saveArchive(compact bool) {
 	w, a := p.tab.workspace, p.archive()
 	path, ok := w.askForFile(app.SaveFileOptions{SuggestedName: archiveName(a.title), DefaultExtension: "dbxresults", Filters: archiveFiles})
 	if !ok {
@@ -293,7 +316,7 @@ func (p *resultPane) saveArchive() {
 	}
 	p.archiving = true
 	w.background.run(func() func() {
-		data, err := a.encode(time.Now())
+		data, err := a.encode(time.Now(), compact)
 		if err == nil {
 			err = os.WriteFile(path, data, 0o600)
 		}

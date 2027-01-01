@@ -30,7 +30,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Plugins: the Plugin Center, decoders, tools for the assistant, pages | `plugin_*.go`, `ai_approval.go`, `ai_plugin_tools.go` | `plugins.*` in `plugins.rs`, `plugin_codecs.rs`, `plugin_icons.rs` and `plugin_pages.rs` |
 | AI assistant and its providers | `ai_*.go`, `settings_ai.go` | `ai.*` in `ai.rs` and `ai_*.rs`, `js/web-ai.ts` |
 | History of what ran | `history_*.go` | `history.*` in `history.rs` |
-| SQL library: saved queries | `library_*.go` | `library.*` in `library.rs` |
+| SQL library: saved queries, and the default query of a database that saves itself | `library_*.go` | `library.*` in `library.rs` |
 | Object and database browsers | `objects_*.go` | `objects.*` in `objects.rs` |
 | Source of views, routines and triggers | `source_*.go` | `source.*` in `source.rs` |
 | Events of MySQL | `objects_event.go` | `events.*` in `events.rs` |
@@ -60,6 +60,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | InfluxDB and VictoriaMetrics: their forms and URLs; deleting points of InfluxDB 1.x | `connection_influx.go`, `result_dialog.go` | `influx.rs` |
 | Cloudflare D1 and Salesforce: their forms, signing in to Salesforce | `connection_salesforce.go` | `salesforce.signIn` in `salesforce.rs` |
 | Neo4j and NebulaGraph: nodes of Neo4j as rows that can be edited, and the cells of a graph in a result | `resultset.go` | `table.rs`, `graph.rs` |
+| The graph view of a result: nodes and edges, what is around a node, changing a property, export as PNG | `result_graph*.go` (drawn by Viva's `ui/diagram`) | `graph.rs`, `graph_edit.rs` |
 | etcd and ZooKeeper: their forms, keys as a tree, values, history | `connection_kv.go`, `kv_page.go`, `kv_tree.go`, `kv_core.go`, `kv_dialogs.go`, `kv_review.go` | `kv.*` in `kv.rs` |
 | What is different between servers with keys | `kv_server.go` | |
 | etcd: permissions, search, marks, files, watches, leases | `kv_access.go`, `kv_bar.go`, `kv_find.go`, `kv_pick.go`, `kv_files.go`, `kv_watch.go`, `kv_lease.go` | `etcd.*` in `etcd.rs` |

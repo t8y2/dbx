@@ -46,13 +46,22 @@ func TestSavedResultsAreShownAgainWithoutRunning(t *testing.T) {
 			{SQL: "drop", ran: true, Error: "no table", result: queryResult{Columns: []string{"Error"}, Rows: [][]value{{text("no table")}}}},
 		},
 	}
-	file, err := saved.encode(time.Now())
+	now := time.Now()
+	compact, err := saved.encode(now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := saved.encode(now, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	read, err := readArchive(file)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The compact file refers to the shown result instead of having it again.
+	if again, err := readArchive(compact); err != nil || !reflect.DeepEqual(again, read) {
+		t.Errorf("the compact file is read as %+v, %v", again, err)
 	}
 	first := read.results[0]
 	if read.at != saved.at || read.shown != 1 || read.results[1].Error != "no table" || !first.Writes || !first.result.Truncated {

@@ -427,6 +427,9 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	if pressedIn(area, "copySidebarSelection") {
 		s.copyNames(n)
 	}
+	if pressedIn(area, "executeSql") && s.offers(n, "defaultQuery") {
+		ui.After(func() { s.workspace.openDefaultQuery(s.queriedAt(n)) })
+	}
 	if pressedIn(area, "refreshData") {
 		ui.After(func() { s.refresh(n) })
 	}

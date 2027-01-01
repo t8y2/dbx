@@ -15,6 +15,8 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/datagrid"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
 // gridFace is Geist with digits of one width, so numbers line up between rows.
@@ -188,9 +190,10 @@ func (view *resultGrid) declare() ui.Box {
 		Text: view.text, Look: view.look, RowLook: view.rowLook, Copy: view.copy,
 		Resize: view.resize, Fit: view.fit, PressButton: view.pressHeading, Menu: view.menu,
 		Frozen: view.frozenCount(), Move: view.dragColumn,
+		CellButton: &datagrid.CellButton{Icon: &lucide.Info, Label: tr("Open Cell Details"), Press: view.openCell},
 	}
 	if view.plain {
-		spec.Menu = nil
+		spec.Menu, spec.CellButton = nil, nil
 	}
 	if set.editable {
 		spec.Editable, spec.EditText, spec.Commit = set.canEdit, set.editText, set.commit
@@ -202,7 +205,7 @@ func (view *resultGrid) declare() ui.Box {
 			spec.Paste = nil
 		}
 		if set.grows() {
-			spec.Below = view.addRow
+			spec.Below = func() { view.addRows(1, rowAtEnd) }
 		}
 		spec.FillFrom, spec.Fill = view.countsFrom, view.countDown
 	}
@@ -282,16 +285,20 @@ func (view *resultGrid) paste(area datagrid.Area, text string) {
 	}
 }
 
-// addRow adds a row after the last and edits its first cell.
-func (view *resultGrid) addRow() {
-	row := view.set.addRow()
-	for column := range view.columns {
-		if cell := (datagrid.Cell{Row: row, Column: column}); view.set.canEdit(cell) {
-			view.grid.Edit(cell)
-			return
-		}
-	}
+// openCell shows the details of the cell whose button was pressed.
+func (view *resultGrid) openCell(cell datagrid.Cell) {
+	view.grid.Selection.Select(cell)
+	view.openDetail(cell)
 }
+
+// openDetail shows the panel of the selected cell, on the editor when it takes input.
+func (view *resultGrid) openDetail(cell datagrid.Cell) {
+	d := &view.pane.detail
+	d.open, d.editor, d.version = true, view.set.canEdit(cell), -1
+}
+
+// addRow adds a row where new rows go and edits its first cell.
+func (view *resultGrid) addRow() { view.addRows(1, view.pane.rows.where) }
 
 // targetRows are the rows a row command is for: those selected by their headings, or
 // those the selected block is in.

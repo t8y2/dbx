@@ -100,6 +100,7 @@ impl Session {
                 error,
                 mongo: None,
                 elastic: None,
+                graph: None,
             });
         }
         Ok(QueryRun { statements, ..Default::default() })
@@ -146,6 +147,7 @@ impl Session {
             error,
             mongo: None,
             elastic,
+            graph: None,
         };
         let statement = match found {
             Err(error) => statement(None, Some(error), None),

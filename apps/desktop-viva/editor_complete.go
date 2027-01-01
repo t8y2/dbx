@@ -81,6 +81,9 @@ func (e *sqlEditor) opensCompletion(typed string) bool {
 	if len(runes) == 0 {
 		return false
 	}
+	if place, ok := e.languagePlace(); ok {
+		return place != nil && place.opens
+	}
 	last := runes[len(runes)-1]
 	if isWordStart(last) || last == '.' {
 		return true
@@ -121,8 +124,15 @@ func (e *sqlEditor) startCompletion() {
 // started is as it was painted last, so the list is placed from there.
 func (e *sqlEditor) suggest(before editMark) {
 	list := &e.completion
-	context, ok := readContext(e.dialect, e.text(), e.caret())
-	if !ok {
+	place, other := e.languagePlace()
+	var context sqlContext
+	if ok := place != nil; ok {
+		context.start, context.prefix = place.typed.Start, place.word
+	} else if !other {
+		context, ok = readContext(e.dialect, e.text(), e.caret())
+		other = !ok
+	}
+	if place == nil && other {
 		e.closeCompletion()
 		return
 	}
@@ -133,6 +143,10 @@ func (e *sqlEditor) suggest(before editMark) {
 	}
 	list.active, list.start, list.prefix = true, context.start, context.prefix
 	list.selected, list.top = 0, 0
+	if place != nil {
+		e.fillLanguage(place)
+		return
+	}
 	e.fillCompletion(context)
 }
 
@@ -257,8 +271,16 @@ func (e *sqlEditor) declareCompletion() {
 	}
 	if metadata := &e.tab.workspace.metadata; metadata.version != list.version && !e.shell() && !e.completesRequest() && !e.tab.speaksRedis() {
 		// What was being read has arrived.
-		if context, ok := readContext(e.dialect, e.text(), e.caret()); ok {
-			e.fillCompletion(context)
+		place, other := e.languagePlace()
+		context, ok := sqlContext{}, place != nil
+		if place != nil {
+			e.fillLanguage(place)
+		} else if !other {
+			if context, ok = readContext(e.dialect, e.text(), e.caret()); ok {
+				e.fillCompletion(context)
+			}
+		}
+		if ok {
 			list.selected, list.top = min(list.selected, max(len(list.items)-1, 0)), min(list.top, max(len(list.items)-completionRows, 0))
 		}
 	}

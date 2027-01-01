@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+// The web client's limits on how long a manual transaction may be idle.
+const leastTransactionTimeout, mostTransactionTimeout = 30, 86400
+
 // connectionConfig is a connection as its dialog edits it, with the names the core
 // stores. The core puts it over the saved one, which keeps everything that is not here.
 // It holds passwords: do not log it.
@@ -17,6 +20,7 @@ type connectionConfig struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	Note          string `json:"note"`
+	NotesFile     string `json:"docs_notes_path"` // of the documentation of its databases
 	DatabaseType  string `json:"db_type"`
 	DriverProfile string `json:"driver_profile"`
 	DriverLabel   string `json:"driver_label"`
@@ -320,13 +324,13 @@ func (c *connectionConfig) complete() error {
 	if strings.TrimSpace(c.Name) == "" {
 		c.Name = c.DriverLabel + "_" + strconv.FormatInt(36*36*36+rand.Int64N(35*36*36*36), 36)
 	}
-	c.Note = strings.TrimSpace(c.Note)
+	c.Note, c.NotesFile = strings.TrimSpace(c.Note), strings.TrimSpace(c.NotesFile)
 	c.ConnectionLimit = min(max(c.ConnectionLimit, 0), 100)
 	c.IdleTimeout = min(max(c.IdleTimeout, 0), 3600)
 	if c.TransactionTimeout <= 0 {
 		c.TransactionTimeout = 300
 	}
-	c.TransactionTimeout = min(max(c.TransactionTimeout, 30), 86400)
+	c.TransactionTimeout = min(max(c.TransactionTimeout, leastTransactionTimeout), mostTransactionTimeout)
 	if kind != nil && kind.singleDatabase() && len(c.ProductionDatabases) > 0 {
 		c.Production, c.ProductionDatabases = true, []string{}
 	}

@@ -59,7 +59,8 @@ func (core *coreSession) columns(at target, table string) (tableColumns, error) 
 // statement changes the schema.
 type metadata struct {
 	databases map[target]*databaseIndex
-	version   int // counts what was read, for a list that waits for it
+	names     map[string][]string // of the databases of a connection, by its ID
+	version   int                 // counts what was read, for a list that waits for it
 }
 
 type databaseIndex struct {
@@ -155,7 +156,27 @@ func (m *metadata) tableColumns(w *workspace, at target, object *databaseObject)
 	return columns
 }
 
+// databaseNames are the databases of a connection, which are read when first asked for.
+func (m *metadata) databaseNames(w *workspace, connectionID string) []string {
+	if names, asked := m.names[connectionID]; asked {
+		return names
+	}
+	if m.names == nil {
+		m.names = make(map[string][]string)
+	}
+	m.names[connectionID] = nil
+	w.background.run(func() func() {
+		names, _ := w.core.databases(target{ConnectionID: connectionID})
+		return func() {
+			m.names[connectionID] = names
+			m.version++
+		}
+	})
+	return nil
+}
+
 // forget drops what is known of the databases of a connection.
 func (m *metadata) forget(connectionID string) {
+	delete(m.names, connectionID)
 	maps.DeleteFunc(m.databases, func(at target, _ *databaseIndex) bool { return at.ConnectionID == connectionID })
 }

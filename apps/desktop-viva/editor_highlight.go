@@ -44,6 +44,9 @@ func (h *highlighter) update(d *dialect, text string) {
 			h.inks[i] = identifierInk
 		}
 	}
+	if d.language != nil {
+		return
+	}
 	for _, i := range tableNames(d, text, h.tokens) {
 		h.inks[i] = tableInk
 	}

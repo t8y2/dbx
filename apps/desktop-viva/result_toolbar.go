@@ -28,7 +28,7 @@ func (p *resultPane) declareTabs() {
 				label := result.title(i)
 				tab := ui.ButtonBase(label).Height(22).PadX(8).Shrink(0).Radius(6).Items(ui.Center)
 				text := ink
-				if i == p.shown && p.view != explainPlan && p.view != resultChart && p.view != searchProfile {
+				if i == p.shown && p.view != explainPlan && p.view != resultChart && p.view != searchProfile && p.view != resultGraph {
 					tab, text = tab.Background(primaryInk), onPrimary
 				} else {
 					tab = tab.Hover(ui.Look{}.Background(accent))
@@ -139,7 +139,7 @@ func tableReadBy(sql string) string {
 // can be done with them.
 func (p *resultPane) declareToolbar() {
 	current := p.current()
-	actions := wider("Table Data", "All rows", "Refresh", "Auto", "Add Row", "Transpose Row", "Delete Row", "Commit", "Rollback")
+	actions := wider("Table Data", "All rows", "Refresh", "Auto", "Add Row", "Delete Row", "Transpose Row", "Commit", "Rollback") + 2*arrowWidth
 	p.compact = p.width > 0 && p.width < p.roomForLabels()+actions+wider("Summary", "Chart", "Messages", "Field statistics", "Explain Plan", "Save Results")
 	p.tight = p.width > 0 && p.width < roomForActions+actions
 	bar := ui.Row().FillWidth().Height(32).Shrink(0).Items(ui.Center).Background(barFill).Draw(func(d *ui.DrawContext) {
@@ -152,6 +152,9 @@ func (p *resultPane) declareToolbar() {
 		rollBar(p.width, p.roomForIcons()+wider("Table Data", "All rows"), func() {
 			ui.Row().FillHeight().PadX(8).Gap(2).Items(ui.Center).Children(func() {
 				p.viewButton(tableData, "Table Data", nil, 0, p.err != "" || current != nil && (current.hasRows() || current.Error != ""))
+				if p.graph.has(current) {
+					p.viewButton(resultGraph, "Graph", &lucide.Network, 0, true)
+				}
 				p.viewButton(runSummary, "Summary", &lucide.ListChecks, 0, len(p.results) > 0)
 				p.viewButton(resultChart, "Chart", &lucide.ChartColumn, 0, !p.showsResponse(current) && p.chart.follow(current))
 				messages := 0
@@ -225,8 +228,9 @@ func (p *resultPane) declareOutputs() {
 	}
 	if len(p.results) > 0 {
 		if p.outputButton("Save Results", lucide.Archive, faint(mutedInk, !p.archiving)).Disabled(p.archiving).Clicked() {
-			ui.After(p.saveArchive)
+			ui.After(func() { p.saveArchive(false) })
 		}
+		p.declareArchiveMenu()
 	}
 }
 
@@ -339,24 +343,27 @@ func (p *resultPane) declareActions(current *statementResult) {
 		return
 	}
 	if set.grows() {
-		add := p.actionButton("Add Row", lucide.Plus, faint(ink, idle)).Border(1, hairline).Disabled(!idle).Tooltip(trf("Add Row (%s)", keyWords("Mod+N")))
-		if add.Clicked() {
-			view.finish()
-			view.addRow()
-		}
+		ui.Row().Height(20).Shrink(0).Radius(6).Border(1, hairline).Items(ui.Center).Children(func() {
+			add := p.actionButton("Add Row", lucide.Plus, faint(ink, idle)).Disabled(!idle).Tooltip(trf("Add Row (%s)", keyWords("Mod+N")))
+			if add.Clicked() {
+				view.addRow()
+			}
+			ui.Row().Width(1).FillHeight().Background(hairline)
+			p.declareRowMenu(view, idle)
+		})
 	}
 	p.declareDocumentRows(current, idle)
+	rows := view.deletableRows()
+	if p.actionButton(deleteLabel(rows), lucide.Trash2, faint(danger, rows > 0)).Disabled(rows == 0).Tooltip(trf("Delete Row (%s)", keyWords("Mod+Delete"))).Clicked() {
+		view.finish()
+		view.askToDelete(view.targetRows())
+	}
 	turn := p.actionButton("Transpose Row", lucide.Rows3, ink)
 	if view.turned.open {
 		turn.Background(accent)
 	}
 	if turn.Clicked() {
 		view.transpose()
-	}
-	rows := view.deletableRows()
-	if p.actionButton(deleteLabel(rows), lucide.Trash2, faint(danger, rows > 0)).Disabled(rows == 0).Tooltip(trf("Delete Row (%s)", keyWords("Mod+Delete"))).Clicked() {
-		view.finish()
-		view.askToDelete(view.targetRows())
 	}
 	pending := set.pending()
 	if pending > 0 {

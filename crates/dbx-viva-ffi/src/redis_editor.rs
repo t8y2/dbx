@@ -154,6 +154,7 @@ impl Session {
                 error: None,
                 mongo: None,
                 elastic: None,
+                graph: None,
             };
             match answer {
                 Ok(answer) => {

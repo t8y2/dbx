@@ -1,3 +1,4 @@
+import { acceptsSqlTarget } from "@/lib/sql/mixedExecutionTargets";
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { uuid } from "@/lib/common/utils";
@@ -29,6 +30,7 @@ function normalizeGroup(value: Partial<SqlExecutionTargetGroup>): SqlExecutionTa
     id: value.id,
     name,
     databaseType,
+    ...(value.mixedDatabaseTypes === true ? { mixedDatabaseTypes: true } : {}),
     targets,
     createdAt,
     updatedAt,
@@ -92,12 +94,12 @@ export const useSqlExecutionTargetGroupStore = defineStore("sqlExecutionTargetGr
     return normalized;
   }
 
-  function assertTargets(targets: readonly MultiDbExecutionTarget[], expectedDatabaseType?: DatabaseType, resolveDatabaseType?: SqlExecutionTargetDatabaseTypeResolver): MultiDbExecutionTarget[] {
+  function assertTargets(targets: readonly MultiDbExecutionTarget[], expectedDatabaseType?: DatabaseType, resolveDatabaseType?: SqlExecutionTargetDatabaseTypeResolver, mixed = false): MultiDbExecutionTarget[] {
     const normalized = dedupeMultiDbExecutionTargets(targets);
     if (normalized.length === 0) throw new Error("目标组至少需要一个执行目标");
     if (expectedDatabaseType && resolveDatabaseType) {
-      const mismatched = normalized.find((target) => resolveDatabaseType(target) !== expectedDatabaseType);
-      if (mismatched) throw new Error("目标组只能包含同一种数据库类型的执行目标");
+      const mismatched = normalized.find((target) => !acceptsSqlTarget(expectedDatabaseType, resolveDatabaseType(target), mixed));
+      if (mismatched) throw new Error(mixed ? "目标组包含不支持的数据库类型" : "目标组只能包含同一种数据库类型的执行目标");
     }
     return normalized;
   }
@@ -107,13 +109,14 @@ export const useSqlExecutionTargetGroupStore = defineStore("sqlExecutionTargetGr
     writeGroups(groups.value);
   }
 
-  function createGroup(input: { name: string; databaseType: DatabaseType; targets: readonly MultiDbExecutionTarget[]; resolveDatabaseType: SqlExecutionTargetDatabaseTypeResolver }): SqlExecutionTargetGroup {
+  function createGroup(input: { name: string; mixedDatabaseTypes?: boolean; databaseType: DatabaseType; targets: readonly MultiDbExecutionTarget[]; resolveDatabaseType: SqlExecutionTargetDatabaseTypeResolver }): SqlExecutionTargetGroup {
     const timestamp = nowIso();
     const group: SqlExecutionTargetGroup = {
       id: uuid(),
       name: assertGroupName(input.name),
       databaseType: input.databaseType,
-      targets: assertTargets(input.targets, input.databaseType, input.resolveDatabaseType),
+      ...(input.mixedDatabaseTypes === true ? { mixedDatabaseTypes: true } : {}),
+      targets: assertTargets(input.targets, input.databaseType, input.resolveDatabaseType, input.mixedDatabaseTypes === true),
       createdAt: timestamp,
       updatedAt: timestamp,
     };
@@ -128,7 +131,7 @@ export const useSqlExecutionTargetGroupStore = defineStore("sqlExecutionTargetGr
     const updated: SqlExecutionTargetGroup = {
       ...existing,
       ...(input.name !== undefined ? { name: assertGroupName(input.name, id) } : {}),
-      ...(input.targets !== undefined ? { targets: assertTargets(input.targets, existing.databaseType, input.resolveDatabaseType) } : {}),
+      ...(input.targets !== undefined ? { targets: assertTargets(input.targets, existing.databaseType, input.resolveDatabaseType, existing.mixedDatabaseTypes === true) } : {}),
       updatedAt: nowIso(),
     };
     groups.value = groups.value.map((group) => (group.id === id ? updated : group));
@@ -155,7 +158,7 @@ export const useSqlExecutionTargetGroupStore = defineStore("sqlExecutionTargetGr
   }
 
   function getGroupsByDatabaseType(databaseType?: DatabaseType): SqlExecutionTargetGroup[] {
-    return sortGroups(databaseType ? groups.value.filter((group) => group.databaseType === databaseType) : groups.value);
+    return sortGroups(databaseType ? groups.value.filter((group) => !group.mixedDatabaseTypes && group.databaseType === databaseType) : groups.value);
   }
 
   function replaceTargets(id: string, targets: readonly MultiDbExecutionTarget[], resolveDatabaseType: SqlExecutionTargetDatabaseTypeResolver): SqlExecutionTargetGroup | undefined {
@@ -168,6 +171,7 @@ export const useSqlExecutionTargetGroupStore = defineStore("sqlExecutionTargetGr
     return createGroup({
       name,
       databaseType: existing.databaseType,
+      mixedDatabaseTypes: existing.mixedDatabaseTypes,
       targets: targets ?? existing.targets,
       resolveDatabaseType,
     });

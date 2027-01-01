@@ -1,4 +1,5 @@
 pub mod exact_metadata;
+pub mod mysql_partition_editor;
 pub mod native_jobs;
 pub mod table_structure_sql;
 

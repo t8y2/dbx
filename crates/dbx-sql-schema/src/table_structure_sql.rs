@@ -13,6 +13,7 @@ mod foreign_keys;
 mod indexes;
 mod mysql_engine;
 mod mysql_index_order;
+pub mod mysql_partition;
 mod mysql_table_charset;
 mod oracle_constraints;
 mod oracle_foreign_keys;

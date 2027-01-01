@@ -9,7 +9,9 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import TruncatedTextTooltip from "@/components/ui/TruncatedTextTooltip.vue";
 import { clearSqlParameterHistory, loadSqlParameterHistory, rememberSqlParameterValues } from "@/lib/sql/sqlParameterHistory";
-import { extractSqlParameterDescriptors, hasQuotedBracedSqlParameters, substituteSqlParameters, type SqlParameterDescriptor, type SqlParameterInput, type SqlParameterSyntax, type SqlParameterValueKind } from "@/lib/sql/sqlParameters";
+import { resultListLiteral } from "@/lib/sql/sqlResultList";
+import { useSqlResultListStore } from "@/stores/sqlResultListStore";
+import { sqlInListParameterKeys, extractSqlParameterDescriptors, hasQuotedBracedSqlParameters, substituteSqlParameters, type SqlParameterDescriptor, type SqlParameterInput, type SqlParameterSyntax, type SqlParameterValueKind } from "@/lib/sql/sqlParameters";
 import { useDialogEditorFocusRestore } from "@/composables/useDialogEditorFocusRestore";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import { useToast } from "@/composables/useToast";
@@ -62,12 +64,37 @@ const baseParameterOptions = computed(() => ({ databaseType: props.databaseType,
 const showPreserveQuotedParameters = computed(() => hasQuotedBracedSqlParameters(props.sql, baseParameterOptions.value));
 const parameterOptions = computed(() => ({ ...baseParameterOptions.value, preserveQuotedBracedParameters: preserveQuotedBracedParameters.value }));
 const activeParameters = computed(() => (preserveQuotedBracedParameters.value ? extractSqlParameterDescriptors(props.sql, parameterOptions.value) : props.parameters));
-const resolvedSql = computed(() => substituteSqlParameters(props.sql, values.value, parameterOptions.value));
+const resultList = useSqlResultListStore();
+const listKey = ref("");
+const listKeys = computed(() => (resultList.list ? sqlInListParameterKeys(props.sql, parameterOptions.value) : new Set<string>()));
+const resolvedSql = computed(() => {
+  const list = resultList.list;
+  if (!listKey.value || !list) return substituteSqlParameters(props.sql, values.value, parameterOptions.value);
+  return substituteSqlParameters(props.sql, { ...values.value, [listKey.value]: resultListLiteral(list, props.databaseType) }, parameterOptions.value);
+});
+
+// 参数窗口允许后台继续操作表格，不能在确认前悄悄替换已选的列表。
+watch(
+  () => resultList.list,
+  () => {
+    if (listKey.value) open.value = false;
+    listKey.value = "";
+  },
+  { flush: "sync" },
+);
+
+watch(preserveQuotedBracedParameters, () => (listKey.value = ""));
+
+function clearResultList() {
+  listKey.value = "";
+  resultList.list = undefined;
+}
 const highlightedSql = computed(() => highlight(resolvedSql.value));
 
 watch(
   () => [open.value, props.parameters] as const,
   ([isOpen]) => {
+    listKey.value = "";
     if (!isOpen) return;
     const next: Record<string, SqlParameterInput> = {};
     const nextHistories: Record<string, SqlParameterInput[]> = {};
@@ -89,6 +116,7 @@ function updateKind(name: string, kind: SqlParameterValueKind) {
 }
 
 function setAllParametersToRaw() {
+  listKey.value = "";
   const next = { ...values.value };
   for (const parameter of activeParameters.value) {
     const current = next[parameter.key] ?? { kind: "string", value: "" };
@@ -98,6 +126,7 @@ function setAllParametersToRaw() {
 }
 
 function clearParameterValues() {
+  listKey.value = "";
   const next = { ...values.value };
   for (const parameter of activeParameters.value) {
     const current = next[parameter.key] ?? { kind: "string", value: "" };
@@ -161,7 +190,8 @@ function focusFirstParameterInputOnOpen(event: Event) {
 }
 
 function execute() {
-  const usedValues = Object.fromEntries(activeParameters.value.flatMap(({ key }) => (values.value[key] ? [[key, values.value[key]]] : [])));
+  if (listKey.value && !listKeys.value.has(listKey.value)) return;
+  const usedValues = Object.fromEntries(activeParameters.value.flatMap(({ key }) => (key !== listKey.value && values.value[key] ? [[key, values.value[key]]] : [])));
   histories.value = { ...histories.value, ...rememberSqlParameterValues(usedValues) };
   open.value = false;
   emit("execute", resolvedSql.value);
@@ -208,6 +238,11 @@ async function copyResolvedSql() {
             </Button>
           </div>
 
+          <div v-if="resultList.list && listKeys.size" class="flex items-center gap-2 text-xs">
+            <span class="min-w-0 truncate">{{ t("grid.inVariable", { column: resultList.list.column, count: resultList.list.items.length }) }}</span>
+            <Button type="button" size="sm" variant="outline" @click="clearResultList">{{ t("grid.clearInVariable") }}</Button>
+          </div>
+
           <label v-if="showPreserveQuotedParameters" class="flex w-fit items-center gap-2 text-xs">
             <input v-model="preserveQuotedBracedParameters" type="checkbox" class="h-3.5 w-3.5 shrink-0 accent-primary" />
             {{ t("sqlParameters.preserveQuotedBracedParameters") }}
@@ -224,7 +259,8 @@ async function copyResolvedSql() {
               <div v-for="parameter in activeParameters" :key="parameter.key" class="grid grid-cols-[minmax(140px,1fr)_104px_132px_minmax(180px,1.5fr)] items-center gap-2 border-b px-3 py-2 text-sm last:border-b-0">
                 <TruncatedTextTooltip :text="parameter.name" class="min-w-0 font-mono text-xs" tooltip-class="break-all font-mono" :delay="150" />
                 <div class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{{ syntaxLabel(parameter) }}</div>
-                <Select :model-value="values[parameter.key]?.kind || 'string'" @update:model-value="(value) => updateKind(parameter.key, value as SqlParameterValueKind)">
+                <span v-if="listKey === parameter.key" class="font-mono text-xs">IN (…)</span>
+                <Select v-else :model-value="values[parameter.key]?.kind || 'string'" @update:model-value="(value) => updateKind(parameter.key, value as SqlParameterValueKind)">
                   <SelectTrigger class="h-8 bg-background text-xs">
                     <SelectValue />
                   </SelectTrigger>
@@ -235,11 +271,15 @@ async function copyResolvedSql() {
                   </SelectContent>
                 </Select>
                 <div class="relative min-w-0">
+                  <Button v-if="listKeys.has(parameter.key)" type="button" size="sm" :variant="listKey === parameter.key ? 'default' : 'outline'" class="mb-1 h-7 w-full text-xs" :aria-pressed="listKey === parameter.key" @click="listKey = listKey === parameter.key ? '' : parameter.key">
+                    {{ t("grid.useInVariable") }}
+                  </Button>
                   <!-- update:open=false routes reka's dismissal (Escape etc.)
                        back into the controlled open state; without it the
                        popover would stay the topmost dismissable layer forever
                        and swallow every Escape before it reaches the dialog. -->
                   <Popover
+                    v-if="listKey !== parameter.key"
                     :open="activeHistoryName === parameter.key && filteredSqlParameterHistory(parameter.key).length > 0"
                     @update:open="
                       (value) => {

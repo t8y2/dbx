@@ -3245,7 +3245,7 @@ async fn write_mysql_unique_rows(
     }
     let (_, _, _, seconds) = transfer_pool_context(state, pool_key).await;
     let timeout = query_timeout_duration(seconds);
-    let mut conn = db::mysql::get_conn_with_timeout(&pool, pool.checkout_timeout()).await?;
+    let mut conn = dbx_drivers::checkout_mysql_transfer(&pool, false).await?;
     let mut inserted = 0;
     for (index, sql) in statements.iter().enumerate() {
         if is_cancelled(transfer_id).await {

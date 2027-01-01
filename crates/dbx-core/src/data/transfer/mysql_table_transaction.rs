@@ -1,5 +1,4 @@
 use super::{is_cancelled, quote_identifier, AppState, DatabaseType, PoolKind, TransferRequest};
-use crate::db::mysql;
 use mysql_async::{prelude::Queryable, Conn, Transaction, TxOpts};
 use std::time::Duration;
 use tokio::time::timeout;
@@ -20,7 +19,7 @@ pub(super) async fn checkout(state: &AppState, key: &str, request: &TransferRequ
     {
         return Err("Per-table transactions do not support session initialization scripts".into());
     }
-    let mut conn = mysql::get_conn_with_health_check_with_timeout(&pool, pool.checkout_timeout()).await?;
+    let mut conn = dbx_drivers::checkout_mysql_transfer(&pool, true).await?;
     conn.reset_connection(true);
     Ok(conn)
 }

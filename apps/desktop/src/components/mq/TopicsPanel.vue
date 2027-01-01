@@ -677,10 +677,10 @@ watch(
 );
 
 watch(
-  [() => props.connectionId, isRocketMqCluster, () => props.supportsBrokerAdmin],
+  [() => props.connectionId, isRocketMqCluster, () => props.supportsBrokerAdmin !== false],
   async ([connectionId, rocketMq, supported], _, onCleanup) => {
     clusterInfo.value = undefined;
-    if (!rocketMq || supported === false) return;
+    if (!rocketMq || !supported) return;
     let current = true;
     onCleanup(() => {
       current = false;

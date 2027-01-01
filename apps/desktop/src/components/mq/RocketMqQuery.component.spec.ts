@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 function mount(panel: Component) {
-  const props = reactive({ connectionId: "first", tenant: "rocketmq", namespace: "default", mqSystemKind: "rocketmq" as const, supportsBrokerAdmin: true });
+  const props = reactive({ connectionId: "first", tenant: "rocketmq", namespace: "default", mqSystemKind: "rocketmq" as const, supportsBrokerAdmin: undefined as boolean | undefined });
   api.mqListTopics.mockResolvedValue([{ name: "orders", shortName: "orders", persistent: true }]);
   app = createApp({ render: () => h(panel, props) });
   app.use(createPinia());
@@ -33,6 +33,9 @@ it("requests cluster details once per RocketMQ connection and respects broker ca
   await nextTick();
   expect(api.mqListTopics).toHaveBeenCalledTimes(1);
   expect(api.mqGetClusterInfo.mock.calls).toEqual([["first"]]);
+  props.supportsBrokerAdmin = true;
+  await nextTick();
+  expect(api.mqGetClusterInfo).toHaveBeenCalledTimes(1);
   props.namespace = "another";
   await nextTick();
   expect(api.mqGetClusterInfo).toHaveBeenCalledTimes(1);

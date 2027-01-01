@@ -282,6 +282,10 @@ describe("settings search", () => {
     expect(webEntries.map((item) => item.id)).not.toContain("general-debug-logs");
   });
 
+  it("keeps every current settings category addressable", () => {
+    for (const category of allCategories) expect(resolveSettingsCategory(category)).toBe(category);
+  });
+
   it("maps legacy SQL file settings navigation to the editor", () => {
     expect(resolveSettingsCategory("sqlFile")).toBe("editor");
     expect(resolveSettingsCategory()).toBe("appearance");
@@ -403,7 +407,7 @@ describe("settings search", () => {
     expect(entryIds(true)).not.toContain("appearance-toolbar-alwaysOnTop");
   });
 
-  it("indexes the existing descriptions for fixed appearance controls", () => {
+  it("indexes descriptions for appearance and tray controls", () => {
     const descriptionTranslations: Record<string, string> = {
       "settings.uiScale": "Interface scale",
       "settings.uiScaleDescription": "Scale the interface for high-DPI displays",

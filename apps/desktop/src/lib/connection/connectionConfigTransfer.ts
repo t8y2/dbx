@@ -1,4 +1,4 @@
-import type { ConnectionConfig, SidebarLayout, TunnelProfile } from "@/types/database";
+import type { ConnectionConfig, SidebarLayout, SidebarOrderEntry, TunnelProfile } from "@/types/database";
 import { filterSidebarLayoutByConnectionIds as filterLayoutByConnectionIds, remapSidebarLayoutConnectionIds } from "@/lib/sidebar/sidebarLayout";
 import { buildOracleTnsConnectionString, parseOracleTnsConnectionString } from "@/lib/connection/oracleTnsConnection";
 import { parseSqlServerJdbcParams } from "@/lib/connection/sqlServerLegacyCompatibility";
@@ -223,13 +223,21 @@ export function selectConnectionConfigBundle(bundle: ConnectionConfigBundle, sel
 }
 
 /** Ordinary file imports deduplicate connections while keeping cloud sync's ID merge policy separate. */
-export function prepareConnectionConfigImport(bundle: ConnectionConfigBundle, existingConnections: Iterable<Pick<ConnectionConfig, "id" | "name" | "host" | "port"> | string>, existingTunnelProfileIds: Iterable<string>, createId: () => string): ConnectionConfigBundle {
+export function prepareConnectionConfigImport(
+  bundle: ConnectionConfigBundle,
+  existingConnections: Iterable<Pick<ConnectionConfig, "id" | "name" | "host" | "port"> | string>,
+  existingTunnelProfileIds: Iterable<string>,
+  createId: () => string,
+  existingLayout?: SidebarLayout | null,
+): ConnectionConfigBundle {
   const existingConnectionList = Array.from(existingConnections);
   const existingConnectionIds = new Set(existingConnectionList.map((connection) => (typeof connection === "string" ? connection : connection.id)));
+  const existingFolderPaths = connectionFolderPathMap(existingLayout);
+  const bundleFolderPaths = connectionFolderPathMap(bundle.layout);
   const existingByIdentity = new Map<string, string>();
   for (const connection of existingConnectionList) {
     if (typeof connection === "string") continue;
-    existingByIdentity.set(connectionIdentity(connection), connection.id);
+    existingByIdentity.set(connectionIdentity(connection, existingFolderPaths.get(connection.id)), connection.id);
   }
 
   const sourceConnections = bundle.connections.map((connection, index) => ({
@@ -247,7 +255,7 @@ export function prepareConnectionConfigImport(bundle: ConnectionConfigBundle, ex
     if (seenSourceIds.has(source.id)) throw new Error("DUPLICATE_IMPORT_ID");
     seenSourceIds.add(source.id);
 
-    const identity = connectionIdentity(source);
+    const identity = connectionIdentity(source, bundleFolderPaths.get(source.id));
     const duplicateId = existingByIdentity.get(identity) ?? importedByIdentity.get(identity);
     if (duplicateId) {
       connectionIds.set(source.id, duplicateId);
@@ -299,6 +307,26 @@ export function prepareConnectionConfigImport(bundle: ConnectionConfigBundle, ex
   };
 }
 
-function connectionIdentity(connection: Pick<ConnectionConfig, "name" | "host" | "port">): string {
-  return JSON.stringify([connection.name, connection.host, connection.port]);
+function connectionFolderPathMap(layout: SidebarLayout | null | undefined): Map<string, string> {
+  const paths = new Map<string, string>();
+  if (!layout) return paths;
+  const groupNames = new Map(layout.groups.map((group) => [group.id, group.name]));
+  const walk = (entries: SidebarOrderEntry[], prefix: string[]) => {
+    for (const entry of entries) {
+      if (entry.type === "connection") {
+        if (!paths.has(entry.id)) paths.set(entry.id, prefix.join("/"));
+      } else {
+        const groupName = groupNames.get(entry.id) ?? entry.id;
+        const nextPrefix = [...prefix, groupName];
+        const children = entry.children ?? entry.connectionIds?.map((id) => ({ type: "connection" as const, id })) ?? [];
+        walk(children, nextPrefix);
+      }
+    }
+  };
+  walk(layout.order, []);
+  return paths;
+}
+
+function connectionIdentity(connection: Pick<ConnectionConfig, "name" | "host" | "port">, folderPath = ""): string {
+  return JSON.stringify([folderPath, connection.name, connection.host, connection.port]);
 }

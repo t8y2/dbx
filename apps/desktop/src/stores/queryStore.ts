@@ -4717,7 +4717,7 @@ export const useQueryStore = defineStore("query", () => {
       else orderedIds.push(tab.connectionId);
     }
     for (const connectionId of orderedIds) {
-      if (connectionStore.getConfig(connectionId)?.db_type !== "plugin") continue;
+      if (connectionStore.getConfig(connectionId)?.db_type !== "plugin" || connectionStore.isConnectionClosedByUser(connectionId)) continue;
       try {
         // activate:false keeps the boot restore from overriding the last
         // active connection already chosen by restoreActiveConnectionContext().

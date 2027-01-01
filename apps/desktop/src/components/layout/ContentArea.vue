@@ -3913,6 +3913,7 @@ defineExpose({
     </template>
 
     <!-- Data mode: full-height grid -->
+    <p v-else-if="connectionStore.waitingForStartupOpen.has(activeTab.connectionId)" class="m-auto p-6 text-center text-sm text-muted-foreground">{{ t("connection.restoreConnectionPaused") }}</p>
     <template v-else-if="activeTab.mode === 'data'">
       <div class="flex-1 min-h-0 flex flex-col">
         <div ref="dataToolbarRef" data-toolbar-row class="h-9 shrink-0 border-b bg-background/80 px-3 flex items-center text-xs overflow-hidden" :class="dataToolbarTight ? 'gap-1' : 'gap-2'">

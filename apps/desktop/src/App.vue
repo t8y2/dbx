@@ -5985,6 +5985,7 @@ async function initApp() {
     if (isDesktop) {
       void startConfiguredSshForwards().catch((error) => console.warn("[DBX][ssh:startup-forward:load-failed]", error));
     }
+    if (!detachedTransfer) connectionStore.prepareStartupConnections();
     await queryStore.initOpenTabs({ validConnectionIds: connectionStore.connections.map((connection) => connection.id), skipRestore: !!detachedTransfer });
     if (detachedTransfer && queryStore.importTransferredTabs(tabWindowTransferEntries(detachedTransfer), detachedTransfer.activeTabId)) {
       await queryStore.flushPendingPersist();
@@ -6747,7 +6748,9 @@ onUnmounted(() => {
                        yields the layout (display:none) while a plugin tab is
                        active, or both flex-1 siblings would split the column. -->
                 <div v-for="workbenchTab in mountedPluginWorkbenchTabs" :key="workbenchTab.id" v-show="activeTab && workbenchTab.id === activeTab.id" class="flex min-h-0 flex-1 flex-col">
+                  <p v-if="connectionStore.waitingForStartupOpen.has(workbenchTab.connectionId)" class="m-auto p-6 text-center text-sm text-muted-foreground">{{ t("connection.restoreConnectionPaused") }}</p>
                   <PluginWorkbenchTab
+                    v-else
                     :ref="(element) => setPluginWorkbenchTabRef(workbenchTab.id, element)"
                     :tab-id="workbenchTab.id"
                     :plugin-id="workbenchTab.pluginWorkbench!.pluginId"

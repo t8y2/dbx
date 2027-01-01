@@ -48,9 +48,8 @@ describe("CTE definition enrichment", () => {
     expect(stars).toHaveLength(1);
     expect(stars[0]!.qualifierParts).toEqual(["t"]);
     expect(sql.slice(stars[0]!.starSpan.start, stars[0]!.starSpan.end)).toBe("*");
-    // The legacy flat columns list keeps its pre-existing shape (q.* qualifier leaks as a name);
-    // accurate star metadata lives on cteStars.
-    expect(cteDefinitionSources(model)[0]!.columns).toEqual(["t"]);
+    // Qualified stars (`q.*`) live on cteStars and must not leak their qualifier as a fake column name (#17428).
+    expect(cteDefinitionSources(model)[0]!.columns).toEqual([]);
   });
 
   it("inherits positional body origins through an explicit column list", () => {

@@ -6,7 +6,9 @@ import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletion
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { QueryEditorProps } from "../queryEditorTypes";
-import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import { buildSqlCompletionItemsFromContext, type SqlCompletionColumn, type SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import { analyzeSqlCompletion } from "@/lib/sql/sqlCompletionAnalysis";
+import { sqlSnippetDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 
 import { COMPLETION_TABLE_PREFETCH_LIMIT, type PersistedCompletionTables } from "@/lib/metadata/completionCachePersistence";
 
@@ -23,7 +25,7 @@ afterEach(() => {
 function createHarness(overrides: Partial<QueryEditorProps> = {}) {
   const props = reactive<QueryEditorProps>({ modelValue: "SELECT id FROM users", databaseType: "postgres", dialect: "postgres", connectionId: "connection", database: "demo", schema: "public", ...overrides });
   const store = {
-    getConfig: vi.fn(() => undefined),
+    getConfig: vi.fn((): JdbcDialectConnection | undefined => undefined),
     completionCacheRevision: vi.fn(() => 0),
     isConnectionClosedByUser: vi.fn(() => false),
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
@@ -49,6 +51,18 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
 }
 
 describe("QueryEditor completion persistence", () => {
+  it("reads a quoted Kingbase star from the same cache key in Oracle mode", () => {
+    const { metadata, store } = createHarness({ databaseType: "kingbase", schema: "PUBLIC" });
+    const config = { db_type: "kingbase" as const, database_info: { compatibilityMode: "oracle" } };
+    store.getConfig.mockReturnValue(config);
+    const sql = 'WITH c AS (SELECT * FROM "Sales"."Orders") SELECT c. FROM c';
+    const { completionContext } = analyzeSqlCompletion({ sql, cursor: sql.indexOf(" FROM c"), databaseType: "kingbase", semanticCompletionEnabled: true });
+    const source = completionContext.referencedTables[0]!.starSources![0]!;
+    const columnsByTable = new Map([[metadata.completionCacheKey(source), [{ name: "exact_id", table: "Orders" }]]]);
+    const items = buildSqlCompletionItemsFromContext(completionContext, { tables: [], columnsByTable, databaseType: sqlSnippetDatabaseTypeForConnection(config), currentSchema: "PUBLIC" });
+    expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(["exact_id"]);
+  });
+
   it("keeps PostgreSQL catalog names distinct and folds only bare SQL references", () => {
     const { metadata } = createHarness({ schema: "public" });
     const mixed = { name: "Users", schema: "public" };

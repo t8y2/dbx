@@ -38,6 +38,12 @@ export function foldsUnquotedIdentifiers(dialect: SqlSemanticDialectAdapter): bo
   return dialect.normalizeIdentifier === lowerUnquoted || dialect.normalizeIdentifier === upperUnquoted;
 }
 
+export function sqlSemanticSourceNamesEqual(dialectId: string, left: string, right: string): boolean {
+  if (left === right) return true;
+  const dialect = SQL_SEMANTIC_DIALECTS[dialectId] ?? SQL_SEMANTIC_DIALECTS.generic;
+  return !foldsUnquotedIdentifiers(dialect) && left.toLowerCase() === right.toLowerCase();
+}
+
 const defaultProjectionAliasVisibility: SqlSemanticProjectionAliasVisibility = {
   where: false,
   groupBy: false,

@@ -2,7 +2,8 @@ import type { EditorState, Text } from "@codemirror/state";
 import type { CompletionMetadataScope } from "./queryEditorTypes";
 import { insertValueHintColumnNames } from "@/lib/sql/insertValueHintColumns";
 import { COMPLETION_METADATA_CONCURRENCY } from "@/stores/connectionStore";
-import { getSqlCompletionContext, oceanBaseCompletionCacheKey, oracleCompletionCacheKey, postgresCompletionCacheKey, postgresCompletionSchema, postgresCompletionTableName } from "@/lib/sql/sqlCompletion";
+import { kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
+import { damengCompletionCacheKey, getSqlCompletionContext, oceanBaseCompletionCacheKey, oracleCompletionCacheKey, postgresCompletionCacheKey, postgresCompletionSchema, postgresCompletionTableName } from "@/lib/sql/sqlCompletion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import type { SqlSemanticModel } from "@/lib/sql/semantic/types";
 import type { SqlCompletionAnalysisResult } from "@/lib/sql/sqlCompletionAnalysis";
@@ -306,7 +307,10 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
 
   function completionCacheKey(table: { name: string; catalog?: string | null; database?: string | null; schema?: string | null; nameQuoted?: boolean; schemaQuoted?: boolean }, scope?: CompletionMetadataScope, resolvedTarget?: ReturnType<typeof completionMetadataTarget>) {
     if (props.databaseType === "postgres") return postgresCompletionCacheKey(table, scope?.schema ?? props.schema);
-    if (props.databaseType === "oracle") return oracleCompletionCacheKey(table, scope?.schema ?? props.schema);
+    // Match the completion provider's identifier rules, while keeping metadata
+    // requests on the physical Kingbase connection.
+    const kingbaseDialect = props.databaseType === "kingbase" && props.connectionId ? kingbaseSqlDatabaseType(connectionStore.getConfig(props.connectionId)) : undefined;
+    if (props.databaseType === "oracle" || kingbaseDialect === "oracle") return oracleCompletionCacheKey(table, scope?.schema ?? props.schema);
     if (props.databaseType === "oceanbase-oracle") return oceanBaseCompletionCacheKey(table, scope?.schema ?? props.schema);
     if (supportsCatalogDatabaseQualifierCompletion()) {
       const target = resolvedTarget ?? completionMetadataTarget(table, scope);
@@ -326,8 +330,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     const database = supportsDatabaseSchemaQualifierCompletion() ? (table.database ?? scopedDatabase) : undefined;
     const name = schema ? schema + "." + table.name : table.name;
     const baseKey = database ? database + "." + name : name;
-    if (props.databaseType !== "dameng" || (!table.nameQuoted && !table.schemaQuoted)) return baseKey;
-    return `${baseKey}:quoted:s=${table.schemaQuoted ? "1" : "0"}:t=${table.nameQuoted ? "1" : "0"}`;
+    return props.databaseType === "dameng" ? damengCompletionCacheKey(baseKey, table) : baseKey;
   }
 
   /**

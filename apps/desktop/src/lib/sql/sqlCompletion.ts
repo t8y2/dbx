@@ -1953,6 +1953,14 @@ function sqlCompletionApplyDialect(databaseType: DatabaseType | undefined, fallb
   return fallback;
 }
 
+export type SqlCompletionStarSource = Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "database" | "schema" | "schemaQuoted" | "columns" | "columnAliases">;
+
+export interface SqlCompletionCteProjection {
+  /** Named/unnamed outputs, physical stars, or an upstream projection in SELECT order. */
+  parts: Array<string | undefined | SqlCompletionStarSource | SqlCompletionCteProjection>;
+  aliases?: string[];
+}
+
 export interface SqlCompletionReferencedTable {
   name: string;
   /** Set when the reference is a WITH CTE rather than a physical table. */
@@ -1969,6 +1977,9 @@ export interface SqlCompletionReferencedTable {
   aliasSql?: string;
   columns?: string[];
   columnAliases?: string[];
+  /** Physical sources to load for this projection, including stars in upstream CTEs. */
+  starSources?: SqlCompletionStarSource[];
+  cteProjection?: SqlCompletionCteProjection;
 }
 
 export type SqlStatementKind = "select" | "insert" | "update" | "delete" | "create" | "alter" | "drop" | "unknown";
@@ -2251,20 +2262,56 @@ export function buildSqlCompletionItemsFromContext(context: SqlCompletionContext
   return new SqlCompletionProvider(context, input).build();
 }
 
-function ensureReferencedTableColumns(columnsByTable: Map<string, SqlCompletionColumn[]>, referencedTables: readonly SqlCompletionReferencedTable[]): Map<string, SqlCompletionColumn[]> {
-  let map = columnsByTable;
-  for (const table of referencedTables) {
-    if (!table.columns || table.columns.length === 0) continue;
-    const key = table.name;
-    if (!map.has(key)) {
-      if (map === columnsByTable) {
-        map = new Map(columnsByTable);
+function expandCteProjection(projection: SqlCompletionCteProjection, table: SqlCompletionReferencedTable, input: SqlCompletionProviderInput, hasScopedFallback: boolean): Array<SqlCompletionColumn | undefined> | undefined {
+  const columns: Array<SqlCompletionColumn | undefined> = [];
+  const output = (name: string) => ({ name, table: table.name, schema: table.schema });
+  for (const part of projection.parts) {
+    if (typeof part !== "object") {
+      columns.push(part === undefined ? undefined : output(part));
+    } else if ("parts" in part) {
+      const nested = expandCteProjection(part, table, input, hasScopedFallback);
+      if (!nested) return undefined;
+      for (const column of nested) columns.push(column);
+    } else {
+      const source = columnsForReferencedTable(part, input.columnsByTable, input.currentSchema, input.databaseType);
+      if (source.length) {
+        for (const column of source) columns.push({ ...column, ...output(column.name) });
+      } else if (part.columns?.length) {
+        for (const name of part.columns) columns.push(output(name));
+      } else if (hasScopedFallback) {
+        // The scoped parser keeps only names whose positions are certain at unknown widths.
+        return undefined;
+      } else {
+        // Keep an unresolved star's slot so an alias never renames the following expression.
+        columns.push(undefined);
       }
-      map.set(
-        key,
-        table.columns.map((name) => ({ name, table: key, schema: table.schema })),
-      );
     }
+  }
+  projection.aliases?.forEach((name, index) => {
+    columns[index] = { ...columns[index], ...output(name) };
+  });
+  return columns;
+}
+
+// A self-join may give each reference to the same CTE its own column list.
+function cteColumnsKey(table: SqlCompletionReferencedTable): string {
+  return table.kind === "cte" && table.alias && (table.cteProjection || table.columns?.length) ? `cte:${JSON.stringify([table.name, table.alias])}` : table.name;
+}
+
+function ensureReferencedTableColumns(input: SqlCompletionProviderInput, context: SqlCompletionContext): Map<string, SqlCompletionColumn[]> {
+  let map = input.columnsByTable;
+  for (const table of context.referencedTables) {
+    if (!table.cteProjection && (!table.columns?.length || (table.kind !== "cte" && map.has(table.name)))) continue;
+    // The editor can already have populated the CTE key with its explicit list.
+    // Replace that partial result after expansion; never append the original names.
+    // Correlation aliases apply to the full output, including duplicates and
+    // unresolved slots. Materialize them before prefix filtering or deduplication.
+    const projection = table.cteProjection && table.columnAliases?.length ? { parts: [table.cteProjection], aliases: table.columnAliases } : table.cteProjection;
+    const expanded = projection && expandCteProjection(projection, table, input, !!context.referencedTablesScoped && !!table.columns?.length);
+    const cached = input.columnsByTable.get(table.name);
+    const columns = expanded?.filter((column): column is SqlCompletionColumn => !!column) ?? (table.columns ?? []).map((name, index) => (cached?.[index]?.name === name ? cached[index] : { name, table: table.name, schema: table.schema }));
+    if (map === input.columnsByTable) map = new Map(input.columnsByTable);
+    map.set(cteColumnsKey(table), uniqueColumnsByName(columns));
   }
   return map;
 }
@@ -2291,7 +2338,7 @@ class SqlCompletionProvider {
     // completions insert bare names instead of quoting mixed-case ones.
     this.dialect = input.quoteIdentifiers === false && (dialect === "oracle" || dialect === "upper") ? undefined : dialect;
     this.databaseType = input.databaseType;
-    this.columnsByTable = ensureReferencedTableColumns(input.columnsByTable, context.referencedTables);
+    this.columnsByTable = ensureReferencedTableColumns(input, context);
     this.matchMode = input.completionMatchMode ?? "fuzzy";
   }
 
@@ -8073,7 +8120,10 @@ function completionColumnsForReferencedTable<T extends SqlCompletionColumn & { k
   currentSchema?: string,
 ): Array<T & { sourceColumnName?: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> {
   let matched: T[];
-  if (!table.schema && table.metadataName === undefined) {
+  if (table.kind === "cte") {
+    const cteKey = cteColumnsKey(table);
+    matched = columns.filter((column) => column.key === cteKey);
+  } else if (!table.schema && table.metadataName === undefined) {
     const exactKeys = new Set(referencedTableMetadataKeys(table, currentSchema).map((key) => normalizeCompletionKey(key)));
     const exactMatches = columns.filter((column) => {
       const scopedMatch = matchesOceanBaseCompletionCacheKey(column.key, table);
@@ -8095,7 +8145,8 @@ function completionColumnsForReferencedTable<T extends SqlCompletionColumn & { k
 }
 
 function applyReferencedColumnAliases<T extends SqlCompletionColumn>(table: SqlCompletionReferencedTable, columns: readonly T[]): T[] {
-  if (!table.columnAliases?.length) return [...columns];
+  // CTE columns already include correlation aliases before prefix filtering.
+  if (table.cteProjection || (table.kind === "cte" && table.columns?.length) || !table.columnAliases?.length) return [...columns];
   return columns.map((column, index) => {
     const alias = table.columnAliases?.[index];
     return alias ? { ...column, name: alias } : column;
@@ -8317,15 +8368,30 @@ export function matchesOceanBaseCompletionCacheKey(key: string, table: Completio
   return currentSchema === undefined ? key.startsWith(oceanBaseCompletionReferenceKey(table)) : key === oceanBaseCompletionCacheKey(table, currentSchema);
 }
 
-function columnsForReferencedTable(table: SqlCompletionReferencedTable, columnsByTable: Map<string, SqlCompletionColumn[]>, currentSchema?: string): SqlCompletionColumn[] {
-  const scopedColumns = [...columnsByTable].filter(([key]) => matchesOceanBaseCompletionCacheKey(key, table));
+export function damengCompletionCacheKey(baseKey: string, table: CompletionCacheTableReference): string {
+  if (!table.nameQuoted && !table.schemaQuoted) return baseKey;
+  return `${baseKey}:quoted:s=${table.schemaQuoted ? "1" : "0"}:t=${table.nameQuoted ? "1" : "0"}`;
+}
+
+function columnsForReferencedTable(table: SqlCompletionReferencedTable, columnsByTable: Map<string, SqlCompletionColumn[]>, currentSchema?: string, databaseType?: DatabaseType): SqlCompletionColumn[] {
+  if (table.kind === "cte") return applyReferencedColumnAliases(table, columnsByTable.get(cteColumnsKey(table)) ?? []);
+  // Physical sources inside a CTE bypass the outer query's PostgreSQL metadata mapping.
+  if (databaseType === "postgres" && table.metadataName === undefined) {
+    table = { ...table, metadataName: postgresCompletionTableName(table), metadataSchema: postgresCompletionSchema(table, currentSchema) };
+  }
+  if (databaseType === "oracle") {
+    const columns = columnsByTable.get(oracleCompletionCacheKey(table, currentSchema));
+    if (columns || table.nameQuoted || table.schemaQuoted) return applyReferencedColumnAliases(table, columns ?? []);
+  }
+  const scopedColumns = [...columnsByTable].filter(([key]) => matchesOceanBaseCompletionCacheKey(key, table, currentSchema));
   if (scopedColumns.length > 0) return scopedColumns.length === 1 ? applyReferencedColumnAliases(table, scopedColumns[0]![1]) : [];
   for (const key of referencedTableMetadataKeys(table, currentSchema)) {
-    const columns = columnsByTable.get(key);
+    const quoted = databaseType === "dameng" && (table.nameQuoted || table.schemaQuoted) ? columnsByTable.get(damengCompletionCacheKey(key, table)) : undefined;
+    const columns = quoted ?? columnsByTable.get(key);
     if (table.metadataSchema && key === table.metadataName && columns?.some((column) => column.schema && column.schema !== table.metadataSchema)) continue;
     if (columns) return applyReferencedColumnAliases(table, columns);
   }
-  if (table.metadataSchema === null) return [];
+  if (table.metadataSchema === null || ((databaseType === "postgres" || databaseType === "dameng") && (table.nameQuoted || table.schemaQuoted))) return [];
   const columns = lookupUnambiguousTableMetadata(table, columnsByTable);
   return columns ? applyReferencedColumnAliases(table, columns) : [];
 }

@@ -329,18 +329,19 @@ describe.each([
   });
 
   it("retains declared column aliases across unresolved stars: %s", () => {
+    // The probe tables have known columns. Use a source without metadata here.
     for (const [sql, expected] of [
       ["WITH q AS (SELECT * FROM pg_catalog.pg_class) SELECT s.| FROM q s(x,y) WHERE EXISTS (SELECT 1)", ["x", "y"]],
-      ["WITH q AS (SELECT p.*, 1 AS tail FROM probe_a p) SELECT s.| FROM q s(x,y) WHERE EXISTS (SELECT 1)", ["x", "y"]],
-      ["WITH q AS (SELECT p.*, 1 AS tail FROM probe_a p) SELECT s.| FROM q s(x,y,z) WHERE EXISTS (SELECT 1)", ["x", "y", "z"]],
-      ["WITH q AS (SELECT 1 AS head, p.*, 2 AS tail FROM probe_a p) SELECT s.| FROM q s(x,y,z) WHERE EXISTS (SELECT 1)", ["x", "y", "z"]],
-      ["WITH q AS (SELECT 1 AS head, p.*, 2 AS tail FROM probe_a p) SELECT s.| FROM q s(x) WHERE EXISTS (SELECT 1)", ["x", "tail"]],
-      ["WITH q AS (SELECT * FROM probe_a), r AS (SELECT s.* FROM q s(x,y)) SELECT r.| FROM r WHERE EXISTS (SELECT 1)", ["x", "y"]],
-      ["WITH q AS (SELECT p.*, 1 AS tail FROM probe_a p), r AS (SELECT s.* FROM q s(x,y,z)) SELECT t.| FROM r t(first_name) WHERE EXISTS (SELECT 1)", ["first_name", "y", "z"]],
-      ["WITH q AS (SELECT * FROM probe_a), r AS (SELECT s.* FROM (SELECT * FROM q) s(x,y)) SELECT r.| FROM r WHERE EXISTS (SELECT 1)", ["x", "y"]],
-      ['WITH q AS (SELECT * FROM probe_a) SELECT s.| FROM q s("FirstName", other_name) WHERE EXISTS (SELECT 1)', ['"FirstName"', "other_name"]],
-      ["WITH q(x,y,z) AS (SELECT p.*, 1 AS tail FROM probe_a p) SELECT q.| FROM q WHERE EXISTS (SELECT 1)", ["x", "y", "z"]],
-      ["WITH q(first_name) AS (SELECT 1 AS head, p.*, 2 AS tail FROM probe_a p) SELECT q.| FROM q WHERE EXISTS (SELECT 1)", ["first_name", "tail"]],
+      ["WITH q AS (SELECT p.*, 1 AS tail FROM unloaded p) SELECT s.| FROM q s(x,y) WHERE EXISTS (SELECT 1)", ["x", "y"]],
+      ["WITH q AS (SELECT p.*, 1 AS tail FROM unloaded p) SELECT s.| FROM q s(x,y,z) WHERE EXISTS (SELECT 1)", ["x", "y", "z"]],
+      ["WITH q AS (SELECT 1 AS head, p.*, 2 AS tail FROM unloaded p) SELECT s.| FROM q s(x,y,z) WHERE EXISTS (SELECT 1)", ["x", "y", "z"]],
+      ["WITH q AS (SELECT 1 AS head, p.*, 2 AS tail FROM unloaded p) SELECT s.| FROM q s(x) WHERE EXISTS (SELECT 1)", ["x", "tail"]],
+      ["WITH q AS (SELECT * FROM unloaded), r AS (SELECT s.* FROM q s(x,y)) SELECT r.| FROM r WHERE EXISTS (SELECT 1)", ["x", "y"]],
+      ["WITH q AS (SELECT p.*, 1 AS tail FROM unloaded p), r AS (SELECT s.* FROM q s(x,y,z)) SELECT t.| FROM r t(first_name) WHERE EXISTS (SELECT 1)", ["first_name", "y", "z"]],
+      ["WITH q AS (SELECT * FROM unloaded), r AS (SELECT s.* FROM (SELECT * FROM q) s(x,y)) SELECT r.| FROM r WHERE EXISTS (SELECT 1)", ["x", "y"]],
+      ['WITH q AS (SELECT * FROM unloaded) SELECT s.| FROM q s("FirstName", other_name) WHERE EXISTS (SELECT 1)', ['"FirstName"', "other_name"]],
+      ["WITH q(x,y,z) AS (SELECT p.*, 1 AS tail FROM unloaded p) SELECT q.| FROM q WHERE EXISTS (SELECT 1)", ["x", "y", "z"]],
+      ["WITH q(first_name) AS (SELECT 1 AS head, p.*, 2 AS tail FROM unloaded p) SELECT q.| FROM q WHERE EXISTS (SELECT 1)", ["first_name", "tail"]],
     ]) {
       expect(complete(sql as string, semantic, editorAnalysis).columns).toEqual(expected);
     }

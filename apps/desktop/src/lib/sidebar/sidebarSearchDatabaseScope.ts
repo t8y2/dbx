@@ -7,7 +7,7 @@ import { findNodePathByIdentity } from "@/lib/sidebar/sidebarSearchTree";
 // Mirrors the sidebar "database opened" indicator (sidebarDatabaseOpenState):
 // a database participates in the automatic search only when the user actually
 // opened it — children loaded in the tree or referenced by an open editor tab.
-const searchScopeDatabaseTypes = new Set<TreeNodeType>(["database", "mongo-db", "vector-database", "linked-server-catalog"]);
+const searchScopeDatabaseTypes = new Set<TreeNodeType>(["database", "mongo-db", "cosmosdb-database", "vector-database", "linked-server-catalog"]);
 
 // The database type filter also covers navigation entries that do not expose
 // searchable object trees. Keep them out of automatic metadata discovery.

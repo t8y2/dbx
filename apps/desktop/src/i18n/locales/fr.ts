@@ -2455,6 +2455,12 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Les mots de passe saisis ne correspondent pas.",
     expiredPasswordSubmit: "Mettre à jour le mot de passe et se connecter",
     expiredPasswordSubmitting: "Mise à jour du mot de passe...",
+    cosmosDbEndpoint: "Point de terminaison du compte",
+    cosmosDbEndpointPlaceholder: "your-account.documents.azure.com",
+    cosmosDbEndpointHint: "Vous pouvez coller directement l’URI ou la chaîne de connexion principale de la page « Clés » du portail Azure ; le point de terminaison et la clé seront renseignés automatiquement.",
+    cosmosDbAccountKey: "Clé de compte",
+    cosmosDbUrlParamsPlaceholder: "tlsverify=false (émulateur local uniquement)",
+    cosmosDbCredentialsRequired: "Azure Cosmos DB nécessite le point de terminaison et la clé du compte.",
     agentStartupTrustDirHint: "L'échec du démarrage de l'Agent peut être dû à un logiciel de sécurité qui analyse ou bloque les fichiers Agent de DBX. Veuillez ajouter le répertoire suivant à la zone de confiance (liste blanche) de votre logiciel de sécurité, puis réessayez : {dir}",
     disconnectSelectedPartialFailures: "Déconnecté {succeeded} connexions, {failed} échecs : {failures}",
     disconnectAllFailed: "Échec de la déconnexion : {failures}",
@@ -16074,5 +16080,10 @@ export default withEnglishFallback({
     permissionDenied: "Vous n'avez pas l'autorisation de consulter les détails de partition (privilège SHOW requis).",
     unavailable: "Les détails de partition ne sont pas disponibles.",
     searchPlaceholder: "Rechercher des partitions…",
+  },
+  cosmosdb: {
+    jsonReplaceHint:
+      "L’enregistrement JSON remplace le document dans son intégralité ; si le document a été modifié par quelqu’un d’autre après son chargement (_etag différent), l’enregistrement échoue. La modification de id ou de la clé de partition crée un nouveau document et supprime l’ancien ; _id et les champs système sont ignorés.",
+    pageCursorUnavailable: "Le jeton de continuation Azure Cosmos DB n’est pas disponible ; rechargez à partir de la première page.",
   },
 });

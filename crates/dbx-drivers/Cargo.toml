@@ -66,6 +66,7 @@ pageant = "0.2"
 csv = "1"
 base64 = "0.22"
 sha2 = "0.10"
+hmac = "0.12"
 bytes = "1"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 flate2 = "1"

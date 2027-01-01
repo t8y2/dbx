@@ -247,7 +247,9 @@ export function createMetadataCache({ connectionErrorRevision, getConfig, connec
       node.type === "type" ||
       node.type === "type-body" ||
       node.type === "trigger";
-    const tableName = isObjectLeaf ? node.objectName || node.label : node.tableName || (node.type === "table" || node.type === "view" || node.type === "materialized_view" || node.type === "mongo-collection" || node.type === "dynamodb-table" ? node.label : undefined);
+    const tableName = isObjectLeaf
+      ? node.objectName || node.label
+      : node.tableName || (node.type === "table" || node.type === "view" || node.type === "materialized_view" || node.type === "mongo-collection" || node.type === "dynamodb-table" || node.type === "cosmosdb-container" ? node.label : undefined);
     const match = {
       connectionId: node.connectionId,
       database: node.database || undefined,

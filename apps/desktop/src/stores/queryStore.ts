@@ -8217,6 +8217,17 @@ export const useQueryStore = defineStore("query", () => {
       };
     }
 
+    // Azure Cosmos DB SQL is read-only; documents are edited in the document browser.
+    const connectionType = (connection ?? (tab.connectionId ? useConnectionStore().getConfig(tab.connectionId) : undefined))?.db_type;
+    if (connectionType === "cosmosdb") {
+      return {
+        queryAnalysis: undefined,
+        querySourceColumns: undefined,
+        queryEditabilityReason: undefined,
+        tableMeta: undefined,
+      };
+    }
+
     // A batch result owns its projection even after a switch, refresh or page
     // replacement. The executed statement may already include a page wrapper.
     const projection = tab.result.oracleRowIdProjection;

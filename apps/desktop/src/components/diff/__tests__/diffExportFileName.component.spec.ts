@@ -6,6 +6,7 @@ import { createI18n } from "vue-i18n";
 import en from "@/i18n/locales/en";
 import { emptyDataCompareSyncPlan, type DataCompareSession } from "@/composables/useDataCompareSession";
 import { createDataCompareSelection } from "@/lib/dataGrid/dataCompareSelection";
+import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { DEFAULT_MYSQL_OPTIONS } from "@/types/schemaDiff";
@@ -69,8 +70,8 @@ it("suggests a schema deploy script name in local time", async () => {
   await vi.waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "app_deploy_2026-12-28T02-47-09.sql" })));
 });
 
-it("dates the exported data differences with the local day", async () => {
-  const session = {
+function dataSession(): DataCompareSession {
+  return {
     id: "s1",
     version: 1,
     status: "completed",
@@ -121,6 +122,10 @@ it("dates the exported data differences with the local day", async () => {
       },
     ],
   } satisfies DataCompareSession;
+}
+
+it("dates the exported data differences with the local day", async () => {
+  const session = dataSession();
   getDataCompareSession.mockImplementation((id: string) => (id === session.id ? session : undefined));
   await clickExport(DataCompareDialog, { open: true, sessionId: "s1" }, en.dataCompare.exportDiff);
   await vi.waitFor(() => expect(exportQueryResultsXlsx).toHaveBeenCalledWith("data-compare-diffs-2026-12-28.xlsx", expect.anything(), false, undefined));
@@ -310,4 +315,67 @@ it("retains the normal deploy channel for other engines", async () => {
   confirm.click();
   await vi.waitFor(() => expect(executeScriptWith2pc).toHaveBeenCalledTimes(1));
   expect(executeMulti).not.toHaveBeenCalled();
+});
+
+async function showSyncHistory() {
+  const button = document.querySelector<HTMLButtonElement>("[data-compare-history]");
+  expect(button).toBeTruthy();
+  button!.click();
+  await nextTick();
+  return document.querySelector<HTMLElement>("[data-compare-run]")!;
+}
+
+it("reports the actual transaction outcome and counts without retaining script text", async () => {
+  const { confirm } = await openDeployConfirmation("mysql");
+  executeScriptWith2pc.mockResolvedValue({ status: "rolled_back", executed_count: 1, statement_count: 3, error: "sensitive detail" });
+  confirm.click();
+  await vi.waitFor(() => expect(executeScriptWith2pc).toHaveBeenCalledOnce());
+  const row = await showSyncHistory();
+  expect(row.dataset.status).toBe("rolledBack");
+  expect(row.textContent).toContain("Destination");
+  expect(row.textContent).toContain("1/3");
+  expect(row.textContent).not.toMatch(/CREATE TABLE|sensitive detail/);
+});
+
+it("tracks a data batch while running, then reports a manual rollback separately from execution", async () => {
+  const session = dataSession();
+  Object.assign(session.config, { sourceConnectionId: "src", sourceDatabase: "orders", targetConnectionId: "target", targetDatabase: "backup" });
+  session.syncPlan = { ...emptyDataCompareSyncPlan(), statementCount: 1, syncStatements: ["INSERT INTO items VALUES ('private sample')"], syncSql: "INSERT INTO items VALUES ('private sample');" };
+  getDataCompareSession.mockReturnValue(session);
+  const props = reactive({ open: false, sessionId: session.id });
+  mountDiffComponent(DataCompareDialog, props);
+  const store = useConnectionStore();
+  store.connections = [{ id: "target", name: "Archive", db_type: "mysql", host: "localhost", port: 3306, username: "", password: "" }];
+  vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
+  const begin = vi.spyOn(api, "beginManualTransaction").mockResolvedValue("transaction");
+  let complete!: () => void;
+  const execute = vi.spyOn(api, "executeInManualTransaction").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        complete = () => resolve([]);
+      }),
+  );
+  const rollback = vi.spyOn(api, "rollbackManualTransaction").mockResolvedValue({ columns: [], rows: [], execution_time_ms: 0, affected_rows: 0 });
+  onTestFinished(() => {
+    begin.mockRestore();
+    execute.mockRestore();
+    rollback.mockRestore();
+  });
+  props.open = true;
+  const button = (label: string) => [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === label)!;
+  await vi.waitFor(() => expect(button(en.diff.executeSync)?.disabled).toBe(false));
+  const toggle = [...document.querySelectorAll("label")].find((item) => item.textContent?.trim() === en.toolbar.manualTransaction)!.querySelector("input")!;
+  if (!toggle.checked) toggle.click();
+  await nextTick();
+  button(en.diff.executeSync).click();
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  const row = await showSyncHistory();
+  expect(row.dataset.status).toBe("running");
+  complete();
+  await vi.waitFor(() => expect(row.dataset.status).toBe("pendingCommit"));
+  expect(row.textContent).toContain("1/1");
+  expect(row.textContent).not.toContain("private sample");
+  button(en.toolbar.rollback).click();
+  await vi.waitFor(() => expect(row.dataset.status).toBe("rolledBack"));
+  expect(rollback).toHaveBeenCalledOnce();
 });

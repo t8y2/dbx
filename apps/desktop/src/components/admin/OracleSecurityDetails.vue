@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { executeQuery } from "@/lib/backend/api";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import { oracleDirectGrantsSql } from "@/lib/database/oracleUserAdmin";
-import { oracleGrantSources, oracleObjectGrantSources, oracleSecurityObjectMatches, type OracleSecuritySnapshot } from "@/lib/database/oracleSecurity";
+import { loadOracleTablespaceQuotas, ORACLE_SECURITY_ROW_LIMIT, oracleGrantSources, oracleObjectGrantSources, oracleSecurityObjectMatches, type OracleSecuritySnapshot } from "@/lib/database/oracleSecurity";
 
-const props = defineProps<{ snapshot: OracleSecuritySnapshot; principal: string }>();
+const props = defineProps<{ snapshot: OracleSecuritySnapshot; principal: string; quotaConnectionId?: string }>();
 const { t } = useI18n();
 const { highlight } = useSqlHighlighter();
 const directSql = computed(() => oracleDirectGrantsSql(props.snapshot, props.principal).join("\n"));
@@ -20,10 +22,72 @@ const incomplete = computed(() => sources.value.bounded || Object.values(props.s
 const selectedUser = computed(() => props.snapshot.users.rows.find((row) => row.name === props.principal));
 const selectedRole = computed(() => props.snapshot.roles.rows.find((row) => row.name === props.principal));
 const stateLabel = (state: string) => t(`oracleSecurity.${{ ok: "loaded", empty: "empty", denied: "denied", unavailable: "unavailable", error: "error", unsupported: "unsupported" }[state] ?? state}`);
+
+const quotas = shallowRef<Awaited<ReturnType<typeof loadOracleTablespaceQuotas>>>();
+const loadingQuotas = ref(false);
+let quotaRequest = 0;
+function clearQuotas() {
+  quotaRequest++;
+  loadingQuotas.value = false;
+  quotas.value = undefined;
+}
+watch(() => [props.quotaConnectionId, props.snapshot, props.principal], clearQuotas, { flush: "sync" });
+onBeforeUnmount(clearQuotas);
+
+async function readQuotas() {
+  const { quotaConnectionId, principal, snapshot } = props;
+  if (!quotaConnectionId || !selectedUser.value || loadingQuotas.value) return;
+  const request = ++quotaRequest;
+  loadingQuotas.value = true;
+  quotas.value = undefined;
+  const result = await loadOracleTablespaceQuotas(
+    (sql) => {
+      if (request !== quotaRequest) throw new Error("Request superseded");
+      return executeQuery(quotaConnectionId, "", sql, undefined, undefined, { maxRows: ORACLE_SECURITY_ROW_LIMIT });
+    },
+    principal,
+    snapshot.currentUser.rows[0],
+  );
+  if (request !== quotaRequest) return;
+  quotas.value = result;
+  loadingQuotas.value = false;
+}
 </script>
 
 <template>
   <div class="flex h-full flex-col gap-3 text-xs" data-oracle-security>
+    <div v-if="quotaConnectionId && selectedUser" class="space-y-2 rounded-md border p-3" data-user-tablespaces>
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span class="break-all">DEFAULT TABLESPACE · {{ selectedUser.defaultTablespace || t("oracleSecurity.unknown") }}</span>
+        <span class="break-all">TEMPORARY TABLESPACE · {{ selectedUser.temporaryTablespace || t("oracleSecurity.unknown") }}</span>
+        <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="loadingQuotas" data-read-quotas @click="readQuotas">
+          {{ loadingQuotas ? t("common.loading") : t("userAdmin.oracleTablespaceQuotas") }}
+        </Button>
+      </div>
+      <template v-if="quotas">
+        <p class="text-muted-foreground">{{ t("userAdmin.oracleTablespaceQuotaHint") }}</p>
+        <p v-if="quotas.state !== 'ok' || quotas.visibility === 'limited'" role="status">{{ stateLabel(quotas.state) }} · {{ t(quotas.visibility === "limited" ? "oracleSecurity.limited" : "oracleSecurity.full") }}{{ quotas.truncated ? t("oracleSecurity.truncated") : "" }}</p>
+        <p v-if="quotas.message && quotas.state === 'error'" class="break-words text-destructive">{{ quotas.message }}</p>
+        <div v-if="quotas.rows.length" class="max-h-48 overflow-auto">
+          <table class="w-full text-left tabular-nums" data-user-quotas>
+            <thead>
+              <tr>
+                <th class="p-1">TABLESPACE_NAME</th>
+                <th>BYTES</th>
+                <th>MAX_BYTES</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in quotas.rows" :key="row.tablespace" class="border-t">
+                <td class="p-1">{{ row.tablespace }}</td>
+                <td>{{ row.used || t("oracleSecurity.unknown") }}</td>
+                <td>{{ row.limit === "-1" ? "UNLIMITED" : row.limit || t("oracleSecurity.unknown") }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </div>
     <p class="text-muted-foreground">{{ t("oracleSecurity.directSqlNotice") }}</p>
     <p v-if="incomplete" role="status" class="text-muted-foreground">{{ t("oracleSecurity.incomplete") }}</p>
     <p v-if="sources.bounded" role="alert" class="text-destructive">{{ t("oracleSecurity.bounded") }}</p>

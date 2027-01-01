@@ -4530,6 +4530,8 @@ export default {
     copyCurrentPageSql: "Copy current page SQL",
     copyActualExecutionSql: "Copy actual execution SQL",
     pageProbeDescription: "Displays up to {count} rows for this page; reads at most one extra row to check whether another page exists.",
+    keyDeleteDraftLabel: "DELETE draft",
+    keyDeleteDraft: "Open a DELETE draft for {count} filtered primary keys without running it",
     copyQuerySql: "Copy SQL",
     viewQuerySql: "View SQL",
     sqlPreviewDraft: "Editable draft",

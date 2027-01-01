@@ -170,7 +170,7 @@ function postgresGridUsesTextCast(columnType: string | undefined): boolean {
 
 const POSTGRES_GRID_TEXT_TYPES = new Set(["char", "character", "varchar", "varchar2", "nvarchar", "nvarchar2", "nchar", "string", "text", "tinytext", "mediumtext", "longtext", "ntext", "clob", "nclob", "enum", "set"]);
 
-function isMysqlIntegerType(columnType: string | undefined): boolean {
+export function isMysqlIntegerType(columnType: string | undefined): boolean {
   return /^(?:tinyint|smallint|mediumint|int(?:eger)?|bigint)\b/i.test(columnType?.trim() ?? "");
 }
 

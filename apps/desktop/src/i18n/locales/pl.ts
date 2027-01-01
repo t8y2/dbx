@@ -3614,6 +3614,8 @@ export default withEnglishFallback({
     noAlterSqlAvailable: "Brak polecenia ALTER SQL dla tej kolumny",
     copyAlterSqlFailed: "Nie udało się skopiować: {message}",
     copySqlCondition: "Kopiuj warunek SQL",
+    keyDeleteDraftLabel: "Szkic DELETE",
+    keyDeleteDraft: "Otwórz szkic DELETE dla przefiltrowanych kluczy głównych ({count}) bez wykonywania",
     copyQuerySql: "Kopiuj SQL",
     viewQuerySql: "Wyświetl SQL",
     sqlPreviewDraft: "Edytowalna wersja robocza",

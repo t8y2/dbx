@@ -3252,6 +3252,8 @@ export default withEnglishFallback({
     noAlterSqlAvailable: "Bu sütun için ALTER SQL yok",
     copyAlterSqlFailed: "Kopyalama başarısız: {message}",
     copySqlCondition: "SQL Koşulunu Kopyala",
+    keyDeleteDraftLabel: "DELETE taslağı",
+    keyDeleteDraft: "Filtrelenen {count} birincil anahtar için DELETE taslağını çalıştırmadan aç",
     copyQuerySql: "SQL Kopyala",
     viewQuerySql: "SQL'i görüntüle",
     sqlPreviewDraft: "Düzenlenebilir taslak",

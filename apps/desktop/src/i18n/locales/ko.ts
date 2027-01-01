@@ -3964,6 +3964,8 @@ export default withEnglishFallback({
     noAlterSqlAvailable: "이 컬럼에 사용 가능한 ALTER SQL이 없습니다",
     copyAlterSqlFailed: "복사 실패: {message}",
     copySqlCondition: "SQL 조건 복사",
+    keyDeleteDraftLabel: "DELETE 초안",
+    keyDeleteDraft: "필터링된 기본 키 {count}개의 DELETE 초안을 실행하지 않고 열기",
     copyQuerySql: "SQL 복사",
     viewQuerySql: "SQL 보기",
     sqlPreviewDraft: "편집 가능한 초안",

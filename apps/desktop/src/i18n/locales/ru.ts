@@ -4106,6 +4106,8 @@ export default withEnglishFallback({
     noAlterSqlAvailable: "Для этого столбца нет доступного SQL ALTER",
     copyAlterSqlFailed: "Ошибка копирования: {message}",
     copySqlCondition: "Копировать условие SQL",
+    keyDeleteDraftLabel: "Черновик DELETE",
+    keyDeleteDraft: "Открыть черновик DELETE для отфильтрованных первичных ключей ({count}) без выполнения",
     copyQuerySql: "Копировать SQL",
     viewQuerySql: "Просмотр SQL",
     sqlPreviewDraft: "Редактируемый черновик",

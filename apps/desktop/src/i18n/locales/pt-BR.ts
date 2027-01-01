@@ -3938,6 +3938,8 @@ export default withEnglishFallback({
     noAlterSqlAvailable: "Nenhum SQL ALTER disponível para esta coluna",
     copyAlterSqlFailed: "Falha ao copiar: {message}",
     copySqlCondition: "Copiar Condição SQL",
+    keyDeleteDraftLabel: "Rascunho DELETE",
+    keyDeleteDraft: "Abrir um rascunho DELETE para {count} chaves primárias filtradas sem executá-lo",
     copyQuerySql: "Copiar SQL",
     viewQuerySql: "Visualizar SQL",
     sqlPreviewDraft: "Rascunho editável",

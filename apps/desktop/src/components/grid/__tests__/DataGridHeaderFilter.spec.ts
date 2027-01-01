@@ -6,13 +6,14 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import i18n from "@/i18n";
 import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { CellMenuItem } from "@/lib/dataGrid/cellMenuPreferences";
 import type { ConnectionConfig, QueryResult } from "@/types/database";
 import DataGrid from "../DataGrid.vue";
 
 let nextGrid = 0;
-async function mountGrid(initialWhereInput = "", context: "table-data" | "results" = "table-data") {
+async function mountGrid(initialWhereInput = "", context: "table-data" | "results" = "table-data", keyed = false) {
   vi.spyOn(api, "listIndexes").mockResolvedValue([]);
   vi.spyOn(api, "listForeignKeys").mockResolvedValue([]);
   vi.spyOn(api, "listPlugins").mockResolvedValue([]);
@@ -27,6 +28,20 @@ async function mountGrid(initialWhereInput = "", context: "table-data" | "result
     Object.assign(settings.editorSettings, partial);
   });
   const result = shallowRef<QueryResult>({ columns: ["region", "status"], rows: [["east", "open"]], affected_rows: 0, execution_time_ms: 1 });
+  const query = useQueryStore(pinia);
+  if (keyed) {
+    result.value.columns = ["uid", "status"];
+    result.value.rows = [[1, "open"]];
+  }
+  const tableMeta = {
+    database: "sales",
+    tableName: "orders",
+    tableType: "TABLE",
+    primaryKeys: keyed ? ["uid"] : [],
+    columns: result.value.columns.map((name) => ({ name, data_type: name === "uid" ? "INT" : "VARCHAR", is_nullable: name !== "uid", is_primary_key: name === "uid", column_default: null, extra: null })),
+  };
+  const tabId = keyed ? query.createTab("conn", "sales", "orders", "data") : undefined;
+  if (tabId) Object.assign(query.tabs[0]!, { tableMeta, result: result.value, whereInput: initialWhereInput });
   const cacheKey = "header-" + ++nextGrid;
   const grid = shallowRef<InstanceType<typeof DataGrid>>();
   const host = document.body.appendChild(document.createElement("div"));
@@ -42,8 +57,9 @@ async function mountGrid(initialWhereInput = "", context: "table-data" | "result
         databaseType: "mysql",
         initialWhereInput,
         onExecuteSql: execute,
-        editable: false,
-        tableMeta: { database: "sales", tableName: "orders", primaryKeys: [], columns: result.value.columns.map((name) => ({ name, data_type: "VARCHAR", is_nullable: true, is_primary_key: false, column_default: null, extra: null })) },
+        editable: keyed,
+        tabId,
+        tableMeta,
       }),
     ),
   );
@@ -76,7 +92,7 @@ async function mountGrid(initialWhereInput = "", context: "table-data" | "result
     state.onGridContextMenuClose();
     return item;
   }
-  return { state, menu, execute, sql, host, result };
+  return { state, menu, execute, sql, host, result, query, conn: useConnectionStore(pinia).connections[0]! };
 }
 
 it("starts the selected header as a single editable filter and does not dispatch until Apply", async () => {
@@ -150,4 +166,52 @@ it("does not reuse an old header or overwrite an incomplete WHERE draft", async 
 it("offers no database condition shortcut on a query result header", async () => {
   const { menu } = await mountGrid("", "results");
   expect(menu()).toBeUndefined();
+});
+
+it("opens a separate MySQL key draft without executing SQL or changing the original tab", async () => {
+  const { host, query, execute } = await mountGrid("uid=1", "table-data", true);
+  const button = host.querySelector<HTMLButtonElement>("[data-key-delete-draft]");
+  expect(button).toBeTruthy();
+  button!.click();
+  expect(query.tabs).toHaveLength(2);
+  expect(query.tabs[0]).toMatchObject({ mode: "data", whereInput: "uid=1" });
+  expect(query.tabs[1]).toMatchObject({ mode: "query", connectionId: "conn", database: "sales", sql: "DELETE FROM `sales`.`orders` WHERE `uid` = 1 LIMIT 1;" });
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("rechecks unapplied edits, read-only and production protection at click time", async () => {
+  const { host, query, conn, state } = await mountGrid("uid=1", "table-data", true);
+  const button = host.querySelector<HTMLButtonElement>("[data-key-delete-draft]")!;
+  conn.read_only = true;
+  button.click();
+  conn.read_only = false;
+  conn.production_databases = ["sales"];
+  button.click();
+  conn.production_databases = [];
+  state.updateTypedWhereInput("uid=2");
+  button.click();
+  await nextTick();
+  expect(host.querySelector("[data-key-delete-draft]")).toBeNull();
+  expect(query.tabs).toHaveLength(1);
+});
+
+it("ignores a retained draft action after switching to a different data tab", async () => {
+  const { host, query, execute } = await mountGrid("uid=1", "table-data", true);
+  const button = host.querySelector<HTMLButtonElement>("[data-key-delete-draft]")!;
+  query.createTab("conn", "archive", "orders", "data");
+  button.click();
+  expect(query.tabs.map((tab) => tab.mode)).toEqual(["data", "data"]);
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("keeps manual transactions and stale results out of independent DELETE drafts", async () => {
+  const { host, query } = await mountGrid("uid=1", "table-data", true);
+  const button = host.querySelector<HTMLButtonElement>("[data-key-delete-draft]")!;
+  const tab = query.tabs[0]!;
+  tab.autoCommit = false;
+  button.click();
+  tab.autoCommit = true;
+  tab.result = { ...tab.result!, rows: [[2, "stale"]] };
+  button.click();
+  expect(query.tabs).toHaveLength(1);
 });

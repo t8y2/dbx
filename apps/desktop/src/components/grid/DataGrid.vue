@@ -260,6 +260,8 @@ import {
   dataGridRowDetailTsv,
   type DataGridCellDetail,
 } from "@/lib/dataGrid/dataGridDetail";
+import { mysqlKeyDeleteDraft } from "@/lib/dataGrid/mysqlKeyDeleteDraft";
+import { isNativeMysqlTableConnection } from "@/lib/table/mysqlTableOpen";
 import { parseDataGridWhereCondition, structuredImportColumnTypesFor } from "@/lib/dataGrid/dataGridWhereConditionParser";
 import { adjacentDataGridDetailIndex, type DataGridDetailNavigationDelta } from "@/lib/dataGrid/dataGridDetailNavigation";
 import {
@@ -4910,6 +4912,28 @@ function currentWhereInput(): string | undefined {
   if (typedWhereDraft.value) return typedWhereDraft.value.appliedWhere;
   if (structuredWhereDraft.value) return structuredWhereDraft.value.appliedWhere;
   return combineWhereInputs(whereFilterInput.value, appliedStructuredWhereInput.value);
+}
+
+const keyDeleteDraft = computed(() => {
+  const meta = props.tableMeta;
+  const connection = resolvedConnectionConfig.value;
+  const where = currentWhereInput();
+  if (props.context !== "table-data" || !canUseWhereSearch.value || !where || !meta?.database || !connection || !props.tabId || props.customSaveHandler || props.sourceColumns) return undefined;
+  if (!isNativeMysqlTableConnection(connection, resolvedDatabaseType.value) || connection.read_only || productionProtected.value || !effectiveEditable.value || !canDeleteRows.value || !canEditExistingRows.value) return undefined;
+  if (meta.database !== props.database || (props.executionDatabase && props.executionDatabase !== meta.database) || !canReloadWithoutDiscardingEdits.value || transactionActive.value || gridSurfaceBusy.value) return undefined;
+  if (hasPendingConditionInputs() || typedWhereDraft.value || structuredWhereDraft.value || hasActiveFilter.value || isApplyingWhere.value || isConditionalUpdateActive.value) return undefined;
+  const tab = queryStore.tabs.find((item) => item.id === props.tabId);
+  if (!tab || tab.mode !== "data" || tab.id !== queryStore.activeTabId || tab.connectionId !== connection.id || tab.database !== meta.database || tab.tableMeta?.tableName !== meta.tableName || tab.tableMetaPending) return undefined;
+  if (tab.autoCommit === false || tab.txnSessionId || tab.autoCommitOpenTransaction || tab.isExecuting || tab.catalog || (tab.schema && tab.schema !== meta.database) || toRaw(tab.result) !== toRaw(props.result) || tab.whereInput?.trim() !== where.trim()) return undefined;
+  const draft = mysqlKeyDeleteDraft(meta, props.result, where);
+  if (!draft || !visibleColumnIndexes.value.includes(draft.index) || resolvedColumnFormatters.value[draft.index]?.kind === "mask") return undefined;
+  return { ...draft, connectionId: connection.id, database: meta.database };
+});
+
+function openKeyDeleteDraft() {
+  const draft = keyDeleteDraft.value;
+  if (!draft) return;
+  queryStore.createTab(draft.connectionId, draft.database, undefined, "query", undefined, draft.sql, undefined, { forceNew: true });
 }
 
 const tableQueryDefaultsScope = computed<TableDataQueryDefaultsScope | undefined>(() => {
@@ -18339,6 +18363,19 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     </TooltipTrigger>
                     <TooltipContent side="bottom">{{ t("grid.copyQuerySql") }}</TooltipContent>
                   </Tooltip>
+                  <Button
+                    v-if="canUseWhereSearch && keyDeleteDraft"
+                    type="button"
+                    data-key-delete-draft
+                    variant="ghost"
+                    size="sm"
+                    class="h-5 px-1 text-xs"
+                    :title="t('grid.keyDeleteDraft', { count: keyDeleteDraft.count })"
+                    :aria-label="t('grid.keyDeleteDraft', { count: keyDeleteDraft.count })"
+                    @click="openKeyDeleteDraft"
+                  >
+                    <Code2 class="mr-1 h-3 w-3" />{{ t("grid.keyDeleteDraftLabel") }}
+                  </Button>
                   <DropdownMenu v-if="tableQueryDefaultsScope && canUseWhereSearch" @update:open="(open) => open && refreshTableQueryDefaults()">
                     <DropdownMenuTrigger as-child>
                       <Button type="button" variant="ghost" size="icon" class="h-5 w-5" :class="{ 'text-primary': hasSavedTableQueryDefaults }" :title="t('grid.tableQueryDefaults')" :aria-label="t('grid.tableQueryDefaults')">

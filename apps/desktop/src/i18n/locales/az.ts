@@ -3383,6 +3383,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Rol seçin",
     postgresTablePrivilegesDirect: "Görünən birbaşa icazələr",
     postgresTablePrivilegesReview: "Cari cədvələ tətbiq ediləcək icazə dəyişikliklərini təsdiqləyin.",
+    loadTableData: "Məlumatları yüklə",
     copyExtractorMultiColumnFormat: "Ağıllı kopyalama üçün çoxsütunlu format",
     loadedViewPage: "Yerli {page}/{pages}",
     loadedViewPages: "Yüklənmiş görünüş sətirlərini müəyyənləşdirir, verilənlər bazasına yenidən sorğu göndərmir",
@@ -5047,6 +5048,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server digər sessiyalar tərəfindən istifadə olunan verilənlər bazasının silinməsinə icazə vermir. Silməzdən əvvəl bu sessiyalar məcburi şəkildə ayrılır (SET SINGLE_USER WITH ROLLBACK IMMEDIATE), onların icra etdiyi sorğular və təsdiqlənməmiş tranzaksiyalar geri qaytarılacaq.",
     tableNameFilterCopyFrom: "Mövcud filtr qaydalarını kopyala",
+    openDataWithFilters: "Şərtlərə uyğun məlumatları aç",
     reconnectConnection: "Yenidən qoşul",
     reconnectConnectionConfirm: "「{name}」 yenidən qoşulsun? Bu, cari verilənlər bazası sessiyasını əvəz edəcək və təsdiqlənməmiş tranzaksiyaları geri qaytaracaq; açıq sorğu tabları və SQL qaralamaları saxlanılacaq.",
   },

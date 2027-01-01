@@ -3700,6 +3700,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Pilih peran",
     postgresTablePrivilegesDirect: "Pemberian langsung yang terlihat",
     postgresTablePrivilegesReview: "Harap konfirmasi perubahan hak akses yang akan dilakukan pada tabel saat ini.",
+    loadTableData: "Muat data",
     copyExtractorMultiColumnFormat: "Format multi-kolom salin cerdas",
     loadedViewPage: "Lokal {page}/{pages}",
     loadedViewPages: "Lokasikan baris tampilan yang sudah dimuat, tanpa mengkueri database lagi",
@@ -5369,6 +5370,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server tidak mengizinkan database dihapus jika masih digunakan oleh sesi lain. Sebelum dihapus, sesi tersebut akan diputus secara paksa (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); kueri yang sedang berjalan dan transaksi yang belum di-commit akan di-rollback.",
     tableNameFilterCopyFrom: "Salin aturan filter yang ada",
+    openDataWithFilters: "Buka data dengan filter",
     reconnectConnection: "Hubungkan ulang",
     reconnectConnectionConfirm: 'Hubungkan ulang "{name}"? Ini akan mengganti sesi database saat ini dan membatalkan transaksi yang belum di-commit; tab kueri yang terbuka dan draf SQL akan tetap dipertahankan.',
   },

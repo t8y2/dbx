@@ -3754,6 +3754,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Wybierz rolę",
     postgresTablePrivilegesDirect: "Widoczne bezpośrednie uprawnienia",
     postgresTablePrivilegesReview: "Potwierdź zmiany uprawnień, które zostaną zastosowane do bieżącej tabeli.",
+    loadTableData: "Wczytaj dane",
     copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
     loadedViewPage: "Lokalnie {page}/{pages}",
     loadedViewPages: "Lokalizuj załadowane wiersze widoku bez ponownego odpytywania bazy danych",
@@ -5416,6 +5417,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server nie pozwala usunąć bazy danych, która jest nadal używana przez inne sesje. Przed usunięciem nastąpi wymuszone rozłączenie tych sesji (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); wykonywane przez nie zapytania i niezatwierdzone transakcje zostaną wycofane.",
     tableNameFilterCopyFrom: "Kopiuj istniejące reguły filtrowania",
+    openDataWithFilters: "Otwórz dane według warunków",
     reconnectConnection: "Połącz ponownie",
     reconnectConnectionConfirm: "Połączyć ponownie z „{name}”? Spowoduje to zastąpienie bieżącej sesji bazy danych i wycofanie niezatwierdzonych transakcji; otwarte karty zapytań i wersje robocze SQL zostaną zachowane.",
   },

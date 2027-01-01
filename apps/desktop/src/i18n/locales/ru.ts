@@ -4322,6 +4322,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Выберите роль",
     postgresTablePrivilegesDirect: "Видимые прямые предоставления прав",
     postgresTablePrivilegesReview: "Подтвердите изменения привилегий, которые будут применены к текущей таблице.",
+    loadTableData: "Загрузить данные",
     copyExtractorMultiColumnFormat: "Многоколоночный формат умного копирования",
     loadedViewPage: "Локально {page}/{pages}",
     loadedViewPages: "Переход к загруженным строкам представления без запроса к базе данных",
@@ -6138,6 +6139,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server не позволяет удалить базу данных, которая всё ещё используется другими сеансами. Перед удалением эти сеансы будут принудительно отключены (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); выполняемые ими запросы и незафиксированные транзакции будут откатаны.",
     tableNameFilterCopyFrom: "Копировать существующие правила фильтрации",
+    openDataWithFilters: "Открыть данные с фильтрами",
     reconnectConnection: "Переподключиться",
     reconnectConnectionConfirm: "Переподключиться к «{name}»? Это заменит текущий сеанс базы данных и откатит незафиксированные транзакции; открытые вкладки запросов и черновики SQL будут сохранены.",
   },

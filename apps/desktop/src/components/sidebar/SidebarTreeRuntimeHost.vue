@@ -281,6 +281,7 @@ import {
   tableStructureDatabaseTypeForConnection,
   transferDatabaseTypeForConnection,
 } from "@/lib/database/jdbcDialect";
+import { supportsFiltersBeforeDataLoad } from "@/lib/table/tableDataRefresh";
 import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
 import { isObjectCacheInvalidationError } from "@/lib/metadata/objectCacheInvalidationError";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -2610,6 +2611,10 @@ function openDataImmediately(node: TreeNode = activeNode.value) {
 
 function openDataInNewTabImmediately(node: TreeNode = activeNode.value) {
   emit("open-data", node, false, "new-tab", (target, request) => openData(target, request, "new-tab"));
+}
+
+function openDataWithFilters() {
+  emit("open-data", activeNode.value, false, "new-tab", (target, request) => openData(target, request, "new-tab", { deferFirstPage: true }));
 }
 
 function shouldOpenQueryOnActivation(node: TreeNode): boolean {
@@ -9379,6 +9384,9 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     }
     items.push({ label: "", separator: true });
     items.push({ sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: openDataImmediately, icon: TableProperties });
+    if (supportsFiltersBeforeDataLoad(currentDatabaseType())) {
+      items.push({ sidebarActionId: "contextMenu.openDataWithFilters", label: t("contextMenu.openDataWithFilters"), action: openDataWithFilters, icon: ListFilter });
+    }
     items.push({
       sidebarActionId: "contextMenu.openInNewDataTab",
       label: t("contextMenu.openInNewDataTab"),

@@ -4252,6 +4252,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Choisir un rôle",
     postgresTablePrivilegesDirect: "Autorisations directes visibles",
     postgresTablePrivilegesReview: "Veuillez confirmer les modifications de privilèges à appliquer à la table actuelle.",
+    loadTableData: "Charger les données",
     copyExtractorMultiColumnFormat: "Format multicolonnes pour la copie intelligente",
     loadedViewPage: "Local {page}/{pages}",
     loadedViewPages: "Localise les lignes de vue chargées, sans interroger à nouveau la base de données",
@@ -6091,6 +6092,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server n'autorise pas la suppression d'une base de données encore utilisée par d'autres sessions. Avant la suppression, ces sessions sont déconnectées de force (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) ; les requêtes en cours d'exécution et les transactions non validées sont annulées.",
     tableNameFilterCopyFrom: "Copier les règles de filtrage existantes",
+    openDataWithFilters: "Ouvrir les données avec des filtres",
     reconnectConnection: "Reconnecter",
     reconnectConnectionConfirm: "Reconnecter « {name} » ? Cela remplacera la session de base de données actuelle et annulera les transactions non validées ; les onglets de requête ouverts et les brouillons SQL seront conservés.",
   },

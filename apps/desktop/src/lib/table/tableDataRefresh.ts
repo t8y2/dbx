@@ -1,5 +1,9 @@
 import { combineDataGridOrderByInputs } from "@/composables/useDataGridSortBuilder";
-import type { QueryTab } from "@/types/database";
+import type { DatabaseType, QueryTab } from "@/types/database";
+
+export function supportsFiltersBeforeDataLoad(databaseType: DatabaseType | undefined): boolean {
+  return databaseType !== undefined && databaseType !== "hbase" && databaseType !== "victoriametrics" && databaseType !== "nebula";
+}
 
 type RefreshableDataTab = Pick<QueryTab, "mode" | "result" | "isExecuting">;
 

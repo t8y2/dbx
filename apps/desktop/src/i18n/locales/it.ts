@@ -4233,6 +4233,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Seleziona ruolo",
     postgresTablePrivilegesDirect: "Autorizzazioni dirette visibili",
     postgresTablePrivilegesReview: "Conferma le modifiche ai privilegi da applicare alla tabella corrente.",
+    loadTableData: "Carica dati",
     copyExtractorMultiColumnFormat: "Formato multicolonna di copia intelligente",
     loadedViewPage: "Locale {page}/{pages}",
     loadedViewPages: "Individua le righe della vista già caricate, senza interrogare nuovamente il database",
@@ -6014,6 +6015,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server non consente di eliminare un database ancora occupato da altre sessioni. Prima dell'eliminazione queste sessioni verranno disconnesse forzatamente (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); le query in esecuzione e le transazioni non confermate verranno annullate.",
     tableNameFilterCopyFrom: "Copia regole di filtro esistenti",
+    openDataWithFilters: "Apri dati con filtri",
     reconnectConnection: "Riconnetti",
     reconnectConnectionConfirm: "Riconnettersi a «{name}»? Questa operazione sostituirà la sessione del database corrente ed eseguirà il rollback delle transazioni non commitate; le schede di query aperte e le bozze SQL verranno mantenute.",
   },

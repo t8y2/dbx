@@ -10,6 +10,7 @@ import type { TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { effectiveDatabaseTypeForConnection, connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
+import { supportsFiltersBeforeDataLoad } from "@/lib/table/tableDataRefresh";
 import { canPreviewNativeTable, createTablePreview, type TablePreviewMetadata, getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, dataTabMetadataNeedsRefresh, findExistingDataTabCandidate, isDataTabMetadataLifecycleStale, type DataTabOpenMode, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
@@ -38,10 +39,12 @@ export function useSidebarDataOpenRuntime() {
   const settingsStore = useSettingsStore();
   const tunnelProfileStore = useTunnelProfileStore();
 
-  async function openData(node: TreeNode, request?: SidebarDataOpenRequest, openMode: DataTabOpenMode = "default", options: NavigationOpenOptions & { reuseMode?: DataTabReuseMode; revealColumn?: string } = {}) {
+  async function openData(node: TreeNode, request?: SidebarDataOpenRequest, openMode: DataTabOpenMode = "default", options: NavigationOpenOptions & { reuseMode?: DataTabReuseMode; revealColumn?: string; deferFirstPage?: boolean } = {}) {
     if (options.isCurrent?.() === false) return;
     if (!(node.type === "table" || node.type === "view" || node.type === "materialized_view") || !hasNodeDatabaseContext(node)) return;
     const config = connectionStore.getConfig(node.connectionId);
+    const effectiveDbType = effectiveDatabaseTypeForConnection(config);
+    if (options.deferFirstPage && !supportsFiltersBeforeDataLoad(effectiveDbType)) return;
     const reuseMode = options.reuseMode ?? settingsStore.editorSettings.dataTabReuseMode;
     if (config?.db_type === "hbase") {
       await connectionStore.ensureConnected(node.connectionId);
@@ -91,7 +94,6 @@ export function useSidebarDataOpenRuntime() {
     const tableSchema = connectionObjectTreeNodeSchema(config, node.database, node.schema);
     const tableType = node.type === "view" ? "VIEW" : node.type === "materialized_view" ? "MATERIALIZED_VIEW" : (node.tableType ?? "TABLE");
     const querySchema = config ? connectionObjectTreeQuerySchema(config, node.database, tableSchema) : (tableSchema ?? "");
-    const effectiveDbType = effectiveDatabaseTypeForConnection(config);
     const metadataDatabaseType = effectiveDbType || config?.db_type || "";
     // Navicat's and SQLyog's PHP tunnels turn every pooled MySQL session into a
     // separate HTTP request. Loading columns and indexes before the first data
@@ -195,6 +197,7 @@ export function useSidebarDataOpenRuntime() {
       tab.title = node.label;
       tab.schema = tableSchema;
       tab.whereInput = undefined;
+      tab.awaitingDataFilterConfirmation = undefined;
       tab.orderByInput = undefined;
       tab.structuredOrderByInput = undefined;
       tab.previewSql = undefined;
@@ -279,7 +282,7 @@ export function useSidebarDataOpenRuntime() {
       savedQuery?.whereInput,
       savedQuery?.orderBy,
     );
-    if (!sharedMysqlRead) warmTabSessionPool(tabId);
+    if (!options.deferFirstPage && !sharedMysqlRead) warmTabSessionPool(tabId);
     // 接管该 tab：登记本次导航代次，作废在途的 openTableTarget/openData 旧代次
     // ——旧导航即使目标身份相同（同表不同 whereInput）也不得再落地
     const navigationToken = beginDataTabNavigation(tabId);
@@ -354,6 +357,17 @@ export function useSidebarDataOpenRuntime() {
       // 防止数据查询先返回时整行 WHERE 保存路径短暂可用（#3727）
       const pendingTab = queryStore.tabs.find((item) => item.id === tabId);
       if (pendingTab) pendingTab.tableMetaPending = true;
+    }
+    if (options.deferFirstPage && tab) {
+      const defaults = loadTableDataQueryDefaults(dataTabTarget);
+      tab.awaitingDataFilterConfirmation = true;
+      tab.whereInput = defaults?.whereInput;
+      tab.orderByInput = settingsStore.editorSettings.dataGridOrderByVisible === false ? undefined : defaults?.orderBy;
+      tab.resultPageLimit = tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize, dataTabTarget);
+      endDataTabNavigation(tabId, navigationToken);
+      logPhase("awaiting-filter-confirmation", { tabId });
+      options.onOpened?.(tabId);
+      return;
     }
     queryStore.setExecutingWithId(tabId, openDataId);
     // #13308: with the detached-open setting on, the freshly opened table moves

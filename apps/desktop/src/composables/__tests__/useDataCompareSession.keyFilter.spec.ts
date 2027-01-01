@@ -98,3 +98,17 @@ it("never expands an invalid scope, a missing target or an incomplete comparison
   }
   expect(api.prepareDataCompareMissingTarget).not.toHaveBeenCalled();
 });
+
+it("keeps the table-wide ignored total separate from scoped differences and never schedules ignored rows", async () => {
+  const diff = { added: [row(7, 1), row(70, 1)], removed: [], modified: [], ignoredOnlyCount: 3 };
+  const filtered = await compare({ keyFilter: { column: "tenant_id", value: "7" } }, { result: diff });
+  expect(filtered.result.ignoredOnlyCount).toBe(3);
+  expect(filtered.tables[0].diff.added.map((item) => item.keyValues.tenant_id)).toEqual([7]);
+  expect(filtered.tables[0].diff.ignoredOnlyCount).toBeUndefined();
+  const onlyIgnored = await compare({ keyFilter: { column: "tenant_id", value: "7" } }, { result: { ...diff, added: [] } });
+  expect(onlyIgnored.result).toMatchObject({ status: "same", ignoredOnlyCount: 3 });
+  expect(onlyIgnored.tables).toEqual([]);
+  const all = await compare({}, { result: diff });
+  expect(all.result).toMatchObject({ added: 2, ignoredOnlyCount: 3 });
+  expect(all.tables[0].diff.ignoredOnlyCount).toBe(3);
+});

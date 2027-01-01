@@ -200,6 +200,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "showStatementEndFoldMarkers",
     "showCurrentStatementFrame",
     "showInsertValueHints",
+    "compactQueryToolbar",
     "showConnectionGroupPath",
     "autoAliasTables",
     "preferredTableAlias",

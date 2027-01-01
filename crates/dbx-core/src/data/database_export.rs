@@ -1152,6 +1152,11 @@ fn format_export_sql_literal_typed(
     if database_type == Some(DatabaseType::Postgres) && is_postgres_vector_type(column_type) {
         return format_postgres_vector_sql_literal(value);
     }
+    if database_type == Some(DatabaseType::Postgres) {
+        if let Some(literal) = column_type.and_then(|kind| format_postgres_money_literal(value, kind)) {
+            return literal;
+        }
+    }
     if matches!(database_type, Some(DatabaseType::Mysql)) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
@@ -1216,6 +1221,24 @@ fn format_postgres_bytea_export_literal(value: &Value) -> String {
     }
     let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
     quote_postgres_string_literal(&text)
+}
+
+/// The server reads the text of a `money` value by its own `lc_monetary`: in a German database
+/// '12.50' is 1250. A number means the same everywhere.
+pub(crate) fn format_postgres_money_literal(value: &Value, column_type: &str) -> Option<String> {
+    let number = |value: &Value| match value {
+        Value::Null => Some("NULL".to_string()),
+        Value::String(text) if is_export_numeric_literal(text) => Some(text.clone()),
+        _ => None,
+    };
+    match column_type.trim().to_ascii_lowercase().as_str() {
+        "money" => number(value),
+        "money[]" | "_money" => {
+            let elements = value.as_array()?.iter().map(number).collect::<Option<Vec<_>>>()?;
+            Some(format!("'{{{}}}'::numeric[]", elements.join(",")))
+        }
+        _ => None,
+    }
 }
 
 fn format_postgres_json_export_literal(value: &Value) -> String {
@@ -10478,6 +10501,19 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
 
         assert_eq!(mysql_without_drop, "CREATE VIEW `active_rows` AS SELECT 1;");
         assert_eq!(postgres_with_drop, "CREATE VIEW active_rows AS SELECT 1;");
+    }
+
+    #[test]
+    fn postgres_money_is_exported_as_a_number() {
+        let literal = |value: Value, kind| {
+            super::format_export_sql_literal_typed(&value, Some(DatabaseType::Postgres), Some(kind), false)
+        };
+        assert_eq!(literal(json!("-1234.50"), "money"), "-1234.50");
+        assert_eq!(literal(json!(null), "money"), "NULL");
+        assert_eq!(literal(json!(["12.50", null]), "money[]"), "'{12.50,NULL}'::numeric[]");
+        // A result with a timestamp is read as text, where the server has already formatted the value.
+        assert_eq!(literal(json!("$1,234.50"), "money"), "'$1,234.50'");
+        assert_eq!(literal(json!("12.50"), "text"), "'12.50'");
     }
 
     #[test]

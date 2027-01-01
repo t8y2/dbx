@@ -409,8 +409,8 @@ test("a request rejected by the execution store leaves the selected output alone
   assert.equal(activeOutputView.value, "summary");
 });
 
-test("invalid inline expressions never reach execution, explanation or a multi-connection preview", async () => {
-  const sql = "@set qty=(missing>50)?missing:50; SELECT @qty";
+test.each(["(missing>50)?missing:50", "(4 = 50)?2:1", "(4 > 1)?2:"])("invalid expression %s never reaches execution, explanation or a multi-connection preview", async (expression) => {
+  const sql = `@set qty=${expression}; SELECT @qty`;
   const config = connection();
   const store = useQueryStore();
   const id = store.createTab(config.id, "app", "Stock", "query", undefined, sql);

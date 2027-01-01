@@ -360,6 +360,14 @@ describe("inline date and integer expressions", () => {
     expect(expandSqlVariables(sql).sql.trim()).toBe("SELECT 9007199254740993, -1, '@limit'");
   });
 
+  it.each(["(stock = 50) ? stock : -1", "(stock > ) ? 1 : 2", "(> 1) ? stock : 2", "(stock >= 1)?:2", "(stock > 0)?1:", "(stock > 0)?1"])("blocks malformed integer condition %s", (value) => {
+    expect(() => expandSqlVariables(`@set stock=4; @set result=${value}; SELECT @result`)).toThrow();
+  });
+
+  it.each(["(payload ? 'a')::boolean", "(payload) ? 'a:b'", "(payload) ? 'a'::text", "(payload) ?| array['a:b']", "(payload = 'x')::boolean", "('(a > b)?1:')::text", "(payload /* (x > 1)?1: */)::jsonb"])("preserves PostgreSQL fragment %s", (value) => {
+    expect(expandSqlVariables(`@set result=${value}; SELECT @result`, { databaseType: "postgres" }).sql.trim()).toBe(`SELECT ${value}`);
+  });
+
   it.each(["(unknown>0)?1:0", "(stock>0)?1:missing", "(stock>0)?run():0", "DateTime.Now.AddDays(1).ToString('unsupported')"])("refuses invalid operands or formats in %s", (value) => {
     expect(() => expandSqlVariables(`@set stock=4; @set result=${value}; SELECT @result`)).toThrow();
   });

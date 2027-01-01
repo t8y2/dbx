@@ -216,6 +216,7 @@ export function canSidebarTreeNodeShowExpander(
     hasActiveChildSearch?: boolean;
   },
 ): boolean {
+  if (node.type === "iotdb-path") return true;
   if (node.type === "connection" && options?.databaseType === "mqtt") return false;
   if (isUnavailableSqlServerDatabase(node)) return false;
   const childCount = node.children?.length ?? 0;

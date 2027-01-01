@@ -114,6 +114,7 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     mergeSidebarRemoteSearchResults,
     searchQuery,
     deferredSearchQuery: searchQuery,
+    expandedDeviceFolders: ref(new Set<string>()),
     regexMode: ref(false),
     settingsStore,
     queryStore,

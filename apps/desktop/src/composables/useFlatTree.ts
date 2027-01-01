@@ -65,7 +65,8 @@ export function appendFlatTreeRenderKey(parentRenderKey: string, node: Pick<Tree
   return `${parentRenderKey}${node.type.length}:${node.type}${node.id.length}:${node.id}`;
 }
 
-function walk(children: TreeNode[], depth: number, result: FlatTreeNode[], parentRenderKey: string) {
+type ProjectChildren = (parent: TreeNode) => TreeNode[];
+function walk(children: TreeNode[], depth: number, result: FlatTreeNode[], parentRenderKey: string, project?: ProjectChildren) {
   for (const node of children) {
     // Business ids are delimiter-composed and can collide across different
     // database/schema paths, while the recycler requires a unique row key.
@@ -79,7 +80,7 @@ function walk(children: TreeNode[], depth: number, result: FlatTreeNode[], paren
       poolType: node.type === "connection-group" ? `${node.type}:${node.id}` : node.type,
     });
     if (node.isExpanded && node.children) {
-      walk(node.children, depth + 1, result, renderKey);
+      walk(project ? project(node) : node.children, depth + 1, result, renderKey, project);
     }
   }
 }
@@ -103,9 +104,9 @@ function visibleDescendantEnd(nodes: readonly FlatTreeNode[], parentIndex: numbe
   return end;
 }
 
-export function flattenTree(nodes: TreeNode[]): FlatTreeNode[] {
+export function flattenTree(nodes: TreeNode[], project?: ProjectChildren): FlatTreeNode[] {
   const result: FlatTreeNode[] = [];
-  walk(nodes, 0, result, "");
+  walk(nodes, 0, result, "", project);
   return result;
 }
 

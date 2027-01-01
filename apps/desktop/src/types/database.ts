@@ -2380,6 +2380,7 @@ export interface SqlReferenceAnalysis {
 }
 
 export type TreeNodeType =
+  | "iotdb-path"
   | "connection"
   | "connection-group"
   | "database"

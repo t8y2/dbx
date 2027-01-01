@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { useQueryStore } from "@/stores/queryStore";
 import EditorGroupTabBar from "../EditorGroupTabBar.vue";
 
@@ -14,17 +15,18 @@ afterEach(() => {
   setActivePinia(undefined);
 });
 
-async function mountTabs(split = false) {
+async function mountTabs(split = false, grouped = false) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useQueryStore();
-  const ids = ["a", "b", "c"].map((title) => store.createTab("conn", "db", title));
+  if (grouped) useSettingsStore().editorSettings.tabGroupMode = "database";
+  const ids = ["a", "b", "c"].map((title) => store.createTab("conn", grouped ? title : "db", title));
   if (split) store.splitTabRight(ids[2]!);
   const group = store.groups[0]!;
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
-    render: () => h(TooltipProvider, null, () => store.groups.map((pane) => h(EditorGroupTabBar, { groupId: pane.id, tabs: store.tabs.filter((tab) => pane.tabIds.includes(tab.id)), activeTabId: pane.activeTabId }))),
+    render: () => h(TooltipProvider, null, () => store.groups.map((pane) => h(EditorGroupTabBar, { groupId: pane.id, tabs: pane.tabIds.map((id) => store.tabs.find((tab) => tab.id === id)!), activeTabId: pane.activeTabId }))),
   });
   app.use(pinia);
   app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false }));
@@ -43,7 +45,7 @@ async function mountTabs(split = false) {
     target.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: 14, buttons: type === "pointerup" ? 0 : 1, pointerId: 1, pointerType: "mouse", bubbles: true, cancelable: true }));
     await nextTick();
   };
-  return { tabs, ids, group, pointer, store };
+  return { tabs, ids, group, pointer, store, host };
 }
 
 it.each([
@@ -93,4 +95,31 @@ it("uses the pointer rather than the projected edge when transferring between pa
   await pointer("pointerup", 306);
   expect(group.tabIds).toEqual([ids[0]]);
   expect(store.groups[1]!.tabIds).toEqual([ids[1], ids[2]]);
+});
+
+it("keeps the tail target over the empty strip but drops it outside the bar", async () => {
+  const { tabs, group, ids, pointer, host } = await mountTabs();
+  const strip = host.querySelector(".app-tab-scroll")!;
+  await pointer("pointerdown", 116, tabs[1]);
+  await pointer("pointermove", 225);
+  vi.mocked(document.elementFromPoint).mockReturnValue(null);
+  await pointer("pointermove", 420);
+  expect(tabs[2]!.style.boxShadow).not.toContain("3px");
+  vi.mocked(document.elementFromPoint).mockReturnValue(strip);
+  await pointer("pointermove", 406);
+  expect(tabs[2]!.style.boxShadow).toContain("-3px");
+  await pointer("pointerup", 406);
+  expect(group.tabIds).toEqual([ids[0], ids[2], ids[1]]);
+});
+
+it("looks across a group header without changing the tab database", async () => {
+  const { tabs, group, ids, pointer, store, host } = await mountTabs(false, true);
+  expect(host.querySelectorAll(".tab-group-header").length).toBeGreaterThan(1);
+  await pointer("pointerdown", 116, tabs[1]);
+  await pointer("pointermove", 161);
+  expect(tabs[2]!.style.boxShadow).toContain("-3px");
+  await pointer("pointerup", 161);
+  expect(group.tabIds).toEqual([ids[0], ids[2], ids[1]]);
+  expect(store.tabs.find((tab) => tab.id === ids[1])?.database).toBe("b");
+  expect([...host.querySelectorAll<HTMLElement>("[data-tab-id]")].map((el) => el.dataset.tabId)).toEqual(group.tabIds);
 });

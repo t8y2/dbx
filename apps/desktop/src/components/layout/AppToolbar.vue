@@ -16,6 +16,7 @@ import {
   Bot,
   ArrowLeftRight,
   FileCode,
+  ScrollText,
   BookMarked,
   GitCompareArrows,
   TableProperties,
@@ -55,6 +56,8 @@ import { isWindows } from "@/lib/backend/platform";
 
 const RecentClosedTabsDialog = defineAsyncComponent(() => import("@/components/tabs/RecentClosedTabsDialog.vue"));
 const showRecentClosedTabs = ref(false);
+const SqlLogDialog = defineAsyncComponent(() => import("@/components/sql-file/SqlLogDialog.vue"));
+const showSqlLog = ref(false);
 
 const GithubIcon = {
   render() {
@@ -834,6 +837,16 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
       disabled: false,
     });
   }
+  if (isDesktop) {
+    items.push({
+      value: "sql-log",
+      label: t("toolbar.sqlLog"),
+      icon: ScrollText,
+      action: () => {
+        showSqlLog.value = true;
+      },
+    });
+  }
   if (includeVisiblePrimaryItems || !toolbarItems.value.dataTransfer) {
     items.push({
       value: "transfer",
@@ -1367,6 +1380,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
     >
 
     <WindowControls v-if="showControls" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
+    <SqlLogDialog v-if="showSqlLog" @close="showSqlLog = false" />
     <RecentClosedTabsDialog v-if="showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
   </div>
 </template>

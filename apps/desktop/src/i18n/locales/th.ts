@@ -4396,6 +4396,7 @@ export default withEnglishFallback({
     influxDeleteConfirmMessage: "ลบ Point ที่เลือก {count} รายการจาก InfluxDB 1.x อย่างถาวรหรือไม่? Predicate แต่ละรายการใช้เวลาที่แน่นอนและ Tag ที่มีทั้งหมด การลบย้อนกลับไม่ได้ และอาจเกิดข้อผิดพลาดหลังลบ Point ก่อนหน้าแล้ว",
     influxDeleteTarget: "Measurement: {measurement}",
     influxDeleteConfirm: "ลบ Point",
+    keylessUpdateCount: "ดำเนินการ UPDATE ในตารางที่ไม่มีคีย์หลักแล้ว คุณแก้ไข 1 แถว ฐานข้อมูลรายงานว่ามีผลต่อ {count} แถว โปรดรีเฟรชและตรวจสอบก่อนส่งอีกครั้ง",
     keylessEditWarning: "ไม่มีตัวระบุแถวที่เสถียร",
     keylessEditWarningHint: "ตั้งคีย์ Unique เสมือนหากมีคอลัมน์ที่เหมาะสม มิฉะนั้นการอัปเดตและลบจะใช้ค่าของแถวต้นฉบับทั้งหมดใน WHERE Clause และแถวซ้ำที่เหมือนกันทุกประการอาจได้รับผลพร้อมกัน",
     queryEditReadOnly: "ผลลัพธ์อ่านอย่างเดียว",

@@ -3723,6 +3723,7 @@ export default withEnglishFallback({
     influxDeleteConfirmMessage: "Trwale usunąć {count} zaznaczonych punktów z InfluxDB 1.x? Każdy predykat używa dokładnego czasu i każdego dostępnego tagu. Operacji nie można cofnąć, a błąd może wystąpić już po usunięciu części punktów.",
     influxDeleteTarget: "Pomiar: {measurement}",
     influxDeleteConfirm: "Usuń punkty",
+    keylessUpdateCount: "Wykonano UPDATE w tabeli bez klucza głównego. Edytowano 1 wiersz. Baza danych zgłosiła zmianę w {count} wierszach. Odśwież i sprawdź wynik przed ponownym wysłaniem.",
     keylessEditWarning: "Brak stabilnego identyfikatora wiersza",
     keylessEditWarningHint: "Ustaw wirtualny klucz unikalny, jeśli istnieją odpowiednie kolumny. W przeciwnym razie aktualizacje i usunięcia użyją wszystkich oryginalnych wartości w klauzuli WHERE, a identyczne duplikaty wierszy mogą zostać zmienione wspólnie.",
     queryEditReadOnly: "Wynik tylko do odczytu",

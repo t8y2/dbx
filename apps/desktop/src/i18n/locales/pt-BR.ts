@@ -4033,6 +4033,7 @@ export default withEnglishFallback({
     rollback: "Reverter",
     transactionSaveHint: "Confirmar {count} alteração(ões) pendente(s) em uma transação.",
     nonTransactionalSaveHint: "Salvar {count} alteração(ões) pendente(s) uma a uma. Se uma falhar, as alterações bem-sucedidas anteriores não serão revertidas.",
+    keylessUpdateCount: "UPDATE executado em uma tabela sem chave primária. Você editou 1 linha e o banco informou {count} linhas afetadas. Atualize e confira antes de enviar novamente.",
     keylessEditWarning: "Sem chave primária",
     keylessEditWarningHint: "Esta tabela não possui chave primária. Atualizações e exclusões usam todos os valores originais da linha na cláusula WHERE; linhas exatamente duplicadas podem ser afetadas juntas.",
     queryEditReadOnly: "Resultado somente leitura",

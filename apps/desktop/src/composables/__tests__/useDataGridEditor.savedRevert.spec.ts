@@ -748,3 +748,110 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
     expect(remounted.editor.canRevertSavedChange.value).toBe(false);
   });
 });
+
+describe("keyless single-row update counts", () => {
+  function editKeylessRow(overrides: TestEditorConfig = {}) {
+    const update = "UPDATE `logs` SET `note` = 'after' WHERE BINARY `note` = 'before';";
+    const guard = "SELECT COUNT(*) AS dbx_keyless_row_matches FROM `logs` WHERE BINARY `note` = 'before'";
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: [update],
+      rollbackStatements: [],
+      rollbackUnavailableReason: "missing_primary_key",
+      keylessGuards: [{ sql: guard, maxMatchedRows: 1, message: "ambiguous" }],
+    });
+    const grid = createTestEditor({ primaryKeys: [], tableName: "logs", columns: [{ name: "note", data_type: "TEXT", is_nullable: true, is_primary_key: false }], rows: [["before"], ["second"]], ...overrides });
+    if (overrides.databaseType === "sqlite") Object.assign(grid.result.value, { raw_blob_cells: [] });
+    grid.editor.applyCellValue(0, 0, "after");
+    return grid;
+  }
+
+  it.each([0, 2])("warns on %i affected rows, records the actual count and never replays a completed UPDATE", async (count) => {
+    const { editor, emit, result, onSaveConflict } = editKeylessRow();
+    mocks.executeBatch.mockResolvedValueOnce({ affected_rows: count });
+    await editor.saveChanges();
+    expect(onSaveConflict).toHaveBeenCalledExactlyOnceWith(i18n.global.t("grid.keylessUpdateCount", { count }));
+    expect(mocks.addHistory).toHaveBeenCalledWith(expect.objectContaining({ success: true, affected_rows: count }));
+    expect(emit.mock.calls.filter(([event]) => event === "reload")).toHaveLength(1);
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(editor.saveError.value).toBe("");
+    if (count === 0) expect(result.value.rows[0]).toEqual(["before"]);
+    await editor.saveChanges();
+    expect(mocks.executeBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps edits made during the write and defers the reload", async () => {
+    const { editor, emit, onSaveConflict } = editKeylessRow();
+    mocks.executeBatch.mockImplementationOnce(async () => {
+      editor.applyCellValue(1, 0, "draft");
+      return { affected_rows: 2 };
+    });
+    await editor.saveChanges();
+    expect(onSaveConflict).toHaveBeenCalledOnce();
+    expect(editor.dirtyRows.value.get(1)?.get(0)).toBe("draft");
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(emit.mock.calls.some(([event]) => event === "reload")).toBe(false);
+    expect(mocks.executeBatch).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the preflight refusal and the draft when duplicate rows already exist", async () => {
+    const { editor, onSaveConflict } = editKeylessRow();
+    mocks.executeQuery.mockResolvedValueOnce({ columns: ["dbx_keyless_row_matches"], rows: [[2]] });
+    await editor.saveChanges();
+    expect(editor.saveError.value).toBe("ambiguous");
+    expect(editor.hasPendingChanges.value).toBe(true);
+    expect(onSaveConflict).not.toHaveBeenCalled();
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+  });
+
+  it.each([1, -1, undefined])("does not infer a conflict for an affected count of %j", async (count) => {
+    const { editor, onSaveConflict } = editKeylessRow();
+    mocks.executeBatch.mockResolvedValueOnce({ affected_rows: count });
+    await editor.saveChanges();
+    expect(onSaveConflict).not.toHaveBeenCalled();
+    expect(mocks.executeBatch).toHaveBeenCalledOnce();
+  });
+
+  it.each(["sqlite", "postgres"] as const)("uses the count from the active %s transaction without committing it", async (databaseType) => {
+    mocks.getConfig.mockReturnValue({ id: "conn-1", db_type: databaseType });
+    const { editor, onSaveConflict } = editKeylessRow({ databaseType, manualSession: () => "user-txn" });
+    mocks.executeInManualTransaction.mockResolvedValueOnce([{ columns: ["dbx_keyless_row_matches"], rows: [[1]] }]).mockResolvedValueOnce([{ affected_rows: 2 }]);
+    await editor.saveChanges();
+    expect(onSaveConflict).toHaveBeenCalledExactlyOnceWith(i18n.global.t("grid.keylessUpdateCount", { count: 2 }));
+    expect(mocks.executeInManualTransaction.mock.calls.map(([session]) => session)).toEqual(["user-txn", "user-txn"]);
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
+    expect(mocks.rollbackManualTransaction).not.toHaveBeenCalled();
+  });
+
+  it("does not interpret a JDBC unknown row count as a native MySQL count", async () => {
+    mocks.getConfig.mockReturnValue({ id: "conn-1", db_type: "jdbc", driver_profile: "mysql" });
+    const { editor, onSaveConflict } = editKeylessRow();
+    mocks.executeBatch.mockResolvedValueOnce({ affected_rows: 0 });
+    await editor.saveChanges();
+    expect(onSaveConflict).not.toHaveBeenCalled();
+    expect(mocks.executeBatch).toHaveBeenCalledOnce();
+  });
+
+  it("does not display a stale PostgreSQL query update when the guarded ctid moved after preflight", async () => {
+    mocks.getConfig.mockReturnValue({ id: "conn-1", db_type: "postgres" });
+    const { editor, result, onSaveConflict } = editKeylessRow({
+      databaseType: "postgres",
+      columns: [
+        { name: "note", data_type: "text", is_nullable: true, is_primary_key: false },
+        { name: "__DBX_ROWID", data_type: "text", is_nullable: false, is_primary_key: false },
+      ],
+      rows: [["before", "(0,1)"]],
+      primaryKeys: ["__DBX_ROWID"],
+    });
+    mocks.prepareDataGridSave.mockResolvedValueOnce({
+      statements: ["UPDATE logs SET note = 'after' WHERE ctid = '(0,1)' AND xmin = '51';"],
+      rollbackStatements: [],
+      keylessGuards: [{ sql: "SELECT COUNT(*) FROM logs WHERE ctid = '(0,1)' AND xmin = '51'", minMatchedRows: 1, maxMatchedRows: 1, message: "stale" }],
+    });
+    mocks.executeBatch.mockResolvedValueOnce({ affected_rows: 0 });
+    await editor.saveChanges();
+    expect(mocks.executeBatch).toHaveBeenCalledOnce();
+    expect(onSaveConflict).toHaveBeenCalledExactlyOnceWith(i18n.global.t("grid.keylessUpdateCount", { count: 0 }));
+    expect(result.value.rows[0]).toEqual(["before", "(0,1)"]);
+  });
+});

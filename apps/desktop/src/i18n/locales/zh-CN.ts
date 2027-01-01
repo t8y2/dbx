@@ -4572,6 +4572,7 @@ export default withEnglishFallback({
     influxDeleteConfirmMessage: "确定永久删除所选的 {count} 个 InfluxDB 1.x 数据点吗？每条删除条件都包含精确时间和全部可用标签。删除无法撤销，若中途报错，之前的数据点可能已被删除。",
     influxDeleteTarget: "Measurement：{measurement}",
     influxDeleteConfirm: "删除数据点",
+    keylessUpdateCount: "无主键表的 UPDATE 已执行。编辑了 1 行，数据库报告影响 {count} 行。请刷新核对，避免重复提交。",
     keylessEditWarning: "无稳定行标识",
     keylessEditWarningHint: "如果有合适的列，可以设置虚拟唯一键；否则保存更新或删除时会使用整行原始值作为 WHERE 条件，完全重复的行可能被一并影响。",
     queryEditReadOnly: "只读结果",

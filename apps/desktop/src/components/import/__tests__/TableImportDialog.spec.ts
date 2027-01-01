@@ -12,22 +12,22 @@ const backend = vi.hoisted(() => ({
   importTableFile: vi.fn(),
   previewTableImportCreateSql: vi.fn(),
   cancelTableImport: vi.fn(),
+  previewTableImportFile: vi.fn(async (file: File, options: { parseOptions?: { decodeFormulaGuard?: boolean } }) => ({
+    fileName: file.name,
+    filePath: `/fixtures/${file.name}`,
+    fileType: file.name.endsWith(".sql") ? "sql" : "csv",
+    sizeBytes: 5,
+    columns: [file.name.startsWith("guarded") ? (options.parseOptions?.decodeFormulaGuard ? "=id" : "'=id") : "id"],
+    rows: [[1]],
+    totalRows: 1,
+    sourceFingerprint: file.name,
+  })),
 }));
 vi.mock("@/lib/backend/api", () => ({
   ...backend,
   listSchemas: async () => ["public"],
   listTables: async () => [{ name: "customers" }],
   listDataTypes: async () => [],
-  previewTableImportFile: async () => ({
-    fileName: "incoming.csv",
-    filePath: "/fixtures/incoming.csv",
-    fileType: "csv",
-    sizeBytes: 5,
-    columns: ["id"],
-    rows: [[1]],
-    totalRows: 1,
-    sourceFingerprint: "incoming",
-  }),
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/stores/connectionStore", () => ({
@@ -63,7 +63,7 @@ async function click(label: string) {
   buttons(label)[0]!.click();
 }
 
-async function openWithCsv(prefillTable?: string) {
+async function openWithCsv(prefillTable?: string, names = ["incoming.csv"]) {
   host = document.createElement("div");
   document.body.appendChild(host);
   app = createApp({ render: () => h(TableImportDialog, { open: true, prefillConnectionId: "db", prefillDatabase: "test", prefillSchema: "public", prefillTable }) });
@@ -71,7 +71,7 @@ async function openWithCsv(prefillTable?: string) {
   app.mount(host);
   await vi.waitFor(() => expect(dialog()?.querySelector('input[type="file"]')).toBeInstanceOf(HTMLInputElement));
   const input = dialog()!.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: [new File(["id\n1\n"], "incoming.csv")] });
+  Object.defineProperty(input, "files", { value: names.map((name) => new File(["id\n1\n"], name)) });
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await vi.waitFor(() => expect(dialog()?.textContent).toContain("1 rows, 1 columns"));
 }
@@ -208,6 +208,26 @@ describe("TableImportDialog", () => {
 
     pending.resolve({ importId: request.importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 });
     await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
+  });
+
+  it("reloads delimited previews for the formula guard without reloading SQL sources", async () => {
+    backend.getColumns.mockResolvedValue([]);
+    backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv(undefined, ["guarded_a.csv", "guarded_b.csv", "legacy.sql"]);
+    const option = Array.from(dialog()!.querySelectorAll("label")).find((label) => label.textContent?.includes(en.tableImport.decodeFormulaGuard))!;
+    option.querySelector("input")!.click();
+    await vi.waitFor(() => expect(backend.previewTableImportFile).toHaveBeenCalledTimes(5));
+    await click("Next");
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("=id"));
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledTimes(3));
+    expect(backend.previewTableImportFile.mock.calls.map(([file]) => file.name)).toEqual(["guarded_a.csv", "guarded_b.csv", "legacy.sql", "guarded_a.csv", "guarded_b.csv"]);
+    for (const [request] of backend.importTableFile.mock.calls) {
+      const isSql = request.sourceFormat === "sql";
+      expect(request.parseOptions.decodeFormulaGuard).toBe(isSql ? undefined : true);
+      expect(request.mappings.map((mapping: { sourceColumn: string }) => mapping.sourceColumn)).toEqual([isSql ? "id" : "=id"]);
+    }
   });
 
   it("creates a table from the file when opened from the database", async () => {

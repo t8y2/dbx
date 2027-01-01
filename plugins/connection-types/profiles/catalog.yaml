@@ -671,6 +671,13 @@ profiles:
     user: root
     urlParams: sql_dialect=table
     category: timeseries
+  - id: greptimedb
+    dbType: mysql
+    label: GreptimeDB
+    icon: greptimedb
+    port: 4002
+    user: root
+    category: timeseries
   - id: etcd
     dbType: etcd
     label: etcd

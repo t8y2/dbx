@@ -10,9 +10,18 @@ import {
   supportsDatabaseFeature,
   usesAgentCursorForQuery,
   usesAgentCursorForTableData,
+  supportsStreamingTableExport,
 } from "@/lib/database/databaseDriverManifest";
 
 describe("databaseDriverManifest", () => {
+  it("offers the experimental streaming export cursor to HighGo only", () => {
+    expect(supportsStreamingTableExport("highgo")).toBe(true);
+    expect(supportsStreamingTableExport("postgres")).toBe(false);
+    expect(supportsStreamingTableExport("cassandra")).toBe(false);
+    expect(supportsStreamingTableExport(undefined)).toBe(false);
+  });
+
+
   it("advertises implemented Xugu capabilities without enabling unsupported features", () => {
     expect(databaseProductCapabilities("xugu")).toEqual({
       queryExecution: true,

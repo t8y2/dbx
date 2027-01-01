@@ -133,6 +133,7 @@ import type {
 } from "@/types/database";
 import { isSchemaAware, supportsTableVacuum, supportsTransfer } from "@/lib/database/databaseCapabilities";
 import { supportsAiAssistantContext, supportsDataDictionary, supportsSchemaDiagram, supportsTableImport, supportsTableStructureEditing, supportsTableTruncate } from "@/lib/database/databaseFeatureSupport";
+import { supportsStreamingTableExport } from "@/lib/database/databaseDriverManifest";
 import {
   codeMirrorSqlDialect,
   connectionObjectTreeNodeSchema,
@@ -4854,6 +4855,7 @@ async function exportTableData(
         ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         batchSize: settings.exportBatchSize,
+        streamingCursor: settings.tableExportStreamingEnabled && supportsStreamingTableExport(databaseType),
         skipCount: format === "sql" || skipMySqlViewExportCount(databaseType, captured.tableType),
         rowLimit,
       };

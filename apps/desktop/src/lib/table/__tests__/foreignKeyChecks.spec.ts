@@ -140,3 +140,13 @@ describe("foreign key checks option", () => {
     expect(outcome.failed.map((f) => f.target)).toEqual(["b"]);
   });
 });
+
+it("reports only the failed statement when a fail-fast batch returns a partial result", () => {
+  const plan = [{ target: "a" }, { target: "b" }, { target: "c" }];
+  const rows = [result(0), result(1, { execution_error: true, rows: [["locked"]] })];
+  const stopped = foreignKeyChecksTargetResults(plan, rows, { continueOnError: false });
+  expect(stopped.succeeded).toEqual(["a"]);
+  expect(stopped.failed.map((f) => f.target)).toEqual(["b"]);
+  expect(foreignKeyChecksTargetResults(plan, rows, { continueOnError: true }).failed.map((f) => f.target)).toEqual(["b", "c"]);
+  expect(foreignKeyChecksTargetResults(plan, [result(0)], { continueOnError: false }).failed).toHaveLength(2);
+});

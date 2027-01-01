@@ -294,6 +294,7 @@ import { filterObjectBrowserTableColumns, objectBrowserStructurePeekTarget, sort
 import { visibleMongoCollections } from "@/lib/sidebar/mongoCollectionMutation";
 import { createSidePanelRequestGuard } from "@/lib/table/sidePanelRequestGuard";
 import { runBatchTableTruncate } from "@/lib/table/batchTableTruncate";
+import { queryResultFailure } from "@/lib/query/queryResultError";
 import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
 import { formatIndexKeys } from "@/lib/table/mysqlIndexOrder";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
@@ -815,6 +816,8 @@ const expandedPartitionParentIds = ref<Set<string>>(new Set());
 const showBatchDropConfirm = ref(false);
 const batchDropExecuting = ref(false);
 const batchDropContinueOnError = ref(false);
+const batchTruncateContinueOnError = ref(false);
+const batchEmptyContinueOnError = ref(true);
 const batchDropProgress = ref({ completed: 0, total: 0 });
 const batchDropPreviewSql = ref("");
 const batchDropPreviewError = ref("");
@@ -836,7 +839,7 @@ const batchTruncateDisplaySql = computed(() => foreignKeyChecksPreview(batchTrun
 const batchEmptyDisplaySql = computed(() => foreignKeyChecksPreview(batchEmptyPreviewSql.value, batchForeignKeyChecks.value, effectiveDatabaseType.value));
 
 /** Run one statement per row with the chosen FOREIGN_KEY_CHECKS on a single session. */
-async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void, batchOptions?: { continueOnError: boolean }) {
+async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void, batchOptions?: { continueOnError: boolean; excludeUnattempted?: boolean }) {
   const mode = batchForeignKeyChecks.value;
   if (mode === "default") throw new Error("Foreign key checks override is not selected");
   const clientSessionId = `foreign-key-checks:${uuid()}`;
@@ -853,7 +856,7 @@ async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target:
     (progress) => onProgress?.(progress.completed),
     batchOptions,
   );
-  return foreignKeyChecksTargetResults(plan, results);
+  return foreignKeyChecksTargetResults(plan, results, batchOptions?.excludeUnattempted ? batchOptions : undefined);
 }
 // Paste table dialog state
 const showPasteDialog = ref(false);
@@ -4350,6 +4353,7 @@ async function refreshBatchTruncatePreviewSql() {
 function requestBatchTruncateTables() {
   if (selectedTableCount.value === 0 || !supportsTruncateTable.value) return;
   batchTruncateCascade.value = false;
+  batchTruncateContinueOnError.value = false;
   batchForeignKeyChecks.value = "default";
   batchTruncatePreviewSql.value = "";
   void refreshBatchTruncatePreviewSql();
@@ -4379,8 +4383,10 @@ async function refreshMutatedTableDataTabsForRows(rows: readonly ObjectBrowserRo
 }
 
 async function confirmBatchTruncateTables() {
+  const stopped = (success: number, skipped: number) => [t("databaseEmpty.result", { success, failed: 1 }), t("databaseEmpty.skipped", { count: skipped })].join(" · ");
   const targets = [...selectedTableRows.value];
   if (targets.length === 0) return;
+  const continueOnError = batchTruncateContinueOnError.value;
   let batchSql = "";
   const start = Date.now();
   let successRecorded = false;
@@ -4396,18 +4402,28 @@ async function confirmBatchTruncateTables() {
     batchSql = useForeignKeyChecks ? foreignKeyChecksPreview(statements.map(({ sql }) => sql).join("\n"), batchForeignKeyChecks.value, effectiveDatabaseType.value) : statements.map(({ sql }) => sql).join(";\n");
     const executed = await executeObjectBrowserSqlWithProductionGuard(batchSql, async () => {
       if (useForeignKeyChecks) {
-        const outcome = await runObjectBrowserForeignKeyChecksBatch(statements.map((item) => ({ target: item.row, sql: item.sql })));
+        const outcome = await runObjectBrowserForeignKeyChecksBatch(
+          statements.map((item) => ({ target: item.row, sql: item.sql })),
+          undefined,
+          { continueOnError, excludeUnattempted: true },
+        );
         if (outcome.succeeded.length) await refreshMutatedTableDataTabsForRows(outcome.succeeded);
-        const failure = outcome.failed[0];
-        if (failure) throw new Error(`${failure.target.name}: ${failure.error.message}`);
+        if (outcome.failed.length) {
+          const messages = outcome.failed.map(({ target, error }) => `${target.name}: ${error.message}`);
+          const skipped = statements.length - outcome.succeeded.length - outcome.failed.length;
+          if (skipped > 0) messages.push(stopped(outcome.succeeded.length, skipped));
+          throw new Error(messages.join("\n"));
+        }
         return true;
       }
       await runBatchTableTruncate(
         statements,
         async ({ sql }) => {
-          await api.executeQuery(props.connection.id, props.database, sql);
+          const result = await api.executeQuery(props.connection.id, props.database, sql);
+          if (result.execution_error) throw queryResultFailure(result);
         },
         async (succeeded) => refreshMutatedTableDataTabsForRows(succeeded.map(({ row }) => row)),
+        { continueOnError, label: ({ row }) => row.name, stopped },
       );
       return true;
     });
@@ -4456,6 +4472,7 @@ function requestBatchEmptyTables() {
   if (targets.length === 0) return;
   batchEmptyPlan.value = [];
   batchEmptyPreviewSql.value = "";
+  batchEmptyContinueOnError.value = true;
   batchForeignKeyChecks.value = "default";
   void refreshBatchEmptyPreviewSql(targets)
     .then(() => {
@@ -4470,6 +4487,7 @@ function requestBatchEmptyTables() {
 async function confirmBatchEmptyTables() {
   const plan = batchEmptyPlan.value.slice();
   if (plan.length === 0) return;
+  const continueOnError = batchEmptyContinueOnError.value;
   const start = Date.now();
   const asynchronousMutation = effectiveDatabaseType.value === "clickhouse";
   const useForeignKeyChecks = batchForeignKeyChecksOverride.value;
@@ -4477,12 +4495,21 @@ async function confirmBatchEmptyTables() {
   const result = await executeObjectBrowserSqlWithProductionGuard(reviewSql, async () => {
     if (useForeignKeyChecks) {
       // Keep the plan items as targets so the existing empty-result feedback stays unchanged.
-      const outcome = await runObjectBrowserForeignKeyChecksBatch(plan.map((item) => ({ target: item, sql: item.sql })));
+      const outcome = await runObjectBrowserForeignKeyChecksBatch(
+        plan.map((item) => ({ target: item, sql: item.sql })),
+        undefined,
+        { continueOnError, excludeUnattempted: true },
+      );
       return { succeeded: outcome.succeeded, failed: outcome.failed.map(({ target, error }) => ({ target, error: error.message })) };
     }
-    return runBatchTableEmpty(plan, async ({ sql }) => {
-      await api.executeQuery(props.connection.id, props.database, sql);
-    });
+    return runBatchTableEmpty(
+      plan,
+      async ({ sql }) => {
+        const result = await api.executeQuery(props.connection.id, props.database, sql);
+        if (result.execution_error) throw queryResultFailure(result);
+      },
+      { continueOnError },
+    );
   });
   if (!result) return;
   await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
@@ -4499,18 +4526,21 @@ async function confirmBatchEmptyTables() {
     console.error(`Failed to empty table "${failure.target.target.name}":`, failure.error);
   }
   const feedback = batchTableEmptyFeedback(result, asynchronousMutation);
+  const skipped = plan.length - result.succeeded.length - result.failed.length;
+  const stopReason = skipped > 0 ? t("databaseEmpty.skipped", { count: skipped }) : "";
   if (feedback === "success") {
     toast(t("contextMenu.batchEmptySuccess", { count: result.succeeded.length }), 3000);
   } else if (feedback === "submitted") {
     toast(t("contextMenu.batchEmptySubmitted", { count: result.succeeded.length }), 3000);
   } else if (feedback === "submitted-partial") {
-    toast(t("contextMenu.batchEmptySubmittedPartial", { success: result.succeeded.length, failed: result.failed.length }), 5000);
+    toast([t("contextMenu.batchEmptySubmittedPartial", { success: result.succeeded.length, failed: result.failed.length }), stopReason].filter(Boolean).join(" · "), 5000);
   } else {
-    toast(t("contextMenu.batchEmptyPartialFail", { success: result.succeeded.length, failed: result.failed.length }), 5000);
+    toast([t("contextMenu.batchEmptyPartialFail", { success: result.succeeded.length, failed: result.failed.length }), stopReason].filter(Boolean).join(" · "), 5000);
   }
   batchEmptyPlan.value = [];
   showBatchEmptyConfirm.value = false;
   if (result.succeeded.length > 0) {
+    await refreshMutatedTableDataTabsForRows(result.succeeded.map(({ target }) => target));
     clearTableSelection();
     await reload();
     await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, selectedSchema.value);
@@ -8887,8 +8917,15 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     :confirm-label="t('objects.truncateSelected')"
     @confirm="confirmBatchTruncateTables"
   >
-    <template v-if="canBatchTruncateCascade || supportsBatchForeignKeyChecks" #options>
+    <template v-if="selectedTableCount > 1 || canBatchTruncateCascade || supportsBatchForeignKeyChecks" #options>
       <ForeignKeyChecksSelect v-if="supportsBatchForeignKeyChecks" v-model="batchForeignKeyChecks" />
+      <label v-if="selectedTableCount > 1" class="mb-3 flex items-start gap-2 rounded-md border bg-muted/20 px-3 py-2 text-sm">
+        <input v-model="batchTruncateContinueOnError" type="checkbox" class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-primary" />
+        <span class="grid gap-0.5">
+          <span class="font-medium text-foreground">{{ t("diff.continueOnError") }}</span>
+          <span class="text-xs leading-5 text-muted-foreground">{{ t("diff.continueOnErrorHint") }}</span>
+        </span>
+      </label>
       <label v-if="canBatchTruncateCascade" class="mb-3 flex items-start gap-2 rounded-md border bg-muted/20 px-3 py-2 text-sm">
         <input v-model="batchTruncateCascade" type="checkbox" class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-primary" @change="refreshBatchTruncatePreviewSql()" />
         <span class="grid gap-0.5">
@@ -8907,8 +8944,15 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     :confirm-label="t('contextMenu.batchEmpty', { count: batchEmptyPlan.length })"
     @confirm="confirmBatchEmptyTables"
   >
-    <template v-if="supportsBatchForeignKeyChecks" #options>
-      <ForeignKeyChecksSelect v-model="batchForeignKeyChecks" />
+    <template v-if="batchEmptyPlan.length > 1 || supportsBatchForeignKeyChecks" #options>
+      <ForeignKeyChecksSelect v-if="supportsBatchForeignKeyChecks" v-model="batchForeignKeyChecks" />
+      <label v-if="batchEmptyPlan.length > 1" class="mb-3 flex items-start gap-2 rounded-md border bg-muted/20 px-3 py-2 text-sm">
+        <input v-model="batchEmptyContinueOnError" type="checkbox" class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-primary" />
+        <span class="grid gap-0.5">
+          <span class="font-medium text-foreground">{{ t("diff.continueOnError") }}</span>
+          <span class="text-xs leading-5 text-muted-foreground">{{ t("diff.continueOnErrorHint") }}</span>
+        </span>
+      </label>
     </template>
   </DangerConfirmDialog>
 

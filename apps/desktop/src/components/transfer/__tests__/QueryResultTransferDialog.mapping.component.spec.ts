@@ -31,7 +31,7 @@ const enter = async (input: HTMLInputElement, value: string) => {
   await nextTick();
 };
 
-async function setup(create = false, leading = false) {
+async function setup(create = false, leading = false, sourceDatabaseType: "mysql" | "postgres" = "mysql") {
   vi.clearAllMocks();
   const pinia = createPinia();
   const connections = useConnectionStore(pinia);
@@ -50,7 +50,7 @@ async function setup(create = false, leading = false) {
   const tab = query.tabs.find((item) => item.id === id)!;
   tab.result = { ...result, has_more: false };
   const loadResult = vi.fn(() => query.fetchTabResultForExport(id, undefined, true));
-  const app = createApp(() => h(QueryResultTransferDialog, { open: open.value, sourceConnectionId: "src", sourceDatabase: "sample", sourceDatabaseType: "mysql", result, loadResult }));
+  const app = createApp(() => h(QueryResultTransferDialog, { open: open.value, sourceConnectionId: "src", sourceDatabase: "sample", sourceDatabaseType, result, loadResult }));
   const host = document.body.appendChild(document.createElement("div"));
   app.use(pinia).use(i18n).mount(host);
   onTestFinished(() => {
@@ -161,4 +161,33 @@ it("submits overwrite and mapped insert together without retrying a failed trans
   expect(api.executeInTransaction).toHaveBeenCalledOnce();
   expect(vi.mocked(api.executeInTransaction).mock.calls[0]![2]).toEqual(["DELETE FROM `orders`", "INSERT INTO `orders` (`id`, `buyer`) VALUES (101, 17)"]);
   expect(api.executeQuery).not.toHaveBeenCalled();
+});
+
+it("applies a type override only to the second mapped id after hidden columns are removed", async () => {
+  const { confirm } = await setup(true, true, "postgres");
+  const type = document.querySelector<HTMLSelectElement>("#transfer-type-3")!;
+  type.value = "DECIMAL(38,0)";
+  type.dispatchEvent(new Event("change"));
+  await nextTick();
+  await confirm();
+  await vi.waitFor(() => expect(api.executeInTransaction).toHaveBeenCalledOnce());
+  expect(vi.mocked(api.executeQuery).mock.calls[0]![2]).toBe("CREATE TABLE `orders` (`id` INTEGER, `buyer` DECIMAL(38,0))");
+  expect(vi.mocked(api.executeInTransaction).mock.calls[0]![2]).toEqual(["INSERT INTO `orders` (`id`, `buyer`) VALUES (101, 17)"]);
+});
+
+it("ignores the JSON override of an excluded field before validating its values", async () => {
+  const { confirm, include } = await setup(true, false, "postgres");
+  include[2]!.click();
+  await nextTick();
+  const type = document.querySelector<HTMLSelectElement>("#transfer-type-3")!;
+  type.value = "JSON";
+  type.dispatchEvent(new Event("change"));
+  await nextTick();
+  expect(type.value).toBe("JSON");
+  include[2]!.click();
+  await nextTick();
+  expect(document.querySelector("#transfer-type-3")).toBeNull();
+  await confirm();
+  await vi.waitFor(() => expect(api.executeInTransaction).toHaveBeenCalledOnce());
+  expect(vi.mocked(api.executeQuery).mock.calls[0]![2]).not.toContain("JSON");
 });

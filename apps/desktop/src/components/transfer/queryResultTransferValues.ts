@@ -1,4 +1,5 @@
 import type { DatabaseType } from "@/types/database";
+import { getDataTypeOptions } from "@/lib/table/tableStructureEditorState";
 import { parseBinaryCellBytes } from "@/lib/dataGrid/binaryCellDownload";
 import { binaryQueryResultValueHex } from "./queryResultTransfer";
 import { normalizeQueryResultColumnType } from "./queryResultTransfer";
@@ -267,6 +268,27 @@ export function queryResultTransferTargetType(sourceType: string | undefined, da
     return textTargetType(databaseType);
   }
   return textTargetType(databaseType);
+}
+
+// 仅从目标库的内置类型中选择可由现有写入逻辑处理的类型，不拼接用户输入的声明。
+export function queryResultTransferTypeChoices(sourceType: string | undefined, databaseType: DatabaseType, sourceDatabaseType?: DatabaseType): string[] {
+  if (!sourceDatabaseType || sourceDatabaseType === databaseType || !["dameng", "mysql", "postgres"].includes(databaseType)) return [];
+  const type = normalizeSourceType(sourceType, sourceDatabaseType)?.trim();
+  if (!type || !isGenericTypeDeclaration(type) || type.endsWith("[]")) return [];
+  const inferred = queryResultTransferTargetType(sourceType, databaseType, sourceDatabaseType);
+  const supported = getDataTypeOptions(databaseType);
+  if (INTEGER_COLUMN_TYPE_RE.test(type)) {
+    const decimal = databaseType === "dameng" ? "number" : "decimal";
+    return supported.includes(decimal) ? [decimal.toUpperCase() + "(38,0)"] : [];
+  }
+  if (!/^(?:jsonb?|n?(?:var)?char2?|character(?: varying)?|(?:tiny|medium|long|n)?text|n?clob)\b/i.test(type)) return [];
+  const choices = [textTargetType(databaseType), "JSON", "JSONB"];
+  return choices.filter((name) => supported.includes(name.toLowerCase()) && name !== inferred.toUpperCase());
+}
+
+export function resolveTransferColumnType(sourceType: string | undefined, databaseType: DatabaseType, sourceDatabaseType: DatabaseType | undefined, override?: string): string | undefined {
+  if (!override) return queryResultTransferTargetType(sourceType, databaseType, sourceDatabaseType);
+  return queryResultTransferTypeChoices(sourceType, databaseType, sourceDatabaseType).includes(override) ? override : undefined;
 }
 
 function escapedTextLiteral(value: string, databaseType: DatabaseType, targetType?: string): string | undefined {

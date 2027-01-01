@@ -723,6 +723,8 @@ const {
   deleteConnectionGroup,
   newConnectionInGroup,
   newSubgroup,
+  cloneConnectionGroup,
+  cloningConnectionGroup,
   confirmDeleteGroup,
   deletingConnectionGroups,
   moveToGroup,
@@ -8671,6 +8673,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     items.push({ label: "", separator: true });
     items.push({ label: t("toolbar.newConnection"), action: newConnectionInGroup, icon: Plus });
     items.push({ label: t("connectionGroup.newGroup"), action: newSubgroup, icon: FolderPlus });
+    items.push({ label: t("connectionGroup.cloneGroup"), action: cloneConnectionGroup, icon: CopyPlus, disabled: cloningConnectionGroup.value });
     items.push({
       sidebarActionId: "connectionGroup.openConnections",
       label: connectionGroupConnectMenuLabel(),

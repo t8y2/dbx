@@ -1135,12 +1135,16 @@ fn markdown_table(headers: &[&str], rows: &[Value], keys: &[&str]) -> String {
 }
 
 fn csv_table(headers: &[&str], rows: &[Value]) -> String {
-    let mut output = format!("{}\n", headers.join(","));
+    let mut output = headers.iter().map(|header| csv_cell(header)).collect::<Vec<_>>().join(",");
+    output.push('\n');
     for row in rows {
-        output.push_str(&format!(
-            "{}\n",
-            headers.iter().map(|key| csv_cell(&format_cell(&row[*key]))).collect::<Vec<_>>().join(",")
-        ));
+        let cells = headers.iter().map(|key| match &row[*key] {
+            Value::Null => String::new(),
+            Value::String(text) => csv_cell(text),
+            other => csv_cell(&other.to_string()),
+        });
+        output.push_str(&cells.collect::<Vec<_>>().join(","));
+        output.push('\n');
     }
     output
 }
@@ -1155,7 +1159,7 @@ fn format_cell(value: &Value) -> String {
 }
 
 fn csv_cell(value: &str) -> String {
-    if value.contains([',', '"', '\n']) {
+    if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
         value.to_string()
@@ -1471,6 +1475,15 @@ mod tests {
     fn formats_csv_using_existing_escaping_rules() {
         let rows = vec![json!({ "name": "alpha,beta", "value": "a\"b" })];
         assert_eq!(csv_table(&["name", "value"], &rows), "name,value\n\"alpha,beta\",\"a\"\"b\"\n");
+    }
+
+    #[test]
+    fn csv_quotes_headers_and_preserves_pipes_and_line_breaks() {
+        let rows = [json!({ "city,state": "A|B", "notes": "one\ntwo", "legacy": "x\ry" })];
+        assert_eq!(
+            csv_table(&["city,state", "notes", "legacy"], &rows),
+            "\"city,state\",notes,legacy\nA|B,\"one\ntwo\",\"x\ry\"\n"
+        );
     }
 
     #[test]

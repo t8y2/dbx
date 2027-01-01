@@ -117,7 +117,7 @@ import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksD
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import LightDropdown from "@/components/ui/LightDropdown.vue";
-import { parseSidebarObjectNameFilterScopeKey } from "@/lib/sidebar/sidebarObjectNameFilter";
+import { parseSidebarObjectNameFilterScopeKey, sidebarFilterGroups, type SidebarFilterGroup } from "@/lib/sidebar/sidebarObjectNameFilter";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { cancelPendingSidebarDataOpen, runSidebarDataOpenImmediately, type SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
@@ -254,6 +254,11 @@ const sidebarTableNameFilterTarget = ref<TreeNode | null>(null);
 const sidebarTableNameFilterOpen = ref(false);
 const tableNameFilterIncludeDraft = ref("");
 const tableNameFilterExcludeDraft = ref("");
+const filterGroups = ref<SidebarFilterGroup[]>([]);
+const editingFilterGroup = ref<number | null>(null);
+const filterGroupName = ref("");
+const duplicateFilterGroup = computed(() => filterGroups.value.some((group, index) => index !== editingFilterGroup.value && group.name === filterGroupName.value.trim()));
+const invalidFilterGroup = computed(() => editingFilterGroup.value !== null && (!filterGroupName.value.trim() || duplicateFilterGroup.value || !(tableNameFilterIncludeDraft.value.trim() || tableNameFilterExcludeDraft.value.trim())));
 let sidebarActionGeneration = 0;
 const sidebarDdlDatabaseType = computed(() => {
   const connectionId = sidebarDdlTarget.value?.connectionId;
@@ -3158,11 +3163,29 @@ function patternsFromDraft(value: string): string[] {
     .filter(Boolean);
 }
 
+function selectFilterGroup(index: number | null) {
+  editingFilterGroup.value = index;
+  const group = index === null ? undefined : filterGroups.value[index];
+  filterGroupName.value = group?.name ?? "";
+  if (index === -1) return;
+  tableNameFilterIncludeDraft.value = group?.includePatterns.join("\n") ?? "";
+  tableNameFilterExcludeDraft.value = group?.excludePatterns.join("\n") ?? "";
+}
+
+function removeFilterGroup() {
+  const index = editingFilterGroup.value;
+  if (index === null || index < 0) return;
+  filterGroups.value.splice(index, 1);
+  selectFilterGroup(null);
+}
+
 function openSidebarTableNameFilters(node: TreeNode) {
   const scopeKey = tableNameFilterScopeForNode(node);
   if (!scopeKey) return;
   beginSidebarAction();
   sidebarTableNameFilterTarget.value = createSidebarActionTarget(node);
+  filterGroups.value = sidebarFilterGroups(store.sidebarTableNameFilters, scopeKey);
+  selectFilterGroup(null);
   const filter = store.sidebarTableNameFilters[scopeKey];
   tableNameFilterIncludeDraft.value = filter?.includePatterns.join("\n") ?? "";
   tableNameFilterExcludeDraft.value = filter?.excludePatterns.join("\n") ?? "";
@@ -3178,7 +3201,17 @@ async function saveSidebarTableNameFilters() {
     includePatterns: patternsFromDraft(tableNameFilterIncludeDraft.value),
     excludePatterns: patternsFromDraft(tableNameFilterExcludeDraft.value),
   };
-  const revision = store.setSidebarTableNameFilter(scopeKey, filter);
+  if (invalidFilterGroup.value) return;
+  const groups = [...filterGroups.value];
+  const index = editingFilterGroup.value;
+  if (index !== null) groups[index < 0 ? groups.length : index] = { name: filterGroupName.value.trim(), ...filter };
+  let revision: number;
+  try {
+    revision = store.setSidebarTableNameFilter(scopeKey, filter, groups);
+  } catch (error) {
+    toast(String(error), 5000);
+    return;
+  }
   sidebarTableNameFilterOpen.value = false;
   const currentTarget = findSidebarActionTarget(store.treeNodes, target);
   if (currentTarget) {
@@ -3191,8 +3224,7 @@ async function saveSidebarTableNameFilters() {
 }
 
 function clearSidebarTableNameFilters() {
-  tableNameFilterIncludeDraft.value = "";
-  tableNameFilterExcludeDraft.value = "";
+  selectFilterGroup(null);
 }
 
 function openSidebarProcedureSql(sql: string) {
@@ -4288,14 +4320,26 @@ defineExpose({
 
     <SidebarVisibleNacosNamespacesDialog v-if="sidebarVisibleNacosNamespacesTarget?.connectionId" v-model:open="sidebarVisibleNacosNamespacesOpen" :connection-id="sidebarVisibleNacosNamespacesTarget.connectionId" :connection-name="sidebarVisibleNacosNamespacesTarget.label" />
     <Dialog v-model:open="sidebarTableNameFilterOpen">
-      <DialogContent class="max-w-xl">
+      <DialogContent class="max-h-[90vh] max-w-xl overflow-y-auto">
         <DialogHeader class="space-y-2">
           <DialogTitle>{{ t("contextMenu.tableNameFilters") }}</DialogTitle>
           <DialogDescription>
             {{ t("contextMenu.tableNameFiltersDescription") }}
           </DialogDescription>
         </DialogHeader>
-        <div class="space-y-5 py-1">
+        <div class="space-y-3 py-1">
+          <div class="flex flex-wrap items-center gap-1.5" data-filter-groups>
+            <Button v-if="filterGroups.length" size="sm" variant="outline" @click="selectFilterGroup(null)">{{ t("objects.all") }}</Button>
+            <Button v-for="(group, index) in filterGroups" :key="group.name" size="sm" :variant="editingFilterGroup === index ? 'default' : 'outline'" :aria-pressed="editingFilterGroup === index" @click="selectFilterGroup(index)">
+              <span class="max-w-48 truncate">{{ group.name }}</span>
+            </Button>
+            <Button size="sm" variant="outline" @click="selectFilterGroup(-1)">{{ t("connectionGroup.newGroup") }}</Button>
+          </div>
+          <div v-if="editingFilterGroup !== null" class="flex items-center gap-2">
+            <input v-model="filterGroupName" class="h-9 min-w-0 flex-1 rounded-md border bg-background px-3 text-sm" :placeholder="t('tabs.groupName')" :aria-label="t('tabs.groupName')" maxlength="80" />
+            <Button v-if="editingFilterGroup >= 0" size="sm" variant="ghost" @click="removeFilterGroup">{{ t("tableVGroup.deleteGroup") }}</Button>
+          </div>
+          <p v-if="editingFilterGroup !== null && duplicateFilterGroup" role="alert" class="text-xs text-destructive">{{ t("multiDbExecute.groupNameExists") }}</p>
           <select v-if="tableNameFilterSources.length" class="h-9 w-full rounded-md border bg-background px-3 text-sm" :aria-label="t('contextMenu.tableNameFilterCopyFrom')" @change="copySidebarTableNameFilterDraft">
             <option value="" disabled selected>{{ t("contextMenu.tableNameFilterCopyFrom") }}</option>
             <option v-for="source in tableNameFilterSources" :key="source.key" :value="source.key">{{ source.label }}</option>
@@ -4322,7 +4366,7 @@ defineExpose({
           <Button variant="ghost" @click="clearSidebarTableNameFilters">{{ t("common.clear") }}</Button>
           <div class="flex gap-2">
             <Button variant="outline" @click="sidebarTableNameFilterOpen = false">{{ t("dangerDialog.cancel") }}</Button>
-            <Button @click="saveSidebarTableNameFilters">{{ t("common.save") }}</Button>
+            <Button :disabled="invalidFilterGroup" @click="saveSidebarTableNameFilters">{{ t("common.save") }}</Button>
           </div>
         </DialogFooter>
       </DialogContent>

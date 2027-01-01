@@ -1,4 +1,5 @@
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
+import { replaceSidebarFilterGroups, type SidebarFilterGroup } from "@/lib/sidebar/sidebarObjectNameFilter";
 import { defineStore } from "pinia";
 import type { SqlFilePreview } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
@@ -2336,13 +2337,14 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
-  function setSidebarTableNameFilter(scopeKey: string, filter: TableNameFilter) {
+  function setSidebarTableNameFilter(scopeKey: string, filter: TableNameFilter, groups?: SidebarFilterGroup[]) {
     const normalized = normalizeTableNameFilter(filter);
     const next = { ...sidebarTableNameFilters.value };
     if (tableNameFilterIsEmpty(normalized)) delete next[scopeKey];
     else next[scopeKey] = normalized;
-    sidebarTableNameFilters.value = next;
+    if (groups) replaceSidebarFilterGroups(next, scopeKey, groups);
     saveSidebarTableNameFilters(next);
+    sidebarTableNameFilters.value = next;
     const revision = (sidebarTableNameFilterRevisions.get(scopeKey) ?? 0) + 1;
     sidebarTableNameFilterRevisions.set(scopeKey, revision);
     return revision;

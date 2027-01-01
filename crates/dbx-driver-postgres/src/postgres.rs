@@ -5398,23 +5398,29 @@ fn postgres_completion_like_pattern(value: &str, mode: Option<&CompletionAssista
     }
 }
 
+#[derive(Clone)]
 pub enum CitusDistribution {
     Hash(String),
     Reference,
 }
 
-/// Read the raw hash key from Citus. A null key alone does not identify a
-/// reference table: Citus also tracks local and single-shard tables.
-pub async fn get_citus_distribution(
-    pool: &Pool,
-    schema: &str,
-    table: &str,
-) -> Result<Option<CitusDistribution>, String> {
-    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+pub type CitusDistributions = HashMap<String, HashMap<String, CitusDistribution>>;
+
+// A null key alone does not identify a reference table. Citus also tracks
+// local and single-shard tables.
+const CITUS_DISTRIBUTION_SQL: &str = "SELECT n.nspname, c.relname, p.partmethod = 'n', \
+       CASE WHEN p.partmethod = 'h' THEN pg_catalog.column_to_column_name(p.logicalrelid, p.partkey) END \
+    FROM pg_catalog.pg_dist_partition p \
+    JOIN pg_catalog.pg_class c ON c.oid = p.logicalrelid \
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+    WHERE NOT c.relispartition AND ((p.partmethod = 'h' AND p.partkey IS NOT NULL) \
+      OR (p.partmethod = 'n' AND p.partkey IS NULL AND p.repmodel = 't'))";
+
+async fn can_read_citus_distribution(client: &deadpool_postgres::Client) -> Result<bool, String> {
     // PostgreSQL resolves relations at parse time, even in an unreachable CASE arm.
     // Never prepare the Citus query on a plain PostgreSQL database.
-    let available = postgres_query_cached(
-        &client,
+    let rows = postgres_query_cached(
+        client,
         "SELECT 1 FROM pg_catalog.pg_extension e \
          JOIN pg_catalog.pg_class c ON c.relnamespace = e.extnamespace \
          WHERE e.extname = 'citus' AND c.relname = 'pg_dist_partition' \
@@ -5423,30 +5429,50 @@ pub async fn get_citus_distribution(
     )
     .await
     .map_err(pg_error_to_string)?;
-    if available.is_empty() {
-        return Ok(None);
-    }
+    Ok(!rows.is_empty())
+}
 
-    let rows = postgres_query_cached(
-        &client,
-        "SELECT p.partmethod = 'n', \
-                CASE WHEN p.partmethod = 'h' THEN pg_catalog.column_to_column_name(p.logicalrelid, p.partkey) END \
-         FROM pg_catalog.pg_dist_partition p \
-         JOIN pg_catalog.pg_class c ON c.oid = p.logicalrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = $1 AND c.relname = $2 AND NOT c.relispartition \
-           AND ((p.partmethod = 'h' AND p.partkey IS NOT NULL) \
-             OR (p.partmethod = 'n' AND p.partkey IS NULL AND p.repmodel = 't'))",
-        &[&schema, &table],
-    )
-    .await
-    .map_err(pg_error_to_string)?;
-    let Some(row) = rows.first() else { return Ok(None) };
-    if row.try_get::<_, bool>(0).map_err(pg_error_to_string)? {
+fn citus_distribution_from_row(row: &Row) -> Result<Option<CitusDistribution>, String> {
+    if row.try_get::<_, bool>(2).map_err(pg_error_to_string)? {
         return Ok(Some(CitusDistribution::Reference));
     }
-    let column = row.try_get::<_, Option<String>>(1).map_err(pg_error_to_string)?;
+    let column = row.try_get::<_, Option<String>>(3).map_err(pg_error_to_string)?;
     Ok(column.filter(|name| !name.is_empty()).map(CitusDistribution::Hash))
+}
+
+/// Read the distribution of a single relation for DDL preview.
+pub async fn get_citus_distribution(
+    pool: &Pool,
+    schema: &str,
+    table: &str,
+) -> Result<Option<CitusDistribution>, String> {
+    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    if !can_read_citus_distribution(&client).await? {
+        return Ok(None);
+    }
+    let sql = format!("{CITUS_DISTRIBUTION_SQL} AND n.nspname = $1 AND c.relname = $2");
+    let rows = postgres_query_cached(&client, &sql, &[&schema, &table]).await.map_err(pg_error_to_string)?;
+    match rows.first() {
+        Some(row) => citus_distribution_from_row(row),
+        None => Ok(None),
+    }
+}
+
+/// Snapshot all distribution metadata once on the same connection used for the
+/// capability probe, so a schema dump does not check the extension per table.
+pub async fn list_citus_distributions(pool: &Pool) -> Result<CitusDistributions, String> {
+    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let mut distributions = CitusDistributions::new();
+    if can_read_citus_distribution(&client).await? {
+        for row in postgres_query_cached(&client, CITUS_DISTRIBUTION_SQL, &[]).await.map_err(pg_error_to_string)? {
+            if let Some(distribution) = citus_distribution_from_row(&row)? {
+                let schema = row.try_get::<_, String>(0).map_err(pg_error_to_string)?;
+                let table = row.try_get::<_, String>(1).map_err(pg_error_to_string)?;
+                distributions.entry(schema).or_default().insert(table, distribution);
+            }
+        }
+    }
+    Ok(distributions)
 }
 
 pub async fn get_table_comment(pool: &Pool, schema: &str, table: &str) -> Result<Option<String>, String> {

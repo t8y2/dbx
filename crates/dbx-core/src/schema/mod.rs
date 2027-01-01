@@ -12971,9 +12971,6 @@ pub async fn get_table_owner_core(
 enum CitusDdl {
     Skip,
     HashOnly,
-    // Database exports add foreign keys after all tables have been created.
-    // A distributed table can reference a reference table, but not a local one.
-    HashAndReference,
 }
 
 /// Whether to widen or normalize a single-table DDL fetch for its caller.
@@ -13003,7 +13000,7 @@ impl TableDdlOptions {
         include_sqlserver_temporal: false,
     };
     const RELATION_EXPORT: Self = Self {
-        citus: CitusDdl::HashAndReference,
+        citus: CitusDdl::Skip,
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
@@ -13107,6 +13104,7 @@ pub(crate) async fn get_table_transfer_ddl_for_session(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     state: &AppState,
     connection_id: &str,
@@ -13115,9 +13113,10 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     table: &str,
     client_session_id: Option<&str>,
     separately_exported_or_excluded_tables: Option<&[String]>,
+    citus_distribution: Option<&db::postgres::CitusDistribution>,
 ) -> Result<String, String> {
-    if let Some(tables) = separately_exported_or_excluded_tables {
-        if let Some(ddl) = get_postgres_selected_partition_ddl(
+    let partition_ddl = if let Some(tables) = separately_exported_or_excluded_tables {
+        get_postgres_selected_partition_ddl(
             state,
             connection_id,
             database,
@@ -13127,25 +13126,34 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
             SelectedPartitionDdl::Export(client_session_id),
         )
         .await?
-        {
-            return Ok(rewrite_postgres_standard_serial_defaults(&ddl, schema));
+    } else {
+        None
+    };
+    let ddl = match partition_ddl {
+        Some(ddl) => ddl,
+        None => {
+            get_table_ddl_core_with_options(
+                state,
+                connection_id,
+                database,
+                schema,
+                table,
+                None,
+                TableDdlOptions::RELATION_EXPORT,
+                client_session_id,
+            )
+            .await?
         }
-    }
-    let ddl = get_table_ddl_core_with_options(
-        state,
-        connection_id,
-        database,
-        schema,
-        table,
-        None,
-        TableDdlOptions::RELATION_EXPORT,
-        client_session_id,
-    )
-    .await?;
+    };
     // Whole-database exports and scheduled backups rely on the table DDL to
     // recreate `created_by_table` sequences, so they need the same serial
     // rewrite as the single-table export (#13058).
-    Ok(rewrite_postgres_standard_serial_defaults(&ddl, schema))
+    let ddl = rewrite_postgres_standard_serial_defaults(&ddl, schema);
+    // Restore distributed and reference tables before database export applies deferred foreign keys.
+    Ok(match citus_distribution {
+        Some(distribution) => append_citus_distribution_ddl(ddl, schema, table, distribution),
+        None => ddl,
+    })
 }
 
 pub async fn get_table_display_ddl_core(
@@ -18040,7 +18048,7 @@ mod ddl_tests {
     fn table_structure_export_includes_partition_tree() {
         assert_table_ddl_options(TableDdlOptions::SINGLE_RELATION, false, false, false, CitusDdl::HashOnly);
         assert_table_ddl_options(TableDdlOptions::EXPORT, true, true, false, CitusDdl::HashOnly);
-        assert_table_ddl_options(TableDdlOptions::RELATION_EXPORT, false, true, false, CitusDdl::HashAndReference);
+        assert_table_ddl_options(TableDdlOptions::RELATION_EXPORT, false, true, false, CitusDdl::Skip);
         assert_table_ddl_options(TableDdlOptions::DISPLAY, true, false, true, CitusDdl::HashOnly);
     }
 
@@ -18056,7 +18064,7 @@ mod ddl_tests {
             "CREATE TABLE t ();\n".into(),
             "A'B",
             "Order\"Items",
-            db::postgres::CitusDistribution::Hash(" Key'\\x ".into()),
+            &db::postgres::CitusDistribution::Hash(" Key'\\x ".into()),
         );
         assert_eq!(
             ddl,
@@ -18072,7 +18080,7 @@ SELECT pg_catalog.create_distributed_table('"A''B"."Order""Items"', E' Key''\\x 
             "CREATE TABLE t ();".into(),
             "A'B",
             "Region\"Names",
-            db::postgres::CitusDistribution::Reference,
+            &db::postgres::CitusDistribution::Reference,
         );
         assert!(ddl.ends_with(r#"SELECT pg_catalog.create_reference_table('"A''B"."Region""Names"');"#));
     }
@@ -20650,9 +20658,9 @@ pub(crate) async fn get_postgres_selected_partition_ddl(
     separately_handled_tables: &[String],
     purpose: SelectedPartitionDdl<'_>,
 ) -> Result<Option<String>, String> {
-    let (client_session_id, options) = match purpose {
-        SelectedPartitionDdl::Export(session) => (session, TableDdlOptions::RELATION_EXPORT),
-        SelectedPartitionDdl::Transfer => (None, TableDdlOptions::TRANSFER),
+    let client_session_id = match purpose {
+        SelectedPartitionDdl::Export(session) => session,
+        SelectedPartitionDdl::Transfer => None,
     };
     if !connection_config(state, connection_id).await.as_ref().is_some_and(is_native_postgres_config) {
         return Ok(None);
@@ -20671,8 +20679,7 @@ pub(crate) async fn get_postgres_selected_partition_ddl(
     {
         return Ok(None);
     }
-    let ddl = render_fetched_postgres_partition_tree_ddl(&pool, schema, table, tree).await?;
-    Ok(Some(enrich_citus_ddl(&pool, schema, table, ddl, options.citus).await))
+    render_fetched_postgres_partition_tree_ddl(&pool, schema, table, tree).await.map(Some)
 }
 
 async fn render_fetched_postgres_partition_tree_ddl(
@@ -20838,7 +20845,7 @@ fn append_citus_distribution_ddl(
     mut ddl: String,
     schema: &str,
     table: &str,
-    distribution: db::postgres::CitusDistribution,
+    distribution: &db::postgres::CitusDistribution,
 ) -> String {
     use db::postgres::CitusDistribution;
     use dbx_sql::value_literals::quote_postgres_string_literal;
@@ -20848,7 +20855,7 @@ fn append_citus_distribution_ddl(
     match distribution {
         CitusDistribution::Hash(column) => ddl.push_str(&format!(
             "\n\nSELECT pg_catalog.create_distributed_table({relation}, {});",
-            quote_postgres_string_literal(&column),
+            quote_postgres_string_literal(column),
         )),
         CitusDistribution::Reference => {
             ddl.push_str(&format!("\n\nSELECT pg_catalog.create_reference_table({relation});"))
@@ -20869,9 +20876,10 @@ async fn enrich_citus_ddl(
     }
     let schema = if schema.is_empty() { "public" } else { schema };
     match db::postgres::get_citus_distribution(pool, schema, table).await {
-        Ok(Some(db::postgres::CitusDistribution::Reference)) if mode == CitusDdl::HashOnly => ddl,
-        Ok(Some(distribution)) => append_citus_distribution_ddl(ddl, schema, table, distribution),
-        Ok(None) => ddl,
+        Ok(Some(distribution @ db::postgres::CitusDistribution::Hash(_))) => {
+            append_citus_distribution_ddl(ddl, schema, table, &distribution)
+        }
+        Ok(Some(db::postgres::CitusDistribution::Reference) | None) => ddl,
         Err(error) => {
             log::debug!("[schema][postgres:citus-ddl-fallback] schema={schema} table={table} error={error}");
             ddl

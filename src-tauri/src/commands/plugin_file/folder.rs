@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::fs::{create_dir_all, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -437,22 +437,25 @@ pub(crate) fn revoke_recent_folder(state: &PluginFileState, data_dir: &Path, plu
         log::warn!("plugin folder: could not remove grant {id} from disk; keeping its live handles");
         return false;
     }
-    let removed: Vec<String> = {
-        let Ok(mut folders) = state.folders.lock() else {
-            return true;
-        };
+    let (removed, activities): (Vec<String>, Vec<Arc<FolderActivity>>) = {
+        let mut folders = state.folders.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let handles: Vec<String> = folders
             .iter()
             .filter(|(_, open)| open.plugin_id == plugin_id && open.root.as_path() == root)
             .map(|(handle, _)| handle.clone())
             .collect();
+        let activities =
+            handles.iter().filter_map(|handle| folders.get(handle).map(|open| Arc::clone(&open.activity))).collect();
         for handle in &handles {
             folders.remove(handle);
         }
-        handles
+        (handles, activities)
     };
     if !removed.is_empty() {
         discard_chunk_uploads(state, |upload| removed.contains(&upload.folder_handle_id));
+        for activity in activities {
+            activity.close();
+        }
         log::info!("plugin folder: revoked {} live handle(s) with the grant", removed.len());
     }
     true
@@ -583,6 +586,65 @@ pub(crate) struct OpenFolder {
     /// (plugin, session), so closing one workbench never revokes a sibling's.
     session_id: String,
     read_only: bool,
+    activity: Arc<FolderActivity>,
+}
+
+/// Tracks filesystem operations that have passed the handle lookup. Closing a
+/// handle marks it inactive and waits for these operations to finish, so a
+/// session sweep cannot return while an already-authorized write is still able
+/// to commit.
+struct FolderActivity {
+    state: Mutex<FolderActivityState>,
+    idle: Condvar,
+}
+
+struct FolderActivityState {
+    accepting: bool,
+    active: usize,
+}
+
+impl FolderActivity {
+    fn new() -> Self {
+        Self { state: Mutex::new(FolderActivityState { accepting: true, active: 0 }), idle: Condvar::new() }
+    }
+
+    fn acquire(self: &Arc<Self>) -> Result<FolderLease, String> {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !state.accepting {
+            return Err("unknown plugin folder handle".to_string());
+        }
+        state.active += 1;
+        Ok(FolderLease { token: Arc::new(FolderLeaseToken { activity: Arc::clone(self) }) })
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.accepting = false;
+        while state.active > 0 {
+            state = self.idle.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct FolderLease {
+    // The token is intentionally held for its Drop implementation.
+    #[allow(dead_code)]
+    token: Arc<FolderLeaseToken>,
+}
+
+struct FolderLeaseToken {
+    activity: Arc<FolderActivity>,
+}
+
+impl Drop for FolderLeaseToken {
+    fn drop(&mut self) {
+        let mut state = self.activity.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.active = state.active.saturating_sub(1);
+        if state.active == 0 {
+            self.activity.idle.notify_all();
+        }
+    }
 }
 
 /// The verified anchor for one call: the frozen canonical path plus the
@@ -592,6 +654,7 @@ pub(crate) struct OpenFolder {
 struct GrantRoot {
     path: PathBuf,
     handle: Arc<File>,
+    lease: FolderLease,
 }
 
 impl GrantRoot {
@@ -713,6 +776,7 @@ fn open_folder_impl(
             plugin_id: plugin_id.to_string(),
             session_id: session_id.to_string(),
             read_only,
+            activity: Arc::new(FolderActivity::new()),
         },
     );
     Ok(FolderHandleMeta { folder_handle_id, name, id: None, label })
@@ -757,6 +821,7 @@ fn lookup<'a>(
 /// of being written to invisibly — that check is advisory for containment,
 /// since the work always goes through the handle.
 fn check_root_unchanged(open: &OpenFolder) -> Result<GrantRoot, String> {
+    let lease = open.activity.acquire()?;
     let held = identity_of(&open.handle).map_err(|_| "granted folder is no longer accessible".to_string())?;
     if held != open.identity {
         log::warn!("plugin folder: grant root handle identity changed");
@@ -774,7 +839,7 @@ fn check_root_unchanged(open: &OpenFolder) -> Result<GrantRoot, String> {
         log::warn!("plugin folder: grant root identity changed at {}", open.root.display());
         return Err("granted folder was modified on disk".to_string());
     }
-    Ok(GrantRoot { path: open.root.clone(), handle: open.handle.clone() })
+    Ok(GrantRoot { path: open.root.clone(), handle: open.handle.clone(), lease })
 }
 
 /// Joins `relative` onto the grant root after lexical validation.
@@ -1415,7 +1480,7 @@ pub(super) fn open_read_entry(
     plugin_id: &str,
     folder_handle_id: &str,
     relative_path: &str,
-) -> Result<(File, std::fs::Metadata), String> {
+) -> Result<(File, std::fs::Metadata, FolderLease), String> {
     let grant = {
         let folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
         let open = lookup(&folders, plugin_id, folder_handle_id)?;
@@ -1429,7 +1494,7 @@ pub(super) fn open_read_entry(
     if !meta.is_file() {
         return Err("path is not a file".to_string());
     }
-    Ok((file, meta))
+    Ok((file, meta, grant.lease.clone()))
 }
 
 /// Reads a whole text entry from the descriptor that was just sized. The read is
@@ -1537,6 +1602,10 @@ pub(super) struct WriteDir {
     /// Resolved parent path, used for log messages only — never for I/O.
     parent: PathBuf,
     name: String,
+    // Keeps the folder activity lease alive for the entire write, including
+    // staged chunk commit and cleanup.
+    #[allow(dead_code)]
+    lease: FolderLease,
 }
 
 impl WriteDir {
@@ -1639,7 +1708,7 @@ fn open_write_parent_unix(grant: &GrantRoot, relative: &str, create: bool) -> Re
     }
     let target = join_under_root(grant.path(), relative)?;
     let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| grant.path().to_path_buf());
-    Ok(WriteDir { handle: current, parent, name: name.to_string() })
+    Ok(WriteDir { handle: current, parent, name: name.to_string(), lease: grant.lease.clone() })
 }
 
 /// Windows: walks the components with `NtCreateFile` relative to the anchored
@@ -1683,7 +1752,7 @@ fn open_write_parent_windows(grant: &GrantRoot, relative: &str, create: bool) ->
     }
     let target = join_under_root(grant.path(), relative)?;
     let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| grant.path().to_path_buf());
-    Ok(WriteDir { handle: current, parent, name: name.to_string() })
+    Ok(WriteDir { handle: current, parent, name: name.to_string(), lease: grant.lease.clone() })
 }
 
 /// Other platforms: the target is resolved with the no-follow walk, and the
@@ -1714,7 +1783,7 @@ fn open_write_parent_portable(grant: &GrantRoot, relative: &str, create: bool) -
         .and_then(|value| value.to_str())
         .map(str::to_string)
         .ok_or_else(|| "invalid file name".to_string())?;
-    Ok(WriteDir { handle, parent, name })
+    Ok(WriteDir { handle, parent, name, lease: grant.lease.clone() })
 }
 
 /// Creates an exclusive staging entry inside the anchored directory. The random
@@ -1876,7 +1945,11 @@ impl ChunkUpload {
 /// Key of one staged upload: the plugin and grant scope it, the relative path
 /// names the destination.
 fn chunk_key(plugin_id: &str, folder_handle_id: &str, relative_path: &str) -> String {
-    format!("{plugin_id}\u{0}{folder_handle_id}\u{0}{relative_path}")
+    // The filesystem helpers already treat redundant separators and `.` as
+    // equivalent. Use the same normalized components for the in-flight key so
+    // two spellings of one destination cannot own separate staging files.
+    let normalized_path = relative_components(relative_path).join("/");
+    format!("{plugin_id}\u{0}{folder_handle_id}\u{0}{normalized_path}")
 }
 
 /// Drops uploads that outlived [`CHUNK_UPLOAD_TTL`]:
@@ -1899,9 +1972,7 @@ fn discard_stale_chunks(uploads: &mut HashMap<String, ChunkUpload>) {
 /// Drops staged uploads selected by `predicate` (grant closed, session swept,
 /// plugin stopped). Staging entries are removed with them.
 fn discard_chunk_uploads(state: &PluginFileState, predicate: impl Fn(&ChunkUpload) -> bool) {
-    let Ok(mut uploads) = state.folder_chunks.lock() else {
-        return;
-    };
+    let mut uploads = state.folder_chunks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let keys: Vec<String> =
         uploads.iter().filter(|(_, upload)| predicate(upload)).map(|(key, _)| key.clone()).collect();
     for key in keys {
@@ -1960,7 +2031,7 @@ pub(super) fn folder_write_bytes_chunk(
     let create_target = if offset == 0 { create } else { true };
     let directory = prepare_write_dir(state, plugin_id, folder_handle_id, relative_path, create_target)?;
     let key = chunk_key(plugin_id, folder_handle_id, relative_path);
-    let mut uploads = state.folder_chunks.lock().map_err(|_| "plugin folder chunk registry poisoned".to_string())?;
+    let mut uploads = state.folder_chunks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     discard_stale_chunks(&mut uploads);
     // Identity of the directory this path resolves to *now*; every chunk must
     // agree with the one captured when the upload started.
@@ -2026,12 +2097,16 @@ pub(super) fn folder_write_bytes_chunk(
 /// Releases one folder handle owned by `plugin_id`, dropping any staged upload
 /// it still had in flight.
 pub(super) fn close_folder(state: &PluginFileState, plugin_id: &str, folder_handle_id: &str) -> Result<(), String> {
-    {
+    let activity = {
         let mut folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
         lookup(&folders, plugin_id, folder_handle_id)?;
-        folders.remove(folder_handle_id);
-    }
+        folders
+            .remove(folder_handle_id)
+            .map(|open| open.activity)
+            .ok_or_else(|| "unknown plugin folder handle".to_string())?
+    };
     discard_chunk_uploads(state, |upload| upload.folder_handle_id == folder_handle_id);
+    activity.close();
     Ok(())
 }
 
@@ -2040,21 +2115,24 @@ pub(super) fn close_folder(state: &PluginFileState, plugin_id: &str, folder_hand
 /// its siblings are still using.
 pub(crate) fn close_session_folders(state: &PluginFileState, plugin_id: &str, session_id: &str) -> usize {
     let mut closed_ids: Vec<String> = Vec::new();
+    let mut activities: Vec<Arc<FolderActivity>> = Vec::new();
     let closed = {
-        let Ok(mut folders) = state.folders.lock() else {
-            return 0;
-        };
+        let mut folders = state.folders.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let before = folders.len();
         folders.retain(|id, entry| {
             let drop_entry = entry.plugin_id == plugin_id && entry.session_id == session_id;
             if drop_entry {
                 closed_ids.push(id.clone());
+                activities.push(Arc::clone(&entry.activity));
             }
             !drop_entry
         });
         before - folders.len()
     };
     discard_chunk_uploads(state, |upload| closed_ids.contains(&upload.folder_handle_id));
+    for activity in activities {
+        activity.close();
+    }
     if closed > 0 {
         log::info!("plugin folder session sweep reclaimed {closed} entries for plugin \"{plugin_id}\"");
     }
@@ -2063,15 +2141,24 @@ pub(crate) fn close_session_folders(state: &PluginFileState, plugin_id: &str, se
 
 /// Sweeps every folder handle owned by one plugin (called on uninstall).
 pub(crate) fn close_all_plugin_folders(state: &PluginFileState, plugin_id: &str) -> usize {
+    let mut activities: Vec<Arc<FolderActivity>> = Vec::new();
     let closed = {
-        let Ok(mut folders) = state.folders.lock() else {
-            return 0;
-        };
+        let mut folders = state.folders.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let before = folders.len();
-        folders.retain(|_, entry| entry.plugin_id != plugin_id);
+        folders.retain(|_, entry| {
+            if entry.plugin_id == plugin_id {
+                activities.push(Arc::clone(&entry.activity));
+                false
+            } else {
+                true
+            }
+        });
         before - folders.len()
     };
     discard_chunk_uploads(state, |upload| upload.plugin_id == plugin_id);
+    for activity in activities {
+        activity.close();
+    }
     if closed > 0 {
         log::info!("plugin folder sweep reclaimed {closed} entries for plugin \"{plugin_id}\"");
     }
@@ -2335,14 +2422,16 @@ mod tests {
         folder_handle_id: &str,
         relative_path: &str,
     ) -> Result<String, String> {
-        let (file, meta) = open_read_entry(state, plugin_id, folder_handle_id, relative_path)?;
+        let (file, meta, _lease) = open_read_entry(state, plugin_id, folder_handle_id, relative_path)?;
         read_entry_text(file, meta.len())
     }
 
     /// Builds the verified anchor the way `check_root_unchanged` hands it out,
     /// for tests that drive the anchoring helpers directly.
     fn grant_for(root: &Path) -> GrantRoot {
-        GrantRoot { path: root.to_path_buf(), handle: Arc::new(open_dir_handle(root).expect("open dir anchor")) }
+        let activity = Arc::new(FolderActivity::new());
+        let lease = activity.acquire().expect("acquire dir lease");
+        GrantRoot { path: root.to_path_buf(), handle: Arc::new(open_dir_handle(root).expect("open dir anchor")), lease }
     }
 
     /// Directory standing in for the plugin's installation container: the
@@ -2396,7 +2485,7 @@ mod tests {
         let state = PluginFileState::default();
         let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
-        let (_, size) = open_read_entry(&state, OWNER, &meta.folder_handle_id, "data.bin").unwrap();
+        let (_, size, _lease) = open_read_entry(&state, OWNER, &meta.folder_handle_id, "data.bin").unwrap();
         assert_eq!(size.len(), 64);
         // Same containment and ownership gates as an actual read.
         assert!(open_read_entry(&state, OWNER, &meta.folder_handle_id, "../escape").is_err());
@@ -2627,7 +2716,7 @@ mod tests {
         let state = PluginFileState::default();
         let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
-        let (file, opened) = open_read_entry(&state, OWNER, &meta.folder_handle_id, "doc.sql").unwrap();
+        let (file, opened, _lease) = open_read_entry(&state, OWNER, &meta.folder_handle_id, "doc.sql").unwrap();
         let handed_off = descriptor_path(&file).unwrap();
         assert_eq!(normalize(&handed_off), normalize(&dir.join("doc.sql")));
 

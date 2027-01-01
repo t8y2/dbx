@@ -51,6 +51,11 @@ const LARGE_READ_CONFIRM_BYTES: u64 = 10 * 1024 * 1024;
 /// instead of exhausting the renderer — the same reasoning as the bounded
 /// folder listing.
 const MAX_FOLDER_TEXT_BYTES: u64 = 32 * 1024 * 1024;
+/// Hard ceiling for one binary folder read. The response is base64 encoded
+/// before it crosses the bridge, so keeping the raw bytes below 16 MiB bounds
+/// both the decoded buffer and the larger response copy. Larger files should
+/// be read through a future chunked-read API.
+const MAX_FOLDER_BINARY_READ_BYTES: u64 = 16 * 1024 * 1024;
 
 const MAX_OPEN_HANDLES: usize = 64;
 
@@ -617,8 +622,12 @@ pub async fn plugin_file_folder_close_session(
     if session_id.trim().is_empty() {
         return Err("workbench session id is required".to_string());
     }
-    let state = app.state::<PluginFileState>();
-    Ok(folder::close_session_folders(state.inner(), &plugin_id, &session_id))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        Ok(folder::close_session_folders(state.inner(), &plugin_id, &session_id))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Releases every folder grant owned by one plugin. Reserved for plugin
@@ -629,8 +638,12 @@ pub async fn plugin_file_folder_close_all(app: tauri::AppHandle, plugin_id: Stri
     if plugin_id.trim().is_empty() {
         return Err("plugin id is required".to_string());
     }
-    let state = app.state::<PluginFileState>();
-    Ok(folder::close_all_plugin_folders(state.inner(), &plugin_id))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        Ok(folder::close_all_plugin_folders(state.inner(), &plugin_id))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -686,8 +699,9 @@ async fn open_folder_entry_gated(
     folder_handle_id: &str,
     relative_path: &str,
     hard_limit: Option<u64>,
-) -> Result<(File, u64), String> {
-    let (file, size) = {
+    limit_error: &'static str,
+) -> Result<(File, u64, folder::FolderLease), String> {
+    let (file, size, lease) = {
         let app = app.clone();
         let plugin_id = plugin_id.to_string();
         let folder_handle_id = folder_handle_id.to_string();
@@ -695,7 +709,7 @@ async fn open_folder_entry_gated(
         tauri::async_runtime::spawn_blocking(move || {
             let state = app.state::<PluginFileState>();
             folder::open_read_entry(state.inner(), &plugin_id, &folder_handle_id, &relative_path)
-                .map(|(file, meta)| (file, meta.len()))
+                .map(|(file, meta, lease)| (file, meta.len(), lease))
         })
         .await
         .map_err(|error| error.to_string())??
@@ -705,13 +719,13 @@ async fn open_folder_entry_gated(
     // approve a read that cannot be delivered.
     if let Some(limit) = hard_limit {
         if size > limit {
-            return Err("text file exceeds the folder text read limit".to_string());
+            return Err(limit_error.to_string());
         }
     }
     if size > LARGE_READ_CONFIRM_BYTES {
         confirm_large_read(app, relative_path, size).await?;
     }
-    Ok((file, size))
+    Ok((file, size, lease))
 }
 
 #[tauri::command]
@@ -721,12 +735,21 @@ pub async fn plugin_file_folder_read_text(
     folder_handle_id: String,
     relative_path: String,
 ) -> Result<String, String> {
-    let (file, size) =
-        open_folder_entry_gated(&app, &plugin_id, &folder_handle_id, &relative_path, Some(MAX_FOLDER_TEXT_BYTES))
-            .await?;
-    tauri::async_runtime::spawn_blocking(move || folder::read_entry_text(file, size))
-        .await
-        .map_err(|error| error.to_string())?
+    let (file, size, lease) = open_folder_entry_gated(
+        &app,
+        &plugin_id,
+        &folder_handle_id,
+        &relative_path,
+        Some(MAX_FOLDER_TEXT_BYTES),
+        "text file exceeds the folder text read limit",
+    )
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
+        folder::read_entry_text(file, size)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -736,12 +759,24 @@ pub async fn plugin_file_folder_read_binary(
     folder_handle_id: String,
     relative_path: String,
 ) -> Result<String, String> {
-    // No hard payload cap: large files are allowed once the user confirms the
-    // size prompt above, and the read itself stays bounded by the checked size.
-    let (file, size) = open_folder_entry_gated(&app, &plugin_id, &folder_handle_id, &relative_path, None).await?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || folder::read_entry_binary(file, size))
-        .await
-        .map_err(|error| error.to_string())??;
+    // Keep the raw bytes below the response ceiling. The bridge response is a
+    // single base64 string, so allowing an arbitrary confirmed file here would
+    // allocate the whole binary plus its larger encoded copy in the host.
+    let (file, size, lease) = open_folder_entry_gated(
+        &app,
+        &plugin_id,
+        &folder_handle_id,
+        &relative_path,
+        Some(MAX_FOLDER_BINARY_READ_BYTES),
+        "binary file exceeds the folder binary read limit",
+    )
+    .await?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
+        folder::read_entry_binary(file, size)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
 }
 
@@ -773,8 +808,17 @@ pub async fn plugin_file_folder_open_entry(
     max_size_bytes: Option<u64>,
 ) -> Result<FolderEntryEditor, String> {
     let limit = Some(max_size_bytes.unwrap_or_else(super::external_sql::max_editor_bytes));
-    let (file, size) = open_folder_entry_gated(&app, &plugin_id, &folder_handle_id, &relative_path, limit).await?;
+    let (file, size, lease) = open_folder_entry_gated(
+        &app,
+        &plugin_id,
+        &folder_handle_id,
+        &relative_path,
+        limit,
+        "folder entry exceeds the editor read limit",
+    )
+    .await?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
         let path = folder::descriptor_path(&file)?;
         let metadata = file.metadata().map_err(|_| "cannot stat file".to_string())?;
         let bytes = folder::read_entry_binary(file, size)?;

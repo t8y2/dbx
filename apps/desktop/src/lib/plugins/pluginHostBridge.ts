@@ -340,7 +340,7 @@ export interface PluginHostBridgeApi {
   folderList?(pluginId: string, folderHandleId: string, options?: { subPath?: string; extensions?: string[] }): Promise<{ entries: FolderEntry[]; truncated: boolean }>;
   /** Read a file inside a granted folder handle as UTF-8 text. */
   folderReadText?(pluginId: string, folderHandleId: string, relativePath: string): Promise<string>;
-  /** Read raw base64 bytes (images) inside a granted folder handle. */
+  /** Read raw base64 bytes (images) inside a granted folder handle. Files above the host's 16 MiB raw-byte limit are rejected. */
   folderReadBinary?(pluginId: string, folderHandleId: string, relativePath: string): Promise<string>;
   /** Open a granted SQL/script entry inside DBX as an editor tab, read through the verified directory descriptor. */
   openFolderFile?(pluginId: string, folderHandleId: string, relativePath: string, target: "app"): Promise<void>;

@@ -932,6 +932,19 @@ struct PostgresExportEnum {
     labels: Vec<String>,
 }
 
+/// A domain or a composite type, which tables of the export may use as a column type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PostgresExportType {
+    oid: String,
+    name: String,
+    ddl: String,
+    /// Adds the constraints that are `NOT VALID`, if any. Stored rows may break them, so they
+    /// have to follow the data.
+    unvalidated_ddl: String,
+    /// Types its definition names, array types as their element type.
+    uses: Vec<String>,
+}
+
 #[derive(Debug, Default)]
 struct PostgresExtensionMembers {
     relation_names: HashSet<String>,
@@ -3342,6 +3355,128 @@ async fn list_postgres_export_enums(
             Ok(PostgresExportEnum { name, schema: schema.to_string(), labels })
         })
         .collect()
+}
+
+/// Domains and composite types of a schema. Extensions create their own, and the row types of
+/// tables come with the table. The empty `search_path` makes the server qualify every name.
+const POSTGRES_EXPORT_TYPES_SQL: &str =
+    "WITH dbx_search_path AS (SELECT pg_catalog.set_config('search_path', '', true) AS applied) \
+     SELECT t.oid::text, t.typname, \
+      CASE WHEN t.typtype = 'd' THEN \
+        pg_catalog.format('CREATE DOMAIN %I.%I AS ', n.nspname, t.typname) \
+        || pg_catalog.format_type(t.typbasetype, t.typtypmod) \
+        || COALESCE((SELECT pg_catalog.format(' COLLATE %I.%I', cn.nspname, c.collname) \
+             FROM pg_catalog.pg_type b \
+             JOIN pg_catalog.pg_collation c ON c.oid = t.typcollation \
+             JOIN pg_catalog.pg_namespace cn ON cn.oid = c.collnamespace \
+             WHERE b.oid = t.typbasetype AND b.typcollation <> t.typcollation), '') \
+        || COALESCE(' DEFAULT ' || pg_catalog.pg_get_expr(t.typdefaultbin, 0), '') \
+        || CASE WHEN t.typnotnull THEN ' NOT NULL' ELSE '' END \
+        || COALESCE((SELECT pg_catalog.string_agg(pg_catalog.format(' CONSTRAINT %I %s', k.conname, \
+               pg_catalog.pg_get_constraintdef(k.oid)), '' ORDER BY k.conname) \
+             FROM pg_catalog.pg_constraint k \
+             WHERE k.contypid = t.oid AND k.contype = 'c' AND k.convalidated), '') \
+      ELSE \
+        pg_catalog.format('CREATE TYPE %I.%I AS (', n.nspname, t.typname) \
+        || COALESCE((SELECT pg_catalog.string_agg(pg_catalog.quote_ident(a.attname) || ' ' \
+               || pg_catalog.format_type(a.atttypid, a.atttypmod) \
+               || COALESCE((SELECT pg_catalog.format(' COLLATE %I.%I', cn.nspname, c.collname) \
+                    FROM pg_catalog.pg_type b \
+                    JOIN pg_catalog.pg_collation c ON c.oid = a.attcollation \
+                    JOIN pg_catalog.pg_namespace cn ON cn.oid = c.collnamespace \
+                    WHERE b.oid = a.atttypid AND b.typcollation <> a.attcollation), ''), ', ' ORDER BY a.attnum) \
+             FROM pg_catalog.pg_attribute a \
+             WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped), '') \
+        || ')' \
+      END, \
+      COALESCE((SELECT pg_catalog.string_agg(pg_catalog.format('ALTER DOMAIN %I.%I ADD CONSTRAINT %I %s', \
+           n.nspname, t.typname, k.conname, pg_catalog.pg_get_constraintdef(k.oid)), E';\\n' ORDER BY k.conname) \
+         FROM pg_catalog.pg_constraint k \
+         WHERE k.contypid = t.oid AND k.contype = 'c' AND NOT k.convalidated), ''), \
+      COALESCE((SELECT pg_catalog.array_to_json(pg_catalog.array_agg( \
+           CASE WHEN u.typcategory = 'A' AND u.typelem <> 0 THEN u.typelem ELSE u.oid END::text ORDER BY u.oid))::text \
+         FROM pg_catalog.pg_type u \
+         WHERE u.oid = t.typbasetype OR u.oid IN (SELECT a.atttypid FROM pg_catalog.pg_attribute a \
+           WHERE t.typtype = 'c' AND a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped)), '[]') \
+     FROM pg_catalog.pg_type t \
+     JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
+     LEFT JOIN pg_catalog.pg_class r ON r.oid = t.typrelid \
+     CROSS JOIN dbx_search_path path_guard \
+     WHERE n.nspname = $1 AND path_guard.applied IS NOT NULL \
+      AND (t.typtype = 'd' OR (t.typtype = 'c' AND r.relkind = 'c')) \
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
+        WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e') \
+     ORDER BY t.typname";
+
+async fn list_postgres_export_types(
+    state: &crate::connection::AppState,
+    pool_key: &str,
+    schema: &str,
+) -> Result<Vec<PostgresExportType>, String> {
+    let pool = {
+        let pool_handle = state.pool_handle(pool_key).await;
+        match pool_handle.as_ref() {
+            Some(crate::connection::PoolKind::Postgres(pool)) => pool.clone(),
+            _ => return Ok(Vec::new()),
+        }
+    };
+    let client = pool.get().await.map_err(|e| e.to_string())?;
+    let client = crate::db::postgres::PostgresTextClient::new(&client);
+    let rows = client
+        .query(POSTGRES_EXPORT_TYPES_SQL, &[&schema])
+        .await
+        .map_err(crate::db::postgres::pg_error_to_string_plain)?;
+    let types = rows
+        .into_iter()
+        .map(|row| {
+            let (oid, name, ddl, unvalidated_ddl): (String, String, String, String) =
+                (row.get(0), row.get(1), row.get(2), row.get(3));
+            let uses: String = row.get(4);
+            let uses = serde_json::from_str::<Vec<String>>(&uses)
+                .map_err(|e| format!("invalid PostgreSQL type references for {name}: {e}"))?;
+            Ok(PostgresExportType { oid, name, ddl, unvalidated_ddl, uses })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(sort_postgres_export_types(types))
+}
+
+/// Puts every type after the types it uses. `ALTER TYPE ... ADD ATTRIBUTE` can make an older
+/// type use a newer one, so neither names nor oids give that order.
+fn sort_postgres_export_types(types: Vec<PostgresExportType>) -> Vec<PostgresExportType> {
+    let mut pending = types;
+    let mut sorted = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        let waiting = pending.iter().map(|item| item.oid.clone()).collect::<HashSet<_>>();
+        let (ready, rest): (Vec<_>, Vec<_>) =
+            pending.into_iter().partition(|item| !item.uses.iter().any(|used| waiting.contains(used)));
+        if ready.is_empty() {
+            // PostgreSQL allows no cycles here; keep the types if that ever changes.
+            sorted.extend(rest);
+            break;
+        }
+        sorted.extend(ready);
+        pending = rest;
+    }
+    sorted
+}
+
+/// Creates a domain or composite type unless the target database has it already.
+///
+/// A type can also need something the script creates later, such as the row type of a table.
+/// That is a warning, so it only stops the restore where a table really needs the type.
+fn generate_postgres_type_ddl(ddl: &str) -> String {
+    let mut tag = "$dbx$".to_string();
+    while ddl.contains(&tag) {
+        tag.insert(tag.len() - 1, '_');
+    }
+    format!(
+        "DO {tag} BEGIN\n\
+         {ddl};\n\
+         EXCEPTION WHEN duplicate_object OR duplicate_table THEN NULL;\n\
+         WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR invalid_schema_name THEN\n\
+         RAISE WARNING 'type not created: %', SQLERRM;\n\
+         END {tag};"
+    )
 }
 
 fn is_postgres_extension_member_routine(object: &crate::types::ObjectInfo, members: &PostgresExtensionMembers) -> bool {
@@ -6176,6 +6311,28 @@ async fn export_database_sql_core_inner_with_phases(
     } else {
         Vec::new()
     };
+    let postgres_types = if request.include_structure && matches!(db_type, DatabaseType::Postgres) {
+        match await_export_operation(
+            &request.export_id,
+            Box::pin(list_postgres_export_types(state, &pool_key, &request.schema)),
+        )
+        .await
+        {
+            Ok(types) => types,
+            Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
+            Err(e) => {
+                record_export_error(
+                    &mut file,
+                    request.fail_on_error,
+                    format!("exporting domains and composite types: {e}"),
+                    &mut lenient_errors,
+                )?;
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
     let all_tables = filter_export_table_infos(all_tables, &[], &request.excluded_tables)
         .into_iter()
         .filter(|table| !postgres_extension_members.relation_names.contains(&table.name))
@@ -6444,7 +6601,7 @@ async fn export_database_sql_core_inner_with_phases(
                 .count(),
             standalone_sequences: standalone_sequences.len(),
             extensions: postgres_extensions.len(),
-            enums: postgres_enums.len(),
+            enums: postgres_enums.len() + postgres_types.len(),
             procedures: procedures.len(),
             functions: functions.len(),
             packages: packages.len() + package_bodies.len(),
@@ -6457,9 +6614,9 @@ async fn export_database_sql_core_inner_with_phases(
     let mut total_rows_exported = 0_u64;
     let mut deferred_postgres_indexes = Vec::new();
     let mut deferred_postgres_triggers = Vec::new();
-    // Inline foreign keys collected from table DDL while writing structure,
+    // `NOT VALID` domain constraints and the inline foreign keys collected from table DDL,
     // emitted at the end of the file (see `extract_deferred_foreign_keys`).
-    let mut deferred_foreign_keys: Vec<String> = Vec::new();
+    let mut deferred_constraints: Vec<String> = Vec::new();
     // total_objects is known later for the write phase; preparing updates stay
     // presence-only so the UI does not show a counter that later resets.
     emit_database_export_running(&on_progress, &request.export_id, "", 0, 0, 0, true);
@@ -6742,6 +6899,29 @@ async fn export_database_sql_core_inner_with_phases(
         object_index += 1;
     }
 
+    // After the enums and sequences they can refer to, before the tables that use them.
+    for exported_type in &postgres_types {
+        if is_export_cancelled(&request.export_id).await {
+            return Err("Export cancelled".to_string());
+        }
+        emit_database_export_running(
+            &on_progress,
+            &request.export_id,
+            exported_type.name.clone(),
+            object_index,
+            total_objects,
+            total_rows_exported,
+            false,
+        );
+        let ddl = crate::transfer::opengauss::quote_postgres_ddl(&exported_type.ddl, identifier_quote);
+        writeln!(file, "{}\n", generate_postgres_type_ddl(&ddl)).map_err(|e| format!("Failed to write file: {e}"))?;
+        if !exported_type.unvalidated_ddl.is_empty() {
+            let ddl = crate::transfer::opengauss::quote_postgres_ddl(&exported_type.unvalidated_ddl, identifier_quote);
+            deferred_constraints.push(generate_postgres_type_ddl(&ddl));
+        }
+        object_index += 1;
+    }
+
     for (table_index, table_info) in tables.iter().enumerate().filter(|_| exports_database_tables(request)) {
         if table_index > 0 {
             if preserve_table_boundaries && phases.is_none() {
@@ -6855,7 +7035,7 @@ async fn export_database_sql_core_inner_with_phases(
                     let ddl = if defers_export_inline_foreign_keys(db_type) {
                         let (stripped, deferred) =
                             extract_deferred_foreign_keys(&ddl, &request.schema, table_name, db_type);
-                        deferred_foreign_keys.extend(deferred);
+                        deferred_constraints.extend(deferred);
                         stripped
                     } else {
                         ddl
@@ -7819,7 +7999,7 @@ async fn export_database_sql_core_inner_with_phases(
     // Deferred foreign keys (PostgreSQL & Dameng) come after every table and
     // row exists, so the script replays into an empty database no matter what
     // order (or cycle) the schema's foreign key graph has (issues #10575, #17256).
-    for statement in deferred_foreign_keys {
+    for statement in deferred_constraints {
         writeln!(file, "{}\n", crate::transfer::opengauss::quote_postgres_ddl(&statement, identifier_quote))
             .map_err(|e| format!("Failed to write file: {e}"))?;
     }
@@ -8057,22 +8237,23 @@ mod tests {
         format_postgres_spatial_export_literal_with_srid, format_sqlserver_spatial_export_literal,
         format_standard_sql_literal, format_xugu_spatial_export_literal, generate_postgres_enum_ddl,
         generate_postgres_extension_ddl, generate_postgres_sequence_create_ddl,
-        generate_postgres_sequence_post_table_ddl, generate_postgres_sequence_setval_sql, is_dameng_auto_increment_ddl,
-        is_postgres_extension_member_routine, linux_f_type_is_network_filesystem, linux_mount_source_from_mountinfo,
-        linux_mount_source_from_proc, linux_network_file_identity_from_mountinfo, matched_row_limit_sort_column,
-        mysql_database_export_preamble, mysql_view_dependencies_from_rows, mysql_view_dependencies_sql,
-        native_stream_order_expression, normalize_export_table_ddl, normalize_native_stream_result,
-        postgres_restore_cleanup_sql, record_export_destination_identity, record_export_error,
-        remaining_rows_under_limit, replace_database_export_select_list, snapshot_capped_select_sql,
-        sort_export_views_by_dependencies, sorted_cap_order_expression, split_postgres_export_table_ddl,
-        write_database_export_rows, write_database_export_rows_with_mode, write_row_limit_sort_fallback_comment,
-        BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions,
-        DatabaseExportObjectCounts, DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions,
-        ExportDestinationIdentity, ExportedTableSql, PostgresExportEnum, PostgresExportExtension,
-        PostgresExportSequence, PostgresExtensionMembers, SqlInsertDialect, SqlInsertMode,
-        DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL,
-        POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL,
-        POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL, POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL,
+        generate_postgres_sequence_post_table_ddl, generate_postgres_sequence_setval_sql, generate_postgres_type_ddl,
+        is_dameng_auto_increment_ddl, is_postgres_extension_member_routine, linux_f_type_is_network_filesystem,
+        linux_mount_source_from_mountinfo, linux_mount_source_from_proc, linux_network_file_identity_from_mountinfo,
+        matched_row_limit_sort_column, mysql_database_export_preamble, mysql_view_dependencies_from_rows,
+        mysql_view_dependencies_sql, native_stream_order_expression, normalize_export_table_ddl,
+        normalize_native_stream_result, postgres_restore_cleanup_sql, record_export_destination_identity,
+        record_export_error, remaining_rows_under_limit, replace_database_export_select_list,
+        snapshot_capped_select_sql, sort_export_views_by_dependencies, sort_postgres_export_types,
+        sorted_cap_order_expression, split_postgres_export_table_ddl, write_database_export_rows,
+        write_database_export_rows_with_mode, write_row_limit_sort_fallback_comment, BuildDatabaseSqlExportOptions,
+        BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions, DatabaseExportObjectCounts,
+        DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions, ExportDestinationIdentity, ExportedTableSql,
+        PostgresExportEnum, PostgresExportExtension, PostgresExportSequence, PostgresExportType,
+        PostgresExtensionMembers, SqlInsertDialect, SqlInsertMode, DATABASE_EXPORT_INSERT_BATCH_SIZE,
+        DATABASE_EXPORT_ROW_LIMIT, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL, POSTGRES_EXPORT_SEQUENCES_SQL,
+        POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL, POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL,
+        POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL,
     };
     use super::{
         await_export_operation, await_export_stream_operation, clear_export_cancelled, combine_schema_sql_export,
@@ -9676,6 +9857,32 @@ mod tests {
             generate_postgres_enum_ddl(&enum_type),
             "CREATE TYPE \"app\".\"status\"\"type\" AS ENUM ('pending', E'it''s\\\\ready', '已完成');"
         );
+    }
+
+    #[test]
+    fn postgres_types_follow_the_types_they_use() {
+        let exported = |oid: &str, uses: &[&str]| PostgresExportType {
+            oid: oid.to_string(),
+            name: format!("t{oid}"),
+            ddl: String::new(),
+            unvalidated_ddl: String::new(),
+            uses: uses.iter().map(|used| used.to_string()).collect(),
+        };
+        // 23 is a built-in type, and 1 was altered to use the newer types 3 and 2.
+        let sorted = sort_postgres_export_types(vec![
+            exported("1", &["23", "3", "2"]),
+            exported("2", &["23"]),
+            exported("3", &["2"]),
+            exported("4", &[]),
+        ]);
+        assert_eq!(sorted.iter().map(|item| item.oid.as_str()).collect::<Vec<_>>(), ["2", "4", "3", "1"]);
+    }
+
+    #[test]
+    fn postgres_type_ddl_quotes_definitions_that_hold_its_own_tag() {
+        let ddl = generate_postgres_type_ddl("CREATE DOMAIN a.b AS text DEFAULT '$dbx$'::text");
+        assert!(ddl.starts_with("DO $dbx_$ BEGIN\nCREATE DOMAIN a.b AS text DEFAULT '$dbx$'::text;\n"), "{ddl}");
+        assert!(ddl.ends_with("END $dbx_$;"), "{ddl}");
     }
 
     #[test]

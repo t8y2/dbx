@@ -153,6 +153,48 @@ async fn hourly_resume_rejects_invalid_or_expired_overrides_without_advancing() 
 }
 
 #[tokio::test]
+async fn hourly_legacy_edit_keeps_the_start_and_reenable_still_uses_elapsed_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BackupStore::new(dir.path());
+    let mut plan = schedule(dir.path());
+    plan.frequency = "hourly".into();
+    plan.next_run_at = (Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    let first = store.save_schedule(plan).await.unwrap();
+    assert_eq!(utc(&first.next_run_at), utc(&first.updated_at) + chrono::Duration::hours(1));
+    let mut disabled = first.clone();
+    disabled.enabled = false;
+    let mut edit = store.save_schedule(disabled).await.unwrap();
+    assert_eq!(first.next_run_at, edit.next_run_at);
+    edit.enabled = true;
+    edit.interval_hours = 8;
+    let enabled = store.save_schedule(edit).await.unwrap();
+    assert_eq!(utc(&enabled.next_run_at), utc(&enabled.updated_at) + chrono::Duration::hours(8));
+}
+
+#[tokio::test]
+async fn hourly_stale_edit_after_enqueue_cannot_replay_the_finished_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BackupStore::new(dir.path());
+    let mut due = schedule(dir.path());
+    due.frequency = "hourly".into();
+    due.next_run_at = (Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+    store.migrate(Migration { schedules: vec![due.clone()], runs: vec![] }).await.unwrap();
+    store.enqueue_due().await.unwrap();
+    assert!(store.save_schedule(due.clone()).await.unwrap_err().contains("running"));
+    let mut run = store.claim(false).await.unwrap().unwrap().run;
+    run.status = "success".into();
+    run.completed_at = Some(Utc::now().to_rfc3339());
+    store.finish(run).await.unwrap();
+    let advanced = store.snapshot().await.unwrap().schedules.remove(0);
+    assert_eq!(due.updated_at, advanced.updated_at);
+    assert!(store.save_schedule(due).await.unwrap_err().contains("passed"));
+    store.enqueue_due().await.unwrap();
+    let snapshot = store.snapshot().await.unwrap();
+    assert_eq!(snapshot.runs.len(), 1);
+    assert_eq!(snapshot.schedules[0].next_run_at, advanced.next_run_at);
+}
+
+#[tokio::test]
 async fn migration_is_atomic_idempotent_and_keeps_only_one_catchup_job() {
     let dir = tempfile::tempdir().unwrap();
     let store = BackupStore::new(dir.path());

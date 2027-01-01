@@ -40,6 +40,12 @@ const translate = (key: string) => translations[key] ?? key;
 const allCategories = new Set(Object.keys(categoryLabels) as SettingsCategory[]);
 
 describe("settings search", () => {
+  it("routes DBX CLI installation searches to a dedicated desktop panel", () => {
+    const entries = (isWeb: boolean) => resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb, visibleCategories: new Set<SettingsCategory>(["mcp"]) }, (key) => (key === "settings.dbxCliInstallTitle" ? "DBX CLI" : translate(key)), categoryLabels);
+    expect(searchSettings(entries(false), "DBX CLI", "en")).toContainEqual(expect.objectContaining({ id: "dbx-cli-install", targetId: "dbx-cli-install", route: { mcpManagementTab: "access", mcpTransportTab: "stdio" } }));
+    expect(entries(true).some((entry) => entry.id === "dbx-cli-install")).toBe(false);
+  });
+
   it.each([
     ["connection.httpTunnelProtocol", "Tunnel wire protocol", "wire protocol"],
     ["connection.httpTunnelProtocolDbx", "DBX tunnel protocol", "dbx tunnel"],

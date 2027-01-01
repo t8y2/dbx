@@ -10485,6 +10485,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Şifrelenmiş parolayı mevcut DBX sunucusunda sakla",
     syncSnippetRememberPassphraseDescriptionWeb: "Parola sunucuda şifrelenerek saklanır ve anlık görüntüye yazılmaz.",
     sidebarObjectInfoModeCommentBelow: "Yorum (isim altında gösterilir)",
+    sidebarMetadataManualRefresh: "Nesne ağacı önbelleğini manuel yenileyene kadar koru",
+    sidebarMetadataManualRefreshDescription: "Önbellek varsa nesne ağacını ve tablo adı arama dizinini yeniden kullanın. Diğer istemciler yapıyı değiştirdikten sonra nesne ağacını manuel olarak yenileyebilirsiniz.",
     dataGridTypeColorSchemeLight: "Açık tema renk şeması",
     dataGridTypeColorSchemeDark: "Koyu tema renk şeması",
     dataGridTypeColorSchemeBuiltIn: "Yerleşik renk şeması",

@@ -11423,6 +11423,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Simpan kata sandi terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseDescriptionWeb: "Kata sandi akan disimpan terenkripsi di server dan tidak akan ditulis ke snapshot.",
     sidebarObjectInfoModeCommentBelow: "Komentar (ditampilkan di bawah nama)",
+    sidebarMetadataManualRefresh: "Pertahankan cache pohon objek hingga penyegaran manual",
+    sidebarMetadataManualRefreshDescription: "Saat cache tersedia, gunakan kembali pohon objek dan indeks pencarian nama tabel. Setelah klien lain mengubah struktur, pohon objek dapat disegarkan secara manual.",
     dataGridTypeColorSchemeLight: "Skema warna tema terang",
     dataGridTypeColorSchemeDark: "Skema warna tema gelap",
     dataGridTypeColorSchemeBuiltIn: "Skema warna bawaan",

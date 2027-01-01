@@ -13694,6 +13694,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Сохранять зашифрованный пароль на текущем сервере DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Пароль будет зашифрован и сохранён на сервере и не попадёт в снимок.",
     sidebarObjectInfoModeCommentBelow: "Комментарий (отображается под именем)",
+    sidebarMetadataManualRefresh: "Сохранять кэш дерева объектов до ручного обновления",
+    sidebarMetadataManualRefreshDescription: "При наличии кэша повторно использовать дерево объектов и индекс поиска по именам таблиц. После изменения структуры другими клиентами можно вручную обновить дерево объектов.",
     dataGridTypeColorSchemeLight: "Цветовая схема светлой темы",
     dataGridTypeColorSchemeDark: "Цветовая схема тёмной темы",
     dataGridTypeColorSchemeBuiltIn: "Встроенная цветовая схема",

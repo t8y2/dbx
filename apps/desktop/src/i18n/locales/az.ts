@@ -10590,6 +10590,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Cari DBX serverində şifrələnmiş parolu saxlayın",
     syncSnippetRememberPassphraseDescriptionWeb: "Parol serverdə şifrələnərək saxlanılacaq və snapshot-a yazılmayacaq.",
     sidebarObjectInfoModeCommentBelow: "Şərh (adın altında göstərilir)",
+    sidebarMetadataManualRefresh: "Obyekt ağacı keşini əl ilə yeniləyənə qədər saxla",
+    sidebarMetadataManualRefreshDescription: "Keş mövcud olduqda obyekt ağacından və cədvəl adı axtarış indeksindən təkrar istifadə edilir. Digər müştərilər strukturu dəyişdikdən sonra obyekt ağacını əl ilə yeniləyə bilərsiniz.",
     dataGridTypeColorSchemeLight: "Açıq tema rəng sxemi",
     dataGridTypeColorSchemeDark: "Tünd tema rəng sxemi",
     dataGridTypeColorSchemeBuiltIn: "Daxili rəng sxemi",

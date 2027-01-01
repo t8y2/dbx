@@ -3130,7 +3130,8 @@ export const useConnectionStore = defineStore("connection", () => {
     });
     if (node.type === "connection") await treeCachePersistenceQueues.get(cacheKey);
     const payload = await api.loadSchemaCache<unknown>(cacheKey).catch(() => null);
-    const decoded = decodeSchemaTreeCache<TreeNode[]>(payload);
+    const refreshManually = useSettingsStore().editorSettings.sidebarMetadataManualRefresh;
+    const decoded = decodeSchemaTreeCache<TreeNode[]>(payload, Date.now(), refreshManually ? Number.POSITIVE_INFINITY : SCHEMA_TREE_CACHE_TTL_MS);
     if (!decoded || (options?.freshOnly && (decoded.isStale || (payload as { version?: unknown })?.version !== 3)) || options?.isCurrent?.() === false || options?.acceptChildren?.(decoded.children) === false) {
       logMetadataLoadTrace(metadataTraceLogger, trace, "cache-miss", { cacheStatus: "miss" });
       return { hit: false, isStale: false };
@@ -3330,13 +3331,18 @@ export const useConnectionStore = defineStore("connection", () => {
     return `${treeCacheKey}:table-search-index-v1`;
   }
 
+  function sidebarTableSearchIndexForRead(entry: SidebarTableSearchIndexCacheEntry): SidebarTableSearchIndexCacheEntry {
+    const refreshManually = useSettingsStore().editorSettings.sidebarMetadataManualRefresh;
+    const stale = !(refreshManually && entry.entries !== null) && (entry.stale || Date.now() >= entry.staleAt);
+    return stale === entry.stale ? entry : { ...entry, stale };
+  }
+
   function getSidebarTableSearchIndexMemoryCache(cacheKey: string): SidebarTableSearchIndexCacheEntry | undefined {
     if (!sidebarTableSearchIndexCache.has(cacheKey)) return undefined;
     const cached = sidebarTableSearchIndexCache.get(cacheKey)!;
-    const current = cached.stale || Date.now() >= cached.staleAt ? { ...cached, stale: true } : cached;
     sidebarTableSearchIndexCache.delete(cacheKey);
-    sidebarTableSearchIndexCache.set(cacheKey, current);
-    return current;
+    sidebarTableSearchIndexCache.set(cacheKey, cached);
+    return sidebarTableSearchIndexForRead(cached);
   }
 
   function setSidebarTableSearchIndexMemoryCache(cacheKey: string, value: SidebarTableSearchIndexCacheEntry) {
@@ -3606,7 +3612,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const cached = getSidebarTableSearchIndexMemoryCache(cacheKey);
     if (cached !== undefined) return cached;
     const pending = sidebarTableSearchIndexInFlight.get(cacheKey);
-    if (pending) return pending;
+    if (pending) return sidebarTableSearchIndexForRead(await pending);
     const connectionGeneration = sidebarTableSearchIndexConnectionGeneration(connectionId);
     const scopeGeneration = sidebarTableSearchIndexScopeGeneration(cacheKey);
     const updates = sidebarTableCommentUpdates.begin();
@@ -3633,7 +3639,7 @@ export const useConnectionStore = defineStore("connection", () => {
     })();
     sidebarTableSearchIndexInFlight.set(cacheKey, read);
     try {
-      return await read;
+      return sidebarTableSearchIndexForRead(await read);
     } finally {
       updates.finish();
       if (sidebarTableSearchIndexInFlight.get(cacheKey) === read) sidebarTableSearchIndexInFlight.delete(cacheKey);
@@ -5266,9 +5272,12 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!options?.force && !options?.connectedOnly && !searchFilter) {
       const cacheHit = await hydrateConnectionRootFromCache(connectionId, configForScope);
       if (cacheHit) {
-        // Render the last known metadata immediately; network validation and refresh
-        // continue in the background so opening a connection never waits on them.
-        void loadDatabases(connectionId, { ...options, force: true }).catch(() => undefined);
+        if (!useSettingsStore().editorSettings.sidebarMetadataManualRefresh) {
+          void loadDatabases(connectionId, { ...options, force: true }).catch(() => undefined);
+        } else if (!connectedIds.value.has(connectionId)) {
+          // Reopen the session without replacing a valid cached tree.
+          void ensureConnected(connectionId).catch(() => undefined);
+        }
         return;
       }
     }
@@ -6525,7 +6534,9 @@ export const useConnectionStore = defineStore("connection", () => {
         if (restored !== "miss") return;
         options = { ...options, force: true };
       } else if (await hydrateTreeNodeFromCache(parent, cacheKey)) {
-        void loadTables(connectionId, database, schema, { ...options, force: true }).catch(() => undefined);
+        if (!useSettingsStore().editorSettings.sidebarMetadataManualRefresh) {
+          void loadTables(connectionId, database, schema, { ...options, force: true }).catch(() => undefined);
+        }
         return;
       }
     }
@@ -6718,7 +6729,9 @@ export const useConnectionStore = defineStore("connection", () => {
         options = { ...options, force: true };
       } else if (!isPostgresTreeParent(node) && (await hydrateTreeNodeFromCache(node, objectGroupCacheKey(node)))) {
         forgetFilteredObjectGroupChildren(node.id);
-        void loadObjectGroupFirstPage(node, { ...options, force: true }).catch(() => undefined);
+        if (!useSettingsStore().editorSettings.sidebarMetadataManualRefresh) {
+          void loadObjectGroupFirstPage(node, { ...options, force: true }).catch(() => undefined);
+        }
         return;
       }
     }

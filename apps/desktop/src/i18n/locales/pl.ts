@@ -11485,6 +11485,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",
     sidebarObjectInfoModeCommentBelow: "Komentarz (wyświetlany pod nazwą)",
+    sidebarMetadataManualRefresh: "Zachowuj pamięć podręczną drzewa obiektów do ręcznego odświeżenia",
+    sidebarMetadataManualRefreshDescription: "Gdy istnieje pamięć podręczna, używaj ponownie drzewa obiektów i indeksu wyszukiwania nazw tabel. Po zmianie struktury przez innych klientów możesz ręcznie odświeżyć drzewo obiektów.",
     dataGridTypeColorSchemeLight: "Schemat kolorów jasnego motywu",
     dataGridTypeColorSchemeDark: "Schemat kolorów ciemnego motywu",
     dataGridTypeColorSchemeBuiltIn: "Wbudowany schemat kolorów",

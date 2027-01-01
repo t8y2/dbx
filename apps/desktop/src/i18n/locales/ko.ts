@@ -12194,6 +12194,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "현재 DBX 서버에 암호화된 비밀번호 저장",
     syncSnippetRememberPassphraseDescriptionWeb: "비밀번호는 서버에 암호화되어 저장되며, 스냅샷에 기록되지 않습니다.",
     sidebarObjectInfoModeCommentBelow: "주석(이름 아래에 표시)",
+    sidebarMetadataManualRefresh: "수동으로 새로 고칠 때까지 개체 트리 캐시 유지",
+    sidebarMetadataManualRefreshDescription: "캐시가 있으면 개체 트리 및 테이블 이름 검색 인덱스를 재사용합니다. 다른 클라이언트가 구조를 수정한 후에는 개체 트리를 수동으로 새로 고칠 수 있습니다.",
     dataGridTypeColorSchemeLight: "라이트 테마 색상 구성",
     dataGridTypeColorSchemeDark: "다크 테마 색상 구성",
     dataGridTypeColorSchemeBuiltIn: "기본 제공 색상 구성",

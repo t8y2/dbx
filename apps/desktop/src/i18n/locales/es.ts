@@ -12368,6 +12368,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Guardar la contraseña cifrada en el servidor DBX actual",
     syncSnippetRememberPassphraseDescriptionWeb: "La contraseña se guarda cifrada en el servidor y no se incluye en la instantánea.",
     sidebarObjectInfoModeCommentBelow: "Comentario (se muestra debajo del nombre)",
+    sidebarMetadataManualRefresh: "Conservar la caché del árbol de objetos hasta la actualización manual",
+    sidebarMetadataManualRefreshDescription: "Cuando haya caché, se reutilizan el árbol de objetos y el índice de búsqueda de nombres de tablas. Si otros clientes modifican la estructura, se puede actualizar manualmente el árbol de objetos.",
     dataGridTypeColorSchemeLight: "Esquema de color del tema claro",
     dataGridTypeColorSchemeDark: "Esquema de color del tema oscuro",
     dataGridTypeColorSchemeBuiltIn: "Esquema de color integrado",

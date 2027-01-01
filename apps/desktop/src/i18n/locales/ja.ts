@@ -12505,6 +12505,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "現在の DBX サーバー側に暗号化されたパスワードを保存",
     syncSnippetRememberPassphraseDescriptionWeb: "パスワードはサーバー側で暗号化して保存され、スナップショットには書き込まれません。",
     sidebarObjectInfoModeCommentBelow: "コメント（名前の下に表示）",
+    sidebarMetadataManualRefresh: "手動で更新するまでオブジェクトツリーのキャッシュを保持",
+    sidebarMetadataManualRefreshDescription: "キャッシュがある場合は、オブジェクトツリーとテーブル名検索インデックスを再利用します。他のクライアントで構造を変更した後は、オブジェクトツリーを手動で更新できます。",
     dataGridTypeColorSchemeLight: "ライトテーマ配色",
     dataGridTypeColorSchemeDark: "ダークテーマ配色",
     dataGridTypeColorSchemeBuiltIn: "内蔵配色",

@@ -14051,6 +14051,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "บันทึกรหัสผ่านที่เข้ารหัสไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseDescriptionWeb: "รหัสผ่านจะถูกเข้ารหัสและบันทึกไว้ที่เซิร์ฟเวอร์ และจะไม่ถูกเขียนลงในสแนปช็อต",
     sidebarObjectInfoModeCommentBelow: "คอมเมนต์ (แสดงใต้ชื่อ)",
+    sidebarMetadataManualRefresh: "เก็บแคชทรีออบเจกต์ไว้จนกว่าจะรีเฟรชด้วยตนเอง",
+    sidebarMetadataManualRefreshDescription: "เมื่อมีแคช จะนำทรีออบเจกต์และดัชนีค้นหาชื่อตารางกลับมาใช้ซ้ำ หลังจากไคลเอนต์อื่นแก้ไขโครงสร้างแล้ว สามารถรีเฟรชทรีออบเจกต์ด้วยตนเองได้",
     dataGridTypeColorSchemeLight: "ชุดสีธีมสว่าง",
     dataGridTypeColorSchemeDark: "ชุดสีธีมมืด",
     dataGridTypeColorSchemeBuiltIn: "ชุดสีในตัว",

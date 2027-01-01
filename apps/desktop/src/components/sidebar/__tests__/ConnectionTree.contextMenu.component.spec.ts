@@ -3,6 +3,7 @@ import { createPinia } from "pinia";
 import { createApp, nextTick } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
+import { sidebarFilterGroups } from "@/lib/sidebar/sidebarObjectNameFilter";
 import { documentListCollections, invokePlugin, listPlugins } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -176,4 +177,56 @@ it("filters Elasticsearch index names before paging without reviving old results
   store.setSidebarTableNameFilter(key, { includePatterns: [], excludePatterns: [] });
   await store.loadElasticsearchIndices("a");
   expect(indices()?.some((row) => row.label.startsWith("archive-"))).toBe(true);
+});
+
+it("deletes an unrelated saved group without clearing the live Elasticsearch filter and retries a failed save", async () => {
+  const { store, open } = await mountTree(false);
+  const key = store.tableNameFilterScopeKey({ connectionId: "a", nodeKind: "connection" });
+  onTestFinished(() => store.setSidebarTableNameFilter(key, { includePatterns: [], excludePatterns: [] }, []));
+  store.connections[0]!.db_type = "elasticsearch";
+  const live = { includePatterns: ["orders-%"], excludePatterns: ["%-test"] };
+  const other = { name: "billing", includePatterns: ["invoices-%"], excludePatterns: [] };
+  store.setSidebarTableNameFilter(key, live, [{ name: "orders", ...live }, other]);
+  const refresh = vi.spyOn(store, "refreshTreeNodeForTableNameFilter").mockResolvedValue(undefined);
+  await nextTick();
+  await open();
+  menu()!.querySelector<HTMLElement>('[data-menu-action="contextMenu.tableNameFilters"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector("[data-filter-groups]")).toBeTruthy());
+  const dialog = document.querySelector("[data-filter-groups]")!.closest('[role="dialog"]')!;
+  const button = (name: string) => Array.from(dialog.querySelectorAll("button")).find((item) => item.textContent.trim() === name)!;
+  const save = button(i18n.global.t("common.save"));
+  button("billing").click();
+  await nextTick();
+  const input = dialog.querySelector("input")!;
+  input.value = "orders";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  expect(save.disabled).toBe(true);
+  button(i18n.global.t("tableVGroup.deleteGroup")).click();
+  await nextTick();
+  expect(Array.from(dialog.querySelectorAll("textarea"), (area) => area.value)).toEqual(["orders-%", "%-test"]);
+  const before = store.sidebarTableNameFilters;
+  vi.stubGlobal("localStorage", {
+    getItem: localStorage.getItem.bind(localStorage),
+    setItem() {
+      throw new Error("quota");
+    },
+  });
+  try {
+    save.click();
+    await nextTick();
+    expect(store.sidebarTableNameFilters).toBe(before);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(dialog.isConnected).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  save.click();
+  await vi.waitFor(() => expect(store.sidebarTableNameFilters).not.toBe(before));
+  expect(store.sidebarTableNameFilters[key]).toEqual(live);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(sidebarFilterGroups(store.sidebarTableNameFilters, key)).toEqual([{ name: "orders", ...live }]);
+  const marker = i18n.global.t("tree.tableNameFilterActive");
+  expect(document.querySelector('[data-node-id="a"]')!.textContent).toContain(marker);
+  expect(document.querySelector('[data-node-id="b"]')!.textContent).not.toContain(marker);
 });

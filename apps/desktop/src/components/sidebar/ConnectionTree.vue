@@ -1168,14 +1168,19 @@ watch(
 );
 
 function toggleConnectionPanes() {
+  setConnectionPanes(!splitConnections.value);
+  safeLocalStorageSet(splitConnectionsKey, splitConnections.value ? "1" : "0");
+}
+
+function setConnectionPanes(split: boolean) {
+  resetConnectionTreeScroll();
   const selected = store.selectedTreeNodeId ? flatTreeIndex.value.nodeById.get(store.selectedTreeNodeId) : undefined;
   splitConnectionId.value = selected?.connectionId;
-  splitConnections.value = !splitConnections.value;
-  safeLocalStorageSet(splitConnectionsKey, splitConnections.value ? "1" : "0");
+  splitConnections.value = split;
   if (store.connectionMultiSelectActive || store.selectedTreeNodeIds.length > 1 || selected?.type === "connection-group") clearSidebarSelection();
 }
 
-function chooseConnection(node: TreeNode) {
+function resetConnectionTreeScroll() {
   // 大树切换到普通列表时，旧容器会留下滚动快照。先归零，避免遮住新连接的根节点。
   const scroller = currentTreeScroller();
   if (scroller) {
@@ -1183,6 +1188,10 @@ function chooseConnection(node: TreeNode) {
     scroller.scrollLeft = 0;
     updateSidebarScrollMetrics();
   }
+}
+
+function chooseConnection(node: TreeNode) {
+  resetConnectionTreeScroll();
   splitConnectionId.value = node.id;
   locateSidebarObject(node.id);
   if (!store.connectedIds.has(node.id)) return;
@@ -2346,7 +2355,8 @@ async function createNewGroup() {
 }
 
 async function startRenamingCreatedGroup(groupId: string) {
-  if (splitConnections.value) toggleConnectionPanes();
+  // 分组重命名需要单栏树，保留用户下次启动时的分栏偏好。
+  if (splitConnections.value) setConnectionPanes(false);
   pendingRenameNodeId.value = groupId;
   store.selectedTreeNodeId = groupId;
   if (isRootListPartial.value) {

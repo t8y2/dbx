@@ -33,7 +33,7 @@ async function mountTree(dynamic = true) {
   store.connectedIds.add("a");
   const root = document.createElement("div");
   document.body.append(root);
-  app.mount(root);
+  const tree = app.mount(root) as InstanceType<typeof ConnectionTree>;
   onTestFinished(() => {
     app.unmount();
     root.remove();
@@ -44,7 +44,7 @@ async function mountTree(dynamic = true) {
     row.dispatchEvent(new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true }));
     await nextTick();
   };
-  return { open, store, settings: useSettingsStore(pinia) };
+  return { open, store, settings: useSettingsStore(pinia), tree, root };
 }
 
 const menu = () => document.querySelector<HTMLElement>("[data-dbx-context-menu]");
@@ -194,7 +194,53 @@ it("keeps connection groups visible while isolating same-named objects and old s
   expect(document.querySelector("[data-split-connection]")).toBeNull();
 });
 
-it("starts each object pane at its root and scopes remote search to the chosen connected row", async () => {
+const splitConnectionsKey = "dbx-sidebar-split-connections";
+
+it.each([false, true])("persists the layout change from split=%s and resets both scroll offsets without expanding groups", async (split) => {
+  localStorage.setItem(splitConnectionsKey, split ? "1" : "0");
+  onTestFinished(() => localStorage.removeItem(splitConnectionsKey));
+  const { store } = await mountTree(false);
+  store.treeNodes = [{ id: "group", label: "Archive", type: "connection-group", isExpanded: false, children: store.treeNodes }];
+  await nextTick();
+  const toggle = document.querySelector<HTMLButtonElement>("[data-split-connections]")!;
+  expect(toggle.getAttribute("aria-pressed")).toBe(String(split));
+  const scroller = document.querySelector<HTMLElement>(".connection-tree-scroller")!;
+  scroller.scrollTop = 850;
+  scroller.scrollLeft = 42;
+  toggle.click();
+  await nextTick();
+  expect(toggle.getAttribute("aria-pressed")).toBe(String(!split));
+  expect(localStorage.getItem(splitConnectionsKey)).toBe(split ? "0" : "1");
+  expect(store.treeNodes[0]!.isExpanded).toBe(false);
+  if (split) {
+    expect(document.querySelector('[data-node-id="group"]')).toBeTruthy();
+    expect(document.querySelector('[data-node-id="a"]')).toBeNull();
+  } else {
+    expect(document.querySelector('[data-split-connection="a"]')?.textContent).toContain("Archive");
+  }
+  expect(scroller.scrollTop).toBe(0);
+  expect(scroller.scrollLeft).toBe(0);
+});
+
+it("shows the new group in a single pane while keeping split mode for the next mount", async () => {
+  localStorage.setItem(splitConnectionsKey, "1");
+  onTestFinished(() => localStorage.removeItem(splitConnectionsKey));
+  const { tree, root, store } = await mountTree(false);
+  expect(root.querySelector("[data-split-connection]")).toBeTruthy();
+  vi.spyOn(store, "createConnectionGroup").mockImplementation((label) => {
+    store.treeNodes.push({ id: "new-group", label, type: "connection-group", isExpanded: true, children: [] });
+    return "new-group";
+  });
+  await tree.createNewGroup();
+  expect(root.querySelector("[data-split-connection]")).toBeNull();
+  expect(root.querySelector('[data-node-id="new-group"]')).toBeTruthy();
+  expect(store.selectedTreeNodeId).toBe("new-group");
+  expect(localStorage.getItem(splitConnectionsKey)).toBe("1");
+  const next = await mountTree(false);
+  expect(next.root.querySelector("[data-split-connection]")).toBeTruthy();
+});
+
+it("starts each object pane at its root and activates the chosen connected row", async () => {
   const { store } = await mountTree(false);
   store.activeConnectionId = "a";
   store.connectedIds.add("b");

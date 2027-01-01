@@ -77,3 +77,35 @@ it("only preselects a remembered compatible codec on its own connection, includi
   expect(document.querySelector("pre")).toBeNull();
   expect(api.invokePlugin).toHaveBeenCalledTimes(1);
 });
+
+it("allows clearing a missing plugin without choosing another decoder", async () => {
+  localStorage.setItem(preference, codecKey);
+  vi.mocked(api.listPlugins).mockResolvedValueOnce([]);
+  await mount();
+  expect(decode().disabled).toBe(true);
+  expect(pin().getAttribute("aria-pressed")).toBe("true");
+  pin().click();
+  expect(localStorage.getItem(preference)).toBeNull();
+  expect(api.invokePlugin).not.toHaveBeenCalled();
+});
+
+it("discards delayed replies after the key changes and retains the raw input on failure", async () => {
+  localStorage.setItem(preference, codecKey);
+  const props = await mount();
+  let complete!: () => void;
+  vi.mocked(api.invokePlugin).mockReturnValueOnce(new Promise((resolve) => (complete = () => resolve({ format: "text", value: "previous" }))));
+  decode().click();
+  props.context.keyRaw = "Yg==";
+  await nextTick();
+  expect(decode().disabled).toBe(false);
+  expect(api.invokePlugin).toHaveBeenCalledTimes(1);
+  vi.mocked(api.invokePlugin).mockRejectedValueOnce(new Error("sample failed"));
+  decode().click();
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("sample failed"));
+  complete();
+  await nextTick();
+  await nextTick();
+  expect(document.querySelector("pre")).toBeNull();
+  expect(props.rawBase64).toBe("AP+A");
+  expect(api.invokePlugin).toHaveBeenCalledTimes(2);
+});

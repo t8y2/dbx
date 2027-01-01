@@ -457,6 +457,8 @@ describe("SQL Server procedure name selections", () => {
     expect(selectedSqlServerProcedureCall({ sql, objectSource: { ...source, objectType: "FUNCTION" } }, selected)).toBeUndefined();
     expect(selectedSqlServerProcedureCall({ sql }, selected)).toBeUndefined();
     expect(selectedSqlServerProcedureCall({ ...tab, sql: sql + " " }, selected)).toBeUndefined();
+    const editor = snapshot("-- demo\n" + sql, "orders");
+    expect(selectedSqlServerProcedureCall({ ...tab, sql: "-- demo\r\nALTER PROC reports.orders AS SELECT 2" }, editor)).toBeUndefined();
     expect(selectedSqlServerProcedureCall({ ...tab, schema: "other" }, selected)).toBeUndefined();
     expect(selectedSqlServerProcedureCall(tab, { ...selected, manualSelection: undefined })).toBeUndefined();
     expect(selectedSqlServerProcedureCall(tab, { ...selected, disjointSelection: true })).toBeUndefined();

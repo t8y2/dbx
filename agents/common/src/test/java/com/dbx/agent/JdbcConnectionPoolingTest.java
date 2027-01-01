@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.SQLInvalidAuthorizationSpecException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Statement;
@@ -965,6 +966,35 @@ class JdbcConnectionPoolingTest {
         } finally {
             releaseValidation.countDown();
             worker.shutdownNow();
+        }
+    }
+
+    @Test
+    void expiredLoginFailsOneCheckoutWithoutReopeningOrPoisoningAnotherAttempt() throws Exception {
+        AtomicInteger opens = new AtomicInteger();
+        AtomicBoolean expired = new AtomicBoolean(true);
+        String url = h2Url("expired_login");
+        JdbcConnectionPoolRegistry.ConnectionFactory factory = () -> {
+            if (expired.get()) {
+                opens.incrementAndGet();
+                throw new SQLInvalidAuthorizationSpecException("Your password has expired.", "01000");
+            }
+            return openH2(url, opens);
+        };
+        try (JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(poolSettings(1))) {
+            SQLException error = assertThrows(SQLException.class, () -> registry.borrow("expired", factory));
+            assertEquals(1, opens.get());
+            JsonObject data = AgentRpcError.toJson(error, AgentProtocol.METHOD_OPEN_SESSION, "expired")
+                .getAsJsonObject("data");
+            assertFalse(data.get("retryable").getAsBoolean());
+            assertEquals("01000", data.get("sqlState").getAsString());
+            assertEquals("keep", data.get("sessionDisposition").getAsString());
+
+            expired.set(false);
+            try (JdbcConnectionPoolRegistry.Lease retry = registry.borrow("expired", factory)) {
+                assertTrue(retry.connection().isValid(1));
+                assertEquals(2, opens.get());
+            }
         }
     }
 

@@ -41,6 +41,9 @@ const { initialState: restoredUiState, track: trackUiState } = useTabUiState<Vec
 
 const dataGridRef = ref<InstanceType<typeof DataGrid>>();
 const weaviateBrowseResult = shallowRef<QueryResult>();
+const validWeaviateClass = computed(() => /^[A-Z][A-Za-z0-9_]*$/.test(props.collection));
+const weaviateTenantKind = ref<"multiTenant" | "property" | "absent">();
+let weaviateSchemaExecutionId = "";
 watch(
   () => props.result,
   (result) => {
@@ -57,7 +60,8 @@ const emptyResultValue = emptyResult();
 const result = computed(() => props.result ?? emptyResultValue);
 const operationMode = ref<VectorOperationMode>(restoredUiState.operationMode ?? "browse");
 const requestText = ref(restoredUiState.requestText ?? "");
-const requestIsDefault = ref(restoredUiState.requestIsDefault ?? true);
+const requestSource = ref<"default" | "custom" | "nearObject">(restoredUiState.requestIsDefault === false ? "custom" : "default");
+const requestIsDefault = computed(() => requestSource.value === "default");
 const searchVector = ref(restoredUiState.searchVector ?? "");
 const searchTopK = ref(restoredUiState.searchTopK ?? 10);
 let initialRequestStateHandled = false;
@@ -114,14 +118,15 @@ const executeDisabled = computed(() => loading.value || !requestText.value.trim(
 
 // 只信任当前集合的默认对象列表，自定义 GraphQL 投影中的同名字段不代表对象身份。
 const selectedObject = computed(() => {
-  if (props.databaseType !== "weaviate" || operationMode.value !== "browse" || !requestIsDefault.value || loading.value || weaviateBrowseResult.value !== toRaw(result.value)) return undefined;
+  if (props.databaseType !== "weaviate" || operationMode.value !== "browse" || loading.value || weaviateBrowseResult.value !== toRaw(result.value)) return undefined;
   const grid = dataGridRef.value;
   const target = grid?.inspectSelectedRow();
-  if (!grid || !target || !/^[A-Z][A-Za-z0-9_]*$/.test(props.collection)) return undefined;
+  if (!grid || !target || !validWeaviateClass.value) return undefined;
   const { columns, rows } = result.value;
   const idIndex = columns.indexOf("id");
   const classIndex = columns.indexOf("class");
-  if (idIndex < 0 || classIndex < 0 || columns.includes("tenant") || !grid.isColumnVisible(idIndex) || !grid.isColumnVisible(classIndex)) return undefined;
+  if (weaviateTenantKind.value === "multiTenant" || (columns.includes("tenant") && weaviateTenantKind.value !== "property")) return undefined;
+  if (idIndex < 0 || classIndex < 0 || !grid.isColumnVisible(idIndex) || !grid.isColumnVisible(classIndex)) return undefined;
   const row = rows[target.sourceIndex];
   const id = row?.[idIndex];
   if (row?.[classIndex] !== props.collection || typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return undefined;
@@ -143,7 +148,6 @@ watch(
       return;
     }
     invalidateRequest();
-    weaviateBrowseResult.value = undefined;
     resetRequest();
     emit("update:result", undefined);
     error.value = "";
@@ -415,8 +419,8 @@ function firstResult(results: QueryResult[]): QueryResult {
   return results.find((item) => item.columns.length > 0) ?? results[0] ?? emptyResult();
 }
 
-async function executeRequestText(text: string): Promise<QueryResult> {
-  const results = await api.executeMulti(props.connectionId, props.database || "default", text, undefined, executionId.value);
+async function executeRequestText(text: string, id: string): Promise<QueryResult> {
+  const results = await api.executeMulti(props.connectionId, props.database || "default", text, undefined, id);
   return firstResult(results);
 }
 
@@ -442,9 +446,35 @@ async function withLoading(run: (id: string) => Promise<void>) {
   }
 }
 
+async function checkWeaviateTenantProperty() {
+  if (!validWeaviateClass.value || weaviateSchemaExecutionId || weaviateTenantKind.value !== undefined) return;
+  // 后台核验独立登记取消句柄，失败时保留浏览结果，等待下次刷新重试。
+  const id = uuid();
+  weaviateSchemaExecutionId = id;
+  const schemaResult = await executeRequestText(`GET /v1/schema/${props.collection}`, id).catch(() => undefined);
+  if (weaviateSchemaExecutionId !== id) return;
+  weaviateSchemaExecutionId = "";
+  if (!schemaResult || schemaResult.execution_error || schemaResult.truncated) return;
+  const { columns, rows } = schemaResult;
+  if (columns.length !== 2 || columns[0] !== "status" || columns[1] !== "response") return;
+  if (!Array.isArray(rows) || rows.length !== 1 || !Array.isArray(rows[0]) || rows[0].length !== 2) return;
+  const [status, response] = rows[0];
+  if (status !== 200 || typeof response !== "string") return;
+  const schema = parseJsonValue(response) as { class?: unknown; multiTenancyConfig?: { enabled?: unknown }; properties?: unknown } | undefined;
+  if (!schema || schema.class !== props.collection) return;
+  const enabled = schema.multiTenancyConfig?.enabled;
+  if (enabled === true) {
+    weaviateTenantKind.value = "multiTenant";
+  } else if (enabled === false && Array.isArray(schema.properties)) {
+    weaviateTenantKind.value = schema.properties.some((property) => property?.name === "tenant") ? "property" : "absent";
+  }
+}
+
 function publishResult(next: QueryResult, browse = false) {
-  weaviateBrowseResult.value = browse && props.databaseType === "weaviate" ? toRaw(next) : undefined;
+  weaviateBrowseResult.value = browse && props.databaseType === "weaviate" && !next.execution_error ? toRaw(next) : undefined;
   emit("update:result", next);
+  // 普通属性会被展开到对象列，只有 tenant 同名时才需要核对当前集合的定义。
+  if (weaviateBrowseResult.value?.columns.includes("tenant")) void checkWeaviateTenantProperty();
 }
 
 async function actOnObject(action: "search" | "details") {
@@ -456,10 +486,12 @@ async function actOnObject(action: "search" | "details") {
   const query = `{ Get { ${props.collection}(limit: ${searchTopK.value}, nearObject: {id: "${target.id}"}) { _additional { distance id } } } }`;
   return withLoading(async (id) => {
     const request = `POST /v1/graphql\n${JSON.stringify({ query })}`;
-    const matches = await executeRequestText(request);
+    const matches = await executeRequestText(request, id);
     if (executionId.value !== id) return;
-    requestIsDefault.value = false;
-    requestText.value = request;
+    if (requestSource.value !== "custom") {
+      requestSource.value = "nearObject";
+      requestText.value = request;
+    }
     publishResult(matches);
     statusMessage.value = `${t("vector.nearObject")} · ${target.id}`;
   });
@@ -468,7 +500,7 @@ async function actOnObject(action: "search" | "details") {
 function refreshResult() {
   return withLoading(async (id) => {
     const browseText = defaultRequestText(props.databaseType, props.database, props.collection, "browse");
-    const nextResult = await executeRequestText(browseText);
+    const nextResult = await executeRequestText(browseText, id);
     if (executionId.value === id) publishResult(nextResult, true);
   });
 }
@@ -477,13 +509,15 @@ function runRequest() {
   return withLoading(async (id) => {
     await ensureMilvusDefaultSchema();
     if (executionId.value !== id) return;
-    const nextResult = await executeRequestText(requestText.value);
+    const request = requestText.value;
+    const defaultBrowse = props.databaseType === "weaviate" && operationMode.value === "browse" && requestIsDefault.value && request === defaultRequestText(props.databaseType, props.database, props.collection, "browse");
+    const nextResult = await executeRequestText(request, id);
     if (executionId.value !== id) return;
     if (operationMode.value === "browse" || operationMode.value === "search") {
-      publishResult(nextResult, operationMode.value === "browse" && requestIsDefault.value);
+      publishResult(nextResult, defaultBrowse);
     } else {
       const browseText = defaultRequestText(props.databaseType, props.database, props.collection, "browse", true);
-      const browseResult = await executeRequestText(browseText);
+      const browseResult = await executeRequestText(browseText, id);
       if (executionId.value !== id) return;
       publishResult(browseResult, true);
       statusMessage.value = t("vector.operationSuccess");
@@ -506,21 +540,26 @@ async function cancelRequest() {
 }
 
 function invalidateRequest() {
-  const id = executionId.value;
+  const ids = [executionId.value, weaviateSchemaExecutionId];
   executionId.value = "";
+  weaviateSchemaExecutionId = "";
+  weaviateTenantKind.value = undefined;
+  weaviateBrowseResult.value = undefined;
   loading.value = false;
   cancelling.value = false;
   stopTimer();
-  if (id) void api.cancelQuery(id).catch(() => false);
+  for (const id of ids) {
+    if (id) void api.cancelQuery(id).catch(() => false);
+  }
 }
 
 function resetRequest() {
   requestText.value = defaultRequestText(props.databaseType, props.database, props.collection, operationMode.value);
-  requestIsDefault.value = true;
+  requestSource.value = "default";
 }
 
 function markRequestAsCustom() {
-  requestIsDefault.value = false;
+  requestSource.value = "custom";
 }
 
 function setOperationMode(mode: VectorOperationMode) {

@@ -217,6 +217,42 @@ describe("all result SQL export", () => {
     expect(mocks.writeText).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { databaseType: "postgres", includeDatabaseName: true },
+    { databaseType: "sqlserver", includeDatabaseName: false },
+  ] as const)("keeps each $databaseType schema for same-named tables in one database", async ({ databaseType, includeDatabaseName }) => {
+    const schemas = ["sales", "archive"];
+    const { exportApi, sheets } = setupSheets(
+      schemas.map((schema) => makeResult({ sourceStatement: `SELECT id FROM ${schema}.orders` })),
+      databaseType,
+      includeDatabaseName,
+    );
+    sheets.value.forEach((sheet, index) => {
+      sheet.resolveInsertMetadata = async () => ({ tableMeta: { database: "db", schema: schemas[index], tableName: "orders", primaryKeys: ["id"] }, querySourceColumns: ["id"] });
+    });
+
+    await exportApi.exportAllResultsSql();
+
+    expect(mocks.buildInsert.mock.calls.map(([target]) => [target.schema, target.tableName, target.qualifiedTableName])).toEqual([
+      ["sales", "orders", undefined],
+      ["archive", "orders", undefined],
+    ]);
+    expect(mocks.writeText).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("honors includeDatabaseName=%s without leaking a schema to an unmapped sheet", async (includeDatabaseName) => {
+    const { exportApi, sheets } = setupSheets([makeResult({ sourceStatement: "SELECT id FROM public.orders" }), makeResult()], "postgres", includeDatabaseName);
+    sheets.value[0]!.resolveInsertMetadata = async () => ({ tableMeta: { schema: "public", tableName: "orders", primaryKeys: ["id"] }, querySourceColumns: ["id"] });
+
+    await exportApi.exportAllResultsSql();
+
+    expect(mocks.buildInsert.mock.calls.map(([target]) => [target.schema, target.tableName])).toEqual([
+      [includeDatabaseName ? "public" : undefined, "orders"],
+      [undefined, "query_result_2"],
+    ]);
+    expect(mocks.writeText).toHaveBeenCalledOnce();
+  });
+
   it("keeps the qualifier setting for results whose targets all use the same database", async () => {
     const result = () => makeResult({ sourceStatement: "SELECT id FROM dbo.orders", sourceExecutionTarget: { connectionId: "original", database: "db" } });
     const { exportApi, sheets } = setupSheets([result(), result()]);

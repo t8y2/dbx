@@ -4,20 +4,21 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { RefreshCw } from "@lucide/vue";
-import { generateValue, type ColumnGenerateConfig, type GeneratorParams } from "@/lib/dataGrid/dataGenerate";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { createColumnGenerator, type ColumnGenerateConfig, type GeneratorParams } from "@/lib/dataGrid/dataGenerate";
 import { useI18n } from "vue-i18n";
 
-const props = defineProps<{ params: GeneratorParams; config: ColumnGenerateConfig }>();
+const props = defineProps<{ params: GeneratorParams; config: ColumnGenerateConfig; connectionId?: string }>();
+const store = useConnectionStore();
 
 const { t } = useI18n();
 
 const previewKey = ref(0);
 const previewVal = computed(() => {
   void previewKey.value;
-  const { columnName, dataType, characterMaximumLength } = props.config;
-  const maxLength = Math.min(props.params.maxLength || 500, characterMaximumLength || Infinity);
-  const minLength = Math.min(props.params.minLength || 50, maxLength);
-  return generateValue(columnName, dataType, "text", 0, { ...props.params, minLength, maxLength });
+  const databaseType = effectiveDatabaseTypeForConnection(store.getConfig(props.connectionId ?? ""));
+  return createColumnGenerator(props.config, databaseType)(0);
 });
 
 function refresh() {

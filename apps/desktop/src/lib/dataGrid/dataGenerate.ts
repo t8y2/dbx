@@ -1988,7 +1988,7 @@ function finiteUniqueGenerator(key: string, params: GeneratorParams | undefined,
 
 // Resolve constraints once per column for both preview and streamed inserts.
 // Saved profiles and reset generator settings can predate the current defaults.
-function createColumnGenerator(column: Omit<ColumnGenerateConfig, "rowCount">, databaseType?: DatabaseType, withoutReplacement = false) {
+export function createColumnGenerator(column: Omit<ColumnGenerateConfig, "rowCount">, databaseType?: DatabaseType, withoutReplacement = false) {
   const { columnName, dataType } = column;
   const key = column.generatorKey ?? findGeneratorKey(columnName, dataType);
   const shape = key === "number" ? oracleNumberShape(column, databaseType) : null;

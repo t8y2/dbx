@@ -191,3 +191,17 @@ it("uses the text column's numeric style in the settings preview, sample rows an
   expect(copy).toHaveBeenCalledWith(expect.stringContaining("'" + code + "')"));
   expect(executeQuery).not.toHaveBeenCalled();
 });
+
+it.each([{ data_type: "varchar(2)" }, { data_type: "varchar", character_maximum_length: 2 }])("uses the MySQL column width for the language preview and generated rows (%#)", async (type) => {
+  getConfig.mockReturnValue({ db_type: "mysql" });
+  getColumns.mockResolvedValue([id, { name: "language", ...type }]);
+  mountDialog();
+  await expandTable();
+  row("language").click();
+  await vi.waitFor(() => expect(document.querySelector("p.font-mono")?.textContent).toMatch(/^[a-z]{2}$/));
+  button(en.dataGenerate.nextStep)!.click();
+  await vi.waitFor(() => expect(button(en.dataGenerate.copySampleSql)).toBeDefined());
+  const values = Array.from(document.querySelectorAll("tbody tr td:last-child"), (cell) => cell.textContent?.trim());
+  expect(values.length).toBeGreaterThan(0);
+  for (const value of values) expect(value).toMatch(/^[a-z]{2}$/);
+});

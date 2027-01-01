@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 
 describe("expandSqlVariables", () => {
@@ -340,5 +340,32 @@ describe("expandSqlVariables", () => {
   it("terminates declaration at newline when followed by another @set declaration without semicolon", () => {
     const sql = ["@set a = 1", "@set b = 2;", "select @a, @b"].join("\n");
     expect(expandSqlVariables(sql).sql).toBe("select 1, 2");
+  });
+});
+
+describe("inline date and integer expressions", () => {
+  it("uses a local calendar day and quotes date text", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2024, 2, 7, 0, 15));
+      const sql = "@set qd=DateTime.Now.AddDays(-7).ToString('yyyyMMdd')\r\n@set year=DateTime.Now.AddDays(-67).ToString('yyyy-MM-dd');\r\nSELECT ${qd}, @year";
+      expect(expandSqlVariables(sql).sql.trim()).toBe("SELECT '20240229', '2023-12-31'");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses only earlier integer declarations and keeps precision above 2^53", () => {
+    const sql = "@set stock=9007199254740993; @set floor=(Stock > 9007199254740992) ? stock : 50; @set stock=0; @set limit=(stock >= 50)?stock:-1; SELECT ${floor}, @limit, '@limit'";
+    expect(expandSqlVariables(sql).sql.trim()).toBe("SELECT 9007199254740993, -1, '@limit'");
+  });
+
+  it.each(["(unknown>0)?1:0", "(stock>0)?1:missing", "(stock>0)?run():0", "DateTime.Now.AddDays(1).ToString('unsupported')"])("refuses invalid operands or formats in %s", (value) => {
+    expect(() => expandSqlVariables(`@set stock=4; @set result=${value}; SELECT @result`)).toThrow();
+  });
+
+  it("does not interpret quoted expressions or raw SQL", () => {
+    const sql = "@set a='(stock>0)?1:2'; @set b=COALESCE(price, 10); SELECT @a, @b";
+    expect(expandSqlVariables(sql).sql.trim()).toBe("SELECT '(stock>0)?1:2', COALESCE(price, 10)");
   });
 });

@@ -66,6 +66,12 @@ test.each([
     disjointSelection: true as const,
   },
   {
+    scope: "integer expression from earlier declarations",
+    prefix: "@set stock=100;\n@set amount=(stock>50)?stock:50;\n",
+    selectedSql: "SELECT ${amount} AS amount",
+    expectedSql: "SELECT 100 AS amount",
+  },
+  {
     scope: "expanded SQL",
     prefix: "@set table_name = orders;\n-- Unselected title\n",
     selectedSql: "SELECT * FROM @table_name",
@@ -401,4 +407,28 @@ test("a request rejected by the execution store leaves the selected output alone
   assert.equal(execute.mock.calls.length, 1);
   assert.equal(result.status, "not-started");
   assert.equal(activeOutputView.value, "summary");
+});
+
+test("invalid inline expressions never reach execution, explanation or a multi-connection preview", async () => {
+  const sql = "@set qty=(missing>50)?missing:50; SELECT @qty";
+  const config = connection();
+  const store = useQueryStore();
+  const id = store.createTab(config.id, "app", "Stock", "query", undefined, sql);
+  vi.spyOn(useConnectionStore(), "getConfig").mockReturnValue(config as any);
+  const run = vi.spyOn(store, "executeCurrentSql").mockResolvedValue(undefined);
+  const explain = vi.spyOn(store, "explainTabSql").mockResolvedValue({ ok: true });
+  const execution = useSqlExecution({
+    activeTab: computed(() => store.tabs.find((tab) => tab.id === id)),
+    activeConnection: computed(() => config as any),
+    executableSql: computed(() => sql),
+    activeOutputView: ref("result"),
+  });
+  await execution.tryExecute();
+  await execution.tryExplain();
+  const prepare = vi.fn();
+  await execution.prepareMultiExecute(prepare);
+  assert.equal(run.mock.calls.length, 0);
+  assert.equal(explain.mock.calls.length, 0);
+  assert.equal(prepare.mock.calls.length, 0);
+  assert.equal(toastMock.mock.calls.at(-1)?.[0], "sqlParameters.invalidInlineExpression");
 });

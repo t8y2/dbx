@@ -1,3 +1,4 @@
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
 import { SINGLE_DATABASE_TYPES } from "@/lib/database/databaseCapabilitySets";
 import { getStarRocksCapabilities } from "./starrocksCapabilities";
 import type { DatabaseType } from "@/types/database";
@@ -451,6 +452,11 @@ function postgresMajorVersion(productVersion?: string): number | undefined {
   if (!match) return undefined;
   const majorVersion = Number.parseInt(match[1], 10);
   return Number.isFinite(majorVersion) ? majorVersion : undefined;
+}
+
+export function supportsPostgresPublications(dbType: DatabaseType, profile?: string, productVersion?: string): boolean {
+  // 按模式发布所需的 pg_publication_namespace 从 PostgreSQL 15 才可用。
+  return isNativePostgresProfile(dbType, profile) && (postgresMajorVersion(productVersion) ?? 0) >= 15;
 }
 
 export function getTableStructureCapabilities(dbType?: DatabaseType, connectionDbType?: DatabaseType, productVersion?: string, starRocksModel?: string): TableStructureCapabilities {

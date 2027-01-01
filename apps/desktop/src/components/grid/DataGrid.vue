@@ -498,7 +498,6 @@ import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import { useCellDetailEditor, type UseCellDetailEditorReturn } from "@/composables/useCellDetailEditor";
 import { useDataGridCellDetailEdit } from "@/composables/useDataGridCellDetailEdit";
 import { useTheme } from "@/composables/useTheme";
-import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
 import { isSystemSchemaName } from "@/lib/database/visibleDatabases";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -544,7 +543,7 @@ import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCach
 import { isProtectedManticoreIdColumn } from "@/lib/table/tableStructureEditorState";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
-import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
+import { getTableStructureCapabilities, hasTableStructureDatabaseContext, supportsPostgresPublications } from "@/lib/table/tableStructureCapabilities";
 import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation";
 import { filterObjectBrowserTableColumns } from "@/lib/table/objectBrowserTableInfo";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
@@ -1058,8 +1057,18 @@ const tablePrivilegesTarget = computed(() => {
 });
 const publicationsTarget = computed(() => {
   const target = tablePrivilegesTarget.value;
-  if (!target || !isNativePostgresProfile(target.connection.db_type, target.connection.driver_profile) || isSystemSchemaName("postgres", target.schema) || props.tableMeta?.catalog || props.tableMeta?.tableType?.toUpperCase() === "PARTITIONED TABLE") return undefined;
+  if (
+    !target ||
+    !supportsPostgresPublications(target.connection.db_type, target.connection.driver_profile, target.connection.database_info?.productVersion) ||
+    isSystemSchemaName("postgres", target.schema) ||
+    props.tableMeta?.catalog ||
+    props.tableMeta?.tableType?.toUpperCase() === "PARTITIONED TABLE"
+  )
+    return undefined;
   return target;
+});
+watch(publicationsTarget, (target) => {
+  if (!target) publicationsOpen.value = false;
 });
 watch(
   () => [tablePrivilegesTarget.value?.connection.id, tablePrivilegesTarget.value?.database, tablePrivilegesTarget.value?.schema, tablePrivilegesTarget.value?.table],

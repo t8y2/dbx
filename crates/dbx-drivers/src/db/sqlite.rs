@@ -3206,6 +3206,7 @@ pub async fn list_indexes(pool: &SqliteHandle, schema: &str, table: &str) -> Res
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             });
         }
         return Ok(indexes);
@@ -3266,6 +3267,7 @@ pub async fn list_indexes(pool: &SqliteHandle, schema: &str, table: &str) -> Res
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 });
             }
             Ok(indexes)

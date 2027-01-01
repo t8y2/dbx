@@ -30,7 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
-      contents: read
+      # GitHub only exposes draft releases to tokens with push access.
+      contents: write
     outputs:
       agent_tag: ${{ steps.agents.outputs.tag }}
       agent_sha: ${{ steps.agents.outputs.sha }}

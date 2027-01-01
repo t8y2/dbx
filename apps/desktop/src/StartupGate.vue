@@ -100,7 +100,7 @@ onUnmounted(() => authRequest?.abort());
 </script>
 <template>
   <StartupLoading v-if="checkingLocale || localeFailed || checkingAuth || authFailed" :label="authFailed ? t('migration.authFailed') : !checkingLocale && !localeFailed ? t('migration.checking') : undefined" :error="localeFailed || authFailed" :retry="localeFailed ? initializeLocale : initialize" />
-  <LoginPage v-else-if="loginRequired" :setup-mode="setupRequired" :branding="startupAuthentication?.login_branding" @authenticated="authenticated" />
+  <LoginPage v-else-if="loginRequired" :setup-mode="setupRequired" :branding="startupAuthentication?.login_branding" :oidc="startupAuthentication?.oidc" @authenticated="authenticated" />
   <SecurityMigrationWizard v-else-if="blocking" :store="migration" />
   <template v-else>
     <App :startup-authentication="startupAuthentication" />

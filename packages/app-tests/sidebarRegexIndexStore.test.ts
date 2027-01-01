@@ -1215,3 +1215,37 @@ test("stale index persistence cannot delete a replacement built after refresh", 
     restoreStorage();
   }
 });
+
+test("a database-wide SQL Server index serves only entries from selected schemas", async () => {
+  const restoreStorage = installMemoryStorage();
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    store.addEphemeralConnection({ ...conn("conn-1"), db_type: "sqlserver", visible_schemas: { app: ["dbo"] } });
+    const scope = manifestScope("mixed", "conn-1:app", { nodeType: "database" });
+    persistedCache.set(MANIFEST_CACHE_KEY, encodeTableSearchIndexManifest([scope]));
+    persistedCache.set(
+      "mixed",
+      indexEnvelope([
+        { name: "orders", tableType: "TABLE", schema: "dbo" },
+        { name: "orders", tableType: "TABLE", schema: "archive" },
+      ]),
+    );
+
+    const selected = await store.loadSidebarTableSearchIndexScopes();
+    assert.deepEqual(
+      selected[0]?.entries.map((row) => row.schema),
+      ["dbo"],
+    );
+    store.getConfig("conn-1")!.visible_schemas = { app: ["archive"] };
+    const restored = await store.loadSidebarTableSearchIndexScopes();
+    assert.deepEqual(
+      restored[0]?.entries.map((row) => row.schema),
+      ["archive"],
+    );
+    assert.equal(loadSchemaCacheMock.mock.calls.length, 2);
+    assert.equal(saveSchemaCacheMock.mock.calls.length, 0);
+  } finally {
+    restoreStorage();
+  }
+});

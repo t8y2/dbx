@@ -250,7 +250,7 @@ function sqlserverColumns(currentValue: string | null = "42"): ColumnInfo[] {
   ];
 }
 
-async function mountSqlServerEditor(columns: ColumnInfo[], createMode = false) {
+async function mountSqlServerEditor(columns: ColumnInfo[], createMode = false, newKeyType = "int") {
   mocks.ensureConnected.mockResolvedValue(undefined);
   mocks.listDataTypes.mockResolvedValue(["int", "bigint", "nvarchar(100)"]);
   mocks.buildTableStructureChangeSql.mockImplementation(async (options) => {
@@ -282,7 +282,7 @@ async function mountSqlServerEditor(columns: ColumnInfo[], createMode = false) {
       originalTableComment: "",
       columns: createMode
         ? [
-            { id: "new:1", name: "id", dataType: "int", isNullable: false, defaultValue: "", comment: "", isPrimaryKey: true, extra: {}, markedForDrop: false },
+            { id: "new:1", name: "id", dataType: newKeyType, isNullable: false, defaultValue: "", comment: "", isPrimaryKey: true, extra: {}, markedForDrop: false },
             { id: "new:2", name: "seq", dataType: "bigint", isNullable: false, defaultValue: "", comment: "", isPrimaryKey: false, extra: {}, markedForDrop: false },
           ]
         : createColumnDrafts(columns, "sqlserver"),
@@ -425,5 +425,23 @@ describe("TableStructureEditor SQL Server identity metadata and reseed", () => {
     expect(seedInput.disabled).toBe(false);
     expect(incrementInput.disabled).toBe(false);
     expect(root.querySelector("[data-sqlserver-identity-editor-trigger]")).toBeNull();
+  });
+
+  it.each(["seed", "increment"])("keeps the original SQL Server BIGINT %s and blocks rounded DDL", async (part) => {
+    const root = await mountSqlServerEditor([], true, "bigint");
+    const box = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-checkbox]")!;
+    box.checked = true;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextTick();
+    const input = root.querySelector<HTMLInputElement>(`[data-sqlserver-identity-${part}]`)!;
+    input.value = "9007199254740993";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    await vi.waitFor(() => expect(root.textContent?.includes("structureEditor.sqlServerIdentityIntegerRange") || mocks.buildCreateTableSql.mock.calls.length > 0).toBe(true));
+    expect(mocks.buildCreateTableSql).not.toHaveBeenCalled();
+    expect(root.textContent).toContain("structureEditor.sqlServerIdentityIntegerRange");
+    expect(input.value).toBe("9007199254740993");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
   });
 });

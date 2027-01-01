@@ -12,7 +12,8 @@ export function useKafkaProtobufPreview(schema: Ref<KafkaProtobufSchema | undefi
   const source = computed(() => {
     const file = schema.value?.file;
     if (!file) return;
-    return /\.(?:protoset|desc|pb|bin)$/i.test(file.name) ? file.arrayBuffer().then((buffer) => new Uint8Array(buffer)) : file.text();
+    // protoc 的描述符输出没有固定后缀，只有 .proto 按源文件读取。
+    return /\.proto$/i.test(file.name) ? file.text() : file.arrayBuffer().then((buffer) => new Uint8Array(buffer));
   });
   const preview = shallowRef<KafkaProtobufPreview>();
   watch(

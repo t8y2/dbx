@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { QueryResult } from "@/types/database";
+import { resolveProcessListDriverForConnection } from "@/lib/database/processListDrivers";
+import type { ConnectionConfig } from "@/types/database";
 import { buildCancelQuerySql, buildTerminateSessionSql, clampInterval, createProcessListLoadCoordinator, mapProcessRows, processListExecutionError, processListSessionCount, supportsProcessList } from "@/lib/database/mysqlProcessList";
 
 function result(columns: string[], rows: (string | number | boolean | null)[][]): QueryResult {
@@ -113,5 +115,26 @@ describe("supportsProcessList", () => {
     expect(supportsProcessList("postgres")).toBe(false);
     expect(supportsProcessList("sqlite")).toBe(false);
     expect(supportsProcessList(undefined)).toBe(false);
+  });
+});
+
+describe("MySQL session lock details", () => {
+  const driver = (options: Partial<ConnectionConfig> = {}) => resolveProcessListDriverForConnection({ db_type: "mysql", ...options } as ConnectionConfig);
+  it("reads both sides of InnoDB and table metadata waits without a management action", () => {
+    const sql = driver()?.buildLockDetailsSql?.({ id: 27, info: "do not copy me", user: "do not copy me" });
+    expect(sql).toContain("sys.innodb_lock_waits");
+    expect(sql).toContain("sys.schema_table_lock_waits");
+    expect(sql?.match(/waiting_pid = 27/g)).toHaveLength(2);
+    expect(sql?.match(/blocking_pid = 27/g)).toHaveLength(2);
+    expect(sql).not.toMatch(/kill|do not copy me|;|select \*/i);
+  });
+  it("excludes non-native profiles and JDBC", () => {
+    expect(driver({ driver_profile: "mysql" })?.buildLockDetailsSql).toBeTypeOf("function");
+    expect(driver({ driver_profile: "tidb" })?.buildLockDetailsSql).toBeUndefined();
+    expect(driver({ driver_profile: "mariadb" })?.buildLockDetailsSql).toBeUndefined();
+    expect(driver({ db_type: "jdbc", connection_string: "jdbc:mysql://db/app" })?.buildLockDetailsSql).toBeUndefined();
+  });
+  it.each([0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1, "27 OR 1=1"])("rejects unsafe id %s", (id) => {
+    expect(() => driver()?.buildLockDetailsSql?.({ id })).toThrow();
   });
 });

@@ -7,7 +7,7 @@ import { connectionShouldDiscoverJdbcSchemas, connectionUsesTreeSchemaMode, effe
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { collectSidebarRemoteSearchResults, mergeSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
-import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearchIndex";
+import { collectSidebarRegexIndexScopes, type SidebarRegexIndexScopeResult } from "@/lib/sidebar/sidebarRegexSearchIndex";
 import { matchesSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
 import { syncSidebarTreeNodeExpansion } from "@/lib/sidebar/sidebarTreeExpansion";
 import { filterConnectionIndexes } from "@/lib/sidebar/sidebarIndexSearch";
@@ -79,10 +79,10 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     loadSidebarTableSearchIndex: vi.fn(async () => null),
     isTreeNodeChildrenLoaded: (nodeId: string) => loadedIds.has(nodeId),
     getConfig: () => ({ db_type: "mysql" as const }),
-    loadSidebarTableSearchIndexScopes: vi.fn(async () => []),
+    loadSidebarTableSearchIndexScopes: vi.fn(async (_include?: (scope: SidebarRegexIndexScopeResult["scope"]) => boolean): Promise<SidebarRegexIndexScopeResult[]> => []),
     loadConnectedConnectionRootForSidebarSearch: vi.fn(),
     loadTreeNodeChildren: vi.fn(async (node: TreeNode) => openDatabase(node)),
-    ensureSidebarTableSearchIndex: vi.fn(async (): Promise<TableInfo[]> => [{ name: "late_orders", table_type: "TABLE" }]),
+    ensureSidebarTableSearchIndex: vi.fn(async (_id: string): Promise<TableInfo[]> => [{ name: "late_orders", table_type: "TABLE" }]),
     searchSidebarObjects: vi.fn(async (node: TreeNode): Promise<TreeNode[]> => [{ id: `${node.id}:routine`, label: "late_routine", type: "procedure", connectionId: node.connectionId, database: node.database }]),
   });
   const onError = vi.fn();
@@ -734,4 +734,42 @@ test("qualified searches drop navigation-only branches and clearing restores the
   expect(visible()).toEqual([]);
   view.searchQuery.value = "";
   expect(visible()).toEqual(original);
+});
+
+test.each(["ordinary", "local", "regex"])("only reads the selected schema in %s search, even with a warm sibling index", async (mode) => {
+  const view = fixture();
+  const database = view.databases[0]!;
+  database.children = ["sales", "archive"].map((schema) => {
+    const scope = { connectionId: "conn", database: "app", schema };
+    return {
+      ...scope,
+      id: schema,
+      type: "schema",
+      label: schema,
+      isExpanded: true,
+      children: [
+        { ...scope, id: schema + ":tables", type: "group-tables", label: "Tables", children: [] },
+        { ...scope, id: schema + ":procs", type: "group-procedures", label: "Procedures", children: [] },
+      ],
+    };
+  });
+  const scopes = database.children.map(({ schema }) => ({ scope: { connectionId: "conn", database: "app", schema, nodeType: "group-tables", parentNodeId: schema + ":tables" }, entries: [{ name: "late_orders", table_type: "TABLE" }] }));
+  view.store.loadSidebarTableSearchIndexScopes.mockImplementation(async (include) => scopes.filter((s) => !include || include(s.scope)));
+  view.activeSearchDatabase.value = database.children[0];
+  view.settingsStore.editorSettings.sidebarGlobalSearchLocal = mode === "local";
+  view.regexMode.value = mode === "regex";
+  view.searchQuery.value = mode === "regex" ? "^late" : "late";
+  await vi.advanceTimersByTimeAsync(350);
+  expect(view.globalTableSearchScopes.value.map((s) => s.schema)).toEqual(["sales"]);
+  if (mode === "ordinary") {
+    expect(view.store.ensureSidebarTableSearchIndex.mock.calls.map(([id]) => id)).toEqual(["sales:tables"]);
+    expect(view.store.searchSidebarObjects.mock.calls.map(([node]) => node.schema)).toEqual(["sales"]);
+  } else {
+    expect(view.store.ensureSidebarTableSearchIndex).not.toHaveBeenCalled();
+    expect(view.store.searchSidebarObjects).not.toHaveBeenCalled();
+  }
+  view.activeSearchDatabase.value = database.children[1];
+  await vi.advanceTimersByTimeAsync(350);
+  expect(view.globalTableSearchScopes.value.map((s) => s.schema)).toEqual(["archive"]);
+  expect(view.onError).not.toHaveBeenCalled();
 });

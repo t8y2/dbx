@@ -17,16 +17,15 @@ import { uuid } from "@/lib/common/utils";
 import { queryResultFailure } from "@/lib/query/queryResultError";
 import { buildTableSelectSql } from "@/lib/table/tableSelectSql";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { ColumnInfo, QueryResult } from "@/types/database";
+import type { ColumnInfo, ForeignKeyInfo, QueryResult } from "@/types/database";
 
-const props = defineProps<{ connectionId: string; database: string; columnName: string; value: CellValue; identifierQuote?: string }>();
+const props = defineProps<{ connectionId: string; database: string; columnName: string; value: CellValue; identifierQuote?: string; relationSource?: { table: string; column: string } }>();
 const emit = defineEmits<{ close: []; lookup: [table: string, column: string, condition: string] }>();
 const { t } = useI18n();
 const pageSize = 40;
 const previewLimit = 10;
 const settings = useSettingsStore();
 const preview = shallowRef<QueryResult>();
-const previewing = ref(false);
 let executionId: string | undefined;
 let disposed = false;
 const filter = ref("");
@@ -41,6 +40,59 @@ const submitting = ref(false);
 const error = ref("");
 let request = 0;
 
+type Relation = { table: string; column: string; name: string; incoming: boolean };
+const relations = shallowRef<Relation[]>();
+const relationFilter = ref("");
+const relationLimit = ref(pageSize);
+const filteredRelations = computed(() => {
+  const keyword = relationFilter.value.trim().toLowerCase();
+  return (relations.value ?? []).filter((entry) => [entry.table, entry.column, entry.name].some((value) => value.toLowerCase().includes(keyword)));
+});
+
+async function showRelations() {
+  const source = props.relationSource;
+  if (!source || submitting.value) return;
+  submitting.value = true;
+  error.value = "";
+  preview.value = undefined;
+  executionId = uuid();
+  try {
+    const keys = await api.listForeignKeysForDatabase(props.connectionId, props.database, props.database, undefined, executionId);
+    if (disposed) return;
+    const incoming: Relation[] = [];
+    const outgoing: Relation[] = [];
+    for (const [child, rows] of Object.entries(keys)) {
+      // 约束名在所属表内分组。复合外键不能只用当前一列跳转。
+      const single = new Map<string, ForeignKeyInfo | null>();
+      for (const row of rows) single.set(row.name, single.has(row.name) ? null : row);
+      for (const key of single.values()) {
+        if (!key?.name || !key.column || !key.ref_column || !child || !key.ref_table || key.ref_schema !== props.database) continue;
+        if (key.ref_table === source.table && key.ref_column === source.column) incoming.push({ table: child, column: key.column, name: key.name, incoming: true });
+        if (child === source.table && key.column === source.column) outgoing.push({ table: key.ref_table, column: key.ref_column, name: key.name, incoming: false });
+      }
+    }
+    // 单一出向关系使用原有单元格箭头。这里补齐反向查询和同列多个出向约束的选择。
+    // 用户主动打开列表时也应看到唯一的目标，不能把可用关系显示成无结果。
+    relations.value = [...incoming, ...outgoing];
+    relationFilter.value = "";
+    relationLimit.value = pageSize;
+  } catch (e) {
+    if (!disposed) error.value = String(e);
+  } finally {
+    executionId = undefined;
+    submitting.value = false;
+  }
+}
+
+function backToTables() {
+  relations.value = undefined;
+  error.value = "";
+}
+
+function supportedColumn(field: ColumnInfo) {
+  return !isBinaryCellColumnType(field.data_type) && resolveDataGridTypeVisualKind(field.data_type, "mysql") !== "spatial";
+}
+
 async function loadTables() {
   const id = ++request;
   const offset = tables.value.length;
@@ -52,7 +104,7 @@ async function loadTables() {
     tables.value = [...tables.value, ...page.slice(0, pageSize).map((entry) => entry.name)];
     hasMore.value = page.length > pageSize;
   } catch (e) {
-    if (request === id) error.value = String(e);
+    if (request === id && !relations.value && !submitting.value) error.value = String(e);
   } finally {
     if (request === id) loadingTables.value = false;
   }
@@ -85,9 +137,9 @@ watch(table, async (name, _, onCleanup) => {
   });
   try {
     const fields = await tableReads.getColumns(props.connectionId, props.database, props.database, name);
-    if (current) columns.value = fields.filter((field) => !isBinaryCellColumnType(field.data_type) && resolveDataGridTypeVisualKind(field.data_type, "mysql") !== "spatial");
+    if (current) columns.value = fields.filter(supportedColumn);
   } catch (e) {
-    if (current) error.value = String(e);
+    if (current && !relations.value && !submitting.value) error.value = String(e);
   } finally {
     if (current) loadingColumns.value = false;
   }
@@ -123,14 +175,19 @@ const previewFormatters = computed(() => {
   });
 });
 
-async function lookup(inPlace: boolean) {
-  const field = column.value;
-  if (!field || submitting.value || (isNumericColumnType(field.data_type) && !numericValue.value)) return;
+async function lookup(inPlace: boolean, relation?: Relation) {
+  if (submitting.value) return;
   submitting.value = true;
-  previewing.value = inPlace;
   preview.value = undefined;
   error.value = "";
   try {
+    const target = relation?.table ?? table.value;
+    const field = relation ? (await tableReads.getColumns(props.connectionId, props.database, props.database, target)).find((candidate) => candidate.name === relation.column && supportedColumn(candidate)) : column.value;
+    if (disposed) return;
+    if (!field || (isNumericColumnType(field.data_type) && !numericValue.value)) {
+      error.value = t("objectRelations.unresolved");
+      return;
+    }
     const value = props.value === null || (typeof props.value === "boolean" && isNumericColumnType(field.data_type)) ? props.value : String(props.value);
     const condition = await buildDataGridContextFilterCondition({ databaseType: "mysql", identifierQuote: props.identifierQuote, columnName: field.name, columnInfo: field, mode: "equals", value });
     if (disposed) return;
@@ -138,7 +195,7 @@ async function lookup(inPlace: boolean) {
       error.value = t("grid.filterSqlPreviewEmpty");
       return;
     }
-    if (!inPlace) return emit("lookup", table.value, field.name, condition);
+    if (!inPlace) return emit("lookup", target, field.name, condition);
 
     const sql = await buildTableSelectSql({ databaseType: "mysql", identifierQuote: props.identifierQuote, database: props.database, includeDatabaseName: true, tableName: table.value, whereInput: condition, limit: previewLimit });
     if (disposed) return;
@@ -153,7 +210,6 @@ async function lookup(inPlace: boolean) {
     error.value = String(e);
   } finally {
     executionId = undefined;
-    previewing.value = false;
     submitting.value = false;
   }
 }
@@ -166,7 +222,18 @@ async function lookup(inPlace: boolean) {
         <DialogTitle>{{ t("grid.cellLookup") }}</DialogTitle>
         <DialogDescription class="truncate font-mono">{{ database }} · {{ columnName }} = {{ value === null ? "NULL" : JSON.stringify(value) }}</DialogDescription>
       </DialogHeader>
-      <div class="grid min-w-0 grid-cols-2 gap-3 text-xs">
+      <div v-if="relations" class="min-w-0 space-y-2 text-xs">
+        <Input v-model="relationFilter" :disabled="submitting" class="h-8 text-xs" :placeholder="t('grid.search')" :aria-label="t('objectRelations.foreignKeys')" />
+        <div class="max-h-56 overflow-auto rounded-md border p-1">
+          <button v-for="(entry, index) in filteredRelations.slice(0, relationLimit)" :key="index" type="button" data-lookup-relation :disabled="submitting" class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-muted" @click="lookup(false, entry)">
+            <span class="shrink-0 text-muted-foreground">{{ t(entry.incoming ? "objectRelations.referencedBy" : "objectRelations.references") }}</span>
+            <span class="min-w-0 break-all font-mono">{{ entry.table }}.{{ entry.column }} · {{ entry.name }}</span>
+          </button>
+          <p v-if="!filteredRelations.length" class="p-2 text-muted-foreground">{{ t("common.noResults") }}</p>
+          <Button v-if="filteredRelations.length > relationLimit" size="sm" variant="ghost" class="w-full" @click="relationLimit += pageSize">{{ t("common.more") }}</Button>
+        </div>
+      </div>
+      <div v-else class="grid min-w-0 grid-cols-2 gap-3 text-xs">
         <div class="flex min-w-0 flex-col gap-2">
           <Input v-model="filter" :disabled="submitting" class="h-8 text-xs" :placeholder="t('sidebar.searchTablesInCurrentScope')" :aria-label="t('common.table')" />
           <div class="h-52 overflow-auto rounded-md border p-1">
@@ -209,7 +276,7 @@ async function lookup(inPlace: boolean) {
         </div>
       </div>
       <p v-if="error" class="text-xs text-destructive" role="alert">{{ error }}</p>
-      <p v-if="previewing" role="status" class="text-xs text-muted-foreground">{{ t("common.loading") }}</p>
+      <p v-if="submitting" role="status" class="text-xs text-muted-foreground">{{ t("common.loading") }}</p>
       <div v-else-if="preview" data-lookup-results class="max-h-52 min-w-0 overflow-auto rounded-md border text-xs">
         <p v-if="!preview.rows.length" class="p-2 text-muted-foreground">{{ t("grid.foreignKeyPreviewEmpty", { table }) }}</p>
         <table v-else class="w-full text-left">
@@ -226,9 +293,11 @@ async function lookup(inPlace: boolean) {
         </table>
       </div>
       <DialogFooter>
+        <Button v-if="relations" size="sm" variant="outline" :disabled="submitting" @click="backToTables">{{ t("common.back") }}</Button>
+        <Button v-else-if="relationSource" data-lookup-relations size="sm" variant="outline" :disabled="submitting" @click="showRelations">{{ t("objectRelations.foreignKeys") }}</Button>
         <Button data-lookup-cancel size="sm" variant="outline" @click="emit('close')">{{ t("common.cancel") }}</Button>
-        <Button size="sm" variant="outline" data-lookup-confirm :disabled="!column || submitting" @click="lookup(false)">{{ t("contextMenu.openInNewDataTab") }}</Button>
-        <Button size="sm" data-lookup-preview :disabled="!column || submitting" @click="lookup(true)">{{ t("grid.cellLookupPreview", { count: previewLimit }) }}</Button>
+        <Button v-if="!relations" size="sm" variant="outline" data-lookup-confirm :disabled="!column || submitting" @click="lookup(false)">{{ t("contextMenu.openInNewDataTab") }}</Button>
+        <Button v-if="!relations" size="sm" data-lookup-preview :disabled="!column || submitting" @click="lookup(true)">{{ t("grid.cellLookupPreview", { count: previewLimit }) }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

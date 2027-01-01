@@ -582,6 +582,35 @@ fn mysql_view_dependencies_from_rows(rows: &[Vec<Value>]) -> Vec<(String, String
         .collect()
 }
 
+/// The materialized views of a ClickHouse database that keep their rows themselves (no `TO`),
+/// each with a table or view that feeds it, where there is one.
+fn clickhouse_storing_views_sql(database: &str) -> String {
+    let database = mysql_sql_string_literal(database);
+    format!(
+        "SELECT v.name, s.source FROM system.tables AS v \
+         LEFT JOIN (SELECT name AS source, arrayJoin(dependencies_table) AS view FROM system.tables \
+         WHERE database = {database}) AS s ON s.view = v.name \
+         WHERE v.database = {database} AND v.engine = 'MaterializedView' AND \
+         (concat('.inner_id.', toString(v.uuid)) IN (SELECT name FROM system.tables WHERE database = {database}) \
+         OR concat('.inner.', v.name) IN (SELECT name FROM system.tables WHERE database = {database}))"
+    )
+}
+
+/// Moves the views that store rows from `views` to the end of `tables`, so that their rows are
+/// exported. Created after the rows of their sources, they start empty and take their own rows.
+fn move_storing_views_to_tables<'a>(
+    tables: &mut Vec<&'a crate::types::TableInfo>,
+    views: &mut Vec<&'a crate::types::TableInfo>,
+    rows: &[Vec<Value>],
+) {
+    let names = rows.iter().filter_map(|row| row.first()?.as_str()).collect::<HashSet<_>>();
+    let (storing, other): (Vec<_>, Vec<_>) =
+        std::mem::take(views).into_iter().partition(|view| names.contains(view.name.as_str()));
+    *views = other;
+    // A view that feeds another one comes first, with its rows, before the other exists.
+    tables.extend(sort_export_views_by_dependencies(&storing, &mysql_view_dependencies_from_rows(rows)));
+}
+
 async fn list_mysql_export_view_dependencies(
     state: &crate::connection::AppState,
     connection_id: &str,
@@ -6198,6 +6227,16 @@ async fn export_database_sql_core_inner_with_phases(
             crate::tdengine_export_sql::is_tdengine_stable_table_type(Some(table.table_type.as_str()))
         });
         tables = stables.into_iter().chain(children).collect();
+    }
+    if db_type == DatabaseType::ClickHouse && !views.is_empty() {
+        let database = if request.schema.is_empty() { &request.database } else { &request.schema };
+        let sql = clickhouse_storing_views_sql(database);
+        match Box::pin(crate::transfer::execute_read_on_pool(state, &pool_key, &sql)).await {
+            Ok(result) => move_storing_views_to_tables(&mut tables, &mut views, &result.rows),
+            Err(error) => {
+                log::warn!("[database-export] failed to find ClickHouse materialized views with own rows: {error}")
+            }
+        }
     }
     if request.include_objects && db_type == DatabaseType::Mysql && views.len() > 1 {
         match list_mysql_export_view_dependencies(state, &request.connection_id, &request.database, &client_session_id)
@@ -12062,6 +12101,34 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             statements,
             vec!["INSERT INTO \"BINS\" (\"R\", \"LR\", \"NOTE\") VALUES (HEXTORAW('00ffdeadbeef'), HEXTORAW('01'), '0x01');"]
         );
+    }
+
+    #[test]
+    fn clickhouse_views_that_store_rows_are_exported_after_their_sources() {
+        use super::move_storing_views_to_tables;
+
+        let relation = |name: &str, table_type: &str| crate::types::TableInfo {
+            name: name.to_string(),
+            table_type: table_type.to_string(),
+            valid: None,
+            comment: None,
+            parent_schema: None,
+            parent_name: None,
+        };
+        let events = relation("events", "BASE TABLE");
+        let [cascade, plain, totals] = ["a_cascade", "plain", "totals"].map(|name| relation(name, "VIEW"));
+        let mut tables = vec![&events];
+        let mut views = vec![&cascade, &plain, &totals];
+        let rows =
+            [("a_cascade", "totals"), ("totals", "events")].map(|(view, source)| vec![view.into(), source.into()]);
+
+        move_storing_views_to_tables(&mut tables, &mut views, &rows);
+
+        let names = |relations: Vec<&crate::types::TableInfo>| {
+            relations.iter().map(|relation| relation.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(tables), ["events", "totals", "a_cascade"]);
+        assert_eq!(names(views), ["plain"]);
     }
 
     #[test]

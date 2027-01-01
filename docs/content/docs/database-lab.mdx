@@ -32,9 +32,10 @@ The Database Test Lab provides small, pinned Docker Compose environments for tes
 | Redis | `redis/7.4` | `redis:7.4.9-alpine` | `docker.cnb.cool/znb/images/redis:7.4.9-alpine` | `10501` | `dbx-redis-7.4` |
 | r-nacos | `rnacos/0.8` | `qingpan/rnacos:v0.8.5` | `docker.cnb.cool/znb/images/rnacos:v0.8.5` | `11100` | `dbx-rnacos-0.8` |
 | SQL Server | `sqlserver/2022` | `mcr.microsoft.com/mssql/server:2022-latest` | `docker.cnb.cool/znb/images/server@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f` | `11600` | `dbx-sqlserver-2022` |
+| Weaviate | `weaviate/1.39` | `cr.weaviate.io/semitechnologies/weaviate:1.39.2` | Uses upstream image | `11700` | `dbx-weaviate-1.39` |
 | ZooKeeper | `zookeeper/3.9` | `zookeeper:3.9.5` | `docker.cnb.cool/znb/images/zookeeper:3.9.5` | `10800` | `dbx-zookeeper-3.9` |
 
-Each product uses a dedicated `101xx`-`116xx` host-port range, and the validator verifies that every declared default mapping is in the correct range and globally unique. The default password is `123456` (SQL Server uses `Dbx@123456` because it enforces password policy), and the default database is `dbx`. Redis has no named databases, so it uses DB 0 with a `dbx:` smoke-key prefix. Compose uses the CNB image column; the official upstream image column preserves the original image reference for provenance and direct pulls. Redis 3.0.7 and SQL Server 2022 are amd64-only; on arm64 hosts the command prints an architecture warning and Docker uses emulation. Every other recipe supports both amd64 and arm64.
+Each product uses a dedicated `101xx`-`117xx` host-port range, and the validator verifies that every declared default mapping is in the correct range and globally unique. The default password is `123456` (SQL Server uses `Dbx@123456` because it enforces password policy), and the default database is `dbx`. Redis has no named databases, so it uses DB 0 with a `dbx:` smoke-key prefix. Compose uses the CNB image column; the official upstream image column preserves the original image reference for provenance and direct pulls. Redis 3.0.7 and SQL Server 2022 are amd64-only; on arm64 hosts the command prints an architecture warning and Docker uses emulation. Every other recipe supports both amd64 and arm64.
 
 Nacos uses the `nacos` administrator, password `123456`, and its default `public` namespace. V2 uses HTTP, gRPC, and Raft host ports `11000`, `11001`, and `11002`; V3 uses HTTP `11003`, web console `11004`, gRPC `11005`, and Raft `11006`. The two versions can run together by default.
 
@@ -59,6 +60,10 @@ Qdrant uses `123456` as its administrator API key. In DBX, leave the username em
 ```bash
 DB_PORT=6333 QDRANT_GRPC_PORT=6334 make db DB=qdrant@1.8
 ```
+
+Weaviate uses the pinned upstream image with anonymous access and telemetry disabled. Only the HTTP port is published. In a DBX Weaviate connection, enter `127.0.0.1` as the host, `11700` as the port and the API key as the password. The default key `123456` belongs to the lab user `dbx`. DBX sends the key as a Bearer token. Override the port and key with `DB_PORT` and `DB_PASSWORD`. Use one key without commas.
+
+Run `make db-verify DB=weaviate@1.39` to create the `DbxSample` collection and a sample object with a three-dimensional vector. The checks verify that anonymous reads fail and authenticated requests return the server version and the sample. Restarts reuse the named volume and sample. Open the collection in DBX to view `DBX smoke`.
 
 ZooKeeper uses Digest credentials `root` / `123456` to protect the `/dbx` node. Its default host port is `10800`; use `DB_PORT=2181` to match the upstream Docker command. ZooKeeper's Digest ACL model protects individual nodes rather than providing a global login switch.
 

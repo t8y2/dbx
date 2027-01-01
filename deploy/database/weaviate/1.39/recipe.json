@@ -1,0 +1,50 @@
+{
+  "database": "weaviate",
+  "name": "Weaviate",
+  "version": "1.39.2",
+  "displayVersion": "1.39",
+  "image": "cr.weaviate.io/semitechnologies/weaviate:1.39.2",
+  "platforms": ["linux/amd64", "linux/arm64"],
+  "service": "database",
+  "defaultPort": 8080,
+  "connection": { "host": "127.0.0.1", "port": 11700, "username": "dbx", "password": "123456", "database": "dbx" },
+  "hostPorts": { "DB_PORT": 11700 },
+  "shell": ["sh"],
+  "bootstrap": {
+    "check": {
+      "command": ["sh", "-ec", "wget -T 10 -qO- --header=\"Authorization: Bearer $AUTHENTICATION_APIKEY_ALLOWED_KEYS\" http://127.0.0.1:8080/v1/objects/DbxSample/49227c44-6ca8-418c-a078-1b11752b8416"],
+      "expect": "49227c44-6ca8-418c-a078-1b11752b8416"
+    },
+    "steps": [
+      {
+        "name": "ensure the DbxSample collection exists",
+        "command": ["sh", "-ec", "url=http://127.0.0.1:8080/v1/schema; auth=\"Authorization: Bearer $AUTHENTICATION_APIKEY_ALLOWED_KEYS\"; wget -T 10 -qO- --header=\"$auth\" \"$url/DbxSample\" || wget -T 10 -qO- --header=\"$auth\" --header='Content-Type: application/json' --post-data='{\"class\":\"DbxSample\",\"vectorizer\":\"none\",\"properties\":[{\"name\":\"note\",\"dataType\":[\"text\"]}]}' \"$url\""],
+        "expect": "DbxSample"
+      },
+      {
+        "name": "insert a sample object with an explicit vector",
+        "command": ["sh", "-ec", "wget -T 10 -qO- --header=\"Authorization: Bearer $AUTHENTICATION_APIKEY_ALLOWED_KEYS\" --header='Content-Type: application/json' --post-data='{\"class\":\"DbxSample\",\"id\":\"49227c44-6ca8-418c-a078-1b11752b8416\",\"properties\":{\"note\":\"DBX smoke\"},\"vector\":[0.1,0.2,0.3]}' http://127.0.0.1:8080/v1/objects"],
+        "expect": "DBX smoke"
+      }
+    ]
+  },
+  "smoke": {
+    "steps": [
+      {
+        "name": "reject anonymous schema requests",
+        "command": ["sh", "-ec", "wget -T 10 -S -O /dev/null http://127.0.0.1:8080/v1/schema 2>&1 | grep '401 Unauthorized'"],
+        "expect": "401 Unauthorized"
+      },
+      {
+        "name": "probe the server version with the DBX connection endpoint",
+        "command": ["sh", "-ec", "wget -T 10 -qO- --header=\"Authorization: Bearer $AUTHENTICATION_APIKEY_ALLOWED_KEYS\" http://127.0.0.1:8080/v1/meta"],
+        "expect": "1.39.2"
+      },
+      {
+        "name": "read the sample through the authenticated object browser endpoint",
+        "command": ["sh", "-ec", "wget -T 10 -qO- --header=\"Authorization: Bearer $AUTHENTICATION_APIKEY_ALLOWED_KEYS\" 'http://127.0.0.1:8080/v1/objects?class=DbxSample&limit=100'"],
+        "expect": "DBX smoke"
+      }
+    ]
+  }
+}

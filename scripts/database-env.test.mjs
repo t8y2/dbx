@@ -216,6 +216,7 @@ test("uses the approved CNB mirror images and matching recipe versions", () => {
     "redis@7.4": { version: "7.4.9", image: "docker.cnb.cool/znb/images/redis:7.4.9-alpine", platforms: ["linux/amd64", "linux/arm64"] },
     "rnacos@0.8": { version: "0.8.7", image: "docker.cnb.cool/znb/images/rnacos:v0.8.7", platforms: ["linux/amd64", "linux/arm64"] },
     "sqlserver@2022": { version: "2022", image: "docker.cnb.cool/znb/images/server@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f", platforms: ["linux/amd64"] },
+    "weaviate@1.39": { version: "1.39.2", image: "cr.weaviate.io/semitechnologies/weaviate:1.39.2", platforms: ["linux/amd64", "linux/arm64"] },
     "zookeeper@3.9": { version: "3.9.5", image: "docker.cnb.cool/znb/images/zookeeper:3.9.5", platforms: ["linux/amd64", "linux/arm64"] },
   });
   assert.equal(discoverRecipes().find((recipe) => recipeSelector(recipe) === "redis@3.0.7").connection.username, undefined);
@@ -265,6 +266,21 @@ test("configures Qdrant with the shared API key", () => {
   assert.equal(recipe.connection.username, "");
   assert.equal(recipe.connection.password, "123456");
   assert.equal(recipe.connection.apiKey, undefined);
+});
+
+test("Weaviate uses a configurable API key, blocks anonymous access and initializes a sample", () => {
+  const recipe = resolveRecipe(discoverRecipes(), "weaviate", "1.39");
+  assert.deepEqual(validateRecipe(recipe), []);
+  assert.equal(recipe.hostPorts.DB_PORT, 11700);
+  const compose = readFileSync(join(recipe.directory, "compose.yaml"), "utf8");
+  assert.match(compose, /AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "false"/);
+  assert.match(compose, /AUTHENTICATION_APIKEY_ENABLED: "true"/);
+  assert.match(compose, /AUTHENTICATION_APIKEY_ALLOWED_KEYS: "\$\{DB_PASSWORD:-123456\}"/);
+  assert.equal(recipe.bootstrap.check.expect, "49227c44-6ca8-418c-a078-1b11752b8416");
+  const params = new URL(dbxConnectionDeepLink(recipe, { DB_PASSWORD: "example key", DB_PORT: "11720" })).searchParams;
+  assert.equal(params.get("type"), "weaviate");
+  assert.equal(params.get("port"), "11720");
+  assert.equal(params.get("password"), "example key");
 });
 
 test("configures SQL Server with a policy-compliant SA password and demo bootstrap", () => {

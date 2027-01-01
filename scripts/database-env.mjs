@@ -28,6 +28,7 @@ const DEFAULT_HOST_PORT_RANGES = {
   pulsar: [11400, 11499],
   elasticsearch: [11500, 11599],
   sqlserver: [11600, 11699],
+  weaviate: [11700, 11799],
 };
 const DBX_DEEP_LINK_TYPES = {
   clickhouse: "clickhouse",
@@ -42,6 +43,7 @@ const DBX_DEEP_LINK_TYPES = {
   redis: "redis",
   rnacos: "r-nacos",
   sqlserver: "sqlserver",
+  weaviate: "weaviate",
   zookeeper: "zookeeper",
 };
 

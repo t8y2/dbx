@@ -1,0 +1,29 @@
+services:
+  database:
+    image: cr.weaviate.io/semitechnologies/weaviate:1.39.2
+    container_name: dbx-weaviate-1.39
+    restart: always
+    ports:
+      - "${DB_BIND_ADDRESS:-127.0.0.1}:${DB_PORT:-11700}:8080"
+    environment:
+      CLUSTER_HOSTNAME: dbx
+      PERSISTENCE_DATA_PATH: /var/lib/weaviate
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "false"
+      AUTHENTICATION_APIKEY_ENABLED: "true"
+      AUTHENTICATION_APIKEY_USERS: dbx
+      AUTHENTICATION_APIKEY_ALLOWED_KEYS: "${DB_PASSWORD:-123456}"
+      AUTHORIZATION_RBAC_ENABLED: "true"
+      AUTHORIZATION_RBAC_ROOT_USERS: dbx
+      DEFAULT_VECTORIZER_MODULE: none
+      ENABLE_API_BASED_MODULES: "false"
+      DISABLE_TELEMETRY: "true"
+    volumes:
+      - data:/var/lib/weaviate
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/v1/.well-known/ready"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 10s
+volumes:
+  data:

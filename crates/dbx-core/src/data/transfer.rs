@@ -53,6 +53,7 @@ use crate::connection::{config_for_pool_key, AppState, PoolKind};
 use crate::db;
 use crate::db::agent_driver::AgentTableReadStartParams;
 use crate::db::mongo_driver::MongoDocumentResult;
+use crate::db::turso_driver::TursoStatementError;
 use crate::models::connection::{ConnectionConfig, DatabaseType, HttpTunnelProtocol, TransportLayerConfig};
 use crate::object_source_sql::{
     build_executable_object_source_statements, build_mysql_routine_replacement_statements, EditableObjectSourceSqlInput,
@@ -11884,6 +11885,30 @@ where
     }
 
     unreachable!("transfer pool execution retry loop runs at most twice")
+}
+
+pub(crate) async fn execute_turso_write_on_pool(
+    state: &AppState,
+    pool_key: &str,
+    sql: &str,
+) -> Result<u64, TursoStatementError> {
+    crate::query::check_read_only_for_connection(state, pool_key, sql)
+        .await
+        .map_err(TursoStatementError::NotDispatched)?;
+    let pool = ensure_transfer_statement_pool(state, pool_key).await.map_err(TursoStatementError::NotDispatched)?;
+    let PoolKind::Turso(client) = pool else {
+        return Err(TursoStatementError::NotDispatched("The import target is not a Turso connection".to_string()));
+    };
+    let (_, _, _, query_timeout_secs) = transfer_pool_context(state, pool_key).await;
+    // A cancelled HTTP response does not cancel the remote write. Preserve the
+    // typed result and return it without replaying this statement.
+    crate::query::wait_for_value_opt(
+        None,
+        query_timeout_duration(query_timeout_secs),
+        db::turso_driver::execute_write(&client, sql),
+    )
+    .await
+    .map_err(TursoStatementError::OutcomeUnknown)?
 }
 
 async fn execute_on_pool_once(

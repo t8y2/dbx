@@ -105,7 +105,6 @@ struct TursoPipelineResult {
 #[derive(Debug, Deserialize)]
 struct TursoResponseEnvelope {
     #[serde(rename = "type")]
-    #[allow(dead_code)]
     response_type: String,
     #[serde(default)]
     result: Option<TursoResultSet>,
@@ -462,6 +461,33 @@ pub async fn execute_query_with_max_rows(
     }
 }
 
+#[derive(Debug)]
+pub enum TursoStatementError {
+    NotDispatched(String),
+    Rejected(String),
+    OutcomeUnknown(String),
+}
+
+impl std::fmt::Display for TursoStatementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotDispatched(message) | Self::Rejected(message) | Self::OutcomeUnknown(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for TursoStatementError {}
+
+/// Execute one autocommitted write and distinguish a statement error from a lost acknowledgement.
+pub async fn execute_write(client: &TursoClient, sql: &str) -> Result<u64, TursoStatementError> {
+    send_pipeline_for_result_set(client, sql)
+        .await?
+        .affected_row_count
+        .ok_or_else(|| TursoStatementError::OutcomeUnknown("Turso response missing affected_row_count".to_string()))
+}
+
 /// Split SQL text with the shared SQLite-family splitter, which keeps
 /// `CREATE TRIGGER ... BEGIN ...; END;` bodies in one statement.
 fn split_sql_statements(sql: &str) -> Vec<String> {
@@ -471,39 +497,59 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
 async fn query_inner(client: &TursoClient, sql: &str) -> Result<TursoExtractedResult, String> {
-    let result_set = send_pipeline_for_result_set(client, sql).await?;
+    let result_set = send_pipeline_for_result_set(client, sql).await.map_err(|error| error.to_string())?;
     Ok(extract_result(result_set))
 }
 
 async fn execute_inner(client: &TursoClient, sql: &str) -> Result<u64, String> {
-    let result_set = send_pipeline_for_result_set(client, sql).await?;
+    let result_set = send_pipeline_for_result_set(client, sql).await.map_err(|error| error.to_string())?;
     Ok(result_set.affected_row_count.unwrap_or(0))
 }
 
-async fn send_pipeline_for_result_set(client: &TursoClient, sql: &str) -> Result<TursoResultSet, String> {
+async fn send_pipeline_for_result_set(client: &TursoClient, sql: &str) -> Result<TursoResultSet, TursoStatementError> {
     let result = send_pipeline(client, sql).await?;
     match result {
-        TursoPipelineResult { result_type, response: Some(resp), error: None } if result_type == "ok" => {
-            match resp.result {
-                Some(rs) => Ok(rs),
-                None => Err("Turso response missing result".to_string()),
-            }
+        TursoPipelineResult { result_type, response: Some(resp), error: None }
+            if result_type == "ok" && resp.response_type == "execute" =>
+        {
+            resp.result.ok_or_else(|| TursoStatementError::OutcomeUnknown("Turso response missing result".to_string()))
         }
-        TursoPipelineResult { error: Some(err), .. } => Err(format!("Turso error: {}", err.message)),
-        other => Err(format!("Unexpected Turso result type: {}", other.result_type)),
+        TursoPipelineResult { result_type, response: None, error: Some(err) } if result_type == "error" => {
+            Err(TursoStatementError::Rejected(format!("Turso error: {}", err.message)))
+        }
+        other => {
+            Err(TursoStatementError::OutcomeUnknown(format!("Unexpected Turso result type: {}", other.result_type)))
+        }
     }
 }
 
-async fn send_pipeline(client: &TursoClient, sql: &str) -> Result<TursoPipelineResult, String> {
-    let resp = client.post_pipeline(sql).send().await.map_err(|e| format!("Turso request failed: {e}"))?;
+async fn send_pipeline(client: &TursoClient, sql: &str) -> Result<TursoPipelineResult, TursoStatementError> {
+    let req = client
+        .post_pipeline(sql)
+        .build()
+        .map_err(|error| TursoStatementError::NotDispatched(format!("Turso request failed: {error}")))?;
+    let resp = client
+        .http
+        .execute(req)
+        .await
+        .map_err(|error| TursoStatementError::OutcomeUnknown(format!("Turso request failed: {error}")))?;
     let status = resp.status();
-    let body = resp.text().await.map_err(|e| format!("Turso response read failed: {e}"))?;
+    let body = resp
+        .text()
+        .await
+        .map_err(|error| TursoStatementError::OutcomeUnknown(format!("Turso response read failed: {error}")))?;
+    // A pipeline-level HTTP error does not report whether the individual statement ran.
     if !status.is_success() {
-        return Err(format!("Turso error ({}): {}", status.as_u16(), body));
+        return Err(TursoStatementError::OutcomeUnknown(format!("Turso error ({}): {}", status.as_u16(), body)));
     }
-    let response: TursoPipelineResponse =
-        serde_json::from_str(&body).map_err(|e| format!("Turso parse error: {e}; body: {body}"))?;
-    response.results.into_iter().next().ok_or_else(|| "Turso returned no result".to_string())
+    let response: TursoPipelineResponse = serde_json::from_str(&body)
+        .map_err(|error| TursoStatementError::OutcomeUnknown(format!("Turso parse error: {error}; body: {body}")))?;
+    let mut results = response.results;
+    match results.len() {
+        1 => Ok(results.remove(0)),
+        0 => Err(TursoStatementError::OutcomeUnknown("Turso returned no result".to_string())),
+        count => Err(TursoStatementError::OutcomeUnknown(format!("Turso returned {count} results for one request"))),
+    }
 }
 
 async fn send_pipeline_batch(client: &TursoClient, statements: &[&str]) -> Result<TursoResultSet, String> {

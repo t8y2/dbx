@@ -30,13 +30,14 @@ use crate::connection::{task_client_session_id, AppState, PoolKind};
 #[cfg(feature = "duckdb-sidecar")]
 use crate::db;
 use crate::db::agent_driver::AgentCapability;
+use crate::db::turso_driver::TursoStatementError;
 use crate::models::connection::{ConnectionConfig, DatabaseType};
 use crate::sql::SqlParsingOptions;
 use crate::sql_file_import::{SqlFileStreamDecoder, StreamingSqlFileSplitter};
 use crate::transfer::{
-    escape_value_typed, execute_on_pool, generate_insert_typed_from_value_rows, get_columns_for_transfer,
-    normalize_integer_literal, normalize_thousands_numeric_literal, qualified_table, quote_identifier,
-    supports_primary_key_upsert, SqlBatchLimits,
+    escape_value_typed, execute_on_pool, execute_turso_write_on_pool, generate_insert_typed_from_value_rows,
+    get_columns_for_transfer, normalize_integer_literal, normalize_thousands_numeric_literal, qualified_table,
+    quote_identifier, supports_primary_key_upsert, SqlBatchLimits,
 };
 
 mod delimited_reader;
@@ -7889,6 +7890,40 @@ async fn execute_import_rows_batch(
         start_row_offset,
     )
     .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
+    if *db_type == DatabaseType::Turso {
+        let mut source_row = start_row_offset + 1;
+        for batch in batches {
+            ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
+            let started_at = Instant::now();
+            let result = execute_turso_write_on_pool(state, pool_key, &batch.sql).await;
+            *db_write_ms += started_at.elapsed().as_millis();
+            *statement_count += 1;
+            match result {
+                Ok(affected_rows) => {
+                    rows_imported = rows_imported.saturating_add(completed_import_rows(
+                        conflict_policy,
+                        batch.row_count,
+                        affected_rows,
+                    ));
+                }
+                Err(TursoStatementError::Rejected(error)) if continue_on_error => failures.record(source_row, error),
+                Err(TursoStatementError::OutcomeUnknown(error)) => {
+                    let source = if batch.row_count == 1 {
+                        format!("source row {source_row}")
+                    } else {
+                        format!("source rows {source_row}–{}", source_row + batch.row_count - 1)
+                    };
+                    return Err(ImportRowsBatchError::with_rows_imported(
+                        rows_imported,
+                        format!("Turso write outcome is unknown for {source}. Check the target table before retrying. {error}"),
+                    ));
+                }
+                Err(error) => return Err(ImportRowsBatchError::with_rows_imported(rows_imported, error.to_string())),
+            }
+            source_row += batch.row_count;
+        }
+        return Ok(rows_imported);
+    }
     if !continue_on_error {
         if let Some(transaction) = sqlite_append_transaction.as_mut() {
             for batch in batches {
@@ -7983,9 +8018,6 @@ async fn execute_import_rows_batch(
                     batch.row_count,
                     result.affected_rows,
                 ));
-            }
-            Err(error) if *db_type == DatabaseType::Turso => {
-                failures.record(start_row_offset + batch_start + 1, error);
             }
             Err(_) => {
                 // Keep the batch error private: each retried row gets the
@@ -9124,7 +9156,7 @@ where
         )
     };
     let batch_size = if *db_type == DatabaseType::Turso && request.continue_on_error {
-        // HTTP 响应丢失时服务端可能已经写入，逐行提交才能定位错误且不重放整批数据。
+        // One result per source row lets us skip a confirmed rejection without replaying any writes.
         1
     } else if request.batch_size == 0 {
         default_batch_size
@@ -9592,11 +9624,12 @@ where
                                 ));
                                 return Err(error.message);
                             }
-                            return Err(emit_import_error_with_failures(
+                            return Err(emit_import_error_with_total_rows_exact_with_failures(
                                 &mut progress_callback,
                                 request,
                                 rows_imported,
                                 total_rows,
+                                total_rows_exact,
                                 started_at,
                                 append_truncate_note(error.message, table_truncated),
                                 &import_failures,
@@ -10120,11 +10153,12 @@ where
                                 ));
                                 return Err(error.message);
                             }
-                            return Err(emit_import_error_with_failures(
+                            return Err(emit_import_error_with_total_rows_exact_with_failures(
                                 &mut progress_callback,
                                 request,
                                 rows_imported,
                                 0,
+                                false,
                                 started_at,
                                 append_truncate_note(error.message, table_truncated),
                                 &import_failures,

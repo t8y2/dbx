@@ -3,14 +3,22 @@ use std::time::Duration;
 use dbx_core::connection::{AppState, PoolKind};
 use dbx_core::db::turso_driver::TursoClient;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
-use dbx_core::table_import::{import_table_file_core, TableImportRequest, TableImportSummary};
+use dbx_core::table_import::{
+    import_table_file_core, TableImportProgress, TableImportRequest, TableImportStatus, TableImportSummary,
+};
 use dbx_core::xlsx_export::{build_xlsx_workbook, XlsxWorksheetData};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 // 仅模拟 libSQL 的 HTTP 封装，写入语句交给独立 SQLite 校验，按实际落库值和请求次数验收。
-async fn serve_pipeline(listener: TcpListener, db: rusqlite::Connection) -> Vec<String> {
+async fn serve_pipeline(
+    listener: TcpListener,
+    db: rusqlite::Connection,
+    expected_writes: usize,
+    expected_column_reads: usize,
+    lose_response_at: Option<usize>,
+) -> (Vec<String>, TcpListener) {
     let mut writes = Vec::new();
     let mut column_reads = 0;
     loop {
@@ -51,7 +59,15 @@ async fn serve_pipeline(listener: TcpListener, db: rusqlite::Connection) -> Vec<
         } else {
             assert!(sql.starts_with("INSERT INTO"));
             writes.push(sql.to_string());
-            match db.execute(sql, []) {
+            let result = db.execute(sql, []);
+            if lose_response_at == Some(writes.len()) {
+                assert!(result.is_ok());
+                assert_eq!(column_reads, expected_column_reads);
+                assert_eq!(writes.len(), expected_writes);
+                socket.shutdown().await.unwrap();
+                return (writes, listener);
+            }
+            match result {
                 Ok(count) => json!({"type":"ok","response":{"type":"execute","result":{"affected_row_count":count}}}),
                 Err(error) => json!({"type":"error","error":{"message":error.to_string()}}),
             }
@@ -59,9 +75,9 @@ async fn serve_pipeline(listener: TcpListener, db: rusqlite::Connection) -> Vec<
         let body = json!({"results":[result]}).to_string();
         let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         socket.write_all(response.as_bytes()).await.unwrap();
-        if writes.len() == 5 {
-            assert_eq!(column_reads, 2);
-            return writes;
+        if writes.len() == expected_writes {
+            assert_eq!(column_reads, expected_column_reads);
+            return (writes, listener);
         }
     }
 }
@@ -71,7 +87,7 @@ async fn import(
     path: &std::path::Path,
     rows: Vec<Vec<Value>>,
     skip_errors: bool,
-) -> Result<TableImportSummary, String> {
+) -> (Result<TableImportSummary, String>, TableImportProgress) {
     let sheet = XlsxWorksheetData::new(None, vec!["id".into(), "label".into()], rows);
     std::fs::write(path, build_xlsx_workbook(&sheet).unwrap()).unwrap();
     let request: TableImportRequest = serde_json::from_value(json!({
@@ -87,11 +103,17 @@ async fn import(
         &DatabaseType::Turso,
         "test",
         |_| Box::pin(async { false }),
-        |progress| terminal = Some((progress.total_rows, progress.rows_imported, progress.rows_failed)),
+        |progress| terminal = Some(progress),
     ))
-    .await?;
-    assert_eq!(terminal, Some((summary.total_rows, summary.rows_imported, summary.rows_failed)));
-    Ok(summary)
+    .await;
+    let terminal = terminal.unwrap();
+    if let Ok(summary) = &summary {
+        assert_eq!(
+            (terminal.total_rows, terminal.rows_imported, terminal.rows_failed),
+            (summary.total_rows, summary.rows_imported, summary.rows_failed)
+        );
+    }
+    (summary, terminal)
 }
 
 async fn turso_state(dir: &std::path::Path, listener: &TcpListener) -> AppState {
@@ -146,23 +168,23 @@ async fn run_xlsx_import() {
     db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)", []).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = turso_state(dir.path(), &listener).await;
-    let server = tokio::spawn(serve_pipeline(listener, db));
+    let server = tokio::spawn(serve_pipeline(listener, db, 5, 2, None));
 
     let rows = vec![
         vec![json!(1), json!("O'Brien;甲")],
         vec![json!(2), json!("first\nsecond")],
         vec![json!(3), json!("tail")],
     ];
-    let first = import(&state, &path, rows, false).await.unwrap();
+    let first = import(&state, &path, rows, false).await.0.unwrap();
     assert_eq!((first.total_rows, first.rows_imported, first.rows_failed), (3, 3, 0));
 
     let rows =
         vec![vec![json!(4), json!("before")], vec![json!(1), json!("duplicate")], vec![json!(5), json!("after")]];
-    let second = import(&state, &path, rows, true).await.unwrap();
+    let second = import(&state, &path, rows, true).await.0.unwrap();
     assert_eq!((second.total_rows, second.rows_imported, second.rows_failed), (3, 2, 1));
     assert_eq!(second.failures[0].row, 2);
     assert!(second.failures[0].error.contains("UNIQUE"));
-    let writes = tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+    let (writes, _) = tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
     assert_eq!(writes.iter().filter(|sql| sql.contains("duplicate")).count(), 1);
     assert!(writes[0].contains("first") && writes[0].contains("O''Brien"));
     let db = rusqlite::Connection::open(&target).unwrap();
@@ -174,4 +196,61 @@ async fn run_xlsx_import() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(labels, ["O'Brien;甲", "first\nsecond", "tail", "before", "after"]);
+}
+
+#[test]
+fn turso_xlsx_import_stops_when_a_committed_row_loses_its_response() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run_xlsx_import_with_lost_response())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn run_xlsx_import_with_lost_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("items.xlsx");
+    let target = dir.path().join("target.db");
+    let db = rusqlite::Connection::open(&target).unwrap();
+    db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)", []).unwrap();
+    db.execute("INSERT INTO items VALUES (1, 'existing')", []).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = turso_state(dir.path(), &listener).await;
+    let server = tokio::spawn(serve_pipeline(listener, db, 3, 1, Some(3)));
+
+    let rows = vec![
+        vec![json!(1), json!("duplicate")],
+        vec![json!(2), json!("confirmed")],
+        vec![json!(3), json!("committed without acknowledgement")],
+        vec![json!(4), json!("not submitted")],
+    ];
+    let (result, terminal) = import(&state, &path, rows, true).await;
+    let error = result.unwrap_err();
+    assert!(error.contains("Turso write outcome is unknown for source row 3"), "{error}");
+    assert!(error.contains("Check the target table before retrying"), "{error}");
+    assert!(matches!(terminal.status, TableImportStatus::Error));
+    assert!(!terminal.total_rows_exact);
+    assert_eq!((terminal.rows_imported, terminal.rows_failed), (1, 1));
+    assert_eq!(terminal.failures[0].row, 1);
+    assert!(terminal.failures[0].error.contains("UNIQUE"));
+
+    let (writes, listener) = tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+    assert_eq!(writes.iter().filter(|sql| sql.contains("committed without acknowledgement")).count(), 1);
+    assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
+    let db = rusqlite::Connection::open(&target).unwrap();
+    let ids = db
+        .prepare("SELECT id FROM items ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(ids, [1, 2, 3]);
 }

@@ -552,5 +552,5 @@ describe("settings search", () => {
 
 it("finds the result placement controls by Elasticsearch", () => {
   const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, (key) => key, categoryLabels);
-  expect(searchSettings(entries, "Elasticsearch", "zh-CN")).toContainEqual(expect.objectContaining({ category: "appearance", targetId: "query-results-placement" }));
+  expect(searchSettings(entries, "Elasticsearch", "zh-CN")).toContainEqual(expect.objectContaining({ category: "appearance", title: "Elasticsearch", targetId: "elasticsearch-results-placement" }));
 });

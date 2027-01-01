@@ -11059,15 +11059,15 @@ onUnmounted(() => {
               </div>
 
               <div class="settings-appearance-group">
-                <div data-settings-search-id="query-results-placement" :class="settingsSearchTargetClass('query-results-placement')" class="min-w-0 space-y-3">
-                  <div class="flex items-start justify-between gap-4">
+                <div class="min-w-0 space-y-3">
+                  <div data-settings-search-id="query-results-placement" :class="settingsSearchTargetClass('query-results-placement')" class="flex items-start justify-between gap-4">
                     <div class="min-w-0 space-y-1">
                       <Label for="query-results-on-right">{{ t("settings.queryResultsOnRight") }}</Label>
                       <p class="text-xs text-muted-foreground">{{ t("settings.queryResultsOnRightDescription") }}</p>
                     </div>
                     <Switch id="query-results-on-right" v-model="editQueryResultsOnRight" class="mt-0.5" />
                   </div>
-                  <div class="flex items-center justify-between gap-4">
+                  <div data-settings-search-id="elasticsearch-results-placement" :class="settingsSearchTargetClass('elasticsearch-results-placement')" class="flex items-center justify-between gap-4">
                     <Label for="elasticsearch-results-on-right">Elasticsearch · {{ t("settings.queryResultsOnRight") }}</Label>
                     <Switch id="elasticsearch-results-on-right" :model-value="editQueryResultsOnRight || editElasticsearchResultsOnRight" :disabled="editQueryResultsOnRight" @update:model-value="editElasticsearchResultsOnRight = $event" />
                   </div>

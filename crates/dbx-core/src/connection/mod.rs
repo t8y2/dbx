@@ -26,7 +26,7 @@ use crate::agent_connection::{
     pick_legacy_postgres_like_database, should_retry_mongo_with_legacy_driver, trino_like_jdbc_connection_string,
     with_zookeeper_endpoint_routes, zookeeper_connection_endpoints, zookeeper_endpoint_address, AgentSessionRole,
 };
-use crate::agent_manager::{AgentManager, JavaRuntimeMode, DEFAULT_JRE_KEY};
+use crate::agent_manager::{AgentManager, DEFAULT_JRE_KEY};
 use crate::agent_recovery::{RecoveryDecision, RecoveryPolicy, RecoveryScope};
 use crate::agent_runtime::{SharedConnectionOpenError, SharedConnectionOpenErrorKind};
 use crate::database_capabilities;
@@ -45,6 +45,7 @@ use crate::models::connection::{
 use crate::models::observability::{cap_observation_text, KIND_CONNECTION_OPENED, KIND_CONNECTION_OPEN_FAILED};
 use crate::mongo_oidc::MongoOidcBrowserOpener;
 use crate::nacos::config::{NACOS_CONSOLE_SESSION_PASSWORD, NACOS_PRIMARY_SESSION_PASSWORD};
+#[cfg(feature = "duckdb-sidecar")]
 use crate::path_utils::expand_tilde;
 use crate::plugins::{
     PluginConnectionActionResult, PluginConnectionHandle, PluginDriverSession, PluginHost, PluginRegistry,
@@ -183,8 +184,39 @@ impl PoolKind {
     }
 }
 
+/// One marker per tab pool generation. The checkout and its logical session
+/// share it, so detaching a pool cannot erase evidence of a lost transaction
+/// or let late cleanup from an old checkout modify the replacement.
+#[derive(Debug)]
+pub(crate) struct MysqlTransactionMarker {
+    preserved: Arc<AtomicBool>,
+    // Held until settlement or cancellation. The session keeps only a weak
+    // reference, so abandoning a query cannot permanently block the tab.
+    pending: Option<Arc<()>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PoolGeneration(Arc<()>);
+
+impl PoolGeneration {
+    fn owns(&self, publication: &PoolPublication) -> bool {
+        Arc::ptr_eq(&self.0, &publication.identity)
+    }
+}
+
+impl MysqlTransactionMarker {
+    pub(crate) fn is_preserved(&self) -> bool {
+        self.preserved.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_preserved(&self, preserved: bool) {
+        self.preserved.store(preserved, Ordering::Release);
+    }
+}
+
 #[derive(Clone)]
 struct PoolPublication {
+    mysql_transaction: Option<Arc<AtomicBool>>,
     oracle_connect_variant: Option<OracleConnectVariant>,
     oracle_connect_attempt: Option<u64>,
     identity: Arc<()>,
@@ -193,14 +225,24 @@ struct PoolPublication {
 }
 
 impl PoolPublication {
-    fn new() -> Self {
+    fn new(pool: &PoolKind) -> Self {
         Self {
+            mysql_transaction: matches!(pool, PoolKind::Mysql(pool, _) if pool.is_client_session_pool())
+                .then(Arc::default),
             identity: Arc::new(()),
             pool_identity: Arc::new(()),
             transport: None,
             oracle_connect_variant: None,
             oracle_connect_attempt: None,
         }
+    }
+
+    fn owns_mysql_transaction(&self, marker: &MysqlTransactionMarker) -> bool {
+        self.mysql_transaction.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &marker.preserved))
+    }
+
+    fn has_preserved_transaction(&self) -> bool {
+        self.mysql_transaction.as_ref().is_some_and(|marker| marker.load(Ordering::Acquire))
     }
 
     fn is_same(&self, other: &Self) -> bool {
@@ -220,6 +262,7 @@ struct PoolPublicationSnapshot {
 
 struct MysqlClientSession {
     publication: PoolPublication,
+    pending_preservation: std::sync::Weak<()>,
     physical_connection_id: u32,
     export_token: uuid::Uuid,
     // None is unverified; Some("") is a verified connection without a default database.
@@ -311,7 +354,7 @@ impl ConnectionPoolRegistry {
         pool: PoolKind,
         transport: Option<ConnectionTransportStamp>,
     ) -> Option<PoolKind> {
-        self.publications.insert(pool_key.clone(), PoolPublication::new());
+        self.publications.insert(pool_key.clone(), PoolPublication::new(&pool));
         self.publications.get_mut(&pool_key).unwrap().transport = transport;
         self.pools.insert(pool_key, pool)
     }
@@ -361,6 +404,7 @@ enum ConnectionDatabaseInfoSource {
         session: Arc<PluginDriverSession>,
     },
     NativeMysql(db::mysql::MySqlPool),
+    NativeSqlite(db::sqlite::SqliteHandle),
     NativeGaussdbDws(deadpool_postgres::Pool),
     NativePostgres(deadpool_postgres::Pool),
     NativeSqlServer(Arc<tokio::sync::Mutex<db::sqlserver::SqlServerClient>>),
@@ -620,6 +664,7 @@ impl ConnectionLifecycleSnapshot {
 #[derive(Default)]
 struct ConnectionLifecycle {
     oracle_metadata: Option<Arc<crate::schema::OracleMetadataSessions>>,
+    mysql_multi_statement_batch_gate: Option<db::mysql::MySqlMultiStatementBatchGate>,
     generation: u64,
     cancellation: CancellationToken,
     /// Per-connection circuit-breaker for non-retryable auth/access/host-blocked/
@@ -722,14 +767,7 @@ pub struct AppState {
     /// to each pool publication identity so transfer steps reuse one lookup per
     /// live pool while reconnects or replacements automatically re-probe.
     opengauss_pool_quotes: OpenGaussPoolQuoteCache,
-    /// Pool keys whose tab-scoped MySQL connection holds a transaction the user
-    /// opened explicitly and DBX deliberately kept open
-    /// (`preserve_explicit_transaction`). Keeping it here — not on the driver
-    /// connection — makes the state die with the pool: a reconnect, a rebuilt
-    /// pool, or a closed tab can never inherit a transaction that no longer
-    /// exists.
-    mysql_preserved_transactions: Arc<RwLock<HashSet<String>>>,
-    /// Physical identity and last requested database of a logical MySQL tab.
+    /// Physical identity of each MySQL client session and its optional logical database.
     /// Survives automatic pool eviction so a replacement cannot silently run
     /// COMMIT or other SQL on behalf of a session whose state was lost.
     mysql_client_sessions: RwLock<HashMap<String, MysqlClientSession>>,
@@ -1245,13 +1283,6 @@ struct PoolRoutingControl {
     postgres_cancel_contexts: Arc<RwLock<HashMap<String, db::postgres::PostgresCancelContext>>>,
     greenplum_capabilities: Arc<RwLock<HashMap<String, db::greenplum::GreenplumCapabilities>>>,
     opengauss_pool_quotes: OpenGaussPoolQuoteCache,
-    /// The same set as [`AppState::mysql_preserved_transactions`]. Every detach
-    /// path (including `ClientSessionPoolCleanupGuard`'s `Drop`, which never
-    /// reaches `AppState`) has to clear the marker together with the pool:
-    /// otherwise a pool rebuilt under the same key would read a stale
-    /// `already_preserved` and keep a leftover transaction the way #9479
-    /// described, even with the opt-in turned off.
-    mysql_preserved_transactions: Arc<RwLock<HashSet<String>>>,
     task_supervisor: TaskSupervisor,
 }
 
@@ -1417,13 +1448,11 @@ impl PoolRoutingControl {
             let mut cancel_contexts = self.postgres_cancel_contexts.write().await;
             let mut greenplum_caps = self.greenplum_capabilities.write().await;
             let mut opengauss_quotes = self.opengauss_pool_quotes.write().await;
-            let mut preserved = self.mysql_preserved_transactions.write().await;
             for (key, _) in &removed {
                 activity.remove(key);
                 cancel_contexts.remove(key);
                 greenplum_caps.remove(key);
                 opengauss_quotes.remove(key);
-                preserved.remove(key);
             }
         }
         self.close_removed_in_background(removed);
@@ -1723,6 +1752,16 @@ pub fn sqlserver_uses_legacy_driver(config: &ConnectionConfig) -> bool {
         .is_some_and(|profile| profile.eq_ignore_ascii_case(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE))
 }
 
+pub(crate) fn uses_kyuubi_database_list_pool(config: &ConnectionConfig, database: Option<&str>) -> bool {
+    if config.db_type != DatabaseType::Kyuubi || !hive_uses_zookeeper_discovery(config) {
+        return false;
+    }
+    // hive-go的结构化连接缺省使用default。仅有URL时，库名可能来自URL路径，不能推断。
+    let initial_database =
+        config.effective_database().or_else(|| (!config.host.trim().is_empty()).then_some("default"));
+    database.is_some() && database == initial_database
+}
+
 fn metadata_pool_database<'a>(
     config: Option<&ConnectionConfig>,
     database: Option<&'a str>,
@@ -1731,8 +1770,11 @@ fn metadata_pool_database<'a>(
     // Native MySQL metadata names its target in the query. Reuse the database
     // list pool across catalogs, but keep explicit sessions on their own pools.
     if client_session_id.is_none_or(|id| id.trim().is_empty())
-        && config.is_some_and(crate::schema::is_native_mysql_browser_config)
+        && config.is_some_and(crate::schema::mysql_browser_can_share_database_list_pool)
     {
+        return None;
+    }
+    if client_session_id.is_none() && config.is_some_and(|config| uses_kyuubi_database_list_pool(config, database)) {
         return None;
     }
     if config.is_some_and(sqlserver_uses_legacy_driver) {
@@ -2243,6 +2285,7 @@ impl AppState {
             lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
             lifecycle.in_flight_pool_creations.clear();
             lifecycle.oracle_metadata = None;
+            lifecycle.mysql_multi_statement_batch_gate = None;
             let previous = std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new());
             lifecycle.generation = lifecycle.generation.wrapping_add(1);
             previous
@@ -2260,6 +2303,7 @@ impl AppState {
                     lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
                     lifecycle.in_flight_pool_creations.clear();
                     lifecycle.oracle_metadata = None;
+                    lifecycle.mysql_multi_statement_batch_gate = None;
                     lifecycle.generation = lifecycle.generation.wrapping_add(1);
                     std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new())
                 })
@@ -2274,6 +2318,25 @@ impl AppState {
     /// the caller can perform any asynchronous database operation.
     pub async fn pool_handle(&self, pool_key: &str) -> Option<PoolKind> {
         self.connections.read().await.get(pool_key).cloned()
+    }
+
+    /// Read both values under the same guard. A second lookup could see
+    /// a new publication of the very same driver handle.
+    pub(crate) async fn pool_handle_with_generation(&self, pool_key: &str) -> Option<(PoolKind, PoolGeneration)> {
+        let connections = self.connections.read().await;
+        let pool = connections.get(pool_key)?;
+        let publication = connections.publications.get(pool_key)?;
+        Some((pool.clone(), PoolGeneration(publication.identity.clone())))
+    }
+
+    pub(crate) async fn mysql_pool_with_generation(
+        &self,
+        pool_key: &str,
+    ) -> Option<(db::mysql::MySqlPool, MysqlMode, PoolGeneration)> {
+        let (PoolKind::Mysql(pool, mode), generation) = self.pool_handle_with_generation(pool_key).await? else {
+            return None;
+        };
+        Some((pool, mode, generation))
     }
 
     async fn pool_publication_snapshot(&self, pool_key: &str) -> Option<PoolPublicationSnapshot> {
@@ -2406,7 +2469,8 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         }?;
-        let pool_database = metadata_pool_database(Some(&config), database, client_session_id);
+        let pool_database =
+            self.routed_metadata_database(Some(&config), connection_id, database, client_session_id).await;
         let mut base_pool_keys =
             vec![base_pool_key_for_config(Some(&config), connection_id, pool_database, None, false)];
         // A native MySQL workload may already have opened just the target
@@ -2475,7 +2539,6 @@ impl AppState {
             postgres_cancel_contexts: self.postgres_cancel_contexts.clone(),
             greenplum_capabilities: self.greenplum_capabilities.clone(),
             opengauss_pool_quotes: self.opengauss_pool_quotes.clone(),
-            mysql_preserved_transactions: self.mysql_preserved_transactions.clone(),
             task_supervisor: self.task_supervisor.clone(),
         }
     }
@@ -2672,7 +2735,6 @@ impl AppState {
             postgres_cancel_contexts: Arc::new(RwLock::new(HashMap::new())),
             greenplum_capabilities: Arc::new(RwLock::new(HashMap::new())),
             opengauss_pool_quotes: Arc::new(RwLock::new(HashMap::new())),
-            mysql_preserved_transactions: Arc::new(RwLock::new(HashSet::new())),
             mysql_client_sessions: RwLock::new(HashMap::new()),
             transaction_sessions: Arc::new(RwLock::new(HashMap::new())),
             sqlserver_transaction_ends: Arc::new(std::sync::Mutex::new(Default::default())),
@@ -3121,8 +3183,7 @@ impl AppState {
             return Ok(PluginRuntimeEnv::default());
         }
         let state = self.agent_manager.load_state();
-        if state.java_runtime.mode == JavaRuntimeMode::Managed && !self.agent_manager.is_jre_installed(DEFAULT_JRE_KEY)
-        {
+        let Some(java) = self.agent_manager.resolve_java_runtime_with_managed_fallback(&state, DEFAULT_JRE_KEY)? else {
             // The wrapper falls back to JAVA_HOME / PATH. Do NOT gate this on a
             // version check here: the runtime env is built before the plugin
             // executable is known, and non-Java plugin drivers (including the
@@ -3130,8 +3191,7 @@ impl AppState {
             // Java-21 plugin dying under an older JVM is explained reactively
             // via the stderr UnsupportedClassVersionError hint.
             return Ok(PluginRuntimeEnv::default());
-        }
-        let java = self.agent_manager.resolve_java_runtime(&state, DEFAULT_JRE_KEY)?;
+        };
         Ok(PluginRuntimeEnv::default().with_var("DBX_JAVA_BIN", java.to_string_lossy().to_string()))
     }
 
@@ -3165,13 +3225,20 @@ impl AppState {
     async fn insert_connection_pool_inner(
         &self,
         pool_key: String,
-        pool: PoolKind,
+        mut pool: PoolKind,
         config: &ConnectionConfig,
         wait_for_drain: bool,
         keep_existing: bool,
         transport: Option<&ConnectionTransportStamp>,
         connection_attempt: Option<u64>,
     ) -> Result<ConnectionPoolReceipt, String> {
+        if let PoolKind::Mysql(mysql_pool, _) = &mut pool {
+            let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+            let lifecycle = lifecycles.entry(config.id.clone()).or_default();
+            mysql_pool.set_multi_statement_batch_gate(
+                lifecycle.mysql_multi_statement_batch_gate.get_or_insert_with(Default::default).clone(),
+            );
+        }
         if wait_for_drain {
             self.wait_for_pool_drain(&pool_key).await;
         }
@@ -3927,6 +3994,28 @@ impl AppState {
         .await
     }
 
+    pub(crate) async fn mysql_admin_pool(&self, connection_id: &str) -> bool {
+        matches!(self.connections.read().await.get(connection_id), Some(PoolKind::Mysql(pool, _)) if pool.admin_only())
+    }
+
+    async fn routed_metadata_database<'a>(
+        &self,
+        config: Option<&ConnectionConfig>,
+        connection_id: &str,
+        database: Option<&'a str>,
+        client_session_id: Option<&str>,
+    ) -> Option<&'a str> {
+        let selected = metadata_pool_database(config, database, client_session_id);
+        if selected.is_none()
+            && database.is_some_and(|name| !name.is_empty())
+            && config.is_some_and(|c| c.db_type == DatabaseType::Mysql && c.mysql_connection_limit == 0)
+            && self.mysql_admin_pool(connection_id).await
+        {
+            return database;
+        }
+        selected
+    }
+
     pub(crate) async fn get_or_create_metadata_pool_for_session(
         &self,
         connection_id: &str,
@@ -3937,7 +4026,8 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
+        let pool_database =
+            self.routed_metadata_database(config.as_ref(), connection_id, database, client_session_id).await;
         self.get_or_create_pool_for_session_inner(
             connection_id,
             pool_database,
@@ -4264,10 +4354,11 @@ impl AppState {
     /// A bounded table read validates the physical connection on checkout in
     /// execute_multi_mysql. A separate probe can strand the only idle socket
     /// in the async recycler just as the real checkout starts.
-    pub(crate) async fn mysql_table_read_pool(&self, connection_id: &str) -> Result<String, String> {
+    pub(crate) async fn mysql_table_read_pool(&self, connection_id: &str, database: &str) -> Result<String, String> {
+        let database = if self.mysql_admin_pool(connection_id).await { Some(database) } else { None };
         self.get_or_create_pool_for_session_inner_with_receipt(
             connection_id,
-            None,
+            database,
             None,
             None,
             AgentSessionRole::Workload,
@@ -4521,30 +4612,7 @@ impl AppState {
                     let worker = self.connect_sqlite_worker_with_transport(connection_id, &db_config, &transport_stamp).await?;
                     PoolKind::Sqlite(db::sqlite::SqliteHandle::from_worker(worker))
                 } else {
-                    let sqlite_path = expand_tilde(&db_config.host);
-                    db::sqlite::validate_persistent_attachments(
-                        &sqlite_path,
-                        &db_config.password,
-                        !db_config.attached_databases.is_empty(),
-                    )?;
-                    let extensions =
-                        db::sqlite::sqlite_extension_specs_from_url_params(db_config.url_params.as_deref())
-                            .into_iter()
-                            .map(|mut extension| {
-                                extension.path = expand_tilde(&extension.path);
-                                extension
-                            })
-                            .collect();
-                    let pool = db::sqlite::connect_path_with_cipher_key_and_extensions(
-                        &sqlite_path,
-                        &db_config.password,
-                        extensions,
-                    )
-                    .await?;
-                    for attached in &db_config.attached_databases {
-                        db::sqlite::attach_database(&pool, &attached.name, &expand_tilde(&attached.path))?;
-                    }
-                    PoolKind::Sqlite(pool)
+                    PoolKind::Sqlite(db::sqlite::connect_local(&db_config).await?)
                 }
             }
             DatabaseType::Rqlite => {
@@ -5001,11 +5069,15 @@ impl AppState {
                         }
                     };
                     if db_config.db_type == DatabaseType::Kingbase {
-                        let info = client.connection_info(Some(agent_connect_timeout(&db_config))).await.ok();
-                        client.set_identifier_quote(info.as_ref().map(|info| info.identifier_quote.clone()));
-                        // database_mode is fixed for the instance. Cache it on the
-                        // live pool, never reuse the saved frontend metadata.
-                        let mode = info.and_then(|info| info.compatibility_mode);
+                        // New Kingbase agents report the mode and quote when they open the session.
+                        // Older agents still need a probe to configure SQL generation for this pool.
+                        let mode = if client.identifier_quote().is_some() {
+                            client.connected_compatibility_mode().map(str::to_owned)
+                        } else {
+                            let info = client.connection_info(Some(agent_connect_timeout(&db_config))).await.ok();
+                            client.set_identifier_quote(info.as_ref().map(|info| info.identifier_quote.clone()));
+                            info.and_then(|info| info.compatibility_mode)
+                        };
                         PoolKind::Agent(Arc::new(
                             db::agent_driver::PooledAgentClient::new(client).with_compatibility_mode(mode),
                         ))
@@ -7020,6 +7092,33 @@ impl AppState {
 
         self.remove_stale_pool_if_current(pool_key, &checked.publication).await
     }
+
+    /// A late error must not evict a replacement pool, even when the
+    /// registry has re-published the same driver handle under the same key.
+    pub(crate) async fn remove_mysql_pool_if_generation_current(
+        &self,
+        pool_key: &str,
+        generation: &PoolGeneration,
+        marker: Option<&MysqlTransactionMarker>,
+    ) -> bool {
+        let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return false };
+        if !matches!(snapshot.pool, PoolKind::Mysql(..))
+            || !generation.owns(&snapshot.publication)
+            || marker.is_some_and(|marker| !snapshot.publication.owns_mysql_transaction(marker))
+        {
+            return false;
+        }
+        self.remove_stale_pool_if_current(pool_key, &snapshot.publication).await
+    }
+
+    pub(crate) async fn remove_mysql_pool_if_current(&self, pool_key: &str, pool: &db::mysql::MySqlPool) -> bool {
+        let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return false };
+        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
+            return false;
+        }
+        self.remove_stale_pool_if_current(pool_key, &snapshot.publication).await
+    }
+
     async fn remove_stale_pool_if_current(&self, pool_key: &str, checked_publication: &PoolPublication) -> bool {
         self.remove_stale_pool_if_current_inner(
             pool_key,
@@ -7151,7 +7250,7 @@ impl AppState {
         };
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
         let pool_database = if session_role == AgentSessionRole::Metadata {
-            metadata_pool_database(config.as_ref(), database, client_session_id)
+            self.routed_metadata_database(config.as_ref(), connection_id, database, client_session_id).await
         } else {
             database
         };
@@ -7324,7 +7423,8 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
+        let pool_database =
+            self.routed_metadata_database(config.as_ref(), connection_id, database, client_session_id).await;
         let base_pool_key = base_pool_key_for_config(config.as_ref(), connection_id, pool_database, None, false);
         let pool_key =
             pool_key_for_session_role(config.as_ref(), base_pool_key, client_session_id, AgentSessionRole::Metadata);
@@ -7343,7 +7443,8 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
+        let pool_database =
+            self.routed_metadata_database(config.as_ref(), connection_id, database, client_session_id).await;
         let base_pool_key = base_pool_key_for_config(config.as_ref(), connection_id, pool_database, None, false);
         let pool_key =
             pool_key_for_session_role(config.as_ref(), base_pool_key, client_session_id, AgentSessionRole::Metadata);
@@ -7402,7 +7503,6 @@ impl AppState {
         self.pool_activity.write().await.remove(&pool_key);
         self.postgres_cancel_contexts.write().await.remove(&pool_key);
         self.greenplum_capabilities.write().await.remove(&pool_key);
-        self.mysql_preserved_transactions.write().await.remove(&pool_key);
         self.mysql_client_sessions.write().await.remove(&pool_key);
         let removed = self.update_connection_pools(|connections| connections.remove(&pool_key)).await;
         Ok(removed.map(|pool| (pool_key, pool)))
@@ -7411,7 +7511,7 @@ impl AppState {
     /// Whether `pool_key` keeps a transaction the user opened explicitly open
     /// on purpose (MySQL auto-commit tabs with `preserve_explicit_transaction`).
     pub(crate) async fn has_preserved_explicit_transaction(&self, pool_key: &str) -> bool {
-        self.mysql_preserved_transactions.read().await.contains(pool_key)
+        self.connections.read().await.publications.get(pool_key).is_some_and(PoolPublication::has_preserved_transaction)
     }
 
     /// Identifies the physical session regardless of its current database: a
@@ -7433,79 +7533,84 @@ impl AppState {
             .then_some((session.physical_connection_id, session.export_token))
     }
 
-    pub(crate) async fn mysql_client_session_database_change(
+    /// Only native workload tabs restore their current database with USE.
+    /// Some("") represents a logical session without a default database.
+    pub(crate) async fn mysql_session_logical_database<'a>(
+        &self,
+        pool_key: &str,
+        database: Option<&'a str>,
+    ) -> Option<&'a str> {
+        let configs = self.configs.read().await;
+        let config = config_for_pool_key(pool_key, &configs)?;
+        (config.db_type == DatabaseType::Mysql
+            && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
+            && pool_key.starts_with(&format!("{}:session:", config.id))
+            && !pool_key.ends_with(":role:metadata"))
+        .then_some(database.unwrap_or_default())
+    }
+
+    /// Bind every client session to its pool generation, even when the driver
+    /// manages the catalog and no logical database needs to be restored.
+    pub(crate) async fn mysql_client_session_checkout(
         &self,
         pool_key: &str,
         pool: &db::mysql::MySqlPool,
         physical_connection_id: u32,
-        database: &str,
-    ) -> Result<bool, String> {
+        logical_database: Option<&str>,
+        allow_preserve: bool,
+    ) -> Result<(bool, MysqlTransactionMarker), String> {
         let snapshot = self.pool_publication_snapshot(pool_key).await.ok_or("MYSQL_CLIENT_SESSION_LOST: The original MySQL session pool is no longer available. Session state and the transaction outcome cannot be assumed to have survived.")?;
-        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
+        // Never await the registry with the session lock held. A writer may
+        // have replaced even the same driver handle while we waited for the
+        // session, so pin the generation through the synchronous update.
+        let (mut sessions, connections) = loop {
+            let sessions = self.mysql_client_sessions.write().await;
+            if let Ok(connections) = self.connections.try_read() {
+                break (sessions, connections);
+            }
+            drop(sessions);
+            drop(self.connections.read().await);
+        };
+        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
+            || !connections
+                .publications
+                .get(pool_key)
+                .is_some_and(|current| current.is_same_pool(&snapshot.publication))
+        {
             return Err("MYSQL_CLIENT_SESSION_LOST: The MySQL session pool was replaced. Session variables, temporary tables and the original transaction are no longer available on this connection.".to_string());
         }
-        let mut sessions = self.mysql_client_sessions.write().await;
-        if let Some(previous) = sessions.get(pool_key) {
-            if !previous.publication.is_same_pool(&snapshot.publication) {
-                if self.mysql_preserved_transactions.read().await.contains(pool_key) {
-                    sessions.remove(pool_key);
-                    drop(sessions);
-                    self.clear_preserved_explicit_transaction(pool_key).await;
-                    return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session was lost. User variables and temporary tables are no longer available, and the previous transaction outcome may be unknown. This statement was not executed.".to_string());
-                }
-                // The pool was replaced or re-published (network switch,
-                // reconnect after dropped connections). Same reasoning as the
-                // recycled-connection adopt below: without a preserved
-                // explicit transaction nothing unrecoverable is lost — the
-                // caller re-issues USE to restore the database context, and
-                // untracked user variables or temporary tables surface as
-                // their own clear MySQL errors if referenced. Erroring here
-                // made the first query after a network switch fail, with the
-                // second refresh succeeding only because the failed gate had
-                // already dropped the tracking entry (#15169/#15191).
-                sessions.insert(
-                    pool_key.to_string(),
-                    MysqlClientSession {
-                        publication: snapshot.publication,
-                        physical_connection_id,
-                        export_token: uuid::Uuid::new_v4(),
-                        database: None,
-                    },
-                );
-                return Ok(true);
+        let transaction = MysqlTransactionMarker {
+            preserved: snapshot.publication.mysql_transaction.clone().ok_or("Missing MySQL tab transaction state")?,
+            pending: (allow_preserve || snapshot.publication.has_preserved_transaction()).then(|| Arc::new(())),
+        };
+        let pending_preservation = transaction.pending.as_ref().map(Arc::downgrade).unwrap_or_default();
+        if let Some(previous) = sessions.get_mut(pool_key) {
+            let same_pool = previous.publication.is_same_pool(&snapshot.publication);
+            if same_pool && previous.physical_connection_id == physical_connection_id {
+                previous.pending_preservation = pending_preservation;
+                let needs_context = logical_database.is_some_and(|db| previous.database.as_deref() != Some(db));
+                return Ok((needs_context, transaction));
             }
-            if previous.physical_connection_id != physical_connection_id {
-                let has_transaction = self.mysql_preserved_transactions.read().await.contains(pool_key);
-                if !has_transaction {
-                    // The pool recycled the idle connection. Without an open
-                    // transaction there is nothing that cannot be recovered:
-                    // the caller re-issues USE to restore the database
-                    // context, and user variables or temporary tables that
-                    // were never tracked surface as their own clear errors
-                    // if referenced. Erroring here made every idle tab fail
-                    // its first query after the pool's idle timeout (#v0.6.71).
-                    sessions.insert(
-                        pool_key.to_string(),
-                        MysqlClientSession {
-                            publication: snapshot.publication,
-                            physical_connection_id,
-                            export_token: uuid::Uuid::new_v4(),
-                            database: None,
-                        },
-                    );
-                    return Ok(true);
+            if previous.pending_preservation.upgrade().is_some() {
+                return Err("MYSQL_CLIENT_SESSION_LOST: The previous MySQL session has not finished checking its transaction. This statement was not executed.".to_string());
+            }
+            if previous.publication.has_preserved_transaction() {
+                // On a recycled connection only, this marker belongs to the
+                // next checkout too. A replacement pool has its own marker.
+                if same_pool {
+                    transaction.set_preserved(false);
                 }
                 sessions.remove(pool_key);
-                drop(sessions);
-                self.clear_preserved_explicit_transaction(pool_key).await;
-                return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session was lost. The previous transaction outcome is unknown. This statement was not executed.".to_string());
+                return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session was lost. User variables and temporary tables are no longer available, and the previous transaction outcome may be unknown. This statement was not executed.".to_string());
             }
-            return Ok(previous.database.as_deref() != Some(database));
+            // Adopt an idle replacement on the first query (#15169/#15191).
+            // Its database must be verified again even if connection IDs match.
         }
         sessions.insert(
             pool_key.to_string(),
             MysqlClientSession {
                 publication: snapshot.publication,
+                pending_preservation,
                 physical_connection_id,
                 export_token: uuid::Uuid::new_v4(),
                 // A recycled physical connection starts with the pool's
@@ -7514,32 +7619,22 @@ impl AppState {
                 database: None,
             },
         );
-        Ok(true)
+        Ok((logical_database.is_some(), transaction))
     }
 
     pub(crate) async fn record_mysql_client_session_database(
         &self,
         pool_key: &str,
-        pool: &db::mysql::MySqlPool,
+        marker: &MysqlTransactionMarker,
         database: Option<&str>,
     ) {
-        let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return };
-        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
-            return;
-        }
+        // Use the checkout's generation, not a fresh lookup that might
+        // already describe another session published under the same key.
         if let Some(session) = self.mysql_client_sessions.write().await.get_mut(pool_key) {
-            if session.publication.is_same_pool(&snapshot.publication) {
+            if session.publication.owns_mysql_transaction(marker) {
                 session.database = database.map(str::to_owned);
             }
         }
-    }
-
-    pub(crate) async fn mark_preserved_explicit_transaction(&self, pool_key: &str) {
-        self.mysql_preserved_transactions.write().await.insert(pool_key.to_string());
-    }
-
-    pub(crate) async fn clear_preserved_explicit_transaction(&self, pool_key: &str) {
-        self.mysql_preserved_transactions.write().await.remove(pool_key);
     }
 
     /// The `SCAN COUNT` this connection's server has answered at, once known.
@@ -7563,7 +7658,6 @@ impl AppState {
         self.postgres_cancel_contexts.write().await.remove(pool_key);
         self.greenplum_capabilities.write().await.remove(pool_key);
         self.opengauss_pool_quotes.write().await.remove(pool_key);
-        self.mysql_preserved_transactions.write().await.remove(pool_key);
         let removed = self.connections.write().await.remove(pool_key);
         if let Some(pool) = removed {
             self.pool_routing_control().close_pool_with_timeout(pool_key.to_string(), pool).await;
@@ -7935,7 +8029,13 @@ impl AppState {
             }
             Some(IdentifierQuoteSource::Agent(client)) => {
                 let mut agent = client.lock().await;
+                if let Some(quote) = agent.identifier_quote().filter(|_| config.db_type == DatabaseType::Kingbase) {
+                    return Ok(Some(quote.to_owned()));
+                }
                 let info = agent.connection_info(Some(db::connection_timeout())).await?;
+                if config.db_type == DatabaseType::Kingbase {
+                    agent.set_identifier_quote(Some(info.identifier_quote.clone()));
+                }
                 Ok(Some(info.identifier_quote))
             }
             Some(IdentifierQuoteSource::ExternalDriver { config, session }) => {
@@ -7991,6 +8091,7 @@ impl AppState {
                 }
                 Some(PoolKind::Postgres(pool)) => Some(ConnectionDatabaseInfoSource::NativePostgres(pool.clone())),
                 Some(PoolKind::Mysql(pool, _)) => Some(ConnectionDatabaseInfoSource::NativeMysql(pool.clone())),
+                Some(PoolKind::Sqlite(pool)) => Some(ConnectionDatabaseInfoSource::NativeSqlite(pool.clone())),
                 Some(PoolKind::SqlServer(client)) => {
                     Some(ConnectionDatabaseInfoSource::NativeSqlServer(client.clone()))
                 }
@@ -8014,7 +8115,11 @@ impl AppState {
         match source {
             Some(ConnectionDatabaseInfoSource::Agent(client)) => {
                 let mut agent = client.lock().await;
-                Ok(agent.connection_info(Some(db::connection_timeout())).await?.database_info)
+                let info = agent.connection_info(Some(db::connection_timeout())).await?;
+                if config.db_type == DatabaseType::Kingbase && agent.identifier_quote().is_none() {
+                    agent.set_identifier_quote(Some(info.identifier_quote));
+                }
+                Ok(info.database_info)
             }
             Some(ConnectionDatabaseInfoSource::MongoAgent(client, database)) => {
                 let mut agent = client.lock().await;
@@ -8037,6 +8142,7 @@ impl AppState {
                     .await?;
                 Ok(database_info_from_protocol_value(&response))
             }
+            Some(ConnectionDatabaseInfoSource::NativeSqlite(pool)) => db::sqlite::database_connection_info(&pool).await,
             Some(ConnectionDatabaseInfoSource::NativeMysql(pool)) => {
                 db::mysql::database_connection_info(&pool, db::mysql::protocol_product_name(&config)).await.map(Some)
             }
@@ -8823,8 +8929,15 @@ impl AppState {
             .collect();
 
         // MySQL 显式保留事务的池键集合（保护未提交事务），一次性快照，避免循环内反复加锁。
-        let preserved_transactions: HashSet<String> =
-            self.mysql_preserved_transactions.read().await.iter().cloned().collect();
+        let preserved_transactions: HashSet<String> = self
+            .connections
+            .read()
+            .await
+            .publications
+            .iter()
+            .filter(|(_, publication)| publication.has_preserved_transaction())
+            .map(|(key, _)| key.clone())
+            .collect();
 
         let now_ms = pool_activity_now_ms();
         let mut closed = Vec::new();
@@ -8997,7 +9110,7 @@ impl AppState {
         self.connections.read().await.keys().any(|key| *key == connection_id || key.starts_with(&pool_prefix))
     }
 
-    async fn drain_connection_pools(&self, connection_id: &str) -> Vec<(String, PoolKind)> {
+    pub(crate) async fn drain_connection_pools(&self, connection_id: &str) -> Vec<(String, PoolKind)> {
         let pool_prefix = format!("{connection_id}:");
         let keys_to_remove: Vec<String> = self
             .connections
@@ -9717,9 +9830,15 @@ fn uses_shared_embedded_jdbc_runtime(config: &ConnectionConfig) -> bool {
     is_embedded_h2_jdbc(config) || is_embedded_derby_jdbc(config)
 }
 
+// Keep database-scoped pool keys in sync with DbxJdbcPlugin's URL routing.
+// PanWeiDB also selects the physical database when opening the JDBC URL.
 fn is_postgres_jdbc(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Jdbc
-        && config.connection_string.as_deref().is_some_and(|url| url.trim().starts_with("jdbc:postgresql:"))
+        && config.connection_string.as_deref().is_some_and(|url| {
+            let url = url.trim();
+            url.starts_with("jdbc:postgresql:")
+                || url.get(.."jdbc:panweidb:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:panweidb:"))
+        })
 }
 
 #[cfg(all(test, unix))]
@@ -11386,6 +11505,7 @@ mod tests {
             column_sortables: vec![true],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![vec![serde_json::json!("M")]],
             affected_rows: 0,
@@ -11440,6 +11560,24 @@ mod tests {
         assert_eq!(metadata_pool_database(Some(&config), Some("app"), Some("tab")), Some("app"));
         config.driver_profile = Some("mariadb".into());
         assert_eq!(metadata_pool_database(Some(&config), Some("app"), None), Some("app"));
+    }
+
+    #[test]
+    fn mysql_ads_browser_routes_only_named_databases_to_their_own_pools() {
+        let mut config = mysql_config(Some("default_db"));
+        config.database_info = Some(super::DatabaseConnectionInfo {
+            product_version: Some("5.1.31-MySQL-ADS ".into()),
+            ..Default::default()
+        });
+        assert_eq!(metadata_pool_database(Some(&config), None, None), None);
+        for database in ["sales", "orders"] {
+            assert_eq!(metadata_pool_database(Some(&config), Some(database), None), Some(database));
+        }
+        config.mysql_connection_limit = 1;
+        assert_eq!(metadata_pool_database(Some(&config), Some("sales"), None), None);
+        config.mysql_connection_limit = 0;
+        config.database_info.as_mut().unwrap().product_version = Some("5.1.31-mysql".into());
+        assert_eq!(metadata_pool_database(Some(&config), Some("sales"), None), None);
     }
 
     #[test]
@@ -13391,6 +13529,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mysql_batch_downgrade_is_shared_by_existing_pools_until_the_connection_changes() {
+        use db::mysql::{MySqlMultiStatementBatchSupport, MySqlPool};
+
+        let (state, _dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "mysql-disabled-18356".to_string();
+        config.keepalive_interval_secs = 0;
+        let publish = |suffix: &str| {
+            let state = &state;
+            let config = &config;
+            let key = format!("{}:{suffix}", config.id);
+            async move {
+                let pool = MySqlPool::new(mysql_async::OptsBuilder::default(), 1);
+                state
+                    .insert_connection_pool(key.clone(), PoolKind::Mysql(pool, MysqlMode::Normal), config)
+                    .await
+                    .unwrap();
+                let Some(PoolKind::Mysql(pool, _)) = state.pool_handle(&key).await else { panic!("missing {key}") };
+                pool
+            }
+        };
+
+        let workload = publish("session:query").await;
+        let metadata = publish("role:metadata").await;
+        metadata.record_multi_statement_batch_support(true);
+        workload.record_multi_statement_batch_support(false);
+        assert_eq!(metadata.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unsupported);
+
+        assert!(state.remove_mysql_pool_if_current(&format!("{}:session:query", config.id), &workload).await);
+        let replacement = publish("session:query").await;
+        assert_eq!(replacement.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unsupported);
+
+        state.invalidate_connection_lifecycle(&config.id);
+        let _ = state.drain_connection_pools(&config.id).await;
+        let current = publish("session:query").await;
+        metadata.record_multi_statement_batch_support(false);
+        assert_eq!(current.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unknown);
+        assert!(!state.remove_mysql_pool_if_current(&format!("{}:session:query", config.id), &workload).await);
+    }
+
+    #[tokio::test]
     async fn transport_health_preserves_legacy_unstamped_cleanup_without_adopting_new_runtime() {
         let (state, _dir) = test_app_state().await;
         let unavailable = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -13868,6 +14047,30 @@ sleep 30
             Err(error) => assert!(error.starts_with("Agent requires Java 21"), "unexpected error: {error}"),
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn jdbc_plugin_env_reports_missing_execute_permission_on_managed_java() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_and_agent_dir_and_app_version(
+            storage,
+            dir.path().join("plugins"),
+            dir.path().join("agents"),
+            "0.0.0-test",
+        );
+        let java = state.agent_manager.jre_java_path(DEFAULT_JRE_KEY);
+        touch_executable(&java);
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let Err(error) = state.external_driver_runtime_env("jdbc") else {
+            panic!("expected the managed Java permission error");
+        };
+        assert!(error.contains("has no execute permission"), "{error}");
+        assert!(error.contains("Driver Manager"), "{error}");
     }
 
     #[tokio::test]
@@ -14649,58 +14852,226 @@ sleep 30
         let key = "conn:session:tab-1";
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/first", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, Some("first")).await;
+        let (needs_database, marker) =
+            state.mysql_client_session_checkout(key, &pool, 10, Some("first"), false).await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &marker, Some("first")).await;
         let first_identity = state.mysql_client_session_identity(key, &pool).await.unwrap();
-        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
+        assert!(!state.mysql_client_session_checkout(key, &pool, 10, Some("first"), false).await.unwrap().0);
         // Adopting an existing pool changes its publication receipt, but keeps
         // the same physical session and must not lose its database context.
         state.connections.write().await.publications.get_mut(key).unwrap().identity = std::sync::Arc::new(());
-        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
+        assert!(!state.mysql_client_session_checkout(key, &pool, 10, Some("first"), false).await.unwrap().0);
+        assert!(state.mysql_client_session_checkout(key, &pool, 10, Some("second"), false).await.unwrap().0);
+        state.record_mysql_client_session_database(key, &marker, Some("second")).await;
         assert_eq!(state.mysql_client_session_identity(key, &pool).await, Some(first_identity));
         // A script's USE leaves the database unknown but keeps the session.
-        state.record_mysql_client_session_database(key, &pool, None).await;
+        state.record_mysql_client_session_database(key, &marker, None).await;
         assert_eq!(state.mysql_client_session_identity(key, &pool).await, Some(first_identity));
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
-        assert!(!state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
+        assert!(state.mysql_client_session_checkout(key, &pool, 10, Some("second"), false).await.unwrap().0);
+        state.record_mysql_client_session_database(key, &marker, Some("second")).await;
+        assert!(!state.mysql_client_session_checkout(key, &pool, 10, Some("second"), false).await.unwrap().0);
         // Without a preserved transaction, a recycled connection is adopted
         // silently: the caller re-issues USE and the query succeeds.
-        assert!(state.mysql_client_session_database_change(key, &pool, 11, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
+        let (needs_database, marker) =
+            state.mysql_client_session_checkout(key, &pool, 11, Some("second"), false).await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &marker, Some("second")).await;
         let recycled_identity = state.mysql_client_session_identity(key, &pool).await.unwrap();
         assert_ne!(recycled_identity.1, first_identity.1);
-        state.mark_preserved_explicit_transaction(key).await;
+        marker.set_preserved(true);
         assert!(state
-            .mysql_client_session_database_change(key, &pool, 12, "second")
+            .mysql_client_session_checkout(key, &pool, 12, Some("second"), false)
             .await
             .unwrap_err()
             .contains("MYSQL_CLIENT_SESSION_LOST"));
-        assert!(state.mysql_client_session_database_change(key, &pool, 12, "second").await.unwrap());
+        assert!(state.mysql_client_session_checkout(key, &pool, 12, Some("second"), false).await.unwrap().0);
         // A replaced pool (network switch, reconnect) is adopted without a
         // preserved transaction: the caller re-issues USE and the query
         // succeeds instead of failing its first refresh (#15169/#15191).
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/second", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_database_change(key, &replacement, 11, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &replacement, Some("second")).await;
+        let (needs_database, marker) =
+            state.mysql_client_session_checkout(key, &replacement, 11, Some("second"), false).await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &marker, Some("second")).await;
         let replacement_identity = state.mysql_client_session_identity(key, &replacement).await.unwrap();
         assert_eq!(replacement_identity.0, recycled_identity.0);
         assert_ne!(replacement_identity.1, recycled_identity.1);
         // With a preserved explicit transaction the outcome is genuinely
         // unrecoverable, so the replacement still fails closed.
-        state.mark_preserved_explicit_transaction(key).await;
+        marker.set_preserved(true);
         let replacement_two = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/second", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement_two.clone(), MysqlMode::Normal));
         assert!(state
-            .mysql_client_session_database_change(key, &replacement_two, 12, "second")
+            .mysql_client_session_checkout(key, &replacement_two, 12, Some("second"), false)
             .await
             .unwrap_err()
             .contains("MYSQL_CLIENT_SESSION_LOST"));
         // The failed gate cleared the preserved transaction; the next query re-records.
-        assert!(state.mysql_client_session_database_change(key, &replacement_two, 12, "second").await.unwrap());
+        assert!(state.mysql_client_session_checkout(key, &replacement_two, 12, Some("second"), false).await.unwrap().0);
+    }
+
+    #[tokio::test]
+    async fn mysql_checkout_rechecks_generation_without_waiting_under_the_session_lock() {
+        let (state, _dir) = test_app_state().await;
+        let key = "conn:session:tab";
+        let pool = db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+        let checkout = || state.mysql_client_session_checkout(key, &pool, 10, Some("app"), false);
+        let (_, original) = checkout().await.unwrap();
+
+        // Stop checkout between reading its snapshot and acquiring the session.
+        let sessions = state.mysql_client_sessions.write().await;
+        let mut waiting = Box::pin(checkout());
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        let mut registry = state.connections.try_write().expect("snapshot dropped the registry lock");
+        drop(sessions);
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        assert!(state.mysql_client_sessions.try_write().is_ok(), "checkout must not block other tabs");
+
+        // A new generation can reuse both the driver handle and connection ID.
+        registry.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+        drop(registry);
+        assert!(waiting.await.unwrap_err().contains("MYSQL_CLIENT_SESSION_LOST"));
+        let (needs_database, current) = checkout().await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &current, Some("app")).await;
+        state.record_mysql_client_session_database(key, &original, None).await;
+        assert!(!checkout().await.unwrap().0, "late USE from the old checkout must be ignored");
+    }
+
+    #[tokio::test]
+    async fn mysql_catalog_and_metadata_sessions_reject_a_lost_transaction_without_restoring_use() {
+        use crate::agent_connection::AgentSessionRole::{Metadata, Workload};
+
+        for (profile, role) in [(Some("doris"), Workload), (Some("starrocks"), Workload), (None, Metadata)] {
+            let (state, _dir) = test_app_state().await;
+            let mut config = mysql_config(None);
+            config.driver_profile = profile.map(str::to_owned);
+            let key = super::pool_key_for_session_role(Some(&config), config.id.clone(), Some("tab"), role);
+            state.configs.write().await.insert(config.id.clone(), config);
+            let database = state.mysql_session_logical_database(&key, Some("app")).await;
+            assert_eq!(database, None);
+            let pool = db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+            state.connections.write().await.insert(key.clone(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+            let (needs_database, transaction) =
+                state.mysql_client_session_checkout(&key, &pool, 10, database, true).await.unwrap();
+            assert!(!needs_database);
+            let original = state.mysql_client_session_identity(&key, &pool).await.unwrap();
+
+            let replacement = db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+            state
+                .connections
+                .write()
+                .await
+                .insert(key.clone(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
+            let checkout = || state.mysql_client_session_checkout(&key, &replacement, 10, database, false);
+            assert!(checkout().await.unwrap_err().contains("not finished"));
+            transaction.set_preserved(true);
+            drop(transaction);
+            assert!(checkout().await.unwrap_err().contains("MYSQL_CLIENT_SESSION_LOST"));
+
+            // The next statement may adopt the idle pool without issuing USE.
+            let (needs_database, current) = checkout().await.unwrap();
+            assert!(!needs_database);
+            assert!(!current.is_preserved());
+            assert_ne!(state.mysql_client_session_identity(&key, &replacement).await.unwrap(), original);
+            assert!(!checkout().await.unwrap().0);
+        }
+    }
+
+    #[tokio::test]
+    async fn mysql_replacement_waits_for_transaction_settlement_or_cancellation() {
+        for preserve in [false, true] {
+            let (state, _dir) = test_app_state().await;
+            let key = "conn:session:pending";
+            let pool = db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+            state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+            let (_, pending) = state.mysql_client_session_checkout(key, &pool, 10, Some("app"), true).await.unwrap();
+            let replacement = db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+            state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
+            let checkout = || state.mysql_client_session_checkout(key, &replacement, 10, Some("app"), false);
+            assert!(checkout().await.unwrap_err().contains("MYSQL_CLIENT_SESSION_LOST"));
+            if preserve {
+                pending.set_preserved(true);
+            }
+            drop(pending);
+            if preserve {
+                assert!(checkout().await.unwrap_err().contains("MYSQL_CLIENT_SESSION_LOST"));
+            }
+            assert!(checkout().await.unwrap().0);
+        }
+    }
+
+    #[tokio::test]
+    async fn mysql_replacement_waits_for_an_already_preserved_transaction_even_after_opt_out() {
+        let (state, _dir) = test_app_state().await;
+        let key = "conn:session:opt-out";
+        let pool = db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+        let checkout = |preserve| state.mysql_client_session_checkout(key, &pool, 10, Some("app"), preserve);
+        checkout(true).await.unwrap().1.set_preserved(true);
+        let (_, committing) = checkout(false).await.unwrap();
+        assert!(committing.is_preserved());
+        let (_, old_generation) = state.pool_handle_with_generation(key).await.unwrap();
+        // Re-publish the same driver handle. Its marker must belong to the new generation.
+        state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+        assert!(checkout(false).await.unwrap_err().contains("not finished"));
+        // A failed checkout has no transaction marker, so only the generation can guard cleanup.
+        assert!(!state.remove_mysql_pool_if_generation_current(key, &old_generation, None).await);
+        let (_, _, generation) = state.mysql_pool_with_generation(key).await.unwrap();
+        assert!(!state.remove_mysql_pool_if_generation_current(key, &generation, Some(&committing)).await);
+        committing.set_preserved(false);
+        drop(committing);
+        let (_, current) = checkout(false).await.unwrap();
+        assert!(!current.is_preserved());
+        assert!(state.remove_mysql_pool_if_generation_current(key, &generation, Some(&current)).await);
+    }
+
+    #[tokio::test]
+    async fn mysql_lost_transaction_and_late_cleanup_are_scoped_to_the_original_pool() {
+        for detach in [false, true] {
+            let (state, _dir) = test_app_state().await;
+            let key = "conn:session:tab-transaction";
+            let new_pool = || db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+            let pool = new_pool();
+            state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+            let (_, original) = state.mysql_client_session_checkout(key, &pool, 10, Some("app"), false).await.unwrap();
+            let barrier = Arc::new(tokio::sync::Barrier::new(2));
+            let late_cleanup = tokio::spawn({
+                let barrier = barrier.clone();
+                async move {
+                    original.set_preserved(true);
+                    barrier.wait().await;
+                    barrier.wait().await;
+                    original.set_preserved(false);
+                }
+            });
+            barrier.wait().await;
+            assert!(state.has_preserved_explicit_transaction(key).await);
+            let removed =
+                if detach { state.detach_pool_by_key(key, false).await } else { state.remove_pool_by_key(key).await };
+            assert!(removed);
+            assert!(!state.has_preserved_explicit_transaction(key).await);
+            let replacement = new_pool();
+            state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
+
+            // A COMMIT must fail at checkout, even if the server reused the same connection ID.
+            let error =
+                state.mysql_client_session_checkout(key, &replacement, 10, Some("app"), false).await.unwrap_err();
+            assert!(error.contains("MYSQL_CLIENT_SESSION_LOST"));
+            let (needs_database, current) =
+                state.mysql_client_session_checkout(key, &replacement, 10, Some("app"), false).await.unwrap();
+            assert!(needs_database);
+            assert!(!current.is_preserved());
+            current.set_preserved(true);
+            barrier.wait().await;
+            late_cleanup.await.unwrap();
+            assert!(state.has_preserved_explicit_transaction(key).await);
+            current.set_preserved(false);
+            assert!(!state.has_preserved_explicit_transaction(key).await);
+        }
     }
 
     #[tokio::test]
@@ -14710,17 +15081,21 @@ sleep 30
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, Some("app")).await;
+        let (needs_database, marker) =
+            state.mysql_client_session_checkout(key, &pool, 10, Some("app"), false).await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &marker, Some("app")).await;
         // The network drops and the pool is replaced on the next use (new
         // publication, new physical connection). No transaction was open, so
         // the first query must adopt the replacement instead of erroring.
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &replacement, Some("app")).await;
+        let (needs_database, marker) =
+            state.mysql_client_session_checkout(key, &replacement, 11, Some("app"), false).await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &marker, Some("app")).await;
         // Steady state afterwards.
-        assert!(!state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap());
+        assert!(!state.mysql_client_session_checkout(key, &replacement, 11, Some("app"), false).await.unwrap().0);
     }
 
     #[tokio::test]
@@ -14730,11 +15105,13 @@ sleep 30
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
-        assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, Some("app")).await;
+        let (needs_database, marker) =
+            state.mysql_client_session_checkout(key, &pool, 10, Some("app"), false).await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &marker, Some("app")).await;
         // Tab goes idle, pool recycles the connection (physical id 10 → 11).
         // No transaction was open, so the next query must succeed silently.
-        assert!(state.mysql_client_session_database_change(key, &pool, 11, "app").await.unwrap());
+        assert!(state.mysql_client_session_checkout(key, &pool, 11, Some("app"), false).await.unwrap().0);
     }
 
     #[test]
@@ -14879,6 +15256,54 @@ sleep 30
         assert!(!current.publication.is_same(&checked_publication));
         assert!(state.pool_activity.read().await.contains_key(pool_key));
         assert_eq!(state.supervised_task_count(), 1);
+
+        state.shutdown(Duration::from_secs(1)).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn stale_mysql_session_cleanup_does_not_remove_replacement_generation() {
+        let (state, dir) = test_app_state().await;
+        let state = std::sync::Arc::new(state);
+        let pool_key = "conn:session:stale-cleanup";
+        let checked = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Mysql(checked, MysqlMode::Normal));
+        let checked_publication = state.pool_publication_snapshot(pool_key).await.unwrap().publication;
+        let cleanup_ready = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let continue_cleanup = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let cleanup_state = state.clone();
+        let cleanup_publication = checked_publication.clone();
+        let cleanup_ready_for_task = cleanup_ready.clone();
+        let continue_cleanup_for_task = continue_cleanup.clone();
+        let cleanup = tokio::spawn(async move {
+            cleanup_state
+                .remove_stale_pool_if_current_inner(
+                    pool_key,
+                    &cleanup_publication,
+                    Some(super::StalePoolCleanupBarriers {
+                        before_removal: Some((cleanup_ready_for_task, continue_cleanup_for_task)),
+                        after_removal: None,
+                        before_transport_reset: None,
+                    }),
+                )
+                .await
+        });
+        cleanup_ready.wait().await;
+
+        state
+            .connections
+            .write()
+            .await
+            .insert(pool_key.to_string(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
+        let replacement_publication = state.pool_publication_snapshot(pool_key).await.unwrap().publication;
+        assert!(!checked_publication.is_same(&replacement_publication));
+        continue_cleanup.wait().await;
+
+        assert!(!cleanup.await.unwrap());
+        let current = state.pool_publication_snapshot(pool_key).await.expect("replacement must remain routable");
+        assert!(matches!(current.pool, PoolKind::Mysql(ref pool, _) if replacement.is_same_pool(pool)));
+        assert!(current.publication.is_same(&replacement_publication));
 
         state.shutdown(Duration::from_secs(1)).await;
         let _ = std::fs::remove_dir_all(dir);
@@ -15035,6 +15460,7 @@ sleep 30
         // credentials, and a SQLite password intentionally opts into SQLCipher.
         config.username.clear();
         config.password.clear();
+        config.url_params = Some("dbx_sqlite_encoding=UTF-16BE".to_string());
 
         state.configs.write().await.insert(config.id.clone(), config);
 
@@ -15044,6 +15470,15 @@ sleep 30
         let databases = schema::list_databases_core(&state, "sqlite-conn").await.unwrap();
         assert_eq!(databases.len(), 1);
         assert_eq!(databases[0].name, "main");
+        let info = state.connection_database_info("sqlite-conn", None).await.unwrap().unwrap();
+        assert_eq!(info.server_charset, None);
+        assert_eq!(db_path.metadata().unwrap().len(), 0);
+        let Some(PoolKind::Sqlite(pool)) = state.pool_handle(&pool_key).await else {
+            panic!("expected the local SQLite pool");
+        };
+        db::sqlite::execute_query(&pool, "CREATE TABLE t(x)").await.unwrap();
+        let info = state.connection_database_info("sqlite-conn", None).await.unwrap().unwrap();
+        assert_eq!(info.server_charset.as_deref(), Some("UTF-16BE"));
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -17766,15 +18201,9 @@ for line in sys.stdin:
         let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
         state.connections.write().await.insert(pool_key.to_string(), PoolKind::Sqlite(pool));
         state.pool_activity.write().await.insert(pool_key.to_string(), super::PoolActivity::now());
-        // A tab that kept a user transaction and was then detached: the marker
-        // must not outlive the pool, otherwise rebuilding the same pool key
-        // would look like "already preserved".
-        state.mark_preserved_explicit_transaction(pool_key).await;
-
         assert!(state.detach_pool_by_key(pool_key, false).await);
         assert!(!state.connections.read().await.contains_key(pool_key));
         assert!(!state.pool_activity.read().await.contains_key(pool_key));
-        assert!(!state.has_preserved_explicit_transaction(pool_key).await);
 
         for _ in 0..100 {
             if state.supervised_task_count() == 0 {

@@ -94,7 +94,7 @@ export function liveTableToAlterSqlOptions(table: DiagramTable, databaseType: Da
         markedForDrop: dropped.has(column.name),
       };
     }),
-    indexes: [],
+    indexes: databaseType === "dameng" ? editableStructureIndexes(table).filter((index) => index.original?.is_primary) : [],
     foreignKeys: [],
     triggers: [],
   };

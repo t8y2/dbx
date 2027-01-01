@@ -292,6 +292,78 @@ async fn imported_navicat_archives_record_their_source_and_web_imports_stay_in_t
     assert_eq!(service.file(&run.id, 0).await.unwrap(), archive.canonicalize().unwrap());
 }
 
+#[test]
+fn backup_publication_keeps_an_existing_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let (partial, path) = (dir.path().join("app.sql.partial"), dir.path().join("app.sql"));
+    std::fs::write(&partial, "SELECT 1;").unwrap();
+    super::engine::publish_backup_file(&partial, &path).unwrap();
+    assert!(!partial.exists());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;");
+    std::fs::write(&partial, "SELECT 2;").unwrap();
+    assert!(super::engine::publish_backup_file(&partial, &path).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;");
+    assert_eq!(std::fs::read_to_string(&partial).unwrap(), "SELECT 2;");
+}
+
+#[tokio::test]
+async fn backup_publication_records_the_final_path_even_if_the_worker_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("backups");
+    std::fs::create_dir(&root).unwrap();
+    let service = service(dir.path(), None).await;
+    let partial = root.join("app.sql.partial");
+    let final_path = root.join("app.sql");
+    std::fs::write(&partial, "SELECT 1;").unwrap();
+    let mut run = service.store.enqueue(request(schedule(&root).config)).await.unwrap();
+    service.store.claim(false).await.unwrap();
+    let file = BackupFile {
+        database: "app".into(),
+        schema: "app".into(),
+        display_name: "app".into(),
+        file_path: partial.to_string_lossy().into_owned(),
+        owned: true,
+    };
+    run.files =
+        vec![file.clone(), BackupFile { file_path: final_path.to_string_lossy().into_owned(), owned: false, ..file }];
+    service.store.progress(run.clone()).await.unwrap();
+    super::engine::publish_backup_file(&partial, &final_path).unwrap();
+
+    service.store.recover().await.unwrap();
+
+    let recovered = service.store.snapshot().await.unwrap().runs.pop().unwrap();
+    assert_eq!(recovered.status, "failed");
+    assert_eq!(std::path::Path::new(&recovered.files[1].file_path), final_path);
+    assert!(!recovered.files[1].owned);
+    assert!(service.file(&run.id, 1).await.is_err());
+    assert!(service.delete_runs(vec![run.id]).await.is_err());
+    assert_eq!(std::fs::read_to_string(final_path).unwrap(), "SELECT 1;");
+}
+
+#[tokio::test]
+async fn what_an_interrupted_run_left_can_be_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("backups");
+    std::fs::create_dir(&root).unwrap();
+    let service = service(dir.path(), None).await;
+    let partial = root.join("app.sql.gz.partial");
+    std::fs::write(&partial, "half").unwrap();
+    let mut run = service.store.enqueue(request(schedule(&root).config)).await.unwrap();
+    service.store.claim(false).await.unwrap();
+    run.files = vec![BackupFile {
+        database: "app".into(),
+        schema: "app".into(),
+        display_name: "app".into(),
+        file_path: partial.to_string_lossy().into_owned(),
+        owned: true,
+    }];
+    service.store.progress(run.clone()).await.unwrap();
+    service.store.recover().await.unwrap();
+    assert!(service.file(&run.id, 0).await.is_err(), "not a backup to restore");
+    service.delete_runs(vec![run.id]).await.unwrap();
+    assert!(!partial.exists());
+}
+
 #[tokio::test]
 async fn deletion_removes_emptied_run_directories_but_keeps_shared_ones_and_the_root() {
     let dir = tempfile::tempdir().unwrap();
@@ -915,6 +987,7 @@ fn live_postgres_worker_exports_selected_tables_across_schemas() {
         plan.retention_count = 2;
         plan.config.connection_id = "postgres".into();
         plan.config.databases = vec![database.clone()];
+        plan.config.drop_table_if_exists = true;
         plan.config.output_compression = "gzip".into();
         plan.config.table_filter_mode = "include".into();
         plan.config.table_patterns = vec!["app.orders".into(), "MixedCase".into()];
@@ -929,6 +1002,9 @@ fn live_postgres_worker_exports_selected_tables_across_schemas() {
             completed.files.iter().map(|f| &f.display_name).collect::<Vec<_>>()
         );
         let sql = read_backup(&completed.files[0].file_path, true);
+        let schema_ddl = r#"CREATE SCHEMA IF NOT EXISTS "app";"#;
+        assert_eq!(sql.matches(schema_ddl).count(), 1, "{sql}");
+        assert!(sql.find(schema_ddl).unwrap() < sql.find("DROP TABLE IF EXISTS").unwrap(), "{sql}");
         assert!(sql.contains("CREATE TABLE \"app\".\"orders\""), "{sql}");
         assert!(sql.contains("\"MixedCase\""), "{sql}");
         assert!(sql.contains("420.00"), "{sql}");
@@ -1005,12 +1081,15 @@ fn live_postgres_worker_exports_selected_tables_across_schemas() {
         service.state.configs.write().await.insert(restore_config.id.clone(), restore_config);
         // Selected-table dumps retain their source schema. Prepare the matching
         // namespace, as a restore into an existing application database does.
-        execute_sql_statement(&service.state, "postgres-restore", &restore_database, "CREATE SCHEMA app", None, None)
+        let statements = crate::sql::split_sql_statements_for_database(
+            &exact_sql,
+            crate::models::connection::DatabaseType::Postgres,
+        );
+        assert!(statements[0].contains(schema_ddl), "{exact_sql}");
+        execute_sql_statement(&service.state, "postgres-restore", &restore_database, &statements[0], None, None)
             .await
             .unwrap();
-        for statement in
-            crate::sql::split_sql_statements_for_database(&exact_sql, crate::models::connection::DatabaseType::Postgres)
-        {
+        for statement in statements {
             execute_sql_statement(&service.state, "postgres-restore", &restore_database, &statement, None, None)
                 .await
                 .unwrap();

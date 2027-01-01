@@ -130,7 +130,9 @@ import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitia
 import { canReuseTabForHistoryRestore, resolveHistorySqlRestoreTarget } from "@/lib/history/historyRestoreTarget";
 import { executionDeadlineOverride, resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { uuid } from "@/lib/common/utils";
+import { followMainWindowTitle } from "@/lib/settings/mainWindowTitle";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
+import { followWindowLimit } from "@/lib/settings/mainWindowSize";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
@@ -440,7 +442,22 @@ const { openSqlFile } = useSqlFilePicker();
 const isDesktop = isTauriRuntime();
 const componentUpdates = useComponentUpdates({ isDesktop: isDesktop || isUpdatePreviewMockEnabled() });
 const windowContext = resolveWindowContext();
+followMainWindowTitle(
+  isDesktop && windowContext.kind === "main",
+  () => settingsStore.editorSettings.mainWindowTitle,
+  async (title) => (await import("@tauri-apps/api/window")).getCurrentWindow().setTitle(title),
+);
 const isDetachedWindowContext = windowContext.kind === "detached-tab";
+if (isDesktop && windowContext.kind === "main") {
+  followWindowLimit(
+    () => settingsStore.editorSettings.allowSmallMainWindow,
+    async (size) => {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const { LogicalSize } = await import("@tauri-apps/api/dpi");
+      await getCurrentWindow().setMinSize(size ? new LogicalSize(...size) : null);
+    },
+  );
+}
 const detachedContextTabId = windowContext.kind === "detached-tab" ? windowContext.tabId : undefined;
 let updateWindowReady = false;
 let updatePreparation: Awaited<ReturnType<typeof setupUpdatePreparation>> | undefined;
@@ -1357,11 +1374,13 @@ function promptActiveConnectionSelection(tabId?: string) {
 
 const {
   dangerSql,
+  pendingDangerKind,
   dangerDialogMode,
   dangerBlockedOperations,
   showResultChangesDialog,
   onResultChangesConfirm,
   confirmReplaceResultGroupChanges,
+  confirmRepeatedStatement,
   showDangerDialog,
   suppressDangerConfirm,
   tryExecute,
@@ -1657,6 +1676,7 @@ const { getDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { openLineageTarget, openDatabaseSearchTarget, openDiagramTarget, openObjectBrowserTableTarget, onStructureEditorSaved, openTableTarget } = useNavigationTargets(dialogs);
 const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab, {
   confirmReplacePendingResultChanges: confirmReplaceResultGroupChanges,
+  confirmRepeatedStatement,
 });
 const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
   openTableTarget,
@@ -2985,12 +3005,21 @@ function handleCloseActionPromptOpenChange(open: boolean) {
 async function writeExternalSqlTab(tab: QueryTab, options: { closeAfterSave?: boolean; expectedContentHash?: string; expectedMissing?: boolean } = {}): Promise<"saved" | "retry" | "failed"> {
   if (!tab.externalSqlPath || !isTauriRuntime()) return "failed";
   try {
-    const result = await api.writeExternalSqlFile(tab.externalSqlPath, await formattedSqlForSave(tab), {
-      expectedContentHash: options.expectedContentHash,
-      expectedMissing: options.expectedMissing,
-      // "auto" tells the backend to keep the file's current encoding (#17041).
-      encoding: tab.externalSqlEncoding ?? "auto",
-    });
+    if (tab.externalSqlFolderEntry?.blocked) {
+      throw new Error("The granted folder target is no longer available. Use Save As to choose a new file.");
+    }
+    const content = await formattedSqlForSave(tab);
+    const result = tab.externalSqlFolderEntry
+      ? await api.writePluginLocalFolderEditorEntry(tab.externalSqlFolderEntry.pluginId, tab.externalSqlFolderEntry.folderHandleId, tab.externalSqlFolderEntry.relativePath, content, tab.externalSqlEncoding ?? "auto", {
+          expectedContentHash: options.expectedContentHash,
+          expectedMissing: options.expectedMissing,
+        })
+      : await api.writeExternalSqlFile(tab.externalSqlPath, content, {
+          expectedContentHash: options.expectedContentHash,
+          expectedMissing: options.expectedMissing,
+          // "auto" tells the backend to keep the file's current encoding (#17041).
+          encoding: tab.externalSqlEncoding ?? "auto",
+        });
     if (result.kind !== "written") return "retry";
     rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema });
     queryStore.markExternalSqlFileSaved(tab.id, result.version);
@@ -6852,6 +6881,7 @@ onUnmounted(() => {
           :connection-initial-tab="connectionDialogInitialTab"
           :show-danger-dialog="showDangerDialog"
           :danger-sql="dangerSql"
+          :danger-kind="pendingDangerKind"
           :danger-dialog-mode="dangerDialogMode"
           :danger-blocked-operations="dangerBlockedOperations"
           :suppress-danger-confirm="suppressDangerConfirm"

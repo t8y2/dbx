@@ -294,6 +294,7 @@ export const listInvalidIndexes = forward("listInvalidIndexes");
 export const listSubpartitions = forward("listSubpartitions");
 export const getTableDdl = forward("getTableDdl");
 export const loadSchemaDiffMetadata = forward("loadSchemaDiffMetadata");
+export const getOpenGaussIntervalPartitionSnapshot = forward("getOpenGaussIntervalPartitionSnapshot");
 export const getTableDisplayDdl = forward("getTableDisplayDdl");
 export const listFunctions = forward("listFunctions");
 export const loadSchemaDiffRoutines = forward("loadSchemaDiffRoutines");
@@ -448,6 +449,9 @@ export const saveAiChatSelection = forward("saveAiChatSelection");
 export const loadAiChatSelection = forward("loadAiChatSelection");
 export const saveAiConfig = forward("saveAiConfig");
 export const loadAiConfig = forward("loadAiConfig");
+export const loadWebSearchConfig = forward("loadWebSearchConfig");
+export const loadWebSearchStatus = forward("loadWebSearchStatus");
+export const saveWebSearchConfig = forward("saveWebSearchConfig");
 export const saveAiConfigs = forward("saveAiConfigs");
 export const loadAiConfigs = forward("loadAiConfigs");
 export const setDefaultAiConfig = forward("setDefaultAiConfig");
@@ -594,6 +598,9 @@ export const readExternalSqlFile = forward("readExternalSqlFile");
 export const readExternalSqlFileSnapshot = forward("readExternalSqlFileSnapshot");
 export const inspectExternalSqlFile = forward("inspectExternalSqlFile");
 export const writeExternalSqlFile = forward("writeExternalSqlFile");
+export const readPluginLocalFolderEditorEntry = forward("readPluginLocalFolderEditorEntry");
+export const inspectPluginLocalFolderEditorEntry = forward("inspectPluginLocalFolderEditorEntry");
+export const writePluginLocalFolderEditorEntry = forward("writePluginLocalFolderEditorEntry");
 export const saveExternalSqlFile = forward("saveExternalSqlFile");
 export const listSqlFilesInFolder = forward("listSqlFilesInFolder");
 export const searchSqlFileContents = forward("searchSqlFileContents");
@@ -1352,3 +1359,7 @@ export const mqttDeleteMessage = forward("mqttDeleteMessage");
 
 export const migrationPrepareCredentialReset = forward("migrationPrepareCredentialReset");
 export const migrationResetCredentials = forward("migrationResetCredentials");
+
+// Plugin folder grants
+export const recentPluginLocalFolders = forward("recentPluginLocalFolders");
+export const forgetPluginLocalFolderGrant = forward("forgetPluginLocalFolderGrant");

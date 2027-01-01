@@ -57,9 +57,13 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
 
     let kingbase_mysql = super::column_format::kingbase_mysql(options.database_type, identifier_quote);
     if options.database_type == Some(crate::models::connection::DatabaseType::Kingbase) {
-        if let Some(warning) =
-            super::column_format::kingbase_column_error(identifier_quote, std::slice::from_ref(&options.column), None)
-        {
+        if let Some(warning) = super::column_format::kingbase_column_error(
+            identifier_quote,
+            std::slice::from_ref(&options.column),
+            Some(&options.column.id),
+            options.column.is_primary_key
+                != options.column.original.as_ref().is_some_and(|original| original.is_primary_key),
+        ) {
             return TableStructureSqlResult { statements, warnings: vec![warning] };
         }
         if kingbase_mysql

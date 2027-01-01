@@ -1021,6 +1021,8 @@ const editColorizeDataGridCellTypes = ref(settingsStore.editorSettings.colorizeD
 const editShowIndexIndicatorsInHeader = ref(settingsStore.editorSettings.showIndexIndicatorsInHeader);
 const editCompactColumnHeaderActions = ref(settingsStore.editorSettings.compactColumnHeaderActions);
 const editQueryResultHeaderClickOpensFilter = ref(settingsStore.editorSettings.queryResultHeaderClickOpensFilter);
+const editPinLocalColumnFilter = ref(settingsStore.editorSettings.pinLocalColumnFilter);
+const editPinDatabaseColumnFilter = ref(settingsStore.editorSettings.pinDatabaseColumnFilter);
 const editHideColumnHeaderActions = ref(settingsStore.editorSettings.hideColumnHeaderActions);
 const editDataGridQuickEntry = ref(settingsStore.editorSettings.dataGridQuickEntry);
 const editDataGridFilterEditorView = ref<DataGridFilterEditorView>(settingsStore.editorSettings.dataGridFilterEditorView);
@@ -1605,6 +1607,8 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader.value,
     compactColumnHeaderActions: editCompactColumnHeaderActions.value,
     queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter.value,
+    pinLocalColumnFilter: editPinLocalColumnFilter.value,
+    pinDatabaseColumnFilter: editPinDatabaseColumnFilter.value,
     hideColumnHeaderActions: editHideColumnHeaderActions.value,
     dataGridQuickEntry: editDataGridQuickEntry.value,
     dataGridFilterEditorView: editDataGridFilterEditorView.value,
@@ -2509,6 +2513,8 @@ function syncEditorSettingsDraftFromStore() {
   editShowIndexIndicatorsInHeader.value = settingsStore.editorSettings.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = settingsStore.editorSettings.compactColumnHeaderActions;
   editQueryResultHeaderClickOpensFilter.value = settingsStore.editorSettings.queryResultHeaderClickOpensFilter;
+  editPinLocalColumnFilter.value = settingsStore.editorSettings.pinLocalColumnFilter;
+  editPinDatabaseColumnFilter.value = settingsStore.editorSettings.pinDatabaseColumnFilter;
   editHideColumnHeaderActions.value = settingsStore.editorSettings.hideColumnHeaderActions;
   editDataGridQuickEntry.value = settingsStore.editorSettings.dataGridQuickEntry;
   editDataGridFilterEditorView.value = settingsStore.editorSettings.dataGridFilterEditorView;
@@ -2746,6 +2752,8 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader,
   compactColumnHeaderActions: editCompactColumnHeaderActions,
   queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter,
+  pinLocalColumnFilter: editPinLocalColumnFilter,
+  pinDatabaseColumnFilter: editPinDatabaseColumnFilter,
   hideColumnHeaderActions: editHideColumnHeaderActions,
   dataGridQuickEntry: editDataGridQuickEntry,
   dataGridFilterEditorView: editDataGridFilterEditorView,
@@ -3554,6 +3562,8 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
     editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
     editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
+    editPinLocalColumnFilter.value = DEFAULT_EDITOR_SETTINGS.pinLocalColumnFilter;
+    editPinDatabaseColumnFilter.value = DEFAULT_EDITOR_SETTINGS.pinDatabaseColumnFilter;
     editHideColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.hideColumnHeaderActions;
     editDataGridQuickEntry.value = DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry;
     editDataGridFilterEditorView.value = DEFAULT_EDITOR_SETTINGS.dataGridFilterEditorView;
@@ -3735,6 +3745,8 @@ function resetAllDefaults() {
   editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
   editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
+  editPinLocalColumnFilter.value = DEFAULT_EDITOR_SETTINGS.pinLocalColumnFilter;
+  editPinDatabaseColumnFilter.value = DEFAULT_EDITOR_SETTINGS.pinDatabaseColumnFilter;
   editHideColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.hideColumnHeaderActions;
   editDataGridQuickEntry.value = DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry;
   editDataGridFilterEditorView.value = DEFAULT_EDITOR_SETTINGS.dataGridFilterEditorView;
@@ -12684,6 +12696,20 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="show-index-indicators-in-header" v-model="editShowIndexIndicatorsInHeader" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="pin-local-column-filter">{{ t("settings.pinLocalColumnFilter") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.pinLocalColumnFilterDescription") }}</p>
+                  </div>
+                  <Switch id="pin-local-column-filter" v-model="editPinLocalColumnFilter" :disabled="editHideColumnHeaderActions" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="pin-database-column-filter">{{ t("settings.pinDatabaseColumnFilter") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.pinDatabaseColumnFilterDescription") }}</p>
+                  </div>
+                  <Switch id="pin-database-column-filter" v-model="editPinDatabaseColumnFilter" :disabled="editHideColumnHeaderActions" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">

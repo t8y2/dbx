@@ -14065,6 +14065,10 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "ขยายการอ้างอิง $name ผ่านการประกาศตัวแปรแบบอินไลน์ใน DuckDB",
     dataGridAutoLoadTableText: "โหลดข้อความเต็มของหน้าปัจจุบันอัตโนมัติ",
     dataGridAutoLoadTableTextDescription: "เมื่อเรียกดูข้อมูลในตาราง จะโหลดเนื้อหาเต็มของข้อความยาวในหน้าปัจจุบันโดยอัตโนมัติ เมื่อพบหน้าขนาดใหญ่อาจทำให้เวลาโหลดและการใช้หน่วยความจำเพิ่มขึ้น",
+    pinDatabaseColumnFilterDescription: "แสดงทางลัดในส่วนหัวคอลัมน์ที่รองรับการกรองฐานข้อมูลและมีพื้นที่เพียงพอ",
+    pinDatabaseColumnFilter: "ปักหมุดตัวกรองฐานข้อมูลในส่วนหัวคอลัมน์",
+    pinLocalColumnFilterDescription: "กรองข้อมูลที่โหลดแล้วโดยตรงในส่วนหัวคอลัมน์ที่มีพื้นที่เพียงพอ",
+    pinLocalColumnFilter: "ปักหมุดตัวกรองข้อมูลในเครื่องในส่วนหัวคอลัมน์",
     allowSmallMainWindow: "อนุญาตให้ตัวจัดการหน้าต่างย่อหน้าต่างหลักให้เล็กลงต่ำกว่า 760 × 600",
   },
   driverStore: {

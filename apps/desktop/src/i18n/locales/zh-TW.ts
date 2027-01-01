@@ -11192,6 +11192,10 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    pinDatabaseColumnFilterDescription: "在支援資料庫篩選且空間足夠的欄位標頭顯示快速入口。",
+    pinDatabaseColumnFilter: "固定欄位標頭的資料庫篩選",
+    pinLocalColumnFilterDescription: "在空間足夠的欄位標頭直接篩選已載入的資料。",
+    pinLocalColumnFilter: "固定欄位標頭的本機篩選",
     allowSmallMainWindow: "允許視窗管理員將主視窗縮小至 760 × 600 以下",
   },
   driverStore: {

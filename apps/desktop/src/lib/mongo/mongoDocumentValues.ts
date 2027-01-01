@@ -346,6 +346,11 @@ export function mongoDocumentGridClipboardText(value: unknown): string | undefin
 /** Returns the custom display text required by collection-grid BSON values. */
 export function mongoDocumentGridDisplayText(value: unknown, formatter?: ColumnFormatterConfig): string | undefined {
   if (value === MONGO_DOCUMENT_GRID_NULL) return "NULL";
+  const display = mongoDocumentGridDisplayValue(value, formatter);
+  return display !== undefined && formatter?.kind === "mask" ? applyColumnFormatter(display, formatter) : display;
+}
+
+function mongoDocumentGridDisplayValue(value: unknown, formatter?: ColumnFormatterConfig): string | undefined {
   const dateLiteral = mongoDocumentGridDateLiteral(value);
   if (dateLiteral !== undefined) {
     const iso = MONGO_SHELL_DATE_PATTERN.exec(dateLiteral)?.[2];
@@ -360,7 +365,6 @@ export function mongoDocumentGridDisplayText(value: unknown, formatter?: ColumnF
 }
 
 function formatMongoDocumentGridJson(json: string, formatter: ColumnFormatterConfig | undefined): string {
-  if (formatter?.kind === "mask") return applyColumnFormatter(json, formatter);
   let value: unknown;
   try {
     value = JSON.parse(json);

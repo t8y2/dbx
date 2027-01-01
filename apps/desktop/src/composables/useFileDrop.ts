@@ -11,6 +11,7 @@ import type { ConnectionConfig, ExternalSqlFileVersion } from "@/types/database"
 import { detectDatabaseFileType } from "@/lib/database/databaseFileDetection";
 import { externalSqlEditorMaxBytes, externalSqlFileOpenErrorMessage, isScriptFilePath, isSqlFilePath, readBrowserSqlFile } from "@/lib/sql/sqlFileOpen";
 import { activeTabExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab } from "@/lib/sql/externalSqlFileTarget";
+import { extractDroppedSqlFilePaths, findSidebarDropNodeElementAtPoint, resolveSidebarSqlFileDropTarget } from "@/lib/sidebar/sidebarSqlFileDrop";
 
 function getDataFileQuery(path: string): Promise<string | undefined> {
   return api.buildDroppedFilePreviewSql({ path });
@@ -45,14 +46,73 @@ export function useFileDrop() {
     if (isTauriRuntime()) {
       const { getCurrentWebview } = await import("@tauri-apps/api/webview");
       const webview = getCurrentWebview();
+      let highlightedDropNode: HTMLElement | null = null;
+      const setHighlightedSidebarNode = (node: HTMLElement | null) => {
+        if (highlightedDropNode === node) return;
+        if (highlightedDropNode) {
+          highlightedDropNode.removeAttribute("data-sql-file-drop-target");
+          highlightedDropNode.style.removeProperty("outline");
+          highlightedDropNode.style.removeProperty("outline-offset");
+          highlightedDropNode.style.removeProperty("background-color");
+        }
+        highlightedDropNode = node;
+        if (highlightedDropNode) {
+          highlightedDropNode.setAttribute("data-sql-file-drop-target", "true");
+          highlightedDropNode.style.outline = "1px solid var(--primary)";
+          highlightedDropNode.style.outlineOffset = "-1px";
+          highlightedDropNode.style.backgroundColor = "color-mix(in srgb, var(--primary) 12%, transparent)";
+        }
+      };
+
       await webview.onDragDropEvent(async (event) => {
         const routedEvent = new CustomEvent("dbx:tauri-file-drop", {
           detail: event.payload,
           cancelable: true,
         });
         const handledByPanel = !document.dispatchEvent(routedEvent);
+        if (event.payload.type === "leave") {
+          setHighlightedSidebarNode(null);
+          return;
+        }
+        if (event.payload.type === "enter" || event.payload.type === "over") {
+          if (handledByPanel) {
+            setHighlightedSidebarNode(null);
+            return;
+          }
+          const paths = "paths" in event.payload ? event.payload.paths : undefined;
+          const hasSqlFile = !paths || extractDroppedSqlFilePaths(paths).length > 0;
+          if (!hasSqlFile) {
+            setHighlightedSidebarNode(null);
+            return;
+          }
+          const hitEl = findSidebarDropNodeElementAtPoint(event.payload.position, window.devicePixelRatio);
+          const target = resolveSidebarSqlFileDropTarget(hitEl?.dataset.nodeId, connectionStore.treeNodes, (connectionId) => connectionStore.getConfig(connectionId));
+          setHighlightedSidebarNode(target ? hitEl : null);
+          return;
+        }
+        setHighlightedSidebarNode(null);
         if (event.payload.type !== "drop") return;
         if (handledByPanel) return;
+
+        // Dropping .sql file(s) onto a SQL-capable sidebar connection/database/schema node
+        // opens the streaming SQL File Execution dialog prefilled with that target (#17827),
+        // avoiding loading large SQL files into the editor.
+        const droppedSqlPaths = extractDroppedSqlFilePaths(event.payload.paths);
+        if (droppedSqlPaths.length > 0) {
+          const hitEl = findSidebarDropNodeElementAtPoint(event.payload.position, window.devicePixelRatio);
+          const sidebarTarget = resolveSidebarSqlFileDropTarget(hitEl?.dataset.nodeId, connectionStore.treeNodes, (connectionId) => connectionStore.getConfig(connectionId));
+          if (sidebarTarget) {
+            connectionStore.sqlFileSource = {
+              connectionId: sidebarTarget.connectionId,
+              database: sidebarTarget.database,
+              ...(sidebarTarget.schema ? { schema: sidebarTarget.schema } : {}),
+              filePath: droppedSqlPaths[0],
+              filePaths: droppedSqlPaths,
+            };
+            return;
+          }
+        }
+
         for (const path of event.payload.paths) {
           const name = path.split("/").pop()?.split("\\").pop() || path;
 

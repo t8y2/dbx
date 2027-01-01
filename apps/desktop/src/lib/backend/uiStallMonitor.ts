@@ -163,7 +163,7 @@ export function installUiStallMonitor(deps: UiStallMonitorDeps): () => void {
   const interrupt = () => detector.markInterrupted();
   doc.addEventListener("visibilitychange", interrupt);
 
-  let wasActive = false;
+  let wasActive = deps.isEnabled();
   let handle: unknown;
   const loop = () => {
     const active = deps.isEnabled();
@@ -172,7 +172,7 @@ export function installUiStallMonitor(deps: UiStallMonitorDeps): () => void {
     wasActive = active;
     handle = setTimer(loop, active ? UI_STALL_CHECK_INTERVAL_MS : UI_STALL_IDLE_INTERVAL_MS);
   };
-  handle = setTimer(loop, UI_STALL_IDLE_INTERVAL_MS);
+  handle = setTimer(loop, wasActive ? UI_STALL_CHECK_INTERVAL_MS : UI_STALL_IDLE_INTERVAL_MS);
 
   return () => {
     clearTimer(handle);

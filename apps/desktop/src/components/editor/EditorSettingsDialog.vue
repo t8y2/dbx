@@ -410,6 +410,7 @@ import AppLogo from "@/components/icons/AppLogo.vue";
 import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
 import ProductionScopeOverview from "@/components/settings/ProductionScopeOverview.vue";
 import WebLoginCaptchaSetting from "@/components/settings/WebLoginCaptchaSetting.vue";
+import UiStallReportPanel from "@/components/settings/UiStallReportPanel.vue";
 import SettingsTransferPanel from "@/components/settings/SettingsTransferPanel.vue";
 import McpInstallPanel from "@/components/settings/McpInstallPanel.vue";
 import McpCapabilityBrowser from "@/components/settings/McpCapabilityBrowser.vue";
@@ -16275,6 +16276,8 @@ LIMIT 100;</pre>
                 :apply-imported-extras="applyImportedExtras"
                 :get-draft-conflict-categories="getDraftConflictCategories"
               />
+
+              <UiStallReportPanel :app-version="props.appVersion || appSupportInfo?.appVersion" />
 
               <div v-if="!isWeb" class="settings-item flex flex-col gap-3 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center justify-between gap-4">

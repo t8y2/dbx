@@ -4,6 +4,7 @@ import { supportsSqlFileExecution } from "@/lib/database/databaseFeatureSupport"
 import type { ConnectionConfig, QueryTab } from "@/types/database";
 
 export const EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY = "dbx-external-sql-file-targets-v1";
+export const EXTERNAL_SQL_FOLDER_TARGETS_STORAGE_KEY = "dbx-external-sql-folder-targets-v1";
 export const MAX_EXTERNAL_SQL_FILE_TARGETS = 200;
 const fileTargetsRevision = ref(0);
 
@@ -12,6 +13,11 @@ export interface ExternalSqlFileTarget {
   database: string;
   catalog?: string;
   schema?: string;
+}
+
+export interface ResolvedExternalSqlFolderTarget {
+  folderPath: string;
+  target: ExternalSqlFileTarget;
 }
 
 type ExternalSqlFileTargetTab = Pick<QueryTab, "id" | "connectionId" | "database" | "catalog" | "schema" | "mode">;
@@ -40,36 +46,98 @@ interface StoredExternalSqlFileTarget extends ExternalSqlFileTarget {
   updatedAt: number;
 }
 
-function loadExternalSqlFileTargets(): StoredExternalSqlFileTarget[] {
+function toExternalSqlFileTarget(item: ExternalSqlFileTarget): ExternalSqlFileTarget {
+  return {
+    connectionId: item.connectionId,
+    database: item.database,
+    catalog: item.catalog,
+    schema: item.schema,
+  };
+}
+
+function isPathSameOrWithinFolder(normalizedPath: string, normalizedFolder: string): boolean {
+  if (!normalizedPath || !normalizedFolder) return false;
+  if (normalizedPath === normalizedFolder) return true;
+  const prefix = normalizedFolder === "/" ? "/" : `${normalizedFolder}/`;
+  return normalizedPath.startsWith(prefix);
+}
+
+function relocateStoredPathWithinFolder(normalizedPath: string, previous: string, next: string): string {
+  if (normalizedPath === previous) return next;
+  const suffix = previous === "/" ? normalizedPath : normalizedPath.slice(previous.length);
+  return next === "/" ? suffix : `${next}${suffix}`;
+}
+
+function parentExternalSqlPath(normalizedPath: string): string | null {
+  if (!normalizedPath || normalizedPath === "/") return null;
+  const lastSlash = normalizedPath.lastIndexOf("/");
+  if (lastSlash < 0) return null;
+  return lastSlash === 0 ? "/" : normalizedPath.slice(0, lastSlash);
+}
+
+function loadStoredTargets(storageKey: string, requireConnectionId = false): StoredExternalSqlFileTarget[] {
   try {
-    const parsed = JSON.parse(localStorage.getItem(EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY) || "[]");
+    const parsed = JSON.parse(localStorage.getItem(storageKey) || "[]");
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (item) =>
-          typeof item?.path === "string" &&
-          typeof item?.connectionId === "string" &&
-          typeof item?.database === "string" &&
-          (item?.catalog === undefined || typeof item.catalog === "string") &&
-          // Targets written before schemas were remembered carry no schema key at
-          // all, so an absent schema stays valid and simply restores as undefined.
-          (item?.schema === undefined || typeof item.schema === "string") &&
-          typeof item?.updatedAt === "number",
-      )
-      .map((item) => ({ ...item, catalog: item.catalog, schema: item.schema })) as StoredExternalSqlFileTarget[];
+    const seen = new Set<string>();
+    const result: StoredExternalSqlFileTarget[] = [];
+    for (const item of parsed) {
+      if (
+        typeof item?.path !== "string" ||
+        typeof item?.connectionId !== "string" ||
+        (requireConnectionId && !item.connectionId) ||
+        typeof item?.database !== "string" ||
+        (item?.catalog !== undefined && typeof item.catalog !== "string") ||
+        // Targets written before schemas were remembered carry no schema key at
+        // all, so an absent schema stays valid and simply restores as undefined.
+        (item?.schema !== undefined && typeof item.schema !== "string") ||
+        typeof item?.updatedAt !== "number"
+      ) {
+        continue;
+      }
+      const normalizedPath = normalizeExternalSqlPath(item.path);
+      if (!normalizedPath || seen.has(normalizedPath)) continue;
+      seen.add(normalizedPath);
+      result.push({
+        path: normalizedPath,
+        connectionId: item.connectionId,
+        database: item.database,
+        catalog: item.catalog,
+        schema: item.schema,
+        updatedAt: item.updatedAt,
+      });
+    }
+    return result;
   } catch {
     return [];
   }
 }
 
-function saveExternalSqlFileTargets(targets: StoredExternalSqlFileTarget[]): boolean {
+function saveStoredTargets(storageKey: string, targets: StoredExternalSqlFileTarget[]): boolean {
   try {
-    localStorage.setItem(EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY, JSON.stringify(targets));
-    fileTargetsRevision.value++;
+    localStorage.setItem(storageKey, JSON.stringify(targets));
     return true;
   } catch {
     return false;
   }
+}
+
+function loadExternalSqlFileTargets(): StoredExternalSqlFileTarget[] {
+  return loadStoredTargets(EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY);
+}
+
+function saveExternalSqlFileTargets(targets: StoredExternalSqlFileTarget[]): boolean {
+  if (!saveStoredTargets(EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY, targets)) return false;
+  fileTargetsRevision.value++;
+  return true;
+}
+
+function loadExternalSqlFolderTargets(): StoredExternalSqlFileTarget[] {
+  return loadStoredTargets(EXTERNAL_SQL_FOLDER_TARGETS_STORAGE_KEY, true);
+}
+
+function saveExternalSqlFolderTargets(targets: StoredExternalSqlFileTarget[]): boolean {
+  return saveStoredTargets(EXTERNAL_SQL_FOLDER_TARGETS_STORAGE_KEY, targets);
 }
 
 export function rememberExternalSqlFileTarget(path: string, target: ExternalSqlFileTarget) {
@@ -88,6 +156,68 @@ export function rememberExternalSqlFileTargets(paths: readonly string[], target:
   return saveExternalSqlFileTargets(targets) ? "saved" : "storage-error";
 }
 
+export function rememberExternalSqlFolderTarget(folderPath: string, target: ExternalSqlFileTarget): boolean {
+  const normalizedPath = normalizeExternalSqlPath(folderPath);
+  if (!normalizedPath) return false;
+  const remaining = loadExternalSqlFolderTargets().filter((item) => item.path !== normalizedPath);
+  if (!target.connectionId) return saveExternalSqlFolderTargets(remaining);
+  const entry: StoredExternalSqlFileTarget = {
+    path: normalizedPath,
+    connectionId: target.connectionId,
+    database: target.database,
+    catalog: target.catalog?.trim() || undefined,
+    schema: target.schema?.trim() || undefined,
+    updatedAt: Date.now(),
+  };
+  return saveExternalSqlFolderTargets([entry, ...remaining]);
+}
+
+export function forgetExternalSqlFolderTarget(folderPath: string): boolean {
+  const normalizedPath = normalizeExternalSqlPath(folderPath);
+  if (!normalizedPath) return false;
+  const existing = loadExternalSqlFolderTargets();
+  const remaining = existing.filter((item) => item.path !== normalizedPath);
+  if (remaining.length === existing.length) return true;
+  return saveExternalSqlFolderTargets(remaining);
+}
+
+export function getExternalSqlFolderTarget(folderPath: string): ExternalSqlFileTarget | undefined {
+  const normalizedPath = normalizeExternalSqlPath(folderPath);
+  if (!normalizedPath) return undefined;
+  const saved = loadExternalSqlFolderTargets().find((item) => item.path === normalizedPath);
+  return saved ? toExternalSqlFileTarget(saved) : undefined;
+}
+
+export function listExternalSqlFolderTargets(): Record<string, ExternalSqlFileTarget> {
+  const result: Record<string, ExternalSqlFileTarget> = Object.create(null);
+  for (const item of loadExternalSqlFolderTargets()) {
+    result[item.path] = toExternalSqlFileTarget(item);
+  }
+  return result;
+}
+
+export function resolveExternalSqlFolderTarget(path: string, connectionExists: (connectionId: string) => boolean, options: { includeSelf?: boolean } = {}): ResolvedExternalSqlFolderTarget | undefined {
+  const normalizedPath = normalizeExternalSqlPath(path);
+  if (!normalizedPath) return undefined;
+  const stored = loadExternalSqlFolderTargets();
+  if (stored.length === 0) return undefined;
+  const byPath = new Map(stored.map((item) => [item.path, item]));
+  let current: string | null = options.includeSelf ? normalizedPath : parentExternalSqlPath(normalizedPath);
+  while (current) {
+    const saved = byPath.get(current);
+    if (saved && connectionExists(saved.connectionId)) {
+      return { folderPath: current, target: toExternalSqlFileTarget(saved) };
+    }
+    current = parentExternalSqlPath(current);
+  }
+  return undefined;
+}
+
+export function formatExternalSqlTargetLabel(connectionName: string, target: Pick<ExternalSqlFileTarget, "catalog" | "database" | "schema">): string {
+  const scope = [target.catalog, target.database, target.schema].filter((part): part is string => !!part?.trim()).join(".");
+  return scope ? `${connectionName} / ${scope}` : connectionName;
+}
+
 export function moveExternalSqlFileTarget(previousPath: string, nextPath: string) {
   const previous = normalizeExternalSqlPath(previousPath);
   const next = normalizeExternalSqlPath(nextPath);
@@ -102,17 +232,21 @@ export function moveExternalSqlFileTarget(previousPath: string, nextPath: string
   saveExternalSqlFileTargets([{ ...target, path: next, updatedAt: Date.now() }, ...remaining].slice(0, MAX_EXTERNAL_SQL_FILE_TARGETS));
 }
 
+function relocateSubtreeTargets(targets: StoredExternalSqlFileTarget[], previous: string, next: string): StoredExternalSqlFileTarget[] {
+  const updatedAt = Date.now();
+  const moved = targets.filter((item) => isPathSameOrWithinFolder(item.path, previous)).map((item) => ({ ...item, path: relocateStoredPathWithinFolder(item.path, previous, next), updatedAt }));
+  // Historical bindings at the destination must not attach to unrelated files
+  // or folders that now occupy that directory, even when the source had no saved binding.
+  const remaining = targets.filter((item) => !isPathSameOrWithinFolder(item.path, previous) && !isPathSameOrWithinFolder(item.path, next));
+  return [...moved, ...remaining];
+}
+
 export function moveExternalSqlFolderTargets(previousPath: string, nextPath: string) {
   const previous = normalizeExternalSqlPath(previousPath);
   const next = normalizeExternalSqlPath(nextPath);
   if (!previous || !next || previous === next) return;
-  const prefix = `${previous}/`;
-  const targets = loadExternalSqlFileTargets();
-  const moved = targets.filter((item) => item.path === previous || item.path.startsWith(prefix)).map((item) => ({ ...item, path: `${next}${item.path.slice(previous.length)}`, updatedAt: Date.now() }));
-  // Historical bindings at the destination must not attach to unrelated files
-  // that now occupy that directory, even when the source had no saved binding.
-  const remaining = targets.filter((item) => item.path !== previous && !item.path.startsWith(prefix) && item.path !== next && !item.path.startsWith(`${next}/`));
-  saveExternalSqlFileTargets([...moved, ...remaining].slice(0, MAX_EXTERNAL_SQL_FILE_TARGETS));
+  saveExternalSqlFileTargets(relocateSubtreeTargets(loadExternalSqlFileTargets(), previous, next).slice(0, MAX_EXTERNAL_SQL_FILE_TARGETS));
+  saveExternalSqlFolderTargets(relocateSubtreeTargets(loadExternalSqlFolderTargets(), previous, next));
 }
 
 export function forgetExternalSqlFileTarget(path: string) {
@@ -124,8 +258,8 @@ export function forgetExternalSqlFileTarget(path: string) {
 export function forgetExternalSqlFolderTargets(path: string) {
   const normalized = normalizeExternalSqlPath(path);
   if (!normalized) return;
-  const prefix = `${normalized}/`;
-  saveExternalSqlFileTargets(loadExternalSqlFileTargets().filter((item) => item.path !== normalized && !item.path.startsWith(prefix)));
+  saveExternalSqlFileTargets(loadExternalSqlFileTargets().filter((item) => !isPathSameOrWithinFolder(item.path, normalized)));
+  saveExternalSqlFolderTargets(loadExternalSqlFolderTargets().filter((item) => !isPathSameOrWithinFolder(item.path, normalized)));
 }
 
 /** Read remembered bindings once for a scan and react to updates from the editor or file panel. */
@@ -137,8 +271,10 @@ export function externalSqlFileConnectionIds(): ReadonlyMap<string, string> {
 export function resolveExternalSqlFileTarget(path: string, connectionExists: (connectionId: string) => boolean, fallback: ExternalSqlFileTarget): ExternalSqlFileTarget {
   const normalizedPath = normalizeExternalSqlPath(path);
   const saved = loadExternalSqlFileTargets().find((item) => item.path === normalizedPath);
-  if (!saved || !connectionExists(saved.connectionId)) return fallback;
-  return { connectionId: saved.connectionId, database: saved.database, catalog: saved.catalog, schema: saved.schema };
+  if (saved && connectionExists(saved.connectionId)) return toExternalSqlFileTarget(saved);
+  const inherited = resolveExternalSqlFolderTarget(normalizedPath, connectionExists);
+  if (inherited) return inherited.target;
+  return fallback;
 }
 
 export function resolveExternalSqlFileTargetForActiveTab(path: string, tabs: readonly ExternalSqlFileTargetTab[], activeTabId: string | null | undefined, getConnection: ExternalSqlFileConnectionLookup, options: ExternalSqlFileTargetOptions = {}): ExternalSqlFileTarget {

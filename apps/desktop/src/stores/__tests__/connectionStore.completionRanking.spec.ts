@@ -52,3 +52,27 @@ describe("local table completion ranking", () => {
     expect(lookup("c", "db", "", 2, "app", "external").map((t) => t.name)).toEqual(["abc"]);
   });
 });
+
+it("keeps Oracle owners differing only in case in unqualified table candidates", () => {
+  const { lookupLocalCompletionTables: lookup } = completion([table("CUSTOMER_INFO", { schema: "aa" }), table("CUSTOMER_INFO", { schema: "AA" }), table("CUSTOMER_INFO", { schema: "AA" })]);
+  expect(lookup("c", "db", "customer").map((item) => item.schema)).toEqual(["aa", "AA"]);
+  expect(lookup("c", "db", "customer", 1, "AA").map((item) => item.schema)).toEqual(["AA"]);
+  expect(lookup("c", "db", "customer", 1, "aa").map((item) => item.schema)).toEqual(["aa"]);
+  expect(lookup("c", "db", "customer", 200, "Aa")).toHaveLength(1);
+});
+
+it.each([
+  ["AA", "aa"],
+  ["aa", "AA"],
+])("selects owner %s before truncating a local Oracle page containing %s", (owner, other) => {
+  const { lookupLocalCompletionTables: lookup, indexCompletionTables } = completion([table("CUSTOMER_VIEW", { schema: owner })]);
+  indexCompletionTables("c", "db", other, [
+    { name: "CUSTOMER_INFO", type: "table" },
+    { name: "CUSTOMER_VIEW", type: "table" },
+  ]);
+  indexCompletionTables("c", "db", owner, [{ name: "CUSTOMER_INFO", type: "table" }]);
+
+  expect(lookup("c", "db", "customer_info", 1, owner)).toMatchObject([{ name: "CUSTOMER_INFO", schema: owner }]);
+  expect(lookup("c", "db", "customer_view", 1, owner)).toMatchObject([{ name: "CUSTOMER_VIEW", schema: owner }]);
+  expect(lookup("c", "db", "customer_view", 1, other)).toMatchObject([{ name: "CUSTOMER_VIEW", schema: other }]);
+});

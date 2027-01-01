@@ -535,3 +535,27 @@ describe("InfluxDB connection URL copy", () => {
     expect(buildConnectionUrlCopy(connection, "url")).toBe("http://influx.example.com:8086");
   });
 });
+
+describe("SAP HANA tenant URL", () => {
+  const hana = config({ db_type: "saphana", host: "db.example.com", port: 30013, database: "" });
+  const endpoint = "jdbc:sap://db.example.com:30013";
+
+  it.each([
+    ["TENANT_A", "encrypt=true", "/?databaseName=TENANT%5FA&encrypt=true"],
+    ["", "databaseName=TENANT_DB", "/?databaseName=TENANT_DB"],
+    ["APP", "?DatabaseName=Tenant%5fDb&currentSchema=Mixed%20Case", "/?DatabaseName=Tenant%5fDb&currentSchema=Mixed%20Case"],
+    ["X&Y", "", "/?databaseName=X%26Y"],
+    ["", "", ""],
+    ["APP", "databaseName=&trace=false", "/?databaseName=&trace=false"],
+    ["APP", "? databaseName=OTHER", "/?databaseName=APP& databaseName=OTHER"],
+    ["APP", "tenant=other;DATABASEname=PROD", "/?tenant=other;DATABASEname=PROD"],
+  ])("mirrors the agent for database %s and parameters %s", (database, url_params, suffix) => {
+    expect(buildConnectionUrlCopy({ ...hana, database, url_params }, "jdbcUrl")).toBe(endpoint + suffix);
+  });
+
+  it("keeps a single tenant parameter when copying with credentials", () => {
+    const url = buildConnectionUrlCopy({ ...hana, database: "ignored", url_params: "databaseName=TENANT_DB&encrypt=true" }, "jdbcUrlWithCredentials")!;
+    expect(new URL(url.slice(5)).searchParams.getAll("databaseName")).toEqual(["TENANT_DB"]);
+    expect(url).toContain("user=app_user&password=secret");
+  });
+});

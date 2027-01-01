@@ -5,6 +5,7 @@ import { ChevronDown, ChevronUp, Search, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { sortStructureIndexColumnOptions } from "@/lib/table/tableStructureEditorState";
+import { formatIndexKeys } from "@/lib/table/mysqlIndexOrder";
 
 interface ColumnOption {
   name: string;
@@ -18,14 +19,20 @@ const props = defineProps<{
   placeholder: string;
   triggerClass?: string;
   reorderable?: boolean;
+  directions?: readonly string[];
+  editableOrder?: boolean;
 }>();
-const emit = defineEmits<{ toggle: [name: string]; move: [name: string, direction: -1 | 1] }>();
+const emit = defineEmits<{ toggle: [name: string]; move: [name: string, direction: -1 | 1]; toggleOrder: [name: string] }>();
+const summary = computed(() => formatIndexKeys(props.selected, props.directions));
 const { t } = useI18n();
 const open = ref(false);
 const search = ref("");
 const searchInput = ref<HTMLInputElement | null>(null);
 const optionInputs = ref<HTMLInputElement[]>([]);
 const selectedPositions = computed(() => new Map(props.selected.map((name, position) => [name, position + 1])));
+function keyOrder(name: string) {
+  return props.directions?.[(selectedPositions.value.get(name) ?? 0) - 1];
+}
 const showMoveButtons = computed(() => props.reorderable && props.selected.length > 1 && selectedPositions.value.size === props.selected.length);
 const visibleOptions = computed(() => {
   const query = search.value.trim().toLowerCase();
@@ -73,8 +80,8 @@ function focusOption(event: KeyboardEvent, direction: 1 | -1) {
 <template>
   <Popover :open="open" @update:open="onOpenChange">
     <PopoverTrigger as-child>
-      <Button type="button" variant="outline" :class="[triggerClass, 'w-full min-w-0 justify-between gap-2']" :aria-label="placeholder" :title="selected.join(', ')" data-index-column-trigger>
-        <span class="min-w-0 flex-1 truncate text-left">{{ selected.join(", ") || placeholder }}</span>
+      <Button type="button" variant="outline" :class="[triggerClass, 'w-full min-w-0 justify-between gap-2']" :aria-label="placeholder" :title="summary" data-index-column-trigger>
+        <span class="min-w-0 flex-1 truncate text-left">{{ summary || placeholder }}</span>
         <span v-if="selected.length > 1" class="shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">{{ selected.length }}</span>
         <ChevronDown class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       </Button>
@@ -130,6 +137,18 @@ function focusOption(event: KeyboardEvent, direction: 1 | -1) {
               <slot name="type" :column="column">{{ column.dataType }}</slot>
             </span>
           </label>
+          <Button
+            v-if="editableOrder && keyOrder(column.name)"
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-6 w-14 shrink-0 font-mono text-[11px]"
+            :aria-label="t('structureEditor.toggleKeyOrder', { name: column.name, order: keyOrder(column.name) })"
+            :title="t('structureEditor.toggleKeyOrder', { name: column.name, order: keyOrder(column.name) })"
+            :data-index-key-order="column.name"
+            @click.stop="emit('toggleOrder', column.name)"
+            >{{ keyOrder(column.name) }}</Button
+          >
           <template v-if="showMoveButtons && selectedPositions.has(column.name)">
             <Button
               type="button"

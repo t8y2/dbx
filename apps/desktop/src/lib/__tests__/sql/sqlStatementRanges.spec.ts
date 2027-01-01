@@ -908,6 +908,20 @@ SELECT mask_fn(x) FROM t;`;
     expect(rangeSqlTexts(splitSqlStatementRanges(`${oracleConsecutiveNestedBlocks}\nSELECT 1;`, "oracle"))).toEqual([oracleConsecutiveNestedBlocks, "SELECT 1"]);
   });
 
+  it.each(["oracle", "dameng"] as const)("keeps a %s stored procedure together when it declares a local subprogram", (databaseType) => {
+    const procedure = `CREATE OR REPLACE PROCEDURE outer_p AS
+  PROCEDURE inner_p IS
+  BEGIN
+    NULL;
+  END inner_p;
+BEGIN
+  inner_p;
+END outer_p;`;
+    const sql = `SELECT 1 FROM dual;\n${procedure}\nSELECT 2 FROM dual;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual(["SELECT 1 FROM dual", procedure, "SELECT 2 FROM dual"]);
+  });
+
   it("treats %s after a semicolon as a new Oracle scope", () => {
     for (const [_starter, scope] of [
       ["BEGIN", "BEGIN\n    NULL;\n  END;"],

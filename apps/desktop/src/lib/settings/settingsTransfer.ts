@@ -197,6 +197,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "locateCursorOnGutterExecute",
     "notifySlowQueryCompletion",
     "showLineNumbers",
+    "showStatementEndFoldMarkers",
     "showCurrentStatementFrame",
     "showInsertValueHints",
     "showConnectionGroupPath",
@@ -260,7 +261,9 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabMaxWidth",
     "tabDoubleClickAction",
     "tabGroupRows",
+    "mainWindowTitle",
     "tabGroupFollowsSidebar",
+    "allowSmallMainWindow",
     "sidebarActivation",
     "sidebarColumnDoubleClickAction",
     "sidebarObjectDisplay",
@@ -317,6 +320,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "colorizeDataGridCellTypes",
     "dataGridTypeColorSchemes",
     "activeDataGridTypeColorSchemeId",
+    "dataGridThemeTypeColorSchemeIds",
     "showIndexIndicatorsInHeader",
     "compactColumnHeaderActions",
     "queryResultHeaderClickOpensFilter",
@@ -330,9 +334,11 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "dataGridWhereRatio",
     "defaultAutoKeepResults",
     "pinResultTabOnClick",
+    "nonTabularOutput",
     "multiStatementDefaultView",
     "defaultExplainView",
     "dataGridAutoTransposeSingleRow",
+    "dataGridAutoLoadTableText",
     "dataGridCellDetailButtonVisible",
     "dataGridCellDetailDialogDefault",
     "dataGridSqlPreviewDialogDefault",
@@ -728,6 +734,10 @@ function isSqlVariableSyntaxOverridesShape(value: unknown, isAllowedToggle: (tog
   return Object.values(value).every((entry) => isPlainObject(entry) && Object.entries(entry).every(([key, toggle]) => SQL_VARIABLE_SYNTAX_KEY_SET.has(key) && isAllowedToggle(toggle)));
 }
 
+function isDataGridThemeTypeColorSchemeIds(value: unknown): boolean {
+  return isPlainObject(value) && typeof value.light === "string" && typeof value.dark === "string";
+}
+
 /**
  * Full nested-schema checks for the structured (array/object) fields, run on
  * the normalized value. The store normalizer only sanitizes some of them —
@@ -739,6 +749,7 @@ function isSqlVariableSyntaxOverridesShape(value: unknown, isAllowedToggle: (tog
 const NESTED_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (value: unknown) => boolean>> = {
   customThemes: (value) => isArrayOfShape(value, isCustomThemeItem),
   dataGridTypeColorSchemes: (value) => isArrayOfShape(value, isDataGridTypeColorSchemeItem),
+  dataGridThemeTypeColorSchemeIds: isDataGridThemeTypeColorSchemeIds,
   tableColumnTemplateFields: isNonEmptyStringArray,
   shortcuts: isShortcutSettingsShape,
   sqlFormatter: isTransferableSqlFormatterSettings,
@@ -764,6 +775,7 @@ const RAW_STRUCTURED_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (v
   preferredTableAlias: (value) => typeof value === "string" && (!value.trim() || !!normalizePreferredTableAlias(value)),
   customThemes: (value) => isArrayOfShape(value, isCustomThemeItem),
   dataGridTypeColorSchemes: (value) => isArrayOfShape(value, isDataGridTypeColorSchemeItem),
+  dataGridThemeTypeColorSchemeIds: isDataGridThemeTypeColorSchemeIds,
   tableColumnTemplateFields: isStringArray,
   shortcuts: isRawShortcutSettingsShape,
   toolbarItems: isRawToolbarItemsShape,

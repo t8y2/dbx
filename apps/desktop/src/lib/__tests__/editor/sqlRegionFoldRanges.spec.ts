@@ -1,9 +1,36 @@
 import { history, redo, undo } from "@codemirror/commands";
 import { EditorState, type Transaction } from "@codemirror/state";
-import { recordSqlRegionDocumentChange, sqlRegionFoldRanges } from "@/lib/editor/sqlRegionFoldRanges";
+import { recordSqlRegionDocumentChange, sqlRegionFoldRanges, sqlRegionFoldRangesForDoc } from "@/lib/editor/sqlRegionFoldRanges";
 import { describe, expect, it, vi } from "vitest";
 
 describe("incremental SQL region folding", () => {
+  it("shares the marker cache and recognized ranges with the document-level execution entry point", () => {
+    const state = EditorState.create({ doc: "SELECT 1;" });
+    expect(sqlRegionFoldRangesForDoc(state.doc)).toBe(sqlRegionFoldRanges(state));
+
+    const markerFree = state.update({ changes: { from: state.doc.length, insert: " -- note" } });
+    recordSqlRegionDocumentChange(markerFree);
+    const scan = vi.spyOn(markerFree.newDoc, "iterLines");
+    try {
+      expect(sqlRegionFoldRangesForDoc(markerFree.newDoc).size).toBe(0);
+      expect(sqlRegionFoldRanges(markerFree.state)).toBe(sqlRegionFoldRangesForDoc(markerFree.newDoc));
+      expect(scan).not.toHaveBeenCalled();
+    } finally {
+      scan.mockRestore();
+    }
+
+    const wrapped = markerFree.state.update({
+      changes: [
+        { from: 0, insert: "-- region query\n" },
+        { from: markerFree.newDoc.length, insert: "\n-- endregion" },
+      ],
+    });
+    recordSqlRegionDocumentChange(wrapped);
+    const ranges = sqlRegionFoldRangesForDoc(wrapped.newDoc);
+    expect(ranges).toEqual(new Map([[1, { from: wrapped.newDoc.line(1).to, to: wrapped.newDoc.length }]]));
+    expect(sqlRegionFoldRanges(wrapped.state)).toBe(ranges);
+  });
+
   it("scans only affected lines across a batch of marker-free edits", () => {
     const state = EditorState.create({ doc: "SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 4;" });
     expect(sqlRegionFoldRanges(state).size).toBe(0);

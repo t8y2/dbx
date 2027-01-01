@@ -4881,7 +4881,7 @@ async function send() {
 
   const requestedSelection: AiActionSelection = auto ? auto.action : activeAction.value;
   const requestedMode: AiAssistantMode = auto ? auto.mode : assistantMode.value;
-  const reviewConnection = !auto && !runPluginContext && requestedMode === "ask" && settings.editorSettings.aiSqlApplyTargetMode === "review" && connection ? connectionConfigFingerprint(connection) : undefined;
+  const reviewConnection = autoSendVisible && !runPluginContext && requestedMode === "ask" && settings.editorSettings.aiSqlApplyTargetMode === "review" && connection ? connectionConfigFingerprint(connection) : undefined;
   // A confirmed-write turn (the ✅ reply, or the segment that resumes an
   // `awaiting_write_confirmation` run) is a continuation of the pending proposal,
   // not a new user request: its reply text is component copy, so the Auto router
@@ -5347,24 +5347,25 @@ async function send() {
         });
         if (msg && requestedMode === "agent") msg.agentSteps = [...(msg.agentSteps ?? []), ...buildAiAgentStepItems(agentPlan)];
         if (agentPlan.handoffSql) emit("requestAutoExecuteSql", agentPlan.handoffSql, runBinding);
-        // 只处理当前对话刚完成的普通问答。历史消息、工具调用和后台会话不能弹出执行请求。
-        const reviewTarget = reviewConnection && runBinding.connectionId ? connectionStore.getConfig(runBinding.connectionId) : undefined;
-        if (
-          reviewTarget &&
-          connectionConfigFingerprint(reviewTarget) === reviewConnection &&
-          !msg.failed &&
-          !msg.kind &&
-          generationCanContinue() &&
-          runIsVisible() &&
-          assistantViewMounted &&
-          conversationId.value === runConversationId &&
-          sameConversationBinding(runBinding, conversationBinding.value) &&
-          settings.editorSettings.aiSqlApplyTargetMode === "review" &&
-          runDatabases.every((db) => db === runBinding.database)
-        ) {
-          const blocks = completedReviewSql(msg.content, agentEvents);
-          if (blocks.length) emit("reviewGeneratedSql", blocks, { ...runBinding });
-        }
+      }
+      // 只处理当前对话刚完成的普通问答。历史消息、工具调用和后台会话不能弹出执行请求。
+      // 上下文库和只读工具只提供参考，草稿始终绑定本轮发送时的唯一目标。
+      const reviewTarget = reviewConnection && runBinding.connectionId ? connectionStore.getConfig(runBinding.connectionId) : undefined;
+      if (
+        msg &&
+        reviewTarget &&
+        connectionConfigFingerprint(reviewTarget) === reviewConnection &&
+        !msg.failed &&
+        !msg.kind &&
+        generationCanContinue() &&
+        runIsVisible() &&
+        assistantViewMounted &&
+        conversationId.value === runConversationId &&
+        sameConversationBinding(runBinding, conversationBinding.value) &&
+        settings.editorSettings.aiSqlApplyTargetMode === "review"
+      ) {
+        const blocks = completedReviewSql(msg.content, agentEvents);
+        if (blocks.length) emit("reviewGeneratedSql", blocks, { ...runBinding });
       }
       if (runIsVisible()) {
         currentSessionId.value = "";

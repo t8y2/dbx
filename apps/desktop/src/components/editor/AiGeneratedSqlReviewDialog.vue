@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import type { AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 import { classifyAiSqlExecution } from "@/lib/ai/aiSqlExecutionPolicy";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
+import { sqlServerQualifiesSqlWithTabSchema } from "@/lib/database/jdbcDialect";
 import { assessProductionSql } from "@/lib/database/productionSafety";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -17,6 +18,7 @@ const queries = useQueryStore();
 const connections = useConnectionStore();
 const connection = computed(() => connections.getConfig(props.target.connectionId));
 const fingerprint = connection.value && connectionConfigFingerprint(connection.value);
+const isSqlServer = computed(() => sqlServerQualifiesSqlWithTabSchema(connection.value));
 const selection = ref(0);
 const sql = computed(() => props.blocks[selection.value] ?? "");
 const tabId = ref("");
@@ -30,6 +32,8 @@ const warning = computed(() => {
   const tab = queries.tabs.find((item) => item.id === tabId.value);
   if (!tab || queries.activeTabId !== tab.id || tab.mode !== "query" || tab.isExecuting || tab.txnSessionId || tab.connectionId !== target.connectionId || tab.database !== target.database || (tab.schema || "") !== (target.schema || "") || tab.catalog || tab.sql !== sql.value)
     return t("settings.aiSqlReviewChanged");
+  // SQL Server只有显式限定的Schema才参与未限定表名的解析。
+  if (isSqlServer.value && (tab.schemaQualifiesSql === true) !== !!target.schema) return t("settings.aiSqlReviewChanged");
   const risk = classifyAiSqlExecution(sql.value, config, target.database);
   if (risk.action === "block") return t("ai.autoSqlBlocked");
   const production = assessProductionSql(sql.value, config, target.database);
@@ -42,7 +46,7 @@ function openDraft() {
   if (settled || tabId.value || warning.value) return;
   const { connectionId, database, schema } = props.target;
   // 先建空白标签再写草稿，使取消执行后的文本仍按未保存查询处理。
-  const id = queries.createTab(connectionId, database, undefined, "query", schema, undefined, undefined, { forceNew: true });
+  const id = queries.createTab(connectionId, database, undefined, "query", schema, undefined, undefined, { forceNew: true, schemaQualifiesSql: isSqlServer.value && !!schema });
   queries.updateSql(id, sql.value);
   tabId.value = id;
 }

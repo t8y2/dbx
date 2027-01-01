@@ -254,6 +254,7 @@ import { dismissOpenModalSurface } from "@/lib/ui/modalSurface";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
 import { objectBrowserTablesToAiTreeNodes } from "@/lib/ai/objectBrowserToAiTargets";
 import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversationBinding";
+import { supportsGeneratedSqlReview } from "@/lib/ai/aiGeneratedSqlReview";
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions } from "@/lib/database/databaseFeatureSupport";
 import { editorTableImportFailureMessage, runQueryTabTableImport, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
@@ -4733,10 +4734,7 @@ const generatedSqlReview = ref<{ blocks: string[]; target: AiConversationBinding
 
 function onAiReviewGeneratedSql(blocks: string[], target: AiConversationBinding) {
   if (isDetachedWindowContext || generatedSqlReview.value || !showAiPanel.value || !blocks.length) return;
-  const connection = connectionStore.getConfig(target.connectionId);
-  if (!connection || quickConnectionOpenTarget(connection).kind !== "query" || !supportsGenericNewQuery(connection)) return;
-  const dialect = effectiveDatabaseTypeForConnection(connection) ?? connection.db_type;
-  if (!supportsSqlFileExecution(dialect) || dialect === "neo4j" || dialect === "nebula") return;
+  if (!supportsGeneratedSqlReview(connectionStore.getConfig(target.connectionId))) return;
   generatedSqlReview.value = { blocks, target };
 }
 

@@ -13,8 +13,12 @@ import { WEB_SEARCH_CONFIG_CHANGED_EVENT, WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY 
 import { endPanelResize } from "@/lib/app/panelResizeState";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
-import type { ConnectionConfig } from "@/types/database";
-import type { AiRequestInput } from "@/lib/ai/ai";
+import type { ConnectionConfig, QueryTab } from "@/types/database";
+import { runAgentStream, type AiRequestInput } from "@/lib/ai/ai";
+import * as aiRuntime from "@/lib/ai/aiRuntimeStrategy";
+import { desktopAiRun, resetDesktopAiRunRegistryForTests } from "@/lib/ai/desktopAiRunRegistry";
+import * as api from "@/lib/backend/api";
+import type { AgentEvent } from "@/lib/backend/tauri";
 
 const aiAssistantWebSearchApi = vi.hoisted(() => ({
   runAgentStreamInputs: [] as unknown[],
@@ -33,10 +37,10 @@ vi.mock("@/lib/ai/ai", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    runAgentStream: async (...args: unknown[]) => {
+    runAgentStream: vi.fn(async (...args: unknown[]) => {
       aiAssistantWebSearchApi.runAgentStreamInputs.push(args[0]);
       return "";
-    },
+    }),
   };
 });
 
@@ -115,10 +119,11 @@ function configureDeepseekModel(settings: ReturnType<typeof useSettingsStore>): 
   settings.activeModel = { configId: "deepseek-default", modelId: "deepseek-chat" };
 }
 
-async function mountPanel(connection: ConnectionConfig, configureSettings: (settings: ReturnType<typeof useSettingsStore>) => void) {
+async function mountPanel(connection: ConnectionConfig, configureSettings: (settings: ReturnType<typeof useSettingsStore>) => void, tab?: QueryTab) {
   const pinia = createPinia();
   const errors: unknown[] = [];
-  const app = createApp({ render: () => h(TooltipProvider, () => h(AiAssistant, { connection })) });
+  const onReviewGeneratedSql = vi.fn();
+  const app = createApp({ render: () => h(TooltipProvider, () => h(AiAssistant, { connection, tab, onReviewGeneratedSql })) });
   app.use(pinia);
   app.use(i18n);
   app.config.errorHandler = (error) => errors.push(error);
@@ -126,7 +131,9 @@ async function mountPanel(connection: ConnectionConfig, configureSettings: (sett
   const settings = useSettingsStore(pinia);
   settings.isAiConfigLoaded = true;
   configureSettings(settings);
-  useConnectionStore(pinia).connections = [connection];
+  const connections = useConnectionStore(pinia);
+  connections.connections = [connection];
+  if (tab) vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
   const container = document.createElement("div");
   document.body.append(container);
   app.mount(container);
@@ -139,7 +146,7 @@ async function mountPanel(connection: ConnectionConfig, configureSettings: (sett
   };
   cleanups.push(unmount);
   await settle();
-  return { errors, container, unmount };
+  return { errors, container, unmount, settings, onReviewGeneratedSql };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
@@ -158,10 +165,10 @@ function usableStatus(toggleMode: "per_message" | "sticky") {
   };
 }
 
-function deferredStatus() {
-  let resolve!: (value: unknown) => void;
+function deferredStatus<T = unknown>() {
+  let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
-  const promise = new Promise<unknown>((res, rej) => {
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
     reject = rej;
   });
@@ -176,6 +183,148 @@ async function sendPrompt(container: HTMLElement, text: string): Promise<void> {
   sendControl(container).click();
   await settle();
 }
+
+describe("AiAssistant generated SQL review", () => {
+  const target = { connectionId: POSTGRES.id, database: "app", schema: "public" };
+  const sql = "SELECT 1";
+  const reply = ["```sql", sql, "```"].join("\n");
+  const stream = vi.mocked(runAgentStream);
+
+  afterEach(() => {
+    stream.mockReset();
+    vi.restoreAllMocks();
+    resetDesktopAiRunRegistryForTests();
+  });
+
+  async function mountReview({ mode = "ask", enabled = true, queuedInput }: { mode?: "ask" | "agent"; enabled?: boolean; queuedInput?: string } = {}) {
+    vi.spyOn(aiRuntime, "resolveAiRuntimeStrategy").mockReturnValue("desktop-background");
+    vi.spyOn(api, "loadAiConversations").mockResolvedValueOnce([
+      {
+        ...target,
+        id: "review-chat",
+        title: "SQL",
+        connectionName: POSTGRES.name,
+        messages: [],
+        queuedInput,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    stream.mockClear();
+    return mountPanel(
+      POSTGRES,
+      (settings) => {
+        configureDeepseekModel(settings);
+        settings.defaultAiMode = mode;
+        settings.restoreLastConversation = true;
+        settings.editorSettings.aiSqlApplyTargetMode = enabled ? "review" : "current";
+      },
+      { ...target, id: "editor", title: "SQL", mode: "query", sql: "", isExecuting: false, isCancelling: false, isExplaining: false },
+    );
+  }
+
+  async function startReply(panel: Awaited<ReturnType<typeof mountReview>>, queued = false) {
+    const pending = deferredStatus<string>();
+    if (queued) {
+      stream.mockImplementationOnce(async (_input, _history, onEvent) => {
+        onEvent({ type: "agent_end" });
+        return "";
+      });
+    }
+    stream.mockReturnValueOnce(pending.promise);
+    await sendPrompt(panel.container, "Generate SQL");
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(queued ? 2 : 1));
+    const [input, , onEvent] = stream.mock.calls.at(-1)!;
+    expect(input.mode).toBe(panel.settings.defaultAiMode);
+    expect(input.context).toMatchObject(target);
+    expect(input.taskContractUserRequest).toBe(queued ? "Queued SQL" : "Generate SQL");
+    const run = desktopAiRun("review-chat")!;
+    expect(run.status).toBe("running");
+
+    async function finish(error?: Error) {
+      if (error) pending.reject(error);
+      else {
+        onEvent({ type: "agent_end" });
+        pending.resolve(reply);
+      }
+      await run.settled;
+      expect(run.status).toBe(error ? "failed" : "completed");
+      expect(panel.errors.map(String)).toEqual([]);
+    }
+    return { input, onEvent, finish };
+  }
+
+  function toolCall(onEvent: (event: AgentEvent) => void, name: string, failed = false) {
+    onEvent({ type: "tool_call_start", tool_call_id: "call-1", tool_name: name, args: {} });
+    onEvent({ type: "tool_call_end", tool_call_id: "call-1", tool_name: name, result: failed ? "error" : "ok", is_error: failed });
+  }
+
+  async function openDatabases(container: HTMLElement) {
+    vi.spyOn(api, "listDatabases").mockResolvedValueOnce([{ name: "app" }, { name: "analytics" }]);
+    container.querySelector<HTMLButtonElement>(".ai-database-selector-trigger")!.click();
+    await vi.waitFor(() => expect(document.querySelector('button[title="analytics"]')).not.toBeNull());
+    return document.querySelector<HTMLButtonElement>('button[title="analytics"]')!;
+  }
+
+  it.each(["none", "get_current_time", "list_tables", "get_columns"])("reviews a completed Ask reply once with tool %s", async (tool) => {
+    const panel = await mountReview();
+    const { onEvent, finish } = await startReply(panel);
+    if (tool !== "none") toolCall(onEvent, tool);
+    onEvent({ type: "text_delta", delta: reply });
+    expect(panel.onReviewGeneratedSql).not.toHaveBeenCalled();
+    await finish();
+    expect(panel.onReviewGeneratedSql.mock.calls).toEqual([[[sql], target]]);
+  });
+
+  it("keeps the bound target when another database supplies read-only context", async () => {
+    const panel = await mountReview();
+    const extra = await openDatabases(panel.container);
+    extra.click();
+    const { input, onEvent, finish } = await startReply(panel);
+    expect(input.context.selectedDatabases).toEqual(["app", "analytics"]);
+    onEvent({ type: "text_delta", delta: reply });
+    await finish();
+    expect(panel.onReviewGeneratedSql.mock.calls).toEqual([[[sql], target]]);
+  });
+
+  it("skips a reply after the conversation is rebound to another database", async () => {
+    const panel = await mountReview();
+    const { onEvent, finish } = await startReply(panel);
+    const extra = await openDatabases(panel.container);
+    extra.parentElement!.querySelector<HTMLButtonElement>("[data-ai-database-target-action]")!.click();
+    await vi.waitFor(() => expect(extra.parentElement!.querySelector("[data-ai-database-target]")).not.toBeNull());
+    onEvent({ type: "text_delta", delta: reply });
+    await finish();
+    expect(panel.onReviewGeneratedSql).not.toHaveBeenCalled();
+  });
+
+  it.each(["disabled", "disabled during generation", "agent", "failed", "truncated", "tool error"])("skips SQL review for %s", async (scenario) => {
+    const panel = await mountReview({ mode: scenario === "agent" ? "agent" : "ask", enabled: scenario !== "disabled" });
+    const { onEvent, finish } = await startReply(panel);
+    if (scenario === "disabled during generation") panel.settings.editorSettings.aiSqlApplyTargetMode = "current";
+    if (scenario === "tool error") toolCall(onEvent, "get_columns", true);
+    onEvent({ type: "text_delta", delta: reply });
+    if (scenario === "truncated") onEvent({ type: "output_truncated", finish_reason: "length" });
+    await finish(scenario === "failed" ? new Error("stream failed") : undefined);
+    expect(panel.onReviewGeneratedSql).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { queued: false, visible: false },
+    { queued: true, visible: true },
+    { queued: true, visible: false },
+  ])("checks the visible conversation when the reply completes (queued=$queued, visible=$visible)", async ({ queued, visible }) => {
+    const panel = await mountReview({ queuedInput: queued ? "Queued SQL" : undefined });
+    const { onEvent, finish } = await startReply(panel, queued);
+    if (!visible) {
+      panel.container.querySelector<HTMLButtonElement>(`button[title="${i18n.global.t("ai.newChat")}"]`)!.click();
+      await vi.waitFor(() => expect(panel.container.textContent).not.toContain("Generate SQL"));
+    }
+    onEvent({ type: "text_delta", delta: reply });
+    await finish();
+    expect(panel.onReviewGeneratedSql.mock.calls).toEqual(visible ? [[[sql], target]] : []);
+  });
+});
 
 describe("AiAssistant web search toggle", () => {
   it("hides the web search toggle when global web search is disabled", async () => {

@@ -2139,6 +2139,30 @@ pub fn build_export_insert_statements_excluding(
     build_export_insert_statements_excluding_with_dialect(options, exclude_columns, SqlInsertDialect::Source)
 }
 
+/// Whether MySQL would replace `value` with a newly generated id when it is inserted into
+/// an `AUTO_INCREMENT` column.
+fn is_mysql_zero_auto_increment_value(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number.as_f64() == Some(0.0),
+        Value::String(text) => text.trim().parse::<f64>() == Ok(0.0),
+        _ => false,
+    }
+}
+
+/// Keeps a stored `0` in an `AUTO_INCREMENT` column when the script is replayed.
+///
+/// By default MySQL treats an inserted `0` like `NULL` and generates a new id, which breaks
+/// every reference to the row. `mysqldump` sets the same mode for its whole dump. Here it
+/// surrounds single statements, so that routines and triggers in the script don't record it.
+fn wrap_mysql_zero_auto_increment_insert_sql(insert_sql: &str) -> String {
+    format!(
+        "SET @dbx_export_sql_mode = @@SESSION.sql_mode;\n\
+         SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO');\n\
+         {insert_sql}\n\
+         SET SESSION sql_mode = @dbx_export_sql_mode;"
+    )
+}
+
 pub(crate) fn build_export_insert_statements_excluding_with_dialect(
     options: BuildExportInsertStatementsOptions,
     exclude_columns: &[String],
@@ -2258,6 +2282,16 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
             is_identity_column_extra(options.column_extras.get(*index).and_then(|value| value.as_deref()))
         });
 
+    let mysql_auto_increment_index =
+        if insert_dialect == SqlInsertDialect::Source && options.database_type == Some(DatabaseType::Mysql) {
+            insert_columns.iter().map(|(index, _, _)| *index).find(|index| {
+                options.column_extras.get(*index).and_then(|extra| extra.as_deref()).is_some_and(|extra| {
+                    extra.split_whitespace().any(|word| word.eq_ignore_ascii_case("auto_increment"))
+                })
+            })
+        } else {
+            None
+        };
     // Multi-row batches are written one tuple per line (issue #9814) so exported
     // `.sql` files stay readable in plain text editors. Statements that hold a
     // single tuple keep the compact `VALUES (..);` form, which also preserves
@@ -2281,6 +2315,7 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
     let mut current_values = String::new();
     let mut current_values_bytes = 0usize;
     let mut current_row_count = 0usize;
+    let batch_has_zero_id = std::cell::Cell::new(false);
 
     let flush_values =
         |statements: &mut Vec<String>, values: &mut String, values_bytes: &mut usize, row_count: &mut usize| {
@@ -2299,6 +2334,8 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
             }
             if needs_identity_insert_wrapper {
                 statements.push(wrap_dameng_identity_insert_sql_for_table(&insert_sql, &table));
+            } else if batch_has_zero_id.take() {
+                statements.push(wrap_mysql_zero_auto_increment_insert_sql(&insert_sql));
             } else {
                 statements.push(insert_sql);
             }
@@ -2376,6 +2413,9 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         current_values.push_str(&rendered_row);
         current_values_bytes += rendered_row_bytes;
         current_row_count += 1;
+        if mysql_auto_increment_index.and_then(|index| row.get(index)).is_some_and(is_mysql_zero_auto_increment_value) {
+            batch_has_zero_id.set(true);
+        }
     }
     flush_values(&mut statements, &mut current_values, &mut current_values_bytes, &mut current_row_count);
 
@@ -13967,6 +14007,60 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         let error =
             super::copy_postgres_export_phase(&mut source, &mut FailingWriter, "phase-write-failure-unit").unwrap_err();
         assert!(error.contains("Failed to write export phase") && error.contains("injected phase destination failure"));
+    }
+
+    fn mysql_auto_increment_export(database: &str, extra: &str, rows: Value, batch_size: usize) -> String {
+        let options = serde_json::from_value(json!({
+            "databaseType": database, "tableName": "users", "columns": ["id", "name"],
+            "columnTypes": ["int", "text"], "columnExtras": [extra, null], "rows": rows, "batchSize": batch_size
+        }))
+        .unwrap();
+        build_export_sql_insert(options).unwrap()
+    }
+
+    #[test]
+    fn mysql_export_keeps_zero_auto_increment_ids() {
+        let enable = "SET @dbx_export_sql_mode = @@SESSION.sql_mode;\n\
+                      SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO');";
+        let restore = "SET SESSION sql_mode = @dbx_export_sql_mode;";
+        for zero in [json!(0), json!("0"), json!("0000")] {
+            let sql = mysql_auto_increment_export("mysql", "auto_increment", json!([[7, "a"], [zero, "b"]]), 1);
+            let inserts = sql.split('\n').filter(|line| line.starts_with("INSERT")).collect::<Vec<_>>();
+            assert_eq!(inserts.len(), 2, "{sql}");
+            // Only the statement that holds the zero runs under the changed mode.
+            assert_eq!(sql, format!("{}\n{enable}\n{}\n{restore}", inserts[0], inserts[1]));
+        }
+    }
+
+    #[test]
+    fn standard_sql_insert_for_mysql_zero_auto_increment_id_replays_in_sqlite() {
+        let options = serde_json::from_value(json!({
+            "databaseType": "mysql", "insertDialect": "standard", "tableName": "users",
+            "columns": ["id", "name"], "columnTypes": ["int", "text"],
+            "columnExtras": ["auto_increment", null], "rows": [[0, "anonymous"]]
+        }))
+        .unwrap();
+        let sql = build_export_sql_insert(options).unwrap();
+        let sqlite = rusqlite::Connection::open_in_memory().unwrap();
+        sqlite.execute_batch("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);").unwrap();
+        sqlite.execute_batch(&sql).unwrap_or_else(|error| panic!("could not replay {sql}: {error}"));
+        let restored = sqlite
+            .query_row("SELECT id, name FROM users", [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .unwrap();
+        assert_eq!(restored, (0, "anonymous".to_string()));
+    }
+
+    #[test]
+    fn mysql_export_leaves_sql_mode_alone_without_zero_auto_increment_ids() {
+        for (database, extra, rows) in [
+            ("mysql", "auto_increment", json!([[1, "0"], [-1, "b"], [10, "c"]])),
+            ("mysql", "", json!([[0, "a"]])),
+            ("doris", "auto_increment", json!([[0, "a"]])),
+            ("postgres", "auto_increment", json!([[0, "a"]])),
+        ] {
+            let sql = mysql_auto_increment_export(database, extra, rows, 10);
+            assert!(sql.starts_with("INSERT INTO") && !sql.contains("sql_mode"), "{database}: {sql}");
+        }
     }
 
     #[test]

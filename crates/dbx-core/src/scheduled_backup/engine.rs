@@ -538,9 +538,21 @@ pub(super) fn publish_backup_file(partial: &Path, path: &Path) -> Result<(), Str
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             Err(format!("Backup file already exists: {}", path.display()))
         }
-        // exFAT drives and some network shares have no hard links.
-        Err(_) if path.try_exists().map_err(failed)? => Err(format!("Backup file already exists: {}", path.display())),
-        Err(_) => std::fs::rename(partial, path).map_err(failed),
+        // exFAT drives and some network shares have no hard links. A rename would replace a file
+        // that appeared meanwhile, so the name is taken first.
+        Err(_) => {
+            OpenOptions::new().write(true).create_new(true).open(path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!("Backup file already exists: {}", path.display())
+                } else {
+                    failed(error)
+                }
+            })?;
+            std::fs::rename(partial, path).map_err(|error| {
+                let _ = std::fs::remove_file(path);
+                failed(error)
+            })
+        }
     }
 }
 

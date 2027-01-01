@@ -1842,7 +1842,9 @@ pub fn target_object_exists_sql(
 /// Remove `DEFINER=`user`@`host`` tokens from MySQL DDL (they are not
 /// transferable and frequently reference accounts that don't exist on target).
 pub fn strip_mysql_definer(ddl: &str) -> String {
-    let re = Regex::new(r"(?i)\bDEFINER\s*=\s*`(?:``|[^`])*`@`(?:``|[^`])*`\s*").unwrap();
+    // With `ANSI_QUOTES` in its SQL mode, MySQL writes double quotes.
+    let name = r#"(?:`(?:``|[^`])*`|"(?:""|[^"])*")"#;
+    let re = Regex::new(&format!(r"(?i)\bDEFINER\s*=\s*{name}@{name}\s*")).unwrap();
     re.replace_all(ddl, "").to_string()
 }
 
@@ -21267,6 +21269,10 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         #[test]
         fn strips_mysql_definer_clauses() {
             assert_eq!(strip_mysql_definer("CREATE DEFINER=`u`@`%` VIEW v AS SELECT 1"), "CREATE VIEW v AS SELECT 1");
+            assert_eq!(
+                strip_mysql_definer(r#"CREATE DEFINER="u"@"%" VIEW "v" AS SELECT 1"#),
+                r#"CREATE VIEW "v" AS SELECT 1"#
+            );
             assert_eq!(
                 strip_mysql_definer("CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` VIEW v AS SELECT 1"),
                 "CREATE ALGORITHM=UNDEFINED VIEW v AS SELECT 1"

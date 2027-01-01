@@ -7740,20 +7740,25 @@ fn drop_table_if_exists_sql(
 /// be restored into a database of another name. MySQL writes it before every table, unless it
 /// is the current one: `db`.`table`.`column`. A table may also have the alias `db`.
 fn mysql_view_without_database(definition: &str, database: &str) -> String {
-    let database = crate::transfer::quote_identifier(database, &DatabaseType::Mysql);
-    let name = r"`(?:``|[^`])*`";
+    // The quotes depend on `ANSI_QUOTES` in the SQL mode of the session.
+    let quote = definition.chars().find(|character| matches!(character, '`' | '"')).unwrap_or('`');
+    let database = format!("{quote}{}{quote}", database.replace(quote, &format!("{quote}{quote}")));
+    let between_names = format!("{quote}.{quote}");
+    let name = format!("{quote}(?:{quote}{quote}|[^{quote}])*{quote}");
     let parts = regex::Regex::new(&format!(r"'(?:''|\\.|[^'\\])*'|{name}(?:\.{name})*")).expect("valid pattern");
     // After a table or a subquery, or as the name of a common table expression.
-    let aliased =
-        regex::Regex::new(&format!(r"[`)]\s+{0}(?:[^.]|$)|{0}\s*(?:\([^)]*\)\s*)?as\s*\(", regex::escape(&database)))
-            .expect("valid pattern");
+    let aliased = regex::Regex::new(&format!(
+        r"[{quote})]\s+{0}(?:[^.]|$)|{0}\s*(?:\([^)]*\)\s*)?as\s*\(",
+        regex::escape(&database)
+    ))
+    .expect("valid pattern");
     let aliased = aliased.is_match(definition);
     parts
         .replace_all(definition, |found: &regex::Captures<'_>| {
             let text = &found[0];
             match text.strip_prefix(&database).and_then(|rest| rest.strip_prefix('.')) {
                 // Two names may be a column of that alias.
-                Some(rest) if !aliased || rest.contains("`.`") => rest.to_string(),
+                Some(rest) if !aliased || rest.contains(&between_names) => rest.to_string(),
                 _ => text.to_string(),
             }
         })
@@ -14783,6 +14788,11 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             ("select `src`.`n` AS `n`,`src`.`u`.`n` from `src`.`t` `src`", "select `src`.`n` AS `n`,`u`.`n` from `src`.`t` `src`"),
         ] {
             assert_eq!(crate::database_export::mysql_view_without_database(definition, "src"), expected);
+            // The same with `ANSI_QUOTES` in the SQL mode.
+            assert_eq!(
+                crate::database_export::mysql_view_without_database(&definition.replace('`', "\""), "src"),
+                expected.replace('`', "\"")
+            );
         }
     }
 

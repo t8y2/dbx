@@ -3417,9 +3417,13 @@ async fn list_tables_once(
                 db::postgres::list_tables_filtered(p, schema, filter, limit, offset).await
             }
         }
-        PoolKind::Sqlite(p) => db::sqlite::list_tables(p, schema)
-            .await
-            .map(|tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter)),
+        PoolKind::Sqlite(p) => {
+            // 只有侧栏表树可请求内部表，导出、备份和工具共用的普通表列表必须保持可恢复。
+            let include_system = page_table_roots && db_config.as_ref().is_some_and(|c| c.show_system_schemas);
+            db::sqlite::list_tables_with_system(p, schema, include_system)
+                .await
+                .map(|tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter))
+        }
         PoolKind::Rqlite(client) => db::rqlite_driver::list_tables(client, schema)
             .await
             .map(|tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter)),
@@ -3943,7 +3947,7 @@ mod tests {
         OracleSynonymResolver, ReferenceKeyInfo, TableNameFilter, ORACLE_CURRENT_SCHEMA_SQL, ORACLE_SYNONYM_MAX_DEPTH,
         TABLE_COMMENT_UNSUPPORTED_ERROR, TDENGINE_COMMENT_SEARCH_TIMEOUT, TDENGINE_LIKE_PATTERN_MAX_BYTES,
     };
-    use super::{list_databases_core, list_tables_core};
+    use super::{list_databases_core, list_table_roots_page_core, list_tables_core};
     use super::{
         object_types_include_custom_types, object_types_include_relations, object_types_include_routines,
         object_types_include_sequences, object_types_only_custom_types, supports_custom_type_details,
@@ -4222,6 +4226,68 @@ mod tests {
         config.connect_timeout_secs = 500;
         assert_eq!(mysql_database_list_timeout(Some(&config)), Duration::from_secs(300));
         assert_eq!(mysql_database_list_timeout(None), db::connection_timeout());
+    }
+
+    #[tokio::test]
+    async fn sqlite_table_listing_applies_the_connection_flag_before_filtering_and_paging() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = std::sync::Arc::new(AppState::new(storage));
+        let mut config = test_connection_config(DatabaseType::Sqlite);
+        config.host = ":memory:".to_string();
+        config.password.clear();
+        config.database = None;
+        state.configs.write().await.insert(config.id.clone(), config);
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(&pool, "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT)").await.unwrap();
+        db::sqlite::execute_query(&pool, "INSERT INTO orders VALUES (42)").await.unwrap();
+        db::sqlite::execute_query(&pool, "ANALYZE").await.unwrap();
+        state
+            .update_connection_pools(|connections| {
+                connections.insert("test".to_string(), PoolKind::Sqlite(pool));
+            })
+            .await;
+
+        for visible in [false, true, false] {
+            state.configs.write().await.get_mut("test").unwrap().show_system_schemas = visible;
+            let page = list_table_roots_page_core(
+                &state,
+                "test",
+                "main",
+                "main",
+                Some("sequence"),
+                Some(1),
+                Some(0),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(page.len(), usize::from(visible));
+            let regular = list_tables_core(&state, "test", "main", "main", None, None, None, None, None).await.unwrap();
+            assert_eq!(regular.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["orders"]);
+            if visible {
+                assert_eq!(page[0].name, "sqlite_sequence");
+                let file = dir.path().join("orders.sql");
+                let request = serde_json::from_value(serde_json::json!({
+                    "exportId": "sqlite-system-table-export", "connectionId": "test",
+                    "database": "main", "schema": "main", "filePath": file,
+                    "includeStructure": true, "includeData": true, "includeObjects": false,
+                    "batchSize": 50, "failOnError": true
+                }))
+                .unwrap();
+                Box::pin(crate::data::database_export::export_database_sql_core(&state, &request, |_| {}))
+                    .await
+                    .unwrap();
+                let sql = std::fs::read_to_string(file).unwrap();
+                assert!(!sql.contains("sqlite_sequence") && !sql.contains("sqlite_stat1"), "{sql}");
+                let restored = rusqlite::Connection::open_in_memory().unwrap();
+                restored.execute_batch(&sql).unwrap();
+                assert_eq!(restored.query_row("SELECT id FROM orders", [], |row| row.get::<_, i64>(0)).unwrap(), 42);
+                restored.execute("INSERT INTO orders DEFAULT VALUES", []).unwrap();
+                assert_eq!(restored.last_insert_rowid(), 43);
+            }
+        }
     }
 
     #[tokio::test]

@@ -202,7 +202,7 @@ function createQuickEntryEditor(options: {
 function createPeopleGridEditor(
   result = computed(() => ({ columns: ["id", "name"], rows: [[1, "Ada"] as CellValue[]] })),
   connectionId?: string,
-  hooks: Pick<UseDataGridEditorOptions, "prepareSaveBaseline" | "refreshSavedRows"> & Partial<Pick<UseDataGridEditorOptions, "onExecuteSql" | "emit" | "databaseType" | "connectionId">> = {},
+  hooks: Pick<UseDataGridEditorOptions, "prepareSaveBaseline" | "refreshSavedRows"> & Partial<Pick<UseDataGridEditorOptions, "onExecuteSql" | "emit" | "databaseType" | "connectionId" | "tableMeta">> = {},
 ) {
   const rowStatusFilter = ref<RowStatusFilter>("all");
   let editor: ReturnType<typeof useDataGridEditor>;
@@ -262,6 +262,64 @@ function createPeopleGridEditor(
 
   return editor;
 }
+
+test("sqlite_sequence preserves the selected integer or text original when both display the same digits", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const large = "9007199254740993";
+  const rows = [
+    ["orders", large],
+    ["orders", large],
+  ];
+  const result = computed(() => ({ columns: ["name", "seq"], rows, raw_blob_cells: [], raw_key_cells: [{ row_index: 1, column_index: 1, value: large }] }));
+  const requests: DataGridSaveStatementOptions[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === "/api/query/prepare-data-grid-save") requests.push(JSON.parse(String(init?.body)).options);
+    return Response.json({ statements: [], rollbackStatements: [] });
+  };
+  const editor = createPeopleGridEditor(result, "sqlite-1", {
+    databaseType: computed(() => "sqlite"),
+    tableMeta: computed(() => ({ tableName: "sqlite_sequence", columns: [column("name"), column("seq")], primaryKeys: [] })),
+  });
+  editor.applyCellValue(1, 1, "200");
+  await editor.previewChanges();
+  assert.deepEqual(requests[0]!.rows[1], [{ $dbxSqliteText: "orders" }, large]);
+  assert.deepEqual(requests[0]!.rows[0], ["orders", large]);
+  editor.applyCellValue(0, 1, "300");
+  await editor.previewChanges();
+  assert.deepEqual(requests[1]!.rows[0], [{ $dbxSqliteText: "orders" }, { $dbxSqliteText: large }]);
+  assert.deepEqual(requests[1]!.rows[1], [{ $dbxSqliteText: "orders" }, large]);
+  assert.deepEqual(rows, [
+    ["orders", large],
+    ["orders", large],
+  ]);
+});
+
+test("a second sequence edit before reload compares the first saved integer without losing precision", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const rows: CellValue[][] = [["orders", "9007199254740993"]];
+  const result = computed(() => ({ columns: ["name", "seq"], rows, raw_blob_cells: [] }));
+  const requests: DataGridSaveStatementOptions[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === "/api/query/prepare-data-grid-save") {
+      requests.push(JSON.parse(String(init?.body)).options);
+      return Response.json({ statements: ["UPDATE sqlite_sequence SET seq = 9007199254740995 WHERE name = 'orders'"], rollbackStatements: [] });
+    }
+    return Response.json({ affected_rows: 1 });
+  };
+  const editor = createPeopleGridEditor(result, "sqlite-1", {
+    databaseType: computed(() => "sqlite"),
+    tableMeta: computed(() => ({ tableName: "sqlite_sequence", columns: [column("name"), column("seq")], primaryKeys: [] })),
+  });
+  editor.applyCellValue(0, 1, "9007199254740995");
+  await editor.saveChanges();
+  assert.equal(editor.dirtyRows.value.size, 0);
+  editor.applyCellValue(0, 1, "300");
+  await editor.previewChanges();
+  assert.deepEqual(requests[0]!.rows[0]![1], { $dbxSqliteText: "9007199254740993" });
+  assert.equal(requests[1]!.rows[0]![1], "9007199254740995");
+});
 
 test("SQLite dialects refuse updates and deletes when the storage type of the key is unknown", async () => {
   setActivePinia(createPinia());

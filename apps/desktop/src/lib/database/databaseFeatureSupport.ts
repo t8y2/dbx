@@ -25,7 +25,7 @@ export function supportsShowSystemDatabases(dbType?: DatabaseType): boolean {
  * MySQL-family engines filter their database list.
  */
 export function supportsShowSystemObjectsSetting(dbType?: DatabaseType): boolean {
-  return isSchemaAware(dbType) || supportsShowSystemDatabases(dbType);
+  return dbType === "sqlite" || isSchemaAware(dbType) || supportsShowSystemDatabases(dbType);
 }
 
 export function supportsDatabaseSchemaQualifier(dbType?: DatabaseType): boolean {

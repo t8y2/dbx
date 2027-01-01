@@ -29,7 +29,8 @@ describe("MySQL legacy compatibility UI contracts", () => {
   });
   it("threads effective readonly into editing, exports and the status badge", () => {
     const grid = source("components/grid/DataGrid.vue");
-    expect(grid).toContain("const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value)");
+    const editPolicy = grid.match(/const effectiveEditable = computed\(\(\) => \{[^]*?\n\}\);/)?.[0] ?? "";
+    expect(editPolicy).toContain("if (!props.editable || compatibilityReadOnly.value) return false;");
     expect(grid).toContain("editable: computed(() => effectiveEditable.value)");
     expect(grid).toContain("mysqlDataCharsetReadOnly: compatibilityReadOnly");
     expect(grid).toContain("connection.mysqlDataCharsetExportHint");

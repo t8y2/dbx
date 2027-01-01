@@ -847,6 +847,33 @@ pub fn is_memory_database_path(path: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn sqlite_internal_tables_are_opt_in_and_follow_the_selected_database() {
+        let pool = connect_path(":memory:").await.unwrap();
+        attach_database(&pool, "analytics.db", ":memory:").unwrap();
+        execute_query(
+            &pool,
+            r#"CREATE TABLE main.logs (id INTEGER PRIMARY KEY);
+               CREATE TABLE "analytics.db".orders (id INTEGER PRIMARY KEY AUTOINCREMENT);
+               CREATE VIEW "analytics.db".summary AS SELECT id FROM orders;
+               ANALYZE "analytics.db";"#,
+        )
+        .await
+        .unwrap();
+
+        let visible = list_tables_with_system(&pool, "analytics.db", true).await.unwrap();
+        assert!(visible.iter().any(|table| table.name == "sqlite_sequence" && table.table_type == "BASE TABLE"));
+        assert!(visible.iter().any(|table| table.name == "sqlite_stat1"));
+        assert!(visible.iter().any(|table| table.name == "summary" && table.table_type == "VIEW"));
+        assert!(!visible.iter().any(|table| table.name == "logs"));
+
+        let hidden = list_tables(&pool, "analytics.db").await.unwrap();
+        assert_eq!(hidden.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["orders", "summary"]);
+        let main = list_tables_with_system(&pool, "main", true).await.unwrap();
+        assert_eq!(main.len(), 1);
+        assert_eq!(main[0].name, "logs");
+    }
+
     #[test]
     fn sqlite_schema_name_repairs_file_paths_and_preserves_attached_aliases() {
         for value in [
@@ -1014,6 +1041,30 @@ mod tests {
         let result = execute_query(&pool, "SELECT data FROM goods").await.expect("select data");
 
         assert_eq!(result.rows[0][0], serde_json::json!("0x7b227469746c65223a22e4b8ade69687227d"));
+    }
+
+    #[tokio::test]
+    async fn sqlite_sequence_preserves_integer_identity_when_text_looks_identical() {
+        let pool = connect_path(":memory:").await.unwrap();
+        execute_query(
+            &pool,
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT);
+             INSERT INTO orders VALUES (9007199254740993);
+             INSERT INTO sqlite_sequence (name, seq) VALUES ('orders', '9007199254740993');",
+        )
+        .await
+        .unwrap();
+        let result = execute_query(&pool, r#"SELECT name, seq AS n FROM main."SQLITE_SEQUENCE" ORDER BY rowid DESC"#)
+            .await
+            .unwrap();
+        let wire = serde_json::to_value(result).unwrap();
+        assert_eq!(wire["rows"], serde_json::json!([["orders", "9007199254740993"], ["orders", "9007199254740993"]]));
+        assert_eq!(
+            wire["raw_key_cells"],
+            serde_json::json!([{"row_index": 1, "column_index": 1, "value": "9007199254740993"}])
+        );
+        let ordinary = execute_query(&pool, "SELECT id FROM orders").await.unwrap();
+        assert!(ordinary.raw_key_cells.is_empty());
     }
 
     #[tokio::test]
@@ -2180,12 +2231,23 @@ pub async fn list_databases(pool: &SqliteHandle) -> Result<Vec<DatabaseInfo>, St
 }
 
 pub async fn list_tables(pool: &SqliteHandle, schema: &str) -> Result<Vec<TableInfo>, String> {
+    list_tables_with_system(pool, schema, false).await
+}
+
+pub async fn list_tables_with_system(
+    pool: &SqliteHandle,
+    schema: &str,
+    show_system_tables: bool,
+) -> Result<Vec<TableInfo>, String> {
+    let list_sql = move |schema: &str| {
+        let visibility = if show_system_tables { "" } else { " AND name NOT LIKE 'sqlite_%'" };
+        format!(
+            "SELECT name, type FROM {}.sqlite_master WHERE type IN ('table', 'view'){visibility} ORDER BY name",
+            sqlite_quote_ident(schema)
+        )
+    };
     if pool.is_remote() {
-        let schema = remote_schema_name(schema);
-        let sql = format!(
-            "SELECT name, type FROM {}.sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
-            sqlite_quote_ident(&schema)
-        );
+        let sql = list_sql(&remote_schema_name(schema));
         return Ok(query_remote_rows(pool, &sql)
             .await?
             .into_iter()
@@ -2207,11 +2269,7 @@ pub async fn list_tables(pool: &SqliteHandle, schema: &str) -> Result<Vec<TableI
     tokio::task::spawn_blocking(move || {
         pool.with_connection(|conn| {
             let schema = sqlite_schema_name_for_connection(conn, &requested_schema)?;
-            let sql = format!(
-                "SELECT name, type FROM {}.sqlite_master \
-                 WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
-                sqlite_quote_ident(&schema)
-            );
+            let sql = list_sql(&schema);
             let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([], |row| {
@@ -3713,6 +3771,8 @@ fn execute_query_blocking_with_foreign_key_policy(
             let mut result_rows = Vec::new();
             // Bounded MCP/AI snapshots are read-only. Do not allocate grid-only metadata outside their byte budget.
             let mut locators = budget.is_none().then(super::SqliteBlobLocators::default);
+            let sequence = budget.is_none() && crate::sql::contains_ascii_case_insensitive(sql, "sqlite_sequence");
+            let mut raw_key_cells = Vec::new();
 
             let mut truncated = false;
             'read: while let Some(row) = rows.next().map_err(|e| e.to_string())? {
@@ -3750,6 +3810,14 @@ fn execute_query_blocking_with_foreign_key_policy(
                         }
                     }
                     let value = value_ref_to_json(raw, Some(column_type));
+                    // 仅原始 INTEGER 转成字符串时保留定位值，同内容的 TEXT 仍按文本匹配。
+                    if sequence && matches!(raw, ValueRef::Integer(_)) && value.is_string() {
+                        raw_key_cells.push(crate::types::OriginalKeyCell {
+                            row_index: result_rows.len(),
+                            column_index: i,
+                            value: value.clone(),
+                        });
+                    }
                     if budget.as_mut().is_some_and(|limit| !limit.charge(super::snapshot_value_bytes(&value))) {
                         truncated = true;
                         break 'read;
@@ -3769,7 +3837,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 deferred_large_value_cells: Vec::new(),
                 column_sortables: vec![],
                 spatial_columns: vec![],
-                raw_key_cells: Vec::new(),
+                raw_key_cells,
                 raw_blob_cells: locators.and_then(super::SqliteBlobLocators::finish),
                 spatial_values: vec![],
                 rows: result_rows,

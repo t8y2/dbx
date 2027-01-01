@@ -137,6 +137,7 @@ import { findTableStatistics } from "@/lib/dataGrid/tableInfoOverview";
 import * as api from "@/lib/backend/api";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { dataGridCellDisplayText, dataGridCellEditorText } from "@/lib/dataGrid/dataGridCellCoercion";
 import { resolveDataGridBusyStartedAt } from "@/lib/dataGrid/dataGridBusyElapsed";
 import { buildDataGridMultiColumnAlterSql, resolveDataGridAlterTargetColumns } from "@/lib/dataGrid/dataGridCopyAlterSql";
@@ -1059,8 +1060,17 @@ watch(
   },
 );
 const compatibilityReadOnly = computed(() => mysqlDataCharsetEnabled(resolvedConnectionConfig.value));
-const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value);
 const resolvedDatabaseType = computed(() => props.databaseType ?? effectiveDatabaseTypeForConnection(resolvedConnectionConfig.value));
+const sqliteSystemTable = computed(() => {
+  if (resolvedDatabaseType.value !== "sqlite" || !props.tableMeta) return undefined;
+  const name = props.tableMeta.tableName.toLowerCase();
+  return name.startsWith("sqlite_") ? name : undefined;
+});
+const effectiveEditable = computed(() => {
+  if (!props.editable || compatibilityReadOnly.value) return false;
+  if (!sqliteSystemTable.value) return true;
+  return sqliteSystemTable.value === "sqlite_sequence" && resolvedConnectionConfig.value?.show_system_schemas === true && !connectionIsEffectivelyReadOnly(resolvedConnectionConfig.value);
+});
 const gridCompatibilityMode = computed(() => (resolvedDatabaseType.value === "kingbase" ? resolvedConnectionConfig.value?.database_info?.compatibilityMode : undefined));
 const tableRelationsSection = ref<ObjectDetailsSection>("dependencies");
 const tableDependencyTarget = computed(() => {
@@ -4876,13 +4886,13 @@ const canUpdateExistingRows = computed(() => canEditExistingRows.value && props.
 const customReadonlyColumns = computed(() => new Set((props.customSaveHandler?.readonlyColumns ?? []).map((column) => column.toLowerCase())));
 const hasDataGridSaveTarget = computed(() => !!props.tableMeta || !!props.customSaveHandler);
 const hasDataGridInsertTarget = computed(() => {
-  if (props.allowInsertRows === false) return false;
+  if (sqliteSystemTable.value || props.allowInsertRows === false) return false;
   const handler = props.customSaveHandler;
   if (handler) return handler.supportsInsert === true || handler.canInsert === true;
   return !!props.tableMeta && canInsertTableRows(props.databaseType);
 });
 const canInsertRows = computed(() => !!effectiveEditable.value && hasDataGridInsertTarget.value);
-const canDeleteRows = computed(() => props.allowDeleteRows !== false && (!props.customSaveHandler || props.customSaveHandler.canDelete !== false));
+const canDeleteRows = computed(() => !sqliteSystemTable.value && props.allowDeleteRows !== false && (!props.customSaveHandler || props.customSaveHandler.canDelete !== false));
 const canDeleteExistingRows = computed(() => !!props.customSaveHandler || canDeleteExistingTdengineRows(props.databaseType, props.tableMeta?.primaryKeys ?? []));
 watch(
   () => [props.databaseType, props.connectionId, props.database, props.tableMeta?.schema, props.tableMeta?.tableName],
@@ -5722,7 +5732,15 @@ const editor = useDataGridEditor({
   tableMeta: computed(() => props.tableMeta),
   sourceColumns: computed(() => props.sourceColumns),
   joinedWriteTargets: computed(() => props.joinedWriteTargets),
-  readonlyColumnIndexes: computed(() => mergeOpaqueReadonlyColumnIndexes(props.readonlyColumnIndexes, allColumnTypes.value)),
+  readonlyColumnIndexes: computed(() => {
+    const indexes = mergeOpaqueReadonlyColumnIndexes(props.readonlyColumnIndexes, allColumnTypes.value);
+    if (sqliteSystemTable.value !== "sqlite_sequence") return indexes;
+    const locked = new Set(indexes);
+    resultSourceColumns.value.forEach((column, index) => {
+      if (column !== "seq") locked.add(index);
+    });
+    return locked;
+  }),
   canEditExistingRows,
   onExecuteSql: computed(() => props.onExecuteSql),
   customSaveHandler: computed(() => props.customSaveHandler),
@@ -6018,7 +6036,7 @@ const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined
 });
 const virtualRowIdentifierColumns = computed(() => props.tableMeta?.virtualPrimaryKeys ?? []);
 const showVirtualRowIdentifierControl = computed(() => {
-  if (!virtualRowIdentifierScope.value || !props.tableMeta?.columns.length || props.customSaveHandler) return false;
+  if (sqliteSystemTable.value || !virtualRowIdentifierScope.value || !props.tableMeta?.columns.length || props.customSaveHandler) return false;
   return virtualRowIdentifierColumns.value.length > 0 || props.tableMeta.primaryKeys.length === 0;
 });
 const virtualRowIdentifierDisabled = computed(() => props.loading === true || isSaving.value || hasPendingChanges.value);

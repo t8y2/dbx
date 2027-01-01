@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createApp, h } from "vue";
+import { createApp, h, nextTick, reactive } from "vue";
 import { createPinia } from "pinia";
 import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -206,5 +206,75 @@ it("renders the Dameng partition hierarchy without PostgreSQL DDL controls", asy
   } finally {
     app.unmount();
     host.remove();
+  }
+});
+
+it("reads Oracle table and column grants only on demand and keeps the partition context", async () => {
+  vi.mocked(api.getColumns).mockResolvedValue(columns);
+  vi.mocked(api.getTablePartitionStatus).mockResolvedValue({ isPartitionedParent: true, isPartition: false, isForeign: false });
+  vi.mocked(api.getTablePartitioning).mockResolvedValue({
+    isPartitioned: true,
+    isPartition: false,
+    strategy: "range",
+    keyDefinition: "RANGE (ID)",
+    keyColumns: ["ID"],
+    partitions: [{ schema: "APP", name: "P_MAX", boundDefinition: "VALUES LESS THAN (MAXVALUE)", isLeaf: true, children: [] }],
+  });
+  const reads: string[] = [];
+  vi.mocked(api.executeQuery).mockImplementation(async (_, __, sql) => {
+    if (!sql.includes("_PRIVS")) return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 1 };
+    reads.push(sql);
+    if (sql.includes("DBA_")) throw new Error("ORA-00942: table or view does not exist");
+    const column = sql.includes("ALL_COL_PRIVS");
+    return { columns: ["GRANTEE", "PRIVILEGE", "GRANTOR", "COLUMN_NAME"], rows: [["REPORTS", column ? "UPDATE" : "SELECT", "APP", column ? "TENANT" : null]], affected_rows: 0, execution_time_ms: 1 };
+  });
+  const target = reactive({ connectionId: "ora", database: "sales", schema: "APP", tableName: "Items'24", tableType: "table" as "table" | "view", initialTab: "partitions" as const, initialTabRequestId: 1 });
+  const host = document.body.appendChild(document.createElement("div"));
+  const pinia = createPinia();
+  const app = createApp(() => h(TooltipProvider, null, () => h(TableStructureEditor, { ...target })));
+  app.use(pinia).use(i18n);
+  const store = useConnectionStore(pinia);
+  store.connections = [{ id: "ora", name: "Local", db_type: "oracle", database: "sales" } as ConnectionConfig];
+  vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
+  try {
+    app.mount(host);
+    await vi.waitFor(() => expect(host.textContent).toContain("P_MAX"));
+    expect(host.textContent).toContain("RANGE (ID)");
+    expect(reads).toEqual([]);
+    const button = host.querySelector<HTMLButtonElement>("[data-structure-table-grants]");
+    expect(button).toBeTruthy();
+    button!.click();
+    const grants = () => document.querySelector("[data-oracle-table-grants]");
+    await vi.waitFor(() => expect(grants()?.textContent).toContain("REPORTS"));
+    for (const label of ["TENANT", "SELECT", "UPDATE", i18n.global.t("oracleSecurity.limited")]) expect(grants()?.textContent).toContain(label);
+    expect(reads).toHaveLength(4);
+    for (const sql of reads) {
+      expect(sql).toMatch(/^SELECT .* FROM SYS\.(DBA|ALL)_(TAB|COL)_PRIVS /);
+      expect(sql).toContain(" = 'APP' AND TABLE_NAME = 'Items''24'");
+    }
+    target.schema = "ARCHIVE";
+    await nextTick();
+    expect(grants()).toBeNull();
+    expect(reads).toHaveLength(4);
+    host.querySelector<HTMLButtonElement>("[data-structure-table-grants]")!.click();
+    await vi.waitFor(() => expect(reads).toHaveLength(8));
+    expect(reads.slice(4).every((sql) => sql.includes(" = 'ARCHIVE' AND TABLE_NAME = 'Items''24'"))).toBe(true);
+    target.tableType = "view";
+    await nextTick();
+    expect(grants()).toBeNull();
+    expect(host.querySelector("[data-structure-table-grants]")).toBeNull();
+    target.tableType = "table";
+    target.schema = "";
+    await nextTick();
+    expect(host.querySelector("[data-structure-table-grants]")).toBeNull();
+    target.schema = "APP";
+    target.tableName = "";
+    await nextTick();
+    expect(host.querySelector("[data-structure-table-grants]")).toBeNull();
+    expect(reads).toHaveLength(8);
+  } finally {
+    app.unmount();
+    host.remove();
+    vi.mocked(api.executeQuery).mockReset();
   }
 });

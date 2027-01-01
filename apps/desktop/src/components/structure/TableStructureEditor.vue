@@ -289,6 +289,7 @@ import type { CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabas
 import * as api from "@/lib/backend/api";
 import { EditorView } from "@codemirror/view";
 
+const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
 const ObjectSourceDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceDialog.vue"));
 const TriggerStatementEditor = defineAsyncComponent(() => import("./TriggerStatementEditor.vue"));
 const { t } = useI18n();
@@ -2753,6 +2754,18 @@ const foreignKeyActionOptions = computed(() => (structureDialect.value === "sqls
 const triggerTimingOptions = computed(() => (databaseType.value === "sqlserver" ? ["AFTER", "INSTEAD OF"] : ["BEFORE", "AFTER"]));
 const triggerEventOptions = ["INSERT", "UPDATE", "DELETE"];
 const metadataSchema = computed(() => (props.exactIdentity ? (props.schema ?? "") : connectionObjectTreeQuerySchema(connection.value, props.database, props.schema)));
+const oracleGrantsTarget = computed(() => {
+  // 字典查询必须有明确表属主，不能把连接服务名当作模式名。
+  const { connectionId, database, schema, tableName, tableType, catalog } = props;
+  if (databaseType.value !== "oracle" || (tableType && tableType !== "table") || !connectionId || !database || !schema?.trim() || !tableName) return undefined;
+  return { connectionId, database, schema, tableName, catalog };
+});
+const oracleGrantsOpen = ref(false);
+function closeOracleGrants() {
+  oracleGrantsOpen.value = false;
+}
+watch([oracleGrantsTarget, () => queryStore.activeTabId], closeOracleGrants);
+onDeactivated(closeOracleGrants);
 const hasStructureDatabaseContext = computed(() => hasTableStructureDatabaseContext(databaseType.value, props.database, props.schema));
 const refreshVersion = computed(() => (props.connectionId && props.tableName ? queryStore.tableStructureRefreshVersion(props.connectionId, props.database, props.schema, props.tableName, props.exactIdentity === true, props.catalog) : 0));
 const forceSyncVersion = computed(() => {
@@ -9611,6 +9624,7 @@ watch(
     :style="structureDensityStyle"
     @keydown="handleTextInputCaseShortcut($event, settingsStore.editorSettings.shortcuts)"
   >
+    <OracleTableGrantsDialog v-if="oracleGrantsOpen && oracleGrantsTarget" :target="oracleGrantsTarget" @close="closeOracleGrants" />
     <ObjectSourceDialog
       v-if="triggerSourceTarget"
       :key="JSON.stringify(triggerSourceTarget.target)"
@@ -9858,6 +9872,19 @@ watch(
               <Button v-if="!isCreateMode" size="sm" variant="outline" :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']" :title="t('contextMenu.viewData')" :aria-label="t('contextMenu.viewData')" data-structure-view-data @click="emit('viewData')">
                 <Rows3 :class="structureIconClass" />
                 <span class="structure-toolbar-label">{{ t("contextMenu.viewData") }}</span>
+              </Button>
+              <Button
+                v-if="oracleGrantsTarget"
+                size="sm"
+                variant="outline"
+                :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']"
+                :title="t('oracleSecurity.tableGrants')"
+                :aria-label="t('oracleSecurity.tableGrants')"
+                data-structure-table-grants
+                @click="oracleGrantsOpen = true"
+              >
+                <UserRound :class="structureIconClass" />
+                <span class="structure-toolbar-label">{{ t("oracleSecurity.tableGrants") }}</span>
               </Button>
               <div class="flex items-center gap-1.5">
                 <SlidersHorizontal :class="[structureIconClass, 'text-muted-foreground']" />

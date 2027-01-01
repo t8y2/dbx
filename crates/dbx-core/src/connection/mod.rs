@@ -4055,7 +4055,7 @@ impl AppState {
         let config = {
             let configs = self.configs.read().await;
             let config = configs.get(connection_id)?;
-            if config.db_type != DatabaseType::Mysql || limited_mysql(config) {
+            if !is_native_mysql(config) || limited_mysql(config) {
                 return None;
             }
             config.clone()
@@ -7630,10 +7630,8 @@ impl AppState {
             return;
         }
         let (mut sessions, connections) = self.pin_mysql_client_sessions().await;
-        let is_current = connections
-            .publications
-            .get(pool_key)
-            .is_some_and(|current| current.is_same_pool(&snapshot.publication));
+        let is_current =
+            connections.publications.get(pool_key).is_some_and(|current| current.is_same_pool(&snapshot.publication));
         // A transaction of the session this one replaces is for the first
         // statement to report as lost.
         let is_replaceable = sessions.get(pool_key).is_none_or(|previous| {
@@ -10025,6 +10023,15 @@ fn session_scoped_pool_key(base_pool_key: String, client_session_id: Option<&str
     normalize_client_session_id(client_session_id)
         .map(|session| format!("{base_pool_key}:session:{session}"))
         .unwrap_or(base_pool_key)
+}
+
+/// Whether nothing but the current database has to be selected in front of a
+/// statement, unlike with the dialects that have catalogs or a query timeout of
+/// their own.
+pub(crate) fn is_native_mysql(config: &ConnectionConfig) -> bool {
+    config.db_type == DatabaseType::Mysql
+        && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
+        && !db::oceanbase_mysql::is_config(config)
 }
 
 /// Whether `pool_key` names the connection of one native MySQL tab, whose

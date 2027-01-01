@@ -285,15 +285,25 @@ async fn live_mysql_reads_recover_from_lost_connections() {
 async fn live_mysql_slow_reads_are_not_taken_for_lost_connections() {
     let (link, port) = start_link(upstream(), Duration::from_millis(100)).await;
     let (state, _dir) = app_state(config(port)).await;
+    let (other_user, _other_dir) = app_state(config(port)).await;
     println!("\n--- slow statement, 100 ms RTT ---");
+    run(&other_user, "CREATE DATABASE IF NOT EXISTS dbx_latency_test").await.unwrap();
+    run(&other_user, "CREATE TABLE IF NOT EXISTS dbx_latency_test.locked (id INT)").await.unwrap();
     let session = run(&state, "SELECT CONNECTION_ID()").await.unwrap();
     tokio::time::sleep(PAUSE).await;
 
-    let slow = async { run(&state, "SELECT SLEEP(8), CONNECTION_ID()").await.unwrap() };
-    let (rows, _, connections) = measure(&link, "SELECT that runs for 8 s", slow).await;
-    assert_eq!(rows[0][1], session[0][0], "the statement must finish on the connection it started on");
+    // A plain read that has to wait for somebody else.
+    let locker = tokio::spawn(async move {
+        run(&other_user, "LOCK TABLES dbx_latency_test.locked WRITE; DO SLEEP(8); UNLOCK TABLES").await.unwrap();
+        run(&other_user, "DROP DATABASE dbx_latency_test").await.unwrap();
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let slow = async { run(&state, "SELECT COUNT(*) FROM dbx_latency_test.locked").await.unwrap() };
+    let (_, _, connections) = measure(&link, "SELECT that waits about 8 s for a lock", slow).await;
     // One short-lived connection asked the server whether it is still working.
     assert_eq!(connections, 1);
+    assert_eq!(run(&state, "SELECT CONNECTION_ID()").await.unwrap(), session, "the tab must keep its connection");
+    locker.await.unwrap();
 }
 
 /// Each click in the sidebar reads some metadata. The connection has to be

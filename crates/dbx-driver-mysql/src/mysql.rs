@@ -341,6 +341,21 @@ impl MySqlPool {
         })
     }
 
+    /// Remembers that a statement may have left something on `conn` that later
+    /// reads see, such as a time zone or a temporary table. They no longer get
+    /// the same answer on a new connection.
+    ///
+    /// Only for the single connection of a tab. A shared pool resets its
+    /// connections before somebody else gets them.
+    pub fn record_session_change(&self, conn: &mysql_async::Conn) {
+        self.checkout_verifications.record_session_change(conn.id());
+    }
+
+    /// See [`Self::record_session_change`].
+    pub fn session_was_changed(&self, conn: &mysql_async::Conn) -> bool {
+        self.checkout_verifications.session_was_changed(conn.id())
+    }
+
     /// How long a liveness probe on this pool may wait for its reply.
     pub fn liveness_timeout(&self) -> Duration {
         self.checkout_verifications.liveness_timeout()
@@ -498,6 +513,8 @@ struct Exchange {
 pub struct MySqlCheckoutVerifications {
     exchanges: std::sync::Mutex<HashMap<u32, Exchange>>,
     round_trip_ms: AtomicU64,
+    /// The connection of a tab whose session differs from a new one.
+    changed_session: std::sync::Mutex<Option<u32>>,
 }
 
 impl MySqlCheckoutVerifications {
@@ -518,6 +535,14 @@ impl MySqlCheckoutVerifications {
         let mut exchanges = self.exchanges.lock().unwrap_or_else(|e| e.into_inner());
         exchanges.retain(|_, last| now.saturating_duration_since(last.replied_at) < MYSQL_REPLAYABLE_VERIFY_INTERVAL);
         exchanges.insert(connection_id, Exchange { sent_at, replied_at: now });
+    }
+
+    fn record_session_change(&self, connection_id: u32) {
+        *self.changed_session.lock().unwrap_or_else(|e| e.into_inner()) = Some(connection_id);
+    }
+
+    fn session_was_changed(&self, connection_id: u32) -> bool {
+        *self.changed_session.lock().unwrap_or_else(|e| e.into_inner()) == Some(connection_id)
     }
 
     /// Records the reply to a command the server answers without doing any work.
@@ -7863,7 +7888,9 @@ where
 ///
 /// Such a statement is its own liveness check while the server answered
 /// recently, which saves the round trip of a `PING` in front of it. Never use
-/// this for a statement that must not run twice.
+/// this for a statement that must not run twice. A connection whose session was
+/// changed is probed like for any other statement, because the read cannot move
+/// to a fresh one (see [`MySqlPool::record_session_change`]).
 pub async fn get_conn_for_replayable_statement<P>(
     pool: &P,
     timeout: Duration,
@@ -7889,7 +7916,11 @@ where
     let start = Instant::now();
     let verifications = pool.checkout_verifications();
     let mut conn = get_conn_with_timeout_and_cancel(pool, timeout, cancel_token).await?;
-    if verifications.is_some_and(|known| known.is_recent(conn.id(), Instant::now(), allowance)) {
+    let is_proven = verifications.is_some_and(|known| {
+        let allowance = if known.session_was_changed(conn.id()) { MYSQL_CHECKOUT_VERIFY_INTERVAL } else { allowance };
+        known.is_recent(conn.id(), Instant::now(), allowance)
+    });
+    if is_proven {
         return Ok(conn);
     }
     // Waiting for the whole checkout budget would only delay the replacement of

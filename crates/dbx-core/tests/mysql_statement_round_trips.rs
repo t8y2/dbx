@@ -3,7 +3,7 @@
 //! Every command costs a network round trip, which is what a user waits for on
 //! a link with hundreds of milliseconds of latency. A scripted server records
 //! them, so the tests also pin what may be repeated after a connection died:
-//! reads are, writes and open transactions are not.
+//! reads that any connection answers alike are, everything else is reported.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -233,6 +233,10 @@ async fn run_in(state: &AppState, database: &str, sql: &str, keep_transaction: b
         preserve_explicit_transaction: keep_transaction,
         ..Default::default()
     };
+    run_with(state, database, sql, options).await
+}
+
+async fn run_with(state: &AppState, database: &str, sql: &str, options: QueryExecutionOptions) -> Result<(), String> {
     let results = execute_multi_core_with_options_for_client_typed(state, "conn", database, sql, None, None, options)
         .await
         .map_err(|error| error.to_string())?;
@@ -375,6 +379,139 @@ async fn a_write_whose_reply_was_lost_is_reported_and_never_sent_again() {
         let commands = server.take_commands();
         let writes = commands.iter().filter(|(_, sql)| sql.starts_with("UPDATE")).count();
         assert_eq!(writes, 1, "{commands:?}");
+    }
+}
+
+/// The server gets the statement, and the connection closes before the reply.
+/// Nobody knows then whether it was executed. Only a read that any connection
+/// answers alike may run again; the rest looks like a read to a classifier of
+/// write keywords, but changes the session or depends on it.
+#[tokio::test]
+async fn a_lost_reply_is_only_followed_by_a_second_attempt_when_that_cannot_matter() {
+    async fn lose_the_reply_to(sql: &str, script: &str, in_tab: bool) -> (Result<(), String>, usize) {
+        let server = Server::start().await;
+        let (state, _dir) = server.state(serde_json::json!({})).await;
+        let options =
+            || QueryExecutionOptions { client_session_id: in_tab.then(|| "tab".into()), ..Default::default() };
+        run_with(&state, "loans", "SELECT 2", options()).await.unwrap();
+        server.take_commands();
+        *server.script.drop_on.lock().unwrap() = Some(sql.into());
+
+        let outcome = run_with(&state, "loans", script, options()).await;
+
+        // Whatever happened, the next statement gets a working connection.
+        run_with(&state, "loans", "SELECT 4", options()).await.unwrap();
+        let commands = server.take_commands();
+        (outcome, commands.iter().filter(|(_, command)| command == sql).count())
+    }
+
+    for in_tab in [true, false] {
+        for sql in ["SELECT 3", "SELECT MAX(id) FROM loan WHERE note = '@home'", "SHOW TABLES"] {
+            let (outcome, attempts) = lose_the_reply_to(sql, sql, in_tab).await;
+            outcome.unwrap_or_else(|error| panic!("{sql}: {error}"));
+            assert_eq!(attempts, 2, "in tab: {in_tab}, {sql}");
+        }
+        for sql in [
+            "SET time_zone = '+03:00'",
+            "SET @total = 1",
+            "SELECT @total := 1",
+            "SELECT LAST_INSERT_ID(42)",
+            "SELECT LAST_INSERT_ID()",
+            "SELECT GET_LOCK('loan', 0)",
+            "SELECT next_loan_number()",
+            "SELECT * FROM loan FOR UPDATE",
+            "CALL close_day()",
+            "INSERT INTO loan (id) VALUES (1)",
+        ] {
+            // On its own, and behind a statement whose result already arrived.
+            for script in [sql.to_string(), format!("SELECT 1; {sql}"), format!("{sql}; SELECT 1")] {
+                let (outcome, attempts) = lose_the_reply_to(sql, &script, in_tab).await;
+                let error = outcome.expect_err(&script);
+                assert!(error.contains("MYSQL_CLIENT_SESSION_LOST"), "{script}: {error}");
+                assert!(error.contains("outcome is unknown") && error.contains("not sent again"), "{script}: {error}");
+                assert_eq!(attempts, 1, "in tab: {in_tab}, {script}");
+            }
+        }
+    }
+}
+
+/// A new connection does not know the time zone, the temporary table or what
+/// else the tab set up, and would answer the same read with something else.
+#[tokio::test]
+async fn a_read_is_not_repeated_without_the_session_it_was_meant_for() {
+    for (setup, is_repeated) in [
+        ("SET time_zone = '+03:00'", false),
+        ("CREATE TEMPORARY TABLE loan (id INT)", false),
+        ("CALL prepare_report()", false),
+        ("SELECT 1; SET sql_mode = ''", false),
+        ("UPDATE loan SET state = 1", true),
+        ("CREATE TABLE archive (id INT)", true),
+    ] {
+        let server = Server::start().await;
+        let (state, _dir) = server.state(serde_json::json!({})).await;
+        run(&state, setup).await.unwrap();
+        tokio::time::sleep(IDLE).await;
+        server.take_commands();
+
+        // It is probed like a write, because it cannot move elsewhere.
+        run(&state, "SELECT 2").await.unwrap();
+        let expected: &[&str] = if is_repeated { &["SELECT 2"] } else { &["PING", "SELECT 2"] };
+        assert_eq!(sent(&server.take_commands()), expected, "{setup}");
+
+        *server.script.drop_on.lock().unwrap() = Some("SELECT 3".into());
+        let outcome = run(&state, "SELECT 3").await;
+        let attempts = |commands: &[(u32, String)], sql: &str| commands.iter().filter(|(_, sent)| sent == sql).count();
+        assert_eq!(attempts(&server.take_commands(), "SELECT 3"), if is_repeated { 2 } else { 1 }, "{setup}");
+        if is_repeated {
+            outcome.unwrap();
+            continue;
+        }
+        let error = outcome.unwrap_err();
+        assert!(error.contains("MYSQL_CLIENT_SESSION_LOST"), "{setup}: {error}");
+
+        // The setup is gone with its connection, so the new one is like any other.
+        run(&state, "SELECT 4").await.unwrap();
+        *server.script.drop_on.lock().unwrap() = Some("SELECT 5".into());
+        run(&state, "SELECT 5").await.unwrap();
+        assert_eq!(attempts(&server.take_commands(), "SELECT 5"), 2, "{setup}");
+    }
+}
+
+/// Selecting the database restarts the idle time the server reports, and its
+/// answer already proves the connection.
+#[tokio::test]
+async fn a_read_behind_an_answered_use_needs_no_lookup() {
+    let server = Server::start().await;
+    let (state, _dir) = server.state(serde_json::json!({ "query_timeout_secs": 60 })).await;
+    run(&state, "SELECT 2").await.unwrap();
+    tokio::time::sleep(IDLE).await;
+    *server.script.slow.lock().unwrap() = Some(("SELECT 3".into(), Duration::from_millis(5_600)));
+    server.take_commands();
+
+    run_in(&state, "archive", "SELECT 3", false).await.unwrap();
+
+    assert_eq!(sent(&server.take_commands()), ["USE `archive`", "SELECT 3"]);
+}
+
+/// The server finished the statement, but its reply never made it. The session
+/// is idle again, for a shorter time than since the statement was sent.
+#[tokio::test]
+async fn a_read_whose_reply_disappeared_is_not_sent_again() {
+    for session_state in [Some(("Sleep", 1)), None] {
+        let server = Server::start().await;
+        let (state, _dir) = server.state(serde_json::json!({ "query_timeout_secs": 8 })).await;
+        run(&state, "SELECT 2").await.unwrap();
+        tokio::time::sleep(IDLE).await;
+        server.script.silent_up_to.store(1, Ordering::SeqCst);
+        *server.script.session_state.lock().unwrap() = session_state;
+        server.take_commands();
+
+        let error = run(&state, "SELECT 3").await.unwrap_err();
+
+        assert!(error.contains("timed out"), "{error}");
+        let commands = server.take_commands();
+        assert!(commands.iter().any(|(_, sql)| sql.contains("PROCESSLIST")), "{commands:?}");
+        assert_eq!(commands.iter().filter(|(_, sql)| sql == "SELECT 3").count(), 1, "{commands:?}");
     }
 }
 

@@ -1,4 +1,5 @@
-import { installUiStallMonitor, supportsLongTaskEntries } from "./uiStallMonitor";
+import { clearStallSamples, recordStallSample, stallRecording } from "./uiStallReport";
+import { installUiStallMonitor, supportsLongTaskEntries, UI_STALL_CHECK_INTERVAL_MS, UI_STALL_THRESHOLD_MS } from "./uiStallMonitor";
 
 const DEBUG_LOG_ENABLED_KEY = "dbx-debug-logging-enabled";
 const DEBUG_LOG_ENTRIES_KEY = "dbx-debug-log-entries";
@@ -283,6 +284,7 @@ export function setDebugLoggingEnabled(enabled: boolean) {
 }
 
 export function clearDebugLogs() {
+  clearStallSamples();
   if (pendingFlushTimer !== null) {
     clearTimeout(pendingFlushTimer);
     pendingFlushTimer = null;
@@ -420,15 +422,19 @@ function installPerformanceCapture() {
   // it, so a stall there would go unrecorded; measure timer drift instead.
   if (!supportsLongTaskEntries()) {
     installUiStallMonitor({
-      isEnabled: isDebugLoggingEnabled,
-      onStall: (report) => appendDebugLog("warn", "[performance:ui-stall]", report),
+      isEnabled: () => stallRecording.value || isDebugLoggingEnabled(),
+      onStall: (report) => {
+        recordStallSample({ source: report.source, durationMs: report.lagMs, startTime: performance.now() - report.lagMs - UI_STALL_CHECK_INTERVAL_MS });
+        appendDebugLog("warn", "[performance:ui-stall]", report);
+      },
     });
     return;
   }
   try {
     const observer = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
-        if (entry.duration >= 250) {
+        if (entry.duration >= UI_STALL_THRESHOLD_MS) {
+          recordStallSample({ source: "long-task", durationMs: entry.duration, startTime: entry.startTime });
           appendDebugLog("warn", "[performance:long-task]", {
             name: entry.name,
             durationMs: Math.round(entry.duration),

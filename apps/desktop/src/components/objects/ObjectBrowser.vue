@@ -6064,7 +6064,10 @@ async function saveSource() {
     const isCurrent = () => sidePanelGuard.isFresh(epoch) && sourceRow.value === row && (row.type !== "PROCEDURE" || (connectionConfigFingerprint(props.connection) === fingerprint && sourceIdentity === identity && sourceEditing.value && sourceDraft.value === source));
     if (row.type === "PROCEDURE") {
       if (!(await requestSavePreview({ objectLabel: `${schema}.${row.name}`, objectType: row.type, beforeText: sourceEditableText.value, afterText: source }))) return;
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        toast(t("objects.sourceIdentityChanged"), 5000);
+        return;
+      }
     }
     const statements = await buildExecutableObjectSourceStatements({
       databaseType,

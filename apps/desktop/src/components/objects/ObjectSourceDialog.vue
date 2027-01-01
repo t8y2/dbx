@@ -459,7 +459,10 @@ async function saveSource() {
     };
     if (objectType === "PROCEDURE") {
       if (!(await requestSavePreview({ objectLabel: `${schema}.${name}`, objectType, beforeText: editableText.value, afterText: source }))) return;
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        toast(t("objects.sourceIdentityChanged"), 5000);
+        return;
+      }
     }
     const statements = await buildExecutableObjectSourceStatements({
       databaseType,

@@ -5860,6 +5860,8 @@ export default withEnglishFallback({
     editDatabaseComment: "Commento database",
     editDatabaseCommentPlaceholder: "Inserisci commento database...",
     createDuckDbFileSuccess: 'File di database DuckDB "{name}" creato e collegato',
+    queryDuckDbFile: "Interroga file CSV o Parquet locale…",
+    invalidDuckDbFile: "Seleziona un solo file CSV o Parquet locale senza caratteri jolly nel percorso.",
     createDuckDbFileDesktopOnly: "La creazione di file di database DuckDB è disponibile solo nell'applicazione desktop",
     attachSqliteDatabaseSuccess: 'Database SQLite "{name}" collegato',
     attachSqliteDatabaseDesktopOnly: "Il collegamento di file di database SQLite è disponibile solo nell'applicazione desktop",

@@ -4964,6 +4964,8 @@ export default withEnglishFallback({
     editDatabaseComment: "Verilənlər bazasının şərhi",
     editDatabaseCommentPlaceholder: "Verilənlər bazasının şərhini daxil edin...",
     createDuckDbFileSuccess: '"{name}" adlı DuckDB verilənlər bazası faylı yaradıldı və qoşuldu',
+    queryDuckDbFile: "Yerli CSV və ya Parquet faylına sorğu…",
+    invalidDuckDbFile: "Yolunda əvəzedici simvollar olmayan bir yerli CSV və ya Parquet faylı seçin.",
     createDuckDbFileDesktopOnly: "DuckDB verilənlər bazası fayllarını yaratmaq yalnız masaüstü tətbiqdə mümkündür",
     attachSqliteDatabaseSuccess: '"{name}" adlı SQLite verilənlər bazası qoşuldu',
     attachSqliteDatabaseDesktopOnly: "SQLite verilənlər bazası fayllarını qoşmaq yalnız masaüstü tətbiqdə mümkündür",

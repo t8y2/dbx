@@ -6436,6 +6436,8 @@ export default {
     editDatabaseComment: "Database comment",
     editDatabaseCommentPlaceholder: "Enter database comment...",
     createDuckDbFileSuccess: 'DuckDB database file "{name}" created and attached',
+    queryDuckDbFile: "Query a local CSV or Parquet file…",
+    invalidDuckDbFile: "Choose one local CSV or Parquet file without wildcards in the path.",
     createDuckDbFileDesktopOnly: "Creating DuckDB database files is only available in the desktop app",
     attachSqliteDatabaseSuccess: 'SQLite database "{name}" attached',
     attachSqliteDatabaseDesktopOnly: "Attaching SQLite database files is only available in the desktop app",

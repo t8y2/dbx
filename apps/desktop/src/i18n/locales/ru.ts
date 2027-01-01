@@ -6032,6 +6032,8 @@ export default withEnglishFallback({
     editDatabaseComment: "Комментарий к базе данных",
     editDatabaseCommentPlaceholder: "Введите комментарий к базе данных...",
     createDuckDbFileSuccess: "Файл базы данных DuckDB «{name}» создан и присоединён",
+    queryDuckDbFile: "Запрос к локальному файлу CSV или Parquet…",
+    invalidDuckDbFile: "Выберите один локальный файл CSV или Parquet без подстановочных знаков в пути.",
     createDuckDbFileDesktopOnly: "Создание файлов баз данных DuckDB доступно только в настольном приложении",
     attachSqliteDatabaseSuccess: "База данных SQLite «{name}» присоединена",
     attachSqliteDatabaseDesktopOnly: "Присоединение файлов баз данных SQLite доступно только в настольном приложении",

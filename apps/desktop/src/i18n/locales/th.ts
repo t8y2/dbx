@@ -6207,6 +6207,8 @@ export default withEnglishFallback({
     editDatabaseComment: "Comment ฐานข้อมูล",
     editDatabaseCommentPlaceholder: "ป้อน Comment ฐานข้อมูล...",
     createDuckDbFileSuccess: "สร้างและแนบไฟล์ฐานข้อมูล DuckDB “{name}” แล้ว",
+    queryDuckDbFile: "คิวรีไฟล์ CSV หรือ Parquet ในเครื่อง…",
+    invalidDuckDbFile: "เลือกไฟล์ CSV หรือ Parquet ในเครื่องเพียงไฟล์เดียวโดยไม่มีอักขระตัวแทนในพาธ",
     createDuckDbFileDesktopOnly: "การสร้างไฟล์ฐานข้อมูล DuckDB ใช้ได้เฉพาะใน Desktop App",
     attachSqliteDatabaseSuccess: "แนบฐานข้อมูล SQLite “{name}” แล้ว",
     attachSqliteDatabaseDesktopOnly: "การแนบไฟล์ฐานข้อมูล SQLite ใช้ได้เฉพาะใน Desktop App",

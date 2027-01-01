@@ -3,20 +3,26 @@ import { createPinia } from "pinia";
 import { createApp, nextTick } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
-import { invokePlugin, listPlugins } from "@/lib/backend/api";
+import { useQueryStore } from "@/stores/queryStore";
+import { executeQuery, invokePlugin, listPlugins } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import ConnectionTree from "../ConnectionTree.vue";
 
+const desktop = vi.hoisted(() => ({ enabled: false, choose: vi.fn() }));
+vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => desktop.enabled }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: desktop.choose }));
 vi.mock("@/lib/backend/api", async (original) => ({
   ...(await original<typeof import("@/lib/backend/api")>()),
   listPlugins: vi.fn(),
+  executeQuery: vi.fn(),
   invokePlugin: vi.fn(),
   listInstalledAgents: async () => [],
   listInstalledAgentsLocal: async () => [],
 }));
 
 async function mountTree(dynamic = true) {
+  desktop.choose.mockReset();
   vi.mocked(invokePlugin).mockReset().mockResolvedValue({});
   vi.mocked(listPlugins).mockResolvedValue([
     {
@@ -151,4 +157,85 @@ it("discards a pending response when its tree node disappears", async () => {
   pending.resolve(pluginResult("Removed"));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(menu()).toBeNull();
+});
+
+it("opens an editable, bounded DuckDB file query from the connected desktop menu without executing it", async () => {
+  const { open } = await mountTree(false);
+  const queries = useQueryStore();
+  const before = queries.tabs.length;
+  const entry = () => menu()?.querySelector<HTMLButtonElement>('[data-menu-action="contextMenu.queryDuckDbFile"]');
+  desktop.enabled = true;
+  onTestFinished(() => {
+    desktop.enabled = false;
+  });
+  await open();
+  expect(entry()).toBeTruthy();
+  desktop.choose.mockResolvedValueOnce("/data/orders'2026.csv");
+  entry()!.click();
+  await vi.waitFor(() => expect(queries.tabs).toHaveLength(before + 1));
+  expect(queries.tabs[before]).toMatchObject({ connectionId: "a", mode: "query", sql: "SELECT * FROM read_csv('/data/orders''2026.csv') LIMIT 1000;" });
+  expect(executeQuery).not.toHaveBeenCalled();
+  await open();
+  desktop.choose.mockResolvedValueOnce(null);
+  entry()!.click();
+  await vi.waitFor(() => expect(desktop.choose).toHaveBeenCalledTimes(2));
+  await nextTick();
+  expect(queries.tabs).toHaveLength(before + 1);
+});
+
+it("does not route a pending local file to another connection or expose it on Web and other drivers", async () => {
+  const { store, open } = await mountTree(false);
+  const queries = useQueryStore();
+  const before = queries.tabs.length;
+  const entry = () => menu()?.querySelector<HTMLButtonElement>('[data-menu-action="contextMenu.queryDuckDbFile"]');
+  const dismiss = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  await open();
+  expect(entry()).toBeFalsy();
+  dismiss();
+  desktop.enabled = true;
+  onTestFinished(() => {
+    desktop.enabled = false;
+  });
+  store.connections[1]!.db_type = "sqlite";
+  store.connectedIds.add("b");
+  await open("b");
+  expect(entry()).toBeFalsy();
+  dismiss();
+  await open();
+  const pending = Promise.withResolvers<string>();
+  desktop.choose.mockReturnValueOnce(pending.promise);
+  entry()!.click();
+  await vi.waitFor(() => expect(desktop.choose.mock.results.some((r) => r.value === pending.promise)).toBe(true));
+  await open("b");
+  pending.resolve("/data/orders.parquet");
+  await nextTick();
+  expect(queries.tabs).toHaveLength(before);
+  expect(executeQuery).not.toHaveBeenCalled();
+});
+
+it("keeps the selected database on Parquet drafts and hides the action after disconnect", async () => {
+  const { store, open, settings } = await mountTree(false);
+  const queries = useQueryStore();
+  const before = queries.tabs.length;
+  settings.editorSettings.sidebarMenuLayout = "grouped";
+  store.treeNodes[0]!.isExpanded = true;
+  store.treeNodes[0]!.children = [{ id: "a:reports", type: "database", label: "reports", connectionId: "a", database: "reports" }];
+  desktop.enabled = true;
+  onTestFinished(() => {
+    desktop.enabled = false;
+  });
+  const entry = () => menu()?.querySelector<HTMLButtonElement>('[data-menu-action="contextMenu.queryDuckDbFile"]');
+  await nextTick();
+  // 新行的提示层先捕获右键，Vue会忽略与父级监听器挂载时间相同的冒泡事件。
+  const mountedAt = Date.now();
+  await vi.waitUntil(() => Date.now() > mountedAt, { interval: 1 });
+  await open("a:reports");
+  desktop.choose.mockResolvedValueOnce("D:\\My Files\\orders.parquet");
+  entry()!.click();
+  await vi.waitFor(() => expect(queries.tabs).toHaveLength(before + 1));
+  expect(queries.tabs[before]).toMatchObject({ connectionId: "a", database: "reports", title: "orders.parquet", sql: "SELECT * FROM read_parquet('D:\\My Files\\orders.parquet') LIMIT 1000;" });
+  expect(executeQuery).not.toHaveBeenCalled();
+  store.connectedIds.delete("a");
+  await open();
+  expect(entry()).toBeFalsy();
 });

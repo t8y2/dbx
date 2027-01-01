@@ -6186,6 +6186,8 @@ export default withEnglishFallback({
     editDatabaseComment: "データベースコメント",
     editDatabaseCommentPlaceholder: "データベースコメントを入力...",
     createDuckDbFileSuccess: "DuckDBデータベースファイル「{name}」を作成し、アタッチしました",
+    queryDuckDbFile: "ローカルの CSV または Parquet を照会…",
+    invalidDuckDbFile: "パスにワイルドカードを含まないローカルの CSV または Parquet ファイルを1つ選択してください。",
     createDuckDbFileDesktopOnly: "DuckDBデータベースファイルの作成はデスクトップアプリでのみ利用可能です",
     attachSqliteDatabaseSuccess: "SQLiteデータベース「{name}」をアタッチしました",
     attachSqliteDatabaseDesktopOnly: "SQLiteデータベースファイルのアタッチはデスクトップアプリでのみ利用可能です",

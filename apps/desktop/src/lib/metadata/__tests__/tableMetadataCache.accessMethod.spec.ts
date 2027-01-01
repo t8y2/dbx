@@ -45,7 +45,10 @@ describe("postgres access-method probe", () => {
 
     expect(metadata.accessMethod).toBe("polar_duckdb");
     expect(mocks.executeQuery).toHaveBeenCalledTimes(1);
-    expect(String(mocks.executeQuery.mock.calls[0]?.[2])).toContain("pg_am");
+    const [, , sql, executionSchema] = mocks.executeQuery.mock.calls[0]!;
+    expect(sql).toContain("pg_am");
+    expect(sql).toContain("n.nspname = 'chat'");
+    expect(executionSchema).toBeUndefined();
   });
 
   it.each([undefined, "TABLE", "BASE TABLE"])("resolves a foreign table despite a %s type hint", async (tableType) => {

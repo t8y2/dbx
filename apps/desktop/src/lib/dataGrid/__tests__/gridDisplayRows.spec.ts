@@ -1,3 +1,4 @@
+import { buildOrderedGridRows } from "../gridNewRowPlacement";
 import { computed, shallowRef } from "vue";
 import { expect, it, vi } from "vitest";
 import { sourceRowItem } from "../gridRowChanges";
@@ -139,4 +140,51 @@ it("locates sparse inserts on a virtual result without allocating a full source 
   expect(model.slice(source - 1).map((item) => item.id)).toEqual([source - 2, -3, -2, source - 1, -4]);
   expect(model.indexOf(source - 1)).toBe(source + 2);
   expect(model.indexOf(-2)).toBe(source + 1);
+});
+
+it("matches the full placement algorithm for sparse source orders, hidden anchors, pending chains and drafts", () => {
+  let seed = 9024;
+  function pick(limit: number) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % limit;
+  }
+  for (let trial = 0; trial < 100; trial++) {
+    const source = Array.from({ length: pick(40) }, (_, i) => i * 3).reverse();
+    const newRowMeta = Array.from({ length: pick(18) + 1 }, (_, i) => ({
+      token: 2 * i + 1,
+      placement: pick(5) === 0 ? null : { anchorId: pick(3) === 0 ? -(2 * pick(i + 2) + 1) : 3 * pick(source.length + 3), position: pick(2) === 0 ? ("above" as const) : ("below" as const) },
+    }));
+    const newRowCount = newRowMeta.length + 1;
+    const editingRowId = source[1];
+    const statusAt = (i: number) => sourceRowStatus(i % 5 === 0, i % 2);
+    for (const filter of ["all", "changed", "new"] as const) {
+      const model = createGridRowModel({ source, newRowMeta, newRowCount, filter, editingRowId, statusAt, draftRowId: -900 });
+      const expected = buildOrderedGridRows(source, newRowMeta, newRowCount)
+        .map((row) => (row.kind === "new" ? -row.newIndex - 1 : row.sourceIndex))
+        .filter((id) => id < 0 || id === editingRowId || filter === "all" || (filter === "changed" && statusAt(id) !== "clean"));
+      expected.push(-900);
+      expect(model.ids()).toEqual(expected);
+      expect(model.slice().map((item) => item.id)).toEqual(expected);
+      expect(expected.map(model.indexOf)).toEqual(expected.map((_, i) => i));
+    }
+  }
+});
+
+it("shows pending rows and the active edit without enumerating source statuses", () => {
+  const options = {
+    source: 2 ** 32,
+    filter: "new" as const,
+    newRowCount: 2,
+    statusAt: () => {
+      throw new Error("source rows cannot be new");
+    },
+  };
+  const newRowMeta = [
+    { token: 3, placement: { anchorId: 72, position: "below" as const } },
+    { token: 4, placement: { anchorId: 72, position: "above" as const } },
+  ];
+  expect(createGridRowModel({ ...options, newRowMeta, editingRowId: 72 }).ids()).toEqual([-2, 72, -1]);
+  expect(createGridRowModel({ ...options, newRowMeta }).ids()).toEqual([-2, -1]);
+  expect(createGridRowModel({ ...options, newRowMeta: [] }).ids()).toEqual([-1, -2]);
+  expect(createGridRowModel({ ...options, newRowMeta: [], editingRowId: 72 }).ids()).toEqual([72, -1, -2]);
 });

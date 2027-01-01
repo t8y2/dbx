@@ -1,12 +1,6 @@
 import type { ContributorActivity } from "@/lib/contributorActivity";
 
-export type Contributor = {
-  login: string;
-  avatar_url: string;
-  html_url: string;
-  contributions: number;
-  type?: string;
-};
+export type RankedContributor = { contributor: ContributorActivity; position: number };
 
 export function contributorAvatarUrl(avatarUrl: string, size = 64): string {
   try {
@@ -19,7 +13,7 @@ export function contributorAvatarUrl(avatarUrl: string, size = 64): string {
   }
 }
 
-export function dedupeContributors(contributors: Contributor[]): Contributor[] {
+export function dedupeContributors(contributors: readonly ContributorActivity[]): ContributorActivity[] {
   const seenLogins = new Set<string>();
 
   return contributors.filter((contributor) => {
@@ -30,13 +24,6 @@ export function dedupeContributors(contributors: Contributor[]): Contributor[] {
   });
 }
 
-export function contributorsFromActivity(contributors: readonly ContributorActivity[]): Contributor[] {
-  return dedupeContributors(
-    contributors.map((contributor) => ({
-      login: contributor.login,
-      avatar_url: contributor.avatarUrl,
-      html_url: contributor.profileUrl,
-      contributions: contributor.commits,
-    })),
-  );
+export function rankContributors(contributors: readonly ContributorActivity[]): RankedContributor[] {
+  return dedupeContributors(contributors).map((contributor, index) => ({ contributor, position: index + 1 }));
 }

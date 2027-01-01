@@ -54,7 +54,7 @@
     <a href="https://hub.docker.com/r/t8y2/dbx"><img src="https://img.shields.io/badge/Docker-t8y2%2Fdbx-2496ED?logo=docker&amp;logoColor=white" alt="Docker Hub: t8y2/dbx" /></a>
   </p>
 	  <p>
-    <a href="README.md">English</a> | 简体中文
+    <a href="README.md">English</a> | 简体中文 | <a href="README.ar-EG.md">العربية</a>
   </p>
 
   <p>
@@ -454,10 +454,13 @@ DBX 提供 Web 版本，可通过 Docker 部署。示例使用 `latest` 标签�
 # 默认将密钥保存在持久化的 /app/data 数据卷中。
 docker run -d --pull=always --name dbx -p 4224:4224 \
   -v dbx-data:/app/data \
+  -v dbx-backups:/app/backups \
   t8y2/dbx:latest
 ```
 
-这里使用跨平台的 `dbx-data` 命名卷。中国大陆用户可选用 CNB 镜像
+`dbx-data` 卷保存应用数据，`dbx-backups` 卷保存数据库备份。备份目录请填写 `/app/backups` 或其下已存在且可写的子目录。
+
+中国大陆用户可选用 CNB 镜像
 `docker.cnb.cool/dbxio.com/dbx:latest`，以获得更快的拉取速度。
 
 使用 Docker Compose 时，`deploy/docker-compose.yml` 保留为源码构建配置。
@@ -478,14 +481,15 @@ services:
       - "4224:4224"
     volumes:
       - dbx-data:/app/data
+      - dbx-backups:/app/backups
     restart: unless-stopped
 
 volumes:
   dbx-data:
-
+  dbx-backups:
 ```
 
-连接、插件、AI 和 Tunnel 凭据写入 `dbx.db` 前会加密。桌面端使用本机凭据存储（macOS Keychain、Windows Credential Manager 或 Linux Secret Service）。Web/Docker 与直接运行 `dbx-web` 默认使用同一套数据目录托管密钥：`${DBX_DATA_DIR}/.dbx/secret.key`。只有在开始迁移或第一次写入敏感字段时才创建密钥；普通 Docker 部署只需持久化 `/app/data`，并且必须将 `.dbx/secret.key` 与 `dbx.db` 一起备份。该密钥不能防护整个数据卷被复制或泄露。
+连接、插件、AI 和 Tunnel 凭据写入 `dbx.db` 前会加密。桌面端使用本机凭据存储（macOS Keychain、Windows Credential Manager 或 Linux Secret Service）。Web/Docker 与直接运行 `dbx-web` 默认使用同一套数据目录托管密钥：`${DBX_DATA_DIR}/.dbx/secret.key`。只有在开始迁移或第一次写入敏感字段时才创建密钥；Docker 部署应持久化 `/app/data`，并将 `.dbx/secret.key` 与 `dbx.db` 一起备份。该密钥不能防护整个数据卷被复制或泄露。
 
 Windows 便携版例外：为保证 U 盘可跨电脑使用，本地存储密钥保存在便携数据目录的 `data/.dbx/secret.key`，必须与整个 `data` 目录一起移动和备份。已经由旧版使用 Windows Credential Manager 加密过的便携数据，需要先在原电脑启动一次新版；DBX 会验证旧密钥并将其复制到 U 盘。若原电脑或原密钥已经丢失，现有密文无法自动恢复，只能找回原密钥或恢复迁移前备份。密钥与数据库同行意味着复制或丢失整个 U 盘的人也能解密其中凭据，请妥善保护 U 盘。
 

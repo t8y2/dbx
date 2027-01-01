@@ -92,7 +92,7 @@ function combineErrors(primary: unknown, secondary: unknown): Error {
  * Returned results and progress refer to the caller's statements only (`statement_index`
  * 0..n-1), so existing per-target result mapping keeps working.
  */
-export async function runForeignKeyChecksBatch(statements: readonly string[], mode: "enable" | "disable", executor: ForeignKeyChecksBatchExecutor, onProgress?: (progress: ForeignKeyChecksBatchProgress) => void): Promise<QueryResult[]> {
+export async function runForeignKeyChecksBatch(statements: readonly string[], mode: "enable" | "disable", executor: ForeignKeyChecksBatchExecutor, onProgress?: (progress: ForeignKeyChecksBatchProgress) => void, options?: { continueOnError: boolean }): Promise<QueryResult[]> {
   const count = statements.length;
   if (count === 0) return [];
   let failure: unknown;
@@ -118,7 +118,8 @@ export async function runForeignKeyChecksBatch(statements: readonly string[], mo
         .map((sql) => `${sql};`)
         .join("\n"),
       (progress) => onProgress?.({ completed: Math.min(progress.completed, count), total: count, success: progress.success }),
-      { continueOnError: true },
+      // Truncate and empty operations still collect an outcome for every target.
+      { continueOnError: options?.continueOnError ?? true },
     );
     mapped = results.filter((result) => !result.server_message).map((result, position) => ({ ...result, statement_index: resultIndex(result, position) }));
   } catch (error) {

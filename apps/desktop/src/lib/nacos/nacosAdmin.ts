@@ -122,6 +122,19 @@ export function resolveNacosConsoleUrl(config: Pick<NacosAdminConfig, "implement
 }
 
 /**
+ * Clears the default `/nacos` Admin/V2 context path when switching a Nacos 3
+ * connection to the Console API plane, which is served at `/` by default,
+ * while preserving custom reverse-proxy prefixes.
+ */
+export function resolveNacosContextPathForApiPlaneSwitch(currentContextPath: string, nextPlane: NacosApiPlane): string {
+  const trimmed = currentContextPath.trim();
+  if (nextPlane === "console" && /^\/?nacos\/?$/i.test(trimmed)) {
+    return "";
+  }
+  return currentContextPath;
+}
+
+/**
  * Splits a pasted browser/API URL into the persisted origin and API context.
  * We only strip documented Nacos 3 UI routes; every other prefix remains an
  * explicit context path so reverse proxies are not silently broken.
@@ -694,6 +707,23 @@ export function buildNacosSideBySideDiff(before: string, after: string): NacosSi
   }
 
   return rows;
+}
+
+export function buildNacosMergeDraft(before: string, rows: NacosSideBySideDiffRow[], selected: ReadonlySet<number>): string {
+  if (!selected.size) return before;
+  // 未选的行沿用目标内容，新增行使用目标的换行符，不把对齐用的空位复制进配置。
+  const endings = before.match(/\r\n|\r|\n/g) ?? [];
+  const lines: string[] = [];
+  let previousEnding = "";
+  rows.forEach((row, index) => {
+    const incoming = selected.has(index);
+    if ((incoming ? row.rightType : row.leftType) === "padding") return;
+    if (lines.length) lines.push(previousEnding || endings[0] || "\n");
+    lines.push(incoming ? row.rightContent : row.leftContent);
+    previousEnding = row.leftLineNumber == null ? "" : (endings[row.leftLineNumber - 1] ?? "");
+  });
+  if (lines.length && /[\r\n]$/.test(before)) lines.push(previousEnding || endings[0] || "\n");
+  return lines.join("");
 }
 
 function visibleInlineSegments(content: string, segments: NacosInlineSegment[]): NacosInlineSegment[] {

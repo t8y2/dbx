@@ -36,6 +36,61 @@ describe("read-only write unlock", () => {
     toast.mockClear();
   });
 
+  it("drains requests covered by one confirmation and advances to the next connection", async () => {
+    const store = useReadOnlyUnlockStore();
+    const requests = ["a", "a", "a", "b"].map((connectionId) => store.requestUnlock({ connectionId }));
+    await waitForPending("a");
+    await store.confirm(60);
+    expect(store.pending?.connectionId).toBe("b");
+    store.cancel();
+    await expect(Promise.all(requests)).resolves.toEqual([true, true, true, false]);
+    expect(unlockConnectionWrites).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not apply a late confirmation to the next dialog", async () => {
+    const store = useReadOnlyUnlockStore();
+    const first = store.requestUnlock({ connectionId: "a" });
+    const second = store.requestUnlock({ connectionId: "b" });
+    await waitForPending("a");
+    let finish!: (remaining: number) => void;
+    unlockConnectionWrites.mockReturnValueOnce(new Promise<number>((resolve) => (finish = resolve)));
+    const confirming = store.confirm(60);
+    store.cancel();
+    finish(60_000);
+    await confirming;
+    expect(store.pending?.connectionId).toBe("b");
+    store.cancel();
+    await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
+  });
+
+  it("releases its timer and resolves outstanding requests on disposal", async () => {
+    const store = useReadOnlyUnlockStore();
+    const requests = ["a", "b"].map((connectionId) => store.requestUnlock({ connectionId }));
+    await waitForPending("a");
+    vi.useFakeTimers();
+    try {
+      store.rememberWindow("c", 60_000);
+      expect(vi.getTimerCount()).toBe(1);
+      store.$dispose();
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(Promise.all(requests)).resolves.toEqual([false, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not revive the countdown after a late state refresh on disposal", async () => {
+    const store = useReadOnlyUnlockStore();
+    let finish!: (remaining: number) => void;
+    connectionWriteUnlockState.mockReturnValueOnce(new Promise<number>((resolve) => (finish = resolve)));
+    const request = store.requestUnlock({ connectionId: "a" });
+    store.$dispose();
+    finish(60_000);
+    await expect(request).resolves.toBe(false);
+    expect(store.windows).toEqual({});
+    expect(store.pending).toBeUndefined();
+  });
+
   it("formats remaining time as m:ss", () => {
     expect(formatWriteUnlockRemaining(60_000)).toBe("1:00");
     expect(formatWriteUnlockRemaining(5_000)).toBe("0:05");

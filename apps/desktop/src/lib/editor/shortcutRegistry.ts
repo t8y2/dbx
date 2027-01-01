@@ -11,6 +11,7 @@ export type ShortcutActionId =
   | "explainSql"
   | "formatSql"
   | "expandSelectStar"
+  | "renameSqlAlias"
   | "toggleLineComment"
   | "toggleLineCommentAndAdvance"
   | "toggleBlockComment"
@@ -70,6 +71,7 @@ export type ShortcutActionId =
   | "goToLastPage"
   | "newQuery"
   | "openSettings"
+  | "openPluginCenter"
   | "closeTab"
   | "reopenClosedTab"
   | "openRecentTabs"
@@ -105,6 +107,7 @@ export type ShortcutActionId =
   | "find"
   | "gotoLine"
   | "goToLastEditLocation"
+  | "goToObjectDefinition"
   | "replace"
   | "refreshData"
   | "toggleResultsPane"
@@ -268,6 +271,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutExpandSelectStar",
     scope: "editor",
     defaultShortcut: "Mod+Shift+X",
+  },
+  {
+    id: "renameSqlAlias",
+    labelKey: "settings.shortcutRenameSqlAlias",
+    scope: "editor",
+    defaultShortcut: "Shift+F6",
   },
   {
     id: "toggleLineComment",
@@ -612,6 +621,15 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     defaultShortcut: "Mod+,",
   },
   {
+    // Unbound by default: quick open owns Mod+P and every other Mod+Alt
+    // surface-opening slot is taken (pickers Mod+Alt+C/D/S, search Mod+Alt+F),
+    // so the action waits for the user to pick a free key in settings.
+    id: "openPluginCenter",
+    labelKey: "settings.shortcutOpenPluginCenter",
+    scope: "global",
+    defaultShortcut: "",
+  },
+  {
     id: "closeTab",
     labelKey: "settings.shortcutCloseTab",
     scope: "global",
@@ -828,6 +846,13 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutGoToLastEditLocation",
     scope: "editor",
     defaultShortcut: "Shift+Mod+Backspace",
+  },
+  {
+    id: "goToObjectDefinition",
+    labelKey: "settings.shortcutGoToObjectDefinition",
+    scope: "editor",
+    // F12 opens DevTools in WebView2 before the editor receives the event.
+    defaultShortcut: "Mod+Alt+O",
   },
   {
     id: "replace",
@@ -1184,7 +1209,7 @@ function computeNormalizedShortcutSettings(settings: Partial<ShortcutSettings> |
   }
 
   // 新增动作的默认键可能已经被用户绑定到同作用域的其他动作。保留用户的绑定。
-  for (const actionId of [...TAB_NAVIGATION_HISTORY_ACTIONS, "gotoLine", "createSidebarTable", "createSidebarDatabase"] as ShortcutActionId[]) {
+  for (const actionId of [...TAB_NAVIGATION_HISTORY_ACTIONS, "gotoLine", "createSidebarTable", "createSidebarDatabase", "renameSqlAlias"] as ShortcutActionId[]) {
     if (hasExplicitShortcut(settings, actionId)) continue;
     const definition = SHORTCUT_DEFINITIONS.find((item) => item.id === actionId);
     if (!definition) continue;

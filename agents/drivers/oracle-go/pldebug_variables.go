@@ -44,6 +44,10 @@ func (e *plDebugNativeEntry) nativeVariableNames(ctx context.Context, frame, nat
 				}
 			}
 			if item.SourceRef != nil && item.SourceRef.StopRevision == revision && item.SourceRef.NativeFrameID == int64(nativeFrame) {
+				if item.SourceState == "stale" || (item.SourceRef.stale != nil && *item.SourceRef.stale) {
+					e.mu.Unlock()
+					return []string{}, "Native frame source changed during the original stop"
+				}
 				text = item.SourceRef.Source
 				if item.SourceLine != nil {
 					line = int(*item.SourceLine)
@@ -254,7 +258,11 @@ FROM SYS.ALL_OBJECTS o WHERE o.OWNER = :1 AND o.OBJECT_NAME = :2 AND `+condition
 	if len(targets) != 1 {
 		return plDebugNativeSource{}, errors.New("Frame source container is not uniquely visible")
 	}
-	return plDebugLoadNativeSource(ctx, conn, targets[0])
+	source, err := plDebugLoadNativeSourceBounded(ctx, conn, targets[0], &plDebugNativeSourceBudget{bytes: 1048576, lines: 8192})
+	if err == nil && (source.State != "candidate" || source.Status == nil || *source.Status != "VALID") {
+		err = errors.New("Frame source is incomplete or not VALID")
+	}
+	return source, err
 }
 
 func plDebugNativeDeclarationNames(text string, line int) ([]string, string) {

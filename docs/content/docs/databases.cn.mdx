@@ -97,7 +97,7 @@ Redis、MongoDB、搜索、向量、HBase、配置中心和消息队列工作区
 ### 备份和导出
 
 - [数据库导出](/cn/docs/database-export) 是能力驱动的逻辑 SQL 导出
-- [数据库备份](/cn/docs/database-backup) 当前只在 Desktop 为 MySQL、PostgreSQL 和 openGauss 提供定时一致性备份
+- [数据库备份](/cn/docs/database-backup) 在 Desktop 和 Web 上为 MySQL、PostgreSQL 和 openGauss 提供定时一致性备份
 - 云同步和配置导出只迁移 DBX 配置，不会备份业务数据库
 
 ### 原生 Job 与 Scheduler 作业
@@ -154,7 +154,7 @@ Oracle 和 OceanBase 传统 Job 的 **前台运行** 会等待原生调用返回
 
 ### Desktop 和 Docker/Web
 
-两种运行方式共享大部分 Rust 核心查询、元数据和安全策略，但并非功能完全相同。Desktop 才有本地 SQL 文件目录、系统文件选择、Deep Link、本机 CLI Agent 和定时数据库备份；Web 文件、驱动和 Agent 都位于服务器数据目录。
+两种运行方式共享大部分 Rust 核心查询、元数据和安全策略，但并非功能完全相同。Desktop 才有本地 SQL 文件目录、系统文件选择、Deep Link、本机 CLI Agent；Web 文件、驱动和 Agent 都位于服务器数据目录。
 
 ## 默认端口和连接 URL
 
@@ -164,6 +164,12 @@ RabbitMQ 等服务可能同时有业务端口和管理 API 端口；自定义 AM
 
 DBX 可以解析许多常见 DSN/URL，但不同数据库版本和云厂商参数差异很大。连接测试成功后仍应检查实际数据库、Schema、SSL 和权限范围。
 
+### MySQL 代理不响应连接重置
+
+若代理日志确认握手和查询成功，但 `COM_RESET_CONNECTION` 或 `COM_CHANGE_USER` 被拒绝或一直没有回应，可在原生 MySQL 连接的 **URL 参数** 中添加 `reset_connection=false`，保存并重新连接。该连接的池会跳过重置探测，归还连接时也不会自动重置。删除参数后重新连接即可恢复默认探测。
+
+仅在已确认代理不支持重置时使用。复用连接可能保留会话变量、临时表等状态。设置了连接总数上限的跨标签共享池必须支持重置，不能与此参数同时使用。
+
 ### PolarDB 连接方式
 
 新建连接时选择 **PolarDB**，在 **连接方式** 中选择 **MySQL** 或 **PostgreSQL**。默认使用 MySQL（端口 `3306`，用户名 `root`）。搜索 `PolarDB PG` 并打开 PolarDB 可直接进入 PostgreSQL 模式（端口 `5432`，用户名 `postgres`）。
@@ -171,6 +177,12 @@ DBX 可以解析许多常见 DSN/URL，但不同数据库版本和云厂商参�
 ![PolarDB 连接设置中选中 PostgreSQL 模式，默认端口为 5432](/screenshots/polardb-postgresql.png)
 
 切换模式会保留自定义端口和用户名，并重置驱动专用的 URL 参数。请按实例的实际配置核对连接参数和 TLS 设置，再测试连接。已保存的 PolarDB MySQL 连接可继续使用。
+
+### Elasticsearch 反向代理子路径
+
+如果 Nginx 将 `https://search.example.com/es/` 转发至 Elasticsearch，在直连模式下填写主机 `search.example.com`、端口 `443` 并启用 HTTPS。在 **连接参数 → 添加参数** 中填写参数名 `pathPrefix`，值为 `/es`。仅填写路径，完整地址、查询参数和相对路径段会被拒绝。
+
+将 **连通性检查路径** 留空即可探测 `/es/`。如需探测 `/es/_cluster/health`，填写 `/_cluster/health`。展开索引将请求 `/es/_cat/indices`。在查询编辑器中使用 `GET /orders/_search` 即可，无需重复填写 `/es`。单独设置连通性检查路径只影响探测请求。Kibana 代理仍使用自己的基础路径。
 
 ### Elasticsearch API Key 认证
 

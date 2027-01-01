@@ -1,6 +1,8 @@
+import { pinyinInitialMatchRanges } from "@/lib/common/completionMatch";
+import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
 import { compileSearchRegex, parseSlashDelimitedRegexQuery } from "@/lib/common/searchPattern";
 
-export type SidebarSearchMatchKind = "exact" | "prefix" | "word-prefix" | "substring" | "suffix" | "abbreviation" | "fuzzy" | "regex";
+export type SidebarSearchMatchKind = "exact" | "prefix" | "word-prefix" | "substring" | "suffix" | "abbreviation" | "pinyin-prefix" | "pinyin-subsequence" | "fuzzy" | "regex";
 
 /**
  * Foreground match-mode chosen in the sidebar search bar (#13505).
@@ -21,8 +23,9 @@ export interface SidebarSearchMatch {
 
 export type SidebarSearchHighlightRange = [start: number, end: number];
 
-export type SidebarLabelMatcher = (label: string) => SidebarSearchMatch | null;
-export type SidebarHighlightMatcher = (label: string) => SidebarSearchHighlightRange[];
+type SearchTarget = "connection" | "object";
+export type SidebarLabelMatcher = (label: string, target?: SearchTarget) => SidebarSearchMatch | null;
+export type SidebarHighlightMatcher = (label: string, target?: SearchTarget) => SidebarSearchHighlightRange[];
 
 function isWordBoundary(text: string, index: number): boolean {
   if (index === 0) return true;
@@ -85,7 +88,7 @@ function isAscii(value: string): boolean {
 }
 
 /**
- * Every tier below the prefix check (word prefix, substring, abbreviation, subsequence, separator-blind
+ * Every non-pinyin tier below the prefix check (word prefix, substring, abbreviation, subsequence, separator-blind
  * and word-segment concatenation) needs the query's characters to appear in order in the lower-cased
  * label, so a label that fails this scan cannot match any of them. It allocates nothing, which keeps
  * the long tail of non-matching labels in a 100k-table sidebar from running the allocating tiers.
@@ -99,6 +102,13 @@ function lowerQueryIsSubsequenceOf(lowerLabel: string, lowerQuery: string): bool
     if (lowerLabel.charCodeAt(i) === lowerQuery.charCodeAt(j)) j++;
   }
   return j === lowerQuery.length;
+}
+
+function matchPinyinLabel(label: string, lowerQuery: string): SidebarSearchMatch | null {
+  if (!containsHan(label) || !/^[a-z0-9]+$/.test(lowerQuery)) return null;
+  const initials = pinyinFirstLetters(label);
+  if (initials.startsWith(lowerQuery)) return { kind: "pinyin-prefix", score: 55 };
+  return orderedSubsequenceSpan(initials, lowerQuery) ? { kind: "pinyin-subsequence", score: 35 } : null;
 }
 
 const MIN_CONCAT_PREFIX_LEN = 2;
@@ -174,13 +184,9 @@ function testRegex(regex: RegExp, value: string): boolean {
   return matched;
 }
 
-function matchSidebarLabelWithRegex(label: string, query: string, regex: RegExp | null, invalidRegex = false, matchMode: SidebarSearchMatchMode = "fuzzy"): SidebarSearchMatch | null {
+/** Plain-text scoring for search inputs that don't interpret slash-delimited regexes. */
+export function matchPlainSidebarLabel(label: string, query: string, matchMode: SidebarSearchMatchMode = "fuzzy", target: SearchTarget = "connection"): SidebarSearchMatch | null {
   if (!query) return null;
-
-  if (invalidRegex) return null;
-
-  if (regex) return testRegex(regex, label) ? { kind: "regex", score: 95 } : null;
-
   // Case-insensitive comparison is centralized here so callers can pass the
   // original label and query. The original label is what the boundary-aware
   // tiers below need to detect camelCase transitions ("camelCaseTable" reads
@@ -192,7 +198,9 @@ function matchSidebarLabelWithRegex(label: string, query: string, regex: RegExp 
   if (matchMode === "exact") return null;
   if (lowerLabel.startsWith(lowerQuery)) return { kind: "prefix", score: 90 };
 
-  if (isAscii(lowerQuery) && !lowerQueryIsSubsequenceOf(lowerLabel, lowerQuery)) return null;
+  if (isAscii(lowerQuery) && !lowerQueryIsSubsequenceOf(lowerLabel, lowerQuery)) {
+    return matchMode === "fuzzy" && target === "connection" ? matchPinyinLabel(label, lowerQuery) : null;
+  }
 
   if (matchMode === "edges") {
     // Strict mode stays literal: only the whole-label start/end counts. The
@@ -208,6 +216,8 @@ function matchSidebarLabelWithRegex(label: string, query: string, regex: RegExp 
 
   if (matchMode === "fuzzy") {
     if (lowerQuery.length >= 2 && matchesAbbreviation(label, lowerQuery, lowerLabel)) return { kind: "abbreviation", score: 60 };
+    const pinyin = target === "connection" ? matchPinyinLabel(label, lowerQuery) : null;
+    if (pinyin?.kind === "pinyin-prefix") return pinyin;
     if (matchesSubsequence(label, lowerQuery, lowerLabel)) return { kind: "fuzzy", score: 40 };
 
     // Separator-blind matching: strip underscores, hyphens, dots, spaces,
@@ -227,6 +237,7 @@ function matchSidebarLabelWithRegex(label: string, query: string, regex: RegExp 
     if (matchesWordPrefixConcatenation(label, query)) {
       return { kind: "abbreviation", score: 50 };
     }
+    return pinyin;
   }
 
   return null;
@@ -251,20 +262,15 @@ function normalizedMatchMode(mode: SidebarSearchMatchMode | undefined): SidebarS
 }
 
 export function createSidebarLabelMatcher(query: string, options: SidebarSearchMatcherOptions = {}): SidebarLabelMatcher {
-  // Regex keeps its own semantics; the mode only gates the plain-text ladder.
+  if (!query) return () => null;
   const matchMode = normalizedMatchMode(options.matchMode);
-  if (options.regexMode) {
-    const compiled = compileSearchRegex(query);
-    return (label) => matchSidebarLabelWithRegex(label, query, compiled.regex, compiled.invalid, matchMode);
-  }
-
   // Exact names remain literal, including slash-delimited object names.
-  if (matchMode === "exact") return (label) => matchSidebarLabelWithRegex(label, query, null, false, matchMode);
-  const regex = parseSlashDelimitedRegexQuery(query);
-  // A slash-delimited expression is an explicit regex request even when it is
-  // malformed.  Do not silently reinterpret an invalid pattern as fuzzy text.
-  const invalidRegex = slashDelimitedCandidate(query) && !regex;
-  return (label) => matchSidebarLabelWithRegex(label, query, regex, invalidRegex, matchMode);
+  if (options.regexMode || (matchMode !== "exact" && slashDelimitedCandidate(query))) {
+    const regex = options.regexMode ? compileSearchRegex(query).regex : parseSlashDelimitedRegexQuery(query);
+    if (!regex) return () => null;
+    return (label) => (testRegex(regex, label) ? { kind: "regex", score: 95 } : null);
+  }
+  return (label, target) => matchPlainSidebarLabel(label, query, matchMode, target);
 }
 
 export function matchSidebarLabel(label: string, query: string, options: SidebarSearchMatcherOptions = {}): SidebarSearchMatch | null {
@@ -429,7 +435,7 @@ function matchRegexHighlightRanges(label: string, compiled: { regex: RegExp; sti
   return ranges;
 }
 
-function matchPlainTextHighlightRanges(label: string, lowerQuery: string, rawQuery: string, matchMode: SidebarSearchMatchMode): SidebarSearchHighlightRange[] {
+function matchPlainTextHighlightRanges(label: string, lowerQuery: string, rawQuery: string, matchMode: SidebarSearchMatchMode, target: SearchTarget = "connection"): SidebarSearchHighlightRange[] {
   if (!label || !lowerQuery) return [];
 
   const foldMap = buildCaseFoldMap(label);
@@ -464,6 +470,16 @@ function matchPlainTextHighlightRanges(label: string, lowerQuery: string, rawQue
   }
 
   if (matchMode !== "fuzzy") return [];
+  // Mixed names can also match literal abbreviations. Highlight the winning tier.
+  if (target === "connection" && containsHan(label) && /^[a-z0-9]+$/.test(lowerQuery)) {
+    const match = matchPlainSidebarLabel(label, rawQuery);
+    if (match?.kind === "pinyin-prefix" || match?.kind === "pinyin-subsequence") {
+      const offsets = pinyinInitialMatchRanges(label, lowerQuery) ?? [];
+      const ranges: SidebarSearchHighlightRange[] = [];
+      for (let i = 0; i < offsets.length; i += 2) ranges.push([offsets[i]!, offsets[i + 1]!]);
+      return ranges;
+    }
+  }
   if (isAscii(lowerQuery) && !lowerQueryIsSubsequenceOf(lowerLabel, lowerQuery)) return [];
 
   // Abbreviation: word-boundary initials.
@@ -544,7 +560,7 @@ export function createSidebarHighlightMatcher(query: string, options: SidebarSea
   }
 
   const lowerQuery = query.toLowerCase();
-  return (label) => matchPlainTextHighlightRanges(label, lowerQuery, query, matchMode);
+  return (label, target) => matchPlainTextHighlightRanges(label, lowerQuery, query, matchMode, target);
 }
 
 export function matchSidebarHighlightRanges(label: string, query: string, options: SidebarSearchMatcherOptions = {}): SidebarSearchHighlightRange[] {

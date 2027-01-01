@@ -8,6 +8,8 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "fkey",
   "trigger",
   "constraint",
+  "partition",
+  "subpartition",
   "event",
   "procedure",
   "function",
@@ -165,6 +167,10 @@ export function sidebarTreeNodeComment(node: TreeNode, showConnectionNotes: bool
     return typeof comment === "string" && comment ? comment : null;
   }
   return node.comment || null;
+}
+
+export function sidebarTreeCommentBelowName(node: TreeNode): boolean {
+  return (node.type === "table" || node.type === "view" || node.type === "materialized_view") && !!node.comment?.trim();
 }
 
 export function isSidebarCommentSupportedType(type: TreeNodeType): boolean {

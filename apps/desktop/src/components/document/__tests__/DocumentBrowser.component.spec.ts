@@ -7,6 +7,8 @@ import * as provider from "@/lib/app/documentStoreProvider";
 import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+import type { DataGridJsonDocumentEditor } from "@/lib/dataGrid/insertJsonDocument";
+import { mongoDocumentGridClipboardText, mongoDocumentGridDisplayText, mongoDocumentGridEditorText, mongoDocumentGridExternalValue } from "@/lib/mongo/mongoDocumentValues";
 import DocumentBrowser from "../DocumentBrowser.vue";
 
 vi.mock("@/components/grid/DataGrid.vue", () => ({
@@ -135,4 +137,87 @@ it("expands a wide subtree without mounting its rows", async () => {
   expect(rows).toHaveLength(collapsedCount + wideChildCount);
   expect(rows.at(-2)).toMatchObject({ path: "wide.item", depth: 1 });
   expect(rows.at(-1)).toMatchObject({ path: "status", depth: 0 });
+});
+
+it.each(["a", "b"])("invalidates the original JSON edit on import refresh, even if the new row has id %s", async (nextId) => {
+  const find = vi
+    .spyOn(api, "documentFindDocuments")
+    .mockResolvedValueOnce({ documents: [{ _id: "a", value: "before" }], total: 1 })
+    .mockResolvedValueOnce({ documents: [{ _id: nextId, value: "after" }], total: 1 });
+  const update = vi.spyOn(api, "documentUpdateDocument");
+  const insert = vi.spyOn(api, "documentInsertDocument");
+  const remove = vi.spyOn(api, "documentDeleteDocument");
+  const browser = await mountBrowser();
+  const { setupState } = browser.$ as unknown as { setupState: { openMongoJsonDocument: DataGridJsonDocumentEditor; loading: boolean } };
+  const session = setupState.openMongoJsonDocument(0)!;
+  expect(session.initialText).toContain("before");
+  useConnectionStore().mongoImportCompleted = { connectionId: "test", database: "test", collection: "people", at: Date.now() };
+  await vi.waitFor(() => expect(find).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(setupState.loading).toBe(false));
+  await expect(session.submit('{"value":"edited"}')).rejects.toThrow(i18n.global.t("grid.jsonDocumentReopen"));
+  await expect(session.submit('{"_id":"a","value":"edited"}')).rejects.toThrow();
+  expect(update).not.toHaveBeenCalled();
+  expect(insert).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+});
+
+it("rejects in-place document identity changes before a grid edit writes", async () => {
+  vi.spyOn(api, "documentFindDocuments").mockResolvedValue({ documents: [{ _id: "a" }], total: 1 });
+  const update = vi.spyOn(api, "documentUpdateDocument");
+  const browser = await mountBrowser();
+  const { setupState } = browser.$ as unknown as { setupState: { openMongoJsonDocument: DataGridJsonDocumentEditor; documents: { _id: string }[] } };
+  const session = setupState.openMongoJsonDocument(0)!;
+  setupState.documents[0]!._id = "b";
+  await expect(session.submit('{"value":"edited"}')).rejects.toThrow(i18n.global.t("grid.jsonDocumentReopen"));
+  expect(update).not.toHaveBeenCalled();
+});
+
+it("submits only the opened document and lets Add another continue across its own reload", async () => {
+  vi.spyOn(api, "documentFindDocuments").mockResolvedValue({ documents: [{ _id: "a" }], total: 1 });
+  const update = vi.spyOn(api, "documentUpdateDocument").mockResolvedValue(1);
+  const insert = vi.spyOn(api, "documentInsertDocument").mockResolvedValue("new");
+  const browser = await mountBrowser();
+  const { setupState } = browser.$ as unknown as { setupState: { openMongoJsonDocument: DataGridJsonDocumentEditor } };
+  const editing = setupState.openMongoJsonDocument(0)!;
+  await editing.submit('{"value":"changed"}');
+  expect(update).toHaveBeenCalledOnce();
+  expect(update.mock.calls[0]!.slice(0, 3)).toEqual(["test", "test", "people"]);
+  const adding = setupState.openMongoJsonDocument()!;
+  await adding.submit('{"value":1}');
+  await adding.submit('{"value":2}');
+  expect(insert).toHaveBeenCalledTimes(2);
+});
+
+it("distinguishes browser date literals from BSON strings using the matching typed document", async () => {
+  const iso = "2026-09-24T02:00:00.000Z";
+  const text = `ISODate("${iso}")`;
+  const documents = [{ _id: "a", at: text, note: text }];
+  const extended_documents = [{ _id: "a", at: { $date: { $numberLong: String(Date.parse(iso)) } }, note: text }];
+  vi.spyOn(api, "documentFindDocuments").mockResolvedValue({ documents, extended_documents, total: 1 });
+  const browser = await mountBrowser();
+  const { setupState } = browser.$ as unknown as { setupState: { gridResult: { rows: string[][] } } };
+  const [, at, note] = setupState.gridResult.rows[0]!;
+  expect(mongoDocumentGridDisplayText(at)).toBe(iso);
+  expect(mongoDocumentGridDisplayText(at, { kind: "datetime", unit: "auto", pattern: "YYYY-MM-DD HH:mm:ss", timezone: "Asia/Shanghai" })).toBe("2026-09-24 10:00:00");
+  expect(mongoDocumentGridEditorText(at)).toBe(text);
+  expect(mongoDocumentGridClipboardText(at)).toBe(text);
+  expect(mongoDocumentGridExternalValue(at!)).toBe(text);
+  expect(note).toBe(text);
+  expect(mongoDocumentGridDisplayText(note)).toBeUndefined();
+});
+
+it("pairs appended grid rows with their own date metadata rather than the first chunk", async () => {
+  const text = 'ISODate("2026-01-01T00:00:00.000Z")';
+  const first = Array.from({ length: 200 }, (_, index) => ({ _id: String(index), at: text }));
+  const last = { _id: "200", at: text };
+  const find = vi
+    .spyOn(api, "documentFindDocuments")
+    .mockResolvedValueOnce({ documents: first, extended_documents: first, total: 201 })
+    .mockResolvedValueOnce({ documents: [last], extended_documents: [{ ...last, at: { $date: { $numberLong: "1767225600000" } } }], total: 201 });
+  const browser = await mountBrowser();
+  const { setupState } = browser.$ as unknown as { setupState: { gridResult: { rows: string[][] } } };
+  await vi.waitFor(() => expect(setupState.gridResult.rows).toHaveLength(201));
+  expect(find.mock.calls[1]?.slice(3, 5)).toEqual([200, 200]);
+  expect(setupState.gridResult.rows[0]?.[1]).toBe(text);
+  expect(mongoDocumentGridDisplayText(setupState.gridResult.rows[200]?.[1])).toBe("2026-01-01T00:00:00.000Z");
 });

@@ -96,4 +96,39 @@ class PlDebugBreakpointInventoryTest {
             record(1, ROOT).replace("Line 12", "Line 13")
         }) assertThrows(IllegalStateException.class, () -> empty.confirmSet(ROOT, 1, malformed));
     }
+
+    @Test
+    void assignsADeferredNumberOnlyFromACompleteObservedTransition() {
+        var callee = new PlDebugBreakpointInventory.Program("SYS", "CALLEE", 1, 3);
+        String root = record(1, ROOT);
+        String unused = "  unused. SYS.CALLEE, Line 3\n";
+        var inventory = PlDebugBreakpointInventory.empty(PlDebugBreakpointInventory.EMPTY)
+            .confirmSet(ROOT, 1, root).confirmDeferredSet(callee, root + unused);
+        assertTrue(inventory.hasPending());
+        assertNull(inventory.entries().get(1).number());
+        assertTrue(inventory.resolveDeferred(root + unused).numbers().isEmpty());
+        var resolved = inventory.resolveDeferred(root + record(7, callee));
+        assertEquals(java.util.Map.of(callee, 7), resolved.numbers());
+        assertFalse(resolved.inventory().hasPending());
+        assertEquals(root, resolved.inventory().entry(1).text());
+        assertEquals(callee, resolved.inventory().entry(7).program());
+        assertNull(inventory.entries().get(1).number(), "The previous snapshot must not acquire a guessed number");
+        assertEquals(root, resolved.inventory().confirmDelete(7, root).raw());
+    }
+
+    @Test
+    void deferredResolutionCannotHideForeignChangesMissingRequestsOrNumberReuse() {
+        var callee = new PlDebugBreakpointInventory.Program("SYS", "CALLEE", 1, 3);
+        String root = record(1, ROOT), unused = "  unused. SYS.CALLEE, Line 3\n";
+        var inventory = PlDebugBreakpointInventory.empty(PlDebugBreakpointInventory.EMPTY)
+            .confirmSet(ROOT, 1, root).confirmDeferredSet(callee, root + unused);
+        for (String changed : new String[] {root, record(7, callee), root + record(1, callee),
+            root + record(7, callee).replace("Line 3", "Line 4"),
+            root + record(7, callee) + record(8, ROOT),
+            root.replace("] \n", "] Disabled.\n") + record(7, callee)}) {
+            assertThrows(IllegalStateException.class, () -> inventory.resolveDeferred(changed));
+        }
+        assertThrows(IllegalStateException.class, () -> inventory.confirmDeferredSet(callee, root + unused + unused));
+        assertNull(inventory.entries().get(1).number());
+    }
 }

@@ -42,7 +42,15 @@ public final class JdbcExecutor {
 
     /** Latch cancellation across the sequential statements of one native driver operation. */
     public NativeOperation beginNativeOperation() {
-        NativeOperation operation = new NativeOperation();
+        return beginNativeOperation(false);
+    }
+
+    NativeOperation beginRoutineOperation() {
+        return beginNativeOperation(true);
+    }
+
+    private NativeOperation beginNativeOperation(boolean routine) {
+        NativeOperation operation = new NativeOperation(routine);
         nativeOperations.add(operation);
         return operation;
     }
@@ -50,8 +58,10 @@ public final class JdbcExecutor {
     public final class NativeOperation implements AutoCloseable {
         private final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         private final NativeOperation parent = AgentExecutionContext.statementOperation();
+        private final Set<Statement> routineStatements;
 
-        private NativeOperation() {
+        private NativeOperation(boolean routine) {
+            routineStatements = routine ? java.util.concurrent.ConcurrentHashMap.newKeySet() : null;
         }
 
         public void checkCancelled() {
@@ -59,6 +69,20 @@ public final class JdbcExecutor {
             if (cancelled.get()) {
                 throw new java.util.concurrent.CancellationException("Native JDBC operation cancelled");
             }
+        }
+
+        void cancelRoutine() throws SQLException {
+            if (!cancelled.compareAndSet(false, true)) return;
+            SQLException failure = null;
+            for (Statement statement : routineStatements) {
+                try {
+                    statement.cancel();
+                } catch (SQLException error) {
+                    if (failure == null) failure = error;
+                    else failure.addSuppressed(error);
+                }
+            }
+            if (failure != null) throw failure;
         }
 
         @Override
@@ -76,21 +100,28 @@ public final class JdbcExecutor {
     public <S extends Statement> TrackedStatement<S> trackStatement(S statement) {
         java.util.Objects.requireNonNull(statement, "statement");
         activeStatements.add(statement);
-        return new TrackedStatement<>(statement);
+        NativeOperation operation = AgentExecutionContext.statementOperation();
+        if (operation != null && operation.routineStatements != null) operation.routineStatements.add(statement);
+        return new TrackedStatement<>(statement, operation);
     }
 
     /** Owns the original JDBC Statement without changing its identity or unwrap behavior. */
     public final class TrackedStatement<S extends Statement> implements AutoCloseable {
         private final S statement;
         private boolean closed;
+        private boolean closeConfirmed;
+        private final NativeOperation operation;
 
-        private TrackedStatement(S statement) {
+        private TrackedStatement(S statement, NativeOperation operation) {
             this.statement = statement;
+            this.operation = operation;
         }
 
         public S statement() {
             return statement;
         }
+
+        public boolean closeConfirmed() { return closeConfirmed; }
 
         @Override
         public void close() throws SQLException {
@@ -98,8 +129,10 @@ public final class JdbcExecutor {
             closed = true;
             try {
                 statement.close();
+                closeConfirmed = true;
             } finally {
                 activeStatements.remove(statement);
+                if (operation != null && operation.routineStatements != null) operation.routineStatements.remove(statement);
             }
         }
     }
@@ -111,6 +144,20 @@ public final class JdbcExecutor {
     /** Execute one batch once, consuming every row and response even when retention is capped. */
     public List<QueryResult> executeAll(Connection conn, String sql, int maxRows, Integer fetchSize,
         int timeoutSecs, ResultValueReader valueReader) {
+        return executeAll(conn, sql, maxRows, fetchSize, timeoutSecs, valueReader, StatementMessageReader.NONE);
+    }
+
+    public List<QueryResult> executeAll(Connection conn, String sql, int maxRows, Integer fetchSize,
+        int timeoutSecs, ResultValueReader valueReader, String schema, Function<String, String> setSchemaSql,
+        StatementMessageReader messageReader) {
+        return unchecked(() -> {
+            applySchema(conn, schema, setSchemaSql, () -> "");
+            return executeAll(conn, trimSql(sql), maxRows, fetchSize, timeoutSecs, valueReader, messageReader);
+        });
+    }
+
+    private List<QueryResult> executeAll(Connection conn, String sql, int maxRows, Integer fetchSize,
+        int timeoutSecs, ResultValueReader valueReader, StatementMessageReader messageReader) {
         return unchecked(() -> {
             long start = System.currentTimeMillis();
             int retainedRows = Math.max(maxRows, 1);
@@ -122,11 +169,15 @@ public final class JdbcExecutor {
                     applyQueryTimeout(stmt, timeoutSecs);
                     if (fetchSize != null && fetchSize > 0) stmt.setFetchSize(fetchSize);
                     boolean hasResult = stmt.execute(sql);
+                    // The DM driver may replace the statement's print buffer on getMoreResults().
+                    List<String> output = readBatchMessages(messageReader, stmt);
                     while (true) {
                         if (hasResult) {
                             try (ResultSet rs = stmt.getResultSet()) {
                                 QueryResult result = readResultSet(rs, System.currentTimeMillis() - start, retainedRows, valueReader);
-                                while (rs.next()) { /* fully consume rows beyond the UI limit */ }
+                                if (result.getTruncated()) {
+                                    while (rs.next()) { /* fully consume rows beyond the UI limit */ }
+                                }
                                 results.add(result);
                             }
                         } else {
@@ -141,12 +192,31 @@ public final class JdbcExecutor {
                     if (results.isEmpty()) results.add(new QueryResult(Collections.emptyList(), Collections.emptyList(),
                         0, System.currentTimeMillis() - start, false));
                     appendStatementWarnings(results.get(results.size() - 1), stmt);
+                    if (output != null && !output.isEmpty()) {
+                        QueryResult tabular = results.stream().filter(r -> !r.getColumns().isEmpty()).findFirst().orElse(null);
+                        if (tabular == null) {
+                            results.set(0, withStatementMessages(results.get(0), stmt, retainedRows, ignored -> output));
+                        } else {
+                            for (String message : output) {
+                                if (message != null) tabular.addInformationalMessage(message, null);
+                            }
+                        }
+                    }
                     return results;
                 } finally {
                     activeStatements.remove(stmt);
                 }
             }
         });
+    }
+
+    private static List<String> readBatchMessages(StatementMessageReader reader, Statement statement) {
+        try {
+            return reader.read(statement);
+        } catch (Exception ignored) {
+            // Informational output must not fail a successfully executed procedure.
+            return Collections.emptyList();
+        }
     }
 
     private static void appendStatementWarnings(QueryResult result, Statement stmt) {

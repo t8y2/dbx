@@ -43,6 +43,10 @@ impl CredentialKey {
     fn new(owner_scope: &str, connection_id: &str) -> Self {
         Self { owner_scope: owner_scope.to_string(), connection_id: connection_id.to_string() }
     }
+
+    fn current(connection_id: &str) -> Self {
+        Self { owner_scope: current_credential_owner().unwrap_or_default(), connection_id: connection_id.to_string() }
+    }
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -65,6 +69,8 @@ struct SessionCredential {
 #[derive(Default)]
 struct SessionCredentialState {
     credentials: HashMap<CredentialKey, SessionCredential>,
+    // 登录失败可能回滚本次密码写入，仍需阻止同一会话继续自动握手。
+    auth_failures: HashMap<CredentialKey, String>,
     purpose_credentials: HashMap<PurposeCredentialKey, SessionCredential>,
     pool_credential_owners: HashMap<String, String>,
     next_generation: u64,
@@ -128,6 +134,7 @@ impl SessionCredentialStore {
         state.next_generation = state.next_generation.checked_add(1).expect("session credential generation overflow");
         let key = CredentialKey::new(owner_scope, connection_id);
         let generation = state.next_generation;
+        state.auth_failures.remove(&key);
         state.credentials.insert(key.clone(), SessionCredential { password: password.to_string(), generation });
         Some(SessionCredentialWriteToken { key, generation })
     }
@@ -136,6 +143,28 @@ impl SessionCredentialStore {
     pub fn get(&self, owner_scope: &str, connection_id: &str) -> Option<String> {
         let state = self.state.read().unwrap_or_else(|error| error.into_inner());
         state.credentials.get(&CredentialKey::new(owner_scope, connection_id)).map(|entry| entry.password.clone())
+    }
+
+    pub(super) fn record_auth_failure(&self, connection_id: &str, error: &str) {
+        let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
+        state.auth_failures.insert(CredentialKey::current(connection_id), error.to_string());
+    }
+
+    pub(super) fn check_auth_failure(&self, connection_id: &str) -> Result<(), String> {
+        let state = self.state.read().unwrap_or_else(|error| error.into_inner());
+        match state.auth_failures.get(&CredentialKey::current(connection_id)) {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn clear_auth_failure(&self, connection_id: &str) {
+        let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
+        state.auth_failures.remove(&CredentialKey::current(connection_id));
+    }
+
+    pub(super) fn clear_all_auth_failures(&self) {
+        self.state.write().unwrap_or_else(|error| error.into_inner()).auth_failures.clear();
     }
 
     /// Stores an additional transient secret for a connection-specific purpose.
@@ -179,7 +208,9 @@ impl SessionCredentialStore {
     /// 清除某个 owner 作用域下的临时密码（连接删除 / "断开并忘记本次密码"）。
     pub fn remove(&self, owner_scope: &str, connection_id: &str) {
         let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
-        state.credentials.remove(&CredentialKey::new(owner_scope, connection_id));
+        let key = CredentialKey::new(owner_scope, connection_id);
+        state.credentials.remove(&key);
+        state.auth_failures.remove(&key);
         state.purpose_credentials.retain(|key, _| {
             key.credential.owner_scope != owner_scope || key.credential.connection_id != connection_id
         });
@@ -213,6 +244,7 @@ impl SessionCredentialStore {
     pub fn clear_owner(&self, owner_scope: &str) {
         let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
         state.credentials.retain(|key, _| key.owner_scope != owner_scope);
+        state.auth_failures.retain(|key, _| key.owner_scope != owner_scope);
         state.purpose_credentials.retain(|key, _| key.credential.owner_scope != owner_scope);
     }
 
@@ -221,6 +253,7 @@ impl SessionCredentialStore {
     pub fn clear_connection(&self, connection_id: &str) {
         let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
         state.credentials.retain(|key, _| key.connection_id != connection_id);
+        state.auth_failures.retain(|key, _| key.connection_id != connection_id);
         state.purpose_credentials.retain(|key, _| key.credential.connection_id != connection_id);
         let pool_prefix = format!("{connection_id}:");
         state
@@ -232,6 +265,7 @@ impl SessionCredentialStore {
     pub fn clear(&self) {
         let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
         state.credentials.clear();
+        state.auth_failures.clear();
         state.purpose_credentials.clear();
     }
 

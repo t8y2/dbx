@@ -15,6 +15,7 @@ import {
 const categoryLabels = {
   editor: "Editor",
   formatter: "SQL Formatter",
+  general: "General",
   appearance: "Appearance",
   navigation: "Navigation",
   data: "Data",
@@ -246,29 +247,39 @@ describe("settings search", () => {
     expect(webEntries.map((entry) => entry.id)).toEqual(expect.arrayContaining(["sql-file-editor-max-mb", "sql-file-web-upload-max-mb"]));
   });
 
-  it("points the debug logging result at the About tab that renders the switch", () => {
+  it("exposes transfer on both platforms and limits tray and close behavior to desktop", () => {
+    expect(resolveSettingsCategory("general")).toBe("general");
+    const entries = (isWeb: boolean) => resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb, visibleCategories: new Set<SettingsCategory>(["general"]) }, translate, categoryLabels);
+    const desktop = entries(false);
+    for (const id of ["general-tray", "general-start-minimized", "general-quit", "general-transfer"]) {
+      expect(desktop).toContainEqual(expect.objectContaining({ id, category: "general", targetId: id }));
+    }
+    expect(entries(true).map((entry) => entry.id)).toEqual(["general-transfer"]);
+  });
+
+  it("points the debug logging result at the General tab that renders the switch", () => {
     // The 启用调试日志 switch (id="debug-logging-enabled") is rendered inside the
-    // About section, next to the debug log copy/download/clear actions. The
+    // General section, next to the debug log copy/download/clear actions. The
     // search entry used to claim "appearance", so picking the result switched
     // to 外观 and never revealed the control (regression from #10308).
     expect(SETTINGS_SEARCH_DEFINITIONS).toContainEqual({
-      id: "about-debug-logs",
-      category: "about",
+      id: "general-debug-logs",
+      category: "general",
       titleKey: "settings.debugLoggingEnabled",
       descriptionKey: "settings.debugLoggingEnabledDescription",
-      targetId: "about",
+      targetId: "general-debug-logs",
       visible: expect.any(Function),
     });
     expect(SETTINGS_SEARCH_DEFINITIONS.map((definition) => definition.id)).not.toContain("appearance-debug-logs");
 
-    const desktopEntries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: new Set<SettingsCategory>(["appearance", "about"]) }, translate, categoryLabels);
-    const entry = desktopEntries.find((item) => item.id === "about-debug-logs");
-    expect(entry?.category).toBe("about");
-    expect(entry?.categoryLabel).toBe("About");
-    expect(entry?.targetId).toBe("about");
+    const desktopEntries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: new Set<SettingsCategory>(["general", "appearance", "about"]) }, translate, categoryLabels);
+    const entry = desktopEntries.find((item) => item.id === "general-debug-logs");
+    expect(entry?.category).toBe("general");
+    expect(entry?.categoryLabel).toBe("General");
+    expect(entry?.targetId).toBe("general-debug-logs");
 
-    const webEntries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: true, visibleCategories: new Set<SettingsCategory>(["appearance", "about"]) }, translate, categoryLabels);
-    expect(webEntries.map((item) => item.id)).not.toContain("about-debug-logs");
+    const webEntries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: true, visibleCategories: new Set<SettingsCategory>(["general", "appearance", "about"]) }, translate, categoryLabels);
+    expect(webEntries.map((item) => item.id)).not.toContain("general-debug-logs");
   });
 
   it("maps legacy SQL file settings navigation to the editor", () => {
@@ -401,11 +412,11 @@ describe("settings search", () => {
       "settings.showTrayIcon": "Show tray icon",
       "settings.showTrayIconDescription": "Keep DBX hidden in the background",
     };
-    const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: new Set<SettingsCategory>(["appearance"]) }, (key) => descriptionTranslations[key] ?? key, categoryLabels);
+    const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: new Set<SettingsCategory>(["appearance", "general"]) }, (key) => descriptionTranslations[key] ?? key, categoryLabels);
 
     expect(searchSettings(entries, "high-DPI", "en").map((entry) => entry.id)).toEqual(["appearance-ui-scale"]);
     expect(searchSettings(entries, "toolbar and dialogs", "en").map((entry) => entry.id)).toEqual(["appearance-ui-font"]);
-    expect(searchSettings(entries, "hidden in the background", "en").map((entry) => entry.id)).toEqual(["appearance-tray"]);
+    expect(searchSettings(entries, "hidden in the background", "en").map((entry) => entry.id)).toEqual(["general-tray"]);
   });
 
   it("indexes the metadata cache memory limit under data settings", () => {

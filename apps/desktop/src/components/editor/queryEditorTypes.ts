@@ -31,6 +31,7 @@ export interface QueryEditorProps {
   syntaxDialect?: CodeMirrorSqlDialectName;
   formatDialect?: SqlFormatDialect;
   formatRequestId?: number;
+  formatRequestMode?: "local";
   compressRequestId?: number;
   /** Toolbar `a`/`A`: convert keywords in place, matching `keywordCaseRequestMode`. */
   keywordCaseRequestId?: number;

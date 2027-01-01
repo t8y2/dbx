@@ -9361,6 +9361,11 @@ export default withEnglishFallback({
     noRowOnSide: "Brak rekordów",
   },
   settings: {
+    aiSqlApplyTargetReview: "Nowa karta i potwierdzenie",
+    aiSqlApplyTargetReviewDescription: "Po odpowiedzi otwórz SQL w nowym zapytaniu. Przy wielu blokach wybierz jeden. Anulowanie wykonania zachowa szkic.",
+    aiSqlReviewChoose: "Wybierz SQL dla nowego zapytania",
+    aiSqlReviewConfirm: "Wykonać SQL w nowym zapytaniu?",
+    aiSqlReviewChanged: "Zmieniono zapytanie lub połączenie. Sprawdź ponownie.",
     mcpPermissionsDraftHint: "Zmiany globalne, grup i połączeń wymagają przycisku Zastosuj poniżej. Uprawnienia baz można też zastosować w ich oknie. Przestrzenie nazw i inne podzakresy zapisują się od razu. Odrzucenie zmian roboczych nie cofa zapisanych ustawień.",
     mcpCallSafety: "Bezpieczeństwo wywołań",
     mcpCallSafetyLegacy: "Starsza autoryzacja tymczasowa",

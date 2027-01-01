@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useSqlLibraryWebDav } from "@/composables/useSqlLibraryWebDav";
 import { createImeKeydownGuard } from "@/lib/common/imeKeydown";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -1580,6 +1581,8 @@ async function handleSortAllFolderFiles(mode: SavedSqlFileSortMode) {
   }
 }
 
+const { librarySyncBusy, librarySyncPlan, prepareLibrarySync, confirmLibrarySync } = useSqlLibraryWebDav();
+
 const contextMenuItems = computed<CtxMenuItem[]>(() => {
   const target = contextTarget.value;
   if (!target) return [];
@@ -1635,6 +1638,8 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
       },
       { label: t("sqlLibrary.importDirectory"), action: () => importDirectoryIntoLibrary(), icon: Download },
       { label: t("sqlLibrary.exportLibrary"), action: () => exportFolderContents(), icon: Upload },
+      { label: t("sqlLibrary.webdavUpload"), action: () => prepareLibrarySync(true), icon: Upload, disabled: librarySyncBusy.value },
+      { label: t("sqlLibrary.webdavDownload"), action: () => prepareLibrarySync(false), icon: Download, disabled: librarySyncBusy.value },
       ...(hasSortOptions
         ? [
             { label: "", separator: true },
@@ -2322,6 +2327,18 @@ defineExpose({
       @save="saveInteractionSettings"
     />
 
+    <Dialog :open="!!librarySyncPlan" @update:open="!$event && (librarySyncPlan = null)">
+      <DialogContent v-if="librarySyncPlan" class="sm:max-w-[420px]">
+        <DialogHeader>
+          <DialogTitle>{{ t(librarySyncPlan.upload ? "sqlLibrary.webdavUpload" : "sqlLibrary.webdavDownload") }}</DialogTitle>
+          <DialogDescription class="break-all">{{ t(librarySyncPlan.upload ? "sqlLibrary.webdavReplace" : "sqlLibrary.webdavMerge", { count: librarySyncPlan.selection.savedSqlFiles?.length, path: librarySyncPlan.config.remotePath }) }}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter
+          ><Button variant="outline" @click="librarySyncPlan = null">{{ t("dangerDialog.cancel") }}</Button
+          ><Button @click="confirmLibrarySync">{{ t("common.confirm") }}</Button></DialogFooter
+        >
+      </DialogContent>
+    </Dialog>
     <Dialog v-model:open="showDeleteConfirm">
       <DialogContent class="sm:max-w-[380px]">
         <DialogHeader>

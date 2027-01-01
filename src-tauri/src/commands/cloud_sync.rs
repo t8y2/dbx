@@ -14,7 +14,8 @@ use dbx_core::cloud_sync::{
     webdav_sync_secrets_status as core_webdav_sync_secrets_status, ApplySnapshotOptions, ApplySnapshotSummary,
     S3Client, S3Config, S3SecretStatus, S3SyncSummary, SnippetPassphraseStatus, SnippetProvider, SnippetSyncClient,
     SnippetSyncConfig, SnippetSyncSettings, SnippetSyncSummary, SnippetTokenStatus, SyncExportOptions, SyncSelection,
-    SyncSnapshotCatalog, WebDavClient, WebDavConfig, WebDavPasswordStatus, WebDavSyncSecretsStatus, WebDavSyncSummary,
+    SyncSnapshotCatalog, WebDavClient, WebDavConfig, WebDavPasswordStatus, WebDavSqlRevision, WebDavSyncSecretsStatus,
+    WebDavSyncSummary,
 };
 use dbx_core::storage::DesktopSettings;
 use dbx_core::storage::{CredentialResetFailure, CredentialResetPreparation, CredentialResetReport};
@@ -173,6 +174,7 @@ pub async fn forget_webdav_sync_secrets_passphrase(state: State<'_, Arc<AppState
 pub async fn webdav_sync_upload(
     state: State<'_, Arc<AppState>>,
     mut config: WebDavConfig,
+    sql_library_revision: Option<WebDavSqlRevision>,
     editor_settings: Option<serde_json::Value>,
     secrets_passphrase: Option<String>,
     include_secrets: bool,
@@ -189,19 +191,21 @@ pub async fn webdav_sync_upload(
         Some(&state.plugins),
     )
     .await?;
-    WebDavClient::new(config).put_snapshot(&snapshot).await
+    WebDavClient::upload_snapshot(config, &snapshot, sql_library_revision.as_ref()).await
 }
 
 #[tauri::command]
 pub async fn webdav_sync_download(
     state: State<'_, Arc<AppState>>,
     mut config: WebDavConfig,
+    sql_library_revision: Option<WebDavSqlRevision>,
     secrets_passphrase: Option<String>,
     restore_secrets: bool,
     selection: Option<SyncSelection>,
 ) -> Result<WebDavDownloadResult, String> {
     resolve_webdav_password(&state.storage, &mut config).await?;
-    let (snapshot, summary) = WebDavClient::new(config).get_snapshot().await?;
+    let (snapshot, summary) =
+        WebDavClient::download_snapshot(config, sql_library_revision.as_ref(), selection.as_ref()).await?;
     let apply_summary = apply_file_sync_snapshot(
         &state.storage,
         &snapshot,
@@ -231,9 +235,13 @@ pub async fn cloud_sync_local_catalog(
 pub async fn webdav_sync_inspect(
     state: State<'_, Arc<AppState>>,
     mut config: WebDavConfig,
+    sql_library: Option<bool>,
     secrets_passphrase: Option<String>,
 ) -> Result<SyncSnapshotCatalog, String> {
     resolve_webdav_password(&state.storage, &mut config).await?;
+    if sql_library == Some(true) {
+        return WebDavClient::inspect_sql_library(config).await;
+    }
     let (snapshot, _) = WebDavClient::new(config).get_snapshot().await?;
     describe_file_sync_snapshot(&state.storage, &snapshot, secrets_passphrase.as_deref()).await
 }

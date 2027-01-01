@@ -94,7 +94,7 @@ export function plDebugRead(request: PlDebugReadRequest): Promise<Record<string,
 export function plDebugDiscardResults(reference: PlDebugSessionRef, generation: number): Promise<void> {
   return post("/api/pl-debug/discard-results", { reference, generation });
 }
-import type { PluginUiStorageItemRef, SqlFileFailureLogExportPayload, SqlFileFailureLogInfo, SqlFileFailureLogKey, SqlFileFailureLogTextPayload, SyncCatalogItem, SyncSelection, SyncSnapshotCatalog } from "@/lib/backend/tauri";
+import type { PluginUiStorageItemRef, SqlFileFailureLogExportPayload, SqlFileFailureLogInfo, SqlFileFailureLogKey, SqlFileFailureLogTextPayload, SyncCatalogItem, SyncSelection, SyncSnapshotCatalog, WebDavSqlRevision } from "@/lib/backend/tauri";
 import { FAILURE_LOG_TEXT_TOO_LARGE } from "@/lib/export/failureLogExport";
 import { saveTextFile } from "@/lib/export/saveTextFile";
 import { functionDiffsToWire, functionInfoFromWire, schemaDiffPreparationFromWire, schemaDiffPreparationToWire, type FunctionInfoWire, type SchemaDiffPreparationWire } from "./functionInfoTransport";
@@ -3333,12 +3333,13 @@ export async function localBackupImport(): Promise<never> {
   throw new Error("Local backup is available only in DBX Desktop.");
 }
 
-export async function webdavSyncInspect(config: WebDavConfig, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {
-  return post("/api/cloud-sync/webdav/inspect", { config, secretsPassphrase });
+export async function webdavSyncInspect(config: WebDavConfig, secretsPassphrase?: string, sqlLibrary?: boolean): Promise<SyncSnapshotCatalog> {
+  return post("/api/cloud-sync/webdav/inspect", { config, secretsPassphrase, sqlLibrary });
 }
 
-export async function webdavSyncUpload(config: WebDavConfig, editorSettings?: unknown, secretsPassphrase?: string, includeSecrets = false, selection?: SyncSelection): Promise<WebDavSyncSummary> {
+export async function webdavSyncUpload(config: WebDavConfig, editorSettings?: unknown, secretsPassphrase?: string, includeSecrets = false, selection?: SyncSelection, sqlLibraryRevision?: WebDavSqlRevision): Promise<WebDavSyncSummary> {
   return post("/api/cloud-sync/webdav/upload", {
+    sqlLibraryRevision,
     config,
     editorSettings,
     secretsPassphrase,
@@ -3347,8 +3348,8 @@ export async function webdavSyncUpload(config: WebDavConfig, editorSettings?: un
   });
 }
 
-export async function webdavSyncDownload(config: WebDavConfig, secretsPassphrase?: string, restoreSecrets = true, selection?: SyncSelection): Promise<WebDavDownloadResult> {
-  return post("/api/cloud-sync/webdav/download", { config, secretsPassphrase, restoreSecrets, selection });
+export async function webdavSyncDownload(config: WebDavConfig, secretsPassphrase?: string, restoreSecrets = true, selection?: SyncSelection, sqlLibraryRevision?: WebDavSqlRevision): Promise<WebDavDownloadResult> {
+  return post("/api/cloud-sync/webdav/download", { config, secretsPassphrase, restoreSecrets, selection, sqlLibraryRevision });
 }
 
 export async function s3SyncTest(config: S3Config): Promise<void> {

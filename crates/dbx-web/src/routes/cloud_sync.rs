@@ -15,7 +15,8 @@ use dbx_core::cloud_sync::{
     webdav_saved_password_status, webdav_sync_secrets_status as core_webdav_sync_secrets_status, ApplySnapshotOptions,
     ApplySnapshotSummary, S3Client, S3Config, S3SecretStatus, S3SyncSummary, SnippetPassphraseStatus, SnippetProvider,
     SnippetSyncClient, SnippetSyncConfig, SnippetSyncSettings, SnippetSyncSummary, SnippetTokenStatus, SyncSelection,
-    SyncSnapshotCatalog, WebDavClient, WebDavConfig, WebDavPasswordStatus, WebDavSyncSecretsStatus, WebDavSyncSummary,
+    SyncSnapshotCatalog, WebDavClient, WebDavConfig, WebDavPasswordStatus, WebDavSqlRevision, WebDavSyncSecretsStatus,
+    WebDavSyncSummary,
 };
 use dbx_core::storage::DesktopSettings;
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,7 @@ pub struct SaveWebDavPasswordRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebDavUploadRequest {
+    pub sql_library_revision: Option<WebDavSqlRevision>,
     pub config: WebDavConfig,
     pub editor_settings: Option<serde_json::Value>,
     pub secrets_passphrase: Option<String>,
@@ -79,6 +81,7 @@ pub struct WebDavUploadRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebDavDownloadRequest {
+    pub sql_library_revision: Option<WebDavSqlRevision>,
     pub config: WebDavConfig,
     pub secrets_passphrase: Option<String>,
     /// Explicitly controls whether encrypted or legacy plaintext secrets may
@@ -93,6 +96,8 @@ pub struct WebDavDownloadRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebDavInspectRequest {
+    #[serde(default)]
+    pub sql_library: bool,
     pub config: WebDavConfig,
     pub secrets_passphrase: Option<String>,
 }
@@ -298,7 +303,10 @@ pub async fn webdav_sync_upload(
     )
     .await
     .map_err(AppError::from)?;
-    WebDavClient::new(req.config).put_snapshot(&snapshot).await.map(Json).map_err(AppError::from)
+    WebDavClient::upload_snapshot(req.config, &snapshot, req.sql_library_revision.as_ref())
+        .await
+        .map(Json)
+        .map_err(AppError::from)
 }
 
 pub async fn cloud_sync_local_catalog(
@@ -316,6 +324,9 @@ pub async fn webdav_sync_inspect(
     Json(mut req): Json<WebDavInspectRequest>,
 ) -> Result<Json<SyncSnapshotCatalog>, AppError> {
     resolve_webdav_password(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
+    if req.sql_library {
+        return WebDavClient::inspect_sql_library(req.config).await.map(Json).map_err(AppError::from);
+    }
     let (snapshot, _) = WebDavClient::new(req.config).get_snapshot().await.map_err(AppError::from)?;
     describe_file_sync_snapshot(&state.app.storage, &snapshot, req.secrets_passphrase.as_deref())
         .await
@@ -328,7 +339,10 @@ pub async fn webdav_sync_download(
     Json(mut req): Json<WebDavDownloadRequest>,
 ) -> Result<Json<WebDavDownloadResult>, AppError> {
     resolve_webdav_password(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
-    let (snapshot, summary) = WebDavClient::new(req.config).get_snapshot().await.map_err(AppError::from)?;
+    let (snapshot, summary) =
+        WebDavClient::download_snapshot(req.config, req.sql_library_revision.as_ref(), req.selection.as_ref())
+            .await
+            .map_err(AppError::from)?;
     let apply_summary = apply_file_sync_snapshot(
         &state.app.storage,
         &snapshot,

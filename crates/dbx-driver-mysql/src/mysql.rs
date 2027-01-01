@@ -7495,8 +7495,42 @@ where
     P: MySqlPoolAccess + ?Sized,
 {
     let start = Instant::now();
+    let conn = get_conn_with_timeout_and_cancel(pool, timeout, cancel_token).await?;
+    verify_mysql_checkout(pool, conn, start, timeout, cleanup_timeout, cancel_token, false).await
+}
+
+fn retryable_transfer_checkout(error: &super::PoolCheckoutError) -> bool {
+    matches!(
+        error,
+        super::PoolCheckoutError::Timeout { stage: MysqlCheckoutStage::Create | MysqlCheckoutStage::Recycle, .. }
+    )
+}
+
+async fn transfer_mysql_connection<P: MySqlPoolAccess + ?Sized>(pool: &P) -> Result<mysql_async::Conn, String> {
+    let start = Instant::now();
+    let timeout = pool.checkout_timeout();
+    // 只在首次借用超时、尚未发送传输语句时重试。与健康检查共用一次重试机会。
+    let (conn, retried) = match checkout_mysql_conn(pool, timeout).await {
+        Ok(conn) => (conn, false),
+        Err(error) if retryable_transfer_checkout(&error) => {
+            log::warn!("[transfer] {error}");
+            (get_conn_with_timeout(pool, timeout).await?, true)
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    verify_mysql_checkout(pool, conn, start, timeout, timeout, None, retried).await
+}
+
+async fn verify_mysql_checkout<P: MySqlPoolAccess + ?Sized>(
+    pool: &P,
+    mut conn: mysql_async::Conn,
+    start: Instant,
+    timeout: Duration,
+    cleanup_timeout: Duration,
+    cancel_token: Option<&CancellationToken>,
+    retried: bool,
+) -> Result<mysql_async::Conn, String> {
     let verifications = pool.checkout_verifications();
-    let mut conn = get_conn_with_timeout_and_cancel(pool, timeout, cancel_token).await?;
     if verifications.is_some_and(|verifications| verifications.is_recent(conn.id(), Instant::now())) {
         return Ok(conn);
     }
@@ -7512,7 +7546,11 @@ where
             );
             Ok(conn)
         }
-        Err(err) if err == crate::execution::QUERY_CANCELED || is_mysql_non_retryable_auth_or_access_error(&err) => {
+        Err(err)
+            if retried
+                || err == crate::execution::QUERY_CANCELED
+                || is_mysql_non_retryable_auth_or_access_error(&err) =>
+        {
             let _ = tokio::time::timeout(cleanup_timeout, conn.disconnect()).await;
             Err(err)
         }
@@ -8482,7 +8520,7 @@ pub async fn execute_query_with_max_rows_progress_and_foreign_key_policy<P>(
 where
     P: MySqlPoolAccess + ?Sized,
 {
-    let mut conn = get_conn_with_health_check(pool).await?;
+    let mut conn = transfer_mysql_connection(pool).await?;
     let timeout_error = format!("Query timed out after {} seconds", timeout.map_or(0, |timeout| timeout.as_secs()));
     let clock_for_query = progress_clock.clone();
     let data_charset = pool.data_charset();

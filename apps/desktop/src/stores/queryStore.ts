@@ -7293,11 +7293,14 @@ export const useQueryStore = defineStore("query", () => {
     const tab = tabs.value.find((item) => item.id === executionTabId);
     if (tab && pendingResultRunPreparations.has(tab)) return false;
     if (tab?.isExecuting) return options?.openInNewResultTab ? executeParallelRead(tab, sql, options) : false;
-    if (tab && isSmartTransaction(tab) && !tab.txnSessionId && !tab.autoCommitOpenTransaction) {
-      if (!canToggleSmartTransaction(tab)) return false;
-      const dialect = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
-      if (!dialect) return false;
-      tab.autoCommit = smartTransactionRead(sql, dialect);
+    if (tab && isSmartTransaction(tab)) {
+      if (pendingTransactionEnd(tab) || tab.txnStatus === "unknown" || tab.txnStatus === "lost") return false;
+      if (!tab.txnSessionId && !tab.autoCommitOpenTransaction) {
+        if (!canToggleSmartTransaction(tab)) return false;
+        const dialect = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
+        if (!dialect) return false;
+        tab.autoCommit = smartTransactionRead(sql, dialect);
+      }
     }
     const previousGridKeys = tab ? resultGroupGridInstanceKeys(tab) : [];
     if (tab?.mode === "query") {

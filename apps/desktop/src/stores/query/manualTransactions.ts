@@ -33,7 +33,9 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
 
   function canToggleSmartTransaction(tab: QueryTab) {
     if (tab.mode !== "query" || tab.objectSource || tab.typeManagementDraft || !supportsTransaction(useConnectionStore().getConfig(tab.connectionId)?.db_type)) return false;
-    return !tab.isExecuting && !tab.isExplaining && !tab.isCancelling && !tab.txnSessionId && !tab.txnStatus && !tab.autoCommitOpenTransaction && !pendingManualTransactionStarts.has(tab) && !pendingTransactionEnd(tab);
+    const canExitAfterFailure = isSmartTransaction(tab) && (tab.txnStatus === "unknown" || tab.txnStatus === "lost");
+    if (tab.txnStatus && !canExitAfterFailure) return false;
+    return !tab.isExecuting && !tab.isExplaining && !tab.isCancelling && !tab.txnSessionId && !tab.autoCommitOpenTransaction && !pendingManualTransactionStarts.has(tab) && !pendingTransactionEnd(tab);
   }
 
   function toggleSmartTransaction(id: string) {
@@ -283,6 +285,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     pendingManualTransactionFinishes.set(tab, entry);
     void (async () => {
       let keepSession = false;
+      let unresolvedNotice: string | undefined;
       try {
         if (commit) {
           await api.commitManualTransaction(sessionId);
@@ -294,17 +297,24 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
           }
         }
       } catch (error) {
-        if (routine) {
+        if (routine || isSmartTransaction(tab)) {
           const backend = normalizeBackendError(error);
           const knownEnded = backend?.code === "DBX-TXN-1001" || backend?.transactionOutcome === "rolled_back" || backend?.transactionOutcome === "committed";
           const busy = backend?.operationOutcome === "not_started" && (backend.code === "DBX-TXN-1003" || backend.code === "DBX-TXN-1008");
-          keepSession = !knownEnded;
+          keepSession = routine ? !knownEnded : busy;
           if (keepSession && !busy && tab.txnSessionId === sessionId) tab.txnStatus = "unknown";
+          if (!routine && !knownEnded && !busy) unresolvedNotice = i18n.global.t(commit ? "backendErrors.transaction.commitUnknown" : "backendErrors.transaction.rollbackFailed") + " " + formatError(error);
         }
         throw error;
       } finally {
         // A mode or target switch may have started a replacement transaction.
-        if (!keepSession && tab.txnSessionId === sessionId) clearManualTransactionSession(tab);
+        if (!keepSession && tab.txnSessionId === sessionId) {
+          clearManualTransactionSession(tab);
+          if (unresolvedNotice) {
+            tab.txnStatus = "unknown";
+            tab.txnNotice = unresolvedNotice;
+          }
+        }
         if (pendingManualTransactionFinishes.get(tab) === entry) pendingManualTransactionFinishes.delete(tab);
       }
     })().then(resolveFinish, rejectFinish);
@@ -401,7 +411,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
       return ending;
     }
     const sessionId = tab.txnSessionId;
-    if (tab.mode === "pl-routine") return finishTrackedManualTransaction(tab, sessionId, false);
+    if (tab.mode === "pl-routine" || isSmartTransaction(tab)) return finishTrackedManualTransaction(tab, sessionId, false);
     // Remove the old session before the backend responds: a target switch may
     // start a new transaction while this rollback is still in flight.
     clearManualTransactionSession(tab);

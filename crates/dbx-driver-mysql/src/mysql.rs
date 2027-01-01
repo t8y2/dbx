@@ -42,15 +42,13 @@ pub use crate::mysql_data_charset::{
 };
 use crate::mysql_event_sql::MysqlEventInfo;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum MySqlStatisticsColumns {
-    /// MySQL 8+: EXPRESSION + INDEX_COMMENT.
     Full = 0,
-    /// MySQL 5.5–5.7, Doris, StarRocks v5: INDEX_COMMENT without EXPRESSION.
     WithoutExpression = 1,
-    /// MySQL 5.0/5.1: neither EXPRESSION nor INDEX_COMMENT.
-    Minimal = 2,
+    WithoutComment = 2,
+    Minimal = 3,
 }
 
 impl MySqlStatisticsColumns {
@@ -58,6 +56,7 @@ impl MySqlStatisticsColumns {
         match value {
             0 => Self::Full,
             1 => Self::WithoutExpression,
+            2 => Self::WithoutComment,
             _ => Self::Minimal,
         }
     }
@@ -66,16 +65,13 @@ impl MySqlStatisticsColumns {
         match self {
             Self::Full => (true, true),
             Self::WithoutExpression => (false, true),
+            Self::WithoutComment => (true, false),
             Self::Minimal => (false, false),
         }
     }
 
-    fn downgrade(self) -> Option<Self> {
-        match self {
-            Self::Full => Some(Self::WithoutExpression),
-            Self::WithoutExpression => Some(Self::Minimal),
-            Self::Minimal => None,
-        }
+    fn without(self, unavailable: Self) -> Self {
+        Self::from_u8(self as u8 | unavailable as u8)
     }
 }
 
@@ -101,6 +97,7 @@ impl MySqlMultiStatementBatchSupport {
 pub enum MySqlMultiStatementProbe {
     Supported,
     Unsupported,
+    ProtocolDesync,
     Inconclusive,
 }
 
@@ -112,9 +109,12 @@ pub enum MySqlMultiStatementProbe {
 /// when pre-seeded for Doris).
 #[derive(Debug, Default)]
 struct MySqlMetadataCapabilities {
+    admin_only: AtomicBool,
     omit_completion_escape: AtomicBool,
+    separate_table_metadata: AtomicBool,
     routine_use_dtd_identifier: AtomicBool,
     statistics_columns: AtomicU8,
+    omit_statistics_key_order: AtomicBool,
     /// 0 = unknown, 1 = no, 2 = yes (MariaDB >= 10.2.7 quotes string literals in
     /// information_schema.COLUMNS.COLUMN_DEFAULT and leaves expression defaults unquoted
     /// without emitting DEFAULT_GENERATED in EXTRA).
@@ -163,8 +163,14 @@ impl MySqlMetadataCapabilities {
         MySqlStatisticsColumns::from_u8(self.statistics_columns.load(Ordering::Relaxed))
     }
 
+    // Some compatible servers advertise 8.x but lack the ordering projection.
+    // Keep this probe independent of the expression/comment fallback.
+    fn include_statistics_key_order(&self, version: (u16, u16, u16)) -> bool {
+        version.0 == 8 && !self.omit_statistics_key_order.load(Ordering::Relaxed)
+    }
+
     fn record_statistics_columns(&self, columns: MySqlStatisticsColumns) {
-        self.statistics_columns.fetch_max(columns as u8, Ordering::Relaxed);
+        self.statistics_columns.fetch_or(columns as u8, Ordering::Relaxed);
     }
 
     fn mariadb_quoted_defaults(&self) -> Option<bool> {
@@ -186,7 +192,21 @@ impl MySqlMetadataCapabilities {
         // initially because Doris 3.x supports it and older engines that reject
         // it still discover and cache omit_completion_escape on first use.
         self.routine_use_dtd_identifier.store(true, Ordering::Relaxed);
-        self.statistics_columns.fetch_max(MySqlStatisticsColumns::WithoutExpression as u8, Ordering::Relaxed);
+        self.record_statistics_columns(MySqlStatisticsColumns::WithoutExpression);
+    }
+}
+
+/// A sticky downgrade shared by the pools for one saved connection generation.
+#[derive(Clone, Debug, Default)]
+pub struct MySqlMultiStatementBatchGate(std::sync::Arc<AtomicBool>);
+
+impl MySqlMultiStatementBatchGate {
+    fn is_disabled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn disable(&self) {
+        self.0.store(true, Ordering::Release);
     }
 }
 
@@ -201,6 +221,7 @@ pub struct MySqlPool {
     data_charset: Option<MySqlDataCharset>,
     checkout_verifications: std::sync::Arc<MySqlCheckoutVerifications>,
     metadata_capabilities: std::sync::Arc<MySqlMetadataCapabilities>,
+    multi_statement_batch_gate: MySqlMultiStatementBatchGate,
     /// Budget for checking a connection out of this pool.
     ///
     /// The connection-level "connect timeout" setting is threaded down to the
@@ -235,6 +256,7 @@ impl MySqlPool {
             data_charset: None,
             checkout_verifications: Default::default(),
             metadata_capabilities: Default::default(),
+            multi_statement_batch_gate: Default::default(),
             checkout_timeout: checkout_timeout.max(Duration::from_secs(1)),
             stateless_http_tunnel: false,
             shared_across_tabs: false,
@@ -265,6 +287,19 @@ impl MySqlPool {
         self.max_connections == 1 && !self.stateless_http_tunnel && !self.shared_across_tabs
     }
 
+    // ADMIN 限制属于当前池，重连或切换服务端时不能沿用旧会话的判断。
+    pub fn admin_only(&self) -> bool {
+        self.metadata_capabilities.admin_only.load(Ordering::Relaxed)
+    }
+
+    pub fn record_admin_rejection(&self, error: &str) -> bool {
+        if !is_admin_database_rejection(error) {
+            return false;
+        }
+        self.metadata_capabilities.admin_only.store(true, Ordering::Relaxed);
+        true
+    }
+
     pub fn shared_across_tabs(&self) -> bool {
         self.shared_across_tabs
     }
@@ -289,16 +324,23 @@ impl MySqlPool {
 
     /// Cached support for multi-statement `COM_QUERY` DML pipelining on this pool.
     pub fn multi_statement_batch_support(&self) -> MySqlMultiStatementBatchSupport {
-        if self.stateless_http_tunnel {
+        if self.stateless_http_tunnel || self.multi_statement_batch_gate.is_disabled() {
             return MySqlMultiStatementBatchSupport::Unsupported;
         }
         self.metadata_capabilities.multi_statement_batch_support()
     }
 
     /// Records whether multi-statement `COM_QUERY` DML pipelining is supported.
-    /// Once marked unsupported, the downgrade sticks for the lifetime of the pool.
+    /// An unsupported result disables batching across pools attached to the same connection.
     pub fn record_multi_statement_batch_support(&self, supported: bool) {
+        if !supported {
+            self.multi_statement_batch_gate.disable();
+        }
         self.metadata_capabilities.record_multi_statement_batch_support(supported);
+    }
+
+    pub fn set_multi_statement_batch_gate(&mut self, gate: MySqlMultiStatementBatchGate) {
+        self.multi_statement_batch_gate = gate;
     }
 
     pub fn data_charset(&self) -> Option<MySqlDataCharset> {
@@ -970,12 +1012,26 @@ fn nonblank(value: String) -> Option<String> {
     }
 }
 
-async fn query_first_nonblank_string(conn: &mut mysql_async::Conn, sql: &str) -> Option<String> {
+pub fn is_admin_database_rejection(error: &str) -> bool {
+    error.contains("ERROR 1314 (HY000)") && error.contains("allowed through ADMIN database connection")
+}
+
+async fn query_first_nonblank_string(
+    pool: Option<&MySqlPool>,
+    conn: &mut mysql_async::Conn,
+    sql: &str,
+) -> Option<String> {
+    if pool.is_some_and(MySqlPool::admin_only) {
+        return None;
+    }
     // MySQL reports nullable metadata such as `@@version_comment` as NULL.
     // Reading it as String makes mysql_async panic during row conversion.
     match query_first_column::<String>(conn, sql).await {
         Ok(value) => value.and_then(nonblank),
         Err(error) => {
+            if let Some(pool) = pool {
+                pool.record_admin_rejection(&error.to_string());
+            }
             log::debug!("Failed to read optional MySQL database information with `{sql}`: {error}");
             None
         }
@@ -989,9 +1045,9 @@ pub async fn database_connection_info(
     let product_name = nonblank(product_name.into()).unwrap_or_else(|| "MySQL".to_string());
     let mut conn = get_conn_with_health_check(pool).await?;
 
-    let server_comment = query_first_nonblank_string(&mut conn, "SELECT @@version_comment").await;
+    let server_comment = query_first_nonblank_string(Some(pool), &mut conn, "SELECT @@version_comment").await;
     let version_sql = database_product_version_query(&product_name, server_comment.as_deref());
-    let mut product_version = query_first_nonblank_string(&mut conn, version_sql).await;
+    let mut product_version = query_first_nonblank_string(Some(pool), &mut conn, version_sql).await;
     if product_version.is_none() && version_sql == "SELECT current_version()" {
         // VERSION() reports MySQL compatibility (often 5.1.0), not StarRocks.
         product_version = server_comment.clone();
@@ -999,10 +1055,10 @@ pub async fn database_connection_info(
     Ok(DatabaseConnectionInfo {
         product_name: Some(product_name),
         product_version,
-        current_database: query_first_nonblank_string(&mut conn, "SELECT COALESCE(DATABASE(), '')").await,
+        current_database: query_first_nonblank_string(Some(pool), &mut conn, "SELECT COALESCE(DATABASE(), '')").await,
         server_comment,
-        server_charset: query_first_nonblank_string(&mut conn, "SELECT @@character_set_server").await,
-        server_collation: query_first_nonblank_string(&mut conn, "SELECT @@collation_server").await,
+        server_charset: query_first_nonblank_string(Some(pool), &mut conn, "SELECT @@character_set_server").await,
+        server_collation: query_first_nonblank_string(Some(pool), &mut conn, "SELECT @@collation_server").await,
         ..DatabaseConnectionInfo::default()
     })
 }
@@ -2475,7 +2531,7 @@ async fn verify_or_retry_without_reset(
     tcp_keepalive_mode: MySqlTcpKeepaliveMode,
     resolved_ips: Option<&[IpAddr]>,
 ) -> Result<MySqlPool, MySqlVerifyError> {
-    let probe_reset = MySqlResetMode::Auto.reset_connection(max_connections);
+    let probe_reset = pool.opts.pool_opts().reset_connection();
     match verify_pool_connection_for_mode_with_display(&pool, timeout, display_timeout, probe_reset).await {
         Ok(()) => Ok(pool),
         Err(MySqlVerifyError::ResetUnsupported(reason)) => {
@@ -2555,9 +2611,10 @@ fn verify_pool_connection_with_setup_fallback<'a>(
             Err(err) => err.into_message(),
         };
 
-        // An expired password rejection (1862 / 1820) cannot be resolved by charset or
-        // setup-statement fallbacks; fail fast so the caller can prompt for a password reset.
-        if is_mysql_password_expired_error(&error) {
+        // Auth, access-denied, host-blocked, connection-limit, and expired-password
+        // rejections cannot be resolved by charset or setup-statement fallbacks; fail
+        // fast so a single failed login never fans out into extra handshakes (#14824).
+        if is_mysql_non_retryable_auth_or_access_error(&error) {
             return Err(MySqlVerifyError::Connect(error));
         }
 
@@ -2624,7 +2681,6 @@ fn verify_pool_connection_with_setup_fallback<'a>(
         let mut last_error = None;
         let mut verified_without_floor: Option<MySqlPool> = None;
         let retries_literal_floor = ladder.contains(&MySqlSetupMode::LiteralFloor);
-        let probe_reset = MySqlResetMode::Auto.reset_connection(max_connections);
         for mode in ladder {
             let ladder_pool = create_pool_with_reset_mode_and_resolved_ips(
                 &retry_url,
@@ -2648,6 +2704,7 @@ fn verify_pool_connection_with_setup_fallback<'a>(
             // and a value the server did not report is kept as it is instead of guessed at.
             let reports_server_value = mode == MySqlSetupMode::Compatible && retries_literal_floor;
             let verified = if reports_server_value {
+                let probe_reset = ladder_pool.opts.pool_opts().reset_connection();
                 match verify_pool_connection_reporting_group_concat_max_len(&ladder_pool, timeout, probe_reset).await {
                     Ok(value) => Ok((ladder_pool, value)),
                     Err(MySqlVerifyError::ResetUnsupported(reason)) => {
@@ -2742,6 +2799,11 @@ fn verify_pool_connection_with_setup_fallback<'a>(
                 Err(ladder_error) => {
                     log::info!("MySQL retry with {mode:?} mode did not connect: {ladder_error}");
                     last_error = Some(ladder_error);
+                    if mode == MySqlSetupMode::Compatible {
+                        // Dropping the optional setup statement still failed, so adding
+                        // LiteralFloor afterwards cannot succeed.
+                        break;
+                    }
                 }
             }
         }
@@ -3000,6 +3062,9 @@ fn mysql_setup_probe_fallback_mode(setup_mode: MySqlSetupMode, url: &str, error:
     if setup_mode != MySqlSetupMode::Standard {
         return None;
     }
+    if is_mysql_non_retryable_auth_or_access_error(error) {
+        return None;
+    }
     // A connection that configures the variable itself never sent the built-in
     // statement, so dropping it cannot explain its failure.
     setup_mode.group_concat_max_len_query(url)?;
@@ -3061,7 +3126,8 @@ fn create_pool_with_reset_mode_and_resolved_ips(
         mysql_async::Opts::from_url(&mysql_async_url(&tls_url.url)).map_err(|e| format!("Invalid MySQL URL: {e}"))?;
     let tcp_host = mysql_async_tcp_host(opts.ip_or_hostname()).to_string();
     let base_ssl_opts = opts.ssl_opts().cloned();
-    let reset_connection = reset_mode.reset_connection(max_connections);
+    // 代理可显式停用归还时重置，但 URL 不能对固定会话或已降级的池强制启用重置。
+    let reset_connection = reset_mode.reset_connection(max_connections) && opts.pool_opts().reset_connection();
     let max_connections = max_connections.max(1);
     let inactive_ttl =
         idle_timeout_secs.filter(|&s| s >= 30).map(Duration::from_secs).unwrap_or(Duration::from_secs(300));
@@ -3271,17 +3337,25 @@ fn mysql_setup_queries_for_database_with_mode(
     if let Some(time_zone) = mysql_connection_time_zone(url) {
         queries.push(format!("SET time_zone = {}", quote_value(&time_zone)));
     }
-    if let Some(session_variables) = mysql_connection_session_variables(url) {
+    let session_variables = mysql_connection_session_variables(url);
+    let floor = setup_mode.group_concat_max_len_query(url);
+    // mysql_async replays setup on every pool reset. Combine only the
+    // built-in defaults, never arbitrary setup SQL or a custom charset.
+    // The existing literal/compatibility retries retain separate statements.
+    if setup_mode == MySqlSetupMode::Standard
+        && charset == MYSQL_DEFAULT_CHARSET
+        && session_variables.is_none()
+        && floor.is_some()
+        && matches!(extra_setup_queries, [autocommit] if autocommit == "SET autocommit = 1")
+    {
+        queries.push(crate::db::MYSQL_COMBINED_POOL_SETUP.to_string());
+        return queries;
+    }
+    if let Some(session_variables) = session_variables {
         queries.push(session_variables);
     }
     queries.push(format!("SET NAMES {charset}"));
-    // MySQL defaults group_concat_max_len to 1024, which silently truncates
-    // GROUP_CONCAT results. Only raise the session value to the built-in floor:
-    // a server whose global value is already higher keeps its own limit. Skip
-    // it for MySQL protocol-compatible databases such as old StarRocks versions
-    // that reject unknown MySQL variables, and for connections that configure
-    // the variable themselves.
-    if let Some(query) = setup_mode.group_concat_max_len_query(url) {
+    if let Some(query) = floor {
         queries.push(query);
     }
     queries.extend(extra_setup_queries.iter().cloned());
@@ -3403,8 +3477,8 @@ fn mysql_connection_charset(url: &str) -> Option<&str> {
 
 fn mysql_connection_database(url: &str) -> Option<String> {
     let rest = url.strip_prefix("mysql://")?;
-    let (_, path_and_query) = rest.split_once('/')?;
-    let path = path_and_query.split(['?', '#']).next().unwrap_or(path_and_query);
+    let authority_and_path = rest.split(['?', '#']).next()?;
+    let (_, path) = authority_and_path.split_once('/')?;
     let database = path.trim_start_matches('/').split('/').next().unwrap_or("").trim();
     if database.is_empty() {
         return None;
@@ -3806,6 +3880,9 @@ async fn verify_pool_connection_for_mode_with_display(
             return Err(MySqlVerifyError::ResetUnsupported(reason));
         }
     }
+    // This socket has already passed the verification query and optional
+    // reset probe. Only this connection id can use the short verification TTL.
+    pool.checkout_verifications.record(conn.id(), Instant::now());
     Ok(())
 }
 
@@ -3817,6 +3894,9 @@ async fn verify_pool_connection(pool: &MySqlPool, timeout: Duration) -> Result<(
 }
 
 fn mysql_error_should_retry_without_ssl(error: &str) -> bool {
+    if is_mysql_non_retryable_auth_or_access_error(error) {
+        return false;
+    }
     let error = error.to_ascii_lowercase();
     error.contains("handshakefailure")
         || error.contains("handshake")
@@ -3832,12 +3912,87 @@ fn mysql_error_should_retry_without_ssl(error: &str) -> bool {
 }
 
 fn mysql_error_should_retry_with_legacy_eof(error: &str) -> bool {
+    if is_mysql_non_retryable_auth_or_access_error(error) {
+        return false;
+    }
     error.to_ascii_lowercase().contains("packets out of sync")
 }
 
 fn mysql_error_should_retry_without_tcp_keepalive(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
     error.contains("bad file descriptor") && error.contains("os error 9")
+}
+
+fn has_mysql_error_code(lower: &str, code: u16) -> bool {
+    let code_str = code.to_string();
+    let bytes = lower.as_bytes();
+    for prefix in [format!("error {code_str}"), format!("({code_str})"), format!("errno {code_str}")] {
+        let mut search_from = 0;
+        while let Some(pos) = lower[search_from..].find(&prefix) {
+            let end = search_from + pos + prefix.len();
+            let boundary_ok = prefix.ends_with(')') || bytes.get(end).is_none_or(|b| !b.is_ascii_digit());
+            if boundary_ok {
+                return true;
+            }
+            search_from = end;
+        }
+    }
+    false
+}
+
+#[doc(hidden)]
+pub fn is_mysql_database_access_denied(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    has_mysql_error_code(&lower, 1044) // ER_DBACCESS_DENIED_ERROR
+        || (lower.contains("access denied for user") && lower.contains(" to database "))
+}
+
+#[doc(hidden)]
+pub fn is_mysql_connection_capacity_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    has_mysql_error_code(&lower, 1040) // ER_CON_COUNT_ERROR (Too many connections)
+        || has_mysql_error_code(&lower, 1203) // ER_TOO_MANY_USER_CONNECTIONS
+        || has_mysql_error_code(&lower, 1226) // ER_USER_LIMIT_REACHED
+        || lower.contains("too many connections")
+        || lower.contains("more than 'max_user_connections' active connections")
+        || lower.contains("has exceeded the 'max_connections_per_hour'")
+        || lower.contains("has exceeded the 'max_user_connections'")
+}
+
+/// Returns `true` when `error` reports a MySQL authentication, account, access-denied,
+/// host-blocked, or connection-limit rejection that must fail fast without automatic
+/// fallback retries (to avoid IDS brute-force false positives and `max_connect_errors`
+/// host blocking, #14824).
+pub fn is_mysql_non_retryable_auth_or_access_error(error: &str) -> bool {
+    if is_mysql_password_expired_error(error)
+        || is_mysql_database_access_denied(error)
+        || is_mysql_connection_capacity_error(error)
+    {
+        return true;
+    }
+    let lower = error.to_ascii_lowercase();
+    const NON_RETRYABLE_CODES: &[u16] = &[
+        1043, // ER_HANDSHAKE_ERROR (Bad handshake)
+        1045, // ER_ACCESS_DENIED_ERROR
+        1129, // ER_HOST_IS_BLOCKED
+        1130, // ER_HOST_NOT_PRIVILEGED
+        1251, // ER_NOT_SUPPORTED_AUTH_MODE
+        1524, // ER_PLUGIN_IS_NOT_LOADED
+        1698, // ER_ACCESS_DENIED_NO_PASSWORD_ERROR
+        3118, // ER_ACCOUNT_HAS_BEEN_LOCKED
+        3159, // ER_SECURE_TRANSPORT_REQUIRED
+    ];
+    if NON_RETRYABLE_CODES.iter().any(|&code| has_mysql_error_code(&lower, code)) {
+        return true;
+    }
+    lower.contains("access denied for user")
+        || lower.contains("is blocked because of many connection errors")
+        || lower.contains("is not allowed to connect to this mysql server")
+        || lower.contains("client does not support authentication protocol")
+        || lower.contains("account is locked")
+        || lower.contains("connections using insecure transport are prohibited")
+        || lower.contains("bad handshake")
+        || (lower.contains("plugin") && lower.contains("is not loaded"))
 }
 
 /// Returns `true` when `error` reports that the MySQL account's password has expired
@@ -4857,14 +5012,30 @@ pub async fn list_tables_filtered(
     object_types: Option<&[String]>,
     table_name_filter: Option<&TableNameFilter>,
 ) -> Result<Vec<TableInfo>, String> {
-    let sql = list_tables_sql(database, filter, limit, offset, object_types, table_name_filter);
+    let mut compatibility = pool.metadata_capabilities.completion_compatibility();
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
-    let rows = match conn.query_iter(&sql).await {
-        Ok(result) => result.collect_and_drop::<mysql_async::Row>().await.map_err(|e| e.to_string())?,
-        Err(err) if err.is_fatal() => return Err(err.to_string()),
-        Err(err) => {
-            log::debug!("information_schema.TABLES failed for database `{database}`: {err}");
-            Vec::new()
+    let rows: Vec<mysql_async::Row> = loop {
+        let sql = list_tables_sql_with_compatibility(
+            database,
+            filter,
+            limit,
+            offset,
+            object_types,
+            table_name_filter,
+            compatibility,
+        );
+        match conn.query_iter(&sql).await {
+            Ok(result) => break result.collect_and_drop().await.map_err(|e| e.to_string())?,
+            Err(err) if err.is_fatal() => return Err(err.to_string()),
+            Err(err) if pool.record_admin_rejection(&err.to_string()) => return Err(err.to_string()),
+            Err(err) if compatibility.retry_after(&err, false) => {
+                pool.metadata_capabilities.record_completion_compatibility(compatibility);
+                log::debug!("Retrying information_schema.TABLES for database `{database}` without LIKE ESCAPE: {err}");
+            }
+            Err(err) => {
+                log::debug!("information_schema.TABLES failed for database `{database}`: {err}");
+                break Vec::new();
+            }
         }
     };
 
@@ -4932,6 +5103,7 @@ fn filter_list_tables_fallback(
         .collect()
 }
 
+#[cfg(test)]
 fn list_tables_sql(
     database: &str,
     filter: Option<&str>,
@@ -4940,6 +5112,27 @@ fn list_tables_sql(
     object_types: Option<&[String]>,
     table_name_filter: Option<&TableNameFilter>,
 ) -> String {
+    list_tables_sql_with_compatibility(
+        database,
+        filter,
+        limit,
+        offset,
+        object_types,
+        table_name_filter,
+        MysqlCompletionCompatibility::default(),
+    )
+}
+
+fn list_tables_sql_with_compatibility(
+    database: &str,
+    filter: Option<&str>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    object_types: Option<&[String]>,
+    table_name_filter: Option<&TableNameFilter>,
+    policy: MysqlCompletionCompatibility,
+) -> String {
+    let escape = policy.escape_clause();
     let mut sql = format!(
         "SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = {}",
         quote_value(database),
@@ -4968,21 +5161,20 @@ fn list_tables_sql(
                 value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
             });
             sql.push_str(&format!(
-                " AND (LOWER(TABLE_NAME) LIKE {} ESCAPE '\\\\' OR LOWER(TABLE_COMMENT) LIKE {} ESCAPE '\\\\' OR LOWER(TABLE_NAME) LIKE {} ESCAPE '\\\\' OR LOWER(TABLE_COMMENT) LIKE {} ESCAPE '\\\\')",
-                quote_value(&pattern),
-                quote_value(&pattern),
-                quote_value(&fuzzy_pattern),
-                quote_value(&fuzzy_pattern)
+                " AND (LOWER(TABLE_NAME) LIKE {p}{escape} OR LOWER(TABLE_COMMENT) LIKE {p}{escape} OR LOWER(TABLE_NAME) LIKE {fp}{escape} OR LOWER(TABLE_COMMENT) LIKE {fp}{escape})",
+                p = quote_value(&pattern),
+                fp = quote_value(&fuzzy_pattern),
+                escape = escape,
             ));
         } else {
             sql.push_str(&format!(
-                " AND (LOWER(TABLE_NAME) LIKE {} ESCAPE '\\\\' OR LOWER(TABLE_COMMENT) LIKE {} ESCAPE '\\\\')",
-                quote_value(&pattern),
-                quote_value(&pattern)
+                " AND (LOWER(TABLE_NAME) LIKE {p}{escape} OR LOWER(TABLE_COMMENT) LIKE {p}{escape})",
+                p = quote_value(&pattern),
+                escape = escape,
             ));
         }
     }
-    append_table_name_filter_sql(&mut sql, table_name_filter);
+    append_table_name_filter_sql(&mut sql, table_name_filter, policy);
     sql.push_str(" ORDER BY TABLE_NAME");
     if let Some(limit) = limit {
         sql.push_str(&format!(" LIMIT {}", limit));
@@ -4997,10 +5189,15 @@ fn quote_table_name_like_pattern(pattern: &str) -> String {
     quote_value(&pattern.trim().to_ascii_lowercase())
 }
 
-fn append_table_name_filter_sql(sql: &mut String, filter: Option<&TableNameFilter>) {
+fn append_table_name_filter_sql(
+    sql: &mut String,
+    filter: Option<&TableNameFilter>,
+    policy: MysqlCompletionCompatibility,
+) {
     let Some(filter) = filter.filter(|filter| !filter.is_empty()) else {
         return;
     };
+    let escape = policy.escape_clause();
     let include_patterns: Vec<&str> =
         filter.include_patterns.iter().map(|pattern| pattern.trim()).filter(|pattern| !pattern.is_empty()).collect();
     let exclude_patterns: Vec<&str> =
@@ -5008,16 +5205,13 @@ fn append_table_name_filter_sql(sql: &mut String, filter: Option<&TableNameFilte
     if !include_patterns.is_empty() {
         let clauses = include_patterns
             .iter()
-            .map(|pattern| format!("LOWER(TABLE_NAME) LIKE {} ESCAPE '\\\\'", quote_table_name_like_pattern(pattern)))
+            .map(|pattern| format!("LOWER(TABLE_NAME) LIKE {}{escape}", quote_table_name_like_pattern(pattern)))
             .collect::<Vec<_>>()
             .join(" OR ");
         sql.push_str(&format!(" AND ({clauses})"));
     }
     for pattern in exclude_patterns {
-        sql.push_str(&format!(
-            " AND LOWER(TABLE_NAME) NOT LIKE {} ESCAPE '\\\\'",
-            quote_table_name_like_pattern(pattern)
-        ));
+        sql.push_str(&format!(" AND LOWER(TABLE_NAME) NOT LIKE {}{escape}", quote_table_name_like_pattern(pattern)));
     }
 }
 
@@ -5198,10 +5392,26 @@ fn mysql_completion_escape_is_unsupported(error: &mysql_async::Error) -> bool {
         return false;
     };
     let message = error.message.to_ascii_lowercase();
-    let diagnostic = message.trim().strip_prefix("errcode = 2, detailmessage =").unwrap_or(message.trim()).trim_start();
-    error.code == 1105
+    let trimmed = message.trim();
+    let diagnostic = trimmed.strip_prefix("errcode = 2, detailmessage =").unwrap_or(trimmed).trim_start();
+    if error.code == 1105
         && error.state.eq_ignore_ascii_case("HY000")
         && diagnostic.starts_with("mismatched input 'escape' expecting ")
+    {
+        return true;
+    }
+    // StarRocks (2.5+/3.x) rejects `LIKE ... ESCAPE` with error 1064 and its
+    // ANTLR parser diagnostic `Getting syntax error ... Detail message: Unexpected input 'ESCAPE'`.
+    error.code == 1064
+        && (error.state.eq_ignore_ascii_case("HY000") || error.state.eq_ignore_ascii_case("42000"))
+        && trimmed.starts_with("getting syntax error")
+        && trimmed.split_once("detail message:").is_some_and(|(_, detail)| {
+            let detail = detail.trim_start();
+            detail == "unexpected input 'escape'"
+                || detail.starts_with("unexpected input 'escape',")
+                || detail.starts_with("unexpected input 'escape'.")
+                || detail.starts_with("unexpected input 'escape' ")
+        })
 }
 
 async fn mysql_completion_rows(
@@ -5958,13 +6168,14 @@ fn list_routines_sql_for_query(
     .filter_map(|(routine_type, requested)| requested.then_some(format!("'{}'", routine_type)))
     .collect::<Vec<_>>()
     .join(", ");
-    let timestamps = match query {
-        RoutineMetadataQuery::Timestamps => "CREATED AS created_at, LAST_ALTERED AS updated_at",
-        RoutineMetadataQuery::Legacy => "NULL AS created_at, NULL AS updated_at",
+    let metadata = match query {
+        RoutineMetadataQuery::Timestamps => {
+            "ROUTINE_COMMENT AS object_comment, CREATED AS created_at, LAST_ALTERED AS updated_at"
+        }
+        RoutineMetadataQuery::Legacy => "NULL AS object_comment, NULL AS created_at, NULL AS updated_at",
     };
     format!(
-        "SELECT ROUTINE_NAME AS object_name, ROUTINE_TYPE AS object_type, NULL AS object_comment, \
-           {timestamps}, \
+        "SELECT ROUTINE_NAME AS object_name, ROUTINE_TYPE AS object_type, {metadata}, \
            NULL AS parent_schema, NULL AS parent_name, \
            CASE WHEN ROUTINE_TYPE = 'PROCEDURE' THEN 2 ELSE 3 END AS sort_order \
          FROM information_schema.ROUTINES \
@@ -5999,7 +6210,7 @@ async fn query_routine_rows(
             Err(error) => {
                 if query == RoutineMetadataQuery::Timestamps {
                     log::debug!(
-                        "Routine timestamps are unavailable for database `{database}`; retrying legacy metadata: {error}"
+                        "Routine metadata columns are unavailable for database `{database}`; retrying legacy metadata: {error}"
                     );
                 }
                 last_error = Some(error.to_string());
@@ -6802,7 +7013,7 @@ where
     // Always probe `SELECT VERSION()` rather than trusting `conn.server_version()`
     // from the handshake: proxies such as ProxySQL advertise a MySQL handshake
     // version (e.g. 8.0.11) even when forwarding queries to a MariaDB backend.
-    let Some(version) = query_first_nonblank_string(conn, "SELECT VERSION()").await else {
+    let Some(version) = query_first_nonblank_string(None, conn, "SELECT VERSION()").await else {
         return false;
     };
     let is_mariadb = is_mariadb_quoted_defaults_version(&version);
@@ -6988,6 +7199,16 @@ where
         }
     };
 
+    decode_table_columns(pool, &mut conn, rows, database, table).await
+}
+
+async fn decode_table_columns<P: MySqlPoolAccess + ?Sized>(
+    pool: &P,
+    conn: &mut mysql_async::Conn,
+    rows: Vec<mysql_async::Row>,
+    database: &str,
+    table: &str,
+) -> Result<Vec<ColumnInfo>, String> {
     let mut columns: Vec<ColumnInfo> = rows
         .iter()
         .filter_map(|row| {
@@ -7023,6 +7244,7 @@ where
                 character_set: get_opt_str(row, "CHARACTER_SET_NAME").filter(|s| !s.is_empty()),
                 collation: get_opt_str(row, "COLLATION_NAME").filter(|s| !s.is_empty()),
                 metadata_capabilities: Some(ColumnMetadataCapabilities::all_supported()),
+                ..Default::default()
             })
         })
         .collect();
@@ -7031,11 +7253,11 @@ where
         log::debug!(
             "Falling back to SHOW COLUMNS for `{database}`.`{table}` after information_schema.COLUMNS returned no named columns"
         );
-        return get_columns_show_on_connection(&mut conn, database, table).await;
+        return get_columns_show_on_connection(conn, database, table).await;
     }
 
     if needs_mysql_column_type_enrichment(&columns) {
-        match fetch_columns_show(&mut conn, database, table).await {
+        match fetch_columns_show(conn, database, table).await {
             Ok(show_columns) => enrich_unknown_mysql_column_types(&mut columns, &show_columns),
             Err(error) => {
                 log::debug!(
@@ -7045,13 +7267,11 @@ where
         }
     }
 
-    if columns.iter().any(is_mariadb_expression_default_column)
-        && is_mariadb_quoted_defaults_server(pool, &mut conn).await
-    {
+    if columns.iter().any(is_mariadb_expression_default_column) && is_mariadb_quoted_defaults_server(pool, conn).await {
         mark_mariadb_generated_defaults(&mut columns);
     }
 
-    enrich_mysql_generated_column_expressions(&mut conn, database, table, &mut columns).await;
+    enrich_mysql_generated_column_expressions(conn, database, table, &mut columns).await;
     Ok(columns)
 }
 
@@ -7117,6 +7337,7 @@ async fn fetch_columns_show(
                     .filter(|s| !s.is_empty()),
                 collation,
                 metadata_capabilities: Some(ColumnMetadataCapabilities::default_only()),
+                ..Default::default()
             })
         })
         .collect();
@@ -7291,7 +7512,7 @@ where
             );
             Ok(conn)
         }
-        Err(err) if err == crate::execution::QUERY_CANCELED => {
+        Err(err) if err == crate::execution::QUERY_CANCELED || is_mysql_non_retryable_auth_or_access_error(&err) => {
             let _ = tokio::time::timeout(cleanup_timeout, conn.disconnect()).await;
             Err(err)
         }
@@ -7542,6 +7763,7 @@ async fn execute_result_set_with_text_protocol_on_conn(
         let messages = collect_mysql_server_messages(conn, warnings, &info).await;
         return Ok(MySqlQueryResult::exact(QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             columns: vec![],
             column_types: Vec::new(),
             deferred_large_value_cells: Vec::new(),
@@ -7562,6 +7784,8 @@ async fn execute_result_set_with_text_protocol_on_conn(
     }
     let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().to_string()).collect();
     let column_types = effective_mysql_column_types(result.columns_ref(), opaque_types);
+    let mut budget = super::QuerySnapshotBudget::current();
+    let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
     let mut spatial_columns = mysql_spatial_column_builder(result.columns_ref());
     let preview_bytes =
         max_result_bytes.map(|max_bytes| mysql_result_cell_preview_bytes(max_bytes, row_limit, result.columns_ref()));
@@ -7570,7 +7794,7 @@ async fn execute_result_set_with_text_protocol_on_conn(
     let mut raw_key_cells = Vec::new();
     let mut used_result_bytes = 0usize;
 
-    if max_result_bytes.is_none() && should_collect_text_result_set(sql, row_limit, max_rows) {
+    if budget.is_none() && max_result_bytes.is_none() && should_collect_text_result_set(sql, row_limit, max_rows) {
         let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
         // collect_and_drop consumed the result; warnings/info now reflect the
         // trailing EOF/OK packet of the finished result set.
@@ -7595,6 +7819,7 @@ async fn execute_result_set_with_text_protocol_on_conn(
         let (spatial_columns, spatial_values) = spatial_columns.finish_with_values(spatial_values);
         return Ok(MySqlQueryResult::exact(QueryResult {
             raw_key_cells,
+            raw_blob_cells: None,
             columns,
             column_types,
             deferred_large_value_cells: Vec::new(),
@@ -7670,6 +7895,10 @@ async fn execute_result_set_with_text_protocol_on_conn(
             truncated = true;
             break;
         }
+        if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &srids, &row_raw_keys, &row_large_values)) {
+            truncated = true;
+            break;
+        }
         raw_key_cells.extend(row_raw_keys);
         result_rows.push(values);
         spatial_values.push(srids);
@@ -7713,6 +7942,7 @@ async fn execute_result_set_with_text_protocol_on_conn(
     Ok(MySqlQueryResult {
         result: QueryResult {
             raw_key_cells,
+            raw_blob_cells: None,
             columns,
             column_types,
             deferred_large_value_cells: Vec::new(),
@@ -7881,6 +8111,7 @@ async fn execute_result_sets_with_text_protocol_on_conn(
         results.push(MySqlQueryResult {
             result: QueryResult {
                 raw_key_cells,
+                raw_blob_cells: None,
                 columns,
                 column_types,
                 deferred_large_value_cells: Vec::new(),
@@ -7911,6 +8142,7 @@ async fn execute_result_sets_with_text_protocol_on_conn(
         let messages = collect_mysql_server_messages(conn, warnings, &info).await;
         results.push(MySqlQueryResult::exact(QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             columns: vec![],
             column_types: Vec::new(),
             deferred_large_value_cells: Vec::new(),
@@ -8016,6 +8248,8 @@ async fn execute_result_set_with_prepared_protocol_on_conn(
     let dispatch_ms = dispatch_started_at.map_or(0, |started_at| started_at.elapsed().as_millis());
     let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().to_string()).collect();
     let column_types = effective_mysql_column_types(result.columns_ref(), opaque_types);
+    let mut budget = super::QuerySnapshotBudget::current();
+    let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
     let mut spatial_columns = mysql_spatial_column_builder(result.columns_ref());
     let preview_bytes =
         max_result_bytes.map(|max_bytes| mysql_result_cell_preview_bytes(max_bytes, row_limit, result.columns_ref()));
@@ -8080,6 +8314,10 @@ async fn execute_result_set_with_prepared_protocol_on_conn(
             truncated = true;
             break;
         }
+        if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &srids, &row_raw_keys, &row_large_values)) {
+            truncated = true;
+            break;
+        }
         raw_key_cells.extend(row_raw_keys);
         result_rows.push(values);
         spatial_values.push(srids);
@@ -8123,6 +8361,7 @@ async fn execute_result_set_with_prepared_protocol_on_conn(
     Ok(MySqlQueryResult {
         result: QueryResult {
             raw_key_cells,
+            raw_blob_cells: None,
             columns,
             column_types,
             deferred_large_value_cells: Vec::new(),
@@ -8749,6 +8988,7 @@ pub async fn execute_transaction_statement_on_conn_with_data_charset(
         let messages = collect_mysql_server_messages(conn, warnings, &info).await;
         QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             columns,
             column_types,
             deferred_large_value_cells: Vec::new(),
@@ -8770,19 +9010,25 @@ pub async fn execute_transaction_statement_on_conn_with_data_charset(
         let mut spatial_columns = mysql_spatial_column_builder(query.columns_ref());
         let key_indexes = mysql_result_key_column_indexes(query.columns_ref(), &[]);
         let mut raw_key_cells = Vec::new();
+        let mut budget = super::QuerySnapshotBudget::current();
+        let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
         let mut rows = Vec::with_capacity(row_limit.min(128));
         let mut spatial_values = Vec::new();
         let mut truncated = false;
         while let Some(row) = query.next().await.map_err(transaction_error_from_mysql_error)? {
-            if rows.len() < row_limit {
-                raw_key_cells.extend(mysql_original_key_cells(&row, rows.len(), &key_indexes, data_charset));
-                let (values, srids) =
-                    mysql_row_to_json_with_srids(&row, &mut spatial_columns, &column_types, data_charset);
-                spatial_values.push(srids);
-                rows.push(values);
-            } else {
+            if rows.len() >= row_limit {
                 truncated = true;
+                break;
             }
+            let keys = mysql_original_key_cells(&row, rows.len(), &key_indexes, data_charset);
+            let (values, srids) = mysql_row_to_json_with_srids(&row, &mut spatial_columns, &column_types, data_charset);
+            if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &srids, &keys, &[])) {
+                truncated = true;
+                break;
+            }
+            raw_key_cells.extend(keys);
+            spatial_values.push(srids);
+            rows.push(values);
         }
         // `next` stops at the first result-set boundary. Drain every remaining
         // result set before reading the final status or allowing another
@@ -8791,6 +9037,7 @@ pub async fn execute_transaction_statement_on_conn_with_data_charset(
         let (spatial_columns, spatial_values) = spatial_columns.finish_with_values(spatial_values);
         QueryResult {
             raw_key_cells,
+            raw_blob_cells: None,
             columns,
             column_types,
             deferred_large_value_cells: Vec::new(),
@@ -9000,6 +9247,7 @@ async fn execute_query_on_conn_with_limits_progress_resolved(
                         Some(MySqlAddColumnFallback::AlreadyExists) => {
                             return Ok(MySqlQueryResult::exact(QueryResult {
                                 raw_key_cells: Vec::new(),
+                                raw_blob_cells: None,
                                 columns: vec![],
                                 column_types: Vec::new(),
                                 deferred_large_value_cells: Vec::new(),
@@ -9041,6 +9289,7 @@ async fn execute_query_on_conn_with_limits_progress_resolved(
 
         Ok(MySqlQueryResult::exact(QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             columns: vec![],
             column_types: Vec::new(),
             deferred_large_value_cells: Vec::new(),
@@ -9147,6 +9396,26 @@ pub struct MySqlNonResultBatchOutcome {
     pub results: Vec<QueryResult>,
     pub error: Option<String>,
     pub fewer_results_than_expected: bool,
+    pub protocol_desync: bool,
+}
+
+fn is_mysql_packets_out_of_sync_error(error: &mysql_async::Error) -> bool {
+    matches!(
+        error,
+        mysql_async::Error::Io(mysql_async::IoError::Io(io_err))
+            if io_err.kind() == std::io::ErrorKind::Other
+                && io_err.to_string().eq_ignore_ascii_case("Packets out of sync")
+    )
+}
+
+fn classify_multi_statement_probe_error(error: &mysql_async::Error) -> MySqlMultiStatementProbe {
+    if is_mysql_packets_out_of_sync_error(error) {
+        MySqlMultiStatementProbe::ProtocolDesync
+    } else if matches!(error, mysql_async::Error::Server(_)) {
+        MySqlMultiStatementProbe::Unsupported
+    } else {
+        MySqlMultiStatementProbe::Inconclusive
+    }
 }
 
 /// Formats the error reported when a multi-statement `COM_QUERY` batch receives
@@ -9166,13 +9435,7 @@ pub async fn probe_non_result_batch_support_on_conn(conn: &mut mysql_async::Conn
     const PROBE_SQL: &str = "DO 0\n;\nDO 0";
     let mut result = match conn.query_iter(PROBE_SQL).await {
         Ok(result) => result,
-        Err(error) => {
-            return if matches!(error, mysql_async::Error::Server(_)) {
-                MySqlMultiStatementProbe::Unsupported
-            } else {
-                MySqlMultiStatementProbe::Inconclusive
-            };
-        }
+        Err(error) => return classify_multi_statement_probe_error(&error),
     };
 
     let mut received = 0usize;
@@ -9180,8 +9443,8 @@ pub async fn probe_non_result_batch_support_on_conn(conn: &mut mysql_async::Conn
     for _ in 0..2 {
         let Some(columns) = result.columns() else {
             outcome = match result.collect::<mysql_async::Row>().await {
-                Err(mysql_async::Error::Server(_)) | Ok(_) => MySqlMultiStatementProbe::Unsupported,
-                Err(_) => MySqlMultiStatementProbe::Inconclusive,
+                Ok(_) => MySqlMultiStatementProbe::Unsupported,
+                Err(error) => classify_multi_statement_probe_error(&error),
             };
             break;
         };
@@ -9191,11 +9454,7 @@ pub async fn probe_non_result_batch_support_on_conn(conn: &mut mysql_async::Conn
         }
         received += 1;
         if let Err(error) = result.collect::<mysql_async::Row>().await {
-            outcome = if matches!(error, mysql_async::Error::Server(_)) {
-                MySqlMultiStatementProbe::Unsupported
-            } else {
-                MySqlMultiStatementProbe::Inconclusive
-            };
+            outcome = classify_multi_statement_probe_error(&error);
             break;
         }
     }
@@ -9205,12 +9464,10 @@ pub async fn probe_non_result_batch_support_on_conn(conn: &mut mysql_async::Conn
     }
 
     if let Err(drop_error) = result.drop_result().await {
-        if outcome == MySqlMultiStatementProbe::Supported {
-            outcome = if matches!(drop_error, mysql_async::Error::Server(_)) {
-                MySqlMultiStatementProbe::Unsupported
-            } else {
-                MySqlMultiStatementProbe::Inconclusive
-            };
+        if is_mysql_packets_out_of_sync_error(&drop_error) {
+            outcome = MySqlMultiStatementProbe::ProtocolDesync;
+        } else if outcome == MySqlMultiStatementProbe::Supported {
+            outcome = classify_multi_statement_probe_error(&drop_error);
         }
     }
 
@@ -9229,7 +9486,12 @@ pub async fn execute_non_result_batch_on_conn(
     on_result: &mut (dyn FnMut(usize, &QueryResult) + Send),
 ) -> Result<MySqlNonResultBatchOutcome, String> {
     if expected_results == 0 {
-        return Ok(MySqlNonResultBatchOutcome { results: Vec::new(), error: None, fewer_results_than_expected: false });
+        return Ok(MySqlNonResultBatchOutcome {
+            results: Vec::new(),
+            error: None,
+            fewer_results_than_expected: false,
+            protocol_desync: false,
+        });
     }
 
     let start = Instant::now();
@@ -9238,11 +9500,15 @@ pub async fn execute_non_result_batch_on_conn(
     let mut result = match conn.query_iter(sql).await {
         Ok(result) => result,
         Err(error) => {
-            restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
+            let protocol_desync = is_mysql_packets_out_of_sync_error(&error);
+            if !protocol_desync {
+                restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
+            }
             return Ok(MySqlNonResultBatchOutcome {
                 results: Vec::new(),
                 error: Some(error.to_string()),
                 fewer_results_than_expected: false,
+                protocol_desync,
             });
         }
     };
@@ -9250,12 +9516,18 @@ pub async fn execute_non_result_batch_on_conn(
     let mut warning_counts = Vec::with_capacity(expected_results);
     let mut error = None;
     let mut fewer_results_than_expected = false;
+    let mut protocol_desync = false;
     let mut previous_elapsed_ms = 0;
 
     for statement_index in 0..expected_results {
         let Some(columns) = result.columns() else {
             error = Some(match result.collect::<mysql_async::Row>().await {
-                Err(next_error) => next_error.to_string(),
+                Err(next_error) => {
+                    if is_mysql_packets_out_of_sync_error(&next_error) {
+                        protocol_desync = true;
+                    }
+                    next_error.to_string()
+                }
                 Ok(_) => {
                     fewer_results_than_expected = true;
                     mysql_batch_fewer_results_error(expected_results, statement_index)
@@ -9278,6 +9550,7 @@ pub async fn execute_non_result_batch_on_conn(
         let elapsed_ms = start.elapsed().as_millis();
         let current_result = QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             columns: vec![],
             column_types: Vec::new(),
             deferred_large_value_cells: Vec::new(),
@@ -9305,12 +9578,18 @@ pub async fn execute_non_result_batch_on_conn(
         warning_counts.push(warnings);
 
         if let Err(next_error) = result.collect::<mysql_async::Row>().await {
+            if is_mysql_packets_out_of_sync_error(&next_error) {
+                protocol_desync = true;
+            }
             error = Some(next_error.to_string());
             break;
         }
     }
 
     if let Err(drop_error) = result.drop_result().await {
+        if is_mysql_packets_out_of_sync_error(&drop_error) {
+            protocol_desync = true;
+        }
         if error.is_none() {
             error = Some(drop_error.to_string());
         }
@@ -9328,9 +9607,11 @@ pub async fn execute_non_result_batch_on_conn(
             }
         }
     }
-    restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
+    if !protocol_desync {
+        restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
+    }
 
-    Ok(MySqlNonResultBatchOutcome { results, error, fewer_results_than_expected })
+    Ok(MySqlNonResultBatchOutcome { results, error, fewer_results_than_expected, protocol_desync })
 }
 
 fn prefers_text_protocol_query(sql: &str, dialect: MySqlQueryDialect) -> bool {
@@ -9622,11 +9903,13 @@ fn mysql_list_indexes_sql(
     table: &str,
     include_expression: bool,
     include_index_comment: bool,
+    include_key_order: bool,
 ) -> String {
+    let order_columns = if include_key_order { ", COLLATION, SUB_PART, IS_VISIBLE" } else { "" };
     let expression_column = if include_expression { "EXPRESSION, " } else { "" };
     let comment_column = if include_index_comment { ", INDEX_COMMENT" } else { "" };
     format!(
-        "SELECT INDEX_NAME, COLUMN_NAME, {expression_column}SEQ_IN_INDEX, NON_UNIQUE, INDEX_TYPE{comment_column} \
+        "SELECT INDEX_NAME, COLUMN_NAME, {expression_column}SEQ_IN_INDEX, NON_UNIQUE, INDEX_TYPE{comment_column}{order_columns} \
          FROM information_schema.STATISTICS \
          WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} \
          ORDER BY INDEX_NAME, SEQ_IN_INDEX",
@@ -9635,9 +9918,30 @@ fn mysql_list_indexes_sql(
     )
 }
 
+fn missing_statistics_column(error: &mysql_async::Error, column: &str) -> bool {
+    let mysql_async::Error::Server(server) = error else { return false };
+    let message = server.message.to_ascii_lowercase();
+    match server.code {
+        // ER_BAD_FIELD_ERROR localizes the prose but quotes the rejected identifier first.
+        1054 => {
+            message.split_once('\'').and_then(|(_, rest)| rest.split_once('\'')).is_some_and(|(name, _)| name == column)
+        }
+        // YashanDB reports a named missing identifier via its MySQL protocol.
+        // Only retry the exact optional column rejected by the server.
+        4243 if server.state == "HY000" => message.trim() == format!(r#"yas-04243 invalid identifier "{column}""#),
+        1105 => message.contains(&format!("unknown column '{column}'")),
+        3009 | 4518 if server.state.eq_ignore_ascii_case("HY000") => {
+            message.contains(&format!("column '{column}' not found"))
+        }
+        _ => false,
+    }
+}
+
 fn mysql_statistics_expression_is_unsupported(error: &mysql_async::Error) -> bool {
     match error {
-        mysql_async::Error::Server(server_error) if server_error.code == 1054 => true,
+        mysql_async::Error::Server(server_error) if matches!(server_error.code, 1054 | 4243) => {
+            missing_statistics_column(error, "expression")
+        }
         mysql_async::Error::Server(server_error)
             if matches!(server_error.code, 3009 | 4518) && server_error.state.eq_ignore_ascii_case("HY000") =>
         {
@@ -9659,20 +9963,27 @@ fn mysql_statistics_expression_is_unsupported(error: &mysql_async::Error) -> boo
     }
 }
 
-fn mysql_statistics_column_is_unsupported(error: &mysql_async::Error, columns: MySqlStatisticsColumns) -> bool {
-    match columns {
-        MySqlStatisticsColumns::Full => mysql_statistics_expression_is_unsupported(error),
-        MySqlStatisticsColumns::WithoutExpression => match error {
-            mysql_async::Error::Server(server_error) if server_error.code == 1054 => true,
-            mysql_async::Error::Server(server_error)
-                if server_error.code == 1105 && server_error.state.eq_ignore_ascii_case("HY000") =>
-            {
-                server_error.message.to_ascii_lowercase().contains("unknown column 'index_comment' in ")
-            }
-            _ => false,
-        },
-        MySqlStatisticsColumns::Minimal => false,
+fn statistics_columns_after_error(
+    error: &mysql_async::Error,
+    columns: MySqlStatisticsColumns,
+) -> Option<MySqlStatisticsColumns> {
+    let (with_expression, with_comment) = columns.flags();
+    if with_expression && mysql_statistics_expression_is_unsupported(error) {
+        return Some(columns.without(MySqlStatisticsColumns::WithoutExpression));
     }
+    if !with_comment {
+        return None;
+    }
+    let comment_unsupported = match error {
+        mysql_async::Error::Server(server) if matches!(server.code, 1054 | 4243) => {
+            missing_statistics_column(error, "index_comment")
+        }
+        mysql_async::Error::Server(server) if server.code == 1105 && server.state.eq_ignore_ascii_case("HY000") => {
+            server.message.to_ascii_lowercase().contains("unknown column 'index_comment' in ")
+        }
+        _ => false,
+    };
+    comment_unsupported.then_some(columns.without(MySqlStatisticsColumns::WithoutComment))
 }
 
 fn append_mysql_index_row(
@@ -9714,47 +10025,185 @@ fn append_mysql_index_row(
         index_position
     };
 
-    let index_part = if include_expression {
+    let expression = if include_expression {
         get_opt_str(row, "EXPRESSION")
             // TiDB 4.0 returns the text "NULL", not SQL NULL, for ordinary
             // index keys. Only EXPRESSION uses this sentinel; a column can
             // legitimately be named NULL and must retain its original bytes.
             .filter(|value| !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("NULL"))
             .map(|expression| format!("({})", expression.trim()))
-            .or_else(|| get_opt_str(row, "COLUMN_NAME").filter(|value| !value.is_empty()))
     } else {
-        get_opt_str(row, "COLUMN_NAME").filter(|value| !value.is_empty())
+        None
     };
-    let index_part = index_part
+    let is_expression = expression.is_some();
+    let index_part = expression
+        .or_else(|| get_opt_str(row, "COLUMN_NAME").filter(|value| !value.trim().is_empty()))
         .ok_or_else(|| format!("MySQL index metadata for {name:?} has a key without a column name or expression"))?;
-    indexes[index_position].columns.push(index_part);
+    let index = &mut indexes[index_position];
+    if let Some(collation) = row_get::<mysql_async::Value, _>(row, "COLLATION") {
+        let position = index.columns.len();
+        if get_opt_i32(row, "SEQ_IN_INDEX") != Some(position as i32 + 1)
+            || get_opt_i32(row, "NON_UNIQUE") != Some(i32::from(!index.is_unique))
+            || get_opt_str(row, "INDEX_TYPE") != index.index_type
+        {
+            return Err(format!("Inconsistent MySQL key metadata for index {name:?}"));
+        }
+        let visibility = match get_opt_str(row, "IS_VISIBLE").as_deref() {
+            Some("YES") => Some("VISIBLE".to_string()),
+            Some("NO") => Some("INVISIBLE".to_string()),
+            _ => None,
+        };
+        if position == 0 {
+            index.visibility = visibility.clone();
+            index.key_metadata_complete = include_index_comment && visibility.is_some();
+        }
+        // SQL NULL means a whole key. Missing metadata or a conversion failure does not.
+        index.key_metadata_complete &= index.visibility == visibility
+            && matches!(row_get::<mysql_async::Value, _>(row, "SUB_PART"), Some(mysql_async::Value::NULL));
+        index.key_is_expression.push(is_expression);
+        let direction = match &collation {
+            mysql_async::Value::Bytes(bytes) if bytes == b"A" => Some("ASC"),
+            mysql_async::Value::Bytes(bytes) if bytes == b"D" => Some("DESC"),
+            _ => None,
+        };
+        if let Some(direction) = direction.filter(|_| index.key_directions.len() == position) {
+            index.key_directions.push(direction.to_string());
+        } else {
+            index.key_directions.clear();
+            index.key_metadata_complete = false;
+        }
+    }
+    index.columns.push(index_part);
     Ok(())
 }
 
 pub async fn list_indexes(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<IndexInfo>, String> {
-    let mut current = pool.metadata_capabilities.statistics_columns();
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
-    // Column sets shrink in steps: MySQL 8+ carries both EXPRESSION and
-    // INDEX_COMMENT, 5.5–5.7 / Doris / StarRocks v5 omit EXPRESSION, and
-    // 5.0/5.1 also lack INDEX_COMMENT. Persist downgrades on the pool so later
-    // tables do not repeat doomed probes (#14021, #15528).
-    loop {
-        let (with_expression, with_comment) = current.flags();
-        let sql = mysql_list_indexes_sql(database, table, with_expression, with_comment);
-        let result = match conn.query_iter(&sql).await {
-            Ok(result) => result,
-            Err(error) if mysql_statistics_column_is_unsupported(&error, current) => {
-                if let Some(next) = current.downgrade() {
-                    pool.metadata_capabilities.record_statistics_columns(next);
-                    log::debug!(
-                        "MySQL STATISTICS columns are unavailable (expression={with_expression}, comment={with_comment}), retrying with a smaller column set: {error}"
-                    );
-                    current = next;
-                    continue;
+    indexes_on_connection(pool, &mut conn, database, table).await
+}
+
+/// Read both facets on a single checkout. Missing or unsupported metadata
+/// falls back at the caller to the ordinary, independently recoverable paths.
+pub async fn table_open_metadata(
+    pool: &MySqlPool,
+    database: &str,
+    table: &str,
+) -> Result<(Vec<ColumnInfo>, Vec<IndexInfo>), String> {
+    // Metadata recovery owns stale-socket retries. The first bounded read
+    // validates this checkout without a separate PING.
+    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let capabilities = &pool.metadata_capabilities;
+    let stats = capabilities.statistics_columns();
+    let mut paired = None;
+    if !capabilities.separate_table_metadata.load(Ordering::Relaxed)
+        && pool.multi_statement_batch_support() != MySqlMultiStatementBatchSupport::Unsupported
+        && can_pair_table_metadata(conn.server_version(), database, table)
+    {
+        let (expression, comment) = stats.flags();
+        let with_order = capabilities.include_statistics_key_order(conn.server_version());
+        let sql = format!(
+            "{}; {}",
+            columns_sql(database, table),
+            mysql_list_indexes_sql(database, table, expression, comment, with_order)
+        );
+        match read_table_metadata_sets(&mut conn, sql).await {
+            Ok(Some(results)) => paired = Some(results),
+            Err(error) if pool.record_admin_rejection(&error.to_string()) => return Err(error.to_string()),
+            Ok(None) | Err(mysql_async::Error::Server(_)) => {
+                // Gateways may reject a batch or silently return one result.
+                // Never interpret a missing result as an empty index list.
+                capabilities.separate_table_metadata.store(true, Ordering::Relaxed);
+            }
+            Err(error) => {
+                if is_mysql_packets_out_of_sync_error(&error) {
+                    pool.record_multi_statement_batch_support(false);
                 }
                 return Err(error.to_string());
             }
-            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let (rows, indexes) = if let Some((rows, index_rows)) = paired {
+        let (expression, comment) = stats.flags();
+        let mut indexes = Vec::new();
+        let mut positions = HashMap::new();
+        for row in index_rows {
+            append_mysql_index_row(&row, expression, comment, &mut indexes, &mut positions)?;
+        }
+        (rows, indexes)
+    } else {
+        let rows = conn.query(columns_sql(database, table)).await.map_err(|e| e.to_string())?;
+        (rows, indexes_on_connection(pool, &mut conn, database, table).await?)
+    };
+    let columns = decode_table_columns(pool, &mut conn, rows, database, table).await?;
+    Ok((columns, indexes))
+}
+
+// Only fixed catalog SELECTs with simple names may share a COM_QUERY.
+// Older servers need the existing STATISTICS column fallback ladder.
+fn can_pair_table_metadata(version: (u16, u16, u16), database: &str, table: &str) -> bool {
+    version >= (8, 0, 13)
+        && version.0 < 10
+        && [database, table]
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')))
+}
+
+async fn read_table_metadata_sets(
+    conn: &mut mysql_async::Conn,
+    sql: String,
+) -> Result<Option<(Vec<mysql_async::Row>, Vec<mysql_async::Row>)>, mysql_async::Error> {
+    let mut result = conn.query_iter(sql).await?;
+    if !result.columns_ref().first().is_some_and(|c| c.name_ref() == b"COLUMN_NAME") {
+        result.drop_result().await?;
+        return Ok(None);
+    }
+    let columns = result.collect::<mysql_async::Row>().await?;
+    if !result.columns_ref().first().is_some_and(|c| c.name_ref() == b"INDEX_NAME") {
+        result.drop_result().await?;
+        return Ok(None);
+    }
+    let indexes = result.collect::<mysql_async::Row>().await?;
+    let complete = result.columns().is_none();
+    result.drop_result().await?;
+    Ok(complete.then_some((columns, indexes)))
+}
+
+async fn indexes_on_connection(
+    pool: &MySqlPool,
+    conn: &mut mysql_async::Conn,
+    database: &str,
+    table: &str,
+) -> Result<Vec<IndexInfo>, String> {
+    let mut current = pool.metadata_capabilities.statistics_columns();
+    let mut with_order = pool.metadata_capabilities.include_statistics_key_order(conn.server_version());
+    // Gateways can omit either column first. Merge independent downgrades on
+    // the pool so later tables do not probe unavailable columns again.
+    loop {
+        let (with_expression, with_comment) = current.flags();
+        let sql = mysql_list_indexes_sql(database, table, with_expression, with_comment, with_order);
+        let result = match conn.query_iter(&sql).await {
+            Ok(result) => result,
+            Err(error)
+                if with_order
+                    && ["collation", "sub_part", "is_visible"]
+                        .iter()
+                        .any(|column| missing_statistics_column(&error, column)) =>
+            {
+                pool.metadata_capabilities.omit_statistics_key_order.store(true, Ordering::Relaxed);
+                with_order = false;
+                continue;
+            }
+            Err(error) => {
+                let Some(next) = statistics_columns_after_error(&error, current) else {
+                    return Err(error.to_string());
+                };
+                pool.metadata_capabilities.record_statistics_columns(next);
+                log::debug!(
+                    "MySQL STATISTICS columns are unavailable (expression={with_expression}, comment={with_comment}), retrying with a smaller column set: {error}"
+                );
+                current = pool.metadata_capabilities.statistics_columns();
+                continue;
+            }
         };
         let include_expression = with_expression;
         let include_index_comment = with_comment;
@@ -10019,6 +10468,20 @@ pub async fn list_triggers(pool: &MySqlPool, database: &str, table: &str) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn admin_restriction_follows_only_clones_of_the_rejected_mysql_pool() {
+        let pool = super::MySqlPool::new("mysql://root@127.0.0.1:3306", 1);
+        let metadata = pool.clone();
+        assert!(!metadata.record_admin_rejection("ERROR 1314 (HY000): statement is not allowed in stored procedures"));
+        assert!(!metadata.record_admin_rejection("ERROR 1044 (42000): Access denied"));
+        assert!(!pool.admin_only());
+        assert!(metadata.record_admin_rejection(
+            "ERROR 1314 (HY000): Only <CREATE DATABASE> or <SHOW DATABASES> are allowed through ADMIN database connection."
+        ));
+        assert!(pool.admin_only());
+        assert!(!super::MySqlPool::new("mysql://root@127.0.0.1:3306", 1).admin_only());
+    }
+
     #[test]
     fn stateless_http_pool_does_not_claim_a_persistent_client_session() {
         let mut pool = super::MySqlPool::new("mysql://root@127.0.0.1:3306", 1);
@@ -11670,6 +12133,7 @@ mod tests {
         assert!(!sql.contains("UNION"));
         assert!(sql.contains("'PROCEDURE'"));
         assert!(sql.contains("'FUNCTION'"));
+        assert!(sql.contains("ROUTINE_COMMENT AS object_comment"));
         assert!(sql.contains("CREATED AS created_at"));
         assert!(sql.contains("LAST_ALTERED AS updated_at"));
     }
@@ -11690,6 +12154,8 @@ mod tests {
         let sql =
             list_routines_sql_for_query("app", Some(&object_types), Some(101), Some(200), RoutineMetadataQuery::Legacy);
 
+        assert!(sql.contains("NULL AS object_comment"));
+        assert!(!sql.contains("ROUTINE_COMMENT"));
         assert!(sql.contains("NULL AS created_at, NULL AS updated_at"));
         assert!(!sql.contains("CREATED AS created_at"));
         assert!(sql.contains("ROUTINE_TYPE IN ('FUNCTION')"));
@@ -11703,7 +12169,7 @@ mod tests {
     }
 
     #[test]
-    fn mysql_routine_row_preserves_creation_and_update_times() {
+    fn mysql_routine_row_preserves_comment_and_timestamps() {
         let columns = [
             "object_name",
             "object_type",
@@ -11721,7 +12187,7 @@ mod tests {
             vec![
                 Value::Bytes(b"refresh_orders".to_vec()),
                 Value::Bytes(b"PROCEDURE".to_vec()),
-                Value::NULL,
+                Value::Bytes("核对订单总数".as_bytes().to_vec()),
                 Value::Bytes(b"2026-08-13 04:00:00".to_vec()),
                 Value::Bytes(b"2026-08-13 04:05:00".to_vec()),
                 Value::NULL,
@@ -11733,8 +12199,24 @@ mod tests {
 
         let object = row_to_object(&row, "app");
 
+        assert_eq!(object.comment.as_deref(), Some("核对订单总数"));
         assert_eq!(object.created_at.as_deref(), Some("2026-08-13 04:00:00"));
         assert_eq!(object.updated_at.as_deref(), Some("2026-08-13 04:05:00"));
+    }
+
+    #[test]
+    fn mysql_routine_row_skips_missing_and_empty_comments() {
+        for comment in [Value::NULL, Value::Bytes(Vec::new())] {
+            let columns = ["object_name", "object_type", "object_comment"]
+                .into_iter()
+                .map(|name| Column::new(ColumnType::MYSQL_TYPE_VAR_STRING).with_name(name.as_bytes()))
+                .collect();
+            let row = mysql_test_row_with_columns(
+                vec![Value::Bytes(b"f_state".to_vec()), Value::Bytes(b"FUNCTION".to_vec()), comment],
+                columns,
+            );
+            assert!(row_to_object(&row, "app").comment.is_none());
+        }
     }
 
     #[test]
@@ -11902,7 +12384,37 @@ mod tests {
                 true,
             ),
             (1105, "hy000", "mismatched input 'escape' expecting <EOF>", true),
+            (
+                1064,
+                "HY000",
+                "Getting syntax error at line 1, column 142. Detail message: Unexpected input 'ESCAPE', the most similar input is {<EOF>}.",
+                true,
+            ),
+            (
+                1064,
+                "42000",
+                "Getting syntax error from line 1, column 120 to line 1, column 125. Detail message: Unexpected input 'ESCAPE'.",
+                true,
+            ),
             (1064, "HY000", "mismatched input 'ESCAPE' expecting <EOF>", false),
+            (
+                1064,
+                "HY000",
+                "Getting syntax error at line 1, column 142. Detail message: Unexpected input 'ESCAPED', the most similar input is {<EOF>}.",
+                false,
+            ),
+            (
+                1064,
+                "HY000",
+                "Getting syntax error at line 1, column 142. Detail message: Unexpected input 'LIMIT', the most similar input is {'ESCAPE'}.",
+                false,
+            ),
+            (
+                1105,
+                "HY000",
+                "Getting syntax error at line 1, column 142. Detail message: Unexpected input 'ESCAPE'.",
+                false,
+            ),
             (1105, "42000", "mismatched input 'ESCAPE' expecting <EOF>", false),
             (1105, "HY000", "mismatched input 'ESCAPED' expecting <EOF>", false),
             (1105, "HY000", "mismatched input 'LIMIT' expecting ESCAPE", false),
@@ -12235,6 +12747,7 @@ mod tests {
             character_set: Some("utf8mb4".to_string()),
             collation: Some("utf8mb4_bin".to_string()),
             metadata_capabilities: Some(ColumnMetadataCapabilities::all_supported()),
+            ..Default::default()
         }];
         let original = columns[0].clone();
         let show_columns = vec![ColumnInfo {
@@ -13037,6 +13550,20 @@ mod tests {
 
     #[tokio::test]
     async fn mysql_proxy_rejecting_com_reset_connection_reuses_connections_and_sends_com_quit() {
+        check_proxy_reset_attempts(b"8.0.19-magnus-proxy", "", 1).await;
+    }
+
+    #[tokio::test]
+    async fn mysql_udal_proxy_with_reset_disabled_uses_one_connection_without_probing() {
+        check_proxy_reset_attempts(b"5.7.21-UDAL-DBPROXY-2.8.4", "&reset_connection=false", 0).await;
+    }
+
+    #[tokio::test]
+    async fn mysql_proxy_explicit_reset_does_not_override_the_rejected_probe_fallback() {
+        check_proxy_reset_attempts(b"5.7.21-UDAL-DBPROXY-2.8.4", "&reset_connection=true", 1).await;
+    }
+
+    async fn check_proxy_reset_attempts(version: &'static [u8], options: &str, expected_resets: usize) {
         use mysql_async::consts::CapabilityFlags as Caps;
         use mysql_common::proto::MySerialize;
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -13064,7 +13591,7 @@ mod tests {
                 handlers.spawn(async move {
                     let greeting = mysql_common::packets::HandshakePacket::new(
                         10,
-                        &b"8.0.19-magnus-proxy"[..],
+                        version,
                         1,
                         *b"12345678",
                         Some(&b"abcdefghijkl\0"[..]),
@@ -13118,11 +13645,13 @@ mod tests {
         });
 
         let url = format!(
-            "mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60&sessionVariables=group_concat_max_len%3D1024"
+            "mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60&sessionVariables=group_concat_max_len%3D1024{options}"
         );
-        let pool = connect_with_ca_cert_and_pool_limit(&url, None, Duration::from_secs(3), 3)
+        let mut pool = connect_with_ca_cert_and_pool_limit(&url, None, Duration::from_secs(3), 3)
             .await
             .expect("shared pool should fall back when COM_RESET_CONNECTION is rejected");
+
+        assert!(pool.share_across_tabs().is_err());
 
         for _ in 0..5 {
             // Wait for the background Recycler to place the returned connection back
@@ -13141,9 +13670,9 @@ mod tests {
 
         // 1 probe connection (rejected COM_RESET_CONNECTION and closed with COM_QUIT)
         // + 1 reused pool connection (no COM_RESET_CONNECTION, closed with COM_QUIT).
-        assert_eq!(reset_cmds.load(AtomicOrdering::SeqCst), 1);
-        assert_eq!(accepted.load(AtomicOrdering::SeqCst), 2);
-        assert_eq!(com_quit.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(reset_cmds.load(AtomicOrdering::SeqCst), expected_resets);
+        assert_eq!(accepted.load(AtomicOrdering::SeqCst), expected_resets + 1);
+        assert_eq!(com_quit.load(AtomicOrdering::SeqCst), expected_resets + 1);
         assert_eq!(abrupt_eof.load(AtomicOrdering::SeqCst), 0);
     }
 
@@ -13226,11 +13755,19 @@ mod tests {
         conn.query_drop("SELECT 1").await.expect("query succeeds after fallback");
         drop(conn);
         pool.disconnect().await.expect("pool disconnect succeeds");
-        server.abort();
 
         assert!(ignored_reset_cmds.load(AtomicOrdering::SeqCst) >= 1);
         assert!(accepted.load(AtomicOrdering::SeqCst) >= 2);
         assert!(started.elapsed() < Duration::from_secs(5), "fallback must finish before the overall connect timeout");
+
+        let probes = ignored_reset_cmds.load(AtomicOrdering::SeqCst);
+        let connections = accepted.load(AtomicOrdering::SeqCst);
+        let explicit = format!("{url}&reset_connection=false");
+        let pool = connect_with_ca_cert_and_pool_limit(&explicit, None, Duration::from_secs(5), 3).await.unwrap();
+        pool.disconnect().await.unwrap();
+        server.abort();
+        assert_eq!(ignored_reset_cmds.load(AtomicOrdering::SeqCst), probes);
+        assert_eq!(accepted.load(AtomicOrdering::SeqCst), connections + 1);
     }
 
     #[tokio::test]
@@ -13679,6 +14216,62 @@ mod tests {
     }
 
     #[test]
+    fn mysql_index_metadata_keeps_mixed_directions_aligned_and_rejects_gaps() {
+        let row = |position: i64, column: &str, direction: Value, prefix: Value| {
+            let columns = [
+                "INDEX_NAME",
+                "COLUMN_NAME",
+                "EXPRESSION",
+                "SEQ_IN_INDEX",
+                "NON_UNIQUE",
+                "INDEX_TYPE",
+                "INDEX_COMMENT",
+                "COLLATION",
+                "SUB_PART",
+                "IS_VISIBLE",
+            ]
+            .into_iter()
+            .map(|name| Column::new(ColumnType::MYSQL_TYPE_VAR_STRING).with_name(name.as_bytes()))
+            .collect();
+            mysql_test_row_with_columns(
+                vec![
+                    "ix".into(),
+                    column.into(),
+                    Value::NULL,
+                    Value::Int(position),
+                    Value::Int(1),
+                    "BTREE".into(),
+                    "".into(),
+                    direction,
+                    prefix,
+                    "YES".into(),
+                ],
+                columns,
+            )
+        };
+        let first = || row(1, " tenant_id", "A".into(), Value::NULL);
+        let second = || row(2, "score", "D".into(), Value::NULL);
+        let indexes = decode_mysql_index_metadata(&[first(), second()], true, true).unwrap();
+        assert_eq!(indexes[0].columns, [" tenant_id", "score"]);
+        assert_eq!(indexes[0].key_directions, ["ASC", "DESC"]);
+        assert_eq!(indexes[0].key_is_expression, [false, false]);
+        assert_eq!(indexes[0].visibility.as_deref(), Some("VISIBLE"));
+        assert!(indexes[0].key_metadata_complete);
+        for missing in [Value::NULL, "?".into()] {
+            let rows = [row(1, "tenant_id", missing, Value::NULL), second()];
+            let result = decode_mysql_index_metadata(&rows, true, true).unwrap();
+            assert!(result[0].key_directions.is_empty());
+            assert!(!result[0].key_metadata_complete);
+        }
+        let prefix = row(2, "slug", "D".into(), Value::Int(12));
+        let result = decode_mysql_index_metadata(&[first(), prefix], true, true).unwrap();
+        assert_eq!(result[0].key_directions, ["ASC", "DESC"]);
+        assert!(!result[0].key_metadata_complete);
+        assert!(decode_mysql_index_metadata(&[second()], true, true).is_err());
+        assert!(decode_mysql_index_metadata(&[first(), first()], true, true).is_err());
+    }
+
+    #[test]
     fn mysql_index_metadata_tidb_null_expression_preserves_keys_and_names() {
         let rows = vec![
             mysql_index_metadata_row("PRIMARY", "id".into(), "NULL".into(), 1, 0),
@@ -13745,11 +14338,13 @@ mod tests {
 
     #[test]
     fn mysql_index_metadata_query_has_expression_compatibility_fallback() {
-        let with_expression = mysql_list_indexes_sql("db", "users", true, true);
+        let with_expression = mysql_list_indexes_sql("db", "users", true, true, true);
+        assert!(with_expression.contains("COLLATION, SUB_PART, IS_VISIBLE"));
         assert!(with_expression.contains("EXPRESSION, SEQ_IN_INDEX"));
         assert!(with_expression.contains("INDEX_COMMENT"));
 
-        let without_expression = mysql_list_indexes_sql("db", "users", false, true);
+        let without_expression = mysql_list_indexes_sql("db", "users", false, true, true);
+        assert!(without_expression.contains("COLLATION"));
         assert!(!without_expression.contains("EXPRESSION"));
         assert!(without_expression.contains("INDEX_COMMENT"));
         assert!(without_expression.contains("ORDER BY INDEX_NAME, SEQ_IN_INDEX"));
@@ -13759,7 +14354,8 @@ mod tests {
     fn mysql_index_metadata_query_has_minimal_column_set_for_mysql_5_0() {
         // MySQL 5.0/5.1 STATISTICS predates both EXPRESSION (8.0) and
         // INDEX_COMMENT (5.5); the minimal set must select neither (#14021).
-        let minimal = mysql_list_indexes_sql("db", "users", false, false);
+        let minimal = mysql_list_indexes_sql("db", "users", false, false, false);
+        assert!(!minimal.contains("COLLATION"));
         assert!(!minimal.contains("EXPRESSION"));
         assert!(!minimal.contains("INDEX_COMMENT"));
         assert!(minimal.contains("INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX, NON_UNIQUE, INDEX_TYPE"));
@@ -13781,6 +14377,78 @@ mod tests {
 
         assert!(mysql_statistics_expression_is_unsupported(&unsupported));
         assert!(!mysql_statistics_expression_is_unsupported(&permission_denied));
+        let order_error = mysql_async::Error::Server(mysql_async::ServerError {
+            code: 1054,
+            message: "Unknown column 'IS_VISIBLE' in 'field list'".into(),
+            state: "42S22".into(),
+        });
+        assert!(missing_statistics_column(&order_error, "is_visible"));
+        assert!(statistics_columns_after_error(&order_error, MySqlStatisticsColumns::Full).is_none());
+        assert!(statistics_columns_after_error(&order_error, MySqlStatisticsColumns::WithoutExpression).is_none());
+        assert!(!missing_statistics_column(&permission_denied, "collation"));
+    }
+
+    #[test]
+    fn mysql_index_metadata_matches_only_the_rejected_column_in_localized_errors() {
+        let missing = |name: &str| {
+            completion_server_error(1054, "42S22", &format!("Unbekanntes Tabellenfeld '{name}' in 'field list'"))
+        };
+        assert!(mysql_statistics_expression_is_unsupported(&missing("EXPRESSION")));
+        assert_eq!(
+            statistics_columns_after_error(&missing("INDEX_COMMENT"), MySqlStatisticsColumns::WithoutExpression),
+            Some(MySqlStatisticsColumns::Minimal)
+        );
+        assert!(missing_statistics_column(&missing("IS_VISIBLE"), "is_visible"));
+        assert!(!mysql_statistics_expression_is_unsupported(&missing("EXPRESSION_EXTRA")));
+        let context = completion_server_error(1054, "42S22", "Unknown column 'id' in 'EXPRESSION'");
+        assert!(!mysql_statistics_expression_is_unsupported(&context));
+    }
+
+    #[test]
+    fn yashan_statistics_retry_only_removes_the_named_optional_column() {
+        let missing = |code, state: &str, column: &str| {
+            completion_server_error(code, state, &format!(r#"YAS-04243 invalid identifier "{column}""#))
+        };
+        let expression = missing(4243, "HY000", "EXPRESSION");
+        let comment = missing(4243, "HY000", "INDEX_COMMENT");
+        use MySqlStatisticsColumns::{Full, Minimal, WithoutExpression};
+        assert!(statistics_columns_after_error(&expression, Full).is_some());
+        assert!(statistics_columns_after_error(&expression, WithoutExpression).is_none());
+        assert_eq!(statistics_columns_after_error(&comment, Full), Some(MySqlStatisticsColumns::WithoutComment));
+        assert_eq!(statistics_columns_after_error(&expression, MySqlStatisticsColumns::WithoutComment), Some(Minimal));
+        assert!(statistics_columns_after_error(&comment, WithoutExpression).is_some());
+        assert!(statistics_columns_after_error(&comment, Minimal).is_none());
+        for other in [
+            missing(4243, "42000", "EXPRESSION"),
+            missing(1044, "HY000", "EXPRESSION"),
+            missing(4243, "HY000", "COLUMN_NAME"),
+        ] {
+            assert!(statistics_columns_after_error(&other, Full).is_none());
+        }
+    }
+
+    #[test]
+    fn yashan_statistics_key_order_retries_are_independent_of_expression_and_comment() {
+        use MySqlStatisticsColumns::{Full, Minimal, WithoutExpression};
+        let missing =
+            |name: &str| completion_server_error(4243, "HY000", &format!(r#"YAS-04243 invalid identifier "{name}""#));
+        for column in ["collation", "sub_part", "is_visible"] {
+            let error = missing(&column.to_ascii_uppercase());
+            assert!(missing_statistics_column(&error, column));
+            for columns in [Full, WithoutExpression, Minimal] {
+                assert!(statistics_columns_after_error(&error, columns).is_none());
+            }
+            for other in ["EXPRESSION", "INDEX_COMMENT", "COLUMN_NAME", "IS_VISIBLE_EXTRA"] {
+                assert!(!missing_statistics_column(&missing(other), column));
+            }
+        }
+        for error in [
+            completion_server_error(4243, "42000", r#"YAS-04243 invalid identifier "IS_VISIBLE""#),
+            completion_server_error(4243, "HY000", r#"YAS-04243 invalid identifier "IS_VISIBLE" extra"#),
+            completion_server_error(4243, "HY000", r#"YAS-04242 invalid identifier "IS_VISIBLE""#),
+        ] {
+            assert!(!missing_statistics_column(&error, "is_visible"));
+        }
     }
 
     #[test]
@@ -13851,17 +14519,19 @@ mod tests {
         });
 
         assert!(mysql_statistics_expression_is_unsupported(&doris_expression));
-        assert!(mysql_statistics_column_is_unsupported(&doris_expression, MySqlStatisticsColumns::Full));
-        assert!(!mysql_statistics_column_is_unsupported(&doris_expression, MySqlStatisticsColumns::WithoutExpression));
-        assert!(mysql_statistics_column_is_unsupported(
-            &doris_index_comment,
-            MySqlStatisticsColumns::WithoutExpression
-        ));
-        assert!(!mysql_statistics_column_is_unsupported(&doris_index_comment, MySqlStatisticsColumns::Full));
-        assert!(!mysql_statistics_column_is_unsupported(&doris_index_comment, MySqlStatisticsColumns::Minimal));
+        assert!(statistics_columns_after_error(&doris_expression, MySqlStatisticsColumns::Full).is_some());
+        assert!(statistics_columns_after_error(&doris_expression, MySqlStatisticsColumns::WithoutExpression).is_none());
+        assert!(
+            statistics_columns_after_error(&doris_index_comment, MySqlStatisticsColumns::WithoutExpression).is_some()
+        );
+        assert_eq!(
+            statistics_columns_after_error(&doris_index_comment, MySqlStatisticsColumns::Full),
+            Some(MySqlStatisticsColumns::WithoutComment)
+        );
+        assert!(statistics_columns_after_error(&doris_index_comment, MySqlStatisticsColumns::Minimal).is_none());
         assert!(!mysql_statistics_expression_is_unsupported(&doris_unrelated));
-        assert!(!mysql_statistics_column_is_unsupported(&doris_unrelated, MySqlStatisticsColumns::Full));
-        assert!(!mysql_statistics_column_is_unsupported(&doris_unrelated, MySqlStatisticsColumns::WithoutExpression));
+        assert!(statistics_columns_after_error(&doris_unrelated, MySqlStatisticsColumns::Full).is_none());
+        assert!(statistics_columns_after_error(&doris_unrelated, MySqlStatisticsColumns::WithoutExpression).is_none());
     }
 
     #[test]
@@ -13914,14 +14584,25 @@ mod tests {
         mysql_metadata_test_socket(listener.accept().await.unwrap().0).await
     }
 
-    async fn mysql_metadata_test_socket(mut socket: tokio::net::TcpStream) -> Vec<String> {
+    async fn mysql_metadata_test_socket(socket: tokio::net::TcpStream) -> Vec<String> {
+        mysql_metadata_test_socket_for_version(socket, DORIS_TEST_VERSION, &[]).await
+    }
+
+    const DORIS_TEST_VERSION: &[u8] = b"5.7.99-Doris-3.1.1";
+    const YASHAN_TEST_VERSION: &[u8] = b"8.0.13-YashanDB";
+
+    async fn mysql_metadata_test_socket_for_version(
+        mut socket: tokio::net::TcpStream,
+        version: &[u8],
+        missing_statistics_columns: &[&str],
+    ) -> Vec<String> {
         use mysql_async::consts::CapabilityFlags as Caps;
         use mysql_common::proto::MySerialize;
 
         let mut recorded_queries = Vec::new();
         let greeting = mysql_common::packets::HandshakePacket::new(
             10,
-            &b"5.7.99-Doris-3.1.1"[..],
+            version,
             1,
             *b"12345678",
             Some(&b"abcdefghijkl\0"[..]),
@@ -13950,6 +14631,13 @@ mod tests {
                     let sql = String::from_utf8_lossy(&command[1..]).to_string();
                     recorded_queries.push(sql.clone());
                     let upper = sql.to_ascii_uppercase();
+                    if version == YASHAN_TEST_VERSION && upper.contains("INFORMATION_SCHEMA.STATISTICS") {
+                        if let Some(column) = missing_statistics_columns.iter().find(|name| upper.contains(**name)) {
+                            let message = format!(r#"YAS-04243 invalid identifier "{column}""#);
+                            mysql_tls_test_write(&mut socket, 1, &mysql_test_err_packet(4243, "HY000", &message)).await;
+                            continue;
+                        }
+                    }
                     if upper.starts_with("SHOW ") && upper.contains("FROM `PROXY``DB`") {
                         let err = mysql_test_err_packet(1064, "42000", "unexpected FROM");
                         mysql_tls_test_write(&mut socket, 1, &err).await;
@@ -13975,14 +14663,19 @@ mod tests {
                     {
                         let err = mysql_test_err_packet(1044, "42000", "Access denied for routines");
                         mysql_tls_test_write(&mut socket, 1, &err).await;
-                    } else if upper.contains("INFORMATION_SCHEMA.STATISTICS") && upper.contains("EXPRESSION") {
+                    } else if version == DORIS_TEST_VERSION
+                        && upper.contains("INFORMATION_SCHEMA.STATISTICS")
+                        && upper.contains("EXPRESSION")
+                    {
                         let err = mysql_test_err_packet(
                             1105,
                             "HY000",
                             "errCode = 2, detailMessage = Unknown column 'EXPRESSION' in 'table list' in PROJECT clause",
                         );
                         mysql_tls_test_write(&mut socket, 1, &err).await;
-                    } else if upper.contains("INFORMATION_SCHEMA.ROUTINES") && upper.contains("DATA_TYPE AS DATA_TYPE")
+                    } else if version == DORIS_TEST_VERSION
+                        && upper.contains("INFORMATION_SCHEMA.ROUTINES")
+                        && upper.contains("DATA_TYPE AS DATA_TYPE")
                     {
                         let err = mysql_test_err_packet(
                             1105,
@@ -14008,6 +14701,69 @@ mod tests {
             }
         }
         recorded_queries
+    }
+
+    #[tokio::test]
+    async fn yashan_statistics_fallbacks_are_cached_across_tables() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            mysql_metadata_test_socket_for_version(
+                listener.accept().await.unwrap().0,
+                YASHAN_TEST_VERSION,
+                &["EXPRESSION", "IS_VISIBLE", "INDEX_COMMENT"],
+            )
+            .await
+        });
+        let url = format!("mysql://test@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        for table in ["events", "logs"] {
+            assert!(list_indexes(&pool, "app", table).await.unwrap().is_empty());
+        }
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        let statistics: Vec<_> =
+            queries.into_iter().filter(|sql| sql.contains("information_schema.STATISTICS")).collect();
+        assert_eq!(
+            statistics,
+            [
+                mysql_list_indexes_sql("app", "events", true, true, true),
+                mysql_list_indexes_sql("app", "events", false, true, true),
+                mysql_list_indexes_sql("app", "events", false, true, false),
+                mysql_list_indexes_sql("app", "events", false, false, false),
+                mysql_list_indexes_sql("app", "logs", false, false, false),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn yashan_statistics_omits_only_the_missing_index_comment() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            mysql_metadata_test_socket_for_version(
+                listener.accept().await.unwrap().0,
+                YASHAN_TEST_VERSION,
+                &["INDEX_COMMENT"],
+            )
+            .await
+        });
+        let url = format!("mysql://test@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        for table in ["events", "logs"] {
+            assert!(list_indexes(&pool, "app", table).await.unwrap().is_empty());
+        }
+        pool.disconnect().await.unwrap();
+        let statistics: Vec<_> =
+            server.await.unwrap().into_iter().filter(|sql| sql.contains("information_schema.STATISTICS")).collect();
+        assert_eq!(
+            statistics,
+            [
+                mysql_list_indexes_sql("app", "events", true, true, true),
+                mysql_list_indexes_sql("app", "events", true, false, true),
+                mysql_list_indexes_sql("app", "logs", true, false, true),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -14290,6 +15046,42 @@ mod tests {
             }
         }
         recorded_queries
+    }
+
+    #[tokio::test]
+    async fn table_open_retries_missing_index_result_and_remembers_the_gateway() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // This server only answers the first SELECT of a combined command.
+        let rows = vec![[
+            Some("id"),
+            Some("int"),
+            Some("int"),
+            Some("NO"),
+            None,
+            None,
+            None,
+            Some("PRI"),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ]];
+        let server = tokio::spawn(mysql_columns_metadata_test_server(listener, "8.0.36", "8.0.36", rows));
+        let url = format!("mysql://test@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        for _ in 0..2 {
+            let (columns, _) = table_open_metadata(&pool, "app", "items").await.unwrap();
+            assert_eq!(columns[0].name, "id");
+        }
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        let index_reads: Vec<_> = queries.iter().filter(|sql| sql.contains("information_schema.STATISTICS")).collect();
+        assert_eq!(index_reads.len(), 3);
+        assert!(index_reads.iter().all(|sql| sql.contains("COLLATION, SUB_PART, IS_VISIBLE")));
+        assert!(index_reads[0].contains("information_schema.COLUMNS"));
+        assert!(index_reads[1..].iter().all(|sql| !sql.contains("information_schema.COLUMNS")));
     }
 
     #[tokio::test]
@@ -14875,6 +15667,162 @@ mod tests {
         assert_eq!(escape_probes, 1, "LIKE ESCAPE must be probed at most once per pool: {queries:?}");
     }
 
+    async fn mysql_test_write_result_set(
+        socket: &mut tokio::net::TcpStream,
+        deprecate_eof: bool,
+        columns: &[&str],
+        rows: &[&[Option<&str>]],
+    ) {
+        let mut seq = 1u8;
+        mysql_tls_test_write(socket, seq, &[columns.len() as u8]).await;
+        seq += 1;
+        for column in columns {
+            mysql_tls_test_write(socket, seq, &mysql_test_column_def(column)).await;
+            seq += 1;
+        }
+        if !deprecate_eof {
+            mysql_tls_test_write(socket, seq, &[0xfe, 0, 0, 2, 0]).await;
+            seq += 1;
+        }
+        for row in rows {
+            mysql_tls_test_write(socket, seq, &mysql_test_text_row(row)).await;
+            seq += 1;
+        }
+        if deprecate_eof {
+            mysql_tls_test_write(socket, seq, &[0xfe, 0, 0, 2, 0, 0, 0]).await;
+        } else {
+            mysql_tls_test_write(socket, seq, &[0xfe, 0, 0, 2, 0]).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn starrocks_list_tables_and_completion_cache_escape_fallback_and_release_conn_on_show_fallback() {
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use mysql_common::proto::MySerialize;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut recorded_queries = Vec::new();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let greeting = mysql_common::packets::HandshakePacket::new(
+                10,
+                &b"5.1.0-StarRocks-2.5.22"[..],
+                1,
+                *b"12345678",
+                Some(&b"abcdefghijkl\0"[..]),
+                Caps::CLIENT_PROTOCOL_41
+                    | Caps::CLIENT_SECURE_CONNECTION
+                    | Caps::CLIENT_PLUGIN_AUTH
+                    | Caps::CLIENT_DEPRECATE_EOF,
+                33,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(&b"mysql_native_password"[..]),
+            );
+            let mut payload = Vec::new();
+            greeting.serialize(&mut payload);
+            mysql_tls_test_write(&mut socket, 0, &payload).await;
+            let auth = mysql_tls_test_packet(&mut socket).await;
+            let caps = Caps::from_bits_truncate(u32::from_le_bytes(auth[..4].try_into().unwrap()));
+            let deprecate_eof = caps.contains(Caps::CLIENT_DEPRECATE_EOF);
+            mysql_tls_test_write(&mut socket, 2, &[0, 0, 0, 2, 0, 0, 0]).await;
+
+            loop {
+                let command = mysql_tls_test_packet(&mut socket).await;
+                match command.as_slice().first().copied() {
+                    None | Some(0x01) => break,
+                    Some(0x03) => {
+                        let sql = String::from_utf8_lossy(&command[1..]).to_string();
+                        recorded_queries.push(sql.clone());
+                        if sql.contains("ESCAPE") {
+                            let err = mysql_test_err_packet(
+                                1064,
+                                "HY000",
+                                "Getting syntax error at line 1, column 142. Detail message: Unexpected input 'ESCAPE', the most similar input is {<EOF>}.",
+                            );
+                            mysql_tls_test_write(&mut socket, 1, &err).await;
+                        } else if sql.contains("TABLE_SCHEMA = 'fallback_db'") {
+                            let err = mysql_test_err_packet(1142, "42000", "SELECT command denied");
+                            mysql_tls_test_write(&mut socket, 1, &err).await;
+                        } else if sql.starts_with("SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT") {
+                            mysql_test_write_result_set(
+                                &mut socket,
+                                deprecate_eof,
+                                &["TABLE_NAME", "TABLE_TYPE", "TABLE_COMMENT"],
+                                &[&[Some("ads_orders"), Some("BASE TABLE"), Some("order facts")]],
+                            )
+                            .await;
+                        } else if sql.starts_with("SELECT TABLE_NAME AS object_name") {
+                            mysql_test_write_result_set(
+                                &mut socket,
+                                deprecate_eof,
+                                &["object_name", "table_type", "object_comment"],
+                                &[&[Some("ads_orders"), Some("BASE TABLE"), Some("order facts")]],
+                            )
+                            .await;
+                        } else if sql == "SHOW FULL TABLES FROM `fallback_db`" {
+                            mysql_test_write_result_set(
+                                &mut socket,
+                                deprecate_eof,
+                                &["Tables_in_fallback_db", "Table_type"],
+                                &[&[Some("ads_fallback"), Some("BASE TABLE")]],
+                            )
+                            .await;
+                        } else if sql.starts_with("SHOW TABLE STATUS FROM `fallback_db`") && !sql.contains("WHERE") {
+                            mysql_test_write_result_set(&mut socket, deprecate_eof, &["Name", "Comment"], &[]).await;
+                        } else {
+                            mysql_test_write_result_set(&mut socket, deprecate_eof, &["dummy"], &[]).await;
+                        }
+                    }
+                    _ => {
+                        mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                    }
+                }
+            }
+            recorded_queries
+        });
+
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+
+        let first = list_tables_filtered(&pool, "dw", Some("a"), Some(200), None, None, None).await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].name, "ads_orders");
+
+        let second = list_tables_filtered(&pool, "dw", Some("ad"), Some(200), None, None, None).await.unwrap();
+        assert_eq!(second.len(), 1);
+
+        let req: CompletionAssistantRequest = serde_json::from_value(serde_json::json!({
+            "connection_id": "starrocks-plain-mysql",
+            "database": "dw",
+            "schema": "dw",
+            "object_kinds": ["table"],
+            "mask": "a",
+            "max_results": 50,
+            "match_mode": "prefix"
+        }))
+        .unwrap();
+        let completion = completion_assistant_search(&pool, &req).await.unwrap();
+        assert!(completion.fallback_used);
+        assert_eq!(completion.candidates.len(), 1);
+        assert_eq!(completion.candidates[0].name, "ads_orders");
+
+        // A 1-connection pool must release `conn` before falling back to SHOW TABLES.
+        let fallback =
+            list_tables_filtered(&pool, "fallback_db", Some("a"), Some(200), None, None, None).await.unwrap();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].name, "ads_fallback");
+
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        let info_schema_escape_probes =
+            queries.iter().filter(|sql| sql.contains("information_schema.TABLES") && sql.contains("ESCAPE")).count();
+        assert_eq!(
+            info_schema_escape_probes, 1,
+            "StarRocks information_schema LIKE ESCAPE must be probed at most once per pool: {queries:?}"
+        );
+    }
+
     #[test]
     fn mysql_group_concat_not_supported_error_retries_without_session_variable() {
         let error =
@@ -15379,6 +16327,30 @@ mod tests {
     }
 
     #[test]
+    fn mysql_setup_queries_ignore_slashes_in_parameters_when_database_missing() {
+        let url = concat!(
+            "mysql://root@localhost:3306?useUnicode=true&characterEncoding=utf-8&useSSL=false",
+            "&serverTimezone=Asia/Shanghai&allowMultiQueries=true&rewriteBatchedStatements=true",
+            "&ssl-mode=disabled&charset=utf8mb4"
+        );
+        assert_eq!(
+            mysql_setup_queries(url, &[]),
+            mysql_setup_queries("mysql://root@localhost:3306?charset=utf8mb4", &[])
+        );
+    }
+
+    #[test]
+    fn mysql_setup_queries_distinguish_database_paths_from_query_and_fragment_slashes() {
+        let base = mysql_setup_queries("mysql://host:3306", &[]);
+        assert_eq!(mysql_setup_queries("mysql://host:3306#notes/ignored", &[]), base);
+        assert_eq!(mysql_setup_queries("mysql://host:3306/?serverTimezone=Asia/Shanghai", &[]), base);
+
+        let queries = mysql_setup_queries("mysql://host:3306/sales%2Fprod?time_zone=Asia/Shanghai", &[]);
+        assert_eq!(queries[0], "USE `sales/prod`");
+        assert_eq!(queries[1], "SET time_zone = 'Asia/Shanghai'");
+    }
+
+    #[test]
     fn mysql_compatible_setup_queries_skip_group_concat_variable() {
         let queries = mysql_setup_queries_with_mode(
             "mysql://root:secret@localhost:9030/analytics?charset=utf8mb4",
@@ -15781,6 +16753,41 @@ mod tests {
     fn ssl_fallback_does_not_disable_required_tls() {
         assert_eq!(ssl_fallback_url("mysql://host:3306/db?require_ssl=true&charset=utf8mb4"), None);
         assert_eq!(ssl_fallback_url("mysql://host:3306/db?ssl-mode=verify_ca&charset=utf8mb4"), None);
+    }
+
+    #[test]
+    fn table_metadata_pair_only_uses_simple_identifiers_and_supported_servers() {
+        assert!(can_pair_table_metadata((8, 0, 13), "db_1", "orders$2"));
+        for version in [(5, 7, 42), (8, 0, 12), (10, 11, 2)] {
+            assert!(!can_pair_table_metadata(version, "app", "items"));
+        }
+        for name in ["", "db.name", "a'b", "x;y", "a b", "a\\b", "订单"] {
+            assert!(!can_pair_table_metadata((8, 4, 6), name, "items"));
+            assert!(!can_pair_table_metadata((8, 4, 6), "app", name));
+        }
+    }
+
+    #[test]
+    fn mysql_session_setup_combines_only_default_assignments() {
+        let defaults = ["SET autocommit = 1".to_string()];
+        let url = "mysql://host:3306/";
+        let combined = mysql_setup_queries(url, &defaults);
+        assert_eq!(combined.len(), 1);
+        let floor = MySqlSetupMode::Standard.group_concat_max_len_query(url).unwrap();
+        assert_eq!(
+            combined[0],
+            format!("SET NAMES {MYSQL_DEFAULT_CHARSET}, {}, autocommit = 1", floor.strip_prefix("SET ").unwrap())
+        );
+        for mode in [MySqlSetupMode::LiteralFloor, MySqlSetupMode::Compatible] {
+            assert_eq!(mysql_setup_queries_with_mode(url, &defaults, mode).last(), defaults.first());
+        }
+        let custom = mysql_setup_queries("mysql://host:3306/?sessionVariables=sql_mode%3DANSI", &defaults);
+        assert_eq!(custom.last(), defaults.first());
+        let legacy = mysql_setup_queries("mysql://host:3306/?charset=latin1", &defaults);
+        assert_eq!(legacy[0], "SET NAMES latin1");
+        assert_eq!(legacy.last(), defaults.first());
+        let more = ["SET autocommit = 1".to_string(), "USE `db`".to_string()];
+        assert!(mysql_setup_queries(url, &more).ends_with(&more));
     }
 
     #[test]
@@ -16218,6 +17225,7 @@ mod tests {
     enum MockMultiStatementBehavior {
         TwoOkPackets,
         SingleOkWithoutMoreResults,
+        PacketsOutOfSyncOnSecondOk,
         SyntaxErrorOnMultiStatement,
         DropConnectionOnQuery,
     }
@@ -16276,6 +17284,12 @@ mod tests {
                             MockMultiStatementBehavior::SingleOkWithoutMoreResults => {
                                 // Simulates a proxy/gateway that omits SERVER_MORE_RESULTS_EXISTS and returns only 1 OK.
                                 mysql_tls_test_write(&mut socket, 1, &[0, 1, 0, 0x02, 0, 0, 0]).await;
+                            }
+                            MockMultiStatementBehavior::PacketsOutOfSyncOnSecondOk => {
+                                // Simulates a proxy (e.g. TDDL) that sets SERVER_MORE_RESULTS_EXISTS
+                                // on the first OK packet but resets packet seq_id on the second OK packet.
+                                mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 0x0a, 0, 0, 0]).await;
+                                mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 0x02, 0, 0, 0]).await;
                             }
                             MockMultiStatementBehavior::SyntaxErrorOnMultiStatement => {
                                 let err = mysql_test_err_packet(
@@ -16407,12 +17421,81 @@ mod tests {
         assert_eq!(reported, vec![0]);
         assert_eq!(outcome.results.len(), 1);
         assert!(outcome.fewer_results_than_expected);
+        assert!(!outcome.protocol_desync);
         let error = outcome.error.expect("expected fewer-results error");
         assert!(error.contains("expected 5, received 1"), "{error}");
 
         drop(conn);
         pool.disconnect().await.unwrap();
         let _ = server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_non_result_batch_support_returns_protocol_desync_on_packets_out_of_sync() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_multi_statement_test_server(
+            listener,
+            MockMultiStatementBehavior::PacketsOutOfSyncOnSecondOk,
+        ));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        let mut conn = pool.get_conn().await.unwrap();
+
+        assert_eq!(probe_non_result_batch_support_on_conn(&mut conn).await, MySqlMultiStatementProbe::ProtocolDesync);
+        drop(conn);
+        let _ = pool.disconnect().await;
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn execute_non_result_batch_marks_protocol_desync_on_packets_out_of_sync() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_multi_statement_test_server(
+            listener,
+            MockMultiStatementBehavior::PacketsOutOfSyncOnSecondOk,
+        ));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        let mut conn = pool.get_conn().await.unwrap();
+
+        let sql = "INSERT INTO sys_permission (id) VALUES ('1')\n;\nINSERT INTO sys_permission (id) VALUES ('2')";
+        let mut reported = Vec::new();
+        let outcome =
+            execute_non_result_batch_on_conn(&mut conn, sql, 2, &mut |idx, _| reported.push(idx)).await.unwrap();
+
+        assert_eq!(reported, vec![0]);
+        assert!(outcome.protocol_desync, "expected protocol_desync for {:?}", outcome.error);
+        assert!(!outcome.fewer_results_than_expected);
+        assert!(
+            outcome.error.as_deref().is_some_and(|error| error.to_ascii_lowercase().contains("packets out of sync")),
+            "unexpected error: {:?}",
+            outcome.error
+        );
+
+        drop(conn);
+        let _ = pool.disconnect().await;
+        let _ = server.await;
+    }
+
+    #[test]
+    fn classify_multi_statement_probe_error_distinguishes_server_text_from_codec_desync() {
+        let server_err = mysql_async::Error::Server(mysql_async::ServerError {
+            code: 1064,
+            message: "Packets out of sync".to_string(),
+            state: "42000".to_string(),
+        });
+        assert_eq!(classify_multi_statement_probe_error(&server_err), MySqlMultiStatementProbe::Unsupported);
+
+        let codec_err = mysql_async::Error::Io(mysql_async::IoError::Io(std::io::Error::other("Packets out of sync")));
+        assert_eq!(classify_multi_statement_probe_error(&codec_err), MySqlMultiStatementProbe::ProtocolDesync);
+
+        let disconnect_err = mysql_async::Error::Io(mysql_async::IoError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset",
+        )));
+        assert_eq!(classify_multi_statement_probe_error(&disconnect_err), MySqlMultiStatementProbe::Inconclusive);
     }
 
     #[derive(Clone, Copy)]
@@ -16597,6 +17680,115 @@ mod tests {
         let trace = server.await.unwrap();
         assert_eq!(trace.accept_count, 1, "expired password handshake must fail fast without fallback retries");
         assert!(!trace.client_caps[0].contains(Caps::CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS));
+    }
+
+    #[test]
+    fn is_mysql_non_retryable_auth_or_access_error_matches_auth_block_and_limit_codes() {
+        for err in [
+            "MySQL connection failed: Server error: ERROR 1045 (28000): Access denied for user 'root'@'10.0.0.1' (using password: YES)",
+            "MySQL connection failed: Server error: ERROR 1044 (42000): Access denied for user 'app'@'%' to database 'prod'",
+            "MySQL connection failed: Server error: ERROR 1698 (28000): Access denied for user 'root'@'localhost'",
+            "MySQL connection failed: Server error: ERROR 1129 (HY000): Host '10.0.0.1' is blocked because of many connection errors; unblock with 'mysqladmin flush-hosts'",
+            "MySQL connection failed: Server error: ERROR 1130 (HY000): Host '10.0.0.1' is not allowed to connect to this MySQL server",
+            "MySQL connection failed: Server error: ERROR 1040 (08004): Too many connections",
+            "MySQL connection failed: Server error: ERROR 1203 (42000): User app already has more than 'max_user_connections' active connections",
+            "MySQL connection failed: Server error: ERROR 1226 (42000): User 'app' has exceeded the 'max_connections_per_hour' resource",
+            "MySQL connection failed: Server error: ERROR 1251 (08004): Client does not support authentication protocol requested by server",
+            "MySQL connection failed: Server error: ERROR 1862 (HY000): Your password has expired",
+            "MySQL connection failed: Server error: ERROR 3118 (HY000): Access denied for user 'app'@'%'. Account is locked.",
+            "MySQL connection failed: Server error: ERROR 3159 (HY000): Connections using insecure transport are prohibited while --require_secure_transport=ON.",
+            "MySQL connection failed: Server error: ERROR 1043 (08S01): Bad handshake",
+        ] {
+            assert!(is_mysql_non_retryable_auth_or_access_error(err), "expected non-retryable: {err}");
+            assert_eq!(
+                mysql_setup_probe_fallback_mode(MySqlSetupMode::Standard, "mysql://root:pw@127.0.0.1:3306/app", err),
+                None,
+                "setup probe fallback must skip auth/block/limit error: {err}"
+            );
+            assert!(
+                !mysql_error_should_retry_without_ssl(err),
+                "ssl fallback must skip auth/block/limit error: {err}"
+            );
+        }
+
+        for retryable_or_unrelated in [
+            "MySQL connection failed: Connection refused (os error 61)",
+            "MySQL connection failed: Server error: ERROR 1193 (HY000): Unknown system variable 'group_concat_max_len'",
+            "MySQL connection failed: Server error: ERROR 1064 (42000): You have an error in your SQL syntax",
+            "MySQL connection failed: Server error: ERROR 10450 (HY000): synthetic code sharing 1045 prefix",
+        ] {
+            assert!(
+                !is_mysql_non_retryable_auth_or_access_error(retryable_or_unrelated),
+                "unexpectedly classified as auth/access error: {retryable_or_unrelated}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_fails_fast_on_mysql57_auth_and_host_blocked_errors_without_setup_retries() {
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use mysql_common::proto::MySerialize;
+
+        for (code, state, message) in [
+            (1045u16, "28000", "Access denied for user 'app'@'10.0.0.8' (using password: YES)"),
+            (1044u16, "42000", "Access denied for user 'app'@'10.0.0.8' to database 'prod'"),
+            (1129u16, "HY000", "Host '10.0.0.8' is blocked because of many connection errors"),
+            (1040u16, "08004", "Too many connections"),
+            (1698u16, "28000", "Access denied for user 'root'@'localhost'"),
+            (3118u16, "HY000", "Access denied for user 'app'@'%'. Account is locked."),
+            (3159u16, "HY000", "Connections using insecure transport are prohibited"),
+        ] {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let mut accept_count = 0usize;
+                for _ in 0..4 {
+                    let Ok(Ok((mut socket, _))) =
+                        tokio::time::timeout(Duration::from_millis(250), listener.accept()).await
+                    else {
+                        break;
+                    };
+                    accept_count += 1;
+                    if code == 1129 || code == 1040 {
+                        // MySQL 5.7 sends 1129/1040 immediately as the initial packet before handshake.
+                        let err = mysql_test_err_packet(code, state, message);
+                        mysql_tls_test_write(&mut socket, 0, &err).await;
+                        continue;
+                    }
+                    let greeting = mysql_common::packets::HandshakePacket::new(
+                        10,
+                        &b"5.7.40"[..],
+                        1,
+                        *b"12345678",
+                        Some(&b"abcdefghijkl\0"[..]),
+                        Caps::CLIENT_PROTOCOL_41
+                            | Caps::CLIENT_SECURE_CONNECTION
+                            | Caps::CLIENT_PLUGIN_AUTH
+                            | Caps::CLIENT_DEPRECATE_EOF,
+                        33,
+                        StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                        Some(&b"mysql_native_password"[..]),
+                    );
+                    let mut payload = Vec::new();
+                    greeting.serialize(&mut payload);
+                    mysql_tls_test_write(&mut socket, 0, &payload).await;
+                    let _ = mysql_tls_test_packet(&mut socket).await;
+                    let err = mysql_test_err_packet(code, state, message);
+                    mysql_tls_test_write(&mut socket, 2, &err).await;
+                }
+                accept_count
+            });
+
+            // Standard URL without custom sessionVariables so built-in group_concat_max_len setup is active.
+            let url = format!("mysql://app:wrong@127.0.0.1:{port}/prod?ssl-mode=disabled");
+            let err = connect(&url, Duration::from_secs(2)).await.unwrap_err();
+            assert!(is_mysql_non_retryable_auth_or_access_error(&err), "code={code} unexpected err={err}");
+            let accepts = server.await.unwrap();
+            assert_eq!(
+                accepts, 1,
+                "MySQL 5.7.40 error {code} must perform exactly 1 TCP/auth handshake (got {accepts})"
+            );
+        }
     }
 
     #[tokio::test]

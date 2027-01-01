@@ -422,8 +422,27 @@ function parseDdlHeader(tokens: SqlSemanticToken[], start: number): DdlHeader | 
       position += 1;
       continue;
     }
-    if (word === "definer" && verb === "create") {
-      position = skipDefinerAccount(tokens, position + 1);
+    // MySQL emits these clauses before VIEW in SHOW CREATE VIEW.
+    if (verb === "create" || verb === "alter") {
+      if (word === "algorithm" && tokens[position + 1]?.text === "=" && tokens[position + 2]?.kind === "word") {
+        position += 3;
+        continue;
+      }
+      if (word === "definer") {
+        position = skipDefinerAccount(tokens, position + 1);
+        continue;
+      }
+      if (word === "sql" && isKeyword(tokens[position + 1], "security") && (isKeyword(tokens[position + 2], "definer") || isKeyword(tokens[position + 2], "invoker"))) {
+        position += 3;
+        continue;
+      }
+    }
+    if (word === "unlogged" && (isKeyword(tokens[position + 1], "table") || isKeyword(tokens[position + 1], "sequence"))) {
+      position += 1;
+      continue;
+    }
+    if (word === "foreign" && isKeyword(tokens[position + 1], "table")) {
+      position += 1;
       continue;
     }
     if ((word === "global" || word === "local") && (isKeyword(tokens[position + 1], "temp") || isKeyword(tokens[position + 1], "temporary"))) {

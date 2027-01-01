@@ -3,8 +3,9 @@ import type Layout from "sql-formatter/dist/esm/formatter/Layout.js";
 import type { WS } from "sql-formatter/dist/esm/formatter/Layout.js";
 import type Params from "sql-formatter/dist/esm/formatter/Params.js";
 import type { AstNode, ClauseNode, KeywordNode, StatementNode } from "sql-formatter/dist/esm/parser/ast.js";
-import type { SqlFormatterEngine, SqlFormatterParamValues } from "./internals";
+import { createCaseWhenExpressionFormatterClass, type SqlFormatterEngine, type SqlFormatterParamValues } from "./internals";
 import { bodyKeywordNode } from "./primitives";
+import type { SqlFormatterCaseWhenLayout } from "../sqlFormatterConfig";
 
 const TABULAR_TOKEN_TYPES = new Set(["AND", "OR", "XOR", "RESERVED_CLAUSE", "RESERVED_SELECT", "RESERVED_SET_OPERATION", "RESERVED_JOIN", "LIMIT"]);
 
@@ -102,8 +103,8 @@ interface ExpressionFormatterBase {
 
 type ExpressionFormatterBaseCtor = new (args: { cfg: Record<string, unknown>; dialectCfg: Dialect["formatOptions"]; params: InstanceType<typeof Params>; layout: Layout; inline?: boolean; enclosingParenthesis?: string }) => ExpressionFormatterBase;
 
-function createFirstKeywordFormatterClass(engine: SqlFormatterEngine) {
-  const Base = engine.ExpressionFormatter as unknown as ExpressionFormatterBaseCtor;
+function createFirstKeywordFormatterClass(engine: SqlFormatterEngine, caseWhenLayout: SqlFormatterCaseWhenLayout) {
+  const Base = createCaseWhenExpressionFormatterClass(engine, caseWhenLayout) as unknown as ExpressionFormatterBaseCtor;
   const ws: typeof WS = engine.WS;
 
   return class FirstKeywordTabularExpressionFormatter extends Base {
@@ -191,8 +192,8 @@ function createFirstKeywordFormatterClass(engine: SqlFormatterEngine) {
  * Formats already-parsed statements in tabular-right first-keyword style
  * (PL/SQL Developer Oracle beautifier alignment).
  */
-export function formatTabularRightFirstKeywordStatements(engine: SqlFormatterEngine, dialect: Dialect, cfg: Record<string, unknown>, statements: StatementNode[]): string {
-  const FormatterClass = createFirstKeywordFormatterClass(engine);
+export function formatTabularRightFirstKeywordStatements(engine: SqlFormatterEngine, dialect: Dialect, cfg: Record<string, unknown>, statements: StatementNode[], caseWhenLayout: SqlFormatterCaseWhenLayout = "auto"): string {
+  const FormatterClass = createFirstKeywordFormatterClass(engine, caseWhenLayout);
   const tabularCfg: Record<string, unknown> = { ...cfg, indentStyle: "tabularRight", useTabs: false };
   const params = new engine.Params(tabularCfg.params as SqlFormatterParamValues);
   const linesBetweenQueries = typeof tabularCfg.linesBetweenQueries === "number" ? tabularCfg.linesBetweenQueries : 1;

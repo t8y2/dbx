@@ -2,9 +2,11 @@ import { computed, getCurrentScope, onScopeDispose, ref, watch, type ComputedRef
 import * as api from "@/lib/backend/api";
 import { isSchemaAware } from "@/lib/database/databaseCapabilities";
 import { applyDdlDatabaseQualifier, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { loadObjectDdl, type ObjectDdlRequest } from "@/lib/metadata/objectDdlCache";
 import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { tableObjectSourceKind } from "@/lib/table/tableObjectSourceKind";
 import { columnIndexMetadataRequestCurrent, columnIndexTableIdentity } from "@/lib/dataGrid/dataGridColumnIndexIcon";
@@ -186,7 +188,9 @@ export function useDataGridTableMetadataLoaders(options: DataGridTableMetadataLo
       // Kingbase compatibility modes fold identifiers like their mode dialect;
       // removing optional quotes must follow that folding, not the raw type (#17260).
       const quoteFoldingDialect = quoteIdentifiers ? formatDialect : sqlFormatDialectForDbType(quoteFoldingDatabaseTypeForConnection(options.connectionStore.getConfig(props.connectionId ?? "")) ?? databaseType);
-      const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, databaseType, includeDatabaseName, sourceDatabase, request.catalog);
+      const keepSchema = supportsDdlSchemaPreference(databaseType) ? true : includeDatabaseName;
+      const explicitSchema = props.tableMeta?.schema || props.schema || undefined;
+      const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, databaseType, keepSchema, sourceDatabase, request.catalog, explicitSchema, quoteIdentifiers, options.connectionStore.connectionIdentifierQuote?.(request.connectionId));
       state.ddlContent.value = quoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, quoteFoldingDialect);
     } catch (error: any) {
       if (requestGeneration !== ddlRequestGeneration) return;
@@ -239,6 +243,8 @@ export function useDataGridTableMetadataLoaders(options: DataGridTableMetadataLo
     const requestIdentity = currentTableIdentity("indexes");
     if (!request || !requestIdentity || !options.canShowTableIndexes.value || state.indexesLoaded.value || state.indexesLoading.value) return;
     const requestGeneration = ++state.indexesRequestGeneration.value;
+    // PostgreSQL 首屏预览时表头和开表流程共用尚未完成的索引请求。
+    const source = options.resolvedDatabaseType.value === "postgres" && props.context === "table-data" ? tableReads : api;
     await runMetadataRequest({
       loading: state.indexesLoading,
       error: state.indexesError,
@@ -251,7 +257,7 @@ export function useDataGridTableMetadataLoaders(options: DataGridTableMetadataLo
           requestIdentity,
           currentIdentity: currentTableIdentity("indexes"),
         }),
-      load: () => api.listIndexes(request.connectionId, request.database, request.schema, request.tableName, request.catalog),
+      load: () => source.listIndexes(request.connectionId, request.database, request.schema, request.tableName, request.catalog),
       onSuccess: (value) => {
         state.indexes.value = value;
         state.indexesLoaded.value = true;

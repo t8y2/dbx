@@ -1,3 +1,4 @@
+import { syncPinnedTreeNodeStateInPlace, treeNodePinKey } from "@/lib/app/pinnedItems";
 import { describe, expect, it } from "vitest";
 import {
   appendTableTreeLoadMoreNode,
@@ -22,6 +23,42 @@ const context = {
   connectionId: "connection",
   database: "db",
 };
+
+describe("table order after incremental loads", () => {
+  it("uses the merged name order when a newly located table belongs before existing rows", () => {
+    const current = buildTableTreeNodes({
+      ...context,
+      tables: [
+        { name: "orders_10", table_type: "TABLE" },
+        { name: "users", table_type: "TABLE" },
+      ],
+    });
+    const page = buildTableTreeNodes({ ...context, tables: [{ name: "orders_2", table_type: "TABLE" }] });
+    syncPinnedTreeNodeStateInPlace(current, new Set());
+
+    const merged = mergeTableTreePageChildren(current, page, context.connectionId, context.database);
+    syncPinnedTreeNodeStateInPlace(merged, new Set([treeNodePinKey(current[1]!)]));
+    expect(merged.map((node) => node.label)).toEqual(["users", "orders_2", "orders_10"]);
+    syncPinnedTreeNodeStateInPlace(merged, new Set());
+    expect(merged.map((node) => node.label)).toEqual(["orders_2", "orders_10", "users"]);
+  });
+
+  it("reorders late partitions without moving them out of their parent", () => {
+    const current = buildTableTreeNodes({
+      ...context,
+      tables: [
+        { name: "meters", table_type: "STABLE" },
+        { name: "meter_10", table_type: "TABLE", parent_name: "meters" },
+      ],
+    });
+    syncPinnedTreeNodeStateInPlace(current, new Set());
+    const page = buildTableTreeNodes({ ...context, tables: [{ name: "meter_2", table_type: "TABLE", parent_name: "meters" }] });
+    const merged = mergeTableTreePageChildren(current, page, context.connectionId, context.database);
+    syncPinnedTreeNodeStateInPlace(merged, new Set());
+    expect(merged.map((node) => node.label)).toEqual(["meters"]);
+    expect(tablePartitionGroups(merged[0])[0].children?.map((node) => node.label)).toEqual(["meter_2", "meter_10"]);
+  });
+});
 
 describe("case-sensitive database objects", () => {
   it.each(["oracle", "oceanbase-oracle", "dameng"] as const)("preserves schema index identities in both %s layouts", (databaseType) => {

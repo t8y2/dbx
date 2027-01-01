@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from "vue";
+import { computed, ref, shallowReactive, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Copy } from "@lucide/vue";
 import { useEventListener } from "@vueuse/core";
@@ -51,7 +51,22 @@ const partition = ref<string | number>("");
 const offset = ref<string | number>("");
 const count = ref(20);
 const decodePayload = ref(false);
-const kafkaProtobuf = shallowRef<KafkaProtobufSchema>();
+const topicKey = computed(() => {
+  const topic = props.topic;
+  // Listing Kafka topics may fill in partitioned metadata after the user has already queried that topic.
+  return JSON.stringify(props.kafkaTable && topic ? [topic.tenant, topic.namespace, topic.topic] : (topic ?? null));
+});
+// 文件只留在当前面板内，限制长期浏览时持有的本地文件数量。
+const topicSchemas = shallowReactive(new Map<string, KafkaProtobufSchema>());
+const kafkaProtobuf = computed<KafkaProtobufSchema | undefined>({
+  get: () => topicSchemas.get(topicKey.value),
+  set: (selection) => {
+    topicSchemas.delete(topicKey.value);
+    if (!selection) return;
+    topicSchemas.set(topicKey.value, selection);
+    if (topicSchemas.size > 12) topicSchemas.delete(topicSchemas.keys().next().value!);
+  },
+});
 const advancedExpanded = ref(false);
 const kafkaKeyword = ref("");
 const appliedKeyword = ref("");
@@ -235,25 +250,17 @@ function formatMessageTimestamp(value?: string): string {
 watch([() => props.connectionId, () => props.mqSystemKind], () => {
   kafkaKeyword.value = "";
   messageSearchQuery.value = "";
-  kafkaProtobuf.value = undefined;
+  topicSchemas.clear();
   invalidateMessageRequest();
 });
 
-watch(
-  () => {
-    const topic = props.topic;
-    // Listing Kafka topics may fill in partitioned metadata after the user has already queried that topic.
-    return JSON.stringify(props.kafkaTable && topic ? [topic.tenant, topic.namespace, topic.topic] : (topic ?? null));
-  },
-  () => {
-    partition.value = "";
-    offset.value = "";
-    kafkaKeyword.value = "";
-    messageSearchQuery.value = "";
-    kafkaProtobuf.value = undefined;
-    invalidateMessageRequest();
-  },
-);
+watch(topicKey, () => {
+  partition.value = "";
+  offset.value = "";
+  kafkaKeyword.value = "";
+  messageSearchQuery.value = "";
+  invalidateMessageRequest();
+});
 
 watch(kafkaStartPosition, () => {
   // Keep offset values for switching back, but never retain results from another start mode.

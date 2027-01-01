@@ -2059,6 +2059,8 @@ export interface BatchStatementExecutionItem {
 export interface BatchSqlExecution {
   executionId: string;
   submittedSql: string;
+  /** 参数替换前的编辑器起点，仅供行首状态使用。无法对应时为空数组。 */
+  parameterMarkerOffsets?: readonly number[];
   mysqlDelimiterCommands?: readonly MysqlDelimiterCommand[];
   editorFingerprint: string;
   sourceOffset: number;

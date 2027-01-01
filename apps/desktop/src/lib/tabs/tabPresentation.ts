@@ -655,8 +655,9 @@ function liveStatementExecutionMarkers(editorSql: string, batch: BatchSqlExecuti
   const byLine = new Map<number, { success: number; error: number; running: number }>();
   for (const item of batch.items) {
     if (item.status !== "running" && item.status !== "success" && item.status !== "error") continue;
-    if (editorSql.slice(item.from, item.to) !== item.sql) continue;
-    const from = lineStartOffset(editorSql, item.from);
+    const offset = batch.parameterMarkerOffsets ? batch.parameterMarkerOffsets[item.statementIndex] : item.from;
+    if (offset === undefined || (!batch.parameterMarkerOffsets && editorSql.slice(item.from, item.to) !== item.sql)) continue;
+    const from = lineStartOffset(editorSql, offset);
     const current = byLine.get(from) ?? { success: 0, error: 0, running: 0 };
     current[item.status] += 1;
     byLine.set(from, current);

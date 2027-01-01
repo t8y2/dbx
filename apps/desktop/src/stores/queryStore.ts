@@ -758,15 +758,28 @@ function createBatchSqlExecution(
   parameterOptions?: SqlParameterOptions,
   timeoutSecsOverride?: number,
   manualSelection?: boolean,
+  parameterTemplate?: string,
 ): BatchSqlExecution | undefined {
   const mysqlDelimiterCommands: MysqlDelimiterCommand[] = [];
   const statements = databaseType === "mongodb" ? splitMongoCommandRanges(submittedSql).map(({ from, to, text }) => ({ from, to, sql: text })) : splitSqlStatementRanges(submittedSql, databaseType, parameterOptions, mysqlDelimiterCommands);
   if (statements.length === 0) return undefined;
   if (statements.length > 1 && databaseType && NON_STREAMING_BATCH_DATABASE_TYPES.has(databaseType)) return undefined;
   const offset = sourceOffset ?? 0;
+  // 只把可定位的整篇或连续选区映射回编辑器。重试、错误定位仍使用提交后的文本和区间。
+  let parameterMarkerOffsets: number[] | undefined;
+  if (parameterTemplate && parameterTemplate !== submittedSql) {
+    parameterMarkerOffsets = [];
+    const start = sourceOffset ?? editorSql.length - editorSql.trimStart().length;
+    const matches = sourceOffset === undefined ? editorSql.trim() === parameterTemplate.trim() : editorSql.startsWith(parameterTemplate, start);
+    if (matches && databaseType !== "mongodb") {
+      const original = splitSqlStatementRanges(sourceOffset === undefined ? parameterTemplate.trim() : parameterTemplate, databaseType, parameterOptions);
+      if (original.length === statements.length) parameterMarkerOffsets = original.map((statement) => start + statement.from);
+    }
+  }
   return {
     executionId,
     submittedSql,
+    ...(parameterMarkerOffsets ? { parameterMarkerOffsets } : {}),
     ...(mysqlDelimiterCommands.length > 0 ? { mysqlDelimiterCommands } : {}),
     editorFingerprint: sqlTextFingerprint(editorSql),
     sourceOffset: offset,
@@ -7114,6 +7127,7 @@ export const useQueryStore = defineStore("query", () => {
     tabId?: string;
     skipRedisSafetyCheck?: boolean;
     sourceOffset?: number;
+    parameterTemplate?: string;
     manualSelection?: true;
     openInNewResultTab?: boolean;
     syntaxDialect?: SqlParameterOptions["syntaxDialect"];
@@ -8533,6 +8547,7 @@ export const useQueryStore = defineStore("query", () => {
       retainDisplayedResult?: boolean;
       skipRedisSafetyCheck?: boolean;
       sourceOffset?: number;
+      parameterTemplate?: string;
       /** The executed SQL was an explicit editor selection: only comments inside it name the result (#17237). */
       manualSelection?: boolean;
       syntaxDialect?: SqlParameterOptions["syntaxDialect"];
@@ -8967,6 +8982,7 @@ export const useQueryStore = defineStore("query", () => {
                 sqlStatementParameterOptions,
                 options?.timeoutSecsOverride,
                 options?.manualSelection,
+                options?.parameterTemplate,
               )
             : undefined;
         tab.batchSqlExecution = statementExecution && (tab.autoCommit !== false || statementExecution.total === 1) ? statementExecution : undefined;

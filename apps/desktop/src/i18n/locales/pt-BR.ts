@@ -11207,6 +11207,8 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "Desative para mostrar as setas de recolhimento apenas no início das instruções SQL.",
     showCurrentStatementFrame: "Mostrar moldura da instrução atual",
     showCurrentStatementFrameDescription: "Quando ativado, o editor SQL desenha um contorno ao redor da instrução executável atual; quando desativado, o contorno fica oculto.",
+    compactQueryToolbar: "Barra de consulta compacta",
+    compactQueryToolbarDescription: "Move ações secundárias para Mais. Exibe os rótulos de executar, explicar e formatar se houver espaço.",
     showInsertValueHints: "Mostrar dicas de colunas em VALUES de INSERT",
     showInsertValueHintsDescription: "Quando ativado, o editor SQL mostra o nome da coluna ao lado de cada valor ou projeção SELECT em cláusulas INSERT ... VALUES e INSERT ... SELECT.",
     previewStatementRunButton: "Botão de execução de instrução na prévia",

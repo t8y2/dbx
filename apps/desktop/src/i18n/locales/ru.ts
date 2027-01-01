@@ -12475,6 +12475,8 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "Отключите, чтобы показывать стрелки сворачивания только в начале SQL-выражений.",
     showCurrentStatementFrame: "Показывать рамку текущего оператора",
     showCurrentStatementFrameDescription: "Если включено, SQL-редактор обводит текущий исполняемый оператор; если выключено, рамка скрыта.",
+    compactQueryToolbar: "Компактная панель запросов",
+    compactQueryToolbarDescription: "Дополнительные действия переходят в меню «Ещё». При наличии места видны подписи кнопок запуска, плана и форматирования.",
     showInsertValueHints: "Показывать подсказки столбцов в значениях INSERT",
     showInsertValueHintsDescription: "Если включено, SQL-редактор показывает подсказки имён столбцов рядом с каждым значением или проекцией SELECT в конструкциях INSERT ... VALUES и INSERT ... SELECT.",
     previewStatementRunButton: "Кнопка предпросмотра запуска оператора",

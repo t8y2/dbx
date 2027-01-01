@@ -10679,6 +10679,8 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "Wyłącz, aby wyświetlać strzałki zwijania tylko na początku instrukcji SQL.",
     showCurrentStatementFrame: "Pokaż ramkę bieżącej instrukcji",
     showCurrentStatementFrameDescription: "Gdy włączone, edytor SQL rysuje obramowanie wokół bieżącej wykonywalnej instrukcji; gdy wyłączone, obramowanie jest ukryte.",
+    compactQueryToolbar: "Kompaktowy pasek zapytań",
+    compactQueryToolbarDescription: "Przenosi dodatkowe działania do menu Więcej. Wyświetla podpisy uruchamiania, planu i formatowania, jeśli jest miejsce.",
     showInsertValueHints: "Pokaż podpowiedzi kolumn wartości INSERT",
     showInsertValueHintsDescription: "Gdy włączone, edytor SQL wyświetla podpowiedzi z nazwami kolumn obok każdej wartości lub projekcji SELECT w klauzulach INSERT ... VALUES oraz INSERT ... SELECT.",
     previewStatementRunButton: "Podgląd przycisku uruchamiania instrukcji",

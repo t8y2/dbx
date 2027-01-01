@@ -12372,6 +12372,8 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "关闭后只保留SQL语句开头的折叠箭头，点击语句末尾的空白边栏不会触发折叠。",
     showCurrentStatementFrame: "显示当前语句外框线",
     showCurrentStatementFrameDescription: "开启后，在 SQL 编辑器中用外框线标出当前可执行语句；关闭后不显示外框线。",
+    compactQueryToolbar: "精简查询工具栏",
+    compactQueryToolbarDescription: "将辅助操作收进“更多”，为执行、执行计划和格式化显示文字。空间不足时自动收起文字。",
     showInsertValueHints: "显示 INSERT 值列名提示",
     showInsertValueHintsDescription: "开启后，在 INSERT ... VALUES 或 INSERT ... SELECT 的每个值/投影旁显示对应列名提示。",
     showConnectionGroupPath: "显示查询连接完整分组路径",

@@ -11208,6 +11208,8 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "オフにすると、SQL文の先頭にのみ折りたたみ矢印を表示します。",
     showCurrentStatementFrame: "現在の文の枠線を表示",
     showCurrentStatementFrameDescription: "有効にすると、SQLエディターで現在実行可能な文を枠線で示します。無効にすると枠線を表示しません。",
+    compactQueryToolbar: "クエリツールバーをコンパクトに表示",
+    compactQueryToolbarDescription: "補助操作を「その他」にまとめ、幅に余裕があるときは実行、実行計画、整形のラベルを表示します。",
     showInsertValueHints: "INSERT 値の列名ヒントを表示",
     showInsertValueHintsDescription: "有効にすると、INSERT ... VALUES または INSERT ... SELECT の各値/投影の横に対応する列名ヒントを表示します。",
     previewStatementRunButton: "文の実行ボタンのプレビュー",

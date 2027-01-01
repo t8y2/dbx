@@ -12841,6 +12841,8 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "ปิดเพื่อแสดงลูกศรพับเฉพาะที่จุดเริ่มต้นของคำสั่ง SQL",
     showCurrentStatementFrame: "แสดงกรอบ Statement ปัจจุบัน",
     showCurrentStatementFrameDescription: "เมื่อเปิดใช้ Editor จะวาดเส้นรอบ Statement ที่เรียกใช้ได้ปัจจุบัน เมื่อปิดจะซ่อนเส้นนี้",
+    compactQueryToolbar: "แถบเครื่องมือคิวรีแบบย่อ",
+    compactQueryToolbarDescription: "ย้ายคำสั่งรองไปยังเมนูเพิ่มเติม แสดงชื่อปุ่มเรียกใช้ แผนการทำงาน และจัดรูปแบบเมื่อมีพื้นที่พอ",
     showInsertValueHints: "แสดงคำแนะนำคอลัมน์ค่าของ INSERT",
     showInsertValueHintsDescription: "เมื่อเปิดใช้ SQL Editor จะแสดงคำแนะนำชื่อคอลัมน์ข้างแต่ละค่า หรือ Projection ของ SELECT ในส่วนคำสั่ง INSERT ... VALUES และ INSERT ... SELECT",
     previewStatementRunButton: "ปุ่มแสดงตัวอย่างการเรียกใช้ Statement",

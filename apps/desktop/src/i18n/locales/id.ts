@@ -10276,6 +10276,8 @@ export default withEnglishFallback({
     showStatementEndFoldMarkersDescription: "Nonaktifkan untuk menampilkan panah lipat hanya di awal pernyataan SQL.",
     showCurrentStatementFrame: "Tampilkan bingkai pernyataan saat ini",
     showCurrentStatementFrameDescription: "Jika diaktifkan, editor SQL menggambar garis bingkai di sekitar pernyataan yang dapat dieksekusi saat ini; jika dinonaktifkan, bingkai disembunyikan.",
+    compactQueryToolbar: "Bilah alat kueri ringkas",
+    compactQueryToolbarDescription: "Pindahkan tindakan tambahan ke Lainnya. Tampilkan label Jalankan, Jelaskan, dan Format jika ruang cukup.",
     showInsertValueHints: "Tampilkan petunjuk kolom nilai INSERT",
     showInsertValueHintsDescription: "Jika diaktifkan, editor SQL menampilkan petunjuk nama kolom di samping setiap nilai atau proyeksi SELECT dalam klausa INSERT ... VALUES dan INSERT ... SELECT.",
     previewStatementRunButton: "Pratinjau tombol jalankan pernyataan",

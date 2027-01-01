@@ -4,9 +4,10 @@ import { useRoutineExecutionStore } from "@/stores/routineExecutionStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { translateBackendError } from "@/i18n/backend-errors";
 import type { Ref } from "vue";
+import { smartTransactionDefaults } from "@/lib/query/smartTransaction";
 import type { QueryTab } from "@/types/database";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
+import { supportsTransaction, usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
 import { normalizeBackendError, formatError } from "@/lib/backend/errorUtils";
 import i18n from "@/i18n";
 
@@ -26,7 +27,32 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     return manualTransactionTargetEpochs.get(tab) ?? 0;
   }
 
+  function isSmartTransaction(tab: QueryTab) {
+    return smartTransactionDefaults.has(tab);
+  }
+
+  function canToggleSmartTransaction(tab: QueryTab) {
+    if (tab.mode !== "query" || tab.objectSource || tab.typeManagementDraft || !supportsTransaction(useConnectionStore().getConfig(tab.connectionId)?.db_type)) return false;
+    return !tab.isExecuting && !tab.isExplaining && !tab.isCancelling && !tab.txnSessionId && !tab.txnStatus && !tab.autoCommitOpenTransaction && !pendingManualTransactionStarts.has(tab) && !pendingTransactionEnd(tab);
+  }
+
+  function toggleSmartTransaction(id: string) {
+    const tab = tabs.value.find((item) => item.id === id);
+    if (!tab || !canToggleSmartTransaction(tab)) return;
+    if (isSmartTransaction(tab)) exitSmartTransaction(tab);
+    else smartTransactionDefaults.set(tab, tab.autoCommit !== false);
+  }
+
+  function exitSmartTransaction(tab: QueryTab) {
+    const previous = smartTransactionDefaults.get(tab);
+    if (previous !== undefined) {
+      smartTransactionDefaults.delete(tab);
+      tab.autoCommit = previous;
+    }
+  }
+
   function invalidateManualTransactionTarget(tab: QueryTab) {
+    exitSmartTransaction(tab);
     manualTransactionTargetEpochs.set(tab, manualTransactionTargetEpoch(tab) + 1);
   }
 
@@ -120,7 +146,8 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
   function setAutoCommit(id: string, autoCommit: boolean) {
     const tab = tabs.value.find((t) => t.id === id);
     if (tab) {
-      if (tab.autoCommit !== autoCommit) invalidateManualTransactionTarget(tab);
+      if (isSmartTransaction(tab) && !canToggleSmartTransaction(tab)) return;
+      if (tab.autoCommit !== autoCommit || isSmartTransaction(tab)) invalidateManualTransactionTarget(tab);
       const wasManual = tab.autoCommit === false;
       if (autoCommit && wasManual && isSqlServerTransactionTab(tab) && tab.txnSessionId) {
         const epoch = manualTransactionTargetEpoch(tab);
@@ -403,6 +430,9 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     isSqlServerTransactionTab,
     reportSqlServerTransactionError,
     setAutoCommit,
+    isSmartTransaction,
+    canToggleSmartTransaction,
+    toggleSmartTransaction,
     markManualTransactionDirty,
     clearTxnPossiblyDirty,
     manualTransactionRollbackNoticeRequired,

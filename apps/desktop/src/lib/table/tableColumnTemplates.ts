@@ -12,6 +12,7 @@ export interface TableColumnTemplate {
 export interface TableColumnTemplateField {
   name: string;
   dataTypesByDatabase: Partial<Record<DatabaseType, string>>;
+  groupsByDatabase?: Partial<Record<DatabaseType, string>>;
   defaultValue?: string;
   isNullable?: boolean;
   comment?: string;
@@ -22,7 +23,7 @@ export interface TableColumnTemplateGridRowInput {
   required: boolean;
   defaultValue: string;
   comment: string;
-  overrides: readonly { databaseType: DatabaseType; dataType: string }[];
+  overrides: readonly { databaseType: DatabaseType; dataType: string; group?: string }[];
 }
 
 export const PRESET_FIELDS_TEMPLATE_ID = "preset-fields";
@@ -66,10 +67,19 @@ export function tableColumnTemplates(columnNames: readonly string[] = DEFAULT_TA
   ];
 }
 
-export function createTableColumnTemplateDrafts(options: { templateId: string; databaseType?: DatabaseType; columnNames?: readonly string[]; existingColumnNames?: Iterable<string>; createId: () => string }): EditableStructureColumn[] {
+export function tableColumnTemplateGroups(value: unknown, databaseType: DatabaseType | undefined): string[] {
+  if (!databaseType) return [];
+  const fields = parseTableColumnTemplateFields(value).filter((field) => isTableColumnTemplateFieldApplicable(field, databaseType));
+  const groups = new Set(fields.map((field) => field.groupsByDatabase?.[databaseType] ?? ""));
+  return groups.size === 1 && groups.has("") ? [] : [...groups];
+}
+
+export function createTableColumnTemplateDrafts(options: { templateId: string; group?: string; databaseType?: DatabaseType; columnNames?: readonly string[]; existingColumnNames?: Iterable<string>; createId: () => string }): EditableStructureColumn[] {
   if (options.templateId !== PRESET_FIELDS_TEMPLATE_ID) return [];
   const existingNames = new Set([...(options.existingColumnNames ?? [])].map((name) => name.toLowerCase()));
-  return presetFieldColumns(options.databaseType, parseTableColumnTemplateFields([...(options.columnNames ?? DEFAULT_TABLE_COLUMN_TEMPLATE_FIELDS)]), options.createId).filter((column) => !existingNames.has(column.name.toLowerCase()));
+  const { databaseType, group } = options;
+  const fields = parseTableColumnTemplateFields(options.columnNames).filter((field) => group === undefined || (databaseType && (field.groupsByDatabase?.[databaseType] ?? "") === group));
+  return presetFieldColumns(databaseType, fields, options.createId).filter((column) => !existingNames.has(column.name.toLowerCase()));
 }
 
 export function normalizeHiddenCommonColumnNames(value: unknown): string[] | null {
@@ -102,6 +112,7 @@ function mergeTableColumnTemplateFields(fields: readonly TableColumnTemplateFiel
       byName.set(key, {
         name,
         dataTypesByDatabase: { ...field.dataTypesByDatabase },
+        ...(field.groupsByDatabase && { groupsByDatabase: { ...field.groupsByDatabase } }),
         isNullable: field.isNullable,
         defaultValue: field.defaultValue,
         comment: field.comment,
@@ -114,6 +125,8 @@ function mergeTableColumnTemplateFields(fields: readonly TableColumnTemplateFiel
     for (const [databaseType, dataType] of Object.entries(field.dataTypesByDatabase) as [DatabaseType, string][]) {
       if (existing.dataTypesByDatabase[databaseType] !== undefined) continue;
       existing.dataTypesByDatabase[databaseType] = dataType;
+      const group = field.groupsByDatabase?.[databaseType];
+      if (group) (existing.groupsByDatabase ??= {})[databaseType] = group;
     }
   }
 
@@ -125,6 +138,9 @@ function serializeTableColumnTemplateField(field: TableColumnTemplateField): str
   for (const [databaseType, dataType] of Object.entries(field.dataTypesByDatabase)) {
     if (!dataType) continue;
     parts.push(`${databaseType}:${dataType}`);
+    const group = field.groupsByDatabase?.[databaseType as DatabaseType];
+    // 沿用旧版逐段配置，转义分隔符，避免组名被当成默认值或其他类型配置。
+    if (group) parts.push(`group.${databaseType}:${group.replaceAll("%", "%25").replaceAll("|", "%7C")}`);
   }
   if (field.isNullable === true) parts.push("required:false");
   if (field.defaultValue) parts.push(`default:${field.defaultValue}`);
@@ -137,14 +153,17 @@ function fieldFromGridRow(row: TableColumnTemplateGridRowInput): TableColumnTemp
   if (!name) return null;
 
   const dataTypesByDatabase: Partial<Record<DatabaseType, string>> = {};
+  const groupsByDatabase: Partial<Record<DatabaseType, string>> = {};
   for (const override of row.overrides) {
     if (dataTypesByDatabase[override.databaseType] !== undefined) continue;
     dataTypesByDatabase[override.databaseType] = override.dataType.trim() || EMPTY_TABLE_COLUMN_TEMPLATE_DATA_TYPE;
+    if (override.group?.trim()) groupsByDatabase[override.databaseType] = override.group.trim();
   }
 
   return {
     name,
     dataTypesByDatabase,
+    groupsByDatabase,
     isNullable: row.required ? undefined : true,
     defaultValue: row.defaultValue.trim() || undefined,
     comment: row.comment.trim() || undefined,
@@ -205,6 +224,9 @@ function parseTableColumnTemplateField(value: string): TableColumnTemplateField 
       field.defaultValue = dataType;
     } else if (key === "comment" || key === "description") {
       field.comment = dataType;
+    } else if (key.startsWith("group.")) {
+      const databaseType = key.slice("group.".length);
+      if (isDatabaseTypeKey(databaseType)) (field.groupsByDatabase ??= {})[databaseType] = dataType.replaceAll("%7C", "|").replaceAll("%25", "%");
     } else if (isDatabaseTypeKey(key)) {
       field.dataTypesByDatabase[key] = dataType;
     }

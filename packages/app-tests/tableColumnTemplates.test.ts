@@ -8,6 +8,7 @@ import {
   PRESET_FIELDS_TEMPLATE_ID,
   tableColumnTemplateRowsToSettings,
   tableColumnTemplates,
+  tableColumnTemplateGroups,
   tableColumnTemplateFieldNamesForDatabase,
   TABLE_COLUMN_TEMPLATE_DATABASE_TYPES,
 } from "../../apps/desktop/src/lib/table/tableColumnTemplates.ts";
@@ -186,6 +187,9 @@ test("selects preset groups per database after a settings round trip without dup
   ]);
   const columnNames = normalizeTableColumnTemplateFields(lines);
   assert.deepEqual(columnNames, lines);
+  assert.deepEqual(tableColumnTemplateGroups(columnNames, "sqlserver"), ["审核|100%", "客户", ""]);
+  assert.deepEqual(tableColumnTemplateGroups(columnNames, "mysql"), ["员工"]);
+  assert.deepEqual(tableColumnTemplateGroups(sixCustomFields, "mysql"), []);
   const options = { templateId: PRESET_FIELDS_TEMPLATE_ID, columnNames, databaseType: "sqlserver" as const, createId: () => "draft" };
   const names = (group?: string, existingColumnNames: string[] = []) => createTableColumnTemplateDrafts({ ...options, group, existingColumnNames }).map((column) => column.name);
   assert.deepEqual(names("审核|100%"), ["operator_id", "reviewed_at"]);
@@ -195,5 +199,8 @@ test("selects preset groups per database after a settings round trip without dup
   assert.deepEqual(names(""), ["memo"]);
   assert.deepEqual(names(), ["operator_id", "reviewed_at", "customer_id", "memo"]);
   const mysql = createTableColumnTemplateDrafts({ ...options, databaseType: "mysql", group: "员工" });
-  assert.deepEqual(mysql.map((column) => [column.name, column.dataType]), [["operator_id", "int"]]);
+  assert.deepEqual(
+    mysql.map((column) => [column.name, column.dataType]),
+    [["operator_id", "int"]],
+  );
 });

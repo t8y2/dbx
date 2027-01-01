@@ -22,7 +22,7 @@ export function copiedMysqlIndex(node: TreeNode, config?: ConnectionConfig): Mys
   return { kind: "mysql-index-copy", connectionId: node.connectionId, database: node.database, table: node.tableName, index: { ...index, columns: [...index.columns], key_directions: index.key_directions?.slice(), key_is_expression: index.key_is_expression?.slice() } };
 }
 
-export async function buildMysqlIndexPasteSql(source: MysqlIndexClipboard, node: TreeNode, target: ConnectionConfig, unavailable: string): Promise<string> {
+export async function buildMysqlIndexPasteSql(source: MysqlIndexClipboard, node: TreeNode, target: ConnectionConfig, unavailable: string, isCurrent: () => boolean = () => true): Promise<string> {
   const { connectionId, database } = node;
   const table = node.objectName || node.label;
   if (!connectionId || connectionId !== target.id || !database || node.type !== "table" || node.catalog || !table || connectionIsEffectivelyReadOnly(target) || !isNativeMysqlTableConnection(target, effectiveDatabaseTypeForConnection(target))) throw new Error(unavailable);
@@ -42,7 +42,18 @@ export async function buildMysqlIndexPasteSql(source: MysqlIndexClipboard, node:
     )
   )
     throw new Error(unavailable);
-  if (indexes.some((item) => item.name.toLowerCase() === name.toLowerCase()) || !source.index.columns.every((key) => columns.some((column) => column.name === key))) throw new Error(unavailable);
+  if (!isCurrent() || indexes.some((item) => item.name.toLowerCase() === name.toLowerCase())) throw new Error(unavailable);
+  const targetColumns = new Map<string, string | null>();
+  for (const column of columns) {
+    const key = column.name.toLowerCase();
+    targetColumns.set(key, targetColumns.has(key) ? null : column.name);
+  }
+  const indexColumns = source.index.columns.map((key) => {
+    const column = targetColumns.get(key.toLowerCase());
+    if (!column) throw new Error(unavailable);
+    return column;
+  });
+  if (new Set(indexColumns).size !== indexColumns.length) throw new Error(unavailable);
   const context = mysqlOrderContext(target, String(engine.rows[0]?.[0] ?? ""));
   if (context?.engine.toLowerCase() !== "innodb") throw new Error(unavailable);
 
@@ -56,7 +67,7 @@ export async function buildMysqlIndexPasteSql(source: MysqlIndexClipboard, node:
       {
         id: "new:clipboard",
         name,
-        columns: source.index.columns,
+        columns: indexColumns,
         isUnique: source.index.is_unique,
         isPrimary: false,
         filter: "",

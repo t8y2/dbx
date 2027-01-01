@@ -1824,29 +1824,30 @@ function openTransferFromTreeClipboard(): boolean {
   return true;
 }
 
-let indexPastePending = false;
+let pendingIndexPaste: { nodeId: string; clipboard: MysqlIndexClipboard } | null = null;
 
 async function pasteMysqlIndex(clipboard: MysqlIndexClipboard, node: TreeNode) {
-  if (indexPastePending || !node.connectionId || !node.database) return;
+  if (!node.connectionId || !node.database) return;
+  if (pendingIndexPaste?.nodeId === node.id && pendingIndexPaste.clipboard === clipboard) return;
   const { connectionId, database } = node;
   const target = connectionStore.getConfig(connectionId);
   const source = connectionStore.getConfig(clipboard.connectionId);
   const available = () => connectionStore.connectedIds.has(connectionId) && connectionStore.connectedIds.has(clipboard.connectionId) && connectionStore.getConfig(connectionId) === target && connectionStore.getConfig(clipboard.connectionId) === source;
   const message = t("contextMenu.indexPasteUnavailable");
-  if (!target || !source || !available()) {
-    toast(message, 5000);
-    return;
-  }
-  indexPastePending = true;
+  const request = { nodeId: node.id, clipboard };
+  const isCurrent = () => pendingIndexPaste === request && connectionStore.selectedTreeNodeId === request.nodeId && connectionStore.treeClipboard === clipboard;
+  pendingIndexPaste = request;
   try {
-    const sql = await buildMysqlIndexPasteSql(clipboard, node, target, message);
-    if (!available() || connectionStore.selectedTreeNodeId !== node.id || connectionStore.treeClipboard !== clipboard || connectionIsEffectivelyReadOnly(target)) return;
+    if (!target || !source || !available()) throw new Error(message);
+    const canDraft = () => isCurrent() && available() && !connectionIsEffectivelyReadOnly(target);
+    const sql = await buildMysqlIndexPasteSql(clipboard, node, target, message, canDraft);
+    if (!canDraft()) return;
     const tabId = queryStore.createTab(connectionId, database, clipboard.index.name, "query", undefined, undefined, undefined, { forceNew: true });
     queryStore.updateSql(tabId, sql);
   } catch (e) {
-    toast(e instanceof Error ? e.message : String(e), 5000);
+    if (isCurrent()) toast(e instanceof Error ? e.message : String(e), 5000);
   } finally {
-    indexPastePending = false;
+    if (pendingIndexPaste === request) pendingIndexPaste = null;
   }
 }
 
@@ -3531,8 +3532,9 @@ async function copySelectedNames() {
     return;
   }
   updateTreeClipboardForNodes(nodes);
+  const clipboard = connectionStore.treeClipboard;
   try {
-    await copyToClipboard(formatSelectedTableNamesForClipboard(selectedNodes));
+    await copyToClipboard(clipboard?.kind === "mysql-index-copy" ? clipboard.index.name : formatSelectedTableNamesForClipboard(selectedNodes));
     toast(t("connection.copied"), 2000);
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);

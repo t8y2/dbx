@@ -3742,7 +3742,7 @@ function copySelectedSidebarNames(): boolean {
     driverProfile: config?.driver_profile,
     identifierQuote: activeNode.connectionId ? store.connectionIdentifierQuote?.(activeNode.connectionId) : undefined,
   });
-  copyToClipboard(copyText)
+  copyToClipboard(store.treeClipboard?.kind === "mysql-index-copy" ? store.treeClipboard.index.name : copyText)
     .then(() => toast(t("connection.copied"), 2000))
     .catch((e: any) => toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000));
   return true;

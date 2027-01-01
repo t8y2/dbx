@@ -49,6 +49,32 @@ it.each([
   expect(api.buildTableStructureChangeSql.mock.calls[0][0].indexes).toMatchObject([{ keyDirections: ["ASC", "DESC"], columns: index.columns }]);
 });
 
+it("uses the target column spelling in source key order without changing the clipboard", async () => {
+  const clipboard = setup();
+  api.getColumns.mockResolvedValue([{ name: "Created_At" }, { name: "other" }, { name: "TENANT_ID" }]);
+  api.buildTableStructureChangeSql.mockResolvedValue({ statements: ["CREATE INDEX `ix_order` USING BTREE ON `Sales Orders` (`TENANT_ID`, `Created_At` DESC);"], warnings: [], mysqlIndexOrderContract: 1 });
+  const sql = await buildMysqlIndexPasteSql(clipboard, target, config("b"), unavailable);
+  expect(api.buildTableStructureChangeSql.mock.calls[0][0].indexes).toMatchObject([{ columns: ["TENANT_ID", "Created_At"], keyDirections: ["ASC", "DESC"] }]);
+  expect(sql).toContain("(`TENANT_ID`, `Created_At` DESC)");
+  expect(clipboard.index.columns).toEqual(["tenant_id", "created_at"]);
+});
+
+it("rejects ambiguous target columns even when one spelling matches exactly", async () => {
+  const clipboard = setup();
+  api.getColumns.mockResolvedValue([{ name: "tenant_id" }, { name: "TENANT_ID" }, { name: "created_at" }]);
+  await expect(buildMysqlIndexPasteSql(clipboard, target, config("b"), unavailable)).rejects.toThrow(unavailable);
+  expect(api.buildTableStructureChangeSql).not.toHaveBeenCalled();
+});
+
+it("rejects keys that resolve to the same target column", async () => {
+  const clipboard = setup();
+  clipboard.index.columns = ["tenant_id", "TENANT_ID"];
+  api.listIndexes.mockResolvedValueOnce([clipboard.index]);
+  api.getColumns.mockResolvedValue([{ name: "tenant_id" }]);
+  await expect(buildMysqlIndexPasteSql(clipboard, target, config("b"), unavailable)).rejects.toThrow(unavailable);
+  expect(api.buildTableStructureChangeSql).not.toHaveBeenCalled();
+});
+
 it("fails before generating SQL for a stale source, a name conflict or a missing target column", async () => {
   const clipboard = setup();
   const paste = () => buildMysqlIndexPasteSql(clipboard, target, config("b"), unavailable);

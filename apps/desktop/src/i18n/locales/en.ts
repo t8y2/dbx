@@ -3109,6 +3109,9 @@ export default {
     },
   },
   tabs: {
+    businessTags: "Business tags",
+    businessTagsHint: "Choose open tables and saved queries. Click a tag to open its tables and queries without running saved SQL or closing other tabs.",
+    businessTagsStorageError: "Could not save or read tags. Another window may have changed them. Reopen this dialog.",
     sqlTruncatedOnRestore: "{count} tab(s) had SQL larger than the session-restore limit, so only the first part was kept. The full text was saved to:\n{detail}",
     sqlTruncatedNoPath: "(recovery file unavailable — the truncated part was not saved)",
     sql: "SQL",

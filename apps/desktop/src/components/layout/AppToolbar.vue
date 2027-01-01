@@ -17,6 +17,7 @@ import {
   ArrowLeftRight,
   FileCode,
   BookMarked,
+  Tags,
   GitCompareArrows,
   TableProperties,
   Settings,
@@ -55,6 +56,8 @@ import { isWindows } from "@/lib/backend/platform";
 
 const RecentClosedTabsDialog = defineAsyncComponent(() => import("@/components/tabs/RecentClosedTabsDialog.vue"));
 const showRecentClosedTabs = ref(false);
+const BusinessTagsDialog = defineAsyncComponent(() => import("@/components/tabs/BusinessTagsDialog.vue"));
+const showBusinessTags = ref(false);
 
 const GithubIcon = {
   render() {
@@ -812,6 +815,14 @@ function toolbarMenuItemKey(item: ToolbarMenuItem): string {
 
 function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenuItem[] {
   const items: ToolbarMenuItem[] = [];
+  items.push({
+    value: "business-tags",
+    label: t("tabs.businessTags"),
+    icon: Tags,
+    action: () => {
+      showBusinessTags.value = true;
+    },
+  });
   items.push({ value: "bookmarks", label: t("editor.bookmarks.workspaceTitle"), icon: BookMarked, action: () => emit("open-bookmarks"), disabled: false });
 
   if (props.hasClosedTabs && toolbarItems.value.recentClosedTabs) {
@@ -1367,6 +1378,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
     >
 
     <WindowControls v-if="showControls" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
+    <BusinessTagsDialog v-if="showBusinessTags" v-model:open="showBusinessTags" />
     <RecentClosedTabsDialog v-if="showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
   </div>
 </template>

@@ -2755,6 +2755,9 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    businessTags: "Étiquettes métier",
+    businessTagsHint: "Sélectionnez des tables et requêtes enregistrées ouvertes. Une étiquette les ouvre sans exécuter le SQL enregistré ni fermer les autres onglets.",
+    businessTagsStorageError: "Lecture ou enregistrement impossible. Les étiquettes ont pu changer. Rouvrez la fenêtre.",
     sql: "SQL",
     emptyGroup: "Aucun onglet ouvert",
     table: "Table",

@@ -2425,6 +2425,9 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    businessTags: "Tag kerja",
+    businessTagsHint: "Pilih tabel dan kueri tersimpan yang terbuka. Klik tag untuk membukanya tanpa menjalankan SQL tersimpan atau menutup tab lain.",
+    businessTagsStorageError: "Tag tidak dapat dibaca atau disimpan. Mungkin telah diubah di jendela lain. Buka kembali dialog ini.",
     sql: "SQL",
     emptyGroup: "Tidak ada tab terbuka",
     table: "Tabel",

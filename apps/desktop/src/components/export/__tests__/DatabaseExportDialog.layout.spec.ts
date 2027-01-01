@@ -213,6 +213,23 @@ it("avoids an orphan second column for single-level databases and keeps option i
   expect(host.querySelector('input[aria-label="databaseExport.rowsPerTableLimit"]')).not.toBeNull();
 });
 
+it("keeps MySQL qualifier omission for SQL objects alone and hides it in NB3", async () => {
+  const host = await mountDialog({ prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center", prefillSchema: "order_center" });
+  const option = (key: string) => [...host.querySelectorAll<HTMLElement>("div.cursor-pointer")].find((item) => item.textContent?.trim() === "databaseExport." + key);
+  option("includeData")!.click();
+  await nextTick();
+  expect(option("omitDatabaseQualifier")).toBeDefined();
+  host.querySelector<HTMLInputElement>('input[value="nb3"]')!.click();
+  await nextTick();
+  expect(option("omitDatabaseQualifier")).toBeUndefined();
+  host.querySelector<HTMLInputElement>('input[value="sql"]')!.click();
+  await nextTick();
+  expect(option("omitDatabaseQualifier")).toBeDefined();
+  option("includeObjects")!.click();
+  await nextTick();
+  expect(option("omitDatabaseQualifier")).toBeUndefined();
+});
+
 it.each([mysqlConnection, postgresConnection])("offers one NB3 file instead of a split ZIP for $db_type", async (connection) => {
   const host = await mountDialog({ prefillConnectionId: connection.id, prefillDatabase: connection.database!, prefillSchema: connection.db_type === "postgres" ? "public" : "order_center" });
   const button = (key: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.trim() === "databaseExport." + key);

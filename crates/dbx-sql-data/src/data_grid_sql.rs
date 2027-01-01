@@ -6285,6 +6285,7 @@ fn is_numeric_type(data_type: &str) -> bool {
         "double",
         "real",
         "money",
+        "smallmoney",
     ];
     lower
         .split(|ch: char| !ch.is_ascii_alphanumeric())
@@ -13773,6 +13774,15 @@ mod tests {
                 preparation.keyless_guards.iter().any(|guard| guard.sql.ends_with(&format!("WHERE ({predicate})"))),
                 "predicate {predicate:?} is sent to the database without a guard"
             );
+        }
+    }
+
+    #[test]
+    fn money_text_is_a_number_literal() {
+        for data_type in ["money", "smallmoney"] {
+            let column = column("amount", data_type, false, None);
+            let literal = format_grid_sql_literal(&json!("-214748.3648"), Some(DatabaseType::SqlServer), Some(&column));
+            assert_eq!(literal, "-214748.3648", "{data_type}");
         }
     }
 

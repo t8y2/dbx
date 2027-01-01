@@ -1131,6 +1131,7 @@ fn sqlserver_column_type_name(column: &tiberius::Column) -> String {
         ColumnType::BigChar => "char".to_string(),
         ColumnType::BigVarBin => "varbinary".to_string(),
         ColumnType::BigBinary => "binary".to_string(),
+        ColumnType::Money4 => "smallmoney".to_string(),
         column_type => format!("{column_type:?}").to_lowercase(),
     }
 }
@@ -10206,6 +10207,49 @@ mod tests {
         );
 
         client.simple_query("DROP TABLE #dbx_point_zm").await.unwrap().into_results().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_LIVE_SQLSERVER_HOST/PORT/USER/PASSWORD"]
+    async fn live_sqlserver_money_is_read_exactly() {
+        let host = std::env::var("DBX_LIVE_SQLSERVER_HOST").unwrap();
+        let port = std::env::var("DBX_LIVE_SQLSERVER_PORT").unwrap().parse().unwrap();
+        let user = std::env::var("DBX_LIVE_SQLSERVER_USER").unwrap();
+        let password = std::env::var("DBX_LIVE_SQLSERVER_PASSWORD").unwrap();
+        let mut client =
+            super::connect(&host, port, &user, &password, Some("tempdb"), None, std::time::Duration::from_secs(10))
+                .await
+                .unwrap();
+        // NOT NULL and nullable columns arrive as different TDS types.
+        super::execute_batch(
+            &mut client,
+            "CREATE TABLE #money (m money NOT NULL, n money NULL, s smallmoney NOT NULL, t smallmoney NULL); \
+             INSERT INTO #money VALUES (922337203685477.5807, -922337203685477.5808, 214748.3647, -214748.3648), \
+             (5, NULL, -0.0001, NULL);",
+        )
+        .await
+        .unwrap();
+        let result = super::execute_query_with_max_rows(&mut client, "SELECT * FROM #money ORDER BY m DESC", Some(10))
+            .await
+            .unwrap();
+        assert_eq!(result.column_types, ["money", "money", "smallmoney", "smallmoney"]);
+        assert_eq!(
+            result.rows,
+            vec![
+                vec![
+                    serde_json::json!("922337203685477.5807"),
+                    serde_json::json!("-922337203685477.5808"),
+                    serde_json::json!("214748.3647"),
+                    serde_json::json!("-214748.3648"),
+                ],
+                vec![
+                    serde_json::json!("5.0000"),
+                    serde_json::Value::Null,
+                    serde_json::json!("-0.0001"),
+                    serde_json::Value::Null,
+                ],
+            ]
+        );
     }
 
     #[tokio::test]

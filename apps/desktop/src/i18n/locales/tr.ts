@@ -2380,6 +2380,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "X ekseninde sütun adları",
   },
   grid: {
+    transferReplaceExact: "Sütunda tam eşleşen metni değiştir",
+    transferOriginalText: "Özgün metin",
     insertFileTargetHint: "Yalnızca bu INSERT dışa aktarımı için geçerlidir. Adları tırnaksız yazın. Sadece tablo adı için şemayı boş bırakın.",
     formatterEnumMapping: "Değer eşleme",
     formatterEnumMappingInvalid: "Etiketleri boş olmayan metinlerden oluşan bir JSON nesnesi girin.",

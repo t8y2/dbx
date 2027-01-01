@@ -93,6 +93,38 @@ it.each([false, true])("maps duplicate source names by position, skipping hidden
   else expect(api.executeQuery).not.toHaveBeenCalled();
 });
 
+it("replaces only the mapped text column after hidden result columns are removed", async () => {
+  const { confirm, include, targets } = await setup(true, true);
+  include[2]!.click();
+  await nextTick();
+  await enter(targets[2]!, "memo");
+  const column = document.querySelector<HTMLSelectElement>("#transfer-replace-column")!;
+  column.value = "4";
+  column.dispatchEvent(new Event("change"));
+  await nextTick();
+  const fields = column.parentElement!.querySelectorAll<HTMLInputElement>("input");
+  await enter(fields[0]!, "skip");
+  await enter(fields[1]!, "kept");
+  await confirm();
+  await vi.waitFor(() => expect(api.executeInTransaction).toHaveBeenCalledOnce());
+  expect(vi.mocked(api.executeInTransaction).mock.calls[0]![2]).toEqual(["INSERT INTO `orders` (`id`, `buyer`, `memo`) VALUES (101, 17, CONVERT(X'6b657074' USING utf8mb4))"]);
+});
+
+it("clears the replacement when its source field is excluded", async () => {
+  const { include, start } = await setup(true);
+  include[2]!.click();
+  await nextTick();
+  const column = document.querySelector<HTMLSelectElement>("#transfer-replace-column")!;
+  column.value = "3";
+  column.dispatchEvent(new Event("change"));
+  await nextTick();
+  expect(start().disabled).toBe(true);
+  include[2]!.click();
+  await nextTick();
+  expect(document.querySelector("#transfer-replace-column")).toBeNull();
+  expect(start().disabled).toBe(false);
+});
+
 it("blocks blank, duplicate and empty mappings before preview and invalidates an open review", async () => {
   const { targets, include, start, loadResult } = await setup();
   for (const invalid of [" ", " ID "]) {

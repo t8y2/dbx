@@ -3017,6 +3017,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nomi delle colonne sull’asse X",
   },
   grid: {
+    transferReplaceExact: "Sostituisci il testo esatto in una colonna",
+    transferOriginalText: "Testo originale",
     insertFileTargetHint: "Solo per questa esportazione INSERT. Inserisci i nomi senza virgolette. Lascia vuoto lo schema per usare solo il nome della tabella.",
     formatterEnumMapping: "Mappatura dei valori",
     formatterEnumMappingInvalid: "Inserisci un oggetto JSON con etichette di testo non vuote.",

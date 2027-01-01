@@ -3111,6 +3111,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Названия столбцов на оси X",
   },
   grid: {
+    transferReplaceExact: "Заменить точное совпадение в столбце",
+    transferOriginalText: "Исходный текст",
     insertFileTargetHint: "Только для этого экспорта INSERT. Введите имена без кавычек. Оставьте схему пустой, чтобы использовать только имя таблицы.",
     formatterEnumMapping: "Сопоставление значений",
     formatterEnumMappingInvalid: "Введите объект JSON с непустыми текстовыми метками.",

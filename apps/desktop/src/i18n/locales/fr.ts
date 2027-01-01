@@ -3038,6 +3038,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Noms des colonnes sur l'axe X",
   },
   grid: {
+    transferReplaceExact: "Remplacer le texte exact dans une colonne",
+    transferOriginalText: "Texte d’origine",
     insertFileTargetHint: "Pour cet export INSERT uniquement. Saisissez les noms sans guillemets. Laissez le schéma vide pour utiliser le nom de table seul.",
     paginationFailed: "Impossible de charger davantage de lignes. Les lignes déjà chargées restent disponibles. {message}",
     paginationSessionLost: "La session de résultats n’est plus disponible. Relancez la requête pour charger davantage de lignes.",

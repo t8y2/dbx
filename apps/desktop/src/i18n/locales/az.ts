@@ -2383,6 +2383,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "X oxunda sütun adları",
   },
   grid: {
+    transferReplaceExact: "Sütundakı dəqiq mətni əvəz et",
+    transferOriginalText: "İlkin mətn",
     insertFileTargetHint: "Yalnız bu INSERT ixracına aiddir. Adları dırnaqsız daxil edin. Yalnız cədvəl adı üçün sxemi boş saxlayın.",
     formatterEnumMapping: "Sadalanan dəyərlərin xəritəsi",
     formatterEnumMappingInvalid: "Dəyərləri boş olmayan mətnlərdən ibarət JSON obyekti daxil edin.",

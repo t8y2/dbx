@@ -44,7 +44,7 @@ import {
 import { postgresTransferSequenceSyncSql, queryResultTransferInsertSql, withSqlServerIdentityInsert } from "./queryResultTransferStatements";
 import { adaptMysqlDdlCollations, mysqlDdlCollations, temporalColumnTypesFromDdl } from "./queryResultTransferDdl";
 import { analyzeEditableQuery } from "@/lib/sql/sqlAnalysis";
-import { queryResultTransferSqlLiteral, queryResultTransferTargetType } from "./queryResultTransferValues";
+import { queryResultTransferIsTextColumnType, queryResultTransferSqlLiteral, queryResultTransferTargetType } from "./queryResultTransferValues";
 
 const open = defineModel<boolean>("open", { default: false });
 const props = defineProps<{
@@ -214,6 +214,43 @@ watch(mappingEnabled, (enabled) => {
   mappings.value = indexes.map((index, position) => ({ index, position, sourceColumn: props.result.columns[index]!, targetColumn: names[position]!, included: true }));
 });
 const selectedMappings = computed(() => (mappingEnabled.value ? mappings.value.filter((entry) => entry.included).map((entry) => ({ ...entry, targetColumn: entry.targetColumn.trim() })) : null));
+const replacementIndex = ref(-1);
+const replacementFrom = ref("");
+const replacementTo = ref("");
+const replacementColumns = computed(() => {
+  const included = selectedMappings.value && new Set(selectedMappings.value.map((entry) => entry.index));
+  return visibleColumnIndexes(props.result).flatMap((index, position) => {
+    if (included && !included.has(index)) return [];
+    const sourceType = props.result.column_types?.[index];
+    if (!queryResultTransferIsTextColumnType(sourceType, props.sourceDatabaseType)) return [];
+    return [{ name: props.result.columns[index]!, index, position, sourceType }];
+  });
+});
+watch(replacementColumns, (columns) => {
+  if (replacementIndex.value !== -1 && !columns.some((column) => column.index === replacementIndex.value)) replacementIndex.value = -1;
+});
+const replacement = computed(() => {
+  const column = replacementColumns.value.find(({ index }) => index === replacementIndex.value);
+  if (!column) return null;
+  return { ...column, from: replacementFrom.value, to: replacementTo.value };
+});
+const loadedMatches = computed(() => {
+  const rule = replacement.value;
+  return rule ? props.result.rows.reduce((count, row) => count + Number(row[rule.index] === rule.from), 0) : 0;
+});
+watch([open, () => props.result, () => props.sourceSql, () => props.sourceConnectionId, () => props.sourceDatabase, () => props.sourceSchema, () => props.sourceTable], () => {
+  replacementIndex.value = -1;
+  replacementFrom.value = "";
+  replacementTo.value = "";
+});
+watch(
+  replacement,
+  () => {
+    reviewMode.value = null;
+  },
+  { flush: "sync" },
+);
+
 const mappingError = computed(() => {
   const selected = selectedMappings.value;
   if (!selected) return "";
@@ -226,6 +263,7 @@ const canTransfer = computed(
   () =>
     !compatibilityBlocked.value &&
     !mappingError.value &&
+    (replacementIndex.value === -1 || (!!replacement.value && !!replacement.value.from && !!replacement.value.to && replacement.value.from !== replacement.value.to)) &&
     open.value &&
     !!targetConfig.value &&
     !!targetDatabaseType.value &&
@@ -390,7 +428,11 @@ async function transfer() {
   const source = { ...props };
   const mapped = selectedMappings.value;
   const canReuseSourceDdl = reuseSourceDdl.value;
-  const sourceColumns = mapped ? mappings.value.map(({ index, sourceColumn }) => ({ index, sourceColumn })) : null;
+  const rule = replacement.value;
+  let sourceColumns = mapped ? mappings.value.map(({ index, sourceColumn }) => ({ index, sourceColumn })) : null;
+  if (!sourceColumns && rule) {
+    sourceColumns = visibleColumnIndexes(source.result).map((index) => ({ index, sourceColumn: source.result.columns[index]! }));
+  }
   const revision = sourceRevision;
   const identifierQuote = connections.connectionIdentifierQuote(config.id);
   const quote = (name: string) => (!identifierQuote ? quoteTableIdentifier(databaseType, name) : identifierQuote === "[" ? `[${name.replaceAll("]", "]]")}]` : `${identifierQuote}${name.replaceAll(identifierQuote, identifierQuote + identifierQuote)}${identifierQuote}`);
@@ -468,6 +510,11 @@ async function transfer() {
       if (missing) throw new Error(t("grid.exportDatabaseTargetColumnMissing", { column: missing }));
     }
     const writableIndexes = columnNames.map((column, index) => ({ column, index: visibleIndexes[index]! })).filter(({ column }) => !nonInsertable.has(column));
+    // 以列序号区分同名列，全量重查后须确认所选字段仍然可写且未换列。
+    const ruleIndex = rule ? indexes[rule.position] : undefined;
+    if (rule && (ruleIndex === undefined || fullResult.column_types?.[ruleIndex] !== rule.sourceType || !writableIndexes.some(({ index }) => index === ruleIndex))) {
+      throw new Error(t("grid.exportDatabaseIncomplete"));
+    }
     if (!writableIndexes.length) throw new Error(t("grid.exportDatabaseNoWritableColumns"));
     const identityColumns = writableIndexes.filter(({ column }) => identity.has(column));
     const pgIdentity = ["postgres", "kingbase", "highgo", "vastbase"].includes(target.databaseType);
@@ -541,7 +588,8 @@ async function transfer() {
       for (const row of rows) {
         if (row.length !== fullResult.columns.length) throw new Error(t("grid.exportDatabaseIncomplete"));
         const literals = writableIndexes.map(({ column, index }, columnIndex) => {
-          const literal = queryResultTransferSqlLiteral(row[index], target.databaseType, fullResult.column_types?.[index], targetColumnTypes[columnIndex], source.sourceDatabaseType);
+          const value = rule && index === ruleIndex && row[index] === rule.from ? rule.to : row[index];
+          const literal = queryResultTransferSqlLiteral(value, target.databaseType, fullResult.column_types?.[index], targetColumnTypes[columnIndex], source.sourceDatabaseType);
           if (literal === undefined) throw new Error(t("grid.exportDatabaseValueUnsupported", { column }));
           return literal;
         });
@@ -636,7 +684,7 @@ async function transfer() {
           <DialogDescription>{{ t("grid.exportDatabaseDescription", { database: sourceDatabase, columns: result.columns.length, rows: result.rows.length }) }}</DialogDescription>
         </div>
       </DialogHeader>
-      <div class="grid gap-3 py-2">
+      <div class="grid min-h-0 gap-3 overflow-y-auto py-2">
         <div class="space-y-1.5">
           <Label>{{ t("transfer.targetConnection") }}</Label>
           <ConnectionTreeSelect
@@ -716,6 +764,19 @@ async function transfer() {
           </div>
           <p v-if="mappingError" role="alert" class="text-destructive">{{ mappingError }}</p>
         </div>
+        <div v-if="replacementColumns.length" class="space-y-1.5 rounded-md border p-2">
+          <Label for="transfer-replace-column" class="text-xs">{{ t("grid.transferReplaceExact") }}</Label>
+          <div class="grid grid-cols-3 items-center gap-2">
+            <select id="transfer-replace-column" v-model="replacementIndex" :disabled="submitting" class="h-8 min-w-0 rounded-md border bg-background px-2 text-xs">
+              <option :value="-1">{{ t("grid.replaceChooseColumn") }}</option>
+              <option v-for="column in replacementColumns" :key="column.index" :value="column.index">{{ column.index + 1 }} · {{ column.name }}</option>
+            </select>
+            <template v-if="replacement">
+              <Input v-model="replacementFrom" :disabled="submitting" class="h-8 text-xs" :placeholder="t('grid.transferOriginalText')" :aria-label="t('grid.transferOriginalText')" />
+              <Input v-model="replacementTo" :disabled="submitting" class="h-8 text-xs" :placeholder="t('grid.replaceText')" :aria-label="t('grid.replaceText')" />
+            </template>
+          </div>
+        </div>
         <p v-if="progress" class="text-xs text-muted-foreground">{{ progress }}</p>
         <p v-if="compatibilityBlocked" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
       </div>
@@ -740,6 +801,13 @@ async function transfer() {
           <dd class="break-words font-medium">{{ targetLocation }}</dd>
           <dt class="text-muted-foreground">{{ t("grid.exportDatabaseScope") }}</dt>
           <dd>{{ t("grid.exportDatabaseLoadedScope", { rows: result.rows.length, columns: result.columns.length }) }}</dd>
+          <template v-if="replacement">
+            <dt class="text-muted-foreground">{{ t("grid.transferReplaceExact") }}</dt>
+            <dd class="break-words">
+              {{ replacement.index + 1 }} · {{ replacement.name }} · {{ JSON.stringify(replacement.from) }} → {{ JSON.stringify(replacement.to) }}
+              <p class="text-xs text-muted-foreground">{{ t("grid.replaceLoadedResults") }} · {{ t("grid.replaceMatchedCells", { count: loadedMatches }) }}</p>
+            </dd>
+          </template>
           <dt class="text-muted-foreground">{{ t("grid.exportDatabaseOperations") }}</dt>
           <dd>{{ operationSummary }}</dd>
           <dt class="text-muted-foreground">{{ t("grid.exportDatabaseColumns") }}</dt>

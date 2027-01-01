@@ -3117,6 +3117,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nombres de columnas en el eje X",
   },
   grid: {
+    transferReplaceExact: "Reemplazar texto exacto en una columna",
+    transferOriginalText: "Texto original",
     insertFileTargetHint: "Solo para esta exportación INSERT. Escribe los nombres sin comillas. Deja el esquema vacío para usar solo el nombre de la tabla.",
     formatterEnumMapping: "Mapeo de valores",
     formatterEnumMappingInvalid: "Introduce un objeto JSON con etiquetas de texto no vacías.",

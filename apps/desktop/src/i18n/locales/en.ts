@@ -3415,6 +3415,8 @@ export default {
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {
+    transferReplaceExact: "Replace exact text in a column",
+    transferOriginalText: "Original text",
     insertFileTargetHint: "Applies only to this INSERT export. Enter names without quotes. Leave the schema blank for just the table name.",
     formatterEnumMapping: "Enum Mapping",
     formatterEnumMappingInvalid: "Enter a JSON object with non-empty text labels.",

@@ -2713,6 +2713,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nazwy kolumn na osi X",
   },
   grid: {
+    transferReplaceExact: "Zamień dokładnie dopasowany tekst w kolumnie",
+    transferOriginalText: "Tekst źródłowy",
     insertFileTargetHint: "Tylko dla tego eksportu INSERT. Podaj nazwy bez cudzysłowów. Pozostaw schemat pusty, aby użyć samej nazwy tabeli.",
     formatterEnumMapping: "Mapowanie wartości",
     formatterEnumMappingInvalid: "Wpisz obiekt JSON z niepustymi etykietami tekstowymi.",

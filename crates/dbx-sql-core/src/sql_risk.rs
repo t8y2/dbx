@@ -743,6 +743,8 @@ pub fn repeating_changes_data(sql: &str, database_type: DatabaseType) -> bool {
         .unwrap()
     });
     static NEXTVAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bnextval(\s*\()").unwrap());
+    static USE_DATABASE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)^\s*use\s+(\[(?:\]\]|[^\]])*\]|"(?:""|[^"])*"|[\w@#$]+)"#).unwrap());
     // Reads the parser does not know.
     const READS: &[&str] = &["TABLE", "VALUES", "SUMMARIZE", "PIVOT", "UNPIVOT"];
     crate::sql::split_sql_statements_for_database(sql, database_type).iter().any(|statement| {
@@ -750,7 +752,12 @@ pub fn repeating_changes_data(sql: &str, database_type: DatabaseType) -> bool {
         let first = code.trim_start().split(|ch: char| !ch.is_ascii_alphanumeric()).next().unwrap_or_default();
         // The classifier takes all of these for writes. Most of them only set up the session.
         if first.eq_ignore_ascii_case("USE") {
-            return false;
+            // T-SQL needs no `;` after it, so more statements can follow.
+            return database_type == DatabaseType::SqlServer
+                && USE_DATABASE.find(&code).is_none_or(|used| {
+                    let rest = code[used.end()..].trim_start_matches(|ch: char| ch.is_whitespace() || ch == ';');
+                    !rest.is_empty() && repeating_changes_data(rest, database_type)
+                });
         }
         if first.eq_ignore_ascii_case("SET") || first.eq_ignore_ascii_case("PRAGMA") {
             return crate::query_execution_sql::is_write_sql_for_database(statement, database_type);
@@ -2701,6 +2708,11 @@ mod tests {
             (SqlServer, "DELETE FROM t OUTPUT deleted.*", true),
             (SqlServer, "EXEC p", true),
             (Mysql, "CALL p()", true),
+            (SqlServer, "USE shop", false),
+            (SqlServer, "USE [my ]] shop];", false),
+            (SqlServer, "USE shop\nSELECT * FROM t", false),
+            (SqlServer, "USE shop\nSELECT * FROM t\nDELETE FROM t", true),
+            (Mysql, "USE shop; SELECT 1", false),
             (Neo4j, "MATCH (n) DELETE n", true),
             (Neo4j, "MATCH (n) RETURN n", false),
         ] {

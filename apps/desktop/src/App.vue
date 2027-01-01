@@ -285,6 +285,7 @@ import { OPEN_PLUGIN_AI_CONVERSATION, type AiPluginConversationRequest } from "@
 import type { PluginAiRecommendationHostUpdate } from "@/lib/plugins/pluginHostBridge";
 
 const MultiDbExecuteDialog = defineAsyncComponent(() => import("@/components/editor/MultiDbExecuteDialog.vue"));
+const AiGeneratedSqlReviewDialog = defineAsyncComponent(() => import("@/components/editor/AiGeneratedSqlReviewDialog.vue"));
 const AiAssistant = defineAsyncComponent(() => import("@/components/editor/AiAssistant.vue"));
 const PluginWorkbenchTab = defineAsyncComponent(() => import("@/components/plugins/PluginWorkbenchTab.vue"));
 const QueryHistory = defineAsyncComponent(() => import("@/components/editor/QueryHistory.vue"));
@@ -4728,6 +4729,17 @@ function settleAiSqlAction(requestId: number | undefined, outcome: AiSqlActionOu
   toast(feedbackText, 5000, reveal);
 }
 
+const generatedSqlReview = ref<{ blocks: string[]; target: AiConversationBinding }>();
+
+function onAiReviewGeneratedSql(blocks: string[], target: AiConversationBinding) {
+  if (isDetachedWindowContext || generatedSqlReview.value || !showAiPanel.value || !blocks.length) return;
+  const connection = connectionStore.getConfig(target.connectionId);
+  if (!connection || quickConnectionOpenTarget(connection).kind !== "query" || !supportsGenericNewQuery(connection)) return;
+  const dialect = effectiveDatabaseTypeForConnection(connection) ?? connection.db_type;
+  if (!supportsSqlFileExecution(dialect) || dialect === "neo4j" || dialect === "nebula") return;
+  generatedSqlReview.value = { blocks, target };
+}
+
 function onAiAppendSql(sql: string, target: AiConversationBinding, requestId?: number) {
   if (routeAiRedisCommand(sql, false, target)) {
     // Redis keeps its own feedback (`ai.redisConsoleUnreachable`); this only
@@ -6780,6 +6792,7 @@ onUnmounted(() => {
                 @execute-sql="onAiExecuteSql"
                 @temp-run-sql="onAiTempRunSql"
                 @request-auto-execute-sql="onAiRequestAutoExecuteSql"
+                @review-generated-sql="onAiReviewGeneratedSql"
                 @insert-redis-command="(command: string, target: AiConversationBinding) => routeAiRedisCommand(command, false, target)"
                 @execute-redis-command="(command: string, target: AiConversationBinding) => routeAiRedisCommand(command, true, target)"
                 @open-explain-plan="onAiOpenExplainPlan"
@@ -6864,6 +6877,7 @@ onUnmounted(() => {
           </DialogContent>
         </Dialog>
 
+        <AiGeneratedSqlReviewDialog v-if="generatedSqlReview" :blocks="generatedSqlReview.blocks" :target="generatedSqlReview.target" @close="generatedSqlReview = undefined" @execute="runAiGeneratedSql" />
         <AppDialogs
           :show-connection-dialog="showConnectionDialog"
           :connection-prefill="connectionDialogPrefill"

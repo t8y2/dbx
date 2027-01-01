@@ -1,3 +1,4 @@
+import { statementParsingDatabaseType, BACKSLASH_ESCAPE_STRING_DIALECTS } from "./sqlStringEscapes";
 import { sqlBlockCommentEnd, sqlSupportsNestedBlockComments, sqlStartsSlashLineComment } from "./sqlBlockComments";
 import type { SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
 import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
@@ -376,12 +377,7 @@ const MYSQL_ROUTINE_BLOCK_DATABASES: ReadonlySet<DatabaseType> = new Set(["mysql
 // (`CREATE PROCEDURE p AS DECLARE ... BEGIN ... END;`) and closed by a standalone `/` line.
 // Mirrors SqlDialectProfile::postgres_family in dbx-sql — keep both in sync.
 const POSTGRES_FAMILY_DATABASES: ReadonlySet<DatabaseType> = new Set(["postgres", "opengauss"]);
-// Backslash escaping inside '...'/"..." strings is a MySQL-family extension; in standard SQL '\'
-// is a complete one-char string and quotes are escaped by doubling (''). Treating backslash as an
-// escape unconditionally makes ESCAPE '\' swallow its closing quote and the following statement
-// boundary, so the next statement loses its run button (#8189). Gate it by dialect, matching the
-// tokenizer/completion side.
-export const BACKSLASH_ESCAPE_STRING_DIALECTS: ReadonlySet<DatabaseType> = new Set(["mysql", "doris", "starrocks", "clickhouse", "hive", "argo", "transwarp", "impala", "spark", "databend"]);
+export { BACKSLASH_ESCAPE_STRING_DIALECTS } from "./sqlStringEscapes";
 function allowsBackslashStringEscape(databaseType?: DatabaseType): boolean {
   return !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType);
 }
@@ -447,12 +443,7 @@ type SqlLineCommentOptions = SqlParameterOptions & {
  * only the statement text (the trailing semicolon and inter-statement
  * whitespace are excluded so editor highlights stay tight).
  */
-export function splitSqlStatementRanges(
-  sql: string,
-  databaseType?: DatabaseType,
-  parameterOptions?: SqlLineCommentOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag; backslashEscapes?: boolean; bracketIdentifiers?: boolean },
-  mysqlDelimiterCommands?: MysqlDelimiterCommand[],
-): RawStatement[] {
+export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlLineCommentOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag; bracketIdentifiers?: boolean }, mysqlDelimiterCommands?: MysqlDelimiterCommand[]): RawStatement[] {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   if (isHttpJsonRestDatabaseType(databaseType)) {
     const requests = splitElasticsearchRestRequestRanges(sql);
@@ -646,7 +637,7 @@ export function splitSqlStatementRanges(
 
     if (state === "double") {
       markContent(i);
-      if (parameterOptions?.backslashEscapes && ch === "\\" && next) {
+      if (backslashEscapes && ch === "\\" && next) {
         i += 2;
         continue;
       }
@@ -1521,7 +1512,7 @@ function topLevelSoftStatementStarts(sql: string, statement: RawStatement, datab
   // Recover soft statement boundaries while the user is still typing an
   // EXPLAIN option list; otherwise its unmatched opener hides every later line.
   const unclosedExplainOptionsStart = explainOptionsStart !== null && skipBalancedParens(sql, explainOptionsStart, databaseType, parameterOptions) === null ? explainOptionsStart : null;
-  const backslashEscapes = allowsBackslashStringEscape(databaseType);
+  const backslashEscapes = parameterOptions?.backslashEscapes ?? allowsBackslashStringEscape(databaseType);
   let state: QuoteState | "lineComment" | "blockComment" = "none";
   let blockDepth = 0;
   const nestedComments = sqlSupportsNestedBlockComments(databaseType, parameterOptions?.syntaxDialect);
@@ -1619,6 +1610,10 @@ function topLevelSoftStatementStarts(sql: string, statement: RawStatement, datab
     }
 
     if (state === "double") {
+      if (backslashEscapes && ch === "\\" && next) {
+        i += 2;
+        continue;
+      }
       if (ch === '"') {
         if (next === '"') {
           i += 2;
@@ -1885,7 +1880,7 @@ function startsWithMysqlCreateTable(sql: string, statementFrom: number): boolean
 function topLevelWordsInRange(sql: string, from: number, to: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, tailLimit?: number): { words: string[]; ends: number[] } {
   const words: string[] = [];
   const ends: number[] = [];
-  const backslashEscapes = allowsBackslashStringEscape(databaseType);
+  const backslashEscapes = parameterOptions?.backslashEscapes ?? allowsBackslashStringEscape(databaseType);
   let state: QuoteState | "lineComment" | "blockComment" = "none";
   let blockDepth = 0;
   const nestedComments = sqlSupportsNestedBlockComments(databaseType, parameterOptions?.syntaxDialect);
@@ -1952,6 +1947,10 @@ function topLevelWordsInRange(sql: string, from: number, to: number, databaseTyp
     }
 
     if (state === "double") {
+      if (backslashEscapes && ch === "\\" && next) {
+        i += 2;
+        continue;
+      }
       if (ch === '"') {
         if (next === '"') {
           i += 2;
@@ -2230,6 +2229,7 @@ function skipBalancedParens(sql: string, pos: number, databaseType?: DatabaseTyp
   let state: "none" | "single" | "double" | "lineComment" | "blockComment" = "none";
   let blockDepth = 0;
   const nestedComments = sqlSupportsNestedBlockComments(databaseType, parameterOptions?.syntaxDialect);
+  const backslashEscapes = parameterOptions?.backslashEscapes ?? allowsBackslashStringEscape(databaseType);
   let singleQuoteBackslashEscapes = false;
   let depth = 0;
   let i = pos;
@@ -2275,6 +2275,10 @@ function skipBalancedParens(sql: string, pos: number, databaseType?: DatabaseTyp
       continue;
     }
     if (state === "double") {
+      if (backslashEscapes && ch === "\\" && next) {
+        i += 2;
+        continue;
+      }
       if (ch === '"' && next === '"') {
         i += 2;
         continue;
@@ -2302,7 +2306,7 @@ function skipBalancedParens(sql: string, pos: number, databaseType?: DatabaseTyp
     }
     if (ch === "'") {
       state = "single";
-      singleQuoteBackslashEscapes = startsPostgresEscapeString(sql, i, databaseType);
+      singleQuoteBackslashEscapes = backslashEscapes || startsPostgresEscapeString(sql, i, databaseType);
       i += 1;
       continue;
     }
@@ -2355,7 +2359,7 @@ function trimRangeEnd(sql: string, from: number, to: number): number {
 }
 
 function trimRangeEndBeforeNextBoundary(sql: string, from: number, nextBoundaryFrom: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): number {
-  const backslashEscapes = allowsBackslashStringEscape(databaseType);
+  const backslashEscapes = parameterOptions?.backslashEscapes ?? allowsBackslashStringEscape(databaseType);
   let blockDepth = 0;
   const nestedComments = sqlSupportsNestedBlockComments(databaseType, parameterOptions?.syntaxDialect);
   let singleQuoteBackslashEscapes = false;
@@ -2427,6 +2431,11 @@ function trimRangeEndBeforeNextBoundary(sql: string, from: number, nextBoundaryF
     }
 
     if (state === "double") {
+      if (backslashEscapes && ch === "\\" && next) {
+        i += 2;
+        lastContentEnd = i;
+        continue;
+      }
       lastContentEnd = i + 1;
       if (ch === '"') {
         if (next === '"') {
@@ -2541,40 +2550,7 @@ function isOpenGaussOracleCompatibility(databaseType?: DatabaseType, options?: S
   return mode === undefined || mode === "A";
 }
 
-export function statementParsingDatabaseType(databaseType?: DatabaseType, options?: SqlParameterOptions): DatabaseType | undefined {
-  if (options?.rangeDialect) return options.rangeDialect;
-  if (databaseType === "jdbc") {
-    switch (options?.syntaxDialect) {
-      case "mysql":
-        return "mysql";
-      case "postgres":
-        return "postgres";
-      case "sqlserver":
-        return "sqlserver";
-      case "oracle":
-        return "oracle";
-      case "clickhouse":
-        return "clickhouse";
-      default:
-        return databaseType;
-    }
-  }
-  if (databaseType !== "kingbase") return databaseType;
-  switch (options?.compatibilityMode?.trim().toLowerCase()) {
-    case "oracle":
-      return "gaussdb";
-    case "mysql":
-      return "mysql";
-    case "sqlserver":
-      return "sqlserver";
-    case "pg":
-    case "postgres":
-    case "postgresql":
-      return "postgres";
-    default:
-      return "kingbase";
-  }
-}
+export { statementParsingDatabaseType } from "./sqlStringEscapes";
 
 export function sqlStatementParameterOptionsForCompatibility(databaseType?: DatabaseType, compatibilityMode?: string): SqlParameterOptions | undefined {
   if (databaseType === "kingbase") return { compatibilityMode: compatibilityMode?.trim() };

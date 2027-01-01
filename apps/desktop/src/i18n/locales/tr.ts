@@ -9822,6 +9822,7 @@ export default withEnglishFallback({
     mcpUnavailable: "Kullanılamıyor",
     mcpBinPath: "Komut yolu",
     mcpInstallCommand: "Kurulum komutu",
+    mcpWebNpmUpdateHint: "Yalnızca npm ile genel olarak kurulan yerel stdio sunucusu için MCP istemcisinin bulunduğu bilgisayarda çalıştırın. Yerleşik HTTP hizmeti DBX Web ile birlikte güncellenir.",
     mcpUpdateCommand: "Yükseltme komutu",
     mcpUninstallCommand: "Kaldırma komutu",
     mcpInstallButton: "Kur",

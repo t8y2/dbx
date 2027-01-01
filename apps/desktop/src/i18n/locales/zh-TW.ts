@@ -10407,6 +10407,7 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD 僅支援 Windows x64，需先取得穩定版本號。",
     mcpVersionMismatch: "無法驗證 MCP {target}，偵測到 {actual}。請重新整理後再試。",
     mcpInstallCommand: "安裝命令",
+    mcpWebNpmUpdateHint: "僅適用於透過 npm 全域安裝的本機 stdio 服務。請在執行 MCP 用戶端的電腦上執行，內建 HTTP 服務會隨 DBX Web 部署更新。",
     mcpUpdateCommand: "升級命令",
     mcpInstallButton: "安裝",
     mcpSwitchToNativeButton: "切換到原生安裝（推薦）",

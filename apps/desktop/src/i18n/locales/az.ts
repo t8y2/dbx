@@ -9899,6 +9899,7 @@ export default withEnglishFallback({
     mcpUnavailable: "Əlçatan deyil",
     mcpBinPath: "Əmr yolu",
     mcpInstallCommand: "Quraşdırma əmri",
+    mcpWebNpmUpdateHint: "Yalnız npm ilə qlobal quraşdırılmış yerli stdio serveri üçün MCP müştərisinin kompüterində icra edin. Daxili HTTP xidməti DBX Web ilə birlikdə yenilənir.",
     mcpUpdateCommand: "Yeniləmə əmri",
     mcpUninstallCommand: "Quraşdırmanı silmə əmri",
     mcpInstallButton: "Quraşdır",

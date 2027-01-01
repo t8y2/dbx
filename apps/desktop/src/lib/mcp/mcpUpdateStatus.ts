@@ -1,5 +1,7 @@
 import type { McpServerStatus } from "@/lib/backend/tauri";
 
+export const MCP_NPM_UPDATE_COMMAND = "npm install -g @dbx-app/mcp-server@latest";
+
 let mcpStatusRequestSequence = 0;
 let latestMcpStatusRequestId = 0;
 

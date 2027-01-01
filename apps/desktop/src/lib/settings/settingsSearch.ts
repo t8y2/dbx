@@ -897,7 +897,17 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "ai-custom-skill-root", category: "ai", titleKey: "settings.aiSkillRoot", descriptionKey: "settings.aiSkillRootDesc", targetId: "ai", visible: desktopOnly },
   { id: "ai-skill-auto-enabled", category: "ai", titleKey: "settings.aiSkillAutoEnabled", descriptionKey: "settings.aiSkillAutoEnabledDesc", targetId: "ai", visible: desktopOnly },
   { id: "mcp", category: "mcp", titleKey: "settings.mcpTitle", descriptionKey: "settings.mcpDescription", targetId: "mcp" },
-  { id: "mcp-bin-path", category: "mcp", titleKey: "settings.mcpBinPath", targetId: "mcp-stdio", route: { mcpManagementTab: "access", mcpTransportTab: "stdio" } },
+  { id: "mcp-bin-path", category: "mcp", titleKey: "settings.mcpBinPath", targetId: "mcp-stdio", route: { mcpManagementTab: "access", mcpTransportTab: "stdio" }, visible: desktopOnly },
+  {
+    id: "mcp-npm-upgrade",
+    category: "mcp",
+    titleKey: "settings.mcpUpdateCommand",
+    descriptionKey: "settings.mcpWebNpmUpdateHint",
+    targetId: "mcp-stdio",
+    route: { mcpManagementTab: "access", mcpTransportTab: "stdio" },
+    visible: webOnly,
+    keywordTexts: ["npm", "stdio", "MCP"],
+  },
   {
     id: "mcp-permissions",
     category: "mcp",

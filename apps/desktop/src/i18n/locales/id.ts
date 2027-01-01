@@ -10721,6 +10721,7 @@ export default withEnglishFallback({
     mcpUnavailable: "Tidak tersedia",
     mcpBinPath: "Jalur perintah",
     mcpInstallCommand: "Perintah pemasangan",
+    mcpWebNpmUpdateHint: "Jalankan di komputer klien MCP hanya untuk server stdio lokal yang dipasang secara global melalui npm. Layanan HTTP bawaan diperbarui bersama DBX Web.",
     mcpUpdateCommand: "Perintah peningkatan",
     mcpUninstallCommand: "Perintah penghapusan",
     mcpInstallButton: "Pasang",

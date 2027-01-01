@@ -40,6 +40,16 @@ const translate = (key: string) => translations[key] ?? key;
 const allCategories = new Set(Object.keys(categoryLabels) as SettingsCategory[]);
 
 describe("settings search", () => {
+  it("routes Web npm upgrade searches to local stdio and only offers binary paths on desktop", () => {
+    const entries = (isWeb: boolean) => resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb, visibleCategories: new Set<SettingsCategory>(["mcp"]) }, translate, categoryLabels);
+    const web = entries(true);
+    const desktop = entries(false);
+    expect(searchSettings(web, "npm", "en")).toContainEqual(expect.objectContaining({ id: "mcp-npm-upgrade", targetId: "mcp-stdio", route: { mcpManagementTab: "access", mcpTransportTab: "stdio" } }));
+    expect(web.some((entry) => entry.id === "mcp-bin-path")).toBe(false);
+    expect(desktop.some((entry) => entry.id === "mcp-bin-path")).toBe(true);
+    expect(desktop.some((entry) => entry.id === "mcp-npm-upgrade")).toBe(false);
+  });
+
   it.each([
     ["connection.httpTunnelProtocol", "Tunnel wire protocol", "wire protocol"],
     ["connection.httpTunnelProtocolDbx", "DBX tunnel protocol", "dbx tunnel"],

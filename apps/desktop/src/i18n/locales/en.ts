@@ -12905,6 +12905,7 @@ export default {
     mcpCmdUnavailable: "CMD requires Windows x64 and a known stable version.",
     mcpVersionMismatch: "Could not verify MCP {target}. Detected {actual}. Refresh and retry.",
     mcpInstallCommand: "Install command",
+    mcpWebNpmUpdateHint: "Run this on the MCP client machine only for a global npm installation of the local stdio server. The built-in HTTP service updates with DBX Web.",
     mcpUpdateCommand: "Upgrade command",
     mcpUninstallCommand: "Uninstall command",
     mcpInstallButton: "Install",

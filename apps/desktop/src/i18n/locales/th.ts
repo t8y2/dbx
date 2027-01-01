@@ -13288,6 +13288,7 @@ export default withEnglishFallback({
     mcpUnavailable: "ไม่พร้อมใช้งาน",
     mcpBinPath: "เส้นทางคำสั่ง",
     mcpInstallCommand: "คำสั่งติดตั้ง",
+    mcpWebNpmUpdateHint: "เรียกใช้บนเครื่องไคลเอนต์ MCP เฉพาะเซิร์ฟเวอร์ stdio ในเครื่องที่ติดตั้งแบบทั่วระบบผ่าน npm เท่านั้น บริการ HTTP ในตัวจะอัปเดตพร้อมกับ DBX Web",
     mcpUpdateCommand: "คำสั่งอัปเกรด",
     mcpUninstallCommand: "คำสั่งถอนการติดตั้ง",
     mcpInstallButton: "ติดตั้ง",

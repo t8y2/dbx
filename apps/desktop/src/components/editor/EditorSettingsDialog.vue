@@ -7564,7 +7564,7 @@ watch(activeSettingsTab, async (tab) => {
   if (tab !== "shortcuts") applyShortcutRecording(false);
   // 搜索定位在渲染后滚动到目标行，切换分类时不能再把它滚回顶部。
   if (!pendingSettingsSearchResult) void resetSettingsContentScroll();
-  if (tab === "mcp" && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
+  if (!isWeb && tab === "mcp" && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
   if (tab === "ai" && !isWeb) void refreshCcSwitchPluginAvailability();
   if (tab === "ai" && aiIsCliProvider.value) void ensureCliMcpStatus();
   if (tab === "ai") {
@@ -15585,7 +15585,7 @@ LIMIT 100;</pre>
                         </div>
                       </TabsContent>
 
-                      <TabsContent value="stdio" data-settings-search-id="mcp-stdio" class="m-0 space-y-4">
+                      <TabsContent value="stdio" data-settings-search-id="mcp-stdio" :class="['m-0 space-y-4', settingsSearchTargetClass('mcp-stdio')]">
                         <div
                           v-if="!isWeb && (mcpKeychainNeedsAuthorization || mcpKeychainMessage)"
                           class="space-y-2 rounded-md border px-3 py-2.5 text-xs"
@@ -15646,7 +15646,7 @@ LIMIT 100;</pre>
                         </div>
 
                         <McpInstallPanel
-                          v-if="!isWeb"
+                          :web="isWeb"
                           :mcp-status="mcpStatus"
                           :busy="mcpUninstalling || mcpStatusLoading"
                           :mcp-installing="mcpInstalling"
@@ -16058,11 +16058,11 @@ LIMIT 100;</pre>
                     </Tabs>
                   </div>
 
-                  <div v-if="mcpTransportTab === 'stdio' && (mcpStatus?.error || mcpStatusError)" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                  <div v-if="!isWeb && mcpTransportTab === 'stdio' && (mcpStatus?.error || mcpStatusError)" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
                     {{ mcpStatusError || mcpStatus?.error }}
                   </div>
 
-                  <div v-if="mcpTransportTab === 'stdio'" class="flex items-center gap-2 text-xs text-muted-foreground">
+                  <div v-if="!isWeb && mcpTransportTab === 'stdio'" class="flex items-center gap-2 text-xs text-muted-foreground">
                     <Terminal class="h-3.5 w-3.5" />
                     <span>{{ t("settings.mcpDetectionTiming") }} {{ t("settings.mcpNativeManagementBoundary") }}</span>
                   </div>

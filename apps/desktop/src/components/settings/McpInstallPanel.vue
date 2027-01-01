@@ -6,10 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { isWindows } from "@/lib/backend/platform";
 import type { McpServerStatus } from "@/lib/backend/tauri";
-import { mcpUpdateAvailability, windowsMcpCmd } from "@/lib/mcp/mcpUpdateStatus";
+import { MCP_NPM_UPDATE_COMMAND, mcpUpdateAvailability, windowsMcpCmd } from "@/lib/mcp/mcpUpdateStatus";
 
 type InstallCommand = "install" | "install-cmd";
 const props = defineProps<{
+  web?: boolean;
   mcpStatus: McpServerStatus | null;
   busy: boolean;
   mcpInstalling: boolean;
@@ -42,7 +43,18 @@ const mcpInstallButtonLabel = computed(() => {
 });
 </script>
 <template>
-  <div class="space-y-2">
+  <div v-if="web" class="space-y-2">
+    <Label>npm · {{ t("settings.mcpUpdateCommand") }}</Label>
+    <div class="flex min-w-0 items-center gap-2">
+      <code class="min-w-0 flex-1 select-text rounded-md border bg-background px-3 py-2 text-xs break-all">{{ MCP_NPM_UPDATE_COMMAND }}</code>
+      <Button type="button" variant="outline" size="icon" :title="t('common.copy')" :aria-label="t('common.copy')" @click="emit('copy', 'install', MCP_NPM_UPDATE_COMMAND)">
+        <CheckCircle2 v-if="mcpCopied === 'install'" class="h-4 w-4 text-green-500" />
+        <Copy v-else class="h-4 w-4" />
+      </Button>
+    </div>
+    <p class="text-xs text-muted-foreground">{{ t("settings.mcpWebNpmUpdateHint") }}</p>
+  </div>
+  <div v-else class="space-y-2">
     <Label v-if="!isWindows()">{{ mcpStatus?.installed && !mcpNativeMigrationAvailable ? t("settings.mcpUpdateCommand") : t("settings.mcpInstallCommand") }}</Label>
     <p v-if="mcpNativeMigrationAvailable" class="rounded-md border border-blue-500/30 bg-blue-500/5 px-3 py-2 text-xs text-blue-700 dark:text-blue-300">
       {{ t("settings.mcpNativeMigrationHint") }}

@@ -12862,6 +12862,7 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD 仅支持 Windows x64，需先获取稳定版本号。",
     mcpVersionMismatch: "无法验证 MCP {target}，检测到 {actual}。请刷新后重试。",
     mcpInstallCommand: "安装命令",
+    mcpWebNpmUpdateHint: "仅适用于通过 npm 全局安装的本地 stdio 服务。请在运行 MCP 客户端的电脑上执行，内置 HTTP 服务随 DBX Web 部署更新。",
     mcpUpdateCommand: "升级命令",
     mcpUninstallCommand: "卸载命令",
     mcpInstallButton: "安装",

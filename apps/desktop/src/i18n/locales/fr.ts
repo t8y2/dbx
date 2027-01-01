@@ -11763,6 +11763,7 @@ export default withEnglishFallback({
     mcpUnavailable: "Indisponible",
     mcpBinPath: "Chemin de la commande",
     mcpInstallCommand: "Commande d'installation",
+    mcpWebNpmUpdateHint: "À exécuter sur la machine du client MCP uniquement pour le serveur stdio local installé globalement via npm. Le service HTTP intégré est mis à jour avec DBX Web.",
     mcpUpdateCommand: "Commande de mise à niveau",
     mcpUninstallCommand: "Commande de désinstallation",
     mcpInstallButton: "Installer",

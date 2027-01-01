@@ -11442,6 +11442,7 @@ export default withEnglishFallback({
     mcpUnavailable: "사용 불가",
     mcpBinPath: "명령 경로",
     mcpInstallCommand: "설치 명령",
+    mcpWebNpmUpdateHint: "npm으로 전역 설치한 로컬 stdio 서버에만 사용하세요. MCP 클라이언트가 설치된 컴퓨터에서 실행하세요. 내장 HTTP 서비스는 DBX Web과 함께 업데이트됩니다.",
     mcpUpdateCommand: "업그레이드 명령",
     mcpInstallButton: "설치",
     mcpUpdateButton: "업그레이드",

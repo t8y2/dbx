@@ -222,6 +222,7 @@ import { isCopySidebarSelectionShortcut, isDisconnectSidebarConnectionShortcut, 
 import { handleSidebarTreeDeleteShortcut } from "@/lib/sidebar/sidebarTreeDeleteShortcut";
 import { sidebarNodeSupportsStructureEdit } from "@/lib/sidebar/sidebarTreeStructureShortcut";
 import { canActivateExistingDataTableTab, dataTableDoubleClickAction } from "@/lib/tabs/dataTabActivation";
+import { canSetGaussdbCompatibility, withGaussdbCompatibility } from "@/lib/database/gaussdbCreateCompatibility";
 import { attachedDatabaseNameFromPath, buildCreateDatabaseSql, buildDuckDbAttachDatabaseSql, buildSqliteAttachDatabaseSql, supportsCreateDatabaseCharset, supportsCreateDatabaseLocale, uniqueAttachedDatabaseName } from "@/lib/database/createDatabaseSql";
 import { appendCreateDatabaseErrorHint } from "@/lib/database/createDatabaseErrorHints";
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
@@ -6389,7 +6390,12 @@ async function openCreateDatabase() {
   openCreateDatabaseDialog();
 }
 
+const gaussdbCompatibility = ref("");
+let gaussdbPlanCurrent: (() => boolean) | undefined;
+
 function openCreateDatabaseDialog() {
+  gaussdbCompatibility.value = "";
+  gaussdbPlanCurrent = undefined;
   createDatabaseName.value = "";
   createDatabaseCharset.value = "utf8mb4";
   createDatabaseCollation.value = "utf8mb4_unicode_ci";
@@ -6690,6 +6696,8 @@ async function confirmCreateDatabase() {
   const node = sidebarFormTarget.value ?? activeNode.value;
   const name = createDatabaseName.value.trim();
   if (!name || !node.connectionId) return;
+  const mode = gaussdbCompatibility.value;
+  const current = () => (sidebarFormTarget.value ?? activeNode.value) === node && name === createDatabaseName.value.trim() && mode === gaussdbCompatibility.value;
   try {
     await connectionStore.ensureConnected(node.connectionId);
     const config = connectionStore.getConfig(node.connectionId);
@@ -6713,7 +6721,7 @@ async function confirmCreateDatabase() {
       showCreateDatabasePreviewDialog.value = true;
       return;
     }
-    const sql = await buildCreateDatabaseSql({
+    const statement = await buildCreateDatabaseSql({
       databaseType: config?.db_type,
       driverProfile: config?.driver_profile,
       target: "database",
@@ -6722,6 +6730,9 @@ async function confirmCreateDatabase() {
       collation: createDatabaseCollation.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
     });
+    if ((mode || canSetGaussdbCompatibility(config)) && (!showCreateDatabaseDialog.value || !current() || config !== connectionStore.getConfig(node.connectionId))) return;
+    const sql = withGaussdbCompatibility(statement, config, mode);
+    gaussdbPlanCurrent = mode ? () => current() && config === connectionStore.getConfig(node.connectionId!) : undefined;
     const provider = resolveDatabaseUserAdminProviderForConnection(config);
     const plan: AuthorizationPlan = provider
       ? buildCreateDatabaseAuthorizationPlan({ provider, database: name, createSql: sql, users: createDatabaseSelectedUsers.value })
@@ -6745,8 +6756,10 @@ async function applyCreateDatabaseAuthorizationPlan() {
   try {
     const config = connectionStore.getConfig(node.connectionId);
     const isMongoDatabaseCreation = config?.db_type === "mongodb";
+    const planCurrent = gaussdbPlanCurrent;
     const executePlan = () =>
       executeAuthorizationPlan(plan, async (step) => {
+        if (planCurrent && (!planCurrent() || plan !== createDatabaseAuthorizationPlan.value)) throw new Error(t("objects.viewRenameRefresh"));
         if (isMongoDatabaseCreation && step.operation === "createDatabase") {
           await api.mongoCreateDatabase(node.connectionId!, name);
           return [];
@@ -8129,6 +8142,8 @@ function objectDialogCapabilities() {
 function databaseDialogCapabilities() {
   return {
     showCreateDatabaseDialog,
+    gaussdbCompatibility,
+    canSetGaussdbCompatibility: canSetGaussdbCompatibility(connectionStore.getConfig(activeNode.value.connectionId || "")),
     createDatabaseName,
     canSetCreateDatabaseCharset: routedCanSetCreateDatabaseCharset(canSetCreateDatabaseCharset.value, canSetCreateDatabaseLocale.value),
     canSetCreatePostgresEncoding: canSetCreatePostgresEncoding.value,

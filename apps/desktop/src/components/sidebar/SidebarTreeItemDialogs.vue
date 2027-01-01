@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import GaussdbCreateCompatibility from "./GaussdbCreateCompatibility.vue";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import OracleViewRenamePreview from "@/components/objects/OracleViewRenamePreview.vue";
@@ -104,6 +105,8 @@ const {
   pasteTableDataCopySupported,
   confirmPasteTable,
   showCreateDatabaseDialog,
+  gaussdbCompatibility,
+  canSetGaussdbCompatibility,
   createDatabaseName,
   createDatabaseCharset,
   createDatabaseCharsetOptions,
@@ -689,6 +692,7 @@ watch(
         <DialogTitle>{{ t("contextMenu.createDatabase") }}</DialogTitle>
       </DialogHeader>
       <Input v-model="createDatabaseName" :placeholder="t('contextMenu.createDatabaseNamePlaceholder')" @keydown.enter.prevent="confirmCreateDatabase" />
+      <GaussdbCreateCompatibility v-if="canSetGaussdbCompatibility" v-model="gaussdbCompatibility" />
       <div v-if="canSetCreateDatabaseCharset || canSetCreatePostgresEncoding" class="grid gap-2">
         <div class="grid gap-1.5">
           <label class="text-xs font-medium text-muted-foreground">{{ t("contextMenu.createDatabaseCharset") }}</label>

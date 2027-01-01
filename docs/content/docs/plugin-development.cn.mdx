@@ -202,6 +202,8 @@ if (window.dbxPlugin.capabilities?.openUrl) {
 
 字段类型为 `text`、`password`、`number`、`boolean`、`select`、`radio` 或 `textarea`；`select`/`radio` 必须提供非空 `options`，每项包含 `label` 和字符串 `value`。`binding: "port"` 必须使用 `number`。不要把密码、Token 或私钥放进 `config`、Workbench context、事件或日志。
 
+用户可以在绑定到 `host` 的文本框粘贴完整的 HTTP(S) URL，手动输入后移出焦点也会触发拆分。例如，`https://example.org/jobs/` 会将主机填为 `example.org`，将绑定到 `port` 的字段填为 `443`，并将可见的 `config` 字段 `scheme` 或 `endpoint_protocol` 填为 `https`，将 `context_path` 或 `base_path` 填为 `/jobs`。协议值沿用选项中的大小写。显式端口优先，HTTP 和 HTTPS 的默认端口分别为 80 和 443。无法保存路径时表单会提醒用户。仅声明主机字段的插件保留原始输入。普通主机名、主机加端口以及含凭据、查询参数或片段的 URL 保持原样。
+
 每个字段必须声明 `key`、`label`、`type`，可选 `description`、`placeholder`、`required`、`default`、`options` 和 `binding`；默认值必须符合字段类型。省略 binding 的 `password` 字段默认按 `secret` 处理。`database_type` 是插件自定义类型标识，不会给 DBX 内置数据库枚举添加成员。
 
 字段还支持条件显隐/条件必填。`visible_when` 与 `required_when` 接受单条子句 `{ "field": "mode", "one_of": ["custom"] }`（引用字段取到列表中的值时命中，按字符串比较，因此 `[false]` 与 `["false"]` 都能匹配布尔 `false`），并用 `all_of` / `any_of` / `not` 组合：

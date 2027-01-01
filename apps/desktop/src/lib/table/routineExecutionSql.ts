@@ -1,4 +1,7 @@
-import type { DatabaseType } from "@/types/database";
+import type { DatabaseType, QueryTab } from "@/types/database";
+import { normalizeQueryEditorPasteText } from "@/lib/editor/queryEditorLargePaste";
+import type { SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
+import { tokenizeSqlSemantic, tokenIsIdentifier, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import { isSchemaAware } from "@/lib/database/databaseCapabilities";
 import { quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 
@@ -38,6 +41,44 @@ export function qualifiedRoutineName(options: BuildRoutineExecutionSqlOptions): 
 
 export function buildProcedureExecutionSql(options: BuildRoutineExecutionSqlOptions): string {
   return buildProcedureExecutionSqlFromValues({ ...options, parameters: [] });
+}
+
+export function selectedSqlServerProcedureCall(tab: Pick<QueryTab, "objectSource" | "schema" | "sql">, selection: SqlExecutionSnapshot): string | undefined {
+  const source = tab.objectSource;
+  if (source?.objectType !== "PROCEDURE" || source.draft || !source.schema || (tab.schema && tab.schema !== source.schema)) return;
+  if (!selection.manualSelection || selection.disjointSelection) return;
+  // CodeMirror 的选区坐标以 LF 为准，保留原始过程源码的 CRLF，只在校验快照时对齐换行。
+  const { fullSql } = selection;
+  if (tab.sql !== fullSql && normalizeQueryEditorPasteText(tab.sql) !== fullSql) return;
+  const { selectedSql, selectionFrom, selectionTo } = selection;
+  const selected = selectedSql.trim();
+  if (!selected || fullSql.slice(selectionFrom, selectionTo) !== selectedSql) return;
+  if (!selected.includes(source.name) && !selected.includes(source.name.replaceAll("]", "]]"))) return;
+
+  // 只认声明头中的完整过程名，避免把注释、过程体或同名变量中的选区改写成调用。
+  const tokens = tokenizeSqlSemantic(fullSql, "sqlserver").filter((token) => token.kind !== "comment");
+  let index = 0;
+  const operation = tokens[index++]?.normalized;
+  if (operation !== "create" && operation !== "alter") return;
+  if (operation === "create" && tokens[index]?.normalized === "or" && tokens[index + 1]?.normalized === "alter") index += 2;
+  if (!["proc", "procedure"].includes(tokens[index++]?.normalized ?? "")) return;
+
+  const first = tokens[index];
+  if (!tokenIsIdentifier(first)) return;
+  if (tokens[index + 1]?.text === ".") {
+    if (unquoteSqlSemanticIdentifier(first) !== source.schema) return;
+    index += 2;
+  }
+  const name = tokens[index];
+  if (!tokenIsIdentifier(name) || name.closed === false || unquoteSqlSemanticIdentifier(name) !== source.name) return;
+  // 不改写跨库三段名或带编号的过程，避免调用另一个目标。
+  if (tokens[index + 1]?.text === "." || tokens[index + 1]?.text === ";") return;
+  const start = selectionFrom + selectedSql.length - selectedSql.trimStart().length;
+  const end = start + selected.length;
+  const fullName = (start === first.span.start || start === name.span.start) && end === name.span.end;
+  const insideQuotes = name.kind === "quoted_identifier" && start === name.span.start + 1 && end === name.span.end - 1;
+  if (!fullName && !insideQuotes) return;
+  return buildProcedureExecutionSql({ databaseType: "sqlserver", schema: source.schema, routineName: source.name });
 }
 
 export function buildProcedureExecutionSqlFromValues(options: BuildRoutineExecutionSqlOptions & { parameters: RoutineParameterValue[] }): string {

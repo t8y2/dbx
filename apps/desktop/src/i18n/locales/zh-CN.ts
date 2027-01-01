@@ -6452,6 +6452,8 @@ export default withEnglishFallback({
     loadFailed: "加载数据库失败：{message}",
   },
   visibleSchemas: {
+    onlyDefault: "仅显示默认或同名 Schema「{schema}」",
+    noDefaultMatch: "未匹配到唯一的默认或同名 Schema",
     applyToOtherDatabases: "应用到其他可见数据库",
     applyToOtherDatabasesHint: "覆盖同一连接下含有已选 Schema 的可见数据库的现有筛选。",
     batchSaveFailed: "无法应用 Schema 筛选：{message}",

@@ -6118,6 +6118,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    onlyDefault: "Afficher uniquement le schéma par défaut ou de connexion « {schema} »",
+    noDefaultMatch: "Aucun schéma unique ne correspond au schéma par défaut ou au nom de connexion",
     title: "Filtre de schémas",
     detailLabel: "Schémas visibles",
     detailActionLabel: "Configurer les schémas visibles pour « {connection} »",

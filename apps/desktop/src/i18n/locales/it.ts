@@ -6041,6 +6041,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    onlyDefault: "Mostra solo lo schema predefinito o di accesso «{schema}»",
+    noDefaultMatch: "Nessuna corrispondenza univoca per lo schema predefinito o il nome utente",
     applyToOtherDatabases: "Applica agli altri database visibili",
     applyToOtherDatabasesHint: "Sostituisce i filtri dei database visibili di questa connessione che contengono almeno uno degli schemi selezionati.",
     batchSaveFailed: "Impossibile applicare i filtri degli schemi: {message}",

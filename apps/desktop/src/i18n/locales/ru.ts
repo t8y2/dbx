@@ -6165,6 +6165,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    onlyDefault: "Показать только схему по умолчанию или схему пользователя «{schema}»",
+    noDefaultMatch: "Не удалось однозначно определить схему по умолчанию или по имени пользователя",
     applyToOtherDatabases: "Применить к другим видимым базам данных",
     applyToOtherDatabasesHint: "Заменяет фильтры видимых баз данных этого подключения, в которых есть хотя бы одна выбранная схема.",
     batchSaveFailed: "Не удалось применить фильтры схем: {message}",

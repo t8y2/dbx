@@ -5074,6 +5074,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    onlyDefault: "Yalnız standart və ya giriş adına uyğun “{schema}” sxemini göstər",
+    noDefaultMatch: "Standart sxem və ya giriş adı üçün unikal uyğunluq tapılmadı",
     title: "Sxem süzgəci",
     detailLabel: "Görünən sxemlər",
     detailActionLabel: '"{connection}" üçün görünən sxemləri tənzimlə',

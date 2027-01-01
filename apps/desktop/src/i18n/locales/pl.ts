@@ -5443,6 +5443,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    onlyDefault: "Pokaż tylko schemat domyślny lub zgodny z nazwą użytkownika „{schema}”",
+    noDefaultMatch: "Brak jednoznacznego dopasowania do schematu domyślnego lub nazwy użytkownika",
     title: "Aktualizacja zabezpieczeń danych",
     detailLabel: "Widoczne schematy",
     detailActionLabel: "Skonfiguruj widoczne schematy dla „{connection}”",

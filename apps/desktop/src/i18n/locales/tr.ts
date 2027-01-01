@@ -5047,6 +5047,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    onlyDefault: "Yalnızca varsayılan veya kullanıcı adıyla eşleşen “{schema}” şemasını göster",
+    noDefaultMatch: "Varsayılan şema veya kullanıcı adı için tek bir eşleşme bulunamadı",
     title: "Şema Filtresi",
     detailLabel: "Görünür şemalar",
     detailActionLabel: '"{connection}" için görünür şemaları yapılandır',

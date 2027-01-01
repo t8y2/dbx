@@ -162,6 +162,7 @@ import ObjectSearchHistory from "@/components/ui/ObjectSearchHistory.vue";
 import type { ObjectDependencyTarget, ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 
+const props = defineProps<{ project?: { id: string; ids: ReadonlySet<string> } }>();
 const { t, locale } = useI18n();
 const store = useConnectionStore();
 const unlockStore = useReadOnlyUnlockStore();
@@ -180,6 +181,15 @@ const regexMode = ref(false);
 // without overwriting the saved preference.
 const searchMatchMode = computed(() => settingsStore.editorSettings.sidebarSearchMatchMode);
 store.sidebarSearchQuery = "";
+const projectRoots = computed(() => {
+  const project = props.project;
+  if (!project) return store.treeNodes;
+  return store.treeNodes.filter((node) => (node.type === "connection-group" ? node.id === project.id : project.ids.has(node.id)));
+});
+const activeConnectedIds = computed(() => {
+  const project = props.project;
+  return project ? new Set([...store.connectedIds].filter((id) => project.ids.has(id))) : store.connectedIds;
+});
 const showConnectedConnectionsOnly = ref(false);
 const pinnedObjectsOpen = ref(false);
 const openingPinnedObjectKey = ref<string | null>(null);
@@ -187,7 +197,7 @@ const { openData: openPinnedTableData } = useSidebarDataOpenRuntime();
 const pinnedSidebarItems = computed(() =>
   store.pinnedSidebarObjects.flatMap(({ key, entry }) => {
     const config = store.getConfig(entry.connectionId);
-    if (!config || (showConnectedConnectionsOnly.value && !store.connectedIds.has(entry.connectionId))) return [];
+    if (!config || (props.project && !props.project.ids.has(entry.connectionId)) || (showConnectedConnectionsOnly.value && !store.connectedIds.has(entry.connectionId))) return [];
     const context = [config.name, entry.catalog, entry.type === "table" ? entry.database : "", entry.schema].filter(Boolean).join(" · ");
     return [{ key, entry, context }];
   }),
@@ -278,7 +288,7 @@ const searchOnlySelectedDatabase = ref(false);
 const searchOnlyExpandedBranches = ref(false);
 const selectedSearchDatabase = computed(() => {
   if (!store.selectedTreeNodeId || store.connectionMultiSelectActive || store.selectedTreeNodeIds.length > 1) return undefined;
-  const database = resolveSelectedSidebarSearchDatabase(store.treeNodes, store.selectedTreeNodeId);
+  const database = resolveSelectedSidebarSearchDatabase(projectRoots.value, store.selectedTreeNodeId);
   return database?.connectionId && database.database != null ? database : undefined;
 });
 const activeSearchDatabase = computed(() => (searchOnlySelectedDatabase.value ? selectedSearchDatabase.value : undefined));
@@ -350,7 +360,7 @@ watch(regexMode, (enabled) => {
 });
 
 watch(
-  [showConnectedConnectionsOnly, () => store.connectedIds.size],
+  [showConnectedConnectionsOnly, () => activeConnectedIds.value.size],
   ([showConnectedOnly, activeConnectionCount]) => {
     if (showConnectedOnly && activeConnectionCount === 0) showConnectedConnectionsOnly.value = false;
   },
@@ -359,7 +369,7 @@ watch(
 
 async function disconnectAllActiveConnections() {
   if (isDisconnectingAllActiveConnections.value) return;
-  const connectionIds = [...store.connectedIds];
+  const connectionIds = [...activeConnectedIds.value];
   if (!connectionIds.length) {
     showConnectedConnectionsOnly.value = false;
     return;
@@ -372,7 +382,7 @@ async function disconnectAllActiveConnections() {
     toast(t(message.key, message.values), message.timeout);
   } finally {
     isDisconnectingAllActiveConnections.value = false;
-    if (store.connectedIds.size === 0) showConnectedConnectionsOnly.value = false;
+    if (activeConnectedIds.value.size === 0) showConnectedConnectionsOnly.value = false;
   }
 }
 
@@ -399,7 +409,7 @@ const sidebarFilterGuards = computed(() => resolveSidebarFilterGuards(showConnec
 // Connected-only filtering changes only root visibility, so descendant-local
 // features stay available while operations requiring the full root list pause.
 const isTreeSearchFiltering = computed(() => sidebarFilterGuards.value.isTreeSearchFiltering);
-const isRootListPartial = computed(() => sidebarFilterGuards.value.isRootListPartial);
+const isRootListPartial = computed(() => !!props.project || sidebarFilterGuards.value.isRootListPartial);
 // 全局搜索过滤中同样展示局部表搜索框（#15148）：局部查询与全局过滤在
 // filteredNodes 里本就叠加生效，过滤中隐藏输入框只会让用户无法在搜索
 // 结果的子树里继续缩小范围。
@@ -695,7 +705,7 @@ function restoreTableSearchInput(focusRestore: TableSearchFocusRestore) {
   });
 }
 
-const userAdminVisibility = computed(() => sidebarUserAdminVisibility(store.treeNodes, store.getConfig, store.connections));
+const userAdminVisibility = computed(() => sidebarUserAdminVisibility(projectRoots.value, store.getConfig, store.connections));
 const displayedTreeNodes = computed(() => sortConnectionListForDisplay(orderSidebarConnectionUtilitiesForDisplay(userAdminVisibility.value.nodes), settingsStore.editorSettings.sidebarConnectionSortMode));
 // Refreshes, invalidations and comment updates replace the snapshot. Tracking
 // every field of every indexed table makes a search depend on the entire catalog.
@@ -707,7 +717,7 @@ type InvalidatedTableSearchScope = SidebarRegexScopeIdentity & { parentNodeId: s
 const pendingInvalidatedTableSearchScopes = new Map<string, InvalidatedTableSearchScope>();
 function globalSearchConnectionRoots() {
   const database = activeSearchDatabase.value;
-  const nodes = database ? restrictSidebarSearchTreeToDatabase(store.treeNodes, database) : store.treeNodes;
+  const nodes = database ? restrictSidebarSearchTreeToDatabase(projectRoots.value, database) : projectRoots.value;
   return [...store.connectedIds].flatMap((connectionId) => {
     if (database && database.connectionId !== connectionId) return [];
     const path = findNodePathByIdentity(nodes, connectionId, { connectionId, database: "", nodeType: "connection" });
@@ -726,6 +736,7 @@ function globalSearchDatabaseScope(root: TreeNode) {
 }
 
 const globalSearchContext = [
+  () => props.project,
   () => {
     const database = activeSearchDatabase.value;
     return database ? JSON.stringify([database.connectionId, database.id, database.database, database.catalog]) : "";
@@ -766,7 +777,7 @@ const databaseSearchQuery = computed(() => {
   if (searchOnlyExpandedBranches.value || activeSearchDatabase.value || (searchableNodeTypes.value && !searchableNodeTypes.value.has("database"))) return "";
   return qualified ? (qualified.database ?? qualified.schema) : deferredSearchQuery.value;
 });
-watch([databaseSearchQuery, regexMode, searchMatchMode], ([query, regex, matchMode]) => void store.revealSidebarPagedSearchMatches(query, { regexMode: regex, matchMode }));
+watch([databaseSearchQuery, regexMode, searchMatchMode, () => props.project], ([query, regex, matchMode]) => void store.revealSidebarPagedSearchMatches(query, { regexMode: regex, matchMode }, projectRoots.value));
 
 // The query only gates whether an index build happens (filtering is client-side
 // and the cache key is query-independent), so pass the bare object name and let
@@ -861,10 +872,11 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
     const database = activeSearchDatabase.value;
     return collectSidebarRegexIndexScopes(
       {
-        loadSidebarTableSearchIndexScopes: () => store.loadSidebarTableSearchIndexScopes(database ? (scope) => scope.connectionId === database.connectionId && scope.database === database.database && scope.catalog === database.catalog : undefined),
+        loadSidebarTableSearchIndexScopes: () =>
+          store.loadSidebarTableSearchIndexScopes((scope) => (!props.project || props.project.ids.has(scope.connectionId)) && (!database || (scope.connectionId === database.connectionId && scope.database === database.database && scope.catalog === database.catalog))),
         loadSidebarTableSearchIndex: (parent) => store.loadSidebarTableSearchIndex(parent.parentNodeId, parent),
       },
-      database ? restrictSidebarSearchTreeToDatabase(store.treeNodes, database) : store.treeNodes,
+      database ? restrictSidebarSearchTreeToDatabase(projectRoots.value, database) : projectRoots.value,
       shouldCancel,
     );
   }
@@ -2268,6 +2280,8 @@ async function focusSelectedNode() {
   if (nodeId) await focusSidebarTreeNode(nodeId);
 }
 
+watch(() => props.project?.id, clearSidebarSelection);
+
 function clearSidebarSelection() {
   // Clicking the blank area of the tree clears the current selection. Row
   // clicks call event.stopPropagation(), so this only fires for blank clicks
@@ -2354,6 +2368,8 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
   const locatesSavedSql = tabTarget?.type === "saved-sql-file";
   const savedSqlFile = locatesSavedSql ? savedSqlStore.getFile(tabTarget.savedSqlId) : undefined;
   const connId = savedSqlFile?.connectionId ?? tab.connectionId;
+
+  if (connId && props.project && !props.project.ids.has(connId)) return;
 
   // Reconnect if the connection was disconnected (children are cleared on disconnect)
   if (connId && !store.connectedIds.has(connId)) {
@@ -3310,7 +3326,7 @@ async function selectActiveTabSidebarNode(options: { scroll: boolean }): Promise
   let match = findSidebarNodeForActiveTab(tab, flatNodes.value);
   if (!match) {
     const target = activeTabSidebarTarget(tab);
-    const nodePath = target ? findNodePathForTarget(target, store.treeNodes) : null;
+    const nodePath = target ? findNodePathForTarget(target, projectRoots.value) : null;
     if (nodePath && nodePath.length > 0) {
       expandSidebarNodePath(nodePath);
       await nextTick();
@@ -3975,7 +3991,7 @@ defineExpose({
             </LightDropdown>
           </span>
         </LightTooltip>
-        <ActiveConnectionFilterButton :active-connection-count="store.connectedIds.size" :pressed="showConnectedConnectionsOnly" @toggle="showConnectedConnectionsOnly = !showConnectedConnectionsOnly" />
+        <ActiveConnectionFilterButton :active-connection-count="activeConnectedIds.size" :pressed="showConnectedConnectionsOnly" @toggle="showConnectedConnectionsOnly = !showConnectedConnectionsOnly" />
       </div>
     </div>
     <section v-if="settingsStore.editorSettings.sidebarShowPinnedObjects !== false && pinnedSidebarItems.length && !isTreeSearchFiltering" class="shrink-0 border-b border-border">
@@ -4155,7 +4171,7 @@ defineExpose({
     </CustomContextMenu>
 
     <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" :scope="sidebarMenuPreferences.scope" :items="sidebarMenuPreferences.items" />
-    <div v-if="showConnectedConnectionsOnly && store.connectedIds.size > 0" class="shrink-0 border-t border-border bg-background px-2 py-2">
+    <div v-if="showConnectedConnectionsOnly && activeConnectedIds.size > 0" class="shrink-0 border-t border-border bg-background px-2 py-2">
       <Button type="button" variant="outline" size="sm" class="h-7 w-full justify-center gap-1.5 text-xs" :disabled="isDisconnectingAllActiveConnections" @click="disconnectAllActiveConnections">
         <Loader2 v-if="isDisconnectingAllActiveConnections" class="h-3.5 w-3.5 animate-spin" />
         <Unplug v-else class="h-3.5 w-3.5" />

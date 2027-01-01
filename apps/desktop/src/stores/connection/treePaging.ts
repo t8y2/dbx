@@ -247,7 +247,7 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
   }
 
   /** Mounts hidden children matching the sidebar search; an empty query unmounts earlier hits. */
-  async function revealSidebarPagedSearchMatches(query: string, options: SidebarSearchMatcherOptions) {
+  async function revealSidebarPagedSearchMatches(query: string, options: SidebarSearchMatcherOptions, roots = treeNodes.value) {
     const trimmed = query.trim();
     const matcher = trimmed ? createSidebarLabelMatcher(trimmed, options) : null;
     const exactNameOnly = options.matchMode === "exact" && !options.regexMode;
@@ -261,7 +261,7 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
     if (pagedTreeSearch) {
       // A page restored from the persisted tree cache has no full list to search
       // yet; loading it applies the search while projecting.
-      await Promise.all(restoredPagedTreePages(treeNodes.value).map((node) => loadTreeNodeChildren(node, { force: true }).catch(() => undefined)));
+      await Promise.all(restoredPagedTreePages(roots).map((node) => loadTreeNodeChildren(node, { force: true }).catch(() => undefined)));
     }
     for (const [parentId, list] of pagedTreeLists) {
       const next = revealKeptAndSearchedTreeNodes(parentId, list, findNode(treeNodes.value, parentId));

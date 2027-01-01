@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { cn } from "@/lib/common/utils";
-import { flipFloatingSide, floatingArrowOffset, floatingSurfaceOverlapsTrigger, floatingViewportShift, visibleTriggerRect, type FloatingSide } from "@/lib/common/floatingViewportPosition";
+import { flipFloatingSide, floatingSurfaceOverlapsTrigger, resolveFloatingTooltipPosition, visibleTriggerRect, type FloatingSide } from "@/lib/common/floatingViewportPosition";
 
 const props = withDefaults(
   defineProps<{
@@ -31,8 +31,11 @@ const props = withDefaults(
 const triggerRef = ref<HTMLElement>();
 const tooltipRef = ref<HTMLElement>();
 const show = ref(false);
+const positioned = ref(false);
 const x = ref(0);
 const y = ref(0);
+let anchorX = 0;
+let anchorY = 0;
 const arrowOffset = ref<number>();
 // The rendered edge. `props.side` is only a preference: when clamping would put
 // the tooltip on top of its own trigger, the surface flips once (#15331).
@@ -136,56 +139,57 @@ function isDisabled(): boolean {
 function updatePosition() {
   const el = triggerElement();
   if (!el) return;
+  positioned.value = false;
   arrowOffset.value = undefined;
   const rect = visibleTriggerRect(el);
   const offset = props.sideOffset;
   switch (resolvedSide.value) {
     case "right":
-      x.value = Math.min(window.innerWidth - 8, rect.right + offset);
-      y.value = Math.min(Math.max(8, rect.top + rect.height / 2), window.innerHeight - 8);
+      anchorX = Math.min(window.innerWidth - 8, rect.right + offset);
+      anchorY = Math.min(Math.max(8, rect.top + rect.height / 2), window.innerHeight - 8);
       break;
     case "left":
-      x.value = Math.max(8, rect.left - offset);
-      y.value = Math.min(Math.max(8, rect.top + rect.height / 2), window.innerHeight - 8);
+      anchorX = Math.max(8, rect.left - offset);
+      anchorY = Math.min(Math.max(8, rect.top + rect.height / 2), window.innerHeight - 8);
       break;
     case "bottom":
-      x.value = Math.min(Math.max(8, rect.left + rect.width / 2), window.innerWidth - 8);
-      y.value = Math.min(window.innerHeight - 8, rect.bottom + offset);
+      anchorX = Math.min(Math.max(8, rect.left + rect.width / 2), window.innerWidth - 8);
+      anchorY = Math.min(window.innerHeight - 8, rect.bottom + offset);
       break;
     case "top":
     default:
-      x.value = Math.min(Math.max(8, rect.left + rect.width / 2), window.innerWidth - 8);
-      y.value = Math.max(8, rect.top - offset);
+      anchorX = Math.min(Math.max(8, rect.left + rect.width / 2), window.innerWidth - 8);
+      anchorY = Math.max(8, rect.top - offset);
       break;
   }
+  x.value = anchorX;
+  y.value = anchorY;
 }
 
 function fitPositionToViewport() {
   const tooltip = tooltipRef.value;
   if (!tooltip) return;
   const rect = tooltip.getBoundingClientRect();
-  const shift = floatingViewportShift(rect, { width: window.innerWidth, height: window.innerHeight });
+  const pixelRatio = window.devicePixelRatio || 1;
+  const resolved = resolveFloatingTooltipPosition({ x: anchorX, y: anchorY }, { width: rect.width, height: rect.height }, resolvedSide.value, { width: window.innerWidth, height: window.innerHeight }, { pixelRatio });
   // A tooltip that overflows a viewport edge is clamped back toward its own
   // trigger; at the top of a fullscreen result pane (including beneath a
   // production warning strip) that lands the tooltip or its arrow on top of
   // the trigger (#15331, #15645). Prefer the opposite edge over covering it.
-  const pushedTowardTrigger = (resolvedSide.value === "top" && shift.y > 0) || (resolvedSide.value === "bottom" && shift.y < 0) || (resolvedSide.value === "left" && shift.x > 0) || (resolvedSide.value === "right" && shift.x < 0);
+  const pushedTowardTrigger = (resolvedSide.value === "top" && resolved.shift.y > 0) || (resolvedSide.value === "bottom" && resolved.shift.y < 0) || (resolvedSide.value === "left" && resolved.shift.x > 0) || (resolvedSide.value === "right" && resolved.shift.x < 0);
   const arrowClearance = pushedTowardTrigger ? Math.min(Math.max(props.sideOffset, 0), 6) : 0;
   const el = !flippedToOppositeSide ? triggerElement() : null;
-  if (el && floatingSurfaceOverlapsTrigger({ left: rect.left + shift.x, right: rect.right + shift.x, top: rect.top + shift.y, bottom: rect.bottom + shift.y }, visibleTriggerRect(el), resolvedSide.value, arrowClearance)) {
+  if (el && floatingSurfaceOverlapsTrigger(resolved.surfaceRect, visibleTriggerRect(el), resolvedSide.value, arrowClearance)) {
     flippedToOppositeSide = true;
     resolvedSide.value = flipFloatingSide(resolvedSide.value);
     updatePosition();
     void nextTick(fitPositionToViewport);
     return;
   }
-  // Align the measured surface after its centering transform so text lands on physical pixels.
-  const pixelRatio = window.devicePixelRatio || 1;
-  const shiftX = Math.round((rect.left + shift.x) * pixelRatio) / pixelRatio - rect.left;
-  const shiftY = Math.round((rect.top + shift.y) * pixelRatio) / pixelRatio - rect.top;
-  x.value += shiftX;
-  y.value += shiftY;
-  arrowOffset.value = resolvedSide.value === "left" || resolvedSide.value === "right" ? floatingArrowOffset(rect.height, shiftY) : floatingArrowOffset(rect.width, shiftX);
+  x.value = resolved.left;
+  y.value = resolved.top;
+  arrowOffset.value = resolved.arrowOffset;
+  positioned.value = true;
 }
 
 /**
@@ -206,6 +210,7 @@ function close() {
   clearTimer();
   clearCloseTimer();
   show.value = false;
+  positioned.value = false;
   wrapNowrapContent.value = false;
   resolvedSide.value = props.side;
   flippedToOppositeSide = false;
@@ -345,7 +350,7 @@ watch(
       v-if="show"
       ref="tooltipRef"
       class="fixed z-(--dbx-floating-layer-z-index) rounded-md text-xs"
-      :class="cn([tooltipSurfaceClass, slots.content ? '' : ['pointer-events-none inline-flex w-fit max-w-xs items-center gap-1.5 px-3 py-1.5', nowrap && !wrapNowrapContent ? 'whitespace-nowrap' : 'break-words'], tooltipTransformClass], contentClass)"
+      :class="cn([tooltipSurfaceClass, slots.content ? '' : ['pointer-events-none inline-flex w-fit max-w-xs items-center gap-1.5 px-3 py-1.5', nowrap && !wrapNowrapContent ? 'whitespace-nowrap' : 'break-words'], positioned ? '' : ['invisible', tooltipTransformClass]], contentClass)"
       :style="{ left: `${x}px`, top: `${y}px` }"
       role="tooltip"
       @mouseenter="clearCloseTimer"

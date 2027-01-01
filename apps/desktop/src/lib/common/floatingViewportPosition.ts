@@ -79,6 +79,79 @@ export function floatingArrowOffset(length: number, shift: number, padding = 8):
   return Math.min(Math.max(padding, length / 2 - shift), maximum);
 }
 
+export function snapToPhysicalPixel(value: number, pixelRatio = 1): number {
+  const dpr = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1;
+  return Math.round(value * dpr) / dpr;
+}
+
+export interface ResolvedTooltipPosition {
+  left: number;
+  top: number;
+  arrowOffset: number;
+  shift: { x: number; y: number };
+  surfaceRect: FloatingRect;
+}
+
+/**
+ * Resolves exact top-left pixel coordinates for a tooltip without relying on CSS
+ * percentage transforms (`translateX(-50%)` / `translateY(-50%)`). On 1x displays
+ * (e.g. 1080p external monitors on macOS WebKit), percentage transforms on odd-width
+ * surfaces land on half-pixel boundaries and blur text.
+ */
+export function resolveFloatingTooltipPosition(anchor: { x: number; y: number }, size: { width: number; height: number }, side: FloatingSide, viewport: FloatingViewport, options: { margin?: number; pixelRatio?: number; arrowPadding?: number } = {}): ResolvedTooltipPosition {
+  const margin = options.margin ?? 8;
+  const pixelRatio = options.pixelRatio ?? 1;
+  const arrowPadding = options.arrowPadding ?? 8;
+
+  let rawLeft = anchor.x - size.width / 2;
+  let rawTop = anchor.y - size.height;
+  switch (side) {
+    case "bottom":
+      rawLeft = anchor.x - size.width / 2;
+      rawTop = anchor.y;
+      break;
+    case "left":
+      rawLeft = anchor.x - size.width;
+      rawTop = anchor.y - size.height / 2;
+      break;
+    case "right":
+      rawLeft = anchor.x;
+      rawTop = anchor.y - size.height / 2;
+      break;
+    case "top":
+    default:
+      rawLeft = anchor.x - size.width / 2;
+      rawTop = anchor.y - size.height;
+      break;
+  }
+
+  const rawRect: FloatingRect = {
+    left: rawLeft,
+    right: rawLeft + size.width,
+    top: rawTop,
+    bottom: rawTop + size.height,
+  };
+  const shift = floatingViewportShift(rawRect, viewport, margin);
+  const left = snapToPhysicalPixel(rawLeft + shift.x, pixelRatio);
+  const top = snapToPhysicalPixel(rawTop + shift.y, pixelRatio);
+  const effectiveShiftX = left - rawLeft;
+  const effectiveShiftY = top - rawTop;
+  const arrowOffset = snapToPhysicalPixel(side === "left" || side === "right" ? floatingArrowOffset(size.height, effectiveShiftY, arrowPadding) : floatingArrowOffset(size.width, effectiveShiftX, arrowPadding), pixelRatio);
+
+  return {
+    left,
+    top,
+    arrowOffset,
+    shift,
+    surfaceRect: {
+      left,
+      right: left + size.width,
+      top,
+      bottom: top + size.height,
+    },
+  };
+}
+
 function isClippingOverflow(overflow: string): boolean {
   return overflow === "auto" || overflow === "scroll" || overflow === "hidden" || overflow === "clip";
 }

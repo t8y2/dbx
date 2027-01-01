@@ -34,11 +34,11 @@ export async function requestTaskAttention(message: string) {
 export function watchBackgroundTaskCompletion(tasks: Readonly<Ref<ExportTask[]>>, enabled: () => boolean, notify: () => void) {
   // 只比较当前窗口观察到的活动任务，历史恢复和初次开启提醒都不能补发通知。
   return watch(
-    () => (enabled() ? new Set(tasks.value.filter((task) => !task.restored && task.finishedAt === undefined && task.status !== "Cancelled" && task.status !== "Cancelling")) : undefined),
+    () => (enabled() ? new Set(tasks.value.filter((task) => !task.restored && task.status !== "Done" && task.status !== "Error" && task.status !== "Cancelled" && task.status !== "Cancelling")) : undefined),
     (active, previous) => {
       if (!active || !previous || document.hasFocus()) return;
       for (const task of previous) {
-        if (!active.has(task) && task.finishedAt !== undefined && (task.status === "Done" || task.status === "Error")) {
+        if (!active.has(task) && !task.restored && (task.status === "Done" || task.status === "Error")) {
           notify();
           return;
         }

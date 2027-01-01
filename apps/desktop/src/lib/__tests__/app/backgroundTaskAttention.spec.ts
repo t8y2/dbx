@@ -89,3 +89,38 @@ it("checks focus again before requesting desktop attention and sends only the at
   await requestTaskAttention("task");
   expect(mock.request.mock.calls).toEqual([[2]]);
 });
+
+it.each(["done", "error"] as const)("notifies once for SQL file %s even without a completion timestamp", async (status) => {
+  const tracker = useExportTracker();
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const notify = vi.fn();
+  const id = "script-" + status;
+  const progress = { executionId: id, status, statementIndex: 1, successCount: status === "done" ? 1 : 0, failureCount: status === "error" ? 1 : 0, affectedRows: 0, elapsedMs: 3, statementSummary: "SELECT 1" };
+  tracker.addSqlFileTask(id + "-old", "old.sql", "/old.sql");
+  tracker.updateSqlFileTask(id + "-old", { ...progress, executionId: id + "-old" });
+  onTestFinished(watchBackgroundTaskCompletion(tracker.tasks, () => true, notify));
+  tracker.addSqlFileTask(id, "file.sql", "/file.sql");
+  await nextTick();
+  expect(notify).not.toHaveBeenCalled();
+  tracker.updateSqlFileTask(id, progress);
+  await nextTick();
+  expect(notify).toHaveBeenCalledTimes(1);
+  tracker.updateSqlFileTask(id, progress);
+  await nextTick();
+  expect(notify).toHaveBeenCalledTimes(1);
+});
+
+it("handles a table copy error only on the first transition out of unknown", async () => {
+  const tracker = useExportTracker();
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const notify = vi.fn();
+  const task = tracker.addTableCopyTask("pending-copy", "copy", vi.fn());
+  task.status = "Unknown";
+  onTestFinished(watchBackgroundTaskCompletion(tracker.tasks, () => true, notify));
+  task.status = "Error";
+  await nextTick();
+  expect(notify).toHaveBeenCalledTimes(1);
+  task.finishedAt = Date.now();
+  await nextTick();
+  expect(notify).toHaveBeenCalledTimes(1);
+});

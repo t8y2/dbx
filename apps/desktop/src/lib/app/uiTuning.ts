@@ -17,13 +17,10 @@ export interface UiTuning {
    */
   panelResizeTrackEveryFrames: number;
   /**
-   * macOS 26/27 serializes the browser selection into an attributed string for
-   * text services whenever the pointer dwells over text, at a cost that grows
-   * with the number of highlighted lines. With this on, a long editor
-   * selection stays parked (the browser selection is collapsed while
-   * CodeMirror keeps drawing its own) for as long as it exists, including
-   * after the editor loses focus. Set to `false` to only park during
-   * gestures, the context menu and focused keyboard selections.
+   * On macOS desktop keep non-empty SQL editor selections in CodeMirror
+   * so WebKit text services only see a caret, including after mouseup.
+   * The historical key also controls short selections. Set to false to
+   * retain only gesture, menu and focused long-selection protection.
    */
   nativeSelectionParkLongSelections: boolean;
 }

@@ -1,7 +1,7 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import { canFormatCellDetailJson, compactJsonText, formatJsonText, looksLikeJsonContainerText, valueEditorActions, type CellDetailTab } from "@/lib/dataGrid/cellDetailPresentation";
 import type { DataGridCellDetail } from "@/lib/dataGrid/dataGridDetail";
-import { dataGridCellEditorText } from "@/lib/dataGrid/dataGridCellCoercion";
+import { dataGridCellEditorText, isDecodedPostgresArray } from "@/lib/dataGrid/dataGridCellCoercion";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import { createJsonValueDiffSnapshot, isJsonValueDiffAvailable, type JsonValueDiffContext, type JsonValueDiffSnapshot } from "@/lib/dataGrid/jsonValueDiff";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
@@ -67,12 +67,11 @@ export function useDataGridCellDetailEdit(options: UseDataGridCellDetailEditOpti
   });
 
   function editorText(value: CellValue, columnIndex: number): string {
+    const columnInfo = options.getColumnInfo(columnIndex);
+    const databaseType = options.databaseType.value;
+    if (isDecodedPostgresArray(value, databaseType, columnInfo?.data_type)) return JSON.stringify(value, null, 2);
     if (options.cellEditorText) return options.cellEditorText(value, columnIndex);
-    return dataGridCellEditorText({
-      value,
-      databaseType: options.databaseType.value,
-      columnInfo: options.getColumnInfo(columnIndex),
-    });
+    return dataGridCellEditorText({ value, databaseType, columnInfo });
   }
 
   function activeDetailEditorText(detail: DataGridCellDetail): string {
@@ -166,7 +165,9 @@ export function useDataGridCellDetailEdit(options: UseDataGridCellDetailEditOpti
     isEditingDetail.value = false;
     const item = options.getRowItem(detail.rowId);
     if (!item || item.isDeleted) return;
-    const value = detailEditValue.value === detailEditOriginalValue.value && (typeof detail.value === "string" || detail.value === null) ? detail.value : (options.normalizeEditorInput?.(detailEditValue.value, detail.colIndex) ?? detailEditValue.value);
+    const unchanged = detailEditValue.value === detailEditOriginalValue.value;
+    if (unchanged && isDecodedPostgresArray(detail.value, options.databaseType.value, detail.type)) return;
+    const value = unchanged && (typeof detail.value === "string" || detail.value === null) ? detail.value : (options.normalizeEditorInput?.(detailEditValue.value, detail.colIndex) ?? detailEditValue.value);
     options.applyCellValue(detail.rowId, detail.colIndex, value);
     detailEditOriginalValue.value = detailEditValue.value;
     allowActiveCellDetailResync = true;

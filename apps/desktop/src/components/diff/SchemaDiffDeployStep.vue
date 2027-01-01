@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
+import dayjs from "dayjs";
 import { Button } from "@/components/ui/button";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { useToast } from "@/composables/useToast";
@@ -344,7 +345,7 @@ function handleCopy() {
 async function handleExport() {
   try {
     const dbName = props.targetDatabase || "deploy";
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const timestamp = dayjs().format("YYYY-MM-DDTHH-mm-ss");
     const defaultName = `${dbName}_deploy_${timestamp}.sql`;
 
     const { save } = await import("@tauri-apps/plugin-dialog");

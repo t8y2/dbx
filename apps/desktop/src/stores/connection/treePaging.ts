@@ -1,6 +1,7 @@
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 import { missingTableVGroupMemberNames, stripTableVGroupsFromChildren, tableVGroupScopeKey, type TableVGroupLayout } from "@/lib/table/tableVGroup";
 import { createPagedTreeList, newPagedTreeNodeIds, projectPagedTreeList, revealPagedTreeList, showMorePagedTreeList, type PagedTreeList } from "@/lib/sidebar/pagedTreeList";
+import { sidebarDatabaseAlias } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { createSidebarLabelMatcher, type SidebarSearchMatcherOptions } from "@/lib/sidebar/sidebarSearch";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { Ref } from "vue";
@@ -32,7 +33,7 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
   /** Child lists too large for the tree, by parent node id; only their projected page lives in treeNodes. */
   const pagedTreeLists = new Map<string, PagedTreeList>();
   /** The sidebar search as a label predicate, so hidden matches can be mounted. */
-  let pagedTreeSearch: ((label: string) => boolean) | null = null;
+  let pagedTreeSearch: ((label: string, node: TreeNode) => boolean) | null = null;
   /** Children brought into view past the page, by parent node id: located, created, or new since the previous list. */
   const requestedPagedTreeNodeIds = new Map<string, Set<string>>();
   /** Requests for children of a list that is not loaded yet (a created database, a page restored from cache), consumed by the next load. */
@@ -199,6 +200,24 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
     }
   }
 
+  // Expanded rows are merged into fresh objects by setChildren. The backing
+  // page can therefore hold a separate copy even while the row is mounted.
+  function renamePagedDatabase(connectionId: string, oldName: string, newName: string) {
+    const oldId = `${connectionId}:${oldName}`;
+    // Only this database's schema page is obsolete. A sibling database can
+    // have a literal colon in its name and share the same id prefix.
+    pagedTreeLists.delete(oldId);
+    requestedPagedTreeNodeIds.delete(oldId);
+    pendingPagedTreeRequests.delete(oldId);
+    const list = pagedTreeLists.get(connectionId);
+    if (!list) return;
+    const id = `${connectionId}:${newName}`;
+    const nodes = list.nodes.map((node) => (node.type === "database" && node.database === oldName ? { ...node, id, database: newName, label: newName, children: [], hiddenChildren: undefined, isLoading: false } : node));
+    pagedTreeLists.set(connectionId, { ...list, nodes });
+    requestedPagedTreeNodeIds.get(connectionId)?.delete(oldId);
+    requestPagedTreeNodeId(connectionId, id);
+  }
+
   function revealPagedDatabase(connectionId: string, database: string) {
     return revealPagedTreeChild(connectionId, (node) => isDatabaseFolderMemberType(node) && node.database === database);
   }
@@ -231,7 +250,14 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
   async function revealSidebarPagedSearchMatches(query: string, options: SidebarSearchMatcherOptions) {
     const trimmed = query.trim();
     const matcher = trimmed ? createSidebarLabelMatcher(trimmed, options) : null;
-    pagedTreeSearch = matcher ? (label) => matcher(label) !== null : null;
+    const exactNameOnly = options.matchMode === "exact" && !options.regexMode;
+    pagedTreeSearch = matcher
+      ? (label, node) => {
+          if (matcher(label, "object")) return true;
+          const alias = !exactNameOnly && sidebarDatabaseAlias(node);
+          return !!alias && !!matcher(alias, "object");
+        }
+      : null;
     if (pagedTreeSearch) {
       // A page restored from the persisted tree cache has no full list to search
       // yet; loading it applies the search while projecting.
@@ -267,6 +293,7 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
     isPagedTreeLoadMore,
     showMorePagedTreeChildren,
     revealSidebarPagedSearchMatches,
+    renamePagedDatabase,
     revealPagedDatabase,
     revealPagedSchema,
     revealPagedMongoCollection,

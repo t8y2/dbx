@@ -9,11 +9,11 @@ use sqlparser::ast::{
     TableWithJoins,
 };
 use sqlparser::dialect::{
-    ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
-    SQLiteDialect, SparkSqlDialect,
+    ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect,
+    PostgreSqlDialect, SQLiteDialect, SparkSqlDialect,
 };
 use sqlparser::keywords::Keyword;
-use sqlparser::parser::{Parser, ParserError};
+use sqlparser::parser::{IsOptional, Parser, ParserError};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
 
 mod grouping_dialect;
@@ -110,6 +110,10 @@ pub struct SqlUnknownQualifier {
 pub struct SqlReferenceScope {
     pub id: usize,
     pub parent_id: Option<usize>,
+    /// SQL Server scopes can check bare joined columns only when every source
+    /// is represented by a directly resolvable table reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_table_sources_only: Option<bool>,
 }
 
 /// A two-part qualified column reference (`alias.column`) captured for the
@@ -235,6 +239,15 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
             unknown_qualifiers: vec![],
         });
     }
+    if normalized_dialect.alter_table_replace.is_some_and(|support| is_alter_table_replace(sql, support)) {
+        return Ok(SqlReferenceAnalysis {
+            tables: vec![],
+            columns: vec![],
+            scopes: vec![],
+            group_by_violations: vec![],
+            unknown_qualifiers: vec![],
+        });
+    }
     let parser_sql = if normalized_dialect.id == "clickhouse" {
         normalize_clickhouse_join_order_for_parser(sql)
     } else {
@@ -252,6 +265,7 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
         "clickhouse" => Parser::parse_sql(&ClickHouseDialect {}, &parser_sql),
         "duckdb" => Parser::parse_sql(&DuckDbDialect {}, &parser_sql),
         "spark" => parse_spark_sql(&parser_sql),
+        "hive" => Parser::parse_sql(&HiveDialect {}, &parser_sql),
         _ => Parser::parse_sql(&GenericDialect {}, &parser_sql),
     };
     let statements = match parsed_statements {
@@ -1266,6 +1280,47 @@ fn starts_with_duckdb_parser_gap_sql(sql: &str) -> bool {
         && starts_with_executable_sql_keyword(sql, &["FROM", "SUMMARIZE", "SUMMARISE", "PIVOT", "UNPIVOT"])
 }
 
+#[derive(Clone, Copy)]
+enum AlterTableReplace {
+    PartitionOnly,
+    TableAndPartition,
+}
+
+/// Recognize the complete Doris or StarRocks clause that sqlparser does not support.
+fn is_alter_table_replace(sql: &str, support: AlterTableReplace) -> bool {
+    let dialect = MySqlDialect {};
+    let Ok(mut parser) = Parser::new(&dialect).try_with_sql(sql) else { return false };
+    if !parser.parse_keywords(&[Keyword::ALTER, Keyword::TABLE])
+        || parser.parse_object_name(false).is_err()
+        || !parser.parse_keyword(Keyword::REPLACE)
+    {
+        return false;
+    }
+    // Require the whole clause, so a malformed statement still reports its error.
+    let clause = if parser.parse_keywords(&[Keyword::WITH, Keyword::TABLE]) {
+        matches!(support, AlterTableReplace::TableAndPartition) && parser.parse_object_name(false).is_ok()
+    } else {
+        parser.parse_keyword(Keyword::PARTITION)
+            && parser.parse_parenthesized_column_list(IsOptional::Mandatory, false).is_ok()
+            && parser.parse_keywords(&[Keyword::WITH, Keyword::TEMPORARY, Keyword::PARTITION])
+            && parser.parse_parenthesized_column_list(IsOptional::Mandatory, false).is_ok()
+    };
+    if !clause {
+        return false;
+    }
+    if matches!(&parser.peek_token().token, Token::Word(word) if word.value.eq_ignore_ascii_case("PROPERTIES")) {
+        parser.next_token();
+        if parser.expect_token(&Token::LParen).is_err()
+            || parser.parse_comma_separated(Parser::parse_sql_option).is_err()
+            || parser.expect_token(&Token::RParen).is_err()
+        {
+            return false;
+        }
+    }
+    let _ = parser.consume_token(&Token::SemiColon);
+    parser.peek_token().token == Token::EOF
+}
+
 /// Generic ALTER TABLE expects an identifier directly after ADD. Reuse the
 /// column-list grammar for Oracle's ADD (...) and require the whole clause to parse.
 fn is_oracle_add_columns(sql: &str) -> bool {
@@ -1529,19 +1584,20 @@ pub(crate) struct NormalizedDialect {
     pub(crate) id: &'static str,
     scopes_qualifiers: bool,
     mysql_grouping_sets: bool,
+    alter_table_replace: Option<AlterTableReplace>,
 }
 
 impl NormalizedDialect {
     /// The FROM scope owns the qualifier: `alias.column` has to resolve to a
     /// table or an alias of the statement's scope.
     const fn scoped(id: &'static str) -> Self {
-        Self { id, scopes_qualifiers: true, mysql_grouping_sets: false }
+        Self { id, scopes_qualifiers: true, mysql_grouping_sets: false, alter_table_replace: None }
     }
 
     /// The qualifier may name something outside the scope (a schema), so the
     /// unknown-alias check does not apply.
     const fn opaque(id: &'static str) -> Self {
-        Self { id, scopes_qualifiers: false, mysql_grouping_sets: false }
+        Self { id, scopes_qualifiers: false, mysql_grouping_sets: false, alter_table_replace: None }
     }
 }
 
@@ -1552,13 +1608,26 @@ pub(crate) fn normalize_dialect(dialect: Option<&str>) -> NormalizedDialect {
         "postgres" | "postgresql" | "redshift" | "opengauss" | "gaussdb" | "highgo" | "uxdb" | "questdb" => {
             NormalizedDialect::scoped("postgres")
         }
-        "doris" | "starrocks" => NormalizedDialect { mysql_grouping_sets: true, ..NormalizedDialect::scoped("mysql") },
+        "doris" => NormalizedDialect {
+            mysql_grouping_sets: true,
+            alter_table_replace: Some(AlterTableReplace::TableAndPartition),
+            ..NormalizedDialect::scoped("mysql")
+        },
+        "starrocks" => NormalizedDialect {
+            mysql_grouping_sets: true,
+            alter_table_replace: Some(AlterTableReplace::PartitionOnly),
+            ..NormalizedDialect::scoped("mysql")
+        },
         "mysql" | "mariadb" | "manticoresearch" | "oceanbase" => NormalizedDialect::scoped("mysql"),
         "sqlite" => NormalizedDialect::scoped("sqlite"),
         "sqlserver" | "mssql" => NormalizedDialect::scoped("sqlserver"),
         "clickhouse" => NormalizedDialect::scoped("clickhouse"),
         "duckdb" => NormalizedDialect::scoped("duckdb"),
         "spark" | "sparksql" => NormalizedDialect::scoped("spark"),
+        // Hive-family engines (Hive, Transwarp Inceptor, ArgoDB) need the Hive grammar for
+        // `COMMENT ... PARTITIONED BY` DDL and `INSERT ... PARTITION (...) (columns)`.
+        // Qualifiers stay opaque, as with the generic dialect they used before.
+        "hive" => NormalizedDialect::opaque("hive"),
         _ => NormalizedDialect::opaque("generic"),
     }
 }
@@ -1570,6 +1639,19 @@ impl Analyzer {
             Statement::CreateTable(create_table) if self.is_spark => {
                 if let Some(query) = &create_table.query {
                     self.visit_query_in_new_scope(query, None);
+                }
+            }
+            Statement::If(conditional) if self.is_sqlserver => {
+                for block in std::iter::once(&conditional.if_block)
+                    .chain(&conditional.elseif_blocks)
+                    .chain(&conditional.else_block)
+                {
+                    if let Some(condition) = &block.condition {
+                        self.visit_expr(condition);
+                    }
+                    for statement in block.statements() {
+                        self.visit_statement(statement);
+                    }
                 }
             }
             Statement::Declare { stmts } if self.is_sqlserver => {
@@ -1586,7 +1668,11 @@ impl Analyzer {
     fn visit_query_in_new_scope(&mut self, query: &Query, parent_id: Option<usize>) {
         let scope_id = self.next_scope_id;
         self.next_scope_id += 1;
-        self.scopes.push(SqlReferenceScope { id: scope_id, parent_id });
+        self.scopes.push(SqlReferenceScope {
+            id: scope_id,
+            parent_id,
+            direct_table_sources_only: self.is_sqlserver.then_some(true),
+        });
         self.scope_stack.push(scope_id);
         self.cte_scope_stack.push(HashSet::new());
         self.visit_query(query);
@@ -1661,7 +1747,11 @@ impl Analyzer {
     fn visit_set_expr_in_child_scope(&mut self, set_expr: &SetExpr) {
         let scope_id = self.next_scope_id;
         self.next_scope_id += 1;
-        self.scopes.push(SqlReferenceScope { id: scope_id, parent_id: self.current_scope_id() });
+        self.scopes.push(SqlReferenceScope {
+            id: scope_id,
+            parent_id: self.current_scope_id(),
+            direct_table_sources_only: self.is_sqlserver.then_some(true),
+        });
         self.scope_stack.push(scope_id);
         self.visit_set_expr(set_expr);
         self.scope_stack.pop();
@@ -1877,6 +1967,15 @@ impl Analyzer {
     }
 
     fn visit_table_factor(&mut self, factor: &TableFactor) {
+        if self.is_sqlserver {
+            let direct_table = matches!(factor, TableFactor::Table { name, args: None, .. }
+                if name.0.len() <= 3 && name.0.iter().all(|part| part.as_ident().is_some()) && !self.is_visible_cte(name));
+            if !direct_table {
+                if let Some(scope_id) = self.current_scope_id() {
+                    self.scopes[scope_id].direct_table_sources_only = Some(false);
+                }
+            }
+        }
         match factor {
             TableFactor::Table { name, alias, args, .. } => {
                 // Qualified names remain physical objects even when their final component matches a visible CTE.
@@ -2073,9 +2172,13 @@ impl Analyzer {
     fn visit_function_call_args(&mut self, name: &ObjectName, args: &FunctionArguments) {
         let sqlserver_datepart_function = self.is_sqlserver.then(|| sqlserver_datepart_function_name(name)).flatten();
         let mysql_timestamp_function = self.is_mysql && is_mysql_timestamp_function(name);
+        // The first argument of SQL Server's SELECT INTO IDENTITY function is a type.
+        let sqlserver_identity_function = self.is_sqlserver
+            && matches!(name.0.as_slice(), [part] if part.as_ident().is_some_and(|ident| ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case("IDENTITY")));
         self.visit_function_args_skipping(args, |index, arg| {
             index == 0
-                && ((mysql_timestamp_function && is_mysql_timestamp_unit(arg))
+                && (sqlserver_identity_function
+                    || (mysql_timestamp_function && is_mysql_timestamp_unit(arg))
                     || sqlserver_datepart_function
                         .is_some_and(|function_name| is_sqlserver_datepart_argument(function_name, arg)))
         });
@@ -2117,6 +2220,9 @@ impl Analyzer {
     }
 
     fn push_column(&mut self, qualifier: Option<String>, ident: &Ident) {
+        if self.is_sqlserver && qualifier.is_none() && ident.quote_style.is_none() && ident.value.starts_with('@') {
+            return;
+        }
         let span: SqlTextSpan = ident.span.into();
         if let Some(scope_id) = self.current_scope_id() {
             self.columns.push(SqlColumnReference {
@@ -2696,6 +2802,22 @@ mod table_reference_qualifier_tests {
     }
 
     #[test]
+    fn sqlserver_if_analyzes_conditions_and_join_sources_without_variables() {
+        let sql = "IF EXISTS (SELECT missing FROM a JOIN b ON a.id = b.id WHERE a.id = @id) BEGIN SELECT @id, @@ROWCOUNT, payload FROM c END ELSE SELECT other FROM d";
+        let analysis = analyze_sql_references(sql, Some("sqlserver")).unwrap();
+        let scope = table(&analysis, "a").scope_id;
+        assert_eq!(table(&analysis, "b").scope_id, scope);
+        assert_eq!(analysis.scopes[scope].direct_table_sources_only, Some(true));
+        assert!(analysis.columns.iter().any(|c| c.name == "missing" && c.scope_id == scope));
+        for (name, source) in [("payload", "c"), ("other", "d")] {
+            let branch = table(&analysis, source).scope_id;
+            assert_ne!(branch, scope);
+            assert!(analysis.columns.iter().any(|c| c.name == name && c.scope_id == branch));
+        }
+        assert!(!analysis.columns.iter().any(|c| c.name.starts_with('@')));
+    }
+
+    #[test]
     fn sqlserver_three_part_name_keeps_the_database_qualifier() {
         // #13947 / #13959: dropping `mk_passport_api` made the editor look the table
         // up in the current database and flag a valid cross-database query as unknown.
@@ -2966,5 +3088,41 @@ mod postgres_parser_gap_tests {
         assert!(!starts_with_postgres_parser_gap_sql("drop index if exists concurrently_idx"));
         assert!(!starts_with_postgres_parser_gap_sql("DROP INDEX CONCURRENTLYXY"));
         assert!(!starts_with_postgres_parser_gap_sql("select 1"));
+    }
+}
+
+#[cfg(test)]
+mod alter_table_replace_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_whole_table_replacement_only_for_doris() {
+        let sql = "ALTER TABLE demo.target_table\nREPLACE WITH TABLE staging_table\nPROPERTIES (\"swap\" = \"true\");";
+        assert!(analyze_sql_references(sql, Some("doris")).is_ok(), "{sql}");
+        for dialect in ["mysql", "starrocks"] {
+            assert!(analyze_sql_references(sql, Some(dialect)).is_err(), "{dialect}: {sql}");
+        }
+    }
+
+    #[test]
+    fn accepts_partition_replacement_for_doris_and_starrocks() {
+        let sql = "ALTER TABLE t REPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);";
+        for dialect in ["doris", "starrocks"] {
+            assert!(analyze_sql_references(sql, Some(dialect)).is_ok(), "{dialect}: {sql}");
+        }
+        assert!(analyze_sql_references(sql, Some("mysql")).is_err(), "{sql}");
+    }
+
+    #[test]
+    fn rejects_malformed_replacement() {
+        for sql in [
+            "ALTER TABLE t REPLACE nonsense",
+            "ALTER TABLE t REPLACE WITH staging",
+            "ALTER TABLE t REPLACE WITH TABLE",
+            "ALTER TABLE t REPLACE PARTITION (p1)",
+            "ALTER TABLE t REPLACE WITH TABLE s PROPERTIES (\"swap\" = \"true\"",
+        ] {
+            assert!(analyze_sql_references(sql, Some("doris")).is_err(), "{sql}");
+        }
     }
 }

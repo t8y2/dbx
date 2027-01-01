@@ -59,7 +59,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
   }
 
   function requestExecute(options: RequestExecuteOptions = {}) {
-    if (props.isExecuting) return false;
+    if (props.isExecuting && !options.openInNewResultTab) return false;
     executionViewportOwnership.cancelPendingRequest();
     const currentView = view.value;
     if (!currentView) return false;
@@ -67,7 +67,6 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
   }
 
   function requestExecuteInNewResultTab() {
-    if (props.isExecuting) return false;
     return requestExecute({ bypassPicker: true, openInNewResultTab: true });
   }
 
@@ -111,7 +110,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     }
     const cached = matchingStatementCache(statementCache(), currentView.state.doc, props.databaseType, parameterOptions);
     const parsed = props.databaseType === "redis" ? undefined : (cached?.statements ?? splitSqlStatementRanges(doc, props.databaseType, parameterOptions));
-    const candidates = buildExecutionCandidates(doc, cursorPos, props.databaseType, parameterOptions, parsed, usePicker);
+    const candidates = buildExecutionCandidates(doc, cursorPos, props.databaseType, parameterOptions, parsed, usePicker, cached?.softRanges);
     if (candidates.length === 0) {
       if (executeMode === "current") toast(t("editor.noExecutableStatementAtCursor"), 3000);
       else if (doc.trim()) {
@@ -143,7 +142,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     // enabled: one statement can now mean several executable depths, and the
     // configured "current" target alone no longer describes them all.
     const hasNestedCandidates = candidates.some((item) => item.kind === "nested");
-    if (!usePicker || (!hasNestedCandidates && !(parsed ? parsed.length > 1 : hasMultipleExecutionTargets(doc, props.databaseType, parameterOptions)))) {
+    if (!usePicker || (candidates.length === 1 && candidates[0].supportedKinds.includes("cursor")) || (!hasNestedCandidates && !(parsed ? parsed.length > 1 : hasMultipleExecutionTargets(doc, props.databaseType, parameterOptions)))) {
       emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, candidate), options.openInNewResultTab, options.noClientTimeout);
       return true;
     }
@@ -207,7 +206,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     return ranges.some((range) => currentView.state.sliceDoc(range.from, range.to).trim() !== "");
   }
 
-  function sqlExecutionSnapshotFromView(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
+  function sqlExecutionSnapshotForSelection(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
     const { selection } = currentView.state;
     const ranges = includeSecondarySelections && supportsMultiRangeExecution() ? selection.ranges : [selection.main];
     const resolved = resolveSelectionExecutionSql(sqlDocumentText(currentView.state.doc), ranges);
@@ -226,6 +225,12 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
       selectionTo: range.to,
       ...(props.databaseType === "jdbc" ? { syntaxDialect: sqlStatementParameterOptions()?.syntaxDialect } : {}),
     };
+  }
+
+  function sqlExecutionSnapshotFromView(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
+    const snapshot = sqlExecutionSnapshotForSelection(currentView, includeSecondarySelections);
+    // An explicit selection owns its comment preamble (#17237).
+    return hasManualExecutionSelection(currentView) && snapshot.selectedSql.trim() ? { ...snapshot, manualSelection: true } : snapshot;
   }
 
   return {

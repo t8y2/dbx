@@ -38,6 +38,20 @@ describe("openGauss URL round trips", () => {
   });
 });
 
+describe("PolarDB connection URLs", () => {
+  it.each([
+    { dbType: "mysql", driverProfile: "polardb", port: 3306, scheme: "mysql" },
+    { dbType: "postgres", driverProfile: "polardb-postgres", port: 5432, scheme: "postgresql" },
+  ] as const)("keeps the selected product with a standard $scheme URL", ({ dbType, driverProfile, port, scheme }) => {
+    const url = buildConnectionUrlCopy(config({ db_type: dbType, driver_profile: driverProfile, port }), "url")!;
+    expect(url).toBe(`${scheme}://app_user@db.example.com:${port}/appdb`);
+    for (const selected of ["polardb", "polardb-postgres"]) {
+      expect(parseConnectionUrl(url, selected)).toMatchObject({ dbType, driverProfile, port });
+    }
+    expect(parseConnectionUrl(url)).toMatchObject({ dbType, driverProfile: dbType });
+  });
+});
+
 describe("OceanBase copy readability and compatibility", () => {
   const oceanbase = (overrides: Partial<ConnectionUrlCopyConfig> = {}) => config({ db_type: "mysql", driver_profile: "oceanbase", port: 2881, username: "admin@tenant@cluster", ...overrides });
 
@@ -519,5 +533,29 @@ describe("InfluxDB connection URL copy", () => {
     const connection = config({ db_type: "influxdb", host: "influx.example.com", port: 8086, username: "", password: "token", database: "metrics", external_config: { basePath: null, base_path: "/influxdb" } });
 
     expect(buildConnectionUrlCopy(connection, "url")).toBe("http://influx.example.com:8086");
+  });
+});
+
+describe("SAP HANA tenant URL", () => {
+  const hana = config({ db_type: "saphana", host: "db.example.com", port: 30013, database: "" });
+  const endpoint = "jdbc:sap://db.example.com:30013";
+
+  it.each([
+    ["TENANT_A", "encrypt=true", "/?databaseName=TENANT%5FA&encrypt=true"],
+    ["", "databaseName=TENANT_DB", "/?databaseName=TENANT_DB"],
+    ["APP", "?DatabaseName=Tenant%5fDb&currentSchema=Mixed%20Case", "/?DatabaseName=Tenant%5fDb&currentSchema=Mixed%20Case"],
+    ["X&Y", "", "/?databaseName=X%26Y"],
+    ["", "", ""],
+    ["APP", "databaseName=&trace=false", "/?databaseName=&trace=false"],
+    ["APP", "? databaseName=OTHER", "/?databaseName=APP& databaseName=OTHER"],
+    ["APP", "tenant=other;DATABASEname=PROD", "/?tenant=other;DATABASEname=PROD"],
+  ])("mirrors the agent for database %s and parameters %s", (database, url_params, suffix) => {
+    expect(buildConnectionUrlCopy({ ...hana, database, url_params }, "jdbcUrl")).toBe(endpoint + suffix);
+  });
+
+  it("keeps a single tenant parameter when copying with credentials", () => {
+    const url = buildConnectionUrlCopy({ ...hana, database: "ignored", url_params: "databaseName=TENANT_DB&encrypt=true" }, "jdbcUrlWithCredentials")!;
+    expect(new URL(url.slice(5)).searchParams.getAll("databaseName")).toEqual(["TENANT_DB"]);
+    expect(url).toContain("user=app_user&password=secret");
   });
 });

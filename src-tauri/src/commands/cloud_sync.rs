@@ -51,12 +51,20 @@ pub struct SnippetDownloadResult {
     pub apply_summary: ApplySnapshotSummary,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopMigrationStatus {
+    #[serde(flatten)]
+    status: MigrationPreflight,
+    temporary_workspace: bool,
+}
+
 #[tauri::command]
 pub async fn migration_status(
     state: State<'_, Arc<AppState>>,
     gate: State<'_, Arc<crate::migration_gate::MigrationGate>>,
     retry: Option<bool>,
-) -> Result<MigrationPreflight, String> {
+) -> Result<DesktopMigrationStatus, String> {
     let result = if retry.unwrap_or(false) {
         state.storage.retry_data_migration_inspection().await
     } else {
@@ -65,7 +73,7 @@ pub async fn migration_status(
     // Restoring the original key must release the native gate too, not just
     // hide the frontend recovery screen.
     gate.set_ready(result.as_ref().is_ok_and(|status| status.is_ready()));
-    result
+    result.map(|status| DesktopMigrationStatus { status, temporary_workspace: crate::temporary_workspace::active() })
 }
 
 #[tauri::command]
@@ -393,14 +401,31 @@ pub async fn save_snippet_sync_id(
 }
 
 #[tauri::command]
+pub async fn initialize_snippet_sync_id(
+    state: State<'_, Arc<AppState>>,
+    provider: SnippetProvider,
+    instance_url: Option<String>,
+    snippet_id: String,
+) -> Result<bool, String> {
+    dbx_core::cloud_sync::initialize_snippet_sync_id_for_instance(
+        &state.storage,
+        provider,
+        instance_url.as_deref(),
+        &snippet_id,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn retry_snippet_legacy_cleanup(
     state: State<'_, Arc<AppState>>,
     mut config: SnippetSyncConfig,
+    expected_legacy_id: Option<String>,
 ) -> Result<SnippetSyncSettings, String> {
     resolve_snippet_token(&state.storage, &mut config).await?;
     let provider = config.provider;
     let client = SnippetSyncClient::new(config)?;
-    retry_pending_snippet_cleanup(&state.storage, provider, &client).await
+    retry_pending_snippet_cleanup(&state.storage, provider, &client, expected_legacy_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -415,26 +440,18 @@ pub async fn snippet_sync_upload(
     expected_remote_content_hash: Option<String>,
     automatic: Option<bool>,
 ) -> Result<SnippetSyncSummary, String> {
+    let migration_source = config.migration_source(&state.storage).await?;
     resolve_snippet_token(&state.storage, &mut config).await?;
     let snippet_passphrase = resolve_snippet_passphrase(&state.storage, &config, snippet_passphrase.as_deref()).await?;
-    let secrets_passphrase = if include_secrets {
-        Some(
-            secrets_passphrase
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| "A sync password is required when including synced secrets.".to_string())?,
-        )
-    } else {
-        None
-    };
+    let secrets_passphrase =
+        config.upload_secrets_passphrase(secrets_passphrase.as_deref(), include_secrets, automatic.unwrap_or(false))?;
     let snapshot = build_sync_snapshot_with_selection(
         &state.storage,
         env!("CARGO_PKG_VERSION"),
         editor_settings,
         SyncExportOptions {
             include_secrets,
-            sync_passphrase: secrets_passphrase,
+            sync_passphrase: secrets_passphrase.filter(|_| include_secrets),
             include_ai_secrets: include_secrets,
             include_tunnel_secrets: include_secrets,
             include_plugin_secrets: include_secrets,
@@ -453,7 +470,7 @@ pub async fn snippet_sync_upload(
             automatic.unwrap_or(false),
         )
         .await?;
-    finalize_snippet_migration(&state.storage, &client, &mut summary).await?;
+    finalize_snippet_migration(&state.storage, &client, &mut summary, migration_source.as_deref()).await?;
     Ok(summary)
 }
 
@@ -515,7 +532,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("storage.db");
         let storage = dbx_core::persistence::test_storage::open(&db).await.unwrap();
-        storage.save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash").await.unwrap();
+        storage
+            .save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash", None)
+            .await
+            .unwrap();
         drop(storage);
 
         let storage = dbx_core::persistence::test_storage::open(&db).await.unwrap();

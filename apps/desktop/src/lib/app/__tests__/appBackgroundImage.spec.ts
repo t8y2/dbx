@@ -128,10 +128,22 @@ describe("parseCssColorTriplet", () => {
     expect(parseCssColorTriplet("#fff")).toEqual([255, 255, 255]);
   });
 
+  it("parses the other forms a theme can write", () => {
+    expect(parseCssColorTriplet("rgb(17,18,20)")).toEqual([17, 18, 20]);
+    expect(parseCssColorTriplet("rgba(17, 18, 20, 0.5)")).toEqual([17, 18, 20]);
+    expect(parseCssColorTriplet("rgba(17,18,20,.5)")).toEqual([17, 18, 20]);
+    expect(parseCssColorTriplet("rgb( 17 18 20 / 50% )")).toEqual([17, 18, 20]);
+    expect(parseCssColorTriplet("rgb(17.5 18 20)")).toEqual([17.5, 18, 20]);
+    expect(parseCssColorTriplet("#13141680")).toEqual([19, 20, 22]);
+    expect(parseCssColorTriplet("#fff8")).toEqual([255, 255, 255]);
+  });
+
   it("returns null for unparsable input", () => {
     expect(parseCssColorTriplet("")).toBeNull();
     expect(parseCssColorTriplet("red")).toBeNull();
     expect(parseCssColorTriplet("#12345")).toBeNull();
+    expect(parseCssColorTriplet("#zzzzzz")).toBeNull();
+    expect(parseCssColorTriplet("rgb(17, 18)")).toBeNull();
   });
 });
 
@@ -140,6 +152,9 @@ describe("surfaceColorWithAlpha", () => {
     expect(surfaceColorWithAlpha("rgb(19 20 22)", 0.8)).toBe("rgb(19 20 22 / 0.8)");
     expect(surfaceColorWithAlpha("#131416", 0.5)).toBe("rgb(19 20 22 / 0.5)");
     expect(surfaceColorWithAlpha("nope", 0.5)).toBeNull();
+    expect(surfaceColorWithAlpha("rgb(19,20,22)", 0.8)).toBe("rgb(19 20 22 / 0.8)");
+    expect(surfaceColorWithAlpha("rgba(19, 20, 22, 0.9)", 0.5)).toBe("rgb(19 20 22 / 0.5)");
+    expect(surfaceColorWithAlpha("#131416e6", 0.5)).toBe("rgb(19 20 22 / 0.5)");
   });
 
   it("keeps wide-gamut and hsl notations instead of converting to rgb", () => {
@@ -147,6 +162,7 @@ describe("surfaceColorWithAlpha", () => {
     expect(surfaceColorWithAlpha("oklch(0.19 0.004 285 / 0.9)", 0.2)).toBe("oklch(0.19 0.004 285 / 0.2)");
     expect(surfaceColorWithAlpha("hsl(240 10% 3.9%)", 0.6)).toBe("hsl(240 10% 3.9% / 0.6)");
     expect(surfaceColorWithAlpha("hsl(240, 10%, 3.9%)", 0.6)).toBe("hsl(240, 10%, 3.9%, 0.6)");
+    expect(surfaceColorWithAlpha("hsla(240, 10%, 3.9%, 0.9)", 0.6)).toBe("hsla(240, 10%, 3.9%, 0.6)");
     expect(surfaceColorWithAlpha("240 10% 3.9%", 0.6)).toBe("hsl(240 10% 3.9% / 0.6)");
   });
 });

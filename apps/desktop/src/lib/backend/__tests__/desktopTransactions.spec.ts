@@ -11,6 +11,14 @@ describe("embedded desktop manual transaction transport", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("does not start an unbound SQL transaction for a routine workspace", async () => {
+    vi.stubGlobal("__DBX_SHELL__", { isShell: true });
+    const request = vi.fn();
+    vi.stubGlobal("fetch", request);
+    await expect(beginManualTransaction("c", "db", "schema", undefined, "routine-tab")).rejects.toThrow("routine execution");
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("keeps the transaction id, cancellation and cursor cleanup separate", async () => {
     vi.stubGlobal("__DBX_SHELL__", { isShell: true });
     const calls: unknown[] = [];
@@ -32,5 +40,18 @@ describe("embedded desktop manual transaction transport", () => {
       ["/api/query/manual/commit", { txnSessionId: "txn-a" }],
       ["/api/query/manual/rollback", { txnSessionId: "txn-b" }],
     ]);
+  });
+
+  it("forwards the partial-results opt-in only when the caller asks", async () => {
+    vi.stubGlobal("__DBX_SHELL__", { isShell: true });
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify([]));
+    });
+    await executeInManualTransaction("txn", "select 1", "db");
+    await executeInManualTransaction("txn", "select 1", "db", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
+    expect("preservePartialResults" in bodies[0]!).toBe(false);
+    expect(bodies[1]?.preservePartialResults).toBe(true);
   });
 });

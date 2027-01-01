@@ -38,7 +38,7 @@ pub struct ConsulCatalogNode {
     pub datacenter: String,
     #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub tagged_addresses: BTreeMap<String, String>,
-    #[serde(default, deserialize_with = "super::health::null_as_default")]
+    #[serde(default, alias = "Meta", deserialize_with = "super::health::null_as_default")]
     pub node_meta: BTreeMap<String, String>,
     #[serde(default)]
     pub create_index: u64,
@@ -57,9 +57,9 @@ pub struct ConsulCatalogServiceNode {
     pub address: String,
     #[serde(default)]
     pub datacenter: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub tagged_addresses: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub node_meta: BTreeMap<String, String>,
     #[serde(default)]
     pub service_kind: String,
@@ -67,15 +67,15 @@ pub struct ConsulCatalogServiceNode {
     pub service_id: String,
     #[serde(default)]
     pub service_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub service_tags: Vec<String>,
     #[serde(default)]
     pub service_address: String,
     #[serde(default)]
     pub service_port: u16,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub service_meta: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub service_tagged_addresses: BTreeMap<String, ConsulServiceAddress>,
     #[serde(default)]
     pub service_weights: ConsulServiceWeights,
@@ -120,13 +120,13 @@ pub struct ConsulCatalogService {
     pub id: String,
     #[serde(default)]
     pub service: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub tags: Vec<String>,
     #[serde(default)]
     pub address: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub tagged_addresses: BTreeMap<String, ConsulServiceAddress>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub meta: BTreeMap<String, String>,
     #[serde(default)]
     pub port: u16,
@@ -138,7 +138,7 @@ pub struct ConsulCatalogService {
 #[serde(rename_all = "PascalCase")]
 pub struct ConsulNodeServices {
     pub node: ConsulCatalogNode,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub services: BTreeMap<String, ConsulCatalogService>,
 }
 
@@ -271,6 +271,25 @@ pub async fn consul_catalog_node_services_core(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_registered_without_a_map_or_a_list_has_an_empty_one() {
+        let node: ConsulCatalogServiceNode = serde_json::from_str(
+            r#"{"Node": "external", "TaggedAddresses": null, "NodeMeta": null, "ServiceTags": null, "ServiceMeta": null, "ServiceTaggedAddresses": null}"#,
+        )
+        .unwrap();
+        assert!(node.tagged_addresses.is_empty() && node.service_tags.is_empty());
+        let service: ConsulCatalogService =
+            serde_json::from_str(r#"{"Service": "external", "Tags": null, "Meta": null, "TaggedAddresses": null}"#)
+                .unwrap();
+        assert!(service.tags.is_empty() && service.meta.is_empty());
+    }
+
+    #[test]
+    fn a_node_has_its_metadata_by_the_name_of_either_endpoint() {
+        let node: ConsulCatalogNode = serde_json::from_str(r#"{"Node": "a", "Meta": {"rack": "b"}}"#).unwrap();
+        assert_eq!(node.node_meta["rack"], "b");
+    }
 
     #[test]
     fn consul_acronym_ids_deserialize_without_becoming_empty() {

@@ -1,5 +1,6 @@
 import { StreamLanguage, language, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import type { EditorState, Text } from "@codemirror/state";
+import { getStyleTags, tags } from "@lezer/highlight";
 import { matchDollarQuoteTag } from "@/lib/sql/semantic/tokens";
 import type { TextRange } from "@/lib/sql/insertValueHints";
 import { isEditorStatePlausibleFor, registerEditorStatementWindowResolver, resolveSqlStatementWindow } from "@/lib/sql/sqlStatementWindow";
@@ -205,6 +206,12 @@ export function resolveLexicalLeafFromSyntaxTree(state: EditorState, cursor: num
     inBlockComment: node.name === "BlockComment",
     inStringLiteral: node.name === "String",
   };
+}
+
+export function isSqlStringOrCommentAt(state: EditorState, position: number): boolean {
+  const node = syntaxTree(state).resolveInner(position, 1);
+  // Both SQL parsers tag literals as string and quoted identifiers as special(string).
+  return getStyleTags(node)?.tags.some((tag) => tag === tags.string || tag.set.includes(tags.comment)) ?? false;
 }
 
 registerEditorStatementWindowResolver(resolveStatementWindowFromSyntaxTree);

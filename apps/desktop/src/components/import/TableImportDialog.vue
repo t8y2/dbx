@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import { compactLocalTimestamp, saveTextFile } from "@/lib/export/saveTextFile";
 import { useI18n } from "vue-i18n";
 import { FocusScope } from "reka-ui";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -158,7 +159,7 @@ const loadingExistingTables = ref(false);
 const loadingTarget = ref(false);
 const loadingPreview = ref(false);
 const importMode = ref<api.TableImportMode>("append");
-const batchSize = ref(500);
+const batchSizeOverride = ref<number | string>();
 const running = ref(false);
 const cancelling = ref(false);
 const importId = ref("");
@@ -184,6 +185,7 @@ const titleRow = ref(1);
 const dataStartRow = ref(2);
 const lastDataRow = ref(0);
 const trimValues = ref(false);
+const decodeFormulaGuard = ref(false);
 const conflictPolicy = ref<api.TableImportConflictPolicy>("error");
 // Off by default: a failed statement must still stop the import unless the
 // user explicitly asks to skip failed rows (issue #13683).
@@ -230,6 +232,14 @@ const wizardSteps: Array<{ value: TableImportWizardStep; labelKey: string }> = [
 
 const selectedConnection = computed(() => (props.prefillConnectionId ? store.getConfig(props.prefillConnectionId) : undefined));
 const structureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(selectedConnection.value));
+const defaultImportBatchSize = computed(() => {
+  const connection = selectedConnection.value;
+  if (connection?.db_type === "saphana") return 10_000;
+  if (connection?.db_type === "postgres") return 5_000;
+  const profile = connection?.driver_profile?.trim().toLowerCase() ?? "";
+  return connection?.db_type === "mysql" && ["", "mysql", "mariadb", "oceanbase"].includes(profile) ? 10_000 : 500;
+});
+const importBatchSize = computed(() => Math.max(1, Number(batchSizeOverride.value) || defaultImportBatchSize.value));
 const supportsDuckDbParquetImport = computed(() => structureDatabaseType.value === "duckdb");
 const availableFormatOptions = computed(() => formatOptions.filter((format) => format.value !== "parquet" || supportsDuckDbParquetImport.value));
 // A Navicat `.nb3` archive restores a whole database, so it is only offered from the
@@ -359,6 +369,37 @@ const canImport = computed(() => {
     return task.preview.rows.length > 0 && !!task.tableName.trim() && validateImportMappings(mappings).valid;
   });
 });
+const importWritePreviewRequest = computed<api.TableImportSqlPreviewRequest | undefined>(() => {
+  const connection = selectedConnection.value;
+  const currentPreview = preview.value;
+  if (wizardStep.value !== "review" || targetMode.value !== "existing" || !canImport.value || !currentPreview || !connection) return;
+  if (connection.db_type !== "mysql" && connection.db_type !== "postgres" && connection.db_type !== "sqlite") return;
+  return {
+    connectionId: connection.id,
+    database: props.prefillDatabase || "",
+    filePath: currentPreview.filePath,
+    sourceFormat: sourceFormat.value,
+    parseOptions: importParseOptions(sourceFormat.value, currentPreview, selectedSheet.value),
+    schema: targetSchema.value,
+    table: targetTableName.value,
+    mappings: mappedColumns.value,
+    targetColumnTypes: targetColumns.value.map((column) => [column.name, column.data_type]),
+    primaryKeyColumns: primaryKeyColumns.value.map((column) => column.name),
+    mode: importMode.value,
+    conflictPolicy: conflictPolicy.value,
+    batchSize: importBatchSize.value,
+    dateTimeFormat: settingsStore.editorSettings.globalDateTimeImportFormat || undefined,
+  };
+});
+const importWritePreviewSql = ref("");
+const importWritePreviewError = ref("");
+const importWritePreviewLoading = ref(false);
+watch(importWritePreviewRequest, () => {
+  importWritePreviewSql.value = "";
+  importWritePreviewError.value = "";
+  importWritePreviewLoading.value = false;
+});
+
 const canGoBack = computed(() => wizardStep.value !== "source" && wizardStep.value !== "execution" && !running.value);
 const canGoNext = computed(() => {
   if (wizardStep.value === "source") return !!selectedSource.value && !!sourceFormat.value;
@@ -393,6 +434,50 @@ const createColumnSummaries = computed(() =>
     targetDataType: mapping.targetDataType || "",
   })),
 );
+const createTablePreviewRequest = computed<api.TableImportCreateTablePreviewRequest | null>(() => {
+  if (!open.value || wizardStep.value !== "review" || targetMode.value !== "create" || !props.prefillConnectionId || !targetTableName.value || !preview.value || !mappingValidation.value.valid) return null;
+  return {
+    connectionId: props.prefillConnectionId,
+    database: props.prefillDatabase || "",
+    schema: targetSchema.value,
+    table: targetTableName.value,
+    sourceColumns: preview.value.columns,
+    mappings: mappedColumns.value,
+  };
+});
+const createTableSql = ref("");
+const createTableSqlError = ref("");
+const loadingCreateTableSql = ref(false);
+watch(createTablePreviewRequest, () => {
+  createTableSql.value = "";
+  createTableSqlError.value = "";
+  loadingCreateTableSql.value = false;
+});
+
+async function previewCreateTableSql() {
+  const request = createTablePreviewRequest.value;
+  if (!request || loadingCreateTableSql.value) return;
+  loadingCreateTableSql.value = true;
+  createTableSqlError.value = "";
+  try {
+    const sql = await api.previewTableImportCreateSql(request);
+    if (createTablePreviewRequest.value === request) createTableSql.value = sql;
+  } catch (error) {
+    if (createTablePreviewRequest.value === request) createTableSqlError.value = String(error instanceof Error ? error.message : error);
+  } finally {
+    if (createTablePreviewRequest.value === request) loadingCreateTableSql.value = false;
+  }
+}
+
+async function copyCreateTableSql() {
+  try {
+    await copyToClipboard(createTableSql.value);
+    toast(t("grid.copied"));
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
+
 const parseOptions = computed<api.TableImportParseOptions>(() => taskParseOptions(sourceFormat.value, selectedSheet.value));
 const terminalStatus = computed(() => !!progress.value?.status && ["done", "error", "cancelled"].includes(progress.value.status));
 const displayedElapsedMs = computed(() => resolveTableImportElapsed(liveElapsedMs.value, progress.value?.elapsedMs, terminalStatus.value));
@@ -427,6 +512,24 @@ const failedRowListText = computed(() =>
 
 function importSummaryMessage(imported: number, failed: number): string {
   return failed > 0 ? t("tableImport.successWithFailures", { count: imported, failed }) : t("tableImport.success", { count: imported });
+}
+
+async function exportFailedRows() {
+  const current = progress.value;
+  if (!terminalStatus.value || !current?.failures?.length) return;
+  // 仅导出失败明细，保留总数和截断标记，避免将部分记录当作完整列表。
+  const report = {
+    status: current.status,
+    rowsImported: current.rowsImported,
+    rowsFailed: current.rowsFailed,
+    failuresTruncated: current.failuresTruncated === true,
+    failures: current.failures.map(({ table, row, error }) => ({ table, row, error })),
+  };
+  try {
+    await saveTextFile(JSON.stringify(report, null, 2), `import-failures-${compactLocalTimestamp()}.json`, "JSON", "json");
+  } catch (error) {
+    toast(t("grid.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
 }
 
 async function copyFailedRows() {
@@ -561,6 +664,7 @@ function resetState() {
   dataStartRow.value = 2;
   lastDataRow.value = 0;
   trimValues.value = false;
+  decodeFormulaGuard.value = false;
   conflictPolicy.value = "error";
   continueOnError.value = false;
   emptyStringAsNull.value = defaultTableImportEmptyStringAsNull(sourceFormat.value);
@@ -573,7 +677,7 @@ function resetState() {
   generatedColumns.value = [];
   columnDataTypes.value = {};
   importMode.value = "append";
-  batchSize.value = 500;
+  batchSizeOverride.value = undefined;
   loadingPreview.value = false;
   loadingExistingTables.value = false;
   loadingTarget.value = false;
@@ -642,6 +746,7 @@ function taskParseOptions(format: api.TableImportSourceFormat, sheetName = ""): 
     dataStartRow: dataStartRow.value,
     lastDataRow: lastDataRow.value,
     trimValues: trimValues.value,
+    decodeFormulaGuard: decodeFormulaGuard.value,
     emptyStringAsNull: emptyStringAsNull.value,
     sheetName,
     jsonShape: jsonShape.value,
@@ -706,7 +811,7 @@ function applySuggestedColumnDataTypes(currentPreview = preview.value) {
     columnDataTypes.value = {};
     return;
   }
-  const suggested = suggestImportTargetDataTypes(currentPreview.columns, importInferenceSample(currentPreview), structureDatabaseType.value);
+  const suggested = suggestImportTargetDataTypes(currentPreview.columns, importInferenceSample(currentPreview), structureDatabaseType.value, currentPreview.fileType === "sql");
   const previous = columnDataTypes.value;
   columnDataTypes.value = Object.fromEntries(currentPreview.columns.map((sourceColumn) => [sourceColumn, previous[sourceColumn]?.trim() ? previous[sourceColumn] : suggested[sourceColumn] || "TEXT"]));
 }
@@ -1119,7 +1224,7 @@ async function prepareBatchSources(sources: ImportSource[]) {
           columnMapping: Object.fromEntries(taskPreview.columns.map((column) => [column, column])),
           columnGenerators: {},
           generatedColumns: [],
-          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, importInferenceSample(taskPreview), structureDatabaseType.value),
+          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, importInferenceSample(taskPreview), structureDatabaseType.value, taskPreview.fileType === "sql"),
           status: "pending",
           rowsImported: 0,
           rowsFailed: 0,
@@ -1720,6 +1825,29 @@ async function importTableFileAndRefresh(request: api.TableImportRequest, onProg
   }
 }
 
+async function previewImportWriteSql() {
+  const request = importWritePreviewRequest.value;
+  if (!request || importWritePreviewLoading.value) return;
+  importWritePreviewLoading.value = true;
+  importWritePreviewError.value = "";
+  try {
+    const { sql, sampleRows } = await api.previewTableImportWriteSql(request);
+    if (request !== importWritePreviewRequest.value) return;
+    importWritePreviewSql.value = `-- ${t("tableImport.importWriteSqlSample", { rows: sampleRows })}\n\n${sql}`;
+  } catch (error: unknown) {
+    if (request !== importWritePreviewRequest.value) return;
+    importWritePreviewError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (request === importWritePreviewRequest.value) importWritePreviewLoading.value = false;
+  }
+}
+
+function openImportWriteSqlQuery() {
+  if (!importWritePreviewSql.value || !props.prefillConnectionId) return;
+  useQueryStore().createTab(props.prefillConnectionId, props.prefillDatabase || "", t("tableImport.previewImportWriteSql"), "query", targetSchema.value, importWritePreviewSql.value, undefined, { forceNew: true });
+  minimizeImport();
+}
+
 async function startImport() {
   saveActiveBatchTask();
   if (!canImport.value) return;
@@ -1767,7 +1895,7 @@ async function startImport() {
         mappings: mappedColumns.value,
         mode: targetMode.value === "create" ? "append" : importMode.value,
         createTable: targetMode.value === "create",
-        batchSize: Math.max(1, Number(batchSize.value) || 500),
+        batchSize: importBatchSize.value,
         conflictPolicy: conflictPolicy.value,
         skipDuplicateRows: conflictPolicy.value === "skip",
         continueOnError: continueOnError.value,
@@ -1882,7 +2010,7 @@ async function startBatchImport() {
           mappings,
           mode: "append",
           createTable: true,
-          batchSize: Math.max(1, Number(batchSize.value) || 500),
+          batchSize: importBatchSize.value,
           conflictPolicy: conflictPolicy.value,
           skipDuplicateRows: conflictPolicy.value === "skip",
           continueOnError: continueOnError.value,
@@ -1993,9 +2121,9 @@ function schedulePreviewReload() {
   }, 250);
 }
 
-function schedulePreviewReloadForTextOptions() {
+function schedulePreviewReloadForTextOptions(change: "text" | "delimited" = "text") {
   if (isBatchImport.value) {
-    void reloadBatchPreviews("text");
+    void reloadBatchPreviews(change);
     return;
   }
   if (!selectedSource.value || running.value) return;
@@ -2006,15 +2134,15 @@ function schedulePreviewReloadForTextOptions() {
   }, 250);
 }
 
-async function reloadBatchPreviews(change: "text" | "rows") {
+async function reloadBatchPreviews(change: "text" | "rows" | "delimited") {
   if (!isBatchImport.value || running.value) return;
   const requestId = ++batchPreviewRequestId;
   loadingPreview.value = true;
   errorMessage.value = "";
   try {
+    const additionalFormat = change === "rows" ? "excel" : change === "text" ? "sql" : undefined;
     for (const task of batchTasks.value) {
-      // SQL scripts also need a fresh preview after an encoding change.
-      if (!isDelimitedFormat(task.format) && task.format !== (change === "rows" ? "excel" : "sql")) continue;
+      if (!isDelimitedFormat(task.format) && task.format !== additionalFormat) continue;
       const input = importPreviewInput(uploadedImportSourceFromPreview(task.preview), task.source);
       const nextPreview = await api.previewTableImportFile(input.fileOrPath, {
         connectionId: props.prefillConnectionId,
@@ -2028,7 +2156,7 @@ async function reloadBatchPreviews(change: "text" | "rows") {
       task.preview = nextPreview;
       task.skippedTargets = undefined;
       task.columnMapping = Object.fromEntries(nextPreview.columns.map((column) => [column, column]));
-      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, importInferenceSample(nextPreview), structureDatabaseType.value);
+      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, importInferenceSample(nextPreview), structureDatabaseType.value, nextPreview.fileType === "sql");
     }
     activateBatchTask(activeTaskIndex.value);
   } catch (e: any) {
@@ -2090,7 +2218,11 @@ watch([titleRow, dataStartRow, lastDataRow], () => {
   void reloadBatchPreviews("rows");
 });
 watch([sourceFormat, trimValues, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
-watch([textEncoding, decimalSeparator], schedulePreviewReloadForTextOptions);
+watch([textEncoding, decimalSeparator, decodeFormulaGuard], ([encoding, decimal], [previousEncoding, previousDecimal]) => {
+  // Formula guarding changes delimited headers. SQL is affected only by text options.
+  const guardOnly = encoding === previousEncoding && decimal === previousDecimal;
+  schedulePreviewReloadForTextOptions(guardOnly ? "delimited" : "text");
+});
 watch([newTableName, columnMapping, columnGenerators, generatedColumns, columnDataTypes], saveActiveBatchTask, { deep: true });
 watch(wizardStep, (step) => {
   if (step !== "mapping") {
@@ -2400,6 +2532,13 @@ watch(rawProgressPercent, (percent) => {
               <input v-model="trimValues" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
               {{ t("tableImport.trimValues") }}
             </label>
+            <div class="space-y-1">
+              <label class="flex items-center gap-2 text-xs">
+                <input v-model="decodeFormulaGuard" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
+                {{ t("tableImport.decodeFormulaGuard") }}
+              </label>
+              <p class="text-[11px] text-muted-foreground">{{ t("tableImport.decodeFormulaGuardHint") }}</p>
+            </div>
             <div class="space-y-1">
               <label class="flex items-center gap-2 text-xs">
                 <input v-model="emptyStringAsNull" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
@@ -2771,7 +2910,7 @@ watch(rawProgressPercent, (percent) => {
                         }"
                       >
                         <span class="block truncate" :class="{ 'line-through': isSourceColumnSkipped(preview.columns[colIndex]) }" :data-cell-skipped="isSourceColumnSkipped(preview.columns[colIndex]) ? 'true' : undefined">
-                          {{ formatTableImportPreviewCell(cell, columnGenerators[preview.columns[colIndex]], rowIndex) }}
+                          {{ formatTableImportPreviewCell(cell, columnGenerators[preview.columns[colIndex]], rowIndex, preview.fileType === "sql") }}
                         </span>
                       </td>
                       <td v-for="genCol in activeGeneratedColumns" :key="genCol.id" class="max-w-[180px] border-b border-r px-2 py-1.5 font-mono text-primary/80 bg-muted/5 transition-colors">
@@ -2842,7 +2981,7 @@ watch(rawProgressPercent, (percent) => {
             </div>
             <div class="space-y-1.5">
               <Label class="text-xs">{{ t("transfer.batchSize") }}</Label>
-              <Input v-model.number="batchSize" type="number" min="1" class="h-8 text-xs" />
+              <Input :model-value="batchSizeOverride ?? defaultImportBatchSize" @update:model-value="batchSizeOverride = $event" type="number" min="1" class="h-8 text-xs" />
             </div>
           </div>
           <div v-if="targetMode === 'create' && createColumnSummaries.length" class="rounded-md border">
@@ -2872,9 +3011,37 @@ watch(rawProgressPercent, (percent) => {
               </table>
             </div>
           </div>
+          <div v-if="createTablePreviewRequest" class="space-y-2 rounded-md border px-3 py-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" :disabled="loadingCreateTableSql" @click="previewCreateTableSql">
+                <Loader2 v-if="loadingCreateTableSql" class="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                {{ t("tableImport.previewCreateTableSql") }}
+              </Button>
+              <Button v-if="createTableSql" variant="ghost" size="sm" @click="copyCreateTableSql">
+                {{ t("tableImport.copyCreateTableSql") }}
+              </Button>
+            </div>
+            <pre v-if="createTableSql" class="max-h-48 overflow-auto rounded-md bg-muted/40 p-2 text-xs" tabindex="0">{{ createTableSql }}</pre>
+            <p v-if="createTableSqlError" role="alert" class="break-words text-xs text-destructive">{{ createTableSqlError }}</p>
+          </div>
           <div v-if="importMode === 'truncate'" class="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/20 dark:text-amber-300">
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>{{ t("tableImport.truncateWarning") }}</span>
+          </div>
+          <div v-if="importWritePreviewRequest" class="space-y-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" :disabled="importWritePreviewLoading" @click="previewImportWriteSql">
+                <Loader2 v-if="importWritePreviewLoading" class="h-3.5 w-3.5 animate-spin" />
+                <FileCode v-else class="h-3.5 w-3.5" />
+                {{ t("tableImport.previewImportWriteSql") }}
+              </Button>
+              <template v-if="importWritePreviewSql">
+                <Button variant="ghost" size="sm" @click="copyToClipboard(importWritePreviewSql)">{{ t("tableImport.copyImportWriteSql") }}</Button>
+                <Button variant="ghost" size="sm" @click="openImportWriteSqlQuery">{{ t("tableImport.openImportWriteSql") }}</Button>
+              </template>
+            </div>
+            <pre v-if="importWritePreviewSql" class="max-h-48 overflow-auto rounded-md border bg-muted/30 p-3 text-xs">{{ importWritePreviewSql }}</pre>
+            <p v-if="importWritePreviewError" class="text-xs text-destructive" role="alert">{{ importWritePreviewError }}</p>
           </div>
         </div>
 
@@ -2919,6 +3086,9 @@ watch(rawProgressPercent, (percent) => {
             <div class="flex items-center gap-2 border-b border-amber-200 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-800 dark:text-amber-200">
               <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
               <span class="flex-1">{{ t("tableImport.failedRowsTitle") }}</span>
+              <Button variant="outline" size="sm" class="h-6 px-2 text-xs" @click="exportFailedRows">
+                {{ t("grid.exportJson") }}
+              </Button>
               <Button variant="outline" size="sm" class="h-6 px-2 text-xs" data-testid="table-import-copy-failures" @click="copyFailedRows">
                 {{ t("tableImport.copyFailedRows") }}
               </Button>

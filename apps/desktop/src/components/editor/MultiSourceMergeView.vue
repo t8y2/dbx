@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import dayjs from "dayjs";
 import { Check, Download, RefreshCw, Undo2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import * as api from "@/lib/backend/api";
@@ -190,7 +191,7 @@ function summaryCellTitle(columnIndex: number): string | undefined {
 }
 
 function exportFileName(scope: "page" | "all"): string {
-  const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  const timestamp = dayjs().format("YYYY-MM-DD-HH-mm-ss");
   return ["dbx-merged-result", scope === "page" ? "page" : "all", timestamp].join("_") + ".xlsx";
 }
 

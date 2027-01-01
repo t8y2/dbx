@@ -51,6 +51,7 @@ const props = withDefaults(
     driverProgressMap?: Record<string, DriverInstallProgress | null | undefined>;
     jdbcUpdate?: JdbcPluginStatus | null;
     mcpUpdate?: McpServerStatus | null;
+    mcpInstallError?: string;
     pluginUpdates?: MarketplacePluginListing[];
     componentUpdatesLoading?: boolean;
     componentUpdatesError?: string;
@@ -423,6 +424,7 @@ watch(
           </div>
         </div>
       </DialogHeader>
+      <p v-if="mcpInstallError" role="alert" class="max-h-28 overflow-auto px-5 py-2 text-xs break-words text-destructive">{{ t("settings.mcpInstallFailed") }} · {{ mcpInstallError }}</p>
 
       <div class="flex min-h-0 flex-auto flex-col">
         <div v-if="tabs.length" class="shrink-0 px-5 pb-2.5 pt-1.5">

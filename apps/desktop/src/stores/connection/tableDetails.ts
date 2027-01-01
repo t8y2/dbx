@@ -6,6 +6,8 @@ import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
+import { formatIndexKeys } from "@/lib/table/mysqlIndexOrder";
+import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation";
 import { mongoCollectionKindFromNode } from "@/lib/sidebar/mongoCollectionMutation";
 import { loadTableIndexes } from "@/lib/metadata/tableMetadataCache";
 import { buildColumnIndexMap, columnIndexNameKey } from "@/lib/dataGrid/dataGridColumnIndexIcon";
@@ -148,7 +150,7 @@ export function createTableDetails({
         targetNode,
         indexes.map((idx) => ({
           id: `${parentId}:${idx.name}`,
-          label: `${idx.name} (${idx.columns.join(", ")})`,
+          label: `${idx.name} (${formatIndexKeys(idx.columns, idx.key_directions)})`,
           type: "index" as const,
           connectionId,
           database,
@@ -270,7 +272,9 @@ export function createTableDetails({
     if (!node) return;
     const load = beginTreeNodeLoad(node);
     try {
-      const constraints = await api.listConstraints(connectionId, database, metadataQuerySchema(connectionId, database, schema), table, catalog);
+      const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
+      const metadataCapabilities = getTableMetadataCapabilities(databaseType);
+      const constraints = constraintsForConstraintsTab(await api.listConstraints(connectionId, database, metadataQuerySchema(connectionId, database, schema), table, catalog), metadataCapabilities.foreignKeys);
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       setLoadedTableMetadataChildren(
@@ -306,16 +310,20 @@ export function createTableDetails({
       if (!targetNode) return;
       setLoadedTableMetadataChildren(
         targetNode,
-        partitions.map((partition) => ({
-          id: `${parentId}:${partition.name}`,
-          label: `${partition.name} (${partition.partition_type}${partition.value ? `: ${partition.value}` : ""})`,
-          type: "partition" as const,
-          connectionId,
-          database,
-          schema,
-          tableName: table,
-          meta: partition,
-        })),
+        partitions.map((partition) => {
+          const detail = partition.partition_type ? `${partition.partition_type}${partition.value ? `: ${partition.value}` : ""}` : partition.value;
+          return {
+            id: `${parentId}:${partition.name}`,
+            label: detail ? `${partition.name} (${detail})` : partition.name,
+            objectName: partition.name,
+            type: "partition" as const,
+            connectionId,
+            database,
+            schema,
+            tableName: table,
+            meta: partition,
+          };
+        }),
       );
       targetNode.isExpanded = true;
     } catch (e) {
@@ -337,16 +345,20 @@ export function createTableDetails({
       if (!targetNode) return;
       setLoadedTableMetadataChildren(
         targetNode,
-        partitions.map((partition) => ({
-          id: `${parentId}:${partition.name}`,
-          label: `${partition.name} (${partition.partition_type}${partition.value ? `: ${partition.value}` : ""})`,
-          type: "subpartition" as const,
-          connectionId,
-          database,
-          schema,
-          tableName: table,
-          meta: partition,
-        })),
+        partitions.map((partition) => {
+          const detail = partition.partition_type ? `${partition.partition_type}${partition.value ? `: ${partition.value}` : ""}` : partition.value;
+          return {
+            id: `${parentId}:${partition.name}`,
+            label: detail ? `${partition.name} (${detail})` : partition.name,
+            objectName: partition.name,
+            type: "subpartition" as const,
+            connectionId,
+            database,
+            schema,
+            tableName: table,
+            meta: partition,
+          };
+        }),
       );
       targetNode.isExpanded = true;
     } catch (e) {

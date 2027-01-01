@@ -112,19 +112,23 @@ test("Agent and Rust matrices are bounded and do not cancel sibling failures", (
     assert.match(content, /fail-fast: false/);
     assert.ok(content.includes(`max-parallel: ${parallel}`));
     assert.ok(content.includes(`fromJSON(needs.changes.outputs.${output})`));
-    assert.match(content, /if: needs\.changes\.outputs\.[\w_]+ == 'true'/);
+    assert.match(content, /if: \$\{\{ false \}\}/);
     if (name.startsWith("agent-")) assert.ok(content.includes("needs: [changes, fast-checks, agent-checks]"));
   }
 });
 
-test("stable Rust, Agent and overall gates always inspect selected upstream results", () => {
+test("CNB-owned aggregates stay disabled while the GitHub-native gate remains active", () => {
   for (const [name, mode, dependencies] of [
     ["rust", "rust", ["fast-checks", "rust-fmt-clippy", "rust-test"]],
     ["agents", "agents", ["fast-checks", "agent-checks", "agent-rust", "agent-go", "agent-integration", "agent-java"]],
     ["frontend", "frontend", ["frontend-checks", "frontend-typecheck", "frontend-test"]],
-    ["ci", "all", ["rust", "agents", "frontend", "packages", "windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver", "nix-packaging"]],
+    ["ci", "github-native", ["windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver", "oracle-oci-windows"]],
   ]) {
     const content = job(name);
+    if (name !== "ci") {
+      assert.match(content, /if: \$\{\{ false \}\}/);
+      continue;
+    }
     // A superseded run must not leave a failing gate behind: when the workflow is
     // cancelled the selected upstream jobs are cancelled too, and `always()` alone
     // would still run the gate and report those cancellations as failures.
@@ -203,7 +207,8 @@ test("Oracle thin Go 1.20 build and OCI modfile split stay covered in release an
   assert.match(thin, /go-version: "1\.20\.14"/);
   assert.ok(thin.includes("cache-dependency-path: agents/drivers/oracle-go/go.sum"));
 
-  const oci = job("build-oracle-oci-native", release);
+  const ociWorkflow = readFileSync(new URL("../workflows/oracle-oci-windows.yml", import.meta.url), "utf8");
+  const oci = job("build", ociWorkflow);
   assert.ok(oci.includes("cache-dependency-path: agents/drivers/oracle-go/go.oci.sum"));
   assert.ok(oci.includes("go test -mod=readonly -modfile=go.oci.mod -tags oci ./..."));
   assert.ok(oci.includes("go build -mod=readonly -modfile=go.oci.mod -tags oci"));
@@ -579,6 +584,13 @@ test("the Win7 browser release disables LLVM LTO and limits build concurrency", 
   assert.match(browser, /^      CARGO_BUILD_JOBS: "1"$/m);
 });
 
+test("the Win7 browser catches trait recursion overflow before code generation", () => {
+  const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const browser = job("build-windows-7-static-browser", release);
+  assert.match(browser, /cargo rustc .*--bin dbx-web .*?-Z build-std=std,panic_abort -- -Drecursion-depth-exceeding-limit/);
+  assert.doesNotMatch(browser, /RUSTFLAGS:.*recursion-depth-exceeding-limit/);
+});
+
 test("legacy Windows builds keep the 8 MiB main-thread stack", () => {
   const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const sqlServerUserTest = readFileSync(new URL("../workflows/sqlserver2000-windows-user-test.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
@@ -594,4 +606,14 @@ test("legacy Windows builds keep the 8 MiB main-thread stack", () => {
     assert.match(job(name, release), stackFlag, `release job ${name} must keep the 8 MiB main-thread stack in RUSTFLAGS`);
   }
   assert.match(job("build-windows-7-x64", sqlServerUserTest), stackFlag, "the SQL Server 2000 Win7 test build must keep the 8 MiB main-thread stack");
+});
+
+test("Oracle OCI checks and the release build call the same Windows workflow", () => {
+  const oracle = job("oracle-oci-windows");
+  assert.match(oracle, /needs\.changes\.outputs\.oracle_oci_windows == 'true'/);
+  assert.match(oracle, /uses: \.\/\.github\/workflows\/oracle-oci-windows\.yml/);
+  const paths = job("changes");
+  assert.match(paths, /oracle_oci_windows:\n\s+- 'agents\/drivers\/oracle-go\/\*\*'\n\s+- '\.github\/workflows\/oracle-oci-windows\.yml'/);
+  const agents = readFileSync(new URL("../workflows/agents-release.yml", import.meta.url), "utf8");
+  assert.match(job("build-oracle-oci-native", agents), /uses: \.\/\.github\/workflows\/oracle-oci-windows\.yml\n\s+with:\n\s+upload_artifact: true/);
 });

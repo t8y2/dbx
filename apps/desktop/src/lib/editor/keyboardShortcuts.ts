@@ -286,6 +286,10 @@ export function isReopenClosedTabShortcut(event: ShortcutLikeEvent, shortcuts?: 
   return matchesShortcut(event, actionShortcut("reopenClosedTab", shortcuts));
 }
 
+export function isOpenRecentTabsShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("openRecentTabs", shortcuts));
+}
+
 export function isOpenRecentTablesShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
   return matchesShortcut(event, actionShortcut("openRecentTables", shortcuts));
 }
@@ -337,6 +341,10 @@ export function isDefaultQueryShortcutTarget(target: EventTarget | null, lastFoc
 
 export function isOpenSettingsShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
   return matchesShortcut(event, actionShortcut("openSettings", shortcuts));
+}
+
+export function isOpenPluginCenterShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("openPluginCenter", shortcuts));
 }
 
 export function isFocusSearchShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {

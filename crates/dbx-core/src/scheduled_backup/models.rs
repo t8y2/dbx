@@ -104,6 +104,8 @@ pub struct BackupRun {
     pub destination_directory: String,
     pub trigger: String,
     pub source: String,
+    #[serde(default)]
+    pub desktop_fallback: bool,
     pub status: String,
     pub started_at: String,
     #[serde(default)]
@@ -188,6 +190,14 @@ impl BackupConfig {
 }
 
 impl BackupSchedule {
+    pub(super) fn is_due(&self, now: DateTime<Utc>) -> Result<bool, String> {
+        if !self.enabled {
+            return Ok(false);
+        }
+        let next = DateTime::parse_from_rfc3339(&self.next_run_at).map_err(|_| "Invalid persisted backup time")?;
+        Ok(next <= now)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.config.validate()?;
         bounded_text(&self.id, 256, "Schedule ID")?;

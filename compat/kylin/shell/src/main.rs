@@ -5,6 +5,7 @@
 //! 所以桌面壳与后端运行时在这里被拆开：后端是零 glibc 依赖的静态二进制，
 //! 外壳只链接系统自带的 GTK3 / WebKitGTK 4.0。
 
+mod apt_info;
 mod backend;
 mod deb_update;
 mod pty;

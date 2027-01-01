@@ -36,4 +36,17 @@ describe("taskLoadTracker", () => {
 
     expect(applied).toEqual(["task-b"]);
   });
+
+  it("marks form-driven loads stale once a task load begins or is cancelled", () => {
+    const tracker = createTaskLoadTracker();
+    const beforeTaskLoad = tracker.watchGuard();
+    expect(beforeTaskLoad()).toBe(false);
+    tracker.begin("task-a");
+    expect(beforeTaskLoad()).toBe(true);
+
+    const afterTaskLoad = tracker.watchGuard();
+    expect(afterTaskLoad()).toBe(false);
+    tracker.cancel();
+    expect(afterTaskLoad()).toBe(true);
+  });
 });

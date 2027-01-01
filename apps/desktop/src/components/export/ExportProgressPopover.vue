@@ -3,16 +3,16 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
-import { Loader2, Check, CheckCircle2, XCircle, AlertCircle, Clock, X, FileDown, Database, DatabaseBackup, FileCode2, ArrowRightLeft, Layers3, GitCompareArrows, ChevronRight, FolderOpen, Copy, RotateCcw } from "@lucide/vue";
+import { Loader2, CheckCircle2, XCircle, AlertCircle, Clock, X, FileDown, Database, DatabaseBackup, FileCode2, ArrowRightLeft, Layers3, GitCompareArrows, ChevronRight, FolderOpen, Copy, RotateCcw } from "@lucide/vue";
 import { canReexecuteDataTransferTask, dataTransferTableNumber, formatDataTransferDuration, useExportTracker, type ExportTask } from "@/composables/useExportTracker";
 import { reexecuteDataTransferTask } from "@/composables/useDialogSources";
-import { dataTransferFailureCopyText } from "@/components/export/failureDetailCopyText";
+import DataTransferFailureDetails from "@/components/transfer/DataTransferFailureDetails.vue";
 import SqlFileProgressIndicator from "@/components/sql-file/SqlFileProgressIndicator.vue";
 import FailureDetailsList from "@/components/sql-file/FailureDetailsList.vue";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
-import { copyToClipboard } from "@/lib/common/clipboard";
+import { queryResultExportFileUrl } from "@/lib/backend/http";
 import * as api from "@/lib/backend/api";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 
@@ -41,22 +41,17 @@ const open = ref(false);
 const showAll = ref(false);
 const expandedFailureTaskIds = ref<string[]>([]);
 const revealingTaskIds = ref<string[]>([]);
-const copiedFailureDetailKey = ref("");
 const currentTime = ref(Date.now());
 const MAX_VISIBLE = 5;
 
 let elapsedTimer: ReturnType<typeof setInterval> | undefined;
-let copiedFailureDetailTimer: ReturnType<typeof setTimeout> | undefined;
-let unmounted = false;
 onMounted(() => {
   elapsedTimer = setInterval(() => {
     currentTime.value = Date.now();
   }, 1000);
 });
 onBeforeUnmount(() => {
-  unmounted = true;
   if (elapsedTimer) clearInterval(elapsedTimer);
-  if (copiedFailureDetailTimer) clearTimeout(copiedFailureDetailTimer);
 });
 
 const reversedTasks = computed(() => {
@@ -351,27 +346,6 @@ function hasUnlistedTaskError(task: ExportTask) {
   return true;
 }
 
-function dataTransferFailureDetailKey(taskId: string, table: string): string {
-  return `data-transfer:${taskId}:${table}`;
-}
-
-async function copyFailureDetail(text: string, key: string): Promise<void> {
-  try {
-    await copyToClipboard(text);
-    if (unmounted) return;
-    copiedFailureDetailKey.value = key;
-    if (copiedFailureDetailTimer) clearTimeout(copiedFailureDetailTimer);
-    copiedFailureDetailTimer = setTimeout(() => {
-      if (copiedFailureDetailKey.value === key) copiedFailureDetailKey.value = "";
-      copiedFailureDetailTimer = undefined;
-    }, 2000);
-    toast(t("exportProgress.failureDetailCopied"));
-  } catch (error: unknown) {
-    if (unmounted) return;
-    toast(t("exportProgress.failureDetailCopyFailed", { message: translateBackendError(t, error) }), 5000);
-  }
-}
-
 function openTask(task: ExportTask): void {
   open.value = false;
   task.onOpen?.();
@@ -456,34 +430,7 @@ function retryFailedTransfer(task: ExportTask): void {
                      dialog (selection, copy and export of the complete
                      statements); transfer failures keep their own list. -->
                 <FailureDetailsList v-if="task.kind === 'sql-file'" class="mt-1.5" :execution-id="task.exportId" :failures="task.sqlFileFailures ?? []" :omitted="task.sqlFileFailuresOmitted ?? 0" :file-name-hint="task.tableName" variant="popover" />
-                <template v-else>
-                  <button class="mt-1.5 flex items-center gap-1 text-xs font-medium text-foreground hover:text-primary" :aria-expanded="failureDetailsExpanded(task.exportId)" @click="toggleFailureDetails(task.exportId)">
-                    <ChevronRight class="h-3.5 w-3.5 shrink-0 transition-transform" :class="{ 'rotate-90': failureDetailsExpanded(task.exportId) }" />
-                    {{ failureDetailsExpanded(task.exportId) ? t("exportProgress.hideFailureDetails") : t("exportProgress.showFailureDetails", { count: failureDetailCount(task) }) }}
-                  </button>
-                  <div v-if="failureDetailsExpanded(task.exportId)" class="mt-1.5 max-h-44 overflow-y-auto rounded border border-destructive/20 bg-destructive/5">
-                    <div v-for="failure in task.transferFailures" :key="failure.table" class="border-b border-destructive/15 px-2.5 py-2 last:border-b-0">
-                      <div class="flex min-w-0 items-start justify-between gap-2">
-                        <div class="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-                          <span class="truncate" :title="failure.table">{{ failure.table }}</span>
-                        </div>
-                        <button
-                          type="button"
-                          class="flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-muted"
-                          :title="copiedFailureDetailKey === dataTransferFailureDetailKey(task.exportId, failure.table) ? t('exportProgress.failureDetailCopied') : t('exportProgress.copyFailureDetail')"
-                          :aria-label="copiedFailureDetailKey === dataTransferFailureDetailKey(task.exportId, failure.table) ? t('exportProgress.failureDetailCopied') : t('exportProgress.copyFailureDetail')"
-                          @click.stop="copyFailureDetail(dataTransferFailureCopyText(failure), dataTransferFailureDetailKey(task.exportId, failure.table))"
-                        >
-                          <Check v-if="copiedFailureDetailKey === dataTransferFailureDetailKey(task.exportId, failure.table)" class="h-3.5 w-3.5 text-green-500" aria-hidden="true" />
-                          <Copy v-else class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" aria-hidden="true" />
-                        </button>
-                      </div>
-                      <div class="mt-0.5 select-text whitespace-pre-wrap break-words text-destructive">{{ translateBackendError(t, failure.error) }}</div>
-                      <div v-if="failure.truncated" class="mt-0.5 text-muted-foreground">{{ t("exportProgress.failureDetailTruncated") }}</div>
-                    </div>
-                    <div v-if="task.transferFailuresOmitted" class="px-2.5 py-2 text-muted-foreground">{{ t("exportProgress.failureDetailsOmitted", { count: task.transferFailuresOmitted }) }}</div>
-                  </div>
-                </template>
+                <DataTransferFailureDetails v-else :task="task" :expanded="failureDetailsExpanded(task.exportId)" @update:expanded="toggleFailureDetails(task.exportId)" />
               </template>
             </div>
           </div>
@@ -495,6 +442,16 @@ function retryFailedTransfer(task: ExportTask): void {
             <button v-if="task.status === 'Error' && canReexecuteDataTransferTask(task)" type="button" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted" :title="t('transfer.reexecute')" :aria-label="t('transfer.reexecute')" @click.stop="retryFailedTransfer(task)">
               <RotateCcw class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" aria-hidden="true" />
             </button>
+            <a
+              v-if="task.webQueryResultDownloadGeneration && task.status === 'Done'"
+              :href="queryResultExportFileUrl(task.exportId, task.webQueryResultDownloadGeneration)"
+              :aria-label="t('exportProgress.downloadResult')"
+              :title="t('exportProgress.downloadResult')"
+              class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted"
+              download
+            >
+              <FileDown class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" aria-hidden="true" />
+            </a>
             <button v-if="canRevealTaskFile(task)" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted disabled:opacity-50" :title="t('exportProgress.openFolder')" :disabled="revealingTaskIds.includes(task.exportId)" @click="revealTaskFile(task)">
               <FolderOpen class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />
             </button>

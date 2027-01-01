@@ -31,7 +31,7 @@ test("mutation families retain accepted targets, failures, and refresh work", ()
   for (const name of ["confirmEmptyTable", "confirmTruncateTable"]) {
     const body = functionBody(name);
     assert.match(body, /sidebarDangerTarget\.value \?\? activeNode\.value/);
-    assert.match(body, /refreshMutatedTableDataTabsForNode\(node\)/);
+    assert.match(body, /refreshMutatedTableDataTabsForNode\(node,\s*\{\s*skipPendingChanges:\s*true\s*\}\)/);
     // Failure reporting (including the tableOperationFailed toast) lives in
     // the shared runDangerOperation helper, not inlined in each confirm*
     // function.

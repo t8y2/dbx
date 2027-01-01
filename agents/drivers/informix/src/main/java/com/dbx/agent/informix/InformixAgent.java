@@ -148,6 +148,31 @@ public final class InformixAgent extends AbstractJdbcAgent {
         };
     }
 
+    /** DECIMAL and MONEY store precision * 256 + scale in collength. */
+    static Integer numericPrecision(int coltype, int length) {
+        return isDecimal(coltype) ? (Integer) ((length >> 8) & 0xff) : null;
+    }
+
+    /** Scale 255 marks a floating-point DECIMAL(p), which was declared without a scale. */
+    static Integer numericScale(int coltype, int length) {
+        int scale = length & 0xff;
+        return isDecimal(coltype) && scale != 255 ? (Integer) scale : null;
+    }
+
+    /** VARCHAR and NVARCHAR store reserved space * 256 + maximum size in collength. */
+    static Integer characterMaximumLength(int coltype, int length) {
+        return switch (coltype % 256) {
+            case 0, 15, 40 -> length;
+            case 13, 16 -> length & 0xff;
+            default -> null;
+        };
+    }
+
+    private static boolean isDecimal(int coltype) {
+        int baseType = coltype % 256;
+        return baseType == 5 || baseType == 8;
+    }
+
     public static Set<Integer> primaryKeyColumnNumbers(List<Integer> parts) {
         Set<Integer> result = new HashSet<>();
         for (Integer part : parts) {
@@ -666,6 +691,11 @@ public final class InformixAgent extends AbstractJdbcAgent {
     }
 
     @Override
+    protected boolean moneyTakesPrecision() {
+        return true;
+    }
+
+    @Override
     public List<ColumnInfo> getColumns(String schema, String table) {
         return unchecked(() -> {
             Connection conn = requireConnected();
@@ -674,7 +704,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
             List<Object> args = new ArrayList<>();
             args.add(table);
             StringBuilder sql = new StringBuilder("""
-                SELECT c.colname, c.coltype, c.colno
+                SELECT c.colname, c.coltype, c.colno, c.collength
                 FROM syscolumns c
                 JOIN systables t ON t.tabid = c.tabid
                 WHERE t.tabname = ?
@@ -687,6 +717,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
                     while (rs.next()) {
                         String colname = rs.getString(1).trim();
                         int coltype = rs.getInt(2);
+                        int length = rs.getInt(4);
                         result.add(new ColumnInfo(
                             colname,
                             mapColType(coltype),
@@ -695,9 +726,9 @@ public final class InformixAgent extends AbstractJdbcAgent {
                             primaryKeyColumns.contains(rs.getInt(3)),
                             null,
                             null,
-                            null,
-                            null,
-                            null
+                            numericPrecision(coltype, length),
+                            numericScale(coltype, length),
+                            characterMaximumLength(coltype, length)
                         ));
                     }
                 }

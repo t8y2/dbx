@@ -508,7 +508,7 @@ pub async fn change_expired_password(
     let config = state.resolve_connection_credentials(body.config).await?;
     state
         .app
-        .change_expired_mysql_password(&config, &body.new_password, Some(owner.as_str()))
+        .change_expired_password(&config, &body.new_password, Some(owner.as_str()))
         .await
         .map(Json)
         .map_err(AppError::from)
@@ -1638,6 +1638,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: dbx_core::models::connection::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: dbx_core::models::connection::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: dbx_core::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: dbx_core::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -1956,7 +1957,10 @@ mod tests {
                 .await
                 .unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(detailed.0.message, "Connection successful");
-        assert_eq!(detailed.0.database_info, None);
+        let info = detailed.0.database_info.unwrap();
+        assert_eq!(info.product_name.as_deref(), Some("SQLite"));
+        // An empty file has no encoding yet.
+        assert_eq!(info.server_charset, None);
         assert!(state.app.configs.read().await.keys().all(|key| !key.starts_with("__test_")));
         assert!(state.app.with_connection_pools(|pools| pools.keys().all(|key| !key.starts_with("__test_"))).await);
 

@@ -1,6 +1,6 @@
 import type { TreeNode, TreeNodeType } from "@/types/database";
 import { createSidebarHighlightMatcher, type SidebarHighlightMatcher, type SidebarSearchHighlightRange, type SidebarSearchMatchMode } from "@/lib/sidebar/sidebarSearch";
-import { hiddenSearchNodeTypes, localTableSearchChildTypes, localTableSearchParentTypes, qualifiedTableQueryMatchesScope, splitQualifiedLocalTableQuery, type QualifiedSidebarTableQuery } from "@/lib/sidebar/sidebarSearchTree";
+import { hiddenSearchNodeTypes, localTableSearchChildTypes, localTableSearchParentTypes, qualifiedTableQueryMatchesScope, sidebarSearchTarget, splitQualifiedLocalTableQuery, type QualifiedSidebarTableQuery } from "@/lib/sidebar/sidebarSearchTree";
 import { isTreeGroupNodeType } from "@/lib/sidebar/treeNodeGroup";
 
 export interface SidebarSearchHighlightSegment {
@@ -158,12 +158,13 @@ export function collectScopedSidebarSearchQueries(options: { nodes: readonly Tre
   return { scopedTableQueries, scopedIndexQueries };
 }
 
-function combineHighlightMatchers(matchers: readonly SidebarHighlightMatcher[]): SidebarHighlightMatcher {
-  if (matchers.length === 1) return matchers[0]!;
+function combineHighlightMatchers(matchers: readonly SidebarHighlightMatcher[], type: TreeNodeType): SidebarHighlightMatcher {
+  const target = sidebarSearchTarget(type);
+  if (matchers.length === 1) return (text) => matchers[0]!(text, target);
   return (text) => {
     const combined: SidebarSearchHighlightRange[] = [];
     for (const matcher of matchers) {
-      const ranges = matcher(text);
+      const ranges = matcher(text, target);
       if (ranges.length > 0) combined.push(...ranges);
     }
     return combined.length > 0 ? mergeHighlightRanges(combined, text.length) : [];
@@ -204,9 +205,9 @@ export function createSidebarSearchHighlightResolver(options: SidebarSearchHighl
       if (qualified) {
         const rawMatcher = createSidebarHighlightMatcher(rawQuery, { matchMode: tableMatchMode });
         const nameMatcher = createSidebarHighlightMatcher(qualified.name, { matchMode: tableMatchMode });
-        matcher = (text) => {
-          const fullRanges = rawMatcher(text);
-          return fullRanges.length > 0 ? fullRanges : nameMatcher(text);
+        matcher = (text, target) => {
+          const fullRanges = rawMatcher(text, target);
+          return fullRanges.length > 0 ? fullRanges : nameMatcher(text, target);
         };
       } else {
         matcher = createSidebarHighlightMatcher(rawQuery, { matchMode: tableMatchMode });
@@ -292,9 +293,9 @@ export function createSidebarSearchHighlightResolver(options: SidebarSearchHighl
     if (labelMatchers.length === 0 && commentMatchers.length === 0 && secondaryMatchers.length === 0) return null;
 
     return {
-      matchLabel: combineHighlightMatchers(labelMatchers),
-      matchComment: commentMatchers.length > 0 ? combineHighlightMatchers(commentMatchers) : null,
-      matchSecondary: secondaryMatchers.length > 0 ? combineHighlightMatchers(secondaryMatchers) : null,
+      matchLabel: combineHighlightMatchers(labelMatchers, node.type),
+      matchComment: commentMatchers.length > 0 ? combineHighlightMatchers(commentMatchers, node.type) : null,
+      matchSecondary: secondaryMatchers.length > 0 ? combineHighlightMatchers(secondaryMatchers, node.type) : null,
     };
   };
 

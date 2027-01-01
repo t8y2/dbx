@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, computed, onBeforeUnmount } from "vue";
+import { ref, watch, computed, onBeforeUnmount, useId } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCw } from "@lucide/vue";
 import { RecycleScroller } from "vue-virtual-scroller";
@@ -62,6 +62,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const kafkaConfigsId = useId();
 
 const topics = ref<TopicInfo[]>([]);
 const loading = ref(false);
@@ -102,6 +103,7 @@ const formData = ref({
   perm: 6,
 });
 
+const kafkaConfigsInput = ref("");
 const newPartitions = ref(4);
 
 const includeNonPersistent = ref(false);
@@ -443,6 +445,7 @@ function openCreateDialog() {
     writeQueueNums: 8,
     perm: 6,
   };
+  kafkaConfigsInput.value = "";
   showCreateDialog.value = true;
 }
 
@@ -527,6 +530,19 @@ async function handleCreate() {
     dialogError.value = t("mqTopics.topicNameRequired");
     return;
   }
+  const kafkaConfigs = new Map<string, string>();
+  if (isKafkaCluster.value) {
+    for (const line of kafkaConfigsInput.value.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const separator = line.indexOf("=");
+      const key = separator < 0 ? "" : line.slice(0, separator).trim();
+      if (!key || kafkaConfigs.has(key)) {
+        dialogError.value = t("mqTopics.invalidKafkaConfigs");
+        return;
+      }
+      kafkaConfigs.set(key, line.slice(separator + 1));
+    }
+  }
   loading.value = true;
   error.value = undefined;
   try {
@@ -536,6 +552,9 @@ async function handleCreate() {
       topic: formData.value.topicName,
       persistent: formData.value.persistent,
     };
+    if (kafkaConfigs.size) {
+      topicRef.kafkaConfigs = Object.fromEntries(kafkaConfigs);
+    }
     if (isKafkaCluster.value) topicRef.replicationFactor = formData.value.replicationFactor;
     if (isRocketMqCluster.value) {
       topicRef.messageType = formData.value.messageType;
@@ -958,6 +977,11 @@ onBeforeUnmount(() => {
                 <input v-model.number="formData.partitions" type="number" min="1" max="256" :disabled="readOnly" />
                 <div class="form-hint">{{ t("mqTopics.partitionHint") }}</div>
               </div>
+            </div>
+            <div v-if="isKafkaCluster" class="form-group">
+              <label :for="kafkaConfigsId">{{ t("mqTopics.kafkaConfigs") }}</label>
+              <textarea :id="kafkaConfigsId" v-model="kafkaConfigsInput" :aria-describedby="`${kafkaConfigsId}-hint`" rows="3" placeholder="retention.ms=3600000" :disabled="readOnly" />
+              <div :id="`${kafkaConfigsId}-hint`" class="form-hint">{{ t("mqTopics.kafkaConfigsHint") }}</div>
             </div>
             <div v-if="dialogError" class="form-error">{{ dialogError }}</div>
           </div>
@@ -1501,7 +1525,8 @@ button:disabled {
 }
 
 .form-group input[type="text"],
-.form-group input[type="number"] {
+.form-group input[type="number"],
+.form-group textarea {
   width: 100%;
   padding: 8px 12px;
   border: 1px solid var(--color-border);
@@ -1510,7 +1535,12 @@ button:disabled {
   box-sizing: border-box;
 }
 
-.form-group input:disabled {
+.form-group textarea {
+  resize: vertical;
+}
+
+.form-group input:disabled,
+.form-group textarea:disabled {
   background: var(--color-background-secondary);
   color: var(--color-text-secondary);
 }

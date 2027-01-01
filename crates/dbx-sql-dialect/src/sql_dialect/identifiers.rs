@@ -72,6 +72,17 @@ pub fn qualified_table_name(database_type: Option<DatabaseType>, schema: Option<
     quote_table_identifier(database_type, table_name)
 }
 
+pub fn is_tdengine_jdbc(database_type: Option<DatabaseType>, driver_profile: Option<&str>) -> bool {
+    database_type == Some(DatabaseType::Jdbc)
+        && driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case("tdengine"))
+}
+
+/// TDengine WebSocket statements may ignore the JDBC catalog. Prefer the database
+/// selected in the sidebar, with schema as a fallback for metadata-only callers.
+pub fn tdengine_table_database<'a>(database: Option<&'a str>, schema: Option<&'a str>) -> Option<&'a str> {
+    [database, schema].into_iter().flatten().map(str::trim).find(|name| !name.is_empty())
+}
+
 /// Like `qualified_table_name`, but also supports 3-part names for SQL Server
 /// (`<database>.<schema>.<table>`), Databricks Unity Catalog
 /// (`<catalog>.<schema>.<table>`), and Doris/StarRocks external catalogs
@@ -88,6 +99,9 @@ pub fn qualified_table_name_with_catalog(
     database: Option<&str>,
     table_name: &str,
 ) -> String {
+    if database_type == Some(DatabaseType::Tdengine) {
+        return qualified_table_name(database_type, tdengine_table_database(database, schema), table_name);
+    }
     let catalog = catalog.map(str::trim).filter(|catalog| !catalog.is_empty());
     if database_type == Some(DatabaseType::Databricks) {
         let catalog = catalog.or_else(|| database.map(str::trim).filter(|database| !database.is_empty()));
@@ -198,9 +212,13 @@ pub fn quote_table_identifier(database_type: Option<DatabaseType>, name: &str) -
         // storesUpperCaseIdentifiers=true / supportsMixedCaseIdentifiers=false), so
         // `select * from rs_salest_budget` resolves to RS_SALEST_BUDGET. Quoting the
         // name preserves its case instead, and the generated UPDATE then finds no such
-        // table (#11986). Emit simple names unquoted, as Informix does; a name that
-        // needs quoting keeps the generic double-quote form.
-        Some(DatabaseType::Sundb) if is_simple_informix_identifier(name) => name.to_string(),
+        // table (#11986). Emit simple non-reserved names unquoted, as Informix does; a
+        // name that needs quoting keeps the generic double-quote form. The reserved-word
+        // gate is shared with the structure editor's `quote_ident` so both Sundb arms
+        // never drift apart (#18160).
+        Some(DatabaseType::Sundb) if is_simple_informix_identifier(name) && !is_sundb_reserved_identifier(name) => {
+            name.to_string()
+        }
         Some(DatabaseType::SqlServer) => format!("[{}]", name.replace(']', "]]")),
         _ => format!("\"{}\"", name.replace('"', "\"\"")),
     }
@@ -246,6 +264,136 @@ fn is_explicitly_quoted_identifier(name: &str) -> bool {
         && ((name.starts_with('"') && name.ends_with('"'))
             || (name.starts_with('`') && name.ends_with('`'))
             || (name.starts_with('[') && name.ends_with(']')))
+}
+
+/// SUNDB keeps its reserved-word list server-side (the driver's `getSQLKeywords()` reads
+/// `DICTIONARY_SCHEMA.IMPLEMENTATION_INFO@LOCAL`), so it cannot be enumerated offline. This
+/// subset follows the Oracle reserved words SUNDB's DDL surface is patterned on (`DUAL`,
+/// `COMMENT ON`, `SET SCHEMA`, sequence DDL) and covers the words generated statements can
+/// actually emit as bare identifiers. Quoting a non-reserved name is always safe (a quoted
+/// name exact-matches its stored spelling), so the list errs toward inclusion; baring a
+/// missed word only risks the pre-#18156 quoted form, which was the previous behavior.
+/// Notably *excluded* are names the editor legitimately meets that sqlparser would flag:
+/// `STATUS` (#18156's own column), `YEAR` (#12002), `NAME`, `TYPE`, `DATA`, `COUNT`. The
+/// classic Oracle list also reserves `LEVEL` (`FOR UPDATE` / `LEVEL` in hierarchical
+/// queries), so it stays in the subset — quoting it costs nothing and baring it risks a
+/// syntax error.
+const SUNDB_RESERVED_IDENTIFIERS: &[&str] = &[
+    "ACCESS",
+    "ADD",
+    "ALL",
+    "ALTER",
+    "AND",
+    "ANY",
+    "AS",
+    "ASC",
+    "AUDIT",
+    "BETWEEN",
+    "BY",
+    "CHAR",
+    "CHECK",
+    "CLUSTER",
+    "COLUMN",
+    "COMMENT",
+    "COMPRESS",
+    "CONNECT",
+    "CREATE",
+    "CURRENT",
+    "DATE",
+    "DECIMAL",
+    "DEFAULT",
+    "DELETE",
+    "DESC",
+    "DISTINCT",
+    "DROP",
+    "ELSE",
+    "EXCLUSIVE",
+    "EXISTS",
+    "FILE",
+    "FLOAT",
+    "FOR",
+    "FROM",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "IDENTIFIED",
+    "IMMEDIATE",
+    "IN",
+    "INCREMENT",
+    "INDEX",
+    "INITIAL",
+    "INSERT",
+    "INTEGER",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "LEVEL",
+    "LIKE",
+    "LOCK",
+    "LONG",
+    "MAXEXTENTS",
+    "MINUS",
+    "MLSLABEL",
+    "MODE",
+    "MODIFY",
+    "NOAUDIT",
+    "NOCOMPRESS",
+    "NOT",
+    "NOWAIT",
+    "NULL",
+    "NUMBER",
+    "OF",
+    "OFFLINE",
+    "ON",
+    "ONLINE",
+    "OPTION",
+    "OR",
+    "ORDER",
+    "PCTFREE",
+    "PRIOR",
+    "PUBLIC",
+    "RAW",
+    "RENAME",
+    "RESOURCE",
+    "REVOKE",
+    "ROW",
+    "ROWID",
+    "ROWNUM",
+    "ROWS",
+    "SELECT",
+    "SESSION",
+    "SET",
+    "SHARE",
+    "SIZE",
+    "SMALLINT",
+    "START",
+    "SUCCESSFUL",
+    "SYNONYM",
+    "SYSDATE",
+    "TABLE",
+    "THEN",
+    "TO",
+    "TRIGGER",
+    "UID",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USER",
+    "VALIDATE",
+    "VALUES",
+    "VARCHAR",
+    "VARCHAR2",
+    "VIEW",
+    "WHENEVER",
+    "WHERE",
+    "WITH",
+];
+
+/// Whether `name` spells a SUNDB reserved word in the conservative subset above. Shared by
+/// the data layer's `quote_table_identifier` and the structure editor's `quote_ident`
+/// (dbx-sql-schema) so the two Sundb arms cannot drift apart (#18160).
+pub fn is_sundb_reserved_identifier(name: &str) -> bool {
+    SUNDB_RESERVED_IDENTIFIERS.iter().any(|keyword| keyword.eq_ignore_ascii_case(name))
 }
 
 pub fn is_simple_lower_identifier(name: &str) -> bool {
@@ -586,6 +734,281 @@ fn is_simple_unquoted_identifier(name: &str) -> bool {
         && chars.all(|ch| ch == '_' || ch == '$' || ch.is_ascii_alphanumeric())
 }
 
+/// Whether a PostgreSQL identifier may be written without delimiters and still
+/// address the object the catalog reported. PostgreSQL folds every unquoted name
+/// to lowercase, so only an all-lowercase simple name is equivalent: a catalog
+/// name such as `Amount` must keep its quotes, otherwise `Amount` folds to
+/// `amount` and addresses a different column when both exist (#17794).
+/// Reserved words and names the grammar cannot carry bare keep their quotes.
+pub fn is_optional_postgres_identifier(name: &str) -> bool {
+    is_simple_lower_identifier(name) && !is_postgres_reserved_identifier(name)
+}
+
+/// SAP HANA 2.0 / Cloud `RESERVED_KEYWORDS` plus core SQL reserved words that
+/// must remain double-quoted in INSERT table/column references.
+pub fn is_saphana_reserved_identifier(name: &str) -> bool {
+    matches!(
+        name,
+        "ALL"
+            | "ALTER"
+            | "AND"
+            | "ANY"
+            | "ARRAY"
+            | "AS"
+            | "ASC"
+            | "AUTHORIZATION"
+            | "BEFORE"
+            | "BEGIN"
+            | "BETWEEN"
+            | "BOTH"
+            | "BY"
+            | "CASE"
+            | "CAST"
+            | "CHAR"
+            | "CHECK"
+            | "COLUMN"
+            | "CONDITION"
+            | "CONNECT"
+            | "CONSTRAINT"
+            | "CREATE"
+            | "CROSS"
+            | "CUBE"
+            | "CURRENT"
+            | "CURRENT_CONNECTION"
+            | "CURRENT_DATE"
+            | "CURRENT_OBJECT_SCHEMA"
+            | "CURRENT_SCHEMA"
+            | "CURRENT_TIME"
+            | "CURRENT_TIMESTAMP"
+            | "CURRENT_TIMEZONE"
+            | "CURRENT_TRANSACTION_ISOLATION_LEVEL"
+            | "CURRENT_USER"
+            | "CURRENT_UTCDATE"
+            | "CURRENT_UTCTIME"
+            | "CURRENT_UTCTIMESTAMP"
+            | "CURRVAL"
+            | "CURSOR"
+            | "DATE"
+            | "DECLARE"
+            | "DEFAULT"
+            | "DELETE"
+            | "DESC"
+            | "DISTINCT"
+            | "DO"
+            | "DROP"
+            | "ELSE"
+            | "ELSEIF"
+            | "END"
+            | "ESCAPE"
+            | "EXCEPT"
+            | "EXCEPTION"
+            | "EXEC"
+            | "EXECUTE"
+            | "EXISTS"
+            | "EXPLAIN"
+            | "FALSE"
+            | "FETCH"
+            | "FOR"
+            | "FOREIGN"
+            | "FROM"
+            | "FULL"
+            | "GRANT"
+            | "GROUP"
+            | "GROUPING"
+            | "HAVING"
+            | "IF"
+            | "IN"
+            | "INDEX"
+            | "INNER"
+            | "INOUT"
+            | "INSERT"
+            | "INTERSECT"
+            | "INTO"
+            | "IS"
+            | "JOIN"
+            | "KEY"
+            | "LATERAL"
+            | "LEADING"
+            | "LEFT"
+            | "LIKE"
+            | "LIMIT"
+            | "LOCAL"
+            | "LOOP"
+            | "MERGE"
+            | "MINUS"
+            | "NATURAL"
+            | "NCHAR"
+            | "NEXTVAL"
+            | "NOT"
+            | "NULL"
+            | "OF"
+            | "OFFSET"
+            | "ON"
+            | "ONLY"
+            | "OR"
+            | "ORDER"
+            | "OUT"
+            | "OUTER"
+            | "OVER"
+            | "PARTITION"
+            | "PRIMARY"
+            | "PRIOR"
+            | "PROCEDURE"
+            | "PUBLIC"
+            | "RANGE"
+            | "RECURSIVE"
+            | "REFERENCES"
+            | "REPLACE"
+            | "RETURN"
+            | "RETURNS"
+            | "REVERSE"
+            | "REVOKE"
+            | "RIGHT"
+            | "ROLLUP"
+            | "ROW"
+            | "ROWID"
+            | "ROWS"
+            | "SCHEMA"
+            | "SELECT"
+            | "SESSION_USER"
+            | "SET"
+            | "SOME"
+            | "SQL"
+            | "START"
+            | "SYSUUID"
+            | "TABLE"
+            | "TABLESAMPLE"
+            | "THEN"
+            | "TIME"
+            | "TIMESTAMP"
+            | "TO"
+            | "TOP"
+            | "TRAILING"
+            | "TRIGGER"
+            | "TRUE"
+            | "UNION"
+            | "UNIQUE"
+            | "UNKNOWN"
+            | "UNNEST"
+            | "UPDATE"
+            | "UPSERT"
+            | "USER"
+            | "USING"
+            | "UTCTIMESTAMP"
+            | "VALUES"
+            | "VIEW"
+            | "WHEN"
+            | "WHERE"
+            | "WHILE"
+            | "WINDOW"
+            | "WITH"
+            | "WITHIN"
+    )
+}
+
+/// Returns `true` when `name` is a safe unquoted SAP HANA simple identifier.
+///
+/// SAP HANA folds unquoted simple identifiers to uppercase, so only uppercase
+/// non-reserved ASCII names matching `^[A-Z_][A-Z0-9_$#]*$` can safely omit
+/// double quotes without changing identifier identity or breaking parsing.
+pub fn is_safe_unquoted_saphana_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_uppercase() || first == '_')
+        && chars.all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || matches!(ch, '_' | '$' | '#'))
+        && !is_saphana_reserved_identifier(name)
+}
+
+/// Quotes a SAP HANA INSERT identifier only when double quotes are required to
+/// preserve exact case, special characters, or reserved keywords.
+pub fn quote_saphana_insert_identifier(name: &str) -> String {
+    if is_safe_unquoted_saphana_identifier(name) {
+        name.to_string()
+    } else {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+}
+
+/// Formats a SAP HANA INSERT table reference (`SCHEMA.TABLE` or `TABLE`),
+/// omitting double quotes on segments that are safe unquoted identifiers.
+pub fn qualified_saphana_insert_table_name(schema: Option<&str>, table_name: &str) -> String {
+    let table = quote_saphana_insert_identifier(table_name);
+    schema
+        .filter(|schema| !schema.trim().is_empty())
+        .map(|schema| format!("{}.{table}", quote_saphana_insert_identifier(schema)))
+        .unwrap_or(table)
+}
+
+/// Unquotes safe uppercase SAP HANA identifier segments inside an already
+/// formatted dotted table reference (e.g. `"APP"."USERS"` -> `APP.USERS`,
+/// `"APP"."MixedCase"` -> `APP."MixedCase"`), preserving unsafe segments and
+/// malformed references verbatim.
+pub fn unquote_optional_saphana_qualified_name(reference: &str) -> String {
+    let bytes = reference.as_bytes();
+    let mut parts = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let start = index;
+        if bytes[index] == b'"' {
+            index += 1;
+            let mut unescaped = String::new();
+            let mut closed = false;
+            while index < bytes.len() {
+                if bytes[index] == b'"' {
+                    if bytes.get(index + 1) == Some(&b'"') {
+                        unescaped.push('"');
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    closed = true;
+                    break;
+                }
+                let Some(ch) = reference[index..].chars().next() else {
+                    return reference.to_string();
+                };
+                unescaped.push(ch);
+                index += ch.len_utf8();
+            }
+            if !closed || (index < bytes.len() && bytes[index] != b'.') {
+                return reference.to_string();
+            }
+            if is_safe_unquoted_saphana_identifier(&unescaped) {
+                parts.push(unescaped);
+            } else {
+                parts.push(reference[start..index].to_string());
+            }
+        } else {
+            while index < bytes.len() && bytes[index] != b'.' {
+                if bytes[index] == b'"' {
+                    return reference.to_string();
+                }
+                let Some(ch) = reference[index..].chars().next() else {
+                    return reference.to_string();
+                };
+                index += ch.len_utf8();
+            }
+            if index == start {
+                return reference.to_string();
+            }
+            parts.push(reference[start..index].to_string());
+        }
+        if index < bytes.len() {
+            index += 1;
+            if index == bytes.len() {
+                return reference.to_string();
+            }
+        }
+    }
+    if parts.is_empty() {
+        reference.to_string()
+    } else {
+        parts.join(".")
+    }
+}
+
 /// Qualified table name for transfer SQL.
 ///
 /// * Without catalog: produces `schema.table` (or just `table` for MySQL family).
@@ -634,5 +1057,74 @@ mod tests {
     #[test]
     fn still_escapes_a_quote_inside_a_plain_postgres_name() {
         assert_eq!(quote_table_identifier(Some(DatabaseType::Postgres), "we\"ird"), "\"we\"\"ird\"");
+    }
+
+    #[test]
+    fn optional_postgres_identifier_requires_the_folded_spelling() {
+        // #17794: PostgreSQL folds every unquoted identifier to lowercase, so only a
+        // name that already is the folded spelling may lose its quotes. `Amount`
+        // would otherwise address the separate `amount` column.
+        for safe in ["col_name", "amount", "_id", "col$1"] {
+            assert!(is_optional_postgres_identifier(safe), "expected bare-safe: {safe}");
+        }
+        for quoted in ["Amount", "AMOUNT", "COL_NAME", "order", "my col", "col-name", "中文"] {
+            assert!(!is_optional_postgres_identifier(quoted), "expected quoted: {quoted}");
+        }
+    }
+
+    #[test]
+    fn saphana_insert_identifier_omits_safe_uppercase_quotes_and_preserves_unsafe_names() {
+        for safe in ["MANDT", "USERS", "APP", "ORDER_ID", "_SYS_BIC", "COL_1", "AMT$1", "TAG#1"] {
+            assert!(is_safe_unquoted_saphana_identifier(safe), "expected safe: {safe}");
+            assert_eq!(quote_saphana_insert_identifier(safe), safe);
+        }
+        for (raw, expected) in [
+            ("users", "\"users\""),
+            ("MixedCase", "\"MixedCase\""),
+            ("ORDER", "\"ORDER\""),
+            ("SELECT", "\"SELECT\""),
+            ("GROUP", "\"GROUP\""),
+            ("CURRENT_USER", "\"CURRENT_USER\""),
+            ("TABLESAMPLE", "\"TABLESAMPLE\""),
+            ("SYSUUID", "\"SYSUUID\""),
+            ("/BIC/FZTEST", "\"/BIC/FZTEST\""),
+            ("EVENT LOG", "\"EVENT LOG\""),
+            ("A\"B", "\"A\"\"B\""),
+            ("A-B", "\"A-B\""),
+            ("A.B", "\"A.B\""),
+            ("123ABC", "\"123ABC\""),
+            ("#TEMP", "\"#TEMP\""),
+            ("$ROWID$", "\"$ROWID$\""),
+            ("中文列", "\"中文列\""),
+            ("", "\"\""),
+        ] {
+            assert!(!is_safe_unquoted_saphana_identifier(raw), "expected quoted: {raw}");
+            assert_eq!(quote_saphana_insert_identifier(raw), expected);
+        }
+    }
+
+    #[test]
+    fn saphana_qualified_insert_table_name_and_unquote_preserve_unsafe_segments() {
+        assert_eq!(qualified_saphana_insert_table_name(Some("APP"), "USERS"), "APP.USERS");
+        assert_eq!(qualified_saphana_insert_table_name(Some("APP"), "MixedCase"), "APP.\"MixedCase\"");
+        assert_eq!(qualified_saphana_insert_table_name(Some("MixedSchema"), "USERS"), "\"MixedSchema\".USERS");
+        assert_eq!(qualified_saphana_insert_table_name(Some("APP"), "ORDER"), "APP.\"ORDER\"");
+        assert_eq!(qualified_saphana_insert_table_name(Some("APP"), "/BIC/FZTEST"), "APP.\"/BIC/FZTEST\"");
+        assert_eq!(qualified_saphana_insert_table_name(Some(" APP"), "USERS"), r#"" APP".USERS"#);
+        assert_eq!(qualified_saphana_insert_table_name(None, "USERS"), "USERS");
+        assert_eq!(qualified_saphana_insert_table_name(Some("   "), "USERS"), "USERS");
+
+        assert_eq!(unquote_optional_saphana_qualified_name("\"APP\".\"USERS\""), "APP.USERS");
+        assert_eq!(unquote_optional_saphana_qualified_name("\"APP\".\"users\""), "APP.\"users\"");
+        assert_eq!(unquote_optional_saphana_qualified_name("\"APP\".\"MixedCase\""), "APP.\"MixedCase\"");
+        assert_eq!(unquote_optional_saphana_qualified_name("\"APP\".\"ORDER\""), "APP.\"ORDER\"");
+        assert_eq!(unquote_optional_saphana_qualified_name("\"APP\".\"/BIC/FZTEST\""), "APP.\"/BIC/FZTEST\"");
+        assert_eq!(unquote_optional_saphana_qualified_name("\"APP\".\"A.B\""), "APP.\"A.B\"");
+        assert_eq!(unquote_optional_saphana_qualified_name("\"APP\".\"A\"\"B\""), "APP.\"A\"\"B\"");
+        assert_eq!(unquote_optional_saphana_qualified_name("\"中文\".\"USERS\""), "\"中文\".USERS");
+        assert_eq!(unquote_optional_saphana_qualified_name("APP.USERS"), "APP.USERS");
+        assert_eq!(unquote_optional_saphana_qualified_name("\"UNCLOSED"), "\"UNCLOSED");
+        assert_eq!(unquote_optional_saphana_qualified_name("\"APP\"x.\"USERS\""), "\"APP\"x.\"USERS\"");
+        assert_eq!(unquote_optional_saphana_qualified_name("\"APP\"."), "\"APP\".");
     }
 }

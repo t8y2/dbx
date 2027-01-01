@@ -40,10 +40,20 @@ describe("SQL reference analysis dialect", () => {
     ).toBe("spark");
   });
 
+  it.each(["hive", "transwarp", "argo"] as const)("uses Hive grammar for %s connections", (databaseType) => {
+    expect(
+      sqlReferenceAnalysisDialectFor({
+        databaseType,
+        identifierQuote: "`",
+        fallbackDialect: "generic",
+      }),
+    ).toBe("hive");
+  });
+
   it("preserves the configured fallback for other connection types", () => {
     expect(
       sqlReferenceAnalysisDialectFor({
-        databaseType: "hive",
+        databaseType: "impala",
         identifierQuote: "`",
         fallbackDialect: "generic",
       }),

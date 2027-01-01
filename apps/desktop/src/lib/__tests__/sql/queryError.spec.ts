@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isConnectionTimeoutErrorMessage, isQueryTimeoutErrorMessage } from "@/lib/sql/queryError";
+import { isConnectionTimeoutErrorMessage, isMysqlCollationError, isQueryTimeoutErrorMessage, oracleQueryErrorHint } from "@/lib/sql/queryError";
 
 describe("isConnectionTimeoutErrorMessage", () => {
   it("detects connection creation and handshake timeouts", () => {
@@ -114,4 +114,51 @@ describe("isQueryTimeoutErrorMessage", () => {
     // Agent RPC errors that are not timeouts must not trigger the action.
     expect(isQueryTimeoutErrorMessage('Agent RPC error (-1): syntax error at or near "select"')).toBe(false);
   });
+});
+
+describe("isMysqlCollationError", () => {
+  it.each([1267, 1270, 1271])("matches native MySQL error %i even with a localized message", (code) => {
+    expect(isMysqlCollationError("Server error: `ERROR " + code + " (HY000): 排序规则冲突' SQL text omitted")).toBe(true);
+  });
+
+  it("recognizes the native detail behind a translated DBX error", () => {
+    expect(
+      isMysqlCollationError("SQL failed", {
+        version: 1,
+        code: "DBX-JDBC-4001",
+        messageKey: "backendErrors.jdbc.sqlFailed",
+        messageParams: { stage: "execute" },
+        source: "jdbcAgent",
+        operationOutcome: "unknown",
+        detail: "ERROR 1271 (HY000): Illegal mix of collations for operation 'UNION'",
+      }),
+    ).toBe(true);
+  });
+
+  it.each(["ERROR 12710: other", "ERROR 1064 (42000): near '1271'", "at line 1267: invalid input", "ERROR 1271 (42000): other"])("ignores unrelated messages: %s", (message) => {
+    expect(isMysqlCollationError(message)).toBe(false);
+  });
+});
+
+describe("oracleQueryErrorHint", () => {
+  it("explains the first Oracle error without altering the server text", () => {
+    const error = "ORA-00955: name is already used by an existing object\nError at position: 22";
+    expect(oracleQueryErrorHint(error)).toEqual({ title: "ORA-00955", messageKey: "editor.oracleNameInUse" });
+    expect(oracleQueryErrorHint("Agent RPC error (-1): java.sql.SQLSyntaxErrorException: ORA-00942: table or view does not exist")?.messageKey).toBe("editor.oracleMissingTable");
+    expect(oracleQueryErrorHint("ORA-00904: invalid identifier\nORA-06512: at line 10")?.messageKey).toBe("editor.oracleInvalidIdentifier");
+    expect(oracleQueryErrorHint("ORA-00001: unique constraint violated")?.messageKey).toBe("editor.oracleDuplicateKey");
+  });
+});
+
+it.each(["ORA-009550: other", "ORA-06512: at line 1\nORA-00955: other", "ORA-20001: ORA-00942: nested", "SELECT 'ORA-00955: example'", "Error in identifier ORA-00904: text", " ".repeat(256) + "ORA-00001: ignored"])("ignores unrelated or nested Oracle errors: %s", (message) => {
+  expect(oracleQueryErrorHint(message)).toBeUndefined();
+});
+
+it("keeps Oracle hints for old results when the locale changes without parsing arbitrary summaries", () => {
+  const summaries = ["Database agent returned an unclassified error.", "数据库 Agent 返回了未分类错误。", "数据库返回了 SQL 错误（阶段：execute）。"];
+  for (const summary of summaries) {
+    expect(oracleQueryErrorHint(summary + "\n\nORA-00955: name is already used", summaries)?.title).toBe("ORA-00955");
+  }
+  expect(oracleQueryErrorHint("ORA-20001: other\n\nORA-00955: nested", summaries)).toBeUndefined();
+  expect(oracleQueryErrorHint("SQL text\n\nORA-00955: sample", summaries)).toBeUndefined();
 });

@@ -39,3 +39,35 @@ describe("SQL parameter analysis input", () => {
     expect(substituteSqlParameters(sql, { packetCode: { kind: "string", value: "abc" } }, { databaseType: "mysql" })).toBe("SELECT * FROM packets WHERE htm = 'abc' AND other = 'abc' ORDER BY djbth");
   });
 });
+
+describe("MyBatis comparison operators in editor analysis", () => {
+  it.each([
+    ["&lt;", "<"],
+    ["&gt;", ">"],
+    ["&lt;=", "<="],
+    ["&gt;=", ">="],
+    ["&lt;&gt;", "<>"],
+    ["&lt;=&gt;", "<=>"],
+  ])("matches execution for %s without shifting later references", (entity, operator) => {
+    const sql = "SELECT '😀' FROM projects i\r\nWHERE (CASE WHEN i.end_time IS NULL THEN 1=1 ELSE i.end_time " + entity + " NOW() END) AND id = #{project.id}";
+    const options = { databaseType: "mysql" as const };
+    const analysis = maskSqlParametersForAnalysis(sql, options);
+    expect(analysis).toHaveLength(sql.length);
+    expect(analysis.indexOf("NOW()")).toBe(sql.indexOf("NOW()"));
+    expect(analysis.indexOf("id = 0")).toBe(sql.indexOf("id = #"));
+    expect(analysis.trimEnd().replace(/ +/g, " ")).toBe(sql.replace(entity, operator).replace("#{project.id}", "0"));
+    expect(analysis.trimEnd().replace(/ +/g, " ")).toBe(substituteSqlParameters(sql, { "project.id": { kind: "number", value: "0" } }, options));
+  });
+
+  it("keeps XML references in comments, strings and identifiers intact", () => {
+    const sql = "SELECT '&lt;', `&gt;`, '&amp;lt;' /* &gt; */ FROM t WHERE x &lt; #{id} -- &lt;";
+    expect(maskSqlParametersForAnalysis(sql, { databaseType: "mysql" })).toBe("SELECT '&lt;', `&gt;`, '&amp;lt;' /* &gt; */ FROM t WHERE x <    0     -- &lt;");
+  });
+
+  it("does not silently accept XML in SQL without an active MyBatis parameter", () => {
+    const sql = "SELECT * FROM t WHERE x &lt; NOW() -- AND id = #{id}";
+    expect(maskSqlParametersForAnalysis(sql, { databaseType: "mysql" })).toBe(sql);
+    const disabled = sql.replace("-- ", "");
+    expect(maskSqlParametersForAnalysis(disabled, { databaseType: "mysql", enabledSyntaxes: [] })).toBe(disabled);
+  });
+});

@@ -23,7 +23,7 @@ import {
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 
-const props = defineProps<{ open: boolean; connectionId: string; database: string; schema: string; name: string }>();
+const props = defineProps<{ open: boolean; connectionId: string; database: string; schema: string; name: string; onUnsupportedVersion?: () => void }>();
 const emit = defineEmits<{ "update:open": [open: boolean]; saved: [] }>();
 const { t } = useI18n();
 const connectionStore = useConnectionStore();
@@ -105,7 +105,12 @@ async function load() {
       }
     }
   } catch (reason) {
-    if (isCurrent(serial, key)) error.value = message(reason);
+    if (!isCurrent(serial, key)) return;
+    if (reason instanceof PostgresSequenceValidationError && reason.code === "unsupportedVersion" && props.onUnsupportedVersion) {
+      props.onUnsupportedVersion();
+    } else {
+      error.value = message(reason);
+    }
   } finally {
     if (isCurrent(serial, key)) loading.value = false;
   }

@@ -199,8 +199,10 @@ export function edgeStrokeWidth(rows?: number): number {
 export function formatPlanRows(rows?: number): string {
   if (rows === undefined || !Number.isFinite(rows)) return "—";
   const trim = (value: string) => value.replace(/\.0$/, "");
-  const magnitude = Math.abs(rows);
-  if (magnitude >= 1e6) return `${trim((rows / 1e6).toFixed(1))}M`;
-  if (magnitude >= 1e3) return `${trim((rows / 1e3).toFixed(1))}K`;
-  return String(Math.round(rows));
+  // Pick the unit after rounding, so 999,950 rows reads "1M" instead of "1000K".
+  const whole = Math.round(rows);
+  if (Math.abs(whole) < 1e3) return String(whole);
+  const thousands = (rows / 1e3).toFixed(1);
+  if (Math.abs(Number(thousands)) < 1e3) return `${trim(thousands)}K`;
+  return `${trim((rows / 1e6).toFixed(1))}M`;
 }

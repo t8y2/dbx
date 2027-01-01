@@ -3,6 +3,7 @@ import SqlInsertModeDialog from "@/components/export/SqlInsertModeDialog.vue";
 import i18n from "@/i18n";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
 import { getDefaultExportExecutionMode } from "./exportExecutionMode";
+import type { ExportReadOptions } from "./exportReadOptions";
 
 export type SqlInsertMode = "batch" | "single";
 export type SqlInsertDialect = "source" | "standard";
@@ -13,17 +14,34 @@ export interface SqlExportColumnSelection {
   nameOccurrence: number;
 }
 
-export interface SqlExportOptions {
+interface SqlInsertTarget {
+  tableName: string;
+  schema?: string;
+}
+
+export interface SqlExportOptions extends ExportReadOptions {
+  insertTarget?: SqlInsertTarget;
   insertMode: SqlInsertMode;
   splitMaxMb?: number;
   selectedColumns?: SqlExportColumnSelection[];
   executionMode?: ManualExportMode;
 }
 
+export interface SqlExportDialogOptions {
+  insertTarget?: SqlInsertTarget;
+  allowSplit?: boolean;
+  columns?: SqlExportColumnSelection[];
+  showExecutionMode?: boolean;
+  defaultBatchSize?: number;
+  tableCount?: number;
+  format?: "csv" | "json" | "sql";
+  advancedOpen?: boolean;
+}
+
 export const DEFAULT_SQL_INSERT_MODE: SqlInsertMode = "batch";
 export const DEFAULT_SQL_INSERT_DIALECT: SqlInsertDialect = "source";
 
-export function showSqlInsertModeDialog(options: { allowSplit?: boolean; columns?: SqlExportColumnSelection[]; showExecutionMode?: boolean } = {}): Promise<SqlExportOptions | null> {
+export function showSqlInsertModeDialog(options: SqlExportDialogOptions = {}): Promise<SqlExportOptions | null> {
   if (typeof document === "undefined") {
     return Promise.resolve({
       insertMode: DEFAULT_SQL_INSERT_MODE,
@@ -47,7 +65,12 @@ export function showSqlInsertModeDialog(options: { allowSplit?: boolean; columns
       open: true,
       allowSplit: options.allowSplit === true,
       columns: options.columns,
+      insertTarget: options.insertTarget,
       showExecutionMode: options.showExecutionMode,
+      defaultBatchSize: options.defaultBatchSize,
+      tableCount: options.tableCount,
+      format: options.format,
+      advancedOpen: options.advancedOpen,
       initialExecutionMode: options.showExecutionMode ? getDefaultExportExecutionMode() : "immediate",
       onConfirm: (options: SqlExportOptions) => finish(options),
       onCancel: () => finish(null),

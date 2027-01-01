@@ -68,6 +68,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   "update:open": [value: boolean];
   saved: [];
+  "dirty-change": [dirty: boolean];
   "open-object": [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
   "trigger-read": [snapshot: OracleTriggerSnapshot];
   "trigger-result": [target: Readonly<OracleTriggerTarget>, result: OracleTriggerExecutionResult];
@@ -571,7 +572,17 @@ function closeDialog() {
   emit("update:open", false);
 }
 
-defineExpose({ hasUnsavedDraft: () => editing.value && draft.value !== editableText.value });
+const hasUnsavedDraft = computed(() => editing.value && draft.value !== editableText.value);
+watch(
+  hasUnsavedDraft,
+  (dirty) => {
+    emit("dirty-change", dirty);
+  },
+  { immediate: true, flush: "sync" },
+);
+onBeforeUnmount(() => emit("dirty-change", false));
+
+defineExpose({ hasUnsavedDraft: () => hasUnsavedDraft.value });
 </script>
 
 <template>

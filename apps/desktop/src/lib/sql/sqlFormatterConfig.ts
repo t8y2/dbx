@@ -1,3 +1,5 @@
+import type { SqlFormatDialect } from "./sqlFormatter";
+
 export const SQL_FORMATTER_CONFIG_VERSION = 2;
 export const SQL_FORMATTER_CONFIG_FORMATTER = "sql-formatter";
 
@@ -12,6 +14,7 @@ const LAYOUT_STYLE_VALUES = ["dbx", "classic", "clauseNewline", "datagrip"] as c
 const LOGICAL_OPERATOR_NEWLINE_VALUES = ["before", "after", "none"] as const;
 const COMMA_POSITION_VALUES = ["after", "before"] as const;
 const FROM_CLAUSE_LAYOUT_VALUES = ["newLine", "sameLine"] as const;
+const CASE_WHEN_LAYOUT_VALUES = ["auto", "inline", "newLine"] as const;
 const TAB_WIDTH_VALUES = [2, 4] as const;
 const LINES_BETWEEN_QUERIES_VALUES = [0, 1, 2] as const;
 const LIST_LAYOUT_VALUES = ["singleLine", "fit", "vertical", "wrap"] as const;
@@ -30,6 +33,7 @@ export type SqlFormatterLayoutStyle = (typeof LAYOUT_STYLE_VALUES)[number];
 export type SqlFormatterLogicalOperatorNewline = (typeof LOGICAL_OPERATOR_NEWLINE_VALUES)[number];
 export type SqlFormatterCommaPosition = (typeof COMMA_POSITION_VALUES)[number];
 export type SqlFormatterFromClauseLayout = (typeof FROM_CLAUSE_LAYOUT_VALUES)[number];
+export type SqlFormatterCaseWhenLayout = (typeof CASE_WHEN_LAYOUT_VALUES)[number];
 export type SqlFormatterTabWidth = (typeof TAB_WIDTH_VALUES)[number];
 export type SqlFormatterExpressionWidth = number;
 export type SqlFormatterLinesBetweenQueries = (typeof LINES_BETWEEN_QUERIES_VALUES)[number];
@@ -56,6 +60,7 @@ export interface SqlFormatterRuleSettings {
   onLogicalOperatorNewline: SqlFormatterLogicalOverride;
   expressionLogicalOperatorNewline: SqlFormatterLogicalOverride;
   newlineBeforeJoinOn: boolean;
+  alignJoinsWithFrom: boolean;
   collapseShortStatements: boolean;
   emptyLineMode: SqlFormatterEmptyLineMode;
 }
@@ -76,6 +81,7 @@ export const DEFAULT_SQL_FORMATTER_RULE_SETTINGS: SqlFormatterRuleSettings = {
   onLogicalOperatorNewline: "inherit",
   expressionLogicalOperatorNewline: "inherit",
   newlineBeforeJoinOn: false,
+  alignJoinsWithFrom: false,
   collapseShortStatements: true,
   emptyLineMode: "inherit",
 };
@@ -114,6 +120,7 @@ export interface SqlFormatterOptionSettings extends SqlFormatterRuleSettings {
   logicalOperatorNewline: SqlFormatterLogicalOperatorNewline;
   commaPosition: SqlFormatterCommaPosition;
   fromClauseLayout: SqlFormatterFromClauseLayout;
+  caseWhenLayout: SqlFormatterCaseWhenLayout;
   expressionWidth: SqlFormatterExpressionWidth;
   linesBetweenQueries: SqlFormatterLinesBetweenQueries;
   preserveEmptyLines: boolean;
@@ -146,6 +153,7 @@ export const DEFAULT_SQL_FORMATTER_SETTINGS: SqlFormatterSettings = {
   logicalOperatorNewline: "before",
   commaPosition: "after",
   fromClauseLayout: "sameLine",
+  caseWhenLayout: "auto",
   expressionWidth: 120,
   linesBetweenQueries: 1,
   preserveEmptyLines: false,
@@ -174,6 +182,7 @@ const SQL_FORMATTER_OPTION_KEYS = new Set<keyof SqlFormatterOptionSettings>([
   "logicalOperatorNewline",
   "commaPosition",
   "fromClauseLayout",
+  "caseWhenLayout",
   "expressionWidth",
   "linesBetweenQueries",
   "preserveEmptyLines",
@@ -198,6 +207,7 @@ const SQL_FORMATTER_OPTION_VALIDATORS: Record<keyof SqlFormatterOptionSettings, 
   onLogicalOperatorNewline: (value) => isStringChoice(value, LOGICAL_OVERRIDE_VALUES),
   expressionLogicalOperatorNewline: (value) => isStringChoice(value, LOGICAL_OVERRIDE_VALUES),
   newlineBeforeJoinOn: (value) => typeof value === "boolean",
+  alignJoinsWithFrom: (value) => typeof value === "boolean",
   collapseShortStatements: (value) => typeof value === "boolean",
   emptyLineMode: (value) => isStringChoice(value, EMPTY_LINE_MODE_VALUES),
   layoutStyle: (value) => isStringChoice(value, LAYOUT_STYLE_VALUES),
@@ -212,6 +222,7 @@ const SQL_FORMATTER_OPTION_VALIDATORS: Record<keyof SqlFormatterOptionSettings, 
   logicalOperatorNewline: (value) => isStringChoice(value, LOGICAL_OPERATOR_NEWLINE_VALUES),
   commaPosition: (value) => isStringChoice(value, COMMA_POSITION_VALUES),
   fromClauseLayout: (value) => isStringChoice(value, FROM_CLAUSE_LAYOUT_VALUES),
+  caseWhenLayout: (value) => isStringChoice(value, CASE_WHEN_LAYOUT_VALUES),
   expressionWidth: isExpressionWidth,
   linesBetweenQueries: (value) => isNumberChoice(value, LINES_BETWEEN_QUERIES_VALUES),
   preserveEmptyLines: (value) => typeof value === "boolean",
@@ -304,6 +315,7 @@ export function sqlFormatterOptionSettings(settings: unknown): SqlFormatterOptio
     onLogicalOperatorNewline: normalizeChoice(input.onLogicalOperatorNewline, LOGICAL_OVERRIDE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.onLogicalOperatorNewline),
     expressionLogicalOperatorNewline: normalizeChoice(input.expressionLogicalOperatorNewline, LOGICAL_OVERRIDE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.expressionLogicalOperatorNewline),
     newlineBeforeJoinOn: normalizeBoolean(input.newlineBeforeJoinOn, DEFAULT_SQL_FORMATTER_SETTINGS.newlineBeforeJoinOn),
+    alignJoinsWithFrom: normalizeBoolean(input.alignJoinsWithFrom, DEFAULT_SQL_FORMATTER_SETTINGS.alignJoinsWithFrom),
     collapseShortStatements: normalizeBoolean(input.collapseShortStatements, DEFAULT_SQL_FORMATTER_SETTINGS.collapseShortStatements),
     emptyLineMode: normalizeChoice(input.emptyLineMode, EMPTY_LINE_MODE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.emptyLineMode),
     layoutStyle: normalizeChoice(input.layoutStyle, LAYOUT_STYLE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.layoutStyle),
@@ -318,6 +330,7 @@ export function sqlFormatterOptionSettings(settings: unknown): SqlFormatterOptio
     logicalOperatorNewline: normalizeChoice(input.logicalOperatorNewline, LOGICAL_OPERATOR_NEWLINE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.logicalOperatorNewline),
     commaPosition: normalizeChoice(input.commaPosition, COMMA_POSITION_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.commaPosition),
     fromClauseLayout: normalizeChoice(input.fromClauseLayout, FROM_CLAUSE_LAYOUT_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.fromClauseLayout),
+    caseWhenLayout: normalizeChoice(input.caseWhenLayout, CASE_WHEN_LAYOUT_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.caseWhenLayout),
     expressionWidth: isExpressionWidth(input.expressionWidth) ? input.expressionWidth : DEFAULT_SQL_FORMATTER_SETTINGS.expressionWidth,
     linesBetweenQueries: normalizeNumberChoice(input.linesBetweenQueries, LINES_BETWEEN_QUERIES_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.linesBetweenQueries),
     preserveEmptyLines: normalizeBoolean(input.preserveEmptyLines, DEFAULT_SQL_FORMATTER_SETTINGS.preserveEmptyLines),
@@ -394,9 +407,28 @@ export function syncSqlFormatterConfigDraft(text: string, syncSettings: (setting
   return result;
 }
 
-export function sqlFormatterOptions(settings: unknown) {
+/**
+ * The one casing rule for SQL keywords DBX *generates* — completion templates,
+ * generated DML/quick actions, prefilled queries — so every surface agrees with
+ * the formatter (#17301).
+ *
+ * Generated text starts from the canonical UPPER spelling of a keyword, which is
+ * why only `lower` rewrites it: `upper` keeps the canonical spelling and
+ * `preserve` refers to text the user typed (never rewrite that), not to text DBX
+ * authors. Callers pass only keyword literals through this, never identifiers.
+ */
+export function sqlKeywordCaseText(value: string, keywordCase?: SqlFormatterCase): string {
+  return keywordCase === "lower" ? value.toLowerCase() : value.toUpperCase();
+}
+
+export function sqlFormatterOptions(settings: unknown, dialect: SqlFormatDialect = "generic") {
   const normalized = sqlFormatterOptionSettings(settings);
   const paramTypes = normalized.paramTypes ?? {};
+  const positional = paramTypes.positional ?? true;
+  const custom = [...(paramTypes.custom ?? []), ...DBX_CUSTOM_PARAM_TYPES];
+  // sql-formatter 先匹配占位符，再匹配运算符。让 PostgreSQL 识别 ?|、?&、?# 和 ?-，
+  // 同时保留 ?-- 注释和 ?-1 减法中的位置参数
+  if (dialect === "postgres" && positional) custom.push({ regex: String.raw`\?(?![|&#]|-(?![-\d]))` });
   return {
     keywordCase: normalized.keywordCase,
     dataTypeCase: normalized.dataTypeCase,
@@ -417,9 +449,9 @@ export function sqlFormatterOptions(settings: unknown) {
     newlineBeforeSemicolon: normalized.newlineBeforeSemicolon,
     paramTypes: {
       ...paramTypes,
-      positional: paramTypes.positional ?? true,
+      positional: dialect !== "postgres" && positional,
       named: paramTypes.named ?? [":", "@"],
-      custom: [...(paramTypes.custom ?? []), ...DBX_CUSTOM_PARAM_TYPES],
+      custom,
     },
   };
 }

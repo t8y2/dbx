@@ -774,7 +774,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
   try {
     await store.ensureConnected(connectionId);
     const config = store.getConfig(connectionId);
-    const dbType = config?.db_type;
+    const dbType = schemaDiffEngineDatabaseType(config) ?? config?.db_type;
     let sql = "";
     switch (dbType) {
       case "postgres":
@@ -782,6 +782,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         sql = "SELECT version()";
         break;
       case "mysql":
+      case "goldendb":
         sql = "SELECT VERSION()";
         break;
       case "sqlite":
@@ -817,7 +818,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
   <div class="space-y-4">
     <!-- Header -->
     <div class="flex items-center justify-center gap-4 py-2">
-      <div class="text-center">
+      <div class="min-w-0 wrap-anywhere text-center">
         <div class="text-xs text-muted-foreground">{{ sourceConfig?.name || t("diff.source") }}</div>
         <div class="text-xs font-medium">{{ sourceDatabase }}{{ sourceSchema ? `.${sourceSchema}` : "" }}</div>
       </div>
@@ -826,14 +827,14 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <ArrowLeftRight class="w-4 h-4 text-muted-foreground" />
         <DatabaseIcon v-if="targetConnectionId" :db-type="connectionIconType(targetConnectionId)" class="w-5 h-5" />
       </div>
-      <div class="text-center">
+      <div class="min-w-0 wrap-anywhere text-center">
         <div class="text-xs text-muted-foreground">{{ targetConfig?.name || t("diff.target") }}</div>
         <div class="text-xs font-medium">{{ targetDatabase }}{{ targetSchema ? `.${targetSchema}` : "" }}</div>
       </div>
     </div>
 
     <!-- Source / Target Selection -->
-    <div class="grid grid-cols-[1fr_auto_1fr] gap-4 items-start">
+    <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-4 items-start">
       <!-- Source Side -->
       <div class="space-y-3">
         <div class="text-sm font-medium text-blue-500">{{ t("diff.source") }}</div>
@@ -880,7 +881,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <!-- Source Info -->
         <div v-if="getConnectionInfo(sourceConnectionId)" class="mt-4 p-3 rounded-lg bg-muted/30 border space-y-1.5">
           <div class="text-xs font-medium text-blue-500">{{ t("diff.info") }}</div>
-          <div class="grid grid-cols-[80px_1fr] gap-x-2 gap-y-0.5 text-xs">
+          <div class="grid grid-cols-[80px_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs wrap-anywhere">
             <span class="text-muted-foreground">{{ t("diff.connType") }}</span>
             <span>{{ getConnectionInfo(sourceConnectionId)?.dbType }}</span>
             <span class="text-muted-foreground">{{ t("diff.connName") }}</span>
@@ -948,7 +949,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <!-- Target Info -->
         <div v-if="getConnectionInfo(targetConnectionId)" class="mt-4 p-3 rounded-lg bg-muted/30 border space-y-1.5">
           <div class="text-xs font-medium text-green-500">{{ t("diff.info") }}</div>
-          <div class="grid grid-cols-[80px_1fr] gap-x-2 gap-y-0.5 text-xs">
+          <div class="grid grid-cols-[80px_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs wrap-anywhere">
             <span class="text-muted-foreground">{{ t("diff.connType") }}</span>
             <span>{{ getConnectionInfo(targetConnectionId)?.dbType }}</span>
             <span class="text-muted-foreground">{{ t("diff.connName") }}</span>

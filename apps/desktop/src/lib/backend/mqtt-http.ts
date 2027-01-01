@@ -47,6 +47,10 @@ export async function mqttGetMessages(_connectionId: string, _topicFilter?: stri
   mqttWebNotAvailable("mqttGetMessages");
 }
 
+export async function mqttMessageRetentionMinutes(_connectionId: string, _minutes?: number): Promise<number> {
+  mqttWebNotAvailable("mqttMessageRetentionMinutes");
+}
+
 export async function mqttClearMessages(_connectionId: string) {
   mqttWebNotAvailable("mqttClearMessages");
 }

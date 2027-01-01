@@ -121,28 +121,6 @@ pub struct S3Client {
     endpoint: Url,
 }
 
-// macOS native-tls cannot negotiate TLS 1.3. Keep system and enterprise
-// trust anchors local to this S3 client instead of changing every reqwest user.
-#[cfg(any(target_os = "macos", test))]
-fn macos_s3_tls(
-    builder: reqwest::ClientBuilder,
-    certs: Vec<rustls::pki_types::CertificateDer<'static>>,
-) -> Result<reqwest::ClientBuilder, String> {
-    let mut roots = rustls::RootCertStore::empty();
-    // Like reqwest's native-roots backend, tolerate individual legacy certificates.
-    roots.add_parsable_certificates(certs);
-    if roots.is_empty() {
-        return Err("No usable system trust anchors for S3 HTTPS".to_string());
-    }
-    let tls =
-        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(|error| format!("Failed to configure S3 TLS: {error}"))?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-    Ok(builder.use_preconfigured_tls(tls))
-}
-
 impl S3Client {
     pub fn new(mut config: S3Config) -> Result<Self, String> {
         config.bucket = config.bucket.trim().to_string();
@@ -163,7 +141,10 @@ impl S3Client {
         let builder = Client::builder();
         #[cfg(target_os = "macos")]
         let builder = if endpoint.scheme() == "https" {
-            macos_s3_tls(builder, rustls_native_certs::load_native_certs().certs)?
+            builder.use_preconfigured_tls(crate::host::macos_tls::client_config(
+                "S3",
+                rustls_native_certs::load_native_certs().certs,
+            )?)
         } else {
             builder
         };
@@ -545,19 +526,6 @@ mod tests {
         assert_eq!(signed, "host;x-amz-meta-note");
         let default_port = Url::parse("https://s3.amazonaws.com:443/").unwrap();
         assert_eq!(host_header(&default_port).unwrap(), "s3.amazonaws.com");
-    }
-
-    #[test]
-    fn s3_tls_rejects_an_empty_trust_store() {
-        assert!(macos_s3_tls(Client::builder(), Vec::new()).is_err());
-        assert!(macos_s3_tls(Client::builder(), vec![vec![0_u8; 4].into()]).is_err());
-    }
-
-    #[test]
-    fn s3_tls_accepts_system_roots_alongside_invalid_certificates() {
-        let mut roots = rustls_native_certs::load_native_certs().certs;
-        roots.push(vec![0_u8; 4].into());
-        macos_s3_tls(Client::builder(), roots).unwrap().build().unwrap();
     }
 
     fn client(config: S3Config) -> S3Client {

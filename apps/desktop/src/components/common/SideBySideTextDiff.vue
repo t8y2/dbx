@@ -17,6 +17,7 @@ const props = withDefaults(
     copyAfterTitle: string;
     beforeAvailable?: boolean;
     afterAvailable?: boolean;
+    workspaceScrollbar?: boolean;
   }>(),
   {
     beforeAvailable: true,
@@ -109,7 +110,7 @@ onUnmounted(() => {
         <span class="min-w-0 flex-1 truncate font-mono text-muted-foreground" :title="beforeLabel">{{ beforeLabel }}</span>
         <Button variant="ghost" size="icon" class="h-6 w-6" :disabled="!beforeAvailable" :title="copyBeforeTitle" @click="emit('copy', 'before')"><Copy class="h-3 w-3" /></Button>
       </div>
-      <VirtualScrollArea ref="beforeScrollArea" class="min-h-0 flex-1" scroller-class="side-by-side-text-before-scroller" @scroll="syncScroll('before', $event)" @resize="onResize">
+      <VirtualScrollArea ref="beforeScrollArea" class="min-h-0 flex-1" scroller-class="side-by-side-text-before-scroller" :workspace-scrollbar="props.workspaceScrollbar" @scroll="syncScroll('before', $event)" @resize="onResize">
         <div class="side-by-side-text-content" :style="textContentStyle">
           <div v-for="visible in visibleRows" :key="`before-${visible.index}`" class="side-by-side-text-row" :class="rowClass(visible.row.kind, 'before')" :style="{ top: `${visible.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }">
             <span class="side-by-side-text-line-number">{{ visible.row.beforeLineNumber ?? "" }}</span>
@@ -128,7 +129,7 @@ onUnmounted(() => {
         <span class="min-w-0 flex-1 truncate font-mono text-muted-foreground" :title="afterLabel">{{ afterLabel }}</span>
         <Button variant="ghost" size="icon" class="h-6 w-6" :disabled="!afterAvailable" :title="copyAfterTitle" @click="emit('copy', 'after')"><Copy class="h-3 w-3" /></Button>
       </div>
-      <VirtualScrollArea ref="afterScrollArea" class="min-h-0 flex-1" scroller-class="side-by-side-text-after-scroller" @scroll="syncScroll('after', $event)" @resize="onResize">
+      <VirtualScrollArea ref="afterScrollArea" class="min-h-0 flex-1" scroller-class="side-by-side-text-after-scroller" :workspace-scrollbar="props.workspaceScrollbar" @scroll="syncScroll('after', $event)" @resize="onResize">
         <div class="side-by-side-text-content" :style="textContentStyle">
           <div v-for="visible in visibleRows" :key="`after-${visible.index}`" class="side-by-side-text-row" :class="rowClass(visible.row.kind, 'after')" :style="{ top: `${visible.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }">
             <span class="side-by-side-text-line-number">{{ visible.row.afterLineNumber ?? "" }}</span>

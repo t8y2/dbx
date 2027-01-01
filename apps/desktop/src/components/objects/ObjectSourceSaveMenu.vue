@@ -8,6 +8,7 @@ withDefaults(
   defineProps<{
     disabled?: boolean;
     showLibrary?: boolean;
+    showMysqlReplacement?: boolean;
     variant?: ButtonVariants["variant"];
     size?: ButtonVariants["size"];
     align?: "start" | "center" | "end";
@@ -28,7 +29,7 @@ withDefaults(
 );
 
 const emit = defineEmits<{
-  saveLocal: [];
+  saveLocal: [replaceRoutine?: boolean];
   saveLibrary: [];
 }>();
 
@@ -48,6 +49,10 @@ const { t } = useI18n();
       <DropdownMenuItem data-test="object-source-save-local" :disabled="disabled" @select="emit('saveLocal')">
         <FileDown class="h-3.5 w-3.5" />
         {{ t("savedSql.localFile") }}
+      </DropdownMenuItem>
+      <DropdownMenuItem v-if="showMysqlReplacement" data-test="object-source-save-mysql-replacement" :disabled="disabled" @select="emit('saveLocal', true)">
+        <FileDown class="h-3.5 w-3.5" />
+        {{ t("savedSql.mysqlReplacementScript") }}
       </DropdownMenuItem>
       <DropdownMenuItem v-if="showLibrary" data-test="object-source-save-library" :disabled="disabled" @select="emit('saveLibrary')">
         <BookMarked class="h-3.5 w-3.5" />

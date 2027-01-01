@@ -214,3 +214,23 @@ test("merges into the correct catalog and preserves live child state", async () 
   expect(projected[0].children?.[0].children?.[1].children).toEqual([live]);
   expect(projected[0].children?.[1].children?.[0].children).toEqual([]);
 });
+
+test("matches reused parent IDs by catalog without scanning unrelated scopes per node", () => {
+  const { procedures } = fixture();
+  const unrelatedParent = vi.fn(() => "other");
+  const results = ["first", "second", "other"].map((catalog) => ({
+    get parentNodeId() {
+      return catalog === "other" ? unrelatedParent() : procedures.id;
+    },
+    connectionId: "conn",
+    database: "app",
+    schema: "public",
+    catalog,
+    nodeType: procedures.type,
+    children: [{ id: catalog, type: "procedure" as const, label: catalog }],
+  }));
+  const tree = ["second", "first", "empty"].map((catalog) => ({ ...procedures, catalog, children: Array.from({ length: 100 }, (_, i) => ({ id: String(i), type: "procedure" as const, label: String(i) })) }));
+  const projected = mergeSidebarRemoteSearchResults(tree, results);
+  expect(projected.map((node) => node.children?.slice(100).map((child) => child.id))).toEqual([["second"], ["first"], []]);
+  expect(unrelatedParent).toHaveBeenCalledTimes(1);
+});

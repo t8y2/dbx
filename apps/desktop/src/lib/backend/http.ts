@@ -3,6 +3,7 @@ import { subscribeWebAppEvent } from "./webAppEvents";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
+import type { SchemaDiffTableMetadataBatch } from "@/lib/schema/schemaDiffMetadataLoad";
 import type { SqlFileEncoding } from "./tauri";
 import type { StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
@@ -18,6 +19,33 @@ import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOp
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
 import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 import type { PluginHostObservationEvent, PluginHostObservationGap } from "@/types/pluginObservation";
+
+import type { PlRoutineCancelScope, PlRoutineInspectRequest, PlRoutineInspectResult, PlRoutineExecuteRequest, PlRoutineSnapshot, PlRoutineResultPage } from "./pl-routine";
+
+export async function plRoutineSupports(connectionId: string, database: string): Promise<boolean> {
+  await post("/api/pl-routine/bootstrap", {});
+  return post("/api/pl-routine/supports", { connectionId, database });
+}
+
+export async function plRoutineInspect(request: PlRoutineInspectRequest): Promise<PlRoutineInspectResult> {
+  await post("/api/pl-routine/bootstrap", {});
+  return post("/api/pl-routine/inspect", request);
+}
+export function plRoutineExecute(request: PlRoutineExecuteRequest): Promise<PlRoutineSnapshot> {
+  return post("/api/pl-routine/execute", request);
+}
+export function plRoutineStatus(connectionId: string, executionId: string): Promise<PlRoutineSnapshot> {
+  return post("/api/pl-routine/status", { connectionId, executionId });
+}
+export function plRoutineCancel(connectionId: string, executionId: string, scope: PlRoutineCancelScope): Promise<boolean> {
+  return post("/api/pl-routine/cancel", { connectionId, executionId, scope });
+}
+export function plRoutineGetResultPage(connectionId: string, executionId: string, generation: string, resultId: string, offset: number, limit: number): Promise<PlRoutineResultPage> {
+  return post("/api/pl-routine/result-page", { connectionId, executionId, generation, resultId, offset, limit });
+}
+export function plRoutineReleaseResults(connectionId: string, executionId: string): Promise<void> {
+  return post("/api/pl-routine/release-results", { connectionId, executionId });
+}
 
 export function plDebugBootstrap(): Promise<PlDebugBootstrap> {
   return post("/api/pl-debug/bootstrap", {});
@@ -61,6 +89,10 @@ export function plDebugOperate(request: PlDebugOperationRequest): Promise<PlDebu
 
 export function plDebugRead(request: PlDebugReadRequest): Promise<Record<string, unknown> | unknown[]> {
   return post("/api/pl-debug/read", request);
+}
+
+export function plDebugDiscardResults(reference: PlDebugSessionRef, generation: number): Promise<void> {
+  return post("/api/pl-debug/discard-results", { reference, generation });
 }
 import type { PluginUiStorageItemRef, SqlFileFailureLogExportPayload, SqlFileFailureLogInfo, SqlFileFailureLogKey, SqlFileFailureLogTextPayload, SyncCatalogItem, SyncSelection, SyncSnapshotCatalog } from "@/lib/backend/tauri";
 import { FAILURE_LOG_TEXT_TOO_LARGE } from "@/lib/export/failureLogExport";
@@ -144,6 +176,7 @@ import type {
   SidebarLayout,
   TableVGroupLayout,
   SavedSqlFile,
+  SavedSqlTargetUpdate,
   SavedSqlFolder,
   SavedSqlLibrary,
   SshConfigHostEntry,
@@ -195,6 +228,8 @@ import type {
   RedisStreamPendingPage,
   RedisValue,
   RedisKeysExpiryResult,
+  RedisTransfer,
+  RedisTransferResult,
   RedisScanResult,
   RedisKeyMetadata,
   RedisCommandResult,
@@ -241,6 +276,7 @@ import type {
   TransferRequest,
   TransferProgress,
   TransferOwnershipPreview,
+  TableImportCreateTablePreviewRequest,
   TableImportPreviewRequest,
   TableImportPreview,
   TableImportRequest,
@@ -288,6 +324,7 @@ import type { PluginToolPreview } from "@/types/pluginAiTools";
 import type { CsvExportMode } from "@/lib/export/csvQuoteMode";
 import type { MigrationPreflight, MigrationReport, CredentialResetPreparation, CredentialResetReport } from "./migration";
 export type { MigrationPreflight, MigrationReport } from "./migration";
+export const openTemporaryWorkspace = (): Promise<void> => Promise.reject(new Error("Temporary workspaces require DBX Desktop"));
 export const migrationStatus = (retry = false): Promise<MigrationPreflight> => get(`/api/migration/status${retry ? "?retry=true" : ""}`);
 export const migrationStart = (): Promise<MigrationReport> => post("/api/migration/start", {});
 export const migrationRetry = (): Promise<MigrationReport> => post("/api/migration/retry", {});
@@ -425,6 +462,7 @@ import { uuid } from "@/lib/common/utils";
 const DESKTOP_SETTINGS_STORAGE_KEY = "dbx-desktop-settings";
 const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   show_tray_icon: true,
+  minimize_to_tray_on_start: false,
   linux_floating_frame_enabled: true,
   icon_theme: "default",
   quit_on_close: false,
@@ -1263,16 +1301,25 @@ export async function deleteSavedSqlFolder(id: string): Promise<void> {
   return del(`/api/saved-sql/folders/${encodeURIComponent(id)}`);
 }
 
-export async function saveSavedSqlFile(file: SavedSqlFile): Promise<SavedSqlFile> {
-  return post("/api/saved-sql", file);
+export async function saveSavedSqlFile(file: SavedSqlFile, restore = false): Promise<SavedSqlFile> {
+  return post(restore ? "/api/saved-sql?restore=true" : "/api/saved-sql", file);
+}
+
+export async function updateSavedSqlTargets(updates: SavedSqlTargetUpdate[]): Promise<(string | null)[]> {
+  return post("/api/saved-sql/files/targets", updates);
 }
 
 export async function saveDefaultQueryContent(id: string, sql: string, updatedAt: string): Promise<void> {
   return post(`/api/saved-sql/${encodeURIComponent(id)}/default-content`, { sql, updatedAt });
 }
 
-export async function deleteSavedSqlFile(id: string): Promise<void> {
-  return del(`/api/saved-sql/${encodeURIComponent(id)}`);
+export async function deleteSavedSqlFile(id: string, undoSnapshot = false): Promise<SavedSqlFile | null> {
+  const url = `/api/saved-sql/${encodeURIComponent(id)}`;
+  return del(undoSnapshot ? `${url}?undoSnapshot=true` : url);
+}
+
+export async function restoreSavedSqlFileLocation(id: string, fromFolderId: string | undefined, toFolderId: string | undefined, orderIndex: number): Promise<void> {
+  return post(`/api/saved-sql/${encodeURIComponent(id)}/restore-location`, { fromFolderId, toFolderId, orderIndex });
 }
 
 export async function savedSqlStorageDir(): Promise<string> {
@@ -1311,12 +1358,24 @@ export async function syncSavedSqlDirectory(_request: SavedSqlSyncRequest): Prom
   throw new Error("SQL directory sync is only available in the desktop app.");
 }
 
+export async function copySavedSqlFilesToClipboard(_request: import("./tauri").SavedSqlClipboardRequest): Promise<void> {
+  throw new Error("SQL file clipboard is only available in the desktop app.");
+}
+
+export async function copyFilePathsToClipboard(_paths: string[]): Promise<void> {
+  throw new Error("File clipboard is only available in the desktop app.");
+}
+
 // ---------------------------------------------------------------------------
 // Schema
 // ---------------------------------------------------------------------------
 
 export async function listDatabases(connectionId: string): Promise<DatabaseInfo[]> {
   return get(`/api/schema/databases?${qs({ connection_id: connectionId })}`);
+}
+
+export async function listSqlServerSidebarDatabases(connectionId: string): Promise<DatabaseInfo[] | null> {
+  return get(`/api/schema/sqlserver/sidebar-databases?${qs({ connection_id: connectionId })}`);
 }
 
 export async function listDatabaseMetadata(connectionId: string): Promise<DatabaseInfo[]> {
@@ -1379,6 +1438,18 @@ export async function listSchemas(connectionId: string, database: string, applyV
 }
 
 export async function listSchemaInfos(connectionId: string, database: string): Promise<SchemaInfo[]> {
+  // Web backends before 0.6.85 have no /api/schema/schema-infos route, and the
+  // /api router is nested above the static SPA fallback: a disk dist answers
+  // 404 + index.html, an embedded dist answers 200 text/html + index.html. Both
+  // mean "endpoint missing", so fall back to the names-only route instead of
+  // failing the sidebar; any other error (500/422/401/network) still propagates.
+  const response = await fetch(apiUrl(`/api/schema/schema-infos?${qs({ connection_id: connectionId, database })}`));
+  if (response.ok) {
+    const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+    if (!contentType.includes("text/html")) return response.json();
+  } else if (response.status !== 404) {
+    throw await backendResponseError(response);
+  }
   const schemas = await listSchemas(connectionId, database);
   return schemas.map((name) => ({ name, comment: null }));
 }
@@ -1536,6 +1607,15 @@ export async function getAllColumns(connectionId: string, database: string, sche
   return get(`/api/schema/all-columns?${qs({ connection_id: connectionId, database, schema })}`);
 }
 
+export async function loadSchemaDiffMetadata(connectionId: string, database: string, schema: string, tables: readonly string[]): Promise<SchemaDiffTableMetadataBatch> {
+  return post("/api/schema/schema-diff-metadata", {
+    connection_id: connectionId,
+    database,
+    schema,
+    tables: [...tables],
+  });
+}
+
 export async function listDataTypes(connectionId: string, database: string): Promise<string[]> {
   return get(`/api/schema/data-types?${qs({ connection_id: connectionId, database })}`);
 }
@@ -1607,11 +1687,26 @@ export async function getTableDisplayDdl(connectionId: string, database: string,
   return get(`/api/schema/ddl?${qs({ connection_id: connectionId, database, schema, table, object_type: objectType, catalog, include_postgres_access: true, separate_indexes: separateIndexes || undefined, explicit_owner: explicitOwner })}`);
 }
 
+export async function getOpenGaussIntervalPartitionSnapshot(connectionId: string, database: string, schema: string, table: string): Promise<string> {
+  return get(`/api/schema/ddl?${qs({ connection_id: connectionId, database, schema, table, interval_partition_snapshot_only: true })}`);
+}
+
 export async function prepareSchemaDiff(options: SchemaDiffPreparationOptions): Promise<SchemaDiffPreparation> {
   return schemaDiffPreparationFromWire(await post<SchemaDiffPreparationWire>("/api/schema-diff/prepare", schemaDiffPreparationToWire(options)));
 }
 
-export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: DatabaseType, targetSchema?: string, functionDiffs?: FunctionDiff[], sequenceDiffs?: SequenceDiff[], ruleDiffs?: RuleDiff[], ownerDiffs?: OwnerDiff[], cascadeDelete?: boolean, compareCharset?: boolean): Promise<string> {
+export async function generateSchemaSyncSql(
+  diffs: TableDiff[],
+  databaseType: DatabaseType,
+  targetSchema?: string,
+  functionDiffs?: FunctionDiff[],
+  sequenceDiffs?: SequenceDiff[],
+  ruleDiffs?: RuleDiff[],
+  ownerDiffs?: OwnerDiff[],
+  cascadeDelete?: boolean,
+  compareCharset?: boolean,
+  targetServerVersion?: string,
+): Promise<string> {
   return post("/api/schema-diff/generate-sync-sql", {
     diffs,
     databaseType,
@@ -1622,6 +1717,7 @@ export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: Da
     ownerDiffs: ownerDiffs ?? [],
     cascadeDelete: cascadeDelete ?? false,
     compareCharset: compareCharset ?? true,
+    ...(targetServerVersion ? { targetServerVersion } : {}),
   });
 }
 
@@ -1807,6 +1903,8 @@ export async function executeMulti(
   schema?: string,
   executionId?: string,
   options?: {
+    /** Local-only precondition, never serialized. */
+    assertDestination?: () => void;
     maxRows?: number;
     catalog?: string;
     fetchSize?: number;
@@ -1830,6 +1928,8 @@ export async function executeMulti(
     reportCompilationErrors?: boolean;
   },
 ): Promise<QueryResult[]> {
+  const { assertDestination, ...invokeOptions } = options ?? {};
+  assertDestination?.();
   return postQueryWithDiagnostics(
     "/api/query/execute-multi",
     {
@@ -1838,7 +1938,7 @@ export async function executeMulti(
       sql,
       schema,
       executionId,
-      ...options,
+      ...invokeOptions,
     },
     executionId,
   );
@@ -1866,6 +1966,7 @@ export async function executeMultiWithProgress(
   onProgress: (progress: ExecuteMultiProgress) => void,
   schema?: string,
   options?: {
+    assertDestination?: () => void;
     maxRows?: number;
     catalog?: string;
     fetchSize?: number;
@@ -2040,8 +2141,12 @@ function requireDesktopTransactions() {
   }
 }
 
-export async function beginManualTransaction(connectionId: string, database: string, schema?: string, catalog?: string): Promise<string> {
+export async function beginManualTransaction(connectionId: string, database: string, schema?: string, catalog?: string, workspaceClientSessionId?: string): Promise<string> {
   requireDesktopTransactions();
+  // The embedded HTTP bridge can start SQL transactions but cannot bind one to a routine workspace.
+  if (workspaceClientSessionId !== undefined) {
+    throw new Error("The embedded desktop client does not support manual transactions for routine execution.");
+  }
   return post("/api/query/manual/begin", { connectionId, database, schema, catalog });
 }
 
@@ -2060,6 +2165,7 @@ export async function executeInManualTransaction(
   boundStatements?: BlobBoundStatement[],
   deferLobs?: boolean,
   reportCompilationErrors?: boolean,
+  preservePartialResults?: boolean,
 ): Promise<QueryResult[]> {
   requireDesktopTransactions();
   return post("/api/query/manual/execute", {
@@ -2077,6 +2183,7 @@ export async function executeInManualTransaction(
     boundStatements,
     deferLobs,
     reportCompilationErrors,
+    preservePartialResults,
   });
 }
 
@@ -2422,7 +2529,8 @@ export async function analyzeEditableQueryEditability(sql: string): Promise<Quer
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return post("/api/query/prepare-data-grid-save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return post("/api/query/prepare-data-grid-save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {
@@ -2619,6 +2727,7 @@ export async function aiAgentStream(
   selectedDatabases?: string[],
   allowSkills = false,
   pluginConnectionIds: string[] = [],
+  webSearchEnabled = false,
 ): Promise<string> {
   const res = await fetch(apiUrl("/api/ai/agent-stream"), {
     method: "POST",
@@ -2641,6 +2750,7 @@ export async function aiAgentStream(
       // exposed to it (there is no request field on that route either).
       allowSkills,
       pluginConnectionIds,
+      webSearchEnabled,
     }),
     signal,
   });
@@ -2690,6 +2800,18 @@ export async function aiAgentStream(
 
 export async function saveAiConfig(config: AiConfig): Promise<void> {
   return post("/api/ai/config", { config });
+}
+
+export async function loadWebSearchConfig(): Promise<import("@/types/ai").WebSearchConfig> {
+  return get("/api/ai/web-search-config");
+}
+
+export async function loadWebSearchStatus(): Promise<import("@/types/ai").WebSearchStatus> {
+  return get("/api/ai/web-search-status");
+}
+
+export async function saveWebSearchConfig(config: import("@/types/ai").WebSearchConfig): Promise<void> {
+  return post("/api/ai/web-search-config", { config });
 }
 
 export async function saveAiProviderConfig(provider: string, config: AiConfig): Promise<void> {
@@ -3144,6 +3266,7 @@ export interface SnippetSyncSummary {
   exportedAt?: string;
   appVersion?: string;
   remoteContentHash?: string;
+  encryptedSecretsPresent?: boolean;
   unchanged: boolean;
   legacyCleanupRequiredId?: string;
 }
@@ -3292,8 +3415,12 @@ export async function saveSnippetSyncId(provider: SnippetProvider, snippetId?: s
   await post("/api/cloud-sync/snippet/save-id", { provider, snippetId, instanceUrl });
 }
 
-export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig): Promise<SnippetSyncSettings> {
-  return post("/api/cloud-sync/snippet/retry-legacy-cleanup", { config });
+export async function initializeSnippetSyncId(provider: SnippetProvider, snippetId: string, instanceUrl?: string): Promise<boolean> {
+  return post("/api/cloud-sync/snippet/initialize-id", { provider, snippetId, instanceUrl });
+}
+
+export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig, expectedLegacyId?: string): Promise<SnippetSyncSettings> {
+  return post("/api/cloud-sync/snippet/retry-legacy-cleanup", { config, expectedLegacyId });
 }
 
 export async function snippetSyncInspect(config: SnippetSyncConfig, snippetPassphrase?: string, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {
@@ -3510,7 +3637,7 @@ export async function writeExternalSqlFile(_path: string, _content: string, _opt
   throw new Error("Saving external SQL file paths is only available in the desktop app");
 }
 
-export async function saveExternalSqlFile(_defaultFileName: string, _content: string, _filterExtension?: string, _encoding?: string, _defaultDirectory?: string): Promise<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null> {
+export async function saveExternalSqlFile(_defaultFileName: string, _content: string, _filterExtension?: string, _encoding?: string, _defaultDirectory?: string, _saveInDefaultDirectory?: boolean): Promise<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null> {
   throw new Error("Saving SQL files locally is only available in the desktop app");
 }
 
@@ -3721,6 +3848,14 @@ export async function previewTableImportFile(fileOrPath: string | File | TableIm
   });
   if (!res.ok) throw await backendResponseError(res);
   return res.json();
+}
+
+export function previewTableImportWriteSql(request: import("@/lib/backend/tauri").TableImportSqlPreviewRequest): Promise<import("@/lib/backend/tauri").TableImportSqlPreview> {
+  return post("/api/import/preview-write-sql", request);
+}
+
+export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
+  return post("/api/import/create-table-sql", request);
 }
 
 export async function importTableFile(request: TableImportRequest, onProgress: (progress: TableImportProgress) => void): Promise<TableImportSummary> {
@@ -4034,45 +4169,63 @@ export async function beginDatabaseBackupSnapshot(_connectionId: string, _databa
 }
 
 export async function exportDatabaseSql(request: DatabaseExportRequest, onProgress: (progress: ExportProgress) => void): Promise<void> {
-  // 1. POST to start the export
-  const res = await fetch(apiUrl("/api/export/database"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ request }),
-  });
-  if (!res.ok) throw await backendResponseError(res);
-
-  // 2. SSE to listen for progress
-  return new Promise((resolve, reject) => {
-    const es = new EventSource(apiUrl(`/api/export/database/progress/${request.exportId}`));
-    es.onmessage = (e) => {
-      const progress: ExportProgress = JSON.parse(e.data);
-      onProgress(progress);
-      if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled") {
+  const base = "/api/export/database";
+  const id = encodeURIComponent(request.exportId);
+  const key = `${base}/${id}`;
+  if (activeWebDataExports.has(key)) throw new Error("An export with this ID is already running");
+  const accepted = acceptWebExport(base, request);
+  activeWebDataExports.set(key, accepted);
+  try {
+    const { generation } = await accepted;
+    const suffix = `${id}?generation=${encodeURIComponent(generation)}`;
+    await new Promise<void>((resolve, reject) => {
+      const es = new EventSource(apiUrl(`${base}/progress/${suffix}`));
+      let settled = false;
+      let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+      const failConnection = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(reconnectTimer);
         es.close();
-        if (progress.status === "Done") {
-          // Trigger browser download; filename is decided by the server's
-          // Content-Disposition header.
-          downloadDatabaseExportFile(request.exportId);
+        reject(new Error("Export SSE connection failed. The server export may still be running."));
+      };
+      es.onmessage = (e) => {
+        const progress: ExportProgress & { generation: string } = JSON.parse(e.data);
+        if (settled || progress.exportId !== request.exportId || progress.generation !== generation) return;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+        onProgress(progress);
+        if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled" || progress.status === "Unknown") {
+          settled = true;
+          es.close();
+          if (progress.status === "Done") {
+            // Trigger browser download; filename is decided by the server's
+            // Content-Disposition header.
+            const download = document.createElement("a");
+            download.href = apiUrl(`${base}/download/${suffix}`);
+            download.click();
+          }
+          resolve();
         }
-        resolve();
-      }
-    };
-    es.onerror = () => {
-      es.close();
-      reject(new Error("Export SSE connection failed"));
-    };
-  });
-}
-
-function downloadDatabaseExportFile(exportId: string): void {
-  const a = document.createElement("a");
-  a.href = apiUrl(`/api/export/database/download/${exportId}`);
-  a.click();
+      };
+      es.onerror = () => {
+        if (settled) return;
+        // EventSource retries the same generation and the server replays its latest
+        // progress. Bound each outage without imposing a limit on the export itself.
+        if (es.readyState === EventSource.CONNECTING) {
+          reconnectTimer ??= setTimeout(failConnection, 120_000);
+        } else {
+          failConnection();
+        }
+      };
+    });
+  } finally {
+    activeWebDataExports.delete(key);
+  }
 }
 
 export async function cancelDatabaseExport(exportId: string): Promise<void> {
-  await post("/api/export/database/cancel", { exportId });
+  await cancelWebDataExport("database", exportId);
 }
 
 export async function clearDatabaseExportCancellation(_exportId: string): Promise<void> {
@@ -4089,49 +4242,75 @@ export async function recordDatabaseExportDestination(_directory: string): Promi
 
 // --- Table Export ---
 
-export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  const { exportId } = request;
-  // A proxy may hold the SSE response until the first progress event. The server
-  // replays the latest event even if a small table finishes before we subscribe.
-  await post("/api/export/table", { request });
+type WebDataExportProgress = TableExportProgress & { generation?: string };
+type WebDataExportAccepted = { generation: string };
+const activeWebDataExports = new Map<string, Promise<WebDataExportAccepted>>();
 
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const eventSource = new EventSource(apiUrl(`/api/export/table/progress/${exportId}`));
-
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      eventSource.close();
-      callback();
-    };
-
-    eventSource.onmessage = (event) => {
-      const progress: TableExportProgress = JSON.parse(event.data);
-      onProgress(progress);
-      if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled") {
-        if (progress.status === "Error") {
-          finish(() => reject(new Error(progress.errorMessage || "Export failed")));
-        } else if (progress.status === "Done") {
-          // Trigger browser download
-          downloadTableExportFile(exportId);
-          finish(() => resolve(progress));
-        } else {
-          finish(() => resolve(progress));
-        }
-      }
-    };
-
-    eventSource.onerror = () => {
-      finish(() => reject(new Error("Export progress connection lost")));
-    };
-  });
+async function acceptWebExport(base: string, request: DatabaseExportRequest | TableExportRequest | QueryResultExportRequest): Promise<WebDataExportAccepted> {
+  const response = await post<WebDataExportAccepted>(base, { request });
+  if (typeof response?.generation !== "string" || !response.generation) throw new Error("Export start did not return a task generation");
+  return response;
 }
 
-function downloadTableExportFile(exportId: string): void {
-  const a = document.createElement("a");
-  a.href = apiUrl(`/api/export/table/download/${exportId}`);
-  a.click();
+export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
+  const base = "/api/export/table";
+  const id = encodeURIComponent(request.exportId);
+  const key = `${base}/${id}`;
+  if (activeWebDataExports.has(key)) return Promise.reject(new Error("An export with this ID is already running"));
+
+  // Proxies can buffer the SSE headers until the first event. Start the job
+  // first and rely on the server replaying the latest progress, even for tiny exports.
+  const accepted = acceptWebExport(base, request);
+  activeWebDataExports.set(key, accepted);
+
+  try {
+    const { generation } = await accepted;
+    return await new Promise<TableExportProgress>((resolve, reject) => {
+      let settled = false;
+      const suffix = `${id}?generation=${encodeURIComponent(generation)}`;
+      const eventSource = new EventSource(apiUrl(`${base}/progress/${suffix}`));
+
+      const finish = (callback: () => void) => {
+        if (settled) return;
+        settled = true;
+        eventSource.close();
+        callback();
+      };
+
+      eventSource.onmessage = (event) => {
+        const progress: WebDataExportProgress = JSON.parse(event.data);
+        if (settled || progress.exportId !== request.exportId) return;
+        if (progress.generation !== generation) return;
+        onProgress(progress);
+        if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled") {
+          if (progress.status === "Error") {
+            finish(() => reject(new Error(progress.errorMessage || "Export failed")));
+          } else if (progress.status === "Done") {
+            finish(() => {
+              const download = document.createElement("a");
+              download.href = apiUrl(`${base}/download/${suffix}`);
+              download.click();
+              resolve(progress);
+            });
+          } else {
+            finish(() => resolve(progress));
+          }
+        }
+      };
+      eventSource.onerror = () => finish(() => reject(new Error("Export progress connection lost")));
+    });
+  } finally {
+    activeWebDataExports.delete(key);
+  }
+}
+
+async function cancelWebDataExport(kind: "table" | "query-result" | "database", exportId: string): Promise<void> {
+  const base = `/api/export/${kind}`;
+  const operation = activeWebDataExports.get(`${base}/${encodeURIComponent(exportId)}`);
+  if (!operation) return;
+  const accepted = await operation.catch(() => null);
+  if (!accepted) return;
+  return post(`${base}/cancel`, { exportId, generation: accepted.generation });
 }
 
 // Native dexp/dimp tools only exist next to a local Dameng client install, so
@@ -4174,64 +4353,56 @@ export async function dropOracleDatapumpDirectory(_connectionId: string, _databa
 }
 
 export async function cancelTableExport(exportId: string): Promise<void> {
-  return post("/api/export/table/cancel", { exportId });
+  return cancelWebDataExport("table", exportId);
 }
 
 export async function startQueryResultExport(request: QueryResultExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  const { exportId } = request;
+  const base = "/api/export/query-result";
+  const id = encodeURIComponent(request.exportId);
+  const key = `${base}/${id}`;
+  if (activeWebDataExports.has(key)) throw new Error("An export with this ID is already running");
 
-  return new Promise((resolve, reject) => {
-    let started = false;
-    let settled = false;
-    const eventSource = new EventSource(apiUrl(`/api/export/query-result/progress/${exportId}`));
-
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      eventSource.close();
-      callback();
-    };
-
-    eventSource.onopen = () => {
-      if (started) return;
-      started = true;
-      post("/api/export/query-result", { request }).catch((error) => {
-        finish(() => reject(error));
+  const accepted = acceptWebExport(base, request);
+  activeWebDataExports.set(key, accepted);
+  try {
+    const { generation } = await accepted;
+    const statusUrl = apiUrl(`${base}/status/${id}?generation=${encodeURIComponent(generation)}`);
+    let interruptedRequests = 0;
+    while (true) {
+      const response = await fetch(statusUrl, { cache: "no-store", signal: AbortSignal.timeout(8000) }).catch((error: unknown) => {
+        if (interruptedRequests >= 4) throw error;
       });
-    };
-
-    eventSource.onmessage = (event) => {
-      const progress: TableExportProgress = JSON.parse(event.data);
-      onProgress(progress);
-      if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled") {
-        if (progress.status === "Error") {
-          finish(() => reject(new Error(progress.errorMessage || "Export failed")));
-        } else if (progress.status === "Done") {
-          downloadQueryResultExportFile(exportId);
-          finish(() => resolve(progress));
-        } else {
-          finish(() => resolve(progress));
-        }
+      // Retry temporary gateway interruptions against the same server job.
+      if (!response || (interruptedRequests < 4 && [502, 503, 504].includes(response.status))) {
+        interruptedRequests++;
+        await new Promise((resolve) => setTimeout(resolve, 1000 * interruptedRequests));
+        continue;
       }
-    };
-
-    eventSource.onerror = () => {
-      finish(() => reject(new Error("Export progress connection lost")));
-    };
-  });
+      if (!response.ok) throw await backendResponseError(response);
+      const progress: WebDataExportProgress | null = await response.json();
+      interruptedRequests = 0;
+      if (progress) {
+        if (progress.exportId !== request.exportId || progress.generation !== generation) {
+          throw new Error("Export progress does not match the accepted task");
+        }
+        if (progress.status === "Done") progress.webQueryResultDownloadGeneration = generation;
+        onProgress(progress);
+        if (progress.status === "Error") throw new Error(progress.errorMessage || "Export failed");
+        if (progress.status === "Done" || progress.status === "Cancelled") return progress;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  } finally {
+    activeWebDataExports.delete(key);
+  }
 }
 
-function downloadQueryResultExportFile(exportId: string): void {
-  const a = document.createElement("a");
-  a.href = apiUrl(`/api/export/query-result/download/${exportId}`);
-  a.click();
+export function queryResultExportFileUrl(exportId: string, generation: string): string {
+  return apiUrl(`/api/export/query-result/download/${encodeURIComponent(exportId)}?generation=${encodeURIComponent(generation)}`);
 }
 
-export async function cancelQueryResultExport(exportId: string, executionId?: string): Promise<void> {
-  return post("/api/export/query-result/cancel", {
-    exportId,
-    ...(executionId ? { executionId } : {}),
-  });
+export async function cancelQueryResultExport(exportId: string, _executionId?: string): Promise<void> {
+  return cancelWebDataExport("query-result", exportId);
 }
 
 export async function createQueryResultTempFile(_extension = "xlsx"): Promise<string> {
@@ -4284,19 +4455,23 @@ export async function exportQueryResultXlsx(
   _dateTimeFormat?: string,
   headerCommentRows?: boolean,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   const { buildXlsxWorkbook } = await import("@/lib/export/xlsxExport");
-  const workbook = buildXlsxWorkbook({
-    sheetName: sheetName || "Export",
-    columns,
-    columnTypes,
-    columnComments,
-    rows,
-    numericColumnRightAlign,
-    autoFilter,
-    headerCommentRows,
-    bigintAsText,
-  });
+  const workbook = buildXlsxWorkbook(
+    {
+      sheetName: sheetName || "Export",
+      columns,
+      columnTypes,
+      columnComments,
+      rows,
+      numericColumnRightAlign,
+      autoFilter,
+      headerCommentRows,
+      bigintAsText,
+    },
+    fontFamily,
+  );
   const fileName = filePath.split(/[\\/]/).pop() || "export.xlsx";
   const blob = new Blob([new Uint8Array(workbook)], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -4324,9 +4499,13 @@ export async function exportQueryResultsXlsx(
   autoFilter?: boolean,
   _dateTimeFormat?: string,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   const { buildXlsxWorkbookMulti } = await import("@/lib/export/xlsxExport");
-  const workbook = buildXlsxWorkbookMulti(worksheets.map((worksheet) => ({ ...worksheet, autoFilter: worksheet.autoFilter ?? autoFilter, bigintAsText })));
+  const workbook = buildXlsxWorkbookMulti(
+    worksheets.map((worksheet) => ({ ...worksheet, autoFilter: worksheet.autoFilter ?? autoFilter, bigintAsText })),
+    fontFamily,
+  );
   const fileName = filePath.split(/[\\/]/).pop() || "export.xlsx";
   const blob = new Blob([new Uint8Array(workbook)], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -4386,11 +4565,12 @@ export async function redisScanKeysBatch(connectionId: string, db: number, curso
   });
 }
 
-export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[]): Promise<RedisKeyMetadata[]> {
+export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[], includeStringPreview?: boolean): Promise<RedisKeyMetadata[]> {
   return post("/api/redis/key-metadata-batch", {
     connectionId,
     db,
     keyRaws,
+    includeStringPreview,
   });
 }
 
@@ -4571,6 +4751,10 @@ export async function redisSetExpireAt(connectionId: string, db: number, keyRaw:
     keyRaw,
     expireAt,
   });
+}
+
+export async function redisTransferKeys(connectionId: string, db: number, keyRaws: string[], action: RedisTransfer): Promise<RedisTransferResult[]> {
+  return post("/api/redis/transfer-keys", { connectionId, db, keyRaws, action });
 }
 
 export async function redisSetKeysTtl(connectionId: string, db: number, keyRaws: string[], ttl: number): Promise<RedisKeysExpiryResult> {
@@ -6327,6 +6511,70 @@ export async function writePluginLocalFileChunk(_pluginId: string, _handleId: st
 
 export async function closePluginLocalFile(_pluginId: string, _handleId: string): Promise<void> {
   throw new Error("Plugin local file access is not available in the web backend");
+}
+
+export async function pickPluginLocalFolder(_pluginId: string, _sessionId: string, _readOnly?: boolean, _defaultRef?: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+  throw new Error("Plugin folder picking is not available in the web backend");
+}
+
+export async function listPluginLocalFolder(_pluginId: string, _folderHandleId: string, _options?: { subPath?: string; extensions?: string[] }): Promise<{ entries: Array<{ name: string; relativePath: string; kind: "file" | "directory"; size?: number; modifiedAt?: number }>; truncated: boolean }> {
+  throw new Error("Plugin folder enumeration is not available in the web backend");
+}
+
+export async function readPluginLocalFolderText(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<string> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function readPluginLocalFolderBinary(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<string> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function readPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string, _maxSizeBytes?: number, _encoding?: string): Promise<never> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function inspectPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<import("@/lib/backend/tauri").ExternalSqlFileStatus> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function writePluginLocalFolderText(_pluginId: string, _folderHandleId: string, _relativePath: string, _content: string, _create = true): Promise<void> {
+  throw new Error("Plugin folder writing is not available in the web backend");
+}
+
+export async function writePluginLocalFolderEditorEntry(
+  _pluginId: string,
+  _folderHandleId: string,
+  _relativePath: string,
+  _content: string,
+  _encoding = "auto",
+  _options: { expectedContentHash?: string; expectedMissing?: boolean } = {},
+): Promise<import("@/lib/backend/tauri").ExternalSqlFileWriteResult> {
+  throw new Error("Plugin folder writing is not available in the web backend");
+}
+
+export async function closePluginLocalFolder(_pluginId: string, _folderHandleId: string): Promise<void> {
+  throw new Error("Plugin folder handle is not available in the web backend");
+}
+
+export async function writePluginLocalFolderBinary(_pluginId: string, _folderHandleId: string, _relativePath: string, _dataBase64: string, _create = true, _offset?: number): Promise<void> {
+  throw new Error("Plugin folder writing is not available in the web backend");
+}
+
+export async function recentPluginLocalFolders(_pluginId: string): Promise<Array<{ id: string; name: string; label: string; needsConfirmation?: boolean }>> {
+  return [];
+}
+
+export async function forgetPluginLocalFolderGrant(_pluginId: string, _reference: string): Promise<boolean> {
+  return false;
+}
+
+export async function openPluginLocalFolderByRef(_pluginId: string, _reference: string, _sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string }> {
+  // Folder grants are a desktop host capability; the web build never wires this.
+  throw new Error("Plugin folder reopening is unavailable in the web build");
+}
+
+export async function closePluginSessionFolders(_pluginId: string, _sessionId: string): Promise<number> {
+  return 0;
 }
 
 export async function openPluginMedia(_pluginId: string, _method: string, _params: Record<string, unknown>): Promise<string> {

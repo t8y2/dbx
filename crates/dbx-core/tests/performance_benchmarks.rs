@@ -51,6 +51,7 @@ fn generate_details(tables: &[TableInfo], columns_per_table: usize) -> Vec<Table
                     character_set: None,
                     collation: None,
                     metadata_capabilities: None,
+                    ..Default::default()
                 })
                 .collect(),
             indexes: vec![],

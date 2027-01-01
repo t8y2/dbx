@@ -11,12 +11,14 @@ import {
   DATA_GRID_COPY_EXTRACTOR_IDS,
   DATA_GRID_DEFAULT_VISIBLE_COPY_EXTRACTORS,
   DATA_GRID_SMART_SINGLE_COLUMN_FORMATS,
+  DATA_GRID_SMART_MULTI_COLUMN_FORMATS,
   normalizeVisibleDataGridCopyExtractors,
   normalizeDataGridExtractorOptions,
   validateDataGridExtractorOptions,
   type DataGridCopyExtractorId,
   type DataGridCopyPreference,
   type DataGridSmartSingleColumnFormat,
+  type DataGridSmartMultiColumnFormat,
   type DataGridExtractorOptions,
   type DataGridExtractPreview,
   type DataGridExtractWarningCode,
@@ -29,6 +31,7 @@ const props = defineProps<{
   open: boolean;
   preference: DataGridCopyPreference;
   singleColumnFormat?: DataGridSmartSingleColumnFormat;
+  multiColumnFormat?: DataGridSmartMultiColumnFormat;
   sourceTableName?: string;
   databaseType?: DatabaseType;
   visibleCopyExtractors: DataGridCopyExtractorId[];
@@ -37,14 +40,14 @@ const props = defineProps<{
   previewSessionKey?: number;
   items: Array<{ value: DataGridCopyPreference; label: string; disabled?: boolean }>;
   visibleItems: Array<{ value: DataGridCopyExtractorId; label: string; disabled?: boolean }>;
-  preview: (preference: DataGridCopyPreference, options: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat) => Promise<DataGridExtractPreview>;
+  preview: (preference: DataGridCopyPreference, options: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat, multiColumnFormat?: DataGridSmartMultiColumnFormat) => Promise<DataGridExtractPreview>;
   canCopy?: (preference: DataGridCopyPreference, options: DataGridExtractorOptions) => boolean;
   copy?: (preference: DataGridCopyPreference, options: DataGridExtractorOptions) => Promise<boolean>;
 }>();
 
 const emit = defineEmits<{
   "update:open": [value: boolean];
-  save: [value: { preference: DataGridCopyPreference; singleColumnFormat: DataGridSmartSingleColumnFormat; options: DataGridExtractorOptions; visibleCopyExtractors: DataGridCopyExtractorId[] }];
+  save: [value: { preference: DataGridCopyPreference; singleColumnFormat: DataGridSmartSingleColumnFormat; multiColumnFormat: DataGridSmartMultiColumnFormat; options: DataGridExtractorOptions; visibleCopyExtractors: DataGridCopyExtractorId[] }];
 }>();
 
 const { t } = useI18n();
@@ -53,6 +56,8 @@ const selectedFormat = ref<DataGridCopyPreference>(props.preference);
 const draftDefaultPreference = ref<DataGridCopyPreference>(props.preference);
 const draftSingleColumnFormat = ref<DataGridSmartSingleColumnFormat>(props.singleColumnFormat ?? "default");
 const singleColumnFormatItems = computed(() => props.items.filter((item) => DATA_GRID_SMART_SINGLE_COLUMN_FORMATS.some((format) => format === item.value)));
+const draftMultiColumnFormat = ref<DataGridSmartMultiColumnFormat>(props.multiColumnFormat ?? "default");
+const multiColumnFormatItems = computed(() => props.items.filter((item) => DATA_GRID_SMART_MULTI_COLUMN_FORMATS.some((format) => format === item.value)));
 const draftOptions = ref<DataGridExtractorOptions>(normalizeDataGridExtractorOptions(props.options));
 const draftVisibleCopyExtractors = ref<DataGridCopyExtractorId[]>(normalizeVisibleDataGridCopyExtractors(props.visibleCopyExtractors));
 const previewText = ref("");
@@ -136,7 +141,7 @@ async function refreshPreview() {
   }
   try {
     const options = normalizeDataGridExtractorOptions(draftOptions.value);
-    const result = props.singleColumnFormat !== undefined && selectedFormat.value === "smart" ? await props.preview(selectedFormat.value, options, draftSingleColumnFormat.value) : await props.preview(selectedFormat.value, options);
+    const result = props.singleColumnFormat !== undefined && selectedFormat.value === "smart" ? await props.preview(selectedFormat.value, options, draftSingleColumnFormat.value, draftMultiColumnFormat.value) : await props.preview(selectedFormat.value, options);
     if (sequence === previewSequence) {
       previewText.value = result.text;
       previewWarnings.value = (result.warnings ?? []).map((warning) => warningText(warning.code, result.omittedColumns));
@@ -180,6 +185,7 @@ watch(
     selectedFormat.value = props.preference;
     draftDefaultPreference.value = props.preference;
     draftSingleColumnFormat.value = props.singleColumnFormat ?? "default";
+    draftMultiColumnFormat.value = props.multiColumnFormat ?? "default";
     draftOptions.value = normalizeDataGridExtractorOptions(props.options);
     draftVisibleCopyExtractors.value = normalizeVisibleDataGridCopyExtractors(props.visibleCopyExtractors);
     previewExpanded.value = false;
@@ -192,7 +198,7 @@ watch(
 );
 
 watch(
-  [selectedFormat, draftOptions, draftSingleColumnFormat],
+  [selectedFormat, draftOptions, draftSingleColumnFormat, draftMultiColumnFormat],
   () => {
     copyError.value = "";
     if (props.open && previewExpanded.value) schedulePreview();
@@ -236,7 +242,7 @@ onBeforeUnmount(() => {
 
 function save() {
   if (optionsError.value) return;
-  emit("save", { preference: draftDefaultPreference.value, singleColumnFormat: draftSingleColumnFormat.value, options: normalizeDataGridExtractorOptions(draftOptions.value), visibleCopyExtractors: [...draftVisibleCopyExtractors.value] });
+  emit("save", { preference: draftDefaultPreference.value, singleColumnFormat: draftSingleColumnFormat.value, multiColumnFormat: draftMultiColumnFormat.value, options: normalizeDataGridExtractorOptions(draftOptions.value), visibleCopyExtractors: [...draftVisibleCopyExtractors.value] });
   emit("update:open", false);
 }
 
@@ -302,6 +308,14 @@ function handleFormatKeydown(event: KeyboardEvent, itemIndex: number) {
               <SelectContent>
                 <SelectItem value="default">{{ t("grid.copyExtractorUseSmartDefaults") }}</SelectItem>
                 <SelectItem v-for="item in singleColumnFormatItems" :key="item.value" :value="item.value" :disabled="item.disabled">{{ item.label }}</SelectItem>
+              </SelectContent>
+            </Select>
+            <Label>{{ t("grid.copyExtractorMultiColumnFormat") }}</Label>
+            <Select v-model="draftMultiColumnFormat">
+              <SelectTrigger :aria-label="t('grid.copyExtractorMultiColumnFormat')"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="default">{{ t("grid.copyExtractorUseSmartDefaults") }}</SelectItem>
+                <SelectItem v-for="item in multiColumnFormatItems" :key="item.value" :value="item.value" :disabled="item.disabled">{{ item.label }}</SelectItem>
               </SelectContent>
             </Select>
           </div>

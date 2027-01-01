@@ -64,7 +64,7 @@ func newDiscoveryConnector(config connectionConfig) *discoveryConnector {
 				Auth:                       normalizeHiveAuth(auth),
 				Username:                   config.Username,
 				Password:                   config.Password,
-				Database:                   config.Database,
+				Database:                   config.initialSchema(),
 				TransportMode:              transportMode,
 				HTTPPath:                   httpPath,
 				Service:                    service,

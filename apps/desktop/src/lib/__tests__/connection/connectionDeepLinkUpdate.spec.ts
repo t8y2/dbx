@@ -41,7 +41,21 @@ describe("saved connection update links", () => {
     expect(() => resolveConnectionDeepLinkUpdate(update, [saved], true)).toThrow(/current connection dialog/);
   });
 
-  it.each([{ db_type: "mongodb", driver_profile: "mongodb" }, { db_type: "mysql", driver_profile: "tidb" }, { connection_string: "postgres://original.example.test/orders" }] as Partial<ConnectionConfig>[])("rejects a target with unsupported configuration %j", (overrides) => {
+  it("updates a field-based PolarDB PostgreSQL connection without changing its profile or policy", () => {
+    const config = { ...saved, driver_profile: "polardb-postgres" };
+    const update = parseConnectionDeepLinkUpdate("dbx://connection/new?id=saved-id&host=new.example.test")!;
+    expect(resolveConnectionDeepLinkUpdate(update, [config], false)).toBe(config);
+    expect(applyConnectionDeepLinkUpdate(config, update)).toEqual({ ...config, host: "new.example.test" });
+  });
+
+  it.each([
+    { db_type: "mongodb", driver_profile: "mongodb" },
+    { db_type: "mysql", driver_profile: "tidb" },
+    { db_type: "mysql", driver_profile: "polardb-postgres" },
+    { driver_profile: "cockroachdb" },
+    { driver_profile: "polardb-postgres", connection_string: "postgres://original.example.test/orders" },
+    { connection_string: "postgres://original.example.test/orders" },
+  ] as Partial<ConnectionConfig>[])("rejects a target with unsupported configuration %j", (overrides) => {
     const update = parseConnectionDeepLinkUpdate("dbx://connection/new?id=saved-id&password=new")!;
     const config = { ...saved, ...overrides };
     expect(() => resolveConnectionDeepLinkUpdate(update, [config], false)).toThrow(/field-based/);

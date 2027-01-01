@@ -190,7 +190,9 @@ async fn postgres_create_table_race_checks_the_failed_statement_and_relation_kin
     let table = qualified_table("api_key", &schema, &DatabaseType::Postgres, None);
     db::postgres::execute_query(&pool, &format!("CREATE SCHEMA {schema}")).await.unwrap();
     let ddl = format!("CREATE TABLE {table} (id INT)");
-    assert!(execute_postgres_transfer_create_table(&state, pool_key, &ddl, "api_key", &schema, false).await.unwrap());
+    assert!(execute_postgres_transfer_create_table(&state, pool_key, &ddl, "api_key", &schema, false, None)
+        .await
+        .unwrap());
     db::postgres::execute_query(&pool, &format!("DROP TABLE {table}")).await.unwrap();
     let winner = pool.get().await.unwrap();
     assert!(winner
@@ -201,8 +203,12 @@ async fn postgres_create_table_race_checks_the_failed_statement_and_relation_kin
         .is_none());
     // A separate session creates the table between the transfer's lookup and CREATE.
     winner.batch_execute(&ddl).await.unwrap();
-    assert!(!execute_postgres_transfer_create_table(&state, pool_key, &ddl, "api_key", &schema, false).await.unwrap());
-    assert!(execute_postgres_transfer_create_table(&state, pool_key, &ddl, "api_key", &schema, true).await.is_err());
+    assert!(!execute_postgres_transfer_create_table(&state, pool_key, &ddl, "api_key", &schema, false, None)
+        .await
+        .unwrap());
+    assert!(execute_postgres_transfer_create_table(&state, pool_key, &ddl, "api_key", &schema, true, None)
+        .await
+        .is_err());
     db::postgres::execute_batch(
         &pool,
         &[
@@ -213,13 +219,16 @@ async fn postgres_create_table_race_checks_the_failed_statement_and_relation_kin
     )
     .await
     .unwrap();
-    let error =
-        execute_postgres_transfer_create_table(&state, pool_key, &ddl, "api_key", &schema, false).await.unwrap_err();
+    let error = execute_postgres_transfer_create_table(&state, pool_key, &ddl, "api_key", &schema, false, None)
+        .await
+        .unwrap_err();
     assert!(error.contains("relation \"api_key\" already exists"), "{error}");
 
     // A later statement can fail with the same name even when CREATE succeeded.
     db::postgres::execute_query(&pool, &format!("DROP INDEX {schema}.api_key")).await.unwrap();
     let ddl = format!("{ddl}; CREATE SEQUENCE {table}");
-    assert!(execute_postgres_transfer_create_table(&state, pool_key, &ddl, "api_key", &schema, false).await.is_err());
+    assert!(execute_postgres_transfer_create_table(&state, pool_key, &ddl, "api_key", &schema, false, None)
+        .await
+        .is_err());
     db::postgres::execute_query(&pool, &format!("DROP SCHEMA {schema} CASCADE")).await.unwrap();
 }

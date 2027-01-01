@@ -1,4 +1,5 @@
 import type { TableInfo, TreeNode, TreeNodeType } from "@/types/database";
+import { sidebarDatabaseAlias } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { createSidebarLabelMatcher, type SidebarLabelMatcher, type SidebarSearchMatcherOptions, type SidebarSearchMatchMode } from "@/lib/sidebar/sidebarSearch";
 import { buildTableTreeNodes } from "@/lib/table/tableTree";
 import { stripTableVGroupsFromChildren } from "@/lib/table/tableVGroup";
@@ -13,11 +14,24 @@ const preserveMatchedSubtreeTypes = new Set(["connection", "database", "schema",
 // its saved queries are real searchable files rather than a shortcut.
 export const hiddenSearchNodeTypes = new Set<TreeNodeType>(["user-admin", "xugu-user-admin", "dameng-users", "dameng-roles", "dameng-job-admin", "database-job-admin", "group-tablespaces", "oracle-db-links"]);
 
-function bestMatch(matchLabel: SidebarLabelMatcher, label: string, comment?: string | null, aliases?: readonly string[]) {
-  let best = matchLabel(label);
-  for (const candidate of [comment, ...(aliases ?? [])]) {
+// Table indexes and paged object lists can contain thousands of Chinese comments.
+// Only connection and group searches should expand these labels to pinyin.
+export function sidebarSearchTarget(type: TreeNodeType) {
+  return type === "connection" || type === "connection-group" ? "connection" : "object";
+}
+
+function searchAliases(node: TreeNode) {
+  const alias = sidebarDatabaseAlias(node);
+  return alias ? [...(node.searchAliases ?? []), alias] : node.searchAliases;
+}
+
+function bestMatch(matchLabel: SidebarLabelMatcher, node: TreeNode, label: string, exactNameOnly: boolean) {
+  const target = sidebarSearchTarget(node.type);
+  let best = matchLabel(label, target);
+  if (exactNameOnly) return best;
+  for (const candidate of [node.comment, ...(searchAliases(node) ?? [])]) {
     if (!candidate) continue;
-    const match = matchLabel(candidate);
+    const match = matchLabel(candidate, target);
     if (match && (!best || match.score > best.score)) best = match;
   }
   return best;
@@ -45,7 +59,7 @@ function findNodePath(nodes: readonly TreeNode[], targetNodeId: string, ancestor
 
 function nodePreservesSearchSubtree(node: TreeNode, matchLabel: SidebarLabelMatcher, searchableNodeTypes?: ReadonlySet<TreeNodeType>, exactNameOnly = false): boolean {
   if (searchableNodeTypes && !searchableNodeTypes.has(node.type)) return false;
-  return preserveMatchedSubtreeTypes.has(node.type) && (!exactNameOnly || node.type === "table" || node.type === "view") && !!bestMatch(matchLabel, normalizedLabel(node), exactNameOnly ? undefined : node.comment, exactNameOnly ? undefined : node.searchAliases);
+  return preserveMatchedSubtreeTypes.has(node.type) && (!exactNameOnly || node.type === "table" || node.type === "view") && !!bestMatch(matchLabel, node, normalizedLabel(node), exactNameOnly);
 }
 
 export function createSidebarSearchSubtreePreserver(query: string, searchableNodeTypes?: ReadonlySet<TreeNodeType>, options?: SidebarSearchMatcherOptions): (node: TreeNode) => boolean {
@@ -63,7 +77,10 @@ export function resolveSidebarObjectSearchFilter(nodes: readonly TreeNode[], tar
 
 export interface SidebarTreeSearchMatcherOptions extends SidebarSearchMatcherOptions {
   resolveLabel?: (node: TreeNode) => string;
-  /** Partition groups explicitly expanded during the current search projection. */
+  /** Search rows reachable through expanded ancestors in the live tree. */
+  expandedOnly?: boolean;
+  keepNavigation?: boolean;
+  /** Nodes explicitly expanded during the current search projection. */
   searchExpandedIds?: ReadonlySet<string>;
 }
 
@@ -74,7 +91,21 @@ export function filterSidebarTree(nodes: TreeNode[], query: string, collapsedIds
   const matcherOptions = typeof options === "function" ? undefined : options;
   const matchLabel = query ? createSidebarLabelMatcher(query, matcherOptions) : undefined;
   if (!matchLabel && searchableNodeTypes === undefined) return nodes;
-  return filterSidebarTreeWithMatcher(nodes, matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, matcherOptions?.matchMode === "exact" && !matcherOptions.regexMode, matcherOptions?.searchExpandedIds);
+  const qualified = matcherOptions?.expandedOnly && !matcherOptions.regexMode ? splitQualifiedTableQuery(query) : null;
+  return filterSidebarTreeWithMatcher(nodes, {
+    matchLabel,
+    navigationOnly: matchLabel && matcherOptions?.keepNavigation && !matcherOptions.expandedOnly && !searchableNodeTypes ? new WeakSet<TreeNode>() : undefined,
+    // Global search can remember a collapse after the live branch is reopened.
+    // Expanded-only filtering follows the live tree, including preserved children.
+    collapsedIds: matcherOptions?.expandedOnly ? new Set<string>() : collapsedIds,
+    searchableNodeTypes,
+    resolveLabel,
+    query,
+    exactNameOnly: matcherOptions?.matchMode === "exact" && !matcherOptions.regexMode,
+    searchExpandedIds: matcherOptions?.searchExpandedIds,
+    expandedOnly: matcherOptions?.expandedOnly,
+    qualified: qualified ? { ...qualified, matchName: createSidebarLabelMatcher(qualified.name, matcherOptions) } : undefined,
+  });
 }
 
 export function reuseLiveSidebarTreeNodes(indexedNodes: TreeNode[], liveNodes: readonly TreeNode[]): TreeNode[] {
@@ -182,10 +213,10 @@ function createLocalTableSearchEntryMatcher(node: TreeNode, query: string, match
   // Table comments participate in fuzzy/contains matching (mirroring global
   // sidebar search and the backend metadata filter) and are skipped in exact mode.
   return (name, comment, schema) => {
-    if (scopeMatches(schema) && (!!matchLabel(name) || (includeComment && !!comment && !!matchLabel(comment)))) {
+    if (scopeMatches(schema) && (!!matchLabel(name, "object") || (includeComment && !!comment && !!matchLabel(comment, "object")))) {
       return true;
     }
-    return !!matchFullQuery && (!!matchFullQuery(name) || (includeComment && !!comment && !!matchFullQuery(comment)));
+    return !!matchFullQuery && (!!matchFullQuery(name, "object") || (includeComment && !!comment && !!matchFullQuery(comment, "object")));
   };
 }
 
@@ -420,9 +451,9 @@ function mergeRegexTreeNodes(liveNodes: readonly TreeNode[], indexedNodes: reado
 
 /**
  * Add complete local-index results to a display-only tree. The live tree is
- * never mutated; existing nodes win identity/state, while missing connection,
- * database, schema, and table-group ancestors are synthesized from manifest
- * scope metadata. Duplicate table identities prefer the narrowest scope.
+ * never mutated. Existing node identities are reused, and missing ancestors
+ * are synthesized from manifest scope metadata. The search projection opens
+ * paths to indexed matches. Duplicate table identities prefer the narrowest scope.
  */
 export function mergeSidebarRegexIndexScopes(liveNodes: readonly TreeNode[], scopes: readonly SidebarRegexIndexScope[], resolveTable: (node: TreeNode) => TreeNode = (node) => node, options?: { scopesOnly?: boolean; literalConnectionMatches?: readonly TreeNode[] }): TreeNode[] {
   const selected = new Map<string, { rank: number; scope: SidebarRegexIndexScope; entry: TableInfo }>();
@@ -490,20 +521,26 @@ export function mergeSidebarRegexIndexScopes(liveNodes: readonly TreeNode[], sco
   }
 
   let merged = options?.scopesOnly ? [...(options.literalConnectionMatches ?? [])] : [...liveNodes];
+  // An unqualified search can preserve the entire subtree of a matching
+  // database or schema. Open the indexed hit's path in the projection so
+  // that preserving the subtree doesn't leave the hit behind a collapsed group.
+  const expandMatchPath = !options?.scopesOnly;
   // Same-id nodes can live in different branches (database "a:b" vs schema
   // "b" under database "a"), so every merge target is matched by id plus its
   // composite database context, never by the bare id.
   const mergeRoot = (nodes: readonly TreeNode[], indexed: TreeNode, identity: SidebarRegexScopeIdentity): { nodes: TreeNode[]; found: boolean } => {
     const direct = nodes.findIndex((node) => nodeMatchesRegexScopeIdentity(node, indexed.id, identity));
     if (direct >= 0) {
-      return { nodes: nodes.map((node, index) => (index === direct ? mergeRegexTreeNode(node, indexed) : node)), found: true };
+      const merged = mergeRegexTreeNode(nodes[direct], indexed);
+      const parent = expandMatchPath && !merged.isExpanded ? { ...merged, isExpanded: true } : merged;
+      return { nodes: nodes.map((node, index) => (index === direct ? parent : node)), found: true };
     }
     for (let index = 0; index < nodes.length; index++) {
       const node = nodes[index];
       if (!node.children) continue;
       const result = mergeRoot(node.children, indexed, identity);
       if (!result.found) continue;
-      return { nodes: nodes.map((candidate, candidateIndex) => (candidateIndex === index ? { ...candidate, children: result.nodes } : candidate)), found: true };
+      return { nodes: nodes.map((candidate, candidateIndex) => (candidateIndex === index ? { ...candidate, children: result.nodes, isExpanded: expandMatchPath || candidate.isExpanded } : candidate)), found: true };
     }
     return { nodes: [...nodes], found: false };
   };
@@ -540,16 +577,15 @@ function applySearchCollapsedState(node: TreeNode, collapsedIds: ReadonlySet<str
   };
 }
 
-function preservedSearchChildren(node: TreeNode, collapsedIds: ReadonlySet<string>, expandedIds?: ReadonlySet<string>): TreeNode[] | undefined {
+function preservedSearchChildren(node: TreeNode, { collapsedIds, searchExpandedIds, expandedOnly }: SidebarTreeFilter): TreeNode[] | undefined {
   if (!node.children) return undefined;
   return node.children
     .filter((child) => !hiddenSearchNodeTypes.has(child.type))
     .map((child) => {
       const projected = applySearchCollapsedState(child, collapsedIds);
-      // A matching table keeps its partition group visible, but search starts
-      // with that group collapsed so partition children do not flood results.
-      // `expandedIds` records an explicit user expansion for this search.
-      if (child.type === "group-partitions" && !collapsedIds.has(child.id) && !expandedIds?.has(child.id)) return { ...projected, isExpanded: false };
+      // Global search starts with partitions collapsed. When filtering the
+      // expanded tree, keep the partitions the user already opened visible.
+      if (!expandedOnly && child.type === "group-partitions" && !collapsedIds.has(child.id) && !searchExpandedIds?.has(child.id)) return { ...projected, isExpanded: false };
       return projected;
     });
 }
@@ -608,16 +644,43 @@ function isUnloadedTypeFilterContainer(node: TreeNode, searchableNodeTypes: Read
   return false;
 }
 
-function filterSidebarTreeWithMatcher(
-  nodes: TreeNode[],
-  matchLabel: SidebarLabelMatcher | undefined,
-  collapsedIds: ReadonlySet<string>,
-  searchableNodeTypes?: ReadonlySet<TreeNodeType>,
-  resolveLabel?: (node: TreeNode) => string,
-  query?: string,
-  exactNameOnly = false,
-  searchExpandedIds?: ReadonlySet<string>,
-): TreeNode[] {
+const navigationTypes = new Set<TreeNodeType>([
+  "connection-group",
+  "connection",
+  "database",
+  "schema",
+  "mongo-db",
+  "redis-db",
+  "doris-catalog",
+  "vector-database",
+  "mq-tenant",
+  "nacos-namespace",
+  "etcd-root",
+  "zookeeper-root",
+  "consul-root",
+  "mongo-gridfs",
+  "mongo-buckets",
+  "linked-server-root",
+  "linked-server",
+  "linked-server-catalog",
+  "linked-server-schema",
+  "table-vgroup",
+  "saved-sql-root",
+  "saved-sql-folder",
+]);
+
+interface SidebarTreeFilter extends SidebarTreeSearchMatcherOptions {
+  navigationOnly?: WeakSet<TreeNode>;
+  matchLabel?: SidebarLabelMatcher;
+  collapsedIds: ReadonlySet<string>;
+  searchableNodeTypes?: ReadonlySet<TreeNodeType>;
+  query: string;
+  exactNameOnly: boolean;
+  qualified?: QualifiedSidebarTableQuery & { matchName: SidebarLabelMatcher };
+}
+
+function filterSidebarTreeWithMatcher(nodes: TreeNode[], filter: SidebarTreeFilter): TreeNode[] {
+  const { matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, exactNameOnly, expandedOnly, qualified, navigationOnly, searchExpandedIds } = filter;
   const filteredNodes: { node: TreeNode; score: number }[] = [];
 
   for (const node of nodes) {
@@ -631,9 +694,10 @@ function filterSidebarTreeWithMatcher(
     const hiddenUtility = !!matchLabel && hiddenSearchNodeTypes.has(node.type);
     if (hiddenUtility && !node.children?.length) continue;
     if (node.type === "object-browser" && node.hiddenChildren) {
+      if (expandedOnly) continue;
       const matches = node.hiddenChildren.flatMap((child) => {
         if (searchableNodeTypes && !searchableNodeTypes.has(child.type)) return [];
-        const match = matchLabel?.(normalizedLabel(child, resolveLabel));
+        const match = matchLabel?.(normalizedLabel(child, resolveLabel), "object");
         if (matchLabel && !match) return [];
         return [{ node: child, score: match?.score ?? 0 }];
       });
@@ -642,8 +706,30 @@ function filterSidebarTreeWithMatcher(
     }
 
     const label = normalizedLabel(node, resolveLabel);
-    const canSelfMatch = (!searchableNodeTypes || searchableNodeTypes.has(node.type)) && !hiddenUtility;
-    const selfMatch = canSelfMatch ? (matchLabel ? bestMatch(matchLabel, label, exactNameOnly ? undefined : node.comment, exactNameOnly ? undefined : node.searchAliases) : { score: 0 }) : null;
+    // A dotted connection name still matches literally. Other qualified hits
+    // must belong to the requested namespace, even without a table index.
+    const scope = node.type === "connection" ? undefined : qualified;
+    const matcher = scope?.matchName ?? matchLabel;
+    const canSelfMatch = (!searchableNodeTypes || searchableNodeTypes.has(node.type)) && !hiddenUtility && (!scope || (localTableSearchChildTypes.has(node.type) && qualifiedTableQueryMatchesScope(scope, node)));
+    const selfMatch = canSelfMatch ? (matcher ? bestMatch(matcher, node, label, exactNameOnly) : { score: 0 }) : null;
+
+    if (navigationOnly && (navigationTypes.has(node.type) || (node.type.startsWith("group-") && !node.tableName && !hiddenUtility))) {
+      const children = node.children ? filterSidebarTreeWithMatcher(node.children, filter) : undefined;
+      // Retained folders alone must not auto-expand every branch on each keystroke.
+      const hasMatch = children?.some((child) => !navigationOnly.has(child));
+      const isExpanded = !collapsedIds.has(node.id) && (hasMatch || !!node.isExpanded || !!searchExpandedIds?.has(node.id));
+      const projected = { ...node, children, isExpanded };
+      // A matching folder reveals its ancestors without exposing unrelated objects below it.
+      if (!hasMatch && !selfMatch) navigationOnly.add(projected);
+      filteredNodes.push({ node: projected, score: 0 });
+      continue;
+    }
+
+    // A collapsed row is itself visible, but none of its cached children are.
+    if (expandedOnly && !node.isExpanded) {
+      if (selfMatch) filteredNodes.push({ node, score: selfMatch.score });
+      continue;
+    }
     // Type-only filtering keeps matching rows and their ancestor path, but not
     // unrelated descendants that would make the selected type appear ignored.
     const preservesSubtree = !!matchLabel && !!selfMatch && preserveMatchedSubtreeTypes.has(node.type) && (!exactNameOnly || node.type === "table" || node.type === "view");
@@ -656,7 +742,7 @@ function filterSidebarTreeWithMatcher(
     // Connection utility entries are synthetic navigation actions, not schema
     // search results. Keep real loaded descendants for connection-name matches,
     // but do not let those actions make a disconnected result look expanded.
-    const filteredChildren = preservesSubtree ? preservedSearchChildren(node, collapsedIds, searchExpandedIds) : node.children ? filterSidebarTreeWithMatcher(node.children, matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, exactNameOnly, searchExpandedIds) : undefined;
+    const filteredChildren = preservesSubtree ? preservedSearchChildren(node, filter) : node.children ? filterSidebarTreeWithMatcher(node.children, filter) : undefined;
 
     if (selfMatch || (filteredChildren && filteredChildren.length > 0) || isUnloadedContainer) {
       if (!node.children || preservesTypeMatchedTable || isUnloadedContainer) {

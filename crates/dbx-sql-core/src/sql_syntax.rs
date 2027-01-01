@@ -370,6 +370,19 @@ mod tests {
     }
 
     #[test]
+    fn accepts_hive_partitioned_tables_and_static_partition_inserts() {
+        for sql in [
+            "CREATE TABLE `demo.sample_events` (\n  `event_date` string DEFAULT NULL COMMENT '日期',\n  `item_id` string DEFAULT NULL COMMENT '编号'\n)\nCOMMENT '示例表'\nPARTITIONED BY (`dt` string COMMENT '日期分区')\nCLUSTERED BY (`item_id`) INTO 9 BUCKETS;",
+            "INSERT INTO demo.sample_events\nPARTITION (dt = '2026-12-15')\n(\n  event_date,\n  item_id\n)\nSELECT s.event_date, s.item_id\nFROM demo.source_events s;",
+            "INSERT INTO demo.sample_events\nPARTITION (dt = '${dt}')\n(\n  event_date,\n  item_id\n)\nSELECT s.event_date, s.item_id\nFROM demo.source_events s;",
+        ] {
+            assert_eq!(analyze_sql_syntax(sql, Some("hive")), vec![], "{sql}");
+        }
+        let diagnostics = analyze_sql_syntax("SELECT * FROM t WHERE a = AND b = 1;", Some("hive"));
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    }
+
+    #[test]
     fn maps_eof_and_unterminated_strings_to_a_safe_position() {
         let eof = analyze_sql_syntax("SELECT * FROM users WHERE id =", Some("mysql"));
         assert_eq!(eof.len(), 1);

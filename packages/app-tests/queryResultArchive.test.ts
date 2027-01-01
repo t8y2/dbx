@@ -213,3 +213,19 @@ test("query result archive compression starts reading before writing to avoid st
     else Reflect.deleteProperty(globalThis, "Response");
   }
 });
+
+test("compact archives share bytes but never edits between runs", async () => {
+  const result = { columns: ["id"], rows: Array.from({ length: 4000 }, (_, i) => [i]), affected_rows: 0, execution_time_ms: 1 };
+  const tab = queryTab({ result, results: [result], resultRuns: [{ id: "r", sql: "select 1", title: "Run", sequence: 1, createdAt: 0, result, results: [result], resultCacheKey: "private" }] });
+  const snapshot = buildTabResultSnapshot(tab)!;
+  const legacy = await encodeQueryResultArchive(tab, snapshot);
+  const compact = await encodeQueryResultArchive(tab, snapshot, true);
+  assert.ok(compact.byteLength < legacy.byteLength);
+  const restored = (await decodeQueryResultArchive(compact))!.snapshot;
+  const old = (await decodeQueryResultArchive(legacy))!.snapshot;
+  assert.deepEqual(restored, old);
+  restored.result!.rows[0]![0] = 42;
+  assert.equal(restored.resultRuns![0]!.result!.rows[0]![0], 0);
+  assert.equal(restored.results![0]!.rows[0]![0], 0);
+  assert.equal(restored.resultRuns![0]!.resultCacheKey, undefined);
+});

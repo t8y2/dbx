@@ -342,6 +342,14 @@ test("uses the last duplicate MySQL JDBC TLS parameter", () => {
   assert.equal(parseConnectionUrl("jdbc:mysql://db.example.com/test?useSSL=true&useSSL=false&requireSSL=true").ssl, false);
 });
 
+test("keeps the MySQL forward address and enables TLS for a separate server name", () => {
+  const parsed = parseConnectionUrl("mysql://root@127.0.0.1:13306/test?ssl-mode=preferred&tlsServerName=gateway.example.com");
+  assert.equal(parsed.host, "127.0.0.1");
+  assert.equal(parsed.port, 13306);
+  assert.equal(parsed.ssl, true);
+  assert.equal(parsed.urlParams, "ssl-mode=preferred&tlsServerName=gateway.example.com");
+});
+
 test("parses TiDB Cloud MySQL URLs as TLS connections", () => {
   const parsed = parseConnectionUrl("mysql://root:secret@gateway01.us-west-2.prod.aws.tidbcloud.com:4000/test");
 

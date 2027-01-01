@@ -163,6 +163,18 @@ pub struct BackendError {
 }
 
 impl BackendError {
+    pub fn from_rejected_before_dispatch(message: &str) -> Self {
+        Self::new(
+            catalog_entry(CatalogCode::LegacyBackend),
+            BackendErrorSource::LegacyBackend,
+            BackendErrorOrigin::backend(),
+            BackendOperationOutcome::NotStarted,
+            BTreeMap::new(),
+            bounded_detail(message),
+            None,
+        )
+    }
+
     pub fn from_pl_debug_admission_rejection(message: &str) -> Self {
         Self::new(
             catalog_entry(CatalogCode::PlDebugAdmissionRejected),
@@ -191,7 +203,7 @@ impl BackendError {
             ManualTransactionFailureKind::IdleTimeout => CatalogCode::TransactionIdleTimeout,
             ManualTransactionFailureKind::ExecutionFailed => CatalogCode::TransactionExecutionFailed,
         };
-        let mut error = Self::new(
+        let error = Self::new(
             catalog_entry(code),
             BackendErrorSource::LegacyBackend,
             BackendErrorOrigin::database(BackendErrorAdapter::Native),
@@ -209,8 +221,13 @@ impl BackendError {
             bounded_detail(detail),
             None,
         );
-        error.transaction_outcome = Some(outcome);
-        error
+        error.with_transaction_outcome(outcome)
+    }
+
+    /// Add the transaction cleanup outcome while preserving the statement error.
+    pub fn with_transaction_outcome(mut self, outcome: TransactionOutcome) -> Self {
+        self.transaction_outcome = Some(outcome);
+        self
     }
 
     /// Convert a typed Agent error into the stable v1 JDBC catalog envelope.

@@ -52,6 +52,15 @@ final class SundbDdlMetadata {
         FROM INFORMATION_SCHEMA.SEQUENCES WHERE SEQUENCE_SCHEMA = ? AND SEQUENCE_NAME = ?
         """;
 
+    private static final String USER_SEQUENCES = """
+        SELECT SEQUENCE_NAME, COMMENTS FROM USER_SEQUENCES
+        WHERE SEQUENCE_SCHEMA = ? ORDER BY SEQUENCE_NAME
+        """;
+    private static final String USER_SEQUENCE_DEFINITION = """
+        SELECT LAST_NUMBER, MIN_VALUE, MAX_VALUE, INCREMENT_BY, CYCLE_FLAG, CACHE_SIZE, ORDER_FLAG
+        FROM USER_SEQUENCES WHERE SEQUENCE_SCHEMA = ? AND SEQUENCE_NAME = ?
+        """;
+
     private static final String IDENTIFIER = "(?:[\\p{L}_][\\p{L}\\p{N}_$#]*|\"(?:[^\"]|\"\")+\")";
     private static final Pattern BROKEN_SEQUENCE_DEFAULT = Pattern.compile(
         "t\\s+(" + IDENTIFIER + "(?:\\s*\\.\\s*" + IDENTIFIER + ")?\\s*\\.\\s*NEXTVAL)",
@@ -202,39 +211,86 @@ final class SundbDdlMetadata {
     }
 
     List<ObjectInfo> listSequences(String schema) throws SQLException {
-        List<ObjectInfo> sequences = new ArrayList<>();
-        try (PreparedStatement statement = connection.prepareStatement(SEQUENCES)) {
-            statement.setString(1, schema);
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    sequences.add(new ObjectInfo(rows.getString("SEQUENCE_NAME"), "SEQUENCE", schema, rows.getString("COMMENTS")));
-                }
-            }
-        }
-        return sequences;
+        return querySequences(schema, null, (rows, userView) ->
+            new ObjectInfo(rows.getString("SEQUENCE_NAME"), "SEQUENCE", schema, rows.getString("COMMENTS")));
     }
 
     ObjectSource getSequenceSource(String schema, String name) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(SEQUENCE_DEFINITION)) {
+        String sequence = StandardJdbcMetadata.quoteIdentifier(schema, "\"") + "."
+            + StandardJdbcMetadata.quoteIdentifier(name, "\"");
+        List<ObjectSource> sources = querySequences(schema, name, (rows, userView) -> {
+            int cache = rows.getInt("CACHE_SIZE");
+            boolean cycle = userView ? flag(rows, "CYCLE_FLAG") : rows.getBoolean("CYCLE_OPTION");
+            // Exports share this DDL. USER_SEQUENCES has only a runtime position, not START_VALUE.
+            String origin = userView
+                ? " /* START WITH from USER_SEQUENCES.LAST_NUMBER (runtime position), ORDER_FLAG="
+                    + (flag(rows, "ORDER_FLAG") ? "Y" : "N") + " */"
+                : "";
+            String source = "CREATE SEQUENCE " + sequence
+                + " START WITH " + integer(rows, userView ? "LAST_NUMBER" : "START_VALUE") + origin
+                + " INCREMENT BY " + integer(rows, userView ? "INCREMENT_BY" : "INCREMENT")
+                + " MINVALUE " + integer(rows, userView ? "MIN_VALUE" : "MINIMUM_VALUE")
+                + " MAXVALUE " + integer(rows, userView ? "MAX_VALUE" : "MAXIMUM_VALUE")
+                + (cycle ? " CYCLE" : " NO CYCLE")
+                + (cache <= 1 ? " NO CACHE" : " CACHE " + cache) + ";";
+            return new ObjectSource(name, "SEQUENCE", schema, source, false);
+        });
+        if (sources.isEmpty()) throw new SQLException("SUNDB sequence not found: " + schema + "." + name);
+        return sources.getFirst();
+    }
+
+    private static boolean flag(ResultSet rows, String column) throws SQLException {
+        String value = rows.getString(column);
+        if ("Y".equalsIgnoreCase(value)) return true;
+        if ("N".equalsIgnoreCase(value)) return false;
+        throw new SQLException("Invalid SUNDB sequence flag: " + column);
+    }
+
+    @FunctionalInterface
+    private interface SequenceRow<T> {
+        T read(ResultSet rows, boolean userView) throws SQLException;
+    }
+
+    private <T> List<T> querySequences(String schema, String name, SequenceRow<T> reader) throws SQLException {
+        SQLException unavailable = null;
+        try {
+            List<T> results = readSequences(schema, name, false, reader);
+            if (!results.isEmpty()) return results;
+        } catch (SQLException failure) {
+            // Only retry catalog SQL/access errors. Preserve timeouts, disconnects and invalid metadata.
+            if (!catalogUnavailable(failure)) throw failure;
+            unavailable = failure;
+        }
+        try {
+            return readSequences(schema, name, true, reader);
+        } catch (SQLException failure) {
+            if (unavailable != null) {
+                unavailable.addSuppressed(failure);
+                throw unavailable;
+            }
+            // An empty primary lookup remains valid if the optional dictionary is absent.
+            if (catalogUnavailable(failure)) return List.of();
+            throw failure;
+        }
+    }
+
+    private static boolean catalogUnavailable(SQLException failure) {
+        return failure.getSQLState() != null && failure.getSQLState().startsWith("42");
+    }
+
+    private <T> List<T> readSequences(String schema, String name, boolean userView, SequenceRow<T> reader)
+        throws SQLException {
+        String sql = name == null ? (userView ? USER_SEQUENCES : SEQUENCES)
+            : (userView ? USER_SEQUENCE_DEFINITION : SEQUENCE_DEFINITION);
+        List<T> results = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, schema);
-            statement.setString(2, name);
+            if (name != null) statement.setString(2, name);
             try (ResultSet rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    throw new SQLException("SUNDB sequence not found: " + schema + "." + name);
-                }
-                int cache = rows.getInt("CACHE_SIZE");
-                String sequence = StandardJdbcMetadata.quoteIdentifier(schema, "\"") + "."
-                    + StandardJdbcMetadata.quoteIdentifier(name, "\"");
-                String source = "CREATE SEQUENCE " + sequence
-                    + " START WITH " + integer(rows, "START_VALUE")
-                    + " INCREMENT BY " + integer(rows, "INCREMENT")
-                    + " MINVALUE " + integer(rows, "MINIMUM_VALUE")
-                    + " MAXVALUE " + integer(rows, "MAXIMUM_VALUE")
-                    + (rows.getBoolean("CYCLE_OPTION") ? " CYCLE" : " NO CYCLE")
-                    + (cache <= 1 ? " NO CACHE" : " CACHE " + cache) + ";";
-                return new ObjectSource(name, "SEQUENCE", schema, source, false);
+                while (rows.next()) results.add(reader.read(rows, userView));
             }
         }
+        return results;
     }
 
     private static String integer(ResultSet rows, String column) throws SQLException {

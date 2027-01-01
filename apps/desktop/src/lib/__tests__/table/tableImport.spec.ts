@@ -72,12 +72,42 @@ describe("tableImport", () => {
     expect(formatTableImportElapsed(999)).toBe("999 ms");
     expect(formatTableImportElapsed(1_250)).toBe("1.3 s");
     expect(formatTableImportElapsed(61_000)).toBe("1m 1s");
+    expect(formatTableImportElapsed(59_940)).toBe("59.9 s");
+    expect(formatTableImportElapsed(59_960)).toBe("1m 0s");
+    expect(formatTableImportElapsed(119_400)).toBe("1m 59s");
+    expect(formatTableImportElapsed(119_600)).toBe("2m 0s");
   });
 
   it("shows SQL current timestamp markers without exposing internal JSON", () => {
     expect(formatTableImportPreviewCell({ $dbxSqlImportExpression: "currentTimestamp" })).toBe("CURRENT_TIMESTAMP");
     expect(formatTableImportPreviewCell({ $dbxSqlImportExpression: "other" })).toBe('{"$dbxSqlImportExpression":"other"}');
     expect(formatTableImportPreviewCell({ value: 1 })).toBe('{"value":1}');
+  });
+
+  it("shows SQL hex literal markers as literals", () => {
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "ACED0005" }, null, 0, true)).toBe("X'ACED0005'");
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "" }, null, 0, true)).toBe("X''");
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "ACED…" }, null, 0, true)).toBe("X'ACED…'");
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: 1 }, null, 0, true)).toBe('{"$dbxSqlImportHexLiteral":1}');
+    expect(formatTableImportPreviewCell("0x41", null, 0, true)).toBe("0x41");
+  });
+
+  it("suggests a binary column when any sampled value is a hex literal", () => {
+    // 转储常把空 BLOB 写成 ''，不能因为先读到文本就建成 TEXT 列。
+    const rows = [
+      ["", "0x41"],
+      [{ $dbxSqlImportHexLiteral: "ACED" }, "plain"],
+      [null, "text"],
+    ];
+    expect(suggestImportTargetDataTypes(["bytes", "note"], rows, "mysql", true)).toEqual({ bytes: "LONGBLOB", note: "TEXT" });
+    expect(suggestImportTargetDataTypes(["bytes"], rows, "goldendb", true)).toEqual({ bytes: "LONGBLOB" });
+    expect(suggestImportTargetDataTypes(["bytes"], rows, "starrocks", true)).toEqual({ bytes: "VARBINARY" });
+  });
+
+  it("preserves SQL hexadecimal marker-shaped data in JSON imports", () => {
+    const value = { $dbxSqlImportHexLiteral: "4142" };
+    expect(formatTableImportPreviewCell(value)).toBe(JSON.stringify(value));
+    expect(suggestImportTargetDataTypes(["payload"], [[value]], "mysql")).toEqual({ payload: "JSON" });
   });
 
   it("uses the backend elapsed time as the terminal source of truth", () => {

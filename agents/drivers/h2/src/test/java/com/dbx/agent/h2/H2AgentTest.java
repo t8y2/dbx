@@ -1,5 +1,6 @@
 package com.dbx.agent.h2;
 
+import com.dbx.agent.AbstractJdbcAgent;
 import com.dbx.agent.BaseDatabaseAgent;
 import com.dbx.agent.ColumnInfo;
 import com.dbx.agent.ConnectParams;
@@ -329,6 +330,27 @@ class H2AgentMigrationTest {
             Assertions.assertTrue(connection.getMetaData().getDriverVersion().startsWith("2.1.214"));
         } finally {
             driver.classLoader().close();
+        }
+    }
+
+    @Test
+    void customDriverPoolIdentityTracksLoadedDriverIdentity() throws Exception {
+        Path driverJar = copyBundledDriver("h2-2.1.214.jar");
+        ConnectParams params = profileParams("h2-custom", "mem:dbx-h2-pool-identity;DB_CLOSE_DELAY=-1");
+        params.setJdbc_driver_paths(List.of(driverJar.toString()));
+        params.setJdbc_driver_class("org.h2.Driver");
+
+        H2Agent agent = new H2Agent();
+        agent.connect(params);
+        try {
+            var loadedDriverIdentity = AbstractJdbcAgent.class.getDeclaredMethod("loadedDriverIdentity");
+            loadedDriverIdentity.setAccessible(true);
+            Assertions.assertEquals(
+                H2DriverLoader.loadExternal(params.getJdbc_driver_paths(), params.getJdbc_driver_class()).identity(),
+                loadedDriverIdentity.invoke(agent)
+            );
+        } finally {
+            agent.disconnect();
         }
     }
 
@@ -745,6 +767,30 @@ class H2MetadataBehaviorTest extends JdbcMetadataBehaviorTest {
     @Override
     protected List<String> expectedColumnsInOrder() {
         return List.of("ID", "NAME", "CREATED_AT");
+    }
+
+    @Test
+    void constrainedMetadataPagesInEveryCompatibilityMode() {
+        MetadataListConstraints secondTable = new MetadataListConstraints(null, 1, 1, List.of("TABLE"));
+        for (String profile : List.of("h2-v1", "h2-v2", "h2-v3")) {
+            for (String mode : List.of("REGULAR", "Oracle", "MSSQLServer", "Derby")) {
+                String label = profile + " " + mode;
+                ConnectParams params = new ConnectParams("", 0, "mem:paging;MODE=" + mode, "sa", "", "", "", false);
+                params.setDriver_profile(profile);
+                H2Agent agent = new H2Agent();
+                agent.connect(params);
+                try {
+                    agent.executeQuery("CREATE TABLE TABLE_A (ID INT)", null, new ExecuteQueryOptions());
+                    agent.executeQuery("CREATE TABLE TABLE_B (ID INT)", null, new ExecuteQueryOptions());
+                    List<TableInfo> tables = agent.queryConstrainedTables("PUBLIC", secondTable);
+                    Assertions.assertEquals(List.of("TABLE_B"), tables.stream().map(TableInfo::getName).toList(), label);
+                    List<ObjectInfo> objects = agent.queryConstrainedObjects("PUBLIC", secondTable);
+                    Assertions.assertEquals(List.of("TABLE_B"), objects.stream().map(ObjectInfo::getName).toList(), label);
+                } finally {
+                    agent.disconnect();
+                }
+            }
+        }
     }
 
     @Test

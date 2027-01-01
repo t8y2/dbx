@@ -46,6 +46,28 @@ pub struct AuthCheckResponse {
     pub authenticated: bool,
     pub required: bool,
     pub setup_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login_branding: Option<LoginBranding>,
+}
+
+#[derive(Serialize)]
+struct LoginBranding {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logo: Option<String>,
+}
+
+fn login_branding() -> Option<LoginBranding> {
+    let name = std::env::var("DBX_WEB_LOGIN_NAME").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    // Only expose a static asset filename. Never send a filesystem path or a remote URL to the login page.
+    let logo = std::env::var("DBX_WEB_LOGIN_LOGO").ok().map(|s| s.trim().to_owned()).filter(|file| {
+        let Some((stem, extension)) = file.rsplit_once('.') else { return false };
+        !stem.is_empty()
+            && stem.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            && matches!(extension.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp")
+    });
+    (name.is_some() || logo.is_some()).then_some(LoginBranding { name, logo })
 }
 
 const MAX_ATTEMPTS: u32 = 5;
@@ -225,17 +247,27 @@ pub async fn setup(State(state): State<Arc<WebState>>, Json(body): Json<LoginReq
 
 pub async fn check(State(state): State<Arc<WebState>>, req: Request<axum::body::Body>) -> Json<AuthCheckResponse> {
     if state.password_disabled {
-        return Json(AuthCheckResponse { authenticated: true, required: false, setup_required: false });
+        return Json(AuthCheckResponse {
+            authenticated: true,
+            required: false,
+            setup_required: false,
+            login_branding: None,
+        });
     }
     let has_password = state.password_hash.read().await.is_some();
     if !has_password {
-        return Json(AuthCheckResponse { authenticated: false, required: false, setup_required: true });
+        return Json(AuthCheckResponse {
+            authenticated: false,
+            required: false,
+            setup_required: true,
+            login_branding: login_branding(),
+        });
     }
     let authenticated = match extract_session_token(&req) {
         Some(token) => state.sessions.read().await.contains(&token),
         None => false,
     };
-    Json(AuthCheckResponse { authenticated, required: true, setup_required: false })
+    Json(AuthCheckResponse { authenticated, required: true, setup_required: false, login_branding: login_branding() })
 }
 
 pub async fn change_password(

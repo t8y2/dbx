@@ -1,3 +1,4 @@
+use dbx_core::persistence::secret_codec::SecretKeyPolicy;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -53,6 +54,25 @@ impl DataDirResolution {
 
     pub fn custom_data_dir(&self) -> Option<&Path> {
         self.uses_custom_data_dir().then_some(self.data_dir.as_path())
+    }
+
+    pub fn desktop_secret_key_policy(&self) -> SecretKeyPolicy {
+        if self.is_portable_mode() {
+            SecretKeyPolicy::ManagedDataDir
+        } else {
+            SecretKeyPolicy::PlatformDefault
+        }
+    }
+
+    /// Workers receive an explicit, usually canonicalized --data-dir. Do not
+    /// apply a portable executable's key to a different registered profile.
+    pub fn backup_secret_key_policy(&self, worker_dir: &Path) -> SecretKeyPolicy {
+        if matches!((self.data_dir.canonicalize(), worker_dir.canonicalize()), (Ok(profile), Ok(worker)) if profile == worker)
+        {
+            self.desktop_secret_key_policy()
+        } else {
+            SecretKeyPolicy::PlatformDefault
+        }
     }
 
     pub fn is_portable_mode(&self) -> bool {
@@ -158,7 +178,7 @@ fn resolve_data_dir_from_inputs(
 mod tests {
     use std::path::PathBuf;
 
-    use super::{alternative_data_dir, resolve_data_dir_from_inputs, DataDirMode};
+    use super::{alternative_data_dir, resolve_data_dir_from_inputs, DataDirMode, SecretKeyPolicy};
 
     #[test]
     fn profiles_have_stable_distinct_private_instance_secrets() {
@@ -214,6 +234,25 @@ mod tests {
         first.prepare().unwrap();
         alias.prepare().unwrap();
         assert_eq!(first.single_instance_secret(), alias.single_instance_secret());
+    }
+
+    #[test]
+    fn backup_worker_uses_portable_key_only_for_the_active_portable_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().to_path_buf();
+        let data = exe.join("data");
+        std::fs::create_dir(&data).unwrap();
+        let worker_dir = data.canonicalize().unwrap();
+        let resolve =
+            |installer, env| resolve_data_dir_from_inputs(data.clone(), Some(exe.clone()), true, installer, env);
+        let portable = resolve(false, None);
+        assert_eq!(portable.backup_secret_key_policy(&worker_dir), SecretKeyPolicy::ManagedDataDir);
+        assert_eq!(portable.backup_secret_key_policy(&exe), SecretKeyPolicy::PlatformDefault);
+        assert_eq!(resolve(true, None).backup_secret_key_policy(&worker_dir), SecretKeyPolicy::PlatformDefault);
+        assert_eq!(
+            resolve(false, Some(data.clone())).backup_secret_key_policy(&worker_dir),
+            SecretKeyPolicy::PlatformDefault
+        );
     }
 
     #[test]

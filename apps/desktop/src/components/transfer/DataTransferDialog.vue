@@ -35,6 +35,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import * as api from "@/lib/backend/api";
+import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import type { TransferColumnNameCase, TransferContent, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/api";
 import { crossFamilyTransferableKinds, isSameTransferFamily, isTransferPairSupported, transferObjectFamily, transferObjectKindsForDatabase, transferSchemasForDatabase } from "@/lib/database/transferObjectKinds";
 import ObjectSelectionTree from "@/components/transfer/ObjectSelectionTree.vue";
@@ -82,6 +83,10 @@ const { toast } = useToast();
 const taskStore = useTransferTaskStore();
 const productionSafetyStore = useProductionSafetyStore();
 const open = defineModel<boolean>("open", { default: false });
+
+const AUTO_CLOSE_STORAGE_KEY = "dbx-transfer-auto-close-on-start";
+const autoCloseOnStart = ref(safeLocalStorageGet(AUTO_CLOSE_STORAGE_KEY) !== "false");
+watch(autoCloseOnStart, (enabled) => safeLocalStorageSet(AUTO_CLOSE_STORAGE_KEY, String(enabled)));
 
 const props = defineProps<{
   prefillConnectionId?: string;
@@ -299,6 +304,8 @@ const renameEditingTable = ref("");
 const renameDraft = ref("");
 const isSubmitting = ref(false);
 const isPreparingReview = ref(false);
+const reviewProgress = ref<api.TransferPreviewProgress | null>(null);
+let reviewController: AbortController | undefined;
 const pendingTransferId = ref<string | null>(null);
 const showStartConfirm = ref(false);
 const confirmationRequest = shallowRef<api.TransferRequest | null>(null);
@@ -354,9 +361,19 @@ const transferSubmission = createTransferSubmission({
   },
   async preview(request) {
     isPreparingReview.value = true;
+    reviewProgress.value = null;
+    const controller = new AbortController();
+    reviewController = controller;
     try {
-      return await api.previewTransferOwnership(request);
+      return await api.previewTransferOwnership(
+        request,
+        (progress) => {
+          if (reviewController === controller) reviewProgress.value = progress;
+        },
+        controller.signal,
+      );
     } finally {
+      if (reviewController === controller) reviewController = undefined;
       if (pendingTransferId.value === request.transferId) isPreparingReview.value = false;
     }
   },
@@ -846,15 +863,16 @@ watch(sourceConnectionId, async (id) => {
   targetTableNames.value = {};
   pendingSourceSchemaPrefill.value = "";
   pendingSelectedTablesPrefill.value = null;
+  const isCancelled = taskLoadTracker.watchGuard();
   if (isCatalogCapable(id)) {
-    await loadCatalogs(id, "source");
+    await loadCatalogs(id, "source", isCancelled);
     // await 期间连接可能已被切换，旧链直接放弃，后续加载由新连接的 watcher 负责
-    if (sourceConnectionId.value !== id) return;
+    if (sourceConnectionId.value !== id || isCancelled()) return;
     if (sourceCatalog.value) {
-      await loadDatabasesForCatalog(id, sourceCatalog.value, "source");
+      await loadDatabasesForCatalog(id, sourceCatalog.value, "source", isCancelled);
     }
   } else {
-    await loadDatabases(id, "source");
+    await loadDatabases(id, "source", isCancelled);
   }
 });
 
@@ -870,7 +888,7 @@ watch(sourceCatalog, async (catalog) => {
   tableFilters.value = {};
   targetTableNames.value = {};
   if (catalog) {
-    await loadDatabasesForCatalog(sourceConnectionId.value, catalog, "source");
+    await loadDatabasesForCatalog(sourceConnectionId.value, catalog, "source", taskLoadTracker.watchGuard());
   }
 });
 
@@ -879,6 +897,10 @@ watch(sourceDatabase, async (db) => {
     skipSourceDatabaseWatch.value = false;
     return;
   }
+  objectGroups.value = {};
+  selectedObjects.value = {};
+  loadingObjects.value = false;
+  sourceSchemas.value = [];
   tableFilters.value = {};
   targetTableNames.value = {};
   if (isTransferDatabaseSelected(db)) {
@@ -890,8 +912,15 @@ watch(sourceDatabase, async (db) => {
       sourceSchemas.value = [];
       sourceSchema.value = database;
     } else if (isSchemaAware(config?.db_type)) {
-      await loadSchemas(sourceConnectionId.value, database, "source", pendingSourceSchemaPrefill.value);
+      // A saved task loaded meanwhile owns the schema; this chain must not apply its default over it.
+      const previousSchema = sourceSchema.value;
+      const isCancelled = taskLoadTracker.watchGuard();
+      const preferredSchema = pendingSourceSchemaPrefill.value;
       pendingSourceSchemaPrefill.value = "";
+      await loadSchemas(sourceConnectionId.value, database, "source", preferredSchema, isCancelled);
+      if (isCancelled() || sourceDatabase.value !== db) return;
+      // Switching between two public schemas does not trigger the schema watcher.
+      if (sourceSchema.value === previousSchema) await loadObjects(isCancelled);
     } else {
       sourceSchema.value = database;
     }
@@ -905,7 +934,7 @@ watch(sourceSchema, () => {
   }
   tableFilters.value = {};
   targetTableNames.value = {};
-  loadObjects();
+  loadObjects(taskLoadTracker.watchGuard());
 });
 
 watch(targetConnectionId, async (id) => {
@@ -920,15 +949,16 @@ watch(targetConnectionId, async (id) => {
   targetSchemas.value = [];
   targetSchema.value = "";
   pendingTargetSchemaPrefill.value = "";
+  const isCancelled = taskLoadTracker.watchGuard();
   if (isCatalogCapable(id)) {
-    await loadCatalogs(id, "target");
+    await loadCatalogs(id, "target", isCancelled);
     // await 期间连接可能已被切换，旧链直接放弃，后续加载由新连接的 watcher 负责
-    if (targetConnectionId.value !== id) return;
+    if (targetConnectionId.value !== id || isCancelled()) return;
     if (targetCatalog.value) {
-      await loadDatabasesForCatalog(id, targetCatalog.value, "target");
+      await loadDatabasesForCatalog(id, targetCatalog.value, "target", isCancelled);
     }
   } else {
-    await loadDatabases(id, "target");
+    await loadDatabases(id, "target", isCancelled);
   }
 });
 
@@ -943,7 +973,7 @@ watch(targetCatalog, async (catalog) => {
   targetSchemas.value = [];
   targetSchema.value = "";
   if (catalog) {
-    await loadDatabasesForCatalog(targetConnectionId.value, catalog, "target");
+    await loadDatabasesForCatalog(targetConnectionId.value, catalog, "target", taskLoadTracker.watchGuard());
   }
 });
 
@@ -959,7 +989,9 @@ watch(targetDatabase, async (db) => {
       targetSchemas.value = [];
       targetSchema.value = database;
     } else if (isSchemaAware(config?.db_type)) {
-      await loadSchemas(targetConnectionId.value, database, "target", pendingTargetSchemaPrefill.value);
+      const isCancelled = taskLoadTracker.watchGuard();
+      await loadSchemas(targetConnectionId.value, database, "target", pendingTargetSchemaPrefill.value, isCancelled);
+      if (isCancelled()) return;
       pendingTargetSchemaPrefill.value = "";
     } else {
       targetSchema.value = database;
@@ -969,6 +1001,7 @@ watch(targetDatabase, async (db) => {
 
 async function applyTransferPrefill() {
   resetState();
+  const isCancelled = taskLoadTracker.watchGuard();
   pendingSourceSchemaPrefill.value = props.prefillSchema ?? "";
   pendingSelectedTablesPrefill.value = props.prefillTables?.length ? [...props.prefillTables] : null;
   if (props.prefillViews?.length) {
@@ -980,29 +1013,33 @@ async function applyTransferPrefill() {
     skipSourceWatch.value = true;
     sourceConnectionId.value = props.prefillConnectionId;
     if (isCatalogCapable(props.prefillConnectionId)) {
-      await loadCatalogs(props.prefillConnectionId, "source");
+      await loadCatalogs(props.prefillConnectionId, "source", isCancelled);
+      if (isCancelled()) return;
       if (props.prefillCatalog) {
         sourceCatalog.value = props.prefillCatalog;
       }
       if (sourceCatalog.value) {
-        await loadDatabasesForCatalog(props.prefillConnectionId, sourceCatalog.value, "source");
+        await loadDatabasesForCatalog(props.prefillConnectionId, sourceCatalog.value, "source", isCancelled);
       }
     } else {
-      await loadDatabases(props.prefillConnectionId, "source");
+      await loadDatabases(props.prefillConnectionId, "source", isCancelled);
     }
+    if (isCancelled()) return;
     if (props.prefillDatabase !== undefined) sourceDatabase.value = encodedDatabase(props.prefillConnectionId, props.prefillDatabase);
   }
   if (props.prefillTargetConnectionId) {
     skipTargetWatch.value = true;
     targetConnectionId.value = props.prefillTargetConnectionId;
     if (isCatalogCapable(props.prefillTargetConnectionId)) {
-      await loadCatalogs(props.prefillTargetConnectionId, "target");
+      await loadCatalogs(props.prefillTargetConnectionId, "target", isCancelled);
+      if (isCancelled()) return;
       if (targetCatalog.value) {
-        await loadDatabasesForCatalog(props.prefillTargetConnectionId, targetCatalog.value, "target");
+        await loadDatabasesForCatalog(props.prefillTargetConnectionId, targetCatalog.value, "target", isCancelled);
       }
     } else {
-      await loadDatabases(props.prefillTargetConnectionId, "target");
+      await loadDatabases(props.prefillTargetConnectionId, "target", isCancelled);
     }
+    if (isCancelled()) return;
     if (props.prefillTargetDatabase !== undefined) targetDatabase.value = encodedDatabase(props.prefillTargetConnectionId, props.prefillTargetDatabase);
   }
 }
@@ -1244,10 +1281,9 @@ function needsPostgresSnapshotWarning(request: api.TransferRequest): boolean {
 }
 
 function runTransfer(request: api.TransferRequest, shouldRefreshTargetTree: boolean) {
-  isSubmitting.value = true;
   rememberTransferPackageDrafts();
   const deployment = packageDeployment.value;
-  startDataTransferTask(request, `${request.sourceDatabase} → ${request.targetDatabase}`, {
+  const task = startDataTransferTask(request, `${request.sourceDatabase} → ${request.targetDatabase}`, {
     oracleRoutineDeployment: deployment ?? undefined,
     sourceSnapshotWarning: needsPostgresSnapshotWarning(request),
     onRemove: deployment
@@ -1268,6 +1304,11 @@ function runTransfer(request: api.TransferRequest, shouldRefreshTargetTree: bool
   // The background task now owns the same retained approvals and editable
   // results; closing this form must not release them before the server claims.
   packageDeployment.value = null;
+  if (task.status === "Error") {
+    toast(task.errorMessage || t("transfer.failed"), 5000);
+    return;
+  }
+  if (!autoCloseOnStart.value) return;
   open.value = false;
   resetState();
 }
@@ -1891,6 +1932,8 @@ function resolveStartDecision(confirmed: boolean) {
 
 function cancelPendingTransfer() {
   transferSubmission.cancel();
+  reviewController?.abort();
+  reviewController = undefined;
   rememberTransferPackageDrafts();
   if (packageDeployment.value) void disposeOracleRoutineDeployment(packageDeployment.value);
   const scopeId = pendingTransferId.value;
@@ -2295,14 +2338,21 @@ watch(
       </div>
 
       <div v-if="isPreparingReview" class="shrink-0 space-y-1.5">
-        <p role="status" class="text-xs text-muted-foreground">{{ t("transfer.preparingReview") }}</p>
-        <div role="progressbar" :aria-label="t('transfer.preparingReview')" class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-          <div class="transfer-review-bar h-full w-2/5 rounded-full bg-primary" />
+        <p role="status" class="flex justify-between text-xs text-muted-foreground">
+          {{ t("transfer.preparingReview") }}
+          <span v-if="reviewProgress">{{ reviewProgress.foreignKeys ? t("objectRelations.foreignKeys") : t("transfer.tables") }} {{ reviewProgress.completed }} / {{ reviewProgress.total }}</span>
+        </p>
+        <div role="progressbar" :aria-valuenow="reviewProgress?.completed" :aria-valuemax="reviewProgress?.total" :aria-label="t('transfer.preparingReview')" class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+          <div v-if="reviewProgress" class="h-full rounded-full bg-primary" :style="{ width: `${(reviewProgress.completed / reviewProgress.total) * 100}%` }" />
+          <div v-else class="transfer-review-bar h-full w-2/5 rounded-full bg-primary" />
         </div>
       </div>
 
       <DialogFooter class="shrink-0">
-        <p v-if="canStart && !pendingDatabase && !isPreparingReview" class="mr-auto self-center text-xs text-muted-foreground">{{ t("transfer.reviewBeforeStart") }}</p>
+        <div class="mr-auto flex items-center gap-2">
+          <Switch id="transfer-auto-close-on-start" v-model="autoCloseOnStart" size="sm" />
+          <Label for="transfer-auto-close-on-start" class="cursor-pointer text-xs">{{ t("transfer.autoCloseOnStart") }}</Label>
+        </div>
         <p v-if="mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId))" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
         <Button variant="outline" size="sm" @click="open = false">
           {{ t("transfer.cancel") }}
@@ -2310,7 +2360,7 @@ watch(
         <Button variant="outline" size="sm" :disabled="!canSaveConfig || isSubmitting" @click="saveConfigTask">
           {{ activeTaskId ? t("transfer.saveConfig") : t("transfer.saveAsNewTask") }}
         </Button>
-        <Button size="sm" :disabled="!canStart || isSubmitting" @click="requestStartTransfer">
+        <Button size="sm" :disabled="!canStart || isSubmitting" :title="canStart && !pendingDatabase && !isSubmitting ? t('transfer.reviewBeforeStart') : undefined" @click="requestStartTransfer">
           <Loader2 v-if="isSubmitting" class="w-3.5 h-3.5 mr-1.5 animate-spin" />
           <ArrowRightLeft v-else class="w-3.5 h-3.5 mr-1.5" />
           {{ t("transfer.start") }}

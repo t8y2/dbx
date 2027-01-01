@@ -180,6 +180,15 @@ pub fn pagination_strategy(database_type: Option<DatabaseType>, context: Paginat
         {
             TablePaginationStrategy::OffsetLimit
         }
+        // H2 2.x rejects `LIMIT` in its Oracle, MSSQLServer, Derby and STRICT
+        // compatibility modes, while every mode takes `FETCH FIRST` (#17706).
+        // User queries keep the standard path, which handles their own `LIMIT`
+        // and renders the page with `row_limit_clause`.
+        Some(DatabaseType::H2)
+            if matches!(context, PaginationContext::TablePreview | PaginationContext::BoundedRead) =>
+        {
+            TablePaginationStrategy::FetchFirst
+        }
         _ => TablePaginationStrategy::LimitOffset,
     }
 }
@@ -195,6 +204,17 @@ pub(super) fn is_simple_informix_identifier(name: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == '_')
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+}
+
+/// Row limit suffix for statements that otherwise share the `LIMIT` shape.
+/// H2 needs the standard spelling, see [`pagination_strategy`] (#17706).
+pub fn row_limit_clause(database_type: Option<DatabaseType>, limit: usize, offset: Option<u64>) -> String {
+    if database_type == Some(DatabaseType::H2) {
+        let offset = offset.filter(|offset| *offset > 0).map(|offset| format!("OFFSET {offset} ROWS "));
+        return format!("{}FETCH FIRST {limit} ROWS ONLY", offset.unwrap_or_default());
+    }
+    let offset = offset.map(|offset| format!(" OFFSET {offset}"));
+    format!("LIMIT {limit}{}", offset.unwrap_or_default())
 }
 
 /// SQL Server 2000 only accepts an unparenthesized integer in SELECT TOP.

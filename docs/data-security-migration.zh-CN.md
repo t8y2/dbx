@@ -67,7 +67,7 @@ start_data_migration()/retry_data_migration()
 - `pending`：等待用户开始或等待修复环境。
 - `running`：正在备份或迁移。
 - `failed`：迁移失败，原始数据和备份保留，可以重试。
-- `succeeded`：迁移成功，后续启动直接进入主界面。
+- `succeeded` 表示迁移已成功。凭据检查通过后进入主界面。
 - `not_required`：没有需要迁移的数据。
 
 扫描统计带有独立的源数据指纹。迁移状态变化时旧扫描缓存会失效，避免把迁移前的敏感项数量误用于迁移后的状态判断。
@@ -168,7 +168,7 @@ Windows 到 Mac 的流程是：
 - `state`
 - `needsMigration`
 - `errorCode`
-- `backupPath`
+- `hasBackup`、`keySource` 和 `keyRecoveryRequired`
 - `counts`
 
 如果 `state` 为 `succeeded` 但统计仍显示旧数据，通常是旧版本扫描缓存，升级后的版本会自动重新扫描。
@@ -179,6 +179,19 @@ Windows 到 Mac 的流程是：
 - Windows 便携版：确认 `data/.dbx/secret.key` 与 `dbx.db` 一起存在。旧数据首次升级时先回到原电脑启动一次新版；原密钥丢失后不能生成替代密钥解密旧数据。
 - Web/Docker：确认 `${DBX_DATA_DIR}/.dbx/secret.key` 与数据卷一起保留，或显式配置的 `DBX_SECRET_KEY_FILE` 可读。
 - 不要删除或更换已经用于加密数据库的密钥文件。
+
+### 已保存的凭据无法读取
+
+当 `needsMigration=false` 且 `keyRecoveryRequired=true` 时，先检查凭据，再回到原窗口重新检查。此时 `succeeded` 和 `not_required` 都无需迁移。预检查失败会保留已有的迁移记录和备份清单。
+
+- `KEYRING_ACCESS_FAILED` 表示当前进程无法访问凭据存储。核对登录账户和运行会话。
+- `SECRET_KEY_MISMATCH` 表示当前密钥未能通过任何一条已检查密文的验证。请核对数据目录和原密钥，仅凭此错误无法断定密钥已丢失。
+- `SECRET_RECORD_UNREADABLE` 表示记录格式无效，或只有部分记录能通过验证。保留数据库和原密钥，切勿重置。
+- `SECRET_STORE_READ_FAILED` 表示读取凭据记录时发生数据库错误。请检查文件访问权限和数据库完整性。
+
+桌面端可以选择“打开临时工作区”。临时窗口使用独立目录和密钥，不会加载原有连接、自动启动备份或 MCP 桥接。可手动连接、打开 SQL 文件。对外部数据库执行的操作及保存到外部的文件仍然有效。退出临时进程时会清理临时目录，若系统意外关机或清理失败，系统临时目录可能残留 `dbx-temporary-` 开头的目录。不要在其中存放需要保留的文件。恢复原凭据后，在原窗口重新检查。
+
+桌面端生成的本地 MCP 配置可包含 `DBX_LOCAL_KEY_POLICY`。便携版使用 `managed`，指定目录的安装版使用 `platform`。已有 MCP 或 CLI 配置未指定此项时，仍按数据目录中的密钥文件自动识别。显式的 `DBX_SECRET_KEY_FILE` 和 `DBX_SECRET_KEY` 优先级不变。请勿把密钥内容写进 MCP 模板。
 
 ### 迁移失败
 
@@ -215,7 +228,7 @@ Windows 到 Mac 的流程是：
 
 ```bash
 pnpm exec vue-tsc --noEmit --project apps/desktop/tsconfig.json
-pnpm exec vitest run apps/desktop/src/stores/migrationStore.spec.ts apps/desktop/src/components/migration/SecurityMigrationWizard.spec.ts
+pnpm exec vitest run apps/desktop/src/stores/migrationStore.spec.ts apps/desktop/src/components/migration/SecurityMigrationWizard.component.spec.ts
 git diff --check
 ```
 

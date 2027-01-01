@@ -271,12 +271,15 @@ export function isByteaCellColumnType(columnType?: string): boolean {
   return !!type && !type.endsWith("[]") && !type.startsWith("_") && BYTEA_TYPE_RE.test(type);
 }
 
+export function isOracleBlobCell(databaseType?: DatabaseType, columnType?: string): boolean {
+  return (databaseType === "oracle" || databaseType === "oceanbase-oracle") && columnType?.trim().toUpperCase() === "BLOB";
+}
+
 export function canImportBinaryCellFile(databaseType?: DatabaseType, columnType?: string): boolean {
   const type = (columnType ?? "").trim();
   if (databaseType === "postgres") return isByteaCellColumnType(type);
   if (databaseType === "mysql") return MYSQL_FILE_IMPORT_TYPE_RE.test(type);
-  if (databaseType === "oracle" || databaseType === "oceanbase-oracle") return type.toUpperCase() === "BLOB";
-  return false;
+  return isOracleBlobCell(databaseType, type);
 }
 
 export function canDownloadBinaryCellValue(value: unknown, columnType?: string, databaseType?: DatabaseType): boolean {
@@ -493,7 +496,9 @@ function binaryCellDisplayLabel(columnType?: string): string {
 
 export function formatBinaryCellByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  const kb = (bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0);
+  // Compared after rounding, so 1,048,575 bytes reads "1.0 MB", not "1024 KB".
+  if (Number(kb) < 1024) return `${kb} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 
@@ -558,4 +563,20 @@ export async function downloadBinaryCellPayload(payload: BinaryCellDownloadPaylo
   a.remove();
   URL.revokeObjectURL(url);
   return { kind: "browser-download", fileName };
+}
+
+// Inline text editing is safe only when the exact bytes can be recovered.
+// This excludes GBK fallback, stripped BOM, padded BINARY and custom hex views.
+export function mysqlInlineBinaryText(raw: string, columnType: string | undefined, databaseType: DatabaseType | undefined, display: string, expanded = false) {
+  if (databaseType !== "mysql" || !(VARBINARY_TYPE_RE.test(columnType?.trim() ?? "") || FIXED_BINARY_TYPE_RE.test(columnType?.trim() ?? ""))) return null;
+  const text = binaryCellUtf8Text(raw, columnType, databaseType);
+  if (text === null || text !== display || text.includes("\r")) return null;
+  if (binaryCellBytesToHexValue(new TextEncoder().encode(text)) !== raw.toLowerCase()) return null;
+  return { raw, text, input: text, expanded: expanded || text.includes("\n") };
+}
+
+export type MysqlBinaryTextDraft = NonNullable<ReturnType<typeof mysqlInlineBinaryText>>;
+
+export function encodeMysqlBinaryText(draft: MysqlBinaryTextDraft, value: string): string {
+  return value === draft.text ? draft.raw : binaryCellBytesToHexValue(new TextEncoder().encode(value));
 }

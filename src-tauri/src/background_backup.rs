@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -57,22 +57,24 @@ impl BackgroundBackup {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        let mut child = UiWorker { command, child: None, retry_at: None };
+        child.ensure_running(Instant::now());
         let heartbeat_lease = lease.clone();
         let heartbeat_stop = stop.clone();
-        let worker = tokio::spawn(async move {
+        let supervise_child = async move {
             loop {
                 tokio::select! { _ = heartbeat_stop.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(2)) => {} }
                 if let Err(error) = tokio::fs::write(&heartbeat_lease, b"1").await {
                     log::error!("[database-backup] UI lease failed: {error}");
                 }
-                if child.try_wait().is_ok_and(|exit| exit.is_some()) {
-                    match command.spawn() {
-                        Ok(restarted) => child = restarted,
-                        Err(error) => log::error!("[database-backup] worker restart failed: {error}"),
-                    }
-                }
+                child.ensure_running(Instant::now());
             }
+        };
+        let standby = service.clone();
+        let standby_stop = stop.clone();
+        let worker = tokio::spawn(async move {
+            // Keep renewing the child lease even while the desktop is completing a backup.
+            tokio::join!(supervise_child, standby.serve_desktop_standby(standby_stop));
         });
         Ok(Self { service, data_dir, app_identifier, stop, worker: tokio::sync::Mutex::new(Some(worker)), lease })
     }
@@ -87,6 +89,39 @@ impl BackgroundBackup {
 
     pub fn resume(&self) -> Result<(), String> {
         resume_registration(&self.data_dir, |data_dir| register(data_dir, &self.app_identifier))
+    }
+}
+
+struct UiWorker {
+    command: Command,
+    child: Option<std::process::Child>,
+    retry_at: Option<Instant>,
+}
+
+impl UiWorker {
+    fn ensure_running(&mut self, now: Instant) {
+        if self.retry_at.is_some_and(|retry| now < retry) {
+            return;
+        }
+        if let Some(child) = &mut self.child {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+        }
+        match self.command.spawn() {
+            Ok(child) => {
+                self.child = Some(child);
+                self.retry_at = None;
+            }
+            Err(error) => {
+                // 续租仍每两秒执行，启动失败时降低重试频率，每次故障只记录一次
+                if self.retry_at.is_none() {
+                    log::error!("[database-backup] worker startup failed: {error}");
+                }
+                self.child = None;
+                self.retry_at = Some(now + Duration::from_secs(30));
+            }
+        }
     }
 }
 
@@ -391,7 +426,10 @@ pub fn run_if_requested() -> bool {
         let result = runtime.block_on(async {
             let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             dbx_core::sql_dialect::dialect_loader::register_core_dialects();
-            let storage = Storage::open_unmigrated(&dir.join("dbx.db")).await?;
+            let profile = crate::data_dir::resolve_data_dir_with_mode(PathBuf::new());
+            let storage = Storage::open_unmigrated(&dir.join("dbx.db"))
+                .await?
+                .with_secret_key_policy(profile.backup_secret_key_policy(&dir));
             let state = Arc::new(AppState::new_with_plugin_dir(storage, dir.join("plugins")));
             let stop = CancellationToken::new();
             let drain = CancellationToken::new();
@@ -435,6 +473,20 @@ pub fn run_if_requested() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_worker_spawn_backs_off_without_delaying_the_lease() {
+        let directory = tempfile::tempdir().unwrap();
+        let command = Command::new(directory.path().join("missing-worker"));
+        let mut worker = UiWorker { command, child: None, retry_at: None };
+        let now = Instant::now();
+        worker.ensure_running(now);
+        let retry = worker.retry_at.unwrap();
+        worker.ensure_running(now + Duration::from_secs(2));
+        assert_eq!(worker.retry_at, Some(retry));
+        worker.ensure_running(retry);
+        assert!(worker.retry_at.unwrap() > retry);
+    }
 
     #[test]
     fn launch_agent_is_associated_with_its_registering_app_bundle() {

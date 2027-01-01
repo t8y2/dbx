@@ -1,4 +1,4 @@
-import { Facet, type EditorState, type Text } from "@codemirror/state";
+import { Facet, type EditorState, type Text, type Transaction } from "@codemirror/state";
 import type { SqlRegionDialectSpec } from "./sqlRegionDialectPolicy";
 import type { FoldRange } from "./codemirrorSqlBlockFolding";
 
@@ -11,7 +11,28 @@ export const sqlRegionDialect = Facet.define<SqlRegionDialectSpec, SqlRegionDial
 
 const REGION_MARKER = /^\s*--[ \t]*(end)?region(?:[ \t]|$)/i;
 const rangeCache = new WeakMap<Text, Map<SqlRegionDialectSpec, Map<number, FoldRange>>>();
+const documentsWithoutMarkers = new WeakSet<Text>();
 const DOLLAR_QUOTE_TAG = /\$(?:[\p{ID_Start}_][\p{ID_Continue}_]*)?\$/uy;
+
+function containsRegionMarker(lines: Iterable<string>): boolean {
+  for (const line of lines) {
+    if (REGION_MARKER.test(line)) return true;
+  }
+  return false;
+}
+
+export function recordSqlRegionDocumentChange(transaction: Transaction): void {
+  if (!transaction.docChanged || !documentsWithoutMarkers.has(transaction.startState.doc)) return;
+  const doc = transaction.newDoc;
+  if (documentsWithoutMarkers.has(doc)) return;
+  // Include complete lines at both ends of each edit: deleting a line break
+  // can turn two existing fragments into a marker without inserting one.
+  let hasMarker = false;
+  transaction.changes.iterChangedRanges((_fromA, _toA, from, to) => {
+    if (!hasMarker) hasMarker = containsRegionMarker(doc.iterLines(doc.lineAt(from).number, doc.lineAt(to).number + 1));
+  });
+  if (!hasMarker) documentsWithoutMarkers.add(doc);
+}
 
 function hasStringPrefix(line: string, index: number, prefix: string): boolean {
   const start = index - prefix.length;
@@ -34,24 +55,24 @@ function dollarQuoteAt(line: string, index: number, dialect: SqlRegionDialectSpe
 
 /** Editor-only region directives, including the unspaced `--region` spelling. */
 export function sqlRegionFoldRanges(state: EditorState): Map<number, FoldRange> {
-  const dialect = state.facet(sqlRegionDialect);
-  const cachedByDialect = rangeCache.get(state.doc);
+  return sqlRegionFoldRangesForDoc(state.doc, state.facet(sqlRegionDialect));
+}
+
+/** The same upstream region ranges, without constructing another editor state. */
+export function sqlRegionFoldRangesForDoc(doc: Text, dialect: SqlRegionDialectSpec = DEFAULT_DIALECT): Map<number, FoldRange> {
+  const cachedByDialect = rangeCache.get(doc);
   const cached = cachedByDialect?.get(dialect);
   if (cached) return cached;
   const ranges = new Map<number, FoldRange>();
   const cache = cachedByDialect ?? new Map<SqlRegionDialectSpec, Map<number, FoldRange>>();
   cache.set(dialect, ranges);
-  rangeCache.set(state.doc, cache);
+  rangeCache.set(doc, cache);
 
   // Avoid flattening/tokenizing ordinary SQL, and cache across background tree updates.
-  let hasMarker = false;
-  for (const line of state.doc.iterLines()) {
-    if (REGION_MARKER.test(line)) {
-      hasMarker = true;
-      break;
-    }
+  if (documentsWithoutMarkers.has(doc) || !containsRegionMarker(doc.iterLines())) {
+    documentsWithoutMarkers.add(doc);
+    return ranges;
   }
-  if (!hasMarker) return ranges;
 
   const stack: Array<{ line: number; from: number }> = [];
   let blockDepth = 0;
@@ -64,7 +85,7 @@ export function sqlRegionFoldRanges(state: EditorState): Map<number, FoldRange> 
   let offset = 0;
   let lineNumber = 0;
 
-  for (const line of state.doc.iterLines()) {
+  for (const line of doc.iterLines()) {
     lineNumber++;
     const lineEnd = offset + line.length;
     if (continuedLineComment) {

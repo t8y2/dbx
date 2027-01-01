@@ -184,6 +184,7 @@ pub struct StreamingXlsxWriter<W: Write + Seek> {
     column_comments: Vec<Option<String>>,
     header_comment_rows: bool,
     date_time_format: Option<String>,
+    font_family: Option<String>,
     numeric_right_align: bool,
     auto_filter: bool,
     row_buffer: String,
@@ -487,6 +488,7 @@ fn start_xlsx_writer_inner<W: Write + Seek>(
         column_comments: column_comments.to_vec(),
         header_comment_rows,
         date_time_format,
+        font_family: None,
         numeric_right_align,
         auto_filter,
         row_buffer: String::with_capacity(columns.len().saturating_mul(48)),
@@ -545,6 +547,11 @@ pub fn start_streaming_xlsx_workbook_with_max_rows<W: Write + Seek>(
 }
 
 impl<W: Write + Seek> StreamingXlsxWriter<W> {
+    pub fn with_font_family(mut self, font_family: Option<&str>) -> Self {
+        self.font_family = font_family.map(str::to_owned);
+        self
+    }
+
     pub fn with_bigint_as_text(mut self, enabled: bool) -> Self {
         self.text_bigint_columns = bigint_text_columns(&self.column_types, enabled);
         self
@@ -680,7 +687,11 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
             "xl/_rels/workbook.xml.rels",
             &workbook_rels_xml_for_sheet_count(total_sheet_count),
         )?;
-        write_zip_entry(&mut self.zip, "xl/styles.xml", &styles_xml(self.date_time_format.as_deref()))?;
+        write_zip_entry(
+            &mut self.zip,
+            "xl/styles.xml",
+            &styles_xml(self.date_time_format.as_deref(), self.font_family.as_deref()),
+        )?;
 
         // 4. Finalize the ZIP.
         self.zip.finish().map_err(|err| err.to_string())
@@ -1307,7 +1318,9 @@ fn dayjs_to_excel_number_format(pattern: &str) -> Option<(String, bool, bool)> {
     (has_date && !output.is_empty()).then_some((output, has_date, has_time))
 }
 
-fn styles_xml(date_time_format: Option<&str>) -> String {
+fn styles_xml(date_time_format: Option<&str>, font_family: Option<&str>) -> String {
+    let font_family = escape_xml(font_family.map(str::trim).filter(|font| !font.is_empty()).unwrap_or("Calibri"));
+    let font_family = if font_family.is_empty() { "Calibri" } else { &font_family };
     let default_date = "yyyy-mm-dd".to_string();
     let default_datetime = "yyyy-mm-dd hh:mm:ss".to_string();
     let (date_format, datetime_format) = date_time_format
@@ -1345,7 +1358,7 @@ fn styles_xml(date_time_format: Option<&str>) -> String {
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
             "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
             "<numFmts count=\"{}\"><numFmt numFmtId=\"164\" formatCode=\"{}\"/><numFmt numFmtId=\"165\" formatCode=\"{}\"/>{}</numFmts>",
-            "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>",
+            "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"{}\"/></font><font><b/><sz val=\"11\"/><name val=\"{}\"/></font></fonts>",
             "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>",
             "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>",
             "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>",
@@ -1357,6 +1370,8 @@ fn styles_xml(date_time_format: Option<&str>) -> String {
         escape_xml(&date_format),
         escape_xml(&datetime_format),
         scale_numfmts,
+        font_family,
+        font_family,
         7 + MAX_NUMERIC_SCALE_FORMAT * 2,
         scale_xfs
     )
@@ -1491,7 +1506,24 @@ pub fn build_xlsx_workbook_multi_with_options(
     date_time_format: Option<&str>,
     bigint_as_text: bool,
 ) -> Result<Vec<u8>, String> {
-    build_xlsx_workbook_multi_inner(sheets, XLSX_MAX_DATA_ROWS, auto_filter, date_time_format, bigint_as_text)
+    build_xlsx_workbook_multi_with_font_family(sheets, auto_filter, date_time_format, bigint_as_text, None)
+}
+
+pub fn build_xlsx_workbook_multi_with_font_family(
+    sheets: &[XlsxWorksheetData],
+    auto_filter: bool,
+    date_time_format: Option<&str>,
+    bigint_as_text: bool,
+    font_family: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    build_xlsx_workbook_multi_inner(
+        sheets,
+        XLSX_MAX_DATA_ROWS,
+        auto_filter,
+        date_time_format,
+        bigint_as_text,
+        font_family,
+    )
 }
 
 /// Build an in-memory XLSX workbook with an explicit per-sheet data-row limit.
@@ -1503,7 +1535,7 @@ pub fn build_xlsx_workbook_multi_with_max_rows(
     max_data_rows_per_sheet: usize,
     date_time_format: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    build_xlsx_workbook_multi_inner(sheets, max_data_rows_per_sheet, true, date_time_format, false)
+    build_xlsx_workbook_multi_inner(sheets, max_data_rows_per_sheet, true, date_time_format, false, None)
 }
 
 fn build_xlsx_workbook_multi_inner(
@@ -1512,6 +1544,7 @@ fn build_xlsx_workbook_multi_inner(
     auto_filter: bool,
     date_time_format: Option<&str>,
     bigint_as_text: bool,
+    font_family: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     if sheets.is_empty() {
         return Err("At least one worksheet is required".to_string());
@@ -1522,7 +1555,7 @@ fn build_xlsx_workbook_multi_inner(
         ("_rels/.rels", root_rels_xml().to_string()),
         ("xl/workbook.xml", workbook_xml_for_sheets(&sheet_names)),
         ("xl/_rels/workbook.xml.rels", workbook_rels_xml_for_sheet_count(segments.len())),
-        ("xl/styles.xml", styles_xml(date_time_format)),
+        ("xl/styles.xml", styles_xml(date_time_format, font_family)),
     ];
 
     let cursor = Cursor::new(Vec::<u8>::new());
@@ -1619,6 +1652,40 @@ mod tests {
                 "entry {} should be Deflate-compressed",
                 entry.name()
             );
+        }
+    }
+
+    #[test]
+    fn grid_font_applies_to_header_and_body_in_both_workbook_writers() {
+        let sheet = XlsxWorksheetData {
+            sheet_name: Some("Data".to_string()),
+            columns: vec!["name".to_string()],
+            column_types: vec![],
+            column_comments: vec![],
+            rows: vec![vec![json!("Ada")]],
+            numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows: false,
+        };
+        for (font, expected) in [(None, "Calibri"), (Some("  "), "Calibri"), (Some(" 宋体 & Co "), "宋体 &amp; Co")]
+        {
+            let memory = super::build_xlsx_workbook_multi_with_font_family(
+                std::slice::from_ref(&sheet),
+                true,
+                None,
+                false,
+                font,
+            )
+            .unwrap();
+            let mut stream = start_streaming_xlsx_workbook(Cursor::new(Vec::new()), Some("Data"), &sheet.columns, &[])
+                .unwrap()
+                .with_font_family(font);
+            stream.write_row(&sheet.rows[0]).unwrap();
+            for bytes in [memory, stream.finish().unwrap().into_inner()] {
+                let styles = read_zip_entry(&bytes, "xl/styles.xml");
+                let name = format!(r#"<name val="{}"/>"#, expected);
+                assert_eq!(styles.matches(&name).count(), 2, "{styles}");
+            }
         }
     }
 

@@ -24,7 +24,7 @@ interface XlsxWorksheetSegment {
 
 type ZipEntry = {
   path: string;
-  data: Uint8Array;
+  size: number;
   crc: number;
   localHeaderOffset: number;
 };
@@ -33,6 +33,12 @@ const encoder = new TextEncoder();
 const CRC_TABLE = buildCrcTable();
 const XLSX_MAX_DATA_ROWS = 1_048_575;
 const XLSX_MAX_SHEET_ROWS = 1_048_576;
+// The classic ZIP format reserves a count of 0xffff for the ZIP64 end record.
+const ZIP_MAX_ENTRIES = 0xfffe;
+const ZIP_MAX_ARCHIVE_BYTES = 0xffffffff;
+const ZIP_LOCAL_HEADER_BYTES = 30;
+const ZIP_CENTRAL_HEADER_BYTES = 46;
+const ZIP_END_RECORD_BYTES = 22;
 
 function buildCrcTable(): number[] {
   const table: number[] = [];
@@ -46,8 +52,8 @@ function buildCrcTable(): number[] {
   return table;
 }
 
-function crc32(data: Uint8Array): number {
-  let crc = 0xffffffff;
+function crc32(data: Uint8Array, previous = 0): number {
+  let crc = previous ^ 0xffffffff;
   for (const byte of data) {
     crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
   }
@@ -194,7 +200,7 @@ function isXlsxBigintColumn(dataType?: string): boolean {
   return !normalized.includes("[") && /^(?:bigint|ubigint|bigserial|int8|int64|uint64)(?:[ (]|$)/.test(normalized);
 }
 
-function worksheetXml(segment: XlsxWorksheetSegment): string {
+function* worksheetXml(segment: XlsxWorksheetSegment): Generator<string> {
   const data = segment.worksheet;
   const columns = data.columns;
   const rows = data.rows;
@@ -209,7 +215,16 @@ function worksheetXml(segment: XlsxWorksheetSegment): string {
   const headerXml = `<row r="1">${columns.map((column, index) => cellXml(hasCommentRow ? column : data.columnComments?.[index] || column, 0, index, 1)).join("")}</row>${
     hasCommentRow ? `<row r="2">${columns.map((_, index) => cellXml(data.columnComments?.[index] ?? null, 1, index, 1)).join("")}</row>` : ""
   }`;
-  const bodyXml = Array.from({ length: segment.rowEnd - segment.rowStart }, (_, rowIndex) => {
+  yield `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="${range}"/>
+  <sheetViews><sheetView workbookViewId="0"><pane ySplit="${headerRows}" topLeftCell="A${headerRows + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+  <sheetFormatPr defaultRowHeight="15"/>
+  <cols>${colsXml}</cols>
+  <sheetData>${headerXml}`;
+  // 按整行分块编码，避免整张表的 XML 超出引擎的单字符串上限。
+  let chunk = "";
+  for (let rowIndex = 0; rowIndex < segment.rowEnd - segment.rowStart; rowIndex += 1) {
     const row = rows[segment.rowStart + rowIndex]!;
     const excelRowIndex = rowIndex + headerRows + 1;
     const cells = columns
@@ -223,18 +238,16 @@ function worksheetXml(segment: XlsxWorksheetSegment): string {
         return cellXml(value, excelRowIndex - 1, colIndex, style, columnType, colName);
       })
       .join("");
-    return `<row r="${excelRowIndex}">${cells}</row>`;
-  }).join("");
-
+    chunk += `<row r="${excelRowIndex}">${cells}</row>`;
+    if (chunk.length >= 256 * 1024) {
+      yield chunk;
+      chunk = "";
+    }
+  }
+  if (chunk) yield chunk;
   const autoFilterXml = data.autoFilter === false ? "" : `\n  <autoFilter ref="${range}"/>`;
 
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="${range}"/>
-  <sheetViews><sheetView workbookViewId="0"><pane ySplit="${headerRows}" topLeftCell="A${headerRows + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
-  <sheetFormatPr defaultRowHeight="15"/>
-  <cols>${colsXml}</cols>
-  <sheetData>${headerXml}${bodyXml}</sheetData>${autoFilterXml}
+  yield `</sheetData>${autoFilterXml}
 </worksheet>`;
 }
 
@@ -300,10 +313,11 @@ ${worksheetRels}
 </Relationships>`;
 }
 
-function stylesXml(): string {
+function stylesXml(fontFamily?: string): string {
+  const font = escapeXml(fontFamily || "Calibri") || "Calibri";
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
+  <fonts count="2"><font><sz val="11"/><name val="${font}"/></font><font><b/><sz val="11"/><name val="${font}"/></font></fonts>
   <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
   <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
@@ -337,27 +351,42 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function createZip(files: Array<{ path: string; content: string }>): Uint8Array {
+function checkedZipSize(size: number): number {
+  if (size > ZIP_MAX_ARCHIVE_BYTES) throw new RangeError("XLSX export exceeds the ZIP size limit");
+  return size;
+}
+
+function createZip(files: Array<{ path: string; content: string | Iterable<string> }>): Uint8Array {
   const entries: ZipEntry[] = [];
   const localParts: Uint8Array[] = [];
   let offset = 0;
+  let archiveSize = ZIP_END_RECORD_BYTES;
 
   for (const file of files) {
     const path = encoder.encode(file.path);
-    const data = encoder.encode(file.content);
-    const crc = crc32(data);
-    const localHeader = concatBytes([uint32(0x04034b50), uint16(20), uint16(0), uint16(0), uint16(0), uint16(0), uint32(crc), uint32(data.length), uint32(data.length), uint16(path.length), uint16(0), path]);
-    entries.push({ path: file.path, data, crc, localHeaderOffset: offset });
-    localParts.push(localHeader, data);
-    offset += localHeader.length + data.length;
+    // Both headers contain the path. A bounded archive also bounds its entry sizes and offsets.
+    archiveSize = checkedZipSize(archiveSize + ZIP_LOCAL_HEADER_BYTES + ZIP_CENTRAL_HEADER_BYTES + 2 * path.length);
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    let crc = 0;
+    for (const text of typeof file.content === "string" ? [file.content] : file.content) {
+      const bytes = encoder.encode(text);
+      archiveSize = checkedZipSize(archiveSize + bytes.length);
+      crc = crc32(bytes, crc);
+      size += bytes.length;
+      parts.push(bytes);
+    }
+    const localHeader = concatBytes([uint32(0x04034b50), uint16(20), uint16(0), uint16(0), uint16(0), uint16(0), uint32(crc), uint32(size), uint32(size), uint16(path.length), uint16(0), path]);
+    entries.push({ path: file.path, size, crc, localHeaderOffset: offset });
+    localParts.push(localHeader);
+    for (const part of parts) localParts.push(part);
+    offset += localHeader.length + size;
   }
 
   const centralParts: Uint8Array[] = [];
   for (const entry of entries) {
     const path = encoder.encode(entry.path);
-    centralParts.push(
-      concatBytes([uint32(0x02014b50), uint16(20), uint16(20), uint16(0), uint16(0), uint16(0), uint16(0), uint32(entry.crc), uint32(entry.data.length), uint32(entry.data.length), uint16(path.length), uint16(0), uint16(0), uint16(0), uint16(0), uint32(0), uint32(entry.localHeaderOffset), path]),
-    );
+    centralParts.push(concatBytes([uint32(0x02014b50), uint16(20), uint16(20), uint16(0), uint16(0), uint16(0), uint16(0), uint32(entry.crc), uint32(entry.size), uint32(entry.size), uint16(path.length), uint16(0), uint16(0), uint16(0), uint16(0), uint32(0), uint32(entry.localHeaderOffset), path]));
   }
 
   const central = concatBytes(centralParts);
@@ -366,24 +395,26 @@ function createZip(files: Array<{ path: string; content: string }>): Uint8Array 
   return concatBytes([...localParts, central, end]);
 }
 
-export function buildXlsxWorkbook(data: XlsxWorksheetData): Uint8Array {
-  return buildXlsxWorkbookMulti([data]);
+export function buildXlsxWorkbook(data: XlsxWorksheetData, fontFamily?: string): Uint8Array {
+  return buildXlsxWorkbookMulti([data], fontFamily);
 }
 
-export function buildXlsxWorkbookMulti(sheets: readonly XlsxWorksheetData[]): Uint8Array {
-  return buildXlsxWorkbookMultiWithMaxRows(sheets, XLSX_MAX_DATA_ROWS);
+export function buildXlsxWorkbookMulti(sheets: readonly XlsxWorksheetData[], fontFamily?: string): Uint8Array {
+  return buildXlsxWorkbookMultiWithMaxRows(sheets, XLSX_MAX_DATA_ROWS, fontFamily);
 }
 
-export function buildXlsxWorkbookMultiWithMaxRows(sheets: readonly XlsxWorksheetData[], maxDataRowsPerSheet: number): Uint8Array {
+export function buildXlsxWorkbookMultiWithMaxRows(sheets: readonly XlsxWorksheetData[], maxDataRowsPerSheet: number, fontFamily?: string): Uint8Array {
   if (sheets.length === 0) throw new Error("At least one worksheet is required");
   const segments = splitWorksheetsForMaxRows(sheets, maxDataRowsPerSheet);
+  // Count the five fixed package entries below before preparing sheet metadata.
+  if (segments.length + 5 > ZIP_MAX_ENTRIES) throw new RangeError("XLSX export exceeds the ZIP entry limit");
   const sheetNames = normalizeUniqueSheetNames(segments);
   return createZip([
     { path: "[Content_Types].xml", content: contentTypesXml(segments.length) },
     { path: "_rels/.rels", content: rootRelsXml() },
     { path: "xl/workbook.xml", content: workbookXml(sheetNames) },
     { path: "xl/_rels/workbook.xml.rels", content: workbookRelsXml(segments.length) },
-    { path: "xl/styles.xml", content: stylesXml() },
+    { path: "xl/styles.xml", content: stylesXml(fontFamily) },
     ...segments.map((segment, index) => ({ path: `xl/worksheets/sheet${index + 1}.xml`, content: worksheetXml(segment) })),
   ]);
 }

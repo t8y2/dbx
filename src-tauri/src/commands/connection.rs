@@ -21,7 +21,6 @@ use dbx_core::models::connection::{
     ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
     OracleConnectVariant,
 };
-pub use dbx_core::path_utils::expand_tilde;
 use dbx_core::runtime_config::{release_runtime_config_on_disconnect, should_retain_runtime_config};
 
 const MONGO_LEGACY_DRIVER_PROFILE: &str = "mongodb-legacy";
@@ -577,6 +576,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: dbx_core::models::connection::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: dbx_core::models::connection::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: dbx_core::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: dbx_core::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -1794,16 +1794,6 @@ pub async fn delete_table_vgroups_for_connection(
     state.storage.delete_table_vgroups_for_connection(&connection_id).await
 }
 
-fn sqlite_extension_specs_from_config(config: &ConnectionConfig) -> Vec<db::sqlite::SqliteExtensionSpec> {
-    db::sqlite::sqlite_extension_specs_from_url_params(config.url_params.as_deref())
-        .into_iter()
-        .map(|mut extension| {
-            extension.path = expand_tilde(&extension.path);
-            extension
-        })
-        .collect()
-}
-
 // Thin wrapper for the test suite below: production callers all go through
 // `connect_sqlite_from_config_with_state` with a real AppState.
 #[cfg(test)]
@@ -1823,18 +1813,7 @@ async fn connect_sqlite_from_config_with_state(
         return Ok(db::sqlite::SqliteHandle::from_worker(worker));
     }
 
-    let sqlite_path = expand_tilde(&config.host);
-    db::sqlite::validate_persistent_attachments(&sqlite_path, &config.password, !config.attached_databases.is_empty())?;
-    let pool = db::sqlite::connect_path_with_cipher_key_and_extensions(
-        &sqlite_path,
-        &config.password,
-        sqlite_extension_specs_from_config(config),
-    )
-    .await?;
-    for attached in &config.attached_databases {
-        db::sqlite::attach_database(&pool, &attached.name, &expand_tilde(&attached.path))?;
-    }
-    Ok(pool)
+    db::sqlite::connect_local(config).await
 }
 
 async fn test_redis_connection(
@@ -1888,7 +1867,7 @@ pub async fn change_expired_password(
     config: ConnectionConfig,
     new_password: String,
 ) -> Result<(), String> {
-    state.change_expired_mysql_password(&config, &new_password, None).await
+    state.change_expired_password(&config, &new_password, None).await
 }
 
 #[tauri::command]
@@ -2083,6 +2062,7 @@ async fn test_connection_with_info_impl(
                     .await
                     {
                         Ok(pool) => {
+                            database_info = db::sqlite::database_connection_info(&pool).await.ok().flatten();
                             pool.shutdown().await;
                             Ok("Connection successful".to_string())
                         }
@@ -2703,6 +2683,7 @@ async fn connect_db_inner(
         state.remove_connection_pools_detached_checked(&id).await?;
     }
     drop_nacos_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&id)).await;
+    let lifecycle = state.connection_lifecycle_snapshot(&id);
     let prepared = state.connection_endpoint_attempt(&id, &db_config).await?;
     let mut cancellation = dbx_core::connection::ZooKeeperTransportCancellation::new(state.inner(), &id, &prepared);
     let result = async {
@@ -3163,7 +3144,8 @@ async fn connect_db_inner(
         Ok(ConnectionConnectResult { id: id.clone(), oracle_connect_variant })
     }
     .await;
-    if result.is_err() {
+    if let Err(ref error) = result {
+        state.record_pool_auth_failure_if_current(&id, &id, &lifecycle, Some(attempt), error).await;
         state.reset_connection_transport_if_current(&id, &prepared.stamp).await;
     }
     cancellation.disarm();

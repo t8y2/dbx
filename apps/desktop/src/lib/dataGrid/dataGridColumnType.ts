@@ -43,7 +43,7 @@ export function compactHeaderColumnType(dataType: string): string {
   return /^enum\s*\(/i.test(dataType.trim()) ? "enum" : dataType;
 }
 
-const CHARACTER_LENGTH_TYPE_PATTERN = /^(?:char|bpchar|varchar|nchar|nvarchar|varchar2|nvarchar2|character|character\s+varying|national\s+character|national\s+character\s+varying)$/i;
+const CHARACTER_LENGTH_TYPE_PATTERN = /^(?:char|bpchar|varchar|lvarchar|nchar|nvarchar|varchar2|nvarchar2|character|character\s+varying|national\s+character|national\s+character\s+varying)$/i;
 
 export interface MetadataColumnTypeLabel {
   dataType: string;
@@ -60,8 +60,12 @@ export function formatMetadataColumnTypeLabel({ dataType, characterMaximumLength
   if (characterMaximumLength != null && characterMaximumLength > 0 && CHARACTER_LENGTH_TYPE_PATTERN.test(typeName)) {
     return `${typeName}(${characterMaximumLength})`;
   }
-  if (numericPrecision != null && /^(?:numeric|decimal)$/i.test(typeName)) {
-    return `${typeName}(${numericPrecision},${numericScale ?? 0})`;
+  // MONEY takes a precision and scale only in Informix and GBase 8s.
+  const hasPrecision = /^(?:numeric|decimal)$/i.test(typeName) || ((databaseType === "informix" || databaseType === "gbase8s") && /^money$/i.test(typeName));
+  if (numericPrecision != null && hasPrecision) {
+    // Informix uses an absent DECIMAL scale for its floating-point form.
+    const omitScale = databaseType === "informix" && /^decimal$/i.test(typeName) && numericScale == null;
+    return omitScale ? `${typeName}(${numericPrecision})` : `${typeName}(${numericPrecision},${numericScale ?? 0})`;
   }
   return typeName;
 }

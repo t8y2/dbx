@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from "vue";
-import { ArrowLeft, Minus, Square, Copy, X, Grip, Pin, PinOff, Bot } from "@lucide/vue";
+import { ArrowLeft, X, Grip, Pin, PinOff, Bot } from "@lucide/vue";
+import WindowControls from "@/components/layout/WindowControls.vue";
 import { useI18n } from "vue-i18n";
 import { useWindowControls } from "@/composables/useWindowControls";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -132,11 +133,7 @@ async function handleDragEnd(event: PointerEvent) {
       <Pin v-if="isAlwaysOnTop" class="h-3.5 w-3.5 fill-current" />
       <PinOff v-else class="h-3.5 w-3.5" />
     </button>
-    <template v-if="!isMac">
-      <button type="button" class="inline-flex h-10 w-10 items-center justify-center hover:bg-foreground/10" :title="t('tabs.minimizeWindow')" @click="minimize"><Minus class="h-4 w-4" /></button>
-      <button type="button" class="inline-flex h-10 w-10 items-center justify-center hover:bg-foreground/10" :title="t('tabs.maximizeWindow')" @click="toggleMaximize"><Copy v-if="isMaximized" class="h-3.5 w-3.5" /><Square v-else class="h-3.5 w-3.5" /></button>
-      <button type="button" class="inline-flex h-10 w-10 items-center justify-center hover:bg-red-500 hover:text-white" :title="t('tabs.closeWindow')" @click="emit('close')"><X class="h-4 w-4" /></button>
-    </template>
+    <WindowControls v-if="!isMac" :is-maximized="isMaximized" class="mr-2" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="emit('close')" />
     <button v-else type="button" class="mr-2 inline-flex h-7 w-7 items-center justify-center rounded hover:bg-red-500 hover:text-white" :title="t('tabs.closeWindow')" @click="emit('close')"><X class="h-4 w-4" /></button>
   </div>
 </template>

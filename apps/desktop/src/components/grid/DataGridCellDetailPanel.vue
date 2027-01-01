@@ -12,6 +12,7 @@ import { TabsContent } from "@/components/ui/tabs";
 import TemporalCellEditor from "@/components/grid/TemporalCellEditor.vue";
 import { useDataGridCellDetail } from "@/composables/useDataGridCellDetail";
 import { BINARY_CELL_DOWNLOAD_MODES, isBinaryCellColumnType, binaryCellUtf8Text, isBinaryCellTextEditable, type BinaryCellDownloadMode } from "@/lib/dataGrid/binaryCellDownload";
+import { isDecodedPostgresArray } from "@/lib/dataGrid/dataGridCellCoercion";
 import { canPreviewCellGeometry, cellDetailPreviewText } from "@/lib/dataGrid/cellDetailPresentation";
 import type { DataGridCellDetail } from "@/lib/dataGrid/dataGridDetail";
 import type { TemporalCellEditorConfig } from "@/lib/dataGrid/dataGridTemporalEditor";
@@ -83,6 +84,7 @@ void sideJsonPreviewContainer;
 
 const binaryTextPreview = computed(() => (isBinaryCellTextEditable(props.detail.type, props.databaseType) ? binaryCellUtf8Text(props.detail.value, props.detail.type, props.databaseType) : null));
 const presentedValuePreview = computed(() => (binaryTextPreview.value === null ? cellDetailPreviewText(props.detail, props.databaseType) : props.detail.displayValuePreview));
+const showFormattedPreview = computed(() => !!props.detail.formattedJson && (props.sideJsonView || !isDecodedPostgresArray(props.detail.value, props.databaseType, props.detail.type)));
 const transformOpen = ref(false);
 const canPreviewGeometry = computed(() => !props.editing && !(props.panelPinned && transformOpen.value) && canPreviewCellGeometry(props.detail.value, props.detail.type));
 // The inline toggle must not open a floating popover when the panel is unpinned.
@@ -252,7 +254,7 @@ defineExpose({ openSearch });
           </div></template
         >
         <div
-          v-else-if="detail.formattedJson"
+          v-else-if="showFormattedPreview"
           :style="transformOpen ? { display: 'none' } : null"
           ref="sideJsonPreviewContainer"
           data-cell-detail-editor-root

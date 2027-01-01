@@ -8,7 +8,7 @@ license = "Apache-2.0"
 publish = false
 
 # DuckDB 2.0 ships as a second driver package so users can opt in while the
-# default keeps 1.5.5. Both packages compile the same source; only the engine
+# default keeps 1.5.6. Both packages compile the same source; only the engine
 # dependency differs.
 [lib]
 name = "dbx_duckdb_driver"
@@ -44,6 +44,7 @@ duckdb = { version = "1.20001.0", features = ["bundled", "bundled-icu", "parquet
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sqlparser = { version = "0.62.0", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]

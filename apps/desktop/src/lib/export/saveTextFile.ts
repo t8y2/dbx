@@ -2,6 +2,11 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { appendDebugLog, getBrowserMemorySnapshot, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { autoRevealExportedPathIfConfigured, promptExportSavePath } from "./exportPath";
 
+export async function writeExportText(filePath: string, content: string): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("export_query_result_text", { filePath, content });
+}
+
 export async function saveTextFile(content: string, defaultFileName: string, filterName: string, filterExt: string, diagnostics: { exportId?: string; operation?: string; autoOpenFolder?: boolean } = {}): Promise<string | boolean> {
   const logSaveStage = (stage: string, details: Record<string, unknown> = {}) => {
     if (!isDebugLoggingEnabled()) return;
@@ -17,13 +22,12 @@ export async function saveTextFile(content: string, defaultFileName: string, fil
 
   logSaveStage("start");
   if (isTauriRuntime()) {
-    const { writeTextFile } = await import("@tauri-apps/plugin-fs");
     const path = await promptExportSavePath({
       defaultFileName,
       filters: [{ name: filterName, extensions: [filterExt] }],
     });
     logSaveStage("dialog-result", { selected: !!path });
-    if (path) await writeTextFile(path, content);
+    if (path) await writeExportText(path, content);
     if (path) logSaveStage("write-done");
     if (path && diagnostics.autoOpenFolder) {
       void autoRevealExportedPathIfConfigured(path);

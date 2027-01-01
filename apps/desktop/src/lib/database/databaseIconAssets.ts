@@ -91,6 +91,7 @@ export const databaseIconAssets: Readonly<Record<string, string>> = {
   gbase8s: "gbase.png",
   tdsql: "tdsql",
   polardb: "polardb.webp",
+  polardb_postgres: "polardb.webp",
   greatsql: "greatsql.webp",
   xugu: "xugu.png",
   iotdb: "iotdb",

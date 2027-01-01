@@ -8,6 +8,7 @@ public final class QueryPageOptions {
     private int maxRows;
     private int timeoutSecs;
     private boolean deferLobs;
+    private int maxPageBytes;
 
     public QueryPageOptions() {
         this(100, null, JdbcExecutor.DEFAULT_MAX_ROWS, 0, false);
@@ -37,6 +38,12 @@ public final class QueryPageOptions {
         return fetchSize;
     }
 
+    public QueryPageOptions withFetchSize(Integer size) {
+        QueryPageOptions copy = new QueryPageOptions(pageSize, size, maxRows, timeoutSecs, deferLobs);
+        copy.setMaxPageBytes(maxPageBytes);
+        return copy;
+    }
+
     public int getMaxRows() {
         return maxRows;
     }
@@ -47,6 +54,14 @@ public final class QueryPageOptions {
 
     public boolean getDeferLobs() {
         return deferLobs;
+    }
+
+    public int getMaxPageBytes() {
+        return maxPageBytes;
+    }
+
+    public void setMaxPageBytes(int maxPageBytes) {
+        this.maxPageBytes = Math.max(maxPageBytes, 0);
     }
 
     public void setPageSize(int pageSize) {
@@ -78,12 +93,13 @@ public final class QueryPageOptions {
             && maxRows == that.maxRows
             && timeoutSecs == that.timeoutSecs
             && deferLobs == that.deferLobs
+            && maxPageBytes == that.maxPageBytes
             && Objects.equals(fetchSize, that.fetchSize);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(pageSize, fetchSize, maxRows, timeoutSecs, deferLobs);
+        return Objects.hash(pageSize, fetchSize, maxRows, timeoutSecs, deferLobs, maxPageBytes);
     }
 
     @Override
@@ -93,6 +109,7 @@ public final class QueryPageOptions {
             + ", maxRows=" + maxRows
             + ", timeoutSecs=" + timeoutSecs
             + ", deferLobs=" + deferLobs
+            + ", maxPageBytes=" + maxPageBytes
             + ")";
     }
 }

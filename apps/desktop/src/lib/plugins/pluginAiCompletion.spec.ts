@@ -174,9 +174,155 @@ describe("plugin text completion", () => {
     expect(await api.cancelAiGeneration("gen-1")).toBe(false);
     expect(await api.cancelAiGeneration("never-started")).toBe(false);
   });
+  it("cancels a streamed request while resolving reasoning effort", async () => {
+    let finish!: () => void;
+    const resolveEffort = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const confirm = vi.fn().mockResolvedValue(true);
+    const stream = vi.fn(async (_sessionId: string, _request: AiCompletionRequest, emit: (chunk: AiStreamChunk) => void) => {
+      emit({ session_id: "active", delta: "ok", done: true });
+    });
+    const cancel = vi.fn().mockResolvedValue(true);
+    const api = createPluginAiCompletion({
+      load: async () => [config],
+      complete: vi.fn(),
+      confirm,
+      resolveEffort: async () => {
+        await resolveEffort();
+        return { kind: "boolean", default: { kind: "providerDefault" }, source: "officialRegistry" };
+      },
+      stream,
+      cancel,
+    });
+    const request = { configId: "one", model: "a", prompt: "hi", requestId: "gen-pending", reasoningEffort: { kind: "boolean" as const, value: true } };
+    const emit = vi.fn();
+    const generation = api.generateAiTextStream("Plugin", request, emit);
+    await vi.waitFor(() => expect(resolveEffort).toHaveBeenCalledOnce());
+    await expect(api.cancelAiGeneration(request.requestId)).resolves.toBe(true);
+    expect(cancel).not.toHaveBeenCalled();
+    await expect(api.generateAiTextStream("Plugin", request, emit)).rejects.toThrow("already generating");
+    const cancelled = expect(generation).rejects.toThrow("cancelled");
+    finish();
+    await cancelled;
+    expect(confirm).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    await expect(api.cancelAiGeneration(request.requestId)).resolves.toBe(false);
+    await expect(api.generateAiTextStream("Plugin", { ...request, reasoningEffort: undefined }, emit)).resolves.toBe("ok");
+  });
+
+  it("cancels a stream awaiting consent and closes the pending confirmation", async () => {
+    const confirm = vi.fn((_pluginName, _model, _preview, signal?: AbortSignal) => {
+      return new Promise<boolean>((resolve) => signal?.addEventListener("abort", () => resolve(false), { once: true }));
+    });
+    const stream = vi.fn();
+    const api = createPluginAiCompletion({ load: async () => [config], complete: vi.fn(), confirm, stream, cancel: async () => true });
+    const generation = api.generateAiTextStream("Plugin", { configId: "one", model: "a", prompt: "hi", requestId: "gen-await-consent" }, vi.fn());
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    const cancelled = expect(generation).rejects.toThrow("cancelled");
+    await expect(api.cancelAiGeneration("gen-await-consent")).resolves.toBe(true);
+    await cancelled;
+    expect(stream).not.toHaveBeenCalled();
+    await expect(api.cancelAiGeneration("gen-await-consent")).resolves.toBe(false);
+  });
+
   it("refuses streaming on hosts without the desktop pipeline", async () => {
     const api = createPluginAiCompletion({ load: async () => [config], complete: vi.fn(), confirm: async () => true });
     await expect(api.generateAiTextStream("Plugin", { configId: "one", model: "a", prompt: "hi", requestId: "gen-1" }, () => undefined)).rejects.toThrow("streaming is unavailable");
     await expect(api.cancelAiGeneration("gen-1")).resolves.toBe(false);
+  });
+  it("forwards a validated reasoning effort and leaves default requests unchanged", async () => {
+    const complete = vi.fn().mockResolvedValue("ok");
+    const resolveEffort = vi.fn().mockResolvedValue({
+      kind: "enum",
+      options: [{ id: "high", label: "High", selection: { kind: "enum", value: "high" } }],
+      default: { kind: "enum", value: "high" },
+      source: "officialRegistry",
+    });
+    const api = createPluginAiCompletion({ load: async () => [config], complete, confirm: async () => true, resolveEffort });
+    await api.generateAiText("Plugin", { configId: "one", model: "b", prompt: "hi" });
+    expect(complete.mock.calls[0][0].config).not.toHaveProperty("runtimeEffort");
+    expect(resolveEffort).not.toHaveBeenCalled();
+    await api.generateAiText("Plugin", { configId: "one", model: "b", prompt: "hi", reasoningEffort: { kind: "enum", value: "high" } });
+    expect(resolveEffort).toHaveBeenCalledWith(expect.objectContaining({ id: "one" }), "b");
+    expect(complete.mock.calls[1][0].config.runtimeEffort).toEqual({ kind: "enum", value: "high" });
+  });
+  it("rejects unsupported, unavailable and unresolvable reasoning effort before consent", async () => {
+    const complete = vi.fn().mockResolvedValue("ok");
+    const confirm = vi.fn().mockResolvedValue(true);
+    const api = createPluginAiCompletion({ load: async () => [config], complete, confirm, resolveEffort: vi.fn().mockResolvedValue({ kind: "unsupported" }) });
+    await expect(api.generateAiText("Plugin", { configId: "one", model: "a", prompt: "hi", reasoningEffort: { kind: "enum", value: "high" } })).rejects.toThrow("not supported by this model");
+    expect(complete).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    // providerDefault needs no capability resolution: Rust accepts it for every model.
+    await api.generateAiText("Plugin", { configId: "one", model: "a", prompt: "hi", reasoningEffort: { kind: "providerDefault" } });
+    expect(complete).toHaveBeenCalledOnce();
+    expect(complete.mock.calls[0][0].config.runtimeEffort).toEqual({ kind: "providerDefault" });
+    const noResolver = createPluginAiCompletion({ load: async () => [config], complete: vi.fn(), confirm: async () => true });
+    await expect(noResolver.generateAiText("Plugin", { configId: "one", model: "a", prompt: "hi", reasoningEffort: { kind: "boolean", value: true } })).rejects.toThrow("unavailable on this host");
+    const failing = createPluginAiCompletion({ load: async () => [config], complete: vi.fn(), confirm: async () => true, resolveEffort: vi.fn().mockRejectedValue(new Error("secret endpoint")) });
+    await expect(failing.generateAiText("Plugin", { configId: "one", model: "a", prompt: "hi", reasoningEffort: { kind: "boolean", value: true } })).rejects.toThrow("Could not resolve reasoning effort");
+  });
+  it("forwards reasoning effort on streamed generations", async () => {
+    const stream = vi.fn(async (sessionId: string, _request: AiCompletionRequest, onChunk: (chunk: AiStreamChunk) => void) => {
+      onChunk({ session_id: sessionId, delta: "ok", done: true });
+    });
+    const resolveEffort = vi.fn().mockResolvedValue({ kind: "integer", min: 0, max: 32768, step: 32, default: { kind: "integer", value: 0 }, source: "officialRegistry" });
+    const api = createPluginAiCompletion({ load: async () => [config], complete: vi.fn(), confirm: async () => true, stream, cancel: async () => true, resolveEffort });
+    await expect(api.generateAiTextStream("Plugin", { configId: "one", model: "a", prompt: "hi", requestId: "gen-effort", reasoningEffort: { kind: "integer", value: 1024 } }, () => undefined)).resolves.toBe("ok");
+    expect(resolveEffort).toHaveBeenCalledWith(expect.objectContaining({ id: "one" }), "a");
+    expect(stream.mock.calls[0][1].config.runtimeEffort).toEqual({ kind: "integer", value: 1024 });
+  });
+  it("discovers a model's effort capability and sanitizes host errors", async () => {
+    const capability = { kind: "boolean", default: { kind: "providerDefault" }, source: "officialRegistry" };
+    const resolveEffort = vi.fn().mockResolvedValue(capability);
+    const api = createPluginAiCompletion({ load: async () => [config, { ...config, id: "cli", provider: "codex-cli" }], complete: vi.fn(), confirm: async () => true, resolveEffort });
+    await expect(api.getAiEffortCapability!("one", " b ")).resolves.toEqual(capability);
+    expect(resolveEffort).toHaveBeenCalledWith(expect.objectContaining({ id: "one" }), "b");
+    await expect(api.getAiEffortCapability!("missing", "b")).rejects.toThrow("no longer available");
+    await expect(api.getAiEffortCapability!("cli", "b")).rejects.toThrow("no longer available");
+    await expect(api.getAiEffortCapability!("one", " ")).rejects.toThrow("no longer available");
+    await expect(api.getAiEffortCapability!("one", "x".repeat(257))).rejects.toThrow("no longer available");
+    const failing = createPluginAiCompletion({ load: async () => [config], complete: vi.fn(), confirm: async () => true, resolveEffort: vi.fn().mockRejectedValue(new Error("secret endpoint")) });
+    await expect(failing.getAiEffortCapability!("one", "b")).rejects.toThrow("Could not resolve reasoning effort");
+    // Without a resolver the method is absent so the host does not advertise it.
+    const unavailable = createPluginAiCompletion({ load: async () => [config], complete: vi.fn(), confirm: async () => true });
+    expect(unavailable.getAiEffortCapability).toBeUndefined();
+    await expect(unavailable.generateAiText("Plugin", { configId: "one", model: "a", prompt: "hi", reasoningEffort: { kind: "boolean", value: true } })).rejects.toThrow("unavailable on this host");
+  });
+  it("strips inherited runtimeEffort from loaded configs and re-attaches only validated requests", async () => {
+    const complete = vi.fn().mockResolvedValue("ok");
+    const polluted = { ...config, runtimeEffort: { kind: "enum" as const, value: "high" } };
+    const resolveEffort = vi.fn().mockResolvedValue({ kind: "boolean", default: { kind: "providerDefault" }, source: "officialRegistry" });
+    const api = createPluginAiCompletion({ load: async () => [polluted], complete, confirm: async () => true, resolveEffort });
+    await api.generateAiText("Plugin", { configId: "one", model: "a", prompt: "hi" });
+    expect(complete.mock.calls[0][0].config).not.toHaveProperty("runtimeEffort");
+    expect(resolveEffort).not.toHaveBeenCalled();
+    await api.generateAiText("Plugin", { configId: "one", model: "a", prompt: "hi", reasoningEffort: { kind: "boolean", value: true } });
+    expect(resolveEffort.mock.calls[0][0]).not.toHaveProperty("runtimeEffort");
+    expect(complete.mock.calls[1][0].config.runtimeEffort).toEqual({ kind: "boolean", value: true });
+    // A null selection is treated like an omitted one.
+    await api.generateAiText("Plugin", { configId: "one", model: "a", prompt: "hi", reasoningEffort: null });
+    expect(complete.mock.calls[2][0].config).not.toHaveProperty("runtimeEffort");
+    expect(polluted.runtimeEffort).toEqual({ kind: "enum", value: "high" });
+  });
+  it("sanitizes configuration load failures at the AI API boundary", async () => {
+    const api = createPluginAiCompletion({
+      load: async () => {
+        throw new Error("storage failure at secret path");
+      },
+      complete: vi.fn(),
+      confirm: async () => true,
+      resolveEffort: vi.fn(),
+    });
+    await expect(api.generateAiText("Plugin", { configId: "one", model: "a", prompt: "hi" })).rejects.toThrow("Could not load AI configurations.");
+    await expect(api.listAiModels()).rejects.toThrow("Could not load AI configurations.");
+    await expect(api.listAiProviders()).rejects.toThrow("Could not load AI configurations.");
+    await expect(api.discoverAiModels("one")).rejects.toThrow("Could not load AI configurations.");
+    await expect(api.getAiEffortCapability!("one", "a")).rejects.toThrow("Could not load AI configurations.");
   });
 });

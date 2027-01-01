@@ -42,6 +42,9 @@ vi.mock("../../apps/desktop/src/lib/backend/api", async (importOriginal) => {
   };
 });
 
+import * as api from "../../apps/desktop/src/lib/backend/api";
+import { saveSidebarDatabaseAlias, sidebarDatabaseAliasKey } from "../../apps/desktop/src/lib/sidebar/sidebarDatabaseAlias.ts";
+import { filterSidebarTree } from "../../apps/desktop/src/lib/sidebar/sidebarSearchTree.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
 import { useSettingsStore } from "../../apps/desktop/src/stores/settingsStore.ts";
 import type { ObjectInfo } from "../../apps/desktop/src/types/database.ts";
@@ -59,6 +62,29 @@ async function withRemoteSearchFixture(run: (store: ReturnType<typeof useConnect
     restoreStorage();
   }
 }
+
+test("paged database names and aliases match literal text but not pinyin initials", async () => {
+  await withRemoteSearchFixture(async (store) => {
+    const listDatabases = vi.spyOn(api, "listDatabases").mockResolvedValue([{ name: "archive" }, { name: "demo" }, { name: "local" }, { name: "test_本地库" }]);
+    const aliasKey = sidebarDatabaseAliasKey(connectionNodeWithDatabases("local").children![0])!;
+    saveSidebarDatabaseAlias(aliasKey, "本地库");
+    try {
+      store.treeNodes = [connectionNodeWithDatabases()];
+      await store.loadTreeNodeChildren(store.treeNodes[0], { force: true });
+      const databases = () => store.treeNodes[0].children!.filter((node) => node.type === "database");
+      expect(databases().map((node) => node.label)).toEqual(["archive", "demo"]);
+      await store.revealSidebarPagedSearchMatches("本地库", {});
+      expect(filterSidebarTree(databases(), "本地库", new Set()).map((node) => node.label)).toEqual(["local", "test_本地库"]);
+      expect(filterSidebarTree(databases(), "本地库", new Set(), undefined, { matchMode: "exact" })).toEqual([]);
+      expect(filterSidebarTree(databases(), "bdk", new Set())).toEqual([]);
+      await store.revealSidebarPagedSearchMatches("bdk", {});
+      expect(databases().map((node) => node.label)).toEqual(["archive", "demo"]);
+    } finally {
+      saveSidebarDatabaseAlias(aliasKey, "");
+      listDatabases.mockRestore();
+    }
+  });
+});
 
 test.each(["PROCEDURE", "FUNCTION"])("remote fallback finds an unexpanded %s without replacing live children", async (kind) => {
   await withRemoteSearchFixture(async (store, group, controller) => {
@@ -90,6 +116,35 @@ test.each(["PROCEDURE", "FUNCTION"])("remote fallback finds %s past the first pa
     await store.searchSidebarObjects(group, "target", controller.signal);
     expect(listObjectsMock.mock.calls.map((call) => call[6])).toEqual([0, 2, 0, 2]);
     expect(group.children[0].label).toBe("unrelated_first_page");
+  });
+});
+
+test("remote fallback projects consecutive cached pages once and still streams fresh pages", async () => {
+  await withRemoteSearchFixture(async (store, group, controller) => {
+    const rows = ["a", "b", "c", "d", "e"].map((name) => ({ name, object_type: "PROCEDURE", schema: "public" }));
+    listObjectsMock.mockImplementation(async (_connection, _database, _schema, _types, _query, limit, offset) => rows.slice(offset, offset + limit));
+    await store.searchSidebarObjects(group, "target", controller.signal);
+    rows.splice(3);
+    const snapshots: string[][] = [];
+    const pending = store.searchSidebarObjects(group, "target", controller.signal, (children) => snapshots.push(children.map((child) => child.label)));
+    expect(snapshots).toEqual([["a", "b", "c", "d", "e"]]);
+    expect((await pending).map((child) => child.label)).toEqual(["a", "b", "c"]);
+    expect(snapshots.slice(1)).toEqual([
+      ["a", "b"],
+      ["a", "b", "c"],
+    ]);
+    expect(listObjectsMock.mock.calls.map((call) => call[6])).toEqual([0, 2, 4, 0, 2]);
+  });
+});
+
+test("cancelling on the cached snapshot skips revalidation, including an empty cache hit", async () => {
+  await withRemoteSearchFixture(async (store, group, controller) => {
+    listObjectsMock.mockResolvedValue([]);
+    await store.searchSidebarObjects(group, "missing", controller.signal);
+    const progress = vi.fn(() => controller.abort());
+    expect(await store.searchSidebarObjects(group, "missing", controller.signal, progress)).toEqual([]);
+    expect(progress).toHaveBeenCalledWith([]);
+    expect(listObjectsMock).toHaveBeenCalledTimes(1);
   });
 });
 

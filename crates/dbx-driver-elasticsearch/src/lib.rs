@@ -161,13 +161,11 @@ impl EsClient {
         client_cert_path: Option<&str>,
         client_key_path: Option<&str>,
     ) -> Result<Self, String> {
-        let kibana_base_path = elasticsearch_kibana_base_path(external_config);
-        let transport_mode = if kibana_base_path.is_some() {
-            ElasticsearchTransportMode::KibanaProxy
-        } else {
-            ElasticsearchTransportMode::Direct
+        let (transport_mode, base_path) = match elasticsearch_kibana_base_path(external_config) {
+            Some(path) => (ElasticsearchTransportMode::KibanaProxy, path),
+            None => (ElasticsearchTransportMode::Direct, elasticsearch_direct_path_prefix(url_params)?),
         };
-        let base_url = format!("{}{}", url.trim_end_matches('/'), kibana_base_path.as_deref().unwrap_or(""));
+        let base_url = format!("{}{base_path}", url.trim_end_matches('/'));
         let connectivity_check_path = elasticsearch_connectivity_check_path(external_config);
         let connectivity_check_disabled = elasticsearch_connectivity_check_disabled(external_config);
         let index_grouping = elasticsearch_index_grouping(external_config);
@@ -288,6 +286,32 @@ impl Clone for EsClient {
             sql_endpoint_uses_put: Arc::clone(&self.sql_endpoint_uses_put),
         }
     }
+}
+
+fn elasticsearch_direct_path_prefix(url_params: Option<&str>) -> Result<String, String> {
+    // Connection parameters use form encoding, where a raw '+' is a space.
+    // Decode it before percent decoding so an escaped '%2B' remains a literal '+'.
+    let query = url_params.unwrap_or("").trim().trim_start_matches('?').replace('+', " ");
+    let Some(value) = elasticsearch_parameter_value(&query, "pathPrefix") else {
+        return Ok(String::new());
+    };
+    // 连通性检查可能只允许访问某个索引，只有显式配置的代理路径才应用于全部请求。
+    let path = value.trim();
+    if path.is_empty() || path == "/" {
+        return Ok(String::new());
+    }
+    if path.contains(['?', '#', '\\']) || path.contains("//") || path.chars().any(char::is_control) {
+        return Err("Invalid Elasticsearch pathPrefix: expected a path such as /es".into());
+    }
+    let mut prefix = String::new();
+    for segment in path.trim_matches('/').split('/') {
+        if matches!(segment, "." | "..") {
+            return Err("Invalid Elasticsearch pathPrefix: relative segments are not allowed".into());
+        }
+        prefix.push('/');
+        prefix.push_str(&elasticsearch_path_segment(segment));
+    }
+    Ok(prefix)
 }
 
 fn elasticsearch_kibana_base_path(external_config: Option<&Value>) -> Option<String> {
@@ -1137,13 +1161,12 @@ fn should_use_search_cursor(body: &serde_json::Value, has_offset: bool, cursor: 
 /// PIT + `search_after` 需要一个稳定的分片级 tiebreaker。`_shard_doc` 只在 PIT 检索下
 /// 存在，所以仅在 PIT 模式追加；退回 from/size 时不需要它。
 fn elasticsearch_apply_pit_sort_tiebreaker(items: &mut Vec<serde_json::Value>) {
-    // 无显式排序时通用文档排序给出的是 `"_doc"`——字符串形式，不是 `{"_doc": ...}`。
-    // 两种形式都要认，否则会拼出 `["_doc", {"_shard_doc":"asc"}]`。
-    let is_plain_doc_sort = items.len() == 1 && (items[0].as_str() == Some("_doc") || items[0].get("_doc").is_some());
-    if is_plain_doc_sort {
+    // Only the document browser's bare default can be replaced. An explicit
+    // _doc order must remain the primary sort, including on limited exports.
+    if items.len() == 1 && items[0].as_str() == Some("_doc") {
         items.clear();
     }
-    if items.iter().all(|item| item.get("_shard_doc").is_none()) {
+    if items.iter().all(|item| item.as_str() != Some("_shard_doc") && item.get("_shard_doc").is_none()) {
         items.push(serde_json::json!({ "_shard_doc": "asc" }));
     }
 }
@@ -1277,14 +1300,15 @@ async fn es_send_page(
     }
 
     let response: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
-    let hits = response.pointer("/hits/hits").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    // 分页只需要条数和末条排序值，借用命中列表，避免再复制整页文档。
+    let hits = response.pointer("/hits/hits").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     // `!hits.is_empty()` 不能省：`LIMIT 0` 时 `0 == 0` 会让空页被当成满页，
     // offset 模式下就会不断吐出停在同一个 from 上的游标，翻页永远结束不了。
     let is_full_page = !hits.is_empty() && hits.len() == page.size;
-    let last_sort = hits.last().and_then(|hit| hit.get("sort").and_then(serde_json::Value::as_array).cloned());
 
     let (current_mode, next_mode) = match &page.mode {
         EsPageMode::Pit { pit_id, keep_alive, search_after } => {
+            let last_sort = hits.last().and_then(|hit| hit.get("sort")).and_then(Value::as_array).cloned();
             // 每次响应都可能给出新的 pit_id，必须跟着换，否则续页会用到过期的。
             let pit_id = response
                 .get("pit_id")
@@ -1347,7 +1371,8 @@ async fn es_send_page(
             _ => {}
         }
     }
-    let active_cursor = if next_cursor.is_some() || is_continuation { Some(encode(current_mode)?) } else { None };
+    // 有下一页时调用方直接用下一页游标清理快照，末页才需单独保留最新的会话标识。
+    let active_cursor = if is_continuation && next_cursor.is_none() { Some(encode(current_mode)?) } else { None };
 
     Ok(EsPageOutcome { status: status.as_u16(), response, next_cursor, active_cursor })
 }
@@ -2047,6 +2072,10 @@ fn is_elasticsearch_cat_path(path: &str) -> bool {
 
 fn elasticsearch_query_parameter(path: &str, name: &str) -> Option<String> {
     let query = path.split_once('?')?.1;
+    elasticsearch_parameter_value(query, name)
+}
+
+fn elasticsearch_parameter_value(query: &str, name: &str) -> Option<String> {
     query.split('&').find_map(|part| {
         let (key, value) = part.split_once('=').unwrap_or((part, ""));
         let key = percent_decode_str(key).decode_utf8_lossy();
@@ -2171,8 +2200,104 @@ fn validate_elasticsearch_ndjson(body: &str) -> Result<String, String> {
 
 pub type SqlResponseParser = fn(&serde_json::Value, std::time::Instant) -> Option<QueryResult>;
 
+// Only replay plain, unbounded hit searches. URL parameters can carry routing,
+// query or pagination semantics that cannot be moved to a PIT request.
+fn rest_export_search(request: &ElasticsearchRestRequest) -> Option<(String, Value)> {
+    if !matches!(request.method, Method::GET | Method::POST) {
+        return None;
+    }
+    let path = request.path.strip_suffix("?track_total_hits=true").unwrap_or(&request.path);
+    let index = match path {
+        "/_search" => "*",
+        path => path.strip_prefix('/')?.strip_suffix("/_search")?,
+    };
+    if index.is_empty() || index == "." || index == ".." || index.contains(['/', '?', '#', '%']) {
+        return None;
+    }
+    let body: Value = serde_json::from_str(request.body.as_deref().unwrap_or("{}")).ok()?;
+    if body.as_object()?.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "query"
+                | "post_filter"
+                | "sort"
+                | "_source"
+                | "track_total_hits"
+                | "track_scores"
+                | "min_score"
+                | "runtime_mappings"
+                | "timeout"
+                | "version"
+                | "seq_no_primary_term"
+                | "fields"
+                | "docvalue_fields"
+        )
+    }) {
+        return None;
+    }
+    Some((index.to_string(), body))
+}
+
+pub fn supports_rest_search_export(input: &str) -> bool {
+    parse_elasticsearch_rest_request(input).ok().and_then(|request| rest_export_search(&request)).is_some()
+}
+
+fn exact_hit_count(body: &Value) -> Option<u64> {
+    let total: HitsTotal = serde_json::from_value(body.pointer("/hits/total")?.clone()).ok()?;
+    total.is_exact().then(|| total.value())
+}
+
+fn partial_search(body: &Value) -> bool {
+    body["timed_out"] == true
+        || body["terminated_early"] == true
+        || body.pointer("/_shards/failed").and_then(Value::as_u64).unwrap_or(0) > 0
+}
+
+/// Use the same PIT/scroll lifecycle as the document browser, but keep the
+/// original REST query, projection and sort. Never replay an arbitrary command.
+pub async fn export_rest_search_page(
+    client: &EsClient,
+    input: &str,
+    size: usize,
+    offset: usize,
+    cursor: Option<&str>,
+) -> Result<QueryResult, String> {
+    let start = std::time::Instant::now();
+    let (index, mut body) = rest_export_search(&parse_elasticsearch_rest_request(input)?)
+        .ok_or("Expected an unbounded Elasticsearch REST search")?;
+    body["track_total_hits"] = Value::Bool(true);
+    if body.get("sort").is_none() {
+        body["sort"] = serde_json::json!(["_score"]);
+    }
+    let page = es_page_cursor_from_str(client, cursor, "Expected an Elasticsearch search cursor").await?;
+    let outcome =
+        es_execute_paged_search(client, EsPageRequest { index, body, size: size.clamp(1, 1000) }, page).await?;
+    let has_more = outcome.next_cursor.is_some();
+    let session_id = outcome.next_cursor.or(outcome.active_cursor);
+    let response = outcome.response;
+    // The offset fallback can run out of result window with hits still pending.
+    // Also reject partial HTTP 200 responses instead of committing a short file.
+    let count =
+        response.pointer("/hits/hits").and_then(Value::as_array).map(|hits| offset.saturating_add(hits.len()) as u64);
+    let more = match (count, exact_hit_count(&response)) {
+        (Some(seen), Some(total)) if !partial_search(&response) && (seen == total || (seen < total && has_more)) => {
+            seen < total
+        }
+        _ => {
+            if let Some(id) = session_id.as_deref() {
+                let _ = close_cursor(client, id).await;
+            }
+            return Err("Elasticsearch returned incomplete search results during export".to_string());
+        }
+    };
+    let mut result = parse_elasticsearch_response_with_sql_parser(outcome.status, response, start, parse_sql_response)?;
+    result.session_id = session_id;
+    result.has_more = more;
+    Ok(result)
+}
+
 pub async fn execute_rest_query(client: &EsClient, input: &str) -> Result<QueryResult, String> {
-    execute_rest_query_with_sql_parser(client, input, parse_sql_response, None).await
+    execute_rest_query_with_cursor(client, input, None).await
 }
 
 pub async fn execute_rest_query_with_cursor(
@@ -2180,7 +2305,7 @@ pub async fn execute_rest_query_with_cursor(
     input: &str,
     cursor: Option<&str>,
 ) -> Result<QueryResult, String> {
-    execute_rest_query_with_sql_parser(client, input, parse_sql_response, cursor).await
+    execute_rest_query_inner(client, input, parse_sql_response, cursor, true).await
 }
 
 pub async fn execute_rest_query_with_sql_parser(
@@ -2188,6 +2313,17 @@ pub async fn execute_rest_query_with_sql_parser(
     input: &str,
     sql_response_parser: SqlResponseParser,
     cursor: Option<&str>,
+) -> Result<QueryResult, String> {
+    // Easysearch shares the REST parser, but has a separate export path.
+    execute_rest_query_inner(client, input, sql_response_parser, cursor, false).await
+}
+
+async fn execute_rest_query_inner(
+    client: &EsClient,
+    input: &str,
+    sql_response_parser: SqlResponseParser,
+    cursor: Option<&str>,
+    enable_search_export: bool,
 ) -> Result<QueryResult, String> {
     let start = std::time::Instant::now();
     let input = strip_leading_elasticsearch_comments(input);
@@ -2221,8 +2357,12 @@ pub async fn execute_rest_query_with_sql_parser(
     // CAT APIs default to text, so request JSON for an unformatted CAT call.
     // The frontend renders the returned HTTP body in its JSON response panel.
     let request = add_default_cat_json_format(parse_elasticsearch_rest_request(input)?);
+    let search = if enable_search_export { rest_export_search(&request) } else { None };
+    let exportable_search = search.is_some();
     let mut builder = client.request(request.method, &request.path);
-    if let Some(body) = request.body {
+    if let Some((_, json)) = search.filter(|_| request.body.is_some()) {
+        builder = builder.json(&json);
+    } else if let Some(body) = request.body {
         builder = match request.body_kind {
             ElasticsearchRestBodyKind::Json => {
                 let json: serde_json::Value =
@@ -2239,7 +2379,7 @@ pub async fn execute_rest_query_with_sql_parser(
     let status = client.response_status(&resp).as_u16();
     let body = resp.text().await.map_err(|e| format!("Elasticsearch response read failed: {e}"))?;
 
-    parse_elasticsearch_rest_response_with_sql_parser(status, &body, start, sql_response_parser)
+    parse_elasticsearch_rest_response_with_sql_parser(status, &body, start, sql_response_parser, exportable_search)
 }
 
 // Size to use when `SELECT *` is run without an explicit LIMIT — large enough
@@ -2379,6 +2519,7 @@ fn parse_elasticsearch_response_with_sql_parser(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows,
                 affected_rows: row_count,
@@ -2409,6 +2550,7 @@ fn parse_elasticsearch_response_with_sql_parser(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows,
             affected_rows: row_count,
@@ -2436,15 +2578,30 @@ fn parse_elasticsearch_search_hits(
 
     for mut hit in hits {
         let mut row = vec![serde_json::Value::Null; columns.len()];
-        if let Some(source) = hit.get_mut("_source").and_then(serde_json::Value::as_object_mut) {
-            for (key, value) in std::mem::take(source) {
+        // Elasticsearch returns fields and docvalue_fields together in hit.fields.
+        // A stable namespace keeps projected columns distinct across pages even
+        // when _source is present in only some of the matching indices.
+        for section in ["_source", "fields"] {
+            let Some(values) = hit.get_mut(section).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for (key, value) in std::mem::take(values) {
+                let column = if section == "fields" {
+                    format!("fields.{key}")
+                } else if key.starts_with("fields.") || key.starts_with("_source.") {
+                    // Escape both reserved prefixes so a literal dotted key cannot
+                    // overwrite a projected value or another escaped source key.
+                    format!("_source.{key}")
+                } else {
+                    key
+                };
                 append_elasticsearch_json_cell(
                     &mut columns,
                     &mut column_indexes,
                     &mut json_column_indexes,
                     &mut rows,
                     &mut row,
-                    key,
+                    column,
                     value,
                 );
             }
@@ -2552,14 +2709,16 @@ fn elasticsearch_rest_search_exceeds_table_limits(body: &serde_json::Value) -> b
         return true;
     }
 
-    let mut columns = HashSet::<&str>::new();
-    columns.insert("_id");
+    let mut columns = HashSet::new();
+    columns.insert(("", "_id"));
     for hit in hits {
         if hit.get("_routing").is_some() {
-            columns.insert("_routing");
+            columns.insert(("", "_routing"));
         }
-        if let Some(source) = hit.get("_source").and_then(serde_json::Value::as_object) {
-            columns.extend(source.keys().map(String::as_str));
+        for section in ["_source", "fields"] {
+            if let Some(values) = hit.get(section).and_then(Value::as_object) {
+                columns.extend(values.keys().map(|key| (section, key.as_str())));
+            }
         }
         if hits.len().saturating_mul(columns.len()) > ELASTICSEARCH_REST_TABLE_MAX_CELLS {
             return true;
@@ -2585,6 +2744,7 @@ fn raw_json_response_result(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: vec![],
         rows: vec![vec![serde_json::Value::Number(status.into()), serde_json::Value::String(body_text.into())]],
         affected_rows: 0,
@@ -2605,7 +2765,7 @@ fn parse_elasticsearch_rest_response(
     body_text: &str,
     start: std::time::Instant,
 ) -> Result<QueryResult, String> {
-    parse_elasticsearch_rest_response_with_sql_parser(status, body_text, start, parse_sql_response)
+    parse_elasticsearch_rest_response_with_sql_parser(status, body_text, start, parse_sql_response, false)
 }
 
 fn parse_elasticsearch_rest_response_with_sql_parser(
@@ -2613,6 +2773,7 @@ fn parse_elasticsearch_rest_response_with_sql_parser(
     body_text: &str,
     start: std::time::Instant,
     sql_response_parser: SqlResponseParser,
+    exportable_search: bool,
 ) -> Result<QueryResult, String> {
     if body_text.trim().is_empty() {
         return Ok(json_response_result(status, &serde_json::Value::Null, start));
@@ -2634,7 +2795,15 @@ fn parse_elasticsearch_rest_response_with_sql_parser(
         // responses, and aggregations so the desktop data grid can display and
         // copy rows like relational results. Other JSON (mapping, cluster
         // info, …) stays as a lossless status/response panel with the raw body.
+        // The grid otherwise treats an implicit ten-hit page as fully loaded
+        // and bypasses streaming export. Do not open a cursor for preview.
+        let truncated = exportable_search
+            && body
+                .pointer("/hits/hits")
+                .and_then(Value::as_array)
+                .is_some_and(|hits| partial_search(&body) || exact_hit_count(&body) != Some(hits.len() as u64));
         let mut result = parse_elasticsearch_response_with_sql_parser(status, body, start, sql_response_parser)?;
+        result.truncated = truncated;
         if result.columns == ["status".to_string(), "response".to_string()] {
             return Ok(raw_json_response_result(status, body_text, start));
         }
@@ -2656,6 +2825,7 @@ fn parse_elasticsearch_rest_response_with_sql_parser(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: vec![],
         rows,
         affected_rows,
@@ -3166,6 +3336,7 @@ pub fn parse_tabular_sql_response(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: vec![],
         rows: result_rows,
         affected_rows: total_key
@@ -3513,6 +3684,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_path_prefix_routes_probe_indices_aliases_and_search_together() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for (line, body) in [
+                ("GET /tenant%20one/es/_cluster/health ", "{}"),
+                ("GET /tenant%20one/es/_cat/indices?format=json&h=index ", r#"[{"index":"orders"}]"#),
+                ("GET /tenant%20one/es/_alias ", r#"{"orders":{"aliases":{"orders-write":{}}}}"#),
+                ("POST /tenant%20one/es/orders/_search ", r#"{"hits":{"hits":[]}}"#),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                assert!(request.starts_with(line), "{}", request.lines().next().unwrap());
+                write_json_http_response(&mut socket, 200, body).await;
+            }
+        });
+
+        let mut client = EsClient::from_config(
+            &format!("http://{addr}/"),
+            None,
+            None,
+            false,
+            Some("?verify=true&pathPrefix=%2Ftenant+one%2Fes%2F"),
+            Some(&json!({"connectivityCheckPath": "GET /_cluster/health"})),
+            Duration::from_secs(2),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        super::test_connection(&mut client, Duration::from_secs(2)).await.unwrap();
+        let entries = super::list_indices_with_aliases(&client).await.unwrap();
+        assert_eq!(entries, vec![entry("orders", &["orders-write"])]);
+        super::execute_rest_query(&client, "POST /orders/_search\n{}").await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn list_indices_lists_aliases_from_existing_alias_endpoint() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3820,6 +4029,50 @@ mod tests {
         assert_eq!(client.base_url, "https://localhost:9200");
         assert_eq!(client.fallback_base_urls, vec!["https://127.0.0.1:9200"]);
         assert_eq!(client.connectivity_check_path, "/");
+    }
+
+    #[test]
+    fn direct_path_prefix_keeps_probe_and_kibana_paths_independent() {
+        let client = |params, config| {
+            EsClient::from_config(
+                "https://localhost:9200",
+                None,
+                None,
+                false,
+                params,
+                config,
+                Duration::from_secs(1),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let probe = json!({ "connectivityCheckPath": "/es" });
+        for params in [None, Some("pathPrefix=/")] {
+            let direct = client(params, Some(&probe));
+            assert_eq!(direct.connectivity_check_path, "/es");
+            assert_eq!(direct.get("/_cat/indices").build().unwrap().url().path(), "/_cat/indices");
+        }
+
+        let direct = client(Some("pathPrefix=tenant%20one/es/"), None);
+        assert_eq!(direct.base_url, "https://localhost:9200/tenant%20one/es");
+        assert_eq!(direct.fallback_base_urls, vec!["https://127.0.0.1:9200/tenant%20one/es"]);
+        assert_eq!(direct.get("/").build().unwrap().url().path(), "/tenant%20one/es/");
+
+        let literal_plus = client(Some("pathPrefix=tenant%2Bone/es"), None);
+        assert_eq!(literal_plus.get("/").build().unwrap().url().path(), "/tenant+one/es/");
+
+        let proxy = json!({ "mode": "kibana", "kibanaBasePath": "/kibana" });
+        let kibana = client(Some("pathPrefix=/es"), Some(&proxy));
+        assert_eq!(kibana.get("/_cat/indices").build().unwrap().url().path(), "/kibana/api/console/proxy");
+    }
+
+    #[test]
+    fn direct_path_prefix_rejects_urls_query_fragments_and_relative_segments() {
+        for value in ["https://example.com", "//host", "/es?x", "es%23x", "/./es", "es/%2E%2E", "a%5Cb", "a%0Ab"] {
+            assert!(super::elasticsearch_direct_path_prefix(Some(&format!("pathPrefix={value}"))).is_err(), "{value}");
+        }
     }
 
     #[test]
@@ -4164,6 +4417,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn browser_keeps_nested_sources_and_pages_from_the_last_hit_sort() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first = json!({
+            "pit_id": "pit-2",
+            "hits": {"total": 3, "hits": [
+                {"_id": "a", "_source": {"tags": [{"v": 1}]}, "sort": ["a", 1]},
+                {"_id": "b", "_source": {"tags": [{"v": 9007199254740993_u64}]}, "sort": ["b", 2]}
+            ]}
+        });
+        let last = json!({"hits": {"total": 3, "hits": [{"_id": "c", "_source": {}, "sort": ["c", 3]}]}});
+        let server = serve_responses(
+            listener,
+            vec![(200, r#"{"id":"pit-1"}"#.into()), (200, first.to_string()), (200, last.to_string())],
+        )
+        .await;
+        let client = EsClient::new(&format!("http://{addr}"), None, None, false, Duration::from_secs(2));
+        let first = super::find_documents_with_cursor(&client, "products", 2, None, None, None).await.unwrap();
+        assert_eq!(first.documents[0]["tags"][0]["v"], 1);
+        assert_eq!(first.documents[1]["tags"][0]["v"], 9007199254740993_u64);
+        assert!(first.raw_documents.unwrap()[1].contains("9007199254740993"));
+
+        let cursor = first.next_cursor.unwrap();
+        let last = super::find_documents_with_cursor(&client, "products", 2, None, None, Some(&cursor)).await.unwrap();
+        assert_eq!(last.documents[0]["_id"], "c");
+        assert!(last.next_cursor.is_none());
+        let requests = server.await.unwrap();
+        let body: serde_json::Value = serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["pit"]["id"], "pit-2");
+        assert_eq!(body["search_after"], json!(["b", 2]));
+    }
+
+    #[tokio::test]
     async fn pit_search_uses_global_endpoint_and_latest_pit_id() {
         use tokio::io::AsyncWriteExt;
 
@@ -4241,6 +4527,111 @@ mod tests {
 
     fn one_hit_response() -> String {
         r#"{"hits":{"total":{"value":42,"relation":"eq"},"hits":[{"_id":"1","_source":{"name":"one"}}]},"_shards":{"total":1,"successful":1,"skipped":0,"failed":0}}"#.to_string()
+    }
+
+    #[test]
+    fn rest_export_only_replays_unbounded_hit_searches() {
+        assert!(super::supports_rest_search_export("GET /_search"));
+        assert!(super::supports_rest_search_export("GET /events/_search?track_total_hits=true"));
+        assert!(super::supports_rest_search_export("POST events-*/_search\n{\"query\":{\"match_all\":{}}}"));
+        for input in [
+            "DELETE /events/_search",
+            "POST /events/_delete_by_query",
+            "GET /events/_search?routing=1",
+            "GET /events/_search\n{}\nDELETE /events",
+            "GET /events/_search\n{\"size\":10}",
+            "GET /events/_search\n{\"from\":2}",
+            "GET /events/_search\n{\"aggs\":{}}",
+            "POST /_search\n{\"pit\":{},\"search_after\":[1]}",
+        ] {
+            assert!(!super::supports_rest_search_export(input), "{input}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rest_preview_marks_only_incomplete_unbounded_searches_for_export() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = serve_responses(
+            listener,
+            vec![
+                (200, one_hit_response()),
+                (200, one_hit_response()),
+                (200, one_hit_response().replace("42", "1")),
+                (200, one_hit_response().replace("42", "1").replace("eq", "gte")),
+            ],
+        )
+        .await;
+        let client = EsClient::new(&format!("http://{addr}"), None, None, false, Duration::from_secs(2));
+        for (query, truncated) in [
+            ("GET /products/_search", true),
+            ("GET /products/_search\n{\"size\":1}", false),
+            ("GET /products/_search", false),
+            ("GET /products/_search", true),
+        ] {
+            let preview = super::execute_rest_query(&client, query).await.unwrap();
+            assert_eq!(preview.truncated, truncated);
+            assert_eq!(preview.rows.len(), 1);
+            assert!(preview.elasticsearch_raw_body.is_some());
+            assert!(preview.session_id.is_none());
+        }
+        assert!(server.await.unwrap().iter().all(|request| request.starts_with("GET /products/_search ")));
+    }
+
+    #[test]
+    fn rest_export_keeps_projected_arrays_separate_from_source_values() {
+        let body = json!({"hits":{"hits":[
+            {"_id":"a","_source":{"seq":1},"fields":{"seq":[1,2]}},
+            {"_id":"b","_source":{"seq":2}},
+            {"_id":"c","fields":{"seq":[3]}}
+        ]}});
+        let result =
+            super::parse_elasticsearch_rest_response(200, &body.to_string(), std::time::Instant::now()).unwrap();
+        assert_eq!(result.columns, ["seq", "fields.seq", "_id"]);
+        assert_eq!(result.rows[0], [json!(1), json!("[1,2]"), json!("a")]);
+        assert_eq!(result.column_types[1], "json");
+        assert!(result.rows[1][1].is_null());
+        assert_eq!(result.rows[2], [json!(null), json!("[3]"), json!("c")]);
+    }
+
+    #[test]
+    fn rest_export_keeps_dotted_source_keys_distinct_from_projections() {
+        let body = json!({"hits":{"hits":[
+            {"_id":"a","_source":{"fields.seq":1,"_source.fields.seq":2},"fields":{"seq":[3]}}
+        ]}});
+        let result =
+            super::parse_elasticsearch_rest_response(200, &body.to_string(), std::time::Instant::now()).unwrap();
+        for (key, value) in
+            [("_source.fields.seq", json!(1)), ("_source._source.fields.seq", json!(2)), ("fields.seq", json!("[3]"))]
+        {
+            let index = result.columns.iter().position(|name| name == key).unwrap();
+            assert_eq!(result.rows[0][index], value);
+        }
+    }
+
+    #[test]
+    fn rest_export_includes_projected_fields_in_sparse_table_budget() {
+        let hits = (0..450).map(|n| json!({"fields":{(format!("f{n}")):[n]}})).collect::<Vec<_>>();
+        assert!(super::elasticsearch_rest_search_exceeds_table_limits(&json!({"hits":{"hits":hits}})));
+    }
+
+    #[tokio::test]
+    async fn rest_export_rejects_partial_pages_and_releases_the_pit() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = serve_responses(
+            listener,
+            vec![
+                (200, r#"{"id":"pit-1"}"#.to_string()),
+                (200, r#"{"_shards":{"failed":1},"hits":{"total":1,"hits":[{"_id":"1","sort":[1]}]}}"#.to_string()),
+                (200, "{}".to_string()),
+            ],
+        )
+        .await;
+        let client = EsClient::new(&format!("http://{addr}"), None, None, false, Duration::from_secs(2));
+        let error = super::export_rest_search_page(&client, "GET /products/_search", 1, 0, None).await.unwrap_err();
+        assert!(error.contains("incomplete"));
+        assert!(server.await.unwrap()[2].starts_with("DELETE /_pit "));
     }
 
     #[tokio::test]
@@ -4509,6 +4900,31 @@ mod tests {
         // 传输层失败换个分页方式也送不到，只会让用户多等一倍。
         assert!(error.starts_with("Elasticsearch request failed:"), "{error}");
         assert!(client.supports_pit_search(), "transport failures must not downgrade the connection");
+    }
+
+    #[tokio::test]
+    async fn paged_search_only_retains_a_cleanup_cursor_for_the_last_page() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first = json!({"pit_id": "pit-2", "hits": {"hits": [{"sort": [7]}]}});
+        let last = json!({"pit_id": "pit-3", "hits": {"hits": []}});
+        let server = serve_responses(listener, vec![(200, first.to_string()), (200, last.to_string())]).await;
+        let client = EsClient::new(&format!("http://{addr}"), None, None, false, Duration::from_secs(2));
+        let page = super::EsPageCursor {
+            index: "products".into(),
+            body: json!({}),
+            size: 1,
+            mode: super::EsPageMode::Pit { pit_id: "pit-1".into(), keep_alive: "1m".into(), search_after: vec![] },
+        };
+
+        let full = super::es_send_page(&client, &page, false).await.map_err(String::from).unwrap();
+        assert!(full.active_cursor.is_none());
+        let next = super::decode_es_search_cursor(&full.next_cursor.unwrap()).unwrap();
+        let super::EsSearchCursor::Page(page) = next else { panic!("expected page cursor") };
+        let last = super::es_send_page(&client, &page, true).await.map_err(String::from).unwrap();
+        assert!(last.next_cursor.is_none());
+        assert!(last.active_cursor.unwrap().contains("pit-3"));
+        server.await.unwrap();
     }
 
     #[tokio::test]

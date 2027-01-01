@@ -10,6 +10,7 @@ const schedules = ref<DatabaseBackupSchedule[]>([]);
 const runs = ref<DatabaseBackupRun[]>([]);
 const activeScheduleIds = reactive(new Set<string>());
 const activeRunIds = reactive(new Set<string>());
+const queuedRunIds = reactive(new Set<string>());
 const cancellingRunIds = reactive(new Set<string>());
 const heartbeat = ref<string | null>(null);
 const destinationRoot = ref<string | null>(null);
@@ -23,6 +24,10 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
   const tracker = useExportTracker();
   const activeRuns = computed(() => runs.value.filter((run) => run.status === "running"));
 
+  function runStatus(run: DatabaseBackupRun) {
+    return run.status === "running" && queuedRunIds.has(run.id) ? "queued" : run.status;
+  }
+
   function update(snapshot: DatabaseBackupSnapshot) {
     schedules.value = snapshot.schedules;
     runs.value = snapshot.runs;
@@ -30,6 +35,8 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     destinationRoot.value = snapshot.destinationRoot;
     activeScheduleIds.clear();
     activeRunIds.clear();
+    queuedRunIds.clear();
+    for (const id of snapshot.queuedRunIds ?? []) queuedRunIds.add(id);
     for (const run of snapshot.runs) {
       if (run.status === "running") {
         activeRunIds.add(run.id);
@@ -46,6 +53,7 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
         tracker.unregisterTaskCancelHandler(run.id);
       }
       if (tracked.has(run.id)) {
+        const status = runStatus(run);
         tracker.updateDatabaseExportTask(run.id, {
           exportId: run.id,
           currentObject: run.displayName || run.scheduleName,
@@ -53,7 +61,7 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
           totalObjects: run.files.length,
           rowsExported: 0,
           totalRows: null,
-          status: run.status === "running" ? "Running" : run.status === "success" ? "Done" : run.status === "cancelled" ? "Cancelled" : "Error",
+          status: status === "queued" ? "Queued" : status === "running" ? "Running" : status === "success" ? "Done" : status === "cancelled" ? "Cancelled" : "Error",
           error: run.error || null,
           overallPercent: run.progressPercent || 0,
         });
@@ -138,6 +146,21 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     return accepted;
   }
 
+  async function cancelQueuedBackups() {
+    // 取消落盘期间，轮询可能发现同批次的其他排队任务。已完成的任务
+    // 会返回 false，旧快照仍可能包含它们，每次确认只尝试每个 ID 一次。
+    const attempted = new Set<string>();
+    while (true) {
+      if (refreshing) await refreshing;
+      const pending = Array.from(queuedRunIds).filter((id) => !attempted.has(id));
+      if (!pending.length) return;
+      for (const id of pending) {
+        attempted.add(id);
+        if (!cancellingRunIds.has(id)) await cancelRun(id);
+      }
+    }
+  }
+
   async function waitForRun(run: DatabaseBackupRun): Promise<DatabaseBackupRun | null> {
     await refreshAfterMutation();
     while (true) {
@@ -200,6 +223,7 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     runs,
     activeScheduleIds,
     activeRunIds,
+    runStatus,
     cancellingRunIds,
     activeRuns,
     heartbeat,
@@ -216,6 +240,7 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     runOneShot,
     runOneShotBatch,
     cancelRun,
+    cancelQueuedBackups,
     processDueSchedules: refresh,
   };
 }

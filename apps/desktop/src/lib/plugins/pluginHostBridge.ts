@@ -3,6 +3,7 @@ import { permittedPluginUrl } from "./pluginOpenUrl";
 import { requirePluginClipboardImage } from "./pluginClipboardImage";
 import type { PluginAiProvider, PluginAiModel, PluginAiGenerateRequest, PluginAiStreamRequest, PluginAiStreamChunkEvent, PluginAiTask } from "./pluginAiCompletion";
 import type { InstalledPlugin, PluginBinaryEvent, PluginEvent, PluginUiAssetPayload, PluginUiContribution } from "@/types/database";
+import type { AiEffortCapability, AiEffortSelection } from "@/types/ai";
 import { clonePluginData, snapshotPluginWorkbenchContext } from "./pluginData";
 import { MAX_PLUGIN_PLAN_SQL_CHARS, MAX_PLUGIN_PLAN_TIMEOUT_MS, PLUGIN_PLAN_PERMISSION, type PluginPlanCapabilities, type PluginPlanRequest, type PluginPlanResult } from "@/types/pluginPlan";
 import { createPluginAiConversation, type AiPluginConversationRequest } from "@/lib/ai/aiPluginConversation";
@@ -137,6 +138,16 @@ export interface PluginFileHandleMeta {
   relativePath?: string;
 }
 
+/** One entry inside a granted directory handle (returned by pickFolder). */
+export interface FolderEntry {
+  name: string;
+  /** '/'-separated path relative to the folder root. */
+  relativePath: string;
+  kind: "file" | "directory";
+  size?: number;
+  modifiedAt?: number;
+}
+
 export interface PluginDragPosition {
   x: number;
   y: number;
@@ -181,6 +192,13 @@ export interface PluginHostBridgeApi {
   listAiModels?(): Promise<PluginAiModel[]>;
   /** Must obtain trusted host consent for every send; never return provider errors or credentials. */
   generateAiText?(pluginName: string, input: PluginAiGenerateRequest): Promise<string>;
+  /**
+   * Resolves the effort capability of one configured API model for `host.ai`.
+   * Returns host metadata only (no credentials or endpoints); a host without
+   * `ai_resolve_model_effort` omits it and keeps the `aiReasoningEffort`
+   * capability flag off.
+   */
+  getAiEffortCapability?(configId: string, model: string): Promise<AiEffortCapability>;
   /**
    * E1 incremental generation: chunks ride `host.ai.generationChunk` events
    * scoped to the request's requestId (the same pattern as
@@ -316,6 +334,34 @@ export interface PluginHostBridgeApi {
   finishFileSave?(pluginId: string, handleId: string): Promise<void>;
   /** Close any file handle, discarding unsaved state. */
   closeFileHandle?(pluginId: string, handleId: string): Promise<void>;
+  /** Native folder-picker dialog; resolves a directory handle the plugin can later enumerate/read/write silently. Null means the user cancelled. `defaultRef` starts the dialog in a recent grant. */
+  pickFolder?(pluginId: string, options?: { readOnly?: boolean; defaultRef?: string }): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null>;
+  /** Recursively list entries under a granted folder handle, optionally filtering by extension. */
+  folderList?(pluginId: string, folderHandleId: string, options?: { subPath?: string; extensions?: string[] }): Promise<{ entries: FolderEntry[]; truncated: boolean }>;
+  /** Read a file inside a granted folder handle as UTF-8 text. */
+  folderReadText?(pluginId: string, folderHandleId: string, relativePath: string): Promise<string>;
+  /** Read raw base64 bytes (images) inside a granted folder handle. Files above the host's 16 MiB raw-byte limit are rejected. */
+  folderReadBinary?(pluginId: string, folderHandleId: string, relativePath: string): Promise<string>;
+  /** Open a granted SQL/script entry inside DBX as an editor tab, read through the verified directory descriptor. */
+  openFolderFile?(pluginId: string, folderHandleId: string, relativePath: string, target: "app"): Promise<void>;
+  /** Write a UTF-8 text file inside a granted folder handle; parent dirs created. Returns on success; absolute paths never leave the sandbox. */
+  folderWriteText?(pluginId: string, folderHandleId: string, relativePath: string, content: string, options?: { create?: boolean }): Promise<void>;
+  /**
+   * Write raw base64 bytes (PNG/XLSX) inside a granted folder handle.
+   * Each request is capped at 8 MiB of base64 (`MAX_BRIDGE_BINARY_BYTES`, ~6 MiB
+   * of file bytes) and larger payloads are rejected here, before the IPC call.
+   * `offset` enables chunked writes: chunks are staged next to the destination
+   * and only replace it on the chunk that sets `finish: true`, so a failed or
+   * abandoned export leaves the previous file intact. `offset: 0` starts a new
+   * upload; without `offset` the whole file is replaced atomically.
+   */
+  folderWriteBinary?(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, options?: { create?: boolean; offset?: number; finish?: boolean }): Promise<void>;
+  /** Close a directory handle, releasing the grant. */
+  closeFolderHandle?(pluginId: string, folderHandleId: string): Promise<void>;
+  /** Recently granted project folders as opaque ids plus a masked display label; absolute paths never reach the plugin. Entries flagged `needsConfirmation` require a fresh `pickFolder({ defaultRef: id })`. */
+  recentFolders?(pluginId: string): Promise<Array<{ id: string; name: string; label: string; needsConfirmation?: boolean }>>;
+  /** Reopen a folder granted earlier by its opaque id without a dialog; ids this plugin never received are rejected, and so is a directory that no longer exists. Resolves with a handle and never resolves null; rejects with `grant_needs_confirmation` when the directory identity changed. */
+  openFolderRef?(pluginId: string, reference: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string }>;
   /** Whether this host receives OS file drops on the plugin's behalf (desktop only). */
   receiveOsDrops?: boolean;
   /** Whether this host can subscribe to host observation events; presence gates the `observations` capability. */
@@ -366,7 +412,7 @@ export class PluginHostBridge {
   private inFlightDataQueries = 0;
   private runtimeAiRecommendations: PluginAiRecommendationUpdate | null | undefined;
   /** Active streamed AI generations of this bridge, by plugin-supplied requestId. */
-  private activeAiStreams = new Set<string>();
+  private activeAiStreams = new Map<string, { cancelled: boolean }>();
 
   /** Bounded audit trail of this session's clipboard read attempts (oldest first). */
   get clipboardAudit(): readonly PluginClipboardAuditEntry[] {
@@ -463,7 +509,7 @@ export class PluginHostBridge {
     this.downloads.clear();
     // Best-effort: a torn-down workbench must not keep a provider stream
     // running with nobody to receive its chunks.
-    for (const requestId of this.activeAiStreams) void this.api.cancelAiGeneration?.(requestId).catch(() => undefined);
+    for (const requestId of this.activeAiStreams.keys()) void this.api.cancelAiGeneration?.(requestId).catch(() => undefined);
     this.activeAiStreams.clear();
     for (const token of this.mediaTokens) void this.api.closeMedia?.(this.plugin.manifest.id, token).catch(() => undefined);
     this.mediaTokens.clear();
@@ -530,6 +576,9 @@ export class PluginHostBridge {
         ai: !!this.api.openAiConversation,
         aiModelDiscovery: !!this.api.listAiProviders && !!this.api.discoverAiModels,
         aiCompletion: !!this.api.listAiModels && !!this.api.generateAiText,
+        // Per-call reasoning effort rides on the completion request; resolving
+        // the model capability is what keeps an unsupported selection loud.
+        aiReasoningEffort: !!this.api.generateAiText && !!this.api.getAiEffortCapability,
         // Streaming generation goes together with per-request cancellation;
         // advertising both or neither keeps the capability honest.
         aiCompletionStream: !!this.api.generateAiTextStream && !!this.api.cancelAiGeneration,
@@ -554,6 +603,14 @@ export class PluginHostBridge {
           // OS drops (and their folder expansion) are desktop-only.
           drop: !!this.api.receiveOsDrops,
           folderExpansion: !!this.api.receiveOsDrops,
+          // Folder-handle API: desktop-only (native folder picker), mirrors
+          // the file-handle model with a workbench-session grant.
+          folder: !!this.api.pickFolder && !!this.api.folderList && !!this.api.folderReadText && !!this.api.folderWriteText,
+          folderBinary: !!this.api.folderWriteBinary,
+          // Offset-based chunked writes, so large exports no longer need a save dialog.
+          folderBinaryChunkedWrite: !!this.api.folderWriteBinary,
+          folderBinaryRead: !!this.api.folderReadBinary,
+          folderOpen: !!this.api.openFolderFile,
         },
         [PLUGIN_CONNECTIONS_CAPABILITY]: !!this.api.listConnections || !!this.api.listAllConnections,
         [PLUGIN_CONNECTION_EDIT_CAPABILITY]: !!this.api.connectionEditor && this.hasPermission(PLUGIN_CONNECTION_EDIT_PERMISSION),
@@ -704,6 +761,10 @@ export class PluginHostBridge {
       if (request.method === "host.copyImage" && isRecord(request.params)) {
         const { dataBase64: _image, ...metadata } = request.params;
         enforcePayloadLimit(metadata);
+      } else if (request.method === "host.folderWriteBinary") {
+        // A folder binary request carries up to 8 MiB of base64, above the
+        // generic request cap but bounded by the same write-path ceiling.
+        enforcePayloadLimit(request.params, MAX_BRIDGE_BINARY_BYTES + 64 * 1024);
       } else enforcePayloadLimit(request.params);
       const result = await this.dispatch(request.method, request.params, request.data);
       this.respond(target, request.id, { result: result ?? null });
@@ -769,7 +830,17 @@ export class PluginHostBridge {
       // Task presets are a closed host-owned enum: a plugin picks a template,
       // it never writes system text. Unknown values fail loudly.
       const task = input.task === undefined || input.task === null ? undefined : requirePluginAiTask(input.task);
-      return this.api.generateAiText(this.plugin.manifest.name, { configId: input.configId as string, model: input.model as string, prompt: input.prompt as string, ...(task === undefined ? {} : { task }) });
+      const reasoningEffort = input.reasoningEffort === undefined || input.reasoningEffort === null ? undefined : requirePluginAiEffortSelection(input.reasoningEffort);
+      return this.api.generateAiText(this.plugin.manifest.name, { configId: input.configId as string, model: input.model as string, prompt: input.prompt as string, ...(task === undefined ? {} : { task }), ...(reasoningEffort === undefined ? {} : { reasoningEffort }) });
+    }
+    if (method === "host.ai.getEffortCapability") {
+      this.requirePermission("host.ai");
+      if (!this.api.getAiEffortCapability) throw new Error("AI reasoning effort capability is unavailable");
+      const input = requireRecord(params, "AI effort capability request");
+      for (const key of ["configId", "model"] as const) {
+        if (typeof input[key] !== "string" || !input[key].trim() || input[key].length > 256) throw new Error("Invalid AI " + key);
+      }
+      return this.api.getAiEffortCapability(input.configId as string, input.model as string);
     }
     if (method === "host.ai.generateTextStream") {
       this.requirePermission("host.ai");
@@ -783,17 +854,23 @@ export class PluginHostBridge {
       const requestId = requireProtocolName(input.requestId, "AI requestId");
       if (this.activeAiStreams.has(requestId)) throw new Error("Duplicate AI requestId");
       const task = input.task === undefined || input.task === null ? undefined : requirePluginAiTask(input.task);
-      this.activeAiStreams.add(requestId);
+      const reasoningEffort = input.reasoningEffort === undefined || input.reasoningEffort === null ? undefined : requirePluginAiEffortSelection(input.reasoningEffort);
+      const stream = { cancelled: false };
+      this.activeAiStreams.set(requestId, stream);
       try {
         // Same event channel as host.download.progress: incremental chunks are
         // delivered as host.ai.generationChunk events that plugins filter by
         // requestId; the call itself resolves with the full text.
-        return await this.api.generateAiTextStream(this.plugin.manifest.name, { configId: input.configId as string, model: input.model as string, prompt: input.prompt as string, requestId, ...(task === undefined ? {} : { task }) }, (chunk) => {
-          if (!this.activeAiStreams.has(requestId)) return;
-          this.post({ source: HOST_MESSAGE_SOURCE, version: BRIDGE_VERSION, type: "event", method: "host.ai.generationChunk", params: { requestId, delta: chunk.delta, done: chunk.done === true } });
-        });
+        return await this.api.generateAiTextStream(
+          this.plugin.manifest.name,
+          { configId: input.configId as string, model: input.model as string, prompt: input.prompt as string, requestId, ...(task === undefined ? {} : { task }), ...(reasoningEffort === undefined ? {} : { reasoningEffort }) },
+          (chunk) => {
+            if (stream.cancelled || this.activeAiStreams.get(requestId) !== stream) return;
+            this.post({ source: HOST_MESSAGE_SOURCE, version: BRIDGE_VERSION, type: "event", method: "host.ai.generationChunk", params: { requestId, delta: chunk.delta, done: chunk.done === true } });
+          },
+        );
       } finally {
-        this.activeAiStreams.delete(requestId);
+        if (this.activeAiStreams.get(requestId) === stream) this.activeAiStreams.delete(requestId);
       }
     }
     if (method === "host.ai.cancelGeneration") {
@@ -801,11 +878,11 @@ export class PluginHostBridge {
       const requestId = requireProtocolName(input.requestId, "AI requestId");
       // Scoped like host.cancelDownload: a workbench may only cancel the
       // streams it started. Unknown or finished ids answer { cancelled: false }.
-      if (!this.activeAiStreams.has(requestId) || !this.api.cancelAiGeneration) return { cancelled: false };
+      const stream = this.activeAiStreams.get(requestId);
+      if (!stream || stream.cancelled || !this.api.cancelAiGeneration) return { cancelled: false };
       const cancelled = (await this.api.cancelAiGeneration(requestId)) === true;
-      // A confirmed cancel also stops chunk forwarding immediately; the
-      // stream's own settle path becomes a no-op delete.
-      if (cancelled) this.activeAiStreams.delete(requestId);
+      // Keep this ID reserved until the original generation settles.
+      if (cancelled) stream.cancelled = true;
       return { cancelled };
     }
     if (method === "host.ai.openConversation") {
@@ -1081,6 +1158,79 @@ export class PluginHostBridge {
       if (!this.api.closeFileHandle) throw new Error("Host file handling is unavailable");
       await this.api.closeFileHandle(this.plugin.manifest.id, requireHandleId(input.handleId));
       return null;
+    }
+    if (method === "host.pickFolder") {
+      if (!this.api.pickFolder) throw new Error("Host folder picking is unavailable");
+      const input = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+      const defaultRef = typeof input.defaultRef === "string" && input.defaultRef ? input.defaultRef : undefined;
+      return this.api.pickFolder(this.plugin.manifest.id, { readOnly: input.readOnly === true, defaultRef });
+    }
+    if (method === "host.folderList") {
+      const input = requireRecord(params, "host.folderList params");
+      if (!this.api.folderList) throw new Error("Host folder enumeration is unavailable");
+      return this.api.folderList(this.plugin.manifest.id, requireHandleId(input.folderHandleId), {
+        subPath: typeof input.subPath === "string" ? input.subPath : undefined,
+        extensions: Array.isArray(input.extensions) ? input.extensions.map(String) : undefined,
+      });
+    }
+    if (method === "host.folderReadText") {
+      const input = requireRecord(params, "host.folderReadText params");
+      if (!this.api.folderReadText) throw new Error("Host folder reading is unavailable");
+      return this.api.folderReadText(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath));
+    }
+    if (method === "host.folderReadBinary") {
+      const input = requireRecord(params, "host.folderReadBinary params");
+      if (!this.api.folderReadBinary) throw new Error("Host folder reading is unavailable");
+      return this.api.folderReadBinary(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath));
+    }
+    if (method === "host.openFolderFile") {
+      const input = requireRecord(params, "host.openFolderFile params");
+      if (!this.api.openFolderFile) throw new Error("Host file opening is unavailable");
+      if (input.target !== undefined && input.target !== "app") {
+        throw new Error("Only host editor opening is supported for folder entries");
+      }
+      return this.api.openFolderFile(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), "app");
+    }
+    if (method === "host.folderWriteText") {
+      const input = requireRecord(params, "host.folderWriteText params");
+      if (!this.api.folderWriteText) throw new Error("Host folder writing is unavailable");
+      return this.api.folderWriteText(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), requireString(input.content), { create: input.create !== false });
+    }
+    if (method === "host.folderWriteBinary") {
+      const input = requireRecord(params, "host.folderWriteBinary params");
+      if (!this.api.folderWriteBinary) throw new Error("Host folder writing is unavailable");
+      // A chunked write carries an offset and an explicit finish flag; a
+      // whole-file write carries neither. A malformed request must fail here
+      // instead of degrading: a dropped offset used to make the backend treat
+      // the chunk as a whole-file replacement, even with `finish: false`.
+      let offset: number | undefined;
+      let finish: boolean | undefined;
+      if (input.offset !== undefined || input.finish !== undefined) {
+        if (typeof input.offset !== "number" || !Number.isSafeInteger(input.offset) || input.offset < 0) {
+          throw new Error("Chunked folder writes need a nonnegative integer offset");
+        }
+        if (typeof input.finish !== "boolean") throw new Error("Chunked folder writes need a boolean finish");
+        offset = input.offset;
+        finish = input.finish;
+      }
+      return this.api.folderWriteBinary(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), requireBase64(input.dataBase64, MAX_BRIDGE_BINARY_BYTES), { create: input.create !== false, offset, finish });
+    }
+    if (method === "host.closeFolderHandle") {
+      const input = requireRecord(params, "host.closeFolderHandle params");
+      if (!this.api.closeFolderHandle) throw new Error("Host folder handle is unavailable");
+      await this.api.closeFolderHandle(this.plugin.manifest.id, requireHandleId(input.folderHandleId));
+      return null;
+    }
+    if (method === "host.recentFolders") {
+      if (!this.api.recentFolders) throw new Error("Host recent folders are unavailable");
+      return this.api.recentFolders(this.plugin.manifest.id);
+    }
+    if (method === "host.openFolderRef") {
+      const input = requireRecord(params, "host.openFolderRef params");
+      if (!this.api.openFolderRef) throw new Error("Host folder reopening is unavailable");
+      // The host resolves the opaque id against this plugin's persisted grants,
+      // so a renderer cannot open an arbitrary directory by string alone.
+      return this.api.openFolderRef(this.plugin.manifest.id, requireString(input.reference));
     }
     if (method === "host.storageGet") {
       this.requirePermission("host.storage");
@@ -1539,6 +1689,9 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
         // them by options.requestId via onEvent; the promise resolves with the
         // full text when the stream finishes. Gate on capabilities.aiCompletionStream.
         generateTextStream: (options) => request('host.ai.generateTextStream', options),
+        // Resolves the selected model's effort capability for plugin UIs;
+        // gate on capabilities.aiReasoningEffort.
+        getEffortCapability: (options) => request('host.ai.getEffortCapability', options),
         // Cancels one active streamed generation by its requestId; resolves
         // { cancelled: boolean } and only ever touches this workbench's streams.
         cancelGeneration: (requestId) => request('host.ai.cancelGeneration', { requestId }),
@@ -1673,6 +1826,20 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
         },
         finish: (handleId) => request('host.finishFileSave', { handleId }),
         cancel: (handleId) => request('host.closeFileHandle', { handleId }),
+        // Folder-handle API：desktop-only（native folder picker），
+        // mirrors the file-handle model with a session-level grant.
+        pickFolder: (options) => request('host.pickFolder', options || {}),
+        folderList: (folderHandleId, options) => request('host.folderList', { folderHandleId, ...(options || {}) }),
+        folderReadText: (folderHandleId, relativePath) => request('host.folderReadText', { folderHandleId, relativePath }),
+        folderReadBinary: (folderHandleId, relativePath) => request('host.folderReadBinary', { folderHandleId, relativePath }),
+        openFolderFile: (folderHandleId, relativePath, target) => request('host.openFolderFile', { folderHandleId, relativePath, target }),
+        folderWriteText: (folderHandleId, relativePath, content, options) => request('host.folderWriteText', { folderHandleId, relativePath, content, create: options?.create !== false }),
+        folderWriteBinary: (folderHandleId, relativePath, dataBase64, options) => request('host.folderWriteBinary', { folderHandleId, relativePath, dataBase64, create: options?.create !== false, offset: options?.offset, finish: options?.finish }),
+        closeFolderHandle: (folderHandleId) => request('host.closeFolderHandle', { folderHandleId }),
+        // Persisted recent grants (opaque ids): lets plugins pre-target the native picker.
+        recentFolders: () => request('host.recentFolders'),
+        // Dialog-free reopen of a previously granted folder by opaque id.
+        openFolderRef: (reference) => request('host.openFolderRef', { reference }),
         onDragState: (listener) => { listeners.dragstate.add(listener); return () => listeners.dragstate.delete(listener); },
         onDrop: (listener) => { listeners.filedrop.add(listener); return () => listeners.filedrop.delete(listener); },
       }),
@@ -1806,6 +1973,41 @@ function requireRecord(value: unknown, label: string): Record<string, unknown> {
 function requirePluginAiTask(value: unknown): PluginAiTask {
   if (typeof value !== "string" || !PLUGIN_AI_TASKS.includes(value as PluginAiTask)) throw new Error("Invalid AI task");
   return value as PluginAiTask;
+}
+
+/**
+ * Plugin-supplied reasoning effort, mirroring `AiEffortSelection`: a closed
+ * `kind` set with one optional `value`. Unknown keys and malformed values are
+ * rejected here; strings are trimmed, control-free and bounded to the same 64
+ * characters the backend's `valid_custom_effort` enforces.
+ */
+function requirePluginAiEffortSelection(value: unknown): AiEffortSelection {
+  const input = requireRecord(value, "AI reasoningEffort");
+  if (Object.keys(input).some((key) => key !== "kind" && key !== "value")) throw new Error("Invalid AI reasoningEffort");
+  const kind = input.kind;
+  if (kind === "providerDefault") {
+    if ("value" in input) throw new Error("Invalid AI reasoningEffort");
+    return { kind };
+  }
+  if (kind === "disabled") {
+    if ("value" in input) throw new Error("Invalid AI reasoningEffort");
+    return { kind };
+  }
+  if (kind === "enum" || kind === "text") {
+    if (typeof input.value !== "string") throw new Error("Invalid AI reasoningEffort");
+    const text = input.value.trim();
+    if (!text || [...text].length > 64 || /\p{Cc}/u.test(text)) throw new Error("Invalid AI reasoningEffort");
+    return kind === "enum" ? { kind, value: text } : { kind, value: text };
+  }
+  if (kind === "integer") {
+    if (typeof input.value !== "number" || !Number.isSafeInteger(input.value)) throw new Error("Invalid AI reasoningEffort");
+    return { kind, value: input.value };
+  }
+  if (kind === "boolean") {
+    if (typeof input.value !== "boolean") throw new Error("Invalid AI reasoningEffort");
+    return { kind, value: input.value };
+  }
+  throw new Error("Invalid AI reasoningEffort");
 }
 
 function requireProtocolName(value: unknown, label: string): string {
@@ -1957,6 +2159,11 @@ function requireHandleId(value: unknown): string {
   return value;
 }
 
+function requireString(value: unknown, label = "string"): string {
+  if (typeof value !== "string") throw new Error(`${label} must be a string`);
+  return value;
+}
+
 function requirePluginAiRecommendationUpdate(value: unknown): PluginAiRecommendationUpdate {
   const input = requireRecord(value, "AI recommendation update");
   if (!isRecord(input.context)) throw new Error("AI recommendation context must be an object");
@@ -1992,8 +2199,12 @@ function requireChunkLength(value: unknown): number {
 
 /** A `host.storage` key: bounded, non-empty, no control characters. */
 function requireStorageKey(value: unknown): string {
-  if (typeof value !== "string" || !value || value.length > MAX_PLUGIN_STORAGE_KEY_CHARS || /[\u0000-\u001f]/.test(value)) {
+  if (typeof value !== "string" || !value || value.length > MAX_PLUGIN_STORAGE_KEY_CHARS) {
     throw new Error("storage key is invalid");
+  }
+  // Code-point scan instead of a control-character regex, which linters flag.
+  for (const char of value) {
+    if ((char.codePointAt(0) ?? 0) < 0x20) throw new Error("storage key is invalid");
   }
   return value;
 }
@@ -2020,8 +2231,8 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function requireBase64(value: unknown): string {
-  if (typeof value !== "string" || value.length > MAX_BRIDGE_PAYLOAD_BYTES * 2 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error("Binary payload must be base64");
+function requireBase64(value: unknown, maxChars = MAX_BRIDGE_PAYLOAD_BYTES * 2): string {
+  if (typeof value !== "string" || value.length > maxChars || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error("Binary payload must be base64");
   return value;
 }
 
@@ -2034,10 +2245,10 @@ function requireSafeAssetPath(value: unknown): string {
   return value;
 }
 
-function enforcePayloadLimit(value: unknown): void {
+function enforcePayloadLimit(value: unknown, maxBytes = MAX_BRIDGE_PAYLOAD_BYTES): void {
   if (value === undefined) return;
   const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
-  if (bytes > MAX_BRIDGE_PAYLOAD_BYTES) throw new Error("Plugin bridge request is too large");
+  if (bytes > maxBytes) throw new Error("Plugin bridge request is too large");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -8,6 +8,7 @@ export interface AppSupportInfoLabels {
   runtimeWeb: string;
   operatingSystem: string;
   architecture: string;
+  desktopEnvironment: string;
   userAgent: string;
   databaseTypes: string;
   localDriverVersions: string;
@@ -52,6 +53,23 @@ export function windowsMarketingName(version: string | null | undefined): string
   return build >= 22000 ? "Windows 11" : "Windows 10";
 }
 
+// PRETTY_NAME can include a patch level missing from VERSION_ID (Ubuntu)
+// or omit it (Alpine). A major alone must not hide a more precise minor.
+function osNameIncludesVersion(name: string, version: string): boolean {
+  const id = version
+    .toLowerCase()
+    .replace(/^v(?=\d)/, "")
+    .split(/\s+/, 1)[0];
+  return name
+    .toLowerCase()
+    .split(/[\s(),/]+/)
+    .some((token) => {
+      const release = token.replace(/^v(?=\d)/, "");
+      if (release === id || release.startsWith(`${id}.`) || release.startsWith(`${id}-`)) return true;
+      return /^\d+\.\d+$/.test(release) && id.startsWith(`${release}.`);
+    });
+}
+
 export function formatSupportInfoOperatingSystem(info: AppSupportInfo, unknownLabel: string): string {
   const name = info.osName?.trim();
   const version = info.osVersion?.trim();
@@ -60,7 +78,13 @@ export function formatSupportInfoOperatingSystem(info: AppSupportInfo, unknownLa
     const marketing = windowsMarketingName(version);
     if (marketing) return version ? `${marketing} (${version})` : marketing;
   }
+  if (name && version && osNameIncludesVersion(name, version)) return name;
   return [name, version].filter(Boolean).join(" ");
+}
+
+export function formatSupportInfoDesktopEnvironment(info: AppSupportInfo, labels: AppSupportInfoLabels): string | null {
+  if (info.runtime !== "desktop" || info.desktopEnvironment === undefined) return null;
+  return `${labels.desktopEnvironment}: ${info.desktopEnvironment?.trim() || labels.unknown}`;
 }
 
 export function collectBrowserSupportInfo(): string {
@@ -100,7 +124,15 @@ export function formatAppSupportInfoForClipboard(info: AppSupportInfo, labels: A
     const showsBuild = row.key === "appVersion" && buildVersion && row.value !== normalizeSupportInfoVersion(buildVersion, labels.unknown);
     return `${row.label}: ${showsBuild ? `${row.value} (${buildVersion})` : row.value}`;
   });
+  const desktop = formatSupportInfoDesktopEnvironment(info, labels);
+  if (desktop) rows.push(desktop);
   const extraRows: Array<[string, string | null | undefined]> = [];
+  if (info.kylin) {
+    const { glibc, gtk, webkit, packages } = info.kylin;
+    const debArch = info.arch === "x86_64" ? "amd64" : info.arch === "aarch64" ? "arm64" : info.arch;
+    extraRows.push(["DEB", `dbx-kylin (${debArch})`], ["glibc", glibc], ["GTK", gtk], ["WebKitGTK 4.0", webkit]);
+    if (packages?.length) extraRows.push(["APT", packages.join("; ")]);
+  }
   if (info.userAgent?.trim()) extraRows.push([labels.userAgent, info.userAgent]);
   if (info.databaseTypes?.length) extraRows.push([labels.databaseTypes, info.databaseTypes.join(", ")]);
   if (info.localDriverVersions?.length) {

@@ -2,6 +2,8 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { revealExportedPath } from "@/lib/export/exportPath";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { ToastAction } from "@/composables/useToast";
+import i18n from "@/i18n";
+import { translateBackendError } from "@/i18n/backend-errors";
 
 export function shouldAutoRevealExportedFile(): boolean {
   if (!isTauriRuntime()) return false;
@@ -38,7 +40,7 @@ export interface NotifyExportCompleteOptions {
 }
 
 export function notifyExportComplete(options: NotifyExportCompleteOptions): void {
-  const { filePath, message, openFolderLabel, toast } = options;
+  const { filePath, message, openFolderLabel, toast, duration } = options;
   const trimmed = filePath?.trim();
   const canReveal = Boolean(trimmed && isTauriRuntime());
 
@@ -49,13 +51,17 @@ export function notifyExportComplete(options: NotifyExportCompleteOptions): void
   if (canReveal && trimmed && openFolderLabel) {
     const action: ToastAction = {
       label: openFolderLabel,
-      onClick: () => {
-        void revealExportedFile(trimmed);
+      onClick: async () => {
+        const opened = await revealExportedFile(trimmed, (error) => {
+          const { t } = i18n.global;
+          toast(t("exportProgress.openFolderFailed", { message: translateBackendError(t, error) }), 5000, action);
+        });
+        if (opened) toast(message, duration ?? 4000, action);
       },
     };
-    toast(message, options.duration ?? 4000, action);
-  } else if (options.duration !== undefined) {
-    toast(message, options.duration);
+    toast(message, duration ?? 4000, action);
+  } else if (duration !== undefined) {
+    toast(message, duration);
   } else {
     toast(message);
   }

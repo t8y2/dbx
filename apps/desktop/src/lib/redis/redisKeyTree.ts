@@ -352,6 +352,7 @@ export async function buildRedisKeySnapshotCooperatively(
     expandedGroupIds: ReadonlySet<string>;
     noExpiryOnly?: boolean;
     keyTypeFilter?: RedisKeyTypeFilter;
+    matchesKey?: (key: RedisKeyInfo) => boolean;
     compactPaths?: boolean;
   },
   options: CooperativeRedisKeySnapshotOptions = {},
@@ -368,8 +369,8 @@ export async function buildRedisKeySnapshotCooperatively(
   const loadedKeyRaws = new Set<string>();
   let filteredKeyCount = 0;
   const keyTypeFilter = config.keyTypeFilter ?? "all";
-  const hasFilter = config.noExpiryOnly || keyTypeFilter !== "all";
-  const matchesFilter = (key: RedisKeyInfo) => redisKeyMatchesType(key.key_type, keyTypeFilter) && (!config.noExpiryOnly || redisKeyPassesNoExpiryFilter(key));
+  const hasFilter = config.noExpiryOnly || keyTypeFilter !== "all" || Boolean(config.matchesKey);
+  const matchesFilter = (key: RedisKeyInfo) => redisKeyMatchesType(key.key_type, keyTypeFilter) && (!config.noExpiryOnly || redisKeyPassesNoExpiryFilter(key)) && (config.matchesKey?.(key) ?? true);
   const treeState: MutableTreeBuildState | null = config.flatRows
     ? null
     : {

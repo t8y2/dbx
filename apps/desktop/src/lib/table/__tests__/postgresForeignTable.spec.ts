@@ -5,6 +5,10 @@ describe("PostgreSQL foreign table creation", () => {
   it("limits the creation form to native PostgreSQL profiles", () => {
     expect(supportsPostgresForeignTableCreation({ db_type: "postgres" })).toBe(true);
     expect(supportsPostgresForeignTableCreation({ db_type: "postgres", driver_profile: " POSTGRES " })).toBe(true);
+    expect(supportsPostgresForeignTableCreation({ db_type: "postgres", driver_profile: "polardb-postgres" })).toBe(true);
+    expect(supportsPostgresForeignTableCreation({ db_type: "postgres", driver_profile: "cloudberry" })).toBe(false);
+    expect(supportsPostgresForeignTableCreation({ db_type: "postgres", driver_profile: "cockroachdb" })).toBe(false);
+    expect(supportsPostgresForeignTableCreation({ db_type: "mysql", driver_profile: "polardb" })).toBe(false);
     expect(supportsPostgresForeignTableCreation({ db_type: "postgres", driver_profile: "redshift" })).toBe(false);
     expect(supportsPostgresForeignTableCreation({ db_type: "mysql" })).toBe(false);
     expect(supportsPostgresForeignTableCreation()).toBe(false);

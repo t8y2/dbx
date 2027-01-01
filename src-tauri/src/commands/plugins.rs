@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use dbx_core::agent_service::AgentProgressEvent;
 use dbx_core::jdbc::{
@@ -389,8 +389,8 @@ pub async fn rollback_plugin(
 
 #[tauri::command]
 pub async fn uninstall_plugin(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    file_state: State<'_, crate::commands::plugin_file::PluginFileState>,
     plugin_id: String,
 ) -> Result<Vec<InstalledPluginInfo>, String> {
     let dependent_connections = state
@@ -422,7 +422,24 @@ pub async fn uninstall_plugin(
     // remaining file handles and drop entries — nothing else will close them.
     // (Before this point an Err return must leave a still-installed plugin's
     // workbenches fully functional.)
-    crate::commands::plugin_file::close_all_plugin_files(&file_state, &plugin_id);
+    let file_state = app.state::<crate::commands::plugin_file::PluginFileState>();
+    crate::commands::plugin_file::close_all_plugin_files(file_state.inner(), &plugin_id);
+    let folder_plugin_id = plugin_id.clone();
+    let cleanup_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file_state = cleanup_app.state::<crate::commands::plugin_file::PluginFileState>();
+        crate::commands::plugin_file::close_all_plugin_folders(file_state.inner(), &folder_plugin_id);
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    // Revoke the persisted folder grants too: `recent-folders.json` is what lets
+    // `openFolderRef` reopen a directory without a dialog, so a reinstall with
+    // the same plugin id must not inherit the previous consent. Unrelated plugin
+    // data (storage, settings) stays untouched.
+    crate::commands::plugin_file::forget_recent_folders(
+        app.state::<crate::commands::plugin_file::PluginFileState>().inner(),
+        &state.plugins.plugin_data_dir(&plugin_id),
+    );
     // A reinstall must ask for AI tool access and data grants again.
     if let Err(error) = state.storage.forget_plugin_permissions(&plugin_id).await {
         log::warn!("Failed to clear permissions of uninstalled plugin {plugin_id}: {error}");
@@ -445,14 +462,19 @@ pub async fn list_active_plugins(state: State<'_, Arc<AppState>>) -> Result<Vec<
 }
 
 #[tauri::command]
-pub async fn stop_plugin(
-    state: State<'_, Arc<AppState>>,
-    file_state: State<'_, crate::commands::plugin_file::PluginFileState>,
-    plugin_id: String,
-) -> Result<(), String> {
+pub async fn stop_plugin(app: AppHandle, state: State<'_, Arc<AppState>>, plugin_id: String) -> Result<(), String> {
     // The plugin's workbenches are going away with its runtime; without this
     // sweep, handles it never closed would pin the shared registry quota.
-    crate::commands::plugin_file::close_all_plugin_files(&file_state, &plugin_id);
+    let file_state = app.state::<crate::commands::plugin_file::PluginFileState>();
+    crate::commands::plugin_file::close_all_plugin_files(file_state.inner(), &plugin_id);
+    let folder_plugin_id = plugin_id.clone();
+    let cleanup_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file_state = cleanup_app.state::<crate::commands::plugin_file::PluginFileState>();
+        crate::commands::plugin_file::close_all_plugin_folders(file_state.inner(), &folder_plugin_id);
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     state.plugin_host.stop(&plugin_id).await?;
     Ok(())
 }
@@ -720,7 +742,7 @@ pub async fn uninstall_jdbc_plugin(state: State<'_, Arc<AppState>>) -> Result<Jd
 #[tauri::command]
 pub async fn list_jdbc_drivers(state: State<'_, Arc<AppState>>) -> Result<Vec<JdbcDriverInfo>, String> {
     let root_dir = state.plugins.root_dir().to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || jdbc::list_jdbc_drivers(&root_dir))
+    tauri::async_runtime::spawn_blocking(move || jdbc::desktop::list_drivers(&root_dir))
         .await
         .map_err(|err| err.to_string())?
 }
@@ -728,7 +750,7 @@ pub async fn list_jdbc_drivers(state: State<'_, Arc<AppState>>) -> Result<Vec<Jd
 #[tauri::command]
 pub async fn list_jdbc_maven_bundles(state: State<'_, Arc<AppState>>) -> Result<Vec<JdbcMavenBundleInfo>, String> {
     let root_dir = state.plugins.root_dir().to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || jdbc::list_jdbc_maven_bundles(&root_dir))
+    tauri::async_runtime::spawn_blocking(move || jdbc::desktop::list_maven_bundles(&root_dir))
         .await
         .map_err(|err| err.to_string())?
 }
@@ -736,7 +758,7 @@ pub async fn list_jdbc_maven_bundles(state: State<'_, Arc<AppState>>) -> Result<
 #[tauri::command]
 pub async fn list_jdbc_local_bundles(state: State<'_, Arc<AppState>>) -> Result<Vec<JdbcLocalBundleInfo>, String> {
     let root_dir = state.plugins.root_dir().to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || jdbc::list_jdbc_local_bundles(&root_dir))
+    tauri::async_runtime::spawn_blocking(move || jdbc::desktop::list_local_bundles(&root_dir))
         .await
         .map_err(|err| err.to_string())?
 }
@@ -747,12 +769,28 @@ pub async fn install_jdbc_driver_from_maven(
     request: JdbcMavenInstallRequest,
 ) -> Result<Vec<JdbcDriverInfo>, String> {
     let env = state.external_driver_runtime_env("jdbc")?;
-    jdbc::install_jdbc_driver_from_maven(state.plugins.root_dir(), request, env).await
+    jdbc::install_maven_driver_files(state.plugins.root_dir(), request, env).await?;
+    list_jdbc_drivers(state).await
 }
 
 #[tauri::command]
 pub async fn install_prestosql_jdbc_driver(state: State<'_, Arc<AppState>>) -> Result<Vec<JdbcDriverInfo>, String> {
-    jdbc::install_prestosql_jdbc_driver(state.plugins.root_dir()).await
+    jdbc::install_prestosql_driver_files(state.plugins.root_dir()).await?;
+    list_jdbc_drivers(state).await
+}
+
+// Mutation replies replace the UI's driver list just like an explicit refresh.
+async fn update_jdbc_drivers(
+    state: &AppState,
+    update: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static,
+) -> Result<Vec<JdbcDriverInfo>, String> {
+    let root = state.plugins.root_dir().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        update(&root)?;
+        jdbc::desktop::list_drivers(&root)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -760,18 +798,12 @@ pub async fn import_jdbc_drivers(
     state: State<'_, Arc<AppState>>,
     paths: Vec<String>,
 ) -> Result<Vec<JdbcDriverInfo>, String> {
-    let root_dir = state.plugins.root_dir().to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || jdbc::import_jdbc_drivers(&root_dir, &paths))
-        .await
-        .map_err(|err| err.to_string())?
+    update_jdbc_drivers(&state, move |root| jdbc::import_driver_files(root, &paths)).await
 }
 
 #[tauri::command]
 pub async fn delete_jdbc_driver(state: State<'_, Arc<AppState>>, path: String) -> Result<Vec<JdbcDriverInfo>, String> {
-    let root_dir = state.plugins.root_dir().to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || jdbc::delete_jdbc_driver(&root_dir, &path))
-        .await
-        .map_err(|err| err.to_string())?
+    update_jdbc_drivers(&state, move |root| jdbc::remove_driver_file(root, &path).map(|_| ())).await
 }
 
 #[tauri::command]
@@ -779,10 +811,7 @@ pub async fn delete_jdbc_maven_bundle(
     state: State<'_, Arc<AppState>>,
     bundle_id: String,
 ) -> Result<Vec<JdbcDriverInfo>, String> {
-    let root_dir = state.plugins.root_dir().to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || jdbc::delete_jdbc_maven_bundle(&root_dir, &bundle_id))
-        .await
-        .map_err(|err| err.to_string())?
+    update_jdbc_drivers(&state, move |root| jdbc::remove_maven_bundle(root, &bundle_id)).await
 }
 
 #[tauri::command]
@@ -790,12 +819,72 @@ pub async fn delete_jdbc_local_bundle(
     state: State<'_, Arc<AppState>>,
     bundle_id: String,
 ) -> Result<Vec<JdbcDriverInfo>, String> {
-    let root_dir = state.plugins.root_dir().to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || jdbc::delete_jdbc_local_bundle(&root_dir, &bundle_id))
-        .await
-        .map_err(|err| err.to_string())?
+    update_jdbc_drivers(&state, move |root| jdbc::remove_local_bundle(root, &bundle_id)).await
 }
 
 fn emit_agent_progress(app: &tauri::AppHandle, event: AgentProgressEvent) {
     let _ = app.emit("agent-install-progress", event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets};
+
+    #[test]
+    fn jdbc_mutation_replies_keep_rejected_bundles_out_of_the_desktop_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plugins");
+        let old = dir.path().join("old");
+        let sources = ["driver.jar", "helper.jar"].map(|name| {
+            let file = dir.path().join(name);
+            std::fs::write(&file, name).unwrap();
+            file.to_string_lossy().into_owned()
+        });
+        jdbc::import_driver_files(&old, &sources).unwrap();
+        std::fs::rename(old, &root).unwrap();
+        let storage =
+            tauri::async_runtime::block_on(dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")))
+                .unwrap();
+        let state = Arc::new(AppState::new_with_plugin_and_agent_dir_and_app_version(
+            storage,
+            root.clone(),
+            dir.path().join("agents"),
+            env!("CARGO_PKG_VERSION"),
+        ));
+        let app = mock_builder()
+            .manage(state.clone())
+            .invoke_handler(tauri::generate_handler![
+                list_jdbc_drivers,
+                list_jdbc_local_bundles,
+                import_jdbc_drivers,
+                delete_jdbc_driver,
+            ])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let invoke = |cmd: &str, args: Value| -> Value {
+            let request = tauri::webview::InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(args),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            };
+            get_ipc_response(&webview, request).unwrap().deserialize().unwrap()
+        };
+        let bundles = invoke("list_jdbc_local_bundles", json!({}));
+        let helper = std::path::Path::new(bundles[0]["artifacts"][1]["path"].as_str().unwrap());
+        assert!(helper.starts_with(&root));
+        std::fs::write(helper, b"broken.jar").unwrap(); // Same size, different checksum.
+        assert_eq!(invoke("list_jdbc_local_bundles", json!({})), json!([]));
+        let imported = invoke("import_jdbc_drivers", json!({ "paths": [sources[0]] }));
+        assert_eq!(imported, invoke("list_jdbc_drivers", json!({})));
+        assert_eq!(imported.as_array().unwrap().len(), 1);
+        assert_eq!(invoke("delete_jdbc_driver", json!({ "path": imported[0]["path"] })), json!([]));
+        tauri::async_runtime::block_on(state.shutdown(Duration::from_secs(1)));
+    }
 }

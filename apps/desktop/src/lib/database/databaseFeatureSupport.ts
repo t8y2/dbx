@@ -66,6 +66,25 @@ export function isInternalDorisCatalog(catalogType?: string | null, catalogName?
 }
 
 /**
+ * Normalize a Doris/StarRocks catalog name for metadata APIs and caches.
+ * Built-in catalogs (`internal` in Doris, `default_catalog` in StarRocks, or
+ * any catalog whose `catalog_type` is `internal`) resolve to `undefined` so
+ * they share the default internal-catalog cache and backend dispatch path
+ * (mirroring `resolve_external_doris_catalog` in `dbx-core`).
+ */
+export function normalizeDorisExternalCatalogName(catalogName?: string | null, knownCatalogs?: readonly Pick<CatalogInfo, "name" | "catalog_type">[]): string | undefined {
+  const trimmed = catalogName?.trim();
+  if (!trimmed) return undefined;
+  const matched = knownCatalogs?.find((catalog) => catalog.name.toLowerCase() === trimmed.toLowerCase());
+  if (matched) {
+    return isInternalDorisCatalog(matched.catalog_type, matched.name) ? undefined : matched.name;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower === "internal" || lower === "default_catalog") return undefined;
+  return trimmed;
+}
+
+/**
  * Keep the catalog grouping layer whenever SHOW CATALOGS exposes an external
  * catalog. A single visible external catalog still carries namespace
  * information that cannot be represented by the flat database tree.
@@ -350,7 +369,9 @@ const PROVEN_READ_ONLY_STICKY_TYPES: ReadonlySet<string> = new Set(["oracle", "o
  * Returns true if the given database type supports explicit transaction control
  * (i.e. toggling between auto-commit and manual transaction mode via BEGIN/COMMIT).
  */
-export function supportsTransaction(dbType?: string): boolean {
+export function supportsTransaction(dbType?: string, connectionType?: DatabaseType): boolean {
+  // Multi-database execution groups targets by dialect but opens transactions through the JDBC plugin.
+  if (dbType === "redshift" && connectionType === "jdbc") return true;
   return !!dbType && TRANSACTION_SUPPORTED_TYPES.includes(dbType);
 }
 

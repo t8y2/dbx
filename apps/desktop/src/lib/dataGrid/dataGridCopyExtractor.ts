@@ -36,6 +36,14 @@ export type DataGridSmartSingleColumnFormat = "default" | (typeof DATA_GRID_SMAR
 export function normalizeDataGridSmartSingleColumnFormat(value: unknown): DataGridSmartSingleColumnFormat {
   return DATA_GRID_SMART_SINGLE_COLUMN_FORMATS.find((format) => format === value) ?? "default";
 }
+
+export const DATA_GRID_SMART_MULTI_COLUMN_FORMATS = ["tsv", "tsv-with-headers", "csv", "csv-with-headers", "pipe-separated", "dsv", "json", "json-lines", "markdown", "html", "xml", "pretty"] as const satisfies readonly DataGridCopyExtractorId[];
+export type DataGridSmartMultiColumnFormat = "default" | (typeof DATA_GRID_SMART_MULTI_COLUMN_FORMATS)[number];
+
+export function normalizeDataGridSmartMultiColumnFormat(value: unknown): DataGridSmartMultiColumnFormat {
+  return DATA_GRID_SMART_MULTI_COLUMN_FORMATS.find((format) => format === value) ?? "default";
+}
+
 export type DataGridExtractorCategory = "raw" | "delimited" | "json" | "sql" | "document";
 
 export const DATA_GRID_DEFAULT_COPY_PREFERENCES: readonly DataGridCopyPreference[] = [
@@ -175,8 +183,10 @@ export interface DataGridExtractColumn {
 export interface DataGridExtractRequest {
   version: typeof DATA_GRID_EXTRACTOR_CONTRACT_VERSION;
   extractor: DataGridCopyExtractorId;
+  destination?: "clipboard" | "file";
   databaseType?: DatabaseType;
   identifierQuote?: string;
+  compatibilityMode?: string;
   tableMeta?: DataGridTableMeta;
   sourceTableName?: string;
   columns: DataGridExtractColumn[];

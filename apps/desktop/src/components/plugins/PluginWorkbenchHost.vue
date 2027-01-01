@@ -33,10 +33,13 @@ import { downloadPluginFile, cancelPluginDownload } from "@/lib/plugins/pluginFi
 import type { InstalledPlugin, PluginUiContribution } from "@/types/database";
 import { useI18n } from "vue-i18n";
 import { useTheme } from "@/composables/useTheme";
+import { uuid } from "@/lib/common/utils";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { createPluginAiCompletion, type PluginAiConfirmDecision, type PluginAiPromptPreview } from "@/lib/plugins/pluginAiCompletion";
 import { useQueryStore } from "@/stores/queryStore";
+import { resolveExternalSqlFileTarget, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
+import { externalSqlEditorMaxBytes, isSqlOrScriptFilePath } from "@/lib/sql/sqlFileOpen";
 import { OPEN_PLUGIN_AI_CONVERSATION } from "@/lib/ai/aiPluginConversation";
 import { PLUGIN_CONNECTION_EDITOR } from "@/lib/connection/pluginConnectionEdit";
 
@@ -66,6 +69,25 @@ const settingsStore = useSettingsStore();
 const urlDialog = ref<InstanceType<typeof PluginOpenUrlDialog>>();
 const openAiConversation = inject(OPEN_PLUGIN_AI_CONVERSATION, undefined);
 const connectionEditor = inject(PLUGIN_CONNECTION_EDITOR, undefined);
+// Folder grants are owned by one sandbox generation of this workbench: the
+// host tags every directory handle with the current session id, so closing a
+// workbench or rebuilding the iframe releases only that generation's grants
+// while sibling workbenches of the same plugin keep theirs.
+let folderSessionId = uuid();
+let folderSessionPluginId = props.plugin.manifest.id;
+let folderSessionActive = false;
+
+/** Releases the folder grants opened by the current sandbox generation. */
+function retireFolderSession() {
+  if (!folderSessionActive) return;
+  folderSessionActive = false;
+  if (!isTauriRuntime()) return;
+  const pluginId = folderSessionPluginId;
+  const sessionId = folderSessionId;
+  void tauriFileApi()
+    .then(({ closePluginSessionFolders }) => closePluginSessionFolders(pluginId, sessionId))
+    .catch(() => undefined);
+}
 // Per-plugin grant for `script-src 'unsafe-eval'`; flipping it rebuilds the
 // sandbox document (and must not reuse a doc cached under the other setting).
 const graphicsEngineEnabled = computed(() => isPluginGraphicsEngineEnabled(settingsStore.editorSettings.pluginGraphicsEngineIds, props.plugin.manifest.id));
@@ -120,6 +142,10 @@ function resolveAiGenerationConfirm(allowed: boolean): void {
 const aiCompletion = createPluginAiCompletion({
   load: () => import("@/lib/backend/tauri").then((api) => api.loadAiConfigs()),
   discover: (config) => import("@/lib/backend/tauri").then((api) => api.aiListModels(config)),
+  // resolveEffort feeds both the per-call validation and
+  // ai.getEffortCapability; runtimeEffort is stripped so a stored selection can
+  // never affect capability resolution.
+  resolveEffort: (config, modelId) => import("@/lib/backend/tauri").then((api) => api.aiResolveModelEffort({ ...config, model: modelId, runtimeEffort: null }, modelId)),
   complete: (request) => import("@/lib/backend/tauri").then((api) => api.aiComplete(request)),
   // E1: ride the desktop streaming pipeline (ai_stream + per-session cancel
   // registry). Only wired here, so the bridge advertises aiCompletionStream
@@ -132,12 +158,17 @@ const aiCompletion = createPluginAiCompletion({
     const { aiCancelStream } = await tauriFileApi();
     return await aiCancelStream(sessionId);
   },
-  confirm: async (pluginName, model, preview) => {
+  confirm: async (pluginName, model, preview, signal) => {
     const zh = appLocale.value.startsWith("zh");
     const message = zh ? `插件「${pluginName}」将把准备的文本发送给「${model.name} / ${model.model}」，并读取生成结果。` : `Plugin "${pluginName}" will send its prepared text to "${model.name} / ${model.model}" and receive the generated result.`;
     const contextLabel = formatPluginAiContextLabel();
+    const dismiss = () => resolveAiGenerationConfirm(false);
     return await new Promise<PluginAiConfirmDecision>((resolve) => {
-      aiConfirmResolve = resolve;
+      signal?.addEventListener("abort", dismiss, { once: true });
+      aiConfirmResolve = (decision) => {
+        signal?.removeEventListener("abort", dismiss);
+        resolve(decision);
+      };
       aiConfirmRemember.value = false;
       aiConfirmDialog.value = {
         title: zh ? "插件 AI 生成" : "Plugin AI generation",
@@ -176,6 +207,26 @@ let loadGeneration = 0;
 // so panel-open latency can be attributed (doc cache / sandbox doc / parse+exec).
 let bootStartedAt = 0;
 let bootCacheHit = false;
+
+/**
+ * Adopts a folder handle that a native dialog or a remembered grant resolved for
+ * one sandbox generation.
+ *
+ * The grant is tagged with the session id captured when the call started. If
+ * that generation ended while the consent dialog was open, the session sweep
+ * has already run and would never see this handle — so it is released right
+ * here instead of leaking a grant nobody owns.
+ */
+function adoptFolderHandle<T extends { folderHandleId: string }>(pluginId: string, sessionId: string, meta: T | null): T | null {
+  if (!meta) return null;
+  if (!disposed && folderSessionActive && sessionId === folderSessionId) return meta;
+  if (isTauriRuntime()) {
+    void tauriFileApi()
+      .then(({ closePluginLocalFolder }) => closePluginLocalFolder(pluginId, meta.folderHandleId))
+      .catch(() => undefined);
+  }
+  return null;
+}
 
 // --- Plugin file-transfer bridge (native dialogs + OS file drops) ---------
 // The sandboxed iframe cannot reach local files, so handles live here: Tauri
@@ -218,6 +269,30 @@ function parseHandleId(handleId: string): { source: "tauri" | "web"; rawId: stri
  *  into specs that mock the whole backend layer. */
 async function tauriFileApi() {
   return import("@/lib/backend/tauri");
+}
+
+/**
+ * Opens a granted folder entry in an editor tab, with the same routing as opening
+ * a file from the OS.
+ *
+ * Only SQL/script entries are supported: the host reads them through the granted
+ * directory handle and hands the tab text taken from that verified descriptor.
+ * Handing an entry to another application (`"system"`) or to a non-SQL view is
+ * refused — such a hand-off can only carry a name, and the other process
+ * re-opens it, which no descriptor-anchored check can cover.
+ */
+async function openFolderEntryFromPlugin(pluginId: string, folderHandleId: string, relativePath: string, _target: "app"): Promise<void> {
+  if (!isSqlOrScriptFilePath(relativePath)) {
+    throw new Error("Only SQL and script entries of a granted folder can be opened");
+  }
+  const fileApi = await tauriFileApi();
+  const entry = await fileApi.readPluginLocalFolderEditorEntry(pluginId, folderHandleId, relativePath, externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb));
+  const destination = resolveExternalSqlFileTarget(entry.path, (savedConnectionId) => !!useConnectionStore().getConfig(savedConnectionId), unassociatedExternalSqlFileTarget());
+  useQueryStore().openExternalSqlFile(destination.connectionId, destination.database, entry.path, entry.content, entry.version, destination.catalog, destination.schema, undefined, entry.encoding, {
+    pluginId,
+    folderHandleId,
+    relativePath,
+  });
 }
 
 // OS drops are the one flow where the renderer still names a path: the native
@@ -723,6 +798,41 @@ function createBridge() {
       writeFileChunk: (pluginId, handleId, offset, bytes) => writePluginFileChunkById(pluginId, handleId, offset, bytes),
       finishFileSave: (pluginId, handleId) => finishPluginFileSave(pluginId, handleId),
       closeFileHandle: (pluginId, handleId) => closePluginFileHandleById(pluginId, handleId),
+      // Folder-handle API: extends the file-handle model with a directory grant
+      // that stays silent for the session so plugins can auto-save and export
+      // alongside .erm files without re-prompting. Desktop-only (Tauri dialogs).
+      pickFolder: isTauriRuntime()
+        ? (pluginId, options) => {
+            const sessionId = folderSessionId;
+            return tauriFileApi()
+              .then(({ pickPluginLocalFolder }) => pickPluginLocalFolder(pluginId, sessionId, options?.readOnly, options?.defaultRef))
+              .then((meta) => adoptFolderHandle(pluginId, sessionId, meta));
+          }
+        : undefined,
+      folderList: isTauriRuntime() ? (pluginId, folderHandleId, options) => tauriFileApi().then(({ listPluginLocalFolder }) => listPluginLocalFolder(pluginId, folderHandleId, options)) : undefined,
+      folderReadText: isTauriRuntime() ? (pluginId, folderHandleId, relativePath) => tauriFileApi().then(({ readPluginLocalFolderText }) => readPluginLocalFolderText(pluginId, folderHandleId, relativePath)) : undefined,
+      folderReadBinary: isTauriRuntime() ? (pluginId, folderHandleId, relativePath) => tauriFileApi().then(({ readPluginLocalFolderBinary }) => readPluginLocalFolderBinary(pluginId, folderHandleId, relativePath)) : undefined,
+      openFolderFile: isTauriRuntime() ? (pluginId, folderHandleId, relativePath, target) => openFolderEntryFromPlugin(pluginId, folderHandleId, relativePath, target) : undefined,
+      folderWriteText: isTauriRuntime() ? (pluginId, folderHandleId, relativePath, content, options) => tauriFileApi().then(({ writePluginLocalFolderText }) => writePluginLocalFolderText(pluginId, folderHandleId, relativePath, content, options?.create)) : undefined,
+      folderWriteBinary: isTauriRuntime()
+        ? (pluginId, folderHandleId, relativePath, dataBase64, options) => tauriFileApi().then(({ writePluginLocalFolderBinary }) => writePluginLocalFolderBinary(pluginId, folderHandleId, relativePath, dataBase64, options?.create, options?.offset, options?.finish))
+        : undefined,
+      closeFolderHandle: isTauriRuntime() ? (pluginId, folderHandleId) => tauriFileApi().then(({ closePluginLocalFolder }) => closePluginLocalFolder(pluginId, folderHandleId)) : undefined,
+      recentFolders: isTauriRuntime() ? (pluginId) => tauriFileApi().then(({ recentPluginLocalFolders }) => recentPluginLocalFolders(pluginId)) : undefined,
+      openFolderRef: isTauriRuntime()
+        ? (pluginId, reference) => {
+            const sessionId = folderSessionId;
+            return tauriFileApi()
+              .then(({ openPluginLocalFolderByRef }) => openPluginLocalFolderByRef(pluginId, reference, sessionId))
+              .then((meta) => {
+                const adopted = adoptFolderHandle(pluginId, sessionId, meta);
+                // The grant is non-null by contract; the only way to land here is
+                // a workbench that closed while the folder was being reopened.
+                if (!adopted) throw new Error("the workbench closed while the folder was reopening");
+                return adopted;
+              });
+          }
+        : undefined,
       // OS drops (with folder expansion) are a desktop-host capability; the
       // bridge advertises it to plugins through capabilities.fileTransfer.
       receiveOsDrops: isTauriRuntime(),
@@ -802,6 +912,13 @@ async function savePluginFile(request: PluginSaveFileRequest, data: Uint8Array):
 
 async function loadWorkbench() {
   const generation = ++loadGeneration;
+  // A rebuild resets the iframe and may swap the plugin this component serves:
+  // retire the previous generation's folder grants before the new document
+  // opens its own, otherwise they would outlive their owner.
+  retireFolderSession();
+  folderSessionPluginId = props.plugin.manifest.id;
+  folderSessionId = uuid();
+  folderSessionActive = true;
   // An identity rebuild swaps the plugin this component serves; retire the
   // previous plugin's handles first or they would outlive their owner.
   disposeLocalFileHandles();
@@ -978,6 +1095,9 @@ onBeforeUnmount(() => {
   void bridge?.requestWorkbenchClose(0).catch(() => undefined);
   bridge?.dispose();
   bridge = undefined;
+  // Folder grants created by this sandbox generation are released here; grants
+  // opened by other workbenches of the same plugin stay valid.
+  retireFolderSession();
   window.removeEventListener("message", onMessage);
   document.removeEventListener("dbx:tauri-file-drop", onHostFileDrop);
   disposeLocalFileHandles();

@@ -17,7 +17,6 @@ async function format(item: (typeof corpus)[number]) {
     dialect: item.dialect as "postgres" | "mysql" | "sqlite",
     dialectOptions: dialectOptions[item.dialect as keyof typeof dialectOptions],
     settings,
-    paramTypes: null,
   };
   return formatDataGripSql({ ...request, sql: item.input });
 }
@@ -39,7 +38,6 @@ describe("DataGrip SQL formatter differential corpus", () => {
       dialect: item.dialect as "postgres" | "mysql" | "sqlite",
       dialectOptions: dialectOptions[item.dialect as keyof typeof dialectOptions],
       settings,
-      paramTypes: null,
     });
     expect(again.formatted).toBe(result.formatted);
   });
@@ -51,7 +49,6 @@ describe("DataGrip SQL formatter differential corpus", () => {
         dialect: "postgres",
         dialectOptions: postgresql,
         settings,
-        paramTypes: null,
       }),
     ).rejects.toBeInstanceOf(DataGripFormatBudgetError);
   });

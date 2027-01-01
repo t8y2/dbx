@@ -102,10 +102,12 @@ async fn public_lob_request_cancels_while_waiting_for_transaction_connection() {
             "txn".into(),
             TransactionSession {
                 mysql_data_charset: None,
+                workspace_client_session_id: None,
                 sqlserver: None,
                 connection: connection.clone(),
                 pool_key: "lob".into(),
                 last_activity: Instant::now(),
+                keep_alive: Default::default(),
                 idle_timeout: std::time::Duration::from_secs(dbx_core::query::MANUAL_TRANSACTION_IDLE_TIMEOUT_SECS),
                 busy: false,
                 snapshot_rotation_safe: false,

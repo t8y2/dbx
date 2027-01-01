@@ -4,7 +4,7 @@ import { DATABASE_SCHEMA_QUALIFIED_TYPES } from "@/lib/database/databaseCapabili
 import { jdbcDriverProfileUsesSchemaQualification } from "@/lib/database/jdbcDialect";
 import * as api from "@/lib/backend/api.ts";
 import { parseSqlServerLinkedSchema, sqlServerLinkedTableName } from "@/lib/database/sqlServerLinkedServers.ts";
-import { isExplicitlyQuotedSqlIdentifier, quoteGaussDbJdbcIdentifier, requiresClickhouseIdentifierQuote, requiresDamengIdentifierQuote, requiresMysqlIdentifierQuote, requiresOracleIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier.ts";
+import { isExplicitlyQuotedSqlIdentifier, quoteGaussDbJdbcIdentifier, requiresClickhouseIdentifierQuote, requiresDamengIdentifierQuote, requiresMysqlIdentifierQuote, requiresOracleIdentifierQuote, requiresPostgresIdentifierQuote, requiresSapHanaIdentifierQuote } from "@/lib/sql/sqlIdentifier.ts";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import { sqlSemanticTableNameSpans } from "@/lib/sql/semantic/model";
 import { tokenIsIdentifier, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
@@ -63,7 +63,7 @@ const DATABASE_SCHEMA_PREFIXED_TABLE_TYPES = new Set<DatabaseType>(["sqlserver"]
 // objects through their full qualified name (`catalog.schema.table` /
 // `database.schema.table`), where dropping it would break the query.
 export function dropsSchemaQualifier(databaseType: DatabaseType | undefined, includeDatabaseName?: boolean, catalog?: string): boolean {
-  if (includeDatabaseName !== false || databaseType === undefined || DATABASE_SCHEMA_QUALIFIED_TYPES.has(databaseType)) return false;
+  if (includeDatabaseName !== false || databaseType === undefined || databaseType === "tdengine" || DATABASE_SCHEMA_QUALIFIED_TYPES.has(databaseType)) return false;
   return !catalog || catalog === "internal" || (databaseType !== "doris" && databaseType !== "starrocks");
 }
 
@@ -182,6 +182,8 @@ function requiresIdentifierQuote(databaseType: DatabaseType | undefined, name: s
       return requiresOracleIdentifierQuote(name);
     case "dameng":
       return requiresDamengIdentifierQuote(name);
+    case "saphana":
+      return requiresSapHanaIdentifierQuote(name);
     case "postgres":
     case "gaussdb":
     case "opengauss":
@@ -213,7 +215,16 @@ function quoteCypherIdentifier(name: string): string {
   return `\`${name.replace(/`/g, "``")}\``;
 }
 
-export function qualifiedTableName(options: Pick<BuildTableSelectSqlOptions, "databaseType" | "driverProfile" | "identifierQuote" | "schema" | "tableName" | "catalog" | "database" | "includeDatabaseName" | "quoteIdentifiers" | "quoteFoldingDatabaseType"> & { defaultSchema?: string }): string {
+export function tdengineTablePrefix({ database, schema, quoteIdentifiers }: Pick<BuildTableSelectSqlOptions, "database" | "schema" | "quoteIdentifiers">): string {
+  const namespace = database?.trim() || schema?.trim();
+  if (!namespace) return "";
+  const quoted = quoteIdentifiers === false ? quoteTableIdentifierIfNeeded("tdengine", namespace) : quoteTableIdentifier("tdengine", namespace);
+  return `${quoted}.`;
+}
+
+export function qualifiedTableName(
+  options: Pick<BuildTableSelectSqlOptions, "databaseType" | "driverProfile" | "identifierQuote" | "schema" | "tableName" | "catalog" | "database" | "includeDatabaseName" | "quoteIdentifiers" | "quoteFoldingDatabaseType"> & { defaultSchema?: string; includeInternalCatalog?: boolean },
+): string {
   const { databaseType, driverProfile, identifierQuote, schema, tableName, catalog, database, includeDatabaseName, quoteIdentifiers, defaultSchema, quoteFoldingDatabaseType } = options;
   const unquotedType = quoteFoldingDatabaseType ?? databaseType;
   const quoteTable = (name: string) => (quoteIdentifiers === false ? quoteTableIdentifierIfNeeded(unquotedType, name, identifierQuote) : quoteTableIdentifier(databaseType, name));
@@ -221,9 +232,13 @@ export function qualifiedTableName(options: Pick<BuildTableSelectSqlOptions, "da
   if (databaseType === "gbase8s" || (databaseType === "informix" && driverProfile?.trim().toLowerCase() === "gbase8s")) {
     return quoteTableData(tableName);
   }
+  if (databaseType === "tdengine" || (databaseType === "jdbc" && driverProfile?.trim().toLowerCase() === "tdengine")) {
+    const prefix = tdengineTablePrefix(options);
+    if (prefix) return prefix + (quoteIdentifiers === false ? quoteTableIdentifierIfNeeded("tdengine", tableName) : quoteTableIdentifier("tdengine", tableName));
+  }
   // Doris / StarRocks multi-catalog: address external-catalog tables with the
   // 3-part `catalog.database.table` form, which the engines accept directly.
-  if (catalog && catalog !== "internal" && (databaseType === "doris" || databaseType === "starrocks")) {
+  if (catalog && (catalog !== "internal" || options.includeInternalCatalog) && (databaseType === "doris" || databaseType === "starrocks")) {
     const quotedCatalog = quoteTable(catalog);
     const quotedTable = quoteTable(tableName);
     // Doris/StarRocks have no separate schema concept; the database under the
@@ -323,6 +338,18 @@ export function qualifiedTableName(options: Pick<BuildTableSelectSqlOptions, "da
     return `${quoteTable(trimmedDatabase)}.${quoteTable(tableName)}`;
   }
   return quoteTable(tableName);
+}
+
+/** A standalone statement can replay in another database only if the name carries the database. */
+export function databaseQualifiedTableName(options: Parameters<typeof qualifiedTableName>[0]): string | undefined {
+  const { databaseType, database, schema } = options;
+  if (!databaseType || !database?.trim() || database !== database.trim()) return undefined;
+  if (!DATABASE_QUALIFIED_TABLE_TYPES.has(databaseType) && !(DATABASE_SCHEMA_PREFIXED_TABLE_TYPES.has(databaseType) && schema?.trim())) return undefined;
+  // Without an external catalog, DBX resolves Doris-family metadata in the built-in catalog.
+  // Include it explicitly so a script replayed from an external catalog still reaches that table.
+  const defaultCatalog = databaseType === "doris" ? "internal" : databaseType === "starrocks" ? "default_catalog" : undefined;
+  const catalog = options.catalog ?? defaultCatalog;
+  return qualifiedTableName({ ...options, catalog, schema: defaultCatalog ? undefined : schema, includeDatabaseName: true, includeInternalCatalog: true });
 }
 
 interface SqlCteVisibility {
@@ -479,6 +506,14 @@ export function normalizeWhereInput(whereInput?: string): string {
  */
 export function requiresEagerTableMetadataForDataOpen(databaseType: DatabaseType | undefined): boolean {
   return databaseType === "mysql" || databaseType === "postgres" || databaseType === "oracle" || databaseType === "salesforce" || databaseType === "neo4j" || databaseType === "nebula";
+}
+
+export function buildDamengPartitionSelectSql(options: { schema?: string; database?: string; tableName: string; partitionName: string; isSubpartition?: boolean; quoteIdentifiers?: boolean }): string {
+  const quote = (name: string) => (options.quoteIdentifiers === false ? quoteTableIdentifierIfNeeded("dameng", name) : quoteTableIdentifier("dameng", name));
+  const effectiveSchema = options.schema?.trim() ? options.schema : options.database?.trim() ? options.database : undefined;
+  const tableRef = effectiveSchema ? `${quote(effectiveSchema)}.${quote(options.tableName)}` : quote(options.tableName);
+  const clause = options.isSubpartition ? "SUBPARTITION" : "PARTITION";
+  return `SELECT * FROM ${tableRef} ${clause} (${quote(options.partitionName)});`;
 }
 
 export async function buildTableSelectSql(options: BuildTableSelectSqlOptions): Promise<string> {

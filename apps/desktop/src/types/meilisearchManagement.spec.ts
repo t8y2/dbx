@@ -42,6 +42,12 @@ describe("Meilisearch task selector safety", () => {
     expect(formatMeilisearchTaskDuration("PT2.16344321S", "en-US")).toBe("2.16 sec");
     expect(formatMeilisearchTaskDuration("PT1H2M3S", "en-US")).toBe("1 hr 2 min");
     expect(formatMeilisearchTaskDuration("unknown", "en-US")).toBe("unknown");
+    expect(formatMeilisearchTaskDuration("PT119.6S", "en-US")).toBe("2 min");
+    expect(formatMeilisearchTaskDuration("PT3599.6S", "en-US")).toBe("1 hr");
+    expect(formatMeilisearchTaskDuration("PT1H59M30S", "en-US")).toBe("2 hr");
+    expect(formatMeilisearchTaskDuration("P1DT23H30M", "en-US")).toBe("2 days");
+    expect(formatMeilisearchTaskDuration("PT59.996S", "en-US")).toBe("1 min");
+    expect(formatMeilisearchTaskDuration("PT0.9996S", "en-US")).toBe("1 sec");
     expect(formatMeilisearchTaskDetails({ receivedDocuments: 8, indexedDocuments: 8, futureField: true }, { receivedDocuments: "接收文档数", indexedDocuments: "已索引文档数" })).toBe("接收文档数: 8 · 已索引文档数: 8 · futureField: true");
     expect(formatMeilisearchTaskDetails(null)).toBe("-");
   });

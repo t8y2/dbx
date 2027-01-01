@@ -11,6 +11,7 @@ import com.dbx.agent.QueryResult;
 import com.dbx.agent.test.JdbcFakeExecutionBehaviorTest;
 import com.dbx.agent.test.TestSupport;
 import com.yashandb.udt.YasStruct;
+import java.io.StringReader;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -101,15 +102,63 @@ class YashandbAgentTest extends JdbcFakeExecutionBehaviorTest {
     }
 
     @Test
+    void readsFullViewDdlWithExactBoundIdentifiers() {
+        String schema = "App\"Team";
+        String name = "Active'Users";
+        String ddl = "CREATE OR REPLACE FORCE VIEW \"App\"\"Team\".\"Active'Users\" (\"LABEL\") AS\n"
+            + "SELECT /* " + "视图".repeat(5000) + " */ 'active' FROM DUAL\nWITH READ ONLY";
+        YashandbAgent agent = new YashandbAgent();
+        List<String> sql = new ArrayList<>();
+        List<String> parameters = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, objectSourceConnection(sql, parameters, viewDdlRow(ddl)));
+
+        ObjectSource source = agent.getObjectSource(schema, name, " view ");
+
+        Assertions.assertEquals(List.of("SELECT DBMS_METADATA.GET_DDL('VIEW', ?, ?) FROM DUAL"), sql);
+        Assertions.assertEquals(List.of("1=" + name, "2=" + schema), parameters);
+        Assertions.assertEquals(schema, source.getSchema());
+        Assertions.assertEquals(name, source.getName());
+        Assertions.assertEquals("VIEW", source.getObject_type());
+        Assertions.assertEquals(ddl, source.getSource());
+        Assertions.assertFalse(source.isEditable());
+    }
+
+    @Test
+    void bindsNullOwnerForAnUnqualifiedView() {
+        YashandbAgent agent = new YashandbAgent();
+        List<String> parameters = new ArrayList<>();
+        String ddl = "CREATE VIEW V AS SELECT 1 AS N FROM DUAL";
+        TestSupport.setPrivateConnection(agent, objectSourceConnection(new ArrayList<>(), parameters, viewDdlRow(ddl)));
+
+        Assertions.assertEquals(ddl, agent.getObjectSource("", "V", "VIEW").getSource());
+        Assertions.assertEquals(List.of("1=V", "2=null"), parameters);
+    }
+
+    @Test
+    void reportsMissingViewDdlAsAnError() {
+        YashandbAgent agent = new YashandbAgent();
+        TestSupport.setPrivateConnection(
+            agent, objectSourceConnection(new ArrayList<>(), new ArrayList<>(), viewDdlRow(null))
+        );
+
+        RuntimeException error = Assertions.assertThrows(
+            RuntimeException.class, () -> agent.getObjectSource("APP", "V", "VIEW")
+        );
+
+        Assertions.assertInstanceOf(SQLException.class, error.getCause());
+        Assertions.assertTrue(error.getCause().getMessage().contains("APP.V"));
+    }
+
+    @Test
     void rejectsUnsupportedObjectSourceTypesBeforeQuerying() {
         YashandbAgent agent = new YashandbAgent();
 
         IllegalArgumentException error = Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> agent.getObjectSource("APP", "ACTIVE_USERS", "VIEW")
+            () -> agent.getObjectSource("APP", "USER_SEQ", "SEQUENCE")
         );
 
-        Assertions.assertEquals("Unsupported object type: VIEW", error.getMessage());
+        Assertions.assertEquals("Unsupported object type: SEQUENCE", error.getMessage());
     }
 
     @Test
@@ -270,8 +319,24 @@ class YashandbAgentTest extends JdbcFakeExecutionBehaviorTest {
         Assertions.assertEquals("structured attributes failed", error.getCause().getMessage());
     }
 
+    private static ResultSet viewDdlRow(String ddl) {
+        boolean[] beforeFirst = {true};
+        return proxy(ResultSet.class, (method, args) -> switch (method.getName()) {
+            case "next" -> {
+                boolean hasRow = beforeFirst[0];
+                beforeFirst[0] = false;
+                yield hasRow;
+            }
+            case "getCharacterStream" -> ddl == null ? null : new StringReader(ddl);
+            default -> defaultValue(method.getReturnType());
+        });
+    }
+
     private static Connection objectSourceConnection(List<String> sql, List<String> parameters, String... lines) {
-        ResultSet resultSet = sourceRows(lines);
+        return objectSourceConnection(sql, parameters, sourceRows(lines));
+    }
+
+    private static Connection objectSourceConnection(List<String> sql, List<String> parameters, ResultSet resultSet) {
         PreparedStatement statement = proxy(PreparedStatement.class, (method, args) -> {
             if ("setString".equals(method.getName())) {
                 parameters.add(args[0] + "=" + args[1]);
@@ -512,6 +577,11 @@ class YashandbAgentTest extends JdbcFakeExecutionBehaviorTest {
 
     private interface MethodHandler {
         Object handle(Method method, Object[] args) throws Throwable;
+    }
+
+    @Test
+    void includesColumnCommentsInTableDdl() {
+        Assertions.assertTrue(new YashandbAgent().includeColumnCommentsInTableDdl());
     }
 
     @Test

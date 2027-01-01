@@ -2,20 +2,44 @@ import { computed, effectScope, nextTick, reactive, ref, type Ref } from "vue";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useSidebarSearchIndexes } from "@/composables/useSidebarSearchIndexes";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
-import { connectionShouldDiscoverJdbcSchemas, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { flattenTree } from "@/composables/useFlatTree";
+import { connectionShouldDiscoverJdbcSchemas, connectionUsesTreeSchemaMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
-import { collectSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
-import { findNodePathByIdentity, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
-import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
+import { collectSidebarRemoteSearchResults, mergeSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
+import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
+import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearchIndex";
+import { matchesSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
+import { syncSidebarTreeNodeExpansion } from "@/lib/sidebar/sidebarTreeExpansion";
+import { filterConnectionIndexes } from "@/lib/sidebar/sidebarIndexSearch";
+import {
+  filterLocallySearchedTables,
+  filterSidebarSearchRootsByConnectionState,
+  filterSidebarTree,
+  findNodePathByIdentity,
+  mergeSidebarRegexIndexScopes,
+  narrowRemotelySearchedTables,
+  qualifiedTableQueryMatchesScope,
+  splitQualifiedTableQuery,
+  type SidebarRegexIndexScope,
+} from "@/lib/sidebar/sidebarSearchTree";
+import { resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import type { TableInfo, TreeNode } from "@/types/database";
 import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
 
 const compiled = compileConnectionTreeTestScript([
+  "searchOnlyExpandedBranches",
+  "selectSidebarListOption",
+  "selectedSidebarListOptions",
+  "databaseSearchQuery",
+  "connectionSearchNodeTypes",
+  "filterGloballyIndexedTables",
+  "filteredNodes",
   "globalSearchConnectionRoots",
+  "globalSearchDatabaseScope",
   "globalSearchContext",
   "qualifiedGlobalSearch",
+  "keepSearchNavigation",
   "globalIndexSearchQuery",
   "globalTableSearchScopes",
   "remoteSearchResults",
@@ -24,6 +48,9 @@ const compiled = compileConnectionTreeTestScript([
   "loadGlobalRemoteSearchResults",
   "isGlobalTableIndexParent",
   "discoverGlobalSearchChildren",
+  "pendingSearchExpansions",
+  "onNodeToggled",
+  "collapseAllTreeNodes",
 ]);
 const cleanups: Array<() => void> = [];
 
@@ -41,10 +68,15 @@ function fixture(display: "grouped" | "simple" = "grouped") {
   const queryStore = reactive({ openDatabaseKeys: new Set<string>() });
   const store = reactive({
     activeConnectionId: "conn",
+    collapseAllTreeNodes: vi.fn(() => {
+      for (const node of databases) node.isExpanded = false;
+    }),
     connectedIds: new Set(["conn"]),
     treeNodes: [{ id: "conn", label: "north", type: "connection", connectionId: "conn", isExpanded: true, children: databases }] as TreeNode[],
     sidebarTableSearchIndexInvalidation: { revision: 0 },
     sidebarObjectSearchRevision: 0,
+    sidebarTableSearchQueries: {},
+    loadSidebarTableSearchIndex: vi.fn(async () => null),
     isTreeNodeChildrenLoaded: (nodeId: string) => loadedIds.has(nodeId),
     getConfig: () => ({ db_type: "mysql" as const }),
     loadSidebarTableSearchIndexScopes: vi.fn(async () => []),
@@ -56,6 +88,30 @@ function fixture(display: "grouped" | "simple" = "grouped") {
   const onError = vi.fn();
   const bindings = {
     computed,
+    ref,
+    syncSidebarTreeNodeExpansion,
+    matchesSidebarActionTarget,
+    flatTreeIndex: ref({ expandableNodeIds: ["conn"] }),
+    searchOnlySelectedDatabase: ref(false),
+    searchMatchMode: ref("contains"),
+    searchCollapsedIds: ref(new Set<string>()),
+    searchExpandedIds: ref(new Set<string>()),
+    showConnectedConnectionsOnly: ref(false),
+    isTreeSearchFiltering: computed(() => !!searchQuery.value),
+    displayedTreeNodes: computed(() => store.treeNodes),
+    localTableSearchResults: ref({}),
+    indexSearchConnectionIds: ref(new Set<string>()),
+    connectionIndexSearchQueries: ref({}),
+    filterConnectionIndexes,
+    collectSidebarRegexIndexScopes,
+    filterLocallySearchedTables,
+    narrowRemotelySearchedTables,
+    filterSidebarSearchRootsByConnectionState,
+    filterSidebarTree,
+    restrictSidebarSearchTreeToDatabase,
+    createSidebarLabelMatcher,
+    mergeSidebarRegexIndexScopes,
+    mergeSidebarRemoteSearchResults,
     searchQuery,
     deferredSearchQuery: searchQuery,
     regexMode: ref(false),
@@ -63,7 +119,8 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     queryStore,
     store,
     selectedSearchScopes: ref([]),
-    searchableNodeTypes: ref(undefined),
+    activeSearchDatabase: ref<TreeNode>(),
+    searchableNodeTypes: ref<Set<TreeNode["type"]>>(),
     useSidebarSearchIndexes,
     useSidebarRemoteSearch,
     collectSidebarGlobalSearchIndexes,
@@ -75,15 +132,23 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     sidebarIndexedObjectGroupTypes,
     resolveSidebarSearchDatabaseScope,
     connectionShouldDiscoverJdbcSchemas,
-    connectionUsesDatabaseObjectTreeMode,
+    connectionUsesTreeSchemaMode,
     effectiveDatabaseTypeForConnection,
-    usesTreeSchemaMode,
     toast: onError,
   };
   const scope = effectScope();
   const state = scope.run(
     () =>
-      new Function(...Object.keys(bindings), `${compiled}; return { globalTableSearchScopes, remoteSearchResults, isGlobalIndexLoading, isRemoteSearchLoading, isSidebarSearchLoading };`)(...Object.values(bindings)) as {
+      new Function(
+        ...Object.keys(bindings),
+        `${compiled}; return { globalTableSearchScopes, remoteSearchResults, isGlobalIndexLoading, isRemoteSearchLoading, isSidebarSearchLoading, filteredNodes, selectSidebarListOption, selectedSidebarListOptions, databaseSearchQuery, onNodeToggled, collapseAllTreeNodes };`,
+      )(...Object.values(bindings)) as {
+        filteredNodes: Ref<TreeNode[]>;
+        onNodeToggled: (node: TreeNode, expanded: boolean) => void;
+        collapseAllTreeNodes: () => void;
+        selectSidebarListOption: (value: string) => void;
+        selectedSidebarListOptions: Ref<string[]>;
+        databaseSearchQuery: Ref<string>;
         globalTableSearchScopes: Ref<SidebarRegexIndexScope[]>;
         remoteSearchResults: Ref<SidebarRemoteSearchResult[]>;
         isGlobalIndexLoading: Ref<boolean>;
@@ -105,7 +170,7 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     loadedIds.add(node.id);
   }
 
-  return { ...state, searchQuery, databases, store, settingsStore, queryStore, loadedIds, openDatabase, onError };
+  return { ...state, searchQuery, databases, store, settingsStore, queryStore, loadedIds, openDatabase, onError, regexMode: bindings.regexMode, activeSearchDatabase: bindings.activeSearchDatabase, searchableNodeTypes: bindings.searchableNodeTypes };
 }
 
 function addConnection(view: ReturnType<typeof fixture>, connectionId: string, connected = true) {
@@ -115,6 +180,235 @@ function addConnection(view: ReturnType<typeof fixture>, connectionId: string, c
   if (connected) view.store.connectedIds.add(connectionId);
   return database;
 }
+
+test("expanded branches restrict global matches to visible rows and preserve the live tree when cleared", () => {
+  const view = fixture();
+  const database = view.databases[0]!;
+  const object = (name: string, type: "table" | "view"): TreeNode => ({ id: name, label: name, type, connectionId: "conn", database: "app", schema: "dbo" });
+  view.openDatabase(database);
+  database.children = [
+    {
+      id: "dbo",
+      type: "schema",
+      label: "dbo",
+      isExpanded: true,
+      children: [
+        { id: "tables", type: "group-tables", label: "Tables", isExpanded: true, children: [object("index_table", "table"), object("different", "table")] },
+        { id: "views", type: "group-views", label: "Views", isExpanded: false, children: [object("index_view", "view")] },
+      ],
+    },
+  ];
+  const second = addConnection(view, "second");
+  second.isExpanded = true;
+  second.children = [{ ...object("index_second", "table"), connectionId: "second" }];
+  const visible = () => flattenTree(view.filteredNodes.value).map(({ id }) => id);
+  const original = flattenTree(view.store.treeNodes).map(({ id }) => id);
+  view.searchQuery.value = "index";
+  expect(visible()).toEqual(expect.arrayContaining(["index_table", "index_view", "index_second"]));
+  view.selectSidebarListOption("expanded-branches");
+  expect(visible()).toEqual(["conn", database.id, "dbo", "tables", "index_table"]);
+  expect(view.selectedSidebarListOptions.value).toContain("expanded-branches");
+  view.searchQuery.value = "app.dbo.index";
+  expect(visible()).toEqual(["conn", database.id, "dbo", "tables", "index_table"]);
+  view.searchQuery.value = "views";
+  expect(visible()).toContain("views");
+  expect(visible()).not.toContain("index_view");
+  view.searchQuery.value = "";
+  expect(visible()).toEqual(original);
+  expect(flattenTree(view.store.treeNodes).map(({ id }) => id)).toEqual(original);
+  view.searchQuery.value = "index";
+  view.selectSidebarListOption("expanded-branches");
+  expect(visible()).toEqual(expect.arrayContaining(["index_view", "index_second"]));
+});
+
+test("a previous collapse-all does not hide live rows reopened before an expanded-only search", () => {
+  const view = fixture("simple");
+  const database = view.databases[0]!;
+  view.openDatabase(database);
+  const visible = () => flattenTree(view.filteredNodes.value).map(({ id }) => id);
+  view.searchQuery.value = "first";
+  view.collapseAllTreeNodes();
+  expect(visible()).toEqual(["conn"]);
+  view.searchQuery.value = "";
+  view.openDatabase(database);
+  view.selectSidebarListOption("expanded-branches");
+  view.searchQuery.value = "first";
+  expect(visible()).toEqual(["conn", database.id, database.children![0]!.id]);
+  view.onNodeToggled(view.filteredNodes.value[0]!.children![0]!, false);
+  expect(visible()).toEqual([]);
+});
+
+test("expanded-only matches preserve the live expansion of descendants even with stale search markers", () => {
+  const view = fixture("simple");
+  const database = view.databases[0]!;
+  view.openDatabase(database);
+  const collapsed = new Set([database.id]);
+  const filtered = (expandedOnly: boolean) => flattenTree(filterSidebarTree(view.store.treeNodes, "north", collapsed, undefined, { expandedOnly })).map(({ id }) => id);
+  expect(filtered(true)).toContain(database.children![0]!.id);
+  expect(filtered(false)).not.toContain(database.children![0]!.id);
+  expect(database.isExpanded).toBe(true);
+});
+
+test("qualified searches in expanded branches match the object, not its schema or group label", () => {
+  const view = fixture();
+  const database = view.databases[0]!;
+  view.openDatabase(database);
+  const target = { database: "app", schema: "dbo", connectionId: "conn" };
+  const children: TreeNode[] = ["orders", "dbo_items"].map((id) => ({ ...target, type: "table", id, label: id }));
+  database.children = [{ ...target, type: "schema", id: "dbo", label: "dbo", isExpanded: true, children: [{ ...target, type: "group-tables", id: "tables", label: "Tables", isExpanded: true, children }] }];
+  view.selectSidebarListOption("expanded-branches");
+  view.searchQuery.value = "app.dbo.dbo";
+  expect(flattenTree(view.filteredNodes.value).map(({ id }) => id)).toEqual(["conn", database.id, "dbo", "tables", "dbo_items"]);
+  view.searchQuery.value = "dbo.tables";
+  expect(view.filteredNodes.value).toEqual([]);
+  view.searchQuery.value = "another.dbo.items";
+  expect(view.filteredNodes.value).toEqual([]);
+});
+
+test("expanded-only search keeps visible partition matches and follows subsequent live expansion changes", () => {
+  const view = fixture("simple");
+  view.openDatabase(view.databases[0]!);
+  const table = view.databases[0]!.children![0]!;
+  table.isExpanded = true;
+  table.children = [{ id: "partitions", type: "group-partitions", label: "Partitions", isExpanded: true, children: [{ id: "child", type: "table", label: "first_page_2026" }] }];
+  view.selectSidebarListOption("expanded-branches");
+  view.searchQuery.value = "first";
+  const visible = () => flattenTree(view.filteredNodes.value).map(({ id }) => id);
+  expect(visible()).toContain("child");
+  table.children[0]!.isExpanded = false;
+  expect(visible()).not.toContain("child");
+  table.children[0]!.isExpanded = true;
+  expect(visible()).toContain("child");
+});
+
+test("selecting a database hides unmatched navigation groups while keeping matching tables", () => {
+  const view = fixture();
+  const database = view.databases[0]!;
+  view.openDatabase(database);
+  database.children![0]!.children!.push({ id: "orders", type: "table", label: "orders", connectionId: "conn", database: database.database });
+  const visible = () => flattenTree(view.filteredNodes.value).map(({ id }) => id);
+  view.searchQuery.value = "orders";
+  expect(visible()).toContain(`${database.id}:procedures`);
+
+  view.activeSearchDatabase.value = database;
+  expect(visible()).toEqual(["conn", database.id, `${database.id}:tables`, "orders"]);
+});
+
+test("expanded branches intersect with the selected database and type without reviving hidden object-browser rows", () => {
+  const view = fixture("simple");
+  const current = view.databases[0]!;
+  for (const database of view.databases) view.openDatabase(database);
+  current.children!.push({ id: "browser", type: "object-browser", label: "Browse", hiddenChildren: [{ id: "hidden", type: "table", label: "first_hidden" }] });
+  view.selectSidebarListOption("expanded-branches");
+  view.searchQuery.value = "first";
+  view.activeSearchDatabase.value = current;
+  view.searchableNodeTypes.value = new Set(["table"]);
+  expect(flattenTree(view.filteredNodes.value).map(({ id }) => id)).toEqual(["conn", current.id, current.children![0]!.id]);
+  view.searchableNodeTypes.value = new Set(["view"]);
+  expect(view.filteredNodes.value).toEqual([]);
+  view.searchableNodeTypes.value = undefined;
+  current.isExpanded = false;
+  expect(view.filteredNodes.value).toEqual([]);
+});
+
+test.each(["ordinary", "local", "regex"])("expanded-only %s search does not discover unmounted objects", async (mode) => {
+  const view = fixture("simple");
+  view.openDatabase(view.databases[0]!);
+  view.selectSidebarListOption("expanded-branches");
+  view.settingsStore.editorSettings.sidebarGlobalSearchLocal = mode === "local";
+  view.regexMode.value = mode === "regex";
+  view.searchQuery.value = mode === "regex" ? "^first_" : "first";
+  await vi.advanceTimersByTimeAsync(350);
+  expect(view.store.loadSidebarTableSearchIndexScopes).not.toHaveBeenCalled();
+  expect(view.store.searchSidebarObjects).not.toHaveBeenCalled();
+  expect(view.store.ensureSidebarTableSearchIndex).not.toHaveBeenCalled();
+  expect(view.databaseSearchQuery.value).toBe("");
+  expect(flattenTree(view.filteredNodes.value).map(({ node }) => node.label)).toEqual(["north", "app", "first_page"]);
+  expect(view.onError).not.toHaveBeenCalled();
+});
+
+test.each(["expand", "collapse", "collapse all", "unchanged"])("late global discovery respects a subsequent %s while searching expanded branches", async (action) => {
+  const view = fixture();
+  const database = view.databases[0]!;
+  database.isExpanded = action.startsWith("collapse");
+  view.settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly = false;
+  const pending = Promise.withResolvers<void>();
+  view.store.loadTreeNodeChildren.mockImplementation(async (node) => {
+    await pending.promise;
+    view.openDatabase(node); // The metadata loader expands a node when it finishes.
+  });
+  view.searchQuery.value = "Tables";
+  await vi.advanceTimersByTimeAsync(350);
+  expect(view.store.loadTreeNodeChildren).toHaveBeenCalled();
+  view.selectSidebarListOption("expanded-branches");
+  await nextTick();
+  if (action === "collapse all") view.collapseAllTreeNodes();
+  else if (action !== "unchanged") view.onNodeToggled({ ...database }, action === "expand");
+  pending.resolve();
+  await vi.advanceTimersByTimeAsync(350);
+  expect(database.isExpanded).toBe(action === "expand");
+  expect(flattenTree(view.filteredNodes.value).some(({ node }) => node.label === "Tables")).toBe(action === "expand");
+  expect(view.onError).not.toHaveBeenCalled();
+});
+
+test("a pending connection-root discovery cannot override the last toggle on a projected row", async () => {
+  const view = fixture();
+  const root = view.store.treeNodes[0]!;
+  root.children = [];
+  view.loadedIds.clear();
+  view.settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly = false;
+  const pending = Promise.withResolvers<void>();
+  view.store.loadConnectedConnectionRootForSidebarSearch.mockImplementation(async () => {
+    await pending.promise;
+    root.children = view.databases;
+    root.isExpanded = true;
+  });
+  view.searchQuery.value = "north";
+  await vi.advanceTimersByTimeAsync(350);
+  expect(view.store.loadConnectedConnectionRootForSidebarSearch).toHaveBeenCalled();
+  view.selectSidebarListOption("expanded-branches");
+  await nextTick();
+  for (const expanded of [false, true, false]) view.onNodeToggled({ ...root }, expanded);
+  pending.resolve();
+  await vi.advanceTimersByTimeAsync(350);
+  expect(root.isExpanded).toBe(false);
+  view.searchQuery.value = "app";
+  expect(view.filteredNodes.value).toEqual([]);
+  expect(view.onError).not.toHaveBeenCalled();
+});
+
+test("late index and remote results cannot reopen collapsed branches after toggling the search scope", async () => {
+  const view = fixture();
+  view.openDatabase(view.databases[0]!);
+  const index = Promise.withResolvers<TableInfo[]>();
+  const remote = Promise.withResolvers<TreeNode[]>();
+  view.store.ensureSidebarTableSearchIndex.mockReturnValueOnce(index.promise);
+  view.store.searchSidebarObjects.mockReturnValueOnce(remote.promise);
+  view.searchQuery.value = "late";
+  await vi.advanceTimersByTimeAsync(350);
+  expect(view.store.ensureSidebarTableSearchIndex).toHaveBeenCalledOnce();
+  expect(view.store.searchSidebarObjects).toHaveBeenCalledOnce();
+  view.selectSidebarListOption("expanded-branches");
+  await nextTick();
+  // Toggle back and forth inside the remote debounce window.
+  view.selectSidebarListOption("expanded-branches");
+  view.searchQuery.value = "late_";
+  view.selectSidebarListOption("expanded-branches");
+  index.resolve([{ name: "late_table", table_type: "TABLE" }]);
+  remote.resolve([{ id: "late", type: "procedure", label: "late_routine" }]);
+  await vi.advanceTimersByTimeAsync(350);
+  expect(view.globalTableSearchScopes.value).toEqual([]);
+  expect(view.remoteSearchResults.value).toEqual([]);
+  expect(view.filteredNodes.value).toEqual([]);
+  expect(view.isSidebarSearchLoading.value).toBe(false);
+  expect(view.store.searchSidebarObjects).toHaveBeenCalledOnce();
+  view.selectSidebarListOption("expanded-branches");
+  await vi.advanceTimersByTimeAsync(350);
+  expect(view.globalTableSearchScopes.value).toHaveLength(1);
+  expect(view.remoteSearchResults.value).toHaveLength(1);
+  view.selectSidebarListOption("expanded-branches");
+  expect(view.filteredNodes.value).toEqual([]);
+});
 
 test.each(["grouped", "simple"] as const)("aggregates same-name tables across connected roots in %s mode without an active connection", async (display) => {
   const view = fixture(display);
@@ -426,4 +720,18 @@ test.each(["grouped", "simple"] as const)("tracks opened linked-server catalogs 
   expect(view.remoteSearchResults.value.map((result) => result.schema)).toEqual(["dbo"]);
   expect(view.isSidebarSearchLoading.value).toBe(false);
   expect(view.onError).not.toHaveBeenCalled();
+});
+
+test("qualified searches drop navigation-only branches and clearing restores the original tree", () => {
+  const view = fixture("simple");
+  const db = view.databases[0]!;
+  view.openDatabase(db);
+  const visible = () => flattenTree(view.filteredNodes.value).map(({ id }) => id);
+  const original = visible();
+  view.searchQuery.value = "absent";
+  expect(visible()).toContain(db.id);
+  view.searchQuery.value = "missing.absent";
+  expect(visible()).toEqual([]);
+  view.searchQuery.value = "";
+  expect(visible()).toEqual(original);
 });

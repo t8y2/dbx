@@ -1,4 +1,5 @@
 import * as api from "@/lib/backend/api";
+import { isQueryExecutionErrorResult, queryResultFailure } from "@/lib/query/queryResultError";
 import { uuid } from "@/lib/common/utils";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { sqlServerCountUsesLocalTempTable } from "@/lib/query/queryResultCountSession";
@@ -6,7 +7,7 @@ import { activeResultRunOwnsDisplayedResult } from "@/lib/query/results/resultRu
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { QueryTab, QueryResult } from "@/types/database";
+import type { QueryTab, QueryResult, QueryResultRun } from "@/types/database";
 import type { MultiDbExecutionTarget } from "@/types/sqlExecution";
 
 interface CountContext {
@@ -64,8 +65,9 @@ export function createResultCounts({ findExecutionTab, targetEpoch, queryResultE
   const pending = new WeakMap<QueryTab, Map<string | undefined, PendingCount>>();
   const isolatedSessions = new Set<string>();
 
-  function ownerOf(tab: QueryTab): CountOwner {
-    return { tab, epoch: targetEpoch(tab), generation: tab.resultViewGeneration, runId: tab.activeResultRunId, sql: tab.resultCountSql, transaction: tab.autoCommit === false ? tab.txnSessionId : undefined };
+  function ownerOf(tab: QueryTab, run?: QueryResultRun): CountOwner {
+    const view = run ?? tab;
+    return { tab, epoch: targetEpoch(tab), generation: view.resultViewGeneration, runId: run?.id ?? tab.activeResultRunId, sql: view.resultCountSql, transaction: tab.autoCommit === false ? tab.txnSessionId : undefined };
   }
 
   function sameContext(owner: CountOwner) {
@@ -93,11 +95,12 @@ export function createResultCounts({ findExecutionTab, targetEpoch, queryResultE
 
   // Local sorting changes the view generation but not the underlying rows.
   // A multi-database result similarly survives removal of its worker.
-  function transferResultCount(from: QueryTab, to: QueryTab, generation: string | undefined) {
+  function transferResultCount(from: QueryTab, to: QueryTab, generation: string | undefined, run?: QueryResultRun) {
     const request = pending.get(from)?.get(generation);
     if (!request || !sameContext(request.owner)) return;
     unregister(request);
-    Object.assign(request.owner, ownerOf(to));
+    // A worker can finish in the background without becoming the displayed run.
+    Object.assign(request.owner, ownerOf(to, run));
     register(request);
   }
 
@@ -105,6 +108,8 @@ export function createResultCounts({ findExecutionTab, targetEpoch, queryResultE
     const { connectionId, database, catalog, txnSessionId, timeoutSecs } = target;
     const built = target.sql ? { sql: target.sql, schema: target.schema } : await background?.countSqlTarget?.();
     if (!built?.sql || !stillDisplayed(owner)) return undefined;
+    // The user can disable automatic counts while the backend builds table SQL.
+    if (background?.countSqlTarget && !useSettingsStore().editorSettings.autoCalculateTotalRows) return undefined;
     const { sql, schema } = built;
     const tab = owner.tab;
     let result: QueryResult | undefined;
@@ -127,6 +132,7 @@ export function createResultCounts({ findExecutionTab, targetEpoch, queryResultE
         if (!usesQuerySession) void closeClientSessionId(connectionId, database, clientSessionId, catalog, { tabId: tab.id }).finally(() => isolatedSessions.delete(clientSessionId));
       }
     }
+    if (result && isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
     const value = result?.rows?.[0]?.[0];
     const total = Number(background ? (value ?? 0) : value);
     return Number.isFinite(total) && total >= 0 ? total : undefined;

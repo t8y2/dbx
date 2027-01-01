@@ -1,16 +1,20 @@
 use std::ops::ControlFlow;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
-    visit_expressions, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, Query, SetExpr, SqliteOnConflict,
-    Statement, TableFactor, UnaryOperator, Value, Visit, Visitor,
+    visit_expressions, BinaryOperator, DuplicateTreatment, Expr, FromTable, Function, FunctionArg, FunctionArgExpr,
+    FunctionArgumentClause, FunctionArguments, OnConflictAction, OnInsert, Query, SetExpr, SqliteOnConflict, Statement,
+    TableFactor, UnaryOperator, Value, Visit, Visitor,
 };
 use sqlparser::dialect::{
     ClickHouseDialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
     SQLiteDialect,
 };
+use sqlparser::keywords::Keyword;
 use sqlparser::parser::Parser;
-use sqlparser::tokenizer::{Token, Tokenizer};
+use sqlparser::tokenizer::{Location, Token, Tokenizer};
 
 use crate::models::connection::DatabaseType;
 
@@ -77,8 +81,14 @@ fn classify_statement(stmt: &Statement, detect_select_into: bool) -> SqlRisk {
                 SqlRisk::ReadOnly
             }
         }
-        Statement::Explain { analyze, statement, .. } => {
-            if *analyze {
+        Statement::Explain { analyze, statement, options, .. } => {
+            // `EXPLAIN (ANALYZE) ...` runs the statement as `EXPLAIN ANALYZE ...` does.
+            let analyze = *analyze
+                || options.iter().flatten().any(|option| {
+                    option.name.value.eq_ignore_ascii_case("ANALYZE")
+                        || option.name.value.eq_ignore_ascii_case("ANALYSE")
+                });
+            if analyze {
                 classify_statement(statement, detect_select_into)
             } else {
                 SqlRisk::ReadOnly
@@ -715,6 +725,74 @@ pub fn classify_sql_risk_for_database(sql: &str, database_type: DatabaseType) ->
     classify_sql_risk_with_database(sql, normalized, Some(database_type))
 }
 
+/// Why a statement is not run again for a page, an order, a count or an export.
+/// `apps/desktop/src/i18n/backend-errors.ts` translates this text.
+pub const NOT_REPEATED: &str =
+    "This statement changes data. It is not run again for another page, order, count or export.";
+
+/// Whether running `sql` once more could change something once more.
+///
+/// A statement the classifier cannot read counts as one that changes something. The lock of
+/// `SELECT ... FOR UPDATE` does not count, although the classifier takes it for a write. Nor
+/// does `nextval`: drawing more numbers leaves a gap in the sequence and changes no rows.
+pub fn repeating_changes_data(sql: &str, database_type: DatabaseType) -> bool {
+    static LOCK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)\s(for\s+(no\s+key\s+update|key\s+share|update|share)(\s+of\s+[\w.,\s]+?)?|lock\s+in\s+share\s+mode)",
+            r"(\s+(nowait|skip\s+locked|wait\s+\d+))?(\s+(limit|offset)\s[\w\s,]+)*[\s;]*$",
+        ))
+        .unwrap()
+    });
+    static NEXTVAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bnextval(\s*\()").unwrap());
+    // Reads the parser does not know.
+    const READS: &[&str] = &["TABLE", "VALUES", "SUMMARIZE", "PIVOT", "UNPIVOT"];
+    crate::sql::split_sql_statements_for_database(sql, database_type).iter().any(|statement| {
+        let code = crate::query_execution_sql::strip_sql_comments(statement);
+        let first = code.trim_start().split(|ch: char| !ch.is_ascii_alphanumeric()).next().unwrap_or_default();
+        // The classifier takes all of these for writes. Most of them only set up the session.
+        if first.eq_ignore_ascii_case("USE") {
+            return database_type == DatabaseType::SqlServer
+                && sql_server_after_use(statement)
+                    .is_none_or(|rest| !rest.is_empty() && repeating_changes_data(rest, database_type));
+        }
+        if first.eq_ignore_ascii_case("SET") || first.eq_ignore_ascii_case("PRAGMA") {
+            return crate::query_execution_sql::is_write_sql_for_database(statement, database_type);
+        }
+        // Nebula: the classifier takes the MATCH of nGQL for a write.
+        if database_type == DatabaseType::Nebula {
+            return crate::query_execution_sql::contains_dangerous_sql_keyword(statement);
+        }
+        if READS.iter().any(|read| first.eq_ignore_ascii_case(read)) {
+            let dialect_name = format!("{database_type:?}");
+            let dialect = resolve_dialect(normalize_dialect(&dialect_name));
+            if Parser::parse_sql(dialect.as_ref(), statement).is_err() {
+                return crate::query_execution_sql::contains_dangerous_sql_keyword(statement);
+            }
+        }
+        let changes = |sql: &str| classify_sql_risk_for_database(sql, database_type) != Ok(SqlRisk::ReadOnly);
+        changes(statement) && changes(&NEXTVAL.replace_all(&LOCK.replace(&code, ""), "currval$1"))
+    })
+}
+
+/// T-SQL permits more statements after USE without a semicolon.
+fn sql_server_after_use(sql: &str) -> Option<&str> {
+    let mut parser = Parser::new(&MsSqlDialect {}).try_with_sql(sql).ok()?;
+    parser.expect_keyword(Keyword::USE).ok()?;
+    loop {
+        parser.parse_identifier().ok()?;
+        while parser.consume_token(&Token::SemiColon) {}
+        if !parser.parse_keyword(Keyword::USE) {
+            break;
+        }
+    }
+
+    let next = parser.peek_token();
+    if next.token == Token::EOF {
+        return Some("");
+    }
+    sql_at_location(sql, next.span.start)
+}
+
 /// Map the Salesforce classifier onto the shared risk tiers. A single-record DML
 /// that names its record is an ordinary write, so "safe write" permission is
 /// enough for it; an unscoped or unrecognized statement takes the high-risk tier
@@ -974,6 +1052,7 @@ const MYSQL_PROOF_SAFE_FUNCTIONS: &[&str] = &[
     "format",
     "from_unixtime",
     "greatest",
+    "group_concat",
     "hex",
     "hour",
     "if",
@@ -1033,6 +1112,7 @@ const MYSQL_PROOF_SAFE_FUNCTIONS: &[&str] = &[
     "str_to_date",
     "substring",
     "substr",
+    "sum",
     "time_format",
     "timediff",
     "timestampadd",
@@ -1390,7 +1470,7 @@ fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType)
     let [statement] = statements.as_slice() else {
         return ReadProof::Unproven;
     };
-    prove_statement(statement, ORACLE_PROOF_SAFE_FUNCTIONS)
+    prove_statement(statement, ORACLE_PROOF_SAFE_FUNCTIONS, None)
 }
 
 fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str]) -> ReadProof {
@@ -1421,10 +1501,10 @@ fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str
     let [statement] = statements.as_slice() else {
         return ReadProof::Unproven;
     };
-    prove_statement(statement, allowed_functions)
+    prove_statement(statement, allowed_functions, (dialect == "mysql").then_some(sql))
 }
 
-fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadProof {
+fn prove_statement(statement: &Statement, allowed_functions: &[&str], mysql_source_sql: Option<&str>) -> ReadProof {
     match statement {
         Statement::Query(query) => {
             // Reuses the risk engine's structural walk: writable CTEs, DML set
@@ -1434,7 +1514,7 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadPro
             if query_is_write_capable(query, true) {
                 return ReadProof::Unproven;
             }
-            let mut visitor = ProofFunctionVisitor { allowed_functions, rejected: false };
+            let mut visitor = ProofFunctionVisitor { allowed_functions, mysql_source_sql, rejected: false };
             let _ = query.visit(&mut visitor);
             if visitor.rejected {
                 ReadProof::Unproven
@@ -1443,13 +1523,97 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadPro
             }
         }
         // Plain EXPLAIN never executes the statement; EXPLAIN ANALYZE does.
-        Statement::Explain { analyze: false, statement, .. } => prove_statement(statement, allowed_functions),
+        Statement::Explain { analyze: false, statement, .. } => {
+            prove_statement(statement, allowed_functions, mysql_source_sql)
+        }
         Statement::Explain { .. } => ReadProof::Unproven,
         // MySQL `DESC t` / `DESCRIBE t`.
         Statement::ExplainTable { .. } => ReadProof::ProvenReadOnly,
         statement if is_show_read_only_statement(statement) => ReadProof::ProvenReadOnly,
         _ => ReadProof::Unproven,
     }
+}
+
+/// Returns the source starting at a 1-based `sqlparser` location.
+fn sql_at_location(sql: &str, location: Location) -> Option<&str> {
+    let line = location.line.checked_sub(1)? as usize;
+    let column = location.column.checked_sub(1)? as usize;
+    let rest = sql.splitn(line + 1, '\n').nth(line)?;
+    let (offset, _) = rest.char_indices().nth(column)?;
+    Some(&rest[offset..])
+}
+
+fn sql_char_at(sql: &str, location: Location) -> Option<char> {
+    sql_at_location(sql, location)?.chars().next()
+}
+
+/// Positively identifies MySQL's built-in `SUM` / `GROUP_CONCAT` aggregates
+/// (parsed via dedicated `SUM_SYM` / `GROUP_CONCAT_SYM` tokens in `sql_yacc.yy`)
+/// rather than a general routine call that could resolve to a stored function.
+///
+/// Rejects quoted identifiers (e.g. `` `sum`(x) ``), whitespace or comments
+/// between the name and `(` (which bypass `SUM_SYM` / `GROUP_CONCAT_SYM` under
+/// MySQL's default `sql_mode` without `IGNORE_SPACE`), ODBC syntax, window or
+/// filter clauses, and unexpected argument shapes.
+fn is_positive_mysql_builtin_aggregate(sql: &str, function: &Function, canonical_name: &str) -> bool {
+    let Some(ident) = function.name.0.first().and_then(|part| part.as_ident()) else {
+        return false;
+    };
+    if ident.quote_style.is_some()
+        || function.uses_odbc_syntax
+        || function.parameters != FunctionArguments::None
+        || function.over.is_some()
+        || function.filter.is_some()
+        || function.null_treatment.is_some()
+        || !function.within_group.is_empty()
+        || sql_char_at(sql, ident.span.end) != Some('(')
+    {
+        return false;
+    }
+    let FunctionArguments::List(list) = &function.args else {
+        return false;
+    };
+    match canonical_name {
+        "sum" => {
+            list.args.len() == 1
+                && list.clauses.is_empty()
+                && matches!(
+                    list.duplicate_treatment,
+                    None | Some(DuplicateTreatment::All | DuplicateTreatment::Distinct)
+                )
+                && matches!(list.args.first(), Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(_))))
+        }
+        "group_concat" => {
+            !list.args.is_empty()
+                && matches!(list.duplicate_treatment, None | Some(DuplicateTreatment::Distinct))
+                && list.args.iter().all(|arg| matches!(arg, FunctionArg::Unnamed(FunctionArgExpr::Expr(_))))
+                && list.clauses.iter().all(|clause| {
+                    matches!(clause, FunctionArgumentClause::OrderBy(_) | FunctionArgumentClause::Separator(_))
+                })
+        }
+        _ => false,
+    }
+}
+
+// 只接受可确认的 MySQL 内置排名函数，窗口内的分区和排序表达式仍由访问器逐项检查。
+fn is_mysql_ranking_window(sql: &str, function: &Function) -> bool {
+    let [part] = function.name.0.as_slice() else { return false };
+    let Some(name) = part.as_ident() else { return false };
+    let Some(sqlparser::ast::WindowType::WindowSpec(window)) = &function.over else { return false };
+    let FunctionArguments::List(args) = &function.args else { return false };
+    name.quote_style.is_none()
+        && ["row_number", "rank", "dense_rank"].iter().any(|builtin| name.value.eq_ignore_ascii_case(builtin))
+        && sql_char_at(sql, name.span.end) == Some('(')
+        && !function.uses_odbc_syntax
+        && function.parameters == FunctionArguments::None
+        && function.filter.is_none()
+        && function.null_treatment.is_none()
+        && function.within_group.is_empty()
+        && args.args.is_empty()
+        && args.clauses.is_empty()
+        && args.duplicate_treatment.is_none()
+        && window.window_name.is_none()
+        && window.window_frame.is_none()
 }
 
 /// Full-statement allowlist scan. Deliberately uses the `visitor`-feature walk
@@ -1459,6 +1623,7 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadPro
 /// rejected outright in v1 — fail-closed, relaxed only by review.
 struct ProofFunctionVisitor<'a> {
     allowed_functions: &'a [&'a str],
+    mysql_source_sql: Option<&'a str>,
     rejected: bool,
 }
 
@@ -1468,13 +1633,25 @@ impl Visitor for ProofFunctionVisitor<'_> {
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         if let Expr::Function(function) = expr {
             if function.over.is_some() {
+                if self.mysql_source_sql.is_some_and(|sql| is_mysql_ranking_window(sql, function)) {
+                    return ControlFlow::Continue(());
+                }
                 self.rejected = true;
                 return ControlFlow::Break(());
             }
             let parts = &function.name.0;
             let allowed = parts.len() == 1
                 && parts.last().and_then(|part| part.as_ident()).is_some_and(|ident| {
-                    self.allowed_functions.iter().any(|candidate| ident.value.eq_ignore_ascii_case(candidate))
+                    let matched =
+                        self.allowed_functions.iter().find(|candidate| ident.value.eq_ignore_ascii_case(candidate));
+                    match (matched, self.mysql_source_sql) {
+                        (Some(&("sum" | "group_concat")), Some(sql)) => {
+                            let canonical = matched.copied().unwrap_or_default();
+                            is_positive_mysql_builtin_aggregate(sql, function, canonical)
+                        }
+                        (Some(_), _) => true,
+                        (None, _) => false,
+                    }
                 });
             if !allowed {
                 self.rejected = true;
@@ -1509,6 +1686,9 @@ mod tests {
             "SELECT a FROM t UNION ALL SELECT b FROM u",
             "WITH totals AS (SELECT COUNT(*) AS n FROM orders) SELECT n FROM totals",
             "SELECT CONCAT(first_name, ' ', last_name) AS full_name FROM users",
+            "SELECT ticket_num, SUM(IF(clsc_min > 240, 1, 0)), GROUP_CONCAT(DISTINCT IF(clsc_min > 240, advisor_name, NULL) ORDER BY advisor_name SEPARATOR ',') FROM zx_log GROUP BY ticket_num",
+            "SELECT '中文标签', SUM(DISTINCT amount), GROUP_CONCAT(name, '-', code ORDER BY id DESC SEPARATOR ';') FROM t",
+            "SELECT SUM(ALL amount) FROM t",
             "SELECT DATE(FROM_UNIXTIME(ts)) FROM events WHERE ts >= @start_time UNION ALL SELECT DATE(FROM_UNIXTIME(ts)) FROM archived_events WHERE ts >= @start_time",
             "SELECT id FROM users ORDER BY rand() LIMIT 1",
             "SHOW TABLES",
@@ -1528,6 +1708,36 @@ mod tests {
     }
 
     #[test]
+    fn mysql_proof_checks_ranking_window_arguments_and_expressions() {
+        for sql in [
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM users",
+            "SELECT ROW_NUMBER() OVER (ORDER BY n) AS rn FROM (SELECT 1 AS n UNION ALL SELECT 2) t",
+            "SELECT '名次', rAnK() OVER (PARTITION BY code ORDER BY ship_time DESC, id) FROM orders",
+            "SELECT * FROM (SELECT DENSE_RANK() OVER (ORDER BY ABS(n)) AS r FROM t) ranked WHERE r = 1",
+        ] {
+            assert_eq!(prove_read_only_for_database(sql, DatabaseType::Mysql), ReadProof::ProvenReadOnly, "{sql}");
+            assert_eq!(prove_read_only_for_database(sql, DatabaseType::Postgres), ReadProof::Unproven, "{sql}");
+        }
+        for sql in [
+            "SELECT ROW_NUMBER() FROM t",
+            "SELECT RANK(1) OVER () FROM t",
+            "SELECT DENSE_RANK ( ) OVER () FROM t",
+            "SELECT RANK/**/() OVER () FROM t",
+            "SELECT `ROW_NUMBER`() OVER () FROM t",
+            "SELECT db.RANK() OVER () FROM t",
+            "SELECT unknown_fn() OVER () FROM t",
+            "SELECT ABS(n) OVER () FROM t",
+            "SELECT RANK() OVER (PARTITION BY custom_fn(n) ORDER BY id) FROM t",
+            "SELECT ROW_NUMBER() OVER (ORDER BY SLEEP(1)) FROM t",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM t FOR UPDATE",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) INTO @n FROM t",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM t; DELETE FROM t",
+        ] {
+            assert_eq!(prove_read_only_for_database(sql, DatabaseType::Mysql), ReadProof::Unproven, "{sql}");
+        }
+    }
+
+    #[test]
     fn mysql_proof_rejects_session_writes_locking_and_unknown_functions() {
         for sql in [
             "SELECT @a := 1",
@@ -1540,11 +1750,21 @@ mod tests {
             "SELECT SLEEP(10)",
             "SELECT GET_LOCK('x', 1)",
             "SELECT LAST_INSERT_ID()",
+            "SELECT `sum`(1) FROM t",
+            "SELECT `group_concat`(name) FROM t",
+            "SELECT SUM (amount) FROM t",
+            "SELECT GROUP_CONCAT (name) FROM t",
+            "SELECT SUM/* */(amount) FROM t",
+            "SELECT GROUP_CONCAT/* */(name) FROM t",
+            "SELECT SUM(a, b) FROM t",
+            "SELECT SUM(*) FROM t",
+            "SELECT SUM(amount) OVER () FROM t",
+            "SELECT GROUP_CONCAT(ALL name) FROM t",
+            "SELECT GROUP_CONCAT(name) OVER () FROM t",
             "SELECT my_custom_udf(1)",
             "SELECT secret_schema.fn(1) FROM t",
             "SELECT id FROM users WHERE EXISTS (SELECT SLEEP(1))",
             "WITH x AS (SELECT SLEEP(1)) SELECT 1",
-            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM users",
             "SELECT id FROM users; SELECT 1",
             "EXPLAIN ANALYZE SELECT * FROM users",
             "SELEC * FORM users",
@@ -2467,6 +2687,60 @@ mod tests {
             assert_eq!(classify_sql_risk_for_database(statement, database_type).unwrap(), SqlRisk::Ddl, "{statement}");
             assert!(is_dangerous_sql_for_database(statement, database_type), "{statement}");
             assert!(is_write_sql_for_database(statement, database_type), "{statement}");
+        }
+    }
+
+    #[test]
+    fn a_statement_that_changes_data_is_told_from_one_that_can_run_again() {
+        use DatabaseType::*;
+        for (database_type, sql, changes) in [
+            (Postgres, "SELECT * FROM t", false),
+            (Postgres, "WITH a AS (SELECT 1) SELECT * FROM a", false),
+            (Postgres, "SELECT * FROM t WHERE note = 'delete from t' -- drop", false),
+            (Postgres, "SELECT * FROM t FOR UPDATE OF t SKIP LOCKED;", false),
+            (Postgres, "SELECT * FROM t FOR UPDATE LIMIT 10", false),
+            (Mysql, "SELECT * FROM t LOCK IN SHARE MODE", false),
+            (Postgres, "EXPLAIN DELETE FROM t", false),
+            (Postgres, "EXPLAIN (ANALYZE) SELECT * FROM t", false),
+            (Mysql, "SET @a = 1; SELECT @a", false),
+            (Mysql, "USE shop; SELECT * FROM t", false),
+            (Nebula, "MATCH (v:t) RETURN v", false),
+            (Postgres, "WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", true),
+            (Postgres, "WITH a AS (UPDATE t SET n = 1 RETURNING *) SELECT * FROM a FOR UPDATE", true),
+            (Postgres, "DELETE FROM t RETURNING *", true),
+            (Postgres, "INSERT INTO t VALUES (1) RETURNING *", true),
+            (Postgres, "UPDATE t SET n = 1 RETURNING * -- for update", true),
+            (Postgres, "SELECT nextval('s'), * FROM t FOR UPDATE", false),
+            (Postgres, "SELECT nextval('s'), setval('t', 1)", true),
+            (Postgres, "WITH a AS (DELETE FROM t RETURNING *) SELECT nextval('s'), * FROM a", true),
+            (Postgres, "TABLE t", false),
+            (Db2, "VALUES CURRENT DATE", false),
+            (Postgres, "VALUES (1), (2)", false),
+            (DuckDb, "PIVOT t ON a USING sum(b)", false),
+            (DuckDb, "SUMMARIZE t", false),
+            (Sqlite, "PRAGMA table_info(t)", false),
+            (Sqlite, "PRAGMA journal_mode = WAL", true),
+            (Postgres, "EXPLAIN ANALYZE DELETE FROM t", true),
+            (Postgres, "EXPLAIN (ANALYZE, FORMAT JSON) DELETE FROM t", true),
+            (Postgres, "SELECT 1; DELETE FROM t", true),
+            (Postgres, "SELECT 1 FOR UPDATE; DELETE FROM t", true),
+            (SqlServer, "DELETE FROM t OUTPUT deleted.*", true),
+            (SqlServer, "EXEC p", true),
+            (Mysql, "CALL p()", true),
+            (SqlServer, "USE shop", false),
+            (SqlServer, "USE [my ]] shop];", false),
+            (SqlServer, "USE shop\nSELECT * FROM t", false),
+            (SqlServer, "USE shop\nSELECT * FROM t\nDELETE FROM t", true),
+            (SqlServer, "USE 店铺#归档 UPDATE orders SET status = 'done'", true),
+            (SqlServer, "USE [archive--east] SELECT 1", false),
+            (SqlServer, "USE [archive#east] UPDATE orders SET status = 'done'", true),
+            (SqlServer, "USE shop /* outer /* note */ done */ UPDATE orders SET status = 'done'", true),
+            (SqlServer, "USE shop USE [北#区]\nSELECT 1", false),
+            (Mysql, "USE shop; SELECT 1", false),
+            (Neo4j, "MATCH (n) DELETE n", true),
+            (Neo4j, "MATCH (n) RETURN n", false),
+        ] {
+            assert_eq!(repeating_changes_data(sql, database_type), changes, "{database_type:?}: {sql}");
         }
     }
 }

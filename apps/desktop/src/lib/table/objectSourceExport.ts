@@ -3,6 +3,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { exportSavedSqlFileContent, savedSqlExportFileName } from "@/lib/savedSql/savedSqlExport";
 import { stripSqlExtension } from "@/lib/savedSql/savedSqlFileName";
 import { getSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
+import { createsSourceRoutine } from "@/lib/table/objectSourceEditor";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
@@ -325,6 +326,23 @@ export function buildReplayableObjectSourceSql(input: BuildReplayableObjectSourc
   }
 
   return ensureStatementTerminated(text, databaseType);
+}
+
+/** Build an explicit replacement script for the same existing MySQL routine. */
+export function buildMysqlRoutineReplacementSql(input: BuildReplayableObjectSourceSqlInput): string {
+  const { schema, name, databaseType, objectType, source } = input;
+  if (databaseType !== "mysql" || !schema || !name || (objectType !== "PROCEDURE" && objectType !== "FUNCTION")) return "";
+
+  const statements = splitSqlStatementRanges(source, databaseType);
+  if (statements.length !== 1) return "";
+  const definition = statements[0].sql;
+  const start = firstExecutableTokenStart(definition, databaseType);
+  if (start === undefined || !createsSourceRoutine(objectType, name, definition.slice(start))) return "";
+
+  let delimiter = "$$";
+  for (let index = 1; definition.includes(delimiter); index++) delimiter = `$DBX_${index}$`;
+  const qualifiedName = formatQualifiedObjectName(schema, name, databaseType);
+  return [`USE ${quoteObjectIdentifier(schema, true)};`, `DROP ${objectType} IF EXISTS ${qualifiedName};`, "", `DELIMITER ${delimiter}`, definition.trimEnd(), delimiter, "DELIMITER ;"].join("\n");
 }
 
 /**

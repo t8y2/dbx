@@ -1,6 +1,7 @@
 import { buildSqlParserErrorDiagnostic, MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH, sqlTextSpanToOffsetRange, type SqlSemanticDiagnostic } from "@/lib/sql/semantic/diagnostics";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
-import type { SqlReferenceAnalysis, SqlTextSpan } from "@/types/database";
+import { normalizeXmlComparisonsForAnalysis } from "@/lib/sql/sqlParameters";
+import type { DatabaseType, SqlReferenceAnalysis, SqlTextSpan } from "@/types/database";
 
 const KEYWORDS = "SELECT FROM WHERE JOIN INNER LEFT RIGHT FULL OUTER CROSS NATURAL ON USING GROUP BY ORDER HAVING LIMIT OFFSET FETCH UNION INTERSECT EXCEPT INSERT INTO VALUES UPDATE SET DELETE CREATE ALTER DROP TRUNCATE EXPLAIN WITH RETURNING DISTINCT".split(" ");
 const MAX_REPAIR_ATTEMPTS = 3;
@@ -17,15 +18,15 @@ function isSingleEdit(left: string, right: string): boolean {
 
 export interface SqlDiagnosticReferenceAnalysis {
   analysis: SqlReferenceAnalysis;
-  keywordDiagnostic?: SqlSemanticDiagnostic;
+  recoveryDiagnostic?: SqlSemanticDiagnostic;
 }
 
 /**
- * Recover one misspelled keyword for diagnostics only. The original SQL must
+ * Recover a misspelled keyword or escaped comparison for diagnostics only. The original SQL must
  * fail parsing and a replacement must parse in the same dialect before it is
  * accepted. Valid identifiers and aliases never enter the recovery path.
  */
-export async function analyzeSqlDiagnosticReferences(sql: string, dialect: string, analyze: (sql: string) => Promise<SqlReferenceAnalysis>): Promise<SqlDiagnosticReferenceAnalysis> {
+export async function analyzeSqlDiagnosticReferences(sql: string, dialect: string, analyze: (sql: string) => Promise<SqlReferenceAnalysis>, databaseType?: DatabaseType): Promise<SqlDiagnosticReferenceAnalysis> {
   try {
     return { analysis: await analyze(sql) };
   } catch (error) {
@@ -34,11 +35,36 @@ export async function analyzeSqlDiagnosticReferences(sql: string, dialect: strin
     const errorRange = diagnostic && sqlTextSpanToOffsetRange(sql, diagnostic.span);
     if (!diagnostic || !errorRange) throw error;
 
+    // A malformed CASE may be reported at WHEN, far from the XML entity.
+    // Only blame the entity when decoding it makes the statement parse.
+    const normalized = normalizeXmlComparisonsForAnalysis(sql, databaseType);
+    let attempts = 0;
+    if (normalized !== sql) {
+      attempts++;
+      try {
+        const analysis = await analyze(normalized);
+        let offset = 0;
+        while (sql[offset] === normalized[offset]) offset++;
+        const prefix = sql.slice(0, offset).split("\n");
+        const line = prefix.length;
+        const column = prefix[line - 1]!.length + 1;
+        return {
+          analysis,
+          recoveryDiagnostic: {
+            message: sql.slice(offset, offset + 4) + " → " + normalized[offset],
+            severity: "error",
+            span: { start_line: line, start_column: column, end_line: line, end_column: column + 3 },
+          },
+        };
+      } catch {
+        // Keep the original error unless keyword recovery succeeds.
+      }
+    }
+
     const tokens = tokenizeSqlSemantic(sql, dialect).filter((token) => token.kind !== "comment");
     const errorIndex = tokens.findIndex((token) => token.span.end > errorRange.from);
     // Parsers may consume a typo as an alias and report the following token.
     const nearby = [tokens[errorIndex], tokens[errorIndex - 1]];
-    let attempts = 0;
     for (const token of nearby) {
       if (token?.kind !== "word" || !/^[A-Za-z]{3,}$/.test(token.text)) continue;
       const word = token.text.toUpperCase();
@@ -71,7 +97,7 @@ export async function analyzeSqlDiagnosticReferences(sql: string, dialect: strin
             ...(analysis.group_by_violations && { group_by_violations: analysis.group_by_violations.map((violation) => ({ ...violation, span: remap(violation.span) })) }),
             ...(analysis.unknown_qualifiers && { unknown_qualifiers: analysis.unknown_qualifiers.map((unknown) => ({ ...unknown, span: remap(unknown.span) })) }),
           },
-          keywordDiagnostic: {
+          recoveryDiagnostic: {
             message: `${token.text} → ${keyword}\n${diagnostic.message}`,
             severity: "error",
             span: { start_line: line, start_column: column, end_line: line, end_column: column + token.text.length - 1 },

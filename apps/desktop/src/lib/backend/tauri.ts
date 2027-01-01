@@ -4,9 +4,11 @@ import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadC
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
 import type { StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import type { AppThemeMode } from "@/lib/app/appTheme";
+import { disconnectConnectionsBeforeQuit, type DisconnectConnectionsBeforeQuitOptions } from "@/lib/app/appQuitCleanup";
 import type { SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { notifySavedSqlLibraryChanged } from "@/lib/savedSql/savedSqlLibraryEvents";
 import { Channel, Resource } from "@tauri-apps/api/core";
 import { SnapshotCompletionError, unwrapSnapshotCompletion } from "@/lib/export/snapshotCompletion";
@@ -20,10 +22,36 @@ import type { DatabaseBackupCommand, DatabaseBackupBackgroundStatus } from "@/li
 import type { NativeJobContext, NativeJobDetails, NativeJobList, NativeJobListRequest, NativeJobRequest, NativeJobOperationStatus, NativeJobPreparedPlan, NativeJobRef, NativeJobReferenceCatalog, NativeJobReferenceListRequest } from "@/lib/database/nativeJobs";
 import { functionDiffsToWire, functionInfoFromWire, schemaDiffPreparationFromWire, schemaDiffPreparationToWire, type FunctionInfoWire, type SchemaDiffPreparationWire } from "./functionInfoTransport";
 import type { OracleRoutineSnapshot, OracleRoutineOperation, OracleRoutineOperationObservation, OracleRoutineSaveInput, OracleRoutinePlanInput, OracleRoutinePlan, OracleRoutineReadOptions, OracleRoutineIdentity } from "@/types/schemaDiff";
+import type { SchemaDiffTableMetadataBatch } from "@/lib/schema/schemaDiffMetadataLoad";
 import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOperationRequest, PlDebugReadRequest, PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
 import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 import { HOST_OBSERVATION_EVENT, HOST_OBSERVATION_GAP_EVENT, type PluginHostObservationEvent, type PluginHostObservationGap } from "@/types/pluginObservation";
+
+import type { PlRoutineCancelScope, PlRoutineInspectRequest, PlRoutineInspectResult, PlRoutineExecuteRequest, PlRoutineSnapshot, PlRoutineResultPage } from "./pl-routine";
+
+export function plRoutineSupports(connectionId: string, database: string): Promise<boolean> {
+  return invoke("pl_routine_supports", { connectionId, database });
+}
+
+export function plRoutineInspect(request: PlRoutineInspectRequest): Promise<PlRoutineInspectResult> {
+  return invoke("pl_routine_inspect", { request });
+}
+export function plRoutineExecute(request: PlRoutineExecuteRequest): Promise<PlRoutineSnapshot> {
+  return invokeBackend("pl_routine_execute", { request });
+}
+export function plRoutineStatus(connectionId: string, executionId: string): Promise<PlRoutineSnapshot> {
+  return invoke("pl_routine_status", { connectionId, executionId });
+}
+export function plRoutineCancel(connectionId: string, executionId: string, scope: PlRoutineCancelScope): Promise<boolean> {
+  return invoke("pl_routine_cancel", { connectionId, executionId, scope });
+}
+export function plRoutineGetResultPage(connectionId: string, executionId: string, generation: string, resultId: string, offset: number, limit: number): Promise<PlRoutineResultPage> {
+  return invoke("pl_routine_result_page", { connectionId, executionId, generation, resultId, offset, limit });
+}
+export function plRoutineReleaseResults(connectionId: string, executionId: string): Promise<void> {
+  return invoke("pl_routine_release_results", { connectionId, executionId });
+}
 
 export function plDebugBootstrap(): Promise<PlDebugBootstrap> {
   return invoke("pl_debug_bootstrap");
@@ -69,6 +97,10 @@ export function plDebugRead(request: PlDebugReadRequest): Promise<Record<string,
   return invoke("pl_debug_read", { request });
 }
 
+export function plDebugDiscardResults(reference: PlDebugSessionRef, generation: number): Promise<void> {
+  return invoke("pl_debug_discard_results", { reference, generation });
+}
+
 export function databaseBackupCommand<T = unknown>(command: DatabaseBackupCommand): Promise<T> {
   return invoke("database_backup_command", { command });
 }
@@ -100,6 +132,7 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
 
 import type { MigrationPreflight, MigrationReport, CredentialResetPreparation, CredentialResetReport } from "./migration";
 export type { MigrationPreflight, MigrationReport } from "./migration";
+export const openTemporaryWorkspace = (): Promise<void> => invoke("open_temporary_workspace");
 export const migrationStatus = (retry = false): Promise<MigrationPreflight> => invoke("migration_status", { retry });
 export const migrationStart = (): Promise<MigrationReport> => invoke("migration_start");
 export const migrationRetry = (): Promise<MigrationReport> => invoke("migration_retry");
@@ -179,6 +212,7 @@ import type {
   JdbcMavenBundleInfo,
   JdbcPluginStatus,
   SavedSqlFile,
+  SavedSqlTargetUpdate,
   SavedSqlFolder,
   SavedSqlLibrary,
   SshConfigHostEntry,
@@ -401,6 +435,7 @@ export interface DriverRuntimeSummary {
 
 export interface DesktopSettings {
   show_tray_icon: boolean;
+  minimize_to_tray_on_start: boolean;
   app_theme_mode?: AppThemeMode;
   linux_floating_frame_enabled?: boolean;
   icon_theme: "default" | "black";
@@ -469,6 +504,15 @@ export interface SavedSqlSyncEntry {
 export interface SavedSqlSyncRequest {
   targetDir: string;
   entries: SavedSqlSyncEntry[];
+}
+
+export interface SavedSqlClipboardFile {
+  fileName: string;
+  sql: string;
+}
+
+export interface SavedSqlClipboardRequest {
+  files: SavedSqlClipboardFile[];
 }
 
 export interface WebDavConfig {
@@ -615,6 +659,7 @@ export interface SnippetSyncSummary {
   exportedAt?: string;
   appVersion?: string;
   remoteContentHash?: string;
+  encryptedSecretsPresent?: boolean;
   unchanged: boolean;
   legacyCleanupRequiredId?: string;
 }
@@ -640,7 +685,10 @@ export interface AppSupportInfo {
   osName: string;
   osVersion?: string | null;
   arch: string;
+  /** Linux only. A null value means no desktop session could be identified. */
+  desktopEnvironment?: string | null;
   userAgent?: string;
+  kylin?: { glibc: string; gtk: string; webkit: string; packages?: string[] };
   databaseTypes?: string[];
   localDriverVersions?: Array<{ dbType: string; version: string }>;
   aiProviders?: string[];
@@ -659,6 +707,9 @@ export interface QueryPaginationExecutionPlanOptions {
   pagination: QueryPagination;
   useAgentCursor: boolean;
   firstPageUsesActualSql?: boolean;
+  /** Force the first page onto an Agent result session so multi-page exports
+   *  stay on one stable result set without changing interactive grid paging. */
+  forceAgentCursor?: boolean;
   /** Optimizer hint injected into the generated count (dbx_count) and page (dbx_page) SQL.
    *  Example: GaussDB parallel execution hint: + set(query_dop 8). */
   executionHint?: string;
@@ -680,6 +731,8 @@ export interface QueryPaginationExecutionPlan {
   useAgentResultSession: boolean;
   paginationRowNumberColumn?: string;
   paginationError?: string;
+  /** The statement changes data: it has no pages and must not run again unasked. */
+  changesData?: boolean;
 }
 
 export type QuerySortDirection = "asc" | "desc";
@@ -893,6 +946,7 @@ export async function aiAgentStream(
   selectedDatabases?: string[],
   allowSkills = false,
   pluginConnectionIds: string[] = [],
+  webSearchEnabled = false,
 ): Promise<string> {
   const unlisten: UnlistenFn = await listen<TauriAgentEvent>("ai-agent-event", (event) => {
     const payload = event.payload;
@@ -919,11 +973,24 @@ export async function aiAgentStream(
       selectedDatabases,
       allowSkills,
       pluginConnectionIds,
+      webSearchEnabled,
     });
   } catch (e) {
     unlisten();
     throw e;
   }
+}
+
+export async function loadWebSearchConfig(): Promise<import("@/types/ai").WebSearchConfig> {
+  return invoke("load_web_search_config");
+}
+
+export async function loadWebSearchStatus(): Promise<import("@/types/ai").WebSearchStatus> {
+  return invoke("load_web_search_status");
+}
+
+export async function saveWebSearchConfig(config: import("@/types/ai").WebSearchConfig): Promise<void> {
+  return invoke("save_web_search_config", { config });
 }
 
 export async function saveAiConfig(config: AiConfig): Promise<void> {
@@ -1279,8 +1346,14 @@ export async function saveTransferTaskLibrary(library: unknown): Promise<void> {
   return invoke("save_transfer_task_library", { library });
 }
 
-export async function completeAppClose(action: "quit" | "hide", quitRequestId?: string): Promise<void> {
-  return invoke("complete_app_close", { action, ...(quitRequestId ? { quitRequestId } : {}) });
+export async function completeAppClose(action: "quit" | "hide", quitRequestId?: string, cleanup?: DisconnectConnectionsBeforeQuitOptions): Promise<void> {
+  const disconnectConnectionIds = action === "quit" && cleanup?.enabled ? [...cleanup.connectionIds] : undefined;
+  const plan = await invoke<{ requestId: string; connectionIds: string[] } | null>("complete_app_close", { action, quitRequestId, disconnectConnectionIds });
+  if (!plan) return;
+
+  // Only the last approving window receives the combined connection list.
+  await disconnectConnectionsBeforeQuit({ enabled: true, connectionIds: plan.connectionIds, disconnect: cleanup?.disconnect ?? disconnectDb, timeoutMs: cleanup?.timeoutMs });
+  await invoke("complete_app_close", { action, quitRequestId: plan.requestId });
 }
 
 export async function completeWindowClose(): Promise<void> {
@@ -1460,8 +1533,12 @@ export async function saveSnippetSyncId(provider: SnippetProvider, snippetId?: s
   return invoke("save_snippet_sync_id", { provider, snippetId, instanceUrl });
 }
 
-export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig): Promise<SnippetSyncSettings> {
-  return invoke("retry_snippet_legacy_cleanup", { config });
+export async function initializeSnippetSyncId(provider: SnippetProvider, snippetId: string, instanceUrl?: string): Promise<boolean> {
+  return invoke("initialize_snippet_sync_id", { provider, snippetId, instanceUrl });
+}
+
+export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig, expectedLegacyId?: string): Promise<SnippetSyncSettings> {
+  return invoke("retry_snippet_legacy_cleanup", { config, expectedLegacyId });
 }
 
 export async function snippetSyncInspect(config: SnippetSyncConfig, snippetPassphrase?: string, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {
@@ -1561,8 +1638,8 @@ export async function writeExternalSqlFile(path: string, content: string, option
   });
 }
 
-export async function saveExternalSqlFile(defaultFileName: string, content: string, filterExtension?: string, encoding?: string, defaultDirectory?: string): Promise<{ path: string; version: ExternalSqlFileVersion } | null> {
-  return invoke("save_external_sql_file", { defaultFileName, content, filterExtension, encoding: encoding ?? "utf8", defaultDirectory });
+export async function saveExternalSqlFile(defaultFileName: string, content: string, filterExtension?: string, encoding?: string, defaultDirectory?: string, saveInDefaultDirectory?: boolean): Promise<{ path: string; version: ExternalSqlFileVersion } | null> {
+  return invoke("save_external_sql_file", { defaultFileName, content, filterExtension, encoding: encoding ?? "utf8", defaultDirectory, ...(saveInDefaultDirectory ? { saveInDefaultDirectory } : {}) });
 }
 
 export interface SqlFileEntry {
@@ -2014,6 +2091,10 @@ export async function listDatabases(connectionId: string): Promise<DatabaseInfo[
   return invoke("list_databases", { connectionId });
 }
 
+export async function listSqlServerSidebarDatabases(connectionId: string): Promise<DatabaseInfo[] | null> {
+  return invoke("list_sqlserver_sidebar_databases", { connectionId });
+}
+
 export async function listDatabaseMetadata(connectionId: string): Promise<DatabaseInfo[]> {
   return invoke("list_database_metadata", { connectionId });
 }
@@ -2253,6 +2334,7 @@ export async function getColumns(connectionId: string, database: string, schema:
 }
 
 export interface TableMetadataBatchRequest {
+  columnsAndIndexesOnly?: boolean;
   connectionId: string;
   database: string;
   tables: { schema: string; name: string }[];
@@ -2277,6 +2359,15 @@ export async function getSqlServerColumnMetadata(connectionId: string, database:
     database,
     schema,
     table,
+  });
+}
+
+export async function loadSchemaDiffMetadata(connectionId: string, database: string, schema: string, tables: readonly string[]): Promise<SchemaDiffTableMetadataBatch> {
+  return invoke("load_schema_diff_metadata", {
+    connectionId,
+    database,
+    schema,
+    tables: [...tables],
   });
 }
 
@@ -2366,6 +2457,8 @@ export async function executeMulti(
   schema?: string,
   executionId?: string,
   options?: {
+    /** Local-only precondition, never serialized. */
+    assertDestination?: () => void;
     maxRows?: number;
     catalog?: string;
     fetchSize?: number;
@@ -2389,6 +2482,8 @@ export async function executeMulti(
     reportCompilationErrors?: boolean;
   },
 ): Promise<QueryResult[]> {
+  const { assertDestination, ...invokeOptions } = options ?? {};
+  assertDestination?.();
   const diagnosticsEnabled = isDebugLoggingEnabled();
   const startedAt = diagnosticsEnabled ? performance.now() : 0;
   try {
@@ -2398,7 +2493,7 @@ export async function executeMulti(
       sql,
       schema,
       executionId,
-      ...options,
+      ...invokeOptions,
     });
     if (diagnosticsEnabled) {
       appendDebugLog("info", "[DBX][query-transport:tauri]", {
@@ -2445,6 +2540,7 @@ export async function executeMultiWithProgress(
   onProgress: (progress: ExecuteMultiProgress) => void,
   schema?: string,
   options?: {
+    assertDestination?: () => void;
     maxRows?: number;
     catalog?: string;
     fetchSize?: number;
@@ -2467,11 +2563,12 @@ export async function executeMultiWithProgress(
   },
 ): Promise<QueryResult[]> {
   const executionId = options?.executionId ?? uuid();
-  const { executionId: _executionId, ...invokeOptions } = options ?? {};
+  const { executionId: _executionId, assertDestination, ...invokeOptions } = options ?? {};
   const unlisten = await listen<ExecuteMultiProgress>("query-batch-progress", (event) => {
     if (event.payload.executionId === executionId) onProgress(event.payload);
   });
   try {
+    assertDestination?.();
     return await invoke("execute_multi", { connectionId, database, sql, schema, executionId, ...invokeOptions });
   } catch (error) {
     throw new BackendErrorException(error);
@@ -2590,8 +2687,8 @@ export async function executeInTransaction(connectionId: string, database: strin
   });
 }
 
-export async function beginManualTransaction(connectionId: string, database: string, schema?: string, catalog?: string): Promise<string> {
-  return invokeBackend("begin_manual_transaction", { connectionId, database, schema, catalog });
+export async function beginManualTransaction(connectionId: string, database: string, schema?: string, catalog?: string, workspaceClientSessionId?: string): Promise<string> {
+  return invokeBackend("begin_manual_transaction", { connectionId, database, schema, catalog, ...(workspaceClientSessionId === undefined ? {} : { workspaceClientSessionId }) });
 }
 
 export async function executeInManualTransaction(
@@ -2609,6 +2706,7 @@ export async function executeInManualTransaction(
   boundStatements?: BlobBoundStatement[],
   deferLobs?: boolean,
   reportCompilationErrors?: boolean,
+  preservePartialResults?: boolean,
 ): Promise<QueryResult[]> {
   return invokeBackend("execute_in_manual_transaction", {
     txnSessionId,
@@ -2625,6 +2723,7 @@ export async function executeInManualTransaction(
     boundStatements,
     deferLobs,
     reportCompilationErrors,
+    preservePartialResults,
   });
 }
 
@@ -2963,6 +3062,8 @@ export interface BlobBoundStatement {
   blobParameters: string[];
 }
 
+export type DataGridRollbackUnavailableReason = "missing_primary_key" | "generated_insert_key" | "unrestorable_deleted_row" | "unsupported_engine" | "no_rollback_sql";
+
 export interface DataGridSavePreparation {
   validationError?: string;
   statements: string[];
@@ -2970,10 +3071,15 @@ export interface DataGridSavePreparation {
   executionSchema?: string;
   keylessGuards?: DataGridSaveGuard[];
   boundStatements?: BlobBoundStatement[];
+  rollbackGuards?: DataGridSaveGuard[];
+  rollbackExpectedAffectedRows?: number;
+  rollbackUnavailableReason?: DataGridRollbackUnavailableReason;
+  rollbackBoundStatements?: BlobBoundStatement[];
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return invoke("prepare_data_grid_save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return invoke("prepare_data_grid_save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {
@@ -3216,6 +3322,10 @@ export async function getTableDisplayDdl(connectionId: string, database: string,
   });
 }
 
+export async function getOpenGaussIntervalPartitionSnapshot(connectionId: string, database: string, schema: string, table: string): Promise<string> {
+  return invoke("get_table_ddl", { connectionId, database, schema, table, intervalPartitionSnapshotOnly: true });
+}
+
 export async function prepareSchemaDiff(options: SchemaDiffPreparationOptions): Promise<SchemaDiffPreparation> {
   return schemaDiffPreparationFromWire(await invoke<SchemaDiffPreparationWire>("prepare_schema_diff", { options: schemaDiffPreparationToWire(options) }));
 }
@@ -3224,7 +3334,18 @@ export async function listDialectDataTypes(dialectName: string): Promise<string[
   return invoke("list_dialect_data_types", { dialectName });
 }
 
-export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: DatabaseType, targetSchema?: string, functionDiffs?: FunctionDiff[], sequenceDiffs?: SequenceDiff[], ruleDiffs?: RuleDiff[], ownerDiffs?: OwnerDiff[], cascadeDelete?: boolean, compareCharset?: boolean): Promise<string> {
+export async function generateSchemaSyncSql(
+  diffs: TableDiff[],
+  databaseType: DatabaseType,
+  targetSchema?: string,
+  functionDiffs?: FunctionDiff[],
+  sequenceDiffs?: SequenceDiff[],
+  ruleDiffs?: RuleDiff[],
+  ownerDiffs?: OwnerDiff[],
+  cascadeDelete?: boolean,
+  compareCharset?: boolean,
+  targetServerVersion?: string,
+): Promise<string> {
   return invoke("generate_schema_sync_sql", {
     diffs,
     databaseType,
@@ -3235,6 +3356,7 @@ export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: Da
     ownerDiffs: ownerDiffs ?? [],
     cascadeDelete: cascadeDelete ?? false,
     compareCharset: compareCharset ?? true,
+    ...(targetServerVersion ? { targetServerVersion } : {}),
   });
 }
 
@@ -3524,6 +3646,100 @@ export async function writePluginLocalFileChunk(pluginId: string, handleId: stri
 
 export async function closePluginLocalFile(pluginId: string, handleId: string): Promise<void> {
   return invoke("plugin_file_close", { pluginId, handleId });
+}
+
+export async function pickPluginLocalFolder(pluginId: string, sessionId: string, readOnly?: boolean, defaultRef?: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+  return invoke("plugin_file_pick_folder", {
+    pluginId,
+    sessionId,
+    readOnly: readOnly === true,
+    defaultRef: defaultRef || null,
+  });
+}
+
+/** Recently granted project folders as opaque ids plus masked labels; paths stay in the host. */
+export async function recentPluginLocalFolders(pluginId: string): Promise<Array<{ id: string; name: string; label: string; needsConfirmation?: boolean }>> {
+  return invoke("plugin_file_recent_folders", { pluginId });
+}
+
+/** Revoke one saved folder grant, releasing live handles opened through it. */
+export async function forgetPluginLocalFolderGrant(pluginId: string, reference: string): Promise<boolean> {
+  return invoke("plugin_file_forget_folder_grant", { pluginId, reference });
+}
+
+/** Reopen a previously granted folder by opaque id without a dialog; the host re-validates the grant and rejects (it never resolves null) when the reference is unknown, the directory is gone or its identity changed. */
+export async function openPluginLocalFolderByRef(pluginId: string, reference: string, sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string }> {
+  return invoke("plugin_file_open_folder_ref", { pluginId, sessionId, reference });
+}
+
+/** Release the folder grants created by one workbench session; sibling workbenches keep theirs. */
+export async function closePluginSessionFolders(pluginId: string, sessionId: string): Promise<number> {
+  return invoke("plugin_file_folder_close_session", { pluginId, sessionId });
+}
+
+export async function listPluginLocalFolder(pluginId: string, folderHandleId: string, options?: { subPath?: string; extensions?: string[] }): Promise<{ entries: Array<{ name: string; relativePath: string; kind: "file" | "directory"; size?: number; modifiedAt?: number }>; truncated: boolean }> {
+  return invoke("plugin_file_folder_list", {
+    pluginId,
+    folderHandleId,
+    subPath: options?.subPath ?? null,
+    extensions: options?.extensions ?? null,
+  });
+}
+
+export async function readPluginLocalFolderText(pluginId: string, folderHandleId: string, relativePath: string): Promise<string> {
+  return invoke("plugin_file_folder_read_text", { pluginId, folderHandleId, relativePath });
+}
+
+export async function readPluginLocalFolderBinary(pluginId: string, folderHandleId: string, relativePath: string): Promise<string> {
+  return invoke("plugin_file_folder_read_binary", { pluginId, folderHandleId, relativePath });
+}
+
+/** Reads a granted folder entry for an editor tab. The text, encoding and
+ *  version come from the descriptor Rust verified, so an entry replaced after the
+ *  check cannot change what the tab shows. Handing the file to another
+ *  application is deliberately not offered: that hand-off can only carry a name,
+ *  which the other process would re-open. */
+export async function readPluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string, maxSizeBytes?: number, encoding?: string): Promise<{ path: string; content: string; version: ExternalSqlFileVersion; encoding: NonNullable<ExternalSqlFileSnapshot["encoding"]> }> {
+  return invoke("plugin_file_folder_open_entry", { pluginId, folderHandleId, relativePath, maxSizeBytes: maxSizeBytes ?? null, encoding: encoding ?? null });
+}
+
+export async function inspectPluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string): Promise<ExternalSqlFileStatus> {
+  return invoke("plugin_file_folder_inspect_entry", { pluginId, folderHandleId, relativePath });
+}
+
+export async function writePluginLocalFolderText(pluginId: string, folderHandleId: string, relativePath: string, content: string, create = true): Promise<void> {
+  return invoke("plugin_file_folder_write_text", { pluginId, folderHandleId, relativePath, content, create });
+}
+
+export async function writePluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string, content: string, encoding = "auto", options: { expectedContentHash?: string; expectedMissing?: boolean } = {}): Promise<ExternalSqlFileWriteResult> {
+  return invoke("plugin_file_folder_write_editor_entry", {
+    pluginId,
+    folderHandleId,
+    relativePath,
+    content,
+    encoding,
+    expectedContentHash: options.expectedContentHash ?? null,
+    expectedMissing: options.expectedMissing ?? false,
+  });
+}
+
+export async function writePluginLocalFolderBinary(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, create = true, offset?: number, finish?: boolean): Promise<void> {
+  // An offset means a chunked write for large files: chunks are staged and the
+  // chunk carrying `finish` replaces the destination. Without an offset the
+  // whole file is replaced atomically.
+  return invoke("plugin_file_folder_write_binary", {
+    pluginId,
+    folderHandleId,
+    relativePath,
+    dataBase64,
+    create,
+    ...(offset === undefined ? {} : { offset }),
+    ...(finish === undefined ? {} : { finish }),
+  });
+}
+
+export async function closePluginLocalFolder(pluginId: string, folderHandleId: string): Promise<void> {
+  return invoke("plugin_file_folder_close", { pluginId, folderHandleId });
 }
 
 export async function openPluginMedia(pluginId: string, method: string, params: Record<string, unknown>): Promise<string> {
@@ -3834,10 +4050,16 @@ export async function deleteSavedSqlFolder(id: string): Promise<void> {
   await notifySavedSqlLibraryChanged();
 }
 
-export async function saveSavedSqlFile(file: SavedSqlFile): Promise<SavedSqlFile> {
-  const saved = await invoke<SavedSqlFile>("save_saved_sql_file", { file });
+export async function saveSavedSqlFile(file: SavedSqlFile, restore = false): Promise<SavedSqlFile> {
+  const saved = await invoke<SavedSqlFile>("save_saved_sql_file", restore ? { file, restore } : { file });
   await notifySavedSqlLibraryChanged();
   return saved;
+}
+
+export async function updateSavedSqlTargets(updates: SavedSqlTargetUpdate[]): Promise<(string | null)[]> {
+  const errors = await invoke<(string | null)[]>("update_saved_sql_targets", { updates });
+  if (errors.some((error) => error === null)) await notifySavedSqlLibraryChanged();
+  return errors;
 }
 
 export async function saveDefaultQueryContent(id: string, sql: string, updatedAt: string): Promise<void> {
@@ -3845,8 +4067,14 @@ export async function saveDefaultQueryContent(id: string, sql: string, updatedAt
   await notifySavedSqlLibraryChanged();
 }
 
-export async function deleteSavedSqlFile(id: string): Promise<void> {
-  await invoke("delete_saved_sql_file", { id });
+export async function deleteSavedSqlFile(id: string, undoSnapshot = false): Promise<SavedSqlFile | null> {
+  const file = await invoke<SavedSqlFile | null>("delete_saved_sql_file", undoSnapshot ? { id, undoSnapshot } : { id });
+  await notifySavedSqlLibraryChanged();
+  return file;
+}
+
+export async function restoreSavedSqlFileLocation(id: string, fromFolderId: string | undefined, toFolderId: string | undefined, orderIndex: number): Promise<void> {
+  await invoke("restore_saved_sql_file_location", { id, fromFolderId, toFolderId, orderIndex });
   await notifySavedSqlLibraryChanged();
 }
 
@@ -3884,6 +4112,14 @@ export async function restoreSqliteDatabase(connectionId: string, sourcePath: st
 
 export async function syncSavedSqlDirectory(request: SavedSqlSyncRequest): Promise<void> {
   return invoke("sync_saved_sql_directory", { request });
+}
+
+export async function copySavedSqlFilesToClipboard(request: SavedSqlClipboardRequest): Promise<void> {
+  return invoke("copy_saved_sql_files_to_clipboard", { request });
+}
+
+export async function copyFilePathsToClipboard(paths: string[]): Promise<void> {
+  return invoke("copy_file_paths_to_clipboard", { paths });
 }
 
 export async function saveSidebarLayout(layout: import("@/types/database").SidebarLayout): Promise<void> {
@@ -3955,6 +4191,7 @@ export interface UpdateDownloadProgress {
 export type UpdateDownloadState = { state: "idle" | "installing" } | { state: "downloading"; attempt_id: string; version: string; progress: UpdateDownloadProgress | null } | { state: "ready"; update: DownloadedUpdate };
 
 export interface McpServerStatus {
+  windows_native_platform?: "win32-x64" | "win32-arm64" | null;
   installed: boolean;
   installation_source: "native" | "homebrew" | "npm" | null;
   npm_available: boolean;
@@ -3968,6 +4205,7 @@ export interface McpServerStatus {
   native_bin_path: string | null;
   script_path: string | null;
   data_dir: string | null;
+  local_key_policy?: "platform" | "managed" | null;
   install_command: string;
   update_command: string;
   uninstall_command: string;
@@ -3988,12 +4226,12 @@ export async function authorizeMcpKeychain(): Promise<string> {
   return invoke("authorize_mcp_keychain");
 }
 
-export async function installMcpServer(): Promise<string> {
-  return invoke("install_mcp_server");
+export async function installMcpServer(targetVersion?: string): Promise<string> {
+  return invoke("install_mcp_server", targetVersion ? { targetVersion } : undefined);
 }
 
-export async function installNativeMcpServer(): Promise<string> {
-  return invoke("install_native_mcp_server");
+export async function installNativeMcpServer(targetVersion?: string): Promise<string> {
+  return invoke("install_native_mcp_server", targetVersion ? { targetVersion } : undefined);
 }
 
 export async function uninstallMcpServer(): Promise<string> {
@@ -4078,6 +4316,7 @@ export interface RedisKeyMetadata {
   key_raw: string;
   key_type?: string;
   ttl: number;
+  string_preview?: RedisBlob;
 }
 
 export interface RedisDatabaseInfo {
@@ -4258,11 +4497,12 @@ export async function redisScanKeysBatch(connectionId: string, db: number, curso
   });
 }
 
-export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[]): Promise<RedisKeyMetadata[]> {
+export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[], includeStringPreview?: boolean): Promise<RedisKeyMetadata[]> {
   return invoke("redis_key_metadata_batch", {
     connectionId,
     db,
     keyRaws,
+    includeStringPreview,
   });
 }
 
@@ -4419,6 +4659,14 @@ export async function redisSetTtl(connectionId: string, db: number, keyRaw: stri
 
 export async function redisSetExpireAt(connectionId: string, db: number, keyRaw: string, expireAt: number): Promise<void> {
   return invoke("redis_set_expire_at", { connectionId, db, keyRaw, expireAt });
+}
+
+export type RedisTransfer = { kind: "copy"; target: number; replace: boolean } | { kind: "move"; target: number } | { kind: "dump" } | { kind: "restore"; payload: string; ttl_ms: number; replace: boolean };
+
+export type RedisTransferResult = { status: "applied" | "skipped" } | { status: "failed"; message: string } | { status: "dumped"; payload: string; ttl_ms: number };
+
+export async function redisTransferKeys(connectionId: string, db: number, keyRaws: string[], action: RedisTransfer): Promise<RedisTransferResult[]> {
+  return invoke("redis_transfer_keys", { connectionId, db, keyRaws, action });
 }
 
 export async function redisSetKeysTtl(connectionId: string, db: number, keyRaws: string[], ttl: number): Promise<RedisKeysExpiryResult> {
@@ -6589,8 +6837,28 @@ export async function cancelTransfer(transferId: string): Promise<void> {
   return invoke("cancel_transfer", { transferId });
 }
 
-export async function previewTransferOwnership(request: TransferRequest): Promise<TransferOwnershipPreview> {
-  return invoke("preview_transfer_ownership", { request });
+export interface TransferPreviewProgress {
+  foreignKeys: boolean;
+  completed: number;
+  total: number;
+}
+
+export async function previewTransferOwnership(request: TransferRequest, onProgress?: (progress: TransferPreviewProgress) => void, signal?: AbortSignal): Promise<TransferOwnershipPreview> {
+  const channel = new Channel<TransferPreviewProgress>();
+  const cancel = () => {
+    const window = getCurrentWebviewWindow();
+    void window.emitTo({ kind: "WebviewWindow", label: window.label }, "transfer-preview-cancel", request.transferId).catch(() => {});
+  };
+  channel.onmessage = (progress) => {
+    if (signal?.aborted) cancel();
+    else onProgress?.(progress);
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    return await invoke("preview_transfer_ownership", { request, onProgress: channel });
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 export interface SortTablesByFkOptions {
@@ -6636,6 +6904,7 @@ export interface TableImportParseOptions {
   dataStartRow?: number | null;
   lastDataRow?: number | null;
   trimValues?: boolean | null;
+  decodeFormulaGuard?: boolean | null;
   emptyStringAsNull?: boolean | null;
   /** 分隔文本里代表 NULL 的字面量。缺省表示用后端默认值 `\N`；空串表示关闭字面量，退回「空字段即 NULL」。 */
   nullLiteral?: string | null;
@@ -6655,6 +6924,15 @@ export interface TableImportPreviewRequest {
   previewLimit?: number | null;
 }
 
+export interface TableImportCreateTablePreviewRequest {
+  connectionId: string;
+  database?: string | null;
+  schema: string;
+  table: string;
+  sourceColumns: string[];
+  mappings: TableImportColumnMapping[];
+}
+
 export interface TableImportPreview {
   fileName: string;
   filePath: string;
@@ -6669,6 +6947,23 @@ export interface TableImportPreview {
   sourceFingerprint: string;
   effectiveEncoding?: TableImportTextEncoding | null;
   sheets?: string[];
+}
+
+export interface TableImportSqlPreviewRequest {
+  connectionId: string;
+  database: string;
+  filePath: string;
+  sourceFormat: TableImportSourceFormat;
+  parseOptions: TableImportParseOptions;
+  schema: string;
+  table: string;
+  mappings: TableImportColumnMapping[];
+  targetColumnTypes: [string, string][];
+  primaryKeyColumns: string[];
+  mode: TableImportMode;
+  conflictPolicy: TableImportConflictPolicy;
+  batchSize: number;
+  dateTimeFormat?: string;
 }
 
 export interface TableImportPreparedSource {
@@ -6743,6 +7038,19 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export interface TableImportSqlPreview {
+  sql: string;
+  sampleRows: number;
+}
+
+export function previewTableImportWriteSql(request: TableImportSqlPreviewRequest): Promise<TableImportSqlPreview> {
+  return invoke("preview_table_import_write_sql", { request });
+}
+
+export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
+  return invoke("preview_table_import_create_sql", { request });
 }
 
 export async function importTableFile(request: TableImportRequest, onProgress: (progress: TableImportProgress) => void): Promise<TableImportSummary> {
@@ -7098,6 +7406,7 @@ export interface TableExportRequest {
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
   bigintAsText?: boolean;
+  xlsxFontFamily?: string;
   primaryKeys?: string[];
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
   primaryKeyMode?: "include" | "exclude-generated" | "exclude-all";
@@ -7139,6 +7448,7 @@ export interface TableExportProgress {
   totalRows: number | null;
   status: TableExportStatus;
   errorMessage?: string;
+  webQueryResultDownloadGeneration?: string;
 }
 
 export interface QueryResultExportRequest {
@@ -7168,6 +7478,7 @@ export interface QueryResultExportRequest {
   clientSessionId?: string;
   /** MySQL source session, borrowed while streaming without transferring ownership. */
   sourceClientSessionId?: string;
+  sourceClientSessionToken?: string;
   /** Open manual transaction to read through, so the export sees its uncommitted changes. */
   txnSessionId?: string;
   executionId?: string;
@@ -7187,6 +7498,7 @@ export interface QueryResultExportRequest {
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
   bigintAsText?: boolean;
+  xlsxFontFamily?: string;
   autoFilter?: boolean;
   identifierQuote?: string;
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
@@ -7195,7 +7507,13 @@ export interface QueryResultExportRequest {
   primaryKeys?: string[];
 }
 
+const activeTableExports = new Map<string, { started: Promise<boolean>; cancelRequested: boolean }>();
+
 export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void, reportCompletion = false): Promise<TableExportProgress> {
+  if (activeTableExports.has(request.exportId)) throw new BackendErrorException("A table export with this ID is already running");
+  let finishStarting: (accepted: boolean) => void = () => {};
+  const operation = { started: new Promise<boolean>((resolve) => (finishStarting = resolve)), cancelRequested: false };
+  activeTableExports.set(request.exportId, operation);
   let unlisten: UnlistenFn | undefined;
   let invoked = false;
   let settled = false;
@@ -7214,22 +7532,40 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
     callback();
   };
 
+  let accepted = false;
   try {
-    unlisten = await listen<TableExportProgress>("table-export-progress", (event) => {
-      if (event.payload.exportId !== request.exportId) return;
-      onProgress(event.payload);
-      if (event.payload.status === "Unknown") {
-        finish(() => rejectTerminal(new SnapshotCompletionError("unknown", event.payload.errorMessage || "Export cleanup completion was not confirmed")));
-      } else if (event.payload.status === "Done" || event.payload.status === "Error" || event.payload.status === "Cancelled") {
-        if (event.payload.status === "Error") {
-          finish(() => rejectTerminal(new BackendErrorException(event.payload.errorMessage || "Export failed")));
-        } else {
-          finish(() => resolveTerminal(event.payload));
-        }
+    try {
+      unlisten = await listen<TableExportProgress>(
+        "table-export-progress",
+        (event) => {
+          if (event.payload.exportId !== request.exportId) return;
+          onProgress(event.payload);
+          if (event.payload.status === "Unknown") {
+            finish(() => rejectTerminal(new SnapshotCompletionError("unknown", event.payload.errorMessage || "Export cleanup completion was not confirmed")));
+          } else if (event.payload.status === "Done" || event.payload.status === "Error" || event.payload.status === "Cancelled") {
+            if (event.payload.status === "Error") {
+              finish(() => rejectTerminal(new BackendErrorException(event.payload.errorMessage || "Export failed")));
+            } else {
+              finish(() => resolveTerminal(event.payload));
+            }
+          }
+        },
+        { target: { kind: "WebviewWindow", label: getCurrentWebviewWindow().label } },
+      );
+      if (operation.cancelRequested) {
+        const cancelled: TableExportProgress = { exportId: request.exportId, tableName: request.tableName, rowsExported: 0, totalRows: null, status: "Cancelled" };
+        finish(() => {
+          onProgress(cancelled);
+          resolveTerminal(cancelled);
+        });
+      } else {
+        invoked = true;
+        await invoke("start_table_export", { request });
+        accepted = true;
       }
-    });
-    invoked = true;
-    await invoke("start_table_export", { request });
+    } finally {
+      finishStarting(accepted);
+    }
     return await terminalProgress;
   } catch (error) {
     if (!settled) {
@@ -7240,10 +7576,18 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
       throw new SnapshotCompletionError("failed", error instanceof Error ? error.message : String(error));
     }
     throw error instanceof BackendErrorException ? error : new BackendErrorException(error);
+  } finally {
+    activeTableExports.delete(request.exportId);
   }
 }
 
 export async function cancelTableExport(exportId: string): Promise<void> {
+  // The native side only accepts cancellation for an active task. Let this
+  // window finish registering its invocation before forwarding an early click.
+  const operation = activeTableExports.get(exportId);
+  if (!operation) return;
+  operation.cancelRequested = true;
+  if (!(await operation.started)) return;
   return invoke("cancel_table_export", { exportId });
 }
 
@@ -7481,6 +7825,7 @@ export async function exportQueryResultXlsx(
   dateTimeFormat?: string,
   headerCommentRows?: boolean,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   return invoke("export_query_result_xlsx", {
     request: {
@@ -7495,6 +7840,7 @@ export async function exportQueryResultXlsx(
       dateTimeFormat,
       headerCommentRows,
       ...(bigintAsText && { bigintAsText }),
+      ...(fontFamily && { fontFamily }),
     },
   });
 }
@@ -7514,6 +7860,7 @@ export async function exportQueryResultsXlsx(
   autoFilter?: boolean,
   dateTimeFormat?: string,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   return invoke("export_query_results_xlsx", {
     request: {
@@ -7522,6 +7869,7 @@ export async function exportQueryResultsXlsx(
       autoFilter,
       dateTimeFormat,
       ...(bigintAsText && { bigintAsText }),
+      ...(fontFamily && { fontFamily }),
     },
   });
 }

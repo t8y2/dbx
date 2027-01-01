@@ -150,7 +150,7 @@ describe("GitLab snippet sync HTTP API", () => {
   it("passes the selected instance to settings, ID, and transfer requests", async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) });
     vi.stubGlobal("fetch", fetchMock);
-    const { snippetSyncSettings, saveSnippetSyncId, snippetSyncTest } = await import("@/lib/backend/http");
+    const { snippetSyncSettings, saveSnippetSyncId, initializeSnippetSyncId, snippetSyncTest } = await import("@/lib/backend/http");
     const instanceUrl = "https://gitlab.example.com";
     await snippetSyncSettings("gitlab", instanceUrl);
     let [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit];
@@ -161,6 +161,12 @@ describe("GitLab snippet sync HTTP API", () => {
     [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit];
     expect(url).toBe("/api/cloud-sync/snippet/save-id");
     expect(JSON.parse(String(init.body))).toEqual({ provider: "gitlab", snippetId: "42", instanceUrl });
+
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => false });
+    expect(await initializeSnippetSyncId("gitlab", "43", instanceUrl)).toBe(false);
+    [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit];
+    expect(url).toBe("/api/cloud-sync/snippet/initialize-id");
+    expect(JSON.parse(String(init.body))).toEqual({ provider: "gitlab", snippetId: "43", instanceUrl });
 
     await snippetSyncTest({ provider: "gitlab", instanceUrl, token: "test-token" });
     [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit];

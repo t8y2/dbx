@@ -1111,6 +1111,8 @@ fn strip_sql_comments(sql: &str) -> String {
                     }
                     previous = next;
                 }
+                // A comment separates tokens like whitespace: `users/* x */WHERE` is `users WHERE`.
+                result.push(' ');
             }
             _ => result.push(ch),
         }
@@ -1428,6 +1430,36 @@ mod tests {
         assert_eq!(analysis.table_name, "CONTAINER");
         assert_eq!(analysis.table_alias.as_deref(), Some("c"));
         assert!(analysis.select_star);
+    }
+
+    #[test]
+    fn block_comments_separate_adjacent_tokens() {
+        for (sql, table, alias) in [
+            ("SELECT * FROM users/* active only */WHERE active = 1", "users", None),
+            ("SELECT * FROM users u/* alias */WHERE u.id = 1", "users", Some("u")),
+            ("SELECT * FROM users/* newest first */ORDER BY id DESC", "users", None),
+            ("SELECT * FROM users/* first page */LIMIT 10", "users", None),
+            ("SELECT * FROM/* source */users", "users", None),
+            ("SELECT id, name/* shown */FROM users", "users", None),
+            ("SELECT * FROM users/*a*//*b*/WHERE id = 1", "users", None),
+            ("SELECT * FROM sales/**/.orders", "orders", None),
+        ] {
+            let result = analyze_editable_query_editability(sql);
+
+            assert!(result.editable, "{sql}: {:?}", result.reason);
+            let analysis = result.analysis.unwrap();
+            assert_eq!(analysis.table_name, table, "{sql}");
+            assert_eq!(analysis.table_alias.as_deref(), alias, "{sql}");
+        }
+
+        let joined = analyze_editable_query_editability(
+            "SELECT o.* FROM orders o/* with customer */JOIN customers c ON c.id = o.customer_id",
+        );
+        assert!(joined.editable, "{:?}", joined.reason);
+        let sources = joined.analysis.unwrap().sources.unwrap();
+        let sources: Vec<_> =
+            sources.iter().map(|source| (source.table_name.as_str(), source.alias.as_deref())).collect();
+        assert_eq!(sources, [("orders", Some("o")), ("customers", Some("c"))]);
     }
 
     #[test]

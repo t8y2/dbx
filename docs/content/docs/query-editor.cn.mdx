@@ -138,6 +138,12 @@ vnoremap <Space>r :DbxExecuteSql<CR>
 
 无法安全改写的语句会提示 **Preview is not supported**，但仍可正常执行原语句。
 
+### MySQL手动模式下的提交按钮
+
+切换到手动事务模式后，执行 `CREATE TABLE` 或 `ALTER TABLE`，工具栏仍可能显示**提交**和**回滚**。DBX保留了当前标签页的手动会话，执行的语句又无法确认为只读，因此仍提供这两个操作。仅凭按钮无法判断服务器上一次提交发生在什么时候。
+
+MySQL的普通建表、改表操作可能已经隐式提交了同一会话中此前的写入。即使工具栏仍在手动模式，随后点击回滚也无法撤销已经提交的修改。请先单独处理待提交的写入，再执行结构变更。
+
 ## 执行范围与目标选择器
 
 | 范围 | 如何确定 | 适合场景 |
@@ -179,6 +185,18 @@ PostgreSQL、MySQL 和 SQLite 还会从整个编辑器文档读取未执行的 D
 - 对象源码视图支持搜索，并可以把 SQL 打开到编辑器继续修改
 
 导航依赖 SQL 解析和当前元数据。动态 SQL、同名对象或缺少 Schema 的引用可能需要手动确认目标。
+
+### PostgreSQL 外部表能打开，查询却找不到
+
+先对照表页路径和 SQL 标签工具栏中的连接、数据库。对象树可以同时展开多个库。即使 SQL 写了 `ext.orders`，PostgreSQL 也只在当前数据库的 `ext` Schema 中查找。若标签选的是 `postgres`，而外部表导入到了 `reporting`，请先在查询标签选择 `reporting`，再用只读查询验证。
+
+在报错的标签单独执行以下语句。把 `ext.orders` 换成导入后使用的本地名称，区分大小写时保留双引号，例如 `'ext."RemoteOrders"'`。
+
+```sql
+SELECT current_database(), current_schema(), to_regclass('ext.orders') AS local_relation;
+```
+
+`local_relation` 为 `NULL` 时，核对所选数据库、Schema、大小写及重命名后的本地表名。能解析名称时，再按[常见问题](/cn/docs/faq)中的步骤区分本地对象和远端连接问题。
 
 ## 跨 SQL 标签页书签
 

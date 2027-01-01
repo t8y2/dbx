@@ -226,6 +226,7 @@ pub async fn collect_snapshot_with_concurrency(
         };
         let mut loaded = if !cancelled(cancel) && chunk.len() > 1 && bulk {
             let request = metadata_batch::Request {
+                columns_and_indexes_only: false,
                 connection_id: connection_id.to_owned(),
                 database: options.database.clone(),
                 tables: chunk

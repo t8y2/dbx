@@ -3,6 +3,7 @@ import { createApp, h, ref, type App } from "vue";
 import { createI18n } from "vue-i18n";
 import { afterEach, expect, it, vi } from "vitest";
 import en from "@/i18n/locales/en";
+import type { ConnectionParameterContext } from "@/lib/connection/connectionParameterCatalog";
 import ConnectionParametersDialog from "./ConnectionParametersDialog.vue";
 
 let app: App | undefined;
@@ -11,13 +12,13 @@ function button(label: string) {
   return Array.from(document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")).find((element) => element.textContent?.trim() === label);
 }
 
-function mount(modelValue: string, initialParameter: string) {
+function mount(modelValue: string, initialParameter: string, context: ConnectionParameterContext = { db_type: "mysql" }) {
   const open = ref(true);
   const applied = vi.fn();
   const host = document.createElement("div");
   document.body.appendChild(host);
   app = createApp({
-    render: () => h(ConnectionParametersDialog, { open: open.value, "onUpdate:open": (value: boolean) => (open.value = value), modelValue, initialParameter, context: { db_type: "mysql" }, onApply: applied }),
+    render: () => h(ConnectionParametersDialog, { open: open.value, "onUpdate:open": (value: boolean) => (open.value = value), modelValue, initialParameter, context, onApply: applied }),
   });
   app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
   app.mount(host);
@@ -54,6 +55,25 @@ it("selects the default charset row when no override is configured", async () =>
 it("falls back to the first row when the requested parameter is unavailable", async () => {
   mount("time_zone=UTC", "missing");
   await vi.waitFor(() => expect(selectedParameter()).toBe("time_zone"));
+});
+
+it.each(["mysql", " MySQL ", "   "])("enables Init Script for native MySQL with profile %j", async (driver_profile) => {
+  mount("", "", { db_type: "mysql", driver_profile });
+  await vi.waitFor(() => expect(button("Init Script")?.disabled).toBe(false));
+});
+
+it.each([
+  { db_type: "mysql", driver_profile: " MariaDB " },
+  { db_type: "mysql", driver_profile: "tidb" },
+  { db_type: "mysql", driver_profile: "dolt" },
+  { db_type: "mysql", driver_profile: "doris" },
+  { db_type: "mysql", connection_string: "jdbc:mysql:mock" },
+  { db_type: "postgres" },
+  { db_type: "jdbc", driver_profile: "mysql" },
+])("hides Init Script for %j", async (context) => {
+  mount("", "", context);
+  await vi.waitFor(() => expect(button("Apply")).toBeTruthy());
+  expect(button("Init Script")).toBeUndefined();
 });
 
 it("applies MySQL startup statements as ordinary connection parameters without changing unrelated options", async () => {

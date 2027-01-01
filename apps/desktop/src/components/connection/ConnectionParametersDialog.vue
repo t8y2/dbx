@@ -37,7 +37,10 @@ type EditorMode = "table" | "raw" | "session";
 const mode = ref<EditorMode>("table");
 const sessionDraft = ref("");
 const sessionSource = ref("");
-const nativeMysql = computed(() => props.context.db_type === "mysql" && (!props.context.driver_profile || props.context.driver_profile === "mysql") && !props.context.connection_string?.trim());
+const nativeMysql = computed(() => {
+  const profile = props.context.driver_profile?.trim().toLowerCase() ?? "";
+  return props.context.db_type === "mysql" && (!profile || profile === "mysql") && !props.context.connection_string?.trim();
+});
 const filter = ref("all");
 const search = ref("");
 const selectedId = ref("");

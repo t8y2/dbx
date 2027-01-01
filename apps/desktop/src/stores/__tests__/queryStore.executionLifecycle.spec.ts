@@ -80,6 +80,311 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  describe("smart transactions on a query tab", () => {
+    it.each(["commit", "rollback"] as const)("keeps reads in a pending edit and returns to automatic reads after explicit %s", async (end) => {
+      const { store, id, tab } = setupSql();
+      vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["n"], rows: [[1]] }]);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("tx");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([{ ...emptyResult(), affected_rows: 1 }]);
+      store.toggleSmartTransaction(id);
+      await store.executeCurrentSql("SELECT 1 AS n", { tabId: id });
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(api.beginManualTransaction).not.toHaveBeenCalled();
+      await store.executeCurrentSql("UPDATE orders SET n = 2 WHERE id = 1", { tabId: id });
+      expect(tab.txnSessionId).toBe("tx");
+      expect(serializeOpenTabs([tab])[0]?.autoCommit).toBe(true);
+      store.toggleSmartTransaction(id);
+      expect(store.isSmartTransaction(tab)).toBe(true);
+      await store.executeCurrentSql("SELECT n FROM orders", { tabId: id });
+      expect(api.beginManualTransaction).toHaveBeenCalledOnce();
+      expect(api.executeInManualTransaction).toHaveBeenCalledTimes(2);
+      expect(api.commitManualTransaction).not.toHaveBeenCalled();
+      expect(api.rollbackManualTransaction).not.toHaveBeenCalled();
+      tab.txnNotice = "previous failure";
+      if (end === "commit") await store.commitTransaction(id);
+      else await store.rollbackTransaction(id);
+      expect(end === "commit" ? api.commitManualTransaction : api.rollbackManualTransaction).toHaveBeenCalledWith("tx");
+      expect(tab.txnNotice).toBeUndefined();
+      expect(tab.autoCommit).toBe(true);
+      await store.executeCurrentSql("SELECT 3 AS n", { tabId: id });
+      expect(api.executeMulti).toHaveBeenCalledTimes(2);
+      expect(tab.txnSessionId).toBeUndefined();
+    });
+
+    it.each(["commit", "rollback"] as const)("routes grid reads and writes from manual preference through a smart %s", async (end) => {
+      const { store, id, tab } = setupSql("sqlserver");
+      const sql = "SELECT 1 AS n";
+      vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["n"], rows: [[1]] }]);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("tx");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      vi.spyOn(api, "buildSortedQuerySql").mockResolvedValue({ ok: true, sql: sql + " ORDER BY n" });
+      store.setAutoCommit(id, false);
+      store.toggleSmartTransaction(id);
+      expect(serializeOpenTabs([tab])[0]?.autoCommit).toBe(false);
+      await store.executeTabSql(id, sql, { refreshActiveResultRun: true });
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(api.beginManualTransaction).not.toHaveBeenCalled();
+      await store.executeTabSql(id, "UPDATE orders SET n = 2 WHERE id = 1");
+      await store.executeTabSql(id, sql, { pagination: { limit: 10, offset: 10 } });
+      expect(api.executeInManualTransaction).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(api.executeInManualTransaction).mock.calls[1]?.[0]).toBe("tx");
+      tab.txnNotice = "previous failure";
+      if (end === "commit") await store.commitTransaction(id);
+      else await store.rollbackTransaction(id);
+      expect(tab.autoCommit).toBe(true);
+      expect(tab.txnNotice).toBeUndefined();
+      await store.executeTabSql(id, sql, { querySort: { resultColumns: ["n"], columnIndex: 0, column: "n", direction: "asc" } });
+      await store.executeTabSql(id, sql, { pagination: { limit: 10, offset: 10 } });
+      expect(api.executeMulti).toHaveBeenCalledTimes(3);
+      expect(api.beginManualTransaction).toHaveBeenCalledOnce();
+      store.toggleSmartTransaction(id);
+      expect(tab.autoCommit).toBe(false);
+      await store.executeTabSql(id, sql);
+      expect(api.beginManualTransaction).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([false, true])("keeps the smart transaction state when a SQL Server refresh is not confirmed (active: %s)", async (active) => {
+      const { store, id, tab } = setupSql("sqlserver");
+      const sql = "UPDATE orders SET n = 2 WHERE id = 1";
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-1");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      vi.mocked(api.prepareQueryPaginationExecutionPlan).mockResolvedValue({ sqlToExecute: sql, useAgentResultSession: false, changesData: true });
+      if (active) await store.executeTabSql(id, sql);
+      const notice = tab.txnNotice;
+      await store.executeTabSql(id, sql, { refreshActiveResultRun: true });
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.executeInManualTransaction).toHaveBeenCalledTimes(active ? 1 : 0);
+      expect(api.beginManualTransaction).toHaveBeenCalledTimes(active ? 1 : 0);
+      expect(tab.txnSessionId).toBe(active ? "sqlserver-txn-1" : undefined);
+      expect(tab.txnStatus).toBe(active ? "active" : undefined);
+      expect(tab.txnNotice).toBe(notice);
+      expect(tab.autoCommit).toBe(!active);
+    });
+
+    it("does not dispatch a prepared write outside the smart transaction that owned it", async () => {
+      const { store, id, tab } = setupSql();
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("tx");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
+      const sql = "UPDATE orders SET n = 2 WHERE id = 1";
+      await store.executeTabSql(id, sql);
+      const plan = deferred<Awaited<ReturnType<typeof api.prepareQueryPaginationExecutionPlan>>>();
+      vi.mocked(api.prepareQueryPaginationExecutionPlan).mockReturnValueOnce(plan.promise);
+      const next = store.executeTabSql(id, sql);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tab.txnSessionId).toBe("tx");
+      await store.commitTransaction(id);
+      plan.resolve({ sqlToExecute: sql, useAgentResultSession: false });
+      expect(await next).toBe(false);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.beginManualTransaction).toHaveBeenCalledOnce();
+      expect(api.executeInManualTransaction).toHaveBeenCalledOnce();
+    });
+
+    it("does not open a smart transaction on the tab connection for another target", async () => {
+      const { store, id, tab } = setupSql();
+      const connections = useConnectionStore();
+      connections.connections.push({ ...connections.connections[0]!, id: "other", db_type: "sqlserver" });
+      store.toggleSmartTransaction(id);
+      const executionTarget = { connectionId: "other", database: "db" };
+      expect(await store.executeTabSql(id, "SELECT n FROM orders WITH (TABLOCKX)", { executionTarget })).toBe(false);
+      expect(tab.autoCommit).toBe(true);
+      expect(api.beginManualTransaction).not.toHaveBeenCalled();
+      expect(api.executeMulti).not.toHaveBeenCalled();
+    });
+
+    it("classifies the remaining SQL when resuming an auto-commit batch in smart mode", async () => {
+      const { store, id, tab } = setupSql();
+      const write = "UPDATE orders SET n = 2 WHERE id = 1";
+      const error: BackendError = { version: 1, code: "DBX-JDBC-4001", messageKey: "backendErrors.jdbc.sqlFailed", messageParams: {}, source: "jdbcAgent", operationOutcome: "unknown" };
+      const batch = vi.spyOn(api, "executeMultiWithProgress").mockResolvedValue([{ ...emptyResult(), execution_error: true, error, statement_index: 0 }]);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("tx");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      await store.executeTabSql(id, "SELECT bad; " + write);
+      expect(tab.batchSqlExecution?.items.map((item) => item.status)).toEqual(["error", "skipped"]);
+      store.setAutoCommit(id, false);
+      expect(await store.resumeBatchSql(id, "skip")).toBe(false);
+      store.toggleSmartTransaction(id);
+      await store.resumeBatchSql(id, "skip");
+      expect(batch).toHaveBeenCalledOnce();
+      expect(vi.mocked(api.executeInManualTransaction).mock.calls[0]?.slice(0, 2)).toEqual(["tx", write]);
+    });
+
+    it("leaves ordinary tabs unchanged and restores the original preference on disable or a target change", async () => {
+      const { store, id, tab } = setupSql();
+      vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["n"], rows: [[1]] }]);
+      expect(store.isSmartTransaction(tab)).toBe(false);
+      store.setAutoCommit(id, false);
+      store.toggleSmartTransaction(id);
+      expect(tab.autoCommit).toBe(true);
+      await store.executeCurrentSql("SELECT 1 AS n", { tabId: id });
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(serializeOpenTabs([tab])[0]?.autoCommit).toBe(false);
+      expect(createTabWindowTransfer(tab, "main")?.liveTab?.autoCommit).toBe(false);
+      store.toggleSmartTransaction(id);
+      expect(tab.autoCommit).toBe(false);
+      store.toggleSmartTransaction(id);
+      await store.executeCurrentSql("SELECT 2 AS n", { tabId: id });
+      store.updateDatabase(id, "other");
+      expect(store.isSmartTransaction(tab)).toBe(false);
+      expect(tab.autoCommit).toBe(false);
+      expect(api.beginManualTransaction).not.toHaveBeenCalled();
+    });
+
+    it.each(["explicit", "manual", "unknown", "executing"] as const)("does not replace an existing %s session", (kind) => {
+      const { store, id, tab } = setupSql();
+      if (kind === "explicit") tab.autoCommitOpenTransaction = true;
+      if (kind === "manual") {
+        store.setAutoCommit(id, false);
+        tab.txnSessionId = "already-open";
+      }
+      if (kind === "unknown") tab.txnStatus = "unknown";
+      if (kind === "executing") tab.isExecuting = true;
+      store.toggleSmartTransaction(id);
+      expect(store.isSmartTransaction(tab)).toBe(false);
+      expect(tab.autoCommit).toBe(kind !== "manual");
+      expect(api.commitManualTransaction).not.toHaveBeenCalled();
+      expect(api.rollbackManualTransaction).not.toHaveBeenCalled();
+    });
+
+    it.each(["SELECT 1\nUPDATE orders SET n = 2", "SELECT 1 EXEC dbo.applyEdit", "SELECT 1\nCREATE TABLE draft(n int)", "SELECT NEXT VALUE FOR orders_seq"])("keeps a delimiter-free SQL Server batch manual for %s", async (sql) => {
+      const { store, id } = setupSql("sqlserver");
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("tx");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      await store.executeCurrentSql(sql, { tabId: id });
+      expect(api.beginManualTransaction).toHaveBeenCalledOnce();
+      expect(api.executeInManualTransaction).toHaveBeenCalledOnce();
+      expect(api.executeMulti).not.toHaveBeenCalled();
+    });
+
+    it.each(["TABLOCKX", "SERIALIZABLE", "REPEATABLEREAD"])("keeps a SQL Server %s read in a transaction", async (hint) => {
+      const { store, id } = setupSql("sqlserver");
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-1");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      await store.executeCurrentSql(`SELECT n FROM orders WITH (${hint})`, { tabId: id });
+      expect(api.executeInManualTransaction).toHaveBeenCalledOnce();
+      expect(api.executeMulti).not.toHaveBeenCalled();
+    });
+
+    it("ignores comments and literals in a SQL Server read", async () => {
+      const { store, id } = setupSql("sqlserver");
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
+      await store.executeCurrentSql("SELECT 'UPDATE TABLOCKX' AS label /* EXEC dbo.applyEdit SERIALIZABLE REPEATABLEREAD */", { tabId: id });
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(api.beginManualTransaction).not.toHaveBeenCalled();
+    });
+
+    it("never retries a locking read through the old agent fallback", async () => {
+      const { store, id } = setupSql("oracle");
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockRejectedValue(new Error("Unknown method begin_manual_transaction"));
+      await store.executeCurrentSql("SELECT n FROM orders FOR UPDATE", { tabId: id });
+      expect(api.beginManualTransaction).toHaveBeenCalledOnce();
+      expect(api.executeInManualTransaction).not.toHaveBeenCalled();
+      expect(api.executeMulti).not.toHaveBeenCalled();
+    });
+
+    it.each(["commit", "rollback"] as const)("does not re-route a read during or after an unconfirmed %s", async (end) => {
+      const { store, id, tab } = setupSql();
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("tx");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      await store.executeCurrentSql("UPDATE orders SET n = 2 WHERE id = 1", { tabId: id });
+      const pending = deferred<ReturnType<typeof emptyResult>>();
+      const request = end === "commit" ? api.commitManualTransaction : api.rollbackManualTransaction;
+      vi.mocked(request).mockImplementation(() => pending.promise);
+      const finish = end === "commit" ? store.commitTransaction(id) : store.rollbackTransaction(id);
+      expect(store.canToggleSmartTransaction(tab)).toBe(false);
+      expect(await store.executeCurrentSql("SELECT 1", { tabId: id })).toBe(false);
+      const blockedRead = store.executeTabSql(id, "SELECT 1");
+      pending.reject(new Error("lost response"));
+      await expect(finish).rejects.toThrow("lost response");
+      expect(await blockedRead).toBe(false);
+      expect(tab.txnStatus).toBe("unknown");
+      expect(tab.txnNotice).toContain("lost response");
+      expect(await store.executeCurrentSql("SELECT 2", { tabId: id })).toBe(false);
+      expect(await store.executeTabSql(id, "SELECT 2")).toBe(false);
+      expect(api.executeInManualTransaction).toHaveBeenCalledOnce();
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledOnce();
+      store.toggleSmartTransaction(id);
+      expect(store.isSmartTransaction(tab)).toBe(false);
+      expect(tab.txnNotice).toContain("lost response");
+      expect(tab.txnStatus).toBeUndefined();
+      store.toggleSmartTransaction(id);
+      expect(store.isSmartTransaction(tab)).toBe(true);
+    });
+
+    it.each(["commit", "rollback"] as const)("keeps the failure notice when a smart %s reports an already expired session", async (end) => {
+      const { store, id, tab } = setupSql();
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("tx");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      await store.executeCurrentSql("UPDATE orders SET n = 2 WHERE id = 1", { tabId: id });
+      tab.txnNotice = "previous failure";
+      const expired: BackendError = { version: 1, code: "DBX-TXN-1001", messageKey: "backendErrors.transaction.expired", messageParams: {}, source: "jdbcAgent", operationOutcome: "not_started" };
+      vi.mocked(end === "commit" ? api.commitManualTransaction : api.rollbackManualTransaction).mockRejectedValueOnce(expired);
+      await expect(end === "commit" ? store.commitTransaction(id) : store.rollbackTransaction(id)).rejects.toEqual(expired);
+      expect(tab.txnSessionId).toBeUndefined();
+      expect(tab.txnNotice).toBe("previous failure");
+    });
+
+    it("blocks a lost SQL Server session until exit and preserves the failure notice on re-entry", async () => {
+      const { store, id, tab } = setupSql("sqlserver");
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockRejectedValue(new Error("begin failed"));
+      await store.executeTabSql(id, "UPDATE orders SET n = 2 WHERE id = 1");
+      expect(tab.txnStatus).toBe("lost");
+      const notice = tab.txnNotice;
+      expect(notice).toBeTruthy();
+      expect(await store.executeTabSql(id, "SELECT 1")).toBe(false);
+      expect(api.beginManualTransaction).toHaveBeenCalledOnce();
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      store.toggleSmartTransaction(id);
+      expect(tab.txnStatus).toBeUndefined();
+      store.toggleSmartTransaction(id);
+      expect(store.isSmartTransaction(tab)).toBe(true);
+      expect(tab.txnNotice).toBe(notice);
+    });
+
+    it("lets the user exit after an indeterminate SQL Server commit without resending it", async () => {
+      const { store, id, tab } = setupSql("sqlserver");
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-1");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      await store.executeCurrentSql("UPDATE orders SET n = 2 WHERE id = 1", { tabId: id });
+      vi.mocked(api.commitManualTransaction).mockRejectedValueOnce(new Error("response lost"));
+      await store.commitTransaction(id);
+      expect(tab.txnStatus).toBe("unknown");
+      expect(await store.executeCurrentSql("SELECT 1", { tabId: id })).toBe(false);
+      store.toggleSmartTransaction(id);
+      expect(store.isSmartTransaction(tab)).toBe(false);
+      expect(tab.txnNotice).toContain("response lost");
+      expect(tab.txnStatus).toBeUndefined();
+      store.toggleSmartTransaction(id);
+      expect(store.isSmartTransaction(tab)).toBe(true);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.commitManualTransaction).toHaveBeenCalledOnce();
+      expect(api.rollbackManualTransaction).not.toHaveBeenCalled();
+    });
+
+    it.each(["UPDATE t SET n = 2", "SELECT * FROM t FOR UPDATE", "SELECT 1; UPDATE t SET n = 2", "WITH x AS (DELETE FROM t RETURNING n) SELECT n FROM x"])("does not fall through to auto-commit if manual start fails for %s", async (sql) => {
+      const { store, id } = setupSql("postgres");
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockRejectedValue(new Error("begin failed"));
+      await store.executeCurrentSql(sql, { tabId: id });
+      expect(api.beginManualTransaction).toHaveBeenCalledOnce();
+      expect(api.executeInManualTransaction).not.toHaveBeenCalled();
+      expect(api.executeMulti).not.toHaveBeenCalled();
+    });
+  });
+
   describe("Oracle batch row identity (#18280)", () => {
     const a = "SELECT * FROM TEMP_IDS_A T WHERE 1=1";
     const b = "SELECT * FROM TEMP_IDS_B T WHERE 1=1";

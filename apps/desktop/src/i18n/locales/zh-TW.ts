@@ -937,6 +937,8 @@ export default withEnglishFallback({
     logoutConfirm: "確定要登出嗎？",
   },
   toolbar: {
+    smartTransaction: "智慧交易",
+    smartTransactionHint: "僅目前的查詢分頁生效。一般查詢自動提交，修改與鎖定讀取使用手動交易。後續查詢沿用該交易，請手動提交或回滾。",
     independentWindow: "獨立視窗",
     fileEncoding: "檔案編碼",
     encodingAuto: "自動",

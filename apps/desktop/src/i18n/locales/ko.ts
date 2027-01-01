@@ -957,6 +957,8 @@ export default withEnglishFallback({
     logoutConfirm: "로그아웃하시겠습니까?",
   },
   toolbar: {
+    smartTransaction: "스마트 트랜잭션",
+    smartTransactionHint: "현재 쿼리 탭에서만 적용됩니다. 일반 조회는 자동 커밋하며 변경 및 잠금 조회는 수동 트랜잭션을 시작합니다. 커밋 또는 롤백할 때까지 같은 트랜잭션을 사용합니다.",
     independentWindow: "별도 창",
     fileEncoding: "파일 인코딩",
     encodingAuto: "자동",

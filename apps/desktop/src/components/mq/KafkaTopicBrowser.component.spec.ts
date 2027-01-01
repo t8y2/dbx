@@ -70,3 +70,46 @@ it("does not display a late response after selecting a different topic", async (
   expect(button("orders-1")?.getAttribute("aria-pressed")).toBe("true");
   expect(api.mqPeekMessages).toHaveBeenCalledTimes(2);
 });
+
+it("clears the filter and drops in-flight results when changing connection", async () => {
+  const { host, button, props, search } = await mountPanel();
+  const old = Promise.withResolvers<ReturnType<typeof result>>();
+  api.mqPeekMessages.mockReturnValueOnce(old.promise);
+  search().value = "orders-1";
+  search().dispatchEvent(new Event("input"));
+  await vi.waitFor(() => expect(button("orders-1")).not.toBeNull());
+  button("orders-1")!.click();
+  await vi.waitFor(() => expect(api.mqPeekMessages).toHaveBeenCalledOnce());
+  api.mqListTopics.mockResolvedValueOnce([{ name: "warehouse-b", shortName: "warehouse-b", persistent: true }]);
+  props.connectionId = "receiving";
+  await vi.waitFor(() => expect(button("warehouse-b")).not.toBeNull());
+  old.resolve(result("first-connection"));
+  await nextTick();
+  await nextTick();
+  expect(search().value).toBe("");
+  expect(button("orders-1")).toBeNull();
+  expect(host.textContent).not.toContain("first-connection");
+  expect(api.mqPeekMessages).toHaveBeenCalledOnce();
+  button("warehouse-b")!.click();
+  await vi.waitFor(() => expect(host.textContent).toContain("current-order"));
+  expect(api.mqListTopics).toHaveBeenCalledTimes(2);
+  expect(api.mqPeekMessages).toHaveBeenLastCalledWith("receiving", expect.objectContaining({ topic: "warehouse-b" }), "__dbx_kafka_viewer__", 20, { startPosition: "latest" });
+});
+
+it("does not queue a duplicate peek on a pending selection or change results while filtering", async () => {
+  const { host, button, search } = await mountPanel();
+  const response = Promise.withResolvers<ReturnType<typeof result>>();
+  api.mqPeekMessages.mockReturnValueOnce(response.promise);
+  await vi.waitFor(() => expect(button("orders-0")).not.toBeNull());
+  button("orders-0")!.click();
+  await vi.waitFor(() => expect(api.mqPeekMessages).toHaveBeenCalledOnce());
+  button("orders-0")!.click();
+  await nextTick();
+  search().value = "no-match";
+  search().dispatchEvent(new Event("input"));
+  response.resolve(result("current-order"));
+  await vi.waitFor(() => expect(host.textContent).toContain("current-order"));
+  expect(host.querySelectorAll("[data-topic-name]")).toHaveLength(0);
+  expect(api.mqPeekMessages).toHaveBeenCalledOnce();
+  expect(api.mqListTopics).toHaveBeenCalledOnce();
+});

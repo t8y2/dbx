@@ -13,6 +13,8 @@ const groupTabDrag = reactive({
   payload: "",
   startX: 0,
   startY: 0,
+  grabOffset: 0,
+  sourceWidth: 0,
   targetGroupId: null as string | null,
   targetTabId: null as string | null,
   position: null as "before" | "after" | null,
@@ -1992,13 +1994,17 @@ function createTabDragGhost(sourceEl: HTMLElement, x: number, y: number) {
   const suffixNode = sourceEl.querySelector("[data-tab-title-suffix]");
   ghost.textContent = [textNode?.textContent, suffixNode?.textContent].filter(Boolean).join(" ");
   ghost.style.cssText = `position: fixed; pointer-events: none; z-index: 9999; opacity: 0.9; box-shadow: 0 2px 8px rgba(0,0,0,0.15); border-radius: var(--dbx-radius-fixed-6); background: var(--background, #fff); border: 1px solid var(--border, #e5e7eb); max-width: 200px; height: 28px; padding: 0 12px; font-size: 12px; line-height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; left: ${x + 12}px; top: ${y - 14}px;`;
+  if (groupTabDrag.sourceWidth) {
+    ghost.style.maxWidth = "none";
+    ghost.style.width = `${groupTabDrag.sourceWidth}px`;
+  }
   document.body.appendChild(ghost);
   return ghost;
 }
 
 function moveTabDragGhost(x: number, y: number) {
   if (groupTabDragGhost) {
-    groupTabDragGhost.style.left = `${x + 8}px`;
+    groupTabDragGhost.style.left = `${groupTabDrag.sourceWidth ? x - groupTabDrag.grabOffset : x + 8}px`;
     groupTabDragGhost.style.top = `${y - 14}px`;
   }
 }
@@ -2069,6 +2075,9 @@ function handleTabPointerDown(event: PointerEvent, tab: QueryTab) {
   groupTabDrag.payload = serializeTabDragPayload({ tabId: tab.id, sourceGroupId: props.groupId });
   groupTabDrag.startX = event.clientX;
   groupTabDrag.startY = event.clientY;
+  const rect = !isVerticalLayout.value && groupTabDragSourceEl ? groupTabDragSourceEl.getBoundingClientRect() : null;
+  groupTabDrag.sourceWidth = rect?.width ?? 0;
+  groupTabDrag.grabOffset = rect ? event.clientX - rect.left : 0;
   groupTabDrag.targetGroupId = null;
   groupTabDrag.targetTabId = null;
   groupTabDrag.position = null;
@@ -2548,6 +2557,23 @@ function cleanupTabDrag(event?: Event) {
   }
 }
 
+function horizontalDragTarget(tab: HTMLElement, edgeX: number, y: number, forward: boolean): HTMLElement {
+  // 宽标签可能越过多个窄标签或超出行尾。只沿当前行检查前沿已经越过中点的相邻项。
+  let target = tab;
+  while (true) {
+    const entry = target.closest(".tab-group-entry");
+    const adjacent = forward ? entry?.nextElementSibling : entry?.previousElementSibling;
+    const candidate = adjacent?.querySelector<HTMLElement>("[data-tab-id]");
+    if (!candidate) break;
+    const rect = candidate.getBoundingClientRect();
+    if (y < rect.top || y >= rect.bottom || !rect.width) break;
+    const middle = rect.left + rect.width / 2;
+    if (forward ? edgeX < middle : edgeX >= middle) break;
+    target = candidate;
+  }
+  return target;
+}
+
 function handleTabPointerMove(event: PointerEvent) {
   const drag = groupTabDrag;
   if (!drag.tabId) {
@@ -2588,15 +2614,31 @@ function handleTabPointerMove(event: PointerEvent) {
   moveTabDragGhost(event.clientX, event.clientY);
 
   const element = document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null;
-  const tabElement = element?.closest<HTMLElement>("[data-tab-id]");
+  let tabElement = element?.closest<HTMLElement>("[data-tab-id]");
   const groupElement = element?.closest<HTMLElement>("[data-group-id]");
   drag.targetGroupId = groupElement?.dataset.groupId ?? null;
   drag.targetTabId = null;
   drag.position = null;
+  let pointerPosition = isVerticalLayout.value ? event.clientY : event.clientX;
+  if (!isVerticalLayout.value && drag.sourceWidth && groupElement === sourceBar && groupTabDragSourceEl && element) {
+    const section = element.closest(".tab-section");
+    const sameSection = section && section === groupTabDragSourceEl.closest(".tab-section");
+    const stripGap = element.matches(".app-tab-scroll, .app-tab-strip") && !hasHorizontalFixedRows.value;
+    if (sameSection || stripGap) {
+      const forward = event.clientX > drag.startX;
+      pointerPosition = event.clientX - drag.grabOffset + (forward ? drag.sourceWidth : 0);
+      // 指针离开最后一个标签时，仍可从起点沿本行找到末项；工具按钮和其他分屏不作为起点。
+      if (tabElement || stripGap || element.matches(".tab-section, [data-tab-strip-tail]") || element.closest(".tab-group-header")) {
+        // 分组顺序由组标题控制，单个标签只能在自己的组内落位。
+        const group = groupTabDragSourceEl.closest(".tab-group-entry")?.getAttribute("data-tab-group-id");
+        const anchor = tabElement && (!group || tabElement.closest(".tab-group-entry")?.getAttribute("data-tab-group-id") === group) ? tabElement : groupTabDragSourceEl;
+        tabElement = horizontalDragTarget(anchor, pointerPosition, event.clientY, forward);
+      }
+    }
+  }
   if (tabElement && groupElement) {
     drag.targetTabId = tabElement.dataset.tabId ?? null;
     const rect = tabElement.getBoundingClientRect();
-    const pointerPosition = isVerticalLayout.value ? event.clientY : event.clientX;
     const targetMiddle = isVerticalLayout.value ? rect.top + rect.height / 2 : rect.left + rect.width / 2;
     drag.position = pointerPosition < targetMiddle ? "before" : "after";
   }
@@ -3207,7 +3249,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                     </div>
                   </CustomContextMenu>
                 </template>
-                <div v-if="!section.pinned" :class="tabTailDragRegionClass" data-tauri-drag-region="false" />
+                <div v-if="!section.pinned" :class="tabTailDragRegionClass" data-tab-strip-tail data-tauri-drag-region="false" />
               </div>
             </div>
           </template>

@@ -386,6 +386,8 @@ import {
   showBatchMysqlAutoIncrementConfirm,
   batchMysqlAutoIncrementTargets,
   batchMysqlAutoIncrementPreviewSql,
+  openStructureTableRename,
+  type StructureTableRenameRequest,
   showRenameObjectDialog,
   renameObjectName,
   renameObjectError,
@@ -4687,6 +4689,31 @@ function openRenameObjectDialog() {
   showRenameObjectDialog.value = true;
 }
 
+let structureRename: StructureTableRenameRequest | undefined;
+function requestStructureRename(request: StructureTableRenameRequest) {
+  if (showRenameObjectDialog.value || viewRenameExecuting.value || !request.isCurrent()) return;
+  activateRuntimeNode(request.node);
+  if (!canRenameObject.value) return;
+  structureRename = request;
+  renameObjectDialogTargetKey = "";
+  openRenameObjectDialog();
+}
+
+// 只有连接树负责接收编辑页请求，数据库浏览器的临时菜单也会挂载同一运行组件。
+if (sidebarTreeContext) {
+  openStructureTableRename.value = requestStructureRename;
+  onScopeDispose(() => {
+    if (openStructureTableRename.value === requestStructureRename) openStructureTableRename.value = undefined;
+  });
+  watch(
+    showRenameObjectDialog,
+    (open) => {
+      if (!open) structureRename = undefined;
+    },
+    { flush: "sync" },
+  );
+}
+
 let currentPackageSaveAsSourceKey = "";
 function openPackageSaveAsDialog(node = activeNode.value) {
   if ((databaseTypeForNode(node) !== "oracle" && databaseTypeForNode(node) !== "oceanbase-oracle") || (node.type !== "package" && node.type !== "package-body")) return;
@@ -5279,8 +5306,14 @@ async function confirmRenameObject() {
     await renamePostgresSchema(node, newName);
     return;
   }
+  const request = structureRename;
+  const cancelled = () => !!request && (structureRename !== request || sidebarFormTarget.value !== node || !request.isCurrent());
+  if (cancelled()) {
+    renameObjectError.value = t("objects.viewRenameRefresh");
+    return;
+  }
   const releaseDatabaseMember = node.type === "database" ? connectionStore.retainDatabaseVGroupMemberDuringRename(node) : undefined;
-  if (node.type === "database") viewRenameExecuting.value = true;
+  if (node.type === "database" || request) viewRenameExecuting.value = true;
   let renameApplied = false;
   let updatedViewDependencies: number | undefined;
   let updatedTableDependencies: number | undefined;
@@ -5384,6 +5417,7 @@ async function confirmRenameObject() {
       const executed = await executeTreeNodeSqlWithProductionGuard(node, plan.statements.join("\n\n"), {
         database: node.database,
         schema,
+        isCancelledBeforeDispatch: cancelled,
         execute: async () => {
           await executeOracleTableRename(plan, tableRenameDrafts.value, () => {
             const current = sidebarFormTarget.value ?? activeNode.value;
@@ -5478,6 +5512,7 @@ async function confirmRenameObject() {
       const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
         database: node.database,
         schema: node.schema,
+        isCancelledBeforeDispatch: cancelled,
         markDispatched: () => tableRenameFreeze?.markDispatched(),
       });
       if (executed === undefined) return;
@@ -5492,6 +5527,7 @@ async function confirmRenameObject() {
       3000,
     );
     showRenameObjectDialog.value = false;
+    request?.onRenamed(newName);
     const renamedNode: TreeNode = { ...node, label: newName, objectName: newName, tableName: newName };
     await refreshTableList(node);
     connectionStore.replacePinnedTreeNode(node, renamedNode);

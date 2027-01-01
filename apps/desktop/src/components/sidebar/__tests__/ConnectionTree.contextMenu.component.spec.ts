@@ -226,6 +226,9 @@ it("keeps the selected database on Parquet drafts and hides the action after dis
   });
   const entry = () => menu()?.querySelector<HTMLButtonElement>('[data-menu-action="contextMenu.queryDuckDbFile"]');
   await nextTick();
+  // 新行的提示层先捕获右键，Vue会忽略与父级监听器挂载时间相同的冒泡事件。
+  const mountedAt = Date.now();
+  await vi.waitUntil(() => Date.now() > mountedAt, { interval: 1 });
   await open("a:reports");
   desktop.choose.mockResolvedValueOnce("D:\\My Files\\orders.parquet");
   entry()!.click();

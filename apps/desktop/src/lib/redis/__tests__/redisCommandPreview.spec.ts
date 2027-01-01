@@ -211,14 +211,16 @@ describe("redisDeleteGroupPreview", () => {
         host: "redis.prod.internal",
         port: 6380,
         username: "ops",
-        password: "secret'\"pass",
+        hasPassword: true,
         tls: true,
       },
     });
     expect(preview).toContain('HOST = "redis.prod.internal"');
     expect(preview).toContain("PORT = 6380");
     expect(preview).toContain('USERNAME = "ops"');
-    expect(preview).toContain('PASSWORD = "secret\'\\"pass"');
+    expect(preview).toContain('PASSWORD = os.environ.get("REDISCLI_AUTH") or getpass.getpass("Redis password: ")');
+    expect(preview).toContain("# Set REDISCLI_AUTH to the password");
+    expect(preview).not.toContain('"-a"');
     expect(preview).toContain("TLS = True");
     expect(preview).toContain("DB = 1");
   });

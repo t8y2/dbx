@@ -138,6 +138,7 @@ impl From<&TypeInfo> for ColumnType {
                     8 => Self::Float8,
                     _ => Self::Floatn,
                 },
+                VarLenType::Money if cx.len() == 4 => Self::Money4,
                 VarLenType::Money => Self::Money,
                 VarLenType::Datetimen => Self::Datetimen,
                 #[cfg(feature = "tds73")]

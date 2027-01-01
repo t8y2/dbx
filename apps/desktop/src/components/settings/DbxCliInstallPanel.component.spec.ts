@@ -1,19 +1,22 @@
 // @vitest-environment happy-dom
 import { createApp, nextTick } from "vue";
-import { createI18n } from "vue-i18n";
-import { afterEach, expect, it, vi } from "vitest";
-import en from "@/i18n/locales/en";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import i18n, { previewLocale, restoreLocalePreview } from "@/i18n";
 import DbxCliInstallPanel from "./DbxCliInstallPanel.vue";
 
 let unmount: () => void;
-afterEach(() => unmount());
+beforeEach(() => previewLocale("en"));
+afterEach(async () => {
+  unmount();
+  await restoreLocalePreview();
+});
 
 function mount() {
   const root = document.createElement("div");
   const onCopy = vi.fn();
   const onReleases = vi.fn();
   const app = createApp(DbxCliInstallPanel, { copied: "", onCopy, onReleases });
-  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  app.use(i18n);
   app.mount(root);
   unmount = () => app.unmount();
   const select = root.querySelector("select")!;
@@ -22,40 +25,63 @@ function mount() {
     select.dispatchEvent(new Event("change"));
     await nextTick();
   }
-  return { root, choose, onCopy, onReleases };
+  async function setLocale(locale: "en" | "zh-CN") {
+    await previewLocale(locale);
+    await nextTick();
+  }
+  return { root, select, choose, setLocale, onCopy, onReleases };
 }
 
-it("copies CLI package manager commands without opening a release or installing MCP", async () => {
-  const { root, choose, onCopy, onReleases } = mount();
+it("keeps CLI commands and copy events intact when switching languages without opening releases", async () => {
+  const { root, select, choose, setLocale, onCopy, onReleases } = mount();
   const copy = root.querySelector("button")!;
+  const npm = "npm install -g @dbx-app/cli";
+  const brew = "brew tap t8y2/tap\nbrew install dbx-cli";
+  expect(select.selectedOptions[0]!.textContent).toBe("Install with npm · Node.js ≥ 18.18.0");
+  await setLocale("zh-CN");
+  expect(select.selectedOptions[0]!.textContent).toBe("使用 npm 安装 · Node.js ≥ 18.18.0");
+  expect(select.value).toBe(npm);
+  expect(root.querySelector("code")!.textContent).toBe(npm);
   expect(onCopy).not.toHaveBeenCalled();
   copy.click();
-  expect(onCopy).toHaveBeenLastCalledWith(expect.any(String), "npm install -g @dbx-app/cli");
-  await choose("Homebrew");
+  expect(onCopy).toHaveBeenLastCalledWith(`dbx-cli-${npm}`, npm);
+  await choose("使用 Homebrew 安装");
+  await setLocale("en");
+  expect(select.selectedOptions[0]!.textContent).toBe("Install with Homebrew");
+  expect(select.value).toBe(brew);
+  expect(root.querySelector("code")!.textContent).toBe(brew);
   copy.click();
-  expect(onCopy).toHaveBeenLastCalledWith(expect.any(String), "brew tap t8y2/tap\nbrew install dbx-cli");
+  expect(onCopy).toHaveBeenLastCalledWith(`dbx-cli-${brew}`, brew);
   expect(onReleases).not.toHaveBeenCalled();
 });
 
-it("keeps release navigation separate from copying the target OS and architecture's package name", async () => {
-  const { root, choose, onCopy, onReleases } = mount();
-  for (const [label, file] of [
-    ["Linux x64 · glibc", "dbx-cli-linux-x64-gnu.tar.gz"],
-    ["Linux ARM64 · glibc", "dbx-cli-linux-arm64-gnu.tar.gz"],
-    ["macOS Apple Silicon", "dbx-cli-darwin-arm64.tar.gz"],
-    ["macOS Intel", "dbx-cli-darwin-x64.tar.gz"],
-    ["Windows x64", "dbx-cli-win32-x64.zip"],
-    ["Windows ARM64", "dbx-cli-win32-arm64.zip"],
-  ] as const) {
-    await choose(label);
-    expect(root.textContent).toContain("CLI-SHA256SUMS");
-    root.querySelector("button")!.click();
-    expect(onCopy).toHaveBeenLastCalledWith(expect.any(String), file);
-  }
+it.each([
+  ["Linux x64 · glibc", "dbx-cli-linux-x64-gnu.tar.gz"],
+  ["Linux ARM64 · glibc", "dbx-cli-linux-arm64-gnu.tar.gz"],
+  ["macOS Apple Silicon", "dbx-cli-darwin-arm64.tar.gz"],
+  ["macOS Intel", "dbx-cli-darwin-x64.tar.gz"],
+  ["Windows x64", "dbx-cli-win32-x64.zip"],
+  ["Windows ARM64", "dbx-cli-win32-arm64.zip"],
+])("keeps the %s package selected when switching languages and separates copying from release navigation", async (platform, file) => {
+  const { root, select, choose, setLocale, onCopy, onReleases } = mount();
+  await choose(`Package for ${platform}`);
+  expect(root.textContent).toContain("CLI-SHA256SUMS");
+  expect(root.querySelectorAll("button")[1]!.textContent?.trim()).toBe("Open GitHub Releases");
+  await setLocale("zh-CN");
+  expect(select.selectedOptions[0]!.textContent).toBe(`适用于 ${platform} 的安装包`);
+  expect(select.value).toBe(file);
+  expect(root.querySelector("code")!.textContent).toBe(file);
+  expect(onCopy).not.toHaveBeenCalled();
+  root.querySelector("button")!.click();
+  expect(onCopy).toHaveBeenLastCalledWith(`dbx-cli-${file}`, file);
   expect(onReleases).not.toHaveBeenCalled();
-  root.querySelectorAll("button")[1]!.click();
+  const releases = root.querySelectorAll("button")[1]!;
+  expect(releases.textContent?.trim()).toBe("打开 GitHub 发布页");
+  releases.click();
   expect(onReleases).toHaveBeenCalledOnce();
-  await choose("Homebrew");
+  expect(onReleases).toHaveBeenCalledWith();
+  expect(onCopy).toHaveBeenCalledOnce();
+  await choose("使用 Homebrew 安装");
   expect(root.textContent).not.toContain("CLI-SHA256SUMS");
   expect(root.querySelectorAll("button")).toHaveLength(1);
 });

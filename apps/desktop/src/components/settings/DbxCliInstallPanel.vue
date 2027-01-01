@@ -8,18 +8,21 @@ defineProps<{ copied: string }>();
 const emit = defineEmits<{ copy: [kind: `dbx-cli-${string}`, value: string]; releases: [] }>();
 const { t } = useI18n();
 
+const installLabel = (manager: string) => t("settings.dbxCliInstallVia", { manager });
+const packageLabel = (platform: string) => t("settings.dbxCliPackageFor", { platform });
+
 // 部署目标可以是另一台服务器，不根据桌面端的系统推断架构。
-const options = [
-  { label: "npm · Node.js ≥ 18.18.0", value: "npm install -g @dbx-app/cli" },
-  { label: "Homebrew", value: "brew tap t8y2/tap\nbrew install dbx-cli" },
-  { label: "Linux x64 · glibc", value: "dbx-cli-linux-x64-gnu.tar.gz" },
-  { label: "Linux ARM64 · glibc", value: "dbx-cli-linux-arm64-gnu.tar.gz" },
-  { label: "macOS Apple Silicon", value: "dbx-cli-darwin-arm64.tar.gz" },
-  { label: "macOS Intel", value: "dbx-cli-darwin-x64.tar.gz" },
-  { label: "Windows x64", value: "dbx-cli-win32-x64.zip" },
-  { label: "Windows ARM64", value: "dbx-cli-win32-arm64.zip" },
-];
-const value = ref(options[0]!.value);
+const options = computed(() => [
+  { label: `${installLabel("npm")} · Node.js ≥ 18.18.0`, value: "npm install -g @dbx-app/cli" },
+  { label: installLabel("Homebrew"), value: "brew tap t8y2/tap\nbrew install dbx-cli" },
+  { label: packageLabel("Linux x64 · glibc"), value: "dbx-cli-linux-x64-gnu.tar.gz" },
+  { label: packageLabel("Linux ARM64 · glibc"), value: "dbx-cli-linux-arm64-gnu.tar.gz" },
+  { label: packageLabel("macOS Apple Silicon"), value: "dbx-cli-darwin-arm64.tar.gz" },
+  { label: packageLabel("macOS Intel"), value: "dbx-cli-darwin-x64.tar.gz" },
+  { label: packageLabel("Windows x64"), value: "dbx-cli-win32-x64.zip" },
+  { label: packageLabel("Windows ARM64"), value: "dbx-cli-win32-arm64.zip" },
+]);
+const value = ref(options.value[0]!.value);
 const archive = computed(() => value.value.startsWith("dbx-cli-"));
 </script>
 
@@ -40,7 +43,7 @@ const archive = computed(() => value.value.startsWith("dbx-cli-"));
       </Button>
     </div>
     <div v-if="archive" class="flex flex-wrap items-center gap-2">
-      <Button type="button" variant="outline" size="sm" class="gap-1.5 text-xs" @click="emit('releases')"> GitHub Releases <ExternalLink class="size-3.5" /> </Button>
+      <Button type="button" variant="outline" size="sm" class="gap-1.5 text-xs" @click="emit('releases')"> {{ t("settings.dbxCliOpenReleases") }} <ExternalLink class="size-3.5" /> </Button>
       <p class="min-w-48 flex-1 text-muted-foreground">{{ t("settings.dbxCliArchiveHint") }}</p>
     </div>
   </section>

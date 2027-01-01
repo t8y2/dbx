@@ -4402,7 +4402,7 @@ async function refreshSqlPreview() {
     return;
   }
   if (databaseType.value === "sqlserver") {
-    const invalid = columns.value.find((column) => sqlServerIdentityInputInvalid(column, "seed") || sqlServerIdentityInputInvalid(column, "increment"));
+    const invalid = columns.value.find(hasInvalidSqlServerIdentity);
     if (invalid) {
       clearSqlPreviewState();
       warnings.value = [t("structureEditor.sqlServerIdentityIntegerRange", { column: invalid.name })];
@@ -6046,6 +6046,10 @@ function sqlServerIdentityInputInvalid(column: SqlServerIdentityDraft, key: "see
   return column.invalidIdentity?.[key] !== undefined || (value !== undefined && !Number.isSafeInteger(value));
 }
 
+function hasInvalidSqlServerIdentity(column: SqlServerIdentityDraft) {
+  return sqlServerIdentityInputInvalid(column, "seed") || sqlServerIdentityInputInvalid(column, "increment");
+}
+
 function sqlServerIdentitySeedDisplay(column: SqlServerIdentityDraft): string {
   return parseSqlServerIdentityInfo(column.original)?.seed ?? column.invalidIdentity?.seed ?? column.extra.identity?.seed?.toString() ?? "1";
 }
@@ -6643,6 +6647,7 @@ function dropOrRemoveColumns(targets: EditableStructureColumn[]) {
 }
 
 function canCopyColumnDdl(targets: EditableStructureColumn[]): boolean {
+  if (databaseType.value === "sqlserver" && targets.some(hasInvalidSqlServerIdentity)) return false;
   const tableName = isCreateMode.value ? newTableName.value : props.tableName;
   return canAddColumn.value && !!tableName.trim() && targets.length > 0 && targets.every((column) => !column.markedForDrop && !!column.name.trim() && !!column.dataType.trim());
 }

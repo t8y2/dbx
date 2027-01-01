@@ -866,6 +866,11 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  oracle-oci-windows:
+    needs: changes
+    if: needs.changes.outputs.oracle_oci_windows == 'true'
+    uses: ./.github/workflows/oracle-oci-windows.yml
+
   duckdb-windows-driver:
     needs: changes
     if: needs.changes.outputs.duckdb_windows == 'true'
@@ -1301,6 +1306,7 @@ jobs:
       jdbc: ${{ steps.filter.outputs.jdbc }}
       offline_jdbc: ${{ steps.filter.outputs.offline_jdbc }}
       agents: ${{ steps.plan.outputs.agents }}
+      oracle_oci_windows: ${{ steps.filter.outputs.oracle_oci_windows }}
       duckdb_windows: ${{ steps.filter.outputs.duckdb_windows == 'true' || steps.plan.outputs.duckdb_windows == 'true' }}
       nix: ${{ steps.filter.outputs.nix }}
       windows_standard: ${{ steps.plan.outputs.windows_standard }}
@@ -1408,6 +1414,11 @@ jobs:
               - 'Cargo.lock'
               - '.github/scripts/bump-agent-versions.mjs'
               - '.github/scripts/bump-agent-versions.test.mjs'
+              - '.github/workflows/agents-release.yml'
+              - '.github/workflows/ci.yml'
+            oracle_oci_windows:
+              - 'agents/drivers/oracle-go/**'
+              - '.github/workflows/oracle-oci-windows.yml'
               - '.github/workflows/agents-release.yml'
               - '.github/workflows/ci.yml'
             duckdb_windows:
@@ -1811,6 +1822,7 @@ jobs:
       - windows-standard-check
       - windows-win7-bundle
       - duckdb-windows-driver
+      - oracle-oci-windows
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     steps:

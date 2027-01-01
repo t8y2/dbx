@@ -170,6 +170,50 @@ pub async fn list_doris_catalog_databases(
 }
 
 #[tauri::command]
+pub async fn list_sqlserver_security_items(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    database: Option<String>,
+    kind: db::sqlserver::SqlServerSecurityKind,
+) -> Result<db::sqlserver::SqlServerSecurityListing, String> {
+    dbx_core::schema::list_sqlserver_security_items_core(&state, &connection_id, database.as_deref(), kind).await
+}
+
+#[tauri::command]
+pub async fn get_sqlserver_security_detail(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    database: Option<String>,
+    kind: db::sqlserver::SqlServerSecurityKind,
+    name: String,
+) -> Result<db::sqlserver::SqlServerSecurityDetail, String> {
+    dbx_core::schema::get_sqlserver_security_detail_core(&state, &connection_id, database.as_deref(), kind, &name).await
+}
+
+#[tauri::command]
+pub async fn list_sqlserver_security_permissions(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    database: Option<String>,
+    kind: db::sqlserver::SqlServerSecurityKind,
+    name: String,
+    search: Option<String>,
+) -> Result<db::sqlserver::SqlServerSecurables, String> {
+    let (database, search) = (database.as_deref(), search.as_deref());
+    dbx_core::schema::list_sqlserver_security_permissions_core(&state, &connection_id, database, kind, &name, search)
+        .await
+}
+
+#[tauri::command]
+pub async fn list_sqlserver_login_mappings(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    login: String,
+) -> Result<db::sqlserver::SqlServerLoginMappings, String> {
+    dbx_core::schema::list_sqlserver_login_mappings_core(&state, &connection_id, &login).await
+}
+
+#[tauri::command]
 pub async fn list_sqlserver_linked_servers(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

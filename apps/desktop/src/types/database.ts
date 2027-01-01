@@ -2390,6 +2390,10 @@ export type TreeNodeType =
   | "linked-server"
   | "linked-server-catalog"
   | "linked-server-schema"
+  | "sqlserver-security"
+  | "sqlserver-security-group"
+  | "sqlserver-security-item"
+  | "sqlserver-security-notice"
   | "schema"
   | "table"
   | "view"
@@ -2530,6 +2534,8 @@ export interface TreeNode {
   linkedServer?: string;
   linkedCatalog?: string;
   linkedSchema?: string;
+  sqlServerSecurityKind?: import("./sqlServerSecurity").SqlServerSecurityKind;
+  sqlServerSecurityBuiltIn?: boolean;
   mqTenant?: string;
   mqInitialTab?: "topics";
   nacosNamespace?: string;

@@ -23,6 +23,10 @@ define_registry![
     list_sqlserver_linked_server_catalogs,
     list_sqlserver_linked_server_schemas,
     list_sqlserver_linked_server_tables,
+    list_sqlserver_security_items,
+    get_sqlserver_security_detail,
+    list_sqlserver_security_permissions,
+    list_sqlserver_login_mappings,
     list_tables,
     list_table_children,
     get_table_comment,
@@ -109,7 +113,7 @@ mod tests {
 
     #[test]
     fn handles_only_schema_commands_including_native_jobs() {
-        assert_eq!(COMMANDS.len(), 73);
+        assert_eq!(COMMANDS.len(), 77);
         assert!(handles("list_databases"));
         assert!(handles("list_sqlserver_sidebar_databases"));
         assert!(handles("list_doris_partitions"));

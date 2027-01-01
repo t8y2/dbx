@@ -125,12 +125,11 @@ func (p *resultPane) declareTotal(r *statementResult) {
 
 // declareStatistics sums the numbers that are selected up.
 func (p *resultPane) declareStatistics(r *statementResult) {
-	statistics, ok := r.grid.statistics()
+	values, ok := r.grid.statistics()
 	if !ok {
 		p.pages.metrics = false
 		return
 	}
-	values := statistics.values()
 	chosen := tr(metricNames[p.metric]) + ": " + values[p.metric]
 	trigger := ui.ButtonBase(tr("Selection statistics")).Height(20).MaxWidth(144).Shrink(0).PadX(6).Gap(4).Radius(4).Items(ui.Center).
 		Hover(ui.Look{}.Background(accent)).Children(func() {

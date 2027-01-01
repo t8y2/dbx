@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
@@ -134,7 +135,7 @@ func (b *sortBuilder) declareButton() {
 			b.begin()
 		}
 	}
-	ui.Popover(button, &b.open, ui.PopoverSpec{Width: 502, Align: ui.Start, Offset: 4, Padding: 10, Instant: true, Radius: 6}, func() {
+	ui.Popover(button, &b.open, ui.PopoverSpec{Width: 526, Align: ui.Start, Offset: 4, Padding: 10, Instant: true, Radius: 6}, func() {
 		ui.Column().FillWidth().Gap(8).Children(b.declare)
 	})
 	if b.open {
@@ -167,13 +168,35 @@ func (b *sortBuilder) declare() {
 // declareSortRules shows the rules with the commands under them. choose shows the field of
 // one, and only applies them after all others were turned off.
 func declareSortRules(lists *lists, rules *[]*sortRule, add func(), choose func(rule *sortRule, name string), only func()) (reset, applied bool) {
+	ui.Drag(&lists.drag)
+	grips := make([]gfx.ID, len(*rules))
+	move := func(from, to int) {
+		if from >= 0 && from != to {
+			moved := (*rules)[from]
+			*rules = slices.Insert(slices.Delete(slices.Clone(*rules), from, from+1), to, moved)
+		}
+	}
 	var removed *sortRule
 	ready := true
-	for _, rule := range *rules {
+	for i, rule := range *rules {
 		ui.KeyInt(rule.number)
 		ready = ready && (rule.off || rule.column != "")
 		name := func(part string) string { return part + strconv.Itoa(rule.number) }
-		ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
+		row := ui.Row().FillWidth().Gap(6).Items(ui.Center)
+		row.Hit(ui.ID(), "").DropTarget(&lists.drag, nil, func(source, _ gfx.ID) { move(slices.Index(grips, source), i) })
+		row.Children(func() {
+			grip := ui.ButtonBase(tr("Drag to reorder sort field")).Size(18, builderControl).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(accent)).Focus(focusLook())
+			grips[i] = grip.N().ID
+			grip.DragSource(&lists.drag).Children(func() { ui.Icon(lucide.GripVertical).Size(14, 14).Color(mutedInk) })
+			if lists.drag.Dragging() && lists.drag.Source() == grips[i] {
+				row.Opacity(0.4)
+			}
+			switch {
+			case grip.Shortcut(0, "up") && i > 0:
+				ui.After(func() { move(i, i-1) })
+			case grip.Shortcut(0, "down") && i+1 < len(*rules):
+				ui.After(func() { move(i, i+1) })
+			}
 			choose(rule, name("column"))
 			direction := "ASC"
 			if rule.descending {

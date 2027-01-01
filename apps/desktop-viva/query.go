@@ -34,6 +34,7 @@ type queryPageReply struct {
 	Statements []statementRun `json:"statements"`
 	// Database is the one a command of the MongoDB shell went over to.
 	Database string `json:"database"`
+	aftermath
 }
 
 // resultPage is which rows of a result to read, and their order when the database
@@ -58,22 +59,23 @@ type databaseSort struct {
 // query runs sql and reads the first page of each of its results. The error of a
 // single statement is returned; one among several is kept with it.
 // record is set for a query that goes into the history.
-func (core *coreSession) query(at target, sql string, pageSize int, record *recording) (queryPageReply, error) {
-	return core.runQuery(at, sql, resultPage{Size: pageSize}, record)
+func (core *coreSession) query(at target, where place, sql string, pageSize int, record *recording) (queryPageReply, error) {
+	return core.runQuery(at, where, sql, resultPage{Size: pageSize}, record)
 }
 
-func (core *coreSession) readPage(at target, sql string, page resultPage) (queryPageReply, error) {
-	return core.runQuery(at, sql, page, nil)
+func (core *coreSession) readPage(at target, where place, sql string, page resultPage) (queryPageReply, error) {
+	return core.runQuery(at, where, sql, page, nil)
 }
 
-func (core *coreSession) runQuery(at target, sql string, page resultPage, record *recording) (queryPageReply, error) {
+func (core *coreSession) runQuery(at target, where place, sql string, page resultPage, record *recording) (queryPageReply, error) {
 	var reply queryPageReply
 	err := core.call("query.run", struct {
 		target
+		place
 		SQL string `json:"sql"`
 		resultPage
 		History *recording `json:"history,omitempty"`
-	}{at, sql, page, record}, &reply)
+	}{at, where, sql, page, record}, &reply)
 	if err != nil {
 		return reply, locateError(err)
 	}
@@ -114,12 +116,13 @@ func (run *statementRun) read() error {
 	return err
 }
 
-func (core *coreSession) count(at target, sql string) (int, error) {
+func (core *coreSession) count(at target, where place, sql string) (int, error) {
 	var total int
 	err := core.call("query.count", struct {
 		target
+		place
 		SQL string `json:"sql"`
-	}{at, sql}, &total)
+	}{at, where, sql}, &total)
 	return total, err
 }
 
@@ -136,10 +139,13 @@ type saveReply struct {
 	Statements        []string `json:"statements"`
 	NeedsConfirmation bool     `json:"needsConfirmation"`
 	AffectedRows      int      `json:"affectedRows"`
+	Error             string   `json:"error"` // for a save in a transaction
+	aftermath
 }
 
 type saveRequest struct {
 	target
+	place
 	Changes tableChanges `json:"changes"`
 	// Confirmed is the user's agreement to write to a production database.
 	Confirmed bool `json:"confirmed"`
@@ -154,5 +160,8 @@ func (core *coreSession) previewSave(request saveRequest) (saveReply, error) {
 func (core *coreSession) save(request saveRequest) (saveReply, error) {
 	var reply saveReply
 	err := core.call("grid.save", request, &reply)
+	if err == nil && reply.Error != "" {
+		err = locateError(errors.New(reply.Error))
+	}
 	return reply, err
 }

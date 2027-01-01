@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/vivaui/viva/ui/datagrid"
 )
 
 // rowStatus is which rows the grid shows, by what is to be done with them.
@@ -38,11 +40,12 @@ type resultView struct {
 	values map[int]map[value]bool
 	// conditions are, for a column, what its values have to be.
 	conditions map[int]*condition
-	choosing   bool // the list of statuses is open
+	choosing   bool   // the list of statuses is open
+	search     string // a text that the rows have, as foldedText gives it
 }
 
 func (v *resultView) filtered() bool {
-	return v.status != allRows || len(v.values) > 0 || len(v.conditions) > 0
+	return v.status != allRows || len(v.values) > 0 || len(v.conditions) > 0 || v.search != ""
 }
 
 // arrange works out the order of the rows after a change of the view or the drafts.
@@ -75,6 +78,12 @@ func (set *resultSet) arrange() {
 		}
 		for column, wanted := range set.view.conditions {
 			shown = shown && column < len(values) && wanted.holds(values[column], set.typeOf(column))
+		}
+		if shown && set.view.search != "" {
+			shown = false
+			for column := range set.width() {
+				shown = shown || holdsFolded(set.valueAt(datagrid.Cell{Row: row, Column: set.column(column)}).searched(), set.view.search)
+			}
 		}
 		if shown {
 			order = append(order, row)

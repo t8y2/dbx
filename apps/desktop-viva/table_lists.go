@@ -12,6 +12,7 @@ type lists struct {
 	open  string // the name of its button
 	query ui.Field
 	font  float32
+	drag  ui.DragState // of the rules of a sort
 }
 
 // declareList has button open and close the list called name.

@@ -410,7 +410,7 @@ func (b *documentBuilders) declareSort() {
 		}
 	}
 	b.lists.font = 12
-	ui.Popover(button, &b.sort, ui.PopoverSpec{Width: 502, Align: ui.Start, Offset: 4, Padding: 10, Instant: true, Radius: 6}, func() {
+	ui.Popover(button, &b.sort, ui.PopoverSpec{Width: 526, Align: ui.Start, Offset: 4, Padding: 10, Instant: true, Radius: 6}, func() {
 		ui.Column().FillWidth().Gap(8).Children(func() {
 			builderHeading("Sort", "Clear Sort", func() {
 				b.orders, b.sort, b.ordering = nil, false, ""

@@ -45,6 +45,7 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 		}
 		item(menu, run, EditorPlay, boundChords["executeSql"], !empty && !busy, e.runCurrent)
 		item(menu, layOut, EditorAlignLeft, boundChords["formatSql"], !empty, e.format)
+		item(menu, "Execute SQL in new result tab", lucide.SquarePlay, boundChords["executeSqlInNewResultTab"], !empty && !busy, e.runApart)
 		item(menu, "Explain plan", lucide.GitBranch, boundChords["explainSql"], !empty && !busy, e.explain)
 		item(menu, "Undo", EditorUndo2, chord{primary, "z"}, e.doc().CanUndo(), func() { e.doc().Undo() })
 		item(menu, "Redo", EditorRedo2, chord{primary | shift, "z"}, e.doc().CanRedo(), func() { e.doc().Redo() })
@@ -76,7 +77,15 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 			item(menu, "Comment selection", EditorMessageSquareText, boundChords["toggleLineComment"], selected, e.toggleComment)
 			item(menu, "Block comment selection", EditorMessageSquareText, boundChords["toggleBlockComment"], selected, e.toggleBlockComment)
 			item(menu, "Compress selected SQL", lucide.Minimize2, chord{}, selected, e.compress)
+			item(menu, "Toggle fold", lucide.FoldVertical, boundChords["toggleFold"], !empty, e.toggleFold)
+			item(menu, "Fold all", lucide.FoldVertical, boundChords["foldAll"], !empty, e.foldAll)
+			item(menu, "Unfold all", lucide.UnfoldVertical, boundChords["unfoldAll"], !empty, e.unfoldAll)
 			item(menu, "Toggle case", EditorArrowDownUp, boundChords["toggleCaseSelection"], selected, e.toggleCase)
+			item(menu, "Expand * to columns", lucide.Table2, boundChords["expandSelectStar"], !empty, e.expandStar)
+			item(menu, "Extend selection", EditorTextSelect, boundChords["extendSelection"], !empty, e.extendSelection)
+			item(menu, "Add next occurrence", EditorTextSelect, boundChords["addNextSelectionOccurrence"], !empty, e.addNextOccurrence)
+			item(menu, "Select all occurrences", EditorTextSelect, boundChords["selectAllSelectionOccurrences"], !empty, e.selectOccurrences)
+			item(menu, "Select line ends", EditorTextSelect, boundChords["selectLineEnds"], !empty, e.selectLineEnds)
 			item(menu, "Select current statement", EditorTextSelect, boundChords["selectCurrentStatement"], true, e.selectStatement)
 			item(menu, "Copy current statement", lucide.Copy, chord{}, true, func() {
 				if found, ok := e.statement(); ok {
@@ -158,8 +167,9 @@ func (e *sqlEditor) tableAtCaret() *databaseObject {
 }
 
 // openDDL shows how the table was made in a tab of its own.
-func (e *sqlEditor) openDDL(table databaseObject) {
-	w, at := e.tab.workspace, e.tab.at
+func (e *sqlEditor) openDDL(table databaseObject) { e.tab.workspace.openDDL(e.tab.at, table) }
+
+func (w *workspace) openDDL(at target, table databaseObject) {
 	at.Schema = table.Schema
 	w.background.run(func() func() {
 		sql, err := w.core.ddl(at, table)

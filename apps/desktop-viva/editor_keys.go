@@ -35,37 +35,47 @@ var primary = ui.Primary
 
 // editorActions are the actions of the editor that the user can choose the keys of.
 var editorActions = map[shortcutID]func(*sqlEditor){
-	"executeAllSql":          (*sqlEditor).runAll,
-	"toggleLineComment":      (*sqlEditor).toggleComment,
-	"toggleBlockComment":     (*sqlEditor).toggleBlockComment,
-	"indentMore":             command(components.CodeEditorIndent),
-	"indentLess":             command(components.CodeEditorOutdent),
-	"insertLineBelow":        (*sqlEditor).insertLineBelow,
-	"joinLines":              (*sqlEditor).joinLines,
-	"duplicateLine":          command(components.CodeEditorDuplicateLinesDown),
-	"deleteLine":             (*sqlEditor).deleteLines,
-	"moveLineUp":             command(components.CodeEditorMoveLinesUp),
-	"moveLineDown":           command(components.CodeEditorMoveLinesDown),
-	"copyLineUp":             command(components.CodeEditorDuplicateLinesUp),
-	"copyLineDown":           command(components.CodeEditorDuplicateLinesDown),
-	"selectCurrentStatement": (*sqlEditor).selectStatement,
-	"statementStart":         (*sqlEditor).statementStart,
-	"previousStatement":      func(e *sqlEditor) { e.moveStatement(false) },
-	"nextStatement":          func(e *sqlEditor) { e.moveStatement(true) },
-	"uppercaseSelection":     func(e *sqlEditor) { e.changeCase(strings.ToUpper) },
-	"lowercaseSelection":     func(e *sqlEditor) { e.changeCase(strings.ToLower) },
-	"toggleCaseSelection":    (*sqlEditor).toggleCase,
-	"scrollLineUp":           func(e *sqlEditor) { e.view.Code.ScrollBy(0, -codeStyle.LineHeight) },
-	"scrollLineDown":         func(e *sqlEditor) { e.view.Code.ScrollBy(0, codeStyle.LineHeight) },
-	"explainSql":             (*sqlEditor).explain,
-	"formatSql":              (*sqlEditor).format,
-	"sendSelectionToAi":      (*sqlEditor).sendToChat,
-	"saveSql":                (*sqlEditor).save,
-	"find":                   (*sqlEditor).openFind,
-	"gotoLine":               (*sqlEditor).openGoToLine,
-	"replace":                func(e *sqlEditor) { e.find.replacing = true; e.openFind() },
-	"refreshData":            func(e *sqlEditor) { e.tab.refreshResults() },
-	"triggerCompletion":      (*sqlEditor).startCompletion,
+	"executeAllSql":                 (*sqlEditor).runAll,
+	"toggleLineComment":             (*sqlEditor).toggleComment,
+	"toggleBlockComment":            (*sqlEditor).toggleBlockComment,
+	"indentMore":                    command(components.CodeEditorIndent),
+	"indentLess":                    command(components.CodeEditorOutdent),
+	"insertLineBelow":               (*sqlEditor).insertLineBelow,
+	"joinLines":                     (*sqlEditor).joinLines,
+	"duplicateLine":                 command(components.CodeEditorDuplicateLinesDown),
+	"deleteLine":                    (*sqlEditor).deleteLines,
+	"moveLineUp":                    command(components.CodeEditorMoveLinesUp),
+	"moveLineDown":                  command(components.CodeEditorMoveLinesDown),
+	"copyLineUp":                    command(components.CodeEditorDuplicateLinesUp),
+	"copyLineDown":                  command(components.CodeEditorDuplicateLinesDown),
+	"selectCurrentStatement":        (*sqlEditor).selectStatement,
+	"statementStart":                (*sqlEditor).statementStart,
+	"previousStatement":             func(e *sqlEditor) { e.moveStatement(false) },
+	"nextStatement":                 func(e *sqlEditor) { e.moveStatement(true) },
+	"uppercaseSelection":            func(e *sqlEditor) { e.changeCase(strings.ToUpper) },
+	"lowercaseSelection":            func(e *sqlEditor) { e.changeCase(strings.ToLower) },
+	"toggleCaseSelection":           (*sqlEditor).toggleCase,
+	"scrollLineUp":                  func(e *sqlEditor) { e.view.Code.ScrollBy(0, -codeStyle.LineHeight) },
+	"scrollLineDown":                func(e *sqlEditor) { e.view.Code.ScrollBy(0, codeStyle.LineHeight) },
+	"explainSql":                    (*sqlEditor).explain,
+	"executeSqlInNewResultTab":      (*sqlEditor).runApart,
+	"expandSelectStar":              (*sqlEditor).expandStar,
+	"extendSelection":               (*sqlEditor).extendSelection,
+	"addNextSelectionOccurrence":    (*sqlEditor).addNextOccurrence,
+	"selectAllSelectionOccurrences": (*sqlEditor).selectOccurrences,
+	"selectLineEnds":                (*sqlEditor).selectLineEnds,
+	"exPasteSqlInCondition":         (*sqlEditor).pasteInCondition,
+	"toggleFold":                    (*sqlEditor).toggleFold,
+	"foldAll":                       (*sqlEditor).foldAll,
+	"unfoldAll":                     (*sqlEditor).unfoldAll,
+	"formatSql":                     (*sqlEditor).format,
+	"sendSelectionToAi":             (*sqlEditor).sendToChat,
+	"saveSql":                       (*sqlEditor).save,
+	"find":                          (*sqlEditor).openFind,
+	"gotoLine":                      (*sqlEditor).openGoToLine,
+	"replace":                       func(e *sqlEditor) { e.find.replacing = true; e.openFind() },
+	"refreshData":                   func(e *sqlEditor) { e.tab.refreshResults() },
+	"triggerCompletion":             (*sqlEditor).startCompletion,
 }
 
 // fixedKeys are those of the web client's editor itself. What the user chose is before them.
@@ -73,6 +83,8 @@ var fixedKeys = map[shortcut]func(*sqlEditor){
 	{0, gfx.KeyTab, ""}:         (*sqlEditor).tabKey,
 	{primary, 0, "]"}:           command(components.CodeEditorIndent),
 	{primary, 0, "["}:           command(components.CodeEditorOutdent),
+	{shift | alt, 0, "{"}:       (*sqlEditor).foldAll, // what Shift types with the brackets on most keyboards
+	{shift | alt, 0, "}"}:       (*sqlEditor).unfoldAll,
 	{0, gfx.KeyF3, ""}:          func(e *sqlEditor) { e.lookFor(true) },
 	{shift, gfx.KeyF3, ""}:      func(e *sqlEditor) { e.lookFor(false) },
 	{control, gfx.KeySpace, ""}: (*sqlEditor).startCompletion,
@@ -146,6 +158,7 @@ func (e *sqlEditor) key(event gfx.KeyEvent) gfx.EventResult {
 	if event.Release || event.Key.IsModifier() {
 		return gfx.EventResult{}
 	}
+	e.gesture = cursorGesture{}
 	if e.completionKey(event) {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
@@ -161,6 +174,12 @@ func (e *sqlEditor) key(event gfx.KeyEvent) gfx.EventResult {
 	if movement == components.TextareaMoveNone {
 		return gfx.EventResult{}
 	}
+	if e.severalCursors() {
+		e.doc().MoveSelections(0, extend, func(at int) int {
+			return e.doc().RuneIndex(e.view.Code.Move(e.text(), e.doc().ByteOffset(at), movement))
+		})
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	to := e.view.Code.Move(e.text(), e.caret(), movement)
 	e.doc().MoveTo(e.doc().RuneIndex(to), extend)
 	return gfx.EventResult{Handled: true, Repaint: true}
@@ -174,6 +193,11 @@ func (e *sqlEditor) textEvent(event window.TextEvent) (window.TextState, error) 
 	before := e.beforeEdit()
 	defer func() { e.afterEdit(before, event) }()
 	switch {
+	case event.Kind == window.TextSetSelection && e.gesture.active: // pressCursor does it
+	case event.Kind == window.TextCommandEvent && e.moveCursors(event.Command):
+	case event.Kind == window.TextPaste && e.pasteLines(event.Text):
+	case event.Kind == window.TextCommandEvent && event.Command == window.TextInsertNewline && e.severalCursors():
+		e.doc().Insert("\n")
 	case event.Kind == window.TextCommandEvent && event.Command == window.TextInsertLineBreak:
 		e.insertLineBelow()
 	case event.Kind == window.TextCommandEvent && (event.Command == window.TextMoveWordRight || event.Command == window.TextMoveWordRightAndModifySelection):
@@ -236,6 +260,10 @@ func (e *sqlEditor) toggleComment() { components.CodeEditorToggleComment.Apply(e
 
 // tabKey inserts an indent, or indents the lines of a selection.
 func (e *sqlEditor) tabKey() {
+	if e.severalCursors() {
+		e.doc().Insert("  ")
+		return
+	}
 	if selection := e.doc().Selection(); selection.Start != selection.End {
 		components.CodeEditorIndent.Apply(e.doc())
 		return

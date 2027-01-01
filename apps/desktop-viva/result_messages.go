@@ -28,8 +28,8 @@ func (p *resultPane) declareError(message string) {
 		faded.Alpha = 0.5
 		ui.Icon(lucide.TriangleAlert).Size(32, 32).Color(faded)
 		ui.Text(tr("Query Error")).FontSize(14).Weight(gfx.WeightMedium).Color(danger)
-		ui.Scroll().MaxWidth(512).FillWidth().MaxHeight(240).Children(func() {
-			ui.TextSelectionArea(&p.details).FillWidth().Children(func() {
+		ui.Scroll().MaxWidth(512).MaxHeight(240).Children(func() {
+			ui.TextSelectionArea(&p.details).Children(func() {
 				ui.Wrap(message).FontSize(12).Color(errorInk)
 			})
 		})
@@ -150,9 +150,9 @@ func (p *resultPane) declareSummary() {
 		})
 		rule()
 		summaryRow(33, func(cell func(width float32, end bool, text string)) {
-			cell(64, false, "Statement")
+			cell(64, false, trIn("executionSummary.statement", "Statement"))
 			cell(0, false, "SQL")
-			cell(110, false, "Status")
+			cell(110, false, trIn("executionSummary.status", "Status"))
 			cell(110, true, trIn("executionSummary.rows", "Rows"))
 			cell(90, true, trIn("executionSummary.time", "Time"))
 		})

@@ -52,8 +52,11 @@ func (p *resultPane) runAgain(page resultPage, then func()) {
 	}
 	at, sql, core := result.at, result.SQL, p.tab.workspace.core
 	asked, known := result.from(page)
+	tab := p.tab
+	where := tab.begin(at)
 	p.load(func() func() {
-		reply, err := core.readPage(at, sql, asked)
+		reply, err := core.readPage(at, where, sql, asked)
+		tab.workspace.background.post(func() { tab.ended(where, reply.aftermath) })
 		return func() {
 			if then != nil {
 				defer then()
@@ -203,9 +206,9 @@ func (p *resultPane) count(next func()) {
 		documents.count(counted)
 		return
 	}
-	at, core := result.at, p.tab.workspace.core
+	at, where, core := result.at, p.tab.placeAt(result.at), p.tab.workspace.core
 	p.tab.workspace.background.run(func() func() {
-		total, err := core.count(at, result.CountSQL)
+		total, err := core.count(at, where, result.CountSQL)
 		return func() { counted(total, err) }
 	})
 }

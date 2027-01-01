@@ -143,8 +143,13 @@ func (p *resultPane) saver(result *statementResult, confirmed bool) func() (save
 			return reply, err
 		}
 	}
-	request := saveRequest{target: result.at, Changes: result.grid.set.changes(), Confirmed: confirmed}
-	return func() (saveReply, error) { return core.save(request) }
+	tab := p.tab
+	request := saveRequest{target: result.at, place: tab.placeAt(result.at), Changes: result.grid.set.changes(), Confirmed: confirmed}
+	return func() (saveReply, error) {
+		reply, err := core.save(request)
+		tab.workspace.background.post(func() { tab.ended(request.place, reply.aftermath) })
+		return reply, err
+	}
 }
 
 // previewer is what tells the statements that a save would run.

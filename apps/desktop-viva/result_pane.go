@@ -28,7 +28,9 @@ type resultPane struct {
 	options viewOptions
 	// loading is a page being read or drafts being saved.
 	loading, saving bool
-	size            int // rows on a page
+	copying         bool // the list of copy formats is open
+	apart           bool // the run that starts gets a tab of its own
+	size            int  // rows on a page
 
 	// problem is what went wrong with the result while it stays on screen.
 	problem struct{ title, message string }
@@ -78,8 +80,9 @@ type statementResult struct {
 	at    target
 	grid  resultGrid
 	page  resultPage
-	alone bool // it was the only statement
-	total int  // rows of the whole result, when known
+	alone bool   // it was the only statement
+	name  string // that the comment over the statement gives it
+	total int    // rows of the whole result, when known
 	// estimate is how many rows there are about, as long as they are not counted.
 	estimate int
 	counted  bool
@@ -165,8 +168,14 @@ func (p *resultPane) show(at target, script string, reply queryPageReply) {
 	p.settle()
 	p.forget(p.results)
 	p.results = nil
-	for _, run := range reply.Statements {
+	before := ""
+	if o := &p.tab.editor.outcome; o.sql == script {
+		before = o.named
+	}
+	names := resultNames(before, script, reply.Statements, p.tab.databaseType() == "mysql")
+	for i, run := range reply.Statements {
 		p.results = append(p.results, p.newResult(at, run, len(reply.Statements) == 1))
+		p.results[i].name = names[i]
 	}
 	p.shown = firstShown(reply.Statements)
 	p.chooseView()
@@ -320,11 +329,8 @@ func (p *resultPane) declareView() {
 		p.response.declare(p, current)
 	case p.view == resultChart && p.chart.follow(current):
 		p.declareChart(current)
-	case p.loading && current == nil:
-		ui.Row().Fill().Gap(8).Items(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Spinner().Size(16, 16).Color(mutedInk)
-			ui.Text(tr("Executing...")).FontSize(12).Color(mutedInk)
-		})
+	case p.loading && (current == nil || !current.hasRows()):
+		p.tab.declareRunning()
 	case p.view == runSummary:
 		p.declareSummary()
 	case p.view == runMessages:
@@ -366,6 +372,14 @@ func (p *resultPane) declareGrid(current *statementResult) {
 		if c := p.tab.workspace.connection(current.at.ConnectionID); c != nil {
 			c.watermark(current.at.Database).declare()
 		}
+		if p.tab.kind() == queryKind {
+			current.grid.declareSearch(&p.tab.editor)
+		} else {
+			current.grid.declareSearch(nil)
+		}
+		if p.loading && p.tab.stoppable() {
+			p.tab.declareBusy()
+		}
 	})
 }
 
@@ -395,7 +409,10 @@ func (view *resultGrid) shortcuts(grid ui.Box) {
 // declareShortcuts are the keys for the result, wherever in the pane the keyboard is.
 func (p *resultPane) declareShortcuts(pane ui.Box, current *statementResult) {
 	refresh, add, commit := pane.Shortcut(ui.Primary, "r"), pane.Shortcut(ui.Primary, "n"), pane.Shortcut(ui.Primary, "s")
+	search := pressedIn(pane, "focusSearch")
 	switch {
+	case search:
+		current.grid.openSearch()
 	case refresh:
 		p.refresh()
 	case add && !p.saving && current.grid.set.grows():

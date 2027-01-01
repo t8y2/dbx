@@ -27,6 +27,9 @@ var failedStage = regexp.MustCompile(`^Database returned an SQL error \(stage: (
 // ownWords puts what this client says about an error into the language of the user. What the
 // server said stays.
 func ownWords(message string) string {
+	if message == operationCanceled {
+		return trf("Database operation was canceled (stage: %s).", "cancel")
+	}
 	found := failedStage.FindStringSubmatch(message)
 	if found == nil {
 		return message
@@ -50,6 +53,11 @@ func locateError(err error) error {
 	return &locatedError{message: ownWords(err.Error()[:found[0]]), character: position - 1}
 }
 
+// operationCanceled is what the core says of a run that the user stopped.
+const operationCanceled = "Database operation was canceled (stage: cancel)."
+
+var errCanceled = errors.New(operationCanceled)
+
 type result uint8
 
 const (
@@ -63,7 +71,8 @@ type outcome struct {
 	script string
 	sql    string // the part that ran, which starts at start
 	start  int
-	filled int // the length of the part when values were filled into it, or 0
+	named  string // the comment over the part, which names its first result
+	filled int    // the length of the part when values were filled into it, or 0
 	result result
 	at     int // the byte of the script the error is at, or -1
 	marks  components.CodeEditorDecorations

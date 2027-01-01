@@ -38,6 +38,9 @@ func (run *keptRun) title(output *runOutput) string {
 	}
 	sql := output.script
 	if len(output.results) > 0 {
+		if name := output.results[0].name; name != "" {
+			return name
+		}
 		sql = output.results[0].SQL
 	}
 	if table := tableReadBy(sql); table != "" {
@@ -54,10 +57,11 @@ func (p *resultPane) output(run *keptRun) *runOutput {
 	return &run.runOutput
 }
 
-// keepRun gives the results on screen a tab, if results are to be kept.
-func (p *resultPane) keepRun() {
+// keepRun gives the results on screen a tab, if results are to be kept or this is a run
+// apart.
+func (p *resultPane) keepRun(apart bool) {
 	k := &p.keeper
-	if !k.on || k.front != nil || len(p.results) == 0 && p.err == "" {
+	if !k.on && !apart || k.front != nil || len(p.results) == 0 && p.err == "" {
 		return
 	}
 	run := &keptRun{number: 1}
@@ -71,6 +75,10 @@ func (p *resultPane) keepRun() {
 // their own; otherwise they replace what is on screen, which is not a pinned run.
 func (p *resultPane) makeRoom() bool {
 	k := &p.keeper
+	if p.apart {
+		p.keepRun(true) // what is here stays
+		return k.front != nil
+	}
 	if k.on || k.front == nil || !k.front.pinned {
 		return k.on && k.front != nil
 	}
@@ -222,7 +230,7 @@ func (p *resultPane) declareRuns() {
 	}
 	if pin.Clicked() {
 		if k.on = !k.on; k.on {
-			p.keepRun()
+			p.keepRun(false)
 			p.say(tr("Auto-keep results enabled"))
 		} else {
 			p.say(tr("Auto-keep results disabled"))

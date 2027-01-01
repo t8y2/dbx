@@ -57,6 +57,9 @@ func (w *workspace) declareShortcuts() {
 	}
 	if tab != nil && !w.aside() {
 		// The editor has the key to itself while it is typed in.
+		if pressed("commitTransaction") && tab.uncommitted() {
+			tab.endTransaction(true)
+		}
 		if tab.output && pressed("refreshData") {
 			tab.refreshResults()
 		}

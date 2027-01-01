@@ -173,7 +173,7 @@ impl Session {
             }
             statements.push(statement);
         }
-        Ok(QueryRun { statements, database: (database != first).then(|| database.to_string()) })
+        Ok(QueryRun { statements, database: (database != first).then(|| database.to_string()), ..Default::default() })
     }
 }
 

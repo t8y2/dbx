@@ -28,6 +28,11 @@ type sqlEditor struct {
 	highlight   highlighter
 	script      script
 	matches     selectionMatches
+	folds       components.CodeEditorFoldState
+	gesture     cursorGesture
+	area        gfx.ID           // of the text
+	cursors     []textedit.Range // as they were when it was last painted
+	foldCaret   int              // where the caret was when what it is in was last unfolded
 	markers     []components.CodeEditorGutterMarker
 	frames      [1]components.CodeEditorFrame
 	layers      [2]components.CodeEditorMarkLayer
@@ -42,6 +47,8 @@ type sqlEditor struct {
 	parameters  parameterDialog
 	analyze     bool // a plan runs the statement and measures it
 	safety      safetyGate
+	expanding   func() // waits for the columns that * stands for
+	apart       bool   // what runs now gets a result tab of its own
 	path        string // the file the script is saved to
 	formatting  scriptCall
 	formatted   string        // what is being formatted
@@ -115,6 +122,7 @@ func (e *sqlEditor) declare(tab *queryTab) {
 	ui.Stack().FillWidth().Basis(0).Grow(1).Children(func() {
 		e.present()
 		box := codeeditor.View("SQL", &e.view).Fill()
+		e.area = box.N().ID
 		e.declareMenu(box)
 		// The text service would take this one for a line break.
 		if ui.Canvas().Focused() == box.N().ID && pressed("executeSql") {
@@ -147,6 +155,7 @@ func (e *sqlEditor) present() {
 		e.input.OnEvent = e.textEvent
 		e.view.Text = func(window.TextInputContext) *window.TextInput {
 			e.input.State = app.TextStateOf(e.doc())
+			e.input.CopyOverride, e.input.CopyText = e.severalCursors(), e.selectedText
 			return &e.input
 		}
 		*snapshot = components.CodeEditorSnapshot{
@@ -162,6 +171,8 @@ func (e *sqlEditor) present() {
 	snapshot.Wrap, snapshot.CaretColor = prefs.WordWrap, caretInk
 	snapshot.CurrentLine = true
 	snapshot.GutterMarkers = e.gutterMarkers(sql)
+	e.presentFolds(snapshot, sql)
+	e.cursors = e.doc().SelectionsInto(e.cursors)
 	snapshot.Frames = nil
 	if selection := e.selection(); prefs.StatementFrame && selection.Start == selection.End {
 		if statement, ok := e.script.at(e.caret()); ok {
@@ -224,12 +235,18 @@ func (e *sqlEditor) gutterMarkers(sql string) []components.CodeEditorGutterMarke
 const runMarkerPart = 16
 
 func (e *sqlEditor) pointer(event gfx.PointerEvent) gfx.EventResult {
+	if e.pressCursor(event) {
+		return gfx.EventResult{Repaint: true}
+	}
 	told := e.problems.pointAt(e, event)
 	if e.pointAt(event) || told {
 		return gfx.EventResult{Repaint: true}
 	}
 	if event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonPrimary {
 		return gfx.EventResult{}
+	}
+	if e.pressFold(event) {
+		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	for i := range e.script.statements {
 		if event.Target == e.view.Parts().At(runMarkerPart+i) {

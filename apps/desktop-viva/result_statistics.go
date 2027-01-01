@@ -27,32 +27,77 @@ type statistics struct {
 // how many it has beyond those of its numbers.
 const averageDecimals, moreDecimals = 12, 4
 
-// statistics are those of the selection, and false when no cells are selected.
-func (view *resultGrid) statistics() (statistics, bool) {
+// quickCells are as many as are summed up while a frame is painted.
+const quickCells = 2000
+
+// summary keeps the statistics of a selection while it stays.
+type summary struct {
+	valid   bool
+	version int
+	area    datagrid.Area
+	values  []string // in the order of metricNames
+	works   bool     // those of a large selection are worked out
+}
+
+func (s *summary) of(area datagrid.Area, version int) bool {
+	return s.valid && s.version == version && slices.Equal(s.area, area)
+}
+
+// statistics are those of the selection in the order of metricNames, and false when no cells
+// are selected. Those of many cells come later; until then there are the ones before.
+func (view *resultGrid) statistics() ([]string, bool) {
 	selection := &view.grid.Selection
-	if len(selection.Rows()) > 0 {
-		return statistics{}, false
+	if selection.HasRows() {
+		return nil, false
 	}
 	area := selection.Area()
 	if len(area) == 0 {
-		return statistics{}, false
+		return nil, false
 	}
-	if view.summed.valid && view.summed.version == view.set.version && slices.Equal(view.summed.area, area) {
-		return view.summed.statistics, true
+	summed, version := &view.summed, view.set.version
+	if summed.of(area, version) {
+		return summed.values, true
 	}
 	found := statistics{cells: area.Cells()}
-	rows := map[int]bool{}
+	if found.cells <= quickCells {
+		for _, text := range view.numbersIn(area, &found) {
+			found.add(text)
+		}
+		view.summed = summary{valid: true, version: version, area: area, values: found.values(), works: summed.works}
+		return view.summed.values, true
+	}
+	if !summed.works {
+		summed.works = true
+		texts := view.numbersIn(area, &found)
+		view.pane.tab.workspace.background.run(func() func() {
+			for _, text := range texts {
+				found.add(text)
+			}
+			values := found.values()
+			return func() { view.summed = summary{valid: true, version: version, area: area, values: values} }
+		})
+	}
+	if summed.values == nil {
+		return slices.Repeat([]string{"…"}, len(metricNames)), true
+	}
+	return summed.values, true
+}
+
+// numbersIn are the texts in the area that can be numbers. It counts the rows they are in.
+func (view *resultGrid) numbersIn(area datagrid.Area, found *statistics) []string {
+	var texts []string
+	rows := make([]bool, view.set.rows())
 	area.Each(func(cell datagrid.Cell) bool {
-		rows[cell.Row] = true
-		if v := view.set.at(cell); v.kind == numberValue || v.kind == textValue {
-			found.add(v.text)
+		if !rows[cell.Row] {
+			rows[cell.Row] = true
+			found.rows++
+		}
+		if v := view.set.at(cell); (v.kind == numberValue || v.kind == textValue) && v.text != "" && v.text[0] < 'A' {
+			texts = append(texts, v.text)
 		}
 		return true
 	})
-	found.rows = len(rows)
-	slices.SortFunc(found.numbers, (*big.Rat).Cmp)
-	view.summed.valid, view.summed.version, view.summed.area, view.summed.statistics = true, view.set.version, area, found
-	return found, true
+	return texts
 }
 
 func (s *statistics) add(text string) {
@@ -76,6 +121,7 @@ func (s *statistics) add(text string) {
 
 // values are the statistics as text, in the order of metricNames.
 func (s *statistics) values() []string {
+	slices.SortFunc(s.numbers, (*big.Rat).Cmp)
 	none := "—"
 	average, median, least, most := none, none, none, none
 	sum := new(big.Rat)

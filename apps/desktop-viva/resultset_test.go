@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"math/big"
-	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/ui/datagrid"
@@ -308,7 +306,6 @@ func TestStatisticsKeepEveryDigit(t *testing.T) {
 	for _, number := range []string{"9007199254740993", " 0.10 ", "1e-3", "-2", "word", ""} {
 		found.add(number)
 	}
-	slices.SortFunc(found.numbers, (*big.Rat).Cmp)
 	got := found.values()
 	for i, want := range []string{"9,007,199,254,740,991.101", "2,251,799,813,685,247.77525", "0.0505", "-2", "9007199254740993", "4", "4"} {
 		if got[i] != want {

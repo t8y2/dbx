@@ -39,6 +39,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Creating, changing and dropping databases, schemas, extensions, sequences | `admin_*.go` | `admin.*` in `admin.rs`, `sequence.*` in `sequence.rs` |
 | Users and privileges | `admin_users.go`; `admin_access.go` chooses databases and tables, `admin_grants.go` is for those on a table | `roles.*` in `roles.rs`, `accounts.rs` for MySQL |
 | Dashboard and sessions of a PostgreSQL or MySQL server | `admin_dashboard.go`, `admin_sessions.go` | `server.*` in `server.rs` |
+| Watching what runs on a SQL Server | `admin_trace.go` | `trace.*` in `trace.rs` |
 | Comparing two schemas and deploying the difference | `compare_schemas*.go`, `compare_run.go`, `compare_result.go`, `compare_deploy.go` | `compare.*` in `compare.rs`, on `schema_compare.rs` of dbx-core |
 | Comparing the rows of tables and changing the target | `compare_data*.go` | `compare.*` in `compare.rs`, on `table_compare.rs` of dbx-core |
 | Redis: databases, keys, values, command line, messages, server information | `redis_*.go` | `redis.*` in `redis.rs`, `redis_editor.rs` |

@@ -33,7 +33,10 @@ func (s *sidebar) holdsTables(n *treeNode) bool {
 
 // renames reports whether the core writes the statement that gives an object another name.
 func (s *sidebar) renames(n *treeNode) bool {
-	kinds := map[string][]objectKind{"mysql": {tableKind, viewKind}, "postgres": {tableKind, viewKind, materializedViewKind}, "kingbase": {tableKind, viewKind, materializedViewKind}}
+	kinds := map[string][]objectKind{"mysql": {tableKind, viewKind}, "postgres": {tableKind, viewKind, materializedViewKind}, "kingbase": {tableKind, viewKind, materializedViewKind}, "sqlserver": {tableKind, viewKind}}
+	if n.kind == objectNode && (n.of == procedureKind || n.of == functionKind) {
+		return slices.Contains([]string{"mysql", "goldendb", "postgres", "kingbase", "highgo", "vastbase", "sqlserver"}, s.workspace.databaseType(n.at))
+	}
 	return n.kind == objectNode && slices.Contains(kinds[s.workspace.databaseType(n.at)], n.of)
 }
 
@@ -41,17 +44,17 @@ func (s *sidebar) renames(n *treeNode) bool {
 func (w *workspace) renameObject(object objectRequest) {
 	w.renameForm("Rename Object", object.Name, func(value string, done func(error)) {
 		w.background.run(func() func() {
-			var sql string
+			var statements []string
 			err := w.core.call("tree.rename", struct {
 				objectRequest
 				NewName string `json:"newName"`
-			}{object, value}, &sql)
+			}{object, value}, &statements)
 			return func() {
 				if err != nil {
 					done(err)
 					return
 				}
-				w.runChange(changeQuestion{at: object.target, source: fromSidebar, subject: object.Name, statements: []string{sql}, done: func(outcome []error) { done(outcome[0]) }})
+				w.runChange(changeQuestion{at: object.target, source: fromSidebar, subject: object.Name, statements: statements, done: func(outcome []error) { done(outcome[len(outcome)-1]) }})
 			}
 		})
 	}, func() {
@@ -231,12 +234,12 @@ func (w *workspace) openTemplateFor(at target, title string, change adminChange,
 				return
 			}
 			tab := w.openQuery(tr(title), at, sql)
-			tab.saved = "" // there is nothing yet that it could be the same as
-			if change == newView {
+			tab.saved = ""                                              // there is nothing yet that it could be the same as
+			if change == newView && w.databaseType(at) != "sqlserver" { // whose source is written with ALTER
 				view := objectRequest{target: at, Name: "new_view", Kind: viewKind}
 				tab.source = &sourceTab{workspace: w, object: view, label: view.Name, editable: true}
 			}
-			if kind, ok := templateKinds[change]; ok {
+			if kind, ok := templateKinds[change]; ok && w.ownMysql(at) {
 				object := objectRequest{target: at, Name: "new_" + strings.ToLower(string(kind)), Kind: kind}
 				tab.source = &sourceTab{workspace: w, object: object, label: object.Name, editable: true, draft: true}
 			}
@@ -323,6 +326,17 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 			case triggerKind:
 				item(menu, "Create Trigger", lucide.Plus, func() { w.openTemplateFor(at, "Create Trigger", newTrigger, n.object.Name) })
 			}
+		}
+	}
+	if n.kind == connectionNode && s.connected(n) && w.databaseType(at) == "sqlserver" {
+		item(menu, "Activity Trace", lucide.Activity, func() { w.openTrace(at.ConnectionID) })
+	}
+	if n.kind == groupNode && w.databaseType(at) == "sqlserver" {
+		switch n.of {
+		case viewKind:
+			item(menu, "Create View", lucide.Plus, func() { w.openTemplate(at, "Create View", newView) })
+		case procedureKind:
+			item(menu, "Create Procedure", lucide.Plus, func() { w.openTemplate(at, "Create Procedure", newProcedure) })
 		}
 	}
 	settings := func(title string, items func(menu *ui.MenuItems)) {

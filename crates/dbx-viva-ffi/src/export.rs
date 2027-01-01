@@ -58,6 +58,9 @@ pub(crate) struct ExportRequest {
     /// The statement of the result. It runs again when there are no `rows`.
     sql: String,
     rows: Option<Vec<Vec<Value>>>,
+    /// The open transaction of the tab, which sees what is not committed.
+    #[serde(default)]
+    transaction_id: Option<String>,
     /// What the `rows` of a result of MongoDB were made of.
     #[serde(default)]
     shown: Option<Shown>,
@@ -278,6 +281,7 @@ async fn write_query(
         "keysetOptimizationEnabled": true,
         "clientSessionId": task_client_session_id("query-result-export", &id),
         "executionId": id,
+        "txnSessionId": request.transaction_id,
         "exportSchema": request.insert_schema,
         "exportTableName": (request.format == Format::Sql).then_some(request.table),
         "exportColumnTypes": matches!(request.format, Format::Sql | Format::Xlsx).then_some(request.column_types),

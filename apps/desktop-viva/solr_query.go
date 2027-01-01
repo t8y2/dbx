@@ -165,7 +165,7 @@ func (q *solrQuery) run() {
 	at, text, core := target{ConnectionID: q.page.at.ConnectionID, Database: elasticPlace}, q.request.Text, q.page.core
 	w.changes.gate.ask(q.rows, at, text, func() {
 		pane.load(func() func() {
-			reply, err := w.core.runQuery(at, text, resultPage{}, nil)
+			reply, err := w.core.runQuery(at, place{}, text, resultPage{}, nil)
 			var body string
 			var found *int64
 			if err == nil {

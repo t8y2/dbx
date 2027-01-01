@@ -15,6 +15,7 @@ const (
 	usersKind     tabKind = "users"
 	sessionsKind  tabKind = "processlist"
 	dashboardKind tabKind = "postgres-dashboard"
+	traceKind     tabKind = "sqlserver-trace"
 )
 
 // serverPage is what the tabs have in common that list something of a server.
@@ -127,6 +128,8 @@ func (w *workspace) reopenPage(saved savedTab) tabPage {
 		return newUsersPage(w, saved.place())
 	case dashboardKind:
 		return newDashboardPage(w, saved.place())
+	case traceKind:
+		return newTracePage(w, saved.place())
 	case sessionsKind:
 		state := sessionsState{Column: -1, Descending: true}
 		_ = json.Unmarshal(saved.State, &state) // the usual order is as good
@@ -146,6 +149,7 @@ var pageKinds = map[tabKind]struct {
 }{
 	objectsKind: {&lucide.TableProperties, "Browse Objects"}, databasesKind: {&lucide.Database, "Browse Databases"},
 	usersKind: {&lucide.Users, "Users & Privileges"}, sessionsKind: {&lucide.Activity, "Process List"}, dashboardKind: {&lucide.Gauge, "Server Dashboard"},
+	traceKind:          {&lucide.Activity, "Activity Trace"},
 	redisDashboardKind: {&lucide.Info, "Instance Info"}, nacosDashboardKind: {&lucide.Gauge, "Server Dashboard"},
 	consulKind: {&lucide.KeyRound, "Consul"}, consulOverviewKind: {&lucide.Gauge, "Cluster overview"},
 	nacosAccessKind: {&lucide.ShieldCheck, "Users & Roles"},

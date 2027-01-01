@@ -159,6 +159,9 @@ func (view *resultGrid) copy(area datagrid.Area) (string, bool) {
 	if len(rows) == 1 && len(columns) == 1 {
 		format.id = "raw"
 	}
+	if chosen := chosenFormat(); chosen != nil && view.available(*chosen, columns) {
+		format = *chosen
+	}
 	request := view.extraction(rows, columns, format)
 	view.copied.rows = make([][]value, len(request.Rows))
 	for i, row := range request.Rows {
@@ -170,15 +173,35 @@ func (view *resultGrid) copy(area datagrid.Area) (string, bool) {
 			}
 		}
 	}
-	output, err := view.pane.tab.workspace.core.extract(request)
-	if err != nil {
-		view.pane.say(trf("Copy failed: %s", err.Error()))
+	w, copied := view.pane.tab.workspace, view.copied.rows
+	taken := func(text string, err error) bool {
+		if err != nil {
+			view.pane.say(trf("Copy failed: %s", err.Error()))
+			return false
+		}
+		view.copied.rows, view.copied.text = copied, text
+		view.pane.say(tr("Copied"))
+		return true
+	}
+	if len(rows)*len(columns) > longCopy {
+		w.background.run(func() func() {
+			output, err := w.core.extract(request)
+			return func() {
+				if err == nil {
+					err = app.SetClipboardText(output.Text)
+				}
+				taken(output.Text, err)
+			}
+		})
 		return "", false
 	}
-	view.copied.text = output.Text
-	view.pane.say(tr("Copied"))
-	return output.Text, true
+	output, err := w.core.extract(request)
+	return output.Text, taken(output.Text, err)
 }
+
+// longCopy is how many cells are written as text while the window waits. More of them reach
+// the clipboard a moment later.
+const longCopy = 50_000
 
 func (view *resultGrid) copiedBytes(place int, v value) (string, bool) {
 	if view.databaseType == "mysql" && fixedBinary.MatchString(view.set.typeOf(place)) {
@@ -230,6 +253,49 @@ func (view *resultGrid) formatItems(menu *ui.MenuItems, rows, columns []int, ico
 			use(format)
 		}
 	}
+}
+
+// chosenFormat is the one that Copy always writes, or nil when it goes by what is selected.
+func chosenFormat() *copyFormat {
+	for i := range copyFormats {
+		if copyFormats[i].id == prefs.CopyFormat {
+			return &copyFormats[i]
+		}
+	}
+	if prefs.CopyFormat == inListFormat.id {
+		return &inListFormat
+	}
+	return nil
+}
+
+// declareCopyFormat is the button with the menu that chooses what Copy writes.
+func (p *resultPane) declareCopyFormat() {
+	label := "Smart Copy"
+	if chosen := chosenFormat(); chosen != nil {
+		label = chosen.label
+	}
+	button := p.actionButton(label, lucide.Copy, ink).Tooltip(tr("Default copy behavior"))
+	if button.Clicked() {
+		p.copying = !p.copying
+	}
+	ui.Menu(button, &p.copying, func(menu *ui.MenuItems) {
+		smallMenu(menu)
+		choose := func(id, label string) {
+			if menu.Item(tr(label)).Checked(prefs.CopyFormat == id).Clicked() {
+				p.tab.workspace.keepPreferences(func(p *preferences) { p.CopyFormat = id })
+			}
+		}
+		choose(smartCopy, "Smart Copy")
+		choose(inListFormat.id, inListFormat.label)
+		for i, format := range copyFormats {
+			if format.after {
+				menu.Separator()
+			}
+			if i == 0 || copyFormats[i-1].id != format.id { // the settings have one for INSERT
+				choose(format.id, format.label)
+			}
+		}
+	})
 }
 
 // copyItems is the Copy menu. cell is what it was opened on.

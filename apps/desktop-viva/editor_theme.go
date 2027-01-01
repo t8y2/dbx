@@ -34,19 +34,22 @@ var (
 
 // The hues of the editor's bar and of what opens over the text.
 var (
-	runInk, runAllInk          ui.Color
-	runTint, runHover          ui.Color
-	amberInk, amberStrong      ui.Color
-	wrapInk, saveInk, openInk  ui.Color
-	cyanInk                    ui.Color
-	popupBorder, popupSelected ui.Color
-	popupDetail, popupMatch    ui.Color
-	frameLine                  = ui.RGBA(34, 197, 94, 0.75)
-	matchFill, matchLine       = ui.RGBA(59, 130, 246, 0.07), ui.RGBA(59, 130, 246, 0.24)
-	pairFill                   = ui.RGBA(140, 140, 140, 0.3)
-	databaseTint, schemaTint   = ui.RGB(234, 179, 8), ui.RGB(245, 158, 11)
-	amberTint, skyTint         = ui.RGB(245, 158, 11), ui.RGB(14, 165, 233)
-	succeededFill, failedFill  = ui.RGB(5, 150, 105), ui.RGB(220, 38, 38)
+	runInk, runAllInk               ui.Color
+	runTint, runHover               ui.Color
+	tealInk                         ui.Color
+	apartInk                        ui.Color
+	transactionInk, transactionTint ui.Color
+	amberInk, amberStrong           ui.Color
+	wrapInk, saveInk, openInk       ui.Color
+	cyanInk                         ui.Color
+	popupBorder, popupSelected      ui.Color
+	popupDetail, popupMatch         ui.Color
+	frameLine                       = ui.RGBA(34, 197, 94, 0.75)
+	matchFill, matchLine            = ui.RGBA(59, 130, 246, 0.07), ui.RGBA(59, 130, 246, 0.24)
+	pairFill                        = ui.RGBA(140, 140, 140, 0.3)
+	databaseTint, schemaTint        = ui.RGB(234, 179, 8), ui.RGB(245, 158, 11)
+	amberTint, skyTint              = ui.RGB(245, 158, 11), ui.RGB(14, 165, 233)
+	succeededFill, failedFill       = ui.RGB(5, 150, 105), ui.RGB(220, 38, 38)
 )
 
 // selectionFill is behind selected code and selected text of a reply, in both themes.
@@ -77,6 +80,9 @@ var _ = themed(func(pick shades) {
 		Bars: components.ScrollBarStyle{Size: 10, Inset: 3}, Thumb: pick(ui.RGB(181, 181, 181), ui.RGB(92, 95, 102)),
 	}
 	runInk, runAllInk = pick(ui.RGB(4, 120, 87), ui.RGB(110, 231, 183)), pick(ui.RGB(5, 150, 105), ui.RGB(110, 231, 183))
+	transactionInk, transactionTint = pick(ui.RGB(245, 73, 0), ui.RGB(255, 184, 106)), pick(ui.RGB(255, 237, 212), ui.RGBA(126, 42, 12, 0.3))
+	tealInk = pick(ui.RGB(0, 150, 137), ui.RGB(70, 236, 213))
+	apartInk = pick(ui.RGB(127, 34, 254), ui.RGB(196, 180, 255))
 	runTint, runHover = ui.RGBA(16, 185, 129, 0.1), ui.RGBA(16, 185, 129, 0.2)
 	amberInk, amberStrong = pick(ui.RGB(217, 119, 6), ui.RGB(252, 211, 77)), pick(ui.RGB(180, 83, 9), ui.RGB(252, 211, 77))
 	wrapInk = pick(ui.RGB(3, 105, 161), ui.RGB(125, 211, 252))

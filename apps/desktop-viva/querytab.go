@@ -37,6 +37,7 @@ type queryTab struct {
 	hidden  bool       // and the user has put them away
 	table   *tablePage // the table the tab is on, which has no editor then
 	mongo   mongoShell
+	session tabSession
 }
 
 func newQueryTab(w *workspace, id int, title string, at target) *queryTab {
@@ -121,8 +122,10 @@ func (tab *queryTab) drafted() bool { return tab.structureChanged() || tab.draft
 
 // closed drops the reply on its way: it is for nobody.
 func (tab *queryTab) closed() {
+	tab.stop()
 	tab.runs++
 	tab.editor.cancelScripts()
+	tab.leaveSession()
 }
 
 func (tab *queryTab) snapshot() savedTab {
@@ -238,9 +241,17 @@ func (tab *queryTab) clearResults() bool {
 // them, and makes them editable.
 func (tab *queryTab) execute(sql string) { tab.run(tab.at, sql, false) }
 
+// executeApart is execute with a result tab of its own.
+func (tab *queryTab) executeApart(at target, sql string) {
+	tab.results.apart = true
+	tab.run(at, sql, false)
+	tab.results.apart = false
+}
+
 // run is execute on a database of its own, for running a script again: the same of its
 // results is shown then.
 func (tab *queryTab) run(at target, sql string, again bool) {
+	apart := tab.results.apart
 	fresh := !again && tab.results.makeRoom()
 	if !fresh && tab.results.holds(func() { tab.run(at, sql, again) }) {
 		return
@@ -248,6 +259,8 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 	w := tab.workspace
 	tab.runs++
 	run := tab.runs
+	tab.follow()
+	where := tab.begin(at)
 	tab.busy, tab.output, tab.hidden = true, true, false
 	tab.results.running()
 	finish := func(apply func()) func() {
@@ -263,7 +276,7 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 		record = nil // a refresh by itself is no news
 	}
 	w.background.run(func() func() {
-		reply, err := w.core.query(at, sql, size, record)
+		reply, err := w.core.query(at, where, sql, size, record)
 		if err == nil && w.resultFile != "" {
 			err = os.WriteFile(w.resultFile, reply.Query, 0o600)
 		}
@@ -275,7 +288,7 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 				tab.busy = false
 				tab.results.script = sql
 				tab.results.fail(err)
-				tab.results.keepRun()
+				tab.results.keepRun(apart)
 				tab.editor.ran(sql, err)
 				return
 			}
@@ -283,12 +296,15 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 			tab.results.imported = false
 			if reply.Database != "" && tab.at == at {
 				tab.at.Database = reply.Database
+				if tab.inSession(at) {
+					tab.session.at.Database = reply.Database // the connection went along
+				}
 			}
 			tab.results.show(at, sql, reply)
 			if tab.speaksRedis() {
 				w.redisRan(at, reply.Statements)
 			}
-			tab.results.keepRun()
+			tab.results.keepRun(apart)
 			if again {
 				tab.results.showAgain(shown)
 			}
@@ -308,6 +324,7 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 		})
 		return func() {
 			w.historyChanged()
+			tab.ended(where, reply.aftermath)
 			if err == nil {
 				w.noteQueried(at.ConnectionID)
 			} else {

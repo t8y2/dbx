@@ -103,6 +103,8 @@ mod table_structure_mysql;
 mod tables;
 mod tasks;
 mod timeouts;
+mod trace;
+mod transactions;
 mod transfer;
 mod tree;
 mod tunnels;

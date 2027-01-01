@@ -374,6 +374,51 @@ func (s *sidebar) regrouped(scope groupScope) {
 	})
 }
 
+// regroups reports whether a database or an object can be dragged to a place: in a group, or
+// on what the groups are in to take it out of one. Databases have an order of their own, so
+// they go before and after others too.
+func (s *sidebar) regroups(source, target *treeNode, where ui.TreeDrop) bool {
+	if source == target || source.kind != databaseNode && source.kind != objectNode || s.search.query != "" {
+		return false
+	}
+	scope, ok := source.scopeOf()
+	if over, known := target.scopeOf(); !ok || !known || over != scope {
+		return false
+	}
+	g := s.arrangement.groups[scope.key()]
+	if g == nil || g.hidden || len(g.Groups) == 0 {
+		return false
+	}
+	switch target.kind {
+	case databaseGroupNode:
+		return where == ui.TreeDropInside || scope.of == ""
+	case connectionNode, groupNode:
+		return where == ui.TreeDropInside
+	case databaseNode:
+		return where != ui.TreeDropInside
+	}
+	return false
+}
+
+// regroup moves a row that was let go where regroups allows it.
+func (s *sidebar) regroup(source, target *treeNode, where ui.TreeDrop) {
+	scope, _ := source.scopeOf()
+	g, name, beside := s.groupsIn(scope), source.member(), target.member()
+	switch {
+	case target.kind == databaseGroupNode && where == ui.TreeDropInside:
+		g.put(name, target.group)
+	case target.kind == connectionNode || target.kind == groupNode:
+		g.put(name, "")
+	default:
+		if target.kind == databaseGroupNode {
+			beside = target.group
+		}
+		g.put(name, "") // which also takes in one that was in no group; one beside it has no place
+		g.move(name, beside, places[where])
+	}
+	s.regrouped(scope)
+}
+
 func (s *sidebar) groupsIn(scope groupScope) *databaseGroups {
 	a, key := &s.arrangement, scope.key()
 	if a.groups == nil {

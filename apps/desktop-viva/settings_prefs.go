@@ -28,6 +28,10 @@ type preferences struct {
 	// ran all of the SQL.
 	ExecuteVersion int `json:"executeModeDefaultVersion"`
 
+	TransactionMode  string `json:"defaultTransactionMode"`
+	KeepTransactions bool   `json:"keepExplicitTransactionInAutoCommit"` // for MySQL
+	ContinueOnError  bool   `json:"continueOnErrorOnBatch"`
+
 	AutoAlias            bool `json:"autoAliasTables"`
 	SpaceAfterCompletion bool `json:"insertSpaceAfterCompletion"`
 
@@ -60,6 +64,10 @@ type preferences struct {
 	// EmptyOutput is what shows a single statement without rows: "auto", "summary" or
 	// "messages".
 	EmptyOutput string `json:"nonTabularOutput"`
+	// SearchMode is whether a search in a result hides the rows without the text.
+	SearchMode string `json:"dataGridSearchMode"`
+	// CopyFormat is what Copy in a grid writes: "smart" or the format of a copyFormat.
+	CopyFormat string `json:"dataGridCopyExtractor"`
 	// GroupDigits writes numbers as 1,234,567.
 	GroupDigits bool `json:"globalNumberGrouping"`
 	// PlanView is the view of an explain plan that is shown first.
@@ -80,7 +88,8 @@ type preferences struct {
 	SnippetKey     string      `json:"snippetTriggerKey"`           // "tab", "space" or "both"
 	SnippetsInLine bool        `json:"snippetCompletionSingleLine"` // those the client came with
 
-	Shortcuts rawSetting `json:"shortcuts"` // the keys that were chosen, by the action
+	Shortcuts    rawSetting `json:"shortcuts"`                // the keys that were chosen, by the action
+	TargetGroups rawSetting `json:"sqlExecutionTargetGroups"` // of databases to run SQL on
 	// The columns of the keys and the tasks of Meilisearch that are shown. They are
 	// all shown when there is nothing.
 	MeiliKeyColumns  string `json:"meilisearchKeyColumns,omitempty"`
@@ -99,18 +108,26 @@ const (
 	summaryOutput  = "summary"
 	messagesOutput = "messages"
 
+	smartCopy = "smart"
+
+	filterRows       = "filter"
+	highlightMatches = "highlight"
+
 	restoreAll    = "all"
 	restorePinned = "pinned"
 	restoreNone   = "none"
+
+	automaticTransactions = "auto"
+	manualTransactions    = "manual"
 
 	executeModeVersion = 1
 )
 
 var defaultPreferences = preferences{
 	FontSize: 13, LineHeight: 1.6, RunButtons: true, LineNumbers: true, StatementFrame: true, AutoClose: true,
-	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, AutoAlias: true, SpaceAfterCompletion: true,
+	ExecuteMode: executeCurrent, ExecuteVersion: executeModeVersion, TransactionMode: automaticTransactions, AutoAlias: true, SpaceAfterCompletion: true,
 	ConfirmDangerous: true, BlockRedis: true, RedisPreview: 1024, Substitution: true, SavedTarget: savedTarget, AssistantTab: currentTab, ConfirmClose: true, RestoreTabs: restoreAll, TablePageSize: 100, PageSize: 100,
-	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, EmptyOutput: autoOutput, PlanView: string(planCanvas),
+	ColumnComments: true, ColumnTypes: true, IndexIndicators: true, StripedRows: true, GroupCounts: true, PinOnClick: true, EmptyOutput: autoOutput, SearchMode: filterRows, CopyFormat: smartCopy, PlanView: string(planCanvas),
 	ObjectView: listView, ObjectDetails: true, SnippetKey: "tab", DriverNews: true, UpdateChannel: "stable", DownloadSource: "official",
 }
 
@@ -130,6 +147,9 @@ func (p preferences) normal() preferences {
 	p.LineHeight = min(max(float32(math.Round(float64(p.LineHeight)*10)/10), minLineHeight), maxLineHeight)
 	if p.ExecuteMode != executeAll || p.ExecuteVersion < executeModeVersion {
 		p.ExecuteMode, p.ExecuteVersion = executeCurrent, executeModeVersion
+	}
+	if p.TransactionMode != manualTransactions {
+		p.TransactionMode = automaticTransactions
 	}
 	if p.SavedTarget != currentTarget {
 		p.SavedTarget = savedTarget

@@ -116,13 +116,10 @@ type resultGrid struct {
 	formats []valueFormat
 	// natural show the values of a column without a format, where that is not as they are.
 	natural []valueFormat
-	// summed keeps the statistics of a selection while it stays.
-	summed struct {
-		statistics
-		valid   bool
-		version int
-		area    datagrid.Area
-	}
+	summed  summary
+	doomed  doomedRows
+	search  gridSearch
+	floors  map[int]float32 // the widths of the columns before the rows were read again
 }
 
 // show shows a result from its top.
@@ -130,6 +127,7 @@ func (view *resultGrid) show(result queryResult) {
 	view.set = resultSet{result: result, asText: view.asText}
 	view.grid = datagrid.State{}
 	view.widths, view.measured, view.order, view.frozen = nil, false, nil, frozenColumns{}
+	view.floors = nil
 	view.marks, view.turned = highlights{}, transposed{}
 }
 
@@ -141,7 +139,13 @@ func (view *resultGrid) replace(result queryResult) {
 	set.result = result
 	if set.discard(); !same {
 		view.show(result)
+		return
 	}
+	view.floors = map[int]float32{}
+	for i := range view.columns {
+		view.floors[set.column(i)] = view.columns[i].Width
+	}
+	view.measured = false
 }
 
 func (view *resultGrid) describe(source resultSource) {
@@ -155,12 +159,15 @@ func (view *resultGrid) declare() ui.Box {
 		view.columns, view.measured, view.themed = view.layout(ui.Canvas()), true, themeRevision
 	}
 	view.fitColumns(ui.Canvas())
+	view.updateSearch()
+	view.markHeadings()
 	if view.turned.open {
 		return ui.Stack().Children(view.declareTransposed)
 	}
 	set := &view.set
 	style := gridStyle
 	style.HeaderHeight = gridHeaderHeight
+	style.HeadingWidth = view.headingWidth(ui.Canvas())
 	if !prefs.StripedRows {
 		style.Stripe = style.Background
 	}
@@ -410,7 +417,7 @@ func (view *resultGrid) look(cell datagrid.Cell) datagrid.Look {
 			look.Fill, look.SelectedFill = unsavedFill, unsavedSelected
 		}
 	}
-	return look
+	return view.searchLook(cell, look)
 }
 
 func (view *resultGrid) rowLook(row int) datagrid.RowLook {
@@ -440,6 +447,33 @@ func (view *resultGrid) rowLook(row int) datagrid.RowLook {
 		}
 	}
 	return look
+}
+
+// headingWidth has room for the highest number of a row, as dataGridRowNumberColumnWidth does.
+func (view *resultGrid) headingWidth(canvas *gfx.Canvas) float32 {
+	last := strconv.Itoa(max(view.offset+view.set.rows(), 1))
+	digits := canvas.TextWidthStyle(last, gfx.TextStyle{Face: gridFace, Size: gridStyle.FontSize})
+	return max(gridStyle.HeadingWidth, float32(math.Ceil(float64(digits)))+16)
+}
+
+// doomedRows are how many rows a button would delete, while the selection stays.
+type doomedRows struct {
+	valid   bool
+	version int
+	rows    datagrid.Range
+	count   int
+}
+
+// deletableRows is how many of the rows that a command is for can be deleted.
+func (view *resultGrid) deletableRows() int {
+	rows, ranged := view.grid.Selection.Range()
+	if !ranged || !view.set.editable || view.set.saving {
+		return len(view.set.deletable(view.targetRows()))
+	}
+	if d := &view.doomed; !d.valid || d.version != view.set.version || d.rows != rows {
+		*d = doomedRows{true, view.set.version, rows, len(view.set.deletable(view.targetRows()))}
+	}
+	return view.doomed.count
 }
 
 // layout heads the columns and sizes them.
@@ -473,42 +507,43 @@ func (view *resultGrid) layout(canvas *gfx.Canvas) []datagrid.Column {
 		}
 		column.Right = isNumeric(resultType)
 		column.Subtitle = shortTypeName(resultType, headingNames)
-		column.Hint = "Column  " + name
+		column.Hint = tr("Column") + "  " + name
 		if i < len(set.table) && set.table[i] != nil {
 			from := set.table[i]
 			column.Subtitle, column.Note = from.headingLabel(view.databaseType), from.Comment
 			if resultType == "" {
 				column.Right = isNumeric(from.DataType)
 			}
-			column.Hint += "\nType  " + column.Subtitle + "\nSource  " + set.source.Schema + "." + set.source.Name + "." + from.Name
+			column.Hint += "\n" + tr("Type") + "  " + column.Subtitle + "\n" + tr("Source") + "  " + set.source.Schema + "." + set.source.Name + "." + from.Name
 			if column.Note != "" {
-				column.Hint += "\nComment  " + column.Note
+				column.Hint += "\n" + tr("Comment") + "  " + column.Note
 			}
-			nullable := "No"
+			nullable := tr("No")
 			if from.Nullable {
-				nullable = "Yes"
+				nullable = tr("Yes")
 			}
-			column.Hint += "\nNullable  " + nullable
+			column.Hint += "\n" + tr("Nullable") + "  " + nullable
 		} else if column.Subtitle != "" {
-			column.Hint += "\nType  " + column.Subtitle
+			column.Hint += "\n" + tr("Type") + "  " + column.Subtitle
 		}
 		column.SubtitleColor = typeColors[shownKind(column.Subtitle, view.databaseType)]
 		switch set.indexOf(i) {
 		case primaryIndex:
 			column.Icon, column.IconColor = &KeyRound, gfx.RGB(255, 105, 0)
-			column.Hint += "\nIndexes  Primary key"
+			column.Hint += "\n" + tr("Indexes") + "  " + tr("Primary key index")
 		case uniqueIndex:
 			column.Icon, column.IconColor = &Hash, gfx.RGB(251, 44, 54)
-			column.Hint += "\nIndexes  Unique index"
+			column.Hint += "\n" + tr("Indexes") + "  " + tr("Unique index")
 		case plainIndex:
 			column.Icon, column.IconColor = &Hash, gfx.RGB(0, 201, 80)
-			column.Hint += "\nIndexes  Index"
+			column.Hint += "\n" + tr("Indexes") + "  " + tr("Regular index")
 		}
 		hideInHeader(column)
 		if width, ok := view.widths[i]; ok {
 			column.Width = width
 		} else {
-			column.Width = view.widthOf(canvas, shown, 360, 40)
+			// A column does not shrink under the user.
+			column.Width = max(view.widthOf(canvas, shown, 360, 40), view.floors[i])
 		}
 	}
 	return columns

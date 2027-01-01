@@ -111,7 +111,14 @@ func (e *sqlEditor) selected() (string, int) {
 
 // runCurrent runs the selection, and otherwise the statement at the caret or, when the
 // settings say so, the whole script.
-func (e *sqlEditor) runCurrent() {
+func (e *sqlEditor) runCurrent() { e.runShown(false) }
+
+// runApart is runCurrent with the results in a tab of their own.
+func (e *sqlEditor) runApart() { e.runShown(true) }
+
+func (e *sqlEditor) runShown(apart bool) {
+	e.apart = apart
+	defer func() { e.apart = false }()
 	if prefs.ExecuteMode == executeAll {
 		e.runAll()
 		return
@@ -161,14 +168,21 @@ func (e *sqlEditor) runIn(script, sql string, start int) {
 	}
 	e.focus = true
 	e.closeCompletion()
-	at := e.tab.at
+	at, apart := e.tab.at, e.apart
 	run := func(filled string) {
 		e.safety.ask(e.tab, at, filled, func() {
 			e.outcome = outcome{script: script, sql: filled, start: start, at: -1}
+			if selection := e.selection(); selection.Start == selection.End { // the line over a selection is not part of it
+				e.outcome.named = script[:start]
+			}
 			if filled != sql {
 				e.outcome.filled = len(sql)
 			}
-			e.tab.run(at, filled, false)
+			if apart {
+				e.tab.executeApart(at, filled)
+			} else {
+				e.tab.run(at, filled, false)
+			}
 		})
 	}
 	switch {

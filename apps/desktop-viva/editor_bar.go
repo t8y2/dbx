@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -59,6 +60,10 @@ func (b toolButton) sized(size, icon float32) bool {
 }
 
 func (e *sqlEditor) declareBar() {
+	e.tab.follow()
+	if e.expanding != nil {
+		e.expanding()
+	}
 	busy := e.tab.busy
 	empty := strings.TrimSpace(e.text()) == ""
 	bar := ui.Row().FillWidth().Height(35).Shrink(0).PadX(12).Gap(2).Items(ui.Center).Background(chrome).
@@ -69,7 +74,12 @@ func (e *sqlEditor) declareBar() {
 			}
 		})
 	bar.Children(func() {
-		if (toolButton{icon: &EditorPlay, label: "Execute selection/query", tip: withKeys("Execute selection/query (%s)", "executeSql", keyHint),
+		if e.tab.stoppable() {
+			stop := toolButton{icon: &filledSquare, label: "Stop query", tip: tr("Stop query"), color: danger, background: faded(danger, 0.1), hover: faded(danger, 0.2), disabled: e.tab.session.stopping}
+			if stop.clicked() {
+				e.tab.stop()
+			}
+		} else if (toolButton{icon: &EditorPlay, label: "Execute selection/query", tip: withKeys("Execute selection/query (%s)", "executeSql", keyHint),
 			color: runInk, background: runTint, hover: runHover, disabled: busy || empty}).clicked() {
 			e.runCurrent()
 		}
@@ -79,6 +89,10 @@ func (e *sqlEditor) declareBar() {
 		if (toolButton{icon: &EditorFastForward, label: "Execute all SQL", tip: withKeys("Execute all SQL (%s)", "executeAllSql", keyHint),
 			color: runAllInk, disabled: busy || empty}).clicked() {
 			e.runAll()
+		}
+		if (toolButton{icon: &lucide.SquarePlay, label: "Execute SQL in new result tab", tip: withKeys("Execute SQL in new result tab (%s)", "executeSqlInNewResultTab", keyHint),
+			color: apartInk, disabled: busy || empty}).clicked() {
+			e.runApart()
 		}
 		if e.tab.speaksMongo() || takesRequests(e.tab.databaseType()) {
 			// A find() explains itself, and a search is profiled.
@@ -139,13 +153,21 @@ func (e *sqlEditor) declareBar() {
 			if (toolButton{icon: &lucide.Download, label: "Import Result Archive", tip: tr("Import Result Archive"), color: cyanInk}).clicked() {
 				ui.After(e.tab.workspace.openArchive)
 			}
+			if (toolButton{icon: &EditorClipboardPaste, label: "ExPaste: paste as IN condition", tip: tr("ExPaste: paste as IN condition"), color: tealInk, disabled: e.shell() || e.tab.speaksRedis()}).clicked() {
+				e.pasteInCondition()
+			}
+			if (toolButton{icon: &lucide.CirclePlay, label: "Multi-db execute", tip: tr("Multi-db execute"), color: primaryInk, disabled: busy || empty}).clicked() {
+				ui.After(e.runOnSeveral)
+			}
 		} else {
 			e.declareMoreTools(busy || empty, narrow)
 		}
+		e.declareTransaction()
 		ui.Spacer()
 		ui.Row().Gap(8).Items(ui.Center).MinWidth(0).Children(func() { e.target.declare(e.tab, narrow) })
 	})
 	ui.Row().FillWidth().Height(1).Shrink(0).Background(hairline)
+	e.tab.session.declareNotice()
 }
 
 // narrowness is how much the bar folds away because its pane is narrow, as the tiers of
@@ -167,15 +189,21 @@ func (e *sqlEditor) narrowness() int {
 		}
 		pickers += 52 + ui.Canvas().TextWidthStyle(label, gfx.TextStyle{Size: 12, Weight: gfx.WeightMedium})
 	}
-	always := float32(padding + 5*tool)
+	always := float32(padding + 6*tool)
 	if analyzes(e.tab.databaseType()) != "" {
 		always += tool
+	}
+	if slices.Contains(transactional, e.tab.databaseType()) {
+		always += 1.7 * tool
+	}
+	if e.tab.uncommitted() {
+		always += 2 * tool
 	}
 	if e.tab.source != nil {
 		always += 6 * tool // its button that writes has a label, and it can be read again
 	}
 	switch room := e.barWidth - always; {
-	case e.barWidth == 0 || room >= pickers+7*tool:
+	case e.barWidth == 0 || room >= pickers+10*tool:
 		return 0
 	case room >= pickers+3*tool:
 		return 1
@@ -189,6 +217,14 @@ func (e *sqlEditor) declareRareTools(idle bool) {
 	if (toolButton{icon: &lucide.Minimize2, label: "Compress SQL", tip: tr("Compress SQL"),
 		color: amberInk, disabled: idle}).clicked() {
 		e.compress()
+	}
+	if (toolButton{icon: &lucide.FoldVertical, label: "Fold all", tip: withKeys("Fold all (%s)", "foldAll", keyHint), color: mutedInk, hover: muted, disabled: idle}).clicked() {
+		e.foldAll()
+		e.focus = true
+	}
+	if (toolButton{icon: &lucide.UnfoldVertical, label: "Unfold all", tip: withKeys("Unfold all (%s)", "unfoldAll", keyHint), color: mutedInk, hover: muted, disabled: idle}).clicked() {
+		e.unfoldAll()
+		e.focus = true
 	}
 	letters := toolButton{letter: "A", label: "Use lower-case SQL keywords", tip: tr("Use lower-case SQL keywords"), color: faded(amberInk, 0.7), hover: faded(amberTint, 0.1)}
 	if prefs.lowerCase() {
@@ -223,6 +259,12 @@ func (e *sqlEditor) declareMoreTools(idle bool, narrow int) {
 		if menu.Item(tr("Compress SQL")).Icon(lucide.Minimize2).Disabled(idle).Clicked() {
 			ui.After(e.compress)
 		}
+		if menu.Item(tr("Fold all")).Icon(lucide.FoldVertical).Disabled(idle).Clicked() {
+			ui.After(e.foldAll)
+		}
+		if menu.Item(tr("Unfold all")).Icon(lucide.UnfoldVertical).Disabled(idle).Clicked() {
+			ui.After(e.unfoldAll)
+		}
 		letters := "Use lower-case SQL keywords"
 		if prefs.lowerCase() {
 			letters = "Use upper-case SQL keywords"
@@ -238,6 +280,12 @@ func (e *sqlEditor) declareMoreTools(idle bool, narrow int) {
 		}
 		if menu.Item(tr("Import Result Archive")).Icon(lucide.Download).Clicked() {
 			ui.After(e.tab.workspace.openArchive)
+		}
+		if menu.Item(tr("ExPaste: paste as IN condition")).Icon(EditorClipboardPaste).Disabled(e.shell() || e.tab.speaksRedis()).Clicked() {
+			ui.After(e.pasteInCondition)
+		}
+		if e.tab.source == nil && menu.Item(tr("Multi-db execute")).Icon(lucide.CirclePlay).Disabled(idle).Clicked() {
+			ui.After(e.runOnSeveral)
 		}
 		if at := e.tab.at; narrow > 1 && at.Database != "" && menu.Item(tr("Clear database")).Icon(lucide.X).Clicked() {
 			ui.After(func() { e.tab.retarget(target{ConnectionID: at.ConnectionID}) })

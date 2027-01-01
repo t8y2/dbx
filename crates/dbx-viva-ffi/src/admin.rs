@@ -172,6 +172,11 @@ impl Session {
                     identifier_quote: None,
                 })
             }
+            Change::NewProcedure if config.db_type == DatabaseType::SqlServer => {
+                let schema = request.target.schema.filter(|schema| !schema.is_empty());
+                let schema = schema.map(|schema| quote(&schema) + ".").unwrap_or_default();
+                Ok(format!("CREATE PROCEDURE {schema}[new_procedure]\nAS\nBEGIN\n  SET NOCOUNT ON;\n  SELECT 1;\nEND;"))
+            }
             Change::NewProcedure | Change::NewFunction | Change::NewTrigger { .. }
                 if config.db_type != DatabaseType::Mysql =>
             {

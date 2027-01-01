@@ -145,7 +145,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		menu.Separator()
 		compares := s.comparesSchema(n)
 		defines := data && hasDefinitions(s.workspace.databaseType(n.at)) && !n.at.isLinked()
-		if defines || compares || s.hasDiagram(n) {
+		if defines || compares || s.hasDiagram(n) || s.renames(n) {
 			menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) {
 				tools.RowHeight(24)
 				tools.FontSize(13)

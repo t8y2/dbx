@@ -284,6 +284,9 @@ func (s *sidebar) putInGroup(group string, connections ...string) {
 // some are left out, their order cannot be seen and only a group takes them.
 func (s *sidebar) canDrop(from, to int, where ui.TreeDrop) bool {
 	source, target := s.rows[from].node, s.rows[to].node
+	if s.regroups(source, target, where) {
+		return true
+	}
 	if source.entryID() == "" || target.entryID() == "" || s.search.query != "" || s.activeOnly {
 		return false
 	}
@@ -305,7 +308,12 @@ func (s *sidebar) followDrag() {
 		s.groups.returning = nil
 	}
 	if move, ok := s.tree.Dropped(); ok {
-		source, target := s.rows[move.From].node.entryID(), s.rows[move.To].node.entryID()
+		from, to := s.rows[move.From].node, s.rows[move.To].node
+		if s.regroups(from, to, move.Where) {
+			ui.After(func() { s.regroup(from, to, move.Where) })
+			return
+		}
+		source, target := from.entryID(), to.entryID()
 		ui.After(func() {
 			s.groups.layout.move(source, target, places[move.Where])
 			s.arranged()

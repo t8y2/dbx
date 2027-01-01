@@ -76,6 +76,9 @@ type exportRequest struct {
 	InsertSchema string         `json:"insertSchema,omitempty"`
 	Selected     []insertColumn `json:"selectedColumns"`
 
+	// Transaction is the open one of the tab, which sees what is not committed.
+	Transaction string `json:"transactionId,omitempty"`
+
 	into *insertTarget // that the user gave, in place of the table of the result
 }
 
@@ -393,6 +396,9 @@ func (w *workspace) askForFile(options app.SaveFileOptions) (path string, ok boo
 // saveExport asks for a file and writes to it. Rows that are in memory are written at
 // once; running the statement again shows how far it is.
 func (p *resultPane) saveExport(job exportJob, options exportRequest) {
+	if p.tab.inSession(job.result.at) {
+		options.Transaction = p.tab.session.transaction.ID
+	}
 	path, ok := p.tab.workspace.askForFile(app.SaveFileOptions{
 		SuggestedName: job.fileName(time.Now()), DefaultExtension: job.format.extension,
 		Filters: []app.FileFilter{{Name: job.format.kind, Pattern: "*." + job.format.extension}},

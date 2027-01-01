@@ -28,6 +28,8 @@ var settingEntries = []settingEntry{
 	{editorSettings, "Show line numbers", "Show line numbers in the SQL editor gutter"},
 	{editorSettings, "Show current statement frame", "When enabled, the SQL editor draws an outline around the current executable statement; when disabled, the outline is hidden."},
 	{editorSettings, "Execute mode", ""},
+	{editorSettings, "Default transaction commit mode", "Default transaction commit mode for new SQL editors. Manual mode requires an explicit commit or rollback and applies only to database connections where DBX supports manual transactions in the SQL editor. Other connections still use auto-commit regardless of this setting."},
+	{editorSettings, "Keep explicit auto-commit transactions", "After a BEGIN / START TRANSACTION in an auto-commit tab, keep the transaction open until you run COMMIT or ROLLBACK. When this is off, each execution rolls back the explicit transaction it left open, which stops a leftover transaction from pinning the tab's read view."},
 	{editorSettings, "Auto-close brackets", "Automatically insert closing brackets and quotes when typing an opening one"},
 	{editorSettings, "Insert a space after completion", "Append a space after accepting a keyword, table, or column completion when the next character allows it"},
 	{editorSettings, "Automatically add table aliases", "When selecting a table completion in FROM or JOIN, insert a generated alias such as order_items AS oi."},

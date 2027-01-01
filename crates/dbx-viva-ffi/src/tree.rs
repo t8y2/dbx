@@ -22,6 +22,7 @@ use dbx_core::db_admin_sql::{
 use dbx_core::document_ops;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::mongo_ops;
+use dbx_core::object_source_sql::{RoutineRenameObjectSourceInput, build_routine_rename_object_source_statements};
 use dbx_core::schema;
 use dbx_core::sql_dialect::{TableDataSelectSqlOptions, build_table_data_select_sql_with_database};
 use serde::{Deserialize, Serialize};
@@ -429,13 +430,16 @@ impl Session {
         alter_statement(&config, request)
     }
 
-    /// The statement that gives a table or a view another name.
-    pub(crate) fn tree_rename(&self, request: RenameRequest) -> Result<String, String> {
+    /// The statements that give a table, a view or a routine another name.
+    pub(crate) fn tree_rename(&self, request: RenameRequest) -> Result<Vec<String>, String> {
         let config = self.connection(&request.object.target.connection_id)?;
         let object_type = match request.object.kind.as_str() {
             "TABLE" => DatabaseObjectType::Table,
             "VIEW" => DatabaseObjectType::View,
             "MATERIALIZED_VIEW" => DatabaseObjectType::MaterializedView,
+            "PROCEDURE" if config.db_type == DatabaseType::SqlServer => DatabaseObjectType::Procedure,
+            "FUNCTION" if config.db_type == DatabaseType::SqlServer => DatabaseObjectType::Function,
+            "PROCEDURE" | "FUNCTION" => return self.rename_routine(config, request),
             kind => return Err(format!("Renaming {kind} is not supported.")),
         };
         build_rename_object_sql(RenameObjectSqlOptions {
@@ -444,6 +448,30 @@ impl Session {
             schema: statement_schema(&config, &request.object.target),
             old_name: request.object.name,
             new_name: request.new_name,
+            identifier_quote: None,
+        })
+        .map(|sql| vec![sql])
+    }
+
+    /// Most databases have no statement for it, so the routine is made again from its source.
+    fn rename_routine(&self, config: ConnectionConfig, request: RenameRequest) -> Result<Vec<String>, String> {
+        let RenameRequest { object, new_name } = request;
+        let object_type =
+            if object.kind == "FUNCTION" { ObjectSourceKind::Function } else { ObjectSourceKind::Procedure };
+        let schema = query_schema(&database_type(&config), &object.target);
+        let (kind, name, place) = (object_type.clone(), object.name.clone(), schema.clone());
+        let source = self.run(move |state| async move {
+            let (id, database) = (&object.target.connection_id, &object.target.database);
+            let signature = object.signature.as_deref();
+            schema::get_object_source_core(&state, id, database, &place, &object.name, kind, signature, None).await
+        })?;
+        build_routine_rename_object_source_statements(RoutineRenameObjectSourceInput {
+            database_type: config.db_type,
+            object_type,
+            schema: Some(schema),
+            name,
+            new_name,
+            source: source.source,
             identifier_quote: None,
         })
     }

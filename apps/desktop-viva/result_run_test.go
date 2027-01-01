@@ -29,7 +29,9 @@ func (f *recordedCore) session(t *testing.T) *coreSession {
 				t.Error(err)
 			}
 			f.mutex.Lock()
-			f.calls = append(f.calls, recordedCall{method, at})
+			if method != "query.leave" { // which comes whenever a tab moves on
+				f.calls = append(f.calls, recordedCall{method, at})
+			}
 			f.mutex.Unlock()
 			reply := []byte(`{"result":` + f.replies[method] + `}`)
 			*size = uintptr(len(reply))

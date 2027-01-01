@@ -339,7 +339,7 @@ func (w *workspace) showArchive(a archive) *queryTab {
 	pane := &tab.results
 	tab.output, pane.imported = true, true
 	pane.show(a.at, a.ran, queryPageReply{Statements: a.results})
-	pane.keepRun()
+	pane.keepRun(false)
 	pane.shown = a.shown
 	pane.chooseView()
 	return tab

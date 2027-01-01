@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+
+	"github.com/vivaui/viva/ui"
 )
 
 func arrangedSidebar(t *testing.T) (*sidebar, *fakeCore) {
@@ -135,5 +138,58 @@ func TestTablesAreShownInTheirGroups(t *testing.T) {
 	g.hidden = true
 	if got := labels(); got != "a b c Load more... " {
 		t.Errorf("got %s", got)
+	}
+}
+
+func TestDatabasesAreDraggedBetweenGroups(t *testing.T) {
+	s, _ := arrangedSidebar(t)
+	s.workspace.core = (&recordedCore{replies: map[string]string{"groups.saveDatabases": "null"}}).session(t)
+	connection := s.contents.roots[0]
+	scope, _ := connection.scopeOf()
+	g := s.groupsIn(scope)
+	*g = databaseGroups{}
+	group := g.create("Old", "")
+	rows := func() string {
+		var names []string
+		for _, row := range s.arrangedRows() {
+			if row.node.kind == databaseNode || row.node.kind == databaseGroupNode {
+				names = append(names, strings.Repeat(">", row.depth)+row.node.label)
+			}
+		}
+		return strings.Join(names, " ")
+	}
+	node := func(name string) *treeNode {
+		for _, row := range s.arrangedRows() {
+			if row.node.label == name {
+				return row.node
+			}
+		}
+		t.Fatalf("no %s in %s", name, rows())
+		return nil
+	}
+	start := rows()
+	into := node("Old")
+	databases := []*treeNode{}
+	for _, child := range connection.children {
+		if child.kind == databaseNode {
+			databases = append(databases, child)
+		}
+	}
+	first, second := databases[0], databases[1]
+	if !s.regroups(first, into, ui.TreeDropInside) || s.regroups(into, first, ui.TreeDropAfter) || s.regroups(first, first, ui.TreeDropAfter) || s.regroups(first, second, ui.TreeDropInside) {
+		t.Fatal("the wrong places take a database", start)
+	}
+	s.regroup(first, into, ui.TreeDropInside)
+	s.regroup(second, first, ui.TreeDropBefore)
+	if inside := strings.Join(g.connections(group), " "); inside != second.label+" "+first.label {
+		t.Fatalf("in the group: %q, rows %s", inside, rows())
+	}
+	s.regroup(first, connection, ui.TreeDropInside)
+	s.regroup(second, into, ui.TreeDropBefore)
+	if len(g.connections(group)) != 0 {
+		t.Fatalf("still in the group: %v", g.connections(group))
+	}
+	if g.hidden = true; s.regroups(first, into, ui.TreeDropInside) {
+		t.Fatal("hidden groups take a database")
 	}
 }

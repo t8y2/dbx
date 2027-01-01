@@ -115,6 +115,7 @@ func (view *resultGrid) hideIdenticalItem(menu *ui.MenuItems) {
 
 // declareColumnButtons are at the right end of the tabs of the results.
 func (p *resultPane) declareColumnButtons(view *resultGrid) {
+	p.declareCopyFormat()
 	panels, shown, all := &p.columns, view.set.width(), len(view.set.result.Columns)
 	label := trIn("grid.columnVisibility", "Columns")
 	if shown < all {
@@ -138,6 +139,13 @@ func (p *resultPane) declareColumnButtons(view *resultGrid) {
 	if find.Clicked() {
 		panels.finding = !panels.finding
 		panels.find.SetText("")
+	}
+	if source := view.set.source; source != nil && p.tab.kind() == queryKind {
+		if p.actionButton("DDL", lucide.Table2, ink).Tooltip(tr("View DDL")).Clicked() {
+			at := view.at
+			at.Database = firstText(source.Database, at.Database)
+			p.tab.workspace.openDDL(at, databaseObject{Name: source.Name, Schema: source.Schema, Kind: "table"})
+		}
 	}
 }
 

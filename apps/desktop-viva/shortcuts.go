@@ -39,10 +39,12 @@ type shortcutAction struct {
 // not in here keeps its keys in the settings for the other clients.
 func shortcutActions() []shortcutAction {
 	closeOthers, goToLine, chat, history := "Shift+Alt+W", "Mod+G", "Ctrl+Alt+I", "Mod"
-	scroll := "Ctrl"
+	scroll, fold := "Ctrl", "Shift+Alt"
+	next, all := "Alt+J", "Ctrl+Alt+Shift+J"
 	if onMac {
 		closeOthers, goToLine, chat, history = "Alt+Mod+W", "Mod+Alt+G", "Ctrl+Mod+I", "Ctrl"
-		scroll = "Ctrl+Alt"
+		scroll, fold = "Ctrl+Alt", "Ctrl+Alt"
+		next, all = "Ctrl+G", "Ctrl+Mod+G"
 	}
 	tab := trIn("settings.shortcutSwitchToTab1", "Switch to tab 1")
 	actions := []shortcutAction{
@@ -72,6 +74,7 @@ func shortcutActions() []shortcutAction {
 	}
 	return append(actions,
 		shortcutAction{"refreshData", anywhere, "F5", trIn("settings.shortcutRefreshData", "Refresh data")},
+		shortcutAction{"commitTransaction", anywhere, "", trIn("settings.shortcutCommitTransaction", "Commit transaction")},
 		shortcutAction{"toggleResultsPane", anywhere, "", trIn("settings.shortcutToggleResultsPane", "Toggle results pane")},
 		shortcutAction{"focusResultGrid", anywhere, "", trIn("settings.shortcutFocusResultGrid", "Focus result grid")},
 		shortcutAction{"focusSqlEditor", anywhere, "", trIn("settings.shortcutFocusSqlEditor", "Focus SQL editor")},
@@ -81,8 +84,10 @@ func shortcutActions() []shortcutAction {
 		shortcutAction{"scrollLineDown", inEditor, scroll + "+ArrowDown", trIn("settings.shortcutScrollLineDown", "Scroll editor down one line (keep cursor)")},
 		shortcutAction{"executeSql", inEditor, "Mod+Enter", trIn("settings.shortcutExecuteSql", "Execute SQL")},
 		shortcutAction{"executeAllSql", inEditor, "Alt+X", trIn("settings.shortcutExecuteAllSql", "Execute all SQL")},
+		shortcutAction{"executeSqlInNewResultTab", inEditor, "Mod+\\", trIn("settings.shortcutExecuteSqlInNewResultTab", "Execute SQL in new result tab")},
 		shortcutAction{"explainSql", inEditor, "Mod+E", trIn("toolbar.explainPlan", "Explain plan")},
 		shortcutAction{"formatSql", inEditor, "Shift+Mod+F", trIn("settings.shortcutFormatSql", "Format SQL")},
+		shortcutAction{"expandSelectStar", inEditor, "Mod+Shift+X", trIn("settings.shortcutExpandSelectStar", "Expand * to columns")},
 		shortcutAction{"toggleLineComment", inEditor, "Mod+/", trIn("settings.shortcutToggleLineComment", "Toggle line comment")},
 		shortcutAction{"toggleBlockComment", inEditor, "Shift+Alt+A", trIn("settings.shortcutToggleBlockComment", "Toggle block comment")},
 		shortcutAction{"saveSql", inEditor, "Mod+S", trIn("settings.shortcutSaveSql", "Save SQL")},
@@ -104,9 +109,17 @@ func shortcutActions() []shortcutAction {
 		shortcutAction{"previousStatement", inEditor, "Ctrl+Shift+ArrowUp", trIn("settings.shortcutPreviousStatement", "Go to previous statement")},
 		shortcutAction{"nextStatement", inEditor, "Ctrl+Shift+ArrowDown", trIn("settings.shortcutNextStatement", "Go to next statement")},
 		shortcutAction{"statementStart", inEditor, "Alt+Home", trIn("settings.shortcutStatementStart", "Go to statement start")},
+		shortcutAction{"extendSelection", inEditor, "Alt+W", trIn("settings.shortcutExtendSelection", "Extend selection")},
+		shortcutAction{"addNextSelectionOccurrence", inEditor, next, trIn("settings.shortcutAddNextSelectionOccurrence", "Add next occurrence")},
+		shortcutAction{"selectAllSelectionOccurrences", inEditor, all, trIn("settings.shortcutSelectAllSelectionOccurrences", "Select all occurrences")},
+		shortcutAction{"selectLineEnds", inEditor, "Alt+Shift+I", trIn("settings.shortcutSelectLineEnds", "Select line ends")},
 		shortcutAction{"uppercaseSelection", inEditor, "Shift+Alt+U", trIn("settings.shortcutUppercaseSelection", "Convert selection to uppercase")},
 		shortcutAction{"lowercaseSelection", inEditor, "Shift+Alt+L", trIn("settings.shortcutLowercaseSelection", "Convert selection to lowercase")},
 		shortcutAction{"toggleCaseSelection", inEditor, "Mod+Shift+U", trIn("settings.shortcutToggleCaseSelection", "Toggle selection case")},
+		shortcutAction{"exPasteSqlInCondition", inEditor, "", trIn("settings.shortcutExPasteSqlInCondition", "ExPaste: paste as IN condition")},
+		shortcutAction{"toggleFold", inEditor, "Mod+.", trIn("settings.shortcutToggleFold", "Toggle fold")},
+		shortcutAction{"foldAll", inEditor, fold + "+[", trIn("settings.shortcutFoldAll", "Fold all")},
+		shortcutAction{"unfoldAll", inEditor, fold + "+]", trIn("settings.shortcutUnfoldAll", "Unfold all")},
 		shortcutAction{"find", inEditor, "Mod+F", trIn("settings.shortcutFind", "Find")},
 		shortcutAction{"gotoLine", inEditor, goToLine, trIn("settings.shortcutGotoLine", "Go to Line")},
 		shortcutAction{"replace", inEditor, "Mod+R", trIn("settings.shortcutReplace", "Replace")},
@@ -143,11 +156,15 @@ func (a *shortcutAction) keysIn(chosen map[string]any) string {
 
 // otherSystems are the actions whose keys are others on a Mac, with all of them.
 var otherSystems = map[shortcutID][]string{
-	"closeOtherTabs":            {"Alt+Mod+W", "Shift+Alt+W"},
-	"navigateTabHistoryBack":    {"Ctrl+Alt+ArrowLeft", "Mod+Alt+ArrowLeft"},
-	"navigateTabHistoryForward": {"Ctrl+Alt+ArrowRight", "Mod+Alt+ArrowRight"},
-	"toggleAiPanel":             {"Ctrl+Mod+I", "Ctrl+Alt+I"},
-	"gotoLine":                  {"Mod+G", "Mod+Alt+G"},
+	"closeOtherTabs":                {"Alt+Mod+W", "Shift+Alt+W"},
+	"navigateTabHistoryBack":        {"Ctrl+Alt+ArrowLeft", "Mod+Alt+ArrowLeft"},
+	"navigateTabHistoryForward":     {"Ctrl+Alt+ArrowRight", "Mod+Alt+ArrowRight"},
+	"addNextSelectionOccurrence":    {"Ctrl+G", "Alt+J"},
+	"selectAllSelectionOccurrences": {"Ctrl+Mod+G", "Ctrl+Alt+Shift+J"},
+	"foldAll":                       {"Ctrl+Alt+[", "Shift+Alt+["},
+	"unfoldAll":                     {"Ctrl+Alt+]", "Shift+Alt+]"},
+	"toggleAiPanel":                 {"Ctrl+Mod+I", "Ctrl+Alt+I"},
+	"gotoLine":                      {"Mod+G", "Mod+Alt+G"},
 }
 
 // chord are keys to press as ui.Shortcut takes them. An action without keys has none.

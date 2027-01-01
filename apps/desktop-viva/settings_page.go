@@ -498,6 +498,16 @@ func (w *workspace) declareEditorSettings() {
 		})
 	})
 	settingRow(func() {
+		settingCard("Default transaction commit mode", tr("Default transaction commit mode for new SQL editors. Manual mode requires an explicit commit or rollback and applies only to database connections where DBX supports manual transactions in the SQL editor. Other connections still use auto-commit regardless of this setting."), func() {
+			settingSelect("Default transaction commit mode", 192, &d.TransactionMode, []string{automaticTransactions, manualTransactions},
+				map[string]string{automaticTransactions: tr("Auto commit"), manualTransactions: tr("Manual transaction")})
+		})
+	})
+	settingRow(func() {
+		switchCard("Keep explicit auto-commit transactions", keepTransactionsAbout, &d.KeepTransactions)
+		switchCard(trIn("settings.continueOnErrorOnBatch", "Continue on Error"), "When enabled, multi-statement execution continues after an error instead of stopping at the first failure.", &d.ContinueOnError)
+	})
+	settingRow(func() {
 		switchCard("Auto-close brackets", "Automatically insert closing brackets and quotes when typing an opening one", &d.AutoClose)
 		switchCard("Insert a space after completion", "Append a space after accepting a keyword, table, or column completion when the next character allows it", &d.SpaceAfterCompletion)
 	})

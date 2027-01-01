@@ -649,6 +649,9 @@ const WITHOUT_LENGTH: &[&str] = &[
     "xml",
 ];
 
+/// The length a column of a type starts with, or none when the type has no length.
+type StartingLength = fn(&str) -> Option<&'static str>;
+
 /// The types of the server, and those everyone has after them.
 fn data_types(database_type: DatabaseType, listed: Vec<String>) -> Vec<DataType> {
     if database_type == DatabaseType::Mysql {
@@ -659,7 +662,7 @@ fn data_types(database_type: DatabaseType, listed: Vec<String>) -> Vec<DataType>
         let names = ["integer", "real", "text", "blob", "numeric"];
         return names.into_iter().map(|name| DataType { name: name.into(), length: Some("") }).collect();
     }
-    let own: Option<(&[&str], fn(&str) -> Option<&'static str>)> = match database_type {
+    let own: Option<(&[&str], StartingLength)> = match database_type {
         DatabaseType::Dameng => Some((agents::DAMENG_TYPES, agents::dameng_length)),
         DatabaseType::SqlServer => Some((mssql::TYPES, mssql::starting_length)),
         _ => None,

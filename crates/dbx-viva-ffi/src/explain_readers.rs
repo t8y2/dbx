@@ -182,7 +182,7 @@ pub(crate) fn oracle(text: &str) -> Vec<PlanNode> {
         line.strip_prefix('|').is_some_and(|rest| rest.trim_start().to_lowercase().starts_with("id"))
             && line.contains("Operation")
     };
-    let Some(at) = lines.iter().position(|line| is_header(line)) else { return Vec::new() };
+    let Some(at) = lines.iter().position(is_header) else { return Vec::new() };
     let headers: Vec<_> = cells(lines[at]).iter().map(|cell| cell.trim().to_lowercase()).collect();
     let column = |name: &str| headers.iter().position(|header| header.split_whitespace().next() == Some(name));
     let places = ["id", "operation", "name", "rows", "bytes", "cost", "time"].map(column);

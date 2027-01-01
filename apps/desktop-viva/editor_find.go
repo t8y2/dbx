@@ -40,6 +40,26 @@ func (e *sqlEditor) openFind() {
 	bar.search(e.text())
 }
 
+// findText opens the bar with a text that was looked for elsewhere.
+func (e *sqlEditor) findText(text string) {
+	e.find.query.SetText(text)
+	caret := e.doc().Caret()
+	e.doc().SetSelection(textedit.Range{Start: caret, End: caret})
+	e.openFind()
+}
+
+// selectMatches puts a cursor on every match, as many as there can be.
+func (e *sqlEditor) selectMatches() {
+	var found []textedit.Range
+	for _, match := range e.find.matches[:min(len(e.find.matches), maxCursors)] {
+		found = append(found, textedit.Range{Start: e.doc().RuneIndex(match.Start), End: e.doc().RuneIndex(match.End)})
+	}
+	if len(found) > 0 {
+		e.doc().SetSelections(found, 0)
+		e.focus = true
+	}
+}
+
 func (e *sqlEditor) closeFind() bool {
 	if !e.find.open {
 		return false
@@ -177,6 +197,9 @@ func (e *sqlEditor) declareFind() {
 				ui.Text(tr(bar.status(e.currentMatch()))).FontSize(12).Color(color)
 			})
 			none := len(bar.matches) == 0
+			if (toolButton{icon: &lucide.SquareDashedText, label: trf("Select all matches (up to %d)", maxCursors), tip: trf("Select all matches (up to %d)", maxCursors), color: mutedInk, hover: muted, disabled: none}).sized(28, 16) {
+				e.selectMatches()
+			}
 			if (toolButton{icon: &EditorChevronUp, label: "Previous match", tip: tr("Previous (Shift+Enter)"), color: mutedInk, hover: muted, disabled: none}).sized(28, 16) {
 				e.lookFor(false)
 				bar.focus = true
@@ -184,6 +207,13 @@ func (e *sqlEditor) declareFind() {
 			if (toolButton{icon: &lucide.ChevronDown, label: "Next match", tip: tr("Next (Enter)"), color: mutedInk, hover: muted, disabled: none}).sized(28, 16) {
 				e.lookFor(true)
 				bar.focus = true
+			}
+			if result := e.tab.results.current(); e.tab.output && !e.tab.hidden && e.tab.results.showsGrid(result) && switchButton("Find in results") {
+				text := bar.query.Text()
+				e.closeFind()
+				e.focus = false
+				result.grid.search.query.SetText(text)
+				result.grid.openSearch()
 			}
 			if (toolButton{icon: &lucide.X, label: "Close find", tip: tr("Close (Esc)"), color: mutedInk, hover: muted}).sized(28, 16) {
 				e.closeFind()

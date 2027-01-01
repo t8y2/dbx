@@ -158,7 +158,9 @@ func (d *connectionDialog) declareLayers() {
 			row.Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.5)))
 		}
 		row.DragSource(&d.drag).DropTarget(&d.drag, nil, func(source, _ gfx.ID) {
-			from, to = slices.Index(rows, source), i
+			if from := slices.Index(rows, source); from >= 0 && from != i { // it comes after the paint
+				d.moveLayer(from, i)
+			}
 		})
 		row.Children(func() {
 			ui.Icon(lucide.GripVertical).Size(16, 16).Shrink(0).Color(mutedInk)

@@ -175,10 +175,10 @@ func (p *vectorPage) send(text string, changes bool) {
 	again := p.about.request(vectorBrowse, "", 0, true)
 	p.done, pane.problem.message = false, ""
 	pane.load(func() func() {
-		reply, err := core.runQuery(at, text, resultPage{}, nil)
+		reply, err := core.runQuery(at, place{}, text, resultPage{}, nil)
 		if err == nil && changes {
 			text = again
-			reply, err = core.runQuery(at, text, resultPage{}, nil)
+			reply, err = core.runQuery(at, place{}, text, resultPage{}, nil)
 		}
 		return func() {
 			if err != nil {

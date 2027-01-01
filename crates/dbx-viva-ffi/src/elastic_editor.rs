@@ -102,7 +102,7 @@ impl Session {
                 elastic: None,
             });
         }
-        Ok(QueryRun { statements, database: None })
+        Ok(QueryRun { statements, ..Default::default() })
     }
 
     fn send(&self, target: &Target, text: &str) -> Result<QueryResult, String> {
@@ -162,7 +162,7 @@ impl Session {
                 statement(Some(found.page), None, Some(elastic))
             }
         };
-        Ok(QueryRun { statements: vec![statement], database: None })
+        Ok(QueryRun { statements: vec![statement], ..Default::default() })
     }
 
     /// What can be typed at a place in a text; see `elasticOffer` in js/elastic-editor.ts.

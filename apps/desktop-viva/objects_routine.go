@@ -38,7 +38,7 @@ type routineDialog struct {
 
 // callsRoutines reports whether the core writes the call of a procedure for the type.
 func callsRoutines(databaseType string) bool {
-	return slices.Contains([]string{"postgres", "kingbase", "highgo", "uxdb", "vastbase"}, databaseType)
+	return slices.Contains([]string{"postgres", "kingbase", "highgo", "uxdb", "vastbase", "mysql", "sqlserver", "dameng"}, databaseType)
 }
 
 func (w *workspace) executeRoutine(object objectRequest) {

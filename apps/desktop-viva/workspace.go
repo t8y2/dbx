@@ -121,6 +121,7 @@ type workspace struct {
 	elastic      elasticParts
 	meili        meiliIndexForm
 	hbase        hbaseTableForm
+	fanOut       fanOut
 	redis        redisDialogs
 	nacos        nacosDialogs
 	keysAccess   map[string]keysAccess // of the users of etcd, by connection
@@ -260,6 +261,7 @@ func (w *workspace) view() {
 	w.hbase.declare(w)
 	w.gate.declare(w)
 	w.admin.declare(w)
+	w.fanOut.declare(w)
 	w.changes.declare(w)
 	w.routine.declare(w)
 	w.redis.declare(w)

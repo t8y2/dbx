@@ -449,7 +449,7 @@ impl Session {
             statements.push(statement);
         }
         let database = (database != target.database).then_some(database);
-        Ok(QueryRun { statements, database })
+        Ok(QueryRun { statements, database, ..Default::default() })
     }
 
     #[allow(clippy::too_many_arguments)]

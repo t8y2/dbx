@@ -61,6 +61,9 @@ var tableRead = regexp.MustCompile(`(?i)\bfrom\s+((?:"[^"]+"|[\w$]+)(?:\s*\.\s*(
 
 // title names the result of the statement at index: the table it reads, or its number.
 func (r *statementResult) title(index int) string {
+	if r.name != "" {
+		return r.name
+	}
 	if r.Documents != nil {
 		return r.Documents.Database + "." + r.Documents.Collection
 	}
@@ -73,8 +76,59 @@ func (r *statementResult) title(index int) string {
 	return trf("Result %s", strconv.Itoa(index+1))
 }
 
-// tableReadBy is the first table that sql reads, or "".
+var (
+	tableWritten  = regexp.MustCompile(`(?i)^(?:insert\s+(?:ignore\s+)?into|replace\s+into|update|delete\s+from|merge\s+into|truncate(?:\s+table)?)\s+((?:["\x60][^"\x60]+["\x60]|[\w$]+)(?:\s*\.\s*(?:["\x60][^"\x60]+["\x60]|[\w$]+))*)`)
+	resultComment = regexp.MustCompile(`^\s*(--|#)\s*(?i:name\s*:\s*)?(.*?)\s*$`)
+)
+
+// resultNames are the names that the comment on the line over each statement gives its
+// result (queryResultNameFromPreamble). before is what comes before the script.
+func resultNames(before, script string, statements []statementRun, hashes bool) []string {
+	names, from := make([]string, len(statements)), 0
+	for i := range statements {
+		sql := statements[i].SQL
+		at := strings.Index(script[from:], sql)
+		if at < 0 {
+			continue
+		}
+		above := script[from : from+at]
+		if from == 0 {
+			above = before + above
+		}
+		code := afterComments(sql, hashes)
+		above += sql[:len(sql)-len(code)]
+		above = strings.TrimSuffix(strings.TrimSuffix(strings.TrimRight(above, " \t"), "\n"), "\r")
+		found := resultComment.FindStringSubmatch(above[strings.LastIndexByte(above, '\n')+1:])
+		if found != nil && (found[1] == "--" || hashes) {
+			names[i] = found[2]
+		}
+		from += at + len(sql)
+	}
+	return names
+}
+
+// afterComments is sql from its first word on.
+func afterComments(sql string, hashes bool) string {
+	for {
+		sql = strings.TrimLeft(sql, " \t\r\n")
+		end := ""
+		switch {
+		case strings.HasPrefix(sql, "--"), hashes && strings.HasPrefix(sql, "#"):
+			end = "\n"
+		case strings.HasPrefix(sql, "/*"):
+			end = "*/"
+		default:
+			return sql
+		}
+		_, sql, _ = strings.Cut(sql, end)
+	}
+}
+
+// tableReadBy is the table that sql writes to, or else the first one that it reads, or "".
 func tableReadBy(sql string) string {
+	if table := tableWritten.FindStringSubmatch(afterComments(sql, false)); table != nil {
+		return strings.NewReplacer(`"`, "", "`", "").Replace(table[1])
+	}
 	if table := tableRead.FindStringSubmatch(sql); table != nil {
 		return strings.ReplaceAll(table[1], `"`, "")
 	}
@@ -299,10 +353,10 @@ func (p *resultPane) declareActions(current *statementResult) {
 	if turn.Clicked() {
 		view.transpose()
 	}
-	rows := set.deletable(view.targetRows())
-	if p.actionButton(deleteLabel(len(rows)), lucide.Trash2, faint(danger, len(rows) > 0)).Disabled(len(rows) == 0).Tooltip(trf("Delete Row (%s)", keyWords("Mod+Delete"))).Clicked() {
+	rows := view.deletableRows()
+	if p.actionButton(deleteLabel(rows), lucide.Trash2, faint(danger, rows > 0)).Disabled(rows == 0).Tooltip(trf("Delete Row (%s)", keyWords("Mod+Delete"))).Clicked() {
 		view.finish()
-		view.askToDelete(rows)
+		view.askToDelete(view.targetRows())
 	}
 	pending := set.pending()
 	if pending > 0 {

@@ -40,7 +40,7 @@ func TestRunsKeepTheirResults(t *testing.T) {
 	run("one")
 	expect("without keeping", "")
 	k.on = true
-	pane.keepRun()
+	pane.keepRun(false)
 	run("two")
 	expect("keeping", "1:one >2:two")
 

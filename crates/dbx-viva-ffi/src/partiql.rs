@@ -62,7 +62,7 @@ impl Session {
             mongo: None,
             elastic,
         };
-        Ok(QueryRun { statements: vec![statement], database: None })
+        Ok(QueryRun { statements: vec![statement], ..Default::default() })
     }
 }
 

@@ -4,9 +4,7 @@ use dbx_core::data::grid_clipboard_guard::neutralize_spreadsheet_formulas;
 use dbx_core::data_grid_extractors::{DataGridExtractRequest, DataGridExtractResult, extract_data_grid_selection};
 use dbx_core::db::{ColumnInfo, IndexInfo, QueryMessage, QueryResult};
 use dbx_core::models::connection::DatabaseType;
-use dbx_core::query::{
-    ExecuteMultiResult, QueryExecutionError, QueryExecutionOptions, execute_multi_core_with_options_for_client_typed,
-};
+use dbx_core::query::{ExecuteMultiResult, QueryExecutionError, QueryExecutionOptions};
 use dbx_core::query_result_sql::{
     QueryPagination, QueryPaginationExecutionPlan, QueryPaginationExecutionPlanOptions, QuerySortDirection,
     SortedQuerySqlOptions, build_query_pagination_execution_plan, build_sorted_query_sql,
@@ -25,6 +23,7 @@ use crate::elastic_editor::{self, ElasticRun};
 use crate::mongo_shell::MongoRun;
 use crate::partiql;
 use crate::session::{Session, Target, configured};
+use crate::transactions::{Aftermath, Place};
 
 /// The most rows of a statement that cannot be read page by page, the web client's
 /// default for the setting of that name.
@@ -51,6 +50,8 @@ pub(crate) struct QueryRequest {
     pub(crate) cursor: Option<String>,
     #[serde(default)]
     pub(crate) steps: usize,
+    #[serde(flatten)]
+    pub(crate) place: Place,
 }
 
 #[derive(Deserialize)]
@@ -70,14 +71,18 @@ pub(crate) struct StatementRequest {
     #[serde(flatten)]
     target: Target,
     sql: String,
+    #[serde(flatten)]
+    place: Place,
 }
 
 /// What each statement of a query did.
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct QueryRun {
     pub(crate) statements: Vec<StatementRun>,
-    /// The database that is used from now on, when a command of the MongoDB shell changed it.
+    /// The database that is used from now on, when a statement changed it.
     pub(crate) database: Option<String>,
+    #[serde(flatten)]
+    pub(crate) aftermath: Aftermath,
 }
 
 #[derive(Serialize)]
@@ -161,7 +166,7 @@ impl Session {
         {
             return self.elastic_select(request, size);
         }
-        let target = request.target;
+        let (target, place) = (request.target, request.place);
         let script = request.sql.clone();
         let split = split_sql_statements_for_database(&request.sql, database_type);
         let statements = if split.len() > 1 { split } else { vec![request.sql] };
@@ -211,20 +216,18 @@ impl Session {
         };
         let options =
             QueryExecutionOptions { max_rows, fetch_size: request.page_size.filter(|_| paged), ..Default::default() };
-        let results = self.run(move |state| async move {
-            // The web client's entry point, so the server receives the same text.
-            execute_multi_core_with_options_for_client_typed(
-                &state,
-                &target.connection_id,
-                &target.database,
-                &sql,
-                target.schema.as_deref(),
-                None,
-                options,
-            )
-            .await
-            .map_err(query_error)
-        })?;
+        let written = script.clone();
+        let in_transaction = place.holds_transaction();
+        let (results, aftermath) =
+            self.run(move |state| async move { Ok(place.execute(&state, &target, &sql, &written, options).await) })?;
+        let results = match results {
+            // What became of the transaction has to be told too.
+            Err(error) if in_transaction => {
+                runs[0].error = Some(error);
+                return Ok(QueryRun { statements: runs, aftermath, ..Default::default() });
+            }
+            results => results?,
+        };
         let mut answers: Vec<Vec<StatementRun>> = runs.into_iter().map(|run| vec![run]).collect();
         for item in results {
             let Some(answers) = answers.get_mut(item.statement_index.unwrap_or(0)) else { continue };
@@ -264,30 +267,21 @@ impl Session {
             }
             run.query = Some(result);
         }
-        let runs = answers.into_iter().flatten().collect();
-        Ok(QueryRun { statements: runs, database: None })
+        let runs: Vec<StatementRun> = answers.into_iter().flatten().collect();
+        let database = runs.iter().rev().filter(|run| run.query.is_some() && run.error.is_none());
+        let database = database.filter_map(|run| used_database(&run.sql, database_type)).next();
+        Ok(QueryRun { statements: runs, database, aftermath })
     }
 
     /// The number a count statement returns.
     pub(crate) fn count(&self, request: StatementRequest) -> Result<u64, String> {
-        let StatementRequest { target, sql } = request;
+        let StatementRequest { target, sql, place } = request;
         if self.is_mongo(&target.connection_id)? {
             return self.mongo_count_found(target, &sql);
         }
         let options = QueryExecutionOptions { max_rows: Some(1), ..Default::default() };
-        let results = self.run(move |state| async move {
-            execute_multi_core_with_options_for_client_typed(
-                &state,
-                &target.connection_id,
-                &target.database,
-                &sql,
-                target.schema.as_deref(),
-                None,
-                options,
-            )
-            .await
-            .map_err(query_error)
-        })?;
+        let results =
+            self.run(move |state| async move { place.execute(&state, &target, &sql, &sql, options).await.0 })?;
         let result = results.first().ok_or("The statement returned no result")?;
         if result.execution_error {
             return Err(statement_error(result));
@@ -325,6 +319,41 @@ impl Session {
             Ok((ResultTable { database, schema, table_name, primary_keys, columns }, indexes))
         })?;
         Ok(ResultSource { editability, table: Some(table), indexes })
+    }
+}
+
+/// The database a statement goes over to, for the servers whose USE does that
+/// (`switchesDatabaseWithUseStatement` in sqlCompletionLookupTarget.ts).
+fn used_database(sql: &str, database_type: DatabaseType) -> Option<String> {
+    use DatabaseType::*;
+    if !matches!(database_type, Mysql | Doris | StarRocks | Goldendb | Gbase | ClickHouse) {
+        return None;
+    }
+    let (word, name) = without_comments(sql).split_once(char::is_whitespace)?;
+    let name = name.trim().trim_end_matches(';').trim_end();
+    if !word.eq_ignore_ascii_case("use") || name.is_empty() {
+        return None;
+    }
+    for quote in ['`', '"'] {
+        if let Some(inner) = name.strip_prefix(quote).and_then(|name| name.strip_suffix(quote)) {
+            return Some(inner.replace(&format!("{quote}{quote}"), &quote.to_string()));
+        }
+    }
+    name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$').then(|| name.into())
+}
+
+/// `sql` from its first word on.
+fn without_comments(mut sql: &str) -> &str {
+    loop {
+        sql = sql.trim_start();
+        let end = if sql.starts_with("--") || sql.starts_with('#') {
+            sql.find('\n').map(|end| end + 1)
+        } else if sql.starts_with("/*") {
+            sql.find("*/").map(|end| end + 2)
+        } else {
+            return sql;
+        };
+        sql = &sql[end.unwrap_or(sql.len())..];
     }
 }
 
@@ -388,9 +417,18 @@ pub(crate) fn drop_row_number(result: &mut QueryResult, executed: &str, written:
 /// The message of a failed statement.
 pub(crate) fn statement_error(item: &ExecuteMultiResult) -> String {
     match item.result.rows.first().and_then(|row| row.first()) {
-        Some(Value::String(message)) => message.clone(),
+        Some(Value::String(message)) => without_marker(message).0,
         _ => "The statement failed".into(),
     }
+}
+
+/// A message without the place that dbx-core put into it, and that place, counted from one.
+/// The core says more after it when the error ended a transaction.
+fn without_marker(message: &str) -> (String, Option<u32>) {
+    const MARKER: &str = "\nDBX_SQL_ERROR_POSITION:";
+    let Some((before, after)) = message.split_once(MARKER) else { return (message.into(), None) };
+    let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+    (format!("{before}{rest}"), after[..after.len() - rest.len()].parse().ok())
 }
 
 /// The message of a query that failed as a whole. The web client puts the stage it
@@ -403,6 +441,9 @@ pub(crate) fn query_error(error: QueryExecutionError) -> String {
     };
     let error = serde_json::to_value(error.into_backend_error()).unwrap_or_default();
     let detail = error["detail"].as_str().unwrap_or("The query failed");
+    if error["messageKey"] == "backendErrors.jdbc.operationCanceled" {
+        return "Database operation was canceled (stage: cancel).".into();
+    }
     if error["messageKey"] == "backendErrors.jdbc.sqlFailed" {
         let stage = error["messageParams"]["stage"].as_str().unwrap_or("execute");
         return format!("Database returned an SQL error (stage: {stage}).\n\n{detail}{marker}");
@@ -413,15 +454,18 @@ pub(crate) fn query_error(error: QueryExecutionError) -> String {
 /// Where in the script the server found the error, in the form dbx-core carries it at the
 /// end of a message. The core tells it from the start of the statement that failed.
 fn error_marker(failed: &ExecuteMultiResult, script: &str, database_type: DatabaseType) -> String {
-    let Some(position) = failed.error.as_ref().and_then(|error| error.error_position()) else {
-        return String::new();
+    let inside = || match failed.result.rows.first().and_then(|row| row.first()) {
+        Some(Value::String(message)) => without_marker(message).1.map(|place| place.saturating_sub(1)),
+        _ => None,
     };
+    let position = failed.error.as_ref().and_then(|error| error.error_position()).map(|position| position.offset);
+    let Some(position) = position.or_else(inside) else { return String::new() };
     let statements = statement_ranges_for_database(script, database_type);
     let start = match statements.len() {
         0 | 1 => 0,
         _ => failed.statement_index.and_then(|index| statements.get(index)).map_or(0, |range| range.start),
     };
-    encode_marker(script[..start].chars().count() as u32 + position.offset + 1)
+    encode_marker(script[..start].chars().count() as u32 + position + 1)
 }
 
 /// Render selected cells as text, as copying them from the web grid does. A cell
@@ -433,6 +477,26 @@ pub(crate) fn extract(request: DataGridExtractRequest) -> Result<DataGridExtract
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_place_of_an_error_is_taken_out_of_its_message() {
+        let message = "Statement 1 failed: no such column\nDBX_SQL_ERROR_POSITION:36. It was rolled back.";
+        assert_eq!(
+            without_marker(message),
+            ("Statement 1 failed: no such column. It was rolled back.".into(), Some(36))
+        );
+        assert_eq!(without_marker("no such table"), ("no such table".into(), None));
+    }
+
+    #[test]
+    fn use_goes_over_to_another_database() {
+        let used = |sql| used_database(sql, DatabaseType::Mysql);
+        assert_eq!(used("USE shop;").as_deref(), Some("shop"));
+        assert_eq!(used("-- there\n/* now */ use `my``db`").as_deref(), Some("my`db"));
+        assert_eq!(used("use a b"), None);
+        assert_eq!(used("select 1"), None);
+        assert_eq!(used_database("use shop", DatabaseType::Postgres), None);
+    }
 
     #[test]
     fn a_page_does_not_show_what_numbers_its_rows() {

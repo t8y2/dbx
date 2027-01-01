@@ -1,7 +1,8 @@
 //! The parameters of a procedure and the statement that calls it.
 //!
 //! It follows `routineParameters.ts` and `routineExecutionSql.ts` for PostgreSQL and the
-//! databases that call procedures as it does. Change both sides together.
+//! databases that call procedures as it does, MySQL, SQL Server and Dameng. Change both
+//! sides together.
 
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::sql_dialect::quote_table_identifier;
@@ -40,7 +41,11 @@ impl Parameter {
         self.use_default && self.has_default
     }
 
-    fn sql(&self) -> String {
+    fn gives_output(&self) -> bool {
+        matches!(self.mode.as_str(), "OUT" | "INOUT")
+    }
+
+    fn sql(&self, database_type: DatabaseType) -> String {
         let text = self.value.trim();
         if self.use_null || text.is_empty() {
             return "NULL".into();
@@ -55,9 +60,10 @@ impl Parameter {
             return text.into();
         }
         if has_word(&self.data_type, &["bool", "boolean", "bit"]) {
+            let (yes, no) = if database_type == DatabaseType::SqlServer { ("1", "0") } else { ("TRUE", "FALSE") };
             match text.to_lowercase().as_str() {
-                "true" | "t" | "yes" | "y" | "1" => return "TRUE".into(),
-                "false" | "f" | "no" | "n" | "0" => return "FALSE".into(),
+                "true" | "t" | "yes" | "y" | "1" => return yes.into(),
+                "false" | "f" | "no" | "n" | "0" => return no.into(),
                 _ => {}
             }
         }
@@ -75,6 +81,12 @@ fn literal(text: &str) -> String {
 
 fn call_statement(database_type: DatabaseType, schema: Option<&str>, name: &str, parameters: &[Parameter]) -> String {
     let quote = |name: &str| quote_table_identifier(Some(database_type), name);
+    if matches!(database_type, DatabaseType::Mysql | DatabaseType::SqlServer) {
+        // A schema of MySQL is its database, which the connection is in.
+        let schema = schema.filter(|schema| !schema.is_empty() && database_type == DatabaseType::SqlServer);
+        let routine = schema.map(|schema| quote(schema) + ".").unwrap_or_default() + &quote(name);
+        return call_with_output(database_type, &routine, parameters);
+    }
     let given: Vec<_> =
         parameters.iter().filter(|parameter| parameter.accepts_input() && !parameter.is_omitted()).collect();
     // What comes after an argument that is left out has to be named.
@@ -86,13 +98,92 @@ fn call_statement(database_type: DatabaseType, schema: Option<&str>, name: &str,
     let arguments: Vec<_> = given
         .into_iter()
         .map(|parameter| match named {
-            true => format!("{} => {}", quote(&parameter.name), parameter.sql()),
-            false => parameter.sql(),
+            true => format!("{} => {}", quote(&parameter.name), parameter.sql(database_type)),
+            false => parameter.sql(database_type),
         })
         .collect();
     let schema = schema.filter(|schema| !schema.is_empty()).map(|schema| quote(schema) + ".").unwrap_or_default();
-    format!("CALL {schema}{}({});", quote(name), arguments.join(", "))
+    let call = format!("{schema}{}({});", quote(name), arguments.join(", "));
+    if database_type == DatabaseType::Dameng { format!("BEGIN\n  {call}\nEND;") } else { format!("CALL {call}") }
 }
+
+/// A call of MySQL or SQL Server, which give what comes out to variables. They are selected
+/// after it, so that the user sees them.
+fn call_with_output(database_type: DatabaseType, routine: &str, parameters: &[Parameter]) -> String {
+    let server = database_type == DatabaseType::SqlServer;
+    let (mut before, mut arguments, mut after) = (Vec::new(), Vec::new(), Vec::new());
+    for (index, parameter) in parameters.iter().enumerate() {
+        let name = parameter.name.trim_start_matches('@');
+        if parameter.is_omitted() && (server || !parameter.gives_output()) {
+            continue;
+        }
+        let mut value = parameter.sql(database_type);
+        if parameter.gives_output() {
+            let variable = format!("@dbx_output_{}", index + 1);
+            let given = parameter.accepts_input();
+            before.push(match (server, given) {
+                (true, true) => format!("DECLARE {variable} {} = {value};", parameter.data_type.trim()),
+                (true, false) => format!("DECLARE {variable} {};", parameter.data_type.trim()),
+                (false, true) => format!("SET {variable} = {value};"),
+                (false, false) => format!("SET {variable} = NULL;"),
+            });
+            after.push(format!("{variable} AS {}", quote_table_identifier(Some(database_type), name)));
+            value = if server { format!("{variable} OUTPUT") } else { variable };
+        }
+        arguments.push(if server { format!("@{name} = {value}") } else { value });
+    }
+    let arguments = arguments.join(", ");
+    before.push(match (server, arguments.is_empty()) {
+        (true, true) => format!("EXEC {routine};"),
+        (true, false) => format!("EXEC {routine} {arguments};"),
+        _ => format!("CALL {routine}({arguments});"),
+    });
+    if !after.is_empty() {
+        before.push(format!("SELECT {};", after.join(", ")));
+    }
+    before.join("\n")
+}
+
+/// A type of SQL Server as a variable is declared with it. The server tells the length in
+/// bytes.
+fn declared_type(name: &str, schema: &str, own: bool, [length, precision, scale]: [i64; 3]) -> String {
+    let quote = |name: &str| quote_table_identifier(Some(DatabaseType::SqlServer), name);
+    let sized = |length: i64| if length < 0 { "max".to_string() } else { length.max(1).to_string() };
+    match name.to_lowercase().as_str() {
+        _ if own => format!("{}.{}", quote(schema), quote(name)),
+        "varchar" | "char" | "varbinary" | "binary" => format!("{name}({})", sized(length)),
+        "nvarchar" | "nchar" => format!("{name}({})", sized(if length < 0 { length } else { length / 2 })),
+        "decimal" | "numeric" => format!("{name}({precision},{scale})"),
+        "datetime2" | "datetimeoffset" | "time" => format!("{name}({scale})"),
+        "float" => format!("{name}({precision})"),
+        _ => name.into(),
+    }
+}
+
+const MYSQL_PARAMETERS: &str = "\
+SELECT PARAMETER_NAME, DTD_IDENTIFIER, COALESCE(PARAMETER_MODE, 'IN'), ORDINAL_POSITION, 0
+FROM information_schema.PARAMETERS
+WHERE SPECIFIC_SCHEMA = $schema AND SPECIFIC_NAME = $name AND ORDINAL_POSITION > 0
+ORDER BY ORDINAL_POSITION";
+
+/// `has_default_value` is only ever set for procedures in CLR, so a parameter that is left
+/// out cannot be offered for others.
+const SQLSERVER_PARAMETERS: &str = "\
+SELECT p.name, t.name, CASE WHEN p.is_output = 1 THEN 'OUT' ELSE 'IN' END, p.parameter_id,
+  CONVERT(int, p.has_default_value), CONVERT(int, p.max_length), CONVERT(int, p.precision), CONVERT(int, p.scale),
+  SCHEMA_NAME(t.schema_id), CONVERT(int, t.is_user_defined)
+FROM sys.parameters p
+JOIN sys.objects o ON o.object_id = p.object_id
+JOIN sys.schemas s ON s.schema_id = o.schema_id
+JOIN sys.types t ON t.user_type_id = p.user_type_id
+WHERE o.type IN ('P', 'PC') AND s.name = $schema AND o.name = $name
+ORDER BY p.parameter_id";
+
+const DAMENG_PARAMETERS: &str = "\
+SELECT ARGUMENT_NAME, DATA_TYPE, IN_OUT, POSITION, DEFAULTED
+FROM ALL_ARGUMENTS
+WHERE OWNER = UPPER($schema) AND OBJECT_NAME = UPPER($name) AND POSITION > 0
+ORDER BY SEQUENCE";
 
 const PARAMETERS: &str = "\
 SELECT
@@ -121,22 +212,44 @@ ORDER BY p.oid, arg.ordinal;";
 
 impl Session {
     pub(crate) fn routine_parameters(&self, object: ObjectRequest) -> Result<Vec<Parameter>, String> {
-        if self.database_type(&object.target.connection_id)? != DatabaseType::Postgres {
-            return Ok(Vec::new()); // as the web client, which then calls it as it is
-        }
-        let schema = object.target.schema.clone().unwrap_or_else(|| "public".into());
-        let sql = PARAMETERS.replace("$schema", &literal(&schema)).replace("$name", &literal(&object.name));
+        let database_type = self.database_type(&object.target.connection_id)?;
+        let (sql, usual) = match database_type {
+            DatabaseType::Postgres => (PARAMETERS, "public"),
+            DatabaseType::Mysql => (MYSQL_PARAMETERS, object.target.database.as_str()),
+            DatabaseType::SqlServer => (SQLSERVER_PARAMETERS, "dbo"),
+            DatabaseType::Dameng => (DAMENG_PARAMETERS, object.target.database.as_str()),
+            _ => return Ok(Vec::new()), // as the web client, which then calls it as it is
+        };
+        let schema = object.target.schema.clone().filter(|schema| !schema.is_empty()).unwrap_or_else(|| usual.into());
+        let literal = |text: &str| match database_type {
+            DatabaseType::Mysql => crate::accounts::literal(text),
+            _ => literal(text),
+        };
+        let sql = sql.replace("$schema", &literal(&schema)).replace("$name", &literal(&object.name));
         let result = self.rows(object.target, sql)?;
-        let text = |value: Option<&Value>| value.and_then(Value::as_str).unwrap_or_default().to_string();
+        let text = |value: Option<&Value>| match value {
+            Some(Value::String(text)) => text.clone(),
+            None | Some(Value::Null) => String::new(),
+            Some(other) => other.to_string(),
+        };
+        let number = |value: Option<&Value>| text(value).parse::<i64>().unwrap_or_default();
         Ok(result
             .rows
             .iter()
             .enumerate()
             .map(|(index, row)| Parameter {
                 name: Some(text(row.first())).filter(|name| !name.is_empty()).unwrap_or(format!("arg{}", index + 1)),
-                data_type: text(row.get(1)),
-                mode: text(row.get(2)),
-                has_default: row.get(4) == Some(&Value::Bool(true)),
+                data_type: match database_type {
+                    DatabaseType::SqlServer => declared_type(
+                        &text(row.get(1)),
+                        &text(row.get(8)),
+                        number(row.get(9)) == 1,
+                        [5, 6, 7].map(|at| number(row.get(at))),
+                    ),
+                    _ => text(row.get(1)),
+                },
+                mode: text(row.get(2)).replace('/', "").to_uppercase(),
+                has_default: matches!(text(row.get(4)).as_str(), "true" | "1" | "Y" | "YES"),
                 ..Default::default()
             })
             .collect())
@@ -185,5 +298,39 @@ mod tests {
         let omitted = || Parameter { has_default: true, use_default: true, ..parameter("a", "integer", "1") };
         assert_eq!(call(&[omitted(), parameter("b", "integer", "2")]), r#"CALL "s"."p"("b" => 2);"#);
         assert_eq!(call(&[parameter("b", "integer", "2"), omitted()]), r#"CALL "s"."p"(2);"#);
+    }
+
+    #[test]
+    fn what_comes_out_is_selected_after_the_call() {
+        let mut total = parameter("total", "decimal(10,2)", "");
+        total.mode = "OUT".into();
+        let mut count = parameter("count", "int", "2");
+        count.mode = "INOUT".into();
+        let given = [parameter("note", "varchar(20)", "it's"), total, count];
+        assert_eq!(
+            call_statement(DatabaseType::Mysql, None, "p", &given),
+            "SET @dbx_output_2 = NULL;\nSET @dbx_output_3 = 2;\nCALL `p`('it''s', @dbx_output_2, @dbx_output_3);\n\
+             SELECT @dbx_output_2 AS `total`, @dbx_output_3 AS `count`;"
+        );
+        let [note, mut total, _] = given;
+        total.name = "@total".into();
+        assert_eq!(
+            call_statement(DatabaseType::SqlServer, Some("dbo"), "p", &[note, total, parameter("@on", "bit", "yes")]),
+            "DECLARE @dbx_output_2 decimal(10,2);\nEXEC [dbo].[p] @note = 'it''s', @total = @dbx_output_2 OUTPUT, \
+             @on = 1;\nSELECT @dbx_output_2 AS [total];"
+        );
+        assert_eq!(call_statement(DatabaseType::SqlServer, Some("dbo"), "p", &[]), "EXEC [dbo].[p];");
+        assert_eq!(call_statement(DatabaseType::Dameng, Some("S"), "P", &[]), "BEGIN\n  \"S\".\"P\"();\nEND;");
+    }
+
+    #[test]
+    fn a_type_of_sql_server_is_declared_with_its_size() {
+        let declared = |name, numbers| declared_type(name, "dbo", false, numbers);
+        assert_eq!(declared("nvarchar", [40, 0, 0]), "nvarchar(20)");
+        assert_eq!(declared("nvarchar", [-1, 0, 0]), "nvarchar(max)");
+        assert_eq!(declared("varchar", [40, 0, 0]), "varchar(40)");
+        assert_eq!(declared("decimal", [9, 10, 2]), "decimal(10,2)");
+        assert_eq!(declared("int", [4, 10, 0]), "int");
+        assert_eq!(declared_type("money type", "app", true, [0; 3]), "[app].[money type]");
     }
 }

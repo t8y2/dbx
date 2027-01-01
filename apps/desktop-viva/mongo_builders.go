@@ -187,7 +187,7 @@ func (b *documentBuilders) learn() {
 	b.paths.of = shown
 	w := b.page.workspace
 	method, request := "mongo.filterFields", any(shown.Source)
-	if b.page.elastic() {
+	if b.page.elastic() || b.page.store() == solrStore {
 		method, request = "elastic.fields", map[string]any{"names": shown.Columns, "types": b.page.fieldTypes()}
 	}
 	w.background.run(func() func() {

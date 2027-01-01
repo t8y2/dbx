@@ -91,7 +91,7 @@ type statementResult struct {
 
 func (p *resultPane) init(tab *queryTab) {
 	p.tab, p.size = tab, tab.pageSize()
-	p.keeper.on = prefs.KeepResults && tab.table == nil && tab.documents == nil && tab.vectors == nil
+	p.keeper.on = prefs.KeepResults && tab.table == nil && tab.documents == nil && tab.asker == nil
 }
 
 // current is the result on screen, or nil.
@@ -273,7 +273,7 @@ func (p *resultPane) declare(*queryTab) {
 		} else if documents := p.tab.documents; documents != nil {
 			documents.declareConditions()
 			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
-		} else if p.tab.vectors != nil {
+		} else if p.tab.asker != nil {
 			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
 		} else {
 			if current := p.current(); current != nil {
@@ -285,7 +285,7 @@ func (p *resultPane) declare(*queryTab) {
 			}
 			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
 		}
-		if p.tab.vectors == nil { // which shows it above
+		if p.tab.asker == nil { // which shows it above
 			p.declareProblem()
 		}
 		if current := p.current(); p.showsGrid(current) {
@@ -363,6 +363,9 @@ func (p *resultPane) declareGrid(current *statementResult) {
 		if current.grid.set.rows() == 0 {
 			declareEmpty(current.grid.set.view.filtered())
 		}
+		if c := p.tab.workspace.connection(current.at.ConnectionID); c != nil {
+			c.watermark(current.at.Database).declare()
+		}
 	})
 }
 
@@ -392,10 +395,10 @@ func (view *resultGrid) shortcuts(grid ui.Box) {
 // declareShortcuts are the keys for the result, wherever in the pane the keyboard is.
 func (p *resultPane) declareShortcuts(pane ui.Box, current *statementResult) {
 	refresh, add, commit := pane.Shortcut(ui.Primary, "r"), pane.Shortcut(ui.Primary, "n"), pane.Shortcut(ui.Primary, "s")
-	switch editable := current.grid.set.editable; {
+	switch {
 	case refresh:
 		p.refresh()
-	case add && editable && !p.saving && !current.grid.set.fixed:
+	case add && !p.saving && current.grid.set.grows():
 		ui.After(current.grid.addRow)
 	case commit:
 		p.save()

@@ -25,6 +25,7 @@ type adminForms struct {
 	password   passwordForm
 	grants     grantsForm
 	limits     limitsForm
+	encoding   encodingForm
 }
 
 func (f *adminForms) declare(w *workspace) {
@@ -38,6 +39,7 @@ func (f *adminForms) declare(w *workspace) {
 	f.password.declare(w)
 	f.grants.declare(w)
 	f.limits.declare(w)
+	f.encoding.declare(w)
 	f.plan.declare(w) // over the form it is for
 }
 
@@ -177,18 +179,17 @@ type databaseForm struct {
 	collation string
 	loading   bool
 	loads     int
-	roles     []string
-	chosen    map[string]bool
+	roles     []roleID
+	chosen    map[roleID]bool
 }
 
 // createDatabase asks for a new database on a connection.
 func (w *workspace) createDatabase(connectionID string) {
 	f := &w.admin.database
-	*f = databaseForm{open: true, at: target{ConnectionID: connectionID}, loading: true, loads: f.loads + 1, chosen: map[string]bool{}}
+	*f = databaseForm{open: true, at: target{ConnectionID: connectionID}, loading: true, loads: f.loads + 1, chosen: map[roleID]bool{}}
 	load := f.loads
 	if w.databaseType(f.at) == "mysql" {
 		f.loadCharsets(w)
-		return
 	}
 	w.background.run(func() func() {
 		roles, err := w.core.roles(connectionID)
@@ -201,13 +202,13 @@ func (w *workspace) createDatabase(connectionID string) {
 				w.toaster.Show(trf("Could not load users: %s", err.Error()), "", ui.ToastError)
 			}
 			for _, role := range roles {
-				f.roles = append(f.roles, role.Name)
+				f.roles = append(f.roles, role.roleID)
 			}
 		}
 	})
 }
 
-// loadCharsets reads what MySQL can write text in. Its users are given databases elsewhere.
+// loadCharsets reads what MySQL can write text in.
 func (f *databaseForm) loadCharsets(w *workspace) {
 	load, at := f.loads, f.at
 	w.background.run(func() func() {
@@ -217,7 +218,6 @@ func (f *databaseForm) loadCharsets(w *workspace) {
 			if f.loads != load {
 				return
 			}
-			f.loading = false
 			if err != nil {
 				w.reportOperation(err)
 				return
@@ -270,7 +270,8 @@ func (f *databaseForm) declare(w *workspace) {
 			}
 			if w.databaseType(f.at) == "mysql" {
 				f.declareCharsets()
-			} else if f.loading || len(f.roles) > 0 {
+			}
+			if f.loading || len(f.roles) > 0 {
 				f.declareRoles()
 			}
 		})
@@ -306,15 +307,15 @@ func (f *databaseForm) declareRoles() {
 			}
 			ui.Scroll().FillWidth().MaxHeight(158).Children(func() {
 				for i, role := range f.roles {
-					ui.Key(role)
-					row := ui.ButtonBase(role).FillWidth().Height(33).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Justify(ui.Start).
+					ui.Key(role.label())
+					row := ui.ButtonBase(role.label()).FillWidth().Height(33).Shrink(0).PadX(12).Gap(8).Items(ui.Center).Justify(ui.Start).
 						Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.5)))
 					if i < len(f.roles)-1 {
 						row.DrawOver(drawLowerEdge)
 					}
 					row.Children(func() {
 						checkMark(f.chosen[role])
-						ui.Text(role).FontSize(12).Color(ink).Ellipsis()
+						ui.Text(role.label()).FontSize(12).Color(ink).Ellipsis()
 					})
 					if row.Clicked() {
 						f.chosen[role] = !f.chosen[role]
@@ -325,15 +326,19 @@ func (f *databaseForm) declareRoles() {
 	})
 }
 
-func (f *databaseForm) selected() []string {
-	return slices.DeleteFunc(slices.Clone(f.roles), func(role string) bool { return !f.chosen[role] })
+func (f *databaseForm) selected() []roleID {
+	return slices.DeleteFunc(slices.Clone(f.roles), func(role roleID) bool { return !f.chosen[role] })
 }
 
 func (f *databaseForm) preview(w *workspace, name string) {
-	form, roles := *f, append([]string{}, f.selected()...)
+	form, chosen := *f, f.selected()
 	action := "Create Database"
-	if len(roles) > 0 {
+	if len(chosen) > 0 {
 		action = "Create and Grant"
+	}
+	roles := make([]string, len(chosen)) // PostgreSQL has no hosts
+	for i, role := range chosen {
+		roles[i] = role.Name
 	}
 	w.background.run(func() func() {
 		var plan statementPlan
@@ -343,7 +348,8 @@ func (f *databaseForm) preview(w *workspace, name string) {
 			Encoding  string   `json:"encoding"`
 			Collation string   `json:"collation,omitempty"`
 			Roles     []string `json:"roles"`
-		}{form.at, name, form.encoding, form.collation, roles}, &plan)
+			Accounts  []roleID `json:"accounts,omitempty"`
+		}{form.at, name, form.encoding, form.collation, roles, chosen}, &plan)
 		return func() {
 			if err != nil {
 				w.reportOperation(err)

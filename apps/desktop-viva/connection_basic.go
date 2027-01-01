@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -19,7 +20,7 @@ func (d *connectionDialog) takeURL() error {
 	}
 	parsed, err := parseConnectionURL(text, d.kind)
 	if err != nil {
-		return fmt.Errorf("Failed to parse connection URL: %w", err)
+		return errors.New(trf("Failed to parse connection URL: %s", err.Error()))
 	}
 	parsed.apply(&d.config)
 	d.config.Name = firstText(strings.TrimSpace(d.config.Name), parsed.database, parsed.host, parsed.kind.label)
@@ -38,14 +39,14 @@ func (d *connectionDialog) applyURL() {
 func (w *workspace) declareBasics() {
 	d := &w.dialog
 	config, kind, grid := &d.config, d.kind, basicGrid
-	if !kind.isType("jdbc", "nacos", "mq", "mqtt", "cloudflare-d1", "consul") { // which have it below, or none
+	if !kind.isType("jdbc", "nacos", "mq", "mqtt", "cloudflare-d1", "consul", pluginDatabase) { // which have it below, or none
 		d.declareURL()
 	}
 
 	grid.row(tr("Name"), func() {
 		lineField(&config.Name, "Name", tr("Connection name, auto-generated if empty")).AutoFocus()
 	})
-	grid.row(tr("Type"), func() { d.declareType() })
+	grid.row(tr("Type"), func() { w.declareType() })
 	d.declareModes()
 	if kind.isType("nebula") {
 		grid.row(tr("Version"), func() {
@@ -73,6 +74,8 @@ func (w *workspace) declareBasics() {
 		w.declareElastic()
 	case kind.isMongo():
 		d.declareMongo()
+	case kind.isType(meiliStore):
+		d.declareMeili()
 	case kind.isType(dynamoStore):
 		d.declareDynamo()
 	case kind.hasKeys():
@@ -96,10 +99,12 @@ func (w *workspace) declareBasics() {
 		w.declareNeededDriver()
 	case kind.isMqtt():
 		d.declareMqtt()
+	case kind.isPlugin():
+		w.declarePluginFields()
 	default:
 		w.declareServer()
 	}
-	if !d.kind.hasKeys() && !d.kind.isConsul() {
+	if !d.kind.hasKeys() && !d.kind.isConsul() && !d.kind.isPlugin() {
 		d.declareInfo()
 	}
 	grid.tall("Notes", func() {
@@ -145,8 +150,9 @@ func (d *connectionDialog) declareURL() {
 	}
 }
 
-func (d *connectionDialog) declareType() {
+func (w *workspace) declareType() {
 	var row ui.Box
+	d := &w.dialog
 	if d.editing {
 		row = ui.Row()
 	} else {
@@ -154,7 +160,7 @@ func (d *connectionDialog) declareType() {
 	}
 	row.FillWidth().Height(38).PadX(12).Gap(8).Items(ui.Center).Radius(6).Border(1, hairline).Background(muted.WithAlpha(muted.Alpha * 0.2)).
 		Children(func() {
-			kindLogo(d.kind, 16)
+			w.kindMark(d.kind, 16)
 			ui.Text(d.kind.driverLabel()).FontSize(14).Color(ink)
 			ui.Spacer()
 			if !d.editing {
@@ -346,6 +352,15 @@ func channel(value float32) uint8 { return uint8(value*255 + 0.5) }
 func drawChosenColor(d *ui.DrawContext) {
 	r := d.Rect
 	d.Canvas.RoundedBorder(gfx.Rect{X: r.X - 4, Y: r.Y - 4, Width: r.Width + 8, Height: r.Height + 8}, 16, 2, ring, gfx.Color{})
+}
+
+// kindMark is the logo of a kind of connection, also of one that a plugin adds.
+func (w *workspace) kindMark(kind *connectionKind, size float32) {
+	if provider := w.plugins.provider(kind); provider != nil {
+		w.pluginMark(provider.plugin.Manifest.ID, provider.icon(), size)
+	} else {
+		kindLogo(kind, size)
+	}
 }
 
 // kindLogo is the logo of a kind of database.

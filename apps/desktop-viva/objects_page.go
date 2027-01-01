@@ -48,6 +48,7 @@ type objectsPage struct {
 	pending      string          // the row clicked, unless a second click follows
 	due          time.Duration
 	panel        sourcePanel
+	event        eventEditor // in place of the list
 	area         gfx.Rect
 }
 
@@ -66,6 +67,7 @@ func newObjectsPage(w *workspace, at target) *objectsPage {
 	page.table.list.Label = func(i int) string { return page.shown[i].label }
 	page.table.list.NoTypeahead = true
 	page.panel.init(page)
+	page.event.page = page
 	page.columns = w.columnChoice(page.columnsKey())
 	return page
 }
@@ -74,7 +76,12 @@ func (p *objectsPage) columnsKey() string {
 	return strings.Join([]string{p.at.ConnectionID, p.at.Database, p.at.Schema}, ":")
 }
 
-func (p *objectsPage) icon() (gfx.Icon, gfx.Color) { return lucide.Table, amber500 }
+func (p *objectsPage) icon() (gfx.Icon, gfx.Color) {
+	if p.event.open {
+		return lucide.Clock, orange400
+	}
+	return lucide.Table, amber500
+}
 
 // collections reports whether the page is of MongoDB. There is nothing to show beside its
 // rows then, and nothing to do with several of them.
@@ -269,7 +276,11 @@ func onlyTables(rows []*objectRow) bool {
 
 func (p *objectsPage) request(row *objectRow) objectRequest {
 	at := p.at
-	return objectRequest{target: at, Name: row.Name, Kind: row.Kind, TableType: row.TableType, Signature: row.Signature}
+	request := objectRequest{target: at, Name: row.Name, Kind: row.Kind, TableType: row.TableType, Signature: row.Signature}
+	if row.Kind == triggerKind {
+		request.Table = row.ParentName
+	}
+	return request
 }
 
 func (p *objectsPage) declare() {
@@ -280,6 +291,10 @@ func (p *objectsPage) declare() {
 	p.clickLater()
 	ui.Key("objects")
 	page := ui.Column().Fill().Background(paper)
+	if p.event.open {
+		page.Children(p.event.declare)
+		return
+	}
 	if ui.Shortcut(0, "f5") {
 		p.refresh()
 	}

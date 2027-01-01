@@ -57,6 +57,7 @@ type parseOptions struct {
 	DataStartRow     int     `json:"dataStartRow"`
 	LastDataRow      int     `json:"lastDataRow"`
 	Trim             bool    `json:"trimValues"`
+	DecodeGuard      *bool   `json:"decodeFormulaGuard,omitempty"`
 	EmptyAsNull      bool    `json:"emptyStringAsNull"`
 	NullLiteral      *string `json:"nullLiteral,omitempty"`
 	Sheet            *string `json:"sheetName"`
@@ -68,7 +69,7 @@ type parseOptions struct {
 type importOptions struct {
 	Format, Encoding, Delimiter, Decimal, Sheet, Shape string
 	TitleRow, DataStartRow, LastDataRow                int
-	Trim, EmptyAsNull                                  bool
+	Trim, DecodeGuard, EmptyAsNull                     bool
 }
 
 func newImportOptions(format string) importOptions {
@@ -90,7 +91,7 @@ func (o importOptions) parse(databaseType string) parseOptions {
 	}
 	switch {
 	case delimited(o.Format):
-		parse.Encoding, parse.DecimalSeparator = &o.Encoding, &o.Decimal
+		parse.Encoding, parse.DecimalSeparator, parse.DecodeGuard = &o.Encoding, &o.Decimal, &o.DecodeGuard
 	case o.Format == "sql":
 		parse.Encoding, parse.Dialect = &o.Encoding, &databaseType
 	case o.Format == "json":

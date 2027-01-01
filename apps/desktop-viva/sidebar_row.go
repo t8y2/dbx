@@ -131,6 +131,16 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 		return nodeIcon{&lucide.KeyRound, yellow}
 	case redisNode:
 		return nodeIcon{&lucide.Database, redisDatabaseInk}
+	case linkedNode:
+		switch {
+		case n.at.isLinked():
+			return folder(sky400)
+		case n.linked.Catalog != "":
+			return nodeIcon{&lucide.Database, yellow}
+		case n.linked.Server != "":
+			return nodeIcon{&lucide.Server, blue400}
+		}
+		return nodeIcon{&lucide.Network, blue500}
 	case schemaNode:
 		return folder(amber500)
 	case partitionsNode:
@@ -178,6 +188,8 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 		return nodeIcon{&lucide.ShieldCheck, sky}
 	case gridFSNode:
 		return nodeIcon{&lucide.Archive, cyan500}
+	case systemNode:
+		return nodeIcon{&lucide.Gauge, emerald}
 	case usersNode:
 		return nodeIcon{&lucide.Users, ink}
 	case extensionNode, eventTriggerNode:
@@ -368,7 +380,7 @@ func (s *sidebar) declareName(n *treeNode) {
 		productionBadge()
 	}
 	if n.standard {
-		badge("Default", 7, muted, selectedLabel, gfx.WeightMedium)
+		badge(trIn("editor.defaultDatabase", "Default"), 7, muted, selectedLabel, gfx.WeightMedium)
 	}
 }
 
@@ -393,7 +405,7 @@ func (n *treeNode) count() int {
 // declareState is the end of a row: whether the connection or database is open, and
 // why the last load failed.
 func (s *sidebar) declareState(n *treeNode) {
-	if n.kind == connectionNode && s.connected(n) || n.kind == databaseNode && n.loaded {
+	if n.kind == connectionNode && s.connected(n) || n.kind == databaseNode && n.loaded && !s.lost(n.at.ConnectionID) {
 		ui.Row().Size(6, 6).Shrink(0).Radius(3).Background(connectedInk)
 	}
 	s.declareMarks(n)

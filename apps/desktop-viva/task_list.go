@@ -69,8 +69,13 @@ func (l *taskList) say(w *workspace, message, path string) {
 
 // answerToasts shows the file of a message whose button was pressed.
 func (l *taskList) answerToasts(w *workspace) {
-	if id, ok := w.toaster.Acted(); ok && l.reveals[id] != "" {
+	id, ok := w.toaster.Acted()
+	switch {
+	case !ok:
+	case l.reveals[id] != "":
 		w.reveal(l.reveals[id])
+	case w.sidebar.slow[id] != "":
+		w.fillDialogThen(w.sidebar.slow[id], func() { w.dialog.tab = advancedTab })
 	}
 }
 

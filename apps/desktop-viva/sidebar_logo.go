@@ -90,6 +90,13 @@ func (s *sidebar) declareLogo(n *treeNode) {
 	connection := s.workspace.connection(n.at.ConnectionID)
 	open := s.connected(n)
 	var icon *gfx.Icon
+	if connection != nil && connection.DatabaseType == pluginDatabase {
+		kind := pluginConnectionKind(connection.PluginID, connection.Provider, "")
+		if provider := s.workspace.plugins.provider(&kind); provider != nil {
+			s.workspace.pluginMark(connection.PluginID, provider.icon(), 14)
+			return
+		}
+	}
 	if connection != nil {
 		if icon = logo(connection.DriverProfile, open); icon == nil {
 			icon = logo(connection.DatabaseType, open)

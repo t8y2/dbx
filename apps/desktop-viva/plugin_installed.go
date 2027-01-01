@@ -181,6 +181,12 @@ func (w *workspace) declareParts(plugin *plugin) {
 						}
 					})
 					ui.Text(firstText(contribution.Description, contribution.ID)).FontSize(12).Color(mutedInk).Ellipsis()
+					if part.kind == "connection-provider" {
+						w.declareConnectionsOf(plugin, contribution.ID)
+					}
+					if part.kind == "filesystem-provider" && plugin.Compatibility.Compatible {
+						w.declareBrowsing(plugin, contribution.ID)
+					}
 				})
 			}
 		})
@@ -194,6 +200,49 @@ func (w *workspace) declareParts(plugin *plugin) {
 			}
 		})
 	}
+}
+
+// declareConnectionsOf are the connections of a plugin, and the way to another one.
+func (w *workspace) declareConnectionsOf(plugin *plugin, id string) {
+	kind := pluginConnectionKind(plugin.Manifest.ID, id, "")
+	provider := w.plugins.provider(&kind)
+	ui.Flow().FillWidth().MarginTop(8).Gap(8).Children(func() {
+		if provider != nil && messageButton("New Connection", primaryButton, &lucide.Plus).Clicked() {
+			ui.After(func() { w.newConnectionOf(provider) })
+		}
+		for i := range w.connections {
+			c := &w.connections[i]
+			if c.PluginID != plugin.Manifest.ID || c.Provider != id {
+				continue
+			}
+			ui.Key(c.ID)
+			if wordedButton(c.Name, outlineButton, &lucide.Pencil, 26, 11).Tooltip(tr("Edit Connection")).Clicked() {
+				ui.After(func() { w.editConnection(c.ID) })
+			}
+		}
+	})
+}
+
+// declareBrowsing opens the files of a provider, over each of the connections of the plugin.
+func (w *workspace) declareBrowsing(plugin *plugin, id string) {
+	browse := func(button ui.Box, connection string) {
+		if button.Clicked() {
+			ui.After(func() { w.openFiles(connection, filesPlace{Plugin: plugin.Manifest.ID, Provider: id}) })
+		}
+	}
+	ui.Flow().FillWidth().MarginTop(8).Gap(8).Children(func() {
+		any := false
+		for i := range w.connections {
+			if c := &w.connections[i]; c.PluginID == plugin.Manifest.ID {
+				any = true
+				ui.Key(c.ID)
+				browse(wordedButton(c.Name, outlineButton, &lucide.FolderOpen, 26, 11).Tooltip(tr("Browse")), c.ID)
+			}
+		}
+		if !any {
+			browse(messageButton("Browse", outlineButton, &lucide.FolderOpen), "")
+		}
+	})
 }
 
 // declareRollBack asks before the version before comes back.

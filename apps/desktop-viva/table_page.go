@@ -90,6 +90,7 @@ func (t *tablePage) read(query tableQuery, page resultPage, again bool, then fun
 			}
 			if err != nil {
 				t.fail(query, err)
+				t.tab.workspace.noteQueryFailed(t.object.ConnectionID)
 				return
 			}
 			t.tab.workspace.noteQueried(t.object.ConnectionID)
@@ -274,7 +275,7 @@ func (t *tablePage) declareHeading() {
 			quiet("/").Color(mutedInk.WithAlpha(0.4))
 			scope := t.object.Database
 			if t.object.Schema != "" {
-				scope = t.object.Schema + "@" + scope
+				scope = t.object.shownSchema() + "@" + scope
 			}
 			ui.Row().Height(20).MaxWidth(192).PadX(4).Items(ui.Center).Children(func() { quiet(scope).Ellipsis() })
 			ui.Icon(lucide.ChevronRight).Size(12, 12).Color(mutedInk.WithAlpha(0.4))

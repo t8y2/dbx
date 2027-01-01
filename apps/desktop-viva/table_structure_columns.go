@@ -75,6 +75,9 @@ func (s *tableStructure) declareColumns() {
 	if slices.ContainsFunc(shown, func(c *columnDraft) bool { return c.Extra.Identity != nil }) {
 		columns[draftExtended].width = 252 // the start and the step are beside the choice
 	}
+	if s.page.tab.databaseType() == "sqlserver" {
+		columns[draftExtended].width = 300
+	}
 	if s.mysql() {
 		columns[draftActions].width, columns[draftLength].width, columns[draftExtended].width = 92, 94, 270
 	} else {
@@ -169,7 +172,9 @@ func (s *tableStructure) declareColumn(c *columnDraft, cell func(int) ui.Box) {
 			case "sqlite":
 				s.declareCounts(c, enabled)
 			case "dameng":
-				s.declareDamengIdentity(c, enabled)
+				s.declareCounting(c, enabled, damengCounting)
+			case "sqlserver":
+				s.declareMssqlExtra(c, name("computed"), enabled)
 			default:
 				s.declareIdentity(c, name("identity"), enabled)
 			}
@@ -430,13 +435,13 @@ func (s *tableStructure) declareCharset(c *columnDraft, name func(string) string
 
 var damengCounting = regexp.MustCompile(`(?i)^(?:tinyint|smallint|int|integer|bigint|(?:number|numeric|decimal|dec)\s*(?:\(\s*\d+\s*(?:,\s*0\s*)?\))?)$`)
 
-// counts reports whether a column of Dameng is filled by the server.
+// counts reports whether a column is filled with numbers by the server.
 func (c *columnDraft) counts() bool { return c.Extra.AutoIncrement || c.Extra.Identity != nil }
 
-// declareDamengIdentity is what a column of Dameng counts with. One column of a table can,
+// declareCounting is what a column of Dameng or SQL Server counts with. One column of a table can,
 // and how is only said when it begins to.
-func (s *tableStructure) declareDamengIdentity(c *columnDraft, enabled bool) {
-	fits := damengCounting.MatchString(strings.TrimSpace(c.DataType))
+func (s *tableStructure) declareCounting(c *columnDraft, enabled bool, types *regexp.Regexp) {
+	fits := types.MatchString(strings.TrimSpace(c.DataType))
 	if !fits && c.counts() {
 		c.Extra.AutoIncrement, c.Extra.Identity = false, nil
 	}

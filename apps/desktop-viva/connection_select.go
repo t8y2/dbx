@@ -14,6 +14,8 @@ import (
 type pickedConnections struct {
 	ids    map[string]bool
 	anchor string // where a range starts
+	// The press of a click moves the selection, from before to pressed.
+	pressed, before *treeNode
 }
 
 func (p *pickedConnections) clear() { *p = pickedConnections{} }
@@ -51,9 +53,13 @@ func (s *sidebar) pickWith(keys gfx.Modifiers, n *treeNode) bool {
 	if n.kind != connectionNode || keys&(ui.Primary|gfx.ModifierShift) == 0 {
 		return false
 	}
-	id := n.at.ConnectionID
-	if len(s.picks.ids) == 0 && s.selected != nil && s.selected.kind == connectionNode {
-		s.picks.anchor = s.selected.at.ConnectionID
+	id, was := n.at.ConnectionID, s.selected
+	if s.picks.pressed == n {
+		was = s.picks.before
+	}
+	s.picks.pressed, s.picks.before = nil, nil
+	if len(s.picks.ids) == 0 && was != nil && was.kind == connectionNode {
+		s.picks.anchor = was.at.ConnectionID
 		s.picks.set(true, s.picks.anchor)
 	}
 	if keys&gfx.ModifierShift == 0 {
@@ -164,7 +170,7 @@ func (s *sidebar) declarePickBar(ids []string) {
 		if len(paths) > 0 {
 			menu.Separator()
 		}
-		into(tr("Ungrouped"), "")
+		into(trIn("connectionGroup.ungrouped", "Ungrouped"), "")
 	})
 	if dangerSidebarButton(trf("Delete Selected %d Connections", len(ids)), lucide.Trash2) {
 		ui.After(func() { s.workspace.deleteConnections(ids) })

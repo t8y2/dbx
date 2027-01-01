@@ -88,7 +88,7 @@ func (d *connectionDialog) declareRedis() {
 	case clusterRedis:
 		grid.tall("Cluster Seed Nodes", func() { nodeList(&config.ClusterNodes, "Cluster Seed Nodes", "redis-1:6379\nredis-2:6379") })
 	}
-	grid.row(tr("User"), func() { lineField(&config.Username, "User", "default") })
+	grid.row(trIn("connection.user", "User"), func() { lineField(&config.Username, "User", "default") })
 	grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "Optional") })
 	d.declareSavePassword()
 	grid.row(tr("Key Namespace Separator"), func() { lineField(&config.KeySeparator, "Key Namespace Separator", defaultKeySeparator) })

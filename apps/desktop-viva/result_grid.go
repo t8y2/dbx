@@ -191,8 +191,11 @@ func (view *resultGrid) declare() ui.Box {
 		spec.Undo, spec.Redo = set.undoChange, set.redoChange
 		spec.Choices, spec.Choose = view.choices, view.choose
 		spec.DeleteRows = view.askToDelete
-		if spec.Below = view.addRow; set.fixed {
-			spec.Below, spec.Paste = nil, nil
+		if set.fixed {
+			spec.Paste = nil
+		}
+		if set.grows() {
+			spec.Below = view.addRow
 		}
 		spec.FillFrom, spec.Fill = view.countsFrom, view.countDown
 	}

@@ -46,6 +46,10 @@ func (p *resultPane) runAgain(page resultPage, then func()) {
 		documents.readPage(page, then)
 		return
 	}
+	if asker, ok := p.tab.asker.(changingAsker); ok {
+		asker.again(then)
+		return
+	}
 	at, sql, core := result.at, result.SQL, p.tab.workspace.core
 	asked, known := result.from(page)
 	p.load(func() func() {
@@ -92,8 +96,8 @@ func (p *resultPane) refresh() {
 		documents.refresh()
 		return
 	}
-	if vectors := p.tab.vectors; vectors != nil {
-		vectors.refresh()
+	if asker := p.tab.asker; asker != nil {
+		asker.refresh()
 		return
 	}
 	gate, result := &p.tab.editor.safety, p.current()
@@ -167,7 +171,7 @@ func (r *statementResult) learnTotal() {
 		return
 	}
 	switch end := r.page.Offset + rows; {
-	case r.alone && rows > 0 && rows < r.page.Size:
+	case r.alone && rows > 0 && rows < r.page.Size && !r.goesOn():
 		r.total, r.counted = end, true
 	case r.counted && end > r.total:
 		r.total = end // rows were added since they were counted
@@ -217,7 +221,7 @@ func (p *resultPane) sort(by *columnSort) {
 	}
 	result := p.current()
 	set, page := &result.grid.set, result.page
-	if p.tab.vectors != nil && by != nil {
+	if p.tab.asker != nil && by != nil {
 		by.local = true // a request has no order
 	}
 	sorted := page.Sort != nil
@@ -266,7 +270,7 @@ func (r *statementResult) hasNext() bool {
 		return r.page.Offset+r.page.Size < r.total
 	}
 	if r.Cursors != nil {
-		return r.pageNumber() <= len(r.cursors)
+		return r.goesOn()
 	}
 	return len(r.result.Rows) >= r.page.Size
 }
@@ -277,6 +281,9 @@ func (p *resultPane) goTo(number int) {
 	page := result.page
 	if last, ok := result.lastPage(); ok {
 		number = min(number, last)
+	}
+	if result.Items {
+		number = min(number, len(result.cursors)+1) // the way to the ones after it is not known
 	}
 	page.Offset = (max(number, 1) - 1) * page.Size
 	if page.Offset != result.page.Offset {
@@ -302,7 +309,7 @@ const loadedAtOnce = 100_000
 // canLoadAll reports whether the rows that are not here can be read. It reads all of
 // them again, which would drop changes.
 func (r *statementResult) canLoadAll() bool {
-	return r.Cursors == nil && !r.Writes && len(r.result.Rows) > 0 && (r.whole() || r.grid.set.pending() == 0)
+	return (r.Cursors == nil || r.Items) && !r.Writes && len(r.result.Rows) > 0 && (r.whole() || r.grid.set.pending() == 0)
 }
 
 // loadAll reads every row of the result in place of a page, up to the limit when nobody

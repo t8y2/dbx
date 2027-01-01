@@ -22,10 +22,11 @@ const (
 	elasticStore = "elasticsearch"
 	dynamoStore  = "dynamodb"
 	couchStore   = "couchdb"
+	solrStore    = "solr"
 )
 
 // otherStores are those with a page of their own way, by the types of their connections.
-var otherStores = []string{dynamoStore, couchStore}
+var otherStores = []string{dynamoStore, couchStore, solrStore}
 
 // store is the kind of server the documents are on, as the scripts name it.
 func (p *documentsPage) store() string {
@@ -45,7 +46,7 @@ func (p *documentsPage) store() string {
 func (p *documentsPage) mongo() bool { return p.store() == mongoStore }
 
 // walks reports whether a page is only found from the one before it.
-func (p *documentsPage) walks() bool { return p.store() != couchStore }
+func (p *documentsPage) walks() bool { return p.store() != couchStore && p.store() != solrStore }
 
 // writable reports whether the documents can be changed.
 func (p *documentsPage) writable() bool {
@@ -76,6 +77,8 @@ func (p *documentsPage) about(id string) (about, request string) {
 		return trf("DynamoDB table: %s\nItem key: %s", name, id), p.storeRequest("DELETE", id, "")
 	case couchStore:
 		return trf("Collection: %s\nDocument _id: %s", name, id), p.storeRequest("DELETE", id, "")
+	case solrStore:
+		return trf("Solr core: %s\nDocument _id: %s", name, id), p.storeRequest("DELETE", id, "")
 	}
 	return trf("Collection: %s\nDocument _id: %s", name, id), fmt.Sprintf("db.getCollection(%s).deleteOne({_id: %s})", quoted(name), id)
 }
@@ -84,8 +87,11 @@ func (p *documentsPage) about(id string) (about, request string) {
 // no language for that.
 func (p *documentsPage) storeRequest(action, id, document string) string {
 	line, place, body := "DBX COUCHDB %s DOCUMENT", "database", "document"
-	if p.store() == dynamoStore {
+	switch p.store() {
+	case dynamoStore:
 		line, place, body = "DBX DYNAMODB %s ITEM", "table", "item"
+	case solrStore:
+		line, place = "DBX SOLR %s DOCUMENT", "core"
 	}
 	lines := []string{fmt.Sprintf(line, action), place + ": " + quoted(p.object.Name)}
 	if id != "" {

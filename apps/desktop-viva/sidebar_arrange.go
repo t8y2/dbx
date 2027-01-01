@@ -144,13 +144,17 @@ func (w *workspace) loadDatabaseGroups() error {
 	if err := w.core.call("groups.databases", struct{}{}, &stored); err != nil {
 		return err
 	}
-	a := &w.sidebar.arrangement
+	w.sidebar.takeDatabaseGroups(stored)
+	return nil
+}
+
+func (s *sidebar) takeDatabaseGroups(stored map[string]storedDatabaseGroups) {
+	a := &s.arrangement
 	a.groups = map[string]*databaseGroups{}
 	for key, groups := range stored {
 		a.groups[key] = groups.groups()
 	}
-	w.sidebar.stale = true
-	return nil
+	s.stale = true
 }
 
 // pinned names something in a connection that can be pinned.

@@ -111,7 +111,7 @@ func (p *documentsPage) takeIndex(documents *mongoDocuments) {
 	if documents.table != nil {
 		p.index.table = documents.table
 	}
-	if !p.elastic() { // the others have no types
+	if !p.elastic() && p.store() != solrStore { // the others have no types
 		return
 	}
 	types := p.fieldTypes()
@@ -119,7 +119,9 @@ func (p *documentsPage) takeIndex(documents *mongoDocuments) {
 	for i, column := range documents.Columns {
 		documents.Types[i] = types[column]
 		if column == "_id" || column == "_routing" || column == "_type" {
-			documents.Types[i] = "keyword"
+			if documents.Types[i] = "keyword"; !p.elastic() {
+				documents.Types[i] = "string"
+			}
 		}
 	}
 }

@@ -124,6 +124,9 @@ func (s *sidebar) declareElasticMenu(row ui.Box, n *treeNode) bool {
 		}
 		s.pinItem(menu, n)
 		item("Copy Name", lucide.Copy, func() { _ = app.SetClipboardText(n.copyName()) }).Keys(ui.Primary, "c")
+		if w.databaseType(n.at) == meiliStore {
+			return
+		}
 		menu.Separator()
 		item("View Data", lucide.TableProperties, func() { s.openData(n, false) })
 		if len(n.object.Aliases) > 0 {

@@ -88,11 +88,17 @@ func (w *workspace) openPluginConnection(connection *connection) {
 		return
 	}
 	for _, provider := range plugin.Manifest.Contributions {
-		if provider.ID == connection.Provider && provider.Workbench != "" {
+		switch {
+		case provider.ID != connection.Provider || provider.Type != "connection-provider":
+		case provider.Workbench != "":
 			w.openPluginView(connection.ID, pluginPlace{connection.PluginID, provider.Workbench, map[string]any{
-				"connectionId": connection.ID, "providerId": provider.ID, "workbenchId": randomID(),
-				"connection": map[string]any{"id": connection.ID, "name": connection.Name, "host": connection.Host, "port": connection.Port},
+				"connectionId": connection.ID, "providerId": provider.ID, "connectionType": connection.ProviderType, "workbenchId": randomID(),
+				"connection": map[string]any{
+					"id": connection.ID, "name": connection.Name, "host": connection.Host, "port": connection.Port, "username": connection.Username, "readOnly": false,
+				},
 			}}, false)
+		case provider.Filesystem != "":
+			w.openFiles(connection.ID, filesPlace{Plugin: connection.PluginID, Provider: provider.Filesystem})
 		}
 	}
 }

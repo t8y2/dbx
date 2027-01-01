@@ -86,22 +86,53 @@ func (w *workspace) declareAdvanced() {
 		w.declareGaussDB()
 	}
 	section("Connection behavior", d.declareBehavior)
+	section("Watermark", d.declareWatermark)
 	section("Access and protection", func() {
-		advancedGrid.explained(tr("Read Only"), "Read-only mode directly blocks writes on this connection. You must temporarily unlock writes before changing data.", ui.Center, func() {
+		advancedGrid.explained(trIn("connection.readOnly", "Read Only"), "Read-only mode directly blocks writes on this connection. You must temporarily unlock writes before changing data.", ui.Center, func() {
 			checkRow(&d.config.ReadOnly, "Read Only", "Block all write operations (INSERT, UPDATE, DELETE, etc.)")
 		})
-		w.declareProduction()
+		if !d.kind.isPlugin() { // it is about SQL and data
+			w.declareProduction()
+		}
 		d.declareAdministrator()
 	})
 	if d.kind.isRedis() {
 		section("Object browsing", w.declareRedisBrowsing)
-	} else if d.kind.hidesSystem() {
+	} else if d.kind.hidesSystem() || d.kind.isType("postgres") || d.kind.groupsTables() {
 		section("Object browsing", func() {
+			defer d.declareTree()
+			if !d.kind.hidesSystem() {
+				return
+			}
 			label, about := "Show System Databases", "Show built-in system databases (information_schema, performance_schema, mysql, sys) in the sidebar and database pickers for this connection."
 			if d.kind.hasSchemas() {
 				label, about = "Show System Schemas", "Show built-in and metadata schemas in the sidebar and schema pickers for this connection."
 			}
 			advancedGrid.row(tr(label), func() { checkRow(&d.config.ShowSystem, label, about) })
+		})
+	}
+}
+
+// declareTree is what the sidebar has of the server.
+func (d *connectionDialog) declareTree() {
+	config := &d.config
+	if d.kind.isType("postgres") {
+		advancedGrid.row(tr("Show Users & Privileges"), func() {
+			shows := config.ShowUsers == nil || *config.ShowUsers
+			if checkRow(&shows, "Show Users & Privileges", "Show the users and privileges entry in the sidebar for this connection.").Changed() {
+				if config.ShowUsers = &shows; shows {
+					config.ShowUsers = nil
+				}
+			}
+		})
+	}
+	if d.kind.groupsTables() {
+		advancedGrid.tall("Table loading", func() {
+			ui.Row().Gap(8).Items(ui.Center).Children(func() {
+				settingSwitch("Load all tables automatically", &config.LoadsAll, 32, 18)
+				ui.Text(tr("Load all tables automatically")).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+			})
+			hint("In Advanced sidebar view, opening a Tables group loads every page for this connection so table-name filtering covers all tables. Large schemas may take longer.")
 		})
 	}
 }
@@ -119,12 +150,16 @@ func (d *connectionDialog) declareBehavior() {
 			}
 		})
 	}
-	for _, l := range timeLimitFields[:3] {
-		limit(l)
+	if d.kind.isPlugin() {
+		limit(timeLimitFields[0]) // the others are for queries
+	} else {
+		for _, l := range timeLimitFields[:3] {
+			limit(l)
+		}
+		grid.row(tr("Schema Changes"), func() {
+			hint(tr("No timeout applies. CREATE/ALTER/DROP keep running until they finish or you cancel them."))
+		})
 	}
-	grid.row(tr("Schema Changes"), func() {
-		hint(tr("No timeout applies. CREATE/ALTER/DROP keep running until they finish or you cancel them."))
-	})
 	if d.kind.hasConnectionLimit() {
 		grid.explained(tr("Maximum connections"), "0 keeps the default behavior. Set 1–100 to share a pool across tabs and metadata queries after reconnecting. Use 1 for serial access or 3 for low concurrency. Temporary tables and session variables do not persist between runs. Use manual transactions, which reserve one connection.", ui.Start, func() {
 			d.number("connections", "Maximum connections", &config.ConnectionLimit).FillWidth()
@@ -185,14 +220,18 @@ func (d *connectionDialog) declareLimit(limit timeLimit) {
 			box.Children(func() {
 				radioDot(&follows, global, limit.label+" · "+name)
 				ui.Row().Shrink(0).Gap(4).Items(ui.Center).Children(func() {
-					ui.Text(tr(name)).FontSize(14).Color(tint)
+					said := trIn("connection.useConnectionQueryTimeout", "Connection")
+					if global {
+						said = tr("Global")
+					}
+					ui.Text(said).FontSize(14).Color(tint)
 					if global {
 						help(limit.globalAbout)
 					}
 				})
 				field := d.number(limit.name+name, limit.label, value).Basis(0).Grow(1).MinWidth(0).MarginLeft(2).Height(28)
 				if !chosen {
-					field.Disabled(true)
+					off(field)
 				}
 			})
 			if global {

@@ -32,7 +32,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | History of what ran | `history_*.go` | `history.*` in `history.rs` |
 | SQL library: saved queries | `library_*.go` | `library.*` in `library.rs` |
 | Object and database browsers | `objects_*.go` | `objects.*` in `objects.rs` |
-| Source of views and routines | `source_*.go` | `source.*` in `source.rs` |
+| Source of views, routines and triggers | `source_*.go` | `source.*` in `source.rs` |
+| Events of MySQL | `objects_event.go` | `events.*` in `events.rs` |
 | Running a procedure | `objects_routine.go` | `routine.*` in `routines.rs` |
 | Questions before a change | `admin_change.go` | |
 | Creating, changing and dropping databases, schemas, extensions, sequences | `admin_*.go` | `admin.*` in `admin.rs`, `sequence.*` in `sequence.rs` |
@@ -61,6 +62,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | etcd: permissions, search, marks, files, watches, leases | `kv_access.go`, `kv_bar.go`, `kv_find.go`, `kv_pick.go`, `kv_files.go`, `kv_watch.go`, `kv_lease.go` | `etcd.*` in `etcd.rs` |
 | etcd: import and sync, maintenance, dashboard, users and roles | `kv_transfer.go`, `kv_upkeep.go`, `etcd_dashboard.go`, `etcd_users.go`, `etcd_sidebar.go`; the state of a cluster in `kv_status.go` | `etcd.*` in `etcd.rs` |
 | The formats of a value and what is wrong in one | `kv_format.go`, `kv_check.go` | `kv.yaml` in `kv.rs` |
+| Linked servers of SQL Server | `linked_servers.go` | `tree.linked` in `linked_servers.rs` |
+| More files in a SQLite or DuckDB connection, a copy of a SQLite file | `attached_files.go` | `connections.*` in `attached.rs` |
 | MongoDB: its connection form, collections in the sidebar | `mongo_connection.go`, `mongo_sidebar.go` | `mongo.change` in `mongo.rs`, `tree.*` |
 | Documents of a collection | `mongo_page.go`, `mongo_field.go`, `mongo_reader.go`, `mongo_core.go` | `mongo.*` in `mongo_documents.rs` |
 | What differs between systems: keys, title bar, directories, start check | `platform_*.go`, `library_unix.go`, `library_windows.go` | `session.rs` |
@@ -69,7 +72,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | What a table is made of, beside its rows | `table_info*.go`, `table_ddl.go` | `table.overview`, `tree.*` |
 | Changing a table | `table_structure*.go` | `table.structure`, `table.planChange`, `table.alter` in `table_structure*.rs` |
 | Saving drafts | `result_save.go`, `result_dialog.go` | `grid.preview`, `grid.save` in `save.rs` |
-| Explain plan | `result_plan.go`, `result_plan_*.go` | `explain.*` in `explain.rs` |
+| Explain plan | `result_plan.go`, `result_plan_*.go` | `explain.*` in `explain.rs`, `explain_readers.rs` |
 | Chart of a result | `result_chart.go`, `result_chart_data.go`; drawn by Viva's `ui/plot` | |
 | Saved results (`.dbxresults`, as the web client writes them) | `result_archive.go`, `result_msgpack.go` | |
 | Auto refresh, field statistics, comparing results | `result_refresh.go`, `result_fields.go`, `result_compare.go` | |
@@ -98,6 +101,8 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - `connection_driver.go` has what the databases with a driver to install keep of their own in a connection, and `completeDriver` checks it before a test or a save. `connection_driver_form.go` has their part of the form.
 - `drivers.rs` calls the functions of dbx-core that the web client's routes call, so what is downloaded is checked against the SHA-256 of the registry. `required_driver` says which driver a connection needs; `workspace.withDriver` installs one that is missing before it goes on. Work that takes long is a task, and one driver is installed at a time: the others wait in `driverStore.queue`.
 - A passive call does not try a login again that the server has refused, until the user connects or saves a connection. `refuses_login` in `passwords.rs` knows the refusals.
+- `liveness.rs` closes idle connections and hands on which ones were lost. `noteClosed` in `connection_store.go` takes the sign of an open connection away and leaves its tree and tabs, and the next query connects again. A query that fails asks the core too, because a tunnel ends without a word.
+- `connection_watermark.go` is what is written over the results of a connection: on a production database, or as its settings say.
 - `prompts.rs` hands what the core asks during an SSH login to `connection_prompt.go`. The core fails such a login when nobody listens.
 - `methods.rs` runs every call through `with_login` in `passwords.rs`. A method in its `OPENING` list that needs a password nobody saved, or meets an expired one, asks for it in the window and waits. Calls the user did not make, such as those for completion, are `PASSIVE` or say so with `passive`, and fail instead. A new method that opens a connection belongs in one of the lists.
 - `group_layout.go` holds the layout of the groups, which is the web client's `sidebarLayout.ts` and stored as that does. The tree makes its first levels from it in `sidebar.arrange`; the connections themselves stay in `sidebarTree.roots`.
@@ -111,7 +116,7 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - A cell of the grid is not a cell of the result once rows are sorted or filtered or columns hidden or moved. `resultSet.place` and `resultSet.column` translate; drafts are kept by the place in the result.
 - A result keeps the `target` it was read from. Reading, counting and saving use that one and not the tab's, which the user can change while the result is shown.
 - A statement that writes, such as `DELETE … RETURNING *`, gives a result as a SELECT does. `query.run` marks it with `writes`, sends it as it is written and returns all of its rows, so it has no pages to read. Nothing runs it again but Refresh, which asks: go through `resultPane.readThen` to read a result again, and through `safetyGate.askAgain` to run SQL once more. The core refuses to run it for another page, a sort or an export.
-- `explain.rs` reads the plans of PostgreSQL, MySQL, GoldenDB, openGauss, QuestDB, Doris and OceanBase for Oracle. dbx-core only writes the EXPLAIN; the readers follow `explainPlan.ts`. `EXPLAIN ANALYZE` is refused for a statement that writes and runs in a read-only transaction that is rolled back.
+- `explain.rs` reads the plans of PostgreSQL, MySQL, GoldenDB, openGauss, QuestDB, Doris, DuckDB and OceanBase for Oracle, `explain_readers.rs` those of SQL Server, Oracle and SQLite. dbx-core only writes the EXPLAIN; the readers follow `explainPlan.ts`. `EXPLAIN ANALYZE` is refused for a statement that writes and runs in a read-only transaction that is rolled back.
 - `theme.go` has the colors of the web client's default light and dark theme. They are variables that change with the theme: read them while painting, and set what is made from them in a function given to `themed`. What keeps colors between paints compares `themeRevision`.
 - `lucide/*.go` are made with `viva icons -pkg lucide -o lucide/icons.go` from the SVG files of lucide-static 1.67.0, the version the web client uses. `logos/` has the web client's pictures of databases and `brand/` that of DBX.
 - `dialects.json` has the words the editor highlights and completes, by database type. `dialects.mjs` writes it from the web client's sources; run it after those change.
@@ -123,6 +128,9 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 - The program of a plugin runs with the rights of the user, and nothing here limits it. The user is told so before it is installed, and packages are checked as the core does it. A value goes to a decoder only when the user chooses it, and a tool that is not read-only asks before every call.
 - A page of a plugin (`plugin_view.go`) is the only thing that the web engine of the system shows. It loads with the first page; without it the tab says what to install. The page is not trusted: its document is that of `pluginSandboxDocument`, sandboxed by a header so that it has no origin and no storage. Each has a scheme that serves only the files of its plugin, a memory-only store of its own, and no navigation, windows, downloads or network it has not declared. It can post to the application what it likes, so `pluginView.hear` and `plugin_request` take every message as one of the plugin and look at its permissions themselves. The page is the document of its view and no frame in one: WebView2 does not ask the application for all of the files of a frame without an origin. On Windows its address is an `https` one, which `WebScheme.PageURL` tells for the policy.
 - `dbx-viva -check-pages` shows the page of a test plugin (`plugin_check`) in a window, and fails unless it loads, reaches its program and is refused everything else. CI runs it on each system.
+- A plugin can add types of connections (`plugin_connection.go`, `plugin_connection_form.go`). Its manifest has the fields of the form and when each is shown, and a field says where its value is kept; what is secret goes where the core keeps passwords. The core looks at the values once more before the plugin gets them. Saving a connection that is open leaves it as it is, because closing it would end all that the plugin runs there.
+- The files of a plugin (`plugin_files.go`) can be looked through and, up to 256 KB, looked at. As in the web client nothing is changed there; the pages of the plugins do that.
+- What a page can ask for is in `plugin_requests.go` and, for the models, `plugin_ai.go`; the core answers in `plugin_pages.rs`, `plugin_storage.rs` and `plugin_ai.rs`. Reading the clipboard, opening an address and sending a text to a model ask the user first. Files have a number that the user's choice gave the page, and never a path. Media addresses, dropped files, floating windows and commands are not there yet, and the page is told so by `capabilities`.
 - A chat is an `aiChat` of its own, so its reply goes on while another is on screen; `assistant.running` has those. It is stored when a question is sent and when the reply has ended, in the store of the desktop client and with what that added to it. The text of an excerpt is not stored.
 - What a question needs besides text is an `aiRequest`. Files are read by `ai.attachment`, with the limits and encodings of `aiAttachments.ts`; their content is for one question and the store keeps only their names. Pictures pass the script by: it is told that there are some, and `ai.rs` adds them. The action "auto" is found by the web client's rules, or by a short question to the model that the script asks through `host.ts` and Rust ends after three seconds.
 - `aiChat.scope` are the databases a model may look at. Statements run in `aiChat.at` only. The web search has keys of its own (`ai_search.rs`), and a question may use it only when the button was on as it was sent.
@@ -142,7 +150,7 @@ The code is written in English, and `say.go` has what shows it in the language o
 - Never put `tr` around a name, a value, SQL or what a server says. A table can be called "Users". A helper that draws both takes texts that are translated already.
 - Write a sentence as one text: `trf("Failed to save SQL: %s", err)`, not two pieces and a `+`, because other languages have another order. `tr("Drop " + kind)` is fine when each of the results is a text of the web client. The keys of a command and what follows a colon need no text of their own: "Refresh (%s)" is found by "Refresh".
 - The words are those of the web client. Use its exact English, and they are there in 14 languages. `language/make.mjs` makes the tables in `language/tables` from its locale files; a test fails when one of them changed since. Then run `node apps/desktop-viva/language/make.mjs`, which needs no packages, also after a merge that has a conflict in a table.
-- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 338 texts in it are in English in the other languages.
+- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 365 texts in it are in English in the other languages.
 
 `language/mark` finds the texts that are drawn without `tr`, and puts it there:
 

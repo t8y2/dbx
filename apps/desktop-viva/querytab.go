@@ -8,11 +8,22 @@ import (
 	textedit "github.com/vivaui/viva/text"
 )
 
+// asker is a page that writes its requests itself and shows what comes back as a tab does.
+type asker interface{ refresh() }
+
+// changingAsker is one whose rows can be changed.
+type changingAsker interface {
+	asker
+	again(then func()) // reads the rows again
+	changes(result *statementResult) mongoSave
+	method(name string) string // that does something with the changes
+}
+
 // queryTab is an editor over the result of what it last ran.
 type queryTab struct {
 	// documents is the page the results are of when they are the documents of a collection.
 	documents *documentsPage
-	vectors   *vectorPage // the same for a collection of vectors
+	asker     asker // the same for a page with requests of its own
 	tabHead
 	at      target
 	saved   string     // the SQL that is not a change: what the tab opened with
@@ -204,7 +215,7 @@ func (tab *queryTab) unsaved() bool {
 
 // pageSize is how many rows the tab reads at first.
 func (tab *queryTab) pageSize() int {
-	if tab.table != nil || tab.documents != nil || tab.vectors != nil {
+	if tab.table != nil || tab.documents != nil || tab.asker != nil {
 		return prefs.TablePageSize
 	}
 	return prefs.PageSize
@@ -299,6 +310,8 @@ func (tab *queryTab) run(at target, sql string, again bool) {
 			w.historyChanged()
 			if err == nil {
 				w.noteQueried(at.ConnectionID)
+			} else {
+				w.noteQueryFailed(at.ConnectionID)
 			}
 			shown()
 		}

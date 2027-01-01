@@ -18,6 +18,8 @@ func (p *objectsPage) openRow(row *objectRow) {
 		p.openData(row)
 	case row.Kind == procedureKind || row.Kind == functionKind:
 		p.workspace.openSource(p.request(row), row.label)
+	case row.Kind == eventKind:
+		p.event.show(row.Name, false)
 	default:
 		p.panel.show(row)
 	}
@@ -68,6 +70,9 @@ func (p *objectsPage) declareMenu(element ui.Box, row *objectRow) {
 		if !row.Kind.opensData() {
 			if row.Kind == procedureKind && callsRoutines(p.workspace.databaseType(p.at)) {
 				item(menu, "Execute Procedure", lucide.Play, func() { p.workspace.executeRoutine(p.request(row)) })
+			}
+			if row.Kind == eventKind {
+				item(menu, "Edit Object", lucide.Pencil, func() { p.event.show(row.Name, false) })
 			}
 			if row.Kind.hasSource() {
 				item(menu, "View Source", lucide.CodeXml, show)
@@ -209,7 +214,7 @@ func (w *workspace) alterObjects(source string, rows []objectRequest, action alt
 	question.options = func() bool {
 		changed := false
 		if action != emptyAction && slices.ContainsFunc(rows, isTable) && w.sidebar.contents.profiles[at.ConnectionID].Cascades {
-			changed = checkOption(&cascade, "Use CASCADE", cascadeHint(action))
+			changed = checkOption(&cascade, cascadeWord(action), cascadeHint(action))
 		}
 		if action == dropAction && tables && !single {
 			checkOption(&keepGoing, trIn("contextMenu.batchDropContinueOnError", "Continue on error"), "Keep dropping remaining tables even if one fails (e.g., due to foreign key constraints).")
@@ -300,4 +305,12 @@ func (w *workspace) forgetObject(at target, object treeObject) {
 			w.removeTab(opened.tab)
 		}
 	}
+}
+
+// cascadeWord is a text of its own, which languages word by what is done.
+func cascadeWord(action alterAction) string {
+	if action == truncateAction {
+		return trIn("contextMenu.truncateTableCascade", "Use CASCADE")
+	}
+	return trIn("contextMenu.dropTableCascade", "Use CASCADE")
 }

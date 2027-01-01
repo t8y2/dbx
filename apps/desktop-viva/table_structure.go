@@ -131,6 +131,8 @@ type structureLimits struct {
 	indexFilter bool
 	column      string      // the type a new column has, when it is not varchar(255)
 	presets     [][2]string // for the default of a column
+	noRestrict  bool        // a foreign key has no RESTRICT
+	timings     []string    // of a trigger, when they are not BEFORE and AFTER
 }
 
 var limitsOf = map[string]*structureLimits{
@@ -138,7 +140,9 @@ var limitsOf = map[string]*structureLimits{
 	"mysql":    {name: "MySQL", columns: true, comments: true, moves: true, foreignKeys: true, triggers: true, indexTypes: mysqlIndexTypes, presets: timePresets},
 	"dameng":   {name: "Dameng", columns: true, comments: true, indexTypes: oracleIndexTypes, presets: oraclePresets, column: "varchar2(255)"},
 	"kingbase": {name: "KingbaseES", columns: true, comments: true, foreignKeys: true, constraints: true, indexTypes: indexTypes, indexExtras: true, indexFilter: true, presets: defaultPresets},
-	"sqlite":   {name: "SQLite", column: "text", indexTypes: []string{"BTREE"}, indexFilter: true, presets: timePresets},
+	"sqlserver": {name: "SQL Server", columns: true, comments: true, foreignKeys: true, triggers: true, constraints: true, indexTypes: mssqlIndexTypes, indexExtras: true, indexFilter: true, presets: mssqlPresets, column: "nvarchar(255)",
+		noRestrict: true, timings: []string{"AFTER", "INSTEAD OF"}},
+	"sqlite": {name: "SQLite", column: "text", indexTypes: []string{"BTREE"}, indexFilter: true, presets: timePresets},
 }
 
 type dataType struct {
@@ -170,7 +174,8 @@ type columnDraft struct {
 	seed, increment string   // of the identity, as they are typed
 }
 
-// columnExtra has the identity of PostgreSQL, and what follows it of MySQL.
+// columnExtra has the identity of PostgreSQL, and what follows it of MySQL. SQL Server has
+// an identity too, and Generated of a computed column.
 type columnExtra struct {
 	Identity      *columnIdentity `json:"identity,omitempty"`
 	AutoIncrement bool            `json:"autoIncrement"`
@@ -214,7 +219,7 @@ type changePlan struct {
 
 // changesStructure reports whether the structure of the table can be changed here.
 func (t *tablePage) changesStructure() bool {
-	return limitsOf[t.tab.databaseType()] != nil && t.object.Kind == "TABLE"
+	return t.tab.workspace.changesTables(t.object.target) && t.object.Kind == "TABLE"
 }
 
 func (s *tableStructure) limits() *structureLimits { return limitsOf[s.page.tab.databaseType()] }
@@ -249,7 +254,9 @@ func (w *workspace) structureTab(title string, object objectRequest, creating bo
 }
 
 // changesTables reports whether tables of a database can be made and changed here.
-func (w *workspace) changesTables(at target) bool { return limitsOf[w.databaseType(at)] != nil }
+func (w *workspace) changesTables(at target) bool {
+	return limitsOf[w.databaseType(at)] != nil && !at.isLinked()
+}
 
 func (t *tablePage) changeStructure() { t.structure = &tableStructure{page: t, lists: lists{font: 11}} }
 

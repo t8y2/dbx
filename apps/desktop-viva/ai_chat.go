@@ -133,8 +133,9 @@ type assistant struct {
 	settings  aiSettings
 	loaded    bool
 	chat      *aiChat
-	running   []*aiChat // that wait for a reply
-	searching bool      // the next question may search the web
+	running   []*aiChat  // that wait for a reply
+	opening   *aiOpening // what a plugin wants to ask, once the settings are there
+	searching bool       // the next question may search the web
 	past      chatList
 	templates templateSet
 	panel     aiPanel

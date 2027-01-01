@@ -84,8 +84,11 @@ func (core *coreSession) explain(request explainRequest) (planReply, error) {
 // analyzes names what a database calls a plan with measured rows, which runs the
 // statement; empty when it has none.
 func analyzes(databaseType string) string {
-	if databaseType == "postgres" {
+	switch databaseType {
+	case "postgres":
 		return "EXPLAIN ANALYZE (executes the query)"
+	case "sqlserver":
+		return "Actual execution plan (SET STATISTICS XML)"
 	}
 	return ""
 }

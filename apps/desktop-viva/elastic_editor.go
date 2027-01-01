@@ -14,7 +14,7 @@ func (tab *queryTab) speaksElastic() bool { return speaksElastic(tab.databaseTyp
 
 // takesRequests reports whether a server of the type is asked with requests.
 func takesRequests(databaseType string) bool {
-	return speaksElastic(databaseType) || databaseType == couchStore
+	return speaksElastic(databaseType) || databaseType == couchStore || databaseType == solrStore
 }
 
 // requests reports whether the text of the tab is requests. Anything else is SQL.
@@ -135,7 +135,13 @@ func compressRequests(text string) string {
 type elasticRun struct {
 	Cursors   []string `json:"cursors"`
 	Restarted bool     `json:"restarted"`
+	// Items is set for DynamoDB, which goes from page to page as well but reads all rows at
+	// once when it is asked to.
+	Items bool `json:"items"`
 }
+
+// goesOn reports whether there is a page after this one, of a result that tells.
+func (r *statementResult) goesOn() bool { return r.pageNumber() <= len(r.cursors) }
 
 // readAfter keeps where the pages begin that were on the way to the one that was read, which
 // is where the next ones are found from.
@@ -168,7 +174,7 @@ func (r *statementResult) from(page resultPage) (resultPage, []string) {
 func (p *resultPane) forget(results []*statementResult) {
 	core := p.tab.workspace.core
 	for _, r := range results {
-		if len(r.cursors) == 0 {
+		if len(r.cursors) == 0 || r.Items {
 			continue
 		}
 		request := map[string]string{"connectionId": r.at.ConnectionID, "database": r.at.Database, "cursor": r.cursors[len(r.cursors)-1]}

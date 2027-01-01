@@ -1,16 +1,20 @@
 //! Searching the rows of all tables of a database, one table per call, so that the tables
 //! that are done can be shown and the rest left out.
 
+use dbx_core::connection::AppState;
+use dbx_core::database_search_columns_sql::{DatabaseSearchColumnsSqlOptions, build_database_search_columns_sql};
 use dbx_core::database_search_sql::{
     DatabaseSearchColumn, DatabaseSearchSqlOptions, SearchResultWhereOptions, build_database_search_sql,
-    build_search_result_where, is_numeric_search_column, is_text_search_column,
+    build_search_result_where, is_numeric_search_column, is_searched_by_value, is_text_search_column,
 };
 use dbx_core::database_structure_search_sql::supports_database_structure_search;
-use dbx_core::models::connection::ConnectionConfig;
+use dbx_core::db::QueryResult;
+use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::query::{QueryExecutionOptions, execute_multi_core_with_options_for_client_typed};
 use dbx_core::schema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use crate::query::statement_error;
 use crate::session::{Session, Target, configured};
@@ -114,15 +118,22 @@ impl Session {
             let config = configured(&state, &target.connection_id).await?;
             let running = state.running_queries.register(execution.clone());
             let (id, database) = (&target.connection_id, &target.database);
-            let columns: Vec<_> = schema::get_columns_core(&state, id, database, &schema, &table)
-                .await?
-                .into_iter()
-                .map(|column| DatabaseSearchColumn {
-                    name: column.name,
-                    data_type: column.data_type,
-                    is_primary_key: column.is_primary_key,
-                })
-                .collect();
+            let mut columns = Vec::new();
+            if config.db_type == DatabaseType::Postgres {
+                let schema = statement_schema(&config, &target);
+                columns = catalog_columns(&state, &target, schema, &table, running.token()).await;
+            }
+            if columns.is_empty() {
+                let listed = schema::get_columns_core(&state, id, database, &schema, &table).await?;
+                columns = listed
+                    .into_iter()
+                    .map(|column| DatabaseSearchColumn {
+                        name: column.name,
+                        data_type: column.data_type,
+                        is_primary_key: column.is_primary_key,
+                    })
+                    .collect();
+            }
             let Some(search) = build_database_search_sql(DatabaseSearchSqlOptions {
                 database_type: Some(config.db_type),
                 driver_profile: config.driver_profile.clone(),
@@ -161,6 +172,55 @@ impl Session {
     }
 }
 
+/// The columns of a table of PostgreSQL with the types their values are compared as: the
+/// type below a domain in place of the name of the domain. None when the catalog cannot tell.
+async fn catalog_columns(
+    state: &AppState,
+    target: &Target,
+    schema: Option<String>,
+    table: &str,
+    stop: CancellationToken,
+) -> Vec<DatabaseSearchColumn> {
+    let Some(columns) = build_database_search_columns_sql(DatabaseSearchColumnsSqlOptions {
+        database_type: Some(DatabaseType::Postgres),
+        database: target.database.clone(),
+        schema,
+        table_name: Some(table.into()),
+    }) else {
+        return Vec::new();
+    };
+    let (id, options) = (&target.connection_id, QueryExecutionOptions::default());
+    let results = execute_multi_core_with_options_for_client_typed(
+        state,
+        id,
+        &target.database,
+        &columns.sql,
+        None,
+        Some(stop),
+        options,
+    )
+    .await
+    .unwrap_or_default();
+    match results.into_iter().next() {
+        // A part of the columns would hide what is in the others.
+        Some(found) if !found.execution_error && !found.result.truncated => read_columns(&found.result),
+        _ => Vec::new(),
+    }
+}
+
+fn read_columns(found: &QueryResult) -> Vec<DatabaseSearchColumn> {
+    let place = |name: &str| found.columns.iter().position(|column| column.eq_ignore_ascii_case(name));
+    let (Some(name), Some(data_type)) = (place("column_name"), place("data_type")) else { return Vec::new() };
+    let key = place("is_primary_key");
+    let text = |row: &[Value], place: usize| row.get(place).map(value_text).unwrap_or_default();
+    let column = |row: &Vec<Value>| DatabaseSearchColumn {
+        name: text(row, name),
+        data_type: text(row, data_type),
+        is_primary_key: key.is_some_and(|key| matches!(text(row, key).to_lowercase().as_str(), "1" | "true" | "t")),
+    };
+    found.rows.iter().map(column).collect()
+}
+
 fn search_kind(table_type: &str) -> Option<&'static str> {
     let table_type = table_type.to_uppercase();
     match (table_type.contains("VIEW"), table_type.contains("MATERIALIZED")) {
@@ -177,7 +237,7 @@ fn hit(
     row: Vec<Value>,
     term: &str,
 ) -> Hit {
-    let matched = matched_columns(columns, names, &row, term);
+    let matched = matched_columns(config.db_type, columns, names, &row, term);
     // A match the client cannot see, of a value the database wrote differently, still
     // shows what row it is.
     let shown: Vec<_> = if matched.is_empty() { (0..names.len()).collect() } else { matched.clone() };
@@ -199,17 +259,52 @@ fn hit(
 
 /// The places of the columns of a row that have the term: text that contains it, and
 /// numbers that are it.
-fn matched_columns(columns: &[DatabaseSearchColumn], names: &[String], row: &[Value], term: &str) -> Vec<usize> {
+fn matched_columns(
+    database_type: DatabaseType,
+    columns: &[DatabaseSearchColumn],
+    names: &[String],
+    row: &[Value],
+    term: &str,
+) -> Vec<usize> {
     let term = term.trim();
+    let number = decimal(term);
     let contains = |value: &str| value.to_lowercase().contains(&term.to_lowercase());
     let matches = |(i, name): (usize, &String)| {
         let column = columns.iter().find(|column| column.name.eq_ignore_ascii_case(name))?;
         let value = row.get(i).filter(|value| !value.is_null()).map(value_text)?;
-        let found = is_numeric_search_column(column) && value.trim() == term
-            || is_text_search_column(column) && contains(&value);
+        let is_it = || match is_searched_by_value(Some(database_type), &column.data_type) {
+            true => number.is_some() && decimal(&value) == number,
+            false => value.trim() == term,
+        };
+        let found = is_numeric_search_column(column) && is_it() || is_text_search_column(column) && contains(&value);
         found.then_some(i)
     };
     names.iter().enumerate().filter_map(matches).collect()
+}
+
+/// A number with each of its digits, whatever way it is written: its sign, the digits from the
+/// first to the last that is not 0, and where the point is (numericComparison.ts).
+fn decimal(text: &str) -> Option<(bool, String, i64)> {
+    let text = text.trim();
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(text) => (true, text),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (number, exponent) = match text.split_once(['e', 'E']) {
+        Some((number, exponent)) => (number, exponent.parse::<i64>().ok()?),
+        None => (text, 0),
+    };
+    let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+    let digits = [whole, part].concat();
+    if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    let point = whole.len() as i64 - (digits.len() - significant.len()) as i64;
+    Some((negative, significant.trim_end_matches('0').into(), point.checked_add(exponent)?))
 }
 
 fn value_text(value: &Value) -> String {
@@ -241,10 +336,45 @@ mod tests {
     fn text_contains_the_term_and_numbers_are_it() {
         let columns = [column("id", "integer"), column("name", "text"), column("made", "date")];
         let names = ["ID", "name", "made"].map(String::from);
-        let find = |row: Value, term: &str| matched_columns(&columns, &names, row.as_array().unwrap(), term);
+        let find = |row: Value, term: &str| {
+            matched_columns(DatabaseType::Postgres, &columns, &names, row.as_array().unwrap(), term)
+        };
         assert_eq!(find(serde_json::json!([12, "Unit 12", "2012-12-12"]), " 12 "), [0, 1]);
         assert_eq!(find(serde_json::json!([123, "UNIT 12", null]), "unit"), [1]);
         assert!(find(serde_json::json!([123, null, "12"]), "12").is_empty());
+    }
+
+    #[test]
+    fn a_number_is_found_however_it_is_written() {
+        let of = |database_type, data_type: &str, value: Value, term: &str| {
+            let (columns, names) = ([column("n", data_type)], ["n".to_string()]);
+            !matched_columns(database_type, &columns, &names, &[value], term).is_empty()
+        };
+        let postgres = DatabaseType::Postgres;
+        assert!(of(postgres, "money", "42.00".into(), "42"));
+        assert!(of(postgres, "numeric", "0042.50".into(), "+42.5"));
+        assert!(of(postgres, "float8", "1e+20".into(), "100000000000000000000"));
+        assert!(of(postgres, "numeric", "-0.0".into(), "0"));
+        assert!(!of(postgres, "numeric", "9007199254740993".into(), "9007199254740992"));
+        assert!(!of(postgres, "numeric", "420".into(), "42"));
+        assert!(!of(postgres, "numeric", "-42".into(), "42"));
+        // A type of the user, whose name is all that tells of numbers, is compared as text.
+        assert!(!of(postgres, "\"paint_kind\"", "42.0".into(), "42"));
+        assert!(of(postgres, "\"paint_kind\"", "42".into(), "42"));
+        assert!(of(DatabaseType::Mysql, "decimal(10,2)", "42.00".into(), "42"));
+    }
+
+    #[test]
+    fn the_catalog_tells_of_columns() {
+        let found: QueryResult = serde_json::from_value(serde_json::json!({
+            "columns": ["table_name", "column_name", "data_type", "is_primary_key"],
+            "rows": [["t", "id", "int8", true], ["t", "price", "numeric", 0]],
+            "affected_rows": 0, "execution_time_ms": 1, "truncated": false,
+        }))
+        .unwrap();
+        let columns: Vec<_> =
+            read_columns(&found).into_iter().map(|c| (c.name, c.data_type, c.is_primary_key)).collect();
+        assert_eq!(columns, [("id".into(), "int8".into(), true), ("price".into(), "numeric".into(), false)]);
     }
 
     #[test]

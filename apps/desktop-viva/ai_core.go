@@ -234,6 +234,10 @@ func (w *workspace) loadAI() {
 				return
 			}
 			w.ai.take(w, settings)
+			if opening := w.ai.opening; opening != nil {
+				w.ai.opening = nil
+				w.openTopic(*opening)
+			}
 		}
 	})
 }

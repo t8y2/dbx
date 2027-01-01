@@ -88,6 +88,12 @@ var settingEntries = []settingEntry{
 	{backupSettings, "Database Backups", ""},
 	{tunnelSettings, "Tunnels", ""},
 	{snippetSettings, "Snippet trigger key", "Choose the key used to trigger snippet expansion in the editor (Tab, Space, or Both)."},
+	{syncSettings, "WebDAV Sync", "Upload or restore a DBX snapshot, including saved SQL library entries, from a WebDAV-compatible storage service."},
+	{syncSettings, "S3 Sync", "Upload or restore a DBX snapshot, including saved SQL library entries, from Amazon S3 or an S3-compatible service such as MinIO, Cloudflare R2, or Alibaba Cloud OSS."},
+	{syncSettings, "Snippet Sync", "Store the same DBX snapshot in a private code snippet. The first upload creates a snippet and saves its ID."},
+	{syncSettings, "Local Backup", "Export connections, saved SQL, and selected settings to a DBX backup file, then preview and selectively restore it."},
+	{syncSettings, "Data from before a download", ""},
+	{syncSettings, "Sync encrypted secrets", "For WebDAV and S3, this password encrypts included credentials. GitHub, Gitee, and GitLab snippets use independent encryption and credential controls."},
 	{aiSection, "AI Config List", ""},
 	{aiSection, "Agent Turn Limit", "Maximum tool-call turns per API agent run before it pauses and asks you to continue. CLI providers use their own run limits."},
 	{aiSection, "Default AI Mode", "Mode used when starting a new AI conversation. Switching mode in the current conversation does not change this setting."},
@@ -104,6 +110,8 @@ var settingEntries = []settingEntry{
 	{updateSettings, "Update channel", "Stable is recommended. Beta receives newer builds earlier and may be less stable."},
 	{updateSettings, "Update download source", ""},
 	{updateSettings, "Changelog", ""},
+	{aboutSettings, "Support information", ""},
+	{aboutSettings, "Last crash", ""},
 }
 
 // settingsSearch finds settings in all sections.
@@ -174,6 +182,11 @@ func (p *settingsPage) goTo(one foundSetting) {
 	p.section = one.section
 	if one.action {
 		p.find.sought, p.keys.search = "", one.title
+	}
+	for _, method := range syncMethods {
+		if one.section == syncSettings && one.label == method.title && p.sync.busy == "" {
+			p.sync.places.Method = method.method
+		}
 	}
 	p.formatter.writing, p.formatter.conditional = true, true // it may be one of those that are folded
 }

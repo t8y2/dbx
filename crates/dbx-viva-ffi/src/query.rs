@@ -2,7 +2,7 @@
 
 use dbx_core::data::grid_clipboard_guard::neutralize_spreadsheet_formulas;
 use dbx_core::data_grid_extractors::{DataGridExtractRequest, DataGridExtractResult, extract_data_grid_selection};
-use dbx_core::db::{ColumnInfo, IndexInfo, QueryResult};
+use dbx_core::db::{ColumnInfo, IndexInfo, QueryMessage, QueryResult};
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::query::{
     ExecuteMultiResult, QueryExecutionError, QueryExecutionOptions, execute_multi_core_with_options_for_client_typed,
@@ -15,6 +15,7 @@ use dbx_core::schema::{get_columns_core, list_indexes_core};
 use dbx_core::sql::{split_sql_statements_for_database, statement_ranges_for_database};
 use dbx_core::sql_editability::{QueryEditability, analyze_editable_query_editability};
 use dbx_core::sql_error_position::encode_marker;
+use dbx_core::sql_risk::{NOT_REPEATED, repeating_changes_data};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,12 +23,12 @@ use crate::connections::decodes;
 use crate::elastic::speaks_elastic;
 use crate::elastic_editor::{self, ElasticRun};
 use crate::mongo_shell::MongoRun;
-use crate::safety::writes;
+use crate::partiql;
 use crate::session::{Session, Target, configured};
 
 /// The most rows of a statement that cannot be read page by page, the web client's
 /// default for the setting of that name.
-const QUERY_RESULT_MAX_ROWS: usize = 100_000;
+pub(crate) const QUERY_RESULT_MAX_ROWS: usize = 100_000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +119,20 @@ pub(crate) struct ResultTable {
     columns: Vec<ColumnInfo>,
 }
 
+/// Add the lines a server said, which come as rows, to the messages of a statement.
+fn say(run: &mut StatementRun, mut lines: QueryResult) {
+    let said = std::mem::take(&mut lines.rows).into_iter().filter_map(|row| match row.into_iter().next() {
+        Some(Value::String(message)) => {
+            Some(QueryMessage { severity: "INFO".into(), message, code: None, detail: None, hint: None })
+        }
+        _ => None,
+    });
+    let messages: Vec<_> = lines.messages.drain(..).chain(said).collect();
+    lines.columns.clear();
+    lines.column_types.clear();
+    run.query.get_or_insert(lines).messages.extend(messages);
+}
+
 impl Session {
     pub(crate) fn query(&self, request: QueryRequest) -> Result<QueryRun, String> {
         if request.sql.trim().is_empty() {
@@ -134,10 +149,15 @@ impl Session {
         if !requests.is_empty() {
             return self.elastic_requests(request, &requests);
         }
+        if let Some(size) = request.page_size
+            && partiql::is_select(&request.sql, database_type)
+        {
+            return self.partiql_select(request, size);
+        }
         if speaks_elastic(database_type)
             && let Some(size) = request.page_size
             && split_sql_statements_for_database(&request.sql, database_type).len() == 1
-            && !writes(&request.sql, database_type)
+            && !repeating_changes_data(&request.sql, database_type)
         {
             return self.elastic_select(request, size);
         }
@@ -147,9 +167,9 @@ impl Session {
         let statements = if split.len() > 1 { split } else { vec![request.sql] };
         let mut runs = Vec::with_capacity(statements.len());
         for statement in statements {
-            let writes = writes(&statement, database_type);
+            let writes = repeating_changes_data(&statement, database_type);
             if writes && (request.offset > 0 || request.sort.is_some()) {
-                return Err("This statement changes data. It does not run again for another page.".into());
+                return Err(NOT_REPEATED.into());
             }
             let (executed_sql, count_sql) = match request.page_size {
                 // The next page would run the statement again, so it gives all of its rows.
@@ -205,12 +225,32 @@ impl Session {
             .await
             .map_err(query_error)
         })?;
+        let mut answers: Vec<Vec<StatementRun>> = runs.into_iter().map(|run| vec![run]).collect();
         for item in results {
-            let Some(run) = runs.get_mut(item.statement_index.unwrap_or(0)) else { continue };
+            let Some(answers) = answers.get_mut(item.statement_index.unwrap_or(0)) else { continue };
             // What a server says while a statement runs comes as results of its own.
-            if item.server_message && run.query.is_some() {
+            if item.server_message {
+                say(answers.last_mut().expect("a statement has a run"), item.result);
                 continue;
             }
+            // A procedure can answer with several results. None of them has pages, as the
+            // next page would run it again.
+            if answers.last().is_some_and(|run| run.query.as_ref().is_some_and(|known| !known.columns.is_empty())) {
+                let of = &mut answers[0];
+                of.count_sql = None;
+                let more = StatementRun {
+                    sql: of.sql.clone(),
+                    executed_sql: of.executed_sql.clone(),
+                    count_sql: None,
+                    writes: of.writes,
+                    query: None,
+                    error: None,
+                    mongo: None,
+                    elastic: None,
+                };
+                answers.push(more);
+            }
+            let run = answers.last_mut().expect("a statement has a run");
             // A failed statement comes back as a result that shows its error.
             run.error =
                 item.execution_error.then(|| statement_error(&item) + &error_marker(&item, &script, database_type));
@@ -219,8 +259,12 @@ impl Session {
             if matches!(database_type, DatabaseType::Neo4j | DatabaseType::Nebula) {
                 crate::graph::show_cells(&mut result);
             }
+            if let Some(said) = run.query.take() {
+                result.messages.splice(0..0, said.messages);
+            }
             run.query = Some(result);
         }
+        let runs = answers.into_iter().flatten().collect();
         Ok(QueryRun { statements: runs, database: None })
     }
 

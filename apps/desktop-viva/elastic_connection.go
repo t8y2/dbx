@@ -156,7 +156,7 @@ func (w *workspace) declareElastic() {
 	if settings.Auth == apiKeyAuth {
 		grid.row(tr("API Key"), func() { d.secret(&config.Password, "API Key", "Base64(id:api_key)") })
 	} else {
-		grid.row(tr("User"), func() { lineField(&config.Username, "User", "") })
+		grid.row(trIn("connection.user", "User"), func() { lineField(&config.Username, "User", "") })
 		grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "") })
 	}
 	d.declareSavePassword()

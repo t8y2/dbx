@@ -2924,6 +2924,25 @@ impl Storage {
         .await
     }
 
+    /// Copy the database, as it is now, to a file of its own.
+    pub async fn copy_to(&self, path: &Path) -> Result<(), String> {
+        let path = path.to_path_buf();
+        self.with_conn(move |conn| {
+            conn.backup(DatabaseName::Main, &path, None).map_err(|error| format!("Failed to copy the data: {error}"))
+        })
+        .await
+    }
+
+    /// Put the data of such a copy in the place of all there is now.
+    pub async fn restore_from(&self, path: &Path) -> Result<(), String> {
+        let path = path.to_path_buf();
+        self.with_conn(move |conn| {
+            conn.restore(DatabaseName::Main, &path, None::<fn(rusqlite::backup::Progress)>)
+                .map_err(|error| format!("Failed to restore the data: {error}"))
+        })
+        .await
+    }
+
     async fn with_conn<T, F>(&self, f: F) -> Result<T, String>
     where
         T: Send + 'static,

@@ -284,7 +284,7 @@ func (p *resultPane) declareActions(current *statementResult) {
 	if !set.editable {
 		return
 	}
-	if !set.fixed {
+	if set.grows() {
 		add := p.actionButton("Add Row", lucide.Plus, faint(ink, idle)).Border(1, hairline).Disabled(!idle).Tooltip(trf("Add Row (%s)", keyWords("Mod+N")))
 		if add.Clicked() {
 			view.finish()

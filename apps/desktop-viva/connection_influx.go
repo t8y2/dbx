@@ -228,6 +228,8 @@ func (c *connectionConfig) takePath(path string) {
 		if settings.Version != "1" && c.Username != "" { // the token is in front of the host
 			c.Username, c.Password = "", firstText(c.Password, c.Username)
 		}
+	case meiliStore:
+		c.setMeiliPath(basePath(path))
 	case "victoriametrics":
 		c.setMetrics(metricsSettings{basePath(path), c.metrics().Lookback})
 	}
@@ -238,6 +240,8 @@ func (c *connectionConfig) httpPath() string {
 	switch c.DatabaseType {
 	case "influxdb", "influxdb3":
 		return c.influx().Path
+	case meiliStore:
+		return c.meiliPath()
 	case "victoriametrics":
 		return c.metrics().Path
 	}
@@ -245,4 +249,6 @@ func (c *connectionConfig) httpPath() string {
 }
 
 // hasPath reports whether the URL of a kind has the path of the server, and no database.
-func (k *connectionKind) hasPath() bool { return k.isType("influxdb", "influxdb3", "victoriametrics") }
+func (k *connectionKind) hasPath() bool {
+	return k.isType("influxdb", "influxdb3", "victoriametrics", meiliStore)
+}

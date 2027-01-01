@@ -19,7 +19,7 @@ func TestEverySettingCanBeSearchedFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	cards := regexp.MustCompile(`\b(?:(?:switchCard|settingCard|smallSwitch|settingLabel|settingField|declareSetting|updateHeading)\(|declareNumber\(w, |(?:choice|number|toggle)\("\w+", )"([^"]+)"`)
-	found := map[string]bool{"Database Backups": true, "Tunnels": true, "Custom SQL rules": true} // the sections as they are, and a label that has a name
+	found := map[string]bool{"Database Backups": true, "Tunnels": true, "Custom SQL rules": true, "WebDAV Sync": true, "S3 Sync": true, "Snippet Sync": true, "Local Backup": true} // the sections as they are, and labels that have a name
 	for _, name := range files {
 		source, err := os.ReadFile(name)
 		if err != nil {

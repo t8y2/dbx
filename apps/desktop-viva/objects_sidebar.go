@@ -25,7 +25,7 @@ func (n *treeNode) browsable() bool {
 func (s *sidebar) hasDatabases(n *treeNode) bool {
 	kind := s.workspace.databaseType(n.at)
 	return !speaksElastic(kind) && !s.workspace.isQueue(n.at) && !s.isNacos(n) && !s.hasVectors(n) && kind != pluginDatabase && !slices.Contains(otherStores, kind) &&
-		!slices.Contains([]string{"consul", "etcd", "zookeeper"}, kind)
+		!slices.Contains([]string{meiliStore, hbaseStore, "consul", "etcd", "zookeeper"}, kind)
 }
 
 // browseItems are the entries of the menu of a node that open a browser.

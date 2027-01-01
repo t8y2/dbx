@@ -34,6 +34,8 @@ const (
 	nacosAccessNode     // the users and roles of Nacos
 	mqNode              // a tenant of a message queue, or all of its topics
 	databaseGroupNode   // databases the user put together
+	systemNode          // the page of a Meilisearch server
+	linkedNode          // the linked servers of a SQL Server, or one, or a database or schema of one
 	indexFilterNode     // the field that narrows the indices of an Elasticsearch server
 )
 
@@ -52,6 +54,7 @@ type treeNode struct {
 
 	expanded bool
 	loaded   bool
+	ended    bool // a connection that was lost since, whose rows are still shown
 	loading  bool
 	failure  string // why the last load failed
 	loads    int    // tells the reply of the last load from one it replaced
@@ -67,6 +70,7 @@ type treeNode struct {
 	keys     *uint64   // how many a redisNode has
 	about    string    // the description of a namespaceNode
 	vectors  bool      // a databaseNode of Milvus
+	linked   linkedPlace
 }
 
 // branch reports whether the node can hold others. One that turned out to be empty
@@ -76,7 +80,7 @@ func (n *treeNode) branch() bool {
 		return false
 	}
 	switch n.kind {
-	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, overviewNode, namespaceNode, nacosAccessNode, indexFilterNode:
+	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, overviewNode, systemNode, namespaceNode, nacosAccessNode, indexFilterNode:
 		return false
 	case objectNode:
 		return n.of.opensData() && !n.object.isSearchIndex() && !n.object.holdsVectors() && !n.object.isItems() || n.of == typeObjectKind && n.object.HasMembers
@@ -165,8 +169,12 @@ func (n *treeNode) close() {
 // change while it is open.
 func (n *treeNode) shown() string {
 	switch n.kind {
-	case groupNode, detailGroupNode, partitionsNode, usersNode, extensionsNode, eventTriggersNode, queriesNode, moreNode, nacosAccessNode:
+	case groupNode, detailGroupNode, partitionsNode, usersNode, systemNode, extensionsNode, eventTriggersNode, queriesNode, moreNode, nacosAccessNode:
 		return tr(n.label)
+	case linkedNode:
+		if n.linked.Server == "" {
+			return tr(n.label)
+		}
 	case keysNode:
 		if n.of != "" {
 			return tr(n.label)
@@ -271,6 +279,9 @@ func detailGroups(table *treeNode, kinds []objectKind) []*treeNode {
 	var nodes []*treeNode
 	if partitions := table.partitions(); partitions != nil {
 		nodes = append(nodes, partitions)
+	}
+	if table.at.isLinked() {
+		kinds = []objectKind{columnDetail}
 	}
 	for _, kind := range kinds {
 		if kind == columnDetail || table.of == tableKind || table.of == collectionKind && !table.object.isMongoView() {

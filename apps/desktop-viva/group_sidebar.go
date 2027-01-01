@@ -235,7 +235,7 @@ func (s *sidebar) collapseAll() {
 
 // createGroup adds a group and lets the user name it.
 func (s *sidebar) createGroup(parent string) {
-	id := s.groups.layout.create("New Group", parent)
+	id := s.groups.layout.create(trIn("connectionGroup.newGroupDefault", "New Group"), parent)
 	s.field.SetText("")
 	s.activeOnly = false
 	s.arranged()

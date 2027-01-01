@@ -81,6 +81,11 @@ type preferences struct {
 	SnippetsInLine bool        `json:"snippetCompletionSingleLine"` // those the client came with
 
 	Shortcuts rawSetting `json:"shortcuts"` // the keys that were chosen, by the action
+	// The columns of the keys and the tasks of Meilisearch that are shown. They are
+	// all shown when there is nothing.
+	MeiliKeyColumns  string `json:"meilisearchKeyColumns,omitempty"`
+	HBaseRows        int    `json:"hbaseRowLimit,omitempty"` // that are read at most
+	MeiliTaskColumns string `json:"meilisearchTaskColumns,omitempty"`
 }
 
 const (

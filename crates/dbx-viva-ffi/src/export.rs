@@ -12,6 +12,7 @@ use dbx_core::models::connection::DatabaseType;
 use dbx_core::query::QueryExecutionOptions;
 use dbx_core::query::execute_multi_core_with_options_for_client_typed;
 use dbx_core::query_result_export::{QueryResultExportRequest, StagedExportTarget, export_query_result_with_cleanup};
+use dbx_core::sql_risk::{NOT_REPEATED, repeating_changes_data};
 use dbx_core::text_export::{QueryResultTextExportData, format_html, format_json, format_markdown};
 use dbx_core::types::SqlExportColumnSelection;
 use dbx_core::xlsx_export::{XlsxWorksheetData, build_xlsx_workbook_multi_with_font_family};
@@ -21,8 +22,8 @@ use serde_json::{Value, json};
 use crate::elastic::speaks_elastic;
 use crate::elastic_editor;
 use crate::mongo_export::{Found, Pages, Shown};
+use crate::partiql;
 use crate::query::{query_error, statement_error};
-use crate::safety::writes;
 use crate::session::{Session, Target};
 use crate::tasks::Task;
 
@@ -140,8 +141,18 @@ impl Session {
                 write_rows(request, stage.path(), database_type)?
             } else if let Some(found) = request.documents.take() {
                 write_documents(&state, request, &found, stage.path(), &task).await?
-            } else if writes(&request.sql, database_type) {
-                return Err("This statement changes data. It does not run again for an export.".into());
+            } else if repeating_changes_data(&request.sql, database_type) {
+                return Err(NOT_REPEATED.into());
+            } else if partiql::is_select(&request.sql, database_type) {
+                let (columns, rows) = tokio::select! {
+                    _ = task.cancellation.cancelled() => return Err(CANCELLED.into()),
+                    all = partiql::read_all(&state, &request.target, &request.sql, &request.columns) => all?,
+                };
+                request.column_types.resize(columns.len(), String::new());
+                if let Some(headers) = &mut request.workbook.headers {
+                    headers.resize(columns.len(), None);
+                }
+                write_rows(ExportRequest { rows: Some(rows), columns, ..request }, stage.path(), database_type)?
             } else if matches!(request.format, Format::Markdown | Format::Html) {
                 // These are laid out as a whole, so the core has no writer that streams them.
                 let rows = tokio::select! {

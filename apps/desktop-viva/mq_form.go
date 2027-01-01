@@ -418,7 +418,7 @@ func (d *connectionDialog) declareMq() {
 		}
 	case pulsarQueue:
 		grid.row(tr("Pinned Version"), func() {
-			s.version = wideChoice("Pinned Version", s.version, mqPulsarVersions)
+			s.version = wideChoice("Pinned Version", s.version, mqPulsarVersions.called("", tr("Auto detect")))
 			if s.version == "" {
 				hint(tr("Probe /admin/v2/brokers/version and use the default 3.1.x profile if probing fails."))
 			} else {

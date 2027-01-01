@@ -62,6 +62,25 @@ func TestPageOfSelectIsFoundFromTheNearestKnownOne(t *testing.T) {
 	}
 }
 
+func TestPagesOfItemsAreReadInOrder(t *testing.T) {
+	read := func(page resultPage, rows int, cursors ...string) *statementResult {
+		r := &statementResult{alone: true, page: page}
+		r.CountSQL, r.Items, r.Cursors = "SELECT", true, append([]string{}, cursors...)
+		r.result.Rows = make([][]value, rows)
+		r.readAfter(nil)
+		r.learnTotal()
+		return r
+	}
+	page := resultPage{Size: 10}
+	if r := read(page, 10); r.hasNext() {
+		t.Error("a full page that is the last one has another after it")
+	}
+	// The server stops early when few of the items it reads fit.
+	if r := read(page, 3, "2"); !r.hasNext() || r.counted || r.countable() || !r.canLoadAll() {
+		t.Errorf("a short page with more after it: %v of %v", r.counted, r.total)
+	}
+}
+
 func TestTimesOfProfile(t *testing.T) {
 	for nanos, want := range map[float64]string{0: "0ns", 999: "999ns", 18400: "18.4µs", 756000: "756µs", 4.3e6: "4.3ms", 26e6: "26ms", 2e9: "2s", 1.256e9: "1.26s"} {
 		if got := profileTime(nanos); got != want {

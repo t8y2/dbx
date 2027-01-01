@@ -69,6 +69,12 @@ pub(crate) struct ConnectionSummary {
     mq: Option<String>,
     /// Which databases and schemas are shown, in one word that changes when they do.
     shown: String,
+    /// The users of the server are not in the tree.
+    hides_users: bool,
+    /// All tables of a database are listed at once, and not a page of them.
+    loads_all: bool,
+    /// What is written over its results, as JSON.
+    watermark: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -144,8 +150,13 @@ impl From<&ConnectionConfig> for ConnectionSummary {
                 // A map of its own order would change the word without a change.
                 config.visible_schemas.iter().flatten().collect::<BTreeMap<_, _>>(),
                 config.show_system_schemas,
+                config.show_user_admin,
+                config.sidebar_auto_load_all_tables,
             ])
             .to_string(),
+            hides_users: config.show_user_admin == Some(false),
+            loads_all: config.sidebar_auto_load_all_tables,
+            watermark: config.watermark.as_ref().and_then(|watermark| serde_json::to_string(watermark).ok()),
         }
     }
 }
@@ -171,14 +182,18 @@ impl ConnectionDraft {
         // Surrounding spaces can be part of a password or a file name, and are a slip
         // of the clipboard anywhere else.
         let h2_file = config.db_type == DatabaseType::H2 && config.port == 0;
-        if !is_file(config.db_type) && !h2_file {
+        // Only a plugin knows what its fields mean.
+        let plugin = config.db_type == DatabaseType::Plugin;
+        if !is_file(config.db_type) && !h2_file && !plugin {
             config.host = config.host.trim().into();
         }
         config.name = config.name.trim().into();
-        config.username = visible(config.username.trim());
-        config.password = visible(&config.password);
-        config.database =
-            config.database.map(|database| database.trim().to_string()).filter(|database| !database.is_empty());
+        if !plugin {
+            config.username = visible(config.username.trim());
+            config.password = visible(&config.password);
+            config.database = config.database.map(|database| database.trim().to_string());
+        }
+        config.database = config.database.filter(|database| !database.is_empty());
         config.url_params = config.url_params.filter(|params| !params.is_empty());
         config.init_script = config.init_script.filter(|script| !script.trim().is_empty());
         for text in [&mut config.connection_string, &mut config.jdbc_driver_class, &mut config.oracle_connection_type] {
@@ -297,7 +312,10 @@ pub(crate) async fn store(state: &AppState, configs: &[ConnectionConfig]) -> Res
             if !connection_configs_session_credentials_compatible(&previous, &runtime) {
                 state.session_credentials.clear_connection(&config.id);
             }
-            if !connection_configs_pool_equivalent(&previous, &runtime) || !password.is_empty() {
+            // A plugin ends all that runs over a connection that is closed. It keeps that until the
+            // user connects again.
+            let plugin = config.db_type == DatabaseType::Plugin;
+            if !plugin && (!connection_configs_pool_equivalent(&previous, &runtime) || !password.is_empty()) {
                 changed.push(config.id.clone());
             }
         }
@@ -311,6 +329,15 @@ pub(crate) async fn store(state: &AppState, configs: &[ConnectionConfig]) -> Res
         crate::mq::forget(state, &id).await;
     }
     Ok(())
+}
+
+/// Close what is open to a connection that is no longer stored.
+pub(crate) async fn forget(state: &AppState, id: &str) -> Result<(), String> {
+    state.configs.write().await.remove(id);
+    state.session_credentials.clear_connection(id);
+    state.nacos_registry.drop_connection(id).await;
+    crate::mq::forget(state, id).await;
+    state.remove_connection_pools_detached_checked(id).await
 }
 
 impl Session {
@@ -416,11 +443,7 @@ impl Session {
         self.run(move |state| async move {
             state.storage.delete_connections(std::slice::from_ref(&request.id)).await?;
             state.storage.delete_table_vgroups_for_connection(&request.id).await?;
-            state.configs.write().await.remove(&request.id);
-            state.session_credentials.clear_connection(&request.id);
-            state.nacos_registry.drop_connection(&request.id).await;
-            crate::mq::forget(&state, &request.id).await;
-            state.remove_connection_pools_detached_checked(&request.id).await
+            forget(&state, &request.id).await
         })
     }
 
@@ -431,7 +454,12 @@ impl Session {
     /// Replace what is open to a connection with a new session.
     pub(crate) fn reconnect(&self, request: ConnectionId) -> Result<(), String> {
         self.run(move |state| async move {
-            state.remove_connection_pools_detached_checked(&request.id).await?;
+            if configured(&state, &request.id).await?.db_type == DatabaseType::Plugin {
+                // Connecting replaces what the plugin has, and what runs there goes on.
+                state.drop_connection_pools_without_close_checked(&request.id).await?;
+            } else {
+                state.remove_connection_pools_detached_checked(&request.id).await?;
+            }
             state.nacos_registry.drop_connection(&request.id).await;
             crate::mq::forget(&state, &request.id).await;
             state.get_or_create_pool(&request.id, None).await.map(|_| ())
@@ -450,7 +478,12 @@ impl Session {
         self.run(move |state| async move {
             let config = draft.resolved(&state).await?;
             let database = config.database.clone();
+            let plugin = (config.db_type == DatabaseType::Plugin).then(|| config.clone());
             probe(&state, config, async |state, id| {
+                if let Some(mut config) = plugin {
+                    config.id = id.into();
+                    return crate::plugin_connections::test(state, id, &config).await;
+                }
                 if let Some(info) = crate::nacos::test(state, id).await? {
                     return Ok(ConnectionTestResult::success("Connection successful").with_database_info(Some(info)));
                 }
@@ -556,6 +589,13 @@ mod tests {
 
     fn reopen(state_dir: &std::path::Path) -> Session {
         Session::open(serde_json::from_value(json!({"stateDir": state_dir, "connections": []})).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_session_can_speak_tls() {
+        let (_session, state_dir) = open("tls");
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let _ = std::fs::remove_dir_all(state_dir);
     }
 
     #[test]

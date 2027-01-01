@@ -19,7 +19,7 @@ use crate::elastic_documents::{Walk, release};
 use crate::mongo_script;
 use crate::mongo_shell::{Suggest, byte_places};
 use crate::query::{QueryRequest, QueryRun, StatementRun, page_plan, query_error};
-use crate::safety::writes;
+use crate::safety::request_writes;
 use crate::session::{Session, Target};
 use crate::statements::StatementRange;
 use crate::stores::Store;
@@ -58,12 +58,15 @@ pub(crate) fn ranges(text: &str, database_type: DatabaseType) -> Result<Option<V
 #[derive(Serialize)]
 pub(crate) struct ElasticRun {
     /// Where each page after the one that was asked from begins; see `Walk`.
-    cursors: Vec<String>,
+    pub(crate) cursors: Vec<String>,
     /// The pages before the cursor were read again, because the server had forgotten it.
-    restarted: bool,
+    pub(crate) restarted: bool,
     /// How many rows there are on all pages, when the server tells.
-    total: Option<u64>,
-    exact: bool,
+    pub(crate) total: Option<u64>,
+    pub(crate) exact: bool,
+    /// They are items of DynamoDB: no page is found before the ones up to it were read, but all
+    /// rows can be read at once.
+    pub(crate) items: bool,
 }
 
 /// The status of an answer that is no success.
@@ -92,7 +95,7 @@ impl Session {
                 sql: if requests.len() == 1 { sql.clone() } else { text.into() },
                 executed_sql: text.into(),
                 count_sql: None,
-                writes: writes(text, database_type),
+                writes: request_writes(text, database_type),
                 query,
                 error,
                 mongo: None,
@@ -149,8 +152,13 @@ impl Session {
             Ok(found) => {
                 let rows = found.page.rows.len() as u64;
                 let total = Some(found.page.affected_rows).filter(|&total| total > rows);
-                let elastic =
-                    ElasticRun { cursors: found.cursors, restarted: found.restarted, total, exact: total.is_some() };
+                let elastic = ElasticRun {
+                    cursors: found.cursors,
+                    restarted: found.restarted,
+                    total,
+                    exact: total.is_some(),
+                    items: false,
+                };
                 statement(Some(found.page), None, Some(elastic))
             }
         };

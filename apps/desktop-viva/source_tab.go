@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -10,18 +12,20 @@ import (
 // sourceTab is the object whose source a query tab edits. Its SQL is written to the
 // database instead of the library.
 type sourceTab struct {
-	object   objectRequest
-	label    string
-	editable bool
-	busy     bool // reading or writing
-	confirm  sourceQuestion
-	discard  resultDialog // before changes are lost
+	workspace *workspace
+	object    objectRequest
+	label     string
+	editable  bool
+	draft     bool // it is a template, and no object has its name
+	busy      bool // reading or writing
+	confirm   sourceQuestion
+	discard   resultDialog // before changes are lost
 }
 
 // openSource shows the source of an object in the tab that has it, or in a new one.
 func (w *workspace) openSource(object objectRequest, label string) {
 	for _, tab := range w.queryTabs() {
-		if tab.source != nil && tab.source.object == object {
+		if tab.source != nil && !tab.source.draft && tab.source.object == object {
 			w.activate(tab)
 			return
 		}
@@ -32,7 +36,7 @@ func (w *workspace) openSource(object objectRequest, label string) {
 			return
 		}
 		tab := w.openQuery(trf("Source - %s", label), object.target, source.Source)
-		tab.source = &sourceTab{object: object, label: label, editable: source.Editable}
+		tab.source = &sourceTab{workspace: w, object: object, label: label, editable: source.Editable}
 	})
 }
 
@@ -78,7 +82,11 @@ func (s *sourceTab) save(tab *queryTab, done func(saved bool)) {
 		return
 	}
 	s.confirm.ask(s.object, tab.saved, text, func() {
-		w.writeSource(s.object, text, func(err error) {
+		write := w.writeSource
+		if s.draft {
+			write = s.create
+		}
+		write(s.object, text, func(err error) {
 			if err != nil {
 				w.reportOperation(err)
 				done(false)
@@ -92,6 +100,44 @@ func (s *sourceTab) save(tab *queryTab, done func(saved bool)) {
 		})
 	})
 	s.confirm.refuse = func() { done(false) }
+}
+
+// create makes an object from a template. The tab is that of the object from then on, when
+// it is clear which one it is.
+func (s *sourceTab) create(object objectRequest, text string, done func(error)) {
+	w := s.workspace
+	w.background.run(func() func() {
+		var created struct {
+			Statements []string `json:"statements"`
+			Target     *struct {
+				Schema string `json:"schema"`
+				Name   string `json:"name"`
+			} `json:"target"`
+		}
+		err := w.core.call("source.create", struct {
+			objectRequest
+			Source string `json:"source"`
+		}{object, text}, &created)
+		return func() {
+			if err != nil {
+				done(err)
+				return
+			}
+			w.runChange(changeQuestion{at: object.target, source: fromSource, subject: object.Name, statements: created.Statements, done: func(outcome []error) {
+				if err := outcome[len(outcome)-1]; err != nil {
+					done(err)
+					return
+				}
+				place := cmp.Or(object.Schema, object.Database)
+				if target := created.Target; target != nil && cmp.Or(target.Schema, place) == place {
+					s.object.Name, s.label, s.draft = target.Name, target.Name, false
+				}
+				w.toast(tr("Source saved"))
+				w.sidebar.schemaChanged(object.target)
+				done(nil)
+			}})
+		}
+	})
 }
 
 // reload reads the source again, asking first when that loses changes.
@@ -132,7 +178,7 @@ func (s *sourceTab) declareButtons(tab *queryTab) {
 			ui.After(tab.editor.save)
 		}
 	}
-	if (toolButton{icon: &lucide.RefreshCw, label: "Refresh Structure", tip: "Refresh Structure", color: runAllInk, disabled: s.busy}).clicked() {
+	if (toolButton{icon: &lucide.RefreshCw, label: "Refresh Structure", tip: "Refresh Structure", color: runAllInk, disabled: s.busy || s.draft}).clicked() {
 		ui.After(func() { s.reload(tab) })
 	}
 	s.confirm.declare()

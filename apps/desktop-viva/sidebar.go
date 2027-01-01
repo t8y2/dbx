@@ -45,6 +45,7 @@ type sidebar struct {
 	objects     pickedObjects
 	copied      []writtenTable // in the tree, to be pasted there
 	arrangement treeArrangement
+	slow        map[ui.ToastID]string     // the connections that took too long, by what was said of them
 	indices     map[string]*indicesFilter // of the Elasticsearch connections, by their ID
 }
 
@@ -83,6 +84,11 @@ func (s *sidebar) init(w *workspace) {
 	s.workspace = w
 	s.contents = newSidebarTree(w.core.callTree, w.background.run, func() { s.stale = true }, w.noteOpenConnections)
 	s.contents.below = s.below
+	s.contents.failed = func(n *treeNode, err error) {
+		if strings.TrimSpace(s.field.Text()) == "" { // a search opens what the user did not ask for
+			w.reportConnection(n.at.ConnectionID, err)
+		}
+	}
 	s.folded, s.stale = map[*treeNode]bool{}, true
 	s.tree.Node = func(i int) ui.TreeNode {
 		row := s.rows[i]
@@ -376,6 +382,9 @@ func (s *sidebar) followFocus(canvas *gfx.Canvas) {
 	first, last := s.tree.Visible()
 	for i := max(first, 0); i <= last && i < len(s.rows); i++ {
 		if s.tree.RowID(i) == s.focused && s.selected != s.rows[i].node {
+			if canvas.Pressed() == s.focused {
+				s.picks.pressed, s.picks.before = s.rows[i].node, s.selected
+			}
 			s.selected, s.used = s.rows[i].node, true
 			s.uncover(i)
 			canvas.RequestFrame()
@@ -524,6 +533,8 @@ func (s *sidebar) activate(row treeRow, again bool) {
 		s.openNacosNode(n)
 	case n.kind == objectNode && n.of.opensData():
 		s.openData(n, false)
+	case n.kind == objectNode && n.of == eventKind:
+		s.workspace.openEvent(n.at, n.object.Name, false)
 	case n.kind == objectNode && n.of.hasSource():
 		s.openSource(n)
 	case n.kind == detailNode && n.of == triggerKind:
@@ -531,6 +542,8 @@ func (s *sidebar) activate(row treeRow, again bool) {
 		s.workspace.openSource(trigger, n.label)
 	case n.kind == gridFSNode:
 		s.workspace.openBuckets(n.at)
+	case n.kind == systemNode:
+		s.workspace.openMeiliServer(n.at.ConnectionID)
 	case n.kind == usersNode:
 		s.workspace.openUsers(n.at.ConnectionID)
 	case n.kind == extensionNode || n.kind == eventTriggerNode:
@@ -559,7 +572,7 @@ func (s *sidebar) refresh(n *treeNode) {
 		}
 		return
 	}
-	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode || n.kind == mqNode || n.kind == keysNode || n.kind == overviewNode || n.kind == namespaceNode || n.kind == nacosAccessNode {
+	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode || n.kind == mqNode || n.kind == keysNode || n.kind == overviewNode || n.kind == systemNode || n.kind == namespaceNode || n.kind == nacosAccessNode {
 		n = n.parent
 	}
 	s.workspace.metadata.forget(n.at.ConnectionID) // completion reads the names again too
@@ -618,7 +631,13 @@ func (c *connection) endpoint() string {
 
 // connected reports whether a connection is open, by the tree or by a tab.
 func (s *sidebar) connected(root *treeNode) bool {
-	return root.loaded || slices.Contains(s.workspace.open, root.at.ConnectionID)
+	return root.loaded && !root.ended || slices.Contains(s.workspace.open, root.at.ConnectionID)
+}
+
+// lost reports whether a connection has ended by itself and was not opened again.
+func (s *sidebar) lost(id string) bool {
+	root := s.connectionRoot(id)
+	return root != nil && !s.connected(root)
 }
 
 // tracedRow is a row of the tree for a test that drives the window from outside.

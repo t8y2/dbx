@@ -304,9 +304,9 @@ func (d *tableImport) takeOptions(w *workspace) {
 	o.DataStartRow = typedNumber(d.dataRow, 1, maxRowLimit, o.DataStartRow)
 	o.LastDataRow = typedNumber(d.lastRow, 0, maxRowLimit, o.LastDataRow)
 	if o.Format != d.read.Format {
-		format, trim, empty := o.Format, o.Trim, o.EmptyAsNull
+		format, trim, guard, empty := o.Format, o.Trim, o.DecodeGuard, o.EmptyAsNull
 		*o = newImportOptions(format)
-		o.Trim, o.EmptyAsNull = trim, empty
+		o.Trim, o.DecodeGuard, o.EmptyAsNull = trim, guard, empty
 	}
 	if request := d.request(w); !sameJSON(request, d.read) {
 		d.readFile(w) // not ui.After: a box ticked in this paint is seen in the next, which has no click

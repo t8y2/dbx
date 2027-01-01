@@ -29,6 +29,8 @@ const bundle = await build({
     {
       name: "web client",
       setup(build) {
+        // The application asks the servers itself.
+        build.onResolve({ filter: /^@\/lib\/backend\/api$/ }, ({ path: name }) => ({ path: name, namespace: "unused", sideEffects: false }));
         build.onResolve({ filter: /^@\// }, async ({ path: name }) => {
           for (const suffix of ["", ".ts", "/index.ts"]) {
             const file = path.join(source, name.slice(2) + suffix);

@@ -50,7 +50,8 @@ func (w *workspace) declareSnippetSettings() {
 		ui.Text(tr("Customize SQL snippet templates triggered in the editor.")).FontSize(14).Color(mutedInk)
 		ui.Row().Gap(8).Shrink(0).Children(func() {
 			if count := len(p.picked); count > 0 && textButton(trf("Delete Selected (%d)", count), outlineButton, &lucide.Trash2).Clicked() {
-				s.draftSnippets(slices.DeleteFunc(all, func(one sqlSnippet) bool { return p.picked[one.ID] }))
+				all = slices.DeleteFunc(all, func(one sqlSnippet) bool { return p.picked[one.ID] })
+				s.draftSnippets(all)
 				p.picked = nil
 				ui.Canvas().RequestFrame()
 			}
@@ -161,7 +162,7 @@ func (s *settingsPage) declareSnippets(all, shown []sqlSnippet) {
 				}
 				if toolIcon(tr("Delete"), lucide.Trash2, ink).Clicked() {
 					delete(p.picked, one.ID)
-					s.draftSnippets(slices.Delete(all, place, place+1))
+					s.draftSnippets(slices.Delete(slices.Clone(all), place, place+1)) // the rows below are drawn from all
 				}
 			})
 		}

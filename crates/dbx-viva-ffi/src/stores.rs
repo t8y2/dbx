@@ -9,6 +9,7 @@ use dbx_core::document_ops::{count_document_store_documents_core, describe_dynam
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use serde_json::{Value, json};
 
+use crate::meili;
 use crate::session::{Session, Target, configured};
 use crate::tree::{ObjectPage, TreeObject, natural_order};
 
@@ -133,6 +134,9 @@ fn key_names(table: &DynamoDbTableDescription) -> Vec<&str> {
 
 /// The place that the tree has for what is right below a connection to such a server.
 pub(crate) fn store_place(config: &ConnectionConfig) -> Option<String> {
+    if config.db_type == DatabaseType::Meilisearch {
+        return Some(meili::PLACE.into());
+    }
     Some(match Store::of(config.db_type)? {
         Store::Elastic => return None, // whose indices have a list of their own
         Store::Dynamo => config.database.clone().filter(|region| !region.is_empty()).unwrap_or("us-east-1".into()),
@@ -141,14 +145,14 @@ pub(crate) fn store_place(config: &ConnectionConfig) -> Option<String> {
 }
 
 impl Session {
-    pub(crate) fn store_collections(&self, target: Target, store: Store) -> Result<ObjectPage, String> {
+    pub(crate) fn store_collections(&self, target: Target, store: Option<Store>) -> Result<ObjectPage, String> {
         let found = self.run(move |state| async move {
             dbx_core::document_ops::list_collections_core(&state, &target.connection_id, &target.database).await
         })?;
         let mut collections: Vec<_> = found
             .into_iter()
             .map(|collection| match store {
-                Store::Dynamo => TreeObject::items(collection.name),
+                Some(Store::Dynamo) => TreeObject::items(collection.name),
                 _ => TreeObject::index(collection.name, collection.aliases),
             })
             .collect();

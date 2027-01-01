@@ -22,6 +22,10 @@ pub(crate) struct Changes {
 }
 
 impl Session {
+    pub(crate) fn current_version(&self) -> Result<&'static str, String> {
+        Ok(dbx_version())
+    }
+
     pub(crate) fn latest_release(&self, check: UpdateCheck) -> Result<UpdateInfo, String> {
         self.run(|_| async move {
             let release =

@@ -115,6 +115,9 @@ func (p *resultPane) documentChanges(result *statementResult) (mongoSave, bool) 
 	if documents := p.tab.documents; documents != nil {
 		return documents.changes(result), true
 	}
+	if page, ok := p.tab.asker.(changingAsker); ok {
+		return page.changes(result), true
+	}
 	if shown := result.Documents; shown != nil {
 		drafts := mongoDrafts(&result.grid.set, shown.Collection, shown.mongoSource)
 		at := result.at
@@ -128,6 +131,9 @@ func (p *resultPane) documentChanges(result *statementResult) (mongoSave, bool) 
 func (p *resultPane) documentMethod(name string) string {
 	if documents := p.tab.documents; documents != nil {
 		return documents.method(name)
+	}
+	if page, ok := p.tab.asker.(changingAsker); ok {
+		return page.method(name)
 	}
 	return "mongo." + name
 }

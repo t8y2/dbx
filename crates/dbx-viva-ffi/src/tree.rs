@@ -237,7 +237,8 @@ impl Session {
         if speaks_elastic(config.db_type) {
             return self.elastic_indices(request.target);
         }
-        if let Some(store) = Store::of(config.db_type) {
+        let store = Store::of(config.db_type);
+        if store.is_some() || config.db_type == DatabaseType::Meilisearch {
             return self.store_collections(request.target, store);
         }
         if keeps_vectors(config.db_type) {
@@ -539,6 +540,8 @@ fn alter_statement(config: &ConnectionConfig, request: AlterRequest) -> Result<S
         (AlterAction::Drop, "PROCEDURE") => DatabaseObjectType::Procedure,
         (AlterAction::Drop, "FUNCTION") => DatabaseObjectType::Function,
         (AlterAction::Drop, "SEQUENCE") => DatabaseObjectType::Sequence,
+        (AlterAction::Drop, "TRIGGER") => DatabaseObjectType::Trigger,
+        (AlterAction::Drop, "EVENT") => DatabaseObjectType::Event,
         _ => return Err(format!("{} cannot be changed here", object.name)),
     };
     Ok(build_drop_object_sql(DropObjectSqlOptions {

@@ -18,6 +18,7 @@ const (
 	fromExtensions    = "Extension manager"
 	fromSource        = "Object source editor"
 	fromAdmin         = "Database administration"
+	fromEvents        = "MySQL Event"
 )
 
 // changes is what asks before a statement of a menu or a form changes a database, and

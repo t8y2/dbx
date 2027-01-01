@@ -273,7 +273,7 @@ mod tests {
         }
 
         let asked = json!({"config": {}, "pluginContext": opening["context"], "messages": [{"role": "user", "content": "before"}],
-            "text": "now", "selections": [], "files": [], "instructions": "Be brief", "templates": []});
+            "text": "now", "selections": null, "files": null, "instructions": "Be brief", "templates": null});
         let talk = plugin_talk(asked).unwrap();
         let talk = talk.messages().iter().map(|message| message.content.as_str()).collect::<String>();
         assert!(talk.contains(r#""depth": 42"#) && talk.contains("before") && talk.contains("now"), "{talk}");

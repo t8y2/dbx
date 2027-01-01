@@ -12,9 +12,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 
+mod local_backup;
 mod s3;
 mod snapshot_file;
 
+pub use local_backup::{read_local_backup, write_local_backup};
 pub use s3::{
     forget_s3_secret, resolve_s3_secret, s3_saved_secret_status, save_s3_secret, S3Client, S3Config, S3SecretStatus,
     S3SyncSummary,

@@ -157,7 +157,7 @@ func (w *workspace) connectionChoice(label string, id *string, usable func(*conn
 // notSQL are the types of connections that have no tables to move.
 var notSQL = []string{
 	"redis", "mongodb", "dynamodb", "elasticsearch", "easysearch", "meilisearch", "solr", "couchdb", "qdrant", "milvus", "weaviate",
-	"chromadb", "etcd", "zookeeper", "consul", "mq", "nacos", "plugin", "salesforce", "neo4j", "nebula",
+	"chromadb", "etcd", "zookeeper", "consul", "mq", "nacos", "plugin", "salesforce", "neo4j", "nebula", "hbase",
 }
 
 // transfers reports whether the data of a connection can go to another.
@@ -175,8 +175,13 @@ const workFoot = 62
 
 // workButton is textButton at the web client's size "sm".
 func workButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
+	return saidButton(tr(label), kind, icon)
+}
+
+// saidButton is workButton for a text that is translated already.
+func saidButton(text string, kind buttonKind, icon *gfx.Icon) ui.Box {
 	look, tint := ui.Look{}.Background(muted), ink
-	button := ui.ButtonBase(tr(label)).Height(28).Shrink(0).PadX(10).Gap(10).Items(ui.Center).Radius(6).Focus(focusLook())
+	button := ui.ButtonBase(text).Height(28).Shrink(0).PadX(10).Gap(10).Items(ui.Center).Radius(6).Focus(focusLook())
 	switch kind {
 	case primaryButton:
 		tint, look = onPrimary, ui.Look{}
@@ -193,7 +198,7 @@ func workButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
 		if icon != nil {
 			ui.Icon(*icon).Size(14, 14).Color(tint)
 		}
-		ui.Text(tr(label)).FontSize(12.8).Weight(gfx.WeightMedium).Color(tint)
+		ui.Text(text).FontSize(12.8).Weight(gfx.WeightMedium).Color(tint)
 	})
 }
 

@@ -32,8 +32,8 @@ var urlSchemes = map[string]string{
 	"kingbase": "kingbase", "kingbase8": "kingbase", "gaussdb": "gaussdb", "gbase": "gbase", "yashandb": "yashandb", "tdengine": "tdengine",
 	"taosws": "tdengine", "taoswss": "tdengine", "taos-ws": "tdengine", "taos-rs": "tdengine", "oscar": "oscar", "xugu": "xugu", "iotdb": "iotdb",
 	"iris": "iris", "cache": "cache", "etcd": "etcd", "zookeeper": "zookeeper", "redis": "redis", "rediss": "redis", "elasticsearch": "elasticsearch", "easysearch": "easysearch",
-	"influxdb": "influxdb", "influxdb3": "influxdb3", "victoriametrics": "victoriametrics", "nebula": "nebula", "salesforce": "salesforce",
-	"dynamodb": "dynamodb", "couchdb": "couchdb",
+	"influxdb": "influxdb", "influxdb3": "influxdb3", "victoriametrics": "victoriametrics", "dynamodb": "dynamodb", "couchdb": "couchdb",
+	"solr": "solr", "meilisearch": "meilisearch", "nebula": "nebula", "salesforce": "salesforce",
 	"qdrant": "qdrant", "milvus": "milvus", "weaviate": "weaviate", "chromadb": "chromadb",
 }
 
@@ -148,8 +148,8 @@ func parseConnectionURL(text string, chosen *connectionKind) (connectionURL, err
 	if jdbc && scheme == "oceanbase" && !strings.Contains(rest, ":") {
 		parsed.port = 3306
 	}
-	if kind.isType("rqlite") && !strings.Contains(rest, ":") {
-		parsed.port = map[string]int{"http": 80, "https": 443, "rqlite": kind.port}[scheme]
+	if kind.isType("rqlite", meiliStore) && !strings.Contains(rest, ":") {
+		parsed.port = map[string]int{"http": 80, "https": 443, kind.databaseType: kind.port}[scheme]
 	}
 	parsed.ssl = scheme == "https" || scheme == "taoswss" || parsed.asksForTLS() || kind.isType("mysql") && strings.HasSuffix(strings.ToLower(parsed.host), ".tidbcloud.com")
 	if kind.isRedis() {
@@ -293,7 +293,7 @@ func generatedURL(c *connectionConfig, kind *connectionKind) string {
 // connectionURLText is that URL, with the password too when secret is set.
 func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) string {
 	host := strings.TrimSpace(c.Host)
-	if host == "" || kind.isFile() || kind.isType("turso", "salesforce", "cloudflare-d1", "bigquery", "spanner", "mq", "mqtt") || c.isH2File() {
+	if host == "" || kind.isFile() || kind.isType("turso", "salesforce", "cloudflare-d1", "bigquery", "spanner", "mq", "mqtt", hbaseStore) || c.isH2File() {
 		return ""
 	}
 	if c.ConnectionString != "" && !kind.isMongo() {

@@ -75,6 +75,10 @@ func (s *sidebar) openData(n *treeNode, another bool) {
 		s.workspace.openVectors(n.request())
 		return
 	}
+	if s.workspace.databaseType(n.at) == hbaseStore {
+		s.workspace.openHBase(n.at, n.object.Name, another)
+		return
+	}
 	if n.of == collectionKind {
 		s.workspace.openDocuments(n.request(), another)
 		return
@@ -201,7 +205,7 @@ func (n *treeNode) copyName() string {
 	switch n.kind {
 	case groupNode:
 		if n.at.Schema != "" {
-			return n.at.Schema
+			return n.at.shownSchema()
 		}
 		return n.at.Database
 	case detailGroupNode, partitionsNode:
@@ -218,7 +222,7 @@ func (n *treeNode) copyName() string {
 func (n *treeNode) path() string {
 	parts := []string{n.connection().label, n.at.Database}
 	if n.at.Schema != "" && n.at.Schema != n.at.Database {
-		parts = append(parts, n.at.Schema)
+		parts = append(parts, n.at.shownSchema())
 	}
 	if n.kind == objectNode {
 		parts = append(parts, n.object.Name)

@@ -6,12 +6,13 @@ use dbx_core::database_export::{
 };
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::query_result_export::StagedExportTarget;
+use dbx_core::sql_risk::{NOT_REPEATED, repeating_changes_data};
 use dbx_core::transfer::quote_identifier;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::export::{CANCELLED, ExportProgress, read_all};
-use crate::safety::writes;
+use crate::partiql;
 use crate::session::{Session, Target};
 
 #[derive(Deserialize)]
@@ -63,9 +64,10 @@ impl Session {
             for mut result in request.results {
                 let rows = match result.rows.take() {
                     Some(rows) => rows,
-                    None if writes(&result.sql, database_type) => {
-                        return Err("This statement changes data. It does not run again for an export.".into());
+                    None if repeating_changes_data(&result.sql, database_type) => {
+                        return Err(NOT_REPEATED.into());
                     }
+                    None if partiql::is_select(&result.sql, database_type) => return Err(partiql::NOT_WHOLE.into()),
                     None => tokio::select! {
                         _ = task.cancellation.cancelled() => return Err(CANCELLED.into()),
                         rows = read_all(&state, &result.target, &result.sql) => rows?,

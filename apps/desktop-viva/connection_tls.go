@@ -98,12 +98,12 @@ func (d *connectionDialog) declareStores() {
 			ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
 				field := ui.TextField(path, tr(label), example).Basis(0).Grow(1)
 				if !config.SSL {
-					field.Disabled(true)
+					off(field)
 				}
 				d.browse(path, tr(pick), config.SSL)
 			})
 			if field := d.secret(password, secret, secret); !config.SSL {
-				field.Disabled(true)
+				off(field)
 			}
 			hint(tr(about))
 		})
@@ -168,7 +168,7 @@ func (d *connectionDialog) declareMySQLTLS() {
 		chosen := mode
 		ui.Row().Children(func() {
 			var box ui.Box
-			chosen, box = choose("TLS Mode", mode, mysqlTLSModes.options().called("required", trIn("connection.mysqlTlsModeRequired", "Required")))
+			chosen, box = choose("TLS Mode", mode, mysqlTLSModes.options().called("disabled", trIn("connection.mysqlTlsModeDisabled", "Disabled")).called("required", trIn("connection.mysqlTlsModeRequired", "Required")))
 			box.Disabled(server != "")
 		})
 		if chosen != mode {
@@ -237,7 +237,7 @@ func (d *connectionDialog) path(value *string, label, placeholder string, on boo
 	ui.Row().FillWidth().Gap(4).Items(ui.Center).Children(func() {
 		field := ui.TextField(value, tr(label), tr(placeholder)).Basis(0).Grow(1)
 		if !on {
-			field.Disabled(true)
+			off(field)
 		}
 		d.browse(value, trf("Browse for %s", tr(label)), on)
 	})

@@ -55,7 +55,9 @@ func (*usersPage) kind() tabKind     { return usersKind }
 func (*sessionsPage) kind() tabKind  { return sessionsKind }
 func (*dashboardPage) kind() tabKind { return dashboardKind }
 
-func (p *objectsPage) baseTitle() string   { return cmp.Or(p.title, p.at.Schema, p.at.Database) }
+func (p *objectsPage) baseTitle() string {
+	return cmp.Or(p.title, p.event.name, p.at.Schema, p.at.Database)
+}
 func (p *databasesPage) baseTitle() string { return cmp.Or(p.title, tr("Databases")) }
 func (p *usersPage) baseTitle() string     { return cmp.Or(p.title, tr("Users & Privileges")) }
 func (p *sessionsPage) baseTitle() string {
@@ -78,7 +80,7 @@ func (p *sessionsPage) takeKeyboard() bool  { p.searching = true; return true }
 // The source shown beside the objects can be changed there.
 
 func (p *objectsPage) drafted() bool {
-	return p.panel.open && !p.panel.isType && p.panel.editor.changed()
+	return p.event.changed() || p.panel.open && !p.panel.isType && p.panel.editor.changed()
 }
 
 func (p *objectsPage) unsaved() bool { return p.drafted() }
@@ -90,11 +92,17 @@ func (p *objectsPage) saveDrafts(done func(bool)) {
 		done(true)
 		return
 	}
+	if p.event.changed() {
+		p.event.save(done)
+		return
+	}
 	p.panel.editor.save(done)
 }
 
 func (p *objectsPage) discardDrafts() {
-	if p.drafted() {
+	if p.event.changed() {
+		p.event.draft = p.event.stored
+	} else if p.drafted() {
 		p.panel.editor.setText(p.panel.editor.stored)
 	}
 }
@@ -140,8 +148,12 @@ var pageKinds = map[tabKind]struct {
 	usersKind: {&lucide.Users, "Users & Privileges"}, sessionsKind: {&lucide.Activity, "Process List"}, dashboardKind: {&lucide.Gauge, "Server Dashboard"},
 	redisDashboardKind: {&lucide.Info, "Instance Info"}, nacosDashboardKind: {&lucide.Gauge, "Server Dashboard"},
 	consulKind: {&lucide.KeyRound, "Consul"}, consulOverviewKind: {&lucide.Gauge, "Cluster overview"},
-	nacosAccessKind:   {&lucide.ShieldCheck, "Users & Roles"},
+	nacosAccessKind: {&lucide.ShieldCheck, "Users & Roles"},
+	solrKind:        {&lucide.Gauge, "Solr Admin"},
+	hbaseKind:       {&lucide.Table, "HBase"},
+	meiliKind:       {&lucide.Table, "Meilisearch"}, meiliSysKind: {&lucide.Gauge, "System management"},
 	pluginKind:        {&lucide.Puzzle, "Plugin"},
+	filesKind:         {&lucide.FolderOpen, "Files"},
 	mqKind:            {&lucide.Inbox, "Message queue"},
 	mqttKind:          {&lucide.RadioTower, "MQTT Console"},
 	etcdDashboardKind: {&lucide.Gauge, "etcd Dashboard"}, etcdUsersKind: {&lucide.ShieldCheck, "Access control"},
@@ -152,10 +164,11 @@ type sourceState struct {
 	Object   objectRequest `json:"objectSource"`
 	Label    string        `json:"label"`
 	Editable bool          `json:"editable"`
+	Draft    bool          `json:"draft,omitempty"`
 }
 
 func (s *sourceTab) state() json.RawMessage {
-	state, _ := json.Marshal(sourceState{s.object, s.label, s.editable})
+	state, _ := json.Marshal(sourceState{s.object, s.label, s.editable, s.draft})
 	return state
 }
 
@@ -163,6 +176,6 @@ func (s *sourceTab) state() json.RawMessage {
 func (tab *queryTab) reopenSource(saved json.RawMessage) {
 	var state sourceState
 	if json.Unmarshal(saved, &state) == nil && state.Object.Name != "" {
-		tab.source = &sourceTab{object: state.Object, label: state.Label, editable: state.Editable}
+		tab.source = &sourceTab{workspace: tab.workspace, object: state.Object, label: state.Label, editable: state.Editable, draft: state.Draft}
 	}
 }

@@ -150,7 +150,7 @@ func (s *sidebar) structureItems(menu *ui.MenuItems, n *treeNode) {
 	if menu.Item(tr("Export Structure")).Icon(lucide.FileText).Clicked() {
 		ui.After(func() { w.exportStructure(nodes) })
 	}
-	if n.of != tableKind {
+	if n.of != tableKind || n.at.isLinked() {
 		return
 	}
 	if menu.Item(tr("Clone as New Table")).Icon(lucide.CopyPlus).Clicked() {

@@ -361,6 +361,51 @@ fn text_search_condition(
     )
 }
 
+/// Whether a search compares a column by value, so that 42 finds 42.00, and not by its text.
+pub fn is_searched_by_value(database_type: Option<DatabaseType>, data_type: &str) -> bool {
+    !crate::data_grid_sql::is_postgres_like_pattern_database(database_type)
+        || is_money(data_type)
+        || is_plain_number(data_type)
+}
+
+const PLAIN_NUMBERS: &[&str] = &[
+    "tinyint",
+    "smallint",
+    "mediumint",
+    "int",
+    "integer",
+    "bigint",
+    "int1",
+    "int2",
+    "int4",
+    "int8",
+    "int16",
+    "smallserial",
+    "serial",
+    "bigserial",
+    "numeric",
+    "decimal",
+    "number",
+    "real",
+    "float",
+    "float4",
+    "float8",
+    "double",
+];
+
+fn type_words(data_type: &str) -> impl Iterator<Item = String> {
+    let name = data_type.split('(').next().unwrap_or_default().to_ascii_lowercase();
+    name.split_whitespace().map(str::to_string).collect::<Vec<_>>().into_iter()
+}
+
+fn is_money(data_type: &str) -> bool {
+    type_words(data_type).any(|word| word == "money")
+}
+
+fn is_plain_number(data_type: &str) -> bool {
+    type_words(data_type).next().is_some_and(|word| PLAIN_NUMBERS.contains(&word.as_str()))
+}
+
 /// Use the same typed equality when searching and reopening a result row.
 fn search_equality(
     database_type: Option<DatabaseType>,
@@ -369,30 +414,6 @@ fn search_equality(
     literal: &str,
     numeric_text: Option<&str>,
 ) -> String {
-    const PLAIN_NUMBERS: &[&str] = &[
-        "tinyint",
-        "smallint",
-        "mediumint",
-        "int",
-        "integer",
-        "bigint",
-        "int1",
-        "int2",
-        "int4",
-        "int8",
-        "int16",
-        "smallserial",
-        "serial",
-        "bigserial",
-        "numeric",
-        "decimal",
-        "number",
-        "real",
-        "float",
-        "float4",
-        "float8",
-        "double",
-    ];
     let literal =
         crate::data_grid_sql::clickhouse_float_predicate_literal(literal.to_string(), database_type, Some(data_type));
     let Some(numeric_text) =
@@ -400,12 +421,10 @@ fn search_equality(
     else {
         return format!("{identifier} = {literal}");
     };
-    let data_type = data_type.to_ascii_lowercase();
-    let mut words = data_type.split('(').next().unwrap_or_default().split_whitespace();
-    if words.clone().any(|word| word == "money") {
+    if is_money(data_type) {
         return format!("CAST({identifier} AS NUMERIC) = {literal}");
     }
-    if words.next().is_some_and(|word| PLAIN_NUMBERS.contains(&word)) {
+    if is_plain_number(data_type) {
         return format!("{identifier} = {literal}");
     }
     // The name is the user's own, such as an enum `paint_kind` or a domain `positive_int`.

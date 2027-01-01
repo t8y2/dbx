@@ -299,6 +299,10 @@ func (d *tableImport) declareTextOptions() {
 	ui.Row().FillWidth().Gap(12).Children(func() {
 		ui.Column().Width(140).Shrink(0).Children(func() { smallCheck(&o.Trim, "Trim values") })
 		ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+			smallCheck(&o.DecodeGuard, "Decode DBX spreadsheet protection")
+			noteText("Enable only for delimited files exported by DBX.")
+		})
+		ui.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 			smallCheck(&o.EmptyAsNull, "Empty string as NULL")
 			noteText(`When checked, empty fields import as NULL and \N becomes plain text; otherwise empty fields stay as empty strings and \N imports as NULL.`)
 		})

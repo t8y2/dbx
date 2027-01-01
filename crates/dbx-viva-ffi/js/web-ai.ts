@@ -109,8 +109,8 @@ export function pluginAdvice(json: string): string {
 /** What AiAssistant.vue sends for a chat about the data of a plugin. */
 export function pluginTalk(json: string): string {
   const { config, pluginContext, messages, text, selections, files, instructions, templates } = JSON.parse(json);
-  const asked = [text, ...formatSelectionDataLines(selections), ...files.map(({ name, content }: any) => `${name}\n${content}`)].join("\n\n");
-  return JSON.stringify(buildPluginAiRequest(config, pluginContext, [...history(messages), { role: "user", content: asked }] as any, [instructions, ...templates.map(({ content }: any) => content)]));
+  const asked = [text, ...formatSelectionDataLines(selections ?? []), ...(files ?? []).map(({ name, content }: any) => `${name}\n${content}`)].join("\n\n");
+  return JSON.stringify(buildPluginAiRequest(config, pluginContext, [...history(messages), { role: "user", content: asked }] as any, [instructions, ...(templates ?? []).map(({ content }: any) => content)]));
 }
 
 let request: Promise<string>;

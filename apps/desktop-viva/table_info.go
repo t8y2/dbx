@@ -498,7 +498,7 @@ func (d *tableDrawer) declareOverview(t *tablePage, finds func(...string) bool) 
 		mono         bool
 	}{
 		{"Table", t.object.Name, false},
-		{"Schema", t.object.Schema, false},
+		{"Schema", t.object.shownSchema(), false},
 		{"Database", t.object.Database, false},
 		{"Owner", d.overview.Owner, true},
 		{"Comment", d.overview.Comment, false},

@@ -83,7 +83,7 @@ func (p *resultPane) declareStatus(r *statementResult) {
 }
 
 func duration(ms float64) string {
-	if ms <= 0 {
+	if ms < 0 {
 		return "—"
 	}
 	return trf("%s ms", strconv.FormatFloat(ms, 'f', -1, 64))

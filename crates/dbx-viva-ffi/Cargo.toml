@@ -34,8 +34,10 @@ quick-xml = "0.37"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 resvg = { version = "0.51", default-features = false }
+russh = "0.60"
 rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
 semver = "1"
+rustls = { version = "0.23", features = ["aws-lc-rs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 serde_yaml_ng = "0.10"

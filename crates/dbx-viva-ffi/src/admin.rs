@@ -10,6 +10,7 @@ use dbx_core::db_admin_sql::{
     build_create_schema_sql, build_drop_database_sql, build_drop_schema_sql, build_rename_database_preflight_sql,
     build_rename_database_sql, build_update_database_properties_sql,
 };
+use dbx_core::models::connection::DatabaseType;
 use dbx_core::schema;
 use dbx_core::sql_dialect::quote_table_identifier;
 use serde::{Deserialize, Serialize};
@@ -56,9 +57,35 @@ enum Change {
     DropExtension {
         name: String,
     },
+    /// The character set and the collation of a database.
+    EncodeDatabase {
+        name: String,
+        value: String,
+        collation: String,
+    },
     /// What a tab starts with that creates one.
     NewView,
     NewSequence,
+    NewProcedure,
+    NewFunction,
+    /// `name` is the table it is for, if that is known.
+    NewTrigger {
+        name: String,
+    },
+}
+
+#[derive(Serialize)]
+pub(crate) struct DatabaseEncoding {
+    charset: String,
+    collation: String,
+}
+
+/// What a tab starts with that makes a routine or a trigger of MySQL, as in
+/// `mysqlObjectTemplates.ts`.
+fn mysql_template(what: &str, database: &str, after: &str) -> String {
+    let name = quote_table_identifier(Some(DatabaseType::Mysql), &format!("new_{}", what.to_lowercase()));
+    let database = quote_table_identifier(Some(DatabaseType::Mysql), database);
+    format!("DELIMITER $$\n\nCREATE {what} {database}.{name}{after}\nEND$$\n\nDELIMITER ;")
 }
 
 #[derive(Deserialize)]
@@ -133,6 +160,38 @@ impl Session {
                 Ok(format!("CREATE EXTENSION {} WITH SCHEMA {};", quote(&name), quote(&value)))
             }
             Change::DropExtension { name } => Ok(format!("DROP EXTENSION {};", quote(&name))),
+            Change::EncodeDatabase { name, value, collation } => {
+                build_update_database_properties_sql(DatabasePropertyEditSqlOptions {
+                    database_type,
+                    driver_profile: config.driver_profile.clone(),
+                    target: DatabasePropertyTarget::Database,
+                    name,
+                    charset: Some(value),
+                    collation: Some(collation),
+                    comment: None,
+                    identifier_quote: None,
+                })
+            }
+            Change::NewProcedure | Change::NewFunction | Change::NewTrigger { .. }
+                if config.db_type != DatabaseType::Mysql =>
+            {
+                Err("There is a template for MySQL only.".into())
+            }
+            Change::NewProcedure => Ok(mysql_template("PROCEDURE", &request.target.database, "()\nBEGIN\n  SELECT 1;")),
+            Change::NewFunction => Ok(mysql_template(
+                "FUNCTION",
+                &request.target.database,
+                "()\nRETURNS INT\nDETERMINISTIC\nBEGIN\n  RETURN 0;",
+            )),
+            Change::NewTrigger { name } => {
+                let table = if name.is_empty() { "table_name" } else { name.as_str() };
+                let after = format!(
+                    "\nBEFORE INSERT ON {}.{}\nFOR EACH ROW\nBEGIN\n  SET @dbx_trigger_placeholder = 1;",
+                    quote(&request.target.database),
+                    quote(table)
+                );
+                Ok(mysql_template("TRIGGER", &request.target.database, &after))
+            }
             Change::NewView => Ok(format!("CREATE VIEW {} AS\nSELECT\n  *\nFROM table_name;\n", quote("new_view"))),
             Change::NewSequence => {
                 let name = match request.target.schema.filter(|schema| !schema.is_empty()) {
@@ -145,6 +204,19 @@ impl Session {
                 ))
             }
         }
+    }
+
+    /// How MySQL writes text in a database unless a table says otherwise.
+    pub(crate) fn database_encoding(&self, target: Target) -> Result<DatabaseEncoding, String> {
+        let sql = format!(
+            "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA \
+             WHERE SCHEMA_NAME = {}",
+            crate::accounts::literal(&target.database)
+        );
+        let rows = self.rows(target, sql)?;
+        let row = rows.rows.first().ok_or("The database was not found.")?;
+        let text = |at: usize| row.get(at).and_then(Value::as_str).unwrap_or_default().to_string();
+        Ok(DatabaseEncoding { charset: text(0), collation: text(1) })
     }
 
     /// The statements that rename a database, or why it cannot be renamed now. They end
@@ -260,6 +332,14 @@ mod tests {
         );
         (trigger.tags, trigger.enabled) = (None, Some("O".into()));
         assert!(event_trigger_source(&trigger).ends_with("ON ddl_command_end\n  EXECUTE FUNCTION public.audit();"));
+    }
+
+    #[test]
+    fn a_routine_of_mysql_starts_from_a_script() {
+        assert_eq!(
+            mysql_template("PROCEDURE", "my`shop", "()\nBEGIN\n  SELECT 1;"),
+            "DELIMITER $$\n\nCREATE PROCEDURE `my``shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND$$\n\nDELIMITER ;"
+        );
     }
 
     #[test]

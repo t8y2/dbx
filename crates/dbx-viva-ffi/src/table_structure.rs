@@ -3,7 +3,7 @@
 //!
 //! `dbx-core` makes the statements. How a column becomes a draft follows
 //! `tableStructureEditorState.ts`; change both sides together. PostgreSQL, MySQL,
-//! SQLite, Dameng and KingbaseES.
+//! SQLite, Dameng, KingbaseES and SQL Server.
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -29,6 +29,7 @@ use serde_json::json;
 use crate::history::record_structure;
 use crate::session::{Session, Target, configured};
 use crate::table_structure_agents as agents;
+use crate::table_structure_mssql as mssql;
 use crate::table_structure_mysql::{self as mysql, MysqlOptions, MysqlTable};
 use crate::tree::{ObjectRequest, query_schema_of, statement_schema};
 
@@ -112,7 +113,7 @@ pub(crate) struct AlterTableRequest {
 
 fn changes(database_type: DatabaseType) -> bool {
     use DatabaseType::*;
-    matches!(database_type, Postgres | Mysql | Sqlite | Dameng | Kingbase)
+    matches!(database_type, Postgres | Mysql | Sqlite | Dameng | Kingbase | SqlServer)
 }
 
 impl Session {
@@ -160,6 +161,9 @@ impl Session {
                 structure.options = Some(table.options());
                 structure.choices = Some(mysql::Choices::read(&state, &target).await);
                 structure.mysql = Some(table);
+            } else if database_type == DatabaseType::SqlServer {
+                let triggers = list_triggers_core(&state, id, database, &schema, &name).await?;
+                structure.triggers = triggers.into_iter().map(trigger_draft).collect::<Result<_, _>>()?;
             } else if database_type == DatabaseType::Postgres {
                 let status = table_partition_status_core(&state, id, database, &schema, &name).await.ok();
                 structure.partitioned = status.as_ref().is_none_or(|status| status.is_partitioned_parent);
@@ -410,6 +414,8 @@ fn column_draft(
         let extra = column.extra.as_deref().unwrap_or_default().to_lowercase();
         let counts = extra.contains("auto_increment") || extra.contains("autoincrement");
         ColumnExtra { auto_increment: Some(counts), ..Default::default() }
+    } else if database_type == DatabaseType::SqlServer {
+        mssql::read_column(&mut column)
     } else if database_type == DatabaseType::Dameng {
         agents::counted(column.extra.as_deref())
     } else if database_type == DatabaseType::Kingbase {
@@ -422,7 +428,7 @@ fn column_draft(
             column.column_default.map(|default| without_text_cast(&default, &column.data_type).to_string());
         ColumnExtra { identity: identity(column.extra.as_deref()), ..Default::default() }
     };
-    if matches!(database_type, DatabaseType::Dameng | DatabaseType::Kingbase) {
+    if matches!(database_type, DatabaseType::Dameng | DatabaseType::Kingbase | DatabaseType::SqlServer) {
         column.data_type = agents::whole_type(database_type, &column); // also what a change is told from
     }
     Ok(EditableStructureColumn {
@@ -653,13 +659,18 @@ fn data_types(database_type: DatabaseType, listed: Vec<String>) -> Vec<DataType>
         let names = ["integer", "real", "text", "blob", "numeric"];
         return names.into_iter().map(|name| DataType { name: name.into(), length: Some("") }).collect();
     }
-    if database_type == DatabaseType::Dameng {
+    let own: Option<(&[&str], fn(&str) -> Option<&'static str>)> = match database_type {
+        DatabaseType::Dameng => Some((agents::DAMENG_TYPES, agents::dameng_length)),
+        DatabaseType::SqlServer => Some((mssql::TYPES, mssql::starting_length)),
+        _ => None,
+    };
+    if let Some((types, length)) = own {
         let mut seen = HashSet::new();
-        let names = listed.into_iter().chain(agents::DAMENG_TYPES.iter().map(|name| name.to_string()));
+        let names = listed.into_iter().chain(types.iter().map(|name| name.to_string()));
         return names
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
-            .map(|name| DataType { length: agents::dameng_length(&name.to_lowercase()), name })
+            .map(|name| DataType { length: length(&name.to_lowercase()), name })
             .collect();
     }
     let arrays = COMMON_TYPES.iter().filter(|name| !name.ends_with("serial")).map(|name| format!("{name}[]"));

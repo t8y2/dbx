@@ -83,7 +83,7 @@ func (w *workspace) declareDriverHint(before, after, driver string) {
 				}
 			}
 		}
-		words(before)
+		words(tr(before))
 		link := ui.ButtonBase(tr("Driver Manager")).Focus(focusLook()).Children(func() {
 			ui.Text(tr("Driver Manager")).FontSize(12).LineHeight(20).Color(primaryInk)
 		}).Draw(func(d *ui.DrawContext) {
@@ -92,7 +92,7 @@ func (w *workspace) declareDriverHint(before, after, driver string) {
 		if link.Clicked() {
 			w.visitDrivers(agentTab, driver)
 		}
-		words(after)
+		words(tr(after))
 	})
 }
 
@@ -139,7 +139,7 @@ func (d *connectionDialog) declareModes() {
 			continue
 		}
 		basicGrid.row(shared.label, func() {
-			if mode := choices(d.kind.profile, "", shared.modes); mode != d.kind.profile {
+			if mode := choices(d.kind.profile, "", shared.modes.called("oceanbase", tr("MySQL Mode")).called("oceanbase-oracle", tr("Oracle Mode"))); mode != d.kind.profile {
 				d.changeMode(kindByProfile(mode))
 			}
 		})
@@ -188,14 +188,14 @@ func (d *connectionDialog) changeMode(to *connectionKind) {
 
 var driverModeOptions = map[string]struct {
 	about string
-	from  options
+	from  words
 }{
 	"dameng": {"Use the bundled driver for DM8. For DM6 or another compatible version, select its official JDBC JAR.",
-		options{{"", "Bundled DM8"}, {damengCustom, "DM6 / Custom JAR"}}},
+		words{{"", "Bundled DM8"}, {damengCustom, "DM6 / Custom JAR"}}},
 	"goldendb": {"Use the bundled MySQL driver for direct node access. For GoldenDB official cluster URLs (e.g. jdbc:goldendb:masterslave://...), select the official GoldenDB JDBC JAR.",
-		options{{"", "Bundled MySQL"}, {goldenCustom, "GoldenDB / Custom JAR"}}},
+		words{{"", "Bundled MySQL"}, {goldenCustom, "GoldenDB / Custom JAR"}}},
 	"sqlserver": {"For SQL Server instances limited to TLS 1.0, login-only encryption, or no encryption.\nSome features may be limited; use only on trusted networks.",
-		options{{"", "Auto"}, {sqlLegacy, "Legacy"}}},
+		words{{"", "Auto"}, {sqlLegacy, "Legacy"}}},
 }
 
 // declareDriverMode chooses between the drivers of a type.
@@ -209,7 +209,7 @@ func (d *connectionDialog) declareDriverMode() {
 		now = mode.from[1].value
 	}
 	basicGrid.row(tr("Driver"), func() {
-		chosen := choices(now, mode.about, mode.from)
+		chosen := choices(now, mode.about, mode.from.options())
 		if chosen == now {
 			return
 		}
@@ -279,7 +279,7 @@ func (d *connectionDialog) declareDatabase() {
 	case kind.isType("oracle") && config.oracleMode() == oracleTNS:
 		label, placeholder = "Network Alias", tr("Alias from tnsnames.ora")
 	case kind.isType("oracle"):
-		label, placeholder = "Service/SID", tr("Optional, defaults to ORCL")
+		label, placeholder = "Service/SID", trf("Optional, defaults to %s", "ORCL")
 	case kind.isType("h2"):
 		placeholder = tr("Optional, defaults to test")
 	case kind.needsDatabase() != "":
@@ -295,7 +295,7 @@ func (d *connectionDialog) declareDatabase() {
 	grid.tall("Tenant database", func() {
 		field := lineField(&config.Database, "Tenant database", placeholder)
 		if given {
-			field.Disabled(true)
+			off(field)
 			hint(tr("The databaseName connection parameter takes precedence. Remove it to enter the tenant database name here."))
 			return
 		}

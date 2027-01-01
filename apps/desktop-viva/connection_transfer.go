@@ -137,6 +137,8 @@ func (w *workspace) openBundle() {
 			switch {
 			case err != nil && t.step == askingPhrase:
 				t.failure = err.Error()
+			case err != nil && strings.HasPrefix(err.Error(), "Please select dataSources.xml"):
+				w.toaster.Show(tr("Please select dataSources.xml (required), and optionally dataSources.local.xml / db-forest-config.xml"), "", ui.ToastError)
 			case err != nil:
 				w.report(err)
 			case contents.Encrypted:

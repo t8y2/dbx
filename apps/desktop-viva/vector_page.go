@@ -51,7 +51,7 @@ func newVectorPage(w *workspace, object objectRequest) *vectorPage {
 	p := &vectorPage{serverPage: w.serverPage(object.target), object: object, mode: vectorBrowse, top: 10}
 	p.about = vectorCollection{databaseType: w.databaseType(object.target), database: object.Database, id: firstText(object.Signature, object.Name)}
 	p.rows = newQueryTab(w, p.id, object.Name, object.target)
-	p.rows.vectors, p.rows.output = p, true
+	p.rows.asker, p.rows.output = p, true
 	p.rows.results.init(p.rows)
 	p.reset()
 	return p

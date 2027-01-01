@@ -2,19 +2,22 @@
 //!
 //! dbx-core writes the EXPLAIN and decides what may be explained. It has no reader for
 //! the plans, so this follows explainExecution.ts and explainPlan.ts of the web client.
-//! Dameng, Oracle, Db2, Xugu and SQL Server have readers of their own there that are
-//! still missing here.
+//! Dameng, Db2 and Xugu have readers of their own there that are still missing here.
 
+use dbx_core::agent_explain::get_agent_explain_info_core_with_execution_id;
 use dbx_core::connection::{AppState, task_client_session_id};
 use dbx_core::db::QueryResult;
 use dbx_core::models::connection::DatabaseType;
-use dbx_core::query::{QueryExecutionMode, QueryExecutionOptions, execute_multi_core_with_options_for_client_typed};
+use dbx_core::query::{
+    ExecuteMultiResult, QueryExecutionMode, QueryExecutionOptions, execute_multi_core_with_options_for_client_typed,
+};
 use dbx_core::query_cancel::{RegisteredQuery, RunningTaskMetadata};
 use dbx_core::query_execution_sql::{ExplainFormat, ExplainSqlOptions, build_editor_explain_sql};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::explain_readers;
 use crate::query::{query_error, statement_error};
 use crate::session::{Session, Target};
 
@@ -61,16 +64,16 @@ pub(crate) struct Plan {
 #[derive(Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlanNode {
-    title: String,
-    node_type: String,
-    relation: String,
-    index: String,
-    cost: String,
-    rows: String,
+    pub(crate) title: String,
+    pub(crate) node_type: String,
+    pub(crate) relation: String,
+    pub(crate) index: String,
+    pub(crate) cost: String,
+    pub(crate) rows: String,
     /// In microseconds.
-    estimated_time: String,
-    details: Vec<String>,
-    children: Vec<PlanNode>,
+    pub(crate) estimated_time: String,
+    pub(crate) details: Vec<String>,
+    pub(crate) children: Vec<PlanNode>,
 }
 
 impl Session {
@@ -103,7 +106,7 @@ fn explain_sql(database_type: DatabaseType, request: &ExplainRequest, format: Op
     if !readable(database_type) {
         return ExplainSql { sql: None, reason: Some("unsupported".into()) };
     }
-    let analyze = request.analyze && database_type == DatabaseType::Postgres;
+    let analyze = request.analyze && matches!(database_type, DatabaseType::Postgres | DatabaseType::SqlServer);
     let built = build_editor_explain_sql(ExplainSqlOptions {
         database_type: Some(database_type),
         format,
@@ -115,7 +118,21 @@ fn explain_sql(database_type: DatabaseType, request: &ExplainRequest, format: Op
 
 fn readable(database_type: DatabaseType) -> bool {
     use DatabaseType::*;
-    matches!(database_type, Postgres | Mysql | Goldendb | OpenGauss | Questdb | Doris | Spark | OceanbaseOracle)
+    matches!(
+        database_type,
+        Postgres
+            | Mysql
+            | Goldendb
+            | OpenGauss
+            | Questdb
+            | Doris
+            | Spark
+            | OceanbaseOracle
+            | SqlServer
+            | Oracle
+            | Sqlite
+            | DuckDb
+    )
 }
 
 /// Runs the statements of one plan, all on a connection of their own.
@@ -128,6 +145,10 @@ struct Ask<'a> {
 
 impl Ask<'_> {
     async fn run(&self, sql: &str, execution_mode: QueryExecutionMode) -> Result<QueryResult, String> {
+        self.all(sql, execution_mode).await?.into_iter().next().ok_or_else(|| "No explain plan".into())
+    }
+
+    async fn all(&self, sql: &str, execution_mode: QueryExecutionMode) -> Result<Vec<QueryResult>, String> {
         let options = QueryExecutionOptions {
             client_session_id: Some(self.session.into()),
             execution_mode,
@@ -144,8 +165,9 @@ impl Ask<'_> {
         )
         .await
         .map_err(query_error)?;
-        let first = results.into_iter().next().ok_or("No explain plan")?;
-        if first.execution_error { Err(statement_error(&first)) } else { Ok(first.result) }
+        let read =
+            |item: ExecuteMultiResult| if item.execution_error { Err(statement_error(&item)) } else { Ok(item.result) };
+        results.into_iter().map(read).collect()
     }
 }
 
@@ -158,6 +180,29 @@ async fn read_plan(ask: &Ask<'_>, database_type: DatabaseType, request: &Explain
         let table = sql(Some(ExplainFormat::Standard))?;
         return read_mysql(ask, table, sql(None)?).await;
     }
+    if database_type == DatabaseType::SqlServer {
+        sql(None)?; // which only says whether there is a plan
+        return read_sql_server(ask, &request.sql, request.analyze).await;
+    }
+    if database_type == DatabaseType::Oracle {
+        sql(None)?;
+        let target = ask.target;
+        let raw = get_agent_explain_info_core_with_execution_id(
+            ask.state,
+            &target.connection_id,
+            Some(&target.database),
+            target.schema.as_deref(),
+            &request.sql,
+            Some("explain"),
+            None,
+            Some(&request.id),
+        )
+        .await?;
+        if raw.is_empty() {
+            return Err("No explain plan returned".into());
+        }
+        return Ok(Plan { nodes: explain_readers::oracle(&raw), raw, ..Plan::default() });
+    }
     // The database refuses to write in this mode, whatever a function in the statement
     // tries, and what it did is rolled back.
     let mode = match request.analyze && database_type == DatabaseType::Postgres {
@@ -169,6 +214,19 @@ async fn read_plan(ask: &Ask<'_>, database_type: DatabaseType, request: &Explain
         return Ok(Plan { table: Some(result), ..Plan::default() });
     }
     Ok(parse(database_type, &result))
+}
+
+/// SQL Server gives the plan of what runs while a setting of the session is on. Only the one
+/// that measures also runs it.
+async fn read_sql_server(ask: &Ask<'_>, sql: &str, analyze: bool) -> Result<Plan, String> {
+    let setting = if analyze { "STATISTICS XML" } else { "SHOWPLAN_XML" };
+    ask.run(&format!("SET {setting} ON;"), QueryExecutionMode::Simple).await?;
+    // The session is closed after this, and the setting with it.
+    let results = ask.all(sql, QueryExecutionMode::Simple).await?;
+    let mut cells = results.iter().flat_map(|result| &result.rows).flatten().filter_map(Value::as_str);
+    let raw =
+        cells.find(|cell| cell.contains(explain_readers::SHOWPLAN)).ok_or("SQL Server did not return ShowPlan XML")?;
+    Ok(Plan { raw: raw.into(), nodes: explain_readers::sql_server(raw)?, ..Plan::default() })
 }
 
 /// Read the rows and the JSON of a MySQL plan. Servers that speak its protocol may have
@@ -216,6 +274,12 @@ fn accepted_formats(error: &str) -> Option<Vec<String>> {
 fn parse(database_type: DatabaseType, result: &QueryResult) -> Plan {
     let lines = || result.rows.iter().map(|row| row.first().and_then(text).unwrap_or_default());
     match database_type {
+        DatabaseType::Sqlite => {
+            let nodes = explain_readers::sqlite(&result.rows);
+            Plan { raw: explain_readers::outline(&nodes, 0), nodes, ..Plan::default() }
+        }
+        // It draws the plan, next to a column that names it.
+        DatabaseType::DuckDb => text_plan(result.rows.iter().filter_map(|row| row.last().and_then(text))),
         DatabaseType::OpenGauss => Plan { nodes: indented(lines()), ..text_plan(lines()) },
         // Spark gives the reason why it has no plan as the plan.
         DatabaseType::Spark if lines().any(|cell| cell.trim_start().starts_with(SPARK_FAILURE)) => {
@@ -293,11 +357,11 @@ fn children<'a>(fields: &'a Fields, name: &str) -> impl Iterator<Item = &'a Fiel
 }
 
 /// A detail with its name, when there is something to tell.
-fn detail(name: &str, value: String) -> Option<String> {
+pub(crate) fn detail(name: &str, value: String) -> Option<String> {
     (!value.is_empty()).then(|| format!("{name}: {value}"))
 }
 
-fn titled(node_type: &str, relation: &str) -> String {
+pub(crate) fn titled(node_type: &str, relation: &str) -> String {
     if relation.is_empty() { node_type.into() } else { format!("{node_type} on {relation}") }
 }
 

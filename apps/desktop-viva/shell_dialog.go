@@ -14,6 +14,7 @@ import (
 type dialog struct {
 	name   string // its identity where another dialog has the same title
 	title  string
+	about  string     // what it is for, below the title
 	icon   *gfx.Icon  // before the title
 	danger bool       // the title and its icon are red
 	calm   bool       // its icon has the color of the title and does not warn
@@ -89,6 +90,10 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 				}
 				ui.Text(d.title).FontSize(16).Weight(gfx.WeightMedium).Color(titleInk).Ellipsis()
 			})
+			if d.about != "" {
+				ui.Column().FillWidth().PadX(17).MarginTop(7).Shrink(0).Children(func() { paragraph(d.about) })
+				top += 47
+			}
 			if d.height > 0 {
 				ui.Column().FillWidth().PadX(17).MarginTop(inset).Basis(0).Grow(1).MinHeight(0).Children(body)
 			} else {
@@ -156,8 +161,13 @@ func messageButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
 }
 
 func sizedButton(label string, kind buttonKind, icon *gfx.Icon, height, font float32) ui.Box {
+	return wordedButton(tr(label), kind, icon, height, font)
+}
+
+// wordedButton is a button with a text that is not one of the client.
+func wordedButton(label string, kind buttonKind, icon *gfx.Icon, height, font float32) ui.Box {
 	look, tint := ui.Look{}.Background(muted), ink
-	button := ui.ButtonBase(tr(label)).Height(height).Shrink(0).PadX(10).Gap(font/2 + 1).Items(ui.Center).Radius(6).Focus(focusLook())
+	button := ui.ButtonBase(label).Height(height).Shrink(0).PadX(10).Gap(font/2 + 1).Items(ui.Center).Radius(6).Focus(focusLook())
 	switch kind {
 	case primaryButton:
 		tint, look = onPrimary, ui.Look{}
@@ -175,7 +185,7 @@ func sizedButton(label string, kind buttonKind, icon *gfx.Icon, height, font flo
 		if icon != nil {
 			ui.Icon(*icon).Size(font+2, font+2).Color(tint)
 		}
-		ui.Text(tr(label)).FontSize(font).Weight(gfx.WeightMedium).Color(tint)
+		ui.Text(label).FontSize(font).Weight(gfx.WeightMedium).Color(tint)
 	})
 }
 

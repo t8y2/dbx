@@ -140,6 +140,7 @@ type resultSet struct {
 	indexes  map[string]indexKind
 	editable bool
 	fixed    bool // only to delete rows
+	full     bool // no rows can be added
 	agreed   bool // to delete those of a server that cannot take it back
 	// saving holds the drafts still while they are being written.
 	saving bool
@@ -506,6 +507,9 @@ func (set *resultSet) paste(area datagrid.Area, rows [][]field, wholeColumns boo
 	})
 	return dropped
 }
+
+// grows reports whether rows can be added.
+func (set *resultSet) grows() bool { return set.editable && !set.fixed && !set.full }
 
 // addRow adds an empty row after the last and returns its place in the grid.
 func (set *resultSet) addRow() int {

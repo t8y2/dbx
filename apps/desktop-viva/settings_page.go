@@ -28,11 +28,13 @@ const (
 	shortcutSettings   settingsSection = "Shortcuts"
 	snippetSettings    settingsSection = "Snippets"
 	updateSettings     settingsSection = "Update Management"
+	syncSettings       settingsSection = "Sync"
+	aboutSettings      settingsSection = "About"
 	aiSection          settingsSection = "AI"
 )
 
 var settingsSections = []settingsSection{
-	appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, backupSettings, tunnelSettings, shortcutSettings, snippetSettings, aiSection, updateSettings,
+	appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, backupSettings, tunnelSettings, shortcutSettings, snippetSettings, syncSettings, aiSection, updateSettings, aboutSettings,
 }
 
 // settingsDraft is what the page changes: nothing of it counts before Apply.
@@ -47,6 +49,8 @@ type settingsPage struct {
 	keys     shortcutPage
 	snippets snippetPage
 	updates  updatePage
+	sync     syncPage
+	about    aboutPage
 	find     settingsSearch
 	shown    settingsSection // the one that was scrolled into view
 	ai       aiPage
@@ -288,6 +292,10 @@ func (w *workspace) declareSettings() {
 						w.declareShortcutSettings()
 					case snippetSettings:
 						w.declareSnippetSettings()
+					case syncSettings:
+						w.declareSyncSettings()
+					case aboutSettings:
+						w.declareAbout()
 					case updateSettings:
 						w.declareUpdateSettings()
 					case aiSection:
@@ -304,7 +312,7 @@ func (w *workspace) declareSettings() {
 			buttons = ui.Row().Height(32).Items(ui.Center)
 		}
 		buttons.FillWidth().MarginTop(12).Shrink(0).Gap(8).Children(func() {
-			if p.section != appearanceSettings && p.section != backupSettings && p.section != tunnelSettings && p.section != aiSection && textButton(tr("Reset Defaults"), outlineButton, nil).Clicked() {
+			if p.section != appearanceSettings && p.section != backupSettings && p.section != tunnelSettings && p.section != aiSection && p.section != syncSettings && p.section != aboutSettings && textButton(tr("Reset Defaults"), outlineButton, nil).Clicked() {
 				p.reset()
 			}
 			if !settingsSlim {
@@ -390,7 +398,11 @@ func switchCard(label, about string, on *bool) {
 }
 
 func settingSwitch(label string, on *bool, width, height float32) ui.Box {
-	return ui.SwitchBase(on, tr(label)).Size(width, height).Shrink(0).Radius(height / 2).Focus(focusLook()).Draw(func(d *ui.DrawContext) {
+	return switchFor(tr(label), on, width, height)
+}
+
+func switchFor(label string, on *bool, width, height float32) ui.Box {
+	return ui.SwitchBase(on, label).Size(width, height).Shrink(0).Radius(height / 2).Focus(focusLook()).Draw(func(d *ui.DrawContext) {
 		r, track, thumb := d.Rect, fieldLine, paper
 		x := r.X + 1
 		if *on {

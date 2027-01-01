@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"image"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -56,6 +57,18 @@ type pluginContribution struct {
 	Label       string `json:"label"`
 	Description string `json:"description"`
 	Workbench   string `json:"workbench"` // the page of a connection
+
+	// The files of a connection that has no page, and what their provider has.
+	Filesystem string   `json:"filesystem_provider"`
+	Schemes    []string `json:"schemes"`
+	Root       string   `json:"root_uri"`
+
+	// What a connection-provider has; see plugin_connection.go.
+	Icon         string         `json:"icon"`
+	DatabaseType string         `json:"database_type"`
+	Fields       []pluginField  `json:"fields"`
+	Actions      []pluginAction `json:"actions"`
+	Capabilities []string       `json:"capabilities"`
 }
 
 type pluginCapability struct {
@@ -70,6 +83,16 @@ type pluginLocalizationText struct {
 	Contributions map[string]struct {
 		Label       string `json:"label"`
 		Description string `json:"description"`
+		Fields      map[string]struct {
+			Label       string            `json:"label"`
+			Description string            `json:"description"`
+			Placeholder string            `json:"placeholder"`
+			Options     map[string]string `json:"options"`
+		} `json:"fields"`
+		Actions map[string]struct {
+			Label       string `json:"label"`
+			Description string `json:"description"`
+		} `json:"actions"`
 	} `json:"contributions"`
 }
 
@@ -85,6 +108,20 @@ func (m *pluginManifest) localize(code string) {
 		part := &m.Contributions[i]
 		other := text.Contributions[part.ID]
 		part.Label, part.Description = firstText(other.Label, part.Label), firstText(other.Description, part.Description)
+		for i := range part.Fields {
+			field := &part.Fields[i]
+			other := other.Fields[field.Key]
+			field.Label, field.Description = firstText(other.Label, field.Label), firstText(other.Description, field.Description)
+			field.Placeholder = firstText(other.Placeholder, field.Placeholder)
+			for i := range field.Options {
+				field.Options[i].Label = firstText(other.Options[field.Options[i].Value], field.Options[i].Label)
+			}
+		}
+		for i := range part.Actions {
+			action := &part.Actions[i]
+			other := other.Actions[action.ID]
+			action.Label, action.Description = firstText(other.Label, action.Label), firstText(other.Description, action.Description)
+		}
 	}
 }
 
@@ -222,6 +259,7 @@ type pluginStore struct {
 	tab         pluginTab
 
 	installed []*plugin
+	providers []*pluginProvider
 	loaded    bool
 	access    pluginAccess
 	offers    []*pluginOffer
@@ -299,6 +337,7 @@ func (w *workspace) readPlugins(offers bool) {
 				plugin.Manifest.localize(language.Code())
 			}
 			s.installed, s.loaded = installed, true
+			s.readProviders()
 			s.settle()
 			if offers {
 				w.readOffers()
@@ -440,7 +479,7 @@ func (w *workspace) install(busy string, request installRequest) {
 					text = "Updated %s to %s"
 				}
 				w.toaster.Show(trf(text, done.Name, done.Version), "", ui.ToastSuccess)
-				delete(s.icons, done.ID)
+				s.forgetIcons(done.ID)
 				s.chosen = done.ID
 				if request.URL != "" {
 					s.form.url = ""
@@ -500,7 +539,7 @@ func (w *workspace) changePlugin(id, method string, params any, said func(result
 				if result != nil {
 					text = *result
 				}
-				delete(s.icons, id)
+				s.forgetIcons(id)
 				w.toaster.Show(said(text), "", ui.ToastSuccess)
 			}
 			w.pluginsChanged()
@@ -572,13 +611,17 @@ func (w *workspace) changeRepositories(method string, params any, said string, d
 // pluginIcon is an icon, or nothing when it could not be read.
 type pluginIcon struct{ picture gfx.Bitmap }
 
-// icon is the picture of a plugin. It is read when it is first wanted.
+func (s *pluginStore) forgetIcons(id string) {
+	maps.DeleteFunc(s.icons, func(key string, _ *pluginIcon) bool { return strings.HasPrefix(key, id+"/") })
+}
+
+// pluginIcon is the picture of a plugin or of a part of it. It is read when it is first wanted.
 func (w *workspace) pluginIcon(id, icon string) gfx.Bitmap {
 	s := &w.plugins
 	if icon == "" {
 		return gfx.Bitmap{}
 	}
-	key := id
+	key := id + "/" + icon
 	if strings.HasPrefix(icon, "https://") {
 		key = icon
 	}

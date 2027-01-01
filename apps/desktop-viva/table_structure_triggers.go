@@ -24,7 +24,10 @@ type triggerDraft struct {
 }
 
 func (s *tableStructure) addTrigger() {
-	trigger := &triggerDraft{Timing: "BEFORE", Event: "INSERT", Statement: "BEGIN\n  \nEND", number: s.number()}
+	trigger := &triggerDraft{Timing: s.limits().triggerTimings()[0], Event: "INSERT", Statement: "BEGIN\n  \nEND", number: s.number()}
+	if s.page.tab.databaseType() == "sqlserver" {
+		trigger.Statement = "BEGIN\n  SET NOCOUNT ON;\nEND" // or the client is told of rows it did not change
+	}
 	trigger.ID = "new:" + strconv.Itoa(trigger.number)
 	s.triggers = append(s.triggers, trigger)
 	s.focus = trigger.number
@@ -70,7 +73,7 @@ func (s *tableStructure) declareTrigger(trigger *triggerDraft) {
 				label   string
 				text    *string
 				options []string
-			}{{"Timing", &trigger.Timing, []string{"BEFORE", "AFTER"}}, {"Event", &trigger.Event, []string{"INSERT", "UPDATE", "DELETE"}}} {
+			}{{"Timing", &trigger.Timing, s.limits().triggerTimings()}, {"Event", &trigger.Event, []string{"INSERT", "UPDATE", "DELETE"}}} {
 				ui.Row().Width(96).Shrink(0).Radius(6).Border(1, hairline).Children(func() {
 					s.structureChoice(choice.label+strconv.Itoa(trigger.number), choice.label, *choice.text, "", 1, ink, enabled, ui.PopoverSpec{Width: 130, Align: ui.Start, Padding: 4}, func() {
 						for i, option := range choice.options {

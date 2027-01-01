@@ -135,6 +135,9 @@ func (s *tableStructure) declareRule(key *foreignKeyDraft, name, label string, r
 		ui.Row().Width(130).Radius(6).Border(1, hairline).Children(func() {
 			s.structureChoice(name+strconv.Itoa(key.number), label, words(*rule), "", 1, ink, enabled, ui.PopoverSpec{Width: 140, Align: ui.Start, Padding: 4}, func() {
 				for i, option := range keyRules {
+					if option == "RESTRICT" && s.limits().noRestrict {
+						continue
+					}
 					ui.KeyInt(i)
 					if s.lists.listItem(words(tr(option)), ink, option == *rule) {
 						*rule = option

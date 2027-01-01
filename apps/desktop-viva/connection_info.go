@@ -90,8 +90,8 @@ func (d *connectionDialog) declareInfo() {
 			Background(muted.WithAlpha(muted.Alpha * 0.2)).Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4))).Focus(focusLook())
 		row.Children(func() {
 			ui.Icon(lucide.Database).Size(14, 14).Shrink(0).Color(mutedInk)
-			ui.Row().PadX(6).PadY(2).Radius(9).Shrink(0).Background(paper).Children(func() { ui.Text(tr(source)).FontSize(11).Color(mutedInk) })
-			ui.Text(summary).FontSize(12).Color(mutedInk).Basis(0).Grow(1).MinWidth(0).Ellipsis()
+			ui.Row().PadX(6).PadY(2).Radius(9).Shrink(0).Background(paper).Children(func() { ui.Text(tr(source)).FontSize(12).Color(mutedInk) })
+			ui.Text(summary).FontSize(14).Color(mutedInk).Basis(0).Grow(1).MinWidth(0).Ellipsis()
 		})
 		if row.Clicked() {
 			d.showsInfo = !d.showsInfo

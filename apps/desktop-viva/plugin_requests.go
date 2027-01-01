@@ -40,7 +40,7 @@ const (
 // pageCan says what this client does for a page. What is not in it, the page is to do without.
 var pageCan = map[string]any{
 	"openUrl": true, "clipboardWrite": true, "clipboardRead": true, "clipboardImageRead": true, "clipboardImageWrite": true,
-	"workbenchTitle": true, "dataApi": true, "storage": true, "downloadFile": true, "connectionsApi": true, "planApi": true, "schemaMetadataApi": true,
+	"workbenchTitle": true, "dataApi": true, "storage": true, "downloadFile": true, "connectionsApi": true, "connectionEditApi": true, "planApi": true, "schemaMetadataApi": true,
 	"ai": true, "aiModelDiscovery": true, "aiCompletion": true, "aiReasoningEffort": true, "aiCompletionStream": true, "aiRecommendations": true,
 	"fileTransfer": map[string]bool{"pick": true, "beginSave": true, "read": true, "drop": false, "folderExpansion": false},
 }
@@ -87,6 +87,7 @@ type pageParams struct {
 	URL          string          `json:"url"`
 	ConnectionID string          `json:"connectionId"`
 	Contribution string          `json:"contributionId"`
+	Provider     string          `json:"providerId"`
 	Context      map[string]any  `json:"context"`
 	ForceNew     bool            `json:"forceNew"`
 	Scoped       bool            `json:"scoped"`
@@ -155,6 +156,10 @@ func (p *pluginView) request(message pageMessage) {
 		p.reconnect(params.ConnectionID, answer)
 	case "host.listConnections", "host.getConnections":
 		p.listConnections(message.Method, params.Scoped, answer)
+	case "host.getConnectionEditFields", "host.openConnectionEdit":
+		p.editConnection(message, answer)
+	case "host.openFilesystem":
+		answer(nil, p.openFiles(params))
 	case "host.openUrl":
 		p.askURL(params.URL, answer)
 	case "host.copy":
@@ -251,7 +256,8 @@ func (p *pluginView) request(message pageMessage) {
 // those for what it does.
 var pagePermissions = map[string]string{
 	"host.getTitle": "host.workbench", "host.setTitle": "host.workbench", "host.openWorkbench": "host.workbench",
-	"host.getConnections": readsConnections, "host.clipboardRead": "host.clipboard:read", "host.clipboardReadImage": "host.clipboard:read",
+	"host.openFilesystem": "host.filesystem", "host.getConnections": readsConnections, "host.getConnectionEditFields": "host.connections:edit", "host.openConnectionEdit": "host.connections:edit",
+	"host.clipboardRead": "host.clipboard:read", "host.clipboardReadImage": "host.clipboard:read",
 	"host.queryData": readsData, "host.ai.generateText": "host.ai", "host.ai.generateTextStream": "host.ai",
 }
 
@@ -283,6 +289,19 @@ func (p *pluginView) openAnother(params pageParams) error {
 	}
 	connection, _ := params.Context["connectionId"].(string)
 	p.workspace.openPluginView(connection, pluginPlace{p.of.Plugin, params.Contribution, params.Context}, params.ForceNew)
+	return nil
+}
+
+func (p *pluginView) openFiles(params pageParams) error {
+	plugin := p.plugin()
+	if plugin == nil || !slices.ContainsFunc(plugin.Manifest.Contributions, func(c pluginContribution) bool {
+		return c.Type == "filesystem-provider" && c.ID == params.Provider
+	}) {
+		return errors.New("Unknown filesystem provider")
+	}
+	connection, _ := params.Context["connectionId"].(string)
+	uri, _ := params.Context["uri"].(string)
+	p.workspace.openFiles(connection, filesPlace{p.of.Plugin, params.Provider, uri})
 	return nil
 }
 
@@ -599,18 +618,15 @@ func downloadTo(ctx context.Context, path string, source map[string]any, call fu
 	var file struct {
 		Size int64 `json:"size"`
 	}
-	if err := call("open", source, &file); err != nil {
+	if err := errors.Join(call("open", source, &file), ctx.Err()); err != nil {
 		return err
 	}
 	for sent, done := int64(0), false; !done; {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		var piece struct {
 			Data []byte `json:"dataBase64"`
 			Done *bool  `json:"done"`
 		}
-		if err := call("read", which, &piece); err != nil {
+		if err := errors.Join(call("read", which, &piece), ctx.Err()); err != nil {
 			return err
 		}
 		if piece.Done == nil || len(piece.Data) > pageChunk || len(piece.Data) == 0 && !*piece.Done {

@@ -12,7 +12,21 @@ import (
 // The settings of a MongoDB connection, as in ConnectionDialog.vue. It is entered in
 // fields, or as a connection string that says everything.
 
-const mongoOIDC = "MONGODB-OIDC"
+const (
+	mongoOIDC   = "MONGODB-OIDC"
+	mongoLegacy = "mongodb-legacy"
+
+	mongoLegacyLabel = "MongoDB (Legacy)" // as the web client stores it
+)
+
+func (c *connectionConfig) useMongoDriver(profile, label string) {
+	c.DriverProfile, c.DriverLabel = profile, label
+}
+
+// legacyMongo reports whether a server of long ago is spoken to by a driver of its own.
+func (c *connectionConfig) legacyMongo() bool {
+	return slices.Contains([]string{mongoLegacy, "mongodb_legacy", "legacy"}, c.DriverProfile)
+}
 
 var mongoMechanisms = options{
 	{"", "Default"}, {"SCRAM-SHA-1", "SCRAM-SHA-1"}, {"SCRAM-SHA-256", "SCRAM-SHA-256"}, {mongoOIDC, mongoOIDC},
@@ -166,6 +180,20 @@ func (c *connectionConfig) completeMongo(byURL bool) {
 
 func (d *connectionDialog) declareMongo() {
 	config, grid := &d.config, basicGrid
+	legacy := ""
+	if config.legacyMongo() {
+		legacy = mongoLegacy
+	}
+	grid.row(tr("Driver"), func() {
+		chosen := choices(legacy, "Use Legacy for older MongoDB servers, especially versions below 4.2. If authentication fails and the user was created in admin, set Auth DB to admin.", options{{"", tr("Auto")}, {mongoLegacy, tr("Legacy")}})
+		switch {
+		case chosen == legacy:
+		case chosen == "":
+			config.useMongoDriver(d.kind.storedProfile(), d.kind.driverLabel())
+		default:
+			config.useMongoDriver(mongoLegacy, mongoLegacyLabel)
+		}
+	})
 	const browserLogin = "Authentication opens in your system browser. No database password is required."
 	grid.row(tr("Connection Mode"), func() {
 		ui.Row().Gap(8).Children(func() {
@@ -216,7 +244,7 @@ func (d *connectionDialog) declareMongo() {
 	}
 	mechanism := config.mongoOption("authMechanism")
 	browser := config.mongoBrowserLogin(false)
-	grid.row(tr("User"), func() { lineField(&config.Username, "User", "") })
+	grid.row(trIn("connection.user", "User"), func() { lineField(&config.Username, "User", "") })
 	if !browser {
 		grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "") })
 		d.declareSavePassword()
@@ -234,7 +262,7 @@ func (d *connectionDialog) declareMongo() {
 		}
 	})
 	grid.row(tr("Auth Mechanism"), func() {
-		chosen, box := choose("Auth Mechanism", mechanism, mongoMechanisms)
+		chosen, box := choose("Auth Mechanism", mechanism, mongoMechanisms.called("", tr("Default")))
 		box.FillWidth()
 		if chosen == mechanism {
 			return

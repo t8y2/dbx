@@ -127,6 +127,14 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		tab = w.reopenDocuments(saved)
 	case vectorsKind:
 		tab = w.reopenVectors(saved)
+	case hbaseKind:
+		tab = w.reopenHBase(saved)
+	case meiliKind:
+		tab = w.reopenMeili(saved)
+	case meiliSysKind:
+		tab = w.reopenMeiliServer(saved)
+	case solrKind:
+		tab = w.reopenSolr(saved)
 	case bucketsKind, bucketKind:
 		if tab = w.reopenStored(saved); tab == nil {
 			return nil
@@ -157,6 +165,10 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		tab = w.reopenMqtt(saved)
 	case pluginKind:
 		if tab = w.reopenPluginView(saved); tab == nil {
+			return nil
+		}
+	case filesKind:
+		if tab = w.reopenFiles(saved); tab == nil {
 			return nil
 		}
 	case objectsKind, databasesKind, usersKind, sessionsKind, dashboardKind:

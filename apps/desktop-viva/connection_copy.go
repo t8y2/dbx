@@ -416,7 +416,7 @@ func (w *workspace) copyConnection(id, label string) {
 
 func (w *workspace) declareCopies(menu *ui.MenuItems, id string) {
 	for _, text := range w.copyLabels(id) {
-		if menu.Item(trf("Copy Connection Info · %s", tr(text.label))).Icon(lucide.Link).Clicked() {
+		if menu.Item(tr("Copy Connection Info") + " · " + tr(text.label)).Icon(lucide.Link).Clicked() {
 			ui.After(func() {
 				if text.secret {
 					w.copying.asked = &text

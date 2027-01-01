@@ -249,7 +249,13 @@ func (w *workspace) declareSalesforce() {
 		ui.Row().FillWidth().Height(32).Pad(3).Radius(6).Border(1, fieldLine).Background(muted.WithAlpha(muted.Alpha * 0.3)).Children(func() {
 			for _, mode := range salesforceModes {
 				ui.Key(mode.value)
-				button := stripButton(mode.text, auth.Mode == mode.value, func(tint gfx.Color) { ui.Text(tr(mode.text)).FontSize(12).Color(tint).Ellipsis() })
+				name := tr(mode.text)
+				if mode.value == tokenSignIn {
+					name = trIn("connection.salesforceAuthModeToken", "Access Token")
+				}
+				button := stripButton(mode.text, auth.Mode == mode.value, func(tint gfx.Color) {
+					ui.Text(name).FontSize(12).Color(tint).Ellipsis()
+				})
 				if button.Grow(1).FillHeight().Disabled(s.running).Clicked() && auth.Mode != mode.value {
 					auth.Mode = mode.value
 					s.leave()

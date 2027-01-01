@@ -309,10 +309,6 @@
       "zh-CN": "此客户端无法编辑 {type} 连接",
       "zh-TW": "此用戶端無法編輯 {type} 連線"
     },
-    "This preview does not update itself. New versions are on the release page.": {
-      "zh-CN": "预览版不会自行更新，新版本请到发布页面下载。",
-      "zh-TW": "預覽版不會自行更新，新版本請到發布頁面下載。"
-    },
     "TLS mode, shared with the TLS/SSL tab.": {
       "zh-CN": "TLS 连接模式，与 TLS/SSL 页共用配置。",
       "zh-TW": "TLS 連線模式，與 TLS/SSL 頁共用設定。"
@@ -436,10 +432,6 @@
     "Next match": {
       "zh-CN": "下一个匹配",
       "zh-TW": "下一個相符項"
-    },
-    "Prefix is required.": {
-      "zh-CN": "请填写触发键。",
-      "zh-TW": "請填寫觸發鍵。"
     },
     "Previous match": {
       "zh-CN": "上一个匹配",
@@ -1037,10 +1029,6 @@
       "zh-CN": "集合：{name}\n文档 _id：{id}",
       "zh-TW": "集合：{name}\n文件 _id：{id}"
     },
-    "Delete document": {
-      "zh-CN": "删除文档",
-      "zh-TW": "刪除文件"
-    },
     "Only the first {count} characters are shown. Copy JSON has all of it.": {
       "zh-CN": "仅显示前 {count} 个字符。“复制 JSON”包含全部内容。",
       "zh-TW": "僅顯示前 {count} 個字元。「複製 JSON」包含全部內容。"
@@ -1064,6 +1052,10 @@
     "Session {pid}": {
       "zh-CN": "会话 {pid}",
       "zh-TW": "工作階段 {pid}"
+    },
+    "Solr core: {name}\nDocument _id: {id}": {
+      "zh-CN": "Solr core：{name}\n文档 _id：{id}",
+      "zh-TW": "Solr Core：{name}\n文件 _id：{id}"
     },
     "{product} index: {name}\nDocument _id: {id}": {
       "zh-CN": "{product} 索引：{name}\n文档 _id：{id}",
@@ -1341,6 +1333,38 @@
       "zh-CN": "插件的页面未能加载。",
       "zh-TW": "外掛的頁面未能載入。"
     },
+    "{n} hr": {
+      "zh-CN": "{n}小时",
+      "zh-TW": "{n}小時"
+    },
+    "{n} min": {
+      "zh-CN": "{n}分钟",
+      "zh-TW": "{n}分鐘"
+    },
+    "{n} sec": {
+      "zh-CN": "{n}秒",
+      "zh-TW": "{n}秒"
+    },
+    "Select date": {
+      "zh-CN": "选择日期",
+      "zh-TW": "選擇日期"
+    },
+    "Canceled": {
+      "zh-CN": "已取消",
+      "zh-TW": "已取消"
+    },
+    "Enqueued": {
+      "zh-CN": "已入列",
+      "zh-TW": "已入列"
+    },
+    "This preview does not update itself. New versions are on the release page.": {
+      "zh-CN": "预览版不会自行更新，新版本请到发布页面下载。",
+      "zh-TW": "預覽版不會自行更新，新版本請到發布頁面下載。"
+    },
+    "Prefix is required.": {
+      "zh-CN": "请填写触发键。",
+      "zh-TW": "請填寫觸發鍵。"
+    },
     "Copy table: {name}": {
       "zh-CN": "复制表：{name}",
       "zh-TW": "複製資料表：{name}"
@@ -1376,6 +1400,90 @@
     "Do not ask again until this page is closed": {
       "zh-CN": "在关闭此页面之前不再询问",
       "zh-TW": "在關閉此頁面之前不再詢問"
+    },
+    "Resize the file preview": {
+      "zh-CN": "调整文件预览大小",
+      "zh-TW": "調整檔案預覽大小"
+    },
+    "Automatic upload is off in this preview: a snapshot is sent only when you press Upload.": {
+      "zh-CN": "预览版已关闭自动上传：只有点击“上传”时才会发送快照。",
+      "zh-TW": "預覽版已關閉自動上傳：只有點擊「上傳」時才會傳送快照。"
+    },
+    "Connections, saved SQL, history and settings become what they were then. DBX first keeps a copy of the data as it is now.": {
+      "zh-CN": "连接、保存的 SQL、历史记录和设置将恢复为当时的状态。DBX 会先保存一份当前数据的副本。",
+      "zh-TW": "連線、保存的 SQL、歷史記錄和設定將恢復為當時的狀態。DBX 會先保存一份目前資料的副本。"
+    },
+    "Copy debug information": {
+      "zh-CN": "复制调试信息",
+      "zh-TW": "複製偵錯資訊"
+    },
+    "Data from before a download": {
+      "zh-CN": "下载前的数据副本",
+      "zh-TW": "下載前的資料副本"
+    },
+    "Last crash": {
+      "zh-CN": "上次崩溃",
+      "zh-TW": "上次當機"
+    },
+    "Nothing is deleted, and unchecked local content is kept. Before anything is replaced, DBX keeps a copy of the data as it is now.": {
+      "zh-CN": "不会删除任何内容，未勾选的本地内容会保留。替换前，DBX 会先保存一份当前数据的副本。",
+      "zh-TW": "不會刪除任何內容，未勾選的本機內容會保留。取代前，DBX 會先保存一份目前資料的副本。"
+    },
+    "Put back": {
+      "zh-CN": "还原",
+      "zh-TW": "復原"
+    },
+    "Put back the data of {time}?": {
+      "zh-CN": "还原 {time} 的数据？",
+      "zh-TW": "復原 {time} 的資料？"
+    },
+    "Report an issue": {
+      "zh-CN": "反馈问题",
+      "zh-TW": "回報問題"
+    },
+    "Selected: {added} new, {replaced} replaced, {same} unchanged": {
+      "zh-CN": "所选内容：新增 {added} 项，替换 {replaced} 项，未变化 {same} 项",
+      "zh-TW": "所選內容：新增 {added} 項，取代 {replaced} 項，未變更 {same} 項"
+    },
+    "Snapshot of {time}, made with DBX {version}": {
+      "zh-CN": "快照时间 {time}，由 DBX {version} 创建",
+      "zh-TW": "快照時間 {time}，由 DBX {version} 建立"
+    },
+    "The client has not crashed.": {
+      "zh-CN": "客户端没有崩溃过。",
+      "zh-TW": "用戶端沒有當機過。"
+    },
+    "The data as it was before is kept, and can be put back below.": {
+      "zh-CN": "恢复前的数据已保留，可在下方还原。",
+      "zh-TW": "還原前的資料已保留，可在下方復原。"
+    },
+    "The data of {time} is back.": {
+      "zh-CN": "已还原 {time} 的数据。",
+      "zh-TW": "已復原 {time} 的資料。"
+    },
+    "The selected content was restored.": {
+      "zh-CN": "已恢复所选内容。",
+      "zh-TW": "已還原所選內容。"
+    },
+    "This password encrypts the credentials in a snippet. It is not saved. Without it a snapshot has no credentials.": {
+      "zh-CN": "此密码用于加密代码片段中的敏感信息，不会保存。不填写时快照不含敏感信息。",
+      "zh-TW": "此密碼用於加密程式碼片段中的敏感資訊，不會保存。不填寫時快照不含敏感資訊。"
+    },
+    "Website": {
+      "zh-CN": "官网",
+      "zh-TW": "官網"
+    },
+    "What stopped the client the last time, as it is copied for a report. It has places in the program and nothing from your databases.": {
+      "zh-CN": "客户端上次崩溃的原因，复制时即为以下内容。只包含程序中的位置，不包含数据库中的任何内容。",
+      "zh-TW": "用戶端上次當機的原因，複製時即為以下內容。只包含程式中的位置，不包含資料庫中的任何內容。"
+    },
+    "{count} replaced": {
+      "zh-CN": "替换 {count} 项",
+      "zh-TW": "取代 {count} 項"
+    },
+    "{count} unchanged": {
+      "zh-CN": "未变化 {count} 项",
+      "zh-TW": "未變更 {count} 項"
     }
   }
 }

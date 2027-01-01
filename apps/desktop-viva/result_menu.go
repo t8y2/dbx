@@ -131,7 +131,7 @@ func (view *resultGrid) rowItems(menu *ui.MenuItems) {
 		}
 		return one
 	}
-	if !set.fixed && menu.Item(tr(several("Clone as New Row", "Clone %d as New Rows", len(rows)))).Icon(lucide.CopyPlus).Disabled(set.saving).Clicked() {
+	if set.grows() && menu.Item(tr(several("Clone as New Row", "Clone %d as New Rows", len(rows)))).Icon(lucide.CopyPlus).Disabled(set.saving).Clicked() {
 		view.inFull(rows, func() {
 			set.clone(rows)
 			view.last = true

@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"encoding/json"
 	"strings"
 
 	"github.com/vivaui/viva/app"
@@ -177,10 +176,7 @@ type mongoChange struct {
 	text string // the change in the shell, when it is no simple one
 }
 
-func quoted(text string) string {
-	quoted, _ := json.Marshal(text) // text always has one
-	return string(quoted)
-}
+func quoted(text string) string { return quoteJSON(text) }
 
 // shell is the change as it is written in the shell.
 func (c mongoChange) shell() string {

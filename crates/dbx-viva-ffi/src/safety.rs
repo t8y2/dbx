@@ -3,15 +3,12 @@
 //! It follows `continueExecute` in useSqlExecution.ts, with the classification of
 //! dbx-core. dbx-core itself only refuses writes on a read-only connection.
 
-use std::sync::LazyLock;
-
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::production_safety::{is_production_database, targets_production_database};
 use dbx_core::query::unlock_connection_writes_core;
 use dbx_core::query_execution_sql::{SearchEngineQueryRisk, classify_search_engine_query_risk, strip_sql_comments};
 use dbx_core::sql::split_sql_statements_for_database;
-use dbx_core::sql_risk::{SqlRisk, classify_sql_risk_for_database};
-use regex::Regex;
+use dbx_core::sql_risk::{SqlRisk, classify_sql_risk_for_database, repeating_changes_data};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -53,34 +50,13 @@ pub(crate) struct Questions {
     pub(crate) dangerous: bool,
 }
 
-/// The end of a SELECT that locks the rows it reads.
-static LOCKING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bfor\s+(no\s+key\s+update|key\s+share|update|share)(\s+of\s+[\w.,\s]+?)?(\s+nowait|\s+skip\s+locked)?[\s;]*$").unwrap()
-});
-
-/// EXPLAIN with its options, up to the statement it explains.
-static EXPLAIN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*explain\b(\s*\([^)]*\)|\s+(analy[sz]e|verbose|extended|format\s*=\s*\w+)\b)*").unwrap()
-});
-static ANALYZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\banaly[sz]e\b").unwrap());
-
-/// Whether running a statement once more could change something once more. A lock of the
-/// rows it reads, which dbx-core takes for a write, does not count.
-pub(crate) fn writes(sql: &str, database_type: DatabaseType) -> bool {
-    let code = strip_sql_comments(sql);
-    // dbx-core knows EXPLAIN ANALYZE DELETE, but not EXPLAIN (ANALYZE) DELETE.
-    if let Some(options) = EXPLAIN.find(&code) {
-        return ANALYZE.is_match(options.as_str()) && writes(&code[options.end()..], database_type);
-    }
-    let changes = |sql: &str| !matches!(classify_sql_risk_for_database(sql, database_type), Ok(SqlRisk::ReadOnly));
-    changes(sql) && changes(&LOCKING.replace(sql.trim_end(), ""))
-}
-
 fn questions(connection: &ConnectionConfig, database: &str, sql: &str, settings: &Value, unlocked: bool) -> Questions {
     let database_type = connection.db_type;
     let confirms = settings[CONFIRM].as_bool().unwrap_or(true);
     let mutation = !matches!(classify_sql_risk_for_database(sql, database_type), Ok(SqlRisk::ReadOnly))
-        || split_sql_statements_for_database(sql, database_type).iter().any(|sql| writes(sql, database_type));
+        || split_sql_statements_for_database(sql, database_type)
+            .iter()
+            .any(|sql| repeating_changes_data(sql, database_type));
     Questions {
         blocked: if confirms && settings[BLOCK_DDL] == true { ddl(sql, database_type) } else { Vec::new() },
         // DuckDB cannot unlock such a connection; it refuses the write itself.
@@ -124,8 +100,15 @@ fn is_dangerous(sql: &str, database_type: DatabaseType) -> bool {
         || split_sql_statements_for_database(sql, database_type).iter().any(|statement| {
             let code = strip_sql_comments(statement);
             changes(&code)
-                || matches!(first_word(&code).as_str(), "WITH" | "EXPLAIN") && writes(statement, database_type)
+                || matches!(first_word(&code).as_str(), "WITH" | "EXPLAIN")
+                    && repeating_changes_data(statement, database_type)
         })
+}
+
+/// Whether a request to a search engine may change something. It is no SQL, so it is not
+/// split into statements.
+pub(crate) fn request_writes(request: &str, database_type: DatabaseType) -> bool {
+    !matches!(classify_sql_risk_for_database(request, database_type), Ok(SqlRisk::ReadOnly))
 }
 
 pub(crate) fn first_word(sql: &str) -> String {
@@ -155,7 +138,7 @@ impl Session {
             }
             let requests = elastic_editor::requests(&script.sql, connection.db_type)?;
             if !requests.is_empty() {
-                let write = requests.iter().any(|r| writes(&script.sql[r.start..r.end], connection.db_type));
+                let write = requests.iter().any(|r| request_writes(&script.sql[r.start..r.end], connection.db_type));
                 let dangerous = requests.iter().any(|request| request.dangerous) || script.again && write;
                 return Ok(Questions {
                     read_only: write && connection.read_only && !unlocked,
@@ -166,7 +149,7 @@ impl Session {
             }
             let mut questions = questions(&connection, &database, &script.sql, &settings, unlocked);
             if script.again && settings[CONFIRM].as_bool().unwrap_or(true) {
-                questions.dangerous |= writes(&script.sql, connection.db_type);
+                questions.dangerous |= repeating_changes_data(&script.sql, connection.db_type);
             }
             Ok(questions)
         })
@@ -247,9 +230,12 @@ mod tests {
             ("DELETE FROM t RETURNING * -- for update", true),
             ("INSERT INTO t VALUES (1) RETURNING *", true),
             ("WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", true),
-            ("SELECT nextval('s')", true),
+            // More numbers leave a gap and change no rows.
+            ("SELECT nextval('s')", false),
+            ("TABLE t", false),
+            ("VALUES (1), (2)", false),
         ] {
-            assert_eq!(writes(sql, DatabaseType::Postgres), expected, "{sql}");
+            assert_eq!(repeating_changes_data(sql, DatabaseType::Postgres), expected, "{sql}");
         }
     }
 

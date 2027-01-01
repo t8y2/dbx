@@ -18,7 +18,7 @@ const languages = ["az", "es", "fr", "id", "it", "ja", "ko", "pl", "pt-BR", "ru"
 
 // The parts of the web client this client does not have. Their texts are a third of all.
 const unused = new Set(
-  "damengDump damengUserAdmin docs doltVersionControl meilisearch migration nativeJobs oceanbaseCloneDialog oceanbasePrimaryKey oracleDatapump oracleSecurity plDebug sqlServerTrace starrocksLayout xuguUserPermissions".split(" "),
+  "damengDump damengUserAdmin docs doltVersionControl migration nativeJobs oceanbaseCloneDialog oceanbasePrimaryKey oracleDatapump oracleSecurity plDebug sqlServerTrace starrocksLayout xuguUserPermissions".split(" "),
 );
 // What is used of them all the same: the comparison of two texts, which etcd has too.
 const used = new Set(["inlineCompare", "diffStats", "previousDifference", "nextDifference", "currentVersionContent", "publishVersionContent"].map((name) => `nacos.${name}`));
@@ -106,7 +106,10 @@ for (const language of languages) {
     return [...votes].sort((a, b) => b[1] - a[1])[0]?.[0];
   };
   const say = (text, from) => (text && text !== from ? translated(text, from) : ""); // nothing: it stays English
-  write(language, [...rows.map((text) => say(best(text), text)), ...[...named].map((name) => say(messages[name], en[name]))]);
+  // Chinese has every text, so one that is as in English is meant to be: a Core of Solr. The
+  // others may only lack it, and say what they say elsewhere.
+  const meant = (name) => (language.startsWith("zh") && messages[name] === en[name] ? translated(en[name], en[name]) : say(messages[name], en[name]));
+  write(language, [...rows.map((text) => say(best(text), text)), ...[...named].map(meant)]);
 }
 
 // A test compares this with the files, as for web-sql.js.

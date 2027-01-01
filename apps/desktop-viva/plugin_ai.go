@@ -178,6 +178,11 @@ type aiOpening struct {
 
 // openTopic begins a chat about what a plugin has handed over.
 func (w *workspace) openTopic(opening aiOpening) {
+	if !w.ai.loaded {
+		w.ai.opening = &opening
+		w.loadAI()
+		return
+	}
 	c := w.ai.settings.Selection.newChat()
 	c.topic, c.chosen, c.mode, c.action = &opening.Topic, true, askMode, generalAction
 	if id := opening.Topic.connection(); w.connection(id) != nil {

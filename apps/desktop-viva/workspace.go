@@ -18,6 +18,7 @@ type connection struct {
 	Database     string `json:"database"`
 	Host         string `json:"host"`
 	Port         int    `json:"port"`
+	Username     string `json:"username"`
 
 	DriverProfile string `json:"driver_profile"`
 	DriverLabel   string `json:"driver_label"`
@@ -26,7 +27,9 @@ type connection struct {
 	ProviderType  string `json:"plugin_connection_type"`
 	DefaultSchema string `json:"default_schema"`
 	// Shown changes with the databases and schemas that are to be shown.
-	Shown string `json:"shown"`
+	Shown      string `json:"shown"`
+	HidesUsers bool   `json:"hides_users"`
+	LoadsAll   bool   `json:"loads_all"` // all tables of a database at once
 	connectionLook
 }
 
@@ -39,10 +42,11 @@ type connectionLook struct {
 	Production          bool   `json:"is_production"`
 	ProductionDatabases string `json:"production_databases"` // one on a line
 	BadgeScope          string `json:"production_badge_scope"`
-	Redis               string `json:"redis"`  // a redisLook as JSON
-	Consul              string `json:"consul"` // consulSettings as JSON
-	Nacos               string `json:"nacos"`  // a nacosLook
-	Mq                  string `json:"mq"`     // an mqLook as JSON
+	Redis               string `json:"redis"`     // a redisLook as JSON
+	Consul              string `json:"consul"`    // consulSettings as JSON
+	Nacos               string `json:"nacos"`     // a nacosLook
+	Mq                  string `json:"mq"`        // an mqLook as JSON
+	Watermark           string `json:"watermark"` // a watermark as JSON
 }
 
 // workspace is the window: the connections beside the open tabs. Each area keeps its
@@ -115,6 +119,8 @@ type workspace struct {
 	routine      routineDialog
 	mongo        mongoParts
 	elastic      elasticParts
+	meili        meiliIndexForm
+	hbase        hbaseTableForm
 	redis        redisDialogs
 	nacos        nacosDialogs
 	keysAccess   map[string]keysAccess // of the users of etcd, by connection
@@ -250,6 +256,8 @@ func (w *workspace) view() {
 	w.declareDiagram()
 	w.mongo.declare(w)
 	w.elastic.declare(w)
+	w.meili.declare(w)
+	w.hbase.declare(w)
 	w.gate.declare(w)
 	w.admin.declare(w)
 	w.changes.declare(w)
@@ -269,6 +277,8 @@ func (w *workspace) view() {
 	w.library.saving.declare(w)
 	w.library.panel.question.declare(w)
 	w.declareSettingsQuestion()
+	w.declareSyncChoice()
+	w.declarePutBack()
 	ui.Toasts(&w.toaster)
 	w.tasks.answerToasts(w)
 	w.keepSplitters()

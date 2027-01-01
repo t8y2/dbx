@@ -153,3 +153,13 @@ func TestAnImportRefreshesTheTabsOfItsTable(t *testing.T) {
 		t.Error("a tab lost what the user typed")
 	}
 }
+
+func TestOnlyDelimitedFilesAreDecoded(t *testing.T) {
+	for _, format := range importFormats {
+		options := newImportOptions(format.id)
+		options.DecodeGuard = true
+		if guard := options.parse("mysql").DecodeGuard; (guard != nil && *guard) != delimited(format.id) {
+			t.Errorf("%s: %v", format.id, guard)
+		}
+	}
+}

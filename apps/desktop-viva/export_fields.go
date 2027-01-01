@@ -162,7 +162,7 @@ func (d *databaseExport) declareOptions(w *workspace) {
 		if mysql && o.Structure {
 			tickLine("Omit AUTO_INCREMENT (for fresh-install scripts)", &o.OmitIncrement, true)
 		}
-		if mysql && o.Data {
+		if mysql && (o.Data || o.Objects) {
 			tickLine("Omit database prefix in table names", &o.OmitDatabase, true)
 		}
 		if o.Data {

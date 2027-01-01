@@ -12,10 +12,11 @@ use dbx_core::data_grid_sql::{
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::query_execution_sql::strip_sql_comments;
 use dbx_core::sql::split_sql_statements_for_database;
+use dbx_core::sql_risk::repeating_changes_data;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::safety::{first_word, writes};
+use crate::safety::first_word;
 use crate::session::{Session, Target};
 
 #[derive(Deserialize)]
@@ -125,8 +126,9 @@ fn source(database_type: DatabaseType, sql: &str, columns: &[String]) -> Option<
     let selects = word == "SELECT" || word == "WITH" && database_type != SqlServer;
     // SQL Server takes no ORDER BY in a subquery.
     let ends: &[&str] = if database_type == SqlServer { &["INTO", "ORDER", "OPTION", "FOR"] } else { &["INTO"] };
-    let fits =
-        selects && !writes(statement, database_type) && !outer_words(statement).any(|word| ends.contains(&&*word));
+    let fits = selects
+        && !repeating_changes_data(statement, database_type)
+        && !outer_words(statement).any(|word| ends.contains(&&*word));
     fits.then(|| statement.to_string())
 }
 

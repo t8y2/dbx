@@ -29,7 +29,7 @@ const (
 	queues      kindCategory = "Message queues"
 )
 
-var kindCategories = []kindCategory{relational, analytics, chinese, lightweight, documents, graphs, timeSeries, registries, queues}
+var kindCategories = []kindCategory{relational, analytics, chinese, lightweight, documents, graphs, timeSeries, registries, queues, pluginKinds}
 
 const (
 	mysqlURL    = "mysql://user:password@host:port/database"
@@ -127,6 +127,9 @@ var connectionKinds = []connectionKind{
 	{"easysearch", "Easysearch", "easysearch", documents, 9200, "", "", "http://user:password@host:port"},
 	{"dynamodb", "Amazon DynamoDB", "dynamodb", documents, 443, "", "", "https://" + dynamoHost},
 	{"couchdb", "Apache CouchDB", "couchdb", documents, 5984, "", "", "http://user:password@host:5984"},
+	{"meilisearch", "Meilisearch", "meilisearch", documents, 7700, "", "", "http://host:7700/path"},
+	{"hbase", "Apache HBase", "hbase", documents, 8080, "", "", postgresURL},
+	{"solr", "Apache Solr", "solr", documents, 8983, "", "", "http://user:password@host:8983"},
 	{"manticoresearch", "Manticore Search", "manticoresearch", documents, 9306, "root", "", mysqlURL},
 	{"cassandra", "Cassandra", "cassandra", documents, 9042, "cassandra", "", postgresURL},
 
@@ -224,6 +227,9 @@ func (k *connectionKind) storedProfile() string {
 	if k.is("gbase") {
 		return "gbase8a"
 	}
+	if k.isPlugin() {
+		return pluginDatabase
+	}
 	switch k.databaseType {
 	case "influxdb3":
 		return "influxdb"
@@ -257,7 +263,7 @@ func (k *connectionKind) hasPostgresTLS() bool {
 }
 
 func (k *connectionKind) hasPlainTLS() bool {
-	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper", "elasticsearch", "easysearch", "influxdb", "influxdb3", "victoriametrics", "nebula", "consul") || k.hasVectors()
+	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper", "elasticsearch", "easysearch", "solr", "influxdb", "influxdb3", "victoriametrics", "nebula", "consul", "meilisearch", "hbase") || k.hasVectors()
 }
 
 // hasVectors reports whether it is a database that searches vectors.
@@ -273,12 +279,12 @@ func (k *connectionKind) hasClearPassword() bool {
 }
 
 func (k *connectionKind) hasParameters() bool {
-	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis", "mq", "mqtt", "nacos", "etcd", "zookeeper", "influxdb", "influxdb3", "victoriametrics", "nebula", "cloudflare-d1", "salesforce", "consul")
+	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis", "mq", "mqtt", "nacos", "etcd", "zookeeper", "influxdb", "influxdb3", "victoriametrics", "nebula", "cloudflare-d1", "salesforce", "consul", "hbase")
 }
 
 // hasDatabase reports whether the form asks for a database.
 func (k *connectionKind) hasDatabase() bool {
-	return !k.isFile() && !k.isType("turso", "jdbc", "spanner", "mq", "mqtt", "nacos", "consul", "etcd", "zookeeper")
+	return !k.isFile() && !k.isType("turso", "jdbc", "spanner", "mq", "mqtt", "nacos", "etcd", "zookeeper", "solr", "consul", "meilisearch", "hbase")
 }
 
 // singleDatabase reports whether a connection is to one database.
@@ -287,7 +293,7 @@ func (k *connectionKind) singleDatabase() bool {
 }
 
 func (k *connectionKind) hasSchemas() bool {
-	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", "neo4j", "influxdb", "influxdb3", "victoriametrics") && !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", "neo4j", "nebula", "cloudflare-d1", "salesforce", "influxdb", "influxdb3", "victoriametrics", "consul")
+	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", "neo4j", "influxdb", "influxdb3", "victoriametrics", pluginDatabase, "nebula", "cloudflare-d1", "salesforce", "consul", "solr", "meilisearch", "hbase")
 }
 
 // hidesSystem reports whether what belongs to the server can be shown.
@@ -328,5 +334,11 @@ func (k *connectionKind) hasIdleTimeout() bool {
 }
 
 func (k *connectionKind) choosesDatabases() bool {
-	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "victoriametrics", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos") && !k.isType("victoriametrics", "cloudflare-d1", "salesforce", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos") && !k.isType("dynamodb", "couchdb", "victoriametrics", "turso", "mq", "mqtt", "consul", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
+	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "victoriametrics", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", pluginDatabase, "cloudflare-d1", "salesforce", "consul", "solr", "meilisearch")
+}
+
+// groupsTables reports whether the tables of a database are in a group of the tree, which is
+// read page by page.
+func (k *connectionKind) groupsTables() bool {
+	return !k.hasVectors() && !k.isType("redis", "mongodb", "elasticsearch", "easysearch", "mq", "mqtt", "nacos", "etcd", "zookeeper", "nebula", pluginDatabase)
 }

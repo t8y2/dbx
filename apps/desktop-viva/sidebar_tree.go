@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"slices"
+	"sync"
 )
 
 // sidebarTree is what the sidebar knows of the connections, and how it asks for more.
@@ -21,7 +22,10 @@ type sidebarTree struct {
 	settled func()
 	// reached is called when a connection was opened or closed.
 	reached func()
-	known   []connection // those the roots were made for
+	// failed is told why what the user opened is not shown, or is nil.
+	failed func(n *treeNode, err error)
+	known  []connection // those the roots were made for
+	looks  sync.Map     // the same by their ID, as connection
 	// below has the rows in a node as the user arranged them, or is nil.
 	below func(n *treeNode) []*treeNode
 }
@@ -53,6 +57,7 @@ func (t *sidebarTree) follow(connections []connection) bool {
 		}
 		roots[i].label = connection.Name
 		t.types[id] = connection.DatabaseType
+		t.looks.Store(id, connection)
 	}
 	t.roots, t.known = roots, slices.Clone(connections)
 	t.number(t.roots)
@@ -64,6 +69,7 @@ func (t *sidebarTree) accept(changed connection) {
 	for i := range t.known {
 		if t.known[i].ID == changed.ID {
 			t.known[i] = changed
+			t.looks.Store(changed.ID, changed)
 		}
 	}
 }
@@ -105,6 +111,9 @@ func (t *sidebarTree) load(n *treeNode, then func()) {
 					n.expanded = false
 					if !isCancelled(err) {
 						n.failure = err.Error()
+						if t.failed != nil {
+							t.failed(n, err)
+						}
 					}
 				} else {
 					t.profiles[n.at.ConnectionID] = profile
@@ -181,7 +190,11 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		if profile.Place != "" {
 			collections := *n
 			collections.at.Database = profile.Place
-			return t.fetchObjects(&collections, 0)
+			nodes, err := t.fetchObjects(&collections, 0)
+			if databaseType == meiliStore && err == nil {
+				nodes = append(nodes, &treeNode{kind: systemNode, label: "System management", at: n.at})
+			}
+			return nodes, err
 		}
 		if databaseType == pluginDatabase { // what it has is on the pages of the plugin
 			return nil, t.call("connections.connect", connectionRef{n.at.ConnectionID}, new(any))
@@ -202,6 +215,17 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		nodes := databaseNodes(n.at, databases)
 		for _, node := range nodes {
 			node.vectors = databaseType == "milvus"
+		}
+		if (databaseType == "postgres" || databaseType == "mysql") && !t.look(n).HidesUsers {
+		}
+		if databaseType == "sqlserver" {
+			linked := &treeNode{kind: linkedNode, label: "Linked Servers", at: target{ConnectionID: n.at.ConnectionID, Database: "master"}}
+			for _, database := range databases { // queries on a linked server go through it
+				if database.Default {
+					linked.at.Database = database.Name
+				}
+			}
+			nodes = append(nodes, linked)
 		}
 		if databaseType == "postgres" || databaseType == "mysql" {
 			nodes = append(nodes, &treeNode{kind: usersNode, label: "Users & Privileges", at: n.at})
@@ -230,12 +254,21 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 				&treeNode{kind: eventTriggersNode, label: "Event Triggers", at: n.at})
 		}
 		return append(nodes, &treeNode{kind: queriesNode, label: "Queries", at: n.at}), nil
+	case linkedNode:
+		return t.fetchLinked(n)
 	case queriesNode:
 		return t.fetchQueries(n)
 	case schemaNode:
 		return groupNodes(n.at, profile.Groups), nil
 	case groupNode:
-		return t.fetchObjects(n, 0)
+		nodes, err := t.fetchObjects(n, 0)
+		for n.of == tableKind && t.look(n).LoadsAll && err == nil && len(nodes) > 0 && nodes[len(nodes)-1].kind == moreNode {
+			last := len(nodes) - 1
+			var more []*treeNode
+			more, err = t.fetchObjects(n, nodes[last].offset)
+			nodes = append(nodes[:last], more...)
+		}
+		return nodes, err
 	case objectNode:
 		if n.of == typeObjectKind {
 			var details treeType
@@ -257,6 +290,14 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		return namedNodes(kind, n.at, entries), err
 	}
 	return nil, errors.New("nothing to load")
+}
+
+// look is what the tree shows of the connection a node is in. It is asked in the background.
+func (t *sidebarTree) look(n *treeNode) connection {
+	if look, ok := t.looks.Load(n.at.ConnectionID); ok {
+		return look.(connection)
+	}
+	return connection{}
 }
 
 func (t *sidebarTree) fetchObjects(group *treeNode, offset int) ([]*treeNode, error) {

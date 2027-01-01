@@ -22,6 +22,7 @@ type databaseChoice struct {
 // databasePicker chooses databases of a connection: those the sidebar shows, or those
 // that are in production.
 type databasePicker struct {
+	applied    bool // the user has chosen, and not gone back
 	open       bool
 	production bool
 	schemas    bool // they are the schemas of the only database there is
@@ -38,6 +39,44 @@ const (
 	availableSide = 0
 	selectedSide  = 1
 )
+
+// filterObjects chooses what of a saved connection the sidebar shows.
+func (w *workspace) filterObjects(id string) {
+	w.fillDialogThen(id, func() {
+		w.dialog.filtering = true
+		w.pickVisibleDatabases()
+	})
+}
+
+// reread shows what is in a connection as it is now, if it was open.
+func (s *sidebar) reread(id string) {
+	tree := s.contents
+	i := slices.IndexFunc(tree.roots, func(root *treeNode) bool { return root.at.ConnectionID == id })
+	if i < 0 || !tree.roots[i].expanded {
+		return
+	}
+	s.stale = true
+	tree.follow(s.workspace.connections)
+	if root := tree.roots[i]; !root.expanded {
+		tree.toggle(root)
+	}
+}
+
+// declareFilter is that choice without the form of the connection.
+func (w *workspace) declareFilter() {
+	d := &w.dialog
+	d.databases.declare(d)
+	switch {
+	case d.databases.open || d.busy != noWork:
+	case d.databases.applied:
+		d.databases.applied = false
+		ui.After(w.saveConnection)
+	case d.failed:
+		ui.After(func() { w.toaster.Show(d.outcome, "", ui.ToastError); w.closeDialog() })
+	default:
+		ui.After(w.closeDialog)
+	}
+}
 
 func (w *workspace) pickVisibleDatabases()    { w.pickDatabases(false) }
 func (w *workspace) pickProductionDatabases() { w.pickDatabases(true) }
@@ -200,12 +239,20 @@ func (c *connectionConfig) visibleSummary(names []databaseChoice) string {
 		if !ok && c.VisibleDatabases == nil {
 			return "Visible Object Filter"
 		}
-		return trf("%d/%d selected", max(len(chosen), len(c.VisibleDatabases)), len(names))
+		return selectedOf(max(len(chosen), len(c.VisibleDatabases)), len(names))
 	}
 	if c.VisibleDatabases == nil && (len(c.VisiblePatterns) == 0 || slices.Equal(c.VisiblePatterns, everyDatabase)) {
 		return "Select Visible Databases"
 	}
-	return trf("%d/%d selected", len(c.VisibleDatabases), len(names))
+	return selectedOf(len(c.VisibleDatabases), len(names))
+}
+
+// selectedOf leaves out all there are while that is not known.
+func selectedOf(count, all int) string {
+	if all == 0 {
+		return trf("%d selected", count)
+	}
+	return trf("%d/%d selected", count, all)
 }
 
 func (p *databasePicker) declare(d *connectionDialog) {
@@ -256,13 +303,13 @@ func (p *databasePicker) declare(d *connectionDialog) {
 			} else if p.showSystem {
 				d.config.VisiblePatterns = everyDatabase
 			}
-			p.open = false
+			p.open, p.applied = false, true
 		}
 		ui.Spacer()
 		cancel = textButton("Cancel", outlineButton, nil).Clicked()
 		if enabled(textButton("Save", primaryButton, nil), p.failure == "" && (len(p.selected) > 0 || p.rules != nil)).Clicked() {
 			p.save(&d.config)
-			p.open = false
+			p.open, p.applied = false, true
 		}
 	})
 	if cancel || dismissed || closed {
@@ -335,7 +382,7 @@ func (p *databasePicker) declareSide(side int, title string) {
 			if strings.TrimSpace(p.search[side]) != "" {
 				count = fmt.Sprintf("%d/%d", len(names), all)
 			}
-			ui.Text(fmt.Sprintf("%s (%s)", title, count)).FontSize(12).Bold().Color(ink)
+			ui.Text(fmt.Sprintf("%s (%s)", tr(title), count)).FontSize(12).Bold().Color(ink)
 			label := trf("Search %s...", strings.ToLower(tr(title)))
 			ui.TextField(&p.search[side], label, label).Icon(lucide.Search).FillWidth().Height(34).
 				Tooltip(tr(p.words().wildcard))

@@ -16,26 +16,29 @@ import (
 // connectionDialog adds and edits connections. Its parts are in connection_basic.go,
 // connection_tls.go, connection_tunnel.go and connection_advanced.go, one for each tab.
 type connectionDialog struct {
-	open    bool
-	editing bool // a saved connection, whose type is given
-	picking bool // the type of a new one is being chosen
-	picker  kindPicker
-	tab     connectionTab
-	kind    *connectionKind
-	config  connectionConfig
-	limits  timeLimits
+	open      bool
+	editing   bool // a saved connection, whose type is given
+	filtering bool // only what of the connection shows is being chosen
+	picking   bool // the type of a new one is being chosen
+	picker    kindPicker
+	tab       connectionTab
+	kind      *connectionKind
+	config    connectionConfig
+	limits    timeLimits
 	fieldStates
+	meili meiliAddress
 
 	salesforce salesforceSignIn
 
-	url      string               // pasted, to fill in the connection from
-	applied  string               // the last one that was
-	custom   *ui.ColorPickerState // outlives the dialog, which closes while it is painted
-	layer    string               // the ID of the one being edited
-	agent    agentKeys
-	profiles []transportLayer
-	drag     ui.DragState
-	protects bool // production safeguards are on, also while no database is chosen
+	url        string               // pasted, to fill in the connection from
+	applied    string               // the last one that was
+	markCustom *ui.ColorPickerState // for the watermark
+	custom     *ui.ColorPickerState // outlives the dialog, which closes while it is painted
+	layer      string               // the ID of the one being edited
+	agent      agentKeys
+	profiles   []transportLayer
+	drag       ui.DragState
+	protects   bool // production safeguards are on, also while no database is chosen
 
 	parameters     parameterEditor
 	databases      databasePicker
@@ -69,6 +72,9 @@ type connectionDialog struct {
 	mq   mqSettings // what the form of a message queue edits
 	mqtt mqttSettings
 
+	provider *pluginProvider // of a connection of a plugin that is installed
+	plugin   *pluginValues
+
 	deleting     []connection // asked about
 	redisPreview *string      // the limit as it is typed, nil until the field was there
 }
@@ -89,16 +95,25 @@ const (
 	testWork
 	tunnelWork
 	databaseWork
+	actionWork // of a plugin
 	saveWork
 )
 
 // newConnection opens the dialog on the choice of a type.
-func (w *workspace) newConnection() {
+func (w *workspace) newConnection() { w.newConnectionOf(nil) }
+
+// newConnectionOf opens it on the form of a type of a plugin, if there is one given.
+func (w *workspace) newConnectionOf(provider *pluginProvider) {
 	d := &w.dialog
 	*d = connectionDialog{open: true, picking: true, task: d.task + 1, profiles: d.profiles}
 	d.begin(&connectionKinds[0], newConfig(&connectionKinds[0]))
 	d.picker.begin()
 	d.group = w.sidebar.selectedGroup()
+	if provider != nil {
+		d.picker.plugins, d.picking = w.plugins.providers, false
+		d.choose(&provider.connectionKind)
+		d.picker.show(d.kind)
+	}
 	w.fillDialog("")
 }
 
@@ -107,7 +122,10 @@ func (w *workspace) editConnection(id string) { w.fillDialog(id) }
 
 // fillDialog reads what the dialog needs of the core: the connection to edit, or for a
 // new one the time limits it starts with.
-func (w *workspace) fillDialog(id string) {
+func (w *workspace) fillDialog(id string) { w.fillDialogThen(id, nil) }
+
+// fillDialogThen calls then once the dialog has it.
+func (w *workspace) fillDialogThen(id string, then func()) {
 	task := w.dialog.task
 	w.background.run(func() func() {
 		draft, err := w.core.connectionDraft(id)
@@ -115,30 +133,57 @@ func (w *workspace) fillDialog(id string) {
 		if err == nil && id != "" {
 			config, err = decodeConfig(draft.Config)
 		}
-		profiles, profileErr := w.core.tunnelProfiles()
 		return func() {
 			d := &w.dialog
-			if err != nil {
+			switch {
+			case err != nil:
 				w.report(err)
-				return
-			}
-			if id != "" {
-				kind := kindOf(config.DatabaseType, config.DriverProfile)
-				if kind == nil {
-					w.toaster.Show(trf("This client cannot edit %s connections", firstText(config.DriverLabel, config.DatabaseType)), "", ui.ToastWarning)
-					return
+			case id != "":
+				if w.showConnection(config, draft) && then != nil {
+					then()
 				}
-				*d = connectionDialog{open: true, editing: true, task: task + 1}
-				d.begin(kind, config)
-			} else if d.task != task {
-				return
+			case d.task == task:
+				d.limits.load(&d.config, draft)
+				if then != nil {
+					then()
+				}
 			}
-			d.limits.load(&d.config, draft)
-			w.report(profileErr)
-			d.profiles = profiles
+		}
+	})
+	w.readTunnels()
+}
+
+// readTunnels reads what the page for tunnels offers.
+func (w *workspace) readTunnels() {
+	w.background.run(func() func() {
+		profiles, err := w.core.tunnelProfiles()
+		return func() {
+			w.report(err)
+			w.dialog.profiles = profiles
 		}
 	})
 	w.loadSSHHosts()
+}
+
+// showConnection opens the dialog on a connection, and reports whether there is a form for it.
+func (w *workspace) showConnection(config connectionConfig, draft savedDraft) bool {
+	d := &w.dialog
+	kind := kindOf(config.DatabaseType, config.DriverProfile)
+	if config.DatabaseType == pluginDatabase {
+		kind = w.plugins.pluginKindOf(&config)
+	}
+	if kind == nil {
+		w.toaster.Show(trf("This client cannot edit %s connections", firstText(config.DriverLabel, config.DatabaseType)), "", ui.ToastWarning)
+		return false
+	}
+	*d = connectionDialog{open: true, editing: true, task: d.task + 1, profiles: d.profiles}
+	d.begin(kind, config)
+	if d.provider = w.plugins.provider(kind); d.provider != nil {
+		d.plugin = newPluginValues(d.provider.of)
+		d.plugin.take(&d.config)
+	}
+	d.limits.load(&d.config, draft)
+	return true
 }
 
 func (d *connectionDialog) begin(kind *connectionKind, config connectionConfig) {
@@ -146,6 +191,7 @@ func (d *connectionDialog) begin(kind *connectionKind, config connectionConfig) 
 	d.byURL = config.ConnectionString != ""
 	d.salesforce.leave()
 	d.beginMq()
+	d.markCustom = new(ui.ColorPickerState)
 	d.fieldStates, d.custom, d.urls = newFieldStates(), new(ui.ColorPickerState), map[string]string{}
 	d.tested, d.showNotes = d.config.tested(), prefs.ConnectionNotes
 	d.everyNamespace = d.editing && len(config.VisibleDatabases) == 0 && len(config.nacos().Managed) == 0
@@ -173,6 +219,11 @@ func (d *connectionDialog) choose(kind *connectionKind) {
 		d.beginMq()
 		d.fieldStates, d.urls, d.builder = newFieldStates(), map[string]string{}, urlBuilder{}
 		d.manual, d.kerberos, d.spanner = false, false, ""
+		if kind.isPlugin() {
+			d.becomePlugin(kind)
+		} else if d.plugin != nil {
+			d.provider, d.plugin, d.config.Name = nil, nil, ""
+		}
 		d.forget()
 	}
 }
@@ -197,6 +248,9 @@ func (d *connectionDialog) outdated() bool {
 
 // ready is the connection as it is entered, checked and complete.
 func (d *connectionDialog) ready() (connectionDraft, error) {
+	if d.kind.isPlugin() {
+		return d.readyPlugin(true)
+	}
 	if err := d.takeURL(); err != nil {
 		return connectionDraft{}, err
 	}
@@ -207,6 +261,14 @@ func (d *connectionDialog) ready() (connectionDraft, error) {
 	config.Info = d.verified()
 	if d.kind.isMongo() {
 		config.completeMongo(d.byURL)
+	}
+	if d.kind.isType(meiliStore) {
+		if d.meili.typed != d.meili.of {
+			if err := d.meili.take(&config); err != nil {
+				return connectionDraft{}, err
+			}
+		}
+		config.Username, config.Password = "", strings.TrimSpace(config.Password)
 	}
 	if d.kind.isType("elasticsearch") {
 		config.completeElastic()
@@ -319,7 +381,9 @@ func (w *workspace) saveConnection() {
 	w.attempt(saveWork, func(draft connectionDraft) (func(), error) {
 		saved, err := w.core.saveConnection(draft)
 		return func() {
-			w.putConnection(saved)
+			if w.putConnection(saved); w.dialog.filtering {
+				w.sidebar.reread(saved.ID)
+			}
 			w.showNotes(w.dialog.showNotes)
 			w.keepRedisPreview(w.dialog.redisPreview)
 			if connect { // the storage does not keep the order without a layout
@@ -351,10 +415,12 @@ func (w *workspace) declareConnectionDialog() {
 	}
 	ui.Key("connection dialog")
 	switch {
+	case d.filtering:
+		w.declareFilter()
 	case d.parameters.open:
 		d.parameters.declare(d)
 	case d.picking:
-		if dismissed, closed := d.declarePicker(); dismissed || closed {
+		if dismissed, closed := w.declarePicker(); dismissed || closed {
 			ui.After(w.closeDialog)
 		}
 	default:
@@ -459,6 +525,9 @@ func (w *workspace) declareConnectionButtons() {
 		d.pickAgain()
 	}
 	ui.Row().Basis(0).Grow(1).MinWidth(0).Gap(8).Items(ui.Center).Children(func() {
+		if d.busy == actionWork {
+			turning(14, mutedInk)
+		}
 		if d.outcome == "" {
 			return
 		}
@@ -472,6 +541,10 @@ func (w *workspace) declareConnectionButtons() {
 			w.copyText(d.outcome)
 		}
 	})
+	if d.kind.isPlugin() {
+		w.declarePluginButtons()
+		return
+	}
 	complete := strings.TrimSpace(d.config.Host) != "" || strings.TrimSpace(d.url) != "" ||
 		(d.kind.isType("jdbc", "goldendb") && strings.TrimSpace(d.config.ConnectionString) != "") || d.kind.isType("oracle", "spanner")
 	idle := d.busy == noWork

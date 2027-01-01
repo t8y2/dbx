@@ -11,6 +11,7 @@ use dbx_core::db::ssh_prompt::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
 
+use crate::liveness::Closed;
 use crate::passwords::PasswordQuestion;
 use crate::session::Session;
 
@@ -40,6 +41,8 @@ pub(crate) enum Event {
     Password(PasswordQuestion),
     /// This client began to back a database up, or is done with it.
     Backup(bool),
+    /// A connection ended, which the user did not do.
+    Closed(Closed),
     End,
 }
 

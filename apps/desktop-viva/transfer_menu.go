@@ -28,7 +28,7 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 	c := w.connection(n.at.ConnectionID)
 	table := n.kind == objectNode && n.of.opensData()
 	place := n.kind == databaseNode || n.kind == schemaNode || n.kind == groupNode && n.of == tableKind
-	only := c != nil && looksOnly(c.DatabaseType)
+	only := c != nil && (looksOnly(c.DatabaseType) || n.at.isLinked())
 	if only && (!table || c.DatabaseType == "nebula") || c == nil || !c.hasTables() || !table && !place && n.kind != connectionNode {
 		return
 	}
@@ -60,7 +60,7 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 				ui.After(func() { w.transferFrom(n.at) })
 			}
 		}
-		if (n.kind == databaseNode || n.kind == schemaNode || table && n.of == tableKind) && w.comparesData(c) {
+		if (n.kind == databaseNode || n.kind == schemaNode || table && n.of == tableKind) && !only && w.comparesData(c) {
 			if tools.Item(tr("Compare Data")).Icon(lucide.ArrowRightLeft).Clicked() {
 				ui.After(func() { w.compareDataFrom(n.at, n.object.Name) })
 			}

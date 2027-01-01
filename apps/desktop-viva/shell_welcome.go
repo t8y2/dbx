@@ -58,7 +58,7 @@ func startCard() ui.Box {
 
 func cardTitle(title string) {
 	ui.Row().FillWidth().Height(44).Shrink(0).PadX(16).Items(ui.Center).Children(func() {
-		ui.Text(tr(title)).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(title).FontSize(14).Weight(gfx.WeightMedium).Color(ink)
 	})
 	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 }
@@ -66,7 +66,7 @@ func cardTitle(title string) {
 // declareQuickStart lists the first connections, each of which opens a query.
 func (w *workspace) declareQuickStart() {
 	startCard().Basis(0).Grow(1.2).Shrink(1).Children(func() {
-		cardTitle("Quick Start")
+		cardTitle(tr("Quick Start"))
 		if len(w.connections) == 0 {
 			ui.Text(tr("No connections yet")).FontSize(14).Color(mutedInk).MarginSides(32, 16, 32, 16)
 		}

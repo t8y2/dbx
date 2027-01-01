@@ -41,6 +41,12 @@ type connectionConfig struct {
 	InitScript       string          `json:"init_script"`
 	External         json.RawMessage `json:"external_config"` // what only one type has
 
+	// Which plugin it is of, and what only the plugin knows and must stay secret.
+	PluginID     string            `json:"plugin_id,omitempty"`
+	Provider     string            `json:"plugin_connection_provider,omitempty"`
+	ProviderType string            `json:"plugin_connection_type,omitempty"`
+	Secrets      map[string]string `json:"connection_secrets,omitzero"`
+
 	// Info is what the server said about itself when the connection was last tested.
 	Info *databaseInfo `json:"database_info"`
 
@@ -71,6 +77,9 @@ type connectionConfig struct {
 	VisiblePatterns  []string            `json:"visible_database_patterns"`
 	VisibleSchemas   map[string][]string `json:"visible_schemas"`
 	ShowSystem       bool                `json:"show_system_schemas"`
+	ShowUsers        *bool               `json:"show_user_admin"` // nil when they are
+	LoadsAll         bool                `json:"sidebar_auto_load_all_tables"`
+	Watermark        *watermark          `json:"watermark"`
 
 	redisSettings
 }
@@ -151,6 +160,7 @@ func (c *connectionConfig) become(kind *connectionKind) {
 	c.Port, c.Username, c.URLParams = kind.port, kind.user, kind.usualParameters()
 	c.ConnectionString, c.OracleType, c.SysDBA, c.GBaseServer, c.InformixServer = "", "", false, "", ""
 	c.DriverClass, c.DriverPaths, c.JavaOptions, c.InitScript, c.External = "", nil, nil, "", nil
+	c.PluginID, c.Provider, c.ProviderType, c.Secrets = "", "", "", nil
 	c.redisSettings.reset(kind)
 	switch {
 	case kind.isType("h2"):
@@ -164,11 +174,25 @@ func (c *connectionConfig) become(kind *connectionKind) {
 		c.Host = "https://www.googleapis.com/bigquery/v2"
 	case kind.isType(dynamoStore):
 		c.Host, c.Database, c.SSL = dynamoHost, dynamoRegion, true
-	case kind.isFile() || kind.isType("turso", "spanner", "salesforce", "cloudflare-d1"):
+	case kind.isFile() || kind.isType("turso", "spanner", "salesforce", "cloudflare-d1", pluginDatabase):
 		c.Host = ""
 	case c.Host == "":
 		c.Host = "127.0.0.1"
 	}
+}
+
+// MarshalJSON writes a connection for DBX core, which takes no null for a list.
+func (c connectionConfig) MarshalJSON() ([]byte, error) {
+	type plain connectionConfig
+	if c.Layers == nil {
+		c.Layers = []transportLayer{}
+	}
+	for _, list := range []*[]string{&c.DriverPaths, &c.JavaOptions, &c.ProductionDatabases} {
+		if *list == nil {
+			*list = []string{}
+		}
+	}
+	return json.Marshal(plain(c))
 }
 
 // decodeConfig reads a stored connection.

@@ -55,6 +55,10 @@ type documentsPage struct {
 
 // openDocuments shows the tab of a collection, or opens one. another opens a second.
 func (w *workspace) openDocuments(object objectRequest, another bool) {
+	if w.databaseType(object.target) == meiliStore {
+		w.openMeili(object.target, object.Name)
+		return
+	}
 	for _, tab := range w.tabs {
 		if page, ok := tab.(*documentsPage); ok && !another && page.object.target == object.target && page.object.Name == object.Name {
 			w.activate(page)
@@ -88,7 +92,7 @@ func (p *documentsPage) baseTitle() string         { return cmp.Or(p.title, p.ob
 func (*documentsPage) icon() (gfx.Icon, gfx.Color) { return lucide.Table, green400 }
 
 func (p *documentsPage) facts() [][2]string {
-	return append(p.serverPage.facts()[:2], [2]string{map[string]string{mongoStore: "Collection:", elasticStore: "Index:", dynamoStore: "Table:", couchStore: "Database:"}[p.store()], p.object.Name})
+	return append(p.serverPage.facts()[:2], [2]string{map[string]string{mongoStore: "Collection:", elasticStore: "Index:", dynamoStore: "Table:", couchStore: "Database:", solrStore: "Core:"}[p.store()], p.object.Name})
 }
 
 func (p *documentsPage) drafted() bool { return p.rows.draftedRows() > 0 || p.reader.changed() }
@@ -406,7 +410,7 @@ func (p *documentsPage) countLabel() string {
 		return trf("≥%d Items", current.estimate)
 	case p.store() == dynamoStore && current != nil:
 		return trf("%d Items", current.total)
-	case p.store() == couchStore && current != nil:
+	case (p.store() == couchStore || p.store() == solrStore) && current != nil:
 		return trf("%d Documents", max(current.total, current.estimate))
 	case p.shown == nil || current == nil:
 		return "0 documents"

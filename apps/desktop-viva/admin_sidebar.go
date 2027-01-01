@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -217,8 +218,13 @@ func (w *workspace) dropSchema(at target) {
 // openTemplate opens a tab with the statement that creates an object, for the user to
 // finish.
 func (w *workspace) openTemplate(at target, title string, change adminChange) {
+	w.openTemplateFor(at, title, change, "")
+}
+
+// openTemplateFor is openTemplate for a trigger of a table.
+func (w *workspace) openTemplateFor(at target, title string, change adminChange, table string) {
 	w.background.run(func() func() {
-		sql, err := w.core.adminStatement(at, change, "", "")
+		sql, err := w.core.adminStatement(at, change, table, "")
 		return func() {
 			if err != nil {
 				w.reportOperation(err)
@@ -228,11 +234,18 @@ func (w *workspace) openTemplate(at target, title string, change adminChange) {
 			tab.saved = "" // there is nothing yet that it could be the same as
 			if change == newView {
 				view := objectRequest{target: at, Name: "new_view", Kind: viewKind}
-				tab.source = &sourceTab{object: view, label: view.Name, editable: true}
+				tab.source = &sourceTab{workspace: w, object: view, label: view.Name, editable: true}
+			}
+			if kind, ok := templateKinds[change]; ok {
+				object := objectRequest{target: at, Name: "new_" + strings.ToLower(string(kind)), Kind: kind}
+				tab.source = &sourceTab{workspace: w, object: object, label: object.Name, editable: true, draft: true}
 			}
 		}
 	})
 }
+
+// templateKinds are the objects whose templates only create one, whatever name it gets.
+var templateKinds = map[adminChange]objectKind{newProcedure: procedureKind, newFunction: functionKind, newTrigger: triggerKind}
 
 // administered reports whether the forms know the statements of the server.
 func (s *sidebar) administered(n *treeNode) bool {
@@ -256,6 +269,18 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 	if n.kind == connectionNode && s.workspace.databaseType(n.at) == "redis" && s.connected(n) {
 		if menu.Item(tr("Instance Info")).Icon(lucide.Info).Clicked() {
 			ui.After(func() { s.workspace.openRedisDashboard(n.at.ConnectionID) })
+		}
+		return
+	}
+	if n.kind == connectionNode && s.workspace.databaseType(n.at) == meiliStore && s.connected(n) {
+		if !s.workspace.readOnlyNow(n.at.ConnectionID) && menu.Item(tr("Create index")).Icon(lucide.Plus).Clicked() {
+			ui.After(func() { s.workspace.meili.ask(n.at.ConnectionID) })
+		}
+		return
+	}
+	if n.kind == connectionNode && s.workspace.databaseType(n.at) == solrStore && s.connected(n) {
+		if menu.Item(tr("Server Dashboard")).Icon(lucide.Gauge).Clicked() {
+			ui.After(func() { s.workspace.openSolr(n.at.ConnectionID) })
 		}
 		return
 	}
@@ -287,10 +312,18 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 			item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
 		case n.kind == groupNode && n.of == viewKind:
 			item(menu, "Create View", lucide.Plus, func() { w.openTemplate(at, "Create View", newView) })
+		case n.kind == groupNode && n.of == eventKind:
+			item(menu, "Create Event", lucide.Plus, func() { w.openEvent(at, "", false) })
+		case (n.kind == groupNode || n.kind == detailGroupNode) && w.ownMysql(at):
+			switch n.of {
+			case procedureKind:
+				item(menu, "Create Procedure", lucide.Plus, func() { w.openTemplate(at, "Create Procedure", newProcedure) })
+			case functionKind:
+				item(menu, "Create Function", lucide.Plus, func() { w.openTemplate(at, "Create Function", newFunction) })
+			case triggerKind:
+				item(menu, "Create Trigger", lucide.Plus, func() { w.openTemplateFor(at, "Create Trigger", newTrigger, n.object.Name) })
+			}
 		}
-	}
-	if !s.administered(n) {
-		return
 	}
 	settings := func(title string, items func(menu *ui.MenuItems)) {
 		menu.Sub(tr(title), func(menu *ui.MenuItems) {
@@ -298,6 +331,14 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 			menu.FontSize(13)
 			items(menu)
 		}).Icon(lucide.Settings2)
+	}
+	if n.kind == databaseNode && w.databaseType(at) == "mysql" {
+		settings("Database settings", func(menu *ui.MenuItems) {
+			item(menu, "Edit Database Properties", lucide.SquarePen, func() { w.admin.encoding.show(w, at) })
+		})
+	}
+	if !s.administered(n) {
+		return
 	}
 	switch {
 	case n.kind == connectionNode && s.connected(n):

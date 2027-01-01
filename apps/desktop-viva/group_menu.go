@@ -156,7 +156,7 @@ func (s *sidebar) declareManagement(menu *ui.MenuItems, n *treeNode) {
 		into(strings.Join(path.names, " / "), lucide.FolderOpen, path.id)
 	}
 	if !inside("") {
-		into(tr("Ungrouped"), lucide.FolderInput, "")
+		into(trIn("connectionGroup.ungrouped", "Ungrouped"), lucide.FolderInput, "")
 	}
 	name := "Move to New Group"
 	if len(paths) > 0 {
@@ -167,6 +167,9 @@ func (s *sidebar) declareManagement(menu *ui.MenuItems, n *treeNode) {
 	}
 	if len(ids) == 1 && n.loaded && slices.ContainsFunc(n.children, func(child *treeNode) bool { return child.kind == databaseNode }) {
 		s.groupsItems(menu, n)
+	}
+	if len(ids) == 1 {
+		s.fileItems(menu, n.at.ConnectionID)
 	}
 	if menu.Item(ofSeveral("Duplicate Connection", "Duplicate Selected %d Connections", len(ids))).Icon(lucide.CopyPlus).Clicked() {
 		ui.After(func() { s.duplicate(ids) })

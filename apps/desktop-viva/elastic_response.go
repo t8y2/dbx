@@ -51,9 +51,9 @@ type responseHit struct {
 	text  json.RawMessage
 }
 
-// ofRequest reports whether the result is of a request to Elasticsearch, and not of SQL.
+// ofRequest reports whether the result is of a request, and not of SQL.
 func (r *statementResult) ofRequest() bool {
-	return speaksElastic(r.grid.databaseType) && isRequest(r.SQL)
+	return takesRequests(r.grid.databaseType) && isRequest(r.SQL)
 }
 
 // answer is the status and the body of an answer that is no rows.

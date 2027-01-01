@@ -116,9 +116,8 @@ func (w *workspace) declarePasswordQuestion() {
 		return
 	}
 	submitted, cancel := false, false
-	dismissed, closed := dialog{title: tr("Enter password"), icon: &KeyRound, asks: true, width: 420}.declare(func() {
+	dismissed, closed := dialog{title: tr("Enter password"), about: trf("Enter the password for connection “%s”. For an empty password, connect directly.", question.Connection), icon: &KeyRound, asks: true, width: 420}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			describe(trf("Enter the password for connection “%s”. For an empty password, connect directly.", question.Connection))
 			submitted = q.fields.secret(&q.password, "Password", "Password").AutoFocus().Submitted()
 			q.declareRemember("Remember password")
 		})
@@ -136,11 +135,6 @@ func (w *workspace) declarePasswordQuestion() {
 	}
 }
 
-// describe is what a question is about, close under its title.
-func describe(text string) {
-	ui.Column().FillWidth().MarginSides(-9, 0, 9, 0).Children(func() { paragraph(text) })
-}
-
 func (q *passwordQuestions) declareRemember(label string) {
 	ui.Row().Gap(8).Items(ui.Center).Children(func() {
 		box := ui.Checkbox(&q.remember, tr(label)).Size(16, 16)
@@ -151,13 +145,12 @@ func (q *passwordQuestions) declareRemember(label string) {
 func (w *workspace) declareExpired(question passwordQuestion) {
 	q := &w.passwords
 	submitted, cancel := false, false
-	dismissed, closed := dialog{title: tr("Password expired"), icon: &KeyRound, asks: true, width: 440}.declare(func() {
+	about := trf("The password for connection “%s” has expired. Set a new password to continue.", question.Connection)
+	if question.Username != "" {
+		about = trf("The password for account “%s” on connection “%s” has expired. Set a new password to continue.", question.Username, question.Connection)
+	}
+	dismissed, closed := dialog{title: tr("Password expired"), about: about, icon: &KeyRound, asks: true, width: 440}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			about := trf("The password for connection “%s” has expired. Set a new password to continue.", question.Connection)
-			if question.Username != "" {
-				about = trf("The password for account “%s” on connection “%s” has expired. Set a new password to continue.", question.Username, question.Connection)
-			}
-			describe(about)
 			field := func(value *string, label, placeholder string) ui.Box {
 				var box ui.Box
 				ui.Column().FillWidth().Gap(6).Children(func() {

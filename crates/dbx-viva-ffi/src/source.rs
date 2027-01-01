@@ -2,8 +2,10 @@
 //! place. It follows `loadSourcePanel` and `saveSource` in ObjectBrowser.vue.
 
 use dbx_core::db::ObjectSourceKind;
+use dbx_core::models::connection::DatabaseType;
 use dbx_core::object_source_sql::{
-    EditableObjectSourceSqlInput, build_editable_object_source, build_executable_object_source_statements,
+    EditableObjectSourceSqlInput, NewObjectSourceStatements, build_editable_object_source,
+    build_executable_object_source_statements, build_new_object_source_statements,
 };
 use dbx_core::schema;
 use serde::{Deserialize, Serialize};
@@ -47,13 +49,15 @@ impl Session {
                 table.as_deref(),
             )
             .await?;
+            // A trigger is only replaced where the core puts the old one back on a failure. An
+            // event has a form of its own.
             let changes = !matches!(
                 kind,
-                ObjectSourceKind::Trigger
+                ObjectSourceKind::Event
                     | ObjectSourceKind::Type
                     | ObjectSourceKind::TypeBody
                     | ObjectSourceKind::Sequence
-            );
+            ) && (kind != ObjectSourceKind::Trigger || config.db_type == DatabaseType::Mysql);
             if read.editable == Some(false) || !changes {
                 return Ok(Source { source: read.source, editable: false });
             }
@@ -82,5 +86,20 @@ impl Session {
             identifier_quote: None,
         })?;
         Ok(statements.into_iter().filter(|sql| !sql.trim().is_empty()).collect())
+    }
+
+    /// The statements that make an object from a template, and what it is called. They drop
+    /// nothing, so a name that is taken fails.
+    pub(crate) fn new_source_statements(&self, edited: EditedSource) -> Result<NewObjectSourceStatements, String> {
+        let ObjectRequest { target, name, kind, .. } = edited.object;
+        let config = self.connection(&target.connection_id)?;
+        build_new_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: config.db_type,
+            object_type: source_kind(&kind)?,
+            schema: Some(query_schema(&crate::tree::database_type(&config), &target)),
+            name,
+            source: edited.source,
+            identifier_quote: None,
+        })
     }
 }

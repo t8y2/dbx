@@ -1,6 +1,9 @@
 package main
 
 import (
+	"regexp"
+	"strings"
+
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
@@ -37,6 +40,35 @@ func (s *sidebar) noteFailure(id string, err error) {
 		}
 		s.stale = true
 	}
+}
+
+// reportConnection tells that a connection failed, and offers more time if it took too long.
+func (w *workspace) reportConnection(id string, err error) {
+	if err == nil || isCancelled(err) {
+		return
+	}
+	message := trf("Connection failed: %s", err.Error())
+	if !connectionTimedOut(err.Error()) {
+		w.toaster.Show(message, "", ui.ToastError)
+		return
+	}
+	if w.sidebar.slow == nil {
+		w.sidebar.slow = map[ui.ToastID]string{}
+	}
+	w.sidebar.slow[w.toaster.ShowAction(message, "", ui.ToastError, tr("Change connection timeout"))] = id
+}
+
+var (
+	poolTimedOut  = regexp.MustCompile(`\btimeout occurred while creating a new object\b`)
+	otherTimedOut = regexp.MustCompile(`\b(?:pool\s+checkout|checkout|metadata|loading|health check|cancel request)\b`)
+	openTimedOut  = regexp.MustCompile(`(?s)\b(?:connection|connect|handshake)\b.{0,80}\b(?:timed out|timeout expired|timeout exceeded|time-out)\b|\b(?:timed out|timeout expired|timeout exceeded|time-out)\b.{0,80}\b(?:connection attempt|connect|handshake)\b`)
+)
+
+// connectionTimedOut tells a connection that did not open in time from a query that took too
+// long (queryError.ts).
+func connectionTimedOut(message string) bool {
+	message = strings.ToLower(message)
+	return poolTimedOut.MatchString(message) || !otherTimedOut.MatchString(message) && openTimedOut.MatchString(message)
 }
 
 // declareConnectionFailure is the sign that a connection did not open. It shows the error.
@@ -89,7 +121,7 @@ func (w *workspace) reconnect(id string) {
 				w.sidebar.refresh(root)
 			}
 			w.sidebar.noteFailure(id, err)
-			w.report(err)
+			w.reportConnection(id, err)
 		}
 	})
 }

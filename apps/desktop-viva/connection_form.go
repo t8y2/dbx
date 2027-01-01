@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -109,6 +110,11 @@ func choiceButton(label string, chosen bool) ui.Box {
 	return button.Children(func() { ui.Text(label).FontSize(14).Weight(gfx.WeightMedium).Color(tint) })
 }
 
+// off is a field that takes nothing now.
+func off(field ui.Box) ui.Box {
+	return field.Disabled(true).Background(fieldLine.WithAlpha(fieldLine.Alpha * 0.5))
+}
+
 // lineField is a line of text of the form.
 func lineField(value *string, label, placeholder string) ui.Box {
 	return ui.TextField(value, tr(label), placeholder).FillWidth()
@@ -127,7 +133,11 @@ func newFieldStates() fieldStates {
 
 // secret is a field for a password, which the user can have shown.
 func (f *fieldStates) secret(value *string, label, placeholder string) ui.Box {
-	field := ui.TextField(value, tr(label), tr(placeholder)).FillWidth()
+	return f.secretField(value, tr(label), tr(placeholder))
+}
+
+func (f *fieldStates) secretField(value *string, label, placeholder string) ui.Box {
+	field := ui.TextField(value, label, placeholder).FillWidth()
 	if f.reveal[label] {
 		field.Action(lucide.EyeOff, "Hide password")
 	} else {
@@ -181,6 +191,7 @@ func (w words) options() options {
 
 // called gives a choice another name, where a text of the client means more than one thing.
 func (o options) called(value, name string) options {
+	o = slices.Clone(o)
 	for i := range o {
 		if o[i].value == value {
 			o[i].name = name
@@ -200,10 +211,14 @@ func (o options) name(value string) string {
 
 // choose is a select of the form, which is as wide as its choices unless told. It returns the chosen value.
 func choose(label, value string, from options) (string, ui.Box) {
+	return selectFrom(tr(label), value, from)
+}
+
+func selectFrom(label, value string, from options) (string, ui.Box) {
 	values := make([]string, len(from))
 	for i, option := range from {
 		values[i] = option.value
 	}
-	box := ui.Select(&value, values, from.name).Label(tr(label)).Height(32)
+	box := ui.Select(&value, values, from.name).Label(label).Height(32)
 	return value, box
 }

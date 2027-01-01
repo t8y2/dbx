@@ -19,6 +19,9 @@ const (
 	dropExtension    adminChange = "dropExtension"
 	newView          adminChange = "newView" // what a tab starts with
 	newSequence      adminChange = "newSequence"
+	newProcedure     adminChange = "newProcedure"
+	newFunction      adminChange = "newFunction"
+	newTrigger       adminChange = "newTrigger"
 )
 
 // adminStatement writes the statement that changes name. value is its new name or comment,

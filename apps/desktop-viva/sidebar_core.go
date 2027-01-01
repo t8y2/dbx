@@ -51,7 +51,7 @@ func (kind objectKind) opensData() bool {
 
 // hasSource reports whether the core returns the statement that creates the object.
 func (kind objectKind) hasSource() bool {
-	return kind.opensData() || kind == procedureKind || kind == functionKind || kind == sequenceKind
+	return kind.opensData() || kind == procedureKind || kind == functionKind || kind == sequenceKind || kind == triggerKind || kind == eventKind
 }
 
 type treeDatabase struct {

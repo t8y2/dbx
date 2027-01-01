@@ -43,7 +43,7 @@ const (
 	jsonMissing
 )
 
-var newKeyTypes = options{{"string", "String"}, {"hash", "Hash"}, {"list", "List"}, {"set", "Set"}, {"zset", "Sorted Set"}, {"stream", "Stream"}, {"json", "JSON"}}
+var newKeyTypes = words{{"string", "String"}, {"hash", "Hash"}, {"list", "List"}, {"set", "Set"}, {"zset", "Sorted Set"}, {"stream", "Stream"}, {"json", "JSON"}}
 
 var newKeyAbout = map[string]string{
 	"string": "Single binary-safe value up to 512 MB. Best for cached values, counters, flags, and simple serialized data.",
@@ -241,7 +241,7 @@ func (d *newKeyDialog) declare(p *redisPage) {
 			})
 			keyField("Type", func() {
 				ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-					kind, box := choose("Type", d.kind, newKeyTypes)
+					kind, box := choose("Type", d.kind, newKeyTypes.options())
 					enabled(box.FontSize(12), !fixed)
 					if kind != d.kind {
 						d.use(p, kind)

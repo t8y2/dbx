@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+
+	"github.com/vivaui/viva/ui"
 )
 
 // connectionDraft is what the core gets of a connection that is edited.
@@ -127,6 +129,52 @@ func (w *workspace) noteOpenConnections() {
 	})
 }
 
+// closedConnection is one that ended by itself.
+type closedConnection struct {
+	ID   string `json:"id"`   // empty when it can be any
+	Idle *int   `json:"idle"` // the seconds without a query after which it was closed
+}
+
+// noteClosed shows that a connection is not open any more. Its tabs stay, and the next query
+// connects again.
+func (w *workspace) noteClosed(closed closedConnection) {
+	c := w.connection(closed.ID)
+	if closed.Idle != nil && c != nil && slices.Contains(w.open, c.ID) {
+		if root := w.sidebar.connectionRoot(c.ID); root != nil {
+			root.reset()
+			w.sidebar.stale = true
+		}
+		w.toaster.Show(trf("Connection %s was disconnected automatically after being idle for more than %d seconds; open query tabs and results were kept.", c.Name, *closed.Idle), "", ui.ToastDefault)
+	}
+	w.noteLost()
+}
+
+// noteLost finds out which connections are not open any more.
+func (w *workspace) noteLost() {
+	w.background.run(func() func() {
+		ids, err := w.core.openConnections()
+		return func() {
+			if err != nil {
+				return
+			}
+			w.open = ids
+			for _, c := range w.connections {
+				if root := w.sidebar.connectionRoot(c.ID); root != nil && !slices.Contains(ids, c.ID) {
+					root.ended = root.loaded
+				}
+			}
+			w.sidebar.stale = true
+		}
+	})
+}
+
+// noteQueryFailed finds out whether a query failed because its connection was lost.
+func (w *workspace) noteQueryFailed(id string) {
+	if slices.Contains(w.open, id) {
+		w.noteLost()
+	}
+}
+
 // noteQueried shows that a query opened its connection.
 func (w *workspace) noteQueried(id string) {
 	if !slices.Contains(w.open, id) {
@@ -141,9 +189,13 @@ func (w *workspace) connect(id string) {
 		err := w.core.explained(id, w.core.connect(id))
 		return func() {
 			w.sidebar.noteFailure(id, err)
-			w.report(err)
+			w.reportConnection(id, err)
 			w.noteOpenConnections()
-			if c := w.connection(id); err != nil && c != nil {
+			c := w.connection(id)
+			if err == nil && c != nil && c.DatabaseType == pluginDatabase {
+				w.openPluginConnection(c)
+			}
+			if err != nil && c != nil {
 				config := connectionConfig{DatabaseType: c.DatabaseType, DriverProfile: c.DriverProfile}
 				if tab, driver, ok := driverForFailure(err.Error(), &config); ok {
 					w.openDrivers(tab, driver)

@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dbx_core::connection::AppState;
@@ -20,6 +20,7 @@ use crate::mongo_shell::Names;
 use crate::passwords::Passwords;
 use crate::prompts::Prompts;
 use crate::script::ScriptTasks;
+use crate::sync::Held;
 use crate::tasks::Tasks;
 
 #[derive(Deserialize)]
@@ -55,6 +56,7 @@ pub struct Session {
     pub(crate) comparisons: Arc<Comparisons>,
     pub(crate) mongo_names: Names,
     pub(crate) backups: Backups,
+    pub(crate) held: Mutex<Option<Held>>,
 }
 
 /// The configuration of a connection, without a password the user chose not to save.
@@ -122,6 +124,8 @@ impl Session {
         if given.iter().any(|config| config.id.trim().is_empty()) {
             return Err("Every connection needs an ID".into());
         }
+        // TLS panics without one, as the drivers bring in more than one. A second session finds it there.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             // DBX connection and driver futures can exceed Tokio's default stack size.
@@ -155,6 +159,7 @@ impl Session {
         });
         let state = Arc::new(runtime.block_on(init).map_err(|error| error.to_string())??);
         let prompts = Prompts::install();
+        crate::liveness::watch(&runtime, &state, prompts.events());
         let backups = Backups::start(&runtime, &state, &data_dir, prompts.events());
         Ok(Self {
             state,
@@ -166,6 +171,7 @@ impl Session {
             comparisons: Arc::default(),
             mongo_names: Names::default(),
             backups,
+            held: Mutex::default(),
         })
     }
 

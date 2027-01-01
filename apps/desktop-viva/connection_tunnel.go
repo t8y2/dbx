@@ -116,7 +116,11 @@ func (w *workspace) declareTunnels() {
 			if len(d.config.Layers) > 0 {
 				ui.Column().FillWidth().Gap(8).Children(func() { d.declareLayers() })
 			}
-			ui.Flow().FillWidth().Gap(8).Children(func() { d.declareLayerButtons() })
+			buttons := ui.Flow().FillWidth().Gap(8)
+			if len(d.config.Layers) == 0 {
+				buttons.MarginTop(12)
+			}
+			buttons.Children(func() { d.declareLayerButtons() })
 		})
 	})
 	if layer := d.selectedLayer(); layer != nil {

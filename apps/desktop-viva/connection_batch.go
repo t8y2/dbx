@@ -77,9 +77,6 @@ func (w *workspace) testSaved(id string) error {
 	if err != nil {
 		return err
 	}
-	// The core takes no null for a list.
-	config.Layers = append([]transportLayer{}, config.Layers...)
-	config.ProductionDatabases = append([]string{}, config.ProductionDatabases...)
 	_, _, err = w.core.testConnection(connectionDraft{Config: config, Follows: saved.Follows, Globals: map[string]int{}})
 	return w.core.explained(id, err)
 }
@@ -97,8 +94,7 @@ func (w *workspace) declareBatchTest() {
 	}
 	ui.Key("test connections")
 	stop, finish := false, false
-	dismissed, closed := dialog{title: tr("Test connections"), width: 520, asks: batch.running}.declare(func() {
-		describe(trf("Tested %d of %d connections", done, len(batch.rows)))
+	dismissed, closed := dialog{title: tr("Test connections"), width: 520, about: trf("Tested %d of %d connections", done, len(batch.rows)), asks: batch.running}.declare(func() {
 		ui.Scroll().FillWidth().MaxHeight(429).Radius(6).Border(1, hairline).Children(func() {
 			ui.Column().FillWidth().Children(func() {
 				for i := range batch.rows {

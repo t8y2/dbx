@@ -13,7 +13,7 @@ import (
 // declareMenu is the context menu of a row. Its entries are those of the web client
 // that this client can do.
 func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
-	if n.kind == moreNode || n.kind == mqNode || n.kind == overviewNode { // the web client has no menu for the last
+	if n.kind == moreNode || n.kind == mqNode || n.kind == overviewNode || n.kind == systemNode { // the web client has no menu for the last
 		return
 	}
 	if n.kind == connectionGroupNode {
@@ -50,7 +50,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.declareDatabaseGroupMenu(row, n)
 		return
 	}
-	if s.declareElasticMenu(row, n) {
+	if s.declareElasticMenu(row, n) || s.declareHBaseMenu(row, n) {
 		return
 	}
 	if s.declareItemsMenu(row, n) || s.declareVectorMenu(row, n) {
@@ -71,7 +71,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				ui.After(act)
 			}
 		}
-		s.browseItems(n, item)
+		if n.kind != connectionNode {
+			s.browseItems(n, item)
+		}
 		s.triggerItems(n, menu)
 		data := n.kind == objectNode && n.of.opensData()
 		switch {
@@ -94,15 +96,28 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			if n.of == tableKind && s.workspace.changesTables(n.at) {
 				item("Edit Table Structure", lucide.PencilRuler, func() { s.workspace.openStructure(n.request()) })
 			}
+		case n.kind == objectNode && n.of == eventKind:
+			item("Edit Object", lucide.Pencil, func() { s.workspace.openEvent(n.at, n.object.Name, false) })
+			item("View", lucide.Eye, func() { s.workspace.openEvent(n.at, n.object.Name, true) })
 		case n.kind == objectNode && n.of.hasSource():
 			item("View Source", lucide.FileCode, func() { s.openSource(n) })
 		}
 		if n.kind == connectionNode && s.workspace.queryable(n.at) || n.kind == databaseNode || n.kind == schemaNode || data {
-			item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
+			entry := menu.Item(tr("New Query")).Icon(lucide.FilePlus2)
+			if n.kind == connectionNode {
+				entry.Keys(ui.Primary, "t")
+			}
+			if entry.Clicked() {
+				ui.After(func() { s.newQuery(n) })
+			}
+		}
+		if n.kind == connectionNode {
+			s.browseItems(n, item)
 		}
 		if s.holdsTables(n) && s.workspace.changesTables(n.at) {
 			item("Create Table", lucide.Plus, func() { s.workspace.createTable(n.at) })
 		}
+		s.attachItem(n, item)
 		if n.kind == connectionNode {
 			if showKeys(menu.Item(tr("Edit Connection")).Icon(lucide.Pencil), "editSidebarConnection").Clicked() {
 				ui.After(func() { s.workspace.editConnection(n.at.ConnectionID) })
@@ -118,13 +133,18 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		}
 		s.databaseExportMenu(n, item)
 		s.adminItems(n, menu)
+		if c := s.workspace.connection(n.at.ConnectionID); n.kind == connectionNode && c != nil && s.connected(n) {
+			if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil && kind.choosesDatabases() {
+				item("Visible Object Filter", lucide.ListFilter, func() { s.workspace.filterObjects(c.ID) })
+			}
+		}
 		s.nacosItems(n, item)
 		if _, ok := s.pinOf(n); ok {
 			s.pinItem(menu, n)
 		}
 		menu.Separator()
 		compares := s.comparesSchema(n)
-		defines := data && hasDefinitions(s.workspace.databaseType(n.at))
+		defines := data && hasDefinitions(s.workspace.databaseType(n.at)) && !n.at.isLinked()
 		if defines || compares || s.hasDiagram(n) {
 			menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) {
 				tools.RowHeight(24)
@@ -138,12 +158,10 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				if s.hasDiagram(n) && tools.Item(tr("View Diagram")).Icon(lucide.Workflow).Clicked() {
 					ui.After(func() { s.openDiagram(n) })
 				}
-				if data && defines && !looksOnly(s.workspace.databaseType(n.at)) {
+				if defines && !looksOnly(s.workspace.databaseType(n.at)) {
 					s.structureItems(tools, n)
 				}
-				if defines && tools.Item(tr("View DDL")).Icon(lucide.FileCode).Keys(ui.Primary|gfx.ModifierShift, "d").Clicked() {
-				}
-				if data && showKeys(tools.Item(tr("View DDL")).Icon(lucide.FileCode), "viewTableDdl").Clicked() {
+				if defines && showKeys(tools.Item(tr("View DDL")).Icon(lucide.FileCode), "viewTableDdl").Clicked() {
 					ui.After(func() { s.openSource(n) })
 				}
 			}).Icon(lucide.ListTree)
@@ -229,7 +247,7 @@ func (s *sidebar) droppable(n *treeNode) bool {
 	if s.hasVectors(n) {
 		return s.vectorsDroppable(n)
 	}
-	if looksOnly(s.workspace.databaseType(n.at)) {
+	if looksOnly(s.workspace.databaseType(n.at)) || n.at.isLinked() {
 		return false
 	}
 	return n.kind == objectNode && n.of.hasSource() || (n.kind == databaseNode || n.kind == schemaNode) && s.administered(n) || n.kind == databaseNode && s.workspace.databaseType(n.at) == "mysql"
@@ -262,7 +280,7 @@ func (s *sidebar) alter(nodes []*treeNode, action alterAction) {
 
 var dropNames = map[objectKind]string{
 	tableKind: "Table", viewKind: "View", materializedViewKind: "Materialized View", procedureKind: "Procedure",
-	functionKind: "Function", sequenceKind: "Sequence",
+	functionKind: "Function", sequenceKind: "Sequence", triggerKind: "Trigger", eventKind: "Event",
 }
 
 func (n *treeNode) dropTitle() string {

@@ -9,6 +9,7 @@ use dbx_core::db::ColumnInfo;
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::query::{connection_readonly_name, execute_statements_in_transaction_typed};
 use dbx_core::schema::{get_columns_core, list_tables_core};
+use dbx_core::sql_risk::{NOT_REPEATED, repeating_changes_data};
 use dbx_core::transfer::{
     generate_comment_ddl, generate_create_table_ddl, generate_insert_typed, is_identity_column_extra,
     is_mysql_generated_column_extra, is_postgres_generated_always_identity_extra, is_postgres_generated_column_extra,
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::export::{CANCELLED, read_all};
-use crate::safety::writes;
+use crate::partiql;
 use crate::session::{Session, Target, configured};
 use crate::table_structure_mysql::MysqlTable;
 use crate::tree::{query_schema_of, statement_schema};
@@ -101,9 +102,10 @@ impl Session {
             };
             let rows = match &transfer.rows {
                 Some(rows) => rows.clone(),
-                None if writes(&transfer.sql, source_type) => {
-                    return Err("This statement changes data. It does not run again for an export.".into());
+                None if repeating_changes_data(&transfer.sql, source_type) => {
+                    return Err(NOT_REPEATED.into());
                 }
+                None if partiql::is_select(&transfer.sql, source_type) => return Err(partiql::NOT_WHOLE.into()),
                 None => tokio::select! {
                     _ = task.cancellation.cancelled() => return Err(CANCELLED.into()),
                     rows = read_all(&state, &transfer.source, &transfer.sql) => rows?,

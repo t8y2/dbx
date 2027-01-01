@@ -179,7 +179,11 @@ func (s *tableStructure) declareIndexes() {
 			return !strings.Contains(strings.ToLower(strings.Join(append(slices.Clone(index.Columns), index.Name, index.Filter, index.Comment), "\n")), search)
 		})
 	}
-	s.declareTable(indexTable(), 28, len(shown), func(i int, cell func(int) ui.Box) {
+	columns := indexTable()
+	if s.page.tab.databaseType() == "sqlserver" {
+		columns[indexType].width = 136 // its names are longer
+	}
+	s.declareTable(columns, 28, len(shown), func(i int, cell func(int) ui.Box) {
 		s.declareIndex(shown[i], cell)
 	})
 }

@@ -402,3 +402,32 @@ test("a request rejected by the execution store leaves the selected output alone
   assert.equal(result.status, "not-started");
   assert.equal(activeOutputView.value, "summary");
 });
+
+test.each([
+  ["sales", "ALTER PROC [sales].[orders] AS SELECT 1", "orders", "EXEC [sales].[orders];"],
+  ["reports", "/* load */ CREATE OR ALTER PROCEDURE [reports].[orders] AS SELECT 2", "[reports].[orders]", "EXEC [reports].[orders];"],
+  ["reports", "CREATE PROCEDURE orders AS SELECT 3", "orders", "EXEC [reports].[orders];"],
+] as const)("runs a selected SQL Server declaration name against its source schema %s: %s", async (schema, fullSql, selectedSql, expected) => {
+  const config = { ...connection(), db_type: "sqlserver" };
+  const store = useQueryStore();
+  store.tabs.push({ id: "proc", connectionId: config.id, database: "shop", schema, title: "orders", sql: fullSql, mode: "query", objectSource: { schema, name: "orders", objectType: "PROCEDURE" } } as any);
+  const tab = store.tabs.at(-1)!;
+  vi.spyOn(useConnectionStore(), "getConfig").mockReturnValue(config as any);
+  vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+  const execute = vi.spyOn(store, "executeCurrentSql").mockImplementation(async (_sql, options) => {
+    options?.onExecutionStarted?.(tab);
+    tab.result = { columns: ["schema"], rows: [[schema]], affected_rows: 0, execution_time_ms: 1 };
+    tab.results = [tab.result];
+    tab.activeResultIndex = 0;
+  });
+  const activeOutputView = ref<"result" | "summary" | "messages">("result");
+  const execution = useSqlExecution({ activeTab: computed(() => tab), activeConnection: computed(() => config as any), executableSql: computed(() => selectedSql), activeOutputView });
+  const selectionFrom = fullSql.indexOf(selectedSql);
+  await execution.tryExecute({ fullSql, selectedSql, selectionFrom, selectionTo: selectionFrom + selectedSql.length, cursorPos: selectionFrom, manualSelection: true });
+  assert.equal(execute.mock.calls.length, 1);
+  assert.equal(execute.mock.calls[0]![0], expected);
+  assert.equal(execute.mock.calls[0]![1]?.sourceOffset, undefined);
+  assert.equal(tab.sql, fullSql);
+  assert.equal(activeOutputView.value, "result");
+  assert.deepEqual(tab.result?.rows, [[schema]]);
+});

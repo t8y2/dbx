@@ -265,3 +265,29 @@ test("passes the connection identifier quote to Kingbase filters", async () => {
     value: "34-B-0048",
   });
 });
+
+test("removing a generated column filter leaves an identical handwritten predicate in place", () => {
+  const target = "status = 'open'";
+  const manual = "(tenant = 9) AND (status = 'open')";
+  const added = appendColumnValueFilterCondition(manual, target);
+  assert.equal(removeColumnValueFilterCondition(added, target), manual);
+  assert.equal(removeColumnValueFilterCondition(appendColumnValueFilterCondition(target, target), target), target);
+  assert.equal(replaceColumnValueFilterCondition(added, target, "status = 'closed'"), appendColumnValueFilterCondition(manual, "status = 'closed'"));
+});
+
+test("does not rewrite a handwritten AND/OR, incomplete group or a comment", () => {
+  const target = "x = 1";
+  for (const sql of ["x = 1 AND y = 2", "x = 1 AND y = 2 OR z = 3", "x = 1 OR y = 2 AND (x = 1)", "(x = 1) AND (y = 2) OR (z = 3)", "(x = 1) OR (y = 2) AND (x = 1)", "(x = 1) AND (y = 2", "(x = 1) AND y BETWEEN 1 AND 9", "(a = 2 -- ) AND (x = 1)"]) {
+    assert.equal(removeColumnValueFilterCondition(sql, target), sql);
+  }
+});
+
+test("removes any one generated clause without flattening the other groups", () => {
+  const manual = "(a IS NULL OR b BETWEEN 1 AND 2)";
+  const filters = ["(x IS NULL OR x IN ('a) AND (b', 'O''Brien'))", "[flag] = 0", "y = 2"];
+  const where = filters.reduce(appendColumnValueFilterCondition, manual);
+  for (const target of filters) {
+    assert.equal(removeColumnValueFilterCondition(where, target), filters.filter((filter) => filter !== target).reduce(appendColumnValueFilterCondition, manual));
+    assert.equal(removeColumnValueFilterCondition(target, target), "");
+  }
+});

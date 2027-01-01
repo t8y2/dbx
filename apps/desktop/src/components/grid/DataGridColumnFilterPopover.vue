@@ -15,6 +15,9 @@ interface DataGridColumnFilterPopoverProps {
   active: boolean;
   serverModeActive: boolean;
   panelTitle: string;
+  showConditions?: boolean;
+  whereLocked?: boolean;
+  conditionSummary?: string;
   search: string;
   popoverWidth: number;
   popoverOffsetX: number;
@@ -34,6 +37,7 @@ interface DataGridColumnFilterPopoverProps {
 const props = defineProps<DataGridColumnFilterPopoverProps>();
 
 const emit = defineEmits<{
+  conditions: [];
   "update:open": [value: boolean];
   "update:search": [value: string];
   resizeStart: [event: MouseEvent, direction: "left" | "right"];
@@ -65,6 +69,8 @@ const { t } = useI18n();
       <div role="separator" aria-orientation="vertical" aria-label="Resize filter panel" class="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize hover:bg-primary/30" @mousedown.stop="emit('resizeStart', $event, 'right')" />
       <div class="border-b bg-muted/40 px-2 py-1.5 text-center text-xs font-semibold">
         {{ props.panelTitle }}
+        <p v-if="conditionSummary" class="max-h-20 overflow-auto break-all text-left font-normal text-muted-foreground">{{ conditionSummary }}</p>
+        <button v-if="showConditions" class="mt-1 block w-full text-primary hover:underline" type="button" @click="emit('conditions')">{{ t("grid.filterConditionPanel") }} →</button>
       </div>
       <div class="flex items-center gap-1.5 border-b px-2 py-1.5">
         <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -162,7 +168,7 @@ const { t } = useI18n();
         <div v-if="props.draftMode === 'local' && props.allOptionsCount > props.options.length" class="px-2 py-0.5 text-center text-[10px] text-muted-foreground">
           {{ t("grid.moreValues", { count: props.allOptionsCount - props.options.length }) }}
         </div>
-        <button v-if="props.canApplyTypedValue" type="button" class="grid w-full grid-cols-[1.75rem_minmax(0,1fr)] items-center px-2 py-1 text-left text-xs text-primary hover:bg-accent" @click="emit('applyTypedValue')">
+        <button v-if="props.canApplyTypedValue" type="button" class="grid w-full grid-cols-[1.75rem_minmax(0,1fr)] items-center px-2 py-1 text-left text-xs text-primary hover:bg-accent" :disabled="whereLocked" @click="emit('applyTypedValue')">
           <Search class="h-3.5 w-3.5" />
           <span class="truncate font-mono">{{ t("grid.filterTypedValue", { value: props.typedValue }) }}</span>
         </button>
@@ -171,14 +177,14 @@ const { t } = useI18n();
         </div>
       </div>
       <div class="flex items-center justify-between gap-2 border-t bg-muted/40 px-2 py-1.5">
-        <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="emit('clear')">
+        <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="whereLocked" @click="emit('clear')">
           {{ t("grid.clearFilter") }}
         </Button>
         <div class="flex items-center gap-2">
           <Button variant="outline" size="sm" class="h-7 px-2 text-xs" @click="emit('close')">
             {{ t("dangerDialog.cancel") }}
           </Button>
-          <Button size="sm" class="h-7 px-2 text-xs" @click="emit('apply')">
+          <Button size="sm" class="h-7 px-2 text-xs" :disabled="whereLocked && (draftMode === 'server' || canApplyTypedValue)" @click="emit('apply')">
             {{ t("grid.applyFilter") }}
           </Button>
         </div>

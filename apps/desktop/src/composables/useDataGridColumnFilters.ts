@@ -58,6 +58,7 @@ export interface UseDataGridColumnFiltersOptions {
   structuredFilterCount: ComputedRef<number>;
   hasStructuredFilters: ComputedRef<boolean>;
   whereFilterInput: Ref<string>;
+  canEditServerWhere?: () => boolean;
   getConnectionConfig: () => Pick<ConnectionConfig, "driver_profile" | "query_timeout_secs" | "query_timeout_inherit"> | undefined;
   getIdentifierQuote: () => string | undefined;
   getCompatibilityMode: () => string | undefined;
@@ -214,6 +215,39 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   const hasServerColumnFilters = computed(() => serverColumnFilterCount.value > 0);
   const filterButtonCount = computed(() => options.structuredFilterCount.value + localFilterCount.value + serverColumnFilterCount.value);
   const filterButtonActive = computed(() => options.hasStructuredFilters.value || hasLocalColumnFilters.value || hasServerColumnFilters.value);
+  // Compact chips need only a count. Resolve the complete selection lazily for
+  // the conditions panel without rebuilding or sorting the entire option list.
+  const columnConditions = computed(() => {
+    const columns = options.getResult().columns;
+    const columnName = (index: number) => columns[index] ?? `#${index + 1}`;
+    const local = Object.entries(state.localColumnFilters.value)
+      .filter(([, selected]) => selected.size > 0)
+      .map(([index, selected]) => {
+        const columnIndex = Number(index);
+        const labels = computed(() => {
+          const found = selectedOptions(columnIndex, selected);
+          return [...selected].map((key) => found.get(key)?.label ?? key);
+        });
+        return {
+          columnIndex,
+          columnName: columnName(columnIndex),
+          mode: "local" as const,
+          paused: false,
+          count: selected.size,
+          get labels() {
+            return labels.value;
+          },
+        };
+      });
+    const server = Object.entries(state.serverColumnFilters.value).map(([index, filter]) => ({
+      columnIndex: Number(index),
+      columnName: columnName(Number(index)),
+      mode: "server" as const,
+      paused: false,
+      labels: filter.labels,
+    }));
+    return [...local, ...server];
+  });
   const localFilterSummaries = computed(() => {
     const columns = options.getResult().columns;
     const summaries = Object.entries(state.localColumnFilters.value)
@@ -285,7 +319,9 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     return !localFilterAllOptions.value.some((option) => option.label.toLowerCase() === normalized);
   });
 
+  let draftSession = 0;
   function openLocalFilter(columnIndex: number, requestedMode: DataGridLocalFilterMode = "local") {
+    draftSession++;
     options.onOpen?.();
     state.localFilterSearch.value = "";
     const mode = requestedMode === "server" && options.canUseServerColumnFilter.value ? "server" : "local";
@@ -409,6 +445,32 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     return resultType ? { data_type: resultType } : tableColumn;
   }
 
+  function checkCurrentDraft(draft: DataGridLocalFilterDraft, typed = false) {
+    const session = draftSession;
+    const scope = options.scopeIdentity.value;
+    const result = options.getResult();
+    const search = state.localFilterSearch.value;
+    const where = options.whereFilterInput.value;
+    const keys = [...draft.values];
+    return () => {
+      const current = state.localFilterDraft.value;
+      return (
+        !!current &&
+        session === draftSession &&
+        current.columnIndex === draft.columnIndex &&
+        current.mode === draft.mode &&
+        current.touched === draft.touched &&
+        options.canEditServerWhere?.() !== false &&
+        where === options.whereFilterInput.value &&
+        scope === options.scopeIdentity.value &&
+        result === options.getResult() &&
+        search === state.localFilterSearch.value &&
+        // An untouched typed filter can receive new defaults from the values list.
+        ((typed && !draft.touched) || (keys.length === current.values.size && keys.every((key) => current.values.has(key))))
+      );
+    };
+  }
+
   async function applyServerColumnFilter(draft: DataGridLocalFilterDraft) {
     if (!draft.touched && !state.localFilterSearch.value.trim()) {
       closeLocalFilter();
@@ -425,6 +487,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
       closeLocalFilter();
       return;
     }
+    const stillCurrent = checkCurrentDraft(draft);
     const condition = await buildColumnValuesFilterCondition({
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),
@@ -433,7 +496,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
       columnInfo: resolveFilterColumnInfo(draft.columnIndex, columnName),
       values,
     });
-    if (!condition) return;
+    if (!condition || !stillCurrent()) return;
     const next = { ...state.localColumnFilters.value };
     delete next[draft.columnIndex];
     state.localColumnFilters.value = next;
@@ -453,6 +516,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     const columnName = options.getResult().columns[draft.columnIndex];
     if (!columnName) return;
     const columnInfo = resolveFilterColumnInfo(draft.columnIndex, columnName);
+    const stillCurrent = checkCurrentDraft(draft, true);
     const condition = await buildColumnValueFilterCondition({
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),
@@ -461,7 +525,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
       columnInfo,
       rawValue: localFilterTypedValue.value,
     });
-    if (!condition) return;
+    if (!condition || !stillCurrent()) return;
     const next = { ...state.localColumnFilters.value };
     delete next[draft.columnIndex];
     state.localColumnFilters.value = next;
@@ -522,6 +586,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     hasServerColumnFilters,
     filterButtonCount,
     filterButtonActive,
+    columnConditions,
     localFilterSummaries,
     localFilteredRows,
     rowMatchesLocalColumnFilters,

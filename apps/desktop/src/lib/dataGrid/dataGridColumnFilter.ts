@@ -55,45 +55,37 @@ export function removeColumnValueFilterCondition(whereInput: string | undefined,
   const existing = normalizeWhereInput(whereInput);
   const target = normalizeWhereInput(condition);
   if (!existing || !target) return existing;
-  return removeExactCondition(existing, target).value;
+  // appendColumnValueFilterCondition creates a left-deep chain of
+  // (existing) AND (condition). Peel off only these wrappers, from the
+  // right. Removing all matches also removes an identical manual rule.
+  const suffix: string[] = [];
+  let rest = existing;
+  while (rest !== target) {
+    const end = groupEnd(rest, true);
+    if (end < 0 || rest.slice(end, end + 5).toUpperCase() !== " AND ") return existing;
+    const right = rest.slice(end + 5);
+    if (groupEnd(right, true) !== right.length) return existing;
+    const condition = right.slice(1, -1).trim();
+    rest = rest.slice(1, end - 1).trim();
+    if (!rest || !condition) return existing;
+    if (condition === target) return suffix.reverse().reduce(appendColumnValueFilterCondition, rest);
+    suffix.push(condition);
+  }
+  return suffix.reverse().reduce(appendColumnValueFilterCondition, "");
 }
 
 export function replaceColumnValueFilterCondition(whereInput: string | undefined, previousCondition: string | undefined, nextCondition: string | undefined): string {
   return appendColumnValueFilterCondition(removeColumnValueFilterCondition(whereInput, previousCondition), nextCondition);
 }
 
-type RemovedCondition = {
-  value: string;
-  removed: boolean;
-};
-
-function removeExactCondition(expression: string, target: string): RemovedCondition {
-  const normalized = normalizeWhereInput(expression);
-  if (normalized === target) return { value: "", removed: true };
-
-  // Only decompose top-level AND groups produced by appendColumnValueFilterCondition;
-  // quote-aware scanning keeps literals and predicates such as BETWEEN intact.
-  const inner = unwrapOuterParentheses(normalized);
-  if (inner !== normalized) {
-    const result = removeExactCondition(inner, target);
-    if (result.removed) return result;
-  }
-
-  const split = splitTopLevelAnd(normalized);
-  if (!split) return { value: normalized, removed: false };
-  const left = removeExactCondition(split.left, target);
-  const right = removeExactCondition(split.right, target);
-  if (!left.removed && !right.removed) return { value: normalized, removed: false };
-  if (!left.value) return { value: unwrapOuterParentheses(right.value), removed: true };
-  if (!right.value) return { value: unwrapOuterParentheses(left.value), removed: true };
-  return {
-    value: `(${unwrapOuterParentheses(left.value)}) AND (${unwrapOuterParentheses(right.value)})`,
-    removed: true,
-  };
+export function unwrapOuterParentheses(expression: string): string {
+  return expression.endsWith(")") && groupEnd(expression, false) === expression.length ? expression.slice(1, -1).trim() : expression;
 }
 
-export function unwrapOuterParentheses(expression: string): string {
-  if (!expression.startsWith("(") || !expression.endsWith(")")) return expression;
+// Return the exclusive end of the first complete parenthesized group.
+// For removal, leave unfamiliar SQL syntax to the manual editor.
+function groupEnd(expression: string, strict: boolean): number {
+  if (!expression.startsWith("(")) return -1;
   let depth = 0;
   let quote: "'" | '"' | "`" | null = null;
   let bracketQuoted = false;
@@ -121,57 +113,12 @@ export function unwrapOuterParentheses(expression: string): string {
       bracketQuoted = true;
       continue;
     }
+    if (strict && ((char === "-" && expression[index + 1] === "-") || (char === "/" && expression[index + 1] === "*") || (char === "$" && /^\$(?:[a-z_]\w*)?\$/i.test(expression.slice(index))))) return -1;
     if (char === "(") depth += 1;
     else if (char === ")") depth -= 1;
-    if (depth === 0 && index < expression.length - 1) return expression;
+    if (depth === 0) return index + 1;
   }
-  return depth === 0 ? expression.slice(1, -1).trim() : expression;
-}
-
-function splitTopLevelAnd(expression: string): { left: string; right: string } | null {
-  let depth = 0;
-  let quote: "'" | '"' | "`" | null = null;
-  let bracketQuoted = false;
-  for (let index = 0; index <= expression.length - 5; index += 1) {
-    const char = expression[index];
-    if (bracketQuoted) {
-      if (char === "]") {
-        if (expression[index + 1] === "]") index += 1;
-        else bracketQuoted = false;
-      }
-      continue;
-    }
-    if (quote) {
-      if (char === quote) {
-        if (expression[index + 1] === quote) index += 1;
-        else quote = null;
-      }
-      continue;
-    }
-    if (char === "'" || char === '"' || char === "`") {
-      quote = char;
-      continue;
-    }
-    if (char === "[") {
-      bracketQuoted = true;
-      continue;
-    }
-    if (char === "(") {
-      depth += 1;
-      continue;
-    }
-    if (char === ")") {
-      depth -= 1;
-      continue;
-    }
-    if (depth === 0 && expression.slice(index, index + 5).toUpperCase() === " AND ") {
-      return {
-        left: expression.slice(0, index).trim(),
-        right: expression.slice(index + 5).trim(),
-      };
-    }
-  }
-  return null;
+  return -1;
 }
 
 export function combineWhereInputs(manualWhereInput?: string, structuredWhereInput?: string): string | undefined {

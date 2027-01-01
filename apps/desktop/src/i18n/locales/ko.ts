@@ -3024,6 +3024,7 @@ export default withEnglishFallback({
   grid: {
     insertFileTargetHint: "이번 INSERT 내보내기에만 적용됩니다. 따옴표 없이 이름을 입력하세요. 스키마를 비우면 테이블 이름만 사용합니다.",
     formatterEnumMapping: "열거 값 매핑",
+    pickForeignKey: "참조할 행 선택",
     formatterEnumMappingInvalid: "비어 있지 않은 텍스트 레이블을 가진 JSON 객체를 입력하세요.",
     duplicateColumnTitle: "중복된 열 이름",
     duplicateColumnHideToday: "오늘 하루 보지 않기",

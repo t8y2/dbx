@@ -415,6 +415,8 @@ import {
 } from "@/lib/dataGrid/dataGridContextMenu";
 import { clearAllColumnHighlights, clearColumnHighlight, computeColumnHighlightMatchKeys, hasColumnHighlight, isColumnDuplicateHighlightActive, isColumnNullHighlightActive, setColumnDuplicateHighlight, setColumnNullHighlight, type ColumnHighlightRule } from "@/lib/dataGrid/dataGridColumnHighlight";
 import { domCellShowsColumnColor, isDataGridNotNullColumn, resolveDataGridColumnColorFills } from "@/lib/dataGrid/dataGridColumnColor";
+import ForeignKeyCellPicker from "./ForeignKeyCellPicker.vue";
+import { pickerReference, type ForeignKeyLookup } from "@/lib/dataGrid/foreignKeyPicker";
 import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyNavigationSourceColumns, foreignKeyNavigationTarget, foreignKeySourceColumnName, type ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import {
   collectForeignKeyDisplayValues,
@@ -5713,7 +5715,9 @@ const revertSavedConfirmDetails = computed(() => {
 
 let resyncDetailEditOnDiscard: (() => void) | undefined;
 
+let activeForeignKeyPicker: ForeignKeyLookup | undefined;
 const editor = useDataGridEditor({
+  canFocusCellEditor: () => !activeForeignKeyPicker,
   result: computed(() => props.result),
   editable: computed(() => effectiveEditable.value),
   databaseType: computed(() => props.databaseType),
@@ -13777,6 +13781,7 @@ function commitBooleanGridEdit(value?: string | null) {
 }
 
 async function commitEditFromCellBlur() {
+  if (activeForeignKeyPicker && activeForeignKeyPicker === foreignKeyLookup.value) return;
   const timestamp = currentIoTDBTimestampEditValue();
   if (commitInlineBulkEdit(timestamp)) return;
   const target = pendingQuickEntryDraftCellFocus.value;
@@ -13845,6 +13850,12 @@ async function onCellEditKeydown(event: KeyboardEvent) {
   // reuse the same cell edit input, so an IME Enter would otherwise commit
   // the bulk fill (#12470).
   if (isAiPromptImeCompositionEvent(event, cellEditCompositionActive.value)) return;
+  if (event.altKey && event.key === "ArrowDown" && foreignKeyLookup.value) {
+    event.preventDefault();
+    event.stopPropagation();
+    gridRef.value?.querySelector<HTMLButtonElement>("[data-fk-picker-trigger]")?.click();
+    return;
+  }
   if (isSaveShortcut(event, settingsStore.editorSettings.shortcuts)) {
     event.preventDefault();
     event.stopPropagation();
@@ -16486,6 +16497,53 @@ function savedForeignKeyDisplayConfig(columnIndex: number): ForeignKeyDisplayCon
   return foreignKeyDisplayConfigIsUsable(formatter, foreignKey, props.tableMeta?.schema || props.schema) ? formatter : undefined;
 }
 
+// Only real, unambiguous constraints may offer edits. A manual label
+// formatter alone does not establish a foreign key.
+const foreignKeyLookup = computed<ForeignKeyLookup | undefined>(() => {
+  const editing = editingCell.value;
+  if (!editing || !effectiveEditable.value || !foreignKeyNavigationEnabled.value || !foreignKeysLoaded.value || inlineBulkEditActive.value || !props.connectionId) return undefined;
+  const item = getRowItem(editing.rowId);
+  if (!item || !canEditCellItem(item, editing.col) || isBooleanGridColumn(editing.col) || isEnumGridColumn(editing.col) || temporalEditorConfigForColumn(editing.col)) return undefined;
+  const column = foreignKeySourceColumnName({ context: props.context, resultColumns: props.result.columns, sourceColumns: resolvedForeignKeySourceColumns.value, columnIndex: editing.col });
+  const fk = column && pickerReference(foreignKeys.value, column);
+  if (!fk) return undefined;
+  const connection = resolvedConnectionConfig.value;
+  const databaseType = resolvedDatabaseType.value;
+  const database = props.database || props.tableMeta?.database || "";
+  const target = foreignKeyNavigationTarget({ connectionId: props.connectionId, database, currentSchema: props.tableMeta?.schema || props.schema, fk, connection, databaseType });
+  const saved = savedForeignKeyDisplayConfig(editing.col);
+  const config = saved?.referenceMode === "manual" ? undefined : saved;
+  return {
+    editing,
+    connectionId: props.connectionId,
+    database: target.database ?? database,
+    schema: target.schema,
+    catalog: props.tableMeta?.catalog,
+    tableName: fk.ref_table,
+    columnName: fk.ref_column,
+    databaseType,
+    driverProfile: connection?.driver_profile,
+    serverVersion: connection?.database_info?.productVersion,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+    compatibilityMode: gridCompatibilityMode.value,
+    displayColumn: config?.displayColumn,
+    filter: config?.filter,
+  };
+});
+
+function setForeignKeyPickerActive(source: ForeignKeyLookup, active: boolean) {
+  if (active && source === foreignKeyLookup.value) activeForeignKeyPicker = source;
+  else if (!active && source === activeForeignKeyPicker) activeForeignKeyPicker = undefined;
+}
+function chooseForeignKey(source: ForeignKeyLookup, key: string | number) {
+  if (source !== foreignKeyLookup.value || source.editing !== editingCell.value) return;
+  const item = getRowItem(source.editing.rowId);
+  if (item && canEditCellItem(item, source.editing.col)) commitGridEdit(key);
+}
+function blurForeignKeyPicker(source: ForeignKeyLookup) {
+  if (source === foreignKeyLookup.value) void commitEditFromCellBlur();
+}
+
 async function loadForeignKeyDisplayLabels() {
   const requestGeneration = foreignKeyDisplayRequests.beginGeneration();
   foreignKeyDisplayLabels.value = new Map();
@@ -18915,6 +18973,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             v-else-if="cellUsesExpandedEditor(activeTransposeItems.get(cell.recordIndex)?.id, cell.valueIndex)"
                             v-model="textControlValue"
                             :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
+                            :style="{ paddingRight: foreignKeyLookup ? '2rem' : undefined }"
                             data-expanded-cell-editor="true"
                             rows="1"
                             :inputmode="cellEditInputModeForColumn(cell.valueIndex)"
@@ -18936,6 +18995,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             v-else
                             v-model="textControlValue"
                             :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
+                            :style="{ paddingRight: foreignKeyLookup ? '2rem' : undefined }"
                             :inputmode="cellEditInputModeForColumn(cell.valueIndex)"
                             autocapitalize="off"
                             autocorrect="off"
@@ -18949,6 +19009,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             @keydown.stop="onCellEditKeydown"
                             @paste.stop="onCellEditTextareaPaste"
                           />
+                          <ForeignKeyCellPicker v-if="foreignKeyLookup" :lookup="foreignKeyLookup" @active="setForeignKeyPickerActive" @choose="chooseForeignKey" @outside="blurForeignKeyPicker" />
                         </template>
                         <template v-else>
                           <template v-if="newRowCellPlaceholder(activeTransposeItems.get(cell.recordIndex), cell.valueIndex)">
@@ -19666,6 +19727,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           v-else-if="cellUsesExpandedEditor(canvasEditingCell.rowId, canvasEditingCell.actualColIdx)"
                           v-model="textControlValue"
                           :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
+                          :style="{ paddingRight: foreignKeyLookup ? '2rem' : undefined }"
                           data-expanded-cell-editor="true"
                           rows="1"
                           :inputmode="cellEditInputModeForColumn(canvasEditingCell.actualColIdx)"
@@ -19687,6 +19749,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           v-else
                           v-model="textControlValue"
                           :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
+                          :style="{ paddingRight: foreignKeyLookup ? '2rem' : undefined }"
                           :inputmode="cellEditInputModeForColumn(canvasEditingCell.actualColIdx)"
                           autocapitalize="off"
                           autocorrect="off"
@@ -19700,6 +19763,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           @keydown.stop="onCellEditKeydown"
                           @paste.stop="onCellEditTextareaPaste"
                         />
+                        <ForeignKeyCellPicker v-if="foreignKeyLookup" :lookup="foreignKeyLookup" @active="setForeignKeyPickerActive" @choose="chooseForeignKey" @outside="blurForeignKeyPicker" />
                       </div>
                       <div v-if="canvasDetailButtonCell" class="canvas-grid-actions absolute pointer-events-auto z-20 flex -translate-y-1/2 items-center gap-1" :style="canvasDetailButtonStyle" @mouseenter="keepCanvasDetailHover" @mouseleave="clearCanvasDetailHover">
                         <LightDropdownMenu
@@ -19899,6 +19963,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               v-else-if="cellUsesExpandedEditor(item.id, col.actualColIdx)"
                               v-model="textControlValue"
                               :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
+                              :style="{ paddingRight: foreignKeyLookup ? '2rem' : undefined }"
                               data-expanded-cell-editor="true"
                               rows="1"
                               :inputmode="cellEditInputModeForColumn(col.actualColIdx)"
@@ -19920,6 +19985,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               v-else
                               v-model="textControlValue"
                               :title="binaryTextDraft ? t('grid.binaryEditingUtf8') : undefined"
+                              :style="{ paddingRight: foreignKeyLookup ? '2rem' : undefined }"
                               :inputmode="cellEditInputModeForColumn(col.actualColIdx)"
                               autocapitalize="off"
                               autocorrect="off"
@@ -19933,6 +19999,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               @keydown.stop="onCellEditKeydown"
                               @paste.stop="onCellEditTextareaPaste"
                             />
+                            <ForeignKeyCellPicker v-if="foreignKeyLookup" :lookup="foreignKeyLookup" @active="setForeignKeyPickerActive" @choose="chooseForeignKey" @outside="blurForeignKeyPicker" />
                           </template>
                           <template v-else-if="booleanCellsUseCheckbox && isBooleanGridCell(item, col.actualColIdx) && item.data[col.actualColIdx] !== null && canEditCellItem(item, col.actualColIdx)">
                             <div class="flex h-full items-center justify-center">

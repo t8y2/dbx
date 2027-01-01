@@ -103,6 +103,7 @@ export function snapshotMetadata(result: SnapshotMetadata): SnapshotMetadata {
     sourceExecutionTarget: result.sourceExecutionTarget ? { ...result.sourceExecutionTarget } : undefined,
     batchExecutionTarget: result.batchExecutionTarget ? { ...result.batchExecutionTarget } : undefined,
     sourceStatementAmbiguous: result.sourceStatementAmbiguous,
+    parameterMarkerLine: result.parameterMarkerLine,
     sourceFrom: result.sourceFrom,
     sourceTo: result.sourceTo,
   } satisfies Record<keyof SnapshotMetadata, unknown>;

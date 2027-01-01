@@ -1114,6 +1114,8 @@ describe("query execution ownership", () => {
       { from: prefix.length, status: "success" },
       { from: tab.sql.indexOf("SELECT :qty"), status: "success" },
     ]);
+    const snapshot = buildTabResultSnapshot(tab)!;
+    expect(statementExecutionMarkers(tab.sql, snapshot.results, driver, submitted, snapshot.resultEditorFingerprint)).toEqual(markers());
     tab.sql += " ";
     expect(markers()).toEqual([]);
   });

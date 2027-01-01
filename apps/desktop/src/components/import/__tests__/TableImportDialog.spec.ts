@@ -222,4 +222,27 @@ describe("TableImportDialog", () => {
     await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
     expect(backend.importTableFile.mock.calls[0]?.[0]).toMatchObject({ database: "test", table: "incoming", createTable: true, batchSize: 5_000 });
   });
+
+  it.each([true, false])("keeps the Oracle CREATE preview and import aligned when uppercase is %s", async (enabled) => {
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "oracle" });
+    backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    backend.previewTableImportCreateSql.mockResolvedValue("CREATE TABLE ...");
+    await openWithCsv();
+    const checkbox = dialog()!.querySelector<HTMLInputElement>("[data-oracle-upper-names]");
+    expect(checkbox?.checked).toBe(false);
+    checkbox!.click();
+    if (!enabled) checkbox!.click();
+    await click("Next");
+    await click("Next");
+    const expected = {
+      schema: "public",
+      table: enabled ? "INCOMING" : "incoming",
+      mappings: [{ sourceColumn: "id", targetColumn: enabled ? "ID" : "id" }],
+    };
+    await click("Preview CREATE TABLE SQL");
+    await vi.waitFor(() => expect(backend.previewTableImportCreateSql.mock.calls[0]?.[0]).toMatchObject({ ...expected, sourceColumns: ["id"] }));
+    await click("Start Import");
+    await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
+    expect(backend.importTableFile.mock.calls[0]?.[0]).toMatchObject({ ...expected, createTable: true });
+  });
 });

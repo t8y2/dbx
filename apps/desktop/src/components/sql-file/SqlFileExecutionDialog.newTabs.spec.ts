@@ -687,3 +687,30 @@ describe("SqlFileExecutionDialog execute in new tabs and per-file target overrid
     }
   });
 });
+
+it("keeps a resized preview intact across maximize and restore without executing or closing", async () => {
+  const { onOpenChange } = mountDialog({
+    prefillConnectionId: "mysql-1",
+    prefillDatabase: "app",
+    prefillPreview: { filePath: "/sql/review.sql", fileName: "review.sql", sizeBytes: 10, preview: "SELECT 1;", canExecuteWithoutSelectedDatabase: true },
+  });
+  await flush();
+  const body = root!.querySelector<HTMLElement>('[data-testid="sql-file-scroll-body"]')!;
+  const panel = body.parentElement!;
+  expect(panel.classList.contains("resize")).toBe(true);
+  panel.style.width = "725px";
+  panel.style.height = "415px";
+  body.scrollTop = 125;
+  findButton("diff.maximize").click();
+  await nextTick();
+  expect(panel.classList.contains("resize")).toBe(false);
+  findButton("diff.restore").click();
+  await nextTick();
+  expect(panel.classList.contains("resize")).toBe(true);
+  expect([panel.style.width, panel.style.height]).toEqual(["725px", "415px"]);
+  expect(body.scrollTop).toBe(125);
+  expect(findButton("sqlFile.execute").disabled).toBe(false);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(mocks.executeSqlFiles).not.toHaveBeenCalled();
+  expect(mocks.beginManualTransaction).not.toHaveBeenCalled();
+});

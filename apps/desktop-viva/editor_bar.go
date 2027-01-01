@@ -79,7 +79,7 @@ func (e *sqlEditor) declareBar() {
 			color: runAllInk, disabled: busy || empty}).clicked() {
 			e.runAll()
 		}
-		if e.tab.speaksMongo() || e.tab.speaksElastic() {
+		if e.tab.speaksMongo() || takesRequests(e.tab.databaseType()) {
 			// A find() explains itself, and a search is profiled.
 		} else if e.tab.speaksRedis() {
 			e.tab.workspace.declareRedisGuard() // there are no plans
@@ -158,7 +158,7 @@ func (e *sqlEditor) narrowness() int {
 	)
 	pickers := float32(0)
 	for i, label := range []string{e.tab.workspace.connectionName(at.ConnectionID), cmp.Or(at.Database, tr("Select database")), cmp.Or(at.Schema, tr("Select schema"))} {
-		if i > 0 && e.tab.speaksElastic() {
+		if i > 0 && (takesRequests(e.tab.databaseType()) || vectorProducts[e.tab.databaseType()] != "") {
 			break
 		}
 		if i == 2 && !(e.tab.hasSchemas() && e.tab.workspace.hasSchemas(at.ConnectionID)) {

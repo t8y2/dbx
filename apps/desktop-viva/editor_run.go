@@ -54,13 +54,13 @@ func (s *script) update(tab *queryTab, sql string) {
 	w.background.run(func() func() {
 		statements, _ := w.core.statements(at, sql, plain)
 		return func() {
-			s.reading, s.text, s.source, s.statements, s.requests = false, sql, at, statements, tab.speaksElastic() && isRequest(sql)
+			s.reading, s.text, s.source, s.statements, s.requests = false, sql, at, statements, takesRequests(tab.databaseType()) && isRequest(sql)
 		}
 	})
 }
 
 func (s *script) read(tab *queryTab, sql string) {
-	s.text, s.source, s.requests = sql, tab.at, tab.speaksElastic() && isRequest(sql)
+	s.text, s.source, s.requests = sql, tab.at, takesRequests(tab.databaseType()) && isRequest(sql)
 	s.statements, _ = tab.workspace.core.statements(tab.at, sql, tab.mongo.sql)
 }
 
@@ -172,7 +172,7 @@ func (e *sqlEditor) runIn(script, sql string, start int) {
 		})
 	}
 	switch {
-	case e.shell(), e.tab.speaksRedis(), isRequest(sql) && e.tab.speaksElastic():
+	case e.shell(), e.tab.speaksRedis(), isRequest(sql) && takesRequests(e.tab.databaseType()):
 		run(sql) // which has no parameters
 	case e.tab.speaksMongo():
 		e.translate(sql, run)

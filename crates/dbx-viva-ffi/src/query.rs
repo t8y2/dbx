@@ -130,17 +130,16 @@ impl Session {
             return self.redis_query(request);
         }
         let database_type = self.database_type(&request.target.connection_id)?;
-        if speaks_elastic(database_type) {
-            let requests = elastic_editor::requests(&request.sql)?;
-            if !requests.is_empty() {
-                return self.elastic_requests(request, &requests);
-            }
-            if let Some(size) = request.page_size
-                && split_sql_statements_for_database(&request.sql, database_type).len() == 1
-                && !writes(&request.sql, database_type)
-            {
-                return self.elastic_select(request, size);
-            }
+        let requests = elastic_editor::requests(&request.sql, database_type)?;
+        if !requests.is_empty() {
+            return self.elastic_requests(request, &requests);
+        }
+        if speaks_elastic(database_type)
+            && let Some(size) = request.page_size
+            && split_sql_statements_for_database(&request.sql, database_type).len() == 1
+            && !writes(&request.sql, database_type)
+        {
+            return self.elastic_select(request, size);
         }
         let target = request.target;
         let script = request.sql.clone();

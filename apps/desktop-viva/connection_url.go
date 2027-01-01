@@ -33,6 +33,7 @@ var urlSchemes = map[string]string{
 	"taosws": "tdengine", "taoswss": "tdengine", "taos-ws": "tdengine", "taos-rs": "tdengine", "oscar": "oscar", "xugu": "xugu", "iotdb": "iotdb",
 	"iris": "iris", "cache": "cache", "etcd": "etcd", "zookeeper": "zookeeper", "redis": "redis", "rediss": "redis", "elasticsearch": "elasticsearch", "easysearch": "easysearch",
 	"influxdb": "influxdb", "influxdb3": "influxdb3", "victoriametrics": "victoriametrics",
+	"dynamodb": "dynamodb", "couchdb": "couchdb",
 	"qdrant": "qdrant", "milvus": "milvus", "weaviate": "weaviate", "chromadb": "chromadb",
 }
 
@@ -50,7 +51,7 @@ func kindOfScheme(scheme string, chosen *connectionKind) *connectionKind {
 	postgres := scheme == "postgres" || scheme == "postgresql"
 	switch {
 	case scheme == "http" || scheme == "https":
-		if chosen.is("clickhouse", "rqlite", "elasticsearch", "easysearch") || chosen.hasVectors() || chosen.hasPath() {
+		if chosen.is("clickhouse", "rqlite", "elasticsearch", "easysearch") || chosen.hasVectors() || chosen.hasPath() || chosen.isType(otherStores...) {
 			return chosen
 		}
 		return nil
@@ -128,6 +129,9 @@ func parseConnectionURL(text string, chosen *connectionKind) (connectionURL, err
 	}
 	if kind.hasPath() {
 		parsed.path, path = unescapeURL(path), ""
+	}
+	if region := dynamoHosts.FindStringSubmatch(strings.ToLower(parsed.host)); kind.isType(dynamoStore) && region != nil {
+		path = region[1]
 	}
 	path, _, _ = strings.Cut(path, "/")
 	parsed.database = unescapeURL(path)
@@ -330,8 +334,8 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 		scheme, tls = "clickhouse", "secure=1"
 	case kind.isType("rqlite"):
 		scheme = "http"
-	case speaksElastic(kind.databaseType) || kind.hasVectors() || kind.hasPath():
-		if scheme = "http"; c.SSL {
+	case speaksElastic(kind.databaseType) || kind.hasVectors() || kind.hasPath() || kind.isType(otherStores...):
+		if scheme = "http"; c.SSL || kind.isType(dynamoStore) {
 			scheme = "https"
 		}
 	case kind.isMongo():

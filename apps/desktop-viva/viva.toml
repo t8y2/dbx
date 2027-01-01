@@ -24,4 +24,5 @@ category = "Development"
 comment = "Native DBX database client"
 homepage = "https://dbxio.com"
 depends = ["libc6 (>= 2.35)"] # the Ubuntu 22.04 the packages are built on
+recommends = ["libwebkit2gtk-4.1-0"] # for the pages of plugins; everything else works without it
 keywords = ["database", "sql"]

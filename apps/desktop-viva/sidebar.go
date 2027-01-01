@@ -477,7 +477,7 @@ func (s *sidebar) toggle(row treeRow) {
 func (s *sidebar) activate(row treeRow, again bool) {
 	n := row.node
 	group := n.countsChildren() || n.kind == connectionGroupNode || n.kind == databaseGroupNode || n.kind == extensionsNode || n.kind == eventTriggersNode
-	if again && n.kind == connectionNode && !speaksElastic(s.workspace.databaseType(n.at)) && !s.workspace.isQueue(n.at) && !s.isNacos(n) && !s.hasVectors(n) && s.hasDatabases(n) {
+	if again && n.kind == connectionNode && s.hasDatabases(n) {
 		s.workspace.openDatabases(n.at.ConnectionID)
 		return
 	}

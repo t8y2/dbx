@@ -102,6 +102,8 @@ jobs:
           codesign --display --verbose=2 image/*.app 2>&1 | grep -Fx "Identifier=com.dbx.viva"
           image/*.app/Contents/MacOS/dbx-viva -version
           image/*.app/Contents/MacOS/dbx-viva -check
+          # A window with the web engine of the system, and in it the page of a test plugin.
+          image/*.app/Contents/MacOS/dbx-viva -check-pages
           hdiutil detach image && rmdir image && rm -r ./*.app
 
       - name: Start the packages (Linux)
@@ -114,6 +116,9 @@ jobs:
           chmod +x ./*.AppImage && ./*.AppImage --appimage-extract-and-run -check
           mkdir archive && tar -xzf ./*.tar.gz -C archive --strip-components=1
           archive/dbx-viva -check && rm -r archive
+          # The page of a test plugin, in the web engine that the package recommends.
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-0 xvfb
+          GDK_BACKEND=x11 xvfb-run --auto-servernum dbx-viva -check-pages
 
       - name: Start the packages (Windows)
         if: matrix.system == 'windows'
@@ -122,11 +127,17 @@ jobs:
         run: |
           function Start-Client($directory) {
             $client = (Get-ChildItem $directory -Recurse -Filter dbx-viva.exe | Select-Object -First 1).FullName
-            foreach ($flag in "-version", "-check") {
+            foreach ($flag in "-version", "-check", "-check-pages") {
               # A program without a console: PowerShell waits for it only through a pipe.
               & $client $flag 2>&1 | Out-Host
               if ($LASTEXITCODE -ne 0) { throw "$client $flag failed: $LASTEXITCODE" }
             }
+          }
+          # The web engine for the pages of plugins: Windows 11 has it, a server may not.
+          $engine = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          if (-not (Get-ItemProperty $engine -Name pv -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "$env:RUNNER_TEMP\webview2.exe"
+            Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList "/silent", "/install" -Wait
           }
           Expand-Archive *.zip archive
           Start-Client archive

@@ -30,6 +30,9 @@ func filled(kind *connectionKind, more bool) connectionConfig {
 	if kind.isType("spanner") {
 		c.Host, c.Database = "", "projects/p/instances/i/databases/d"
 	}
+	if kind.isType("dynamodb") {
+		c.Username, c.Password = "key", "secret"
+	}
 	if kind.isNacos() {
 		s := c.nacos()
 		s.Address = "http://example.com:8848"

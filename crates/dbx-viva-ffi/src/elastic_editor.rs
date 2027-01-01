@@ -1,6 +1,7 @@
 //! Requests to Elasticsearch in the editor: where they are in a text, what to ask before they
 //! run, what they return, and what completes them. Such an editor takes SQL as well. The web
-//! client's own code, in js/elastic-editor.ts, finds the requests.
+//! client's own code, in js/elastic-editor.ts, finds the requests. CouchDB and Solr take them
+//! too.
 
 use dbx_core::connection::AppState;
 use dbx_core::db::QueryResult;
@@ -21,6 +22,7 @@ use crate::query::{QueryRequest, QueryRun, StatementRun, page_plan, query_error}
 use crate::safety::writes;
 use crate::session::{Session, Target};
 use crate::statements::StatementRange;
+use crate::stores::Store;
 
 /// A request of a text, by its places in bytes.
 pub(crate) struct Request {
@@ -29,15 +31,16 @@ pub(crate) struct Request {
     pub(crate) dangerous: bool,
 }
 
-/// The requests of a text; none when it is SQL.
-pub(crate) fn requests(text: &str) -> Result<Vec<Request>, String> {
+/// The requests of a text; none when it is SQL, or the server takes no requests.
+pub(crate) fn requests(text: &str, database_type: DatabaseType) -> Result<Vec<Request>, String> {
     #[derive(Deserialize)]
     struct Found {
         from: usize,
         to: usize,
         dangerous: bool,
     }
-    let found: Vec<Found> = mongo_script::call("elasticRequests", &json!({ "text": text }))?;
+    let Some(store) = Store::of(database_type).filter(|store| *store != Store::Dynamo) else { return Ok(Vec::new()) };
+    let found: Vec<Found> = mongo_script::call("elasticRequests", &json!({ "text": text, "kind": store.kind() }))?;
     let places = byte_places(text, found.iter().flat_map(|found| [found.from, found.to]));
     let request =
         |(ends, found): (&[usize], &Found)| Request { start: ends[0], end: ends[1], dangerous: found.dangerous };
@@ -45,9 +48,9 @@ pub(crate) fn requests(text: &str) -> Result<Vec<Request>, String> {
 }
 
 /// Where the requests of a text are, or nothing when it is SQL.
-pub(crate) fn ranges(text: &str) -> Result<Option<Vec<StatementRange>>, String> {
+pub(crate) fn ranges(text: &str, database_type: DatabaseType) -> Result<Option<Vec<StatementRange>>, String> {
     let range = |request: Request| StatementRange { start: request.start, end: request.end, delimited: request.end };
-    let found: Vec<_> = requests(text)?.into_iter().map(range).collect();
+    let found: Vec<_> = requests(text, database_type)?.into_iter().map(range).collect();
     Ok((!found.is_empty()).then_some(found))
 }
 
@@ -257,7 +260,7 @@ pub(crate) async fn read_all(state: &AppState, target: &Target, sql: &str) -> Re
 /// What is wrong with the JSON of the requests, as the problems of the MongoDB shell.
 pub(crate) fn problems(request: Value) -> Result<Vec<Value>, String> {
     let text = request["text"].as_str().unwrap_or_default();
-    let bodies: Vec<(usize, usize)> = mongo_script::call("elasticBodies", &json!({ "text": text }))?;
+    let bodies: Vec<(usize, usize)> = mongo_script::call("elasticBodies", &request)?;
     let places = byte_places(text, bodies.iter().flat_map(|&(from, to)| [from, to]));
     let wrong = places.chunks_exact(2).zip(&bodies).filter_map(|(ends, &(from, to))| {
         let body = &text[ends[0]..ends[1]];
@@ -286,7 +289,7 @@ mod tests {
 
     #[test]
     fn requests_are_found_in_a_text() {
-        let found = requests(TEXT).unwrap();
+        let found = requests(TEXT, DatabaseType::Elasticsearch).unwrap();
         let texts: Vec<_> =
             found.iter().map(|request| (&TEXT[request.start..request.end], request.dangerous)).collect();
         assert_eq!(
@@ -297,8 +300,8 @@ mod tests {
                 ("POST _bulk\n{\"index\":{}}\n{\"a\":}", true),
             ]
         );
-        assert!(ranges("SELECT * FROM a; SELECT 1").unwrap().is_none());
-        assert!(ranges("").unwrap().is_none());
+        assert!(ranges("SELECT * FROM a; SELECT 1", DatabaseType::Elasticsearch).unwrap().is_none());
+        assert!(ranges("", DatabaseType::Elasticsearch).unwrap().is_none());
     }
 
     #[test]
@@ -313,8 +316,20 @@ mod tests {
             ("POST _reindex\n{}", true),
             ("GET /a\nDELETE /a", true),
         ] {
-            assert_eq!(requests(text).unwrap().iter().any(|request| request.dangerous), expected, "{text}");
+            assert_eq!(
+                requests(text, DatabaseType::Elasticsearch).unwrap().iter().any(|request| request.dangerous),
+                expected,
+                "{text}"
+            );
         }
+    }
+
+    #[test]
+    fn couchdb_takes_requests_too() {
+        let text = "POST /a/_find\n{\"selector\": \"x;y\"}\n\nPOST /a\n{}\nGET /a";
+        let found = requests(text, DatabaseType::CouchDb).unwrap();
+        assert_eq!(found.iter().map(|request| request.dangerous).collect::<Vec<_>>(), [false, true, false]);
+        assert!(requests(text, DatabaseType::DynamoDb).unwrap().is_empty());
     }
 
     #[test]

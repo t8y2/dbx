@@ -20,6 +20,8 @@ type mongoQuery struct {
 	// What an index is searched for besides; see indexSearch.
 	Text  string `json:"text,omitempty"`
 	Rules string `json:"rules,omitempty"`
+	// Index is that of a table of DynamoDB, in place of the table itself.
+	Index string `json:"index,omitempty"`
 }
 
 // mongoSource is documents as the core gave them, to be handed back for what is made of them.
@@ -62,6 +64,7 @@ type mongoDocuments struct {
 
 	cursors []string // of an index; see takeIndex
 	mapping []mongoField
+	table   *dynamoTable
 }
 
 type mongoSorted struct {

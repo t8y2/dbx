@@ -51,10 +51,19 @@ async function route(text: string, mode: any, target: AiContextTarget, confirmed
   return action;
 }
 
+/** The page is no frame here, so the window it talks to is its own. This hands on what goes either way. */
+const pageBridge = `<script>viva.onmessage = ({ data }) => window.postMessage(JSON.parse(data), "*");
+addEventListener("message", ({ source, data }) => { if (source === window && data?.source === "dbx-plugin") viva.postMessage(JSON.stringify(data)); });</script>`;
+
 /** The document of a plugin's page. Its style sheets are files here, which the web client puts into the document. */
 export function pluginPage(json: string): string {
-  const { html, permissions, theme, base } = JSON.parse(json);
-  return pluginSandboxDocument(html, permissions, theme, { baseUrl: base }).replace("style-src 'unsafe-inline' blob:", "$& dbx-plugin:");
+  const { html, permissions, theme, base, address } = JSON.parse(json);
+  // On Windows the page has an https address, which is what its policy has to name.
+  const own = address.startsWith("https:") ? address.split("/").slice(0, 3).join("/") : "dbx-plugin:";
+  return pluginSandboxDocument(html, permissions, theme, { baseUrl: base }).replace(
+    /<meta http-equiv="Content-Security-Policy"[^>]*><base[^>]*>/,
+    (head) => pageBridge + head.replace("style-src 'unsafe-inline' blob:", "$& dbx-plugin:").replaceAll(" dbx-plugin:", ` ${own}`).replace(`href="${base}"`, `href="${address}"`),
+  );
 }
 
 let request: Promise<string>;

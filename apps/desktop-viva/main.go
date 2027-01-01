@@ -49,6 +49,9 @@ func useInterfaceFonts() error {
 }
 
 func run() error {
+	if os.Getenv("DBX_PLUGIN_ID") == checkPlugin {
+		return servePlugin(os.Stdin, os.Stdout)
+	}
 	library := flag.String("library", "", "Path to the DBX Rust library; the one that came with the program when empty")
 	connectionFile := flag.String("connection", "", "Path to a JSON file with a DBX ConnectionConfig or an array of them, for this run besides the saved connections")
 	database := flag.String("database", "", "Database of the query tab opened on the first -connection; the connection's own when empty")
@@ -57,6 +60,7 @@ func run() error {
 	resultFile := flag.String("result-json", "", "Save successful query results as DBX JSON for comparison")
 	traceFile := flag.String("trace", "", "Write the state of the result grid to this file as JSON lines for tests")
 	checking := flag.Bool("check", false, "Start without a window and without your data, and exit: tells whether the client works on this system")
+	checkingPages := flag.Bool("check-pages", false, "Show the page of a test plugin in a window, without your data, and exit: tells whether the web engine of this system works for plugins")
 	printVersion := flag.Bool("version", false, "Print the version and exit")
 	flag.Parse()
 	if *printVersion {
@@ -65,6 +69,12 @@ func run() error {
 	}
 	if *checking {
 		if err := check(*library); err != nil {
+			log.Fatal(err)
+		}
+		return nil
+	}
+	if *checkingPages {
+		if err := checkPages(*library); err != nil {
 			log.Fatal(err)
 		}
 		return nil

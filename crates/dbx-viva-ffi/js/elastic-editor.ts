@@ -9,17 +9,28 @@ import {
 } from "@/lib/elasticsearch/elasticsearchCompletion";
 import { detectAndFormatElasticsearchRequests } from "@/lib/elasticsearch/elasticsearchFormatter";
 import { parseElasticsearchProfile } from "@/lib/elasticsearch/elasticsearchProfile";
+import { isDangerousCouchDbRequest } from "@/lib/couchdb/couchdbRequestRisk";
+import { isDangerousSolrRequest } from "@/lib/solr/solrRequestRisk";
+import type { DatabaseType } from "@/types/database";
 import { elasticsearchRestRequestRanges, parseElasticsearchRestRequestTarget } from "@/lib/sql/sqlStatementRanges";
 
-const KIND = "elasticsearch";
+const KIND: DatabaseType = "elasticsearch";
+
+/** A text for a server, Elasticsearch when it is not told. */
+interface Text {
+  text: string;
+  kind?: DatabaseType;
+}
 
 // As isDangerousElasticsearchRequest of useSqlExecution.ts, which does not export it.
 const TRANSIENT_DELETES = [/^\/_search\/scroll\/?$/i, /^\/_pit\/?$/i, /^\/_async_search\/[^/?]+\/?$/i];
 const DESTRUCTIVE_POSTS = [/(?:^|\/)_(?:delete_by_query|update_by_query|bulk)(?:\/|$)/i, /^\/_reindex(?:\/|$)/i, /^\/_aliases(?:\/|$)/i, /\/_restore(?:\/|$)/i];
 
-function dangerous(request: string): boolean {
+function dangerous(request: string, kind: DatabaseType): boolean {
   const target = parseElasticsearchRestRequestTarget(request);
   if (!target) return false;
+  if (kind === "couchdb") return isDangerousCouchDbRequest(target.method, target.path);
+  if (kind === "solr") return isDangerousSolrRequest(target.method, target.path);
   const path = target.path.split("?", 1)[0]!.replace(/\/+$/, "") || "/";
   if (target.method === "DELETE") return !TRANSIENT_DELETES.some((pattern) => pattern.test(path));
   if (target.method === "PUT" || target.method === "PATCH") return true;
@@ -27,15 +38,15 @@ function dangerous(request: string): boolean {
 }
 
 /** The requests of a text; none when it is SQL. */
-export const elasticRequests = ({ text }: { text: string }) => elasticsearchRestRequestRanges(text, KIND).map(({ from, to, sql }) => ({ from, to, dangerous: dangerous(sql) }));
+export const elasticRequests = ({ text, kind = KIND }: Text) => elasticsearchRestRequestRanges(text, kind).map(({ from, to, sql }) => ({ from, to, dangerous: dangerous(sql, kind) }));
 
 /**
  * Where the JSON of the requests is, each line of a _bulk by itself. As
  * elasticsearchJsonBodyRanges, which comes with the parsers of CodeMirror.
  */
-export function elasticBodies({ text }: { text: string }) {
+export function elasticBodies({ text, kind = KIND }: Text) {
   const bodies: [number, number][] = [];
-  for (const request of elasticsearchRestRequestRanges(text, KIND)) {
+  for (const request of elasticsearchRestRequestRanges(text, kind)) {
     const header = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD)\s+(\S+)\s*/i.exec(request.sql);
     if (!header || request.from + header[0].length >= request.to) continue;
     let from = request.from + header[0].length;
@@ -52,8 +63,8 @@ export function elasticBodies({ text }: { text: string }) {
 }
 
 /** The requests laid out, or why not. The caret stays before the character it is before. */
-export function elasticLayout({ sql, anchor, head, settings }: { sql: string; anchor: number; head: number; settings?: { sqlFormatter?: { tabWidth?: number } | null } }) {
-  const laid = detectAndFormatElasticsearchRequests(sql, KIND, settings?.sqlFormatter?.tabWidth ?? 2);
+export function elasticLayout({ sql, anchor, head, settings, kind = KIND }: { sql: string; kind?: DatabaseType; anchor: number; head: number; settings?: { sqlFormatter?: { tabWidth?: number } | null } }) {
+  const laid = detectAndFormatElasticsearchRequests(sql, kind, settings?.sqlFormatter?.tabWidth ?? 2);
   if (laid.kind === "not-elasticsearch") return null;
   if (laid.kind === "unsupported") return { unsupported: true };
   const text = laid.formatted;

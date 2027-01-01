@@ -1,12 +1,13 @@
 // What the web client makes of a document as its user writes it: the fields of the field
 // editor and the JSON of the dialogs, for mongo_script.rs. See build-mongo.mjs.
+import type { DocumentStoreKind } from "@/lib/app/documentStoreProvider";
 import { isDocumentStoreIdentityField, parseDocumentStoreInputValue, parseDocumentStoreJsonDocument, stringifyDocumentStoreValue } from "@/lib/app/documentJsonValues";
 import { isLosslessJsonNumber } from "@/lib/common/safeJsonFormat";
 import { formatInsertJson, parseInsertJsonDocuments } from "@/lib/dataGrid/insertJsonDocument";
 import { formatMongoPageJson, mongoDocumentDisplayValue, mongoDocumentRelaxedExtendedJson } from "@/lib/mongo/mongoDocumentValues";
 import { complaint } from "./mongo-complaints";
 
-type Kind = "mongodb" | "elasticsearch";
+type Kind = DocumentStoreKind;
 
 /** A field as it is edited. The name of one that is fixed stays. */
 interface Field {

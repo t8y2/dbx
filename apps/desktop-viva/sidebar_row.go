@@ -134,6 +134,9 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 	case partitionsNode:
 		return folder(green400)
 	case groupNode, objectNode:
+		if n.object.isItems() {
+			return itemsIcon
+		}
 		if n.object.holdsVectors() {
 			return vectorIcon
 		}

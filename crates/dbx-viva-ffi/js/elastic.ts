@@ -26,48 +26,44 @@ import {
   formatDocumentQueryInput,
   type DocumentFieldPathNode,
   type DocumentFilterRule,
+  type DocumentStoreKind,
 } from "@/lib/app/documentStoreProvider";
-import { parseJsonPreservingLargeNumbers, stringifyJsonPreservingLargeNumbers } from "@/lib/common/safeJsonFormat";
+import { stringifyJsonPreservingLargeNumbers } from "@/lib/common/safeJsonFormat";
 import { splitInsertJsonDocumentTexts } from "@/lib/dataGrid/insertJsonDocument";
 import { parseMongoSortInput } from "@/lib/document/documentConditionSync";
 import { mongoDocumentDisplayValue, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
+import { plain, readDocument as read, type Document, type Input } from "./elastic-values";
+import type { DatabaseType } from "@/types/database";
 import { complaint } from "./mongo-complaints";
 
-type Document = Record<string, unknown>;
 type Cell = null | number | boolean | string | { text: string; json: true };
-/** A cell from the grid. `$null` is a field that is null, and null is no field. */
-type Input = MongoInputValue | { $null: true };
 
 interface Source {
   documents: string[];
+  /** The server they are from, Elasticsearch when it is not told. */
+  kind?: DocumentStoreKind;
 }
 
-const KIND = "elasticsearch";
-const provider = documentStoreProviderFor(KIND);
+const KIND: DocumentStoreKind = "elasticsearch";
 const json = (value: unknown, indent?: number) => stringifyDocumentStoreValue(value, KIND, indent);
 
-function read(text: string): Document {
-  const value = parseJsonPreservingLargeNumbers(text);
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Document) : {};
-}
-
-function cell(document: Document, column: string): Cell {
+function cell(document: Document, column: string, kind: DocumentStoreKind): Cell {
   const value = mongoDocumentDisplayValue(document[column]);
   if (value === undefined || value === null) return null;
-  const shown = documentStoreValueForGrid(value, KIND);
+  const shown = documentStoreValueForGrid(value, kind);
   return typeof value === "object" && typeof shown === "string" && /^[{[]/.test(shown) ? { text: shown, json: true } : (shown as Cell);
 }
 
-export function elasticPage({ documents }: Source) {
+export function elasticPage({ documents, kind = KIND }: Source) {
   const found = documents.map(read);
   const names = new Set(["_id"]);
   for (const document of found) for (const name of Object.keys(document)) names.add(name);
   const columns = [...names];
-  const ids = found.map((document) => formatDocumentStoreIdLabel(document._id, KIND));
+  const ids = found.map((document) => formatDocumentStoreIdLabel(document._id, kind));
   return {
     columns,
     types: [],
-    rows: found.map((document) => columns.map((column) => cell(document, column))),
+    rows: found.map((document) => columns.map((column) => cell(document, column, kind))),
     previews: found.map((document, row) => {
       const fields = Object.keys(document).filter((name) => name !== "_id").slice(0, 3);
       return `${ids[row]} - ${fields.map((name) => `${name}: ${json(document[name]).substring(0, 30)}`).join(", ")}`;
@@ -88,10 +84,15 @@ interface Query {
   /** What the rules of the builder make, in JSON. */
   rules: string;
   limit: number;
+  skip?: number;
+  kind?: DocumentStoreKind;
+  /** Of a table of DynamoDB. */
+  index?: string;
 }
 
-export function elasticQuery({ collection, filter: typed, filters, sort: order, text, rules, limit }: Query) {
-  let filter = filters ? currentDocumentFilterJson(typed, rules ? JSON.parse(rules) : null, KIND) : undefined;
+export function elasticQuery({ collection, filter: typed, filters, sort: order, text, rules, limit, skip = 0, kind = KIND, index }: Query) {
+  let filter = filters ? currentDocumentFilterJson(typed, rules ? JSON.parse(rules) : null, kind) : undefined;
+  if (index) filter = JSON.stringify({ ...(filter ? JSON.parse(filter) : {}), $index: index });
   if (text) {
     const search = elasticsearchStructuredFilter({ query_string: { query: text, lenient: true } });
     filter = JSON.stringify(filter ? { $and: [JSON.parse(filter), search] } : search);
@@ -101,12 +102,12 @@ export function elasticQuery({ collection, filter: typed, filters, sort: order, 
   return {
     filter,
     sort,
-    preview: provider.queryPreview({ collection, filterJson: filter ?? "{}", sortJson: sort ?? "", skip: 0, limit }),
+    preview: documentStoreProviderFor(kind as DatabaseType).queryPreview({ collection, filterJson: filter ?? "{}", sortJson: sort ?? "", skip, limit }),
     sortedBy: by && { column: by.columnName, descending: by.direction === "desc" },
   };
 }
 
-export const elasticFormat = ({ text }: { text: string }) => formatDocumentQueryInput(text, KIND);
+export const elasticFormat = ({ text, kind = KIND }: { text: string; kind?: DocumentStoreKind }) => formatDocumentQueryInput(text, kind);
 
 /** The fields of the builder, each after the one it is in, with the kinds of query it takes. */
 export function elasticFields({ names, types }: { names: string[]; types: Record<string, string> }) {
@@ -137,7 +138,6 @@ interface Changes extends Source {
 }
 
 const metadata = (column: string | undefined) => !column || column === "_id" || column === "_routing";
-const plain = (value: Input): MongoInputValue => (value !== null && typeof value === "object" && "$null" in value ? null : (value as MongoInputValue));
 const routingOf = (document: Document) => normalizeDocumentStoreRouting(document._routing);
 const typeOf = (document: Document) => (typeof document._type === "string" && document._type.trim() ? document._type.trim() : undefined);
 const place = (collection: string, endpoint: string, id: string, routing?: string) => `/${collection}/${endpoint}/${encodeURIComponent(id)}${routing ? `?routing=${encodeURIComponent(routing)}` : ""}`;
@@ -240,13 +240,13 @@ export function elasticDocument({ documents }: Source) {
 export const elasticJson = ({ documents }: Source) => stringifyJsonPreservingLargeNumbers(documents.map(read), 2);
 
 /** The rows of documents in a file. In JSON what is in a field stays what it is. */
-export function elasticRows({ documents, columns, json: whole }: Source & { columns: string[]; json: boolean }) {
+export function elasticRows({ documents, columns, json: whole, kind = KIND }: Source & { columns: string[]; json: boolean }) {
   return documents.map((text) => {
     const document = read(text);
     return columns.map((column) => {
       const value = document[column];
       if (value === undefined || value === null) return null;
-      const shown = documentStoreValueForGrid(value, KIND);
+      const shown = documentStoreValueForGrid(value, kind);
       // The application writes the numbers that JavaScript has no place for, by their text.
       return whole && typeof value === "object" ? { raw: shown } : shown;
     });

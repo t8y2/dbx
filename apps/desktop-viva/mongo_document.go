@@ -248,7 +248,7 @@ func (d *documentDialog) declare(w *workspace) {
 // the page of a collection of MongoDB has them.
 func (p *resultPane) declareDocumentRows(current *statementResult, idle bool) {
 	page := p.tab.documents
-	if page == nil || page.elastic() {
+	if page == nil || !page.mongo() {
 		return
 	}
 	idle = idle && current.grid.set.pending() == 0

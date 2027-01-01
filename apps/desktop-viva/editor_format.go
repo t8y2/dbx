@@ -21,7 +21,8 @@ type formatRequest struct {
 	Task         uint64         `json:"task"`
 	Settings     scriptSettings `json:"settings"`
 	shell        bool           // it is of the MongoDB shell
-	elastic      bool           // it may be requests to Elasticsearch
+	elastic      bool           // it may be requests to Elasticsearch, or to what Kind names
+	Kind         string         `json:"kind"`
 }
 
 type formatReply struct {
@@ -122,7 +123,7 @@ func (e *sqlEditor) format() {
 	e.focus = true
 	w := e.tab.workspace
 	e.formatted, e.formattedAt = script, e.selection()
-	request := formatRequest{target: e.tab.at, SQL: sql, Anchor: anchor, Head: head, Task: e.formatting.start(), Settings: prefs.script(), shell: e.shell(), elastic: e.tab.speaksElastic()}
+	request := formatRequest{target: e.tab.at, SQL: sql, Anchor: anchor, Head: head, Task: e.formatting.start(), Settings: prefs.script(), shell: e.shell(), elastic: takesRequests(e.tab.databaseType()), Kind: e.tab.databaseType()}
 	w.background.run(func() func() {
 		reply, err := w.core.format(request)
 		return func() {

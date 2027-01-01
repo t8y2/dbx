@@ -24,12 +24,12 @@ func (n *treeNode) browsable() bool {
 // hasDatabases reports whether a connection has databases to browse.
 func (s *sidebar) hasDatabases(n *treeNode) bool {
 	kind := s.workspace.databaseType(n.at)
-	return !speaksElastic(kind) && !s.workspace.isQueue(n.at) && !s.isNacos(n) && kind != pluginDatabase
+	return !speaksElastic(kind) && !s.workspace.isQueue(n.at) && !s.isNacos(n) && !s.hasVectors(n) && kind != pluginDatabase && !slices.Contains(otherStores, kind)
 }
 
 // browseItems are the entries of the menu of a node that open a browser.
 func (s *sidebar) browseItems(n *treeNode, item func(name string, icon gfx.Icon, act func())) {
-	if n.kind == connectionNode && s.connected(n) && !speaksElastic(s.workspace.databaseType(n.at)) && !s.workspace.isQueue(n.at) && !s.isNacos(n) && !s.hasVectors(n) && s.hasDatabases(n) {
+	if n.kind == connectionNode && s.connected(n) && s.hasDatabases(n) {
 		item("Browse Databases", lucide.Database, func() { s.workspace.openDatabases(n.at.ConnectionID) })
 	}
 	browse := n.browsable() || n.kind == databaseNode && !s.contents.profiles[n.at.ConnectionID].Schemas

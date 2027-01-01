@@ -21,6 +21,9 @@ type indexSearch struct {
 	// cursors begin the pages after the first. A page is only found from the one before it.
 	cursors []string
 	rules   indexRules
+	// The keys and indexes of a table of DynamoDB, and the name of the index it is read by.
+	table  *dynamoTable
+	chosen string
 }
 
 // elasticDocuments is a page of an index; see Page in elastic_documents.rs.
@@ -29,24 +32,25 @@ type elasticDocuments struct {
 	Cursors   []string     `json:"cursors"`
 	Restarted bool         `json:"restarted"`
 	Mapping   []mongoField `json:"mapping"`
+	Table     *dynamoTable `json:"table"`
 }
 
 // elastic reports whether the documents are those of an index.
-func (p *documentsPage) elastic() bool { return p.object.TableType == "SEARCH_INDEX" }
+func (p *documentsPage) elastic() bool { return p.store() == elasticStore }
 
 // method is the name of a method of the core for the server the documents are on.
 func (p *documentsPage) method(name string) string {
-	if p.elastic() {
-		return "elastic." + name
+	if p.mongo() {
+		return "mongo." + name
 	}
-	return "mongo." + name
+	return "elastic." + name
 }
 
 // forgetPages lets go of where the pages begin, which the server keeps its data for.
 func (p *documentsPage) forgetPages() {
 	cursors := p.index.cursors
 	p.index.cursors = nil
-	if len(cursors) == 0 {
+	if len(cursors) == 0 || !p.elastic() {
 		return
 	}
 	w, request := p.workspace, map[string]string{"connectionId": p.at.ConnectionID, "database": p.at.Database, "cursor": cursors[len(cursors)-1]}
@@ -63,6 +67,9 @@ func (p *documentsPage) fetchIndex(query mongoQuery, page resultPage) func() (*m
 	if query != p.query || page.Size != p.page.Size || number == 0 {
 		p.forgetPages()
 	}
+	if !p.walks() {
+		p.index.cursors = pageStarts(number, page.Size)
+	}
 	known := min(number, len(p.index.cursors))
 	before := slices.Clone(p.index.cursors[:known])
 	request := struct {
@@ -74,7 +81,7 @@ func (p *documentsPage) fetchIndex(query mongoQuery, page resultPage) func() (*m
 		Before int     `json:"before"`
 		Steps  int     `json:"steps"`
 		Fields bool    `json:"fields"`
-	}{p.object.target, p.object.Name, query, page.Size, nil, known, number - known, p.index.mapping == nil || number == 0}
+	}{p.object.target, p.object.Name, query, page.Size, nil, known, number - known, p.index.mapping == nil && p.index.table == nil || number == 0}
 	if known > 0 {
 		request.Cursor = &before[known-1]
 	}
@@ -90,6 +97,7 @@ func (p *documentsPage) fetchIndex(query mongoQuery, page resultPage) func() (*m
 		cursors := append(before, reply.Cursors...)
 		page.Offset = min(number, len(cursors)) * page.Size
 		reply.mongoDocuments.cursors, reply.mongoDocuments.mapping = cursors, reply.Mapping
+		reply.mongoDocuments.table = reply.Table
 		return &reply.mongoDocuments, page, nil
 	}
 }
@@ -99,6 +107,12 @@ func (p *documentsPage) takeIndex(documents *mongoDocuments) {
 	p.index.cursors = documents.cursors
 	if documents.mapping != nil {
 		p.index.mapping = documents.mapping
+	}
+	if documents.table != nil {
+		p.index.table = documents.table
+	}
+	if !p.elastic() { // the others have no types
+		return
 	}
 	types := p.fieldTypes()
 	documents.Types = make([]string, len(documents.Columns))
@@ -206,6 +220,7 @@ type indexRules struct {
 func (i *indexSearch) restore(state documentsState) {
 	i.text = state.Search
 	i.field.SetText(state.Search)
+	i.chosen = state.Index
 	i.rules.rules, i.rules.applied, i.rules.made = state.Rules, state.Applied, len(state.Rules)
 	if state.Applied != "" {
 		i.rules.count = len(state.Rules)

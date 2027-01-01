@@ -262,7 +262,7 @@ func (p *resultPane) newExport(format exportFormat, scope exportScope) exportJob
 	case !job.again:
 	case documents != nil:
 		conditions := &exportConditions{documents.object.Name, documents.query}
-		if documents.elastic() {
+		if !documents.mongo() {
 			job.found = &exportFound{Index: conditions}
 		} else {
 			job.found = &exportFound{Collection: conditions}

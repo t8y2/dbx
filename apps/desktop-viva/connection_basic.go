@@ -66,6 +66,8 @@ func (w *workspace) declareBasics() {
 		w.declareElastic()
 	case kind.isMongo():
 		d.declareMongo()
+	case kind.isType(dynamoStore):
+		d.declareDynamo()
 	case kind.hasKeys():
 		w.declareKeyServer()
 	case kind.isRedis():

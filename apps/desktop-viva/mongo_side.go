@@ -28,7 +28,7 @@ type documentSide struct {
 // storedDocuments are the documents the rows of a result were made of, or nil.
 func (p *resultPane) storedDocuments(current *statementResult) *mongoSource {
 	switch page := p.tab.documents; {
-	case current == nil || page != nil && (page.elastic() || page.shown == nil):
+	case current == nil || page != nil && (!page.mongo() || page.shown == nil):
 		return nil
 	case page != nil:
 		return &page.shown.Source

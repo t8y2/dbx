@@ -95,7 +95,11 @@ func (p *resultPane) declareTotal(r *statementResult) {
 		return
 	}
 	if r.estimate > 0 && !r.counted {
-		ui.Text(fmt.Sprintf("(~%d)", r.estimate)).FontSize(12).Color(mutedInk)
+		about := fmt.Sprintf("(~%d)", r.estimate)
+		if documents := p.tab.documents; documents != nil && documents.store() == dynamoStore {
+			about = trf("(at least %d total)", r.estimate)
+		}
+		ui.Text(about).FontSize(12).Color(mutedInk)
 	}
 	text := "(count total rows)"
 	switch {

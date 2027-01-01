@@ -122,6 +122,8 @@ var connectionKinds = []connectionKind{
 	{"mongodb", "MongoDB", "mongodb", documents, 27017, "", "", "mongodb://user:password@host:port/database"},
 	{"elasticsearch", "Elasticsearch", "elasticsearch", documents, 9200, "", "", "http://user:password@host:port"},
 	{"easysearch", "Easysearch", "easysearch", documents, 9200, "", "", "http://user:password@host:port"},
+	{"dynamodb", "Amazon DynamoDB", "dynamodb", documents, 443, "", "", "https://" + dynamoHost},
+	{"couchdb", "Apache CouchDB", "couchdb", documents, 5984, "", "", "http://user:password@host:5984"},
 	{"manticoresearch", "Manticore Search", "manticoresearch", documents, 9306, "root", "", mysqlURL},
 	{"cassandra", "Cassandra", "cassandra", documents, 9042, "cassandra", "", postgresURL},
 
@@ -278,7 +280,7 @@ func (k *connectionKind) singleDatabase() bool {
 }
 
 func (k *connectionKind) hasSchemas() bool {
-	return !k.hasVectors() && !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", "neo4j", "influxdb", "influxdb3", "victoriametrics")
+	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", "neo4j", "influxdb", "influxdb3", "victoriametrics")
 }
 
 // hidesSystem reports whether what belongs to the server can be shown.
@@ -319,5 +321,5 @@ func (k *connectionKind) hasIdleTimeout() bool {
 }
 
 func (k *connectionKind) choosesDatabases() bool {
-	return !k.hasVectors() && !k.isType("victoriametrics", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
+	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "victoriametrics", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
 }

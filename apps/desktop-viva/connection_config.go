@@ -162,6 +162,8 @@ func (c *connectionConfig) become(kind *connectionKind) {
 		}
 	case kind.is("bigquery"):
 		c.Host = "https://www.googleapis.com/bigquery/v2"
+	case kind.isType(dynamoStore):
+		c.Host, c.Database, c.SSL = dynamoHost, dynamoRegion, true
 	case kind.isFile() || kind.isType("turso", "spanner"):
 		c.Host = ""
 	case c.Host == "":

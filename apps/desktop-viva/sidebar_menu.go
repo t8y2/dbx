@@ -53,7 +53,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 	if s.declareElasticMenu(row, n) {
 		return
 	}
-	if s.declareVectorMenu(row, n) {
+	if s.declareItemsMenu(row, n) || s.declareVectorMenu(row, n) {
 		return
 	}
 	if s.declareMongoMenu(row, n) {

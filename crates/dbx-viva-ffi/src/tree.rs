@@ -30,6 +30,7 @@ use serde_json::Value;
 use crate::connections::editor_settings;
 use crate::elastic::speaks_elastic;
 use crate::session::{Session, Target};
+use crate::stores::{Store, store_place};
 use crate::vectors::{keeps_vectors, vector_place};
 
 /// What the tree of a connection is made of.
@@ -50,7 +51,7 @@ pub(crate) struct TreeProfile {
     cascades: bool,
     /// A diagram can show its tables and their relations.
     diagrams: bool,
-    /// The database of what comes below the connection itself, for collections of vectors.
+    /// The database of what comes right below the connection, where there are none.
     #[serde(skip_serializing_if = "Option::is_none")]
     place: Option<String>,
 }
@@ -160,7 +161,7 @@ impl Session {
         let config = self.connection(&target.connection_id)?;
         let mut profile = profile(&database_type(&config));
         profile.table_groups.extend(partition_groups(&config));
-        profile.place = vector_place(&config);
+        profile.place = vector_place(&config).or_else(|| store_place(&config));
         Ok(profile)
     }
 
@@ -231,6 +232,9 @@ impl Session {
         }
         if speaks_elastic(config.db_type) {
             return self.elastic_indices(request.target);
+        }
+        if let Some(store) = Store::of(config.db_type) {
+            return self.store_collections(request.target, store);
         }
         if keeps_vectors(config.db_type) {
             return self.vector_collections(request.target);
@@ -565,6 +569,11 @@ impl TreeObject {
     /// An index of Elasticsearch, which is a collection of documents too.
     pub(crate) fn index(name: String, aliases: Vec<String>) -> Self {
         Self { table_type: Some("SEARCH_INDEX".into()), aliases, ..Self::collection(name, "") }
+    }
+
+    /// A table of DynamoDB.
+    pub(crate) fn items(name: String) -> Self {
+        Self { table_type: Some("ITEMS".into()), ..Self::collection(name, "") }
     }
 
     /// A collection of vectors. `id` is what requests call it.

@@ -128,10 +128,7 @@ func (r *documentReader) edit() {
 
 // kind is the server the document is for, as the script names it.
 func (r *documentReader) kind() string {
-	if r.page.elastic() {
-		return "elasticsearch"
-	}
-	return "mongodb"
+	return r.page.store()
 }
 
 // byFields goes over to the fields of the document or back to its JSON, which both can have
@@ -226,6 +223,10 @@ func (r *documentReader) saveText(text string, done func(saved bool)) {
 			shell = p.requestFor("PUT", r.id)
 		}
 		shell += "\n" + text
+	} else if !p.mongo() {
+		if shell = p.storeRequest("INSERT", "", text); !r.adding {
+			shell = p.storeRequest("PUT", r.id, text)
+		}
 	}
 	r.write(change, shell, func(err error) {
 		if err != nil {
@@ -259,10 +260,7 @@ func (r *documentReader) remove(row int) {
 	p := r.page
 	id := p.shown.IDs[row]
 	source := p.shown.Source.of(row)
-	about, shell := trf("Collection: %s\nDocument _id: %s", p.object.Name, id), fmt.Sprintf("db.getCollection(%s).deleteOne({_id: %s})", quoted(p.object.Name), id)
-	if p.elastic() {
-		about, shell = trf("%s index: %s\nDocument _id: %s", productName(p.workspace.databaseType(p.at)), p.object.Name, id), p.requestFor("DELETE", id)
-	}
+	about, shell := p.about(id)
 	p.workspace.mongo.question.ask(mongoQuestion{
 		title: "Dangerous Operation", action: "Delete",
 		message: "This action permanently deletes data and cannot be undone.",
@@ -338,7 +336,7 @@ func (r *documentReader) declareRow(listed ui.ListRow) {
 	hovered := element.State().Hovered
 	element.DrawOver(drawLowerEdge).Children(func() {
 		ui.Text(p.shown.Previews[row]).FontSize(12).Mono().Color(ink).Ellipsis().Basis(0).Grow(1)
-		if p.object.TableType != "VIEW" && !r.editing {
+		if p.writable() && !r.editing {
 			// Always there, as a press on it ends the hover of the row, and only seen on the row pointed at.
 			bin := ui.ButtonBase(tr("Delete document")).Size(20, 20).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 			color := ui.Color{}
@@ -370,7 +368,7 @@ func (r *documentReader) declareHeading() {
 			if glyphButton("Copy", 24, lucide.Copy, 14).Clicked() {
 				r.page.workspace.copyText(r.text.Edited)
 			}
-			if r.page.object.TableType != "VIEW" && resultButton("Edit", lucide.Pencil, ink).Clicked() {
+			if r.page.writable() && resultButton("Edit", lucide.Pencil, ink).Clicked() {
 				r.edit()
 			}
 			return

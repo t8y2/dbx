@@ -61,7 +61,7 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 		chosen := w.connections[i]
 		tab.retarget(target{ConnectionID: chosen.ID, Database: chosen.Database})
 	}
-	if tab.speaksElastic() {
+	if takesRequests(tab.databaseType()) || vectorProducts[tab.databaseType()] != "" {
 		return // all of a server is one place
 	}
 

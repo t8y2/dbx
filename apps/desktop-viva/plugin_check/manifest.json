@@ -1,0 +1,15 @@
+{
+  "manifest_version": 1,
+  "id": "dbx.viva.check",
+  "name": "Page check",
+  "version": "1.0.0",
+  "publisher": "dbx",
+  "description": "Tells whether the pages of plugins work on this system.",
+  "engines": { "dbx": ">=0.5.0", "host_api": "^1.0" },
+  "permissions": ["host.events", "host.workbench"],
+  "entrypoints": {
+    "backend": { "executable": "{{program}}" },
+    "ui": { "root": "ui", "entry": "ui/index.html" }
+  },
+  "contributions": [{ "type": "workbench", "id": "dbx.viva.check.page", "label": "Page check" }]
+}

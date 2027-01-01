@@ -23,7 +23,7 @@ func (p *documentsPage) hasDefaults() bool {
 
 // useDefaults opens the page with what was saved for its collection.
 func (p *documentsPage) useDefaults() {
-	if p.elastic() || !p.hasDefaults() {
+	if !p.mongo() || !p.hasDefaults() {
 		return
 	}
 	saved := p.workspace.conditions.entries[p.defaultsScope()]
@@ -37,7 +37,7 @@ func (p *documentsPage) useDefaults() {
 // declareDefaults saves what is on screen as that, and forgets it again. The web client has
 // it for MongoDB only.
 func (p *documentsPage) declareDefaults() {
-	if p.elastic() {
+	if !p.mongo() {
 		return
 	}
 	icon, tint := lucide.Bookmark, ink

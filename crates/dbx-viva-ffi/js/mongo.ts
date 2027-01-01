@@ -41,6 +41,7 @@ export * from "./mongo-builders";
 export * from "./mongo-forms";
 export * from "./mongo-gridfs";
 export * from "./mongo-shell";
+export * from "./stores";
 
 type Document = Record<string, unknown>;
 

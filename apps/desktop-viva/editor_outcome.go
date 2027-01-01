@@ -78,7 +78,7 @@ func (e *sqlEditor) ran(sql string, err error) {
 	if e.dialect.changesSchema(sql) {
 		e.tab.workspace.metadata.forget(e.tab.at.ConnectionID) // also after an error, which can come late in a script
 	}
-	if isRequest(sql) && e.tab.speaksElastic() {
+	if isRequest(sql) && takesRequests(e.tab.databaseType()) {
 		return // the status of the answer says it
 	}
 	o.result = succeeded

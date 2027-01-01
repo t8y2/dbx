@@ -29,6 +29,9 @@ var mongoModes = []string{
 	"less-than", "less-than-or-equal", "in", "not-in", "between", "not-between", "is-null", "is-not-null",
 }
 
+// mongoOnlyModes are those that DynamoDB has nothing for.
+var mongoOnlyModes = []string{"begins-with", "ends-with", "in", "not-in", "between", "not-between"}
+
 // mongoFilter makes a condition from rules that are chosen, which is added to the one that
 // is typed. It has effect once it is applied.
 type mongoFilter struct {
@@ -39,6 +42,8 @@ type mongoFilter struct {
 	made    int
 	focus   int // the rule whose value takes the keyboard next
 	problem string
+
+	plain bool // for a server that has less to compare with
 
 	take func() // applies the rules
 	next func() // adds a rule from the keyboard
@@ -203,6 +208,9 @@ func (b *mongoFilter) declareMode(rule *mongoRule, name string, width float32) {
 	b.lists.choice(name, "Comparison", tr(filterModes[rule.Mode]), "", width, true, ui.PopoverSpec{Width: 220, Align: ui.Start, Padding: 4}, func() {
 		ui.Scroll().FillWidth().MaxHeight(320).Children(func() {
 			for i, mode := range mongoModes {
+				if b.plain && slices.Contains(mongoOnlyModes, mode) {
+					continue
+				}
 				ui.KeyInt(i)
 				if b.lists.listItem(tr(filterModes[mode]), ink, mode == rule.Mode) {
 					rule.setMode(mode)

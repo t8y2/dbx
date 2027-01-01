@@ -1005,6 +1005,10 @@
       "zh-CN": "0 个文档",
       "zh-TW": "0 個文件"
     },
+    "≥{count} Items": {
+      "zh-CN": "≥{count} 个项目",
+      "zh-TW": "≥{count} 個項目"
+    },
     "≈{count} documents": {
       "zh-CN": "约 {count} 个文档",
       "zh-TW": "約 {count} 個文件"

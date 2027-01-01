@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,12 +29,8 @@ const pluginKind tabKind = "plugin-workbench"
 // of another plugin.
 const (
 	pluginScheme = "dbx-plugin"
-	pluginShell  = pluginScheme + "://localhost/"
-	pluginFiles  = "files/"
+	pluginFiles  = pluginScheme + "://localhost/"
 )
-
-//go:embed plugin_view.html
-var pluginShellPage string
 
 // mostPageMessage is the longest message of a page: MAX_BRIDGE_PAYLOAD_BYTES, with room for
 // what is around it.
@@ -56,7 +51,8 @@ type pluginView struct {
 
 	view     *app.WebView
 	loads    int
-	address  string // of the document in the frame
+	address  string // of the document
+	entry    string // its path among the files
 	document []byte
 	stop     context.CancelFunc // of the events
 	shown    bool
@@ -160,7 +156,7 @@ func (p *pluginView) load() {
 	p.loads++
 	load, w := p.loads, p.workspace
 	p.theme = currentPageTheme(w.look.dark)
-	wanted := map[string]any{"plugin": p.of.Plugin, "base": pluginShell + pluginFiles, "theme": p.theme.message()}
+	wanted := map[string]any{"plugin": p.of.Plugin, "base": pluginFiles, "address": (&app.WebScheme{Name: pluginScheme}).PageURL(pluginFiles), "theme": p.theme.message()}
 	w.background.run(func() func() {
 		var page struct {
 			Entry string `json:"entry"`
@@ -175,7 +171,8 @@ func (p *pluginView) load() {
 				p.failure = err.Error()
 				return
 			}
-			p.address, p.document = pluginShell+pluginFiles+(&url.URL{Path: page.Entry}).EscapedPath(), []byte(page.HTML)
+			p.address, p.document = pluginFiles+(&url.URL{Path: page.Entry}).EscapedPath(), []byte(page.HTML)
+			p.entry = page.Entry
 			p.open()
 		}
 	})
@@ -184,15 +181,14 @@ func (p *pluginView) load() {
 func (p *pluginView) open() {
 	w, own := p.workspace, p.loads
 	view, err := w.web.Open(app.WebViewConfig{
-		URL:    pluginShell,
+		URL:    p.address,
 		Scheme: &app.WebScheme{Name: pluginScheme, ServeAsync: p.serve()},
 		// Nothing of it is kept, and it shares nothing with another page.
-		Ephemeral:           true,
-		BridgeMainFrameOnly: true,
+		Ephemeral: true,
 		// It stays where it is. New windows and downloads are refused without a word.
 		Navigate: func(to app.WebNavigation) bool {
 			address, _, _ := strings.Cut(to.URL, "#")
-			return address == pluginShell || address == p.address
+			return address == p.address
 		},
 		OnMessage: func(text string) {
 			if p.loads == own {
@@ -237,23 +233,13 @@ type pluginEvent struct {
 // serve answers the page's requests for files, of its own plugin only.
 func (p *pluginView) serve() func(app.WebRequest, func(app.WebResponse)) {
 	core, plugin := p.workspace.core, p.of.Plugin
-	shell := strings.NewReplacer("{{background}}", cssColor(paper), "{{page}}", p.address).Replace(pluginShellPage)
-	entry, document := strings.TrimPrefix(p.address, pluginShell), p.document
-	const html = "text/html; charset=utf-8"
+	entry, document := p.entry, p.document
 	return func(request app.WebRequest, respond func(app.WebResponse)) {
-		switch request.Path {
-		case "":
-			respond(app.WebResponse{MIME: html, Data: []byte(shell), Headers: map[string]string{
-				"Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src " + pluginScheme + ":",
+		if request.Path == entry {
+			// Without an origin it has no storage, and is a stranger to every other address.
+			respond(app.WebResponse{MIME: "text/html; charset=utf-8", Data: document, Headers: map[string]string{
+				"Content-Security-Policy": "sandbox allow-scripts allow-forms",
 			}})
-			return
-		case entry:
-			respond(app.WebResponse{MIME: html, Data: document})
-			return
-		}
-		path, ok := strings.CutPrefix(request.Path, pluginFiles)
-		if !ok {
-			respond(app.WebResponse{Status: 404})
 			return
 		}
 		go func() {
@@ -261,7 +247,7 @@ func (p *pluginView) serve() func(app.WebRequest, func(app.WebResponse)) {
 				MIME string `json:"mime"`
 				Data []byte `json:"data"`
 			}
-			if unescaped, err := url.PathUnescape(path); err != nil || core.call("plugins.file", map[string]string{"plugin": plugin, "path": unescaped}, &file) != nil {
+			if core.call("plugins.file", map[string]string{"plugin": plugin, "path": request.Path}, &file) != nil {
 				respond(app.WebResponse{Status: 404})
 				return
 			}

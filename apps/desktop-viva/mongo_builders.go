@@ -225,7 +225,7 @@ func (b *documentBuilders) beginFilter() {
 		return
 	}
 	f.rules, f.problem = nil, ""
-	ask(b, "mongo.filterRules", map[string]string{"filter": text}, &f.open, func(rules []mongoRule) {
+	ask(b, "mongo.filterRules", map[string]string{"filter": text, "kind": b.page.store()}, &f.open, func(rules []mongoRule) {
 		b.written, b.typed = text, ""
 		if rules == nil {
 			b.typed = text
@@ -245,7 +245,7 @@ func (b *documentBuilders) first() string {
 }
 
 func (b *documentBuilders) applyFilter() {
-	request := map[string]any{"typed": b.typed, "rules": b.filter.kept(), "source": b.page.shown.Source}
+	request := map[string]any{"typed": b.typed, "rules": b.filter.kept(), "source": b.page.shown.Source, "kind": b.page.store()}
 	ask(b, "mongo.filterOf", request, &b.filter.open, func(reply struct{ Filter, Problem string }) {
 		if b.filter.problem = reply.Problem; reply.Problem != "" {
 			return
@@ -260,6 +260,7 @@ func (b *documentBuilders) applyFilter() {
 func (b *documentBuilders) declareFilter() {
 	b.learn()
 	p, f := b.page, &b.filter
+	f.plain = p.store() == dynamoStore
 	if p.elastic() {
 		p.index.rules.declare(p)
 		return
@@ -333,14 +334,16 @@ func (f *mongoFilter) declareDocumentRule(b *documentBuilders, rule *mongoRule) 
 				label = option.text
 			}
 		}
-		f.lists.choice(name("type"), "Value type", tr(label), "", 88, !rule.takesNothing(), ui.PopoverSpec{Width: 150, Align: ui.Start, Padding: 4}, func() {
-			for _, option := range mongoValueTypes {
-				ui.Key(option.value)
-				if f.lists.listItem(tr(option.text), ink, option.value == rule.Type) {
-					rule.Type, f.focus = option.value, rule.number
+		if b.page.mongo() {
+			f.lists.choice(name("type"), "Value type", tr(label), "", 88, !rule.takesNothing(), ui.PopoverSpec{Width: 150, Align: ui.Start, Padding: 4}, func() {
+				for _, option := range mongoValueTypes {
+					ui.Key(option.value)
+					if f.lists.listItem(tr(option.text), ink, option.value == rule.Type) {
+						rule.Type, f.focus = option.value, rule.number
+					}
 				}
-			}
-		})
+			})
+		}
 		f.declareValues(rule)
 		removed = builderIcon("Remove", lucide.X, len(f.rules) > 1).Clicked()
 	})

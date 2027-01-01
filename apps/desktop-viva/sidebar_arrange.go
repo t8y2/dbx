@@ -160,6 +160,9 @@ func (s *sidebar) pinOf(n *treeNode) (pinned, bool) {
 		if n.object.isSearchIndex() {
 			pin.kind = "elasticsearch-index"
 		}
+		if n.object.isItems() {
+			pin.kind = "dynamodb-table"
+		}
 		if n.object.holdsVectors() {
 			pin.kind, pin.signature = "vector-collection", ""
 		}

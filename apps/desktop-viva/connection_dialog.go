@@ -207,6 +207,11 @@ func (d *connectionDialog) ready() (connectionDraft, error) {
 	if d.kind.isType("elasticsearch") {
 		config.completeElastic()
 	}
+	if d.kind.isType(dynamoStore) {
+		if problem := config.completeDynamo(); problem != "" {
+			return connectionDraft{}, errors.New(problem)
+		}
+	}
 	if speaksElastic(config.DatabaseType) && (strings.TrimSpace(config.ClientCert) == "") != (strings.TrimSpace(config.ClientKey) == "") {
 		return connectionDraft{}, errors.New(tr("Client certificate and private key must be provided together."))
 	}

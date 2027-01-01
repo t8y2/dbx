@@ -1,7 +1,9 @@
 //! Reading the documents of an index and writing changes to them. js/elastic.ts has the rules.
+//! The documents of the servers in stores.rs go the same way.
 
 use dbx_core::connection::AppState;
 use dbx_core::db::document_result::DocumentQueryResult;
+use dbx_core::db::dynamodb_driver::DynamoDbTableDescription;
 use dbx_core::document_ops::{self, DocumentDeleteId};
 use dbx_core::models::connection::ConnectionConfig;
 use dbx_core::production_safety::is_production_database;
@@ -14,9 +16,7 @@ use crate::elastic::PLACE;
 use crate::mongo_documents::{Query, SaveReply, Source, unreadable};
 use crate::mongo_script;
 use crate::session::{Session, Target, configured};
-
-/// The most documents a server returns at once, unless it was set up for more.
-const MOST: usize = 10_000;
+use crate::stores::Store;
 
 /// Which documents of an index are read.
 #[derive(Deserialize)]
@@ -32,15 +32,18 @@ pub(crate) struct Conditions {
     /// What the builder makes of its rules.
     #[serde(default)]
     rules: String,
+    /// Of a table of DynamoDB, in place of the table itself.
+    #[serde(default)]
+    index: String,
 }
 
 impl Conditions {
-    fn query(&self, limit: usize) -> Result<Query, String> {
+    fn query(&self, store: Store, limit: usize, skip: usize) -> Result<Query, String> {
         mongo_script::call(
             "elasticQuery",
             &json!({
                 "collection": self.name, "filter": self.filter, "filters": self.filters, "sort": self.sort,
-                "text": self.text, "rules": self.rules, "limit": limit,
+                "text": self.text, "rules": self.rules, "limit": limit, "skip": skip, "kind": store.kind(), "index": self.index,
             }),
         )
         .map_err(unreadable)
@@ -54,16 +57,18 @@ impl Conditions {
         limit: usize,
         cursor: Option<&str>,
     ) -> Result<(Source, Option<String>), String> {
-        let limit = limit.min(MOST);
-        let query = self.query(limit)?;
-        let found = find(state, id, &self.name, &query, limit, cursor).await?;
+        let store = Store::at(state, id).await?;
+        let limit = limit.min(store.most());
+        let query = self.query(store, limit, 0)?;
+        let found = find(state, store, id, &self.name, &query, limit, cursor).await?;
         let next = found.next_cursor.clone();
-        Ok((raw(found), next))
+        Ok((raw(found, store), next))
     }
 }
 
 async fn find(
     state: &AppState,
+    store: Store,
     id: &str,
     index: &str,
     query: &Query,
@@ -71,17 +76,16 @@ async fn find(
     cursor: Option<&str>,
 ) -> Result<DocumentQueryResult, String> {
     let (filter, sort) = (query.filter.as_deref(), query.sort.as_deref());
-    document_ops::find_documents_core(state, id, PLACE, index, 0, limit as i64, filter, None, sort, None, cursor, true)
-        .await
+    store.find(state, id, PLACE, index, filter, sort, limit, cursor).await
 }
 
 /// The documents as texts: their numbers can have more digits than the script reads.
-fn raw(found: DocumentQueryResult) -> Source {
+fn raw(found: DocumentQueryResult, store: Store) -> Source {
     let texts = match found.raw_documents {
         Some(raw) if raw.len() == found.documents.len() => raw,
         _ => found.documents.iter().map(Value::to_string).collect(),
     };
-    Source::new(texts.into_iter().map(Value::String).collect(), None)
+    Source::of(store.kind(), texts)
 }
 
 /// Let go of what the server keeps for a cursor. It does so itself after a while.
@@ -178,6 +182,8 @@ pub(crate) struct Page {
     cursors: Vec<String>,
     restarted: bool,
     mapping: Option<Vec<Field>>,
+    /// The keys and the indexes of a table of DynamoDB.
+    table: Option<DynamoDbTableDescription>,
 }
 
 #[derive(Serialize)]
@@ -214,7 +220,7 @@ pub(crate) struct SaveRequest {
     confirmed: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum ChangeKind {
     Grid,
@@ -282,33 +288,47 @@ impl Session {
     pub(crate) fn elastic_page(&self, request: PageRequest) -> Result<Page, String> {
         let started = std::time::Instant::now();
         let PageRequest { target, conditions, limit, cursor, before, steps, fields } = request;
-        let limit = limit.min(MOST);
-        let query = conditions.query(limit)?;
-        let (Walked { page: found, cursors, restarted }, query, mapping) = self.run(move |state| async move {
-            let id = &target.connection_id;
-            let walk = Walk { cursor, before, steps };
-            let (pool, name, asked) = (&state, &conditions.name, &query);
-            let found = walk
-                .to(|cursor| async move {
-                    let found = find(pool, id, name, asked, limit, cursor.as_deref()).await?;
-                    let next = found.next_cursor.clone();
-                    Ok((found, next))
-                })
-                .await?;
-            // The documents are what counts: without the mapping they only have no types.
-            let mapping = match fields {
-                true => get_columns_core(&state, id, PLACE, "", &conditions.name).await.ok(),
-                false => None,
-            };
-            Ok((found, query, mapping))
-        })?;
+        let store = Store::of(self.database_type(&target.connection_id)?).ok_or("This connection has no documents")?;
+        let limit = limit.min(store.most());
+        let skip = (before + steps) * limit;
+        let query = conditions.query(store, limit, if store.walks() { 0 } else { skip })?;
+        let (Walked { page: found, cursors, restarted }, query, mapping, table) =
+            self.run(move |state| async move {
+                let id = &target.connection_id;
+                let walk = Walk { cursor, before, steps };
+                let (pool, name, asked) = (&state, &conditions.name, &query);
+                let found = walk
+                    .to(|cursor| async move {
+                        let found = find(pool, store, id, name, asked, limit, cursor.as_deref()).await?;
+                        let next = found.next_cursor.clone();
+                        Ok((found, next))
+                    })
+                    .await?;
+                // The documents are what counts: without the mapping they only have no types.
+                let typed = matches!(store, Store::Elastic | Store::Solr);
+                let mapping = match fields && typed {
+                    true => get_columns_core(&state, id, PLACE, "", &conditions.name).await.ok(),
+                    false => None,
+                };
+                let table = match fields && store == Store::Dynamo {
+                    true => Some(document_ops::describe_dynamodb_table_core(&state, id, &conditions.name).await?),
+                    false => None,
+                };
+                Ok((found, query, mapping, table))
+            })?;
         let milliseconds = started.elapsed().as_secs_f64() * 1000.0;
-        let (total, exact) = (found.total, found.total_is_exact);
-        let source = raw(found);
+        let (mut total, mut exact) = (found.total, found.total_is_exact);
+        if store == Store::Dynamo {
+            // It only knows what it has read, and whether there is more.
+            let reached = cursors.len() - usize::from(found.next_cursor.is_some());
+            let first = if restarted { 0 } else { before };
+            (total, exact) = (((first + reached) * limit) as u64 + total, found.next_cursor.is_none());
+        }
+        let source = raw(found, store);
         let grid = mongo_script::call("elasticPage", &source)?;
         let field = |column: dbx_core::db::ColumnInfo| Field { name: column.name, kind: column.data_type };
         let mapping = mapping.map(|columns| columns.into_iter().map(field).collect());
-        Ok(Page { query, grid, source, total, exact, milliseconds, cursors, restarted, mapping })
+        Ok(Page { query, grid, source, total, exact, milliseconds, cursors, restarted, mapping, table })
     }
 
     pub(crate) fn release_elastic(&self, request: CursorRequest) -> Result<(), String> {
@@ -321,19 +341,19 @@ impl Session {
     pub(crate) fn elastic_count(&self, request: CountRequest) -> Result<u64, String> {
         self.run(move |state| async move {
             let CountRequest { target, name, filter } = request;
-            document_ops::count_elasticsearch_documents_core(&state, &target.connection_id, &name, filter.as_deref())
-                .await
+            let id = &target.connection_id;
+            Store::at(&state, id).await?.count(&state, id, &name, filter.as_deref()).await
         })
     }
 
     pub(crate) fn plan_elastic(&self, request: SaveRequest) -> Result<SaveReply, String> {
-        Ok(SaveReply::planned(plan(&request)?.statements, false))
+        self.run(move |state| async move { Ok(SaveReply::planned(plan(&state, request).await?.1.statements, false)) })
     }
 
     /// Write changes one after the other, as the web client does, and as `save_mongo`.
     pub(crate) fn save_elastic(&self, request: SaveRequest) -> Result<SaveReply, String> {
-        let Plan { operations, statements } = plan(&request)?;
         self.run(move |state| async move {
+            let (request, Plan { operations, statements }) = plan(&state, request).await?;
             let id = &request.target.connection_id;
             let connection: ConnectionConfig = configured(&state, id).await?;
             if connection_readonly_name(&state, id).await.is_some() {
@@ -354,15 +374,24 @@ impl Session {
     }
 }
 
-fn plan(request: &SaveRequest) -> Result<Plan, String> {
+async fn plan(state: &AppState, mut request: SaveRequest) -> Result<(SaveRequest, Plan), String> {
+    let id = &request.target.connection_id;
+    let store = Store::at(state, id).await?;
+    if store != Store::Elastic {
+        store.tell(state, id, &request.name, &mut request.changes).await?;
+    }
     let operations = |function| {
         mongo_script::call(function, &request.changes).map(|operations| Plan { operations, statements: Vec::new() })
     };
-    match request.kind {
-        ChangeKind::Grid => mongo_script::call("elasticPlan", &request.changes),
-        ChangeKind::Insert => operations("elasticInsertion"),
-        ChangeKind::Replace => operations("elasticReplacement"),
-    }
+    let plan = match (request.kind, store) {
+        (ChangeKind::Grid, Store::Elastic) => mongo_script::call("elasticPlan", &request.changes),
+        (ChangeKind::Insert, Store::Elastic) => operations("elasticInsertion"),
+        (ChangeKind::Replace, Store::Elastic) => operations("elasticReplacement"),
+        (ChangeKind::Grid, _) => mongo_script::call("storePlan", &request.changes),
+        (ChangeKind::Insert, _) => operations("storeInsertion"),
+        (ChangeKind::Replace, _) => operations("storeReplacement"),
+    }?;
+    Ok((request, plan))
 }
 
 #[cfg(test)]

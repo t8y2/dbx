@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -87,7 +88,7 @@ func (p *documentsPage) baseTitle() string         { return cmp.Or(p.title, p.ob
 func (*documentsPage) icon() (gfx.Icon, gfx.Color) { return lucide.Table, green400 }
 
 func (p *documentsPage) facts() [][2]string {
-	return append(p.serverPage.facts()[:2], [2]string{map[bool]string{false: "Collection:", true: "Index:"}[p.elastic()], p.object.Name})
+	return append(p.serverPage.facts()[:2], [2]string{map[string]string{mongoStore: "Collection:", elasticStore: "Index:", dynamoStore: "Table:", couchStore: "Database:"}[p.store()], p.object.Name})
 }
 
 func (p *documentsPage) drafted() bool { return p.rows.draftedRows() > 0 || p.reader.changed() }
@@ -130,12 +131,13 @@ func (p *documentsPage) typed() mongoQuery {
 	if p.elastic() {
 		query.Text, query.Rules = p.index.text, p.index.rules.applied
 	}
+	query.Index = p.index.chosen
 	return query
 }
 
 // sample learns the fields of more documents than those on screen, for completion.
 func (p *documentsPage) sample() {
-	if p.elastic() { // which tells of all its fields
+	if !p.mongo() { // Elasticsearch tells of all its fields, and nothing completes those of the others
 		return
 	}
 	w, object := p.workspace, p.object
@@ -177,7 +179,7 @@ func (p *documentsPage) read(query mongoQuery, page resultPage, then func()) {
 		documents, err := core.mongoPage(object, query, page)
 		return documents, page, err
 	}
-	if p.elastic() {
+	if !p.mongo() {
 		fetch = p.fetchIndex(query, page)
 	}
 	pane.load(func() func() {
@@ -214,7 +216,7 @@ func (p *documentsPage) fail(query mongoQuery, err error) {
 // same.
 func (p *documentsPage) show(query mongoQuery, page resultPage, documents *mongoDocuments, indexes []treeIndex) {
 	pane := &p.rows.results
-	if p.elastic() {
+	if !p.mongo() {
 		p.takeIndex(documents)
 	}
 	result, set := pane.current(), documents.result()
@@ -252,7 +254,7 @@ func (p *documentsPage) show(query mongoQuery, page resultPage, documents *mongo
 		result.estimate = documents.Total
 	}
 	pane.describe(p.source(), nil)
-	if p.elastic() {
+	if !p.mongo() {
 		delete(result.grid.set.indexes, "_id") // it is no key of the mapping
 	}
 	result.grid.set.view.sort = nil
@@ -273,6 +275,7 @@ func (p *documentsPage) source() resultSource {
 		indexes = append(indexes, index.tableIndex)
 	}
 	source := documentSource(p.object, &p.rows.results.current().result, indexes)
+	source.Editability.Editable = p.writable()
 	for i := range source.Table.Columns {
 		column := &source.Table.Columns[i]
 		column.fixed = p.elastic() && column.Name == "_routing"
@@ -314,6 +317,10 @@ func (p *documentsPage) sorts(by *columnSort) bool {
 	}
 	order := ""
 	if by != nil {
+		if problem := p.sortable(set.result.Columns[by.column]); problem != "" {
+			p.rows.results.report("Query Error", errors.New(problem))
+			return true
+		}
 		direction := 1
 		if by.descending {
 			direction = -1
@@ -350,10 +357,11 @@ type documentsState struct {
 	Search  string        `json:"elasticsearchTextSearch,omitempty"`
 	Rules   []*indexRule  `json:"documentFilterRules,omitempty"`
 	Applied string        `json:"appliedDocumentFilter,omitempty"`
+	Index   string        `json:"dynamodbIndex,omitempty"`
 }
 
 func (p *documentsPage) snapshot() savedTab {
-	state, _ := json.Marshal(documentsState{p.object, p.find.text(), p.order.text(), p.filters, p.view, p.index.text, p.index.rules.rules, p.index.rules.applied})
+	state, _ := json.Marshal(documentsState{p.object, p.find.text(), p.order.text(), p.filters, p.view, p.index.text, p.index.rules.rules, p.index.rules.applied, p.index.chosen})
 	return savedTab{State: state, SQL: p.object.Name}
 }
 
@@ -394,6 +402,12 @@ func (p *documentsPage) countLabel() string {
 	switch {
 	case p.elastic():
 		return "Documents"
+	case p.store() == dynamoStore && current != nil && !current.counted:
+		return trf("≥%d Items", current.estimate)
+	case p.store() == dynamoStore && current != nil:
+		return trf("%d Items", current.total)
+	case p.store() == couchStore && current != nil:
+		return trf("%d Documents", max(current.total, current.estimate))
 	case p.shown == nil || current == nil:
 		return "0 documents"
 	case !current.counted:
@@ -421,6 +435,7 @@ func (p *documentsPage) declareHeading() {
 		})
 		quiet(tr(p.countLabel())).MarginLeft(4).Shrink(0)
 		p.declareDefaults()
+		p.declareTable()
 		if p.view != documentGrid {
 			p.declarePaging()
 		}
@@ -460,7 +475,7 @@ func (p *documentsPage) declareViews() {
 		}
 		view(documentList, "Document View", 20, func(tint gfx.Color) { ui.Icon(lucide.Braces).Size(12, 12).Color(tint) })
 		view(documentGrid, "Table View", 20, func(tint gfx.Color) { ui.Icon(lucide.Table2).Size(12, 12).Color(tint) })
-		if !p.elastic() {
+		if p.mongo() {
 			view(documentJSON, "JSON Preview", 37, func(tint gfx.Color) { ui.Text(tr("JSON")).FontSize(11).Mono().Color(tint) })
 		}
 	})
@@ -489,7 +504,7 @@ func (p *documentsPage) declarePaging() {
 		return ui.ButtonBase(tr(label)).Size(20, 20).Shrink(0).Radius(6).Center().Disabled(!on).Hover(ui.Look{}.Background(accent)).Tooltip(tr(label)).
 			Children(func() { ui.Icon(icon).Size(12, 12).Color(faint(ink, on)) }).Clicked()
 	}
-	if p.view == documentList && small("Add Document", lucide.Plus, p.object.TableType != "VIEW" && !p.reader.editing) {
+	if p.view == documentList && small("Add Document", lucide.Plus, p.writable() && !p.reader.editing) {
 		p.reader.add()
 	}
 	if small("Refresh", lucide.RefreshCw, !pane.loading) {
@@ -526,7 +541,7 @@ func (p *documentsPage) declareConditions() {
 	pane := &p.rows.results
 	current := pane.current()
 	narrow := float32(narrowBar)
-	if !p.elastic() {
+	if p.mongo() {
 		narrow += documentButtons
 	}
 	tight := p.room < narrow
@@ -552,7 +567,7 @@ func (p *documentsPage) declareConditions() {
 				})
 			})
 			ui.SplitterBase(&p.split).Mins(90, 90).Label(tr("Resize document filter and sort")).SplitterThickness(8).Draw(drawConditionSplitter)
-			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(func() { p.order.declare(p.builders.declareSort) })
+			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(func() { p.order.declare(map[bool]func(){true: p.builders.declareSort}[p.mongo()]) })
 		})
 		ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
 		ui.Row().FillHeight().Shrink(0).PadX(4).Gap(4).Items(ui.Center).Children(func() {

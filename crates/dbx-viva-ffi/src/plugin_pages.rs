@@ -20,6 +20,8 @@ pub(crate) struct PageOf {
     plugin: String,
     /// The address of the directory with its files.
     base: String,
+    /// The same as the page has it, which is another on Windows.
+    address: String,
     theme: Value,
 }
 
@@ -91,6 +93,7 @@ impl Session {
             "permissions": plugin.manifest.permissions,
             "theme": wanted.theme,
             "base": wanted.base + &directory,
+            "address": wanted.address + &directory,
         }))?;
         Ok(Page { entry, html })
     }
@@ -166,14 +169,21 @@ mod tests {
 
     #[test]
     fn a_page_reaches_its_own_files_and_the_declared_origins() {
-        let page = |permissions| {
-            let wanted = json!({"html": "<head></head><p>x</p>", "permissions": permissions, "base": "dbx-plugin://localhost/files/",
+        let page = |permissions, address| {
+            let wanted = json!({"html": "<head></head><p>x</p>", "permissions": permissions, "base": "dbx-plugin://localhost/files/", "address": address,
                 "theme": {"appearance": "dark", "tokens": {}}});
             ai_context::plugin_page(wanted).unwrap()
         };
-        let plain = page(json!([]));
+        let plain = page(json!([]), "dbx-plugin://localhost/files/");
         assert!(plain.contains("default-src 'none'; script-src 'unsafe-inline' blob: dbx-plugin:"), "{plain}");
         assert!(plain.contains("style-src 'unsafe-inline' blob: dbx-plugin:") && plain.contains("connect-src 'none'"));
-        assert!(page(json!(["host.network:https://a.test"])).contains("connect-src https://a.test;"));
+        assert!(
+            page(json!(["host.network:https://a.test"]), "dbx-plugin://localhost/files/")
+                .contains("connect-src https://a.test;")
+        );
+
+        let windows = page(json!([]), "https://x.test/files/");
+        assert!(windows.contains("blob: https://x.test; style-src 'unsafe-inline' blob: https://x.test;"), "{windows}");
+        assert!(windows.contains(r#"<base href="https://x.test/files/">"#) && !windows.contains("dbx-plugin:"));
     }
 }

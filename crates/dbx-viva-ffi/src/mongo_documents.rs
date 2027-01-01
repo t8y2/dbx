@@ -79,11 +79,19 @@ pub(crate) struct Source {
     documents: Vec<Value>,
     /// The same with every BSON type written out, when the server's driver does that.
     typed: Option<Vec<Value>>,
+    /// The server they are texts of, when it is not MongoDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
 }
 
 impl Source {
+    /// The texts of documents of another server.
+    pub(crate) fn of(kind: &str, texts: Vec<String>) -> Self {
+        Self { documents: texts.into_iter().map(Value::String).collect(), typed: None, kind: Some(kind.into()) }
+    }
+
     pub(crate) fn new(documents: Vec<Value>, typed: Option<Vec<Value>>) -> Self {
-        Self { typed: typed.filter(|typed| typed.len() == documents.len()), documents }
+        Self { typed: typed.filter(|typed| typed.len() == documents.len()), documents, kind: None }
     }
 
     /// Whether the documents are texts, which those of Elasticsearch are.

@@ -138,6 +138,9 @@ func (s *sidebar) declareElasticMenu(row ui.Box, n *treeNode) bool {
 			}).Icon(lucide.TableProperties)
 		}
 		item("New Query", lucide.FilePlus2, func() { s.newQuery(n) })
+		if !speaksElastic(w.databaseType(n.at)) {
+			return
+		}
 		menu.Separator()
 		item("View Mapping", lucide.Braces, func() { w.elastic.facts.ask(w, n.request(), indexMapping) })
 		item("View Index Settings", lucide.Settings2, func() { w.elastic.facts.ask(w, n.request(), indexSettings) })

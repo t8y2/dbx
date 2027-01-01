@@ -12,8 +12,15 @@ import (
 
 func (tab *queryTab) speaksElastic() bool { return speaksElastic(tab.databaseType()) }
 
+// takesRequests reports whether a server of the type is asked with requests.
+func takesRequests(databaseType string) bool {
+	return speaksElastic(databaseType) || databaseType == couchStore
+}
+
 // requests reports whether the text of the tab is requests. Anything else is SQL.
-func (tab *queryTab) requests() bool { return tab.speaksElastic() && isRequest(tab.editor.text()) }
+func (tab *queryTab) requests() bool {
+	return takesRequests(tab.databaseType()) && isRequest(tab.editor.text())
+}
 
 var (
 	requestLine = regexp.MustCompile(`(?i)^(GET|POST|PUT|PATCH|DELETE|HEAD)[ \t]+\S+`)
@@ -22,7 +29,7 @@ var (
 
 // languageOf is the dialect of a text for a type of database.
 func languageOf(text, databaseType string) *dialect {
-	if speaksElastic(databaseType) && isRequest(text) {
+	if takesRequests(databaseType) && isRequest(text) {
 		return dialectFor(requestLanguage)
 	}
 	return dialectFor(databaseType)

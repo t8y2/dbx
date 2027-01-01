@@ -195,7 +195,7 @@ func (f *documentField) write(text string, from, to int) {
 // not because of something typed.
 func (f *documentField) suggest(asked bool) {
 	editor := f.input.GetEditor()
-	if editor == nil || f.page.elastic() { // the web client only suggests for MongoDB
+	if editor == nil || !f.page.mongo() { // the web client only suggests for MongoDB
 		return
 	}
 	text, selection := f.input.Text(), editor.Selection()
@@ -274,7 +274,7 @@ func (f *documentField) format() {
 	w, text := f.page.workspace, f.input.Text()
 	w.background.run(func() func() {
 		var formatted string
-		err := w.core.call(f.page.method("format"), map[string]string{"text": text}, &formatted)
+		err := w.core.call(f.page.method("format"), map[string]string{"text": text, "kind": f.page.store()}, &formatted)
 		return func() {
 			if err != nil {
 				w.report(err)
@@ -326,9 +326,9 @@ func (f *documentField) declare(before func()) {
 		label = mutedInk
 	}
 	ui.Key(f.name)
-	name := f.name
-	if name == "find" && f.page.elastic() {
-		name = "filter"
+	name, sort := f.page.conditionNames()
+	if f.name == "sort" {
+		name = sort
 	}
 	beside := func() ui.Box { return ui.Row().Height(conditionLine).Shrink(0).Gap(4).Items(ui.Center) }
 	ui.Row().Fill().PadX(8).PadTop(5).Gap(4).Items(ui.Start).Children(func() {

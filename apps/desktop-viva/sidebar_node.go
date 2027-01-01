@@ -78,7 +78,7 @@ func (n *treeNode) branch() bool {
 	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, indexFilterNode, namespaceNode, nacosAccessNode:
 		return false
 	case objectNode:
-		return n.of.opensData() && !n.object.isSearchIndex() && !n.object.holdsVectors() || n.of == typeObjectKind && n.object.HasMembers
+		return n.of.opensData() && !n.object.isSearchIndex() && !n.object.holdsVectors() && !n.object.isItems() || n.of == typeObjectKind && n.object.HasMembers
 	}
 	return true
 }

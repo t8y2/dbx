@@ -64,7 +64,7 @@ func (p *shellProblems) ask(e *sqlEditor) {
 	if !e.shell() {
 		method = "elastic.problems"
 	}
-	request := map[string]any{"text": text, "cursor": utf16Len(text[:min(e.caret(), len(text))])}
+	request := map[string]any{"text": text, "kind": e.tab.databaseType(), "cursor": utf16Len(text[:min(e.caret(), len(text))])}
 	w.background.run(func() func() {
 		var reply []struct {
 			From, To int

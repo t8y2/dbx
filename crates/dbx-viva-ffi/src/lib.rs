@@ -74,6 +74,7 @@ mod settings;
 mod source;
 mod sql_file;
 mod statements;
+mod stores;
 mod table;
 mod table_filter;
 mod table_structure;

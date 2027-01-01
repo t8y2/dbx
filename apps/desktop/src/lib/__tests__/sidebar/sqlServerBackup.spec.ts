@@ -1,3 +1,4 @@
+import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { describe, expect, it } from "vitest";
 import { canPlanSqlServerBackup, sqlServerBackupDraft } from "@/lib/sidebar/sqlServerBackup";
 
@@ -38,6 +39,7 @@ describe("SQL Server native backup drafts", () => {
     expect(sqlServerBackupDraft("files", form)).toBe(`RESTORE FILELISTONLY FROM ${disk} WITH FILE = 3;`);
     const source = `FROM ${disk} WITH FILE = 3,\n  MOVE N'O''Brien' TO N'/data/orders.mdf',\n  MOVE N'extra' TO N'/data/extra.ndf',\n  MOVE N'log' TO N'/log/orders.ldf'`;
     expect(sqlServerBackupDraft("verify", form)).toBe(`RESTORE VERIFYONLY ${source};`);
+    expect(splitSqlStatementRanges(sqlServerBackupDraft("restore", form), "sqlserver")).toHaveLength(1);
     expect(sqlServerBackupDraft("restore", form)).toBe(`IF DB_ID(N'归档'']库') IS NOT NULL\n  RAISERROR (N'DB_ID IS NOT NULL', 16, 1)\nELSE\n  RESTORE DATABASE [归档']]库] ${source}, STATS = 10;`);
   });
 

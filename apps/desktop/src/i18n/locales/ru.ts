@@ -10639,6 +10639,7 @@ export default withEnglishFallback({
     includeSeparators: "Включать разделители",
     phoneDomestic: "Внутренний",
     phoneInternational: "Международный",
+    digitsOnly: "Только цифры (сохранять начальные нули)",
     charCount: "Символы",
     start: "Начало",
     valueList: "Список значений",

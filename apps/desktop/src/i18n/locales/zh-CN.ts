@@ -10422,6 +10422,7 @@ export default withEnglishFallback({
     includeSeparators: "包含分隔符",
     phoneDomestic: "国内",
     phoneInternational: "国际",
+    digitsOnly: "仅生成数字字符（保留前导零）",
     charCount: "字符数",
     start: "开始",
     valueList: "值列表",

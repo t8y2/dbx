@@ -10977,6 +10977,7 @@ export default withEnglishFallback({
     includeSeparators: "รวมตัวคั่น",
     phoneDomestic: "ในประเทศ",
     phoneInternational: "ระหว่างประเทศ",
+    digitsOnly: "ตัวเลขเท่านั้น (เก็บเลขศูนย์นำหน้า)",
     charCount: "จำนวนอักขระ",
     start: "เริ่มต้น",
     valueList: "รายการค่า",

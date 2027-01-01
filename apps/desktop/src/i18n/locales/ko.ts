@@ -9191,6 +9191,7 @@ export default withEnglishFallback({
     includeSeparators: "구분자 포함",
     phoneDomestic: "국내",
     phoneInternational: "국제",
+    digitsOnly: "숫자만 생성 (앞자리 0 유지)",
     charCount: "문자 수",
     start: "시작",
     valueList: "값 목록",

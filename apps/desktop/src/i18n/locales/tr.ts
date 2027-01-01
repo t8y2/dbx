@@ -7718,6 +7718,7 @@ export default withEnglishFallback({
     includeSeparators: "Ayırıcıları dâhil et",
     phoneDomestic: "Yurt içi",
     phoneInternational: "Uluslararası",
+    digitsOnly: "Yalnızca rakamlar (baştaki sıfırları koru)",
     charCount: "Karakterler",
     start: "Başlangıç",
     valueList: "Değer Listesi",

@@ -7833,6 +7833,7 @@ export default withEnglishFallback({
     includeSeparators: "Ayırıcıları daxil et",
     phoneDomestic: "Ölkədaxili",
     phoneInternational: "Beynəlxalq",
+    digitsOnly: "Yalnız rəqəmlər (əvvəldəki sıfırlar saxlanılır)",
     charCount: "Simvollar",
     start: "Başla",
     valueList: "Dəyərlərin siyahısı",

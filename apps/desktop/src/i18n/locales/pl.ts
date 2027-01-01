@@ -8558,6 +8558,7 @@ export default withEnglishFallback({
     includeSeparators: "Dołącz separatory",
     phoneDomestic: "Krajowy",
     phoneInternational: "Międzynarodowy",
+    digitsOnly: "Tylko cyfry (zachowaj zera wiodące)",
     charCount: "Liczba znaków",
     start: "Rozpocznij",
     valueList: "Lista wartości",

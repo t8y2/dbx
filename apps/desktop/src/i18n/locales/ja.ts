@@ -9533,6 +9533,7 @@ export default withEnglishFallback({
     includeSeparators: "区切り文字を含める",
     phoneDomestic: "国内",
     phoneInternational: "国際",
+    digitsOnly: "数字のみ（先頭のゼロを保持）",
     charCount: "文字数",
     start: "開始",
     valueList: "値のリスト",

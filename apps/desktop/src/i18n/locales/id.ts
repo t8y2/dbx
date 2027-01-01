@@ -8523,6 +8523,7 @@ export default withEnglishFallback({
     includeSeparators: "Sertakan pemisah",
     phoneDomestic: "Domestik",
     phoneInternational: "Internasional",
+    digitsOnly: "Hanya angka (pertahankan nol di awal)",
     charCount: "Jumlah Karakter",
     start: "Mulai",
     valueList: "Daftar Nilai",

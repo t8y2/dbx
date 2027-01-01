@@ -4,29 +4,22 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { RefreshCw } from "@lucide/vue";
-import type { GeneratorParams } from "@/lib/dataGrid/dataGenerate";
+import { generateValue, type ColumnGenerateConfig, type GeneratorParams } from "@/lib/dataGrid/dataGenerate";
 import { useI18n } from "vue-i18n";
 
-const props = defineProps<{ params: GeneratorParams }>();
+const props = defineProps<{ params: GeneratorParams; config: ColumnGenerateConfig }>();
 
 const { t } = useI18n();
 
-const lorem =
-  "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua Ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur Excepteur sint occaecat cupidatat non proident sunt in culpa qui officia deserunt mollit anim id est laborum";
-
+const previewKey = ref(0);
 const previewVal = computed(() => {
   void previewKey.value;
-  const min = props.params.minLength ?? 50;
-  const max = props.params.maxLength ?? 500;
-  const len = Math.floor(Math.random() * (max - min + 1)) + min;
-  let txt = "";
-  while (txt.length < len) {
-    txt += lorem + " ";
-  }
-  return txt.slice(0, len);
+  const { columnName, dataType, characterMaximumLength } = props.config;
+  const maxLength = Math.min(props.params.maxLength || 500, characterMaximumLength || Infinity);
+  const minLength = Math.min(props.params.minLength || 50, maxLength);
+  return generateValue(columnName, dataType, "text", 0, { ...props.params, minLength, maxLength });
 });
 
-const previewKey = ref(0);
 function refresh() {
   previewKey.value++;
 }
@@ -43,6 +36,10 @@ function refresh() {
           <Input v-model.number="params.maxLength" type="number" min="1" placeholder="500" class="h-7 w-20 text-xs" />
         </div>
       </div>
+      <label class="mt-2 flex items-center gap-2 text-xs">
+        <input v-model="params.digitsOnly" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
+        {{ t("dataGenerate.digitsOnly") }}
+      </label>
     </div>
 
     <div class="rounded-md border bg-muted/10 p-3">

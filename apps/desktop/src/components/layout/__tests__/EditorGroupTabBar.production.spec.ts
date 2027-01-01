@@ -4,6 +4,7 @@ import { createApp, h, nextTick, ref } from "vue";
 import { expect, it, onTestFinished } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import i18n from "@/i18n";
+import { assignTabWorkspace } from "@/lib/tabs/tabWorkspace";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -26,7 +27,7 @@ function mountTabs() {
   const plain = store.createTab("mixed", "sample", "third");
   const collapsed = ref(false);
   const host = document.body.appendChild(document.createElement("div"));
-  const app = createApp(() => h(TooltipProvider, null, () => h(EditorGroupTabBar, { groupId: store.groups[0]!.id, tabs: store.tabs, activeTabId: store.activeTabId, tabBarCollapsed: collapsed.value })));
+  const app = createApp(() => h(TooltipProvider, null, () => h(EditorGroupTabBar, { groupId: store.groups[0]!.id, tabs: store.tabs, activeTabId: store.activeTabId, tabBarCollapsed: collapsed.value, onActivateTab: (id: string) => store.switchTab(id) })));
   app.use(pinia).use(i18n).mount(host);
   onTestFinished(() => {
     app.unmount();
@@ -58,4 +59,32 @@ it("keeps the production indicator in the compact vertical rail without expandin
   expect(tab(marked).querySelector("[data-production-marker]")?.getAttribute("aria-label")).toBe(i18n.global.t("production.title"));
   expect(tab(marked).textContent).not.toContain("PROD");
   expect(tab(plain).querySelector("[data-production-marker]")).toBeNull();
+});
+
+it("switches whole workspaces without losing the selected production marker or the unsaved draft", async () => {
+  const { store, settings, marked, live, plain, tab } = mountTabs();
+  const first = store.getExecutionTab(marked)!;
+  first.sql = "SELECT 'draft'";
+  assignTabWorkspace(first, "tasks");
+  assignTabWorkspace(store.getExecutionTab(plain)!, "tasks");
+  await nextTick();
+  expect(tab(marked).textContent).toContain("PROD");
+  expect(tab(plain)).toBeTruthy();
+  expect(tab(live)).toBeNull();
+  const selector = document.querySelector<HTMLSelectElement>("[data-tab-workspace]")!;
+  selector.value = "";
+  selector.dispatchEvent(new Event("change"));
+  await nextTick();
+  expect(store.activeTabId).toBe(live);
+  expect(tab(live)).toBeTruthy();
+  expect(tab(marked)).toBeNull();
+  expect(tab(plain)).toBeNull();
+  settings.editorSettings.tabPlacement = "left";
+  await nextTick();
+  selector.value = "tasks";
+  selector.dispatchEvent(new Event("change"));
+  await nextTick();
+  expect(tab(marked).textContent).toContain("PROD");
+  expect(tab(live)).toBeNull();
+  expect(first.sql).toBe("SELECT 'draft'");
 });

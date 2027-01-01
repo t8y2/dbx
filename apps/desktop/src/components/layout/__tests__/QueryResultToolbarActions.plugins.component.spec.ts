@@ -70,3 +70,20 @@ it("discards a late registry response after the plugin list has changed", async 
   host.querySelectorAll("button")[1]!.click();
   expect(openResult).toHaveBeenCalledWith("demo.7", "view", "Details");
 });
+
+it("closes the plugin menu when switching result runs without opening either result", async () => {
+  const props = await mount(catalog);
+  key(menu()!, "Enter");
+  await vi.waitFor(() => expect(items()).toHaveLength(6));
+  props.resultKey = "second";
+  await nextTick();
+  expect(items()).toHaveLength(0);
+  expect(openResult).not.toHaveBeenCalled();
+  key(menu()!, "Enter");
+  await vi.waitFor(() => expect(items()).toHaveLength(6));
+  listPlugins.mockResolvedValueOnce([plugin(1, false)]);
+  window.dispatchEvent(new Event("dbx:plugins-changed"));
+  await vi.waitFor(() => expect(items()).toHaveLength(0));
+  expect(menu()).toBeNull();
+  expect(host.querySelectorAll("button")).toHaveLength(1);
+});

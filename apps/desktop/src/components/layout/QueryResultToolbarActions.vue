@@ -20,6 +20,7 @@ const props = withDefaults(
     archiveExporting: boolean;
     compact?: boolean;
     hasResult?: boolean;
+    resultKey?: string;
   }>(),
   { compact: false, hasResult: false },
 );
@@ -140,7 +141,7 @@ void refreshInstalledPlugins();
         <span v-if="!compact" class="inline-flex h-4 items-center leading-none">{{ singleView.contribution.label }}</span>
       </Button>
     </LightTooltip>
-    <DropdownMenu v-else-if="hasResult && resultViews.length > 1">
+    <DropdownMenu v-else-if="hasResult && resultViews.length > 1" :key="resultKey">
       <DropdownMenuTrigger as-child>
         <Button variant="ghost" size="sm" class="h-5 shrink-0 text-xs leading-none text-muted-foreground hover:text-foreground" :class="compact ? 'w-6 gap-0 px-0' : 'gap-1 px-2'" :title="t('pluginPlatform.shortcutsHeading')" :aria-label="t('pluginPlatform.shortcutsHeading')">
           <PlugZap class="block h-3.5 w-3.5 self-center" />

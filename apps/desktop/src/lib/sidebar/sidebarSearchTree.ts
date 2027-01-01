@@ -80,6 +80,8 @@ export interface SidebarTreeSearchMatcherOptions extends SidebarSearchMatcherOpt
   /** Search rows reachable through expanded ancestors in the live tree. */
   expandedOnly?: boolean;
   keepNavigation?: boolean;
+  /** Optional output for a single projection, keyed by stable IDs across Vue proxies. */
+  navigationOnlyConnectionIds?: Set<string>;
   /** Nodes explicitly expanded during the current search projection. */
   searchExpandedIds?: ReadonlySet<string>;
 }
@@ -95,6 +97,7 @@ export function filterSidebarTree(nodes: TreeNode[], query: string, collapsedIds
   return filterSidebarTreeWithMatcher(nodes, {
     matchLabel,
     navigationOnly: matchLabel && matcherOptions?.keepNavigation && !matcherOptions.expandedOnly && !searchableNodeTypes ? new WeakSet<TreeNode>() : undefined,
+    navigationOnlyConnectionIds: matcherOptions?.navigationOnlyConnectionIds,
     // Global search can remember a collapse after the live branch is reopened.
     // Expanded-only filtering follows the live tree, including preserved children.
     collapsedIds: matcherOptions?.expandedOnly ? new Set<string>() : collapsedIds,
@@ -720,7 +723,10 @@ function filterSidebarTreeWithMatcher(nodes: TreeNode[], filter: SidebarTreeFilt
       const isExpanded = !collapsedIds.has(node.id) && (hasMatch || !!node.isExpanded || !!searchExpandedIds?.has(node.id));
       const projected = { ...node, children, isExpanded };
       // A matching folder reveals its ancestors without exposing unrelated objects below it.
-      if (!hasMatch && !selfMatch) navigationOnly.add(projected);
+      if (!hasMatch && !selfMatch) {
+        navigationOnly.add(projected);
+        if (node.type === "connection") filter.navigationOnlyConnectionIds?.add(node.id);
+      }
       filteredNodes.push({ node: projected, score: 0 });
       continue;
     }

@@ -34,6 +34,7 @@ const compiled = compileConnectionTreeTestScript([
   "databaseSearchQuery",
   "connectionSearchNodeTypes",
   "filterGloballyIndexedTables",
+  "searchProjection",
   "filteredNodes",
   "globalSearchConnectionRoots",
   "globalSearchDatabaseScope",

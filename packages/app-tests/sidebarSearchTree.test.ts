@@ -1428,7 +1428,9 @@ test("global search keeps navigation available without treating a database name 
   const group: TreeNode = { id: "group", type: "connection-group", label: "Other", children: [{ id: "offline", type: "connection", label: "Offline" }] };
   const nodes: TreeNode[] = [{ id: "live", type: "connection", label: "Live", children: [database] }, group];
 
-  const [live, other] = filterSidebarTree(nodes, "orders", new Set(), undefined, { keepNavigation: true });
+  const navigationOnlyConnectionIds = new Set<string>();
+  const [live, other] = filterSidebarTree(nodes, "orders", new Set(), undefined, { keepNavigation: true, navigationOnlyConnectionIds });
+  assert.deepEqual([...navigationOnlyConnectionIds], ["offline"]);
   assert.equal(live.isExpanded, true);
   assert.deepEqual(
     live.children?.[0].children?.[0].children?.map((node) => node.id),

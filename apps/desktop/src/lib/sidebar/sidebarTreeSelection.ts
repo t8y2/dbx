@@ -14,8 +14,8 @@ export function supportsSidebarModifierSelection(node: Pick<TreeNode, "type">): 
   return node.type !== "database" && node.type !== "schema" && !node.type.startsWith("group-");
 }
 
-export function filterSidebarModifierSelectionIds(nodes: readonly TreeNode[], nodeIds: readonly string[]): string[] {
-  const selectableIds = new Set(nodes.filter(supportsSidebarModifierSelection).map((node) => node.id));
+export function filterSidebarModifierSelectionIds(nodes: readonly TreeNode[], nodeIds: readonly string[], projectedConnections?: ReadonlySet<string> | null): string[] {
+  const selectableIds = new Set(nodes.filter((node) => supportsSidebarModifierSelection(node) && (node.type !== "connection" || !projectedConnections || projectedConnections.has(node.id))).map((node) => node.id));
   return nodeIds.filter((id) => selectableIds.has(id));
 }
 

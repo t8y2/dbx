@@ -4238,7 +4238,7 @@ export default withEnglishFallback({
     groupNamePlaceholder: "Nazwa grupy",
     selectConnection: "Wybierz połączenie",
     deselectConnection: "Odznacz połączenie",
-    selectAllConnections: "Zaznacz wszystkie połączenia",
+    selectAllConnections: "Zaznacz wszystkie widoczne połączenia",
     deselectAllConnections: "Odznacz wszystkie połączenia",
     selectedConnections: "Zaznaczono: {count}",
     exitMultiSelect: "Zakończ zaznaczanie",

@@ -4187,7 +4187,7 @@ export default withEnglishFallback({
     groupNamePlaceholder: "Nama grup",
     selectConnection: "Pilih koneksi",
     deselectConnection: "Batalkan pilihan koneksi",
-    selectAllConnections: "Pilih semua koneksi",
+    selectAllConnections: "Pilih semua koneksi yang terlihat",
     deselectAllConnections: "Batalkan pilihan semua koneksi",
     selectedConnections: "{count} terpilih",
     exitMultiSelect: "Keluar dari pilihan",

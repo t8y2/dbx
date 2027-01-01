@@ -8,6 +8,7 @@ export interface SidebarTreeContext {
   getVisibleNodeIndex: (id: string) => number;
   openOracleDatabaseLinks?: (node: TreeNode) => void;
   getProjectedConnectionIds?: () => ReadonlySet<string> | null;
+  expandSearchGroupsForSelection?: (groupIds: readonly string[]) => boolean;
   isSearchProjectionActive?: () => boolean;
   getSearchHighlight?: (node: TreeNode) => SidebarNodeHighlightMatcher | null;
   retainSearchDetailTable?: (node: TreeNode) => void;

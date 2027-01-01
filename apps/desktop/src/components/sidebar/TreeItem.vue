@@ -737,7 +737,7 @@ function toggleTreeNodeSelection(node: TreeNode) {
   const ids = new Set(connectionStore.selectedTreeNodeIds);
   if (ids.has(node.id)) ids.delete(node.id);
   else ids.add(node.id);
-  const filteredIds = filterSidebarModifierSelectionIds(visibleTreeNodes(), [...ids]);
+  const filteredIds = filterSidebarModifierSelectionIds(visibleTreeNodes(), [...ids], sidebarTreeContext?.getProjectedConnectionIds?.());
   applyTreeNodeSelection(
     connectionStore,
     {
@@ -764,7 +764,7 @@ function selectTreeNodeRange(node: TreeNode) {
     applyTreeNodeSelection(
       connectionStore,
       {
-        nodeIds: filterSidebarModifierSelectionIds(visible, treeSelectionRangeIdsByIndex(visible, currentIndex, anchorIndex, node.id)),
+        nodeIds: filterSidebarModifierSelectionIds(visible, treeSelectionRangeIdsByIndex(visible, currentIndex, anchorIndex, node.id), sidebarTreeContext.getProjectedConnectionIds?.()),
         activeNodeId: node.id,
         anchorNodeId: anchorId,
       },
@@ -779,7 +779,7 @@ function selectTreeNodeRange(node: TreeNode) {
     return;
   }
 
-  const rangeIds = filterSidebarModifierSelectionIds(visible, treeSelectionRangeIds(visible, node.id, anchorId, connectionStore.selectedTreeNodeId));
+  const rangeIds = filterSidebarModifierSelectionIds(visible, treeSelectionRangeIds(visible, node.id, anchorId, connectionStore.selectedTreeNodeId), sidebarTreeContext?.getProjectedConnectionIds?.());
   applyTreeNodeSelection(
     connectionStore,
     {
@@ -793,9 +793,15 @@ function selectTreeNodeRange(node: TreeNode) {
 }
 
 function selectedConnectionIdsForAction(): string[] {
-  const connectionIds = new Set(connectionStore.connections.map((connection) => connection.id));
-  return connectionStore.selectedTreeNodeIds.filter((id) => connectionIds.has(id));
+  const connectionIds = connectionIdsForSelection();
+  const projected = sidebarTreeContext?.getProjectedConnectionIds?.();
+  return connectionStore.selectedTreeNodeIds.filter((id) => connectionIds.has(id) && (!projected || projected.has(id)));
 }
+
+const isConnectionSelectionDisabled = computed(() => {
+  const node = activeNode.value;
+  return node.type === "connection" && sidebarTreeContext?.getProjectedConnectionIds?.()?.has(node.id) === false;
+});
 
 const isConnectionSelectionChecked = computed(() => {
   if (!isConnectionMultiSelectActive() || activeNode.value.type !== "connection" || !activeNode.value.connectionId) return false;
@@ -817,6 +823,7 @@ function toggleConnectionMultiSelection(event: MouseEvent) {
   event.stopPropagation();
   if (activeNode.value.type !== "connection" || !activeNode.value.connectionId) return;
 
+  if (isConnectionSelectionDisabled.value) return;
   // Keep connection-id normalization off the row render path; this handler only
   // runs when the checkbox is clicked, while the checked state updates often.
   const current = { connectionIds: selectedConnectionIdsForAction(), active: connectionStore.connectionMultiSelectActive };
@@ -865,7 +872,8 @@ function toggleConnectionGroupMultiSelection(event: MouseEvent) {
     for (const id of ids) next.add(id);
     // 自动展开该分组及含连接的子分组：折叠状态下选中的连接不可见，
     // 会被树的选择修剪逻辑清空，展开后选择才能保留并可被右键操作
-    connectionStore.expandConnectionGroups(connectionBearingGroupIdsUnder(connectionStore.sidebarLayout, activeNode.value.id));
+    const groupIds = connectionBearingGroupIdsUnder(connectionStore.sidebarLayout, activeNode.value.id);
+    if (!sidebarTreeContext?.expandSearchGroupsForSelection?.(groupIds)) connectionStore.expandConnectionGroups(groupIds);
   }
 
   const connectionIds = [...next];
@@ -1683,6 +1691,7 @@ function onClick(event: MouseEvent) {
     treeRuntime.openDataInNewTab(props.node);
     return;
   }
+  if ((event.shiftKey || event.ctrlKey || event.metaKey) && isConnectionSelectionDisabled.value) return;
   if (event.shiftKey) {
     selectTreeNodeRange(props.node);
     rowRef.value?.focus({ preventScroll: true });
@@ -2045,6 +2054,7 @@ function onKeydown(event: KeyboardEvent) {
           type="button"
           class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/55 opacity-0 transition-colors transition-opacity hover:bg-secondary/45 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/sidebar-row:opacity-100"
           :class="[{ 'opacity-100': isConnectionSelectionChecked || isConnectionMultiSelectActive() }, isConnecting ? '' : 'ml-auto']"
+          :disabled="isConnectionSelectionDisabled"
           :aria-label="isConnectionSelectionChecked ? t('connectionGroup.deselectConnection') : t('connectionGroup.selectConnection')"
           @mousedown.stop
           @click="toggleConnectionMultiSelection"
@@ -2057,7 +2067,8 @@ function onKeydown(event: KeyboardEvent) {
           type="button"
           role="checkbox"
           data-sidebar-group-selection-toggle="true"
-          class="ml-auto flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/55 opacity-0 transition-colors transition-opacity hover:bg-secondary/45 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/sidebar-row:opacity-100"
+          :disabled="!groupConnectionIds.length"
+          class="ml-auto flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/55 opacity-60 disabled:opacity-30 transition-colors transition-opacity hover:bg-secondary/45 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/sidebar-row:opacity-100"
           :class="{ 'opacity-100': isConnectionMultiSelectActive() || isConnectionGroupMultiSelectActive() || connectionGroupSelectionState !== 'none' }"
           :aria-label="connectionGroupSelectionState === 'all' ? t('connectionGroup.deselectGroup') : t('connectionGroup.selectGroup')"
           :aria-checked="connectionGroupSelectionState === 'partial' ? 'mixed' : connectionGroupSelectionState === 'all'"

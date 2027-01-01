@@ -20,6 +20,11 @@ describe("sidebar modifier selection", () => {
     expect(supportsSidebarModifierSelection(node("index-1", "index"))).toBe(true);
   });
 
+  it("skips non-matching navigation connections in a Shift range without hiding object rows", () => {
+    const nodes = [node("alpha", "connection"), node("inactive", "connection"), node("table", "table"), node("beta", "connection")];
+    expect(filterSidebarModifierSelectionIds(nodes, ["alpha", "inactive", "table", "beta"], new Set(["alpha", "beta"]))).toEqual(["alpha", "table", "beta"]);
+  });
+
   it("excludes containers reached indirectly by a modifier selection", () => {
     const nodes = [node("tables-1", "group-tables"), node("table-1", "table"), node("schema-1", "schema"), node("database-1", "database"), node("table-2", "table")];
 

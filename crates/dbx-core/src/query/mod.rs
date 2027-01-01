@@ -18315,6 +18315,25 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn mysql_backup_transaction_recognizes_yashan_rejected_with_clause() {
+        let error = mysql_async::Error::Server(mysql_async::ServerError {
+            code: 207,
+            state: "HY000".to_string(),
+            message: "YAS-00207 end of text expected but W found".to_string(),
+        });
+        let candidates = mysql_transaction_begin_sql_candidates(true, None);
+        assert_eq!(mysql_transaction_isolation_sql(true, None), Some("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"));
+        assert!(mysql_backup_rejects_with_clause(&error, candidates[0], None));
+        assert!(mysql_backup_rejects_with_clause(&error, candidates[1], None));
+        assert!(!mysql_backup_rejects_with_clause(&error, "START TRANSACTION", None));
+        assert!(!mysql_backup_rejects_with_clause(
+            &error,
+            candidates[1],
+            Some(db::mysql::MySqlCatalogDialect::Doris)
+        ));
+    }
+
+    #[test]
     fn mysql_backup_transaction_only_falls_back_for_syntax_errors() {
         let syntax_error = mysql_async::Error::Server(mysql_async::ServerError {
             code: 1064,

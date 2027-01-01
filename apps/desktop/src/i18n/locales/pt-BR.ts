@@ -8972,6 +8972,7 @@ export default withEnglishFallback({
     confirm: "Executar",
   },
   sqlParameters: {
+    invalidInlineExpression: "Expressão inválida. Confira o formato da data, os inteiros e a ordem das declarações.",
     title: "Parâmetros SQL",
     description: "Preencha valores para marcadores de template SQL. O DBX substitui antes de executar o SQL.",
     name: "Parâmetro",

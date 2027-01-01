@@ -26,7 +26,7 @@ import { isDangerousCouchDbRequest } from "@/lib/couchdb/couchdbRequestRisk";
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { isElasticsearchRestRequestText, parseElasticsearchRestRequestTarget, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility } from "@/lib/sql/sqlStatementRanges";
 import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlParameterSyntax } from "@/lib/sql/sqlParameters";
-import { expandSqlVariables } from "@/lib/sql/sqlVariables";
+import { expandSqlVariables, InvalidInlineExpression } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
 import { connectionScriptStatementOptions, hasConnectionScript, scriptConnectionIdentity, splitConnectionScriptStatements } from "@/lib/sql/sqlConnectionDirectives";
 import { assessProductionSql } from "@/lib/database/productionSafety";
@@ -378,21 +378,29 @@ export function useSqlExecution(deps: {
     return { tabId: tab.id, connection: resolveExecutionConnection(tabId) };
   }
 
-  async function resolvedExecutableSql(source: SqlExecutionOverride | undefined, context: SqlExecutionContext): Promise<{ sql: string; sourceOffset?: number; editorViewportRequestId?: number; manualSelection?: true }> {
+  async function resolvedExecutableSql(source: SqlExecutionOverride | undefined, context: SqlExecutionContext): Promise<{ sql: string; sourceOffset?: number; editorViewportRequestId?: number; manualSelection?: true } | undefined> {
     const variableToggles = resolveSqlVariableSyntaxToggles(settingsStore.editorSettings.sqlVariableSyntaxOverrides, context.connection?.db_type, settingsStore.editorSettings.sqlVariableSubstitutionEnabled);
     const atSetEnabled = variableToggles.atSet;
     const databaseType = kingbaseSqlDatabaseType(context.connection) ?? effectiveDatabaseTypeForConnection(context.connection) ?? context.connection?.db_type;
-    const expand = (sql: string, declarationSql?: string) => (atSetEnabled ? expandSqlVariables(sql, { declarationSql, databaseType, dollarReferencesEnabled: variableToggles.dollar }).sql : sql);
-    if (typeof source === "string") return { sql: expand(source) };
-
-    const resolved = deps.resolveExecutableSql ? await deps.resolveExecutableSql(source, resolveExecutionTab(context.tabId)) : isSqlExecutionSnapshot(source) ? resolveExecutableSql(source.fullSql, source.selectedSql, { cursorPos: source.cursorPos }) : deps.executableSql.value;
-    const declarationSql = isSqlExecutionSnapshot(source) ? (source.disjointSelection ? `${source.fullSql.slice(0, source.selectionFrom)}\n${resolved}` : source.fullSql.slice(0, source.selectionTo)) : resolved;
-    const sql = expand(resolved, declarationSql);
+    const snapshot = isSqlExecutionSnapshot(source);
+    const resolved = typeof source === "string" ? source : deps.resolveExecutableSql ? await deps.resolveExecutableSql(source, resolveExecutionTab(context.tabId)) : snapshot ? resolveExecutableSql(source.fullSql, source.selectedSql, { cursorPos: source.cursorPos }) : deps.executableSql.value;
+    const declarationSql = snapshot ? (source.disjointSelection ? `${source.fullSql.slice(0, source.selectionFrom)}\n${resolved}` : source.fullSql.slice(0, source.selectionTo)) : resolved;
+    let sql = resolved;
+    if (atSetEnabled) {
+      try {
+        sql = expandSqlVariables(resolved, { declarationSql, databaseType, dollarReferencesEnabled: variableToggles.dollar }).sql;
+      } catch (error) {
+        if (!(error instanceof InvalidInlineExpression)) throw error;
+        toast(t("sqlParameters.invalidInlineExpression"), 5000);
+        return;
+      }
+    }
+    if (!snapshot) return { sql };
     const executionOrigin = {
-      editorViewportRequestId: isSqlExecutionSnapshot(source) ? source.editorViewportRequestId : undefined,
-      ...(isSqlExecutionSnapshot(source) && source.manualSelection ? { manualSelection: true as const } : {}),
+      editorViewportRequestId: source.editorViewportRequestId,
+      ...(source.manualSelection ? { manualSelection: true as const } : {}),
     };
-    if (!isSqlExecutionSnapshot(source) || source.disjointSelection || !source.selectedSql.trim() || sql !== resolved) return { sql, ...executionOrigin };
+    if (source.disjointSelection || !source.selectedSql.trim() || sql !== resolved) return { sql, ...executionOrigin };
 
     const leadingWhitespace = source.selectedSql.length - source.selectedSql.trimStart().length;
     return { sql, sourceOffset: source.selectionFrom + leadingWhitespace, ...executionOrigin };
@@ -447,7 +455,12 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("no-tab", options.tabId);
     }
-    const { sql, sourceOffset, editorViewportRequestId: snapshotRequestId, manualSelection } = await resolvedExecutableSql(sqlOverride, context);
+    const prepared = await resolvedExecutableSql(sqlOverride, context);
+    if (!prepared) {
+      cancelEditorViewportRequest(isSqlExecutionSnapshot(sqlOverride) ? (sqlOverride.editorViewportRequestId ?? options.editorViewportRequestId) : options.editorViewportRequestId);
+      return notStarted("blocked", context.tabId);
+    }
+    const { sql, sourceOffset, editorViewportRequestId: snapshotRequestId, manualSelection } = prepared;
     const editorViewportRequestId = snapshotRequestId ?? options.editorViewportRequestId;
     if (blockSingleConnectionScript(sql, sourceTab, context.connection, sqlOverride)) {
       cancelEditorViewportRequest(editorViewportRequestId);
@@ -684,7 +697,9 @@ export function useSqlExecution(deps: {
     const script = hasConnectionScript(editor, context.connection, editorTab?.database, connectionStore.databaseCompatibilityMode);
     // Compare the editor with its original text, not the expanded parameters.
     const sourceValid = script && editorTab ? captureConnectionScriptSource(editorTab) : undefined;
-    const { sql, sourceOffset } = await resolvedExecutableSql(script ? editor : undefined, context);
+    const resolved = await resolvedExecutableSql(script ? editor : undefined, context);
+    if (!resolved) return false;
+    const { sql, sourceOffset } = resolved;
     // A selection inside a quoted string or a parameter value must not
     // turn an ordinary query into a routed script without a source guard.
     const sameRouting = (prepared: string) => {
@@ -761,7 +776,12 @@ export function useSqlExecution(deps: {
         cancelEditorViewportRequest(options.editorViewportRequestId);
         return notStarted("no-tab", options.tabId);
       }
-      ({ sql, sourceOffset } = await resolvedExecutableSql(undefined, context));
+      const resolved = await resolvedExecutableSql(undefined, context);
+      if (!resolved) {
+        cancelEditorViewportRequest(options.editorViewportRequestId);
+        return notStarted("blocked", context.tabId);
+      }
+      ({ sql, sourceOffset } = resolved);
     }
     const executionTabId = options.tabId ?? deps.activeTab.value?.id;
     if (!executionTabId || !sql || !sql.trim()) {
@@ -1369,7 +1389,9 @@ export function useSqlExecution(deps: {
     if (!context) {
       return;
     }
-    const { sql, sourceOffset } = await resolvedExecutableSql(sqlOverride, context);
+    const resolved = await resolvedExecutableSql(sqlOverride, context);
+    if (!resolved) return;
+    const { sql, sourceOffset } = resolved;
     if (blockSingleConnectionScript(sql, sourceTab, context.connection, sqlOverride)) return;
     const tab = resolveExecutionTab(context.tabId);
     if (!tab) {

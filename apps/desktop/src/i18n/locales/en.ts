@@ -9958,6 +9958,7 @@ export default {
     sourceDataEditor: "Data editor",
   },
   sqlParameters: {
+    invalidInlineExpression: "Invalid inline expression. Check the date format, integers and variable declaration order.",
     title: "SQL Parameters",
     description: "Fill values for SQL template placeholders. DBX replaces them before executing the SQL.",
     name: "Parameter",

@@ -10153,6 +10153,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Редактор данных",
   },
   sqlParameters: {
+    invalidInlineExpression: "Некорректное выражение. Проверьте формат даты, целые числа и порядок объявления переменных.",
     title: "Параметры SQL",
     description: "Заполните значения для заполнителей шаблона SQL. DBX подставит их перед выполнением SQL.",
     name: "Параметр",

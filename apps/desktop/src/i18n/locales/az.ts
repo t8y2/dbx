@@ -7413,6 +7413,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Məlumat redaktoru",
   },
   sqlParameters: {
+    invalidInlineExpression: "İfadə yanlışdır. Tarix formatını, tam ədədləri və dəyişənlərin elan sırasını yoxlayın.",
     title: "SQL parametrləri",
     description: "SQL şablonunun yer tutucuları üçün dəyərləri doldurun. DBX SQL-i icra etməzdən əvvəl onları əvəz edir.",
     name: "Parametr",

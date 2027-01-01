@@ -8105,6 +8105,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Edytor danych",
   },
   sqlParameters: {
+    invalidInlineExpression: "Nieprawidłowe wyrażenie. Sprawdź format daty, liczby całkowite i kolejność deklaracji.",
     title: "Aktualizacja zabezpieczeń danych",
     description: "Wypełnij wartości dla symboli zastępczych w szablonie SQL. DBX zastąpi je przed wykonaniem instrukcji.",
     name: "Parametr",

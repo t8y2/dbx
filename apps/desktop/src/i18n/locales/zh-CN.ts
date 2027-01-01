@@ -9916,6 +9916,7 @@ export default withEnglishFallback({
     sourceDataEditor: "数据编辑器",
   },
   sqlParameters: {
+    invalidInlineExpression: "内联变量表达式无效。请检查日期格式、整数和变量声明顺序。",
     preserveQuotedBracedParameters: "保留单引号字符串中的模板占位符",
     title: "SQL 参数",
     description: "为 SQL 模板占位符填写参数值，DBX 会在执行前替换为 SQL 字面量。",

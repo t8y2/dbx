@@ -8713,6 +8713,7 @@ export default withEnglishFallback({
     sourceDataEditor: "데이터 편집기",
   },
   sqlParameters: {
+    invalidInlineExpression: "인라인 식이 올바르지 않습니다. 날짜 형식, 정수 및 변수 선언 순서를 확인하세요.",
     title: "SQL 매개변수",
     description: "SQL 템플릿 자리표시자의 값을 입력하세요. DBX가 SQL을 실행하기 전에 대체합니다.",
     name: "매개변수",

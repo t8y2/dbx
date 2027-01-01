@@ -7763,6 +7763,7 @@ export default withEnglishFallback({
     confirm: "執行",
   },
   sqlParameters: {
+    invalidInlineExpression: "內聯變數運算式無效。請檢查日期格式、整數和變數宣告順序。",
     preserveQuotedBracedParameters: "保留單引號字串中的範本預留位置",
     title: "SQL 參數",
     description: "為 SQL 模板佔位符填寫參數值，DBX 會在執行前替換為 SQL 字面量。",

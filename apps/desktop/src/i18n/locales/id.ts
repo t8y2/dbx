@@ -8085,6 +8085,7 @@ export default withEnglishFallback({
     sourceDataEditor: "Editor data",
   },
   sqlParameters: {
+    invalidInlineExpression: "Ekspresi tidak valid. Periksa format tanggal, bilangan bulat, dan urutan deklarasi variabel.",
     title: "Parameter SQL",
     description: "Isi nilai untuk placeholder template SQL. DBX akan menggantinya sebelum menjalankan SQL.",
     name: "Parameter",

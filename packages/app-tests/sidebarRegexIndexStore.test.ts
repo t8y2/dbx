@@ -359,6 +359,37 @@ function manifestScope(cacheKey: string, parentNodeId: string, overrides: Partia
   };
 }
 
+test("Oracle local table search skips cached owners excluded by the service schema selection", async () => {
+  const restoreStorage = installMemoryStorage();
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    store.addEphemeralConnection({ ...conn("conn-1"), db_type: "oracle", database: "SALES_PDB", visible_schemas: { SALES_PDB: ["SALES"] } });
+    const manifest = ["SALES", "sales", "ARCHIVE"].map((owner) => manifestScope(`conn-1:${owner}:index`, `conn-1:${owner}:__tables`, { database: owner, schema: owner }));
+    persistedCache.set(MANIFEST_CACHE_KEY, encodeTableSearchIndexManifest(manifest));
+    for (const scope of manifest) persistedCache.set(scope.cacheKey, indexEnvelope([{ name: "ORDERS", tableType: "TABLE", schema: scope.schema }]));
+
+    const scopes = await store.loadSidebarTableSearchIndexScopes();
+    assert.deepEqual(
+      loadSchemaCacheMock.mock.calls.map(([key]) => key),
+      [MANIFEST_CACHE_KEY, "conn-1:SALES:index"],
+    );
+    assert.deepEqual(
+      scopes.map(({ scope, entries }) => [scope.schema, entries[0]?.name]),
+      [["SALES", "ORDERS"]],
+    );
+    assert.equal(listTablesMock.mock.calls.length, 0);
+    assert.equal(checkConnectionHealthMock.mock.calls.length, 0);
+
+    store.getConfig("conn-1")!.visible_schemas = { SALES_PDB: [] };
+    assert.deepEqual(await store.loadSidebarTableSearchIndexScopes(), []);
+    store.getConfig("conn-1")!.visible_schemas = undefined;
+    assert.equal((await store.loadSidebarTableSearchIndexScopes()).length, 3);
+  } finally {
+    restoreStorage();
+  }
+});
+
 test("loadSidebarTableSearchIndexScopes reads only the local schema cache", async () => {
   const restoreStorage = installMemoryStorage();
   try {

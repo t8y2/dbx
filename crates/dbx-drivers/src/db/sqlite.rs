@@ -935,6 +935,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_sequence_preserves_integer_identity_when_text_looks_identical() {
+        let pool = connect_path(":memory:").await.unwrap();
+        execute_query(
+            &pool,
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT);
+             INSERT INTO orders VALUES (9007199254740993);
+             INSERT INTO sqlite_sequence (name, seq) VALUES ('orders', '9007199254740993');",
+        )
+        .await
+        .unwrap();
+        let result = execute_query(&pool, r#"SELECT name, seq AS n FROM main."SQLITE_SEQUENCE" ORDER BY rowid DESC"#)
+            .await
+            .unwrap();
+        let wire = serde_json::to_value(result).unwrap();
+        assert_eq!(wire["rows"], serde_json::json!([["orders", "9007199254740993"], ["orders", "9007199254740993"]]));
+        assert_eq!(
+            wire["raw_key_cells"],
+            serde_json::json!([{"row_index": 1, "column_index": 1, "value": "9007199254740993"}])
+        );
+        let ordinary = execute_query(&pool, "SELECT id FROM orders").await.unwrap();
+        assert!(ordinary.raw_key_cells.is_empty());
+    }
+
+    #[tokio::test]
     async fn blob_locators_distinguish_identical_grid_values() {
         let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
         execute_query(
@@ -3519,6 +3543,8 @@ fn execute_query_blocking_with_foreign_key_policy(
             let mut result_rows = Vec::new();
             // Bounded MCP/AI snapshots are read-only. Do not allocate grid-only metadata outside their byte budget.
             let mut locators = budget.is_none().then(super::SqliteBlobLocators::default);
+            let sequence = budget.is_none() && crate::sql::contains_ascii_case_insensitive(sql, "sqlite_sequence");
+            let mut raw_key_cells = Vec::new();
 
             let mut truncated = false;
             'read: while let Some(row) = rows.next().map_err(|e| e.to_string())? {
@@ -3556,6 +3582,14 @@ fn execute_query_blocking_with_foreign_key_policy(
                         }
                     }
                     let value = value_ref_to_json(raw, Some(column_type));
+                    // 仅原始 INTEGER 转成字符串时保留定位值，同内容的 TEXT 仍按文本匹配。
+                    if sequence && matches!(raw, ValueRef::Integer(_)) && value.is_string() {
+                        raw_key_cells.push(crate::types::OriginalKeyCell {
+                            row_index: result_rows.len(),
+                            column_index: i,
+                            value: value.clone(),
+                        });
+                    }
                     if budget.as_mut().is_some_and(|limit| !limit.charge(super::snapshot_value_bytes(&value))) {
                         truncated = true;
                         break 'read;
@@ -3575,7 +3609,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 deferred_large_value_cells: Vec::new(),
                 column_sortables: vec![],
                 spatial_columns: vec![],
-                raw_key_cells: Vec::new(),
+                raw_key_cells,
                 raw_blob_cells: locators.and_then(super::SqliteBlobLocators::finish),
                 spatial_values: vec![],
                 rows: result_rows,

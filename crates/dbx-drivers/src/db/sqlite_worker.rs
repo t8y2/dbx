@@ -173,13 +173,32 @@ impl SqliteWorkerSession<'_> {
     pub async fn query(&mut self, sql: &str, max_rows: Option<usize>) -> Result<QueryResult, String> {
         match self.roundtrip(WorkerOp::Query { sql: sql.to_string(), max_rows }).await? {
             WorkerBody::Ok { columns, column_types, rows, blob_cells, affected_rows, truncated, .. } => {
+                let rows = rows.unwrap_or_default();
+                let mut raw_key_cells = Vec::new();
+                // Worker 传来的整数仍有完整精度，在网格序列化之前记录需要以字符串展示的整数。
+                if crate::sql::contains_ascii_case_insensitive(sql, "sqlite_sequence") {
+                    for (row_index, row) in rows.iter().enumerate() {
+                        for (column_index, value) in row.iter().enumerate() {
+                            if value
+                                .as_i64()
+                                .is_some_and(|n| n.unsigned_abs() > dbx_types::json::JS_MAX_SAFE_INTEGER as u64)
+                            {
+                                raw_key_cells.push(crate::types::OriginalKeyCell {
+                                    row_index,
+                                    column_index,
+                                    value: value.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
                 Ok(QueryResult {
                     columns: columns.unwrap_or_default(),
                     column_types: column_types.unwrap_or_default(),
                     deferred_large_value_cells: Vec::new(),
                     column_sortables: vec![],
                     spatial_columns: vec![],
-                    raw_key_cells: Vec::new(),
+                    raw_key_cells,
                     raw_blob_cells: blob_cells.map(|cells| {
                         cells
                             .into_iter()
@@ -191,7 +210,7 @@ impl SqliteWorkerSession<'_> {
                             .collect()
                     }),
                     spatial_values: vec![],
-                    rows: rows.unwrap_or_default(),
+                    rows,
                     affected_rows: affected_rows.unwrap_or(0),
                     execution_time_ms: 0,
                     server_execute_time_us: None,
@@ -1395,6 +1414,23 @@ mod tests {
         let mut reader = BufReader::new(oversized.as_slice());
         let error = read_jsonl_line(&mut reader).await.unwrap_err();
         assert!(error.contains("16 MiB"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn sqlite_sequence_preserves_integer_identity_in_worker_rows() {
+        let (client_stream, mut worker_stream) = tokio::io::duplex(4096);
+        let response = r#"{"id":1,"columns":["name","seq"],"rows":[["orders",9007199254740993],["orders","9007199254740993"]],"blob_cells":[],"affected_rows":0,"truncated":false}"#;
+        worker_stream.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+        let result = SqliteWorkerClient::from_test_stream(client_stream)
+            .query("SELECT * FROM sqlite_sequence", None)
+            .await
+            .unwrap();
+        let wire = serde_json::to_value(result).unwrap();
+        assert_eq!(wire["rows"][0], wire["rows"][1]);
+        assert_eq!(
+            wire["raw_key_cells"],
+            serde_json::json!([{"row_index": 0, "column_index": 1, "value": "9007199254740993"}])
+        );
     }
 
     #[tokio::test]

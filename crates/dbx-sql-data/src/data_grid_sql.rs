@@ -1677,9 +1677,8 @@ fn prepare_sqlite_system_table_edit(options: &mut DataGridSaveStatementOptions) 
         }
         // 超过 JS 安全范围的整数会以文本返回，原值条件和撤销语句也必须按整数匹配。
         let old = row.get_mut(seq).ok_or(restricted)?;
+        // 带有 SQLite 文本标记的原值即使全是数字，也要保留引号。
         if let Some(number) = old
-            .get(SQLITE_TEXT_CELL_KEY)
-            .unwrap_or(old)
             .as_str()
             .and_then(|text| text.parse::<i64>().ok())
             .filter(|n| n.unsigned_abs() > dbx_types::json::JS_MAX_SAFE_INTEGER as u64)
@@ -13973,7 +13972,7 @@ mod tests {
         .unwrap();
         let mut options = sqlite_sequence_edit(json!("9223372036854775807"));
         options.table_meta.schema = Some("orders.db".into());
-        options.rows[0][1] = json!({"$dbxSqliteText": "9007199254740993"});
+        options.rows[0][1] = json!("9007199254740993");
         let prepared = prepare_data_grid_save(options);
         assert_eq!(prepared.validation_error, None);
         assert_eq!(conn.execute(&prepared.statements[0], []).unwrap(), 1);
@@ -13985,6 +13984,45 @@ mod tests {
         assert_eq!(read("orders.db"), i64::MAX);
         assert_eq!(conn.execute(&prepared.rollback_statements[0], []).unwrap(), 1);
         assert_eq!(read("orders.db"), 9_007_199_254_740_993);
+    }
+
+    #[test]
+    fn sqlite_sequence_edit_matches_only_the_selected_storage_class_and_restores_it() {
+        const LARGE: i64 = 9_007_199_254_740_993;
+        for (selected, original, kind) in
+            [(1, json!(LARGE.to_string()), "integer"), (2, json!({"$dbxSqliteText": LARGE.to_string()}), "text")]
+        {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT);
+                 INSERT INTO orders VALUES (9007199254740993);
+                 INSERT INTO sqlite_sequence(name, seq) VALUES ('orders', '9007199254740993');",
+            )
+            .unwrap();
+            let read = |id: i64| {
+                conn.query_row(
+                    "SELECT typeof(seq), CAST(seq AS TEXT) FROM sqlite_sequence WHERE rowid = ?1",
+                    [id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .unwrap()
+            };
+            let other = read(3 - selected);
+            let mut options = sqlite_sequence_edit(json!("200"));
+            options.rows[0][1] = original;
+            let prepared = prepare_data_grid_save(options);
+            assert_eq!(prepared.validation_error, None);
+            let guard = &prepared.keyless_guards[0];
+            assert_eq!((guard.min_matched_rows, guard.max_matched_rows), (1, 1));
+            assert_eq!(conn.query_row(&guard.sql, [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+            assert_eq!(conn.execute(&prepared.statements[0], []).unwrap(), 1);
+            assert_eq!(read(selected), ("integer".into(), "200".into()));
+            assert_eq!(read(3 - selected), other);
+            assert_eq!(conn.query_row(&guard.sql, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+            assert_eq!(conn.execute(&prepared.rollback_statements[0], []).unwrap(), 1);
+            assert_eq!(read(selected), (kind.into(), LARGE.to_string()));
+            assert_eq!(read(3 - selected), other);
+        }
     }
 
     #[test]

@@ -18232,35 +18232,6 @@ second</t></si>
 
     #[tokio::test]
     async fn sqlite_continue_on_error_skips_failed_rows_and_reports_them() {
-        Box::pin(verify_streaming_import_counts(
-            "rows.csv",
-            TableImportSourceFormat::Csv,
-            b"id,name\n1,Ada\n1,Duplicate\n2,Bob\n",
-        ))
-        .await;
-    }
-
-    #[tokio::test]
-    async fn sqlite_streaming_tsv_counts_records_instead_of_lines() {
-        Box::pin(verify_streaming_import_counts(
-            "rows.tsv",
-            TableImportSourceFormat::Tsv,
-            b"id\tname\n1\t\"Ada\nA.\"\n1\tDuplicate\n2\tBob\n",
-        ))
-        .await;
-    }
-
-    #[tokio::test]
-    async fn sqlite_streaming_script_includes_failed_rows_in_final_counts() {
-        Box::pin(verify_streaming_import_counts(
-            "rows.sql",
-            TableImportSourceFormat::Sql,
-            b"INSERT INTO items (id,name) VALUES (1,'Ada'), (1,'Duplicate'), (2,'Bob');",
-        ))
-        .await;
-    }
-
-    async fn verify_streaming_import_counts(file_name: &str, format: TableImportSourceFormat, contents: &[u8]) {
         let dir = tempfile::tempdir().unwrap();
         let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
@@ -18288,18 +18259,15 @@ second</t></si>
         }))
         .unwrap();
         state.configs.write().await.insert(connection_id.to_string(), config);
-        let data_path = dir.path().join(file_name);
-        // Row 2 duplicates the primary key, so it fails while rows 1 and 3 must land.
-        std::fs::write(&data_path, contents).unwrap();
-        let request = TableImportRequest {
+        let mut request = TableImportRequest {
             import_id: "sqlite-continue-on-error".to_string(),
             connection_id: connection_id.to_string(),
             database: String::new(),
             schema: String::new(),
             table: "items".to_string(),
-            file_path: data_path.to_string_lossy().to_string(),
+            file_path: String::new(),
             source_ref: None,
-            source_format: Some(format),
+            source_format: None,
             parse_options: TableImportParseOptions::default(),
             mappings: ["id", "name"]
                 .into_iter()
@@ -18321,34 +18289,45 @@ second</t></si>
             continue_on_error: true,
         };
 
-        let mut terminal = None;
-        let summary = Box::pin(import_table_file_core(
-            &state,
-            &request,
-            &DatabaseType::Sqlite,
-            &pool_key,
-            |_| Box::pin(async { false }),
-            |event| terminal = Some((event.total_rows, event.rows_imported, event.rows_failed)),
-        ))
-        .await
-        .unwrap();
+        // Row 2 duplicates the primary key, so it fails while rows 1 and 3 must land.
+        for (format, contents) in [
+            (TableImportSourceFormat::Csv, "id,name\n1,Ada\n1,Duplicate\n2,Bob\n"),
+            (TableImportSourceFormat::Tsv, "id\tname\n3\t\"Ada\nA.\"\n3\tDuplicate\n4\tBob\n"),
+            (TableImportSourceFormat::Sql, "INSERT INTO items (id,name) VALUES (5,'Ada'), (5,'Duplicate'), (6,'Bob');"),
+        ] {
+            let path = dir.path().join("rows").with_extension(format.label());
+            std::fs::write(&path, contents).unwrap();
+            request.file_path = path.to_string_lossy().to_string();
+            request.source_format = Some(format);
+            let mut terminal = None;
+            let summary = import_table_file_core(
+                &state,
+                &request,
+                &DatabaseType::Sqlite,
+                &pool_key,
+                |_| Box::pin(async { false }),
+                |event| terminal = Some((event.total_rows, event.rows_imported, event.rows_failed)),
+            )
+            .await
+            .unwrap();
 
-        assert_eq!(terminal, Some((3, 2, 1)));
-        assert_eq!(summary.total_rows, 3);
-        assert_eq!(summary.rows_imported, 2);
-        assert_eq!(summary.rows_failed, 1);
-        assert!(!summary.failures_truncated);
-        assert_eq!(summary.failures.len(), 1);
-        assert_eq!(summary.failures[0].row, 2);
-        assert_eq!(summary.failures[0].table, "items");
-        assert!(
-            summary.failures[0].error.to_ascii_lowercase().contains("unique")
-                || summary.failures[0].error.to_ascii_lowercase().contains("constraint"),
-            "unexpected failure message: {}",
-            summary.failures[0].error
-        );
+            assert_eq!(terminal, Some((3, 2, 1)));
+            assert_eq!(summary.total_rows, 3);
+            assert_eq!(summary.rows_imported, 2);
+            assert_eq!(summary.rows_failed, 1);
+            assert!(!summary.failures_truncated);
+            assert_eq!(summary.failures.len(), 1);
+            assert_eq!(summary.failures[0].row, 2);
+            assert_eq!(summary.failures[0].table, "items");
+            assert!(
+                summary.failures[0].error.to_ascii_lowercase().contains("unique")
+                    || summary.failures[0].error.to_ascii_lowercase().contains("constraint"),
+                "unexpected failure message: {}",
+                summary.failures[0].error
+            );
+        }
         let rows = crate::db::sqlite::execute_query(&sqlite, "SELECT id FROM items ORDER BY id").await.unwrap().rows;
-        assert_eq!(rows, vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)]]);
+        assert_eq!(rows, (1..=6).map(|id| vec![serde_json::json!(id)]).collect::<Vec<_>>());
     }
 
     #[tokio::test]

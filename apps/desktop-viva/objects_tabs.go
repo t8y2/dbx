@@ -140,7 +140,9 @@ var pageKinds = map[tabKind]struct {
 	usersKind: {&lucide.Users, "Users & Privileges"}, sessionsKind: {&lucide.Activity, "Process List"}, dashboardKind: {&lucide.Gauge, "Server Dashboard"},
 	redisDashboardKind: {&lucide.Info, "Instance Info"}, nacosDashboardKind: {&lucide.Gauge, "Server Dashboard"},
 	nacosAccessKind:   {&lucide.ShieldCheck, "Users & Roles"},
+	pluginKind:        {&lucide.Puzzle, "Plugin"},
 	mqKind:            {&lucide.Inbox, "Message queue"},
+	mqttKind:          {&lucide.RadioTower, "MQTT Console"},
 	etcdDashboardKind: {&lucide.Gauge, "etcd Dashboard"}, etcdUsersKind: {&lucide.ShieldCheck, "Access control"},
 }
 

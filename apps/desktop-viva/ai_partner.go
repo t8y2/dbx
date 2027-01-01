@@ -85,12 +85,20 @@ func presetOf(kind, endpoint string) *aiProvider {
 }
 
 // declareProviders is the list of providers, the partners beside the others.
-func (f *aiForm) declareProviders() {
+func (f *aiForm) declareProviders(w *workspace) {
 	preset := f.preset()
-	button := ui.ButtonBase(tr("Provider")+": "+preset.name()).FillWidth().Height(32).PadX(10).Gap(8).Radius(6).Items(ui.Center).Justify(ui.Start).Border(1, fieldLine).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+	name := preset.name()
+	if f.importing {
+		name = tr("AI Config Importer")
+	}
+	button := ui.ButtonBase(tr("Provider")+": "+name).FillWidth().Height(32).PadX(10).Gap(8).Radius(6).Items(ui.Center).Justify(ui.Start).Border(1, fieldLine).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
 	button.Children(func() {
-		preset.declareLogo(16)
-		ui.Text(preset.name()).FontSize(12).Color(ink).Ellipsis().Basis(0).Grow(1)
+		if f.importing {
+			ui.Icon(lucide.Download).Size(16, 16).Color(ink)
+		} else {
+			preset.declareLogo(16)
+		}
+		ui.Text(name).FontSize(12).Color(ink).Ellipsis().Basis(0).Grow(1)
 		ui.Icon(lucide.ChevronDown).Size(14, 14).Color(mutedInk)
 	})
 	if button.Clicked() {
@@ -108,6 +116,12 @@ func (f *aiForm) declareProviders() {
 							if list[j].declareChoice(list[j].id == preset.id) {
 								f.choose(list[j].id)
 								f.choosing = false
+							}
+						}
+						if i == 0 && f.id == "" && w.plugins.importer() != nil {
+							ui.Key(importPlugin)
+							if choiceRow(tr("AI Config Importer"), f.importing, func() { ui.Icon(lucide.Download).Size(16, 16).Color(ink) }) {
+								f.importing, f.choosing = true, false
 							}
 						}
 					})

@@ -256,6 +256,7 @@ impl Session {
             OPENING.contains(&method)
                 || method.starts_with("redis.")
                 || method.starts_with("mq.")
+                || crate::mqtt::connects(method)
                 || crate::nacos::connects(method),
             PASSIVE.contains(&method),
         );

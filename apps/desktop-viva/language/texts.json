@@ -245,10 +245,6 @@
       "zh-CN": "发布内容校验失败",
       "zh-TW": "發佈內容驗證失敗"
     },
-    "Repository": {
-      "zh-CN": "仓库",
-      "zh-TW": "儲存庫"
-    },
     "Rollback verification failed": {
       "zh-CN": "回滚校验失败",
       "zh-TW": "回復驗證失敗"
@@ -1272,6 +1268,62 @@
     "{count} of {total} keys compared": {
       "zh-CN": "已比较 {count} / {total} 个 Key",
       "zh-TW": "已比較 {count} / {total} 個 Key"
+    },
+    "This plugin contains a program that runs with your user permissions. DBX does not limit what it reads, changes or sends.": {
+      "zh-CN": "此插件包含一个以您的用户权限运行的程序。DBX 不会限制它读取、修改或发送的内容。",
+      "zh-TW": "此外掛包含一個以您的使用者權限執行的程式。DBX 不會限制它讀取、修改或傳送的內容。"
+    },
+    "A plugin can contain a program that runs with your user permissions. DBX does not limit what such a program reads, changes or sends.": {
+      "zh-CN": "插件可能包含以您的用户权限运行的程序。DBX 不会限制此类程序读取、修改或发送的内容。",
+      "zh-TW": "外掛可能包含以您的使用者權限執行的程式。DBX 不會限制此類程式讀取、修改或傳送的內容。"
+    },
+    "These plugins want more than before and are updated one by one: {names}": {
+      "zh-CN": "这些插件需要比之前更多的权限，请逐个更新：{names}",
+      "zh-TW": "這些外掛需要比之前更多的權限，請逐一更新：{names}"
+    },
+    "New permissions": {
+      "zh-CN": "新增权限",
+      "zh-TW": "新增權限"
+    },
+    "Install {name} {version}?": {
+      "zh-CN": "安装 {name} {version}？",
+      "zh-TW": "安裝 {name} {version}？"
+    },
+    "Update {name} to {version}?": {
+      "zh-CN": "将 {name} 更新到 {version}？",
+      "zh-TW": "將 {name} 更新到 {version}？"
+    },
+    "Catalog URL": {
+      "zh-CN": "目录 URL",
+      "zh-TW": "目錄 URL"
+    },
+    "Install WebKitGTK 4.1 and open the page again. The package is libwebkit2gtk-4.1-0 on Debian and Ubuntu, webkit2gtk4.1 on Fedora and webkit2gtk-4.1 on Arch Linux.": {
+      "zh-CN": "请安装 WebKitGTK 4.1，然后重新打开此页面。在 Debian 和 Ubuntu 上软件包为 libwebkit2gtk-4.1-0，在 Fedora 上为 webkit2gtk4.1，在 Arch Linux 上为 webkit2gtk-4.1。",
+      "zh-TW": "請安裝 WebKitGTK 4.1，然後重新開啟此頁面。在 Debian 和 Ubuntu 上套件為 libwebkit2gtk-4.1-0，在 Fedora 上為 webkit2gtk4.1，在 Arch Linux 上為 webkit2gtk-4.1。"
+    },
+    "Install the WebView2 Runtime from Microsoft and open the page again.": {
+      "zh-CN": "请安装 Microsoft 的 WebView2 运行时，然后重新打开此页面。",
+      "zh-TW": "請安裝 Microsoft 的 WebView2 執行階段，然後重新開啟此頁面。"
+    },
+    "This page of the plugin needs the web engine of your system, which is not installed.": {
+      "zh-CN": "插件的此页面需要系统的网页引擎，但尚未安装。",
+      "zh-TW": "外掛的此頁面需要系統的網頁引擎，但尚未安裝。"
+    },
+    "Everything else of the plugin works without it.": {
+      "zh-CN": "没有它，插件的其他功能仍可使用。",
+      "zh-TW": "沒有它，外掛的其他功能仍可使用。"
+    },
+    "The page of the plugin stopped.": {
+      "zh-CN": "插件的页面已停止运行。",
+      "zh-TW": "外掛的頁面已停止執行。"
+    },
+    "Allow": {
+      "zh-CN": "允许",
+      "zh-TW": "允許"
+    },
+    "The page of the plugin did not load.": {
+      "zh-CN": "插件的页面未能加载。",
+      "zh-TW": "外掛的頁面未能載入。"
     }
   }
 }

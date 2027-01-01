@@ -64,6 +64,13 @@ func (w *workspace) declareToolbar() {
 		if drivers.Clicked() {
 			w.openDrivers("", "")
 		}
+		plugins := toolbarIcon("Plugin Center", lucide.Puzzle, named).Tooltip(tr("Plugin Center"))
+		if w.plugins.front {
+			plugins.Background(accent)
+		}
+		if plugins.Clicked() {
+			w.openPlugins("")
+		}
 		ui.Spacer()
 		labels := w.panes.layout.ToolbarLabels
 		ui.Row().Gap(2).Children(func() {

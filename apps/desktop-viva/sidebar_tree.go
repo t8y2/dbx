@@ -177,11 +177,17 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 			collections.at.Database = profile.Place
 			return t.fetchObjects(&collections, 0)
 		}
+		if databaseType == pluginDatabase { // what it has is on the pages of the plugin
+			return nil, t.call("connections.connect", connectionRef{n.at.ConnectionID}, new(any))
+		}
 		if databaseType == "nacos" {
 			return t.fetchNacos(n.at)
 		}
 		if databaseType == "mq" {
 			return t.fetchMq(n.at)
+		}
+		if databaseType == "mqtt" { // its page has everything, as in the web client
+			return nil, t.call("mqtt.open", connectionRef{n.at.ConnectionID}, new(any))
 		}
 		if profile.RootSchemas {
 			var schemas []treeSchema

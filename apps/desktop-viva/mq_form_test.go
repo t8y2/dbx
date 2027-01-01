@@ -128,25 +128,16 @@ func TestMqttSettings(t *testing.T) {
 	}
 }
 
-func TestOnlyQueuesWithPagesAreOffered(t *testing.T) {
+func TestQueuesAreOffered(t *testing.T) {
 	picker := kindPicker{category: queues}
-	for _, search := range []string{"", "queue", "mq"} {
-		picker.search = search
-		for _, kind := range picker.kinds(queues) {
-			if kind.is(withoutPages...) {
-				t.Errorf("%q offers %s", search, kind.label)
-			}
+	for _, profile := range []string{"kafka", "rabbitmq", "rocketmq", "pulsar", "mqtt"} {
+		if kind := kindByProfile(profile); !picker.offers(kind) {
+			t.Errorf("%s is not offered", profile)
+		} else if stored := kindOf(kind.databaseType, profile); stored == nil || !stored.is(profile) {
+			t.Errorf("a stored connection to %s is edited as another one", profile)
 		}
 	}
-	if picker.search = ""; !picker.offers(kindByProfile("kafka")) {
-		t.Error("Kafka is not offered")
-	}
-	for _, stored := range []struct{ databaseType, profile string }{{"mq", "pulsar"}, {"mqtt", ""}} {
-		if kind := kindOf(stored.databaseType, stored.profile); kind != nil && kind.is(withoutPages...) {
-			t.Errorf("a stored connection %v is edited as %s", stored, kind.label)
-		}
-	}
-	if kind := kindOf("mq", "kafka"); kind == nil || !kind.is("kafka") {
-		t.Error("a stored connection to Kafka cannot be edited")
+	if kind := kindOf("mqtt", ""); kind == nil || !kind.isMqtt() {
+		t.Error("a connection to MQTT without a profile cannot be edited")
 	}
 }

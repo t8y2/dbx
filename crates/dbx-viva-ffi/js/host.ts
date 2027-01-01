@@ -50,6 +50,7 @@ Object.assign(globalThis, { setTimeout: () => 0, clearTimeout: () => undefined }
 
 let locale = "en";
 export const currentLocale = () => locale;
+export default {}; // the texts, for code that comes along and is not called
 
 /** Say where the user is, which the engine does not know. */
 export function locate(code: string, timeZone: string): void {

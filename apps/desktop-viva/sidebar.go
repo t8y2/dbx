@@ -453,6 +453,10 @@ func (s *sidebar) toggle(row treeRow) {
 		s.workspace.openRedis(row.node.at)
 		return
 	}
+	if row.node.isMqtt(s.workspace) {
+		s.workspace.openMqtt(row.node.at)
+		return
+	}
 	if row.found {
 		s.folded[row.node] = !s.folded[row.node]
 		return
@@ -473,12 +477,21 @@ func (s *sidebar) toggle(row treeRow) {
 func (s *sidebar) activate(row treeRow, again bool) {
 	n := row.node
 	group := n.countsChildren() || n.kind == connectionGroupNode || n.kind == databaseGroupNode || n.kind == extensionsNode || n.kind == eventTriggersNode
-	if again && n.kind == connectionNode && !speaksElastic(s.workspace.databaseType(n.at)) && !s.workspace.isQueue(n.at) && !s.isNacos(n) && !s.hasVectors(n) {
+	if again && n.kind == connectionNode && !speaksElastic(s.workspace.databaseType(n.at)) && !s.workspace.isQueue(n.at) && !s.isNacos(n) && !s.hasVectors(n) && s.hasDatabases(n) {
 		s.workspace.openDatabases(n.at.ConnectionID)
 		return
 	}
 	if again && !group {
 		return
+	}
+	if n.isMqtt(s.workspace) {
+		s.workspace.openMqtt(n.at)
+		return
+	}
+	if n.kind == connectionNode && s.workspace.databaseType(n.at) == pluginDatabase {
+		if connection := s.workspace.connection(n.at.ConnectionID); connection != nil {
+			s.workspace.openPluginConnection(connection)
+		}
 	}
 	switch {
 	case n.kind == moreNode:

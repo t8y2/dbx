@@ -151,16 +151,9 @@ var connectionKinds = []connectionKind{
 	{"jdbc", "JDBC", "jdbc", "", 0, "", "", jdbcExample},
 }
 
-// withoutPages are the message queues that cannot be opened yet. The dialog does not offer
-// them, and does not edit them. A queue leaves this list when its pages work.
-var withoutPages = []string{"pulsar", "mqtt"}
-
 // kindOf is the kind of a stored connection, or nil when this client has no form for it.
 // The profile can also name one of the drivers of a type, so that it does not have to be known.
 func kindOf(databaseType, profile string) *connectionKind {
-	if slices.Contains(withoutPages, profile) || slices.Contains(withoutPages, databaseType) {
-		return nil
-	}
 	for _, same := range []func(k connectionKind) bool{
 		func(k connectionKind) bool { return k.profile == profile && k.databaseType == databaseType },
 		func(k connectionKind) bool { return k.profile == databaseType && k.databaseType == databaseType },

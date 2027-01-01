@@ -28,7 +28,7 @@ type storedChat struct {
 	Queued         string          `json:"queuedInput,omitempty"`
 	Mode           aiMode          `json:"assistantMode,omitempty"`
 	Action         string          `json:"assistantAction,omitempty"`
-	Plugins        json.RawMessage `json:"pluginConnectionIds,omitempty"`
+	Plugins        []string        `json:"pluginConnectionIds,omitempty"`
 	Created        string          `json:"createdAt"`
 	Updated        string          `json:"updatedAt"`
 }

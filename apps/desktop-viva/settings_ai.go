@@ -100,6 +100,7 @@ type aiPage struct {
 	deleting  *aiConfig
 	templates templatePage
 	search    searchPage
+	imports   aiImport
 
 	turns, retries     string
 	instructions       ui.Field
@@ -124,6 +125,7 @@ type aiForm struct {
 	found            []string // the models the provider has
 	finding, picking bool
 	choosing         bool // of the providers
+	importing        bool // from another program instead
 	about            markdown.State
 	problem          string
 	testing, saving  bool
@@ -163,6 +165,7 @@ func newAIForm(config *aiConfig) *aiForm {
 
 // choose begins the settings of a provider anew. A key is for one provider only.
 func (f *aiForm) choose(id string) {
+	f.importing = false
 	provider := aiProviderOf(id)
 	f.chosen, f.provider, f.auth, f.endpoint, f.style, f.model = id, provider.kind, provider.auth, provider.address(), provider.style, provider.model
 	f.key, f.hasKey, f.models, f.found, f.result = "", false, nil, nil, nil
@@ -497,13 +500,22 @@ func (f *aiForm) declare(w *workspace) {
 	field := func(value *string, label, hint string) ui.Box {
 		return ui.TextField(value, tr(label), tr(hint)).FillWidth().Height(32).FontSize(12)
 	}
-	formRow("Config Name", func() { field(&f.name, "Config Name", "Enter config name") })
+	if !f.importing {
+		formRow("Config Name", func() { field(&f.name, "Config Name", "Enter config name") })
+	}
 	formRow("Provider", func() {
-		f.declareProviders()
+		f.declareProviders(w)
+		if f.importing {
+			return
+		}
 		if partner := f.preset().partner; partner != nil {
 			partner.declareAbout(w, &f.about)
 		}
 	})
+	if f.importing {
+		p.imports.declare(w)
+		return
+	}
 	claude := f.provider == "claude" || f.provider == "anthropic-compatible" || f.style == messagesStyle
 	if claude {
 		formRow("Authentication", func() {

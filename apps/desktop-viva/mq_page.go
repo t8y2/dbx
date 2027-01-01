@@ -206,10 +206,14 @@ type mqRequest struct {
 // mqRead asks a method of mq.rs and hands over what it answers. fields has the parameters
 // besides the connection.
 func mqRead[T any](p *mqPage, request *mqRequest, method string, fields map[string]any, keep func(T)) {
+	mqAsk(p.workspace, p.at.ConnectionID, request, method, fields, keep)
+}
+
+func mqAsk[T any](w *workspace, connection string, request *mqRequest, method string, fields map[string]any, keep func(T)) {
 	request.turn++
 	request.busy, request.failure = true, ""
-	turn, w := request.turn, p.workspace
-	parameters := map[string]any{"connectionId": p.at.ConnectionID}
+	turn := request.turn
+	parameters := map[string]any{"connectionId": connection}
 	for name, value := range fields {
 		parameters[name] = value
 	}
@@ -239,6 +243,7 @@ func (p *mqPage) write(request *mqRequest, method string, fields map[string]any,
 func (p *mqPage) connect() {
 	mqRead(p, &p.asking, "mq.info", nil, func(info *mqInfo) {
 		p.info = info
+		p.workspace.noteQueried(p.at.ConnectionID)
 		p.can = p.look().usualAbilities()
 		_ = json.Unmarshal(info.Abilities, &p.can)
 		p.limitProxy()
@@ -322,6 +327,8 @@ func (p *mqPage) show(side mqSide) {
 func (p *mqPage) makePanel() mqPanel {
 	rabbit, rocket := p.is(rabbitQueue), p.is(rocketQueue)
 	switch p.side {
+	case mqTenantsSide:
+		return newPulsarTenants(p)
 	case mqNamespacesSide:
 		return newMqNamespaces(p)
 	case mqTopicsSide:
@@ -353,6 +360,8 @@ func (p *mqPage) makePanel() mqPanel {
 		return newKafkaMessages(p)
 	case mqBrokerSide:
 		return newMqBrokers(p)
+	case mqRawSide:
+		return newMqRaw(p)
 	case mqProducersSide:
 		return newRocketProducers(p)
 	case mqTraceSide:

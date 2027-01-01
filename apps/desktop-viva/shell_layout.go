@@ -49,6 +49,11 @@ type layout struct {
 	LibraryWidth float32 `json:"libraryWidth"`
 	AIWidth      float32 `json:"aiWidth,omitempty"`
 	WebSearch    bool    `json:"aiWebSearch,omitempty"` // while it stays on
+
+	PluginOrder     string `json:"pluginOrder,omitempty"`
+	PluginList      bool   `json:"pluginList,omitempty"` // in place of cards
+	UnsignedPlugins bool   `json:"unsignedPlugins,omitempty"`
+
 	// LibraryFolders are the IDs of the open folders between spaces, so layouts compare.
 	LibraryFolders string `json:"libraryFolders"`
 

@@ -119,6 +119,7 @@ func run() error {
 	if len(given) > 0 && (*initialSQL != "" || len(w.tabs) == 0) {
 		w.openQuery("", target{ConnectionID: given[0].ID, Database: cmp.Or(*database, given[0].Database)}, *initialSQL)
 	}
+	w.readPlugins(false)
 	w.listen()
 	err = w.show(only.window.Store)
 	w.tasks.stop()

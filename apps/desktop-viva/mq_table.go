@@ -14,6 +14,7 @@ import (
 type mqLayout struct {
 	Widths map[string]map[string]float32 `json:"widths,omitempty"` // of the columns of each table
 	Manual map[string]bool               `json:"manual,omitempty"` // the connections whose topics wait to be asked for
+	Mqtt   mqttKept                      `json:"mqtt"`
 }
 
 func (w *workspace) mqLayout() (kept mqLayout) {

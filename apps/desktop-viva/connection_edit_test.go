@@ -134,9 +134,6 @@ func TestEveryConnectionCanBeEdited(t *testing.T) {
 	defer core.close()
 	for i := range connectionKinds {
 		kind := &connectionKinds[i]
-		if slices.Contains(withoutPages, kind.profile) || slices.Contains(withoutPages, kind.databaseType) {
-			continue
-		}
 		for name, more := range map[string]bool{"defaults": false, "more": true} {
 			t.Run(kind.label+"/"+name, func(t *testing.T) {
 				editTwice(t, core, kind, filled(kind, more))

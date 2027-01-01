@@ -157,6 +157,7 @@ type aiQuestion struct {
 	Files        []*aiFile    `json:"files"`
 	Images       []aiImage    `json:"images"`
 	WebSearch    bool         `json:"webSearch"`
+	Plugins      []string     `json:"pluginConnections"`
 	Templates    []aiTemplate `json:"templates"`
 }
 
@@ -216,6 +217,9 @@ type aiEvent struct {
 	Output    int             `json:"output_tokens"`
 	Summary   string          `json:"summary"`
 	Compacted int             `json:"compacted_messages"`
+	Session   string          `json:"session"`
+	Outcome   string          `json:"outcome"`
+	aiApproval
 }
 
 func (w *workspace) loadAI() {

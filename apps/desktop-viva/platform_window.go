@@ -25,7 +25,7 @@ const barHeight = 40 // of the bar across the top of the window
 var ownTitlebar = runtime.GOOS != "linux"
 
 func (w *workspace) window() (app.Config, ui.PageConfig) {
-	config := app.Config{Title: cmp.Or(prefs.WindowTitle, defaultTitle), Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit}
+	config := app.Config{Title: cmp.Or(prefs.WindowTitle, defaultTitle), Width: 1400, Height: 780, OnModifierRelease: w.modifierReleased, OnFocusLost: w.focusLost, OnCloseRequest: w.requestQuit, Web: &w.web}
 	place := &w.panes.layout.Window
 	if place.Width > 0 && place.Height > 0 {
 		config.Width, config.Height, config.Maximized = place.Width, place.Height, place.Maximized

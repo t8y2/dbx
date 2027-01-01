@@ -1,5 +1,7 @@
 // The entry of web-ai.js: what the web client sends to a model, made by its own code.
 import { buildAgentRequest, buildAiContext, formatSelectionDataLines, resolveAiNamespaceSelection, type AiContextTarget } from "@/lib/ai/ai";
+import { prepareImportedAiConfigs } from "@/lib/ai/aiConfigList";
+import { aiImportSelectableModels, createAiImportDrafts, normalizeAiImportSourceConfigs } from "@/lib/ai/aiImportSelection";
 import { buildAiModelInstruction, priorAttachmentHistoryNote, priorSelectionHistoryNote } from "@/lib/ai/aiAttachments";
 import { classifyIntentByLlm, routeIntentByRules } from "@/lib/ai/aiIntentRouter";
 import { isActionableWriteProposalMessage, looksLikeActionProposal, looksLikeWriteSqlProposal } from "@/lib/ai/aiProposalDetect";
@@ -7,6 +9,7 @@ import { extractSingleSqlCodeBlock } from "@/lib/ai/aiSqlExecutionPolicy";
 import { parseAiTableMentions } from "@/lib/ai/aiTableMentions";
 import { buildAiAnalysisExport } from "@/lib/export/aiAnalysisExport";
 import { buildAiConversationExport } from "@/lib/export/aiConversationExport";
+import { pluginSandboxDocument } from "@/lib/plugins/pluginHostBridge";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { locate, routed, tableReads } from "./host";
 
@@ -48,6 +51,12 @@ async function route(text: string, mode: any, target: AiContextTarget, confirmed
   return action;
 }
 
+/** The document of a plugin's page. Its style sheets are files here, which the web client puts into the document. */
+export function pluginPage(json: string): string {
+  const { html, permissions, theme, base } = JSON.parse(json);
+  return pluginSandboxDocument(html, permissions, theme, { baseUrl: base }).replace("style-src 'unsafe-inline' blob:", "$& dbx-plugin:");
+}
+
 let request: Promise<string>;
 
 /** Start on the request for a model. It waits while there are questions. */
@@ -69,6 +78,15 @@ async function make({ locale, timeZone, connection, target, table, databases, te
   const instruction = buildAiModelInstruction({ tableMentionRaws: tables.map(({ raw }: any) => raw), sqlFileMentionRaws: sqlFiles.map(({ name }: any) => `@{${name}}`), userText: text });
   const made = buildAgentRequest({ config, action, mode, instruction, taskContractUserRequest: text, context, inlineImages: images }, history(messages), { globalInstructions: instructions, activeTemplates: templates });
   return JSON.stringify({ ...made, database: context.database, schema: context.schema, databaseType: context.databaseType, selectedDatabases: chosen });
+}
+
+/** stageImportedAiConfigs of EditorSettingsDialog.vue: what another program has, and what of it is new. */
+export function importable(json: string): string {
+  const { existing, imported, source } = JSON.parse(json);
+  const found = normalizeAiImportSourceConfigs(imported, source);
+  const prepared = new Map(prepareImportedAiConfigs(existing, found, source).map((config) => [config.id, config]));
+  const drafts = createAiImportDrafts(found, new Set(prepared.keys()));
+  return JSON.stringify(drafts.map((draft) => ({ ...draft, config: prepared.get(draft.config.id) ?? draft.config, models: aiImportSelectableModels(draft).map(({ value }) => value) })));
 }
 
 /** What a reply asks the user to agree to, as JSON: proposalConfirmMessage of AiAssistant.vue. */

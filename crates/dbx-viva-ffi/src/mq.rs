@@ -140,6 +140,8 @@ pub(crate) fn call(session: &Session, method: &str, params: &str) -> Result<Box<
         "mq.overview" {} => |r| mq_get_overview_core();
         "mq.nodes" {} => |r| mq_list_nodes_core();
 
+        "mq.unload" { topic: TopicRef } => |r| mq_unload_topic_core(r.topic);
+
         "mq.cluster" {} => |r| mq_get_cluster_info_core();
         "mq.brokerConfig" { broker_id: i32 } => |r| mq_get_broker_config_core(r.broker_id);
 

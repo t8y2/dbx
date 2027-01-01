@@ -30,7 +30,8 @@ func (w *workspace) openDrivers(tab driverTab, key string) {
 		s.focus, s.reached = key, false
 	}
 	opening := !s.open
-	s.open, s.front, w.settings.front = true, true, false
+	s.open = true
+	w.showAside(&s.front)
 	if opening {
 		w.readDrivers(true)
 		w.readJDBC(true)
@@ -43,13 +44,25 @@ func (w *workspace) closeDrivers() {
 }
 
 // aside reports whether a page that is no tab of a group is on screen.
-func (w *workspace) aside() bool { return w.settings.front || w.drivers.front }
+func (w *workspace) aside() bool { return w.settings.front || w.drivers.front || w.plugins.front }
+
+// asideOpen reports whether there is one, on screen or not.
+func (w *workspace) asideOpen() bool { return w.settings.open || w.drivers.open || w.plugins.open }
+
+// showAside brings one of them to the front.
+func (w *workspace) showAside(front *bool) {
+	w.settings.front, w.drivers.front, w.plugins.front = false, false, false
+	*front = true
+}
 
 // closeAside closes that page.
 func (w *workspace) closeAside() {
-	if w.drivers.front {
+	switch {
+	case w.drivers.front:
 		w.closeDrivers()
-	} else {
+	case w.plugins.front:
+		w.closePlugins()
+	default:
 		w.closeSettings()
 	}
 }
@@ -222,7 +235,16 @@ func (w *workspace) declareAsideTabs(area ui.Box) {
 		if closing {
 			w.closeDrivers()
 		} else if chosen {
-			s.front, w.settings.front = true, false
+			w.showAside(&s.front)
+		}
+	}
+	if s := &w.plugins; s.open {
+		ui.Key("plugins")
+		chosen, closing := asideTab("Plugin Center", lucide.Puzzle, pluginIconColor, s.front, w.panes.layout.TabsAtBottom, show)
+		if closing {
+			w.closePlugins()
+		} else if chosen {
+			w.showAside(&s.front)
 		}
 	}
 	if w.settings.open {

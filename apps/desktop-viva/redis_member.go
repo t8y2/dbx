@@ -42,7 +42,7 @@ func (d *memberDialog) begin(r *valueRows, item *valueItem) {
 // start opens the dialog. The value is examined beside the UI, as it can be large.
 func (d *memberDialog) start(v *keyViewer, kind, title string, data []byte, writable bool) {
 	w := v.page.workspace
-	*d = memberDialog{open: true, title: title, kind: kind, runs: d.runs + 1, text: valueText{workspace: w, runs: d.text.runs + 1}}
+	*d = memberDialog{open: true, title: title, kind: kind, runs: d.runs + 1, text: valueText{workspace: w, about: redisAbout{redisPlaceOf(v.page.at).DB, v.raw, kind}, runs: d.text.runs + 1}}
 	run := d.runs
 	w.background.run(func() func() {
 		facts := examine(data, true)

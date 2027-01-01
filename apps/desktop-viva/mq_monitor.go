@@ -51,6 +51,7 @@ type mqMonitor struct {
 	kafka   kafkaTopicStats
 	table   mqTable
 	browser *mqBrowser
+	pulsar  pulsarMonitor
 }
 
 func newMqMonitor(p *mqPage) *mqMonitor {
@@ -58,12 +59,17 @@ func newMqMonitor(p *mqPage) *mqMonitor {
 	if p.is(kafkaQueue) {
 		m.browser = newMqBrowser(p, true)
 	}
+	m.pulsar.table, m.pulsar.writers, m.pulsar.readers = mqTable{name: "pulsar partitions"}, mqTable{name: "partition producers"}, mqTable{name: "partition subscriptions"}
 	return m
 }
 
 func (m *mqMonitor) load() {
 	p := m.page
 	if p.topic == nil {
+		return
+	}
+	if !p.is(kafkaQueue) {
+		m.loadPulsar()
 		return
 	}
 	mqRead(p, &m.request, "mq.topicStats", map[string]any{"topic": p.ref(p.topic)}, func(stats mqTopicStats) {
@@ -107,6 +113,8 @@ func (m *mqMonitor) declare() {
 		ui.Column().FillWidth().Pad(16).Gap(20).Children(func() {
 			if p.is(kafkaQueue) {
 				m.declareKafka()
+			} else {
+				m.declarePulsar()
 			}
 		})
 	})

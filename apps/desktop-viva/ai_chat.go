@@ -68,6 +68,7 @@ type aiStep struct {
 	done     bool
 	failed   bool
 	open     bool // its details are on screen
+	approval *aiApproval
 }
 
 // aiRun is a reply on its way.
@@ -79,8 +80,9 @@ type aiRun struct {
 	heard    time.Time
 	turn     int
 	tool     string
-	writing  bool // text has come
-	routing  bool // the model is asked which action it is
+	session  string // that the core knows it by
+	writing  bool   // text has come
+	routing  bool   // the model is asked which action it is
 	stopping bool
 	ended    bool // the model is done, if not the core
 }
@@ -105,8 +107,8 @@ type aiChat struct {
 	id      string // in the store
 	name    string // that it was stored with
 	created string
-	plugins json.RawMessage
-	queued  string // what is sent when the reply has ended
+	plugins []string // the connections of plugins that it may use
+	queued  string   // what is sent when the reply has ended
 	picked  aiPick
 
 	messages []*aiMessage
@@ -296,7 +298,7 @@ func (w *workspace) sendToAI(c *aiChat, request aiRequest) bool {
 	question := aiQuestion{
 		ConfigID: config.ID, Model: model, Effort: settings.effort(aiChoice{config.ID, model}), ConnectionID: at.ConnectionID, Mode: pick.mode, Action: pick.action, Locale: language.Code(),
 		Text: text, Messages: c.history(), Target: aiContext{ConnectionID: at.ConnectionID, Database: at.Database, Schema: at.Schema},
-		Databases: slices.Clone(c.scope), WebSearch: w.searches(), Files: []*aiFile{}, Images: []aiImage{}, WithResult: settings.Selection.WithResult, Selections: request.excerpts, Confirmed: request.confirmed,
+		Databases: slices.Clone(c.scope), WebSearch: w.searches(), Plugins: w.toolTargets(c, at), Files: []*aiFile{}, Images: []aiImage{}, WithResult: settings.Selection.WithResult, Selections: request.excerpts, Confirmed: request.confirmed,
 		Mentions: append([]aiMention{}, request.mentions...), SQLFiles: []namedSQL{}, Templates: w.ai.templates.use(w, at),
 	}
 	if !slices.Contains(question.Databases, at.Database) { // what is sent again can be about another one
@@ -408,6 +410,8 @@ func (c *aiChat) hear(run *aiRun, events []aiEvent) {
 	for _, event := range events {
 		run.heard = now
 		switch event.Type {
+		case "session":
+			run.session = event.Session
 		case "routing":
 			run.routing = true
 		case "routed":
@@ -421,7 +425,13 @@ func (c *aiChat) hear(run *aiRun, events []aiEvent) {
 			reply.reasoning += event.Delta
 		case "tool_call_start":
 			run.tool = event.Tool
-			reply.steps = append(reply.steps, &aiStep{id: event.CallID, tool: event.Tool, args: readableJSON(event.Args), started: now})
+			reply.step(event.CallID, event.Tool, now).args = readableJSON(event.Args)
+		case "tool_approval_required":
+			reply.step(event.CallID, event.Tool, now).approval = newApproval(event.aiApproval, event.Args, now)
+		case "tool_approval_resolved":
+			if step := reply.step(event.CallID, event.Tool, now); step.approval != nil {
+				step.approval.outcome = event.Outcome
+			}
 		case "tool_call_end":
 			run.tool = ""
 			for _, step := range reply.steps {
@@ -468,6 +478,11 @@ func (c *aiChat) finish(run *aiRun, news taskNews[aiEvent]) bool {
 		return false
 	}
 	c.run = nil
+	for _, step := range run.message.steps {
+		if step.approval.waits() {
+			step.approval.outcome = "cancelled"
+		}
+	}
 	if news.State == taskFailed {
 		c.fail(run.message, news.Error)
 	}
@@ -538,6 +553,8 @@ func (r *aiRun) status() string {
 		return tr("Cancelling…")
 	case r.routing:
 		return tr("Detecting intent…")
+	case r.message.asks():
+		return tr("Waiting for approval")
 	case idle > aiIdle && r.tool != "":
 		return trf("Waiting for this step · Last activity %ds ago · Running %s", idle, toolLabel(r.tool))
 	case idle > aiIdle:

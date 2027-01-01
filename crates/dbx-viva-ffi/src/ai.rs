@@ -12,6 +12,7 @@ use dbx_core::ai::{
 };
 use dbx_core::connection::AppState;
 use dbx_core::production_safety::is_production_database;
+use dbx_core::tool_approval;
 use dbx_core::web_search::{WebSearchService, WebSearchStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -249,9 +250,22 @@ impl Session {
     }
 
     /// Start on a reply. The updates of the task are the events of the agent loop.
+    /// It is false when nobody waits for the answer any more.
+    pub(crate) fn answer_tool(&self, answer: ToolAnswer) -> Result<bool, String> {
+        Ok(tool_approval::resolve_tool_approval(&answer.session, &answer.approval, answer.allowed))
+    }
+
     pub(crate) fn ask_ai(&self, question: Question) -> Result<String, String> {
         self.start(move |state, task| async move { reply(state, task, question).await })
     }
+}
+
+/// The user's answer to a tool that may change something.
+#[derive(Deserialize)]
+pub(crate) struct ToolAnswer {
+    session: String,
+    approval: String,
+    allowed: bool,
 }
 
 #[derive(Deserialize)]
@@ -278,6 +292,9 @@ pub(crate) struct Question {
     images: Vec<AiInlineImage>,
     #[serde(default)]
     web_search: bool,
+    /// The connections of plugins whose tools it may use.
+    #[serde(default)]
+    plugin_connections: Vec<String>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
@@ -334,11 +351,12 @@ async fn reply(state: Arc<AppState>, task: Arc<Task>, question: Question) -> Res
 
     let session = uuid::Uuid::new_v4().to_string();
     let stop = ai::register_stream(&session).await;
+    task.tell(&json!({"type": "session", "session": session})); // for the answers to what a tool asks
     let context = AgentLoopContext {
         state: Arc::clone(&state),
         connection_id: question.connection_id,
         selected_databases: request.selected_databases,
-        plugin_connection_ids: Vec::new(),
+        plugin_connection_ids: question.plugin_connections,
         schema: request.schema,
         db_type: request.database_type,
         cli_mcp_server_command: None,

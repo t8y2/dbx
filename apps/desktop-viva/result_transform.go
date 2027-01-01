@@ -50,13 +50,20 @@ var transformNames = map[transformKind]string{
 	decode64Transform: "Base64 → text (UTF-8)", image64Transform: "Base64 → image", file64Transform: "Base64 → file (any format)",
 	encodeURLTransform: "URL component encode", decodeURLTransform: "URL component decode", unicodeTransform: "Text → Unicode escapes",
 	radixTransform: "Integer base conversion", flatLinesTransform: "Collapse lines to one",
+	pluginTransform: "Plugin decode",
 }
+
+// pluginTransform has a plugin decode the value. It is offered once one can.
+const pluginTransform transformKind = "plugin"
 
 func (k transformKind) makesFile() bool { return k == image64Transform || k == file64Transform }
 
 func (k transformKind) limit() int {
 	if k.makesFile() {
 		return mostTransformedFile
+	}
+	if k == pluginTransform {
+		return mostPluginValue
 	}
 	return mostTransformed
 }
@@ -68,7 +75,8 @@ type transformOptions struct {
 	unit     string // of a timestamp: "auto", "seconds" or "milliseconds"
 	zone     string
 	pattern  string
-	from, to int // the bases of a number
+	from, to int    // the bases of a number
+	codec    string // the key of the plugin's
 }
 
 // transformed is what came of a value: text, or bytes that were not text.

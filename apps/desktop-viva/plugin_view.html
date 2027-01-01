@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>html, body, iframe { margin: 0; width: 100%; height: 100%; border: 0; display: block; background: {{background}} }</style>
+<iframe sandbox="allow-scripts allow-forms" allow="clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>
+<script>
+	// The page of the plugin is a frame, as in the web client: without an origin of its own,
+	// and with no way to what is around it but these messages.
+	const frame = document.querySelector("iframe");
+	viva.onmessage = ({ data }) => frame.contentWindow.postMessage(JSON.parse(data), "*");
+	addEventListener("message", ({ source, data }) => {
+		if (source === frame.contentWindow) viva.postMessage(JSON.stringify(data));
+	});
+	frame.src = "{{page}}";
+</script>

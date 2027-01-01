@@ -33,7 +33,7 @@ func (p *kindPicker) kinds(category kindCategory) []*connectionKind {
 	for i := range connectionKinds {
 		kind := &connectionKinds[i]
 		text := strings.ToLower(kind.label + " " + kind.profile + " " + kind.databaseType + " " + string(category))
-		if kind.category == category && !kind.is(withoutPages...) && kind.entry() == kind && strings.Contains(text, query) {
+		if kind.category == category && kind.entry() == kind && strings.Contains(text, query) {
 			found = append(found, kind)
 		}
 	}

@@ -144,6 +144,7 @@ func (v *keyViewer) load(then func()) {
 				return
 			}
 			v.value, v.seen = value, seen
+			v.text.about = redisAbout{redisPlaceOf(v.page.at).DB, v.raw, data.Kind}
 			if old := v.text.facts; facts != nil && (old == nil || v.text.part != data.Truncated || !bytes.Equal(old.data, facts.data)) {
 				v.text.show(facts, data.Kind != "bitmap" && !v.page.readOnly(), data.Truncated, data.Kind == "json")
 			}

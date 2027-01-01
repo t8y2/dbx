@@ -9,6 +9,8 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
 // mqSubscriptions lists who reads a topic (SubscriptionsPanel.vue).
@@ -19,6 +21,10 @@ type mqSubscriptions struct {
 	table   mqTable
 	reset   mqResetForm
 	peek    mqPeekDialog
+
+	create mqSubscriptionForm
+	skip   mqSkipForm
+	expire mqExpireForm
 }
 
 func newMqSubscriptions(p *mqPage) *mqSubscriptions {
@@ -37,8 +43,12 @@ func (s *mqSubscriptions) declare() {
 	p := s.page
 	mqBar("Subscription Management", func() {
 		ui.Spacer()
-		if p.topic != nil {
-			mqRefresh(&s.request, s.load)
+		if p.topic == nil {
+			return
+		}
+		mqRefresh(&s.request, s.load)
+		if p.can.CreateSubscription && enabled(pageButton("Create Subscription", &lucide.Plus, primaryButton), !s.request.busy).Clicked() {
+			s.create.show()
 		}
 	})
 	switch {
@@ -55,6 +65,9 @@ func (s *mqSubscriptions) declare() {
 	}
 	s.reset.declare(s)
 	s.peek.declare(s)
+	s.create.declare(s)
+	s.skip.declare(s)
+	s.expire.declare(s)
 }
 
 func (s *mqSubscriptions) declareTable() {
@@ -62,6 +75,11 @@ func (s *mqSubscriptions) declareTable() {
 	s.table.columns = []mqColumn{
 		{name: "Subscription name", width: 200, least: 120, grows: 1}, {name: "Type", width: 110, least: 70}, {name: "Backlog", width: 100, least: 70},
 		{name: "Consume rate", width: 110, least: 80}, {name: "Consumers", width: 110, least: 80}, {name: "Actions", width: 380, least: 200, grows: 1},
+	}
+	if p.is(pulsarQueue) { // which can do more with one
+		for i, width := range []float32{150, 80, 70, 95, 95, 575} {
+			s.table.columns[i].width = width
+		}
 	}
 	rabbit := p.is(rabbitQueue)
 	if rabbit {
@@ -138,11 +156,13 @@ func (s *mqSubscriptions) declareActions(sub *mqSubscription) {
 		}
 	}
 	action(p.can.ResetCursor, "Reset cursor", outlineButton, func() { s.reset.show(name) })
+	action(p.can.SkipMessages, "Skip messages", outlineButton, func() { s.skip.show(name) })
 	action(p.can.ClearBacklog, "Clear backlog", outlineButton, func() {
 		p.ask("Clear backlog", trf("Clear all backlog messages for subscription \"%s\"?", name), mqOperation("Clear backlog", "topic", ref.Topic, "subscription", name),
 			"mq.clearBacklog", map[string]any{"topic": ref, "sub": name}, s.load)
 	})
 	action(p.can.PeekMessages, "View messages", outlineButton, func() { s.peek.show(s, name) })
+	action(p.can.ExpireMessages, "Expire messages", outlineButton, func() { s.expire.show(name) })
 	action(true, "Delete", dangerButton, func() {
 		p.ask("Delete", trf("Delete subscription \"%s\"? This action cannot be undone.", name), mqOperation("Delete subscription", "topic", ref.Topic, "subscription", name),
 			"mq.deleteSubscription", map[string]any{"topic": ref, "sub": name, "force": false}, s.load)

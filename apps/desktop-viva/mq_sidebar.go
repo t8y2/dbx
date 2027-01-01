@@ -1,9 +1,6 @@
 package main
 
-import (
-	"fmt"
-	"slices"
-)
+import "slices"
 
 // fetchMq reads what a connection to a message queue has in the tree: the tenants of
 // Pulsar, or one entry for a system that has none. Either opens the page of the connection.
@@ -13,9 +10,6 @@ func (t *sidebarTree) fetchMq(at target) ([]*treeNode, error) {
 		if t.known[i].ID == at.ConnectionID {
 			look = t.known[i].mqLook()
 		}
-	}
-	if slices.Contains(withoutPages, string(look.System)) {
-		return nil, fmt.Errorf("this client has no pages for %s yet", look.System)
 	}
 	if look.System != pulsarQueue {
 		err := t.call("mq.open", connectionRef{at.ConnectionID}, new(any))
@@ -49,4 +43,10 @@ func (w *workspace) isQueue(at target) bool {
 func (w *workspace) queryable(at target) bool {
 	connection := w.connection(at.ConnectionID)
 	return connection == nil || connection.takesQueries()
+}
+
+// isMqtt reports whether a node is a connection to an MQTT broker, which has nothing in the
+// tree: a click opens its page.
+func (n *treeNode) isMqtt(w *workspace) bool {
+	return n.kind == connectionNode && w.databaseType(n.at) == "mqtt"
 }

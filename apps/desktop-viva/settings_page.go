@@ -99,9 +99,8 @@ func (p *settingsPage) reset() {
 // changed.
 func (w *workspace) openSettings() {
 	p := &w.settings
-	w.drivers.front = false
+	w.showAside(&p.front)
 	if p.open {
-		p.front = true
 		return
 	}
 	p.open, p.front, p.asking = true, true, false
@@ -165,7 +164,7 @@ func (w *workspace) declareSettingsTab(show func(tab ui.Box)) {
 	if closing {
 		w.closeSettings()
 	} else if chosen {
-		p.front, w.drivers.front = true, false
+		w.showAside(&p.front)
 	}
 }
 

@@ -21,6 +21,8 @@ type connection struct {
 
 	DriverProfile string `json:"driver_profile"`
 	DriverLabel   string `json:"driver_label"`
+	PluginID      string `json:"plugin_id"`
+	Provider      string `json:"plugin_connection_provider"` // which of the plugin's
 	// Shown changes with the databases and schemas that are to be shown.
 	Shown string `json:"shown"`
 	connectionLook
@@ -45,6 +47,7 @@ type connectionLook struct {
 type workspace struct {
 	core        *coreSession
 	background  background
+	web         app.WebHost // for the pages of plugins
 	connections []connection
 	open        []string // the connections in use, as of the last look
 	resultFile  string
@@ -99,6 +102,7 @@ type workspace struct {
 	library      sqlLibrary
 	settings     settingsPage
 	drivers      driverStore
+	plugins      pluginStore
 	sessionFile  *sessionFile
 	toaster      ui.Toaster
 	changes      changes
@@ -268,10 +272,16 @@ func (w *workspace) view() {
 // the query in use once it has any.
 func (w *workspace) declareContent() {
 	page := w.page()
-	if (w.settings.open || w.drivers.open) && (w.aside() || page == nil) {
+	if w.asideOpen() && (w.aside() || page == nil) {
 		if !w.aside() {
-			w.drivers.front = w.drivers.open
-			w.settings.front = !w.drivers.open
+			switch {
+			case w.drivers.open:
+				w.showAside(&w.drivers.front)
+			case w.plugins.open:
+				w.showAside(&w.plugins.front)
+			default:
+				w.showAside(&w.settings.front)
+			}
 		}
 		w.declareSettingsPage()
 		return

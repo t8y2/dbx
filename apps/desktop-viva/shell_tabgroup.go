@@ -146,7 +146,7 @@ func (w *workspace) tabRows(group *editorGroup) []tabRow {
 	switch {
 	case len(pinned) == 0:
 		return rows[:1]
-	case len(regular) == 0 && !((w.settings.open || w.drivers.open) && group == w.group()):
+	case len(regular) == 0 && !(w.asideOpen() && group == w.group()):
 		return rows[1:]
 	case w.panes.layout.TabsAtBottom:
 		slices.Reverse(rows)

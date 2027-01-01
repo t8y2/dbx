@@ -24,6 +24,7 @@ type aiPanel struct {
 	typing             string                   // the configuration that gets another model
 	typed              string
 	effort             effortMenu
+	choosesTools       bool // the menu of plugin connections is open
 	dropped            ui.FileDropState
 	search             ui.Field
 	mention            mentionList
@@ -208,7 +209,10 @@ func (p *aiPanel) declareComposer(w *workspace) {
 		p.declareQueued(w)
 		ui.Column().FillWidth().Pad(4).Gap(4).Radius(10).Border(1, hairline).Background(paper).DrawOver(func(d *ui.DrawContext) { p.mention.bounds = d.Rect }).Children(func() {
 			ui.Row().FillWidth().Height(24).Gap(2).Items(ui.Center).Children(func() { p.declareTarget(w) })
-			ui.Row().FillWidth().PadX(4).Children(func() { w.ai.templates.declare(w) })
+			ui.Flow().FillWidth().PadX(4).Gap(4).Children(func() {
+				p.declarePluginTools(w)
+				w.ai.templates.declare(w)
+			})
 			c.mentions = declareMentions(c.mentions)
 			if len(c.excerpts) > 0 {
 				ui.Flow().FillWidth().PadX(4).Gap(4).Children(func() {

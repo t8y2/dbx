@@ -18,12 +18,14 @@ type mqClients struct {
 	subscriptions []mqSubscription
 	chosen        string
 	consumers     []mqConsumer
+	parts         []pulsarPart
+	part          string // the one whose clients are shown
 
-	partitions, writers, readers mqTable
+	partitions, partTable, writers, readers mqTable
 }
 
 func newMqClients(p *mqPage) *mqClients {
-	return &mqClients{page: p, chosen: p.subscription, partitions: mqTable{name: "client partitions"}, writers: mqTable{name: "producers"}, readers: mqTable{name: "consumers"}}
+	return &mqClients{page: p, chosen: p.subscription, partitions: mqTable{name: "client partitions"}, partTable: mqTable{name: "client parts"}, writers: mqTable{name: "producers"}, readers: mqTable{name: "consumers"}}
 }
 
 func (c *mqClients) load() {
@@ -56,7 +58,12 @@ func (c *mqClients) load() {
 				return
 			}
 			c.request.done = true
-			c.kafka, c.producers, c.subscriptions = readKafkaStats(stats.Raw), producers, subscriptions
+			c.subscriptions, c.parts = nil, nil
+			if p.is(kafkaQueue) {
+				c.kafka, c.producers, c.subscriptions = readKafkaStats(stats.Raw), producers, subscriptions
+			} else {
+				c.takePulsar(readPulsarStats(stats.Raw), producers, subscriptions)
+			}
 			slices.SortFunc(c.subscriptions, func(a, b mqSubscription) int { return compareLocale(a.Name, b.Name) })
 			if !slices.ContainsFunc(c.subscriptions, func(s mqSubscription) bool { return s.Name == c.chosen }) {
 				c.chosen = ""
@@ -65,6 +72,7 @@ func (c *mqClients) load() {
 				}
 			}
 			c.ask()
+			c.pickPart()
 		}
 	})
 }
@@ -83,9 +91,16 @@ func (c *mqClients) declare() {
 	p := c.page
 	mqBar("Producers / Consumers", func() {
 		ui.Spacer()
-		if p.topic != nil {
-			mqRefresh(&c.request, c.load)
+		if p.topic == nil {
+			return
 		}
+		if p.is(pulsarQueue) && pageButton("Unload topic", nil, dangerButton).Clicked() {
+			ui.After(func() {
+				ref := p.ref(p.topic)
+				p.ask("Unload topic", tr("Unload this topic? Active producers and consumers will reconnect."), mqOperation("Unload topic", "topic", p.scopeName()), "mq.unload", map[string]any{"topic": ref}, c.load)
+			})
+		}
+		mqRefresh(&c.request, c.load)
 	})
 	if p.topic == nil {
 		mqNotice(tr("Select a topic first"))
@@ -104,6 +119,9 @@ func (c *mqClients) declare() {
 			if len(c.kafka.Partitions) > 0 {
 				mqHeading("Kafka partition status", trf("%d partitions", len(c.kafka.Partitions)), nil)
 				declareKafkaPartitions(p.workspace, &c.partitions, c.kafka.Partitions, 40, true)
+			}
+			if len(c.parts) > 0 {
+				c.declareParts()
 			}
 			c.declareProducers()
 			c.declareConsumers()
@@ -135,15 +153,16 @@ func (c *mqClients) rates(messages, size float64) (string, string) {
 }
 
 func (c *mqClients) declareProducers() {
-	mqHeading("Active producers", strconv.Itoa(len(c.producers)), nil)
-	if len(c.producers) == 0 {
+	producers, _ := c.shown()
+	mqHeading("Active producers", strconv.Itoa(len(producers)), nil)
+	if len(producers) == 0 {
 		mqHint(tr("No active producers"))
 		return
 	}
 	c.writers.columns = []mqColumn{{name: "Name", width: 200, least: 100, grows: 1}, {name: "ID", width: 90, least: 60}, {name: "Address", width: 180, least: 100, grows: 1}, {name: "Version", width: 110, least: 70}, {name: "Rate", width: 110, least: 70}, {name: "Throughput", width: 120, least: 70}}
-	mqFramed(len(c.producers), 40, func() {
-		c.writers.declare(c.page.workspace, tr("Active producers"), len(c.producers), 40, nil, func(i, column int) {
-			p := &c.producers[i]
+	mqFramed(len(producers), 40, func() {
+		c.writers.declare(c.page.workspace, tr("Active producers"), len(producers), 40, nil, func(i, column int) {
+			p := &producers[i]
 			rate, size := c.rates(p.RateIn, p.BytesIn)
 			mqCellText([]string{orDash(p.Name), strconv.FormatInt(p.ID, 10), orDash(p.Address), orDash(p.Version), rate, size}[column])
 		})
@@ -155,29 +174,34 @@ func (c *mqClients) declareConsumers() {
 	for i := range c.subscriptions {
 		names[i] = c.subscriptions[i].Name
 	}
-	mqHeading("Active consumers", strconv.Itoa(len(c.consumers)), func() {
+	_, consumers := c.shown()
+	mqHeading("Active consumers", strconv.Itoa(len(consumers)), func() {
 		before := c.chosen
 		box := ui.Select(&c.chosen, names, func(name string) string { return name }).Label(tr("Subscriptions")).MinWidth(180).Height(28).FontSize(12)
 		enabled(box, len(names) > 0)
 		if c.chosen != before {
 			c.ask()
+			c.pickPart()
 		}
 	})
 	switch {
 	case len(names) == 0:
 		mqHint(tr("This topic has no subscriptions"))
 		return
-	case len(c.consumers) == 0 && c.asking.busy:
+	case len(consumers) == 0 && c.asking.busy:
 		mqHint(tr("Loading..."))
 		return
-	case len(c.consumers) == 0:
+	case len(consumers) == 0 && c.chosenPart() != nil:
+		mqHint(tr("No active consumers on this partition subscription"))
+		return
+	case len(consumers) == 0:
 		mqHint(tr("No active consumers on this subscription"))
 		return
 	}
 	c.readers.columns = []mqColumn{{name: "Name", width: 220, least: 100, grows: 1}, {name: "Address", width: 180, least: 100, grows: 1}, {name: "Version", width: 110, least: 70}, {name: "Rate", width: 110, least: 70}, {name: "Throughput", width: 120, least: 70}, {name: "Permits", width: 90, least: 60}}
-	mqFramed(len(c.consumers), 40, func() {
-		c.readers.declare(c.page.workspace, tr("Active consumers"), len(c.consumers), 40, nil, func(i, column int) {
-			r := &c.consumers[i]
+	mqFramed(len(consumers), 40, func() {
+		c.readers.declare(c.page.workspace, tr("Active consumers"), len(consumers), 40, nil, func(i, column int) {
+			r := &consumers[i]
 			rate, size := c.rates(r.RateOut, r.BytesOut)
 			mqCellText([]string{orDash(r.Name), orDash(r.Address), orDash(r.Version), rate, size, strconv.FormatInt(r.Permits, 10)}[column])
 		})

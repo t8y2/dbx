@@ -149,6 +149,12 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		tab = w.reopenNacosAccess(saved)
 	case mqKind:
 		tab = w.reopenMq(saved)
+	case mqttKind:
+		tab = w.reopenMqtt(saved)
+	case pluginKind:
+		if tab = w.reopenPluginView(saved); tab == nil {
+			return nil
+		}
 	case objectsKind, databasesKind, usersKind, sessionsKind, dashboardKind:
 		tab = w.reopenPage(saved)
 	default:

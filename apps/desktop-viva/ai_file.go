@@ -125,9 +125,7 @@ func (w *workspace) attach(c *aiChat, paths []string) {
 			file, err := w.core.attachment(paths[0], "", max(room, 1))
 			return func() {
 				if c.draft == draft {
-					if problem := c.addFile(w, file, full, err); problem != "" {
-						w.toaster.Show(problem, "", ui.ToastDefault)
-					}
+					w.tellFile(c.addFile(w, file, full, err))
 				}
 				next(paths[1:])
 			}
@@ -141,7 +139,7 @@ func (c *aiChat) addFile(w *workspace, file *aiFile, full string, err error) (pr
 	config, _ := w.ai.settings.model()
 	switch {
 	case err != nil:
-		return err.Error()
+		return fileFailure(err)
 	case file.unreadable(config):
 		return tr(unreadablePicture)
 	case file.isPicture():
@@ -155,6 +153,30 @@ func (c *aiChat) addFile(w *workspace, file *aiFile, full string, err error) (pr
 		return tr("The CSV was truncated before being sent to AI.")
 	}
 	return ""
+}
+
+// tellFile shows what there is to say about a file.
+func (w *workspace) tellFile(said string) {
+	if said != "" {
+		w.toaster.Show(said, "", ui.ToastDefault)
+	}
+}
+
+// fileFailure is why the core could not read a file, in the language of the user.
+func fileFailure(err error) string {
+	switch err.Error() {
+	case "This file type is not supported yet. Attach images or text-based files instead.":
+		return tr("This file type is not supported yet. Attach images or text-based files instead.")
+	case "Images must be 5 MB or smaller.":
+		return tr("Images must be 5 MB or smaller.")
+	case "Could not read the attachment.":
+		return tr("Could not read the attachment.")
+	case "Could not decode the attachment with that encoding.":
+		return tr("Could not decode the attachment with that encoding.")
+	case "The CSV file is empty.":
+		return tr("The CSV file is empty.")
+	}
+	return err.Error()
 }
 
 func (core *coreSession) attachment(path, encoding string, room int) (*aiFile, error) {
@@ -190,7 +212,7 @@ func (w *workspace) reencode(c *aiChat, files []*aiFile, file *aiFile, encoding 
 		read, err := w.core.attachment(file.path, encoding, max(room, 1))
 		return func() {
 			if err != nil {
-				w.toaster.Show(err.Error(), "", ui.ToastError)
+				w.tellFile(fileFailure(err))
 				return
 			}
 			*file = *read
@@ -233,9 +255,7 @@ func (w *workspace) pasteFiles() bool {
 	}
 	file := &aiFile{Name: "image.png", Size: int64(len(data)), MediaType: "image/png", Data: base64.StdEncoding.EncodeToString(data)}
 	file.decode()
-	if problem := c.addFile(w, file, "", nil); problem != "" {
-		w.toaster.Show(problem, "", ui.ToastDefault)
-	}
+	w.tellFile(c.addFile(w, file, "", nil))
 	return true
 }
 

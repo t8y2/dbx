@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	_ "image/gif"  // pictures that can be in a cell
 	_ "image/jpeg" //
 	_ "image/png"  //
@@ -40,14 +41,22 @@ type transformView struct {
 	text    ui.Field
 	picked  string // the type the user gave a file, by its name
 	picture gfx.Bitmap
+
+	decoding bool // a plugin is asked
+	asked    int
 }
 
 // pictures numbers what was decoded, so that the canvas tells one from the other.
 var pictures uint64
 
-func (t *transformView) start(w *workspace) {
+func (t *transformView) start(w *workspace, binary bool) {
 	if t.open = true; t.options.kind == "" {
 		t.options = transformOptions{kind: timestampTransform, unit: "auto", zone: "UTC", pattern: "YYYY-MM-DD HH:mm:ss", from: 10, to: 16}
+	}
+	if binary { // which the others cannot read
+		t.options.kind = pluginTransform
+	} else if t.options.kind == pluginTransform && len(w.plugins.codecs(sqlSurface)) == 0 {
+		t.options.kind = timestampTransform
 	}
 	if t.zones.Names != nil {
 		return
@@ -73,7 +82,7 @@ func (t *transformView) take(set *resultSet, cell datagrid.Cell) {
 	if text := set.at(cell).text; !t.made && text != t.source.Text() || t.made && (text != t.from || t.options != t.did) {
 		t.source.SetText(text)
 		t.source.Select(0, 0) // its start is shown, not its end
-		t.made, t.picked, t.picture = false, "", gfx.Bitmap{}
+		t.made, t.picked, t.picture, t.decoding = false, "", gfx.Bitmap{}, false
 	}
 }
 
@@ -84,10 +93,52 @@ func (t *transformView) blocked(set *resultSet, cell datagrid.Cell) string {
 		return tr("NULL has no text to convert.")
 	case set.shortened(cell):
 		return tr("The full value has not loaded. Wait for it to load or reopen the cell details.")
+	case t.options.kind == pluginTransform:
+		if t.options.codec == "" {
+			return tr("Choose a decoder first.")
+		}
+		if len(v.text) > mostPluginValue {
+			return tr("The value exceeds the 2 MiB plugin decoding limit.")
+		}
+		return ""
 	case len(v.text) > t.options.kind.limit() && characters(v.text) > t.options.kind.limit():
 		return transformProblem(errTransformSize, t.options.kind)
 	}
 	return ""
+}
+
+// decode has a plugin read the value of a cell.
+func (t *transformView) decode(p *resultPane, set *resultSet, cell datagrid.Cell) {
+	w, v, column := p.tab.workspace, set.at(cell), set.column(cell.Column)
+	typeName := cmp.Or(set.typeName(column), set.typeOf(column))
+	data := []byte(v.text)
+	if !offersTransform(set, cell) {
+		read, ok := bytesOf(v)
+		if !ok {
+			t.made, t.did, t.from, t.problem = true, t.options, v.text, tr("The original bytes of this binary value cannot be read.")
+			return
+		}
+		data = read
+	}
+	about := map[string]string{"dbType": w.databaseType(p.tab.at), "columnName": set.result.Columns[column], "columnType": typeName}
+	t.asked++
+	asked, options := t.asked, t.options
+	t.decoding, t.made = true, false
+	w.background.run(func() func() {
+		decoded, err := w.core.decodeValue(sqlSurface, options.codec, data, about)
+		return func() {
+			if t.asked != asked || !t.decoding {
+				return
+			}
+			t.decoding, t.made, t.did, t.from, t.result, t.problem = false, true, options, v.text, transformed{text: decoded.Text}, ""
+			if err != nil {
+				t.problem = trf("Plugin decoding failed: %s", err.Error())
+				return
+			}
+			t.text.SetText(decoded.Text)
+			t.text.Select(0, 0)
+		}
+	})
 }
 
 func (t *transformView) convert(source string) {
@@ -135,7 +186,8 @@ const mostPixels = 64 << 20
 
 // offers reports whether the value of a cell can be read as text at all.
 func offersTransform(set *resultSet, cell datagrid.Cell) bool {
-	typeName := set.typeName(set.column(cell.Column))
+	column := set.column(cell.Column)
+	typeName := cmp.Or(set.typeName(column), set.typeOf(column))
 	return !formatsBytes(typeName) && typeKindOf(typeName) != binaryType
 }
 
@@ -157,19 +209,34 @@ func (t *transformView) declare(p *resultPane, view *resultGrid, cell datagrid.C
 			ui.Scroll().Basis(0).Grow(1).MinWidth(0).FillHeight().Children(func() {
 				ui.Column().FillWidth().Gap(8).Children(func() {
 					ui.Row().FillWidth().Gap(8).Children(func() {
-						ui.Select(&o.kind, transformKinds, func(kind transformKind) string { return tr(transformNames[kind]) }).
+						kinds, codecs := transformKinds, p.tab.workspace.plugins.codecs(sqlSurface)
+						if !offersTransform(set, cell) {
+							kinds = []transformKind{pluginTransform}
+						} else if len(codecs) > 0 {
+							kinds = append(slices.Clone(kinds), pluginTransform)
+						}
+						if len(codecs) == 1 {
+							o.codec = codecs[0].key()
+						}
+						ui.Select(&o.kind, kinds, func(kind transformKind) string { return tr(transformNames[kind]) }).
 							Label(tr("Conversion")).Basis(0).Grow(1).Height(28).FontSize(12)
-						if enabled(ui.Button(tr("Convert")).Small().Height(28).FontSize(12).Background(primaryInk).Color(onPrimary), why == "").Clicked() {
-							t.convert(set.at(cell).text)
+						if enabled(ui.Button(tr("Convert")).Small().Height(28).FontSize(12).Background(primaryInk).Color(onPrimary), why == "" && !t.decoding).Clicked() {
+							if o.kind == pluginTransform {
+								t.decode(p, set, cell)
+							} else {
+								t.convert(set.at(cell).text)
+							}
 						}
 					})
-					t.declareOptions()
+					t.declareOptions(p.tab.workspace)
 					if about := transformHints[o.kind]; about != "" {
 						formatHint(about)
 					}
 					switch {
 					case why != "":
 						ui.Wrap(why).FontSize(12).Color(mutedInk).FillWidth()
+					case t.decoding:
+						ui.Text(tr("Decoding…")).FontSize(12).Color(mutedInk)
 					case t.made && t.problem != "":
 						ui.Wrap(t.problem).FontSize(12).Color(danger).FillWidth()
 					case t.made && t.result.file != nil:
@@ -188,10 +255,11 @@ var transformHints = map[transformKind]string{
 	radixTransform:     "Integers only. Enter digits without a 0x, 0o or 0b prefix; an optional sign is supported.",
 	encodeURLTransform: "URL component encoding (UTF-8). Decoding preserves + as a literal plus sign.",
 	decodeURLTransform: "URL component encoding (UTF-8). Decoding preserves + as a literal plus sign.",
+	pluginTransform:    "Only this cell's value is sent to the selected plugin when you convert. The result is a read-only preview and is never written back.",
 	file64Transform:    "Binary content is decoded as raw bytes; recognized formats are labeled, everything else saves as .bin.",
 }
 
-func (t *transformView) declareOptions() {
+func (t *transformView) declareOptions(w *workspace) {
 	o := &t.options
 	base := func(label string, value *int) {
 		labeled(label, func() {
@@ -199,6 +267,16 @@ func (t *transformView) declareOptions() {
 		}).Basis(0).Grow(1)
 	}
 	switch o.kind {
+	case pluginTransform:
+		if codecs := w.plugins.codecs(sqlSurface); len(codecs) > 1 {
+			labeled("Decoder", func() {
+				keys, labels := []string{""}, map[string]string{"": tr("Choose a decoder…")}
+				for _, codec := range codecs {
+					keys, labels[codec.key()] = append(keys, codec.key()), codec.label
+				}
+				ui.Select(&o.codec, keys, func(key string) string { return labels[key] }).Label(tr("Decoder")).FillWidth().Height(28).FontSize(12)
+			})
+		}
 	case stripTransform:
 		ui.Checkbox(&o.clean, tr("Format JSON")).FontSize(12)
 	case radixTransform:

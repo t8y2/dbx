@@ -136,8 +136,18 @@ pub(crate) fn proposal(content: String, kind: Option<String>) -> Result<Option<P
     read(Script::load()?.call("proposal", (content, kind))?)
 }
 
+/// The document of a plugin's page, with what keeps it apart and the script it talks to DBX with.
+pub(crate) fn plugin_page(wanted: Value) -> Result<String, String> {
+    Script::load()?.call("pluginPage", (wanted.to_string(),))
+}
+
 pub(crate) fn exported(chat: Value) -> Result<Value, String> {
     read(Script::load()?.call("exportChat", (chat.to_string(),))?)
+}
+
+/// The entries of another program that can be imported, as `importable` of js/web-ai.ts says.
+pub(crate) fn importable<T: for<'a> Deserialize<'a>>(found: Value) -> Result<T, String> {
+    read(Script::load()?.call("importable", (found.to_string(),))?)
 }
 
 /// The name of the time zone. The variable comes first, as for browsers.
@@ -233,7 +243,7 @@ async fn find(state: &AppState, connection: &ConnectionConfig, asked: &Asked) ->
 mod tests {
     use serde_json::json;
 
-    use super::{exported, proposal};
+    use super::{exported, importable, proposal};
 
     #[test]
     fn a_reply_is_asked_about_when_it_names_one_statement() {
@@ -249,6 +259,22 @@ mod tests {
         assert_eq!(asked(&format!("{write}\n{write}\nShould I execute this SQL?"), None), None);
         assert_eq!(asked("Should I query the remaining rows?", None).as_deref(), Some(""));
         assert_eq!(asked("There are 19 rows.", None), None);
+    }
+
+    #[test]
+    fn what_is_there_already_is_not_imported_again() {
+        let config = |id: &str, name: &str, model: &str| json!({"id": id, "name": name, "provider": "openai", "apiKey": "k", "endpoint": "e", "model": model, "models": [{"name": "m"}]});
+        let found = json!({
+            "existing": [config("1", "Mine", "m")], "source": "Magpie",
+            "imported": [config("2", "Mine", "m"), config("3", "Mine", "other"), config("4", "New", "m")],
+        });
+        let drafts: serde_json::Value = importable(found).unwrap();
+        let told = |index: usize| {
+            (drafts[index]["selectable"].as_bool().unwrap(), drafts[index]["defaultModel"].as_str().unwrap())
+        };
+        assert_eq!((told(0), told(1), told(2)), ((false, "m"), (true, ""), (true, "m")));
+        assert_eq!(drafts[1]["config"]["name"], "Mine (Magpie)");
+        assert_eq!(drafts[2]["models"], json!(["m"]));
     }
 
     #[test]

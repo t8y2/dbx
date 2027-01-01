@@ -38,6 +38,10 @@ var valueCodecs = options{
 	{string(msgpackCodec), "Msgpack"}, {string(pickleCodec), "Pickle"}, {string(phpCodec), "PHP Serialize"}, {string(javaCodec), "Java Serialized"}, {string(protobufCodec), "Protobuf"},
 }
 
+// ofPlugin reports whether a plugin decodes it. The user says so for each value, as the value
+// goes to the plugin.
+func (c valueCodec) ofPlugin() bool { return strings.HasPrefix(string(c), pluginCodecPrefix) }
+
 func (c valueCodec) compressed() bool { return c == gzipCodec || c == zlibCodec || c == deflateCodec }
 
 // redisFormat is how a value is written out.
@@ -250,10 +254,18 @@ func decodeView(data []byte, codec valueCodec) decodedView {
 	return d
 }
 
+// redisAbout is what a plugin is told of the value it decodes.
+type redisAbout struct {
+	DB   int    `json:"db"`
+	Key  string `json:"keyRaw"`
+	Type string `json:"redisType"`
+}
+
 // valueText shows one value as text in the format the user wants, and lets it be edited as
 // text or as JSON.
 type valueText struct {
 	workspace *workspace
+	about     redisAbout
 	facts     *valueFacts
 	writable  bool
 	part      bool // only the start was read
@@ -286,7 +298,7 @@ func (t *valueText) keepPrefs(change func(*valuePrefs)) {
 
 // show takes a value that was examined. Edits of the one before are gone.
 func (t *valueText) show(facts *valueFacts, writable, part, document bool) {
-	*t = valueText{workspace: t.workspace, facts: facts, writable: writable, part: part, document: document, codec: noCodec, format: facts.plain(), runs: t.runs + 1, find: t.find}
+	*t = valueText{workspace: t.workspace, about: t.about, facts: facts, writable: writable, part: part, document: document, codec: noCodec, format: facts.plain(), runs: t.runs + 1, find: t.find}
 	t.find.keys, t.find.replaceKeys = nil, nil
 	p := t.prefs()
 	switch {
@@ -339,15 +351,39 @@ func (t *valueText) decode() {
 	if t.decoded = nil; t.codec == noCodec {
 		return
 	}
-	run, data, codec := t.runs, t.facts.data, t.codec
+	run, data, codec, about, core := t.runs, t.facts.data, t.codec, t.about, t.workspace.core
 	t.workspace.background.run(func() func() {
-		view := decodeView(data, codec)
+		var view decodedView
+		if codec.ofPlugin() {
+			view = core.decodeRedis(data, codec, about)
+		} else {
+			view = decodeView(data, codec)
+		}
 		return func() {
 			if t.runs == run {
 				t.decoded = &view
 			}
 		}
 	})
+}
+
+// decodeRedis has a plugin decode a value.
+func (core *coreSession) decodeRedis(data []byte, codec valueCodec, about redisAbout) decodedView {
+	view := decodedView{codec: codec}
+	if len(data) > mostPluginValue {
+		view.failure = tr("The value exceeds the 2 MiB plugin decoding limit.")
+		return view
+	}
+	decoded, err := core.decodeValue(redisSurface, string(codec), data, about)
+	if err != nil {
+		view.failure = trf("Plugin decoding failed: %s", err.Error())
+		return view
+	}
+	view.ok, view.formatted = true, decoded.Text
+	if detail := parseJSONDetail(decoded.Text); decoded.JSON && detail != nil {
+		view.value, view.formatted, view.doc = detail.value, detail.formatted, true
+	}
+	return view
 }
 
 func (t *valueText) editable() bool {
@@ -434,7 +470,9 @@ func (t *valueText) useCodec(codec valueCodec) {
 	case t.format == redisHexFormat: // which nobody asked for
 		t.format = utf8Format
 	}
-	t.keepPrefs(func(p *valuePrefs) { p.Codec = codec })
+	if !codec.ofPlugin() {
+		t.keepPrefs(func(p *valuePrefs) { p.Codec = codec })
+	}
 	t.decode()
 }
 
@@ -577,7 +615,11 @@ func (t *valueText) declareTools(inset float32) {
 		return
 	}
 	row("Decode", func() {
-		choices(valueCodecs, string(t.codec), func(value string) bool { return !t.part || value == string(noCodec) }, func(value string) { t.useCodec(valueCodec(value)) })
+		codecs := valueCodecs
+		for _, codec := range t.workspace.plugins.codecs(redisSurface) {
+			codecs = append(codecs[:len(codecs):len(codecs)], struct{ value, name string }{codec.key(), codec.label})
+		}
+		choices(codecs, string(t.codec), func(value string) bool { return !t.part || value == string(noCodec) }, func(value string) { t.useCodec(valueCodec(value)) })
 		if t.facts.label != "" {
 			ui.Row().Height(20).PadX(8).Radius(10).Border(1, hairline).Items(ui.Center).Shrink(0).Children(func() { badgeText(tr(t.facts.label)) })
 		}

@@ -21,6 +21,7 @@ type mqPermissions struct {
 	problem string
 	notice  string
 	table   mqTable
+	tokens  pulsarTokens
 }
 
 func newMqPermissions(p *mqPage) *mqPermissions {
@@ -118,6 +119,7 @@ func (s *mqPermissions) revoke(role string) {
 
 func (s *mqPermissions) declare() {
 	p := s.page
+	s.tokens.declare(s)
 	title := "Permissions"
 	if p.is(rocketQueue) {
 		title = "Access control"
@@ -185,6 +187,9 @@ func (s *mqPermissions) declare() {
 					mqBadge(s.actionName(action), blue500)
 				}
 			case 2:
+				if p.is(pulsarQueue) && mqAction("Token", outlineButton).Clicked() {
+					ui.After(func() { s.tokens.show(s, role) })
+				}
 				if mqAction("Revoke", dangerButton).Clicked() {
 					ui.After(func() { s.revoke(role) })
 				}

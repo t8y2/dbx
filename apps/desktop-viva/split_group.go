@@ -61,7 +61,7 @@ func (w *workspace) tabsOf(group *editorGroup) []tabPage {
 }
 
 func (w *workspace) focusGroup(group *editorGroup) {
-	w.focused, w.settings.front, w.drivers.front, w.sidebar.used = group, false, false, false
+	w.focused, w.settings.front, w.drivers.front, w.plugins.front, w.sidebar.used = group, false, false, false, false
 }
 
 func (w *workspace) canSplit() bool { return len(w.groups) < maxGroups && len(w.tabs) > 1 }
@@ -270,6 +270,8 @@ func (w *workspace) declareSettingsPage() {
 	}
 	if w.drivers.front {
 		w.declareDrivers()
+	} else if w.plugins.front {
+		w.declarePlugins()
 	} else if w.settings.front {
 		w.declareSettings()
 	}

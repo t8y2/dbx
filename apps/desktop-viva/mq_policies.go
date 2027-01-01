@@ -120,6 +120,7 @@ type mqPolicies struct {
 	size     string
 	notice   string
 	text     sqlView
+	rules    []*pulsarRule
 }
 
 func newMqPolicies(p *mqPage) *mqPolicies { return &mqPolicies{page: p} }
@@ -134,6 +135,9 @@ func (s *mqPolicies) load() {
 	mqRead(p, &s.request, "mq.policies", map[string]any{"scope": scope}, func(policies json.RawMessage) {
 		s.policies = policies
 		s.stored, s.refused, s.readable = readRetention(policies)
+		if !p.is(kafkaQueue) {
+			s.rules = pulsarRules(&p.can, policies)
+		}
 		s.minutes, s.size = inUnits(s.stored.ms, minuteMs), inUnits(s.stored.bytes, megabyte)
 	})
 }
@@ -194,7 +198,11 @@ func (s *mqPolicies) declare() {
 		}
 	})
 	if p.scope() == nil {
-		mqNotice(tr("Select a topic first"))
+		if p.is(kafkaQueue) {
+			mqNotice(tr("Select a topic first"))
+		} else {
+			mqNotice(tr("Select a namespace or topic"))
+		}
 		return
 	}
 	if failure := firstText(s.request.failure, s.saving.failure); failure != "" {
@@ -206,18 +214,39 @@ func (s *mqPolicies) declare() {
 		}
 		return
 	}
-	ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(0).Pad(16).Gap(16).Children(func() {
+	if len(s.rules) > 0 { // these are too many for the height of the window
+		ui.Scroll().FillWidth().Basis(0).Grow(1).Children(s.declareBody)
+	} else {
+		ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(0).Children(s.declareBody)
+	}
+}
+
+func (s *mqPolicies) declareBody() {
+	p := s.page
+	column := ui.Column().FillWidth().Pad(16).Gap(16)
+	if len(s.rules) == 0 {
+		column.Basis(0).Grow(1).MinHeight(0)
+	}
+	column.Children(func() {
 		if s.notice != "" {
 			mqSaid(s.notice)
 		}
 		if !s.readable {
 			mqHint(s.refused)
+		} else if len(s.rules) > 0 {
+			s.declareRules()
 		} else if p.can.Retention {
 			s.declareRetention()
 		}
 		ui.Text(tr("Effective policies")).FontSize(14).Weight(gfx.WeightSemibold).Color(ink).Shrink(0)
 		text, _ := indented(string(s.policies))
-		ui.Column().FillWidth().Basis(0).Grow(1).MinHeight(0).Radius(6).Border(1, hairline).Clip().Children(func() {
+		frame := ui.Column().FillWidth().Radius(6).Border(1, hairline).Clip()
+		if len(s.rules) > 0 {
+			frame.Height(360)
+		} else {
+			frame.Basis(0).Grow(1).MinHeight(0)
+		}
+		frame.Children(func() {
 			s.text.declare("Effective policies", text, dialectFor("")).Fill()
 		})
 	})

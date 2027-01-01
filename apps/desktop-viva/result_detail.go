@@ -164,8 +164,17 @@ func (d *cellDetail) declareEditor(p *resultPane, set *resultSet, cell datagrid.
 }
 
 func (d *cellDetail) declareTransform(p *resultPane, set *resultSet, cell datagrid.Cell) {
-	if offersTransform(set, cell) && resultButton("Convert preview", lucide.WandSparkles, ink).Clicked() {
-		d.transform.start(p.tab.workspace)
+	w := p.tab.workspace
+	binary := !offersTransform(set, cell)
+	if binary && len(w.plugins.codecs(sqlSurface)) == 0 {
+		return
+	}
+	label := "Convert preview"
+	if binary {
+		label = "Plugin decode"
+	}
+	if resultButton(label, lucide.WandSparkles, ink).Clicked() {
+		d.transform.start(w, binary)
 	}
 }
 

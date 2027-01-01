@@ -311,7 +311,7 @@ func (w *workspace) declareReply(message *aiMessage) {
 			}
 			for i, step := range message.steps {
 				ui.KeyInt(i)
-				step.declare()
+				step.declare(w, message)
 			}
 			for i, part := range look.parts {
 				ui.KeyInt(1000 + i)
@@ -368,8 +368,16 @@ func (l *messageLook) declareThoughts(text string) {
 	}
 }
 
+// name is that of the tool, and of the plugin in front of it: formatAgentToolName.
+func (s *aiStep) name() string {
+	if plugin, tool, ok := strings.Cut(s.tool, "__"); ok && plugin != "" && tool != "" {
+		return plugin + " › " + tool
+	}
+	return s.tool
+}
+
 // declare shows a tool that was used. What it was given and gave is under it on demand.
-func (s *aiStep) declare() {
+func (s *aiStep) declare(w *workspace, message *aiMessage) {
 	label, tint, icon := "Calling tool...", mutedInk, lucide.Wrench
 	switch {
 	case s.failed:
@@ -378,7 +386,7 @@ func (s *aiStep) declare() {
 		label, tint, icon = "Tool completed", succeededFill, lucide.ShieldCheck
 	}
 	ui.Column().FillWidth().Radius(6).Border(1, tint.WithAlpha(0.3)).Background(tint.WithAlpha(0.1)).Children(func() {
-		head := ui.DisclosureBase(&s.open, tr(label)+": "+s.tool).FillWidth().Height(28).PadX(8).Gap(4).Items(ui.Center).Radius(6).Focus(focusLook())
+		head := ui.DisclosureBase(&s.open, tr(label)+": "+s.name()).FillWidth().Height(28).PadX(8).Gap(4).Items(ui.Center).Radius(6).Focus(focusLook())
 		head.Children(func() {
 			if s.done {
 				ui.Icon(icon).Size(12, 12).Color(tint)
@@ -386,7 +394,7 @@ func (s *aiStep) declare() {
 				ui.Spinner().Size(12, 12)
 			}
 			ui.Text(tr(label)).FontSize(10).Weight(gfx.WeightMedium).Color(tint)
-			ui.Text(": " + s.tool).FontSize(10).Color(mutedInk).Ellipsis().Basis(0).Grow(1)
+			ui.Text(": " + s.name()).FontSize(10).Color(mutedInk).Ellipsis().Basis(0).Grow(1)
 			if s.done {
 				ui.Textf("%.1fs", s.took.Seconds()).FontSize(10).Color(mutedInk)
 			}
@@ -396,6 +404,13 @@ func (s *aiStep) declare() {
 			}
 			ui.Icon(arrow).Size(12, 12).Color(tint)
 		})
+		if s.approval != nil {
+			session := ""
+			if run := w.chat().run; run != nil && run.message == message {
+				session = run.session
+			}
+			s.approval.declare(w, session)
+		}
 		if !s.open {
 			return
 		}
@@ -404,9 +419,7 @@ func (s *aiStep) declare() {
 				if text == "" || text == "{}" {
 					continue
 				}
-				ui.Scroll().FillWidth().MaxHeight(160).Radius(4).Background(paper).Children(func() {
-					ui.Wrap(text).FontSize(10).Mono().LineHeight(15).Color(ink).FillWidth().Pad(6)
-				})
+				codeBox(text)
 			}
 		})
 	})

@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime/debug"
 	"testing"
+	"time"
 )
 
 // Presses at random what the page of a message queue has. Its server does not answer, so
@@ -19,8 +20,8 @@ func TestRandomPressesOnAQueuePage(t *testing.T) {
 	}
 	defer applyTheme(false)
 	defer func(p preferences) { prefs = p }(prefs)
-	for seed := range uint64(60) {
-		for _, system := range []string{kafkaQueue, rabbitQueue, rocketQueue} {
+	for seed := range uint64(45) {
+		for _, system := range []string{kafkaQueue, rabbitQueue, rocketQueue, pulsarQueue} {
 			if !pressQueueAtRandom(t, library, system, seed) {
 				return
 			}
@@ -44,7 +45,7 @@ func pressQueueAtRandom(t *testing.T, library, system string, seed uint64) (aliv
 	}()
 	state := t.TempDir()
 	given := json.RawMessage(fmt.Sprintf(`{"id": "q", "name": "Queue", "db_type": "mq", "driver_profile": %[1]q, "host": "127.0.0.1", "port": 1, "username": "", "password": "",
-		"external_config": {"systemKind": %[1]q, "adminUrl": "", "extra": {"bootstrapServers": "127.0.0.1:1", "addresses": "127.0.0.1:1", "namesrvAddr": "127.0.0.1:1"}}}`, system))
+		"external_config": {"systemKind": %[1]q, "adminUrl": "http://127.0.0.1:1", "extra": {"bootstrapServers": "127.0.0.1:1", "addresses": "127.0.0.1:1", "namesrvAddr": "127.0.0.1:1"}}}`, system))
 	core, err := openCore(library, sessionOptions{StateDir: state, Connections: []json.RawMessage{given}})
 	if err != nil {
 		t.Fatal(err)
@@ -59,9 +60,69 @@ func pressQueueAtRandom(t *testing.T, library, system string, seed uint64) (aliv
 	}
 	page := w.openMq(target{ConnectionID: "q"}, "")
 	page.topic = &mqTopic{Name: "orders", Short: "orders", Partitioned: true, Partitions: 3, Persistent: true}
+	if system == pulsarQueue {
+		page.tenant, page.namespace = "shop", "orders"
+	}
 	page.side = page.sides()[int(seed)%len(page.sides())]
 	pressPageAtRandom(t, w, random, &path, func() { fillQueue(page) })
 	t.Logf("%s %d: %q", system, seed, path)
+	return true
+}
+
+// Presses at random what the page of an MQTT broker has. Its broker does not answer either.
+func TestRandomPressesOnAnMqttPage(t *testing.T) {
+	library := os.Getenv("DBX_VIVA_LIBRARY")
+	if library == "" {
+		t.Skip("DBX_VIVA_LIBRARY names no library")
+	}
+	defer applyTheme(false)
+	defer func(p preferences) { prefs = p }(prefs)
+	for seed := range uint64(60) {
+		if !pressMqttAtRandom(t, library, seed) {
+			return
+		}
+	}
+}
+
+func pressMqttAtRandom(t *testing.T, library string, seed uint64) (alive bool) {
+	random := rand.New(rand.NewPCG(seed, 12))
+	if seed%4 == 1 {
+		defer func() { _ = speak("en") }()
+		if err := speak("zh-CN"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var path []string
+	defer func() {
+		if failure := recover(); failure != nil {
+			t.Errorf("seed %d: %v after %q\n%s", seed, failure, path[max(0, len(path)-8):], debug.Stack())
+		}
+	}()
+	state := t.TempDir()
+	given := json.RawMessage(`{"id": "q", "name": "Broker", "db_type": "mqtt", "driver_profile": "mqtt", "host": "127.0.0.1", "port": 1, "username": "", "password": "",
+		"external_config": {"host": "127.0.0.1", "port": 1, "clientId": "a", "protocolVersion": "v5", "transport": "tcp", "tls": false, "tlsSkipVerify": false, "auth": {"kind": "none"}, "keepAliveSecs": 5, "connectTimeoutSecs": 1, "maxPacketSizeBytes": 1024}}`)
+	core, err := openCore(library, sessionOptions{StateDir: state, Connections: []json.RawMessage{given}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.close()
+	w := &workspace{core: core}
+	defer w.background.pending.Wait()
+	if err := w.restore(state, []connection{{ID: "q", Name: "Broker", DatabaseType: "mqtt", DriverProfile: "mqtt", Production: seed%7 == 6}}); err != nil {
+		t.Fatal(err)
+	}
+	page := w.openMqtt(target{ConnectionID: "q"})
+	page.Charting, page.listening = seed%3 == 1, seed%5 == 2
+	pressPageAtRandom(t, w, random, &path, func() {
+		page.lost, page.asking.failure = false, ""
+		if page.asking.busy || len(page.messages) > 0 && seed%2 == 0 {
+			return
+		}
+		page.takeStatus(mqttStatus{Info: mqttInfo{Broker: "mqtt://h", Connected: true, Version: "MQTT 5.0"}, Subscribed: [][2]string{{"home/#", "atmostonce"}},
+			Saved: []mqttTopic{{Topic: "home/#", QoS: "atmostonce", Enabled: true, Alias: "all"}, {Topic: "home/+/temp", QoS: "exactlyonce", NoLocal: true, Enabled: true}, {Topic: "off", QoS: "atleastonce"}}})
+		page.take(mqttTestMessages(12), true)
+	})
+	t.Logf("mqtt %d: %q", seed, path)
 	return true
 }
 
@@ -206,12 +267,35 @@ func fillQueue(p *mqPage) {
 			panel.all = []kafkaGroup{{ID: "a", State: "STABLE", Topics: []string{"orders"}, Lag: &many, KnowsLag: true, Partitions: []kafkaGroupLag{{Topic: "orders", Lag: &one}}}, {ID: "b", Error: "no"}}
 			panel.arrange()
 		}
+	case *pulsarTenants:
+		if answered(&panel.request) {
+			panel.all = []pulsarTenant{{Name: "shop", Roles: []string{"admin"}, Clusters: []string{"standalone"}}, {Name: "bare"}}
+		}
+	case *mqRaw:
+		if answered(&panel.request) {
+			panel.answer = &mqRawAnswer{Status: 200, Body: json.RawMessage(text)}
+		}
 	case *mqMonitor:
+		if p.is(pulsarQueue) {
+			if answered(&panel.request) {
+				for at := range 3 {
+					panel.take(mqTopicStats{Raw: json.RawMessage(pulsarNumbers)}, int64(at), time.UnixMilli(int64(at)*5000))
+				}
+			}
+			break
+		}
 		if answered(&panel.request) {
 			panel.kafka = stats
 		}
 		browse(panel.browser)
 	case *mqClients:
+		if p.is(pulsarQueue) {
+			if answered(&panel.request) {
+				panel.takePulsar(readPulsarStats(json.RawMessage(pulsarNumbers)), nil, nil)
+				panel.pickSubscription()
+			}
+			break
+		}
 		if answered(&panel.request) {
 			panel.kafka, panel.producers = stats, []mqProducer{{Name: "p"}}
 			panel.subscriptions, panel.chosen, panel.consumers = []mqSubscription{{Name: "a"}, {Name: "b"}}, "a", []mqConsumer{{Name: "c"}}
@@ -240,10 +324,16 @@ func fillQueue(p *mqPage) {
 		if answered(&panel.request) {
 			panel.policies, panel.readable = json.RawMessage(`{"configs": {"retention.ms": {"value": "90000"}}}`), true
 			panel.stored, _, _ = readRetention(panel.policies)
+			if p.is(pulsarQueue) {
+				panel.rules = pulsarRules(&p.can, json.RawMessage(`{"topicPolicies": {"publishRate": {"publishThrottlingRateInMsg": 5}}}`))
+			}
 		}
 	case *mqPermissions:
 		if answered(&panel.request) {
 			panel.all, panel.roles = map[string][]string{"User:a": {"produce"}}, []string{"User:a"}
+		}
+		if k := &panel.tokens; k.open && answered(&k.listing) {
+			k.token, k.records = "a.b.c", []pulsarTokenRecord{{ID: "1", Algorithm: "HS256", Created: "2027-01-01T00:00:00Z", Expires: "never"}, {}}
 		}
 	}
 }

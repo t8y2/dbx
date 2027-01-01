@@ -170,6 +170,49 @@ describe("query execution ownership", () => {
       expect(api.executeMulti).not.toHaveBeenCalled();
     });
 
+    it.each(["commit", "rollback"] as const)("does not re-route a read during or after an unconfirmed %s", async (end) => {
+      const { store, id, tab } = setupSql();
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("tx");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      await store.executeCurrentSql("UPDATE orders SET n = 2 WHERE id = 1", { tabId: id });
+      const pending = deferred<ReturnType<typeof emptyResult>>();
+      const request = end === "commit" ? api.commitManualTransaction : api.rollbackManualTransaction;
+      vi.mocked(request).mockImplementation(() => pending.promise);
+      const finish = end === "commit" ? store.commitTransaction(id) : store.rollbackTransaction(id);
+      expect(store.canToggleSmartTransaction(tab)).toBe(false);
+      expect(await store.executeCurrentSql("SELECT 1", { tabId: id })).toBe(false);
+      pending.reject(new Error("lost response"));
+      await expect(finish).rejects.toThrow("lost response");
+      expect(tab.txnStatus).toBe("unknown");
+      expect(tab.txnNotice).toContain("lost response");
+      expect(await store.executeCurrentSql("SELECT 2", { tabId: id })).toBe(false);
+      expect(api.executeInManualTransaction).toHaveBeenCalledOnce();
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledOnce();
+      store.toggleSmartTransaction(id);
+      expect(store.isSmartTransaction(tab)).toBe(false);
+      expect(tab.txnNotice).toContain("lost response");
+    });
+
+    it("lets the user exit after an indeterminate SQL Server commit without resending it", async () => {
+      const { store, id, tab } = setupSql("sqlserver");
+      store.toggleSmartTransaction(id);
+      vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-1");
+      vi.mocked(api.executeInManualTransaction).mockResolvedValue([emptyResult()]);
+      await store.executeCurrentSql("UPDATE orders SET n = 2 WHERE id = 1", { tabId: id });
+      vi.mocked(api.commitManualTransaction).mockRejectedValueOnce(new Error("response lost"));
+      await store.commitTransaction(id);
+      expect(tab.txnStatus).toBe("unknown");
+      expect(await store.executeCurrentSql("SELECT 1", { tabId: id })).toBe(false);
+      store.toggleSmartTransaction(id);
+      expect(store.isSmartTransaction(tab)).toBe(false);
+      expect(tab.txnNotice).toContain("response lost");
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.commitManualTransaction).toHaveBeenCalledOnce();
+      expect(api.rollbackManualTransaction).not.toHaveBeenCalled();
+    });
+
     it.each(["UPDATE t SET n = 2", "SELECT * FROM t FOR UPDATE", "SELECT 1; UPDATE t SET n = 2", "WITH x AS (DELETE FROM t RETURNING n) SELECT n FROM x"])("does not fall through to auto-commit if manual start fails for %s", async (sql) => {
       const { store, id } = setupSql("postgres");
       store.toggleSmartTransaction(id);

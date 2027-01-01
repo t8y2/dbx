@@ -2707,6 +2707,12 @@ fn is_mysql_non_insertable_transfer_column(column: &db::ColumnInfo, source_db_ty
     *source_db_type == DatabaseType::Mysql && is_mysql_generated_column_extra(column.extra.as_deref())
 }
 
+/// An `EPHEMERAL` column of ClickHouse is not stored, so a transfer has nothing to read.
+fn is_clickhouse_unreadable_transfer_column(column: &db::ColumnInfo, source_db_type: &DatabaseType) -> bool {
+    *source_db_type == DatabaseType::ClickHouse
+        && column.extra.as_deref().is_some_and(|extra| extra.contains("ephemeral"))
+}
+
 fn writable_transfer_columns(
     columns: &[db::ColumnInfo],
     source_db_type: &DatabaseType,
@@ -2718,6 +2724,7 @@ fn writable_transfer_columns(
             !is_sqlserver_non_insertable_transfer_column(column, source_db_type, target_db_type)
                 && !is_xugu_non_insertable_transfer_column(column, source_db_type, target_db_type)
                 && !is_mysql_non_insertable_transfer_column(column, source_db_type)
+                && !is_clickhouse_unreadable_transfer_column(column, source_db_type)
         })
         .cloned()
         .collect()
@@ -2756,6 +2763,12 @@ fn target_generated_columns(target_db_type: &DatabaseType, target_columns: &[db:
         target_columns
             .iter()
             .filter(|column| is_postgres_generated_column(column))
+            .map(|column| column.name.clone())
+            .collect()
+    } else if *target_db_type == DatabaseType::ClickHouse {
+        target_columns
+            .iter()
+            .filter(|column| crate::data_grid_sql::is_clickhouse_computed_column_extra(column.extra.as_deref()))
             .map(|column| column.name.clone())
             .collect()
     } else {
@@ -17269,6 +17282,7 @@ where
                 | DatabaseType::Dameng
                 | DatabaseType::H2
                 | DatabaseType::SqlServer
+                | DatabaseType::ClickHouse
         );
     let mut target_columns = if needs_target_columns {
         get_columns_for_transfer(
@@ -23586,6 +23600,21 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         assert!(!is_postgres_generated_column(&generated("id", "GENERATED ALWAYS AS IDENTITY")));
         assert!(!is_postgres_generated_column(&generated("id", "auto_increment")));
         assert!(!is_postgres_generated_column(&db::ColumnInfo { extra: None, ..test_column("plain", "int") }));
+    }
+
+    #[test]
+    fn clickhouse_transfer_writes_only_columns_it_can_read_and_the_target_stores() {
+        let column = |name: &str, extra: &str| db::ColumnInfo {
+            extra: (!extra.is_empty()).then(|| extra.to_string()),
+            ..test_column(name, "UInt32")
+        };
+        let columns = [column("a", ""), column("b", "materialized"), column("e", "ephemeral")];
+        let clickhouse = DatabaseType::ClickHouse;
+
+        let names = |columns: Vec<db::ColumnInfo>| columns.into_iter().map(|column| column.name).collect::<Vec<_>>();
+        // A materialized value is data worth copying into a target that has a plain column.
+        assert_eq!(names(writable_transfer_columns(&columns, &clickhouse, &DatabaseType::Postgres)), ["a", "b"]);
+        assert_eq!(target_generated_columns(&clickhouse, &columns), ["b", "e"]);
     }
 
     #[test]

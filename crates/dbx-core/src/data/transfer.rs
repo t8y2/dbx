@@ -34,6 +34,7 @@ mod mysql_binary;
 mod mysql_dameng;
 mod mysql_doris;
 use mysql_remote_read::CompressedSession;
+mod mongo_values;
 mod mysql_load;
 mod mysql_local_copy;
 mod mysql_remote_read;
@@ -10867,18 +10868,6 @@ fn mongo_documents_to_rows(documents: &[serde_json::Value], columns: &[String]) 
         .collect()
 }
 
-fn sql_rows_to_mongo_documents(columns: &[String], rows: &[Vec<serde_json::Value>]) -> Vec<serde_json::Value> {
-    rows.iter()
-        .map(|row| {
-            let mut document = serde_json::Map::new();
-            for (index, column) in columns.iter().enumerate() {
-                document.insert(column.clone(), row.get(index).cloned().unwrap_or(serde_json::Value::Null));
-            }
-            serde_json::Value::Object(document)
-        })
-        .collect()
-}
-
 /// Select the representation used by a MongoDB transfer. MongoDB-to-MongoDB
 /// writes consume canonical Extended JSON so BSON values (for example dates)
 /// keep their server-side types; SQL targets continue using the browser view.
@@ -15368,7 +15357,7 @@ where
                     }
                 }
             }
-            sql_rows_to_mongo_documents(&col_names, &result.rows)
+            mongo_values::sql_rows_to_mongo_documents(&columns, &result.rows)
         };
 
         let row_count = documents.len();
@@ -15377,25 +15366,14 @@ where
         }
 
         if is_mongodb_transfer_type(target_db_type) {
-            if is_mongodb_transfer_type(source_db_type) {
-                insert_mongo_documents_extended_json_for_transfer(
-                    state,
-                    &request.target_connection_id,
-                    &request.target_database,
-                    &target_table,
-                    &documents,
-                )
-                .await
-            } else {
-                insert_mongo_documents_for_transfer(
-                    state,
-                    &request.target_connection_id,
-                    &request.target_database,
-                    &target_table,
-                    &documents,
-                )
-                .await
-            }
+            insert_mongo_documents_extended_json_for_transfer(
+                state,
+                &request.target_connection_id,
+                &request.target_database,
+                &target_table,
+                &documents,
+            )
+            .await
             .map_err(|e| format!("Insert failed for MongoDB collection '{target_table}' at offset {offset}: {e}"))?;
         } else {
             if !sql_target_prepared {
@@ -26104,19 +26082,6 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         };
 
         assert_eq!(mongo_documents_for_transfer(result, true), vec![json!({"id": 1}), json!({"id": 2})]);
-    }
-
-    #[test]
-    fn sql_rows_to_mongo_documents_maps_columns_to_fields() {
-        let documents = sql_rows_to_mongo_documents(
-            &[String::from("id"), String::from("name"), String::from("active")],
-            &[vec![json!(1), json!("Ada")], vec![json!(2), json!("Grace"), json!(true)]],
-        );
-
-        assert_eq!(
-            documents,
-            vec![json!({"id": 1, "name": "Ada", "active": null}), json!({"id": 2, "name": "Grace", "active": true})]
-        );
     }
 
     #[test]

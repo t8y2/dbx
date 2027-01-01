@@ -106,3 +106,30 @@ it("hides the current tree and blocks further previews after masking a column", 
   expect(dialog()).toBeNull();
   expect(cell().querySelector("textarea")).toBeNull();
 });
+
+it.each(['{"a":1}', "[1,2]", { $date: "2027-01-01T00:00:00Z" }, { $numberDecimal: "12.00" }])("keeps text selection for scalar %j", async (value) => {
+  const { open, cell } = await mountGrid(value);
+  await open();
+  await vi.waitFor(() => expect(cell().querySelector("[data-readonly-cell-selection]")).toBeTruthy());
+  expect(dialog()).toBeNull();
+});
+
+it("keeps editing explicit on an editable collection and preserves the original JSON", async () => {
+  const value = { code: { $numberLong: "9007199254740993" }, tags: [] };
+  const { open, cell, save } = await mountGrid(value, true);
+  await open();
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("9007199254740993"));
+  const button = Array.from(dialog()!.querySelectorAll("button")).find((node) => node.textContent?.trim() === i18n.global.t("common.edit"));
+  button!.click();
+  await vi.waitFor(() => expect(cell().querySelector<HTMLTextAreaElement>("[data-expanded-cell-editor]")?.value).toBe(JSON.stringify(value)));
+  expect(dialog()).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("renders only a window of a large array", async () => {
+  const { open } = await mountGrid(Array.from({ length: 1200 }, (_, i) => "entry-" + i));
+  await open();
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("entry-0"));
+  expect(dialog()?.querySelectorAll(".json-tree-node").length).toBeLessThan(1200);
+  expect(dialog()?.textContent).not.toContain(i18n.global.t("common.edit"));
+});

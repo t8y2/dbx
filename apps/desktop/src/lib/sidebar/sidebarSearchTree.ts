@@ -1,5 +1,5 @@
 import type { TableInfo, TreeNode, TreeNodeType } from "@/types/database";
-import { sidebarDatabaseAlias } from "@/lib/sidebar/sidebarDatabaseAlias";
+import { sidebarDatabaseAlias, sidebarTableNotes } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { createSidebarLabelMatcher, type SidebarLabelMatcher, type SidebarSearchMatcherOptions, type SidebarSearchMatchMode } from "@/lib/sidebar/sidebarSearch";
 import { buildTableTreeNodes } from "@/lib/table/tableTree";
 import { stripTableVGroupsFromChildren } from "@/lib/table/tableVGroup";
@@ -21,6 +21,10 @@ export function sidebarSearchTarget(type: TreeNodeType) {
 }
 
 function searchAliases(node: TreeNode) {
+  if (node.type === "table") {
+    const notes = sidebarTableNotes(node, node.tableName ?? node.label);
+    return notes ? [...(node.searchAliases ?? []), ...notes] : node.searchAliases;
+  }
   const alias = sidebarDatabaseAlias(node);
   return alias ? [...(node.searchAliases ?? []), alias] : node.searchAliases;
 }
@@ -213,10 +217,8 @@ function createLocalTableSearchEntryMatcher(node: TreeNode, query: string, match
   // Table comments participate in fuzzy/contains matching (mirroring global
   // sidebar search and the backend metadata filter) and are skipped in exact mode.
   return (name, comment, schema) => {
-    if (scopeMatches(schema) && (!!matchLabel(name, "object") || (includeComment && !!comment && !!matchLabel(comment, "object")))) {
-      return true;
-    }
-    return !!matchFullQuery && (!!matchFullQuery(name, "object") || (includeComment && !!comment && !!matchFullQuery(comment, "object")));
+    const matches = (match: typeof matchLabel) => !!match(name, "object") || (includeComment && (!!(comment && match(comment, "object")) || (node.type !== "group-views" && node.type !== "group-materialized-views" && !!sidebarTableNotes(node, name, schema)?.some((note) => match(note, "object")))));
+    return (scopeMatches(schema) && matches(matchLabel)) || (!!matchFullQuery && matches(matchFullQuery));
   };
 }
 
@@ -391,7 +393,7 @@ export function buildSidebarIndexedTableNodes(scope: SidebarRegexIndexScope): Tr
   // Reuse the regular table-node builder so index hits share live-node id
   // rules, normalized object types, name sorting, catalog/schema fields, and
   // partition parent/child nesting instead of hand-rolled node literals.
-  return buildTableTreeNodes({
+  const tables = buildTableTreeNodes({
     nodeId: scope.parentNodeId,
     connectionId: scope.connectionId,
     database: scope.database,
@@ -403,6 +405,8 @@ export function buildSidebarIndexedTableNodes(scope: SidebarRegexIndexScope): Tr
     // include it, even when an index hit has not been loaded into the live tree.
     includeSchemaInId: scope.nodeType.startsWith("group-"),
   });
+  const linkedServer = scope.path?.find((entry) => entry.linkedServer)?.linkedServer;
+  return linkedServer ? tables.map((table) => ({ ...table, linkedServer })) : tables;
 }
 
 function syntheticRegexParent(scope: SidebarRegexIndexScope, resolveTable: (node: TreeNode) => TreeNode): TreeNode {

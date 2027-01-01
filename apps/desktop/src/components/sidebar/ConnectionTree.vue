@@ -148,7 +148,7 @@ import { connectionEndpointUserLabel } from "@/lib/connection/connectionPresenta
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { orderSidebarConnectionUtilitiesForDisplay } from "@/lib/sidebar/sidebarNodeOrdering";
 import { sidebarDisplayTableName } from "@/lib/sidebar/sidebarTableNameDisplay";
-import { refreshSidebarDatabaseAliases } from "@/lib/sidebar/sidebarDatabaseAlias";
+import { refreshSidebarDatabaseAliases, sidebarTableNotes } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
 import { canTreeNodePin, sidebarPinnedActionSlotWidthPx, alignedSidebarCommentLabelWidths, isSidebarCommentAlignableNode, sidebarTreeNaturalContentWidth, sidebarTreeCommentBelowName, sidebarTreeNodeComment, usesFullWidthTreeLabel } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarHorizontalWheelDelta } from "@/lib/sidebar/sidebarScrollbar";
@@ -925,7 +925,11 @@ function filterGloballyIndexedTables(nodes: TreeNode[], literalConnectionMatches
     .filter((scope) => !database || (scope.connectionId === database.connectionId && scope.database === database.database && scope.catalog === database.catalog))
     .map((scope) => ({
       ...scope,
-      entries: scope.entries.filter((entry) => (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) && (!!matcher(entry.name, "object") || (includeComment && !!matcher(entry.comment || "", "object")))),
+      entries: scope.entries.filter(
+        (entry) =>
+          (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) &&
+          (!!matcher(entry.name, "object") || (includeComment && (!!matcher(entry.comment || "", "object") || (scope.nodeType !== "group-views" && scope.nodeType !== "group-materialized-views" && !!sidebarTableNotes(scope, entry.name, entry.schema)?.some((note) => matcher(note, "object")))))),
+      ),
     }))
     .filter((scope) => scope.entries.length > 0);
   // Keep the matched namespace and connections that match the literal query.

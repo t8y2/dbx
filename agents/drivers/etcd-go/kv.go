@@ -606,8 +606,10 @@ func longOrNull(params map[string]json.RawMessage, key string) *int64 {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}
-	var value int64
-	if err := json.Unmarshal(raw, &value); err != nil {
+	// DBX writes 64-bit numbers as text, so that JavaScript keeps all their digits.
+	text := strings.Trim(string(raw), `"`)
+	value, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
 		return nil
 	}
 	return &value

@@ -66,6 +66,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sqlSemanticDiagnosticsMode",
   "confirmDangerousSqlExecution",
   "blockDdlExecution",
+  "saveDraftBeforeRun",
   "confirmUnsavedSqlClose",
   "appCloseUnsavedTabsMode",
   "disconnectConnectionsOnExit",

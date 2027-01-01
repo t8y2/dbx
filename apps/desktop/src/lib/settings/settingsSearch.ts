@@ -227,6 +227,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "editor-qualify-columns", category: "editor", titleKey: "settings.qualifyColumnCompletions", descriptionKey: "settings.qualifyColumnCompletionsDescription", targetId: "editor" },
   { id: "editor-batch-column-comments", category: "editor", titleKey: "settings.batchColumnSelectionIncludeComments", descriptionKey: "settings.batchColumnSelectionIncludeCommentsDescription", targetId: "editor" },
   { id: "editor-batch-column-selection", category: "editor", titleKey: "settings.batchColumnSelectionEnabled", descriptionKey: "settings.batchColumnSelectionEnabledDescription", targetId: "editor-batch-column-selection" },
+  { id: "editor-save-draft-before-run", category: "editor", titleKey: "settings.saveDraftBeforeRun", descriptionKey: "settings.saveDraftBeforeRunDescription", targetId: "editor" },
   { id: "editor-unsaved-close", category: "editor", titleKey: "settings.confirmUnsavedSqlClose", descriptionKey: "settings.confirmUnsavedSqlCloseDescription", targetId: "editor" },
   {
     id: "editor-app-close-unsaved-tabs",

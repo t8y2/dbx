@@ -61,18 +61,17 @@ export function useDataGridCellDetail(options: { detail: Ref<DataGridCellDetail>
     }
   });
 
-  watch(sideJsonPreviewContainer, async (element) => {
-    if (element && !sideJsonEditor) {
-      const editor = useCellDetailEditor({ language: "json", readOnly: true, onEscape: options.onClose, ...editorOptions() });
+  watch([sideJsonPreviewContainer, () => settingsStore.editorSettings.dataGridShowZeroWidthChars], async ([element, showZeroWidthChars]) => {
+    sideJsonEditor?.destroy();
+    sideJsonEditor = null;
+    if (element) {
+      const editor = useCellDetailEditor({ language: "json", readOnly: true, showZeroWidthChars, onEscape: options.onClose, ...editorOptions() });
       sideJsonEditor = editor;
       await editor.create(element, options.detail.value.formattedJson ?? "", "json");
       if (sideJsonEditor === editor) {
         const value = options.detail.value.formattedJson ?? "";
         if (editor.getValue() !== value) editor.setValue(value, "json");
       }
-    } else if (!element && sideJsonEditor) {
-      sideJsonEditor.destroy();
-      sideJsonEditor = null;
     }
   });
 

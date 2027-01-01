@@ -14,7 +14,7 @@ export function clipboardCellValue(value: CellValue): string {
   return value === null ? "" : displayCellValue(value);
 }
 
-export function firstLineCellDisplayValue(value: string, flatteningMultiLine: boolean): string {
+export function firstLineCellDisplayValue(value: string, flatteningMultiLine: boolean, showZeroWidthChars = false): string {
   const lineBreakPattern = /\r\n|\r|\n/g;
   if (flatteningMultiLine) {
     return value && value.replaceAll(lineBreakPattern, "¶");
@@ -23,7 +23,9 @@ export function firstLineCellDisplayValue(value: string, flatteningMultiLine: bo
     if (!firstLineBreak) return value;
 
     const firstLine = value.slice(0, firstLineBreak.index);
-    if (/\S/u.test(firstLine)) return firstLine;
+    // BOM 在 JavaScript 中属于空白，开启标记时不能跳过只含 BOM 的行。
+    const visibleContent = showZeroWidthChars ? /[\S\uFEFF]/u : /\S/u;
+    if (visibleContent.test(firstLine)) return firstLine;
 
     let lineStart = lineBreakPattern.lastIndex;
 
@@ -31,7 +33,7 @@ export function firstLineCellDisplayValue(value: string, flatteningMultiLine: bo
       const lineBreak = lineBreakPattern.exec(value);
       const lineEnd = lineBreak?.index ?? value.length;
       const line = value.slice(lineStart, lineEnd);
-      if (/\S/u.test(line)) return line;
+      if (visibleContent.test(line)) return line;
       if (!lineBreak) return value;
       lineStart = lineBreakPattern.lastIndex;
     }
@@ -46,8 +48,8 @@ export function limitDataGridCellDisplay(value: string, maxLength = DATA_GRID_CE
 }
 
 /** Visual-only cell text; never use whitespace markers for editing or serialization. */
-export function gridCellDisplayValue(value: string, flatteningMultiLine: boolean, showWhitespace: boolean): string {
-  const text = firstLineCellDisplayValue(value, flatteningMultiLine);
+export function gridCellDisplayValue(value: string, flatteningMultiLine: boolean, showWhitespace: boolean, showZeroWidthChars = false): string {
+  const text = firstLineCellDisplayValue(value, flatteningMultiLine, showZeroWidthChars);
   // Map one space to one marker so monospace fonts preserve the original cell width.
   return showWhitespace ? text.replace(/[ \t]/g, (character) => (character === " " ? "·" : "→")) : text;
 }

@@ -76,6 +76,13 @@ describe("settingsTransfer", () => {
     expect(parseSettingsTransferFile(fileWith({ dataGridConnectionColors: "false" })).ok).toBe(false);
   });
 
+  it("零宽字符开关按数据设置导入导出，拒绝非布尔值", () => {
+    expect(transferCategoryForKey("dataGridShowZeroWidthChars")).toBe("data");
+    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, dataGridShowZeroWidthChars: true }));
+    expect(result).toMatchObject({ ok: true, value: { editorSettings: { dataGridShowZeroWidthChars: true, dataGridShowWhitespace: false } } });
+    expect(parseSettingsTransferFile(fileWith({ dataGridShowZeroWidthChars: "false" })).ok).toBe(false);
+  });
+
   it("round-trips data grid row padding and rejects values outside the supported choices", () => {
     expect(transferCategoryForKey("dataGridRowPadding")).toBe("data");
     for (const dataGridRowPadding of ["auto", 0, 5, 12] as const) {

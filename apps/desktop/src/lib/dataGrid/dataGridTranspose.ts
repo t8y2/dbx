@@ -1,5 +1,6 @@
-import { COLUMN_WIDTH_DENSITY_PRESETS, percentileValue } from "@/lib/dataGrid/dataGridColumnWidth";
+import { COLUMN_WIDTH_DENSITY_PRESETS, estimateTextWidth, percentileValue } from "@/lib/dataGrid/dataGridColumnWidth";
 import { restoredDataGridScrollLeft } from "@/lib/dataGrid/dataGridInfiniteScroll";
+import { ZERO_WIDTH_PATTERN, zeroWidthMeasureText } from "@/lib/dataGrid/zeroWidthChars";
 import type { ColumnWidthDensity } from "@/stores/settingsStore";
 
 export interface DataGridTransposeState {
@@ -96,6 +97,7 @@ export interface TransposeFieldWidthOptions {
 }
 
 export interface TransposeRecordWidthsOptions {
+  showZeroWidthChars?: boolean;
   records: readonly (readonly unknown[])[] | { length: number; read: (index: number) => readonly unknown[] };
   density: ColumnWidthDensity;
   previousWidths?: readonly number[];
@@ -158,13 +160,15 @@ export function calculateTransposeInfoWidth(texts: readonly string[], options: T
   return Math.min(maxWidth, Math.max(minWidth, Math.ceil(longest * charWidth + padding)));
 }
 
-export function calculateTransposeRecordWidth(values: readonly unknown[], density: ColumnWidthDensity): number {
+export function calculateTransposeRecordWidth(values: readonly unknown[], density: ColumnWidthDensity, showZeroWidthChars = false): number {
   const preset = COLUMN_WIDTH_DENSITY_PRESETS[density];
   const minWidth = minTransposeRecordWidth(density);
   const scale = TRANSPOSE_DENSITY_SCALE[density];
   const valueWidths: number[] = [];
   for (const value of values) {
-    const displayLen = Math.min(transposeDisplayText(value).length, preset.valueTextLimit);
+    const text = transposeDisplayText(value);
+    const marked = showZeroWidthChars && text.length < preset.valueTextLimit && ZERO_WIDTH_PATTERN.test(text);
+    const displayLen = Math.min(marked ? estimateTextWidth(zeroWidthMeasureText(text), 0, 1) : text.length, preset.valueTextLimit);
     valueWidths.push(Math.round((displayLen * preset.charWidth + preset.cellPadding) * scale));
   }
   const maxWidth = Math.max(minWidth, percentileValue(valueWidths, preset.valueWidthPercentile));
@@ -174,7 +178,11 @@ export function calculateTransposeRecordWidth(values: readonly unknown[], densit
 export function transposeRecordWidthsForDensity(options: TransposeRecordWidthsOptions): number[] {
   const previousWidths = options.previousWidths ?? [];
   const manualWidthIndexes = options.manualWidthIndexes ?? new Set<number>();
-  return Array.from({ length: options.records.length }, (_, index) => (manualWidthIndexes.has(index) && previousWidths[index] !== undefined ? previousWidths[index] : calculateTransposeRecordWidth("read" in options.records ? options.records.read(index) : options.records[index], options.density)));
+  return Array.from({ length: options.records.length }, (_, index) => {
+    if (manualWidthIndexes.has(index) && previousWidths[index] !== undefined) return previousWidths[index];
+    const record = "read" in options.records ? options.records.read(index) : options.records[index];
+    return calculateTransposeRecordWidth(record, options.density, options.showZeroWidthChars);
+  });
 }
 
 export function averageTransposeRecordWidth(widths: readonly number[], density: ColumnWidthDensity): number {

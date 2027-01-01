@@ -1,6 +1,25 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
-import { DATA_GRID_CELL_DISPLAY_MAX_LENGTH, displayCellValue, limitDataGridCellDisplay, SQLSERVER_DATA_GRID_CELL_DISPLAY_MAX_LENGTH } from "../../apps/desktop/src/lib/dataGrid/cellValue.ts";
+import { DATA_GRID_CELL_DISPLAY_MAX_LENGTH, clipboardCellValue, displayCellValue, gridCellDisplayValue, limitDataGridCellDisplay, SQLSERVER_DATA_GRID_CELL_DISPLAY_MAX_LENGTH } from "../../apps/desktop/src/lib/dataGrid/cellValue.ts";
+import { cellDetailEditorText } from "../../apps/desktop/src/lib/dataGrid/cellDetailPresentation.ts";
+import { splitZeroWidthText, zeroWidthMeasureText } from "../../apps/desktop/src/lib/dataGrid/zeroWidthChars.ts";
+
+test("零宽字符与空白字符独立显示，首行 BOM、复制和编辑保持原值", () => {
+  const raw = "\uFEFF\r\nA \t\u200D\u2060B";
+  assert.equal(gridCellDisplayValue(raw, false, false), "A \t\u200D\u2060B");
+  assert.equal(gridCellDisplayValue(raw, false, false, true), "\uFEFF");
+  const display = gridCellDisplayValue(raw, true, true, true);
+  assert.equal(zeroWidthMeasureText(display), "[U+FEFF]¶A·→[U+200D][U+2060]B");
+  assert.equal(
+    splitZeroWidthText(display)
+      ?.map((part) => part.raw)
+      .join(""),
+    display,
+  );
+  assert.equal(splitZeroWidthText("普通文字\t [U+200B] 👋"), null);
+  assert.equal(clipboardCellValue(raw), raw);
+  assert.equal(cellDetailEditorText(raw), raw);
+});
 
 test("displayCellValue returns NULL for null", () => {
   assert.equal(displayCellValue(null), "NULL");

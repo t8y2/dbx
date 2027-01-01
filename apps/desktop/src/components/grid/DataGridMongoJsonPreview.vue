@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { Code2, Copy, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
+import DataGridZeroWidthText from "@/components/grid/DataGridZeroWidthText.vue";
 import { useCellDetailEditor, type UseCellDetailEditorReturn } from "@/composables/useCellDetailEditor";
 import { useTheme } from "@/composables/useTheme";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -27,13 +28,17 @@ const emit = defineEmits<{
 }>();
 
 const previewContainer = ref<HTMLElement>();
+const showZeroWidthChars = computed(() => settingsStore.editorSettings.dataGridShowZeroWidthChars);
 let previewEditor: UseCellDetailEditorReturn | null = null;
 
-watch(previewContainer, async (element) => {
-  if (element && !previewEditor) {
+watch([previewContainer, showZeroWidthChars], async ([element, enabled]) => {
+  previewEditor?.destroy();
+  previewEditor = null;
+  if (element) {
     previewEditor = useCellDetailEditor({
       language: "json",
       readOnly: true,
+      showZeroWidthChars: enabled,
       editorTheme: () => settingsStore.editorSettings.theme,
       appAppearance: () => (isDark.value ? "dark" : "light") as import("@/lib/app/appTheme").AppThemeAppearance,
       appPalette: () => themePalette.value,
@@ -44,9 +49,6 @@ watch(previewContainer, async (element) => {
       folding: true,
     });
     await previewEditor.create(element, props.text, "json");
-  } else if (!element && previewEditor) {
-    previewEditor.destroy();
-    previewEditor = null;
   }
 });
 
@@ -76,7 +78,7 @@ watch(
     <div v-if="text" class="flex min-h-0 flex-1 flex-col overflow-hidden p-2">
       <div v-if="usesCodeEditor" ref="previewContainer" data-cell-detail-editor-root class="min-h-0 flex-1 overflow-hidden" />
       <template v-else>
-        <pre class="dbx-data-grid-value-font min-h-0 flex-1 overflow-auto rounded border bg-muted/20 p-3 text-xs whitespace-pre-wrap break-words">{{ text }}</pre>
+        <pre class="dbx-data-grid-value-font min-h-0 flex-1 overflow-auto rounded border bg-muted/20 p-3 text-xs whitespace-pre-wrap break-words"><DataGridZeroWidthText v-if="showZeroWidthChars" :text="text" /><template v-else>{{ text }}</template></pre>
         <div class="mt-1 text-[11px] text-muted-foreground">{{ t("grid.largeValuePreviewHint", { count: text.length }) }}</div>
       </template>
     </div>

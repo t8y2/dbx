@@ -2,6 +2,7 @@
 import DataGridCellDetailTextPreview from "@/components/grid/DataGridCellDetailTextPreview.vue";
 import DataGridLargeValuePreviewHint from "@/components/grid/DataGridLargeValuePreviewHint.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
+import DataGridZeroWidthText from "@/components/grid/DataGridZeroWidthText.vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { Code2, Copy, Download, Eye, FileUp, Info, Pencil, WrapText } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
@@ -24,6 +25,7 @@ const settingsStore = useSettingsStore();
 const { isDark, themePalette } = useTheme();
 
 const props = defineProps<{
+  showZeroWidthChars?: boolean;
   detail: DataGridCellDetail | null;
   typeColorClass: (type: string) => string;
   openImagePreview: (src: string, title: string) => void;
@@ -101,11 +103,14 @@ watch(geometryPreviewOpen, async (isOpen) => {
   }
 });
 
-watch(jsonPreviewContainer, async (element) => {
-  if (element && !jsonPreviewEditor) {
+watch([jsonPreviewContainer, () => props.showZeroWidthChars], async ([element, showZeroWidthChars]) => {
+  jsonPreviewEditor?.destroy();
+  jsonPreviewEditor = null;
+  if (element) {
     jsonPreviewEditor = useCellDetailEditor({
       language: "json",
       readOnly: true,
+      showZeroWidthChars,
       onEscape: () => (open.value = false),
       editorTheme: () => settingsStore.editorSettings.theme,
       appAppearance: () => (isDark.value ? "dark" : "light"),
@@ -117,9 +122,6 @@ watch(jsonPreviewContainer, async (element) => {
       folding: true,
     });
     await jsonPreviewEditor.create(element, props.detail?.formattedJson ?? "", "json");
-  } else if (!element && jsonPreviewEditor) {
-    jsonPreviewEditor.destroy();
-    jsonPreviewEditor = null;
   }
 });
 
@@ -274,7 +276,7 @@ watch(
             :style="valueTransformOpen ? { display: 'none' } : null"
             class="dbx-data-grid-value-font max-h-[44vh] overflow-auto rounded border bg-muted/20 p-3 text-xs whitespace-pre-wrap break-words"
             :class="[detail.value === null ? 'italic text-muted-foreground' : '', detail.imagePreviewUrl ? 'col-start-1 row-start-2' : '']"
-            >{{ presentedValuePreview }}</pre>
+          ><DataGridZeroWidthText v-if="showZeroWidthChars && !(detail.isNull ?? detail.value === null)" :text="presentedValuePreview" /><template v-else>{{ presentedValuePreview }}</template></pre>
           <DataGridLargeValuePreviewHint v-if="detail.isValuePreviewTruncated && !jsonView" :detail="detail" :style="valueTransformOpen ? { display: 'none' } : null" :class="detail.imagePreviewUrl ? 'col-start-1' : ''" />
         </div>
       </div>

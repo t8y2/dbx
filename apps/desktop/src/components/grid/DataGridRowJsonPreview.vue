@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from "vue";
 import { ChevronDown, ChevronRight } from "@lucide/vue";
+import DataGridZeroWidthText from "@/components/grid/DataGridZeroWidthText.vue";
 import { buildDataGridJsonPreviewLines, DATA_GRID_JSON_COMMENT_GAP, type DataGridRowDetailPreviewField } from "@/lib/dataGrid/dataGridDetail";
 
 const props = defineProps<{
   fields: readonly DataGridRowDetailPreviewField[];
+  showZeroWidthChars?: boolean;
   previewHint: (count: number) => string;
 }>();
 const collapsedPaths = shallowRef(new Set<string>());
@@ -43,7 +45,8 @@ watch(() => props.fields, resetCollapsedPaths);
       </button>
       <span v-else class="w-5 shrink-0" aria-hidden="true" />
       <div class="min-w-0 whitespace-pre-wrap break-words">
-        <span>{{ line.text }}</span
+        <span
+          ><DataGridZeroWidthText v-if="showZeroWidthChars" :text="line.text" /><template v-else>{{ line.text }}</template></span
         ><span v-if="line.comment" class="text-muted-foreground/85">{{ DATA_GRID_JSON_COMMENT_GAP }}{{ line.comment }}</span>
         <div v-if="line.previewLength !== undefined" class="pl-2 text-[11px] leading-5 text-muted-foreground">{{ previewHint(line.previewLength) }}</div>
       </div>

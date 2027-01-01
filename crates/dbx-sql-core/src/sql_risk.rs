@@ -12,6 +12,7 @@ use sqlparser::dialect::{
     ClickHouseDialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
     SQLiteDialect,
 };
+use sqlparser::keywords::Keyword;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Token, Tokenizer};
 
@@ -743,8 +744,6 @@ pub fn repeating_changes_data(sql: &str, database_type: DatabaseType) -> bool {
         .unwrap()
     });
     static NEXTVAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bnextval(\s*\()").unwrap());
-    static USE_DATABASE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?i)^\s*use\s+(\[(?:\]\]|[^\]])*\]|"(?:""|[^"])*"|[\w@#$]+)"#).unwrap());
     // Reads the parser does not know.
     const READS: &[&str] = &["TABLE", "VALUES", "SUMMARIZE", "PIVOT", "UNPIVOT"];
     crate::sql::split_sql_statements_for_database(sql, database_type).iter().any(|statement| {
@@ -752,12 +751,9 @@ pub fn repeating_changes_data(sql: &str, database_type: DatabaseType) -> bool {
         let first = code.trim_start().split(|ch: char| !ch.is_ascii_alphanumeric()).next().unwrap_or_default();
         // The classifier takes all of these for writes. Most of them only set up the session.
         if first.eq_ignore_ascii_case("USE") {
-            // T-SQL needs no `;` after it, so more statements can follow.
             return database_type == DatabaseType::SqlServer
-                && USE_DATABASE.find(&code).is_none_or(|used| {
-                    let rest = code[used.end()..].trim_start_matches(|ch: char| ch.is_whitespace() || ch == ';');
-                    !rest.is_empty() && repeating_changes_data(rest, database_type)
-                });
+                && sql_server_after_use(statement)
+                    .is_none_or(|rest| !rest.is_empty() && repeating_changes_data(rest, database_type));
         }
         if first.eq_ignore_ascii_case("SET") || first.eq_ignore_ascii_case("PRAGMA") {
             return crate::query_execution_sql::is_write_sql_for_database(statement, database_type);
@@ -776,6 +772,25 @@ pub fn repeating_changes_data(sql: &str, database_type: DatabaseType) -> bool {
         let changes = |sql: &str| classify_sql_risk_for_database(sql, database_type) != Ok(SqlRisk::ReadOnly);
         changes(statement) && changes(&NEXTVAL.replace_all(&LOCK.replace(&code, ""), "currval$1"))
     })
+}
+
+/// T-SQL permits more statements after USE without a semicolon.
+fn sql_server_after_use(sql: &str) -> Option<&str> {
+    let mut parser = Parser::new(&MsSqlDialect {}).try_with_sql(sql).ok()?;
+    parser.expect_keyword(Keyword::USE).ok()?;
+    loop {
+        parser.parse_identifier().ok()?;
+        while parser.consume_token(&Token::SemiColon) {}
+        if !parser.parse_keyword(Keyword::USE) {
+            break;
+        }
+    }
+
+    let next = parser.peek_token();
+    if next.token == Token::EOF {
+        return Some("");
+    }
+    sql_at_location(sql, next.span.start)
 }
 
 /// Map the Salesforce classifier onto the shared risk tiers. A single-record DML
@@ -1519,13 +1534,17 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str], mysql_sour
     }
 }
 
-/// Returns the character at a 1-based `(line, column)` `sqlparser` location.
+/// Returns the source starting at a 1-based `sqlparser` location.
+fn sql_at_location(sql: &str, location: Location) -> Option<&str> {
+    let line = location.line.checked_sub(1)? as usize;
+    let column = location.column.checked_sub(1)? as usize;
+    let rest = sql.splitn(line + 1, '\n').nth(line)?;
+    let (offset, _) = rest.char_indices().nth(column)?;
+    Some(&rest[offset..])
+}
+
 fn sql_char_at(sql: &str, location: Location) -> Option<char> {
-    if location.line == 0 || location.column == 0 {
-        return None;
-    }
-    let line = sql.split('\n').nth((location.line - 1) as usize)?;
-    line.chars().nth((location.column - 1) as usize)
+    sql_at_location(sql, location)?.chars().next()
 }
 
 /// Positively identifies MySQL's built-in `SUM` / `GROUP_CONCAT` aggregates
@@ -2712,6 +2731,11 @@ mod tests {
             (SqlServer, "USE [my ]] shop];", false),
             (SqlServer, "USE shop\nSELECT * FROM t", false),
             (SqlServer, "USE shop\nSELECT * FROM t\nDELETE FROM t", true),
+            (SqlServer, "USE 店铺#归档 UPDATE orders SET status = 'done'", true),
+            (SqlServer, "USE [archive--east] SELECT 1", false),
+            (SqlServer, "USE [archive#east] UPDATE orders SET status = 'done'", true),
+            (SqlServer, "USE shop /* outer /* note */ done */ UPDATE orders SET status = 'done'", true),
+            (SqlServer, "USE shop USE [北#区]\nSELECT 1", false),
             (Mysql, "USE shop; SELECT 1", false),
             (Neo4j, "MATCH (n) DELETE n", true),
             (Neo4j, "MATCH (n) RETURN n", false),

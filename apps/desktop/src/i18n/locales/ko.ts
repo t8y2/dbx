@@ -6268,6 +6268,7 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    mysqlLockHint: "waiting_pid는 대기 세션이고 blocking_pid는 잠금 보유 세션입니다. 메타데이터 잠금은 같은 객체의 보유 후보를 표시합니다. 현재 SQL은 비어 있거나 잠금을 획득한 문과 다를 수 있습니다.",
     activeSql: "실행 중인 SQL만",
     stateTime: "현재 상태 지속 시간",
     queryTime: "쿼리 실행 시간",

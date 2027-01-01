@@ -14066,6 +14066,7 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    mysqlLockHint: "waiting_pid 是等待方，blocking_pid 是持鎖方。資料表中繼資料鎖列出相同物件的候選持鎖方。持鎖方目前的 SQL 可能為空，也可能與原始加鎖的陳述式不同。",
     activeSql: "僅執行中的SQL",
     stateTime: "目前狀態持續時間",
     queryTime: "查詢執行時間",

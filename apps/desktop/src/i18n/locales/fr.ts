@@ -6258,6 +6258,7 @@ export default withEnglishFallback({
     noInstalled: "Aucune extension installée.",
   },
   processList: {
+    mysqlLockHint: "waiting_pid attend blocking_pid. Pour les verrous de métadonnées, les détenteurs sur le même objet sont des candidats. Le SQL actuel peut être vide ou différer de celui qui a obtenu le verrou.",
     activeSql: "SQL actif uniquement",
     stateTime: "Durée dans cet état",
     queryTime: "Durée de la requête",

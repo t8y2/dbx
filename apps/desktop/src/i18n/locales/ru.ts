@@ -6451,6 +6451,7 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    mysqlLockHint: "waiting_pid ожидает blocking_pid. Для блокировок метаданных показаны возможные держатели на том же объекте. Текущий SQL может быть пустым или отличаться от запроса, получившего блокировку.",
     activeSql: "Только активные SQL-запросы",
     stateTime: "Время в текущем состоянии",
     queryTime: "Время запроса",

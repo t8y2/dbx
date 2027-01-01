@@ -5157,6 +5157,7 @@ export default withEnglishFallback({
     noInstalled: "Kurulu uzantı yok.",
   },
   processList: {
+    mysqlLockHint: "waiting_pid, blocking_pid oturumunu bekler. Meta veri kilitleri için aynı nesnedeki olası kilit sahipleri gösterilir. Geçerli SQL boş olabilir veya kilidi alan sorgudan farklı olabilir.",
     activeSql: "Yalnızca etkin SQL",
     stateTime: "Mevcut durumda geçen süre",
     queryTime: "Sorgu süresi",

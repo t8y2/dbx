@@ -5184,6 +5184,7 @@ export default withEnglishFallback({
     noInstalled: "Heç bir genişləndirmə quraşdırılmayıb.",
   },
   processList: {
+    mysqlLockHint: "waiting_pid blocking_pid sessiyasını gözləyir. Metaməlumat kilidləri üçün eyni obyektin mümkün kilid sahibləri göstərilir. Cari SQL boş ola və ya kilidi alan sorğudan fərqlənə bilər.",
     activeSql: "Yalnız aktiv SQL",
     stateTime: "Cari vəziyyətin müddəti",
     queryTime: "Sorğunun müddəti",

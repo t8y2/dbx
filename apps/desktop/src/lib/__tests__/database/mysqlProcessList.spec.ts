@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { QueryResult } from "@/types/database";
+import type { ConnectionConfig, QueryResult } from "@/types/database";
 import { resolveProcessListDriverForConnection } from "@/lib/database/processListDrivers";
-import type { ConnectionConfig } from "@/types/database";
 import { buildCancelQuerySql, buildTerminateSessionSql, clampInterval, createProcessListLoadCoordinator, mapProcessRows, processListExecutionError, processListSessionCount, supportsProcessList } from "@/lib/database/mysqlProcessList";
 
 function result(columns: string[], rows: (string | number | boolean | null)[][]): QueryResult {

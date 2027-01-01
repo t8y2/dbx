@@ -5534,6 +5534,7 @@ export default withEnglishFallback({
     noInstalled: "Belum ada ekstensi yang terinstal.",
   },
   processList: {
+    mysqlLockHint: "waiting_pid menunggu blocking_pid. Untuk kunci metadata, pemegang kunci pada objek yang sama adalah kandidat. SQL saat ini bisa kosong atau berbeda dari pernyataan yang memperoleh kunci.",
     activeSql: "Hanya SQL aktif",
     stateTime: "Durasi status saat ini",
     queryTime: "Durasi kueri",

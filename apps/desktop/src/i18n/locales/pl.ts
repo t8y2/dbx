@@ -5581,6 +5581,7 @@ export default withEnglishFallback({
     noInstalled: "Brak zainstalowanych rozszerzeń.",
   },
   processList: {
+    mysqlLockHint: "waiting_pid czeka na blocking_pid. Przy blokadach metadanych widać możliwych posiadaczy blokad tego samego obiektu. Bieżący SQL może być pusty lub różny od zapytania, które uzyskało blokadę.",
     activeSql: "Tylko aktywne zapytania SQL",
     stateTime: "Czas w bieżącym stanie",
     queryTime: "Czas zapytania",

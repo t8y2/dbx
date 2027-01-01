@@ -472,6 +472,7 @@ async function showLocks(row: ProcessRow) {
     const sql = activeDriver.buildLockDetailsSql(row, versionMajor.value ?? undefined);
     const result = await executeProcessQuery(connection.id, activeDriver.database ?? "", sql, 1000, activeDriver);
     if (disposed || generation !== connectionGeneration || requestGeneration !== lockRequestGeneration) return;
+    if (result.execution_error) throw new Error(result.error ? formatError(result.error) : String(result.rows[0]?.[0] ?? "Query execution failed"));
     lockColumns.value = result.columns;
     lockRows.value = result.rows;
     lockTruncated.value = result.truncated === true;
@@ -989,6 +990,7 @@ onBeforeUnmount(() => {
           ><DialogTitle>{{ t("processList.oracleLockDetails") }} · {{ lockTarget?.id }}</DialogTitle></DialogHeader
         >
         <p v-if="lockTarget" class="text-xs text-muted-foreground">{{ t("processList.oracleLockTarget", { user: lockTarget.user, identity: driver?.rowKey?.(lockTarget) ?? lockTarget.id }) }}</p>
+        <p v-if="activityEngine === 'mysql'" class="text-xs text-muted-foreground">{{ t("processList.mysqlLockHint") }}</p>
         <div v-if="loadingLocks" class="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 class="h-4 w-4 animate-spin" />{{ t("common.loading") }}</div>
         <p v-else-if="lockError" class="rounded border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">{{ lockError }}</p>
         <p v-else-if="lockRows.length === 0" class="py-8 text-center text-sm text-muted-foreground">{{ t("processList.oracleLockDetailsEmpty") }}</p>

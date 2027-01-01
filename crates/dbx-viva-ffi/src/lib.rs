@@ -11,6 +11,7 @@ mod diagram;
 mod drivers;
 mod editor;
 mod errors;
+mod etcd;
 mod explain;
 mod export;
 mod export_inserts;

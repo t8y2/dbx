@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -59,7 +60,7 @@ func (p *keysPage) create(parent string) {
 		return
 	}
 	key := strings.TrimSpace(parent)
-	if p.isTree() {
+	if p.server().levels {
 		key = keyPathOf(key)
 	}
 	if key != "" && !strings.HasSuffix(key, "/") {
@@ -108,8 +109,9 @@ func (e *keyEditor) size() int {
 }
 
 // change is what is asked of the server, or what is wrong with it.
-func (e *keyEditor) change(tree, expires bool) (key string, value keyValue, change keyChange, problem string) {
+func (e *keyEditor) change(server *keyServer, expires bool) (key string, value keyValue, change keyChange, problem string) {
 	key, value = strings.TrimSpace(e.key), keyValue{"utf8", e.text}
+	tree := server.levels
 	switch {
 	case key == "" && tree:
 		return key, value, change, tr("Znode path is required")
@@ -160,10 +162,23 @@ func (e *keyEditor) change(tree, expires bool) (key string, value keyValue, chan
 
 func (p *keysPage) store() {
 	e := &p.editor
-	key, value, change, problem := e.change(p.isTree(), p.expires)
+	key, value, change, problem := e.change(p.server(), p.expires && p.isAdmin())
+	if problem == "" && !p.canWrite(key, change.Bytes) {
+		problem = tr("Read-only")
+	}
 	if e.problem = problem; problem != "" {
 		return
 	}
+	before := ""
+	if !e.creating && e.before.Value != nil {
+		before = e.before.Value.Data
+	}
+	p.review.show("Review value changes", "Save", before, value.Data, func() { p.write(key, value, change) })
+}
+
+// write stores what the user saw in the review.
+func (p *keysPage) write(key string, value keyValue, change keyChange) {
+	e := &p.editor
 	e.saving = true
 	w, id, creating := p.workspace, p.at.ConnectionID, e.creating
 	w.background.run(func() func() {
@@ -173,6 +188,7 @@ func (p *keysPage) store() {
 		}
 		err := w.core.keys("put", id, map[string]any{"key": key, "value": value, "options": change}, &reply)
 		return func() {
+			p.review.open = false
 			if e.saving = false; err != nil {
 				e.problem = keyProblem(err, creating)
 				return
@@ -181,7 +197,7 @@ func (p *keysPage) store() {
 			w.toaster.Show(tr(p.words().saved), "", ui.ToastSuccess)
 			if creating {
 				made := firstText(given(reply.Created), given(reply.Key), key)
-				if p.isTree() {
+				if p.server().levels {
 					for path := parentPath(made); path != "/"; path = parentPath(path) {
 						p.open[path] = true
 					}
@@ -199,6 +215,10 @@ func (p *keysPage) declareDialogs() {
 	p.declareNaming()
 	p.declareRemoval()
 	p.declareHistory()
+	p.review.declare()
+	p.declareWatchForm()
+	p.declareGrant()
+	p.question.declare()
 }
 
 func (p *keysPage) declareEditor() {
@@ -211,7 +231,7 @@ func (p *keysPage) declareEditor() {
 	if e.creating {
 		title = words.add
 	}
-	tree := p.isTree()
+	server := p.server()
 	dismissed, closed := dialog{title: tr(title), width: 760}.declare(func() {
 		ui.Column().FillWidth().Gap(14).Children(func() {
 			ui.Column().FillWidth().Gap(6).Children(func() {
@@ -225,14 +245,14 @@ func (p *keysPage) declareEditor() {
 				}
 			})
 			switch {
-			case tree && e.creating:
+			case len(server.modes) > 0 && e.creating:
 				ui.Column().FillWidth().Gap(6).Children(func() {
 					ui.Text(tr("Create Mode")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 					var box ui.Box
-					e.mode, box = choose("Create Mode", e.mode, createModes.options())
+					e.mode, box = choose("Create Mode", e.mode, server.modes.options())
 					box.FillWidth()
 				})
-			case !tree:
+			case server.expiry:
 				p.declareExpiry()
 			}
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
@@ -247,7 +267,7 @@ func (p *keysPage) declareEditor() {
 					}
 				}
 				formats := options{{kvPlain, tr("Text")}, {kvJSON, "JSON"}, {kvBinary, "Blob (Base64)"}}
-				if tree {
+				if !server.binary {
 					formats = formats[:2]
 				}
 				e.format, _ = choose("Value format", e.format, formats)
@@ -287,12 +307,14 @@ func (p *keysPage) declareExpiry() {
 				on                 bool
 			}{
 				{forGood, "Permanent", "Do not attach a lease; the key will not expire automatically", true},
-				{forATime, "Time to live (TTL)", "Create a temporary lease that expires after the configured duration", p.expires},
-				{withLease, "Bind lease", "Attach the key to an existing Lease ID", !p.isV2()},
+				{forATime, "Time to live (TTL)", "Create a temporary lease that expires after the configured duration", p.expires && p.isAdmin()},
+				{withLease, "Bind lease", "Attach the key to an existing Lease ID", p.managesLeases()},
 			} {
 				ui.Key(one.value)
 				if enabled(choiceButton(tr(one.name), e.expiry == one.value).Tooltip(tr(one.about)), one.on).Clicked() {
-					e.expiry = one.value
+					if e.expiry = one.value; one.value == withLease {
+						ui.After(p.readLeases)
+					}
 				}
 			}
 		})
@@ -300,6 +322,18 @@ func (p *keysPage) declareExpiry() {
 		case forATime:
 			lineField(&e.seconds, "TTL (seconds)", tr("Positive integer"))
 		case withLease:
+			if p.leases.list != nil {
+				choices := options{{"", tr("Select an existing Lease")}}
+				for i := range p.leases.list {
+					lease := &p.leases.list[i]
+					choices = append(choices, struct{ value, name string }{string(lease.ID), fmt.Sprintf("%s · TTL %ds", lease.ID, lease.left())})
+				}
+				if len(choices) > 1 {
+					chosen, box := choose("Select an existing Lease", e.lease, choices)
+					box.FillWidth()
+					e.lease = chosen
+				}
+			}
 			lineField(&e.lease, "Lease ID", tr("Enter an existing Lease ID"))
 		}
 	})
@@ -350,6 +384,10 @@ func (p *keysPage) declareNaming() {
 		n.open = false
 		return
 	}
+	if !p.canWrite(name, nil) {
+		n.problem = tr("Read-only")
+		return
+	}
 	n.busy = true
 	fields := map[string]any{"key": p.path, "newKey": name}
 	if p.bytes != nil {
@@ -375,7 +413,7 @@ func (p *keysPage) declareNaming() {
 }
 
 func (p *keysPage) askRemoval() {
-	if !p.readOnly() && p.reply != nil && p.reply.Found {
+	if p.canWrite(p.path, p.bytes) && p.reply != nil && p.reply.Found {
 		p.removal = p.reply
 	}
 }
@@ -404,7 +442,7 @@ func (p *keysPage) declareRemoval() {
 
 func (p *keysPage) remove() {
 	fields := map[string]any{"key": p.path}
-	if !p.isTree() {
+	if p.server().guards {
 		if p.bytes != nil {
 			fields["keyBytes"] = p.bytes
 		}
@@ -527,10 +565,14 @@ func (p *keysPage) declareHistory() {
 	}, func() {
 		ui.Spacer()
 		done = textButton("Cancel", outlineButton, nil).Clicked()
-		restore = enabled(textButton("Restore this version", primaryButton, nil), value != nil && !p.readOnly()).Clicked()
+		restore = enabled(textButton("Compare", primaryButton, nil), value != nil && p.reply != nil && p.canWrite(p.path, p.bytes)).Clicked()
 	})
 	if restore {
-		ui.After(func() { p.restore(value) })
+		ui.After(func() {
+			now, _, _ := p.reply.Value.readable()
+			then, _, _ := value.readable()
+			p.review.show("Compare", "Restore this version", now, then, func() { p.restore(value) })
+		})
 	}
 	if done || dismissed || closed {
 		h.open = false
@@ -547,6 +589,7 @@ func (p *keysPage) restore(value *keyValue) {
 	w.background.run(func() func() {
 		err := w.core.keys("put", id, map[string]any{"key": path, "value": value, "options": change}, new(any))
 		return func() {
+			p.review.open = false
 			if err != nil {
 				h.failure = keyProblem(err, false)
 				return

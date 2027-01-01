@@ -102,6 +102,7 @@ type workspace struct {
 	routine      routineDialog
 	mongo        mongoParts
 	redis        redisDialogs
+	keysAccess   map[string]keysAccess // of the users of etcd, by connection
 	admin        adminForms
 	height       float32 // of the window, for dialogs that fill it
 

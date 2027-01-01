@@ -28,15 +28,15 @@ type sourceQuestion struct {
 
 func (q *sourceQuestion) ask(object objectRequest, before, after string, proceed func()) {
 	*q = sourceQuestion{open: true, subject: strings.ReplaceAll(string(object.Kind), "_", " ") + " " + object.name(), proceed: proceed, after: after, diff: components.DiffCodeLines(before, after)}
-	q.count()
+	q.added, q.modified, q.removed = changedLines(q.diff)
 	q.handlers = ui.Handlers{Pointer: q.view.Pointer, Scroll: q.view.Scroll}
 }
 
-// count tells lines that took the place of others from those that are new or gone.
-func (q *sourceQuestion) count() {
-	for _, hunk := range q.diff.Hunks(nil) {
+// changedLines tells lines that took the place of others from those that are new or gone.
+func changedLines(diff components.CodeDiffResult) (new, changed, gone int) {
+	for _, hunk := range diff.Hunks(nil) {
 		added, removed := 0, 0
-		for _, row := range q.diff.Rows[hunk.Start:hunk.End] {
+		for _, row := range diff.Rows[hunk.Start:hunk.End] {
 			if row.RightLine >= 0 {
 				added++
 			}
@@ -45,10 +45,11 @@ func (q *sourceQuestion) count() {
 			}
 		}
 		modified := min(added, removed)
-		q.modified += modified
-		q.added += added - modified
-		q.removed += removed - modified
+		changed += modified
+		new += added - modified
+		gone += removed - modified
 	}
+	return new, changed, gone
 }
 
 func (q *sourceQuestion) declare() {

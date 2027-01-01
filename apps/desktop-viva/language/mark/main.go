@@ -27,7 +27,7 @@ import (
 var keptInEnglish = []string{
 	"connection_copy.go name", "connection_copy.go driver", "connection_copy.go jdbc:%s://%s/%s%s", "connection_failure.go route", "connection_driver.go projects/%s/instances/%s/databases/%s",
 	"connection_driver_form.go SQL Server", "connection_gaussdb.go GaussDB", "connection_driver_form.go SQL Server legacy compatibility component", "driver_agents.go → v", "driver_jdbc.go → v",
-	"connection_kv.go v2 (etcd 2.x)", "connection_kv.go v3 (etcd 3.x)", "connection_kv.go zookeeperExample", "kv_page.go row[0]",
+	"connection_kv.go v2 (etcd 2.x)", "connection_kv.go v3 (etcd 3.x)", "connection_kv.go zookeeperExample", "kv_dialogs.go %s · TTL %ds", `kv_files.go "[base64:" + v.Data + "]"`, "kv_find.go format.kind", `kv_find.go "rev " + factText(one.key.Modified)`, "kv_lease.go TTL %ds", "kv_lease.go TTL %ds / %s", "kv_page.go row[0]", "kv_page.go name",
 	"connection_kinds.go label", "connection_kinds.go urlExample", "connection_kinds.go defaultDatabase", "connection_kinds.go Custom",
 	"connection_kinds.go name", "connection_params.go name", "connection_params.go fallback",
 	"diagram_sync.go %s (DROP TABLE)", "diagram_sync.go %s (ALTER)", "diagram_sync.go %s (%d cols, CREATE)", "diagram_sync.go %s (%s cols, ALTER)", // as the web client writes them

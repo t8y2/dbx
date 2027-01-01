@@ -64,6 +64,7 @@ func (f *keyFacts) lease() string {
 type keySummary struct {
 	Key   string    `json:"key"`
 	Bytes *keyValue `json:"keyBytes"` // the name when it is not text, or as it is
+	Value *keyValue `json:"value"`    // when it was asked for
 	keyFacts
 }
 

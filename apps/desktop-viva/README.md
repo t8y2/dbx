@@ -47,7 +47,9 @@ This is the native DBX client in progress. It runs SQL against existing DBX conn
 | Importing files into tables | `import_*.go` | `import.*` in `import.rs` |
 | Running SQL files | `import_script*.go` | `sqlFile.*` in `sql_file.rs` |
 | Data tools of the sidebar's menu | `transfer_menu.go` | |
-| etcd and ZooKeeper: keys as a tree, values, history | `kv_*.go`, `connection_kv.go` | `kv.*` in `kv.rs` |
+| etcd and ZooKeeper: their forms, keys as a tree, values, history | `connection_kv.go`, `kv_page.go`, `kv_tree.go`, `kv_core.go`, `kv_dialogs.go`, `kv_review.go` | `kv.*` in `kv.rs` |
+| What is different between servers with keys | `kv_server.go` | |
+| etcd: permissions, search, marks, files, watches, leases | `kv_access.go`, `kv_bar.go`, `kv_find.go`, `kv_pick.go`, `kv_files.go`, `kv_format.go`, `kv_watch.go`, `kv_lease.go` | `etcd.*` in `etcd.rs` |
 | MongoDB: its connection form, collections in the sidebar | `mongo_connection.go`, `mongo_sidebar.go` | `mongo.change` in `mongo.rs`, `tree.*` |
 | Documents of a collection | `mongo_page.go`, `mongo_field.go`, `mongo_reader.go`, `mongo_core.go` | `mongo.*` in `mongo_documents.rs` |
 | What differs between systems: keys, title bar, directories, start check | `platform_*.go`, `library_unix.go`, `library_windows.go` | `session.rs` |
@@ -120,7 +122,7 @@ The code is written in English, and `say.go` has what shows it in the language o
 - Never put `tr` around a name, a value, SQL or what a server says. A table can be called "Users". A helper that draws both takes texts that are translated already.
 - Write a sentence as one text: `trf("Failed to save SQL: %s", err)`, not two pieces and a `+`, because other languages have another order. `tr("Drop " + kind)` is fine when each of the results is a text of the web client. The keys of a command and what follows a colon need no text of their own: "Refresh (%s)" is found by "Refresh".
 - The words are those of the web client. Use its exact English, and they are there in 14 languages. `language/make.mjs` makes the tables in `language/tables` from its locale files; a test fails when one of them changed since. Then run `node apps/desktop-viva/language/make.mjs`, which needs no packages, also after a merge that has a conflict in a table.
-- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 266 texts in it are in English in the other languages.
+- `language/texts.json` is for the rest: `add` has texts the web client does not have, with `{name}` where a value goes, and `choose` names the path to take a word from where most places of the web client mean something else. It has Simplified and Traditional Chinese; the 273 texts in it are in English in the other languages.
 
 `language/mark` finds the texts that are drawn without `tr`, and puts it there:
 

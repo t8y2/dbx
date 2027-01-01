@@ -17,6 +17,8 @@ type kvNode struct {
 	loaded   bool   // the children are all that were asked for
 	more     string // where the rest of the children begins
 	loading  bool
+
+	keys, marked int // at this node and below, and those of them that are marked; see tally
 }
 
 func (n *kvNode) identity() string {

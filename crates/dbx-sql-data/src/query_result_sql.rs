@@ -380,7 +380,10 @@ pub fn build_query_pagination_execution_plan(
         {
             plan.pagination_row_number_column = single_selectable_statement(&options.sql, options.database_type)
                 .ok()
-                .filter(|statement| !dameng_page_needs_limit(statement, options.database_type))
+                .filter(|statement| {
+                    let QueryPagination { limit, offset, .. } = options.pagination;
+                    dameng_page_of_repeated_names(statement, options.database_type, limit, offset).is_none()
+                })
                 .map(|statement| rownum_pagination_column_name(&statement));
         }
         if options.use_agent_cursor
@@ -484,9 +487,10 @@ fn build_paginated_query_sql_with_server_info(
                     return err("unsupported");
                 }
             }
-            if dameng_page_needs_limit(&statement, options.database_type) {
-                let offset = if safe_offset > 0 { format!(" OFFSET {safe_offset}") } else { String::new() };
-                return ok(append_sql_suffix(&statement, &format!("LIMIT {safe_limit}{offset};")));
+            if let Some(page) =
+                dameng_page_of_repeated_names(&statement, options.database_type, safe_limit, safe_offset)
+            {
+                return ok(page);
             }
             ok(add_rownum_limit(&statement, safe_limit, safe_offset))
         }
@@ -3488,19 +3492,32 @@ fn rownum_wrapper_projection_is_safe(statement: &str) -> bool {
     safe_projection(&query.body)
 }
 
-/// Whether a page of a Dameng query has to be read with `LIMIT` instead of the ROWNUM wrapper.
+/// A page of a Dameng query whose columns share a name, read with `LIMIT` instead of the ROWNUM
+/// wrapper. `None` for every other query, which keeps the wrapper.
 ///
-/// DM8 rejects every derived table whose columns share a name ("Ambiguous column name"), so
+/// DM8 rejects every derived table with a repeated name ("Ambiguous column name"), so
 /// `SELECT a.id, b.id` cannot be wrapped. It takes `LIMIT n OFFSET m` at the end of any query
-/// that does not limit itself. Other queries keep the wrapper.
-fn dameng_page_needs_limit(statement: &str, database_type: Option<DatabaseType>) -> bool {
-    database_type == Some(DatabaseType::Dameng)
-        && may_repeat_column_names(statement)
-        && !has_top_level_rownum(statement)
-        && !has_top_level_limit(statement)
-        && !has_top_level_top(statement)
-        && !has_top_level_fetch_first(statement)
-        && !has_top_level_offset_fetch_next(statement, false)
+/// that does not limit itself, and a `LIMIT` of the user can be narrowed to the page.
+fn dameng_page_of_repeated_names(
+    statement: &str,
+    database_type: Option<DatabaseType>,
+    limit: usize,
+    offset: usize,
+) -> Option<String> {
+    if database_type != Some(DatabaseType::Dameng)
+        || !may_repeat_column_names(statement)
+        || has_top_level_rownum(statement)
+        || has_top_level_top(statement)
+        || has_top_level_fetch_first(statement)
+        || has_top_level_offset_fetch_next(statement, false)
+    {
+        return None;
+    }
+    if has_top_level_limit(statement) {
+        return rewrite_mysql_top_level_limit(statement, limit, offset, "");
+    }
+    let offset = if offset > 0 { format!(" OFFSET {offset}") } else { String::new() };
+    Some(append_sql_suffix(statement, &format!("LIMIT {limit}{offset};")))
 }
 
 /// Whether two columns of a result can have the same name. A wildcard is only known to have
@@ -10103,12 +10120,48 @@ WHERE u.id = picked.id;
             "SELECT * FROM t",
             "SELECT id, name FROM t",
             "SELECT a.id, b.id AS b_id FROM a JOIN b ON b.a_id = a.id",
-            "SELECT id, id FROM t LIMIT 500",
             "SELECT TOP 500 id, id FROM t",
         ] {
             assert!(page(sql, 100).contains("ROWNUM AS \"__dbx_row_num\""), "{sql}");
         }
         assert!(page("SELECT id, name FROM t", 0).contains("ROWNUM <= 100"));
+        for (limit, offset, expected) in [
+            ("LIMIT 150", 0, "LIMIT 100 OFFSET 0"),
+            ("LIMIT 150", 100, "LIMIT 50 OFFSET 100"),
+            ("LIMIT 150 OFFSET 7", 100, "LIMIT 50 OFFSET 107"),
+            ("LIMIT 7, 150", 100, "LIMIT 50 OFFSET 107"),
+            ("LIMIT 50", 100, "LIMIT 0 OFFSET 100"),
+        ] {
+            let sql = format!("SELECT id, id FROM t ORDER BY id {limit}");
+            assert_eq!(page(&sql, offset), format!("SELECT id, id FROM t ORDER BY id {expected};"), "{limit} {offset}");
+        }
+        assert_eq!(page("SELECT id, id FROM t -- all", 0), "SELECT id, id FROM t -- all\nLIMIT 100;");
+    }
+
+    #[test]
+    fn dameng_pages_read_with_limit_have_no_row_number_column() {
+        for (sql, helper) in [("SELECT id, id FROM t", None), ("SELECT id, name FROM t", Some("__dbx_row_num"))] {
+            let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                sql: sql.to_string(),
+                query_base_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Dameng),
+                pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
+                use_agent_cursor: false,
+                first_page_uses_actual_sql: true,
+                force_agent_cursor: false,
+                execution_hint: None,
+                server_version: None,
+                server_comment: None,
+            });
+            assert_eq!(plan.pagination_row_number_column.as_deref(), helper, "{sql}");
+        }
+    }
+
+    #[test]
+    fn repeated_column_names_change_only_dameng_pages() {
+        for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::Postgres] {
+            assert_eq!(dameng_page_of_repeated_names("SELECT id, id FROM t", Some(database_type), 100, 0), None);
+        }
     }
 
     #[test]

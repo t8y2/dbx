@@ -93,7 +93,7 @@ async fn is_tree(state: &AppState, id: &str) -> Result<bool, String> {
     Ok(configured(state, id).await?.db_type == DatabaseType::ZooKeeper)
 }
 
-async fn ensure_writable(state: &AppState, id: &str, action: &str) -> Result<(), String> {
+pub(crate) async fn ensure_writable(state: &AppState, id: &str, action: &str) -> Result<(), String> {
     match dbx_core::query::connection_readonly_name(state, id).await {
         Some(name) => {
             Err(format!("Read-only mode: connection '{name}' has read-only protection enabled. {action} blocked."))

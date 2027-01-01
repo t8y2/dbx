@@ -58,6 +58,17 @@ type keysPage struct {
 	naming  keyNaming
 	history keyHistory
 	removal *keyReply // asked about
+	review  valueReview
+
+	mode      string // what is shown of etcd
+	finder    keyFinder
+	watches   keyWatches
+	leases    etcdLeases
+	question  redisQuestion
+	picked    map[string]bool // the identities of the keys that are marked
+	deleting  bool
+	writing   bool // a file of keys
+	exporting bool // the list of files is open
 }
 
 const (
@@ -76,7 +87,7 @@ func (w *workspace) openKeys(connectionID string) *keysPage {
 }
 
 func (w *workspace) keysPage(at target) *keysPage {
-	return &keysPage{serverPage: w.serverPage(at), open: map[string]bool{}}
+	return &keysPage{serverPage: w.serverPage(at), open: map[string]bool{}, picked: map[string]bool{}}
 }
 
 func (p *keysPage) kindOfServer() *connectionKind {
@@ -88,17 +99,9 @@ func (p *keysPage) kindOfServer() *connectionKind {
 	return kindByProfile("etcd")
 }
 
-// isTree reports whether the keys are nodes, which are read level by level.
-func (p *keysPage) isTree() bool { return p.kindOfServer().isZooKeeper() }
-
 func (p *keysPage) isV2() bool {
 	c := p.workspace.connection(p.at.ConnectionID)
 	return c != nil && c.DriverProfile == etcdV2
-}
-
-func (p *keysPage) readOnly() bool {
-	c := p.workspace.connection(p.at.ConnectionID)
-	return c != nil && c.ReadOnly
 }
 
 func (*keysPage) kind() tabKind               { return keysKind }
@@ -106,21 +109,45 @@ func (*keysPage) icon() (gfx.Icon, gfx.Color) { return lucide.KeyRound, yellow }
 func (p *keysPage) baseTitle() string {
 	return cmp.Or(p.title, p.workspace.connectionName(p.at.ConnectionID)+":keys")
 }
-func (p *keysPage) focusSearch()       { p.seeking = true }
+func (p *keysPage) focusSearch() {
+	if p.shownMode() != keysMode {
+		p.turnTo(findMode)
+		return
+	}
+	p.seeking = true
+}
 func (p *keysPage) takeKeyboard() bool { p.seeking = true; return true }
-func (p *keysPage) closed()            { p.round++; p.reads++ }
-func (p *keysPage) load()              { p.asked = true; p.read(nil) }
+func (p *keysPage) closed() {
+	p.round++
+	p.reads++
+	p.leases.renews = false
+	p.leases.stopRenewing()
+	p.hangUp()
+}
+
+// hangUp ends what goes on at the server for this page.
+func (p *keysPage) hangUp() {
+	p.watches.stopAll()
+	if p.finder.stop != nil {
+		p.finder.stop()
+	}
+}
+func (p *keysPage) load() { p.asked = true; p.read(nil) }
 
 type keysState struct {
 	Prefix   string   `json:"prefix,omitempty"`
 	Open     []string `json:"expanded,omitempty"`
 	Selected string   `json:"selectedKey,omitempty"`
 	Follows  bool     `json:"autoRefresh,omitempty"`
+	Mode     string   `json:"mode,omitempty"`
+	Query    string   `json:"searchQuery,omitempty"`
+	Within   string   `json:"searchPrefix,omitempty"`
+	Part     string   `json:"searchScope,omitempty"`
 }
 
 func (p *keysPage) snapshot() savedTab {
 	open := slices.Sorted(maps.Keys(p.open))
-	state := keysState{Prefix: p.prefix, Open: open[:min(len(open), 512)], Follows: p.follows}
+	state := keysState{Prefix: p.prefix, Open: open[:min(len(open), 512)], Follows: p.follows, Mode: p.mode, Query: p.finder.query, Within: p.finder.prefix, Part: p.finder.part}
 	if !p.bytes.binary() {
 		state.Selected = p.path
 	}
@@ -134,6 +161,7 @@ func (w *workspace) reopenKeys(saved savedTab) tabPage {
 	page := w.keysPage(target{ConnectionID: saved.ConnectionID})
 	page.typed, page.prefix, page.follows = state.Prefix, state.Prefix, state.Follows
 	page.selected, page.path = state.Selected, state.Selected
+	page.mode, page.finder = state.Mode, keyFinder{query: state.Query, prefix: state.Within, part: state.Part}
 	for _, path := range state.Open {
 		page.open[path] = true
 	}
@@ -143,6 +171,7 @@ func (w *workspace) reopenKeys(saved savedTab) tabPage {
 // search shows the keys that begin with what is written.
 func (p *keysPage) search() {
 	p.prefix, p.open = strings.TrimSpace(p.typed), map[string]bool{}
+	clear(p.picked)
 	p.choose(nil)
 	p.read(nil)
 }
@@ -152,7 +181,8 @@ func (p *keysPage) search() {
 func (p *keysPage) read(then func()) {
 	w, id, prefix := p.workspace, p.at.ConnectionID, p.prefix
 	p.round++
-	round, tree, ask := p.round, p.isTree(), !p.known && !p.isTree()
+	round, server := p.round, p.server()
+	tree, ask := server.levels, server.expiry && !p.known
 	open := slices.Sorted(maps.Keys(p.open)) // what is above comes before what is in it
 	p.loading, p.adding, p.failure = true, false, ""
 	w.background.run(func() func() {
@@ -168,11 +198,22 @@ func (p *keysPage) read(then func()) {
 		if ask && err == nil {
 			_ = w.core.keys("supportsTtl", id, nil, &expires) // an old agent does not answer
 		}
+		var access keysAccess
+		refused := err
+		if server.roles && err == nil {
+			refused = w.core.call("etcd.access", map[string]any{"connectionId": id}, &access)
+		}
 		return func() {
+			if server.roles {
+				w.learnAccess(id, access, refused)
+			}
 			if p.round != round {
 				return
 			}
 			p.loading = false
+			if p.mode == leasesMode && !p.leases.busy && p.leases.list == nil {
+				p.readLeases() // the tab was open when the client was closed
+			}
 			if ask && err == nil {
 				p.expires, p.known = expires, true
 			}
@@ -182,6 +223,7 @@ func (p *keysPage) read(then func()) {
 				return
 			}
 			p.keys, p.roots, p.more, p.revision = listing.Keys, roots, given(listing.More), given(listing.Revision)
+			p.keepPicked()
 			if tree && keyPathOf(prefix) != "/" && len(roots) > 0 {
 				p.open[roots[0].path] = true
 			}
@@ -280,7 +322,7 @@ func (p *keysPage) readMore() {
 		return
 	}
 	p.adding = true
-	w, id, more, revision, round, tree := p.workspace, p.at.ConnectionID, p.more, p.revision, p.round, p.isTree()
+	w, id, more, revision, round, tree := p.workspace, p.at.ConnectionID, p.more, p.revision, p.round, p.server().levels
 	prefix := p.prefix
 	if tree {
 		prefix, revision = keyPathOf(prefix), ""
@@ -306,6 +348,7 @@ func (p *keysPage) readMore() {
 				}
 			}
 			p.roots = kvTree(p.keys)
+			tally(p.roots, p.picked)
 		}
 	})
 }
@@ -358,9 +401,30 @@ func (p *keysPage) declare() {
 		p.split.Pos = p.area.Width * 0.38
 	}
 	if ui.Shortcut(0, "f5") && !p.loading {
-		p.read(nil)
+		switch p.shownMode() {
+		case findMode:
+			p.find()
+		case leasesMode:
+			p.readLeases()
+		default:
+			p.read(nil)
+		}
 	}
 	page.Children(func() {
+		if p.server().marks {
+			p.declareBar()
+		}
+		switch p.shownMode() {
+		case findMode:
+			p.declareFinder()
+			return
+		case watchMode:
+			p.declareWatches()
+			return
+		case leasesMode:
+			p.declareLeases()
+			return
+		}
 		p.declareTools()
 		ui.Row().FillWidth().Basis(0).Grow(1).MinHeight(0).Children(func() {
 			ui.Column().Width(p.split.Pos).Shrink(0).FillHeight().Children(p.declareTree)
@@ -407,13 +471,21 @@ func (p *keysPage) declareTools() {
 		if field.Submitted() {
 			p.search()
 		}
+		if len(p.picked) > 0 {
+			if keysButton("Select all", nil).Clicked() {
+				ui.After(p.pickAll)
+			}
+			if keysButton("Clear", nil).Clicked() {
+				ui.After(p.pickNone)
+			}
+		}
 		if enabled(compactButton("Refresh", &lucide.RefreshCw), !p.loading).Clicked() {
 			p.read(nil)
 		}
 		if enabled(compactButton(words.add, &lucide.Plus), !p.readOnly()).Clicked() {
 			p.create(p.prefix)
 		}
-		if p.isTree() {
+		if p.server().levels {
 			auto := compactButton("Auto refresh", &lucide.RefreshCw)
 			if p.follows {
 				auto.Border(1, primaryInk).Background(primaryInk.WithAlpha(0.08))
@@ -423,26 +495,6 @@ func (p *keysPage) declareTools() {
 			}
 		}
 	})
-}
-
-// kvWords are the texts that etcd and ZooKeeper have in other words.
-type kvWords struct {
-	search, add, edit, remove, loading, empty, choose, missing, name, example, saved, removed string
-}
-
-func (p *keysPage) words() kvWords {
-	if p.isTree() {
-		return kvWords{
-			search: "Path prefix, e.g. /app/", add: "New Znode", edit: "Edit Znode", remove: "Delete ZooKeeper znode", loading: "Loading znodes...",
-			empty: "No znodes found", choose: "Select a znode to view its value", missing: "Znode not found", name: "Key", example: "/path/to/znode",
-			saved: "Znode saved", removed: "Znode deleted",
-		}
-	}
-	return kvWords{
-		search: "Search Key path, e.g. /app/ or service", add: "New Key", edit: "Edit Key", remove: "Delete etcd key", loading: "Loading keys...",
-		empty: "No keys found", choose: "Select a key to view its value", missing: "Key not found", name: "Key", example: "/path/to/key",
-		saved: "Key saved", removed: "Key deleted",
-	}
 }
 
 func (p *keysPage) declareTree() {
@@ -486,7 +538,20 @@ func (p *keysPage) declareRow(row *kvRow) {
 		return
 	}
 	ui.Key(node.identity())
-	button := ui.ButtonBase(node.label).FillWidth().Height(28).Shrink(0).PadLeft(8 + 18*float32(row.depth)).PadRight(8).Gap(6).Items(ui.Center).Justify(ui.Start).Focus(focusLook())
+	line := ui.Row().FillWidth().Height(28).Shrink(0).PadLeft(8 + 18*float32(row.depth)).Gap(4).Items(ui.Center)
+	line.Children(func() {
+		if p.server().marks {
+			on := node.keys > 0 && node.marked == node.keys
+			if ui.Checkbox(&on, node.label).Size(14, 14).Shrink(0).Mixed(node.marked > 0 && node.marked < node.keys).Changed() {
+				ui.After(func() { p.pick(node) })
+			}
+		}
+		p.declareNode(node)
+	})
+}
+
+func (p *keysPage) declareNode(node *kvNode) {
+	button := ui.ButtonBase(node.label).Basis(0).Grow(1).MinWidth(0).FillHeight().PadLeft(4).PadRight(8).Radius(4).Gap(6).Items(ui.Center).Justify(ui.Start).Focus(focusLook())
 	chosen := node.key != nil && node.key.identity() == p.selected
 	if chosen {
 		button.Background(accent)
@@ -532,6 +597,7 @@ func (p *keysPage) declareRow(row *kvRow) {
 
 func (p *keysPage) declareMenu(row ui.Box, node *kvNode) {
 	ui.ContextMenu(row, func(menu *ui.MenuItems) {
+		server := p.server()
 		menu.RowHeight(24)
 		menu.FontSize(13)
 		if menu.Item(tr("Add")).Icon(lucide.Plus).Disabled(p.readOnly()).Clicked() {
@@ -541,10 +607,11 @@ func (p *keysPage) declareMenu(row ui.Box, node *kvNode) {
 			ui.After(func() { p.withKey(node.key, act) })
 		}
 		if node.key != nil {
-			if menu.Item(tr("Edit")).Icon(lucide.Pencil).Disabled(p.readOnly()).Clicked() {
+			writable := p.canWrite(node.key.Key, node.key.Bytes)
+			if menu.Item(tr("Edit")).Icon(lucide.Pencil).Disabled(!writable).Clicked() {
 				with(p.edit)
 			}
-			if !p.isTree() && menu.Item(tr("Rename")).Icon(lucide.Pencil).Disabled(p.readOnly()).Clicked() {
+			if server.renames && menu.Item(tr("Rename")).Icon(lucide.Pencil).Disabled(!writable).Clicked() {
 				with(p.rename)
 			}
 			if menu.Item(tr("Clone")).Icon(lucide.Copy).Disabled(p.readOnly()).Clicked() {
@@ -556,12 +623,22 @@ func (p *keysPage) declareMenu(row ui.Box, node *kvNode) {
 			if p.keepsHistory() && menu.Item(tr("History")).Icon(lucide.Clock3).Clicked() {
 				with(p.showHistory)
 			}
+			if server.watches && menu.Item(tr("Watch")).Icon(lucide.Activity).Clicked() {
+				ui.After(func() { p.openWatchForm(nil, node.key.Key, false) })
+			}
 			if menu.Item(tr("Export")).Icon(lucide.Download).Clicked() {
 				with(p.export)
 			}
 			menu.Separator()
-			if menu.Item(tr("Delete")).Icon(lucide.Trash2).Destructive().Disabled(p.readOnly()).Clicked() {
+			if menu.Item(tr("Delete")).Icon(lucide.Trash2).Destructive().Disabled(!writable).Clicked() {
 				with(p.askRemoval)
+			}
+		} else if server.marks {
+			if server.watches && menu.Item(tr("Watch")).Icon(lucide.Activity).Clicked() {
+				ui.After(func() { p.openWatchForm(nil, node.path+"/", true) })
+			}
+			if menu.Item(tr("Export")).Icon(lucide.Download).Clicked() {
+				ui.After(func() { p.saveBranch(node.path) })
 			}
 		}
 	})
@@ -588,7 +665,7 @@ func (p *keysPage) withKey(key *keySummary, act func()) {
 	})
 }
 
-func (p *keysPage) keepsHistory() bool { return !p.isTree() && !p.isV2() }
+func (p *keysPage) keepsHistory() bool { return p.server().history }
 
 // left is the time a key has, which the server counted when it was read.
 func (p *keysPage) left() (seconds int64, ok bool) {
@@ -618,13 +695,13 @@ func (p *keysPage) declareKey() {
 				ui.After(p.showHistory)
 			}
 			edit := enabled(compactButton("Edit", nil), ready && p.editable())
-			if ready && p.isTree() && p.reply.Value.binary() {
+			if ready && !p.server().binary && p.reply.Value.binary() {
 				edit.Tooltip(tr("Base64 values are read-only in this version."))
 			}
 			if edit.Clicked() {
 				ui.After(p.edit)
 			}
-			if enabled(compactButton("Delete", &lucide.Trash2), ready && !p.readOnly()).Clicked() {
+			if enabled(compactButton("Delete", &lucide.Trash2), ready && p.canWrite(p.path, p.bytes)).Clicked() {
 				ui.After(p.askRemoval)
 			}
 		})
@@ -657,7 +734,7 @@ func factText[T any](value *T) string {
 func (p *keysPage) declareBadges() {
 	facts := p.reply.Facts
 	size, modified := facts.Size, factText(facts.Modified)
-	if p.isTree() {
+	if p.server().facts != nil {
 		if size = cmpOr(facts.Size, facts.Length); facts.Modified == nil {
 			modified = factText(facts.MZxid)
 		}
@@ -702,7 +779,7 @@ func (p *keysPage) declareValue() {
 						if raw {
 							name = "Base64"
 						}
-						if enabled(choiceButton(tr(name), p.raw == raw || raw && !ok), raw || ok).Clicked() {
+						if enabled(choiceButton(name, p.raw == raw || raw && !ok), raw || ok).Clicked() {
 							p.raw = raw
 						}
 					}
@@ -723,10 +800,10 @@ func (p *keysPage) declareValue() {
 			} else if !ok {
 				hint(tr("The Base64 value is invalid, so the original value is shown."))
 			}
-			if p.isTree() && p.reply.Facts != nil {
+			if facts := p.server().facts; facts != nil && p.reply.Facts != nil {
 				ui.Text(tr("Node Info")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 				ui.Column().FillWidth().Radius(6).Border(1, hairline).Children(func() {
-					for i, row := range p.reply.Facts.znode() {
+					for i, row := range facts(p.reply.Facts) {
 						ui.Key(row[0])
 						line := ui.Row().FillWidth().Height(28).PadX(12).Items(ui.Center)
 						if i%2 == 1 {
@@ -767,20 +844,17 @@ func (f *keyFacts) znode() [][2]string {
 // editable reports whether the value can be changed here. The web client has Base64 of
 // ZooKeeper to read only.
 func (p *keysPage) editable() bool {
-	return !p.readOnly() && !(p.isTree() && p.reply.Value.binary())
+	return p.canWrite(p.path, p.bytes) && (p.server().binary || !p.reply.Value.binary())
 }
 
 func (p *keysPage) export() {
-	w, format, ending := p.workspace, "dbx-etcd-bundle", ".dbx-etcd.json"
-	if p.isTree() {
-		format, ending = "dbx-kv-bundle", ".dbx-kv.json"
-	}
+	w, server := p.workspace, p.server()
 	name := p.path[strings.LastIndex(strings.TrimRight(p.path, "/"), "/")+1:]
-	path, err := app.SaveFile(app.SaveFileOptions{SuggestedName: cmp.Or(strings.Trim(name, "/"), "key") + ending, DefaultExtension: "json"})
+	path, err := app.SaveFile(app.SaveFileOptions{SuggestedName: cmp.Or(strings.Trim(name, "/"), "key") + server.ending, DefaultExtension: "json"})
 	if _, ok := w.picked([]string{path}, err); !ok || path == "" {
 		return
 	}
-	data := keyBundle(format, time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), p.path, p.reply)
+	data := keyBundle(server.file, time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), p.path, p.reply)
 	w.background.run(func() func() {
 		err := os.WriteFile(path, data, 0o600)
 		return func() { w.report(err) }

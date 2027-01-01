@@ -68,6 +68,10 @@
       "zh-CN": "浏览{file}",
       "zh-TW": "瀏覽{file}"
     },
+    "Cancelled, there can be more": {
+      "zh-CN": "已取消，结果可能不完整",
+      "zh-TW": "已取消，結果可能不完整"
+    },
     "Client certificate path on the machine running DBX.": {
       "zh-CN": "运行 DBX 的主机上的客户端证书路径。",
       "zh-TW": "執行 DBX 的主機上的用戶端憑證路徑。"
@@ -123,6 +127,10 @@
     "Encryption setting for DBX's native SQL Server transport. Omit to use automatic negotiation.": {
       "zh-CN": "DBX 原生 SQL Server 驱动的加密设置；不配置时自动协商。",
       "zh-TW": "DBX 原生 SQL Server 驅動程式的加密設定；未設定時自動協商。"
+    },
+    "Enter a text and search. A prefix limits which keys are read.": {
+      "zh-CN": "输入关键词后开始搜索。可使用 Prefix 限定扫描范围。",
+      "zh-TW": "輸入關鍵字後開始搜尋。可使用 Prefix 限定掃描範圍。"
     },
     "Explicitly allow a file for LOAD DATA LOCAL INFILE. Repeat for multiple files.": {
       "zh-CN": "明确授权 LOAD DATA LOCAL INFILE 可读取的文件；多个文件可重复添加。",
@@ -188,6 +196,10 @@
       "zh-CN": "多会话 · {count} 个会话",
       "zh-TW": "多工作階段 · {count} 個工作階段"
     },
+    "Only the first {count} results are shown": {
+      "zh-CN": "仅显示前 {count} 个结果",
+      "zh-TW": "僅顯示前 {count} 個結果"
+    },
     "Optional, defaults to ORCL": {
       "zh-CN": "可选，默认为 ORCL",
       "zh-TW": "選填，預設為 ORCL"
@@ -208,9 +220,17 @@
       "zh-CN": "仓库",
       "zh-TW": "儲存庫"
     },
+    "Revoke Lease {id}? All Keys attached to it are deleted at once.": {
+      "zh-CN": "撤销 Lease {id}？绑定到它的所有 Key 会立即删除。",
+      "zh-TW": "撤銷 Lease {id}？綁定到它的所有 Key 會立即刪除。"
+    },
     "Root CA certificate path.": {
       "zh-CN": "根 CA 证书路径。",
       "zh-TW": "根 CA 憑證路徑。"
+    },
+    "Safety limit reached: a scan reads at most {count} keys.": {
+      "zh-CN": "已达到安全上限：一次扫描最多读取 {count} 个 Key。",
+      "zh-TW": "已達到安全上限：一次掃描最多讀取 {count} 個 Key。"
     },
     "Server startup options, such as -c search_path=app,public.": {
       "zh-CN": "服务端启动选项，例如 -c search_path=app,public。",
@@ -280,9 +300,17 @@
       "zh-CN": "用户名（可选）",
       "zh-TW": "使用者名稱（選填）"
     },
+    "Value data is unavailable for Key \"{key}\". Update the etcd Agent, reconnect, and retry.": {
+      "zh-CN": "无法取得 Key \"{key}\" 的值。请更新 etcd Agent，重新连接后重试。",
+      "zh-TW": "無法取得 Key \"{key}\" 的值。請更新 etcd Agent，重新連線後重試。"
+    },
     "{count} JARs - {names}": {
       "zh-CN": "{count} 个 JAR - {names}",
       "zh-TW": "{count} 個 JAR - {names}"
+    },
+    "{count} keys read": {
+      "zh-CN": "已读取 {count} 个 Key",
+      "zh-TW": "已讀取 {count} 個 Key"
     },
     "{count} SQL tabs you are closing have unsaved changes. DBX is currently showing {title}.": {
       "zh-CN": "你正在关闭的 {count} 个 SQL 标签页有未保存的更改。DBX 当前显示的是 {title}。",

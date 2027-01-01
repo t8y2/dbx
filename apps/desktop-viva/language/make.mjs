@@ -20,6 +20,8 @@ const languages = ["az", "es", "fr", "id", "it", "ja", "ko", "pl", "pt-BR", "ru"
 const unused = new Set(
   "consul damengDump damengUserAdmin docs doltVersionControl meilisearch migration nacos nativeJobs oceanbaseCloneDialog oceanbasePrimaryKey oracleDatapump oracleSecurity plDebug pluginPlatform sqlServerTrace starrocksLayout xuguUserPermissions".split(" "),
 );
+// What is used of them all the same: the comparison of two texts, which etcd has too.
+const used = new Set(["inlineCompare", "diffStats", "previousDifference", "nextDifference", "currentVersionContent", "publishVersionContent"].map((name) => `nacos.${name}`));
 
 // The locale files import each other the way a bundler reads it, without extensions.
 registerHooks({
@@ -36,9 +38,9 @@ registerHooks({
 /** The messages of a locale by their path, such as "diagram.layers". */
 function flat(messages, prefix = "", all = {}) {
   for (const [name, value] of Object.entries(messages)) {
-    if (!prefix && unused.has(name)) continue;
-    if (typeof value === "string") all[prefix + name] = value;
-    else if (value && typeof value === "object") flat(value, `${prefix}${name}.`, all);
+    if (typeof value === "string") {
+      if (!unused.has(prefix.split(".")[0]) || used.has(prefix + name)) all[prefix + name] = value;
+    } else if (value && typeof value === "object") flat(value, `${prefix}${name}.`, all);
   }
   return all;
 }

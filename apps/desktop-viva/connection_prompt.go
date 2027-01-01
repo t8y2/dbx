@@ -90,6 +90,11 @@ func (w *workspace) listen() {
 }
 
 func (w *workspace) hangUp() {
+	for _, tab := range w.tabs {
+		if page, ok := tab.(*keysPage); ok {
+			page.hangUp()
+		}
+	}
 	_ = w.core.call("prompts.end", struct{}{}, new(any))
 	w.questions.listener.Wait()
 }

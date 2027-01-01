@@ -7,6 +7,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::compare;
+use crate::etcd;
 use crate::kv;
 use crate::mongo_files;
 use crate::mongo_script;
@@ -274,6 +275,7 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "table.filter" => with(params, |request| session.table_filter(request)),
         "table.distinct" => with(params, |request| session.distinct_values(request)),
         "table.values" => with(params, |request| session.table_values(request)),
+        _ if method.starts_with("etcd.") => etcd::call(session, method, params),
         _ if method.starts_with("kv.") => kv::call(session, method, params),
         _ if method.starts_with("redis.") => redis::call(session, method, params),
         _ if method.starts_with("mq.") => mq::call(session, method, params),

@@ -1727,8 +1727,16 @@ async fn ensure_agent_kv_pool(state: &AppState, connection_id: &str) -> Result<(
 /// released etcd agents take a text for a missing value: they write without comparing the
 /// revision, and without the lease.
 fn with_numbers(mut params: serde_json::Value) -> serde_json::Value {
-    const NUMBERS: [&str; 7] =
-        ["revision", "startRevision", "endRevision", "expectedModRevision", "expectedCreateRevision", "lease", "id"];
+    const NUMBERS: [&str; 8] = [
+        "revision",
+        "startRevision",
+        "endRevision",
+        "expectedModRevision",
+        "expectedCreateRevision",
+        "lease",
+        "id",
+        "ttl",
+    ];
     if let Some(fields) = params.as_object_mut() {
         for name in NUMBERS {
             if let Some(field) = fields.get_mut(name) {
@@ -1952,6 +1960,62 @@ mod tests {
         assert_eq!(sent["lease"], i64::MAX);
         assert_eq!(sent["key"], "/app/42");
         assert_eq!(sent["value"]["data"], "7");
+    }
+
+    #[test]
+    fn every_number_of_an_etcd_request_is_sent_as_a_number() {
+        let number = || Some(KvInt64::from(42));
+        let requests = [
+            kv_list_prefix_params_with_range_options(
+                "/app/",
+                100,
+                None,
+                None,
+                KvRangeOptions { revision: number(), include_values: None },
+            ),
+            kv_get_params_with_options("/app/a", KvGetOptions { revision: number(), ..Default::default() }),
+            serde_json::to_value(KvDeleteRequest {
+                key: "/app/a".into(),
+                key_bytes: None,
+                expected_mod_revision: number(),
+            })
+            .unwrap(),
+            serde_json::to_value(KvRenameRequest {
+                key: "/app/a".into(),
+                key_bytes: None,
+                new_key: "/app/b".into(),
+                expected_mod_revision: number(),
+            })
+            .unwrap(),
+            serde_json::to_value(KvHistoryRequest {
+                key: "/app/a".into(),
+                key_bytes: None,
+                start_revision: number(),
+                end_revision: number(),
+                limit: 10,
+            })
+            .unwrap(),
+            serde_json::to_value(EtcdWatchStartRequest {
+                key: "/app/a".into(),
+                key_bytes: None,
+                scope: "key".into(),
+                start_revision: number(),
+                include_prev_kv: false,
+            })
+            .unwrap(),
+            serde_json::json!({ "revision": number() }),
+            serde_json::json!({ "id": number() }),
+            // The lease dialog sends the text of its input.
+            serde_json::json!({ "ttl": "42" }),
+        ];
+        for request in requests {
+            assert!(request.to_string().contains(r#""42""#), "{request}");
+            let sent = with_numbers(request);
+            assert!(!sent.to_string().contains(r#""42""#), "{sent}");
+        }
+        // Nothing else of a request changes, also when it looks like a number.
+        let other = serde_json::json!({ "key": "42", "value": { "encoding": "utf8", "data": "42" }, "watchId": "42" });
+        assert_eq!(with_numbers(other.clone()), other);
     }
 
     #[test]

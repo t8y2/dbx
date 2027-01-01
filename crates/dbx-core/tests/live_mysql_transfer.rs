@@ -2854,3 +2854,90 @@ async fn live_mysql_table_transaction() {
     assert!(results[2].1 && results[2].0.as_ref().unwrap_err().contains("Cancelled"));
     assert!(results[3].0.as_ref().unwrap_err().contains("InnoDB"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a disposable MySQL 8 via DBX_LIVE_MYSQL_TRANSFER_*"]
+async fn live_mysql_transfer_keeps_an_auto_increment_id_of_zero() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let source = format!("dbx_zero_src_{}", &suffix[..12]);
+    let target = format!("dbx_zero_dst_{}", &suffix[..12]);
+    let config = live_mysql_config("zero-id");
+    let setup_pool = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+    let setup = |sql: String| {
+        let pool = &setup_pool;
+        async move { mysql::execute_query(pool, &sql, true).await.map_err(|error| format!("{sql}: {error}")) }
+    };
+    setup(format!(
+        "CREATE DATABASE `{source}`; CREATE DATABASE `{target}`; USE `{source}`; \
+         SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO'); \
+         SET SESSION cte_max_recursion_depth = 50000; \
+         CREATE TABLE users (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, name VARCHAR(20)); \
+         INSERT INTO users VALUES (0, 'system'), (1, 'ada'), (2, 'bob'); \
+         CREATE TABLE many LIKE users; \
+         INSERT INTO many WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 44999) \
+             SELECT i, CONCAT('user ', i) FROM n; \
+         SET SESSION sql_mode = DEFAULT"
+    ))
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    for id in ["zero-id", "other"] {
+        state.configs.write().await.insert(id.into(), ConnectionConfig { id: id.into(), ..config.clone() });
+    }
+
+    // Every way in which the rows can get to the target.
+    let cases = [
+        ("same_connection", "users", "zero-id", TransferMode::Append, true, false),
+        ("existing_table", "users", "other", TransferMode::Append, false, false),
+        ("upsert", "users", "other", TransferMode::Upsert, false, false),
+        ("skip_duplicates", "users", "other", TransferMode::SkipDuplicates, false, false),
+        ("transaction", "users", "other", TransferMode::Append, false, true),
+        ("binary", "many", "other", TransferMode::Append, true, false),
+    ];
+    let outcome: Result<(), String> = async {
+        let src = state.get_or_create_pool("zero-id", Some(&source)).await?;
+        for (name, table, connection, mode, create, transaction) in cases {
+            if !create {
+                setup(format!("CREATE TABLE `{target}`.`{name}` LIKE `{source}`.`{table}`")).await?;
+            }
+            let dst = state.get_or_create_pool(connection, Some(&target)).await?;
+            let mut request = transfer_request(format!("{name}-{suffix}"), "zero-id", &source, &target, mode);
+            request.target_connection_id = connection.into();
+            request.create_table = create;
+            request.transaction_per_table = transaction;
+            request.batch_size = 0;
+            request.tables = vec![table.into()];
+            request.target_table_names.insert(table.into(), name.into());
+            transfer_table(
+                &state,
+                &request,
+                table,
+                0,
+                &DatabaseType::Mysql,
+                &DatabaseType::Mysql,
+                &src,
+                &dst,
+                &Default::default(),
+                &mut Vec::new(),
+                None,
+                |_| {},
+            )
+            .await
+            .map_err(|error| format!("{name}: {error}"))?;
+            let digest = "SELECT CONCAT_WS(':', COUNT(*), MIN(id), MAX(id), SUM(CRC32(CONCAT(id, name)))) FROM";
+            let expected = query_text(&setup_pool, &format!("{digest} `{source}`.`{table}`")).await;
+            assert_eq!(query_text(&setup_pool, &format!("{digest} `{target}`.`{name}`")).await, expected, "{name}");
+            for _ in 0..3 {
+                let mode = execute_on_pool(&state, &dst, "SELECT @@SESSION.sql_mode").await?;
+                assert!(!mode.rows[0][0].as_str().unwrap().contains("NO_AUTO_VALUE_ON_ZERO"), "{name}");
+            }
+        }
+        Ok(())
+    }
+    .await;
+    let cleanup = setup(format!("DROP DATABASE `{source}`; DROP DATABASE `{target}`")).await;
+    outcome.unwrap();
+    cleanup.unwrap();
+}

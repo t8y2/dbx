@@ -29,7 +29,7 @@ function isKnownOracleBaseTableType(tableType?: string): boolean {
   return tableType?.trim().toUpperCase() === "TABLE";
 }
 
-function isKnownPostgresBaseTableType(tableType?: string): boolean {
+export function isKnownBaseTableType(tableType?: string): boolean {
   // PostgreSQL reports `relkind = 'r'` through `listTables` as the
   // information-schema spelling `BASE TABLE`; `TABLE` still reaches this from
   // object-browser paths and tests, so both must be accepted.
@@ -205,7 +205,7 @@ export function usesSyntheticRowIdKey(databaseType: DatabaseType | undefined, pr
   if (primaryKeys.length !== 1) return false;
   if (syntheticKey === "oracle-rowid" || syntheticKey === "xugu-rowid") return primaryKeys[0].toUpperCase() === DBX_ROWID_COLUMN;
   if (syntheticKey === "postgres-ctid") {
-    return primaryKeys[0].toUpperCase() === DBX_ROWID_COLUMN && (!tableType || isKnownPostgresBaseTableType(tableType));
+    return primaryKeys[0].toUpperCase() === DBX_ROWID_COLUMN && (!tableType || isKnownBaseTableType(tableType));
   }
   return syntheticKey === "neo4j-element-id" && primaryKeys[0] === DBX_NEO4J_ELEMENT_ID_COLUMN;
 }
@@ -221,7 +221,7 @@ export function shouldIncludeSyntheticRowId(databaseType: DatabaseType | undefin
   if (isViewTableType(tableType)) return false;
   const syntheticKey = getDatabaseCapability(databaseType).syntheticKey;
   if (syntheticKey === "oracle-rowid" && !isKnownOracleBaseTableType(tableType)) return false;
-  if (syntheticKey === "postgres-ctid" && !isKnownPostgresBaseTableType(tableType)) return false;
+  if (syntheticKey === "postgres-ctid" && !isKnownBaseTableType(tableType)) return false;
   if (syntheticKey === "postgres-ctid" && !postgresAccessMethodSupportsTupleLocator(accessMethod)) return false;
   if (usesSyntheticRowIdKey(databaseType, primaryKeys, tableType)) return true;
   return (databaseType === "xugu" || syntheticKey === "postgres-ctid") && primaryKeys.length === 0;
@@ -229,7 +229,7 @@ export function shouldIncludeSyntheticRowId(databaseType: DatabaseType | undefin
 
 export function isHiddenGridColumn(databaseType: DatabaseType | undefined, column: string, primaryKeys: string[], tableType?: string): boolean {
   if (databaseType === "neo4j" && column === DBX_NEO4J_ELEMENT_ID_COLUMN) return true;
-  if (databaseType === "postgres" && isKnownPostgresBaseTableType(tableType) && column.toUpperCase() === DBX_ROWID_COLUMN) return true;
+  if (databaseType === "postgres" && isKnownBaseTableType(tableType) && column.toUpperCase() === DBX_ROWID_COLUMN) return true;
   // Xugu may inject ROWID before table metadata finishes loading. Keep this
   // internal projection hidden even after the real primary keys arrive.
   if (databaseType === "xugu" && !isViewTableType(tableType) && column.toUpperCase() === DBX_ROWID_COLUMN) return true;

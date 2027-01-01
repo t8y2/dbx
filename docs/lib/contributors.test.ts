@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { contributorAvatarUrl, contributorsFromActivity, dedupeContributors, type Contributor } from "./contributors";
+import { contributorAvatarUrl, dedupeContributors, rankContributors } from "./contributors";
 
-const contributor = (login: string): Contributor => ({
+const contributor = (login: string) => ({
   login,
-  avatar_url: `https://avatars.githubusercontent.com/${login}`,
-  html_url: `https://github.com/${login}`,
-  contributions: 1,
+  avatarUrl: `https://avatars.githubusercontent.com/${login}`,
+  profileUrl: `https://github.com/${login}`,
+  commits: 1,
+  mergedPullRequests: 2,
+  firstContributionAt: null,
+  latestContributionAt: null,
 });
 
 test("dedupeContributors removes duplicate GitHub logins case-insensitively", () => {
@@ -21,28 +24,14 @@ test("dedupeContributors preserves the original contributor order", () => {
   assert.deepEqual(dedupeContributors(contributors), contributors);
 });
 
-test("contributorsFromActivity strips snapshot-only fields from landing data", () => {
-  assert.deepEqual(
-    contributorsFromActivity([
-      {
-        login: "builder",
-        avatarUrl: "https://avatars.githubusercontent.com/u/1",
-        profileUrl: "https://github.com/builder",
-        commits: 42,
-        mergedPullRequests: 7,
-        firstContributionAt: "2026-01-01T00:00:00Z",
-        latestContributionAt: "2026-07-01T00:00:00Z",
-      },
-    ]),
-    [
-      {
-        login: "builder",
-        avatar_url: "https://avatars.githubusercontent.com/u/1",
-        html_url: "https://github.com/builder",
-        contributions: 42,
-      },
-    ],
-  );
+test("rankContributors preserves contributor details and ranks unique logins", () => {
+  const first = contributor("First");
+  const second = contributor("second");
+
+  assert.deepEqual(rankContributors([first, contributor("first"), second]), [
+    { contributor: first, position: 1 },
+    { contributor: second, position: 2 },
+  ]);
 });
 
 test("contributorAvatarUrl requests small GitHub avatars and preserves local images", () => {

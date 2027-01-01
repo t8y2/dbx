@@ -1,0 +1,157 @@
+.certificate,
+.compact {
+  --paper: #f5ecda;
+  --paper-ink: #3d382c;
+  --paper-muted: #65563e;
+  --paper-line: #ab986e;
+  background: var(--paper);
+  color: var(--paper-ink);
+  border-radius: 3px;
+}
+
+.certificate {
+  padding: clamp(9px, 2vw, 16px);
+}
+
+.compact {
+  width: min(100%, 356px);
+  justify-self: center;
+  padding: 12px;
+  box-shadow: 3px 3px 0 #74674b;
+}
+
+.paper {
+  display: flex;
+  flex-direction: column;
+  min-height: clamp(290px, 48vw, 490px);
+  padding: clamp(12px, 3vw, 30px);
+  border: 1px solid var(--paper-line);
+}
+
+.compact .paper {
+  justify-content: center;
+  min-height: 0;
+  aspect-ratio: 1.46;
+  padding: 12px;
+}
+
+.header,
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  color: var(--paper-muted);
+  font-size: 12px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--paper-ink);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.brand img {
+  border-radius: 7px;
+}
+
+.recipient {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+  padding: 17px 0;
+  text-align: center;
+}
+
+.avatar {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: clamp(46px, 8vw, 75px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 1px solid var(--paper-line);
+  background: #e6dac1;
+  color: var(--paper-ink);
+  font: 600 24px Georgia, serif;
+}
+
+.avatar img {
+  position: absolute;
+  inset: 3px;
+  width: calc(100% - 6px);
+  height: calc(100% - 6px);
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.avatar img[hidden] {
+  display: none;
+}
+
+.recipient p {
+  margin: 0;
+  color: var(--paper-muted);
+  font-size: clamp(11px, 1.7vw, 15px);
+  line-height: 1.45;
+  text-wrap: balance;
+}
+
+.recipient strong {
+  max-width: 100%;
+  font: 700 clamp(26px, 6.5vw, 61px)/1.06 Georgia, serif;
+  overflow-wrap: anywhere;
+  letter-spacing: -0.035em;
+}
+
+.compact .recipient {
+  gap: 5px;
+  padding: 3px 0;
+}
+
+.compact .avatar {
+  width: 45px;
+}
+
+.compact .recipient strong {
+  font-size: clamp(21px, 3.5vw, 36px);
+}
+
+.metrics {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px 22px;
+  margin: 0;
+  padding: 13px 0;
+  border-block: 1px solid var(--paper-line);
+  font-size: 13px;
+}
+
+.metrics div {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.metrics dt {
+  order: 1;
+  color: var(--paper-muted);
+}
+
+.metrics dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.footer {
+  flex-wrap: wrap;
+  padding-top: 11px;
+}

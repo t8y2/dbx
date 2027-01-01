@@ -9600,6 +9600,7 @@ export default withEnglishFallback({
     includeSeparators: "Inclure les séparateurs",
     phoneDomestic: "National",
     phoneInternational: "International",
+    digitsOnly: "Chiffres uniquement (conserver les zéros initiaux)",
     charCount: "Caractères",
     start: "Début",
     valueList: "Liste de valeurs",

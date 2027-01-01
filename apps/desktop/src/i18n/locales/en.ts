@@ -10480,6 +10480,7 @@ export default {
     includeSeparators: "Include separators",
     phoneDomestic: "Domestic",
     phoneInternational: "International",
+    digitsOnly: "Digits only (keep leading zeros)",
     charCount: "Characters",
     start: "Start",
     valueList: "Value List",

@@ -8259,6 +8259,7 @@ export default withEnglishFallback({
     includeSeparators: "包含分隔符號",
     phoneDomestic: "國內",
     phoneInternational: "國際",
+    digitsOnly: "僅產生數字字元（保留前導零）",
     charCount: "字元數",
     start: "開始",
     valueList: "值清單",

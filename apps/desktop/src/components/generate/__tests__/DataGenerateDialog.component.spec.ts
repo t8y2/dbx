@@ -167,3 +167,41 @@ it("names a saved profile in local time", async () => {
   button(en.dataGenerate.saveProfile)!.click();
   expect(click.mock.contexts.map((anchor) => (anchor as HTMLAnchorElement).download)).toEqual(["items-2026-12-28T02-47-09.json"]);
 });
+
+it("uses the text column's numeric style in the settings preview, sample rows and copied script", async () => {
+  getConfig.mockReturnValue({ db_type: "sqlite" });
+  getColumns.mockResolvedValue([id, { name: "member_code", data_type: "varchar", character_maximum_length: 32 }]);
+  mountDialog();
+  await expandTable();
+  row("member_code").click();
+  const choice = () =>
+    Array.from(document.querySelectorAll("label"))
+      .find((label) => label.textContent?.trim() === en.dataGenerate.digitsOnly)
+      ?.querySelector("input");
+  await vi.waitFor(() => expect(choice()).toBeTruthy());
+  choice()!.click();
+  await vi.waitFor(() => expect(document.querySelector("p.font-mono")?.textContent).toMatch(/^\d{10,32}$/));
+  button(en.dataGenerate.nextStep)!.click();
+  await vi.waitFor(() => expect(button(en.dataGenerate.copySampleSql)).toBeDefined());
+  const code = document.querySelector("tbody tr td:last-child")?.textContent?.trim();
+  expect(code).toMatch(/^\d{10,32}$/);
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  onTestFinished(() => copy.mockRestore());
+  button(en.dataGenerate.copySampleSql)!.click();
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining("'" + code + "')"));
+  expect(executeQuery).not.toHaveBeenCalled();
+});
+
+it.each([{ data_type: "varchar(2)" }, { data_type: "varchar", character_maximum_length: 2 }])("uses the MySQL column width for the language preview and generated rows (%#)", async (type) => {
+  getConfig.mockReturnValue({ db_type: "mysql" });
+  getColumns.mockResolvedValue([id, { name: "language", ...type }]);
+  mountDialog();
+  await expandTable();
+  row("language").click();
+  await vi.waitFor(() => expect(document.querySelector("p.font-mono")?.textContent).toMatch(/^[a-z]{2}$/));
+  button(en.dataGenerate.nextStep)!.click();
+  await vi.waitFor(() => expect(button(en.dataGenerate.copySampleSql)).toBeDefined());
+  const values = Array.from(document.querySelectorAll("tbody tr td:last-child"), (cell) => cell.textContent?.trim());
+  expect(values.length).toBeGreaterThan(0);
+  for (const value of values) expect(value).toMatch(/^[a-z]{2}$/);
+});

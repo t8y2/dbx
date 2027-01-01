@@ -9167,6 +9167,7 @@ export default withEnglishFallback({
     includeSeparators: "Includi separatori",
     phoneDomestic: "Nazionale",
     phoneInternational: "Internazionale",
+    digitsOnly: "Solo cifre (mantieni gli zeri iniziali)",
     charCount: "Caratteri",
     start: "Inizio",
     valueList: "Elenco valori",

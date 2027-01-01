@@ -9490,6 +9490,7 @@ export default withEnglishFallback({
     includeSeparators: "Incluir separadores",
     phoneDomestic: "Nacional",
     phoneInternational: "Internacional",
+    digitsOnly: "Apenas dígitos (preservar zeros à esquerda)",
     charCount: "Caracteres",
     start: "Início",
     valueList: "Lista de valores",

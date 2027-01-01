@@ -9402,6 +9402,7 @@ export default withEnglishFallback({
     includeSeparators: "Incluir separadores",
     phoneDomestic: "Nacional",
     phoneInternational: "Internacional",
+    digitsOnly: "Solo dígitos (conservar ceros iniciales)",
     charCount: "Caracteres",
     start: "Inicio",
     valueList: "Lista de valores",

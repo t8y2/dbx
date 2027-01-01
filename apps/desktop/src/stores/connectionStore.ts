@@ -179,7 +179,7 @@ import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilit
 import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
-import { decorateDatabaseSavedSqlTreeNodes, indexSavedSqlFilesByDatabase, stripDatabaseSavedSqlTreeNodes, supportsDatabaseSavedSqlTree, withDatabaseSavedSqlRoot } from "@/lib/savedSql/savedSqlDatabaseTree";
+import { decorateDatabaseSavedSqlTreeNodes, indexSavedSqlFilesByDatabase, stripDatabaseSavedSqlTreeNodes, supportsDatabaseSavedSqlTree, withConnectionSavedSqlRoot, withDatabaseSavedSqlRoot } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { encodeSqlServerLinkedSchema, parseSqlServerLinkedSchema } from "@/lib/database/sqlServerLinkedServers";
 import { isMongoLegacyDriverProfile } from "@/lib/mongo/mongoCapabilities";
 import { mongoCollectionKindFromNode, toMongoCollectionKind, visibleMongoCollections } from "@/lib/sidebar/mongoCollectionMutation";
@@ -1757,6 +1757,11 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     // Compare markers against the resolved child list (after connection preserve), not the raw loader payload.
     children = preserveExistingConnectionMetadataChildren(parent, children, options?.trustEmptyConnectionChildren === true);
+    // A loader may return metadata only (or nothing for MQTT). Reconcile the
+    // connection-level scripts against the live index after preserving metadata.
+    if (parent.type === "connection" && parent.connectionId) {
+      children = withConnectionSavedSqlRoot(parent.connectionId, children, savedSqlFilesByDatabase, parent.children);
+    }
     children = decorateDatabaseSavedSqlTreeNodes(children, savedSqlFilesByDatabase, parent.children);
     if (supportsDatabaseSavedSqlTree(parent.type)) {
       children = withDatabaseSavedSqlRoot(parent, children, savedSqlFilesByDatabase);
@@ -2134,12 +2139,15 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function withSavedSqlRoot(connectionId: string, children: TreeNode[], existingConnectionNode?: TreeNode): TreeNode[] {
-    return withConnectionUtilityNodes(connectionId, children, existingConnectionNode);
+    return withConnectionSavedSqlRoot(connectionId, withConnectionUtilityNodes(connectionId, children, existingConnectionNode), savedSqlFilesByDatabase, existingConnectionNode?.children);
   }
 
   function refreshDatabaseSavedSqlTrees(nodes: TreeNode[] = treeNodes.value) {
     for (const node of nodes) {
-      if (supportsDatabaseSavedSqlTree(node.type)) {
+      if (node.type === "connection" && node.connectionId) {
+        const children = withConnectionSavedSqlRoot(node.connectionId, node.children ?? [], savedSqlFilesByDatabase);
+        if (node.children || children.length) node.children = children;
+      } else if (supportsDatabaseSavedSqlTree(node.type)) {
         node.children = withDatabaseSavedSqlRoot(node, node.children || [], savedSqlFilesByDatabase);
       }
       if (node.children) refreshDatabaseSavedSqlTrees(node.children);
@@ -4606,7 +4614,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const jobNodeKind = (engine: typeof jobEngine) => (engine === "dameng" ? "dameng" : engine ? "native" : "none");
     if (jobNodeKind(jobEngine) !== jobNodeKind(nextJobEngine)) {
       const connectionNode = findConnectionNode(connectionId);
-      if (connectionNode) connectionNode.children = withConnectionUtilityNodes(connectionId, connectionNode.children ?? [], connectionNode);
+      if (connectionNode) connectionNode.children = withSavedSqlRoot(connectionId, connectionNode.children ?? [], connectionNode);
     }
     if (tableListSourceChanged || serverVersionChanged) {
       // ShardingSphere switches table enumeration from information_schema to SHOW FULL TABLES,
@@ -5859,17 +5867,21 @@ export const useConnectionStore = defineStore("connection", () => {
       if (!targetNode) return;
       setChildren(
         targetNode,
-        [...tables]
-          .sort((left, right) => compareSidebarNames(left.name, right.name))
-          .map((table) => ({
-            id: `${connectionId}:__dynamodb_table:${table.id}`,
-            label: table.name,
-            type: "dynamodb-table" as const,
-            connectionId,
-            database: region,
-            tableName: table.name,
-            isExpanded: false,
-          })),
+        withSavedSqlRoot(
+          connectionId,
+          [...tables]
+            .sort((left, right) => compareSidebarNames(left.name, right.name))
+            .map((table) => ({
+              id: `${connectionId}:__dynamodb_table:${table.id}`,
+              label: table.name,
+              type: "dynamodb-table" as const,
+              connectionId,
+              database: region,
+              tableName: table.name,
+              isExpanded: false,
+            })),
+          targetNode,
+        ),
       );
       targetNode.isExpanded = true;
     } catch (e) {
@@ -9677,6 +9689,7 @@ export const useConnectionStore = defineStore("connection", () => {
     loadConnectedConnectionRootForSidebarSearch,
     isTreeNodeChildrenLoaded,
     canUseLoadedTreeNodeToggle,
+    hasConnectionMetadataChildren,
     releaseCollapsedTreeNodeChildren,
     discardFilteredTreeNodeChildren,
     restoreFilteredObjectGroupChildren,

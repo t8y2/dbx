@@ -1229,6 +1229,7 @@ export default withEnglishFallback({
     saveFailed: "Échec de l'enregistrement du SQL : {message}",
     fileName: "Nom du fichier",
     folder: "Dossier",
+    connectionRootFolder: "Bibliothèque SQL (racine de la connexion)",
     rootFolder: "Bibliothèque SQL",
     newQuery: "Nouvelle requête",
     newFolder: "Nouveau dossier SQL",

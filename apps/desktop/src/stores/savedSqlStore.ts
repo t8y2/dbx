@@ -189,7 +189,7 @@ function savedSqlNameIdentity(file: SavedSqlNameScope): string {
 }
 
 function savedSqlTreeIdentity(file: SavedSqlFile): string {
-  return JSON.stringify([file.id, file.connectionId, normalizedCatalog(file.catalog) ?? null, file.database, file.schema ?? null, file.name]);
+  return JSON.stringify([file.id, file.connectionId, normalizedCatalog(file.catalog) ?? null, file.database, file.schema ?? null, file.name, !file.folderId && !file.isDefaultQuery]);
 }
 
 function folderDepth(items: SavedSqlFolder[], folderId: string) {

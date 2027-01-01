@@ -1577,6 +1577,7 @@ export default {
     saveFailed: "Failed to save SQL: {message}",
     fileName: "File name",
     folder: "Folder",
+    connectionRootFolder: "SQL library (connection root)",
     rootFolder: "SQL Library",
     newQuery: "New Query",
     newFolder: "New SQL Folder",

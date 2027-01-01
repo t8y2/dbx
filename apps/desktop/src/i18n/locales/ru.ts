@@ -1338,6 +1338,7 @@ export default withEnglishFallback({
     saveFailed: "Не удалось сохранить SQL: {message}",
     fileName: "Имя файла",
     folder: "Папка",
+    connectionRootFolder: "Библиотека SQL (корень подключения)",
     rootFolder: "Библиотека SQL",
     newQuery: "Новый запрос",
     newFolder: "Новая папка SQL",

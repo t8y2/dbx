@@ -1368,6 +1368,7 @@ export default withEnglishFallback({
     saveFailed: "Falha ao salvar SQL: {message}",
     fileName: "Nome do arquivo",
     folder: "Pasta",
+    connectionRootFolder: "Biblioteca SQL (raiz da conexão)",
     rootFolder: "Biblioteca SQL",
     newQuery: "Nova Consulta",
     newFolder: "Nova Pasta SQL",

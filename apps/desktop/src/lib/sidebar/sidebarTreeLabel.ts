@@ -38,6 +38,7 @@ export function sidebarTreeSecondaryValue(node: TreeNode, t: SidebarTreeTranslat
     return t(kindKey);
   }
   if (node.type === "type-member") return (node.meta as CustomTypeTreeMemberMeta | undefined)?.displayValue;
+  if (node.type === "saved-sql-file") return node.comment || undefined;
   if (node.type === "datafile") return node.xuguDatafilePath;
   if (node.type === "elasticsearch-index") return elasticsearchIndexAliasLabel(node);
   return undefined;

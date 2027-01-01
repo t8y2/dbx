@@ -2568,7 +2568,7 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
 
   // Ensure databases are loaded under the connection
   const connNode = findSidebarConnectionNode(store.treeNodes, connId);
-  if (connNode && (force || !connNode.children || connNode.children.length === 0)) {
+  if (connNode && (force || !store.hasConnectionMetadataChildren(connNode.children))) {
     try {
       if (config.db_type === "redis") {
         await store.loadRedisDatabases(connId, { showAll: true });

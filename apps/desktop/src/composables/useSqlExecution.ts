@@ -532,8 +532,7 @@ export function useSqlExecution(deps: {
     for (let index = 0; index < plan.statements.length; index += width) {
       if (!plan.current() || tab.isExecuting) return notStarted("cancelled", tab.id);
       const [first, ...others] = plan.statements.slice(index, index + width);
-      const launch = (part: typeof first, onReadStarted?: () => void) =>
-        continueExecute(context, part.sql, (sourceOffset ?? snapshot.selectionFrom) + part.from, { ...options, onReadStarted, selectionCurrent: plan.current });
+      const launch = (part: typeof first, onReadStarted?: () => void) => continueExecute(context, part.sql, (sourceOffset ?? snapshot.selectionFrom) + part.from, { ...options, onReadStarted, selectionCurrent: plan.current });
       let siblings: Promise<PromiseSettledResult<SqlExecutionOutcome>[]> = Promise.resolve([]);
       outcome = await launch(first, () => {
         if (plan.current()) siblings = Promise.allSettled(others.map((part) => launch(part)));

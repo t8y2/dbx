@@ -1258,6 +1258,22 @@ function executeScriptFromContextPosition() {
   focusEditor();
 }
 
+function parallelReadSelectionAction() {
+  const { databaseType, connectionId, database, schema, tabId } = props;
+  if (props.hideExecutionControls || props.isExecuting || !tabId || (databaseType !== "mysql" && databaseType !== "oracle")) return;
+  if (!selectedSql.value.includes(";")) return;
+  const editor = view.value;
+  const snapshot = captureExecutionSnapshot();
+  if (!editor || !snapshot?.manualSelection || snapshot.disjointSelection) return;
+  const { doc, selection } = editor.state;
+  return () => {
+    if (view.value !== editor || props.isExecuting || editor.state.doc !== doc || !editor.state.selection.eq(selection)) return;
+    if (tabId !== props.tabId || connectionId !== props.connectionId || databaseType !== props.databaseType || database !== props.database || schema !== props.schema) return;
+    emitExecutionRequest({ ...snapshot, parallelReads: true }, true);
+    focusEditor();
+  };
+}
+
 function executeInNewResultTabFromContextMenu() {
   if (!canExecuteContextSql.value) return;
   requestExecuteInNewResultTab();
@@ -1855,6 +1871,7 @@ function getContextMenuState(): QueryEditorContextMenuState {
     contextObjectTarget: contextObjectTarget.value,
     canImportTableData: canImportTableDataForContextMenu(),
     shortcuts: settingsStore.editorSettings.shortcuts,
+    executeParallelReads: parallelReadSelectionAction(),
     expandSelectStar: target ? () => void expandSelectStar(target) : undefined,
     renameAlias: renameTarget ? () => void openRenameAlias(renameTarget) : undefined,
     canExplain: props.canExplain ?? (canExecuteContextSql.value && !props.readOnly && !props.hideExecutionControls),

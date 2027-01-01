@@ -6,11 +6,13 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import org.eclipse.aether.resolution.DependencyResolutionException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DbxMavenResolverTest {
@@ -35,6 +37,45 @@ class DbxMavenResolverTest {
         assertEquals(List.of(driver, codec), result.artifacts().stream().map(a -> Path.of(a.file())).toList());
         assertTrue(result.artifacts().stream().allMatch(a -> a.size() > 0 && a.sha256().length() == 64));
         assertFalse(Files.exists(cache.resolve("fixture")));
+    }
+
+    @Test
+    void localModeNeverFetchesMissingDependenciesFromPomRepositoriesOrAnOlderCache() throws Exception {
+        Path repository = home.resolve("local");
+        Path cache = home.resolve("maven-cache");
+        Path fallback = home.resolve("fallback");
+        artifact(cache, "codec", "");
+        artifact(fallback, "codec", "");
+        artifact(repository, "driver", """
+            <repositories>
+              <repository><id>fallback</id><url>%s</url></repository>
+            </repositories>
+            <dependencies>
+              <dependency>
+                <groupId>fixture</groupId><artifactId>codec</artifactId><version>1.0</version>
+              </dependency>
+            </dependencies>
+            """.formatted(fallback.toUri()));
+        assertThrows(DependencyResolutionException.class, () -> resolve(repository, cache));
+        assertFalse(Files.exists(repository.resolve("fixture/codec")));
+        assertFalse(Files.exists(cache.resolve("fixture/driver")));
+    }
+
+    @Test
+    void missingLocalDirectoryIsNotCreatedOrReplacedByCachedContent() throws IOException {
+        Path repository = home.resolve("missing");
+        Path cache = home.resolve("maven-cache");
+        artifact(cache, "driver", "");
+        assertThrows(IllegalArgumentException.class, () -> resolve(repository, cache));
+        assertFalse(Files.exists(repository));
+    }
+
+    @Test
+    void localJarWithoutItsPomCannotSilentlyLoseRuntimeDependencies() throws Exception {
+        Path repository = home.resolve("local");
+        Path jar = artifact(repository, "driver", "");
+        Files.delete(jar.resolveSibling("driver-1.0.pom"));
+        assertThrows(DependencyResolutionException.class, () -> resolve(repository, home.resolve("maven-cache")));
     }
 
     private DbxMavenResolver.ResolveResult resolve(Path repository, Path cache) throws Exception {

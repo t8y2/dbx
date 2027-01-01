@@ -2194,6 +2194,7 @@ export default withEnglishFallback({
     watermarkCustom: "Настраиваемый",
     watermarkOff: "Выключен",
     watermarkAutoHint: "В автоматическом режиме для производственных баз данных отображается водяной знак по умолчанию.",
+    watermarkUseNote: "Использовать заметку подключения",
     watermarkText: "Текст",
     watermarkFontSize: "Размер шрифта",
     watermarkPreview: "Предпросмотр",

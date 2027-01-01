@@ -265,6 +265,7 @@ export type ConnectionWatermarkMode = "auto" | "custom" | "off";
 
 export interface ConnectionWatermarkConfig {
   mode: ConnectionWatermarkMode;
+  use_note?: boolean;
   text?: string;
   font_size?: number;
   color?: string;

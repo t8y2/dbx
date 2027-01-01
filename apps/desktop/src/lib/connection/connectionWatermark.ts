@@ -12,14 +12,15 @@ interface ConnectionWatermarkAppearance {
   color?: string;
 }
 
-export function resolveConnectionWatermark(connection: Pick<ConnectionConfig, "name" | "watermark"> | undefined, isProduction: boolean): ConnectionWatermarkAppearance | undefined {
+export function resolveConnectionWatermark(connection: Pick<ConnectionConfig, "name" | "note" | "watermark"> | undefined, isProduction: boolean): ConnectionWatermarkAppearance | undefined {
   const watermark = connection?.watermark;
   if (watermark?.mode === "off") return undefined;
   if (watermark?.mode !== "custom") return isProduction ? {} : undefined;
 
+  const text = watermark.use_note ? connection?.note?.trim().replace(/\s+/g, " ") : watermark.text?.trim();
   const fontSize = watermark.font_size ?? CONNECTION_WATERMARK_DEFAULT_FONT_SIZE;
   return {
-    text: (watermark.text?.trim() || connection?.name.trim() || "").slice(0, CONNECTION_WATERMARK_MAX_TEXT_LENGTH),
+    text: (text || connection?.name.trim() || "").slice(0, CONNECTION_WATERMARK_MAX_TEXT_LENGTH).replace(/[\uD800-\uDBFF]$/, ""),
     fontSize: Math.min(CONNECTION_WATERMARK_MAX_FONT_SIZE, Math.max(CONNECTION_WATERMARK_MIN_FONT_SIZE, fontSize)),
     color: watermark.color && /^#[0-9a-f]{6}$/i.test(watermark.color) ? watermark.color.toLowerCase() : CONNECTION_WATERMARK_DEFAULT_COLOR,
   };

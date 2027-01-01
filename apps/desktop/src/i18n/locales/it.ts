@@ -1953,6 +1953,7 @@ export default withEnglishFallback({
     watermarkCustom: "Personalizzata",
     watermarkOff: "Disattivata",
     watermarkAutoHint: "La modalità automatica mostra la filigrana predefinita nei database di produzione.",
+    watermarkUseNote: "Usa note della connessione",
     watermarkText: "Testo",
     watermarkFontSize: "Dimensione del carattere",
     watermarkPreview: "Anteprima",

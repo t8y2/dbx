@@ -58,6 +58,10 @@ const TEXT_TYPES: &[&str] =
     &["char", "text", "clob", "varchar", "nvarchar", "nchar", "uuid", "uniqueidentifier", "enum"];
 const NUMBER_TYPES: &[&str] = &["int", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"];
 const SKIPPED_TYPES: &[&str] = &["blob", "binary", "bytea", "image", "geometry", "geography"];
+/// Names that contain a number type, but whose values are not one number. PostgreSQL also
+/// calls an array of `int4` `_int4`.
+const NOT_NUMBER_TYPES: &[&str] =
+    &["interval", "range", "array", "[", "<", "map(", "tuple(", "struct", "row(", "nested", "set(", "list(", "enum"];
 
 pub fn is_text_search_column(column: &DatabaseSearchColumn) -> bool {
     let data_type = column.data_type.to_ascii_lowercase();
@@ -70,6 +74,13 @@ pub fn is_text_search_column(column: &DatabaseSearchColumn) -> bool {
 pub fn is_numeric_search_column(column: &DatabaseSearchColumn) -> bool {
     let data_type = column.data_type.to_ascii_lowercase();
     if SKIPPED_TYPES.iter().any(|skipped| data_type.contains(skipped)) {
+        return false;
+    }
+    if data_type.starts_with('_')
+        || NOT_NUMBER_TYPES.iter().any(|other| data_type.contains(other))
+        // `point` contains `int`, but `floating point` is a number.
+        || (data_type.contains("point") && !data_type.contains("float"))
+    {
         return false;
     }
     NUMBER_TYPES.iter().any(|number_type| data_type.contains(number_type))
@@ -115,7 +126,7 @@ pub fn build_table_search_conditions(
             database_type,
             Some(&column.data_type),
         );
-        conditions.push(format!("{identifier} = {literal}"));
+        conditions.push(number_search_condition(database_type, &column.data_type, &identifier, &literal));
     }
     if conditions.is_empty() {
         return None;
@@ -339,6 +350,52 @@ fn text_search_condition(
     )
 }
 
+/// PostgreSQL and its relatives compare a number only with a number type. Other databases convert.
+fn number_search_condition(
+    database_type: Option<DatabaseType>,
+    data_type: &str,
+    identifier: &str,
+    literal: &str,
+) -> String {
+    const PLAIN_NUMBERS: &[&str] = &[
+        "tinyint",
+        "smallint",
+        "mediumint",
+        "int",
+        "integer",
+        "bigint",
+        "int1",
+        "int2",
+        "int4",
+        "int8",
+        "int16",
+        "smallserial",
+        "serial",
+        "bigserial",
+        "numeric",
+        "decimal",
+        "number",
+        "real",
+        "float",
+        "float4",
+        "float8",
+        "double",
+    ];
+    if !crate::data_grid_sql::is_postgres_like_pattern_database(database_type) {
+        return format!("{identifier} = {literal}");
+    }
+    let data_type = data_type.to_ascii_lowercase();
+    let mut words = data_type.split('(').next().unwrap_or_default().split_whitespace();
+    if words.clone().any(|word| word == "money") {
+        return format!("CAST({identifier} AS NUMERIC) = {literal}");
+    }
+    if words.next().is_some_and(|word| PLAIN_NUMBERS.contains(&word)) {
+        return format!("{identifier} = {literal}");
+    }
+    // The name is the user's own, such as an enum `paint_kind` or a domain `positive_int`.
+    format!("CAST({identifier} AS TEXT) = '{literal}'")
+}
+
 fn sql_value_literal(database_type: Option<DatabaseType>, column: &DatabaseSearchColumn, value: &Value) -> String {
     match value {
         Value::Null => "NULL".to_string(),
@@ -490,6 +547,48 @@ mod tests {
         assert_eq!(query.searchable_columns, vec!["note", "id"]);
         assert!(query.sql.contains("\"id\" = 42"));
         assert!(query.sql.contains("FROM \"public\".\"orders\""));
+    }
+
+    #[test]
+    fn a_number_is_compared_with_numbers_only() {
+        let condition = |database_type, data_type: &str| {
+            build_table_search_conditions(Some(database_type), None, &[col("c", data_type, false)], "42")
+                .map(|conditions| conditions.where_clause)
+        };
+        use DatabaseType::*;
+        for (database_type, types) in [
+            (Postgres, &["integer", "int8", "numeric(10,2)", "double precision", "bigserial"][..]),
+            (Oracle, &["NUMBER(10,2)", "FLOAT"]),
+            (SqlServer, &["int identity", "money"]),
+            (Mysql, &["bigint unsigned", "decimal(10,2)"]),
+            (ClickHouse, &["Nullable(Int32)", "LowCardinality(UInt64)", "Decimal(10, 2)"]),
+            (Sqlite, &["FLOATING POINT", "UNSIGNED BIG INT"]),
+        ] {
+            for data_type in types {
+                let found = condition(database_type, data_type).unwrap_or_default();
+                assert!(found.ends_with(" = 42"), "{database_type:?} {data_type}: {found}");
+            }
+        }
+        for (database_type, types) in [
+            (Postgres, &["interval", "point", "integer[]", "_int4", "int4range", "int8multirange"][..]),
+            (Oracle, &["INTERVAL DAY(2) TO SECOND(6)"]),
+            (Mysql, &["multipoint", "set('int')"]),
+            (ClickHouse, &["Array(Int32)", "Map(String, Int64)", "Tuple(Int32)", "IntervalDay"]),
+            (DuckDb, &["INTEGER[]", "STRUCT(a INTEGER)", "MAP(VARCHAR, INTEGER)"]),
+            (Hive, &["array<int>", "map<string,int>"]),
+            (Trino, &["array(integer)", "row(a integer)", "interval day to second"]),
+        ] {
+            for data_type in types {
+                let found = condition(database_type, data_type).unwrap_or_default();
+                assert!(!found.contains("= 42"), "{database_type:?} {data_type}: {found}");
+            }
+        }
+        for database_type in [Postgres, Kingbase, OpenGauss, Redshift] {
+            assert_eq!(condition(database_type, "money").unwrap(), "CAST(\"c\" AS NUMERIC) = 42");
+            for own_type in ["paint_kind", "positive_int", "public.integration_state"] {
+                assert_eq!(condition(database_type, own_type).unwrap(), "CAST(\"c\" AS TEXT) = '42'");
+            }
+        }
     }
 
     #[test]

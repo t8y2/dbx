@@ -274,6 +274,36 @@ describe("redisDeleteGroupPreview execution fidelity with mock Redis and argv re
     expect(totalKeys.some((k) => k.startsWith("group:") && k.includes("\x80"))).toBe(true);
   });
 
+  it("takes the password from REDISCLI_AUTH and hands it on outside the arguments", async () => {
+    let auth: string[] = [];
+    const server = net.createServer((socket) => {
+      socket.on("data", (chunk) => {
+        for (const cmd of parseRespCommands(chunk).commands) {
+          const name = cmd[0].toString("utf-8").toUpperCase();
+          if (name === "AUTH") auth = cmd.slice(1).map(String);
+          socket.write(name === "SCAN" ? encodeScanResponse("0", [Buffer.from("k")]) : "+OK\r\n");
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    serversToClose.push(server);
+    const { receiverPath, recordPath } = createReceiverScript();
+    const preview = redisDeleteGroupPreview("*", {
+      connection: { host: "127.0.0.1", port: (server.address() as net.AddressInfo).port, username: "ops", hasPassword: true },
+    });
+
+    await runBashScript(preview, {
+      REDISCLI_AUTH: "se'cr\"et",
+      REDIS_CLI_RECEIVER: `sh -c 'test -n "$REDISCLI_AUTH" && exec python3 ${receiverPath} "$@"' sh`,
+      ARGV_RECORD_FILE: recordPath,
+    });
+
+    expect(auth).toEqual(["ops", "se'cr\"et"]);
+    const record = fs.readFileSync(recordPath, "utf-8");
+    expect(record).toContain("DEL");
+    expect(record).not.toContain("se'cr");
+  });
+
   it("preserves CRC16 slot grouping and bounds in Cluster mode with argv receiver", async () => {
     // 600 keys with hash tag {slot_alpha} to test bounded batching within a slot (512 limit)
     const clusterKeys: Buffer[] = [];

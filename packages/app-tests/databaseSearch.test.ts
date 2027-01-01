@@ -21,6 +21,8 @@ test("classifies searchable database search columns", () => {
   assert.equal(isNumericSearchColumn(col("id", "bigint")), true);
   assert.equal(isTextSearchColumn(col("payload", "blob")), false);
   assert.equal(isNumericSearchColumn(col("payload", "blob")), false);
+  for (const type of ["interval", "point", "integer[]", "int4range", "Array(Int32)", "map<string,int>"]) assert.equal(isNumericSearchColumn(col("c", type)), false, type);
+  for (const type of ["double precision", "Nullable(Int32)", "FLOATING POINT", "money"]) assert.equal(isNumericSearchColumn(col("c", type)), true, type);
 });
 
 test("finds matched columns from returned rows", () => {

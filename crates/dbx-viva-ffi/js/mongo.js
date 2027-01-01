@@ -1,5 +1,5 @@
 // Made by build-mongo.mjs.
-// sha256 6087ed410d29bde752e9f9b85e9c7dfb33fadc33bad54cb3b22a2847e61541ce
+// sha256 fe9465053f6ec1be8686778e3bd905fead803b31b6cb4a314be71d913019ac01
 // apps/desktop/src/lib/app/documentJsonValues.ts
 // apps/desktop/src/lib/app/documentStoreProvider.ts
 // apps/desktop/src/lib/backend/tauriRuntime.ts

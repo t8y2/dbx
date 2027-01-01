@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 
 use crate::error::AppError;
 use crate::state::WebState;
+use dbx_core::query::table_conditions;
 use dbx_core::query_cancel::RunningTaskMetadata;
 
 #[derive(Deserialize)]
@@ -731,6 +732,7 @@ pub async fn execute_multi(
             req.schema.as_deref(),
             Some(cancel_token),
             dbx_core::query::QueryExecutionOptions {
+                exact_text: false,
                 defer_lobs: req.defer_lobs,
                 max_rows: req.max_rows,
                 fetch_size: req.fetch_size,
@@ -1317,8 +1319,8 @@ pub async fn build_dropped_file_preview_sql(
     Json(dbx_core::query_execution_sql::build_dropped_file_preview_sql(req.options))
 }
 
-pub async fn build_table_select_sql(Json(req): Json<BuildTableSelectSqlRequest>) -> Json<String> {
-    Json(dbx_core::sql_dialect::build_table_data_select_sql_with_database(req.options, req.include_database_name))
+pub async fn build_table_select_sql(Json(req): Json<BuildTableSelectSqlRequest>) -> Result<Json<String>, AppError> {
+    table_conditions::table_select_sql(req.options, req.include_database_name).map(Json).map_err(AppError::bad_request)
 }
 
 pub async fn build_database_search_sql(
@@ -1729,18 +1731,20 @@ pub async fn build_data_grid_column_values_filter_condition(
 
 pub async fn build_data_grid_column_distinct_values_sql(
     Json(req): Json<BuildDataGridColumnDistinctValuesSqlRequest>,
-) -> Json<String> {
-    Json(dbx_core::data_grid_sql::build_data_grid_column_distinct_values_sql(req.options))
+) -> Result<Json<String>, AppError> {
+    table_conditions::column_distinct_values_sql(req.options).map(Json).map_err(AppError::bad_request)
 }
 
-pub async fn build_data_grid_count_sql(Json(req): Json<BuildDataGridCountSqlRequest>) -> Json<String> {
-    Json(dbx_core::data_grid_sql::build_data_grid_count_sql(req.options))
+pub async fn build_data_grid_count_sql(
+    Json(req): Json<BuildDataGridCountSqlRequest>,
+) -> Result<Json<String>, AppError> {
+    table_conditions::count_sql(req.options).map(Json).map_err(AppError::bad_request)
 }
 
 pub async fn build_data_grid_conditional_update_sql(
     Json(req): Json<BuildDataGridConditionalUpdateSqlRequest>,
-) -> Json<Option<String>> {
-    Json(dbx_core::data_grid_sql::build_data_grid_conditional_update_sql(req.options))
+) -> Result<Json<Option<String>>, AppError> {
+    table_conditions::conditional_update_sql(req.options).map(Json).map_err(AppError::bad_request)
 }
 
 pub async fn build_hive_table_properties_sql(Json(req): Json<BuildHiveTablePropertiesSqlRequest>) -> Json<String> {

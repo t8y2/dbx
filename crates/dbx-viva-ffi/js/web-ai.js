@@ -1,5 +1,5 @@
 // Made by build.mjs. Includes marked, under the MIT license.
-// sha256 6fe594ced79ad7278d1ad103ee290f956bd09d89c48d03b96837d0117ef65551
+// sha256 cd9f56b6172595c9bc739e96a741533da329bc986b79b06bb2e4c715d85ff23b
 // apps/desktop/src/composables/useToast.ts
 // apps/desktop/src/i18n/localePreference.ts
 // apps/desktop/src/lib/ai/ai.ts

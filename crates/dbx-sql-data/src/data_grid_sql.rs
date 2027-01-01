@@ -35,7 +35,9 @@ use crate::sql_dialect::{
     uses_oracle_row_id, uses_postgres_ctid, uses_single_row_insert_statements, uses_synthetic_row_id, uses_xugu_row_id,
     TablePaginationStrategy,
 };
-use crate::value_literals::{format_ch_array_sql_literal, format_pg_array_sql_literal};
+use crate::value_literals::{
+    format_ch_array_sql_literal, format_clickhouse_nested_sql_literal, format_pg_array_sql_literal,
+};
 use crate::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 use dbx_types::types::{is_opaque_aggregate_state_type, SpatialColumn};
 
@@ -3756,6 +3758,12 @@ pub(crate) fn format_grid_sql_literal_with_context(
     if let Some(number) = value.as_number() {
         return number.to_string();
     }
+    if database_type == Some(DatabaseType::ClickHouse) {
+        let data_type = column_info.map(|column| column.data_type.as_str());
+        if let Some(literal) = data_type.and_then(|kind| format_clickhouse_nested_sql_literal(value, kind)) {
+            return literal;
+        }
+    }
     if let Some(arr) = value.as_array() {
         if let Some(element_type) = postgres_json_array_element_type(database_type, column_info) {
             return format_postgres_json_array_sql_literal(arr, element_type);
@@ -6080,7 +6088,7 @@ fn column_like_filter_ref(
     }
 }
 
-fn is_postgres_like_pattern_database(database_type: Option<DatabaseType>) -> bool {
+pub(crate) fn is_postgres_like_pattern_database(database_type: Option<DatabaseType>) -> bool {
     matches!(
         database_type,
         Some(

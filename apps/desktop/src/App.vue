@@ -1380,6 +1380,7 @@ const {
   showResultChangesDialog,
   onResultChangesConfirm,
   confirmReplaceResultGroupChanges,
+  confirmRepeatedStatement,
   showDangerDialog,
   suppressDangerConfirm,
   tryExecute,
@@ -1675,6 +1676,7 @@ const { getDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { openLineageTarget, openDatabaseSearchTarget, openDiagramTarget, openObjectBrowserTableTarget, onStructureEditorSaved, openTableTarget } = useNavigationTargets(dialogs);
 const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab, {
   confirmReplacePendingResultChanges: confirmReplaceResultGroupChanges,
+  confirmRepeatedStatement,
 });
 const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
   openTableTarget,

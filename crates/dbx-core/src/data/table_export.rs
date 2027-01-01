@@ -2091,6 +2091,15 @@ async fn export_table_data_core_inner(
     // When no PK is available, falls back to offset-based pagination.
     let has_custom_filter_or_order = request.where_input.as_ref().is_some_and(|value| !value.trim().is_empty())
         || request.order_by.as_ref().is_some_and(|value| !value.trim().is_empty());
+    if has_custom_filter_or_order {
+        // The cursor and the pages put the filter and the order at different places.
+        for sql in [
+            table_cursor_sql(request, &sql_context, &query_col_names, &column_types, &primary_keys),
+            table_page_sql(request, &sql_context, &query_col_names, &column_types, &primary_keys, false, &[], 0, 1),
+        ] {
+            crate::query::table_conditions::require_table_read(&sql, Some(sql_context.database_type))?;
+        }
+    }
     let use_keyset = !tree_mode
         && db_type != DatabaseType::InfluxDb
         && !has_custom_filter_or_order
@@ -4180,6 +4189,43 @@ mod tests {
         let resolved = table_export_request_for_pool(&manual_b, Some("`".into()), &cols).unwrap();
         assert_eq!(resolved.identifier_quote.as_deref(), Some("`"));
         assert_eq!(resolved.where_input.as_deref(), Some(r#"`Status` = "active""#));
+    }
+
+    #[tokio::test]
+    async fn a_table_export_sends_nothing_when_a_condition_brings_another_statement() {
+        for (condition, order) in [("1=1) ; DELETE FROM x; --", ""), ("", "id; DELETE FROM x --")] {
+            let (port, server) =
+                crate::transfer::tests::spawn_mock_pg_wire_server(|_| Ok(vec![vec!["1".into()]])).await;
+            let dir = tempfile::tempdir().unwrap();
+            let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+            let state = AppState::new(storage);
+            let config = serde_json::from_value(json!({
+                "id": "pg", "name": "pg", "db_type": "postgres", "host": "127.0.0.1", "port": port,
+                "username": "postgres", "password": "", "database": "db"
+            }))
+            .unwrap();
+            state.configs.write().await.insert("pg".into(), config);
+            let url = format!("postgres://postgres@127.0.0.1:{port}/db?sslmode=disable");
+            let pool = crate::db::postgres::connect(&url, Duration::from_secs(5)).await.unwrap();
+            let session_id = table_export_client_session_id("export");
+            let pool_key = state.session_pool_key_for_test("pg", Some("db"), &session_id).await;
+            state.update_connection_pools(|pools| pools.insert(pool_key, PoolKind::Postgres(pool))).await;
+
+            let path = dir.path().join("orders.csv");
+            let request = serde_json::from_value(json!({
+                "exportId": "export", "connectionId": "pg", "database": "db", "schema": "public",
+                "tableName": "orders", "columns": ["id"], "format": "csv", "filePath": path,
+                "whereInput": condition, "orderBy": order
+            }))
+            .unwrap();
+            let error = export_table_data_core(&state, &request, |_| {}).await.unwrap_err();
+            assert_eq!(error, crate::query::table_conditions::NOT_A_CONDITION);
+            assert!(!path.exists());
+
+            drop(state);
+            let queries = server.await.unwrap();
+            assert!(!queries.iter().any(|sql| sql.contains("orders") || sql.contains("DELETE")), "{queries:?}");
+        }
     }
 
     #[tokio::test]

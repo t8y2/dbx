@@ -28,7 +28,7 @@ use crate::transfer::{
     quote_identifier_with_explicit_quote, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
 };
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
-use dbx_sql::value_literals::format_pg_array_text;
+use dbx_sql::value_literals::{format_clickhouse_nested_sql_literal, format_pg_array_text};
 use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 
 static EXPORT_CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
@@ -1173,6 +1173,11 @@ fn format_export_sql_literal_typed(
     }
     if is_sqlserver_binary_export_column(database_type, column_type) {
         if let Some(literal) = format_sqlserver_binary_export_literal(value) {
+            return literal;
+        }
+    }
+    if database_type == Some(DatabaseType::ClickHouse) {
+        if let Some(literal) = column_type.and_then(|kind| format_clickhouse_nested_sql_literal(value, kind)) {
             return literal;
         }
     }
@@ -7743,7 +7748,10 @@ fn mysql_view_without_database(definition: &str, database: &str) -> String {
     let database = crate::transfer::quote_identifier(database, &DatabaseType::Mysql);
     let name = r"`(?:``|[^`])*`";
     let parts = regex::Regex::new(&format!(r"'(?:''|\\.|[^'\\])*'|{name}(?:\.{name})*")).expect("valid pattern");
-    let aliased = regex::Regex::new(&format!(r"`\s+{}(?:[^.]|$)", regex::escape(&database))).expect("valid pattern");
+    // After a table or a subquery, or as the name of a common table expression.
+    let aliased =
+        regex::Regex::new(&format!(r"[`)]\s+{0}(?:[^.]|$)|{0}\s*(?:\([^)]*\)\s*)?as\s*\(", regex::escape(&database)))
+            .expect("valid pattern");
     let aliased = aliased.is_match(definition);
     parts
         .replace_all(definition, |found: &regex::Captures<'_>| {
@@ -14773,7 +14781,10 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             ),
             ("CREATE VIEW `src`.`v` AS select `src`.`src`.`n` AS `n` from `src`.`src`", "CREATE VIEW `v` AS select `src`.`n` AS `n` from `src`"),
             ("select `src`.`f`(`a`.`n`) AS `n` from `src`.`t` `a`", "select `f`(`a`.`n`) AS `n` from `t` `a`"),
-            // `src` is a name of t here, and its column must stay that.
+            ("select `s`.`n` from (select `src`.`t`.`n` from `src`.`t`) `s`", "select `s`.`n` from (select `t`.`n` from `t`) `s`"),
+            // `src` is a name of something else here, and its column must stay that.
+            ("select `src`.`n` from (select `src`.`t`.`n` from `src`.`t`) `src`", "select `src`.`n` from (select `t`.`n` from `src`.`t`) `src`"),
+            ("with `src` as (select 1 AS `n`) select `src`.`n` from `src`", "with `src` as (select 1 AS `n`) select `src`.`n` from `src`"),
             ("select `src`.`n` AS `n`,`src`.`u`.`n` from `src`.`t` `src`", "select `src`.`n` AS `n`,`u`.`n` from `src`.`t` `src`"),
         ] {
             assert_eq!(crate::database_export::mysql_view_without_database(definition, "src"), expected);

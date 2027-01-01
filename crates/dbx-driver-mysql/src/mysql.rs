@@ -38,7 +38,7 @@ use dbx_types::metadata_filter::{table_name_filter_matches, TableNameFilter};
 
 use super::file_validator::validate_file_path;
 pub use crate::mysql_data_charset::{
-    data_charset_for_config, data_charset_from_params, data_charset_from_url, MySqlDataCharset,
+    data_charset_for_config, data_charset_from_params, data_charset_from_url, MySqlDataCharset, MySqlTextReading,
 };
 use crate::mysql_event_sql::MysqlEventInfo;
 
@@ -882,7 +882,7 @@ fn mysql_value_to_json_with_effective_type(
     row: &mysql_async::Row,
     index: usize,
     effective_type: Option<&str>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> serde_json::Value {
     if effective_type.is_some_and(is_opaque_aggregate_state_type) {
         return match row.as_ref(index) {
@@ -1316,8 +1316,9 @@ pub fn mysql_value_to_json(row: &mysql_async::Row, idx: usize) -> serde_json::Va
 pub fn mysql_value_to_json_with_data_charset(
     row: &mysql_async::Row,
     idx: usize,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: impl Into<MySqlTextReading>,
 ) -> serde_json::Value {
+    let data_charset = data_charset.into();
     let Some(column) = row.columns_ref().get(idx) else {
         return serde_json::Value::Null;
     };
@@ -1335,7 +1336,7 @@ pub fn mysql_value_to_json_with_data_charset(
             .unwrap_or(serde_json::Value::Null);
     }
 
-    if let Some(data_charset) = data_charset {
+    if let Some(data_charset) = data_charset.charset {
         if is_mysql_legacy_text_column(column) {
             if let mysql_async::Value::Bytes(bytes) = value {
                 // Interpret the untouched carrier, before the old UTF8 heuristic.
@@ -1428,7 +1429,7 @@ pub fn mysql_value_to_json_with_data_charset(
     }
 
     row_get::<String, _>(row, idx)
-        .map(|s| serde_json::Value::String(fix_potential_double_encoding(&s)))
+        .map(|s| serde_json::Value::String(if data_charset.exact { s } else { fix_potential_double_encoding(&s) }))
         .or_else(|| row_get::<i64, _>(row, idx).map(super::safe_i64_to_json))
         .or_else(|| row_get::<u64, _>(row, idx).map(super::safe_u64_to_json))
         .or_else(|| row_get::<i32, _>(row, idx).map(|v| serde_json::Value::Number(v.into())))
@@ -1491,7 +1492,7 @@ fn mysql_value_to_json_for_export(
     row: &mysql_async::Row,
     idx: usize,
     spatial_as_wkb: bool,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> Result<serde_json::Value, String> {
     if !spatial_as_wkb
         || !row.columns_ref().get(idx).is_some_and(|column| column.column_type() == ColumnType::MYSQL_TYPE_GEOMETRY)
@@ -1568,7 +1569,7 @@ fn mysql_bounded_value_preview(
     index: usize,
     preview_bytes: usize,
     protected_indexes: &HashSet<usize>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> Option<(serde_json::Value, usize)> {
     if protected_indexes.contains(&index) {
         return None;
@@ -1586,7 +1587,7 @@ fn mysql_bounded_value_preview(
 
     let binary = is_mysql_binary_charset(column) || is_mysql_binary_string_column(column);
     if !binary && is_mysql_legacy_text_column(column) {
-        if let Some(data_charset) = data_charset {
+        if let Some(data_charset) = data_charset.charset {
             let mut text = match std::str::from_utf8(bytes) {
                 Ok(text) => data_charset.interpret(text, preview_bytes),
                 Err(_) => {
@@ -1616,7 +1617,11 @@ fn mysql_bounded_value_preview(
         mysql_bytes_to_json(bytes[..end].to_vec(), column)
     } else {
         let text = String::from_utf8_lossy(&bytes[..end]);
-        serde_json::Value::String(fix_potential_double_encoding(&text))
+        serde_json::Value::String(if data_charset.exact {
+            text.into_owned()
+        } else {
+            fix_potential_double_encoding(&text)
+        })
     };
     if let serde_json::Value::String(text) = &mut value {
         text.push_str("...");
@@ -1666,9 +1671,9 @@ fn mysql_original_key_cells(
     row: &mysql_async::Row,
     row_index: usize,
     key_indexes: &HashSet<usize>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> Vec<OriginalKeyCell> {
-    if data_charset.is_none() {
+    if data_charset.charset.is_none() {
         return Vec::new();
     }
     (0..row.len())
@@ -1698,10 +1703,10 @@ fn mysql_legacy_key_bytes_fit_budget(
     row: &mysql_async::Row,
     row_index: usize,
     key_indexes: &HashSet<usize>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
     max_result_bytes: Option<usize>,
 ) -> Result<bool, String> {
-    let Some(limit) = max_result_bytes.filter(|_| data_charset.is_some()) else { return Ok(true) };
+    let Some(limit) = max_result_bytes.filter(|_| data_charset.charset.is_some()) else { return Ok(true) };
     // Before cloning raw keys, bound the extra allocation by the existing
     // result budget. The complete row is already owned by mysql_async.
     let bytes = key_indexes.iter().fold(0usize, |total, index| {
@@ -1762,7 +1767,7 @@ fn mysql_row_to_json_with_srids(
     row: &mysql_async::Row,
     spatial_columns: &mut SpatialColumnBuilder,
     effective_types: &[String],
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> (Vec<serde_json::Value>, Vec<Option<u32>>) {
     let mut srids = vec![None; row.len()];
     let values = (0..row.len())
@@ -1806,7 +1811,7 @@ fn mysql_row_to_json_with_srids_and_previews(
     preview_bytes: Option<usize>,
     protected_indexes: &HashSet<usize>,
     effective_types: &[String],
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> (Vec<serde_json::Value>, Vec<Option<u32>>, Vec<LargeValueCell>) {
     let mut srids = vec![None; row.len()];
     let mut large_value_cells = Vec::new();
@@ -7748,7 +7753,7 @@ async fn execute_result_set_with_text_protocol_on_conn(
     start: Instant,
     progress_clock: Option<&crate::execution::StreamProgressClock>,
     opaque_types: &DorisOpaqueColumnTypes,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> Result<MySqlQueryResult, String> {
     let row_limit = query_result_row_limit(max_rows);
     let diagnostics_enabled = diagnostic_trace_id.is_some() && log::log_enabled!(log::Level::Info);
@@ -7974,7 +7979,7 @@ async fn execute_result_sets_with_text_protocol_on_conn(
     diagnostic_trace_id: Option<&str>,
     start: Instant,
     opaque_types: &DorisOpaqueColumnTypes,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> Result<Vec<MySqlQueryResult>, String> {
     // Per-set warnings/info read after each `collect()` are only accurate when
     // the connection negotiated CLIENT_DEPRECATE_EOF: with legacy EOF packets
@@ -8240,7 +8245,7 @@ async fn execute_result_set_with_prepared_protocol_on_conn(
     start: Instant,
     progress_clock: Option<&crate::execution::StreamProgressClock>,
     opaque_types: &DorisOpaqueColumnTypes,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> Result<MySqlQueryResult, String> {
     let diagnostics_enabled = diagnostic_trace_id.is_some() && log::log_enabled!(log::Level::Info);
     let dispatch_started_at = diagnostics_enabled.then(Instant::now);
@@ -8485,7 +8490,7 @@ where
     let mut conn = get_conn_with_health_check(pool).await?;
     let timeout_error = format!("Query timed out after {} seconds", timeout.map_or(0, |timeout| timeout.as_secs()));
     let clock_for_query = progress_clock.clone();
-    let data_charset = pool.data_charset();
+    let data_charset = MySqlTextReading::exact(pool.data_charset());
     crate::execution::await_stream_with_progress_timeout(
         async move {
             if skip_foreign_key_checks {
@@ -8547,7 +8552,7 @@ pub async fn stream_query_rows(
         dialect,
         cancelled,
         false,
-        pool.data_charset(),
+        MySqlTextReading::exact(pool.data_charset()),
         |item| {
             if let MySqlQueryStreamItem::Row(row) = item {
                 on_row(&row)?;
@@ -8616,9 +8621,10 @@ pub async fn stream_query_result_on_conn_with_data_charset(
     dialect: MySqlQueryDialect,
     cancelled: &AtomicBool,
     spatial_as_wkb: bool,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: impl Into<MySqlTextReading>,
     mut on_item: impl FnMut(MySqlQueryStreamItem) -> Result<(), String>,
 ) -> Result<u64, String> {
+    let data_charset = data_charset.into();
     let row_limit = max_rows.unwrap_or(usize::MAX);
     let opaque_types = resolve_doris_opaque_column_types(conn, sql, dialect).await;
 
@@ -8674,7 +8680,7 @@ async fn stream_query_result_text(
     spatial_as_wkb: bool,
     opaque_types: &DorisOpaqueColumnTypes,
     on_item: &mut impl FnMut(MySqlQueryStreamItem) -> Result<(), String>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> Result<u64, String> {
     let mut result = conn.query_iter(sql).await.map_err(|e| e.to_string())?;
     if !advance_to_result_set_with_columns(&mut result).await? {
@@ -8728,7 +8734,7 @@ async fn stream_query_result_prepared(
     spatial_as_wkb: bool,
     opaque_types: &DorisOpaqueColumnTypes,
     on_item: &mut impl FnMut(MySqlQueryStreamItem) -> Result<(), String>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> Result<u64, String> {
     let mut result = conn.exec_iter(sql, ()).await.map_err(|e| e.to_string())?;
     let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().to_string()).collect();
@@ -8972,8 +8978,9 @@ pub async fn execute_transaction_statement_on_conn_with_data_charset(
     conn: &mut mysql_async::Conn,
     sql: &str,
     max_rows: Option<usize>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: impl Into<MySqlTextReading>,
 ) -> Result<MySqlTransactionExecution, MySqlTransactionError> {
+    let data_charset = data_charset.into();
     let started_at = Instant::now();
     let row_limit = query_result_row_limit(max_rows);
     let mut query = conn.query_iter(sql).await.map_err(transaction_error_from_mysql_error)?;
@@ -9093,8 +9100,9 @@ pub async fn execute_query_on_conn_with_limits_with_data_charset(
     result_key_columns: &[String],
     dialect: MySqlQueryDialect,
     diagnostic_trace_id: Option<&str>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: impl Into<MySqlTextReading>,
 ) -> Result<MySqlQueryResult, String> {
+    let data_charset = data_charset.into();
     execute_query_on_conn_with_limits_progress_with_data_charset(
         conn,
         sql,
@@ -9152,8 +9160,9 @@ pub async fn execute_query_on_conn_with_limits_progress_with_data_charset(
     dialect: MySqlQueryDialect,
     diagnostic_trace_id: Option<&str>,
     progress_clock: Option<&crate::execution::StreamProgressClock>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: impl Into<MySqlTextReading>,
 ) -> Result<MySqlQueryResult, String> {
+    let data_charset = data_charset.into();
     execute_query_on_conn_with_limits_progress_resolved(
         conn,
         sql,
@@ -9179,7 +9188,7 @@ async fn execute_query_on_conn_with_limits_progress_resolved(
     dialect: MySqlQueryDialect,
     diagnostic_trace_id: Option<&str>,
     progress_clock: Option<&crate::execution::StreamProgressClock>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: MySqlTextReading,
 ) -> Result<MySqlQueryResult, String> {
     let opaque_types = resolve_doris_opaque_column_types(conn, sql, dialect).await;
     let start = Instant::now();
@@ -9355,8 +9364,9 @@ pub async fn execute_query_results_on_conn_with_limits_with_data_charset(
     result_key_columns: &[String],
     dialect: MySqlQueryDialect,
     diagnostic_trace_id: Option<&str>,
-    data_charset: Option<MySqlDataCharset>,
+    data_charset: impl Into<MySqlTextReading>,
 ) -> Result<Vec<MySqlQueryResult>, String> {
+    let data_charset = data_charset.into();
     if is_result_set_query(sql, dialect) && (bare || prefers_text_protocol_query(sql, dialect)) {
         let opaque_types = resolve_doris_opaque_column_types(conn, sql, dialect).await;
         let start = Instant::now();
@@ -10556,11 +10566,14 @@ mod tests {
             let column = mysql_test_column(kind, 45, ColumnFlags::empty(), u32::MAX);
             let row = mysql_test_row_with_columns(vec![Value::Bytes(carrier.as_bytes().to_vec())], vec![column]);
             assert_eq!(mysql_value_to_json_with_data_charset(&row, 0, codec), serde_json::json!("缤纷彩虹"));
-            assert_eq!(mysql_value_to_json_for_export(&row, 0, false, codec).unwrap(), serde_json::json!("缤纷彩虹"));
+            assert_eq!(
+                mysql_value_to_json_for_export(&row, 0, false, codec.into()).unwrap(),
+                serde_json::json!("缤纷彩虹")
+            );
             assert_eq!(mysql_value_to_json_with_data_charset(&row, 0, None), mysql_value_to_json(&row, 0));
             let mut spatial = mysql_spatial_column_builder(row.columns_ref());
             assert_eq!(
-                mysql_row_to_json_with_srids(&row, &mut spatial, &[], codec).0[0],
+                mysql_row_to_json_with_srids(&row, &mut spatial, &[], codec.into()).0[0],
                 serde_json::json!("缤纷彩虹")
             );
         }
@@ -10587,6 +10600,9 @@ mod tests {
             vec![mysql_test_column(ColumnType::MYSQL_TYPE_VAR_STRING, 45, ColumnFlags::empty(), 100)],
         );
         assert_eq!(mysql_value_to_json(&row, 0), serde_json::json!("中"));
+        // A copy of the data gets what the server holds.
+        let exact = MySqlTextReading::exact(None);
+        assert_eq!(mysql_value_to_json_with_data_charset(&row, 0, exact), serde_json::json!("ä¸\u{AD}"));
         assert_eq!(mysql_value_to_json_with_data_charset(&row, 0, codec), serde_json::json!("ä¸\u{AD}"));
     }
 
@@ -10603,7 +10619,7 @@ mod tests {
             Some(5),
             &HashSet::new(),
             &[],
-            Some(MySqlDataCharset::Gbk),
+            Some(MySqlDataCharset::Gbk).into(),
         );
         assert_eq!(values[0], serde_json::json!("缤..."));
         assert_eq!(
@@ -10645,7 +10661,7 @@ mod tests {
             mysql_value_to_json_with_data_charset(&carrier, 0, codec),
             mysql_value_to_json_with_data_charset(&unicode, 0, codec)
         );
-        let original = mysql_original_key_cells(&carrier, 0, &indexes, codec);
+        let original = mysql_original_key_cells(&carrier, 0, &indexes, codec.into());
         assert_eq!(
             original,
             vec![
@@ -10653,11 +10669,14 @@ mod tests {
                 OriginalKeyCell { row_index: 0, column_index: 1, value: mysql_value_to_json(&carrier, 1) },
             ]
         );
-        assert_ne!(original[0].value, mysql_original_key_cells(&unicode, 1, &indexes, codec)[0].value);
+        assert_ne!(original[0].value, mysql_original_key_cells(&unicode, 1, &indexes, codec.into())[0].value);
         let heuristic = row("ä¸\u{AD}");
         assert_eq!(mysql_value_to_json(&heuristic, 0), serde_json::json!("中"));
-        assert_eq!(mysql_original_key_cells(&heuristic, 2, &indexes, codec)[0].value, serde_json::json!("ä¸\u{AD}"));
-        assert!(mysql_original_key_cells(&carrier, 0, &indexes, None).is_empty());
+        assert_eq!(
+            mysql_original_key_cells(&heuristic, 2, &indexes, codec.into())[0].value,
+            serde_json::json!("ä¸\u{AD}")
+        );
+        assert!(mysql_original_key_cells(&carrier, 0, &indexes, None.into()).is_empty());
         let alias =
             mysql_test_column(ColumnType::MYSQL_TYPE_VAR_STRING, 45, ColumnFlags::empty(), 100).with_name(b"alias_key");
         assert_eq!(mysql_result_key_column_indexes(&[alias], &["alias_key".into()]), HashSet::from([0]));
@@ -10681,7 +10700,7 @@ mod tests {
             for value in values {
                 let row =
                     mysql_test_row_with_columns(vec![Value::Bytes(value.as_bytes().to_vec())], vec![column.clone()]);
-                let keys = mysql_original_key_cells(&row, 0, &indexes, Some(MySqlDataCharset::Gbk));
+                let keys = mysql_original_key_cells(&row, 0, &indexes, Some(MySqlDataCharset::Gbk).into());
                 assert_eq!(keys[0].value, serde_json::json!(value));
                 let wire = serde_json::to_string(&keys).unwrap();
                 let restored: Vec<OriginalKeyCell> = serde_json::from_str(&wire).unwrap();
@@ -10713,11 +10732,11 @@ mod tests {
         let protected = mysql_result_protected_column_indexes(row.columns_ref(), &[]);
         let mut spatial = mysql_spatial_column_builder(row.columns_ref());
         let (values, _, cells) =
-            mysql_row_to_json_with_srids_and_previews(&row, &mut spatial, 0, Some(1), &protected, &[], codec);
+            mysql_row_to_json_with_srids_and_previews(&row, &mut spatial, 0, Some(1), &protected, &[], codec.into());
         assert_eq!(values[0], serde_json::json!("ÖÐ"));
         assert!(cells.is_empty(), "core owns server-marker pending metadata");
         assert!(
-            mysql_original_key_cells(&row, 0, &HashSet::from([0]), codec).is_empty(),
+            mysql_original_key_cells(&row, 0, &HashSet::from([0]), codec.into()).is_empty(),
             "a truncated expression is not an authoritative key"
         );
     }
@@ -10745,7 +10764,7 @@ mod tests {
             &row,
             0,
             &HashSet::from([0]),
-            Some(MySqlDataCharset::Gbk),
+            Some(MySqlDataCharset::Gbk).into(),
             Some(100)
         )
         .is_err());
@@ -10753,11 +10772,11 @@ mod tests {
             &row,
             1,
             &HashSet::from([0]),
-            Some(MySqlDataCharset::Gbk),
+            Some(MySqlDataCharset::Gbk).into(),
             Some(100)
         )
         .unwrap());
-        assert!(mysql_legacy_key_bytes_fit_budget(&row, 0, &HashSet::from([0]), None, Some(100)).unwrap());
+        assert!(mysql_legacy_key_bytes_fit_budget(&row, 0, &HashSet::from([0]), None.into(), Some(100)).unwrap());
     }
 
     #[test]
@@ -10769,7 +10788,7 @@ mod tests {
         );
         let codec = Some(MySqlDataCharset::Gbk);
         assert_eq!(mysql_value_to_json_with_data_charset(&row, 0, codec), crate::binary_value_to_json(&bytes));
-        let (preview, size) = mysql_bounded_value_preview(&row, 0, 5, &HashSet::new(), codec).unwrap();
+        let (preview, size) = mysql_bounded_value_preview(&row, 0, 5, &HashSet::new(), codec.into()).unwrap();
         assert_eq!(preview, serde_json::json!("0xff..."));
         assert_eq!(size, 100);
     }
@@ -12893,7 +12912,7 @@ mod tests {
         let column = Column::new(ColumnType::MYSQL_TYPE_STRING).with_name(b"v2").with_character_set(33);
         let row = mysql_test_row_with_columns(vec![Value::Bytes(vec![0x00, 0xff, 0x01])], vec![column.clone()]);
         assert_eq!(
-            mysql_value_to_json_with_effective_type(&row, 0, Some("agg_state<sum(int)>"), None),
+            mysql_value_to_json_with_effective_type(&row, 0, Some("agg_state<sum(int)>"), None.into()),
             serde_json::json!("0x00ff01")
         );
         assert!(ensure_doris_opaque_cells_fit_budget(&row, &["agg_state<sum(int)>".to_string()], Some(7))
@@ -12908,14 +12927,14 @@ mod tests {
 
         let null_row = mysql_test_row_with_columns(vec![Value::NULL], vec![column]);
         assert_eq!(
-            mysql_value_to_json_with_effective_type(&null_row, 0, Some("agg_state<sum(int)>"), None),
+            mysql_value_to_json_with_effective_type(&null_row, 0, Some("agg_state<sum(int)>"), None.into()),
             serde_json::Value::Null
         );
 
         let unexpected =
             mysql_test_row_with_columns(vec![Value::Int(42)], vec![Column::new(ColumnType::MYSQL_TYPE_LONG)]);
         assert_eq!(
-            mysql_value_to_json_with_effective_type(&unexpected, 0, Some("agg_state<sum(int)>"), None),
+            mysql_value_to_json_with_effective_type(&unexpected, 0, Some("agg_state<sum(int)>"), None.into()),
             serde_json::json!(42)
         );
     }
@@ -13041,8 +13060,15 @@ mod tests {
         let protected = mysql_result_protected_column_indexes(row.columns_ref(), &["id".to_string()]);
         let mut spatial_columns = mysql_spatial_column_builder(row.columns_ref());
 
-        let (values, _srids, cells) =
-            mysql_row_to_json_with_srids_and_previews(&row, &mut spatial_columns, 7, Some(1024), &protected, &[], None);
+        let (values, _srids, cells) = mysql_row_to_json_with_srids_and_previews(
+            &row,
+            &mut spatial_columns,
+            7,
+            Some(1024),
+            &protected,
+            &[],
+            None.into(),
+        );
 
         assert_eq!(values[0], serde_json::json!("k".repeat(2048)));
         assert_eq!(values[1].as_str().map(str::len), Some(1027));
@@ -13077,8 +13103,15 @@ mod tests {
         let protected = mysql_result_protected_column_indexes(row.columns_ref(), &[]);
         let mut spatial_columns = mysql_spatial_column_builder(row.columns_ref());
 
-        let (values, _srids, cells) =
-            mysql_row_to_json_with_srids_and_previews(&row, &mut spatial_columns, 0, Some(512), &protected, &[], None);
+        let (values, _srids, cells) = mysql_row_to_json_with_srids_and_previews(
+            &row,
+            &mut spatial_columns,
+            0,
+            Some(512),
+            &protected,
+            &[],
+            None.into(),
+        );
 
         assert_eq!(values[0], serde_json::json!("k".repeat(2048)));
         assert_eq!(
@@ -13123,8 +13156,15 @@ mod tests {
         let protected = mysql_result_protected_column_indexes(row.columns_ref(), &[]);
         let mut spatial_columns = mysql_spatial_column_builder(row.columns_ref());
 
-        let (values, _srids, cells) =
-            mysql_row_to_json_with_srids_and_previews(&row, &mut spatial_columns, 0, Some(256), &protected, &[], None);
+        let (values, _srids, cells) = mysql_row_to_json_with_srids_and_previews(
+            &row,
+            &mut spatial_columns,
+            0,
+            Some(256),
+            &protected,
+            &[],
+            None.into(),
+        );
 
         assert_eq!(values[0].as_str().map(str::len), Some(500));
         assert!(values[1].as_str().is_some_and(|value| value.ends_with("...")));
@@ -13159,7 +13199,7 @@ mod tests {
             Some(512),
             &HashSet::new(),
             &[],
-            None,
+            None.into(),
         );
 
         let preview = values[0].as_str().unwrap();

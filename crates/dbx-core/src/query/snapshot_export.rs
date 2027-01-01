@@ -319,7 +319,8 @@ fn stream_formula_guard(reader: impl Read) -> Result<bool, LargeValueOperationEr
     let mut bytes = BufReader::new(reader).bytes();
     let mut next = || bytes.next().transpose().map_err(snapshot_read_error);
     let mut byte = next()?;
-    if byte == Some(b'\'') {
+    let apostrophe = byte == Some(b'\'');
+    if apostrophe {
         byte = next()?;
         if byte == Some(b'\'') {
             return Ok(true);
@@ -331,29 +332,24 @@ fn stream_formula_guard(reader: impl Read) -> Result<bool, LargeValueOperationEr
     if byte != Some(b'-') {
         return Ok(byte.is_some_and(|b| b"=+@\t\r".contains(&b)));
     }
+    // An import takes the apostrophe before any negative number for a guard.
+    if apostrophe {
+        return Ok(true);
+    }
     byte = next()?;
     if matches!(byte, Some(b'+') | Some(b'-')) {
         byte = next()?;
     }
     let mut digits = 0_usize;
-    let mut significant = 0;
     let mut dot = false;
     loop {
         match byte {
             Some(b'0'..=b'9') => {
                 digits += 1;
-                if byte != Some(b'0') || significant > 0 {
-                    significant += 1;
-                }
-                if significant > 15 {
-                    return Ok(true);
-                }
             }
             Some(b'.') if !dot && digits > 0 => {
                 dot = true;
                 digits = 0;
-                // Precision is shared across both sides of the decimal point.
-                // Only leading zeros before the first nonzero digit are ignored.
             }
             None => return Ok(digits == 0),
             _ => return Ok(true),
@@ -387,6 +383,8 @@ mod tests {
             "-2+cmd",
             "-",
             "'-1",
+            "'  -1.5",
+            "-9223372036854775808",
             "'=cmd",
             "''text",
             "'plain",

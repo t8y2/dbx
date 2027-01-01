@@ -30,6 +30,9 @@ const NUMBER_TYPES = ["int", "serial", "number", "numeric", "decimal", "float", 
 
 const SKIPPED_TYPES = ["blob", "binary", "bytea", "image", "geometry", "geography"];
 
+// Keep in step with crates/dbx-sql-data/src/database_search_sql.rs.
+const NOT_NUMBER_TYPES = ["interval", "range", "array", "[", "<", "map(", "tuple(", "struct", "row(", "nested", "set(", "list(", "enum"];
+
 /** 文本/数值列判定只读 data_type,兼容批量取列的最小列结构。 */
 type SearchableColumn = Pick<ColumnInfo, "data_type">;
 
@@ -46,6 +49,7 @@ export function isTextSearchColumn(column: SearchableColumn): boolean {
 export function isNumericSearchColumn(column: SearchableColumn): boolean {
   const type = normalizedType(column);
   if (SKIPPED_TYPES.some((skipped) => type.includes(skipped))) return false;
+  if (type.startsWith("_") || NOT_NUMBER_TYPES.some((other) => type.includes(other)) || (type.includes("point") && !type.includes("float"))) return false;
   return NUMBER_TYPES.some((numberType) => type.includes(numberType));
 }
 

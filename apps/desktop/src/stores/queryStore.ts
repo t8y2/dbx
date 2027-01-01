@@ -221,6 +221,7 @@ import { disposeAllSqlServerActivityTraces, disposeSqlServerActivityTrace } from
 import type { SavedSqlFile } from "@/types/database";
 import i18n, { currentLocale } from "@/i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { repeatingChangesData, STATEMENT_NOT_REPEATED } from "@/lib/query/repeatedStatement";
 import type { SqlExecutionTargetContext } from "@/lib/database/sqlExecutionTargetRegistry";
 import { targetDefaultDatabase } from "@/lib/database/sqlExecutionTargetCapabilities";
 import type { DriverProfileWorkspaceScope } from "@/lib/database/driverProfileExtensions";
@@ -8549,6 +8550,8 @@ export const useQueryStore = defineStore("query", () => {
        * Explicit executions keep capturing runs.
        */
       refreshActiveResultRun?: boolean;
+      /** The user agreed to run SQL that changes data again. */
+      repeatConfirmed?: boolean;
       targetContext?: SqlExecutionTargetContext;
       executionTarget?: MultiDbExecutionTarget;
       onExecutionStarted?: (executionTab: QueryTab) => void;
@@ -8830,6 +8833,7 @@ export const useQueryStore = defineStore("query", () => {
     let oracleBatch: OracleBatchRowIds | undefined;
     let pageOffset: number | undefined;
     let countSql: string | undefined;
+    let changesData = false;
     let exactQueryRowBound: number | undefined;
     let useAgentResultSession = false;
     let needsOffsetReplay = false;
@@ -9717,6 +9721,8 @@ export const useQueryStore = defineStore("query", () => {
         });
         const canPaginateSqlServerUseScript = !!sqlServerUseScript && !!plan.pageSql && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number";
         if (plan.paginationError) throw new Error(plan.paginationError);
+        changesData = plan.changesData === true;
+        if (changesData && options?.refreshActiveResultRun && !options.repeatConfirmed) throw new Error(STATEMENT_NOT_REPEATED);
         const boundedCursorPagination = !options?.appendResult && plan.useAgentResultSession && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number" ? limitQueryPagination({ limit: plan.pageLimit, offset: plan.pageOffset }, queryResultMaxRows) : undefined;
         const effectiveCursorOffset = boundedCursorPagination?.offset ?? pagination.offset;
         if (effectiveDbType === "oceanbase-oracle" && tab.autoCommit === false && plan.useAgentResultSession && !plan.pageSql && effectiveCursorOffset > 0 && !pagination.sessionId) {
@@ -9763,6 +9769,8 @@ export const useQueryStore = defineStore("query", () => {
             pageOffset = pagination.offset;
           }
         }
+      } else if (tab.mode === "query") {
+        if (options?.refreshActiveResultRun && !options.repeatConfirmed && (await repeatingChangesData(sqlToExecute, effectiveDbType))) throw new Error(STATEMENT_NOT_REPEATED);
       } else if (tab.mode === "data") {
         const requestedPagination = {
           limit: options?.pagination?.limit ?? tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize),
@@ -10630,6 +10638,7 @@ export const useQueryStore = defineStore("query", () => {
         current.resultExecutedPageOffset = pageOffset;
         current.resultQueryResultMaxRowsOverride = shouldAppendResult ? current.resultQueryResultMaxRowsOverride : appliedQueryResultMaxRowsOverride;
         current.resultCountSql = countSql;
+        if (changesData && current.result && !current.results) current.result.changes_data = true;
         current.resultSessionId = current.result?.session_id ?? undefined;
         current.resultClientSessionId = current.resultSessionId ? executionClientSessionId : undefined;
         const hasPreservedTotalRowCount = options?.preserveTotalRowCountDuringExecution === true && typeof current.resultTotalRowCount === "number";

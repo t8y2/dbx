@@ -3544,20 +3544,48 @@ fn dameng_page_of_repeated_names(
         || !may_repeat_column_names(statement)
         || has_top_level_rownum(statement)
         || has_top_level_top(statement)
-        || has_top_level_fetch_first(statement)
-        || has_top_level_offset_fetch_next(statement, false)
     {
         return None;
     }
-    if has_top_level_limit(statement) {
+    let tokens = top_level_sql_tokens(statement);
+    if tokens.iter().any(|token| token.text == "LIMIT") {
         return rewrite_literal_top_level_limit(statement, limit, offset, "", true);
     }
-    // OFFSET n ROWS and FETCH NEXT without OFFSET are valid Dameng row limits.
-    if top_level_sql_tokens(statement).iter().any(|token| matches!(token.text.as_str(), "OFFSET" | "FETCH")) {
-        return None;
+    if tokens.iter().any(|token| matches!(token.text.as_str(), "OFFSET" | "FETCH")) {
+        return rewrite_dameng_row_limit(statement, limit, offset);
     }
     let offset = if offset > 0 { format!(" OFFSET {offset}") } else { String::new() };
     Some(append_or_insert_before_locking(statement, &format!("LIMIT {limit}{offset}")))
+}
+
+/// Narrows `OFFSET n ROWS`, `FETCH NEXT n ROWS ONLY` or both at the end of a query to the page.
+fn rewrite_dameng_row_limit(statement: &str, limit: usize, offset: usize) -> Option<String> {
+    let tokens = top_level_sql_tokens(statement);
+    let first = tokens.iter().find(|token| matches!(token.text.as_str(), "OFFSET" | "FETCH"))?;
+    let mut cursor = first.start;
+    let keyword = |cursor: &mut usize, names: &[&str]| {
+        let start = skip_sql_whitespace(statement, *cursor);
+        let end = names.iter().find_map(|name| skip_sql_keyword(statement, start, name))?;
+        *cursor = skip_sql_whitespace(statement, end);
+        Some(())
+    };
+    let (mut user_offset, mut row_count) = (0, None);
+    if keyword(&mut cursor, &["OFFSET"]).is_some() {
+        user_offset = parse_usize_literal(statement, &mut cursor)?;
+        keyword(&mut cursor, &["ROWS", "ROW"])?;
+    }
+    if keyword(&mut cursor, &["FETCH"]).is_some() {
+        keyword(&mut cursor, &["NEXT", "FIRST"])?;
+        row_count = Some(parse_usize_literal(statement, &mut cursor)?);
+        keyword(&mut cursor, &["ROWS", "ROW"])?;
+        keyword(&mut cursor, &["ONLY"])?;
+    }
+    if cursor < statement.len() {
+        return None;
+    }
+    let page_limit = row_count.map_or(limit, |rows| limit.min(rows.saturating_sub(offset)));
+    let page_offset = user_offset.checked_add(offset)?;
+    Some(append_sql_suffix(statement[..first.start].trim_end(), &format!(" LIMIT {page_limit} OFFSET {page_offset};")))
 }
 
 /// Whether two columns of a result can have the same name. A wildcard is only known to have
@@ -10186,8 +10214,7 @@ WHERE u.id = picked.id;
             "SELECT id, name FROM t",
             "SELECT a.id, b.id AS b_id FROM a JOIN b ON b.a_id = a.id",
             "SELECT TOP 500 id, id FROM t",
-            "SELECT id, id FROM t ORDER BY id OFFSET 7 ROWS",
-            "SELECT id, id FROM t ORDER BY id FETCH NEXT 3 ROWS ONLY",
+            "SELECT id, name FROM t ORDER BY id OFFSET 7 ROWS",
         ] {
             assert!(page(sql, 100).contains("ROWNUM AS \"__dbx_row_num\""), "{sql}");
         }
@@ -10200,6 +10227,11 @@ WHERE u.id = picked.id;
             ("OFFSET 7 LIMIT 150", 0, "LIMIT 100 OFFSET 7"),
             ("OFFSET 7 LIMIT 150", 100, "LIMIT 50 OFFSET 107"),
             ("LIMIT 50", 100, "LIMIT 0 OFFSET 100"),
+            ("OFFSET 7 ROWS", 0, "LIMIT 100 OFFSET 7"),
+            ("OFFSET 7 ROWS", 100, "LIMIT 100 OFFSET 107"),
+            ("FETCH NEXT 150 ROWS ONLY", 100, "LIMIT 50 OFFSET 100"),
+            ("fetch first 1 row only", 0, "LIMIT 1 OFFSET 0"),
+            ("OFFSET 7 ROWS FETCH NEXT 150 ROWS ONLY", 100, "LIMIT 50 OFFSET 107"),
         ] {
             let sql = format!("SELECT id, id FROM t ORDER BY id {limit}");
             assert_eq!(page(&sql, offset), format!("SELECT id, id FROM t ORDER BY id {expected};"), "{limit} {offset}");

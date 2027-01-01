@@ -431,3 +431,28 @@ test.each([
   assert.equal(activeOutputView.value, "result");
   assert.deepEqual(tab.result?.rows, [[schema]]);
 });
+
+test("a selected procedure still needs read-only and production approval before execution", async () => {
+  const { useReadOnlyUnlockStore } = await import("../../apps/desktop/src/stores/readOnlyUnlockStore.ts");
+  const { useProductionSafetyStore } = await import("../../apps/desktop/src/stores/productionSafetyStore.ts");
+  const config = { ...connection(), db_type: "sqlserver", read_only: true, is_production: true };
+  const fullSql = "ALTER PROC reports.orders AS SELECT 1";
+  const store = useQueryStore();
+  store.tabs.push({ id: "proc", connectionId: config.id, database: "shop", schema: "reports", title: "orders", sql: fullSql, mode: "query", objectSource: { schema: "reports", name: "orders", objectType: "PROCEDURE" } } as any);
+  const tab = store.tabs.at(-1)!;
+  vi.spyOn(useConnectionStore(), "getConfig").mockReturnValue(config as any);
+  const execute = vi.spyOn(store, "executeCurrentSql").mockResolvedValue(undefined);
+  const writes = vi.spyOn(useReadOnlyUnlockStore(), "requestUnlock").mockResolvedValue(false);
+  const production = vi.spyOn(useProductionSafetyStore(), "requestConfirmation").mockResolvedValue(false);
+  const execution = useSqlExecution({ activeTab: computed(() => tab), activeConnection: computed(() => config as any), executableSql: computed(() => fullSql), activeOutputView: ref("result") });
+  const selectionFrom = fullSql.indexOf("orders");
+  const selection = { fullSql, selectedSql: "orders", selectionFrom, selectionTo: selectionFrom + 6, cursorPos: selectionFrom, manualSelection: true as const };
+  await execution.tryExecute(selection);
+  assert.equal(writes.mock.calls.length, 1);
+  assert.equal(production.mock.calls.length, 0);
+  assert.equal(execute.mock.calls.length, 0);
+  config.read_only = false;
+  await execution.tryExecute(selection);
+  assert.equal(production.mock.calls[0]?.[0].sql, "EXEC [reports].[orders];");
+  assert.equal(execute.mock.calls.length, 0);
+});

@@ -20,7 +20,7 @@ import type {
   TreeNode,
 } from "@/types/database";
 import type { SqlCompletionColumn, SqlCompletionForeignKey, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
-import { usesOracleCurrentSchemaCompletion, isOracleCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
+import { usesOracleCurrentSchemaCompletion, isOracleCompletionDatabase, completionCandidateSchemaBoost, oracleCompletionPreferredSchema } from "@/lib/sql/oracleCompletionSession";
 import { mergeSqlObjectNavigationType, sqlObjectNavigationTypeFromTableType } from "@/lib/sql/sqlNavigation";
 import * as api from "@/lib/backend/api";
 import { invalidateSchemaOptionsCache } from "@/lib/database/schemaOptionsCache";
@@ -779,19 +779,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     });
   }
 
-  const ORACLE_SYSTEM_COMPLETION_SCHEMAS = new Set(["SYS", "SYSTEM", "SYSMAN", "DBSNMP", "OUTLN", "XDB", "MDSYS", "CTXSYS", "WMSYS"]);
   const FILTERED_ROUTINE_COMPLETION_DATABASES = new Set<DatabaseType>(["mysql", "postgres", "sqlserver", "oracle", "oceanbase-oracle", "opengauss"]);
-
-  function completionPreferredSchema(connectionId: string, preferredSchema?: string): string | undefined {
-    return preferredSchema?.trim() || getConfig(connectionId)?.username?.trim() || undefined;
-  }
-
-  function completionCandidateSchemaBoost(schema: string | null | undefined, preferredSchema?: string): number {
-    if (schema && preferredSchema && schema.toLowerCase() === preferredSchema.toLowerCase()) return 2400;
-    if (schema?.toUpperCase() === "PUBLIC") return 1200;
-    if (schema && ORACLE_SYSTEM_COMPLETION_SCHEMAS.has(schema.toUpperCase())) return -1200;
-    return 0;
-  }
 
   function completionCandidateApplyName(name: string, schema: string | null | undefined, preferredSchema?: string): string {
     if (!schema || schema.toUpperCase() === "PUBLIC" || (preferredSchema && schema.toLowerCase() === preferredSchema.toLowerCase())) return name;
@@ -908,9 +896,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     matchMode: CompletionAssistantMatchMode = "prefix",
     options: { activateConnection?: boolean; allowConnection?: boolean; requireComplete?: boolean } = {},
   ): Promise<SqlCompletionTable[]> {
-    const oracleAssistant = isOracleCompletionDatabase(getConfig(connectionId)?.db_type);
+    const config = getConfig(connectionId);
+    const oracleAssistant = isOracleCompletionDatabase(config?.db_type);
     const effectiveSchema = globalSearch ? undefined : schema?.trim() || currentSchema?.trim() || undefined;
-    const preferredSchema = oracleAssistant ? completionPreferredSchema(connectionId, globalSearch ? currentSchema : (schema ?? currentSchema)) : effectiveSchema;
+    const preferredSchema = oracleAssistant ? oracleCompletionPreferredSchema(globalSearch ? currentSchema : (schema ?? currentSchema), config?.username) : effectiveSchema;
     const objectKinds: CompletionAssistantObjectKind[] = ["table", "view"];
     const response = await completionAssistantSearch(
       {
@@ -948,11 +937,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     requestRevision = completionCacheRevision(connectionId, database),
     options: { requireComplete?: boolean } = {},
   ): Promise<SqlCompletionObject[]> {
-    const databaseType = getConfig(connectionId)?.db_type;
+    const config = getConfig(connectionId);
+    const databaseType = config?.db_type;
     const oracleAssistant = isOracleCompletionDatabase(databaseType);
     const requestedSchema = schema?.trim() || currentSchema?.trim() || undefined;
     const sequenceOnly = objectKinds.length === 1 && objectKinds[0] === "sequence";
-    const preferredSchema = oracleAssistant ? completionPreferredSchema(connectionId, currentSchema) : requestedSchema || (!sequenceOnly && databaseType === "postgres" ? "public" : databaseType === "mysql" ? database : undefined);
+    const preferredSchema = oracleAssistant ? oracleCompletionPreferredSchema(currentSchema, config?.username) : requestedSchema || (!sequenceOnly && databaseType === "postgres" ? "public" : databaseType === "mysql" ? database : undefined);
     const response = await completionAssistantSearch(
       {
         connection_id: connectionId,

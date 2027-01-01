@@ -66,7 +66,7 @@ import { currentExecutableStatementRange } from "@/lib/sql/sqlStatementRanges";
 import { isSchemaAware, normalizeDorisExternalCatalogName, shouldShowDorisCatalogTree, supportsDatabaseNameCompletion } from "@/lib/database/databaseFeatureSupport";
 import { sqlSnippetDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { oracleDatabaseLinkCompletionItems } from "@/lib/sql/oracleDatabaseLinkCompletion";
-import { isOracleCompletionDatabase, isSequenceCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
+import { isOracleCompletionDatabase, isSequenceCompletionDatabase, oracleCompletionPreferredSchema } from "@/lib/sql/oracleCompletionSession";
 import { buildRedisCompletionItemsFromContext, getRedisCompletionContext, getRedisCompletionResultValidFor, shouldAutoOpenRedisCompletion, takesKeyArgument } from "@/lib/redis/redisCompletion";
 import { buildGraphCompletionItems, getGraphCompletionContext, graphCompletionValidFor, shouldAutoOpenGraphCompletion } from "@/lib/graph/graphCompletion";
 import { isGraphQueryDatabase, type GraphQueryDatabase } from "@/lib/graph/graphQueryLanguage";
@@ -1637,6 +1637,13 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return (crossSchemaFallback || unscoped) && mode !== "never" ? "always" : mode;
   }
 
+  function completionItemSchema(context: SqlCompletionContext, schema?: string) {
+    // 登录用户只用于未限定候选的排序和写入，列查询和包成员仍按会话解析。
+    if (context.qualifier || !isOracleCompletionDatabase(props.databaseType) || !props.connectionId) return schema;
+    if (!context.suggestTables && !shouldLoadCompletionObjects(context)) return schema;
+    return oracleCompletionPreferredSchema(schema, connectionStore.getConfig(props.connectionId)?.username);
+  }
+
   function buildLocalSqlCompletionResult(completionContext: ReturnType<typeof getSqlCompletionContext>, fullDoc: string, position: number, scope: CompletionMetadataScope, localSchema: SqlLocalSchemaOverlay) {
     if (!props.connectionId || props.database == null) return null;
     const catalogCapable = supportsCatalogDatabaseQualifierCompletion();
@@ -1805,7 +1812,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       dialect: props.dialect,
       databaseType: snippetDatabaseType.value,
       driverProfile: sqlDriverProfile.value,
-      currentSchema: scope.schema,
+      currentSchema: completionItemSchema(completionContext, scope.schema),
       keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
       functionCase: settingsStore.editorSettings.sqlFormatter.functionCase,
       identifierCase: settingsStore.editorSettings.sqlFormatter.identifierCase,
@@ -2558,7 +2565,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       dialect: props.dialect,
       databaseType: snippetDatabaseType.value,
       driverProfile: sqlDriverProfile.value,
-      currentSchema: resolvedRoutineSchema,
+      currentSchema: completionItemSchema(completionContext, resolvedRoutineSchema),
       keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
       functionCase: settingsStore.editorSettings.sqlFormatter.functionCase,
       identifierCase: settingsStore.editorSettings.sqlFormatter.identifierCase,

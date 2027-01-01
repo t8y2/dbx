@@ -6808,6 +6808,7 @@ export interface TableImportParseOptions {
   dataStartRow?: number | null;
   lastDataRow?: number | null;
   trimValues?: boolean | null;
+  decodeFormulaGuard?: boolean | null;
   emptyStringAsNull?: boolean | null;
   /** 分隔文本里代表 NULL 的字面量。缺省表示用后端默认值 `\N`；空串表示关闭字面量，退回「空字段即 NULL」。 */
   nullLiteral?: string | null;

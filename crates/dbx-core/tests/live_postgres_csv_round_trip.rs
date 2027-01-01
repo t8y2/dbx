@@ -5,8 +5,7 @@ use dbx_core::query::execute_sql_statement;
 use dbx_core::table_import::{import_table_file_core, TableImportRequest};
 use serde_json::json;
 
-/// Numbers leave a table without the guard against formulas, other text keeps it, and an
-/// import reads back both this file and one of an older version that guarded numbers too.
+/// Explicit DBX guard decoding preserves the exported long numbers and literal text.
 #[tokio::test]
 #[ignore = "requires DBX_LIVE_TRANSFER_POSTGRES_HOST, PORT, USER and PASSWORD"]
 async fn live_postgres_csv_round_trip_keeps_numbers_and_guarded_text() {
@@ -29,6 +28,7 @@ async fn live_postgres_csv_round_trip_keeps_numbers_and_guarded_text() {
         let request: TableImportRequest = serde_json::from_value(json!({
             "importId": table, "connectionId": "pg", "database": "postgres", "schema": schema, "table": table,
             "filePath": file, "mappings": mappings, "mode": "append", "batchSize": 100,
+            "parseOptions": {"decodeFormulaGuard": true},
         }))
         .map_err(|error| error.to_string())?;
         let pool = state.get_or_create_pool("pg", Some("postgres")).await?;
@@ -39,7 +39,7 @@ async fn live_postgres_csv_round_trip_keeps_numbers_and_guarded_text() {
 
     let outcome = async {
         run(format!("CREATE SCHEMA {schema}")).await?;
-        for table in ["boats", "again", "older"] {
+        for table in ["boats", "again"] {
             let columns = "id int PRIMARY KEY, large bigint, exact numeric, note text";
             run(format!("CREATE TABLE {schema}.{table} ({columns})")).await?;
         }
@@ -54,17 +54,14 @@ async fn live_postgres_csv_round_trip_keeps_numbers_and_guarded_text() {
         let text = std::fs::read_to_string(&file).unwrap();
         let wanted = run(format!("SELECT * FROM {schema}.boats ORDER BY id")).await?.rows;
         let again = import("again").await?;
-        std::fs::write(&file, text.replace("\"-", "\"'-")).unwrap();
-        let older = import("older").await?;
-        Ok::<_, String>((text, wanted, again, older))
+        Ok::<_, String>((text, wanted, again))
     }
     .await;
     let _ = run(format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
 
-    let (text, wanted, again, older) = outcome.unwrap();
+    let (text, wanted, again) = outcome.unwrap();
     assert!(text.contains("-9007199254740993") && text.contains("-12345678901234567890.123"), "{text}");
-    assert!(!text.contains("'-9") && !text.contains("'-1") && text.contains("\"'=1+1\""), "{text}");
+    assert!(text.contains("'-9") && text.contains("'-1") && text.contains("\"'=1+1\""), "{text}");
     assert_eq!(wanted.len(), 2);
     assert_eq!(again, wanted, "{text}");
-    assert_eq!(older, wanted);
 }

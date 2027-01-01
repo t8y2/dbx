@@ -8053,6 +8053,8 @@ export default withEnglishFallback({
     encodingDetected: "偵測結果：{encoding}",
     hasHeader: "首列為標頭",
     trimValues: "裁剪空白",
+    decodeFormulaGuard: "還原 DBX 匯出的防護撇號",
+    decodeFormulaGuardHint: "僅用於 DBX 匯出的分隔文字檔案。",
     emptyStringAsNull: "空字串作為 NULL",
     emptyStringAsNullHint: "勾選後空欄位一律以 NULL 匯入（此時檔案裡的 \\N 以一般文字匯入）；不勾選則空欄位保留為空字串，並把 \\N 以 NULL 匯入。",
     emptyStringAsNullExcelHint: "勾選後空字串識別為 NULL；不勾選則保留為空字串。",

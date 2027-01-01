@@ -268,7 +268,7 @@ mod tests {
     fn negative_decimal_text_cells_are_copied_verbatim() {
         // 回归：驱动把 DECIMAL/NUMERIC/BIGINT 以字符串下发（PG numeric、MySQL
         // DECIMAL 都是 Value::String），负值曾因 `-` 触发符被复制成 `'-1`。
-        // 整串数字字面量豁免；`+` 号形态与注入载荷仍守卫。
+        // 整串数字字面量豁免；超 Excel 15 位精度、`+` 号形态与注入载荷仍守卫。
         for extractor in [DataGridExtractorId::Tsv, DataGridExtractorId::Csv, DataGridExtractorId::PipeSeparated] {
             let out = neutralize(
                 extractor,
@@ -282,7 +282,7 @@ mod tests {
             );
             assert_eq!(out[0], json!("-1"), "extractor {extractor:?}");
             assert_eq!(out[1], json!("-123.45"), "extractor {extractor:?}");
-            assert_eq!(out[2], json!("-9223372036854775808"), "extractor {extractor:?}");
+            assert_eq!(out[2], json!("'-9223372036854775808"), "extractor {extractor:?}");
             assert_eq!(out[3], json!("'+8613800000000"), "extractor {extractor:?}");
             assert_eq!(out[4], json!("'-2+1+cmd|'x'"), "extractor {extractor:?}");
         }

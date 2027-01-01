@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QueryResult, QueryTab } from "@/types/database";
-import { hasQueryOutput } from "../queryOutput";
+import { hasQueryOutput, queryResultsDockedRight } from "../queryOutput";
 
 const emptyResult: QueryResult = { columns: ["id"], rows: [], affected_rows: 0, execution_time_ms: 1 };
 
@@ -27,5 +27,25 @@ describe("hasQueryOutput", () => {
     ["missing cached result", { resultEvicted: true, resultCacheState: "missing" }],
   ])("retains output space for %s", (_, state) => {
     expect(hasQueryOutput({ isExecuting: false, ...state })).toBe(true);
+  });
+});
+
+describe("queryResultsDockedRight", () => {
+  it("keeps the original layout unless the global or Elasticsearch placement is selected", () => {
+    const settings = { queryResultsOnRight: false, elasticsearchResultsOnRight: false };
+    expect(queryResultsDockedRight(settings, "elasticsearch")).toBe(false);
+    settings.elasticsearchResultsOnRight = true;
+    expect(queryResultsDockedRight(settings, "elasticsearch")).toBe(true);
+    expect(queryResultsDockedRight(settings, "postgres")).toBe(false);
+    expect(queryResultsDockedRight(settings, "neo4j")).toBe(false);
+    expect(queryResultsDockedRight(settings, undefined)).toBe(false);
+    expect(queryResultsDockedRight(settings, "elasticsearch")).toBe(true);
+  });
+
+  it("preserves global right placement for all results", () => {
+    const settings = { queryResultsOnRight: true, elasticsearchResultsOnRight: false };
+    expect(queryResultsDockedRight(settings, "elasticsearch")).toBe(true);
+    expect(queryResultsDockedRight(settings, "postgres")).toBe(true);
+    expect(queryResultsDockedRight(settings, undefined)).toBe(true);
   });
 });

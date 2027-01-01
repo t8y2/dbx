@@ -14114,6 +14114,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "ตัดการเชื่อมต่อและอัปเดต",
     driverUpdateBlockedDialogDisconnecting: "กำลังตัดการเชื่อมต่อ...",
     driverUpdateBlockedDisconnectFailed: "ไม่สามารถตัดการเชื่อมต่อที่ขัดขวางได้: {labels}",
+    driverUpdateBlockedRetryFailed: "ตัดการเชื่อมต่อแล้ว แต่ไม่สามารถดำเนินการอัปเดตต่อได้: {error}",
     upgradeAllSuccess: "อัปเกรด Driver แล้ว {count} รายการ",
     upgradeAllPartial: "อัปเกรด Driver แล้ว {count} รายการ ข้าม: {failed}",
     upgradeAllFailed: "อัปเกรดเป็นชุดล้มเหลว: {error}",

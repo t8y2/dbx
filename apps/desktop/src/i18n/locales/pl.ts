@@ -11549,6 +11549,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "Rozłącz i zaktualizuj",
     driverUpdateBlockedDialogDisconnecting: "Rozłączanie...",
     driverUpdateBlockedDisconnectFailed: "Nie udało się rozłączyć blokujących połączeń: {labels}",
+    driverUpdateBlockedRetryFailed: "Połączenia zostały rozłączone, ale aktualizacji nie udało się kontynuować: {error}",
     upgradeAllSuccess: "Zaktualizowano {count} sterowników",
     upgradeAllPartial: "Zaktualizowano {count} sterowników. Pominięto: {failed}",
     upgradeAllFailed: "Zbiorcza aktualizacja nie powiodła się: {error}",

@@ -10,7 +10,7 @@ import type { AgentDriverInfo, AgentUpdateBlocker, McpServerStatus } from "@/lib
 import type { JdbcPluginStatus } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { isDriverInstallProgressForOperation, updatePerDriverProgress, type DriverInstallProgress } from "@/lib/connection/driverInstallProgressUi";
-import { partitionDriverUpdateTargets, selectBlockedRetryTargets } from "@/lib/updates/driverUpdateBlocker";
+import { backendSupportsDriverTargetFilter, driverBatchFilter, partitionDriverUpdateTargets, selectBlockedRetryTargets } from "@/lib/updates/driverUpdateBlocker";
 
 export type { ComponentUpdateCategory } from "@/lib/updates/componentUpdateOrchestration";
 
@@ -156,6 +156,8 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     if (blockers.length) {
       result.skippedDrivers = blockers.length;
       result.blockedDrivers = blockers;
+      // 旧后端不支持 db_types 过滤，无法只更新未占用子集，保持整批跳过以免触发整批失败。
+      if (!backendSupportsDriverTargetFilter(blockers)) return;
     }
     // 被占用的驱动不能拖住同批次的其它驱动：只把确实被阻断的留给阻断提示处理。
     const { targets } = partitionDriverUpdateTargets(scoped, blockers);
@@ -181,7 +183,9 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
           driverProgressMap.value = { ...driverProgressMap.value };
         });
       }
-      const upgraded = await api.upgradeAllAgents(operationId, targets);
+      // 阻断拆分或 driverTargets 重试都属于受限恢复，必须显式传递目标集合。
+      const restricted = options?.driverTargets !== undefined || blockers.length > 0;
+      const upgraded = await api.upgradeAllAgents(operationId, driverBatchFilter(targets, restricted));
       result.drivers += upgraded.upgraded;
       if (upgraded.failed.length) result.failed.push(...upgraded.failed.map((item) => `${item.db_type}: ${item.error}`));
     } finally {

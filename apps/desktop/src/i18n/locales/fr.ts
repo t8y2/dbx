@@ -12830,6 +12830,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "Déconnecter et mettre à jour",
     driverUpdateBlockedDialogDisconnecting: "Déconnexion...",
     driverUpdateBlockedDisconnectFailed: "Impossible de déconnecter les connexions bloquantes : {labels}",
+    driverUpdateBlockedRetryFailed: "Les connexions ont été déconnectées, mais la mise à jour n'a pas pu continuer : {error}",
     upgradeAllSuccess: "{count} pilote(s) mis à niveau",
     upgradeAllPartial: "{count} pilote(s) mis à niveau. Ignorés : {failed}",
     upgradeAllFailed: "Échec de la mise à niveau groupée : {error}",

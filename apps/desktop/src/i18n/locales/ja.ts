@@ -12568,6 +12568,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "切断して更新",
     driverUpdateBlockedDialogDisconnecting: "切断中...",
     driverUpdateBlockedDisconnectFailed: "ブロックしている接続を切断できませんでした: {labels}",
+    driverUpdateBlockedRetryFailed: "接続は切断されましたが、更新を続行できませんでした: {error}",
     upgradeAllSuccess: "{count}件のドライバーをアップグレードしました",
     upgradeAllPartial: "{count}件のドライバーをアップグレードしました。スキップ: {failed}",
     upgradeAllFailed: "一括アップグレードに失敗しました: {error}",

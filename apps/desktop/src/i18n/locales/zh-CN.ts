@@ -13589,6 +13589,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "断开连接并更新",
     driverUpdateBlockedDialogDisconnecting: "正在断开连接...",
     driverUpdateBlockedDisconnectFailed: "未能断开占用的连接: {labels}",
+    driverUpdateBlockedRetryFailed: "已断开占用的连接，但更新未能继续: {error}",
     upgradeAllSuccess: "{count} 个驱动升级完成",
     upgradeAllPartial: "{count} 个驱动升级完成，以下驱动已跳过: {failed}",
     upgradeAllFailed: "批量升级失败: {error}",

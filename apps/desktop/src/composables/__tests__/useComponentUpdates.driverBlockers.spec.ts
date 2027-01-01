@@ -102,6 +102,43 @@ describe("driver batch updates with open connections", () => {
     expect(result.drivers).toBe(1);
   });
 
+  it("skips the whole batch when an older backend reports blockers without connection ids", async () => {
+    api.listInstalledAgents.mockResolvedValue([driver("oracle", "Oracle"), driver("dameng", "Dameng")]);
+    api.checkAgentUpdateBlockers.mockResolvedValue([{ db_type: "oracle", label: "Oracle", connections: ["生产库"] }]);
+
+    const updates = useComponentUpdates({ isDesktop: true });
+    const result = await updates.installCategory("drivers");
+
+    // Old backends ignore the db_types filter, so a partial batch would fail as a whole.
+    expect(api.upgradeAllAgents).not.toHaveBeenCalled();
+    expect(result.skippedDrivers).toBe(1);
+    expect(result.blockedDrivers).toHaveLength(1);
+  });
+
+  it("keeps the legacy call shape when the whole updatable batch is being updated", async () => {
+    api.listInstalledAgents.mockResolvedValue([driver("oracle", "Oracle"), driver("dameng", "Dameng")]);
+    api.checkAgentUpdateBlockers.mockResolvedValue([]);
+    api.upgradeAllAgents.mockResolvedValue({ upgraded: 2, cancelled: 0, failed: [] });
+
+    const updates = useComponentUpdates({ isDesktop: true });
+    await updates.installCategory("drivers");
+
+    expect(api.upgradeAllAgents).toHaveBeenCalledTimes(1);
+    expect(api.upgradeAllAgents.mock.calls[0][1]).toBeUndefined();
+  });
+
+  it("keeps the explicit filter when a recovery target covers the whole updatable list", async () => {
+    api.listInstalledAgents.mockResolvedValue([driver("oracle", "Oracle")]);
+    api.checkAgentUpdateBlockers.mockResolvedValue([]);
+    api.upgradeAllAgents.mockResolvedValue({ upgraded: 1, cancelled: 0, failed: [] });
+
+    const updates = useComponentUpdates({ isDesktop: true });
+    await updates.installCategory("drivers", { driverTargets: ["oracle"] });
+
+    // The backend re-reads the registry; an omitted filter could pull in drivers beyond the confirmed scope.
+    expect(api.upgradeAllAgents.mock.calls[0][1]).toEqual(["oracle"]);
+  });
+
   it("does nothing when none of the retry targets is updatable anymore", async () => {
     api.listInstalledAgents.mockResolvedValue([driver("mysql", "MySQL")]);
 

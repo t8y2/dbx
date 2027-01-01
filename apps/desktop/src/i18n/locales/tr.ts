@@ -10548,6 +10548,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "Bağlantıyı kes ve güncelle",
     driverUpdateBlockedDialogDisconnecting: "Bağlantı kesiliyor...",
     driverUpdateBlockedDisconnectFailed: "Engelleyen bağlantılar kesilemedi: {labels}",
+    driverUpdateBlockedRetryFailed: "Bağlantılar kesildi, ancak güncelleme devam ettirilemedi: {error}",
     upgradeAllSuccess: "{count} sürücü yükseltildi",
     upgradeAllPartial: "{count} sürücü yükseltildi. Atlananlar: {failed}",
     upgradeAllFailed: "Toplu yükseltme başarısız: {error}",

@@ -11487,6 +11487,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "Putuskan koneksi dan perbarui",
     driverUpdateBlockedDialogDisconnecting: "Memutuskan koneksi...",
     driverUpdateBlockedDisconnectFailed: "Tidak dapat memutuskan koneksi yang menghalangi: {labels}",
+    driverUpdateBlockedRetryFailed: "Koneksi telah diputuskan, tetapi pembaruan tidak dapat dilanjutkan: {error}",
     upgradeAllSuccess: "{count} driver berhasil diperbarui",
     upgradeAllPartial: "{count} driver berhasil diperbarui. Dilewati: {failed}",
     upgradeAllFailed: "Pembaruan massal gagal: {error}",

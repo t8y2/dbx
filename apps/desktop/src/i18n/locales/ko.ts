@@ -12256,6 +12256,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "연결 끊고 업데이트",
     driverUpdateBlockedDialogDisconnecting: "연결 끊는 중...",
     driverUpdateBlockedDisconnectFailed: "차단 중인 연결을 끊지 못했습니다: {labels}",
+    driverUpdateBlockedRetryFailed: "연결은 끊어졌지만 업데이트를 계속할 수 없습니다: {error}",
     upgradeAllSuccess: "드라이버 {count}개 업그레이드",
     upgradeAllPartial: "드라이버 {count}개 업그레이드. 건너뜀: {failed}",
     upgradeAllFailed: "일괄 업그레이드 실패: {error}",

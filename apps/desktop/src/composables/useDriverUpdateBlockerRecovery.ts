@@ -69,10 +69,19 @@ export function useDriverUpdateBlockerRecovery() {
     }
     disconnecting.value = true;
     try {
-      // 只断开确实阻断本次更新的连接；未断开成功的连接会在复查后继续留在列表里。
-      const results = await Promise.allSettled(connectionIds.map((connectionId) => connectionStore.disconnect(connectionId)));
-      const disconnectFailed = results.some((result) => result.status === "rejected");
-      const remaining = await api.checkAgentUpdateBlockers(blockedDriverTypes);
+      let disconnectFailed = false;
+      let remaining: AgentUpdateBlocker[];
+      try {
+        // 只断开确实阻断本次更新的连接；未断开成功的连接会在复查后继续留在列表里。
+        const results = await Promise.allSettled(connectionIds.map((connectionId) => connectionStore.disconnect(connectionId)));
+        disconnectFailed = results.some((result) => result.status === "rejected");
+        remaining = await api.checkAgentUpdateBlockers(blockedDriverTypes);
+      } catch (error) {
+        // 只有断开/复查阶段的异常才归为断开失败。
+        const message = error instanceof Error ? error.message : String(error);
+        toast(`${t("driverStore.driverUpdateBlockedDisconnectFailed", { labels: updateBlockerLabels(current).join(", ") })} ${message}`, 8000);
+        return;
+      }
       if (remaining.length) {
         if (currentRequest === request) {
           request.blockers = remaining;
@@ -87,18 +96,17 @@ export function useDriverUpdateBlockerRecovery() {
         blockers.value = [];
         open.value = false;
       }
-      // 重试可能再次弹窗（例如仍有其它连接占用），先结束本次断开状态；
-      // 重试期间暂不展示队列中的下一个提示，等重试结束后再继续。
-      disconnecting.value = false;
+      // 连接已断开；重试可能再次弹窗（例如仍有其它连接占用），重试期间暂不展示队列中的下一个提示。
       suspended = true;
       try {
         await request.retry();
+      } catch (error) {
+        // 重试阶段失败不是连接断开失败，避免误导用户以为连接未断开。
+        const message = error instanceof Error ? error.message : String(error);
+        toast(t("driverStore.driverUpdateBlockedRetryFailed", { error: message }), 8000);
       } finally {
         suspended = false;
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      toast(`${t("driverStore.driverUpdateBlockedDisconnectFailed", { labels: updateBlockerLabels(current).join(", ") })} ${message}`, 8000);
     } finally {
       disconnecting.value = false;
       showNextRequest();

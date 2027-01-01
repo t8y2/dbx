@@ -13758,6 +13758,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "Отключить и обновить",
     driverUpdateBlockedDialogDisconnecting: "Отключение...",
     driverUpdateBlockedDisconnectFailed: "Не удалось отключить блокирующие подключения: {labels}",
+    driverUpdateBlockedRetryFailed: "Подключения отключены, но обновление не удалось продолжить: {error}",
     upgradeAllSuccess: "Обновлено драйверов: {count}",
     upgradeAllPartial: "Обновлено драйверов: {count}. Пропущено: {failed}",
     upgradeAllFailed: "Пакетное обновление не удалось: {error}",

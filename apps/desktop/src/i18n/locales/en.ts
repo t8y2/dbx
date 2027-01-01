@@ -13638,6 +13638,7 @@ export default {
     driverUpdateBlockedDialogConfirm: "Disconnect and update",
     driverUpdateBlockedDialogDisconnecting: "Disconnecting...",
     driverUpdateBlockedDisconnectFailed: "Could not disconnect the blocking connections: {labels}",
+    driverUpdateBlockedRetryFailed: "Connections were disconnected, but the update could not continue: {error}",
     upgradeAllSuccess: "{count} driver(s) upgraded",
     upgradeAllPartial: "{count} driver(s) upgraded. Skipped: {failed}",
     upgradeAllFailed: "Batch upgrade failed: {error}",

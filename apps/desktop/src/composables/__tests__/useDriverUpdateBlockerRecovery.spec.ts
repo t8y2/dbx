@@ -173,6 +173,22 @@ describe("useDriverUpdateBlockerRecovery", () => {
     expect(recovery.open.value).toBe(false);
   });
 
+  it("reports a retry failure separately from a disconnect failure", async () => {
+    api.checkAgentUpdateBlockers.mockResolvedValue([]);
+    const retry = vi.fn(async () => {
+      throw new Error("registry offline");
+    });
+    const recovery = useDriverUpdateBlockerRecovery();
+
+    recovery.prompt([blocker()], retry);
+    await recovery.confirm();
+
+    expect(connectionStore.disconnect).toHaveBeenCalledWith("conn-prod");
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith("driverStore.driverUpdateBlockedRetryFailed", 8000);
+    expect(recovery.open.value).toBe(false);
+  });
+
   it("keeps the dialog open and reports a disconnect failure when disconnecting rejects", async () => {
     connectionStore.disconnect.mockRejectedValueOnce(new Error("pool busy"));
     api.checkAgentUpdateBlockers.mockResolvedValue([blocker()]);

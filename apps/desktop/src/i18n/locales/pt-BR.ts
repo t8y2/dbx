@@ -12547,6 +12547,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "Desconectar e atualizar",
     driverUpdateBlockedDialogDisconnecting: "Desconectando...",
     driverUpdateBlockedDisconnectFailed: "Não foi possível desconectar as conexões bloqueadoras: {labels}",
+    driverUpdateBlockedRetryFailed: "As conexões foram desconectadas, mas a atualização não pôde continuar: {error}",
     upgradeAllSuccess: "{count} driver(s) atualizado(s)",
     upgradeAllPartial: "{count} driver(s) atualizado(s). Ignorados: {failed}",
     upgradeAllFailed: "Falha na atualização em lote: {error}",

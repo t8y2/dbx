@@ -11218,6 +11218,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "中斷連線並更新",
     driverUpdateBlockedDialogDisconnecting: "正在中斷連線...",
     driverUpdateBlockedDisconnectFailed: "無法中斷佔用的連線: {labels}",
+    driverUpdateBlockedRetryFailed: "已中斷佔用的連線，但更新未能繼續: {error}",
     upgradeAllSuccess: "{count} 個驅動程式更新完成",
     upgradeAllPartial: "{count} 個驅動程式更新完成，以下驅動程式已略過： {failed}",
     upgradeAllFailed: "批次更新失敗： {error}",

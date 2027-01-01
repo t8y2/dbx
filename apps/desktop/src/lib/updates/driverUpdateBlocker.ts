@@ -63,6 +63,26 @@ export function selectBlockedRetryTargets(blocked: readonly string[], updatable:
 }
 
 /**
+ * Older backends report blockers without connection_ids and ignore the
+ * db_types filter of upgrade_all_agents, so a filtered partial batch would be
+ * re-checked against every updatable driver and fail as a whole.
+ */
+export function backendSupportsDriverTargetFilter(blockers: ReadonlyArray<Pick<AgentUpdateBlocker, "connection_ids">>): boolean {
+  return blockers.every((blocker) => blocker.connection_ids !== undefined);
+}
+
+/**
+ * Only an unrestricted initial full update keeps the legacy call shape (no
+ * db_types). Any narrowed or recovery batch must send its explicit target list
+ * even when it happens to cover the whole current frontend list — the backend
+ * re-reads the registry and could otherwise pick up extra drivers beyond the
+ * confirmed scope.
+ */
+export function driverBatchFilter(targets: readonly string[], restricted: boolean): string[] | undefined {
+  return restricted ? [...targets] : undefined;
+}
+
+/**
  * Decides whether a finished driver batch should still offer blocker recovery.
  * Only an explicit whole-batch cancel suppresses it; cancelling a single driver
  * row returns a non-zero cancelled count too, but the blocked drivers in the

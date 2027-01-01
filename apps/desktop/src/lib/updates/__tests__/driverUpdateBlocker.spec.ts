@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockerConnectionIds, partitionDriverUpdateTargets, selectBlockedRetryTargets, shouldPromptBlockedDriversAfterBatch } from "@/lib/updates/driverUpdateBlocker";
+import { backendSupportsDriverTargetFilter, blockerConnectionIds, driverBatchFilter, partitionDriverUpdateTargets, selectBlockedRetryTargets, shouldPromptBlockedDriversAfterBatch } from "@/lib/updates/driverUpdateBlocker";
 import type { AgentUpdateBlocker } from "@/lib/backend/tauri";
 
 function blocker(overrides: Partial<AgentUpdateBlocker> = {}): AgentUpdateBlocker {
@@ -87,6 +87,22 @@ describe("selectBlockedRetryTargets", () => {
     expect(selectBlockedRetryTargets(["oracle"], ["oracle", "dameng"])).toEqual(["oracle"]);
     expect(selectBlockedRetryTargets(["oracle", "dameng"], ["dameng"])).toEqual(["dameng"]);
     expect(selectBlockedRetryTargets(["oracle"], ["mysql"])).toEqual([]);
+  });
+});
+
+describe("legacy backend compatibility", () => {
+  it("detects legacy blocker payloads that omit connection ids", () => {
+    expect(backendSupportsDriverTargetFilter([])).toBe(true);
+    expect(backendSupportsDriverTargetFilter([blocker()])).toBe(true);
+    expect(backendSupportsDriverTargetFilter([{ db_type: "oracle", label: "Oracle", connections: ["生产"], connection_ids: undefined }])).toBe(false);
+  });
+
+  it("only omits the db_types filter for an unrestricted initial full update", () => {
+    expect(driverBatchFilter(["oracle", "dameng"], false)).toBeUndefined();
+    expect(driverBatchFilter(["dameng"], true)).toEqual(["dameng"]);
+    // A recovery target that happens to cover the whole current list must stay explicit.
+    expect(driverBatchFilter(["oracle"], true)).toEqual(["oracle"]);
+    expect(driverBatchFilter(["oracle", "dameng"], true)).toEqual(["oracle", "dameng"]);
   });
 });
 

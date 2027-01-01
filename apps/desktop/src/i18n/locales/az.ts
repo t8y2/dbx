@@ -10654,6 +10654,7 @@ export default withEnglishFallback({
     driverUpdateBlockedDialogConfirm: "Bağla və yenilə",
     driverUpdateBlockedDialogDisconnecting: "Bağlanır...",
     driverUpdateBlockedDisconnectFailed: "Mane olan əlaqələri bağlamaq mümkün olmadı: {labels}",
+    driverUpdateBlockedRetryFailed: "Əlaqələr bağlandı, lakin yeniləmə davam etdirilə bilmədi: {error}",
     upgradeAllSuccess: "{count} drayver yeniləndi",
     upgradeAllPartial: "{count} drayver yeniləndi. Ötürülənlər: {failed}",
     upgradeAllFailed: "Toplu yeniləmə uğursuz oldu: {error}",

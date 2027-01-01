@@ -5,15 +5,16 @@ import { createI18n } from "vue-i18n";
 import en from "@/i18n/locales/en";
 import DataGenerateDialog from "../DataGenerateDialog.vue";
 
-const { getConfig, getColumns, getSqlServerColumnMetadata, executeQuery } = vi.hoisted(() => ({
+const { getConfig, listTables, getColumns, getSqlServerColumnMetadata, executeQuery } = vi.hoisted(() => ({
   getConfig: vi.fn(),
+  listTables: vi.fn(),
   getColumns: vi.fn(),
   getSqlServerColumnMetadata: vi.fn(),
   executeQuery: vi.fn(),
 }));
 
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ getConfig, ensureConnected: async () => {} }) }));
-vi.mock("@/lib/backend/api", () => ({ listSchemas: async () => ["dbo"], listTables: async () => [{ name: "items" }], getSqlServerColumnMetadata, executeQuery }));
+vi.mock("@/lib/backend/api", () => ({ listSchemas: async () => ["dbo"], listTables, getSqlServerColumnMetadata, executeQuery }));
 vi.mock("@/composables/useDataGenerateSession", () => ({ getDataGenerateSession: () => null }));
 vi.mock("@/lib/metadata/tableMetadataReads", () => ({ tableReads: { getColumns, listIndexes: async () => [] } }));
 
@@ -23,6 +24,7 @@ const code = { name: "code", data_type: "int", is_primary_key: true };
 beforeEach(() => {
   vi.clearAllMocks();
   getConfig.mockReturnValue({ db_type: "sqlserver" });
+  listTables.mockResolvedValue([{ name: "items" }]);
   getColumns.mockResolvedValue([id, code]);
   getSqlServerColumnMetadata.mockResolvedValue([{ ...id, is_identity: true }, code]);
   executeQuery.mockResolvedValue({ rows: [] });
@@ -53,13 +55,18 @@ async function expandTable() {
   await vi.waitFor(() => expect(checkbox("id")).toBeTruthy());
 }
 
-async function expectOnlyCodeInPreview() {
+async function copyPreviewSql() {
   await vi.waitFor(() => expect(button(en.dataGenerate.nextStep)?.disabled).toBe(false));
   button(en.dataGenerate.nextStep)!.click();
   await vi.waitFor(() => expect(button(en.dataGenerate.copySampleSql)).toBeDefined());
   const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   onTestFinished(() => copy.mockRestore());
   button(en.dataGenerate.copySampleSql)!.click();
+  return copy;
+}
+
+async function expectOnlyCodeInPreview() {
+  const copy = await copyPreviewSql();
   expect(copy).toHaveBeenCalledWith(expect.stringContaining("INSERT INTO [dbo].[items] ([code]) VALUES"));
   expect(document.querySelector("thead")?.textContent).not.toContain("id");
 }
@@ -152,6 +159,19 @@ it("does not let a saved profile put generated columns back in the INSERT", asyn
   input.dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("2"));
   await expectOnlyCodeInPreview();
+});
+
+it.each([
+  ["TABLE", "VERTEX"],
+  ["VIEW", "EDGE"],
+])("previews and copies an INSERT for a Nebula %s without properties", async (tableType, kind) => {
+  getConfig.mockReturnValue({ db_type: "nebula" });
+  listTables.mockResolvedValue([{ name: "items", table_type: tableType }]);
+  getColumns.mockResolvedValue([]);
+  executeQuery.mockResolvedValue({ columns: ["Vid Type"], rows: [["INT64"]] });
+  mountDialog();
+  const copy = await copyPreviewSql();
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining("INSERT " + kind + " IF NOT EXISTS `items` () VALUES"));
 });
 
 it("names a saved profile in local time", async () => {

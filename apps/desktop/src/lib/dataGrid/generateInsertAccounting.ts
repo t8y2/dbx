@@ -2,8 +2,8 @@ import { BackendErrorException } from "@/lib/backend/errorUtils";
 import type { QueryResult } from "@/types/database";
 
 export interface BatchExecutionOutcome {
-  /** Rows the backend confirmed, counted only from statements that succeeded. */
-  readonly insertedRows: number;
+  /** Input rows in successful statements, including any skipped by IF NOT EXISTS. */
+  readonly processedRows: number;
   /** True when at least one statement in the batch failed. */
   readonly failed: boolean;
   /** Message of the first failed statement, when one is available. */
@@ -12,11 +12,10 @@ export interface BatchExecutionOutcome {
   readonly failedStatement?: number;
 }
 
-const EMPTY_OUTCOME: BatchExecutionOutcome = { insertedRows: 0, failed: false };
+const EMPTY_OUTCOME: BatchExecutionOutcome = { processedRows: 0, failed: false };
 
 /**
- * Maps the per-statement results of one executed batch back to the rows that
- * were really inserted.
+ * Maps successful statements back to their input rows.
  *
  * Not every backend throws when a statement fails: the sequential executor
  * (`query.rs`) records the failure in the result array and still returns `Ok`,
@@ -31,7 +30,7 @@ const EMPTY_OUTCOME: BatchExecutionOutcome = { insertedRows: 0, failed: false };
 export function summarizeBatchResults(results: QueryResult[] | null | undefined, rowsPerStatement: number[]): BatchExecutionOutcome {
   if (!results || results.length === 0 || rowsPerStatement.length === 0) return EMPTY_OUTCOME;
 
-  let insertedRows = 0;
+  let processedRows = 0;
   let error: string | undefined;
   let failedStatement: number | undefined;
 
@@ -39,7 +38,7 @@ export function summarizeBatchResults(results: QueryResult[] | null | undefined,
     const result = results[index];
     const statementError = statementErrorMessage(result);
     if (statementError === undefined) {
-      insertedRows += Math.max(0, rowsPerStatement[index]);
+      processedRows += Math.max(0, rowsPerStatement[index]);
       continue;
     }
     if (failedStatement === undefined) {
@@ -49,13 +48,13 @@ export function summarizeBatchResults(results: QueryResult[] | null | undefined,
   }
 
   const failed = failedStatement !== undefined;
-  return failed ? { insertedRows, failed, error, failedStatement } : { insertedRows, failed };
+  return failed ? { processedRows, failed, error, failedStatement } : { processedRows, failed };
 }
 
 function statementErrorMessage(result: QueryResult): string | undefined {
   if (!result) return "Unknown statement failure";
   if (result.execution_error === true) {
-    return result.error?.detail ?? result.error?.messageKey ?? errorMessageFromRows(result);
+    return result.error?.detail ?? result.error?.messageKey ?? errorMessageFromRows(result) ?? "Statement failed";
   }
   if (result.error) {
     return result.error.detail ?? result.error.messageKey;

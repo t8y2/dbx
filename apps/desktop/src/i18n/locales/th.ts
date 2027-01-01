@@ -10918,6 +10918,8 @@ export default withEnglishFallback({
     regenerate: "สร้างใหม่",
     resultTitle: "ผลลัพธ์ Execution",
     successLabel: "สำเร็จ {count} รายการ",
+    processedLabel: "ประมวลผลแล้ว {count} รายการ",
+    nebulaInsertHint: "ระบบอาจข้ามจุดยอดหรือเส้นเชื่อมที่มีอยู่แล้ว โดย NebulaGraph ไม่ได้รายงานจำนวนรายการที่เพิ่มจริง",
     failLabel: "ล้มเหลว {count} รายการ",
     totalLabel: "/ {count} Entries",
     copySampleSql: "คัดลอก SQL ตัวอย่าง",

@@ -3,6 +3,7 @@ set -eu
 
 case "${1:-}" in
     dbx-web|/usr/local/bin/dbx-web) ;;
+    -h|--help|/help) set -- dbx-web "$@" ;;
     *) exec "$@" ;;
 esac
 

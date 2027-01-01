@@ -29,3 +29,15 @@ test("Docker publishes only validated defaults without rewriting the source dire
   assert.equal(run({ DBX_WEB_THEME: 'dark" title="bad', DBX_WEB_LOCALE: "<bad>" }), index);
   assert.equal(readFileSync(join(source, "index.html"), "utf8"), index);
 });
+
+test("Docker forwards help flags to dbx-web and preserves command overrides", { skip: process.platform === "win32" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dbx-web-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "dbx-web"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+  const run = (...args) => execFileSync("sh", ["deploy/dbx-web-entrypoint.sh", ...args], { env: { PATH: root + ":/usr/bin:/bin" }, encoding: "utf8" });
+  for (const flag of ["-h", "--help", "/help"]) {
+    assert.equal(run(flag), flag + "\n");
+    assert.equal(run("dbx-web", flag), flag + "\n");
+  }
+  assert.equal(run("sh", "-c", 'printf "%s" "$1"', "sh", "custom command"), "custom command");
+});

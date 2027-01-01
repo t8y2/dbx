@@ -1,4 +1,3 @@
-import { eventTargetUsesNativeClipboard } from "@/lib/common/clipboard";
 import { hasOpenModalSurface } from "@/lib/ui/modalSurface";
 import { matchesShortcut } from "./keyboardShortcuts";
 import { isShortcutEditingKeydown } from "./shortcutRecorder";
@@ -12,6 +11,9 @@ export function workspaceDialogShortcut(event: KeyboardEvent, shortcuts: Shortcu
   if (!action || (!hasConnections && action !== "newConnection")) return;
 
   const target = event.target instanceof Element ? event.target : document.activeElement;
-  if (eventTargetUsesNativeClipboard({ target }) || isShortcutEditingKeydown(event) || target?.closest('select, [role="combobox"], [role="dialog"], [role="alertdialog"]') || hasOpenModalSurface()) return;
+  if (isShortcutEditingKeydown(event) || target?.closest('input, textarea, select, [role="combobox"], [role="dialog"], [role="alertdialog"]') || hasOpenModalSurface()) return;
+  // 仅放行查询编辑器的正文，嵌入其中的输入控件仍保留自己的按键。
+  const editable = target?.closest('[contenteditable="true"], [contenteditable=""], [role="textbox"]');
+  if (editable && !editable.matches("[data-query-editor-root] .cm-content")) return;
   return action;
 }

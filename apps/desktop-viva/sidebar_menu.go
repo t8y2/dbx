@@ -13,7 +13,7 @@ import (
 // declareMenu is the context menu of a row. Its entries are those of the web client
 // that this client can do.
 func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
-	if n.kind == moreNode || n.kind == mqNode { // the web client has no menu for the last
+	if n.kind == moreNode || n.kind == mqNode || n.kind == overviewNode { // the web client has no menu for the last
 		return
 	}
 	if n.kind == connectionGroupNode {
@@ -124,7 +124,8 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		}
 		menu.Separator()
 		compares := s.comparesSchema(n)
-		if data || compares || s.hasDiagram(n) {
+		defines := data && hasDefinitions(s.workspace.databaseType(n.at))
+		if defines || compares || s.hasDiagram(n) {
 			menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) {
 				tools.RowHeight(24)
 				tools.FontSize(13)
@@ -137,7 +138,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				if s.hasDiagram(n) && tools.Item(tr("View Diagram")).Icon(lucide.Workflow).Clicked() {
 					ui.After(func() { s.openDiagram(n) })
 				}
-				if data && tools.Item(tr("View DDL")).Icon(lucide.FileCode).Keys(ui.Primary|gfx.ModifierShift, "d").Clicked() {
+				if defines && tools.Item(tr("View DDL")).Icon(lucide.FileCode).Keys(ui.Primary|gfx.ModifierShift, "d").Clicked() {
 					ui.After(func() { s.openSource(n) })
 				}
 			}).Icon(lucide.ListTree)
@@ -206,10 +207,16 @@ func (s *sidebar) droppable(n *treeNode) bool {
 	if s.hasVectors(n) {
 		return s.vectorsDroppable(n)
 	}
+	if looksOnly(s.workspace.databaseType(n.at)) {
+		return false
+	}
 	return n.kind == objectNode && n.of.hasSource() || (n.kind == databaseNode || n.kind == schemaNode) && s.administered(n) || n.kind == databaseNode && s.workspace.databaseType(n.at) == "mysql"
 }
 
 func (s *sidebar) drop(n *treeNode) {
+	if looksOnly(s.workspace.databaseType(n.at)) {
+		return
+	}
 	if !s.dropMongo(n) && !s.dropVectors(n) && !s.dropPlace(n) {
 		s.alter(n, dropAction)
 	}
@@ -355,4 +362,15 @@ func (d *dangerDialog) run(s *sidebar, dialog dangerDialog) {
 			}
 		}
 	})
+}
+
+// looksOnly reports whether the tables of a type of server are only looked at: what is in them
+// can be read, and the server has no statement to change or to drop them as tables.
+func looksOnly(databaseType string) bool {
+	return databaseType == "neo4j" || databaseType == "nebula" || databaseType == "victoriametrics"
+}
+
+// hasDefinitions reports whether there is a statement that makes the tables of a server.
+func hasDefinitions(databaseType string) bool {
+	return databaseType != "neo4j" && databaseType != "victoriametrics"
 }

@@ -35,6 +35,10 @@ func (c *connectionConfig) completeDriver(kind *connectionKind) error {
 		return c.completeKeyServer()
 	case "influxdb", "influxdb3":
 		return c.completeInflux()
+	case "salesforce":
+		return c.completeSalesforce()
+	case "cloudflare-d1":
+		return c.completeD1()
 	case "victoriametrics":
 		return c.completeMetrics()
 	case "gaussdb":

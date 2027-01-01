@@ -155,6 +155,9 @@ func (t *sidebarTree) tableGroups(connection string) []objectKind {
 func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType string) ([]*treeNode, error) {
 	switch n.kind {
 	case connectionNode:
+		if databaseType == "consul" {
+			return []*treeNode{{kind: keysNode, label: "Consul", at: n.at}, {kind: overviewNode, label: "Cluster overview", at: n.at}}, t.call("connections.connect", connectionRef{n.at.ConnectionID}, new(any))
+		}
 		if databaseType == "etcd" || databaseType == "zookeeper" {
 			label := "Keys"
 			if databaseType == "zookeeper" {
@@ -166,6 +169,9 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 			var databases []redisDatabase
 			err := t.call("redis.databases", n.at, &databases)
 			return redisNodes(n.at, databases), err
+		}
+		if databaseType == "nacos" {
+			return t.fetchNacos(n.at)
 		}
 		if speaksElastic(databaseType) {
 			indices := *n
@@ -179,9 +185,6 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		}
 		if databaseType == pluginDatabase { // what it has is on the pages of the plugin
 			return nil, t.call("connections.connect", connectionRef{n.at.ConnectionID}, new(any))
-		}
-		if databaseType == "nacos" {
-			return t.fetchNacos(n.at)
 		}
 		if databaseType == "mq" {
 			return t.fetchMq(n.at)

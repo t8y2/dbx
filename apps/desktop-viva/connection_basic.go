@@ -38,7 +38,7 @@ func (d *connectionDialog) applyURL() {
 func (w *workspace) declareBasics() {
 	d := &w.dialog
 	config, kind, grid := &d.config, d.kind, basicGrid
-	if !kind.isType("jdbc", "nacos", "mq", "mqtt") { // which have it below, or none
+	if !kind.isType("jdbc", "nacos", "mq", "mqtt", "cloudflare-d1", "consul") { // which have it below, or none
 		d.declareURL()
 	}
 
@@ -47,6 +47,13 @@ func (w *workspace) declareBasics() {
 	})
 	grid.row(tr("Type"), func() { d.declareType() })
 	d.declareModes()
+	if kind.isType("nebula") {
+		grid.row(tr("Version"), func() {
+			chosen, box := choose("Version", nebulaVersions[0].value, nebulaVersions)
+			config.DriverProfile = chosen
+			box.FillWidth()
+		})
+	}
 	if kind.customName() {
 		grid.row(tr("Driver Name"), func() { lineField(&config.DriverLabel, "Driver Name", tr("Vendor or environment name")) })
 	}
@@ -72,8 +79,14 @@ func (w *workspace) declareBasics() {
 		w.declareKeyServer()
 	case kind.isRedis():
 		d.declareRedis()
+	case kind.isConsul():
+		d.declareConsul()
 	case kind.isType("influxdb", "influxdb3"):
 		d.declareInflux()
+	case kind.isType("salesforce"):
+		w.declareSalesforce()
+	case kind.isType("cloudflare-d1"):
+		d.declareD1()
 	case kind.isType("victoriametrics"):
 		d.declareVictoriaMetrics()
 	case kind.isNacos():
@@ -86,7 +99,7 @@ func (w *workspace) declareBasics() {
 	default:
 		w.declareServer()
 	}
-	if !d.kind.hasKeys() {
+	if !d.kind.hasKeys() && !d.kind.isConsul() {
 		d.declareInfo()
 	}
 	grid.tall("Notes", func() {
@@ -163,7 +176,7 @@ func (w *workspace) declareServer() {
 	w.declareAddress()
 	d.declareServerName()
 	if !d.kind.isType("spanner") { // which takes who the program runs as
-		grid.row(tr("User"), func() { lineField(&config.Username, "User", "") })
+		grid.row(trIn("connection.user", "User"), func() { lineField(&config.Username, "User", "") })
 		grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "") })
 		d.declareSavePassword()
 	}
@@ -350,3 +363,6 @@ func kindLogo(kind *connectionKind, size float32) {
 		d.Canvas.DrawIcon(*icon, gfx.Rect{X: d.Rect.X - over, Y: d.Rect.Y - over, Width: size + 2*over, Height: size + 2*over}, ink)
 	})
 }
+
+// nebulaVersions are the versions of NebulaGraph there is a driver for.
+var nebulaVersions = options{{"nebula-v3", "NebulaGraph 3.x"}}

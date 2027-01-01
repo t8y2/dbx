@@ -7,6 +7,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::compare;
+use crate::consul;
 use crate::elastic_editor;
 use crate::etcd;
 use crate::kv;
@@ -120,6 +121,7 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "connections.databases" => with(params, |request| session.draft_databases(request)),
         "connections.duplicate" => with(params, |request| session.duplicate_connection(request)),
         "drivers.list" => with(params, |request| session.drivers(request)),
+        "salesforce.signIn" => with(params, |request| session.sign_in_to_salesforce(request)),
         "drivers.install" => with(params, |request| session.install_driver(request)),
         "drivers.upgradeAll" => with(params, |request| session.upgrade_drivers(request)),
         "drivers.cancelOne" => with(params, |request| session.cancel_driver(request)),
@@ -336,6 +338,7 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "table.distinct" => with(params, |request| session.distinct_values(request)),
         "table.values" => with(params, |request| session.table_values(request)),
         _ if method.starts_with("nacos.") => nacos::call(session, method, params),
+        _ if method.starts_with("consul.") => consul::call(session, method, params),
         _ if method.starts_with("etcd.") => etcd::call(session, method, params),
         _ if method.starts_with("kv.") => kv::call(session, method, params),
         _ if method.starts_with("redis.") => redis::call(session, method, params),

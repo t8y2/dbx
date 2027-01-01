@@ -87,7 +87,7 @@ func (w *workspace) declareUnlockQuestion() {
 	}, func() {
 		ui.Spacer()
 		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		agreed = enabled(textButton("Unlock writes", dangerButton, nil).Hit(agreeID, tr("Unlock writes")), !u.unlocking).Clicked()
+		agreed = enabled(textButton(trIn("readOnlyUnlock.confirmAction", "Unlock writes"), dangerButton, nil).Hit(agreeID, trIn("readOnlyUnlock.confirmAction", "Unlock writes")), !u.unlocking).Clicked()
 	})
 	switch {
 	case agreed:

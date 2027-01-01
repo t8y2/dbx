@@ -11,6 +11,9 @@ import (
 // the sidebar's menu.
 func (s *sidebar) databaseExportMenu(n *treeNode, item func(name string, icon gfx.Icon, act func())) {
 	w := s.workspace
+	if looksOnly(w.databaseType(n.at)) {
+		return
+	}
 	switch {
 	case n.kind == databaseNode || n.kind == schemaNode:
 		item("Export Database", lucide.DatabaseBackup, func() { w.exportDatabase(n.at, "") })
@@ -25,7 +28,8 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 	c := w.connection(n.at.ConnectionID)
 	table := n.kind == objectNode && n.of.opensData()
 	place := n.kind == databaseNode || n.kind == schemaNode || n.kind == groupNode && n.of == tableKind
-	if c == nil || !c.hasTables() || !table && !place && n.kind != connectionNode {
+	only := c != nil && looksOnly(c.DatabaseType)
+	if only && (!table || c.DatabaseType == "nebula") || c == nil || !c.hasTables() || !table && !place && n.kind != connectionNode {
 		return
 	}
 	importing := func(menu *ui.MenuItems, icon gfx.Icon) {
@@ -40,7 +44,7 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 	menu.Sub(tr("Data tools"), func(tools *ui.MenuItems) {
 		tools.RowHeight(24)
 		tools.FontSize(13)
-		if place || n.of == tableKind && table {
+		if !only && (place || n.of == tableKind && table) {
 			importing(tools, lucide.Download)
 		}
 		if table {

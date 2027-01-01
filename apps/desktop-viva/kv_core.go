@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-// keyValue is bytes of etcd or ZooKeeper, as text when they are that.
+// keyValue is bytes of Consul, etcd or ZooKeeper, as text when they are that.
 type keyValue struct {
 	Encoding string `json:"encoding"` // utf8 or base64
 	Data     string `json:"data"`
@@ -51,6 +51,9 @@ type keyFacts struct {
 	Owner       *int64  `json:"ephemeralOwner"`
 	Length      *uint64 `json:"dataLength"`
 	ChildrenNum *int64  `json:"numChildren"`
+	Flags       *string `json:"flags"`
+	Locks       *string `json:"lockIndex"`
+	Session     *string `json:"session"` // that holds the key of Consul
 }
 
 // lease is the lease the key is bound to, or "".
@@ -80,6 +83,7 @@ type keyListing struct {
 	Keys     []keySummary `json:"keys"`
 	More     *string      `json:"continuation"`
 	Revision *string      `json:"revision"`
+	Filtered bool         `json:"filteredByAcls"` // there are keys the user may not see
 }
 
 type keyReply struct {
@@ -90,6 +94,15 @@ type keyReply struct {
 	Facts *keyFacts `json:"metadata"`
 }
 
+// summary is the key with what the server has about it.
+func (r *keyReply) summary(name string) *keySummary {
+	key := &keySummary{Key: name, Bytes: r.Bytes}
+	if r.Facts != nil {
+		key.keyFacts = *r.Facts
+	}
+	return key
+}
+
 type keyChange struct {
 	Lease    string    `json:"lease,omitempty"`
 	TTL      int64     `json:"ttl,omitempty"`
@@ -98,6 +111,7 @@ type keyChange struct {
 	Bytes    *keyValue `json:"keyBytes,omitempty"`
 	Modified string    `json:"expectedModRevision,omitempty"`
 	Created  string    `json:"expectedCreateRevision,omitempty"`
+	Flags    string    `json:"flags,omitempty"`
 }
 
 type keyEvent struct {
@@ -151,6 +165,10 @@ func keyProblem(err error, creating bool) string {
 		}
 	}
 	switch lower := strings.ToLower(text); {
+	case strings.Contains(lower, "consul_value_too_large"):
+		return tr("Consul KV values cannot exceed 512 KiB.")
+	case strings.Contains(lower, "consul_key_locked"):
+		return tr("This Key is held by a Consul Session and cannot be edited or deleted.")
 	case strings.Contains(lower, "key_already_exists"), creating && strings.Contains(lower, "cas_conflict"):
 		return tr(keyTaken)
 	case strings.Contains(lower, "cas_conflict"):

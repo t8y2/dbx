@@ -29,6 +29,10 @@ func (d *connectionDialog) declareTLS() {
 		d.declarePostgresTLS()
 	default:
 		config, grid := &d.config, basicGrid
+		if d.kind.isConsul() { // its address tells whether the connection is encrypted
+			d.declareKeyServerTLS()
+			return
+		}
 		grid.row("SSL/TLS", func() {
 			ui.Row().Gap(8).Items(ui.Center).Children(func() {
 				on := ui.Checkbox(&config.SSL, tr("Enable encrypted connection")).Size(14, 14)
@@ -47,7 +51,7 @@ func (d *connectionDialog) declareTLS() {
 		if d.kind.isType("cassandra") {
 			d.declareStores()
 		}
-		if d.kind.hasKeys() {
+		if d.kind.hasKeys() || d.kind.isType("nebula") {
 			d.declareKeyServerTLS()
 		}
 		if d.kind.isRedis() {
@@ -164,7 +168,7 @@ func (d *connectionDialog) declareMySQLTLS() {
 		chosen := mode
 		ui.Row().Children(func() {
 			var box ui.Box
-			chosen, box = choose("TLS Mode", mode, mysqlTLSModes.options())
+			chosen, box = choose("TLS Mode", mode, mysqlTLSModes.options().called("required", trIn("connection.mysqlTlsModeRequired", "Required")))
 			box.Disabled(server != "")
 		})
 		if chosen != mode {

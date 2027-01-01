@@ -179,6 +179,16 @@ func (w words) options() options {
 	return said
 }
 
+// called gives a choice another name, where a text of the client means more than one thing.
+func (o options) called(value, name string) options {
+	for i := range o {
+		if o[i].value == value {
+			o[i].name = name
+		}
+	}
+	return o
+}
+
 func (o options) name(value string) string {
 	for _, option := range o {
 		if option.value == value {

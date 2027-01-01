@@ -141,7 +141,7 @@ func (s *sidebar) declarePickBar(ids []string) {
 	if sidebarButton("New Group", 20, lucide.FolderPlus) {
 		ui.After(func() { s.groups.moving = &newGroupQuestion{connections: ids} })
 	}
-	move := ui.ButtonBase(tr("Move to Group")).Size(20, 20).Shrink(0).Items(ui.Center).Radius(6).Hover(ui.Look{}.Background(accent)).Tooltip(tr("Move to Group"))
+	move := ui.ButtonBase(trIn("connectionGroup.moveToGroup", "Move to Group")).Size(20, 20).Shrink(0).Items(ui.Center).Radius(6).Hover(ui.Look{}.Background(accent)).Tooltip(trIn("connectionGroup.moveToGroup", "Move to Group"))
 	move.Children(func() { ui.Icon(lucide.FolderInput).Size(14, 14).Color(mutedInk) })
 	if move.Clicked() {
 		s.groups.menu = !s.groups.menu

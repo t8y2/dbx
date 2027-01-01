@@ -79,6 +79,7 @@ var connectionKinds = []connectionKind{
 	{"kylin", "Kylin", "kylin", analytics, 7070, "ADMIN", "", postgresURL},
 	{"ignite", "Apache Ignite", "ignite", analytics, 10800, "", "", postgresURL},
 	{"ignite3", "Apache Ignite 3", "ignite3", analytics, 10800, "", "", postgresURL},
+	{"salesforce", "Salesforce", "salesforce", analytics, 443, "", "", "https://acme.my.salesforce.com"},
 	{"phoenix", "Apache Phoenix", "jdbc", analytics, 0, "", "", jdbcExample},
 
 	{"opentenbase", "OpenTenBase", "postgres", chinese, 11000, "opentenbase", "postgres", postgresURL},
@@ -111,10 +112,12 @@ var connectionKinds = []connectionKind{
 	{"sqlite", "SQLite", "sqlite", lightweight, 0, "", "", "sqlite:///absolute/path/to/database.db"},
 	{"rqlite", "RQLite", "rqlite", lightweight, 4001, "", "", "http://user:password@host:4001"},
 	{"turso", "Turso", "turso", lightweight, 443, "", "", "https://[your-db]-[org].turso.io"},
+	{"cloudflare-d1", "Cloudflare D1", "cloudflare-d1", lightweight, 443, "", "", ""},
 	{"duckdb", "DuckDB", "duckdb", lightweight, 0, "", "", "duckdb:///absolute/path/to/database.duckdb"},
 	{"access", "Microsoft Access", "access", lightweight, 0, "", "", "jdbc:ucanaccess:///absolute/path/to/database.accdb"},
 	{"h2", "H2", "h2", lightweight, 9092, "sa", "", "jdbc:h2:tcp://host:9092/database"},
 
+	{"consul", "Consul", "consul", registries, 8500, "", "", ""},
 	{"etcd", "etcd", "etcd", registries, 2379, "", "", "http://user:password@host:2379"},
 	{"zookeeper", "ZooKeeper", "zookeeper", registries, 2181, "", "", "zookeeper://zk-1:2181,zk-2:2181/app"},
 	{"redis", "Redis", "redis", documents, 6379, "", "", "redis://:password@host:port/0"},
@@ -140,6 +143,7 @@ var connectionKinds = []connectionKind{
 	{"cnosdb", "CnosDB", "cnosdb", timeSeries, 8902, "root", "", postgresURL},
 	{"iotdb", "Apache IoTDB", "iotdb", timeSeries, 6667, "root", "", "iotdb://user:password@host:6667/root.test"},
 
+	{"nebula", "NebulaGraph", "nebula", graphs, 9669, "root", "", "nebula://root:password@graphd:9669/space"},
 	{"neo4j", "Neo4j", "neo4j", graphs, 7687, "neo4j", "", postgresURL},
 
 	{"nacos", "Nacos", "nacos", registries, 8848, "", "", ""},
@@ -220,8 +224,11 @@ func (k *connectionKind) storedProfile() string {
 	if k.is("gbase") {
 		return "gbase8a"
 	}
-	if k.isType("influxdb3") {
+	switch k.databaseType {
+	case "influxdb3":
 		return "influxdb"
+	case "nebula":
+		return "nebula-v3" // the version its driver speaks to
 	}
 	return k.profile
 }
@@ -250,7 +257,7 @@ func (k *connectionKind) hasPostgresTLS() bool {
 }
 
 func (k *connectionKind) hasPlainTLS() bool {
-	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper", "elasticsearch", "easysearch", "influxdb", "influxdb3", "victoriametrics") || k.hasVectors()
+	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper", "elasticsearch", "easysearch", "influxdb", "influxdb3", "victoriametrics", "nebula", "consul") || k.hasVectors()
 }
 
 // hasVectors reports whether it is a database that searches vectors.
@@ -266,21 +273,21 @@ func (k *connectionKind) hasClearPassword() bool {
 }
 
 func (k *connectionKind) hasParameters() bool {
-	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis", "mq", "mqtt", "nacos", "etcd", "zookeeper", "influxdb", "influxdb3", "victoriametrics")
+	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis", "mq", "mqtt", "nacos", "etcd", "zookeeper", "influxdb", "influxdb3", "victoriametrics", "nebula", "cloudflare-d1", "salesforce", "consul")
 }
 
 // hasDatabase reports whether the form asks for a database.
 func (k *connectionKind) hasDatabase() bool {
-	return !k.isFile() && !k.isType("turso", "jdbc", "spanner", "mq", "mqtt", "nacos", "etcd", "zookeeper")
+	return !k.isFile() && !k.isType("turso", "jdbc", "spanner", "mq", "mqtt", "nacos", "consul", "etcd", "zookeeper")
 }
 
 // singleDatabase reports whether a connection is to one database.
 func (k *connectionKind) singleDatabase() bool {
-	return k.isType("sqlite", "rqlite", "turso", "questdb", "oracle", "dameng", "firebird", "oceanbase-oracle", "access", "mq", "mqtt", "etcd", "zookeeper", "victoriametrics")
+	return k.isType("sqlite", "rqlite", "turso", "questdb", "oracle", "dameng", "firebird", "oceanbase-oracle", "access", "mq", "mqtt", "etcd", "zookeeper", "victoriametrics", "cloudflare-d1", "salesforce", "consul")
 }
 
 func (k *connectionKind) hasSchemas() bool {
-	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", "neo4j", "influxdb", "influxdb3", "victoriametrics")
+	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", "neo4j", "influxdb", "influxdb3", "victoriametrics") && !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos", "neo4j", "nebula", "cloudflare-d1", "salesforce", "influxdb", "influxdb3", "victoriametrics", "consul")
 }
 
 // hidesSystem reports whether what belongs to the server can be shown.
@@ -321,5 +328,5 @@ func (k *connectionKind) hasIdleTimeout() bool {
 }
 
 func (k *connectionKind) choosesDatabases() bool {
-	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "victoriametrics", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
+	return !k.hasVectors() && !k.isType("dynamodb", "couchdb", "victoriametrics", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos") && !k.isType("victoriametrics", "cloudflare-d1", "salesforce", "turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos") && !k.isType("dynamodb", "couchdb", "victoriametrics", "turso", "mq", "mqtt", "consul", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
 }

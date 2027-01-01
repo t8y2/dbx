@@ -223,9 +223,9 @@ func (p *databasePicker) declare(d *connectionDialog) {
 	words := p.words()
 	dismissed, closed := dialog{title: tr(words.title), width: 720}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Wrap(fmt.Sprintf(words.about, name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.Wrap(trf(words.about, name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
 			if p.failure != "" {
-				failureBox(fmt.Sprintf(words.failed, p.failure))
+				failureBox(trf(words.failed, p.failure))
 				return
 			}
 			if p.rules != nil {

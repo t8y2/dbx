@@ -97,7 +97,7 @@ func (w *workspace) declareKeyServer() {
 			}
 		})
 	}
-	grid.row(tr("User"), func() { lineField(&config.Username, "User", "") })
+	grid.row(trIn("connection.user", "User"), func() { lineField(&config.Username, "User", "") })
 	grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "") })
 	d.declareSavePassword()
 	w.declareNeededDriver()
@@ -110,7 +110,9 @@ func (d *connectionDialog) declareKeyServerTLS() {
 	grid.tall("Client Auth", func() {
 		d.path(&config.ClientCert, "Client Certificate", "/path/to/client.crt", true)
 		d.path(&config.ClientKey, "Client key", "/path/to/client.key", true)
-		hint(tr("Client certificate and private key must be provided together when etcd requires mTLS."))
+		if d.kind.hasKeys() {
+			hint(tr("Client certificate and private key must be provided together when etcd requires mTLS."))
+		}
 	})
 }
 

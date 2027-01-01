@@ -103,7 +103,7 @@ func (d *connectionDialog) declareInflux() {
 	d.declareUseTLS()
 	switch settings.Version {
 	case "1":
-		grid.row(tr("User"), func() { lineField(&config.Username, "User", "") })
+		grid.row(trIn("connection.user", "User"), func() { lineField(&config.Username, "User", "") })
 		grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "") })
 		d.declareSavePassword()
 		grid.row(tr("Database"), func() { lineField(&config.Database, "Database", tr("Optional")) })
@@ -201,7 +201,7 @@ func (d *connectionDialog) declareVictoriaMetrics() {
 		})
 	})
 	d.declareUseTLS()
-	grid.row(tr("User"), func() { lineField(&config.Username, "User", "") })
+	grid.row(trIn("connection.user", "User"), func() { lineField(&config.Username, "User", "") })
 	grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "") })
 	d.declareSavePassword()
 	grid.tall("API Path", func() {

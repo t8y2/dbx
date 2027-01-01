@@ -501,6 +501,8 @@ func (s *sidebar) activate(row treeRow, again bool) {
 		s.openQuery(n)
 	case n.kind == mqNode:
 		s.workspace.openMqNode(n)
+	case n.kind == overviewNode:
+		s.workspace.openConsulOverview(n.at.ConnectionID)
 	case n.kind == keysNode:
 		s.workspace.openKeysNode(n)
 	case n.kind == redisNode:
@@ -544,7 +546,7 @@ func (s *sidebar) refresh(n *treeNode) {
 		}
 		return
 	}
-	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode || n.kind == mqNode || n.kind == keysNode || n.kind == namespaceNode || n.kind == nacosAccessNode {
+	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode || n.kind == mqNode || n.kind == keysNode || n.kind == overviewNode || n.kind == namespaceNode || n.kind == nacosAccessNode {
 		n = n.parent
 	}
 	s.workspace.metadata.forget(n.at.ConnectionID) // completion reads the names again too

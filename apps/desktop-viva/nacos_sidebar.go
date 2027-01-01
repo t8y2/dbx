@@ -247,6 +247,7 @@ func (w *workspace) scopeNamespace(connectionID, namespace string, shown bool) {
 	askNacos(w, "scope", connectionID, request, func(saved *connection, err error) {
 		w.report(err)
 		if saved != nil {
+			w.sidebar.contents.accept(*saved)
 			w.putConnection(*saved)
 		}
 		w.namespacesChanged(connectionID)
@@ -315,6 +316,7 @@ func (v *visibleNamespaces) save(w *workspace, visible []string) {
 				return
 			}
 			v.open = false
+			w.sidebar.contents.accept(saved)
 			w.putConnection(saved)
 			w.sidebar.schemaChanged(target{ConnectionID: id})
 		}

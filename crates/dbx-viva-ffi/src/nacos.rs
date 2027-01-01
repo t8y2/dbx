@@ -36,14 +36,14 @@ static SCRIPT: LazyLock<Sender<Call>> = LazyLock::new(|| start("nacos script", S
 /// A request about a connection. The core has a type for the rest of it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct On<T> {
-    connection_id: String,
+pub(crate) struct On<T> {
+    pub(crate) connection_id: String,
     #[serde(default = "Option::default")]
     body: Option<T>,
 }
 
 impl<T> On<T> {
-    fn body(self) -> Result<(String, T), String> {
+    pub(crate) fn body(self) -> Result<(String, T), String> {
         Ok((self.connection_id, self.body.ok_or("Invalid parameters: missing field `body`")?))
     }
 }

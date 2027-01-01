@@ -514,13 +514,14 @@ func (p *objectsPage) declareBatchBar() {
 			ui.Text(trf("· %d selected outside the current list", hidden)).FontSize(12).Color(warning).MarginLeft(-2)
 		}
 		ui.Spacer()
-		if tables && button("Truncate selected", lucide.Scissors, danger) {
+		changes := !looksOnly(p.workspace.databaseType(p.at))
+		if changes && tables && button("Truncate selected", lucide.Scissors, danger) {
 			ui.After(func() { p.alterRows(chosen, truncateAction) })
 		}
-		if tables && button(trf("Empty selected (%d)", len(chosen)), lucide.Eraser, danger) {
+		if changes && tables && button(trf("Empty selected (%d)", len(chosen)), lucide.Eraser, danger) {
 			ui.After(func() { p.alterRows(chosen, emptyAction) })
 		}
-		if droppableRows(chosen) && button("Drop selected", lucide.Trash2, danger) {
+		if changes && droppableRows(chosen) && button("Drop selected", lucide.Trash2, danger) {
 			ui.After(func() { p.alterRows(chosen, dropAction) })
 		}
 		if button("Clear selection", lucide.X, ink) {

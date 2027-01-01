@@ -27,7 +27,8 @@ const (
 	usersNode           // the users of a server
 	connectionGroupNode // connections the user put together
 	redisNode           // a database of Redis
-	keysNode            // the keys of etcd or ZooKeeper
+	keysNode            // the keys of Consul, etcd or ZooKeeper
+	overviewNode        // how a cluster of Consul is
 	gridFSNode          // the buckets of a database of MongoDB
 	namespaceNode       // of Nacos
 	nacosAccessNode     // the users and roles of Nacos
@@ -75,7 +76,7 @@ func (n *treeNode) branch() bool {
 		return false
 	}
 	switch n.kind {
-	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, indexFilterNode, namespaceNode, nacosAccessNode:
+	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, overviewNode, namespaceNode, nacosAccessNode, indexFilterNode:
 		return false
 	case objectNode:
 		return n.of.opensData() && !n.object.isSearchIndex() && !n.object.holdsVectors() && !n.object.isItems() || n.of == typeObjectKind && n.object.HasMembers

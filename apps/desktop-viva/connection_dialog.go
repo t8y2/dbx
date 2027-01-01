@@ -26,6 +26,8 @@ type connectionDialog struct {
 	limits  timeLimits
 	fieldStates
 
+	salesforce salesforceSignIn
+
 	url      string               // pasted, to fill in the connection from
 	applied  string               // the last one that was
 	custom   *ui.ColorPickerState // outlives the dialog, which closes while it is painted
@@ -51,6 +53,7 @@ type connectionDialog struct {
 	failed    bool
 	outcomes  []byte // the connection it was said about
 	explain   bool   // the error is shown in full
+	again     bool   // it was read: the keyboard goes to the button that tests
 	showsInfo bool   // the information about the server is shown in full
 
 	needs    neededDriver
@@ -141,6 +144,7 @@ func (w *workspace) fillDialog(id string) {
 func (d *connectionDialog) begin(kind *connectionKind, config connectionConfig) {
 	d.kind, d.config, d.tab = kind, config, basicTab
 	d.byURL = config.ConnectionString != ""
+	d.salesforce.leave()
 	d.beginMq()
 	d.fieldStates, d.custom, d.urls = newFieldStates(), new(ui.ColorPickerState), map[string]string{}
 	d.tested, d.showNotes = d.config.tested(), prefs.ConnectionNotes
@@ -274,6 +278,17 @@ func (w *workspace) runAttempt(kind dialogWork, task int, draft connectionDraft,
 	})
 }
 
+// passed is what the core says of a test that went well, in the language of the client.
+func passed(message string) string {
+	switch message {
+	case "Connection successful":
+		return tr("Connection successful")
+	case "SSH tunnel connection successful":
+		return tr("SSH tunnel connection successful")
+	}
+	return message
+}
+
 func (w *workspace) testConnection() {
 	w.attempt(testWork, func(draft connectionDraft) (func(), error) {
 		message, info, err := w.core.testConnection(draft)
@@ -282,7 +297,7 @@ func (w *workspace) testConnection() {
 		}
 		return func() {
 			w.dialog.config.Info, w.dialog.tested = info, w.dialog.config.tested()
-			w.dialog.said(message, false)
+			w.dialog.said(passed(message), false)
 		}, err
 	})
 }
@@ -290,7 +305,7 @@ func (w *workspace) testConnection() {
 func (w *workspace) testTunnel() {
 	w.attempt(tunnelWork, func(draft connectionDraft) (func(), error) {
 		message, err := w.core.testTunnel(draft)
-		return func() { w.dialog.said(message, false) }, err
+		return func() { w.dialog.said(passed(message), false) }, err
 	})
 }
 
@@ -318,7 +333,10 @@ func (w *workspace) saveConnection() {
 	})
 }
 
-func (w *workspace) closeDialog() { w.dialog = connectionDialog{task: w.dialog.task + 1} }
+func (w *workspace) closeDialog() {
+	w.dialog.salesforce.leave()
+	w.dialog = connectionDialog{task: w.dialog.task + 1}
+}
 
 func (w *workspace) declareConnectionDialog() {
 	d := &w.dialog
@@ -353,6 +371,7 @@ func (w *workspace) declareConnectionDialog() {
 func (d *connectionDialog) pickAgain() {
 	d.picking = true
 	d.picker.show(d.kind)
+	d.salesforce.leave()
 	d.forget()
 }
 
@@ -369,7 +388,7 @@ func (d *connectionDialog) tabs() []connectionTab {
 
 // hasTunnels reports whether the server can be behind others.
 func (d *connectionDialog) hasTunnels() bool {
-	return !d.kind.isType("duckdb", "access") && !d.config.isH2File() && !(d.kind.isType("oracle") && d.config.oracleMode() == oracleTNS)
+	return !d.kind.isType("duckdb", "access", "cloudflare-d1") && !d.config.isH2File() && !(d.kind.isType("oracle") && d.config.oracleMode() == oracleTNS)
 }
 
 func (w *workspace) declareConnectionForm() (dismissed, closed bool) {
@@ -414,16 +433,20 @@ func (d *connectionDialog) declareTabs() {
 	ui.Row().FillWidth().Shrink(0).Height(40).Children(func() {
 		ui.Row().Height(32).Pad(3).Radius(6).Background(muted).Items(ui.Center).Children(func() {
 			for _, tab := range d.tabs() {
+				name := tr(string(tab))
+				if tab == basicTab {
+					name = trIn("connection.basicTab", "Connection")
+				}
 				ui.Key(string(tab))
 				tint := ink.WithAlpha(0.6 * ink.Alpha)
-				button := ui.TabBase(&d.tab, tab, string(tab)).Height(26).PadX(7).Items(ui.Center).Radius(4).Focus(focusLook())
+				button := ui.TabBase(&d.tab, tab, name).Height(26).PadX(7).Items(ui.Center).Radius(4).Focus(focusLook())
 				if d.tab == tab {
 					tint = ink
 					button.Background(paper).Shadow(gfx.ShadowSM)
 				} else if button.State().Hovered {
 					tint = ink
 				}
-				button.Children(func() { ui.Text(tr(string(tab))).FontSize(14).Weight(gfx.WeightMedium).Color(tint) })
+				button.Children(func() { ui.Text(name).FontSize(14).Weight(gfx.WeightMedium).Color(tint) })
 			}
 		})
 	})
@@ -465,7 +488,14 @@ func (w *workspace) declareConnectionButtons() {
 	if d.busy == testWork {
 		label = "Testing..."
 	}
-	if enabled(textButton(label, outlineButton, nil), idle).Clicked() {
+	test := enabled(textButton(label, outlineButton, nil), idle)
+	if d.again && !d.explain {
+		// The keyboard would be on the button that closes the form, and Enter would take what
+		// was entered along.
+		d.again = false
+		test.RequestFocus()
+	}
+	if test.Clicked() {
 		w.testConnection()
 	}
 	label = "Save & Connect"
@@ -490,7 +520,8 @@ func (w *workspace) declareFailure() {
 	}
 	done, fix := declareErrorText("Connection failed", d.outcome, action)
 	if done {
-		d.explain = false
+		d.explain, d.again = false, true
+		ui.Canvas().RequestFrame()
 	}
 	if fix {
 		ui.After(func() { w.visitDrivers(tab, driver) })

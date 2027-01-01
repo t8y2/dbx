@@ -145,7 +145,7 @@ func (e *parameterEditor) declare(d *connectionDialog) {
 		hint(tr("Configure parameters for this connection. Changes take effect after applying."))
 		ui.Row().FillWidth().Shrink(0).MarginTop(16).Items(ui.Center).Children(func() {
 			ui.Row().Pad(3).Radius(6).Border(1, hairline).Children(func() {
-				if modeButton("Parameters", !e.raw).Clicked() && e.raw {
+				if modeButton(trIn("connection.parameterEditor.tableMode", "Parameters"), !e.raw).Clicked() && e.raw {
 					e.raw = false
 					e.read()
 				}
@@ -331,7 +331,7 @@ func (e *parameterEditor) declareDetails(row parameterRow) {
 		})
 	}
 	ui.Flow().FillWidth().Gap(8).Children(func() {
-		label, icon := "Remove", &lucide.Trash2
+		label, icon := trIn("connection.parameterEditor.remove", "Remove"), &lucide.Trash2
 		if definition != nil {
 			label, icon = "Use default", &lucide.RotateCcw
 			if definition.repeats {

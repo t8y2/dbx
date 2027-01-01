@@ -103,7 +103,7 @@ func (view *resultGrid) sortItems(menu *ui.MenuItems, column int) {
 			view.pane.sort(&wanted)
 		}
 	}
-	if r := view.pane.current(); r.CountSQL != "" && r.Cursors == nil { // the SQL of Elasticsearch cannot sort the rows of a SELECT
+	if r := view.pane.current(); r.CountSQL != "" && r.Cursors == nil && view.databaseType != "victoriametrics" { // the SQL of Elasticsearch cannot sort the rows of a SELECT
 		item("Sort Database Ascending", lucide.Database, columnSort{})
 		item("Sort Database Descending", lucide.Database, columnSort{descending: true})
 		menu.Separator()

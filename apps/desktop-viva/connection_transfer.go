@@ -177,7 +177,7 @@ func (w *workspace) takeBundle() {
 			w.sidebar.arranged()
 			message := "No new connections to import"
 			if n := len(imported.Connections); n > 0 {
-				message = fmt.Sprintf(t.source.success, n)
+				message = trf(t.source.success, n)
 			}
 			w.toaster.Show(tr(message), "", ui.ToastSuccess)
 			if imported.GuessedUsers {

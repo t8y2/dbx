@@ -50,6 +50,7 @@ type keyEditor struct {
 	expiry   string
 	seconds  string
 	lease    string
+	flags    string // of Consul
 	problem  string
 	saving   bool
 	before   *keyReply
@@ -61,21 +62,21 @@ func (p *keysPage) create(parent string) {
 	if p.readOnly() {
 		return
 	}
-	key := strings.TrimSpace(parent)
-	if p.server().levels {
-		key = keyPathOf(key)
-	}
+	key := p.server().clean(parent)
 	if key != "" && !strings.HasSuffix(key, "/") {
 		key += "/"
 	}
-	p.editor = keyEditor{open: true, creating: true, key: key, format: kvPlain, mode: "persistent", expiry: forGood}
+	p.editor = keyEditor{open: true, creating: true, key: key, format: kvPlain, mode: "persistent", expiry: forGood, flags: "0"}
 }
 
 func (p *keysPage) edit() {
 	if p.reply == nil || !p.reply.Found || !p.editable() {
 		return
 	}
-	e := keyEditor{open: true, key: p.path, before: p.reply, bytes: p.bytes, expiry: forGood}
+	e := keyEditor{open: true, key: p.path, before: p.reply, bytes: p.bytes, expiry: forGood, flags: "0"}
+	if p.reply.Facts != nil && p.reply.Facts.Flags != nil {
+		e.flags = *p.reply.Facts.Flags
+	}
 	e.take(p.reply.Value)
 	if lease := p.reply.Facts.lease(); lease != "" {
 		e.expiry, e.lease = withLease, lease
@@ -107,7 +108,7 @@ func (e *keyEditor) size() int {
 // change is what is asked of the server, or what is wrong with it.
 func (e *keyEditor) change(server *keyServer, expires bool) (key string, value keyValue, change keyChange, problem string) {
 	key, value = strings.TrimSpace(e.key), keyValue{"utf8", e.text}
-	tree := server.levels
+	tree := server.isTree()
 	switch {
 	case key == "" && tree:
 		return key, value, change, tr("Znode path is required")
@@ -121,6 +122,15 @@ func (e *keyEditor) change(server *keyServer, expires bool) (key string, value k
 	}
 	if e.format == kvBinary {
 		value = keyValue{"base64", strings.Join(strings.Fields(e.text), "")}
+	}
+	if server.most > 0 && e.size() > server.most {
+		return key, value, change, tr("Consul KV values cannot exceed 512 KiB.")
+	}
+	if server.flags {
+		change.Flags = strings.TrimSpace(e.flags)
+		if _, err := strconv.ParseUint(change.Flags, 10, 64); err != nil {
+			return key, value, change, tr("Flags must be a whole number from 0 to 18446744073709551615")
+		}
 	}
 	if tree {
 		if key, change.Write = keyPathOf(key), "update"; e.creating {
@@ -186,12 +196,26 @@ func (p *keysPage) store() {
 	})
 }
 
+// change runs work, which writes to the server, once the user has agreed to what there is to
+// agree to on production. busy is set while it runs.
+func (p *keysPage) change(action, about string, busy *bool, work func() func()) {
+	p.changeAt(p.at.ConnectionID, action, about, busy, work)
+}
+
+// changeAt is change for another connection.
+func (p *keysPage) changeAt(connectionID, action, about string, busy *bool, work func() func()) {
+	w := p.workspace
+	w.gate.ask(w, target{ConnectionID: connectionID}, "Database administration", tr(action)+"\n"+about, func() {
+		*busy = true
+		w.background.run(work)
+	})
+}
+
 // write stores what the user saw in the review.
 func (p *keysPage) write(key string, value keyValue, change keyChange) {
 	e := &p.editor
-	e.saving = true
 	w, id, creating := p.workspace, p.at.ConnectionID, e.creating
-	w.background.run(func() func() {
+	p.change(p.words().edit, key, &e.saving, func() func() {
 		var reply struct {
 			Key     *string `json:"key"`
 			Created *string `json:"createdKey"` // with the number of a sequence
@@ -207,8 +231,8 @@ func (p *keysPage) write(key string, value keyValue, change keyChange) {
 			w.toaster.Show(tr(p.words().saved), "", ui.ToastSuccess)
 			if creating {
 				made := firstText(given(reply.Created), given(reply.Key), key)
-				if p.server().levels {
-					for path := parentPath(made); path != "/"; path = parentPath(path) {
+				if server := p.server(); server.levels {
+					for path := server.parent(made); !server.isTop(path); path = server.parent(path) {
 						p.open[path] = true
 					}
 				}
@@ -230,6 +254,9 @@ func (p *keysPage) declareDialogs() {
 	p.declareTransfer()
 	p.declareGrant()
 	p.question.declare()
+	if p.consul != nil {
+		p.consul.declareDialogs()
+	}
 }
 
 func (p *keysPage) declareEditor() {
@@ -243,7 +270,7 @@ func (p *keysPage) declareEditor() {
 		title = words.add
 	}
 	server := p.server()
-	dismissed, closed := dialog{title: tr(title), width: 760}.declare(func() {
+	dismissed, closed := dialog{title: tr(title), width: 760, fills: e.creating}.declare(func() {
 		ui.Column().FillWidth().Gap(14).Children(func() {
 			ui.Column().FillWidth().Gap(6).Children(func() {
 				ui.Text(tr(words.name)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
@@ -265,6 +292,11 @@ func (p *keysPage) declareEditor() {
 				})
 			case server.expiry:
 				p.declareExpiry()
+			case server.flags:
+				ui.Column().FillWidth().Gap(6).Children(func() {
+					ui.Text(tr("Flags")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+					lineField(&e.flags, "Flags", "0")
+				})
 			}
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(tr("Value content")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
@@ -359,12 +391,14 @@ func (p *keysPage) declareExpiry() {
 // keyNaming gives a key another name.
 type keyNaming struct {
 	open    bool
+	copies  bool // the value goes to another key, and the old one stays
 	name    string
 	problem string
 	busy    bool
 }
 
 func (p *keysPage) rename() { p.naming = keyNaming{open: true, name: p.path} }
+func (p *keysPage) copyAs() { p.naming = keyNaming{open: true, name: p.path, copies: true} }
 
 func (p *keysPage) declareNaming() {
 	n := &p.naming
@@ -372,10 +406,14 @@ func (p *keysPage) declareNaming() {
 		return
 	}
 	ui.Key("key name")
+	action, method := "Rename", "rename"
+	if n.copies {
+		action, method = "Clone", "copy"
+	}
 	cancel, agreed := false, false
-	dismissed, closed := dialog{title: tr("Rename"), width: 480}.declare(func() {
+	dismissed, closed := dialog{title: tr(action), width: 480}.declare(func() {
 		ui.Column().FillWidth().Gap(8).Children(func() {
-			agreed = lineField(&n.name, "Key", "/path/to/key").AutoFocus().Submitted()
+			agreed = lineField(&n.name, "Key", p.words().example).AutoFocus().Submitted()
 			if n.problem != "" {
 				ui.Wrap(n.problem).FontSize(12).LineHeight(20).Color(danger).FillWidth()
 			}
@@ -383,7 +421,7 @@ func (p *keysPage) declareNaming() {
 	}, func() {
 		ui.Spacer()
 		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		agreed = enabled(textButton("Rename", primaryButton, nil), !n.busy).Clicked() || agreed
+		agreed = enabled(textButton(action, primaryButton, nil), !n.busy).Clicked() || agreed
 	})
 	if (cancel || dismissed || closed) && !n.busy {
 		n.open = false
@@ -397,7 +435,7 @@ func (p *keysPage) declareNaming() {
 		n.problem = tr(keyIsMissing)
 		return
 	}
-	if name == p.path {
+	if name == p.path && !n.copies {
 		n.open = false
 		return
 	}
@@ -405,7 +443,6 @@ func (p *keysPage) declareNaming() {
 		n.problem = tr("Read-only")
 		return
 	}
-	n.busy = true
 	fields := map[string]any{"key": p.path, "newKey": name}
 	if p.bytes != nil {
 		fields["keyBytes"] = p.bytes
@@ -414,8 +451,8 @@ func (p *keysPage) declareNaming() {
 		fields["expectedModRevision"] = *p.reply.Facts.Modified
 	}
 	w, id := p.workspace, p.at.ConnectionID
-	w.background.run(func() func() {
-		err := w.core.keys("rename", id, fields, new(any))
+	p.change(action, p.path+" → "+name, &n.busy, func() func() {
+		err := w.core.keys(method, id, fields, new(any))
 		return func() {
 			if n.busy = false; err != nil {
 				n.problem = keyProblem(err, true)
@@ -430,7 +467,7 @@ func (p *keysPage) declareNaming() {
 }
 
 func (p *keysPage) askRemoval() {
-	if p.canWrite(p.path, p.bytes) && p.reply != nil && p.reply.Found {
+	if p.canWrite(p.path, p.bytes) && p.reply != nil && p.reply.Found && !p.locked() {
 		p.removal = p.reply
 	}
 }
@@ -469,7 +506,7 @@ func (p *keysPage) remove() {
 	}
 	p.removal = nil
 	w, id := p.workspace, p.at.ConnectionID
-	w.background.run(func() func() {
+	p.change(p.words().remove, p.path, new(bool), func() func() {
 		err := w.core.keys("delete", id, fields, new(any))
 		return func() {
 			if err != nil {
@@ -603,7 +640,7 @@ func (p *keysPage) restore(value *keyValue) {
 		change.Modified = given(p.reply.Facts.Modified)
 	}
 	w, id, path, h := p.workspace, p.at.ConnectionID, p.path, &p.history
-	w.background.run(func() func() {
+	p.change(p.words().edit, path, new(bool), func() func() {
 		err := w.core.keys("put", id, map[string]any{"key": path, "value": value, "options": change}, new(any))
 		return func() {
 			p.review.open = false

@@ -72,6 +72,7 @@ impl Session {
             // As useDataGridEditor.ts: several statements are one transaction, and one
             // statement needs none.
             let (id, database, several) = (&target.connection_id, &target.database, statements.len() > 1);
+            let together = several && connection.db_type != DatabaseType::Salesforce; // which has no transactions
             let bound = &prepared.bound_statements;
             if connection.db_type == DatabaseType::InfluxDb {
                 let deleted = crate::influx::delete(&state, &target, &statements).await;
@@ -79,8 +80,8 @@ impl Session {
                 return Ok(SaveReply { statements, needs_confirmation: false, affected_rows: deleted? });
             }
             let result = if !bound.is_empty() {
-                execute_blob_bound_statements(&state, id, database, &statements, bound, schema, several, None).await
-            } else if several {
+                execute_blob_bound_statements(&state, id, database, &statements, bound, schema, together, None).await
+            } else if together {
                 execute_statements_in_transaction(&state, id, database, &statements, schema, None).await
             } else {
                 execute_statements_with_transaction_option(&state, id, database, &statements, schema, false, None).await

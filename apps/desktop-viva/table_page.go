@@ -315,6 +315,12 @@ func headingButton(label string, icon gfx.Icon) ui.Box {
 // narrowBar is the width under which the buttons have only their icons.
 const narrowBar = 860
 
+// takesConditions reports whether the rows to read can be chosen with a condition.
+func (t *tablePage) takesConditions() bool {
+	databaseType := t.tab.databaseType()
+	return databaseType != "victoriametrics" && databaseType != "nebula"
+}
+
 // declareConditions is the second bar: which rows are read, and what can be done with
 // them.
 func (t *tablePage) declareConditions() {
@@ -341,6 +347,9 @@ func (t *tablePage) declareConditions() {
 			ui.Row().Width(1).Shrink(0).FillHeight().Background(hairline)
 		}
 		ui.Row().Basis(0).Grow(1).FillHeight().Children(func() {
+			if !t.takesConditions() {
+				return
+			}
 			ui.Row().Width(t.split.Pos).Shrink(0).FillHeight().Clip().Children(t.where.declare)
 			ui.SplitterBase(&t.split).Mins(90, 90).Label(tr("Resize WHERE and ORDER BY")).SplitterThickness(8).Draw(drawConditionSplitter)
 			ui.Row().Basis(0).Grow(1).FillHeight().Clip().Children(t.order.declare)

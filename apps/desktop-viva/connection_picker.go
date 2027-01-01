@@ -40,6 +40,16 @@ func (p *kindPicker) kinds(category kindCategory) []*connectionKind {
 	return found
 }
 
+// first is the first kind that shows, or nil when the search finds none.
+func (p *kindPicker) first() *connectionKind {
+	for _, category := range kindCategories {
+		if kinds := p.kinds(category); len(kinds) > 0 {
+			return kinds[0]
+		}
+	}
+	return nil
+}
+
 func (p *kindPicker) offers(kind *connectionKind) bool {
 	kind = kind.entry()
 	return slices.Contains(p.kinds(kind.category), kind)
@@ -57,7 +67,15 @@ func (d *connectionDialog) declarePicker() (dismissed, closed bool) {
 					p.list = true
 				}
 			})
-			ui.TextField(&p.search, tr("Search database types"), tr("Search database types")).Icon(lucide.Search).Width(256).Height(36).AutoFocus()
+			search := ui.TextField(&p.search, tr("Search database types"), tr("Search database types")).Icon(lucide.Search).Width(256).Height(36).AutoFocus()
+			if first := p.first(); search.Submitted() && first != nil {
+				ui.After(func() {
+					if !p.offers(d.kind) || strings.TrimSpace(p.search) != "" {
+						d.choose(first)
+					}
+					d.picking = false
+				})
+			}
 		})
 		ui.Row().FillWidth().Basis(0).Grow(1).MarginTop(18).Children(func() {
 			ui.Column().Width(158).FillHeight().Shrink(0).Gap(4).PadSides(2, 14, 0, 2).Children(func() { p.declareCategories() })

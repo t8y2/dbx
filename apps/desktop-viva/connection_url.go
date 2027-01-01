@@ -32,7 +32,7 @@ var urlSchemes = map[string]string{
 	"kingbase": "kingbase", "kingbase8": "kingbase", "gaussdb": "gaussdb", "gbase": "gbase", "yashandb": "yashandb", "tdengine": "tdengine",
 	"taosws": "tdengine", "taoswss": "tdengine", "taos-ws": "tdengine", "taos-rs": "tdengine", "oscar": "oscar", "xugu": "xugu", "iotdb": "iotdb",
 	"iris": "iris", "cache": "cache", "etcd": "etcd", "zookeeper": "zookeeper", "redis": "redis", "rediss": "redis", "elasticsearch": "elasticsearch", "easysearch": "easysearch",
-	"influxdb": "influxdb", "influxdb3": "influxdb3", "victoriametrics": "victoriametrics",
+	"influxdb": "influxdb", "influxdb3": "influxdb3", "victoriametrics": "victoriametrics", "nebula": "nebula", "salesforce": "salesforce",
 	"dynamodb": "dynamodb", "couchdb": "couchdb",
 	"qdrant": "qdrant", "milvus": "milvus", "weaviate": "weaviate", "chromadb": "chromadb",
 }
@@ -51,7 +51,7 @@ func kindOfScheme(scheme string, chosen *connectionKind) *connectionKind {
 	postgres := scheme == "postgres" || scheme == "postgresql"
 	switch {
 	case scheme == "http" || scheme == "https":
-		if chosen.is("clickhouse", "rqlite", "elasticsearch", "easysearch") || chosen.hasVectors() || chosen.hasPath() || chosen.isType(otherStores...) {
+		if chosen.is("clickhouse", "rqlite", "elasticsearch", "easysearch", "salesforce") || chosen.hasVectors() || chosen.hasPath() || chosen.isType(otherStores...) {
 			return chosen
 		}
 		return nil
@@ -293,7 +293,7 @@ func generatedURL(c *connectionConfig, kind *connectionKind) string {
 // connectionURLText is that URL, with the password too when secret is set.
 func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) string {
 	host := strings.TrimSpace(c.Host)
-	if host == "" || kind.isFile() || kind.isType("turso", "bigquery", "spanner", "mq", "mqtt") || c.isH2File() {
+	if host == "" || kind.isFile() || kind.isType("turso", "salesforce", "cloudflare-d1", "bigquery", "spanner", "mq", "mqtt") || c.isH2File() {
 		return ""
 	}
 	if c.ConnectionString != "" && !kind.isMongo() {
@@ -406,7 +406,7 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 var urlSchemeOf = map[string]string{
 	"goldendb": "mysql", "yashandb": "postgresql", "highgo": "postgresql", "uxdb": "postgresql", "vastbase": "postgresql", "sundb": "postgresql",
 	"gaussdb": "postgresql", "kingbase": "kingbase8", "oracle": "oracle", "dameng": "dm", "cassandra": "cassandra", "oscar": "oscar", "xugu": "xugu",
-	"iotdb": "iotdb", "iris": "iris", "trino": "trino", "databend": "databend", "tdengine": "taosws", "neo4j": "bolt",
+	"iotdb": "iotdb", "iris": "iris", "trino": "trino", "databend": "databend", "tdengine": "taosws", "neo4j": "bolt", "nebula": "nebula",
 }
 
 // address is the host and the port, as they are in a URL. Several hosts have their own ports.

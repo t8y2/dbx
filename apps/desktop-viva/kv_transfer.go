@@ -332,13 +332,13 @@ func (p *keysPage) applyKeys() {
 	if len(chosen) == 0 || t.blocked() || t.applying {
 		return
 	}
-	t.applying, t.problem = true, ""
+	t.problem = ""
 	rows := make([]keyTransferRow, len(chosen))
 	for i, at := range chosen {
 		rows[i] = t.rows[at]
 	}
 	w, to := p.workspace, t.target
-	w.background.run(func() func() {
+	p.changeAt(to, "Import", trf("%d selected", len(rows)), &t.applying, func() func() {
 		written := 0
 		var err error
 		for i := range rows {

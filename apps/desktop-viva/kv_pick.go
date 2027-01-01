@@ -101,9 +101,8 @@ func (p *keysPage) askDeletePicked() {
 
 // deletePicked deletes keys one by one and stops at the first that somebody else changed.
 func (p *keysPage) deletePicked(keys []keySummary) {
-	p.deleting = true
 	w, id := p.workspace, p.at.ConnectionID
-	w.background.run(func() func() {
+	p.change("Batch delete", trf("%d selected", len(keys)), &p.deleting, func() func() {
 		deleted := 0
 		var err error
 		for i := range keys {

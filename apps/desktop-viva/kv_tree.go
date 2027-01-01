@@ -105,6 +105,23 @@ func znodes(listing keyListing) []*kvNode {
 	return nodes
 }
 
+// folderNodes are the keys and the folders of a level of Consul. Whether a folder is a key
+// too is only known once it was read.
+func folderNodes(listing keyListing) []*kvNode {
+	nodes := make([]*kvNode, len(listing.Keys))
+	for i := range listing.Keys {
+		key := &listing.Keys[i]
+		name := strings.TrimRight(key.Key, "/")
+		node := &kvNode{path: key.Key, label: cmp.Or(name[strings.LastIndex(name, "/")+1:], key.Key)}
+		if node.branch = strings.HasSuffix(key.Key, "/"); !node.branch {
+			node.key = key
+		}
+		nodes[i] = node
+	}
+	sortKeys(nodes)
+	return nodes
+}
+
 // kvRow is a row on screen. Without a node it loads more of what is in parent, or at the top.
 type kvRow struct {
 	node, parent *kvNode

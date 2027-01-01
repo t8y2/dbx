@@ -629,7 +629,7 @@ func (w *workspace) declareFileDatabase() {
 		w.declareNeededDriver()
 		return
 	}
-	user, password, example := "User", "Password", "sa"
+	user, password, example := trIn("connection.user", "User"), "Password", "sa"
 	if kind.isType("access") {
 		user, password, example = "User (optional)", "Password (optional)", ""
 	}
@@ -750,7 +750,7 @@ func (w *workspace) declareJDBCDriver() {
 	if kind.is("dremio", "phoenix") {
 		user = ""
 	}
-	grid.row(tr("User"), func() { lineField(&config.Username, "User", tr(user)) })
+	grid.row(trIn("connection.user", "User"), func() { lineField(&config.Username, "User", tr(user)) })
 	grid.row(tr("Password"), func() { d.secret(&config.Password, "Password", "") })
 	d.declareSavePassword()
 	w.declareJARs()

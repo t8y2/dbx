@@ -153,6 +153,10 @@
       "zh-CN": "进入数据库前切换的外部 Catalog。",
       "zh-TW": "進入資料庫前切換的外部 Catalog。"
     },
+    "Flags must be a whole number from 0 to 18446744073709551615": {
+      "zh-CN": "Flags 必须是 0 到 18446744073709551615 之间的整数",
+      "zh-TW": "Flags 必須是 0 到 18446744073709551615 之間的整數"
+    },
     "For TCP forwarding, enter the database DNS name for SNI and certificate verification. This forces Verify Identity and keeps the configured host and port.": {
       "zh-CN": "使用 TCP 转发时，填写数据库的真实域名，用于 SNI 和证书校验。填写后强制验证 CA 和域名，连接地址和端口保持不变。",
       "zh-TW": "使用 TCP 轉送時，填寫資料庫的真實網域名稱，用於 SNI 和憑證驗證。填寫後強制驗證 CA 和網域名稱，連線位址和連接埠保持不變。"
@@ -172,6 +176,10 @@
     "Huawei Cloud": {
       "zh-CN": "华为云",
       "zh-TW": "華為雲"
+    },
+    "Imported %d DataGrip connection(s), filled 0 password(s) from macOS Keychain.": {
+      "zh-CN": "已导入 %d 个 DataGrip 连接，已自动读取 0 个密码（来自 macOS 钥匙串）",
+      "zh-TW": "已匯入 %d 個 DataGrip 連線，已自動讀取 0 個密碼（來自 macOS 鑰匙圈）"
     },
     "InfluxDB 2.x bucket is required": {
       "zh-CN": "InfluxDB 2.x 需要填写 Bucket",
@@ -1252,10 +1260,6 @@
     "This operation directly changes etcd Auth data.": {
       "zh-CN": "此操作会直接修改 etcd Auth 数据。",
       "zh-TW": "此操作會直接修改 etcd Auth 資料。"
-    },
-    "Unchanged": {
-      "zh-CN": "无变化",
-      "zh-TW": "無變化"
     },
     "Unknown Dockerfile instruction: {word}": {
       "zh-CN": "未知的 Dockerfile 指令：{word}",

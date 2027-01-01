@@ -164,7 +164,7 @@ func (c *connectionConfig) become(kind *connectionKind) {
 		c.Host = "https://www.googleapis.com/bigquery/v2"
 	case kind.isType(dynamoStore):
 		c.Host, c.Database, c.SSL = dynamoHost, dynamoRegion, true
-	case kind.isFile() || kind.isType("turso", "spanner"):
+	case kind.isFile() || kind.isType("turso", "spanner", "salesforce", "cloudflare-d1"):
 		c.Host = ""
 	case c.Host == "":
 		c.Host = "127.0.0.1"
@@ -317,7 +317,7 @@ func (c *connectionConfig) complete() error {
 			return err
 		}
 	}
-	if err := errors.Join(c.completeRedis(), c.completeNacos()); err != nil {
+	if err := errors.Join(c.completeRedis(), c.completeNacos(), c.completeConsul()); err != nil {
 		return err
 	}
 	if problem := c.fileRouteProblem(); problem != "" {

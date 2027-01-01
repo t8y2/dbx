@@ -376,7 +376,9 @@ func (f *redisNameField) declare(w *workspace, off bool) (submitted bool) {
 		return submitted
 	}
 	open := true
-	ui.Popover(field, &open, ui.PopoverSpec{MatchAnchorWidth: true, Padding: 4, Instant: true, KeepOpenOnAnchor: true}, func() {
+	// It closes with the focus. To let it do that itself would take the keyboard from the
+	// field where that is in a dialog.
+	ui.Popover(field, &open, ui.PopoverSpec{MatchAnchorWidth: true, Padding: 4, Instant: true, KeepOpenOnAnchor: true, NoDismiss: true}, func() {
 		ui.Scroll().FillWidth().MaxHeight(136).Children(func() {
 			for i, name := range names {
 				ui.Key(name)
@@ -393,9 +395,6 @@ func (f *redisNameField) declare(w *workspace, off bool) (submitted bool) {
 			}
 		})
 	})
-	if !open {
-		f.close()
-	}
 	return submitted
 }
 

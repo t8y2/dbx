@@ -27,6 +27,9 @@ func filled(kind *connectionKind, more bool) connectionConfig {
 		c.ConnectionString, c.DriverClass = firstText(c.ConnectionString, "jdbc:x://example.com/a"), firstText(c.DriverClass, "org.example.Driver")
 		c.DriverPaths = []string{"/tmp/driver.jar"}
 	}
+	if kind.isType("cloudflare-d1") {
+		c.Host, c.Database, c.Password = "account", "11111111-2222-3333-4444-555555555555", "token"
+	}
 	if kind.isType("spanner") {
 		c.Host, c.Database = "", "projects/p/instances/i/databases/d"
 	}

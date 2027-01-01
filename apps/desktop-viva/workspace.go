@@ -37,9 +37,10 @@ type connectionLook struct {
 	Production          bool   `json:"is_production"`
 	ProductionDatabases string `json:"production_databases"` // one on a line
 	BadgeScope          string `json:"production_badge_scope"`
-	Redis               string `json:"redis"` // a redisLook as JSON
-	Nacos               string `json:"nacos"` // a nacosLook
-	Mq                  string `json:"mq"`    // an mqLook as JSON
+	Redis               string `json:"redis"`  // a redisLook as JSON
+	Consul              string `json:"consul"` // consulSettings as JSON
+	Nacos               string `json:"nacos"`  // a nacosLook
+	Mq                  string `json:"mq"`     // an mqLook as JSON
 }
 
 // workspace is the window: the connections beside the open tabs. Each area keeps its

@@ -191,7 +191,7 @@ func (d *connectionDialog) declareLayerButtons() {
 	if layer == nil {
 		return
 	}
-	if compactButton("Duplicate", &lucide.Copy).Clicked() {
+	if compactButton(trIn("connection.sshHopDuplicate", "Duplicate"), &lucide.Copy).Clicked() {
 		copied := *layer
 		copied.ID, copied.LocalPort = randomID(), nil
 		if copied.Name != "" {
@@ -369,7 +369,7 @@ func (f *layerForm) declareSSH(layer *transportLayer) {
 	f.address("SSH Host", "ssh.example.com or an alias from ~/.ssh/config", layer)
 	grid.row(tr("SSH User"), func() { unlessOff(lineField(&layer.User, "SSH User", "root"), layer) })
 	grid.row(tr("Login Method"), func() {
-		method, box := choose("Login Method", layer.AuthMethod, authMethods.options())
+		method, box := choose("Login Method", layer.AuthMethod, authMethods.options().called("none", trIn("connection.sshAuthMethodNone", "None")))
 		unlessOff(box.FillWidth(), layer)
 		if method != layer.AuthMethod {
 			layer.logInWith(method)

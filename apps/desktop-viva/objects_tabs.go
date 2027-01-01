@@ -139,6 +139,7 @@ var pageKinds = map[tabKind]struct {
 	objectsKind: {&lucide.TableProperties, "Browse Objects"}, databasesKind: {&lucide.Database, "Browse Databases"},
 	usersKind: {&lucide.Users, "Users & Privileges"}, sessionsKind: {&lucide.Activity, "Process List"}, dashboardKind: {&lucide.Gauge, "Server Dashboard"},
 	redisDashboardKind: {&lucide.Info, "Instance Info"}, nacosDashboardKind: {&lucide.Gauge, "Server Dashboard"},
+	consulKind: {&lucide.KeyRound, "Consul"}, consulOverviewKind: {&lucide.Gauge, "Cluster overview"},
 	nacosAccessKind:   {&lucide.ShieldCheck, "Users & Roles"},
 	pluginKind:        {&lucide.Puzzle, "Plugin"},
 	mqKind:            {&lucide.Inbox, "Message queue"},

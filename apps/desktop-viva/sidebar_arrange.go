@@ -337,7 +337,7 @@ func (s *sidebar) pinItem(menu *ui.MenuItems, n *treeNode) {
 // moveItem moves a database to a group.
 func (s *sidebar) moveItem(menu *ui.MenuItems, n *treeNode) {
 	id, name := n.at.ConnectionID, n.at.Database
-	menu.Sub(tr("Move to Group"), func(moves *ui.MenuItems) {
+	menu.Sub(trIn("connectionGroup.moveToGroup", "Move to Group"), func(moves *ui.MenuItems) {
 		moves.RowHeight(24)
 		moves.FontSize(13)
 		g := s.arrangement.databases[id]

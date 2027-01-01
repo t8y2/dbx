@@ -59,6 +59,8 @@ pub(crate) struct ConnectionSummary {
     production_badge_scope: Option<String>,
     /// How the keys of a Redis connection are shown, as JSON.
     redis: Option<String>,
+    /// What only a connection to Consul has, as JSON.
+    consul: Option<String>,
     /// What only a connection to Nacos has, as JSON.
     nacos: Option<String>,
     /// What kind of message queue it is, as JSON.
@@ -129,6 +131,7 @@ impl From<&ConnectionConfig> for ConnectionSummary {
                 .production_badge_scope
                 .and_then(|scope| serde_json::to_value(scope).ok()?.as_str().map(str::to_owned)),
             redis: crate::redis::look(config),
+            consul: crate::consul::look(config),
             nacos: crate::nacos::look(config),
             mq: crate::mq::look(config),
             shown: json!([

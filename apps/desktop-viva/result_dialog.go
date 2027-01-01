@@ -45,8 +45,21 @@ func (d *resultDialog) confirmProduction(statements []string, proceed, refuse fu
 	}
 }
 
-// confirmPoints asks before points of InfluxDB are deleted, which is one by one.
-func (d *resultDialog) confirmPoints(set *resultSet, proceed, refuse func()) {
+// confirmOneByOne asks before what cannot be taken back: points of InfluxDB are deleted one by
+// one, and records of Salesforce are written so.
+func (d *resultDialog) confirmOneByOne(view *resultGrid, proceed, refuse func()) {
+	set := &view.set
+	if !set.fixed {
+		changes := set.changes()
+		*d = resultDialog{
+			open: true, danger: true, title: "Apply Changes to Salesforce", action: "Apply to Salesforce", proceed: proceed, refuse: refuse,
+			message: trf("%d pending change(s) are sent to Salesforce as one REST call per record. There is no transaction: if a call fails partway, the records already written stay changed.", set.pending()),
+			details: strings.Join([]string{
+				trf("Object: %s", set.source.Name), trf("%d update(s)", len(changes.Dirty)), trf("%d new record(s)", len(changes.New)), trf("%d delete(s)", len(changes.Deleted)),
+			}, "\n"),
+		}
+		return
+	}
 	*d = resultDialog{
 		open: true, danger: true, title: "Delete InfluxDB Points", action: "Delete Points", proceed: proceed, refuse: refuse,
 		message: trf("Permanently delete %d selected point(s) from InfluxDB 1.x? Each predicate uses the exact time and every available tag. Deletes cannot be undone, and an error may occur after earlier points were deleted.", set.pending()),

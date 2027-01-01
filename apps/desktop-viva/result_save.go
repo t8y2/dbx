@@ -93,8 +93,8 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 		})
 		return
 	}
-	if set.fixed && !set.agreed {
-		p.dialog.confirmPoints(set, func() {
+	if result.grid.writesOneByOne() && !set.agreed {
+		p.dialog.confirmOneByOne(&result.grid, func() {
 			set.agreed = true
 			p.write(result, confirmed, func(saved bool) { set.agreed = false; done(saved) })
 		}, func() { done(false) })
@@ -111,7 +111,7 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 			switch {
 			case err != nil:
 				result.grid.unsaved = true
-				if set.fixed { // some can be gone
+				if result.grid.writesOneByOne() { // some can be written
 					p.reread(result, func() { p.report("Failed to Save Changes", err) })
 				} else {
 					p.report("Failed to Save Changes", err)
@@ -124,6 +124,12 @@ func (p *resultPane) write(result *statementResult, confirmed bool, done func(sa
 			}
 		}
 	})
+}
+
+// writesOneByOne reports whether the server has no transactions, so that the user is asked
+// before changes that cannot be taken back.
+func (view *resultGrid) writesOneByOne() bool {
+	return view.set.fixed || view.databaseType == "salesforce"
 }
 
 // saver is what writes the drafts of a result to the database. It runs in the background.

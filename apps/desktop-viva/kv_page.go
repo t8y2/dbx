@@ -19,7 +19,7 @@ import (
 
 const keysKind tabKind = "kv"
 
-// keysPage is the browser of the keys of etcd or ZooKeeper: a tree, and beside it the value
+// keysPage is the browser of the keys of Consul, etcd or ZooKeeper: a tree, and beside it the value
 // of one key and what the server has about it. It follows KvKeyBrowser.vue.
 type keysPage struct {
 	serverPage
@@ -31,6 +31,7 @@ type keysPage struct {
 	keys          []keySummary
 	roots         []*kvNode
 	open          map[string]bool // by path
+	filtered      bool            // the user may not see all keys
 	more          string          // where the rest of the top begins
 	revision      string          // all pages of etcd are of one state
 	loading       bool
@@ -71,6 +72,7 @@ type keysPage struct {
 	deleting  bool
 	writing   bool // a file of keys
 	exporting bool // the list of files is open
+	consul    *consulKeys
 }
 
 const (
@@ -81,6 +83,11 @@ const (
 // openKeys shows the keys of a connection.
 func (w *workspace) openKeys(connectionID string) *keysPage {
 	at := target{ConnectionID: connectionID}
+	if w.databaseType(at) == "consul" {
+		page := w.openConsul(connectionID)
+		page.focusSearch()
+		return page.keys
+	}
 	return showPage(w, at, func() *keysPage {
 		page := w.keysPage(at)
 		page.seeking = true
@@ -162,13 +169,18 @@ func (w *workspace) reopenKeys(saved savedTab) tabPage {
 	var state keysState
 	_ = json.Unmarshal(saved.State, &state) // a tab without these is as good
 	page := w.keysPage(target{ConnectionID: saved.ConnectionID})
+	page.takeState(state)
+	return page
+}
+
+// takeState opens what an earlier run had open.
+func (page *keysPage) takeState(state keysState) {
 	page.typed, page.prefix, page.follows = state.Prefix, state.Prefix, state.Follows
 	page.selected, page.path = state.Selected, state.Selected
 	page.mode, page.finder = state.Mode, keyFinder{query: state.Query, prefix: state.Within, part: state.Part}
 	for _, path := range state.Open {
 		page.open[path] = true
 	}
-	return page
 }
 
 // search shows the keys that begin with what is written.
@@ -185,15 +197,15 @@ func (p *keysPage) read(then func()) {
 	w, id, prefix := p.workspace, p.at.ConnectionID, p.prefix
 	p.round++
 	round, server := p.round, p.server()
-	tree, ask := server.levels, server.expiry && !p.known
+	ask := server.expiry && !p.known
 	open := slices.Sorted(maps.Keys(p.open)) // what is above comes before what is in it
 	p.loading, p.adding, p.failure = true, false, ""
 	w.background.run(func() func() {
 		var listing keyListing
 		var roots []*kvNode
 		var err error
-		if tree {
-			listing, roots, err = w.core.readZnodes(id, keyPathOf(prefix), open)
+		if server.levels {
+			listing, roots, err = w.core.readLevels(id, server, server.clean(prefix), open)
 		} else if listing, err = w.core.listKeys(id, prefix, "", "", keyPageSize); err == nil {
 			roots = kvTree(listing.Keys)
 		}
@@ -228,9 +240,9 @@ func (p *keysPage) read(then func()) {
 				p.failure, p.roots, p.keys = err.Error(), nil, nil
 				return
 			}
-			p.keys, p.roots, p.more, p.revision = listing.Keys, roots, given(listing.More), given(listing.Revision)
+			p.keys, p.roots, p.more, p.revision, p.filtered = listing.Keys, roots, given(listing.More), given(listing.Revision), listing.Filtered
 			p.keepPicked()
-			if tree && keyPathOf(prefix) != "/" && len(roots) > 0 {
+			if server.levels && !server.isTop(server.clean(prefix)) && len(roots) > 0 {
 				p.open[roots[0].path] = true
 			}
 			if p.selected != "" {
@@ -250,14 +262,27 @@ func given(text *string) string {
 	return *text
 }
 
-// readZnodes reads a node of ZooKeeper with its children, and what is in those of open.
-func (core *coreSession) readZnodes(id, path string, open []string) (keyListing, []*kvNode, error) {
+// readLevels reads what is below a path, and in those of open.
+func (core *coreSession) readLevels(id string, server *keyServer, path string, open []string) (keyListing, []*kvNode, error) {
 	listing, err := core.listKeys(id, path, "", "", keyPageSize)
 	if err != nil {
 		return listing, nil, err
 	}
-	roots := znodes(listing)
-	if path != "/" {
+	roots := server.nodes(listing)
+	switch {
+	case server.isTop(path):
+	case server.folders:
+		// The server leaves out the key that is called so itself.
+		if own, err := core.readKey(id, path, nil); err == nil && own.Found {
+			roots = append([]*kvNode{{path: path, label: path, key: own.summary(path)}}, roots...)
+		}
+		if len(roots) == 1 && roots[0].branch {
+			open = append(open, roots[0].path)
+		}
+		for _, root := range roots {
+			root.label = root.path // what is above it does not show
+		}
+	default:
 		own, err := core.readKey(id, path, nil)
 		if err != nil {
 			return listing, nil, err
@@ -265,10 +290,7 @@ func (core *coreSession) readZnodes(id, path string, open []string) (keyListing,
 		if !own.Found {
 			return keyListing{}, nil, nil
 		}
-		root := &kvNode{path: path, label: path, key: &keySummary{Key: path}, children: roots, loaded: true, branch: len(roots) > 0, more: given(listing.More)}
-		if own.Facts != nil {
-			root.key.keyFacts = *own.Facts
-		}
+		root := &kvNode{path: path, label: path, key: own.summary(path), children: roots, loaded: true, branch: len(roots) > 0, more: given(listing.More)}
 		roots, listing.More = []*kvNode{root}, nil
 	}
 	for _, each := range open {
@@ -276,11 +298,41 @@ func (core *coreSession) readZnodes(id, path string, open []string) (keyListing,
 		if node == nil || !node.branch || node.loaded {
 			continue
 		}
-		if inside, err := core.listKeys(id, each, "", "", keyPageSize); err == nil { // else it can be opened again
-			node.children, node.loaded, node.more = znodes(inside), true, given(inside.More)
+		if inside, err := core.readInside(id, server, each, ""); err == nil { // else it can be opened again
+			node.fill(server, inside, false)
+			listing.Filtered = listing.Filtered || inside.Filtered
 		}
 	}
 	return listing, roots, nil
+}
+
+// inside is the next page of what is in a branch.
+type inside struct {
+	keyListing
+	own *keySummary // the folder, when it is a key too
+}
+
+func (core *coreSession) readInside(id string, server *keyServer, path, more string) (found inside, err error) {
+	if found.keyListing, err = core.listKeys(id, path, more, "", keyPageSize); err != nil || !server.folders || more != "" {
+		return found, err
+	}
+	if own, err := core.readKey(id, path, nil); err == nil && own.Found { // else it shows as a folder
+		found.own = own.summary(path)
+	}
+	return found, nil
+}
+
+// fill gives a branch what was read. An empty folder is no branch any more, unless there are
+// keys the user may not see.
+func (n *kvNode) fill(server *keyServer, found inside, adds bool) {
+	if !adds {
+		n.children = nil
+		if found.own != nil {
+			n.key = found.own
+		}
+	}
+	n.children = append(n.children, server.nodes(found.keyListing)...)
+	n.loaded, n.more, n.branch = true, given(found.More), len(n.children) > 0 || found.Filtered
 }
 
 // toggle opens a branch or closes it.
@@ -301,9 +353,9 @@ func (p *keysPage) readInto(node *kvNode) {
 		return
 	}
 	node.loading = true
-	w, id, path, more, round := p.workspace, p.at.ConnectionID, node.path, node.more, p.round
+	w, id, path, more, round, server := p.workspace, p.at.ConnectionID, node.path, node.more, p.round, p.server()
 	w.background.run(func() func() {
-		listing, err := w.core.listKeys(id, path, more, "", keyPageSize)
+		found, err := w.core.readInside(id, server, path, more)
 		return func() {
 			if node.loading = false; p.round != round {
 				return
@@ -313,11 +365,8 @@ func (p *keysPage) readInto(node *kvNode) {
 				w.report(err)
 				return
 			}
-			if more == "" {
-				node.children = nil
-			}
-			node.children = append(node.children, znodes(listing)...)
-			node.loaded, node.more, node.branch = true, given(listing.More), len(node.children) > 0
+			node.fill(server, found, more != "")
+			p.filtered = p.filtered || found.Filtered
 		}
 	})
 }
@@ -328,10 +377,10 @@ func (p *keysPage) readMore() {
 		return
 	}
 	p.adding = true
-	w, id, more, revision, round, tree := p.workspace, p.at.ConnectionID, p.more, p.revision, p.round, p.server().levels
+	w, id, more, revision, round, server := p.workspace, p.at.ConnectionID, p.more, p.revision, p.round, p.server()
 	prefix := p.prefix
-	if tree {
-		prefix, revision = keyPathOf(prefix), ""
+	if server.levels {
+		prefix, revision = server.clean(prefix), ""
 	}
 	w.background.run(func() func() {
 		listing, err := w.core.listKeys(id, prefix, more, revision, keyPageSize)
@@ -344,8 +393,8 @@ func (p *keysPage) readMore() {
 				return
 			}
 			p.more = given(listing.More)
-			if tree {
-				p.roots = append(p.roots, znodes(listing)...)
+			if server.levels {
+				p.roots = append(p.roots, server.nodes(listing)...)
 				return
 			}
 			for _, key := range listing.Keys {
@@ -437,6 +486,11 @@ func (p *keysPage) declare() {
 			return
 		}
 		p.declareTools()
+		if p.filtered {
+			ui.Row().FillWidth().Shrink(0).PadX(12).PadY(8).Background(amber500.WithAlpha(0.1)).DrawOver(drawLowerEdge).Children(func() {
+				ui.Wrap(tr("Some Consul KV keys are hidden by ACL policies.")).FontSize(12).Color(amberStrong).FillWidth()
+			})
+		}
 		ui.Row().FillWidth().Basis(0).Grow(1).MinHeight(0).Children(func() {
 			ui.Column().Width(p.split.Pos).Shrink(0).FillHeight().Children(p.declareTree)
 			ui.SplitterBase(&p.split).Mins(p.area.Width*0.2, p.area.Width*0.3).Label(tr("Resize keys")).SplitterThickness(1).Draw(func(d *ui.DrawContext) {
@@ -473,8 +527,8 @@ func (p *keysPage) follow() {
 
 func (p *keysPage) declareTools() {
 	words := p.words()
-	ui.Row().FillWidth().Shrink(0).PadX(12).PadY(8).Gap(8).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
-		field := ui.TextField(&p.typed, tr(words.search), tr(words.search)).Icon(lucide.Search).Basis(0).Grow(1).MinWidth(0).Height(32)
+	ui.Flow().FillWidth().Shrink(0).PadX(12).PadY(8).Gap(8).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
+		field := ui.TextField(&p.typed, tr(words.search), tr(words.search)).Icon(lucide.Search).Basis(200).Grow(1).MinWidth(0).Height(32)
 		if p.seeking {
 			p.seeking = false
 			ui.Canvas().RequestFocus(field.N().ID)
@@ -493,10 +547,17 @@ func (p *keysPage) declareTools() {
 		if enabled(compactButton("Refresh", &lucide.RefreshCw), !p.loading).Clicked() {
 			p.read(nil)
 		}
-		if enabled(compactButton(words.add, &lucide.Plus), !p.readOnly()).Clicked() {
+		add := compactButton
+		if p.consul != nil {
+			add = func(label string, icon *gfx.Icon) ui.Box { return textButton(label, primaryButton, icon) }
+		}
+		if enabled(add(words.add, &lucide.Plus), !p.readOnly()).Clicked() {
 			p.create(p.prefix)
 		}
-		if p.server().levels {
+		if p.consul != nil {
+			p.consul.declareTools()
+		}
+		if p.server().isTree() {
 			auto := compactButton("Auto refresh", &lucide.RefreshCw)
 			if p.follows {
 				auto.Border(1, primaryInk).Background(primaryInk.WithAlpha(0.08))
@@ -626,7 +687,11 @@ func (p *keysPage) declareMenu(row ui.Box, node *kvNode) {
 				with(p.rename)
 			}
 			if menu.Item(tr("Clone")).Icon(lucide.Copy).Disabled(p.readOnly()).Clicked() {
-				with(p.clone)
+				if server.copies {
+					with(p.copyAs)
+				} else {
+					with(p.clone)
+				}
 			}
 			if menu.Item(tr("Copy key")).Icon(lucide.Copy).Clicked() {
 				p.workspace.copyText(node.key.Key)
@@ -637,7 +702,10 @@ func (p *keysPage) declareMenu(row ui.Box, node *kvNode) {
 			if server.watches && menu.Item(tr("Watch")).Icon(lucide.Activity).Clicked() {
 				ui.After(func() { p.openWatchForm(nil, node.key.Key, false) })
 			}
-			if menu.Item(tr("Export")).Icon(lucide.Download).Clicked() {
+			if p.consul != nil && menu.Item(tr("Watch")).Icon(lucide.Activity).Clicked() {
+				ui.After(func() { p.consul.watch(node.key.Key) })
+			}
+			if (p.consul == nil || !node.branch) && menu.Item(tr("Export")).Icon(lucide.Download).Clicked() {
 				with(p.export)
 			}
 			menu.Separator()
@@ -651,6 +719,9 @@ func (p *keysPage) declareMenu(row ui.Box, node *kvNode) {
 			if menu.Item(tr("Export")).Icon(lucide.Download).Clicked() {
 				ui.After(func() { p.saveBranch(node.path) })
 			}
+		}
+		if p.consul != nil && node.branch {
+			p.consul.branchItems(menu, node.path)
 		}
 	})
 }
@@ -705,6 +776,9 @@ func (p *keysPage) declareKey() {
 			if p.keepsHistory() && enabled(compactButton("History", &lucide.Clock3), ready).Clicked() {
 				ui.After(p.showHistory)
 			}
+			if p.consul != nil {
+				p.consul.declareWatchButton(p.path)
+			}
 			edit := enabled(compactButton("Edit", nil), ready && p.editable())
 			if ready && !p.server().binary && p.reply.Value.binary() {
 				edit.Tooltip(tr("Base64 values are read-only in this version."))
@@ -712,7 +786,7 @@ func (p *keysPage) declareKey() {
 			if edit.Clicked() {
 				ui.After(p.edit)
 			}
-			if enabled(compactButton("Delete", &lucide.Trash2), ready && p.canWrite(p.path, p.bytes)).Clicked() {
+			if enabled(compactButton("Delete", &lucide.Trash2), ready && p.canWrite(p.path, p.bytes) && !p.locked()).Clicked() {
 				ui.After(p.askRemoval)
 			}
 		})
@@ -744,6 +818,10 @@ func factText[T any](value *T) string {
 
 func (p *keysPage) declareBadges() {
 	facts := p.reply.Facts
+	if p.consul != nil {
+		declareConsulBadges(facts)
+		return
+	}
 	size, modified := facts.Size, factText(facts.Modified)
 	if p.server().facts != nil {
 		if size = cmpOr(facts.Size, facts.Length); facts.Modified == nil {
@@ -782,6 +860,9 @@ func (p *keysPage) declareValue() {
 	}
 	ui.Scroll().Fill().Pad(16).Children(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
+			if p.locked() {
+				p.declareLock()
+			}
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(tr("Value")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 				if value.binary() {
@@ -812,17 +893,17 @@ func (p *keysPage) declareValue() {
 				hint(tr("The Base64 value is invalid, so the original value is shown."))
 			}
 			if facts := p.server().facts; facts != nil && p.reply.Facts != nil {
-				ui.Text(tr("Node Info")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
+				ui.Text(tr(p.server().about)).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 				ui.Column().FillWidth().Radius(6).Border(1, hairline).Children(func() {
 					for i, row := range facts(p.reply.Facts) {
-						ui.Key(row[0])
+						ui.Key(row.name)
 						line := ui.Row().FillWidth().Height(28).PadX(12).Items(ui.Center)
 						if i%2 == 1 {
 							line.Background(muted.WithAlpha(muted.Alpha * 0.3))
 						}
 						line.Children(func() {
-							ui.Text(row[0]).FontSize(12).Color(mutedInk).Width(140).Shrink(0)
-							ui.Text(row[1]).FontSize(12).Mono().Color(ink).Ellipsis()
+							ui.Text(row.name).FontSize(12).Color(mutedInk).Width(140).Shrink(0)
+							ui.Text(row.value).FontSize(12).Mono().Color(ink).Ellipsis()
 						})
 					}
 				})
@@ -832,7 +913,7 @@ func (p *keysPage) declareValue() {
 }
 
 // znode are the facts that ZooKeeper has about a node, by the names it gives them.
-func (f *keyFacts) znode() [][2]string {
+func (f *keyFacts) znode() []keyFact {
 	hex := func(value *int64) string {
 		if value == nil {
 			return "-"
@@ -845,7 +926,7 @@ func (f *keyFacts) znode() [][2]string {
 		}
 		return time.UnixMilli(*value).Format(time.DateTime)
 	}
-	return [][2]string{
+	return []keyFact{
 		{"ephemeralOwner", hex(f.Owner)}, {"mtime", date(f.MTime)}, {"ctime", date(f.CTime)}, {"mZxid", hex(f.MZxid)},
 		{"pZxid", hex(f.PZxid)}, {"cZxid", hex(f.CZxid)}, {"dataLength", factText(f.Length)}, {"numChildren", factText(f.ChildrenNum)},
 		{"dataVersion", factText(f.Version)}, {"aclVersion", factText(f.AVersion)}, {"cVersion", factText(f.CVersion)},
@@ -855,7 +936,7 @@ func (f *keyFacts) znode() [][2]string {
 // editable reports whether the value can be changed here. The web client has Base64 of
 // ZooKeeper to read only.
 func (p *keysPage) editable() bool {
-	return p.canWrite(p.path, p.bytes) && (p.server().binary || !p.reply.Value.binary())
+	return p.canWrite(p.path, p.bytes) && !p.locked() && (p.server().binary || !p.reply.Value.binary())
 }
 
 func (p *keysPage) export() {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"sync"
 
@@ -44,7 +43,7 @@ func (n serverNotice) text() string {
 	case "LearnFailed":
 		text = "Could not save the host key for %s:%d — the host is trusted for this session only and you will be asked to verify it again next time."
 	}
-	return fmt.Sprintf(text, n.Host, n.Port)
+	return trf(text, n.Host, n.Port)
 }
 
 // serverQuestions are the questions that wait for the user, the first of which shows.

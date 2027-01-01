@@ -91,15 +91,17 @@ func (p *objectsPage) declareMenu(element ui.Box, row *objectRow) {
 		item(menu, "View Data", lucide.TableProperties, func() { p.openData(row) })
 		item(menu, "New Query", lucide.FilePlus2, func() { p.newQuery(row) })
 		menu.Separator()
-		menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) {
-			tools.RowHeight(24)
-			tools.FontSize(13)
-			label := "View DDL"
-			if row.Kind != tableKind {
-				label = "View Source"
-			}
-			item(tools, label, lucide.FileCode, show)
-		}).Icon(lucide.ListTree)
+		if hasDefinitions(p.workspace.databaseType(p.at)) {
+			menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) {
+				tools.RowHeight(24)
+				tools.FontSize(13)
+				label := "View DDL"
+				if row.Kind != tableKind {
+					label = "View Source"
+				}
+				item(tools, label, lucide.FileCode, show)
+			}).Icon(lucide.ListTree)
+		}
 		w := p.workspace
 		w.comparable.ask(w)
 		if c := w.connection(p.at.ConnectionID); c != nil && row.Kind == tableKind && w.comparesData(c) {
@@ -116,6 +118,9 @@ func (p *objectsPage) declareMenu(element ui.Box, row *objectRow) {
 		}).Icon(lucide.Copy)
 		menu.Separator()
 		item(menu, "Locate in sidebar", lucide.LocateFixed, func() { p.workspace.sidebar.locateObject(p.at, row.treeObject) })
+		if looksOnly(p.workspace.databaseType(p.at)) {
+			return
+		}
 		menu.Separator()
 		menu.Sub(tr("Dangerous operations"), func(dangers *ui.MenuItems) { p.declareDangers(dangers, row) }).Icon(lucide.TriangleAlert).Destructive()
 	})

@@ -13,6 +13,7 @@ use dbx_core::data_grid_sql::{
 };
 use dbx_core::db::{ColumnInfo, IndexInfo, LargeValueCell, ObjectStatistics, QueryResult};
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
+use dbx_core::query::table_conditions::require_table_read;
 use dbx_core::query::{QueryExecutionOptions, execute_multi_core_with_options_for_client_typed};
 use dbx_core::schema::{
     get_columns_core, get_table_comment_core, get_table_owner_core, list_indexes_core, list_object_statistics_core,
@@ -351,6 +352,9 @@ fn whole_statement(options: TableDataSelectSqlOptions) -> String {
 /// What is typed into WHERE and ORDER BY goes into a statement as it is. It must not end
 /// that and begin another, as `id = 1) ; DELETE FROM t --` would.
 fn only_reads(sql: &str, database_type: DatabaseType) -> Result<(), String> {
+    if database_type == DatabaseType::Nebula {
+        return require_table_read(sql, Some(database_type)); // its MATCH is no SQL
+    }
     let writes = classify_sql_risk_for_database(sql, database_type).is_ok_and(|risk| risk != SqlRisk::ReadOnly);
     if writes || split_sql_statements_for_database(sql, database_type).len() != 1 {
         return Err("WHERE and ORDER BY take a condition and an order, not other statements. Nothing was run.".into());

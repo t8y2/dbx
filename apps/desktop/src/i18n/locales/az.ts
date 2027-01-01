@@ -5351,6 +5351,8 @@ export default withEnglishFallback({
     },
   },
   userAdmin: {
+    oracleTablespaceQuotas: "Cədvəl sahəsi kvotaları",
+    oracleTablespaceQuotaHint: "Baytla təyin edilmiş kvotalar. UNLIMITED TABLESPACE sistem imtiyazı nəzərə alınmır.",
     accountStatus: "Kilid vəziyyəti",
     accountAll: "Bütün vəziyyətlər",
     accountLocked: "Kilidli",

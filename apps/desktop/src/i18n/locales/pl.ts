@@ -5913,6 +5913,8 @@ export default withEnglishFallback({
     },
   },
   userAdmin: {
+    oracleTablespaceQuotas: "Limity przestrzeni tabel",
+    oracleTablespaceQuotaHint: "Jawne limity w bajtach bez uwzględnienia uprawnienia systemowego UNLIMITED TABLESPACE.",
     accountStatus: "Stan blokady",
     accountAll: "Wszystkie stany",
     accountLocked: "Zablokowane",

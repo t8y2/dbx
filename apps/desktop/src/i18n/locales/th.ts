@@ -7101,6 +7101,8 @@ export default withEnglishFallback({
     },
   },
   userAdmin: {
+    oracleTablespaceQuotas: "โควตาพื้นที่ตาราง",
+    oracleTablespaceQuotaHint: "แสดงโควตาที่กำหนดไว้อย่างชัดเจนเป็นไบต์ โดยไม่รวมผลของสิทธิ์ระบบ UNLIMITED TABLESPACE",
     accountStatus: "สถานะการล็อก",
     accountAll: "ทุกสถานะ",
     accountLocked: "ล็อกแล้ว",

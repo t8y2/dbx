@@ -6356,6 +6356,8 @@ export default withEnglishFallback({
     doltSystemTables: "Tabelas de sistema do Dolt",
   },
   userAdmin: {
+    oracleTablespaceQuotas: "Cotas de tablespace",
+    oracleTablespaceQuotaHint: "Cotas explícitas em bytes, sem considerar o privilégio de sistema UNLIMITED TABLESPACE.",
     accountStatus: "Estado de bloqueio",
     accountAll: "Todos os estados",
     accountLocked: "Bloqueada",

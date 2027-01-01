@@ -7213,6 +7213,8 @@ export default withEnglishFallback({
     },
   },
   userAdmin: {
+    oracleTablespaceQuotas: "表空间配额",
+    oracleTablespaceQuotaHint: "显示显式配额（字节），不包含 UNLIMITED TABLESPACE 系统权限的影响。",
     accountStatus: "锁定状态",
     accountAll: "全部状态",
     accountLocked: "已锁定",

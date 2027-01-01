@@ -6684,6 +6684,8 @@ export default withEnglishFallback({
     },
   },
   userAdmin: {
+    oracleTablespaceQuotas: "Quotas des tablespaces",
+    oracleTablespaceQuotaHint: "Quotas explicites en octets, sans tenir compte du privilège système UNLIMITED TABLESPACE.",
     oldPassword: "Mot de passe actuel (facultatif)",
     oldPasswordHint: "Pour Vastbase, la modification de son propre mot de passe nécessite le mot de passe actuel, sauf pour l'utilisateur initial. Les réinitialisations autorisées pour un autre utilisateur peuvent le laisser vide.",
     passwordChangedReconnect: "Mot de passe modifié. Cette connexion est déconnectée et son ancien mot de passe a été effacé. Pour vous reconnecter, utilisez Enregistrer et se connecter dans les paramètres de connexion et saisissez le nouveau mot de passe.",

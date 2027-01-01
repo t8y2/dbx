@@ -174,6 +174,7 @@ pub async fn list_indexes(pool: &Pool, _schema: &str, table: &str) -> Result<Vec
                 owner: None,
                 key_directions: Vec::new(),
                 visibility: None,
+                key_prefix_lengths: vec![],
                 key_metadata_complete: false,
                 name: row.get::<_, String>(0),
                 columns: key_cols,

@@ -176,6 +176,7 @@ pub async fn list_indexes(client: &RqliteClient, _schema: &str, table: &str) -> 
             owner: None,
             key_directions: Vec::new(),
             visibility: None,
+            key_prefix_lengths: vec![],
             key_metadata_complete: false,
             name,
             columns,

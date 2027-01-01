@@ -68,6 +68,8 @@ export interface EditableStructureIndex {
   columnOpclasses?: (string | null)[];
   /** MySQL key order follows the selected columns, not their display positions. */
   keyDirections?: MysqlIndexDirection[];
+  keyPrefixLengths?: (number | null)[];
+  mysqlPrefixByteLimit?: number;
   /** Added at preview time, never used to request an ENGINE change. */
   mysqlOrderContext?: MysqlOrderContext;
   original?: IndexInfo;
@@ -258,7 +260,7 @@ export interface TableStructureChangeSql {
   warnings: string[];
   triggerOperations?: OracleTriggerStructureOperation[];
   oracleTriggerContract?: 1;
-  mysqlIndexOrderContract?: 1;
+  mysqlIndexOrderContract?: 1 | 2;
 }
 
 export interface OracleTriggerStructureOperation {

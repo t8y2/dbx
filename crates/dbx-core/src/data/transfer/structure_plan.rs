@@ -812,6 +812,7 @@ mod tests {
             owner: None,
             key_directions: Vec::new(),
             visibility: None,
+            key_prefix_lengths: vec![],
             key_metadata_complete: false,
             name: "idx_orders_created_at".into(),
             columns: vec!["lower(\"email\")".into()],

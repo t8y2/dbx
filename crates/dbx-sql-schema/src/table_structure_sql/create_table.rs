@@ -80,7 +80,11 @@ fn build_create_table_sql_impl(
     server_version: Option<&str>,
     dialect_options: CreateTableDialectOptions,
 ) -> TableStructureSqlPlan {
-    let mysql_index_order_contract = match super::mysql_index_order::prepare_mysql_index_order(&mut options, true) {
+    let mysql_index_order_contract = match super::mysql_index_order::prepare_mysql_index_order(
+        &mut options,
+        true,
+        dialect_options.mysql_table_charset.as_ref().map(|c| c.charset.as_str()),
+    ) {
         Ok(contract) => contract,
         Err(message) => return TableStructureSqlResult { statements: Vec::new(), warnings: vec![message] }.into(),
     };

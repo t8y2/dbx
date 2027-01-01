@@ -150,7 +150,7 @@ export function createTableDetails({
         targetNode,
         indexes.map((idx) => ({
           id: `${parentId}:${idx.name}`,
-          label: `${idx.name} (${formatIndexKeys(idx.columns, idx.key_directions)})`,
+          label: `${idx.name} (${formatIndexKeys(idx.columns, idx.key_directions, idx.key_prefix_lengths)})`,
           type: "index" as const,
           connectionId,
           database,

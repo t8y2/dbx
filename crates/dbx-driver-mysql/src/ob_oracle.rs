@@ -257,6 +257,7 @@ pub async fn list_indexes(pool: &mysql_async::Pool, schema: &str, table: &str) -
             owner: Some(owner),
             key_directions: Vec::new(),
             visibility: Some(visibility.clone()),
+            key_prefix_lengths: vec![],
             key_metadata_complete: true,
             name,
             columns: Vec::new(),

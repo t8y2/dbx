@@ -982,6 +982,8 @@ fn mysql_table_engine_rejects_non_mysql_and_unsafe_values() {
 fn index(name: &str, columns: &[&str]) -> EditableStructureIndex {
     EditableStructureIndex {
         key_directions: None,
+        key_prefix_lengths: None,
+        mysql_prefix_byte_limit: None,
         mysql_order_context: None,
         id: name.to_string(),
         name: name.to_string(),
@@ -1015,6 +1017,7 @@ fn existing_index(name: &str, columns: &[&str], is_unique: bool) -> EditableStru
         key_is_expression: Vec::new(),
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
@@ -1135,6 +1138,7 @@ fn builds_mysql_column_and_index_changes() {
         key_is_expression: Vec::new(),
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
@@ -1236,6 +1240,151 @@ fn mysql_index_order_direction_only_reorder_and_new_keys() {
     let result = build_create_table_sql(create);
     assert_eq!(result.statements.len(), 1);
     assert!(result.statements[0].contains("UNIQUE INDEX `ix_mix` USING BTREE (`id`, `name` DESC)"));
+}
+
+#[test]
+fn mysql_index_prefix_length_only_change_preserves_order_and_quotes_identifiers() {
+    let mut options = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    options.columns = vec![
+        existing_pk_column("tenant_id", "INT", false, false),
+        existing_pk_column("score", "VARCHAR(50)", false, false),
+    ];
+    let index = &mut options.indexes[0];
+    index.original.as_mut().unwrap().key_prefix_lengths = vec![None, Some(8)];
+    index.key_prefix_lengths = Some(vec![None, Some(8)]);
+    assert!(build_table_structure_change_sql(options.clone()).statements.is_empty());
+    let mut shortened = options.clone();
+    shortened.columns[1].data_type = "VARCHAR(6)".into();
+    let invalid = build_table_structure_change_sql(shortened);
+    assert!(invalid.statements.is_empty() && !invalid.warnings.is_empty(), "{invalid:?}");
+    let mut engine = options.clone();
+    engine.columns[1] = existing_pk_column("score", "TEXT", false, false);
+    engine.indexes[0].original.as_mut().unwrap().key_prefix_lengths = vec![None, Some(1024)];
+    engine.indexes[0].key_prefix_lengths = None;
+    engine.original_mysql_engine = Some("InnoDB".into());
+    engine.indexes[0].mysql_prefix_byte_limit = Some(3072);
+    engine.mysql_engine = Some("MyISAM".into());
+    let invalid = build_table_structure_change_sql(engine);
+    assert!(invalid.statements.is_empty() && !invalid.warnings.is_empty(), "{invalid:?}");
+    options.indexes[0].key_prefix_lengths = Some(vec![None, Some(12)]);
+    let plan = build_table_structure_change_sql_plan(options.clone(), None);
+    assert_eq!(plan.mysql_index_order_contract, Some(2));
+    assert_eq!(
+        plan.sql.statements,
+        ["ALTER TABLE `USERS` DROP INDEX `ix_mix`, ADD INDEX `ix_mix` USING BTREE (`tenant_id`, `score`(12) DESC);"]
+    );
+    options.indexes[0].key_prefix_lengths = Some(vec![None, None]);
+    assert!(build_table_structure_change_sql(options.clone()).statements[0].contains("`score` DESC"));
+    let index = &mut options.indexes[0];
+    index.original = None;
+    index.mysql_order_context = None;
+    index.key_directions = None;
+    index.key_prefix_lengths = Some(vec![None, Some(16)]);
+    index.columns[1] = "tag`s(5)".into();
+    options.columns[1] = existing_pk_column("tag`s(5)", "TEXT", false, false);
+    options.driver_profile = Some("polardb".into());
+    assert!(build_table_structure_change_sql(options.clone()).statements[0].contains("`tag``s(5)`(16)"));
+    let mut create = mysql_auto_increment_create_options();
+    create.indexes = options.indexes;
+    create.indexes[0].columns = vec!["id".into(), "name".into()];
+    assert!(build_create_table_sql(create).statements[0].contains("(`id`, `name`(16))"));
+}
+
+#[test]
+fn mysql_index_prefix_checks_column_types_and_byte_limits_before_ddl() {
+    for (kind, charset, engine, length, valid) in [
+        ("INT", "", "InnoDB", 1, false),
+        ("VARCHAR(12)", "utf8mb4", "InnoDB", 13, false),
+        ("TEXT", "utf8mb4", "InnoDB", 769, false),
+        ("TEXT", "utf8mb4", "InnoDB", 760, true),
+        ("TEXT(100)", "utf8mb4", "InnoDB", 760, true),
+        ("TEXT(63)", "utf8mb4", "InnoDB", 64, false),
+        ("BLOB(100)", "", "InnoDB", 255, true),
+        ("BLOB(100)", "", "InnoDB", 256, false),
+        ("TINYTEXT", "utf8mb4", "InnoDB", 64, false),
+        ("TINYBLOB", "utf8mb4", "InnoDB", 255, true),
+        ("VARBINARY(1024)", "", "MyISAM", 1001, false),
+    ] {
+        let mut opts = mysql_auto_increment_create_options();
+        opts.mysql_engine = Some(engine.into());
+        opts.columns[1].data_type = kind.into();
+        opts.columns[1].character_set = charset.into();
+        let mut key = index("ix_name", &["id", "name"]);
+        key.key_prefix_lengths = Some(vec![None, Some(length)]);
+        opts.indexes.push(key);
+        let plan = build_create_table_sql(opts);
+        assert_eq!(!plan.statements.is_empty(), valid, "{kind} {length}: {plan:?}");
+        if !valid {
+            assert!(!plan.warnings.is_empty());
+        }
+    }
+}
+
+#[test]
+fn mysql_index_prefix_uses_destination_engine_when_switching() {
+    for (from, to, limit, length, allowed) in [
+        ("MyISAM", "InnoDB", Some(3072), 300, true),
+        ("MyISAM", "InnoDB", None, 300, false),
+        ("InnoDB", "MyISAM", None, 250, true),
+        ("InnoDB", "MyISAM", Some(3072), 251, false),
+    ] {
+        let mut base = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+        base.original_mysql_engine = Some(from.into());
+        base.mysql_engine = Some(to.into());
+        base.table_collation = Some("utf8mb4_general_ci".into());
+        base.columns = vec![
+            existing_pk_column("tenant_id", "INT", false, false),
+            existing_pk_column("score", "TEXT", false, false),
+        ];
+        let index = &mut base.indexes[0];
+        index.original.as_mut().unwrap().key_prefix_lengths = vec![None, Some(length)];
+        index.key_prefix_lengths = Some(vec![None, Some(length)]);
+        index.mysql_prefix_byte_limit = limit;
+        let plan = build_table_structure_change_sql(base);
+        assert_eq!(!plan.statements.is_empty(), allowed, "{from} -> {to}, {length}: {plan:?}");
+    }
+}
+
+#[test]
+fn mysql_index_prefix_rejects_invalid_or_missing_replacements_before_destructive_ddl() {
+    let mut base = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    base.columns = vec![
+        existing_pk_column("tenant_id", "INT", false, false),
+        existing_pk_column("score", "VARCHAR(50)", false, false),
+    ];
+    base.indexes[0].original.as_mut().unwrap().key_prefix_lengths = vec![None, Some(8)];
+    base.indexes[0].comment = "edited".into();
+    for prefix in [None, Some(vec![Some(4)]), Some(vec![None, Some(0)]), Some(vec![None, Some(3073)])] {
+        let mut options = base.clone();
+        options.indexes[0].key_prefix_lengths = prefix;
+        let result = build_table_structure_change_sql(options);
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+    }
+    base.indexes[0].key_prefix_lengths = Some(vec![None, Some(18)]);
+    let mut compact = base.clone();
+    compact.indexes[0].mysql_prefix_byte_limit = Some(767);
+    compact.columns[1] = existing_pk_column("score", "TEXT", false, false);
+    compact.table_collation = Some("utf8mb4_general_ci".into());
+    compact.indexes[0].key_prefix_lengths = Some(vec![None, Some(192)]);
+    let mut missing = compact.clone();
+    missing.indexes[0].mysql_prefix_byte_limit = None;
+    let unknown = build_table_structure_change_sql(missing);
+    assert!(unknown.statements.is_empty() && !unknown.warnings.is_empty());
+    let plan = build_table_structure_change_sql(compact);
+    assert!(plan.statements.is_empty() && !plan.warnings.is_empty());
+    for mutate in [
+        (|o: &mut TableStructureSqlOptions| o.indexes[0].index_type = "FULLTEXT".into())
+            as fn(&mut TableStructureSqlOptions),
+        |o| o.indexes[0].original.as_mut().unwrap().visibility = None,
+        |o| o.indexes[0].original.as_mut().unwrap().key_is_expression[1] = true,
+        |o| o.indexes[0].is_primary = true,
+        |o| o.driver_profile = Some("tidb".into()),
+    ] {
+        let mut options = base.clone();
+        mutate(&mut options);
+        let result = build_table_structure_change_sql(options);
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+    }
 }
 
 #[test]
@@ -2399,6 +2548,7 @@ fn builds_informix_column_and_index_changes() {
         key_is_expression: Vec::new(),
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
@@ -3133,6 +3283,7 @@ fn iris_drop_index_includes_table_name() {
         key_is_expression: Vec::new(),
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
@@ -3609,6 +3760,7 @@ fn gbase8a_uses_limited_mysql_ddl() {
         key_is_expression: Vec::new(),
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
@@ -4512,6 +4664,7 @@ fn qualifies_attached_sqlite_table_and_index_changes() {
         key_is_expression: Vec::new(),
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
@@ -12850,6 +13003,7 @@ fn oscar_drop_index_with_schema_qualifier() {
         key_is_expression: Vec::new(),
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
@@ -13400,6 +13554,8 @@ fn gaussdb_m_options(columns: Vec<EditableStructureColumn>) -> TableStructureSql
 fn gaussdb_m_index(name: &str, columns: &[&str]) -> EditableStructureIndex {
     EditableStructureIndex {
         key_directions: None,
+        key_prefix_lengths: None,
+        mysql_prefix_byte_limit: None,
         mysql_order_context: None,
         id: name.to_string(),
         name: name.to_string(),
@@ -13439,6 +13595,7 @@ fn gaussdb_m_existing_index(
         key_is_expression: Vec::new(),
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
@@ -13870,6 +14027,7 @@ fn postgres_index_opclass_from_original_when_editable_empty() {
         key_is_expression: vec![false],
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![Some("gin_trgm_ops".to_string())],
         constraint_backed: false,
@@ -13901,6 +14059,7 @@ fn postgres_index_no_rebuild_when_original_has_opclass_and_edit_is_identical() {
         key_is_expression: vec![false],
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![Some("gin_trgm_ops".to_string())],
         constraint_backed: false,
@@ -13931,6 +14090,7 @@ fn postgres_index_rebuild_when_opclass_changed() {
         key_is_expression: vec![false],
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![None], // was default, now gin_trgm_ops
         constraint_backed: false,
@@ -14034,6 +14194,7 @@ fn postgres_expression_index_appends_opclass() {
         key_is_expression: vec![true],
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![None],
         constraint_backed: false,
@@ -14084,6 +14245,7 @@ fn postgres_expression_index_opclass_round_trips_from_indclass() {
         key_is_expression: vec![true],
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: vec![Some("public.gin_trgm_ops".to_string())],
         constraint_backed: false,
@@ -15995,6 +16157,7 @@ fn kingbase_mysql_mode_alter_table_uses_backticks_for_all_structure_operations()
         key_is_expression: Vec::new(),
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         column_opclasses: Vec::new(),
         constraint_backed: false,
@@ -16565,6 +16728,8 @@ fn sqlserver_computed_column_validations_and_dependency_guards() {
     options.indexes = vec![EditableStructureIndex {
         id: "existing:IX_COPTH_TOTAL".to_string(),
         key_directions: None,
+        key_prefix_lengths: None,
+        mysql_prefix_byte_limit: None,
         mysql_order_context: None,
         name: "IX_COPTH_TOTAL".to_string(),
         columns: vec!["TOTAL_AMOUNT".to_string()],
@@ -16588,6 +16753,7 @@ fn sqlserver_computed_column_validations_and_dependency_guards() {
             key_is_expression: Vec::new(),
             key_directions: Vec::new(),
             visibility: None,
+            key_prefix_lengths: vec![],
             key_metadata_complete: false,
             column_opclasses: Vec::new(),
             constraint_backed: false,

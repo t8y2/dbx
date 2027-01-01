@@ -285,6 +285,10 @@ fn existing_index_changed(index: &EditableStructureIndex, mysql: bool) -> bool {
         || index_list_changed(&index.included_columns, original.included_columns.as_ref())
         || clean(&index.filter) != clean(original.filter.as_deref().unwrap_or(""))
         || clean(&index.comment) != clean(original.comment.as_deref().unwrap_or(""))
+        || (mysql && index.key_prefix_lengths.as_ref().is_some_and(|lengths| {
+            (lengths.iter().any(Option::is_some) || original.key_prefix_lengths.iter().any(Option::is_some))
+                && *lengths != original.key_prefix_lengths
+        }))
         || (mysql && index.key_directions.as_ref().is_some_and(|directions| {
             index.columns != original.columns || directions.iter().map(|direction| direction.keyword()).ne(original.key_directions.iter().map(String::as_str))
         }))
@@ -409,9 +413,11 @@ fn gaussdbm_index_column_sql(column: &str, is_expression: bool) -> String {
 }
 
 fn mysql_index_column_sql(index: &EditableStructureIndex, position: usize, column: &str) -> String {
-    if let Some(directions) = &index.key_directions {
+    if index.key_directions.is_some() || index.key_prefix_lengths.is_some() {
         // Validated before plan generation; use the original identifier bytes.
-        return super::mysql_index_order::ordered_mysql_key_sql(&index.columns[position], directions[position]);
+        let prefix = index.key_prefix_lengths.as_ref().and_then(|lengths| lengths[position]);
+        let direction = index.key_directions.as_ref().map(|directions| directions[position]);
+        return super::mysql_index_order::ordered_mysql_key_sql(&index.columns[position], prefix, direction);
     }
     let trimmed = column.trim();
     // Keep the wrapped expression from MySQL metadata instead of quoting it as a column identifier.

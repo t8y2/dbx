@@ -2,8 +2,16 @@ import type { ConnectionConfig, QueryResult } from "@/types/database";
 
 export interface MysqlTableEngineMetadata {
   currentEngine?: string;
+  rowFormat?: string;
   defaultEngine?: string;
   engines: string[];
+}
+
+export function mysqlIndexByteLimit(engine: string, originalEngine: string, rowFormat: string) {
+  const target = (engine.trim() || originalEngine.trim()).toLowerCase();
+  if (target === "myisam") return 1000;
+  if (target === "innodb" && originalEngine.trim() && !/^(dynamic|compressed)$/i.test(rowFormat.trim())) return 767;
+  return 3072;
 }
 
 export interface MysqlTableEngineDraft {
@@ -22,7 +30,7 @@ export function mysqlUtf8Literal(value: string): string {
 }
 
 export function mysqlTableEngineSql(database: string, table: string): string {
-  return ["SELECT ENGINE AS engine", "FROM information_schema.TABLES", `WHERE TABLE_SCHEMA = ${mysqlUtf8Literal(database)}`, `  AND TABLE_NAME = ${mysqlUtf8Literal(table)}`, "LIMIT 1"].join("\n");
+  return ["SELECT ENGINE AS engine, ROW_FORMAT AS row_format", "FROM information_schema.TABLES", `WHERE TABLE_SCHEMA = ${mysqlUtf8Literal(database)}`, `  AND TABLE_NAME = ${mysqlUtf8Literal(table)}`, "LIMIT 1"].join("\n");
 }
 
 /** Backtick-quotes a MySQL identifier so `ALTER TABLE` addresses the exact table. */
@@ -82,7 +90,8 @@ export function parseMysqlTableEngineMetadata(enginesResult: QueryResult, tableR
     if (currentEngine && !seen.has(currentEngine.toLowerCase())) engines.unshift(currentEngine);
   }
 
-  return { currentEngine, defaultEngine, engines };
+  const rowFormat = tableResult && cellText(tableResult, 0, columnIndex(tableResult, "row_format"));
+  return { currentEngine, defaultEngine, engines, ...(rowFormat ? { rowFormat } : {}) };
 }
 
 export function mysqlTableEngineDraft(metadata: MysqlTableEngineMetadata, isCreateMode: boolean): MysqlTableEngineDraft {
@@ -121,6 +130,11 @@ export function mysqlTableEngineSqlOptions(draft: MysqlTableEngineDraft, isCreat
     mysqlEngine: mysqlTableEngineSqlOption(draft, isCreateMode, true),
     ...(!isCreateMode && original ? { originalMysqlEngine: original } : {}),
   };
+}
+
+// PolarDB reports table metadata without exposing the engine picker.
+export function supportsMysqlEngineMetadata(connection: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined): boolean {
+  return supportsMysqlTableEngine(connection) || (connection?.db_type === "mysql" && connection.driver_profile?.trim().toLowerCase() === "polardb");
 }
 
 export function supportsMysqlTableEngine(connection: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined): boolean {

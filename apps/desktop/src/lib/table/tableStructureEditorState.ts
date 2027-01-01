@@ -1525,6 +1525,7 @@ export function createIndexDrafts(indexes: IndexInfo[], mysql = false): Editable
     comment: index.comment ?? "",
     columnOpclasses: index.column_opclasses ? [...index.column_opclasses] : [],
     ...(mysql ? { keyDirections: originalMysqlDirections(index) } : {}),
+    ...(index.key_prefix_lengths?.some((n) => n !== null) ? { keyPrefixLengths: [...index.key_prefix_lengths] } : {}),
     original: index,
     markedForDrop: false,
   }));

@@ -204,6 +204,7 @@ fn index_info_from_row(row: &mysql_async::Row) -> IndexInfo {
         owner: None,
         key_directions: Vec::new(),
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         name: name.clone(),
         columns: vec![name],

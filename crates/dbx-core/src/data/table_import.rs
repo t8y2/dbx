@@ -7984,6 +7984,9 @@ async fn execute_import_rows_batch(
                     result.affected_rows,
                 ));
             }
+            Err(error) if *db_type == DatabaseType::Turso => {
+                failures.record(start_row_offset + batch_start + 1, error);
+            }
             Err(_) => {
                 // Keep the batch error private: each retried row gets the
                 // backend's own per-row message, which is what the user needs.
@@ -9120,7 +9123,14 @@ where
             crate::transfer::is_opengauss_quote_config(db_type, profile),
         )
     };
-    let batch_size = if request.batch_size == 0 { default_batch_size } else { request.batch_size };
+    let batch_size = if *db_type == DatabaseType::Turso && request.continue_on_error {
+        // HTTP 响应丢失时服务端可能已经写入，逐行提交才能定位错误且不重放整批数据。
+        1
+    } else if request.batch_size == 0 {
+        default_batch_size
+    } else {
+        request.batch_size
+    };
     // Mark the import's pool busy for the whole run. A session-scoped pool keeps a single
     // connection, and the transactional batch path holds it for an entire chunk, so the
     // keepalive probe cannot check out a connection on time. Without this registration the

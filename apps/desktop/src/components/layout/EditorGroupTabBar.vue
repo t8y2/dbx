@@ -86,6 +86,8 @@ import ConnectionIcon from "@/components/icons/ConnectionIcon.vue";
 import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
 import TabExecutionStatus from "@/components/layout/TabExecutionStatus.vue";
 import TabModeIcon from "@/components/layout/TabModeIcon.vue";
+import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
+import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import ReadOnlySessionControl from "@/components/connection/ReadOnlySessionControl.vue";
 import { EDITOR_TOOLBAR_ACTIONS } from "./editorToolbarActions";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -175,6 +177,7 @@ const { t } = useI18n();
 const queryStore = useQueryStore();
 const settingsStore = useSettingsStore();
 const connectionStore = useConnectionStore();
+const productionTabs = computed(() => new Set(props.tabs.filter((tab) => productionContextForDatabase(connectionStore.getConfig(tab.connectionId), tab.database).active).map((tab) => tab.id)));
 const toolbar = inject(EDITOR_TOOLBAR_ACTIONS, null);
 const tabWindowTransfer = inject(TAB_WINDOW_TRANSFER, null);
 let releaseTabDragSelection: (() => void) | undefined;
@@ -3063,6 +3066,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                                 <TabModeIcon :tab="entry.tab" class="h-3.5 w-3.5" />
                               </span>
                             </TabExecutionStatus>
+                            <ProductionContextBadge v-if="productionTabs.has(entry.tab.id)" compact :marker="isTabBarCollapsed" :class="isTabBarCollapsed ? 'pointer-events-none absolute bottom-0 left-0' : undefined" />
                             <span v-if="isTabBarCollapsed && isDirtyTab(entry.tab)" class="compact-dirty-tab-marker" aria-hidden="true" />
                             <input
                               v-if="editingTabId === entry.tab.id && !isTabBarCollapsed"

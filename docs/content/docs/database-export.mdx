@@ -98,6 +98,12 @@ The export path attempts to:
 
 Interactive SQL export still cannot promise one global snapshot across every database and object. Use [Database Backup](/en/docs/database-backup) or native database tooling when consistency is required.
 
+### Line Breaks in MySQL Text Fields
+
+An exported `INSERT` represents a line feed as `\n` and a carriage return followed by a line feed as `\r\n`. DBX doubles each literal backslash, so a backslash followed by the letter `n` becomes `\\n`. Leave these escapes intact. A global replacement can change the stored text.
+
+There is no separate switch for line break escaping. **Use Standard SQL INSERT for table data** keeps the same escaping rules for MySQL text fields. **Preserve original language in SQL** decodes Unicode escapes of the form `\uXXXX`.
+
 ## Errors and Cancellation
 
 - When a table or object cannot be read, regular export paths may write an error as an SQL comment and continue; metadata, connection, or file failures can terminate the task
@@ -114,6 +120,16 @@ Use [SQL File Execution](/en/docs/sql-file) to preview and run an exported scrip
 - Whether the file contains `DROP TABLE`, `CREATE DATABASE`, or large insert batches
 - Create, object, and data-write privileges
 - Table counts, row counts, indexes, constraints, sequences, and critical objects after import
+
+### Verify MySQL Line Breaks
+
+Run `SELECT HEX(body) FROM notes WHERE id = 1` on the same row in the source and destination, substituting your table, column, and key. These examples use UTF-8 text and a restore session with backslash escapes enabled.
+
+| Text between A and B in the source | Value in the SQL file | Restored `HEX(body)` |
+| --- | --- | --- |
+| Line feed (LF) | `'A\nB'` | `410A42` |
+| Carriage return and line feed (CRLF) | `'A\r\nB'` | `410D0A42` |
+| Backslash and the letter n | `'A\\nB'` | `415C6E42` |
 
 <Callout type="warn">Exported files may contain password hashes, tokens, personal information, and business-sensitive data. Do not commit unmasked exports to public repositories or send them to untrusted environments.</Callout>
 

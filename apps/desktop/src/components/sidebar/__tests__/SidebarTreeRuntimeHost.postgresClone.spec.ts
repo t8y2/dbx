@@ -37,8 +37,7 @@ async function setup(source = 'Sales."West"') {
   });
   await nextTick();
   const clone = (target: TreeNode = node) => host.value!.buildContextMenu(target).find((item) => item.sidebarActionId === "contextMenu.clonePostgresDatabase");
-  async function open() {
-    const action = clone();
+  async function open(action = clone()) {
     expect(action).toBeDefined();
     action!.action!();
     return vi.waitFor(() => {
@@ -133,4 +132,15 @@ it("rechecks the database list and protection when the dialog is open", async ()
   expect(submit.disabled).toBe(true);
   dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   expect(queries.tabs).toHaveLength(0);
+});
+
+it("retains the menu's database identity when the row is recycled before the click", async () => {
+  const { node, clone, queries, open } = await setup("sales");
+  const row = { ...node, label: "Monthly sales" };
+  const action = clone(row)!;
+  row.database = "archive";
+  row.label = "archive";
+  const dialog = await open(action);
+  (await type(dialog, "sales_copy")).click();
+  expect(queries.tabs[0]).toMatchObject({ database: "postgres", sql: 'CREATE DATABASE "sales_copy" WITH TEMPLATE "sales";' });
 });

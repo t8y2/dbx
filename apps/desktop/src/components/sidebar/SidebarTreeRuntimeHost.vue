@@ -8737,7 +8737,8 @@ function canClonePostgresDatabase(config: ConnectionConfig | undefined, source: 
   return config?.db_type === "postgres" && (!config.driver_profile || config.driver_profile === "postgres") && !isSystemDatabaseName("postgres", source) && !connectionIsEffectivelyReadOnly(config) && !productionContextForDatabase(config, source).active;
 }
 
-function openDatabaseClone(node: TreeNode) {
+function openDatabaseClone() {
+  const node = activeNode.value;
   if (!node.connectionId || !node.database) return;
   const config = connectionStore.getConfig(node.connectionId);
   if (!canClonePostgresDatabase(config, node.database)) return;
@@ -8908,7 +8909,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ sidebarActionId: "contextMenu.editDatabaseProperties", label: t("contextMenu.editDatabaseProperties"), action: openEditDatabasePropertiesDialog, icon: SquarePen });
     }
     if (node.type === "database" && node.connectionId && node.database && !node.catalog && canClonePostgresDatabase(connectionStore.getConfig(node.connectionId), node.database)) {
-      items.push({ sidebarActionId: "contextMenu.clonePostgresDatabase", label: t("contextMenu.clonePostgresDatabase"), action: () => openDatabaseClone(node), icon: CopyPlus });
+      items.push({ sidebarActionId: "contextMenu.clonePostgresDatabase", label: t("contextMenu.clonePostgresDatabase"), action: openDatabaseClone, icon: CopyPlus });
     }
     if (canRenameDatabase.value) {
       items.push({
@@ -10596,7 +10597,7 @@ defineExpose({
       </DialogHeader>
       <form class="min-w-0 space-y-4" @submit.prevent="openDatabaseCloneDraft">
         <Input v-model="databaseClone.target" :aria-label="t('transfer.targetDatabase')" :placeholder="t('contextMenu.createDatabaseNamePlaceholder')" />
-        <pre v-if="cloneDatabaseSql" class="whitespace-pre-wrap break-all rounded-md bg-muted p-3 font-mono text-xs">{{ cloneDatabaseSql }}</pre>
+        <pre v-if="cloneDatabaseSql" class="rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{{ cloneDatabaseSql }}</pre>
         <p v-else-if="databaseClone.target" role="alert" class="text-sm text-destructive">{{ t("contextMenu.clonePostgresDatabaseInvalid") }}</p>
         <DialogFooter>
           <Button type="button" variant="outline" @click="databaseClone = null">{{ t("common.cancel") }}</Button>

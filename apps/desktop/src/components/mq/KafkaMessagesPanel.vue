@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
+import { RecycleScroller } from "vue-virtual-scroller";
+import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import { useI18n } from "vue-i18n";
 import type { TopicInfo, TopicRef, TopicStats } from "@/types/mq";
 import { mqGetTopicStats } from "@/lib/backend/api";
@@ -7,6 +9,7 @@ import { formatError } from "@/lib/backend/errorUtils";
 import { extractKafkaPartitionRows } from "@/lib/mq/kafkaTopicStats";
 import RocketMqTopicSelect from "./shared/RocketMqTopicSelect.vue";
 import MessageBrowser from "./MessageBrowser.vue";
+import MqSearchInput from "./shared/MqSearchInput.vue";
 import SendMessagePanel from "./SendMessagePanel.vue";
 import KafkaTableBody from "./shared/KafkaTableBody.vue";
 
@@ -27,6 +30,12 @@ const { t } = useI18n();
 
 const topicSelector = ref<InstanceType<typeof RocketMqTopicSelect>>();
 const topics = ref<TopicInfo[]>([]);
+const messageBrowser = ref<InstanceType<typeof MessageBrowser>>();
+const topicSearch = ref("");
+const visibleTopics = computed(() => {
+  const keyword = topicSearch.value.trim().toLowerCase();
+  return keyword ? topics.value.filter((topic) => topic.shortName.toLowerCase().includes(keyword)) : topics.value;
+});
 const topicName = ref(props.topic?.shortName ?? "");
 const partitionViewport = ref<HTMLElement>();
 const stats = shallowRef<TopicStats>();
@@ -68,6 +77,13 @@ function handleTopicsLoaded(loaded: TopicInfo[]) {
   }
 }
 
+async function browseTopic(topic: TopicInfo) {
+  topicName.value = topic.shortName;
+  // 等待消息区切换主题并清除上一批分区和位点，再使用当前参数读取。
+  await nextTick();
+  if (selectedTopic.value === topic) await messageBrowser.value?.loadMessages();
+}
+
 async function loadStats() {
   const topic = openSection.value === "partitions" ? selectedTopicRef.value : null;
   const requestVersion = ++statsRequestVersion;
@@ -87,6 +103,7 @@ async function loadStats() {
 
 watch([() => props.connectionId, () => props.tenant, () => props.namespace], () => {
   topics.value = [];
+  topicSearch.value = "";
   topicName.value = props.topic?.shortName ?? "";
 });
 watch(
@@ -114,6 +131,20 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
         </button>
       </div>
     </div>
+
+    <aside v-if="tenant && namespace && topics.length" class="topic-list" :aria-label="t('mqMessages.queryTopicLabel')">
+      <div class="topic-list-heading">
+        <strong>{{ t("mqMessages.queryTopicLabel") }}</strong>
+        <span class="mq-result-count">{{ visibleTopics.length }} / {{ topics.length }}</span>
+      </div>
+      <MqSearchInput v-model="topicSearch" :placeholder="t('mqTopics.searchPlaceholder')" :aria-label="t('mqTopics.searchPlaceholder')" />
+      <RecycleScroller v-if="visibleTopics.length" v-slot="{ item }" class="topic-rows" :items="visibleTopics" key-field="shortName" :item-size="32">
+        <button type="button" class="topic-row" :data-topic-name="item.shortName" :aria-pressed="item.shortName === topicName" :title="item.shortName" @click="browseTopic(item)">
+          {{ item.shortName }}
+        </button>
+      </RecycleScroller>
+      <div v-else class="section-empty">{{ t("common.noResults") }}</div>
+    </aside>
 
     <div v-if="!tenant || !namespace" class="panel-placeholder">{{ t("mqMessages.selectNamespaceOrTopicFirst") }}</div>
     <div v-else class="kafka-messages-content">
@@ -167,7 +198,7 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
       <button v-else-if="!selectedTopicRef" type="button" class="topic-empty-state topic-empty-action" data-testid="kafka-select-topic" @click="topicSelector?.openDropdown()">
         {{ t("mqMessages.selectTopicBeforeLoad") }}
       </button>
-      <MessageBrowser :connection-id="connectionId" :topic="selectedTopicRef" mq-system-kind="kafka" kafka-table />
+      <MessageBrowser ref="messageBrowser" :connection-id="connectionId" :topic="selectedTopicRef" mq-system-kind="kafka" kafka-table />
     </div>
   </div>
 </template>
@@ -175,19 +206,84 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
 <style scoped>
 @import "./shared/mqPanel.css";
 
-.kafka-messages-panel,
-.kafka-messages-content {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
 .kafka-messages-panel {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  row-gap: 10px;
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
   overflow: hidden;
   padding: 12px;
+}
+
+.panel-placeholder,
+.panel-toolbar {
+  grid-column: 1 / -1;
+}
+
+.topic-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  width: clamp(185px, 20cqi, 280px);
+  padding-inline-end: 12px;
+  margin-inline-end: 12px;
+  border-inline-end: 1px solid var(--color-border);
+}
+
+@container (max-width: 850px) {
+  .topic-list {
+    display: none;
+  }
+}
+
+.topic-list-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.topic-list .mq-search-input {
+  min-width: 0;
+  width: 100%;
+}
+
+.topic-rows {
+  flex: 1;
+  min-height: 0;
+}
+
+.topic-row {
+  display: block;
+  width: 100%;
+  height: 32px;
+  padding-inline: 8px;
+  text-align: start;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  border-radius: var(--dbx-radius-fixed-6);
+  cursor: pointer;
+}
+
+.topic-row:hover {
+  background: var(--color-hover);
+}
+
+.topic-row[aria-pressed="true"] {
+  background: var(--color-primary-alpha);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.topic-row:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
 }
 
 .panel-toolbar {
@@ -222,7 +318,12 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
 }
 
 .kafka-messages-content {
-  flex: 1;
+  grid-column: 2;
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
 }

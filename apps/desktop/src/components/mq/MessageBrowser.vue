@@ -167,6 +167,8 @@ async function loadMessages() {
   }
 }
 
+defineExpose({ loadMessages });
+
 function invalidateMessageRequest() {
   messageRequestVersion += 1;
   loading.value = false;

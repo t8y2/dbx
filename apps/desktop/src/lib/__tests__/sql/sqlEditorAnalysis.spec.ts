@@ -5,23 +5,26 @@ import { describe, expect, it, vi } from "vitest";
 import { createDbxCodeMirrorSqlDialect, sqlRegionDialectSpec } from "@/lib/editor/codemirrorSqlDialect";
 import { analyzeSqlCompletion, SqlCompletionAnalysisEngine, type SqlCompletionAnalysisRequest } from "@/lib/sql/sqlCompletionAnalysis";
 import { completionCursorSyntax } from "@/lib/sql/sqlCompletionAnalysisWorker";
-import { analyzeSqlStatements, SqlStatementAnalysisEngine } from "@/lib/sql/sqlStatementAnalysis";
+import { analyzeSqlStatements, SqlStatementAnalysisEngine, type SqlStatementAnalysisRequest } from "@/lib/sql/sqlStatementAnalysis";
 import { executableStatementRangeCacheForDoc } from "@/lib/sql/executableStatementRangeCache";
 import { analyzeSqlDiagnostics } from "@/lib/sql/sqlDiagnosticAnalysis";
 import { sqlSemanticDiagnosticRangesForViewport, sqlServerRoutineDefinitionRangesForViewport } from "@/lib/sql/semantic/diagnostics";
-import type { DatabaseType } from "@/types/database";
 import { computeBlockFoldRanges } from "@/lib/editor/codemirrorSqlBlockFolding";
 import { QUERY_EDITOR_SYNTAX_PARSE_MAX_DOCUMENT_LENGTH } from "@/lib/editor/queryEditorLargeDocument";
 import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 
+function withParsedSyntax(state: EditorState, timeout: number) {
+  // 补全解析只更新解析上下文，空事务让后续分析从编辑器状态读到完整的语法树。
+  expect(ensureSyntaxTree(state, state.doc.length, timeout)).not.toBeNull();
+  return state.update({}).state;
+}
+
 describe("background SQL completion parity", () => {
   function parsedScript(tail: string) {
     const sql = "SELECT 1;\n".repeat(2_000) + tail;
-    let state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql") })] });
-    expect(ensureSyntaxTree(state, sql.length, 5000)).not.toBeNull();
-    state = state.update({}).state;
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql") })] });
     const request: SqlCompletionAnalysisRequest = { sql, cursor: sql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true };
-    return { state, request };
+    return { state: withParsedSyntax(state, 5000), request };
   }
 
   it.each(["SELECT ", "SELECT id FROM ", "SELECT id FROM orders WHERE ", "SELECT 1 /* ; comment */ FROM orders o JOIN users u ", "SELECT o.id FROM orders o WHERE o.", "WITH recent(id) AS (SELECT 1) SELECT recent.id FROM recent", "SELECT 'literal;still open", "SELECT 1 /* ; comment */ FROM users"])(
@@ -77,8 +80,7 @@ describe("background SQL completion parity", () => {
     const dialect = databaseType === "oracle" ? "mysql" : databaseType;
     const request: SqlCompletionAnalysisRequest = { sql, cursor: sql.indexOf("recent.") >= 0 ? sql.indexOf("recent.") + 7 : sql.length, databaseType, dialect, semanticCompletionEnabled: true };
     const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialect, databaseType) })] });
-    ensureSyntaxTree(state, sql.length, 1000);
-    const expected = analyzeSqlCompletion(request, state);
+    const expected = analyzeSqlCompletion(request, withParsedSyntax(state, 1000));
     expect(new SqlCompletionAnalysisEngine().analyze(request)).toEqual(expected);
     expect(structuredClone(expected)).toEqual(expected);
   });
@@ -133,14 +135,13 @@ describe("background statement and diagnostic parity", () => {
     const dialectName = databaseType === "oracle" ? "mysql" : databaseType;
     const parameterOptions = { enabledSyntaxes: ["mybatis" as const] };
     const regionDialect = sqlRegionDialectSpec(createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType), dialectName, databaseType);
-    const request = { sql, databaseType: databaseType as DatabaseType, parameterOptions, regionDialect };
+    const request: SqlStatementAnalysisRequest = { sql, databaseType, parameterOptions, regionDialect };
     const { doc: _doc, ...expected } = executableStatementRangeCacheForDoc(null, EditorState.create({ doc: sql }).doc, databaseType, parameterOptions, undefined, regionDialect);
     const result = structuredClone(analyzeSqlStatements(request));
     expect(result).toEqual(expected);
     const dialect = dialectName;
     const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialect, databaseType) })] });
-    ensureSyntaxTree(state, sql.length, 1000);
-    expect(analyzeSqlStatements({ ...request, includeFolds: true, syntaxDialect: dialect }).folds).toEqual(computeBlockFoldRanges(state, databaseType));
+    expect(analyzeSqlStatements({ ...request, includeFolds: true, syntaxDialect: dialect }).folds).toEqual(computeBlockFoldRanges(withParsedSyntax(state, 1000), databaseType));
     const visibleRanges = [{ from: 0, to: sql.length }];
     const diagnostics = analyzeSqlDiagnostics({ ...request, cursor: 0, visibleRanges }).document!;
     expect(diagnostics.shouldRun).toBe(true);

@@ -12595,6 +12595,8 @@ export default withEnglishFallback({
     shortcutNextCompletion: "Élément de complétion suivant",
     shortcutPreviousBookmark: "Signet précédent",
     shortcutPreviousCompletion: "Élément de complétion précédent",
+    shortcutSelectNextGridCell: "Sélectionner la cellule à droite",
+    shortcutSelectPreviousGridCell: "Sélectionner la cellule à gauche",
     shortcutSelectNextGridColumn: "Sélectionner la colonne suivante dans les données de table",
     shortcutSelectPreviousGridColumn: "Sélectionner la colonne précédente dans les données de table",
     shortcutToggleBookmark: "Basculer le signet",

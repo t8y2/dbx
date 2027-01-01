@@ -9757,6 +9757,8 @@ export default withEnglishFallback({
     shortcutFocusResultGrid: "Nəticə cədvəlinə fokuslan",
     shortcutFocusSqlEditor: "SQL redaktoruna fokuslan",
     shortcutCopyActiveResult: "Cari nəticəni kopyala",
+    shortcutSelectNextGridCell: "Sağdakı xananı seç",
+    shortcutSelectPreviousGridCell: "Soldakı xananı seç",
     shortcutToggleTranspose: "Transpozisiya görünüşünü aç/bağla",
     shortcutCancelSearch: "Axtarışı ləğv et",
     shortcutToggleSidebar: "Yan paneli aç/bağla",

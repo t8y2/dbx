@@ -63,3 +63,64 @@ it("keeps all-tables publications read-only, even with a table in view", async (
   expect(all.querySelector("button")).toBeNull();
   expect(query.tabs).toHaveLength(0);
 });
+
+it.each([
+  ["add", 'ALTER PUBLICATION "other" ADD TABLE ONLY "A""B"."Bill\'s";'],
+  ["drop", 'DROP PUBLICATION "pub""demo";'],
+  ["rename", 'ALTER PUBLICATION "pub""demo" RENAME TO "renamed";'],
+])("opens a new tab for %s while keeping the read query as the only execution", async (action, sql) => {
+  const { query, read } = await mount();
+  await vi.waitFor(() => expect(document.querySelector("[data-publication-name]")).toBeTruthy());
+  const input = document.querySelector<HTMLInputElement>("[data-publication-name]")!;
+  input.value = "renamed";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  document.querySelector<HTMLButtonElement>(`[data-publication-${action}]`)!.click();
+  expect(query.tabs.at(-1)?.sql).toBe(sql);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("never offers DDL for a read-only connection", async () => {
+  const { query } = await mount(true);
+  await vi.waitFor(() => expect(document.querySelectorAll("[data-publication]")).toHaveLength(3));
+  expect(document.querySelector("[data-publication-create], [data-publication] button")).toBeNull();
+  expect(query.tabs).toHaveLength(0);
+});
+
+it("does not offer a stale action when the target is gone or changed", async () => {
+  const { store, query } = await mount();
+  await vi.waitFor(() => expect(document.querySelector("[data-publication-drop]")).toBeTruthy());
+  const drop = document.querySelector<HTMLButtonElement>("[data-publication-drop]")!;
+  store.connections[0]!.read_only = true;
+  drop.click();
+  expect(query.tabs).toHaveLength(0);
+});
+
+it("preserves the metadata error and does not offer a fallback", async () => {
+  await mount(false, Promise.resolve({ ...result, rows: [["no permission"]], execution_error: true }));
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("no permission"));
+  expect(document.querySelector("[data-publication-create], [data-publication] button")).toBeNull();
+});
+
+it("rejects an overlong UTF-8 identifier and keeps multi-table publications out of whole-publication actions", async () => {
+  await mount(false, Promise.resolve({ ...result, rows: [["shared", "TABLE", "INSERT", 0]] }));
+  await vi.waitFor(() => expect(document.querySelector("[data-publication-name]")).toBeTruthy());
+  const input = document.querySelector<HTMLInputElement>("[data-publication-name]")!;
+  input.value = "群".repeat(22);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  expect(document.querySelector<HTMLButtonElement>("[data-publication-create]")!.disabled).toBe(true);
+  expect(document.querySelector("[data-publication] button")).toBeNull();
+});
+
+it("ignores a metadata response delivered after closing", async () => {
+  const pending = Promise.withResolvers<QueryResult>();
+  const { open, query } = await mount(false, pending.promise);
+  open.value = false;
+  await nextTick();
+  pending.resolve(result);
+  await pending.promise;
+  await nextTick();
+  expect(document.querySelector("[data-publication]")).toBeNull();
+  expect(query.tabs).toHaveLength(0);
+});

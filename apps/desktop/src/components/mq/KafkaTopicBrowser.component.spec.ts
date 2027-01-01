@@ -15,6 +15,15 @@ vi.mock("@/lib/backend/api", async (original) => ({
 const topics = Array.from({ length: 5000 }, (_, i) => ({ name: "orders-" + i, shortName: "orders-" + i, persistent: true, partitioned: true }));
 const result = (payloadText: string) => ({ messages: [{ messageId: "33", properties: { partition: "1" }, payloadText }], incomplete: false });
 
+function pauseNextPeek() {
+  let release!: (value: ReturnType<typeof result>) => void;
+  const pending = new Promise<ReturnType<typeof result>>((resolve) => {
+    release = resolve;
+  });
+  api.mqPeekMessages.mockReturnValueOnce(pending);
+  return release;
+}
+
 async function mountPanel() {
   api.mqListTopics.mockReset().mockResolvedValue(topics);
   api.mqPeekMessages.mockReset().mockResolvedValue(result("current-order"));
@@ -56,14 +65,13 @@ it("reuses the topic request and only reads the explicitly clicked topic from a 
 
 it("does not display a late response after selecting a different topic", async () => {
   const { host, button } = await mountPanel();
-  const old = Promise.withResolvers<ReturnType<typeof result>>();
-  api.mqPeekMessages.mockReturnValueOnce(old.promise);
+  const release = pauseNextPeek();
   await vi.waitFor(() => expect(button("orders-0")).not.toBeNull());
   button("orders-0")!.click();
   await vi.waitFor(() => expect(api.mqPeekMessages).toHaveBeenCalledOnce());
   button("orders-1")!.click();
   await vi.waitFor(() => expect(host.textContent).toContain("current-order"));
-  old.resolve(result("old-order"));
+  release(result("old-order"));
   await nextTick();
   await nextTick();
   expect(host.textContent).not.toContain("old-order");
@@ -73,8 +81,7 @@ it("does not display a late response after selecting a different topic", async (
 
 it("clears the filter and drops in-flight results when changing connection", async () => {
   const { host, button, props, search } = await mountPanel();
-  const old = Promise.withResolvers<ReturnType<typeof result>>();
-  api.mqPeekMessages.mockReturnValueOnce(old.promise);
+  const release = pauseNextPeek();
   search().value = "orders-1";
   search().dispatchEvent(new Event("input"));
   await vi.waitFor(() => expect(button("orders-1")).not.toBeNull());
@@ -83,7 +90,7 @@ it("clears the filter and drops in-flight results when changing connection", asy
   api.mqListTopics.mockResolvedValueOnce([{ name: "warehouse-b", shortName: "warehouse-b", persistent: true }]);
   props.connectionId = "receiving";
   await vi.waitFor(() => expect(button("warehouse-b")).not.toBeNull());
-  old.resolve(result("first-connection"));
+  release(result("first-connection"));
   await nextTick();
   await nextTick();
   expect(search().value).toBe("");
@@ -98,8 +105,7 @@ it("clears the filter and drops in-flight results when changing connection", asy
 
 it("does not queue a duplicate peek on a pending selection or change results while filtering", async () => {
   const { host, button, search } = await mountPanel();
-  const response = Promise.withResolvers<ReturnType<typeof result>>();
-  api.mqPeekMessages.mockReturnValueOnce(response.promise);
+  const release = pauseNextPeek();
   await vi.waitFor(() => expect(button("orders-0")).not.toBeNull());
   button("orders-0")!.click();
   await vi.waitFor(() => expect(api.mqPeekMessages).toHaveBeenCalledOnce());
@@ -107,7 +113,7 @@ it("does not queue a duplicate peek on a pending selection or change results whi
   await nextTick();
   search().value = "no-match";
   search().dispatchEvent(new Event("input"));
-  response.resolve(result("current-order"));
+  release(result("current-order"));
   await vi.waitFor(() => expect(host.textContent).toContain("current-order"));
   expect(host.querySelectorAll("[data-topic-name]")).toHaveLength(0);
   expect(api.mqPeekMessages).toHaveBeenCalledOnce();

@@ -141,7 +141,9 @@ export function detachedTabTransferToken(): string | null {
 function createTransferEntry(tab: QueryTab): TabWindowTransferEntry | null {
   const [saved] = serializeOpenTabs([tab]);
   if (!saved) return null;
-  return { tab: saved, liveTab: JSON.parse(JSON.stringify(tab, jsonSafeReplacer)) as QueryTab };
+  const liveTab = JSON.parse(JSON.stringify(tab, jsonSafeReplacer)) as QueryTab;
+  if (saved.autoCommit !== undefined && !tab.txnSessionId) liveTab.autoCommit = saved.autoCommit;
+  return { tab: saved, liveTab };
 }
 
 export function createTabWindowTransfer(tab: QueryTab, sourceWindowLabel: string): TabWindowTransferPayload | null {

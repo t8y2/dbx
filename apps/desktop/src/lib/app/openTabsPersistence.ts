@@ -1,4 +1,5 @@
 import type { QueryResultSourceLabelKind, QueryTab, TabOutputView } from "@/types/database";
+import { preferredAutoCommit } from "@/lib/query/smartTransaction";
 import { sanitizeTabUiState } from "@/lib/tabs/tabUiState";
 import { restoreOracleTypeManagementDraft } from "@/lib/table/oracleTypeManagement";
 import { normalizePersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
@@ -289,7 +290,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       mode: tab.mode,
       ...(tab.pluginWorkbench ? { pluginWorkbench: tab.pluginWorkbench } : {}),
       ...(tab.pluginFilesystem ? { pluginFilesystem: tab.pluginFilesystem } : {}),
-      ...(tab.mode === "query" && tab.autoCommit !== undefined ? { autoCommit: tab.autoCommit } : {}),
+      ...(tab.mode === "query" && tab.autoCommit !== undefined ? { autoCommit: preferredAutoCommit(tab) } : {}),
       ...(tab.mqTenant !== undefined ? { mqTenant: tab.mqTenant } : {}),
       ...(tab.mqInitialTab !== undefined ? { mqInitialTab: tab.mqInitialTab } : {}),
       ...(tab.nacosNamespace !== undefined ? { nacosNamespace: tab.nacosNamespace } : {}),

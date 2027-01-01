@@ -46,6 +46,7 @@ test("metadata result cache evicts least recently used entries", () => {
   cache.set(first, "first");
   cache.set(second, "second");
   assert.equal(cache.get(first)?.value, "first");
+  assert.equal(cache.get(second, { touch: false })?.value, "second");
   cache.set(third, "third");
 
   assert.equal(cache.get(first)?.value, "first");

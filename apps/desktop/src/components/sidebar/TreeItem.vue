@@ -86,7 +86,7 @@ import {
 } from "@/lib/editor/queryEditorTableDrop";
 import { AI_ASSISTANT_TABLE_DROP_ROOT_SELECTOR } from "@/lib/ai/aiTableReferenceDrop";
 import { beginTableReferenceDragFeedback, isOverSqlEditorTarget, type TableReferenceDragFeedback } from "@/lib/editor/tableReferenceDragFeedback";
-import { formatSidebarObjectStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
+import { formatSidebarObjectStorage, formatSidebarTableEstimate } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { dataTabOpenModeFromTreeClick } from "@/lib/sidebar/dataTabOpenPolicy";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isDatabaseVGroupMember, isTableVGroupGroupableRowType, selectedTableVGroupMoveTargets, tableVGroupIdFromNodeId } from "@/lib/table/tableVGroup";
@@ -980,8 +980,11 @@ function refreshTrailingCommentMeasurement() {
   }
 }
 
+const estimatedRows = computed(() => (settingsStore.editorSettings.sidebarObjectInfoMode === "estimated-rows" && (activeNode.value.type === "table" || activeNode.value.type === "materialized_view") ? connectionStore.sidebarTableEstimatedRows(activeNode.value) : undefined));
+
 function formattedObjectStorage(): string {
   const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
+  if (mode === "estimated-rows") return formatSidebarTableEstimate(estimatedRows.value);
   if ((mode !== "size" && mode !== "comment-and-size") || (activeNode.value.type !== "database" && activeNode.value.type !== "table" && activeNode.value.type !== "materialized_view")) return "";
   return formatSidebarObjectStorage(connectionStore.sidebarTableSizeBytes(activeNode.value));
 }
@@ -2025,7 +2028,7 @@ function onKeydown(event: KeyboardEvent) {
         <ProductionContextBadge v-if="showProductionBadge && !showProductionRowMarker && node.type === 'connection'" class="ml-auto shrink-0" compact />
         <ReadOnlySessionControl v-if="isConnectionReadonly && activeNode.connectionId" :connection-id="activeNode.connectionId" compact />
         <ConnectionErrorIndicator v-if="node.type === 'connection'" :connection-id="node.connectionId" trigger-class="h-4 w-4" />
-        <span v-if="formattedObjectStorage()" class="ml-auto shrink-0 text-right text-xs tabular-nums text-muted-foreground">{{ formattedObjectStorage() }}</span>
+        <span v-if="formattedObjectStorage()" :title="estimatedRows === undefined ? undefined : t('grid.tableInfoEstimatedRows') + ' · ' + estimatedRows" class="ml-auto shrink-0 text-right text-xs tabular-nums text-muted-foreground">{{ formattedObjectStorage() }}</span>
         <span v-if="showProductionRowMarker" class="flex w-4 shrink-0 items-center justify-center" :class="{ 'ml-auto': !formattedObjectStorage() }">
           <ProductionContextBadge marker />
         </span>

@@ -1821,6 +1821,10 @@ async fn export_query_result_core_inner(
         if use_agent_result_session {
             validate_agent_export_page(&result, request.database_type, cursor_requested, !columns.is_empty())?;
         }
+        // Before the rows are realigned: BLOB cells are listed by their position in the page.
+        if format == "sql" {
+            crate::data::sqlite_export_cells::tag_sqlite_cells(request.database_type, &mut result)?;
+        }
 
         let page_column_types = if columns.is_empty() {
             columns = result.columns.clone();
@@ -1867,9 +1871,9 @@ async fn export_query_result_core_inner(
         on_progress(progress(request, rows_exported, ExportStatus::Running, None));
 
         if let Some(plan) = keyset_plan.as_mut() {
-            if let Some(last_row) = result.rows.last() {
+            if !result.rows.is_empty() {
                 plan.last_pk_values =
-                    plan.pk_indices.iter().map(|&index| last_row.get(index).cloned().unwrap_or(Value::Null)).collect();
+                    crate::data::sqlite_export_cells::last_row_key(request.database_type, &result, &plan.pk_indices)?;
             }
         }
         let should_continue = if single_execution {

@@ -22,7 +22,8 @@ use crate::sql::starts_with_executable_sql_keyword;
 use crate::types::{
     ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate, CompletionAssistantCandidateKind,
     CompletionAssistantMatchMode, CompletionAssistantObjectKind, CompletionAssistantRequest,
-    CompletionAssistantResponse, DatabaseInfo, ForeignKeyInfo, IndexInfo, QueryResult, TableInfo, TriggerInfo,
+    CompletionAssistantResponse, DatabaseInfo, ForeignKeyInfo, IndexInfo, QueryResult, SqliteBlobDisplay, TableInfo,
+    TriggerInfo,
 };
 
 const SQLITE_DATABASE_HEADER: &[u8; 16] = b"SQLite format 3\0";
@@ -3749,13 +3750,13 @@ fn execute_query_blocking_with_foreign_key_policy(
                             break 'read;
                         }
                     }
-                    let value = value_ref_to_json(raw, Some(column_type));
+                    let (value, display) = value_ref_to_json(raw, Some(column_type));
                     if budget.as_mut().is_some_and(|limit| !limit.charge(super::snapshot_value_bytes(&value))) {
                         truncated = true;
                         break 'read;
                     }
                     if let (Some(locators), ValueRef::Blob(bytes)) = (&mut locators, raw) {
-                        locators.record(result_rows.len(), i, Some(bytes));
+                        locators.record_sqlite(result_rows.len(), i, Some(bytes), display);
                     }
                     values.push(value);
                 }
@@ -3811,30 +3812,37 @@ fn execute_query_blocking_with_foreign_key_policy(
     })
 }
 
-fn value_ref_to_json(value: ValueRef<'_>, column_decl_type: Option<&str>) -> serde_json::Value {
-    match value {
+fn value_ref_to_json(
+    value: ValueRef<'_>,
+    column_decl_type: Option<&str>,
+) -> (serde_json::Value, Option<SqliteBlobDisplay>) {
+    let json = match value {
         ValueRef::Null => serde_json::Value::Null,
         ValueRef::Integer(v) => super::safe_i64_to_json(v),
         ValueRef::Real(v) => {
             serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
         }
         ValueRef::Text(v) => serde_json::Value::String(String::from_utf8_lossy(v).to_string()),
-        ValueRef::Blob(v) => sqlite_blob_value_to_json(v, column_decl_type),
-    }
+        ValueRef::Blob(v) => {
+            let (json, display) = sqlite_blob_value_to_json(v, column_decl_type);
+            return (json, Some(display));
+        }
+    };
+    (json, None)
 }
 
-fn sqlite_blob_value_to_json(bytes: &[u8], column_decl_type: Option<&str>) -> serde_json::Value {
+fn sqlite_blob_value_to_json(bytes: &[u8], column_decl_type: Option<&str>) -> (serde_json::Value, SqliteBlobDisplay) {
     if is_sqlite_text_affinity(column_decl_type) {
         // SQLite columns can hold BLOB values even when declared as TEXT.
         // Match common clients by showing valid UTF-8 bytes as text for text-affinity columns.
         if let Ok(text) = std::str::from_utf8(bytes) {
-            return serde_json::Value::String(text.to_string());
+            return (serde_json::Value::String(text.to_string()), SqliteBlobDisplay::Utf8);
         }
     }
-    super::binary_value_to_json(bytes)
+    (super::binary_value_to_json(bytes), SqliteBlobDisplay::Hex)
 }
 
-fn is_sqlite_text_affinity(column_decl_type: Option<&str>) -> bool {
+pub fn is_sqlite_text_affinity(column_decl_type: Option<&str>) -> bool {
     let upper = column_decl_type.unwrap_or("").to_ascii_uppercase();
     upper.contains("CHAR") || upper.contains("CLOB") || upper.contains("TEXT")
 }

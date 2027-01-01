@@ -657,7 +657,12 @@ mod tests {
         assert_eq!(result.rows[0][0], serde_json::json!([0, 171, 255]));
         assert_eq!(
             result.raw_blob_cells,
-            Some(vec![crate::types::RawBlobCell { row_index: 0, column_index: 0, hex: Some("00abff".into()) }])
+            Some(vec![crate::types::RawBlobCell {
+                row_index: 0,
+                column_index: 0,
+                hex: Some("00abff".into()),
+                sqlite_display: None
+            }])
         );
     }
 

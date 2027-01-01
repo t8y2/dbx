@@ -27,7 +27,7 @@ use crate::transfer::{
     keyset_pagination_sql_with_identifier_quote, qualified_table_with_explicit_quote, quote_identifier,
     quote_identifier_with_explicit_quote, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
 };
-use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
+use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection, SQLITE_TEXT_CELL_KEY};
 use dbx_sql::value_literals::format_pg_array_text;
 use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 
@@ -1079,6 +1079,9 @@ fn format_standard_sql_literal(
     if value.is_null() {
         return "NULL".to_string();
     }
+    if let Some(literal) = crate::data_grid_sql::format_sqlite_export_literal(value, database_type, column_type) {
+        return literal;
+    }
     // bytea 的十六进制前缀在旧会话中会被当作字符串转义，沿用源方言的字节解码。
     if is_postgres_bytea_export_column(database_type, column_type) {
         return format_postgres_bytea_export_literal(value);
@@ -1137,6 +1140,9 @@ fn format_export_sql_literal_typed(
     column_type: Option<&str>,
     sqlserver_unicode_string: bool,
 ) -> String {
+    if let Some(literal) = crate::data_grid_sql::format_sqlite_export_literal(value, database_type, column_type) {
+        return literal;
+    }
     if is_postgres_bytea_export_column(database_type, column_type) {
         return format_postgres_bytea_export_literal(value);
     }
@@ -2383,6 +2389,10 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
             let value = if options.preserve_original_language {
                 if let Some(text) = value.as_str() {
                     decoded_value = Value::String(decode_unicode_escapes_for_export(text));
+                    &decoded_value
+                } else if let Some(text) = value.get(SQLITE_TEXT_CELL_KEY).and_then(Value::as_str) {
+                    decoded_value =
+                        serde_json::json!({ SQLITE_TEXT_CELL_KEY: decode_unicode_escapes_for_export(text) });
                     &decoded_value
                 } else {
                     value
@@ -7334,6 +7344,16 @@ async fn export_database_sql_core_inner_with_phases(
                             };
                             let row_count = result.rows.len();
                             if row_count == 0 {
+                                break;
+                            }
+                            if let Err(error) = crate::data::sqlite_export_cells::tag_sqlite_cells(db_type, &mut result)
+                            {
+                                record_export_error(
+                                    &mut file,
+                                    request.fail_on_error,
+                                    format!("exporting data for table {table_name}: {error}"),
+                                    &mut lenient_errors,
+                                )?;
                                 break;
                             }
                             // Defensive backstop: the query already asked for `page_size` rows,
@@ -12951,6 +12971,39 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             result.expect_err("excluding every column must fail instead of writing an empty export"),
             "No insertable columns remain after excluding columns from the export."
         );
+    }
+
+    #[test]
+    fn sqlite_grid_rows_write_blob_columns_as_blobs() {
+        for insert_dialect in ["source", "standard"] {
+            let options = serde_json::from_value(json!({
+                "databaseType": "sqlite",
+                "tableName": "t",
+                "columns": ["b", "raw", "note"],
+                "columnTypes": ["BLOB", null, "TEXT"],
+                "rows": [["0x00ff", [0, 255], "0x00ff"], ["0x", null, "it's"]],
+                "insertDialect": insert_dialect,
+            }))
+            .unwrap();
+            let sql = build_export_sql_insert(options).unwrap();
+            assert!(sql.contains("(X'00ff', X'00ff', '0x00ff')"), "{sql}");
+            assert!(sql.contains("(X'', NULL, 'it''s')"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn sqlite_tagged_text_keeps_unicode_decoding_without_becoming_a_blob() {
+        let options = serde_json::from_value(json!({
+            "databaseType": "sqlite",
+            "tableName": "t",
+            "columns": ["note"],
+            "columnTypes": ["BLOB"],
+            "rows": [[{ "$dbxSqliteText": r"0x\u0041b" }]],
+            "preserveOriginalLanguage": true,
+        }))
+        .unwrap();
+        let sql = build_export_sql_insert(options).unwrap();
+        assert!(sql.contains("('0xAb')"), "{sql}");
     }
 
     #[test]

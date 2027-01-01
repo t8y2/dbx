@@ -8717,6 +8717,7 @@ export default withEnglishFallback({
     requestEditor: "Editor de solicitudes vectoriales",
     operationSuccess: "Operación completada. La vista previa de la colección se ha actualizado.",
     vectorLabel: "Vector",
+    nearObject: "Buscar objetos similares",
     vectorDimensionRequired: "La dimensión de la colección aún no está disponible. Introduce un vector con la dimensión correcta.",
   },
   hbase: {

@@ -7168,6 +7168,7 @@ export default withEnglishFallback({
     requestEditor: "Vektor sorğusu redaktoru",
     operationSuccess: "Əməliyyat tamamlandı. Kolleksiyanın önbaxışı yeniləndi.",
     vectorLabel: "Vektor",
+    nearObject: "Oxşar obyektləri tap",
     vectorDimensionRequired: "Kolleksiyanın ölçüləri hələ əlçatan deyil. Kolleksiyanın ölçüsünə uyğun vektor daxil edin.",
   },
   hbase: {

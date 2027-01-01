@@ -10227,6 +10227,7 @@ export default withEnglishFallback({
     requestEditor: "Editor ของคำขอ Vector",
     operationSuccess: "Operation เสร็จแล้ว รีเฟรชตัวอย่าง Collection แล้ว",
     vectorLabel: "Vector",
+    nearObject: "ค้นหาออบเจ็กต์ที่คล้ายกัน",
     vectorDimensionRequired: "ยังไม่มี Dimensions ของ Collection ป้อน Vector ที่ตรงกับ Dimension ของ Collection",
   },
   hbase: {

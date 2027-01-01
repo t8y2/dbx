@@ -8469,6 +8469,7 @@ export default withEnglishFallback({
     requestEditor: "벡터 요청 편집기",
     operationSuccess: "작업이 완료되었습니다. 컬렉션 미리보기를 새로고침했습니다.",
     vectorLabel: "벡터",
+    nearObject: "유사한 객체 검색",
     vectorDimensionRequired: "컬렉션 차원을 아직 사용할 수 없습니다. 컬렉션 차원에 맞는 벡터를 입력하세요.",
   },
   hbase: {

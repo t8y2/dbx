@@ -7862,6 +7862,7 @@ export default withEnglishFallback({
     requestEditor: "Edytor żądań wektorowych",
     operationSuccess: "Operacja zakończona. Podgląd kolekcji został odświeżony.",
     vectorLabel: "Wektor",
+    nearObject: "Znajdź podobne obiekty",
     vectorDimensionRequired: "Wymiary kolekcji nie są jeszcze dostępne. Wprowadź wektor odpowiadający wymiarowi kolekcji.",
   },
   hbase: {

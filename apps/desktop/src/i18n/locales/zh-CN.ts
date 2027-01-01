@@ -9671,6 +9671,7 @@ export default withEnglishFallback({
     requestEditor: "向量请求编辑器",
     operationSuccess: "操作已完成，集合预览已刷新。",
     vectorLabel: "向量",
+    nearObject: "搜索相似对象",
     vectorDimensionRequired: "暂未获取到集合维度，请先输入与集合维度一致的向量。",
   },
   hbase: {

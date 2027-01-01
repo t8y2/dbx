@@ -3899,6 +3899,8 @@ export default withEnglishFallback({
     copyCurrentPageSql: "Copier le SQL de la page actuelle",
     copyActualExecutionSql: "Copier le SQL réellement exécuté",
     pageProbeDescription: "Affiche jusqu'à {count} lignes pour cette page ; lit au plus une ligne supplémentaire pour vérifier s'il existe une autre page.",
+    keyDeleteDraftLabel: "Brouillon DELETE",
+    keyDeleteDraft: "Ouvrir un brouillon DELETE pour {count} clés primaires filtrées sans l’exécuter",
     copyQuerySql: "Copier le SQL",
     copyExecutableSql: "Copier le SQL (sans commentaires)",
     transpose: "Transposer la ligne",

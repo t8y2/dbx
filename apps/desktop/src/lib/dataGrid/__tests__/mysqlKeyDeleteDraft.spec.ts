@@ -23,7 +23,16 @@ it.each(["", "1=1", "uid=uid", "uid=1 OR 1=1", "uid=1; SELECT 1", "uid=1/*x*/", 
 );
 
 it("requires a single real primary key, unambiguous columns and a complete result", () => {
-  for (const patch of [{ tableType: "VIEW" }, { primaryKeys: ["uid", "note"] }, { virtualPrimaryKeys: ["uid"] }, { schema: "other" }, { catalog: "other" }, { columns: [{ ...meta.columns[0]!, is_primary_key: false }] }, { columns: [{ ...meta.columns[0]!, data_type: "VARCHAR" }] }]) {
+  for (const patch of [
+    { tableType: "VIEW" },
+    { primaryKeys: ["uid", "note"] },
+    { virtualPrimaryKeys: ["uid"] },
+    { physicalPrimaryKeys: [] },
+    { schema: "other" },
+    { catalog: "other" },
+    { columns: [{ ...meta.columns[0]!, is_primary_key: false }] },
+    { columns: [{ ...meta.columns[0]!, data_type: "VARCHAR" }] },
+  ]) {
     expect(mysqlKeyDeleteDraft({ ...meta, ...patch }, result, "uid=1")).toBeUndefined();
   }
   for (const patch of [{ truncated: true }, { columns: ["uid", "uid"] }, { rows: [] }, { rows: [[1], [1]] }, { rows: [[null]] }]) {

@@ -3832,6 +3832,8 @@ export default withEnglishFallback({
     noAlterSqlAvailable: "Nessun SQL ALTER disponibile per questa colonna",
     copyAlterSqlFailed: "Copia non riuscita: {message}",
     copySqlCondition: "Copia Condizione SQL",
+    keyDeleteDraftLabel: "Bozza DELETE",
+    keyDeleteDraft: "Apri una bozza DELETE per {count} chiavi primarie filtrate senza eseguirla",
     copyQuerySql: "Copia SQL",
     viewQuerySql: "Visualizza SQL",
     sqlPreviewDraft: "Bozza modificabile",

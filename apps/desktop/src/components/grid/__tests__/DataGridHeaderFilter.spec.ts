@@ -194,3 +194,12 @@ it("rechecks unapplied edits, read-only and production protection at click time"
   expect(host.querySelector("[data-key-delete-draft]")).toBeNull();
   expect(query.tabs).toHaveLength(1);
 });
+
+it("ignores a retained draft action after switching to a different data tab", async () => {
+  const { host, query, execute } = await mountGrid("uid=1", "table-data", true);
+  const button = host.querySelector<HTMLButtonElement>("[data-key-delete-draft]")!;
+  query.createTab("conn", "archive", "orders", "data");
+  button.click();
+  expect(query.tabs.map((tab) => tab.mode)).toEqual(["data", "data"]);
+  expect(execute).not.toHaveBeenCalled();
+});

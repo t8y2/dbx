@@ -4274,6 +4274,8 @@ export default withEnglishFallback({
     noAlterSqlAvailable: "ไม่มี SQL ALTER สำหรับคอลัมน์นี้",
     copyAlterSqlFailed: "คัดลอกไม่สำเร็จ: {message}",
     copySqlCondition: "คัดลอกเงื่อนไข SQL",
+    keyDeleteDraftLabel: "ร่าง DELETE",
+    keyDeleteDraft: "เปิดร่าง DELETE สำหรับคีย์หลักที่กรอง {count} รายการโดยไม่ดำเนินการ",
     copyQuerySql: "คัดลอก SQL",
     viewQuerySql: "ดู SQL",
     sqlPreviewDraft: "ฉบับร่างที่แก้ไขได้",

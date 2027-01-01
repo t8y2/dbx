@@ -3551,6 +3551,8 @@ export default withEnglishFallback({
     noAlterSqlAvailable: "Tidak ada SQL ALTER yang tersedia untuk kolom ini",
     copyAlterSqlFailed: "Salin gagal: {message}",
     copySqlCondition: "Salin Kondisi SQL",
+    keyDeleteDraftLabel: "Draf DELETE",
+    keyDeleteDraft: "Buka draf DELETE untuk {count} kunci utama yang difilter tanpa menjalankannya",
     copyQuerySql: "Salin SQL",
     viewQuerySql: "Lihat SQL",
     sqlPreviewDraft: "Draf yang dapat diedit",

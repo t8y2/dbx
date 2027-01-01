@@ -3942,6 +3942,8 @@ export default withEnglishFallback({
     copyColumnComment: "Copiar comentario de columna",
     columnDragChipMany: "{names} ({count} columnas)",
     copySqlCondition: "Copiar condición SQL",
+    keyDeleteDraftLabel: "Borrador DELETE",
+    keyDeleteDraft: "Abrir un borrador DELETE para {count} claves primarias filtradas sin ejecutarlo",
     copyQuerySql: "Copiar SQL",
     viewQuerySql: "Ver SQL",
     sqlPreviewDraft: "Borrador editable",

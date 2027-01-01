@@ -4445,6 +4445,8 @@ export default withEnglishFallback({
     copyCurrentPageSql: "复制当前页 SQL",
     copyActualExecutionSql: "复制实际执行 SQL",
     pageProbeDescription: "本页最多显示 {count} 行，额外读取最多 1 行以判断是否还有下一页。",
+    keyDeleteDraftLabel: "DELETE 草稿",
+    keyDeleteDraft: "为筛选中的 {count} 个主键打开 DELETE 草稿，不执行",
     copyQuerySql: "复制 SQL",
     viewQuerySql: "查看 SQL",
     sqlPreviewDraft: "可编辑草稿",

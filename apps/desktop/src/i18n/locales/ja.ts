@@ -4088,6 +4088,8 @@ export default withEnglishFallback({
     noAlterSqlAvailable: "この列に適用できる ALTER 文はありません。",
     copyAlterSqlFailed: "コピーに失敗しました: {message}",
     copySqlCondition: "SQL条件をコピー",
+    keyDeleteDraftLabel: "DELETE 下書き",
+    keyDeleteDraft: "絞り込んだ主キー {count} 件の DELETE 下書きを実行せずに開く",
     copyQuerySql: "SQLをコピー",
     viewQuerySql: "SQLを表示",
     sqlPreviewDraft: "編集可能な下書き",

@@ -189,6 +189,14 @@ describe("sidebar menu layout", () => {
     expect(input).toEqual([plugin, drop]);
   });
 
+  it("places tableToolbox.generateData inside the table Data Tools submenu", () => {
+    const generateData = item("tableToolbox.generateData");
+    const importData = item("contextMenu.importData");
+    const grouped = buildSidebarMenuLayout([generateData, importData], "table", "grouped", [], t);
+    const dataGroup = grouped.find((entry) => entry.sidebarActionId === "group.data");
+    expect(dataGroup?.children?.map((entry) => entry.sidebarActionId)).toEqual(["tableToolbox.generateData", "contextMenu.importData"]);
+  });
+
   it("accepts persisted IDs only for known object scopes, including temporarily unavailable actions", () => {
     expect(normalizeSidebarMenuPinnedActions({ table: ["contextMenu.exportData", "contextMenu.exportData", "future.action", "", 42], database: ["diff.title"], unknown: ["contextMenu.viewData"] })).toEqual({ table: ["contextMenu.exportData", "future.action"], database: ["diff.title"] });
     expect(normalizeSidebarMenuPinnedActions(null)).toEqual({});

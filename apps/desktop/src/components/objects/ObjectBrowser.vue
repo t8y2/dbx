@@ -42,6 +42,7 @@ import {
   ChevronDown,
   ChevronUp,
   ChevronRight,
+  Database,
   Download,
   Eraser,
   Eye,
@@ -132,7 +133,7 @@ import type {
   TriggerInfo,
 } from "@/types/database";
 import { isSchemaAware, supportsTableVacuum, supportsTransfer } from "@/lib/database/databaseCapabilities";
-import { supportsAiAssistantContext, supportsDataDictionary, supportsSchemaDiagram, supportsTableImport, supportsTableStructureEditing, supportsTableTruncate } from "@/lib/database/databaseFeatureSupport";
+import { supportsAiAssistantContext, supportsDataDictionary, supportsSchemaDiagram, supportsTableDataGenerate, supportsTableImport, supportsTableStructureEditing, supportsTableTruncate } from "@/lib/database/databaseFeatureSupport";
 import {
   codeMirrorSqlDialect,
   connectionObjectTreeNodeSchema,
@@ -1054,6 +1055,7 @@ const canOpenStructureEditor = computed(() => supportsTableStructureEditing(tabl
 const canCreateSchemaIndex = computed(() => supportsSchemaIndexes.value && !connectionIsEffectivelyReadOnly(props.connection));
 const canOpenDiagram = computed(() => !!props.database && supportsSchemaDiagram(effectiveDatabaseType.value));
 const canOpenDataDictionary = computed(() => !!props.database && supportsDataDictionary(effectiveDatabaseType.value));
+const canOpenTableDataGenerate = computed(() => !!props.database && supportsTableDataGenerate(effectiveDatabaseType.value, props.catalog));
 const canOpenTableImport = computed(() => !!props.database && supportsTableImport(effectiveDatabaseType.value));
 const supportsTruncateTable = computed(() => supportsTableTruncate(effectiveDatabaseType.value));
 const supportsVacuumTable = computed(() => !connectionIsEffectivelyReadOnly(props.connection) && supportsTableVacuum(effectiveDatabaseType.value));
@@ -3917,6 +3919,16 @@ function openDiagram(row: ObjectBrowserRow) {
 function openTableImport(row: ObjectBrowserRow) {
   if (row.type !== "TABLE") return;
   connectionStore.tableImportSource = {
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: row.schema || selectedSchema.value,
+    tableName: row.name,
+  };
+}
+
+function openTableDataGenerate(row: ObjectBrowserRow) {
+  if (row.type !== "TABLE" || !canOpenTableDataGenerate.value || !props.database) return;
+  connectionStore.tableDataGenerateSource = {
     connectionId: props.connection.id,
     database: props.database,
     schema: row.schema || selectedSchema.value,
@@ -7282,6 +7294,7 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     { sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openNewQuery(item), icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery },
     ...(supportsAiAssistantContext(effectiveDatabaseType.value) ? [addToAiMenuItem(item)] : []),
     ...(canOpenDiagram.value ? [{ sidebarActionId: "diagram.open", label: t("diagram.open"), action: () => openDiagram(item), icon: objectContextMenuIcons.diagram }] : []),
+    ...(canOpenTableDataGenerate.value ? [{ sidebarActionId: "tableToolbox.generateData", label: t("tableToolbox.generateData"), action: () => openTableDataGenerate(item), icon: Database }] : []),
     ...(canOpenTableImport.value ? [{ sidebarActionId: "contextMenu.importData", label: t("contextMenu.importData"), action: () => openTableImport(item), icon: Download }] : []),
     { sidebarActionId: "dataCompare.title", label: t("dataCompare.title"), action: () => openDataCompare(item), icon: ArrowRightLeft },
     { label: "", separator: true },

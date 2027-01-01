@@ -22,6 +22,7 @@ import {
   supportsShowSystemObjectsSetting,
   supportsSqlFileExecution,
   supportsSqlInListPaste,
+  supportsTableDataGenerate,
   supportsTableImport,
   supportsTableStructureEditing,
   supportsTableVacuum,
@@ -394,6 +395,21 @@ describe("supportsTableImport", () => {
     expect(supportsTableImport("oscar")).toBe(true);
     expect(supportsTableStructureEditing("oscar")).toBe(true);
     expect(supportsSqlFileExecution("oscar")).toBe(true);
+  });
+});
+
+describe("supportsTableDataGenerate", () => {
+  it("enables SQL table data generation and excludes graph, metrics, and external catalog targets", () => {
+    expect(supportsTableDataGenerate("mysql")).toBe(true);
+    expect(supportsTableDataGenerate("postgres")).toBe(true);
+    expect(supportsTableDataGenerate("sqlserver")).toBe(true);
+    expect(supportsTableDataGenerate("doris")).toBe(true);
+    expect(supportsTableDataGenerate("doris", "   ")).toBe(true);
+    expect(supportsTableDataGenerate("doris", "hive_catalog")).toBe(false);
+    expect(supportsTableDataGenerate("starrocks", "iceberg_catalog")).toBe(false);
+    expect(supportsTableDataGenerate("neo4j")).toBe(false);
+    expect(supportsTableDataGenerate("nebula")).toBe(false);
+    expect(supportsTableDataGenerate("victoriametrics")).toBe(false);
   });
 });
 

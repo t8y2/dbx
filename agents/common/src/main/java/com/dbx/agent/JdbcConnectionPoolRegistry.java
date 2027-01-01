@@ -592,7 +592,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
 
     private static final class OperationDeadline {
         private final long deadlineNanos;
-        private CompletableFuture<Connection> pendingCheckout;
+        private PendingCheckout pendingCheckout;
 
         private OperationDeadline(long timeoutMillis) {
             this(timeoutMillis, Long.MAX_VALUE);
@@ -1260,7 +1260,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                     if (AgentRpcError.isExpiredLogin(error)) {
                         // 此连接池共享同一身份。过期后只结束在途借用，后续显式重连仍可使用该池。
                         for (OperationDeadline waiter : checkoutDeadlines) {
-                            if (waiter.pendingCheckout != null) waiter.pendingCheckout.completeExceptionally(error);
+                            if (waiter.pendingCheckout != null) waiter.pendingCheckout.rejectExpired(error);
                         }
                     }
                 }
@@ -1552,6 +1552,31 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
         }
     }
 
+    private static final class PendingCheckout extends CompletableFuture<Connection> {
+        private static final ThreadLocal<PendingCheckout> WAITING = new ThreadLocal<>();
+        private boolean hasConnection;
+        private boolean interruptedForExpiry;
+
+        private synchronized void rejectExpired(SQLException error) {
+            if (!hasConnection) completeExceptionally(error);
+        }
+
+        private synchronized void cancelWait(Future<?> task) {
+            if (!hasConnection) interruptedForExpiry = task.cancel(true);
+        }
+
+        private static void connectionAcquired() {
+            PendingCheckout checkout = WAITING.get();
+            if (checkout == null) return;
+            WAITING.remove();
+            synchronized (checkout) {
+                checkout.hasConnection = true;
+                // 连接交接可能恰好与过期唤醒并发，不能把本次唤醒的中断带入校验或延迟归还。
+                if (checkout.interruptedForExpiry) Thread.interrupted();
+            }
+        }
+    }
+
     private static final class JdbcCheckoutExecutor implements AutoCloseable {
         private final ExecutorService executor;
         private final ConnectionReleaseExecutor releaseExecutor;
@@ -1566,7 +1591,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             ConnectionFactoryDataSource factoryDataSource,
             OperationDeadline deadline
         ) throws SQLException {
-            CompletableFuture<Connection> outcome = new CompletableFuture<>();
+            PendingCheckout outcome = new PendingCheckout();
             deadline.pendingCheckout = outcome;
             long attemptBaseline = factoryDataSource.latestCompletedAttemptGeneration();
             try (ConnectionFactoryDataSource.DeadlineRegistration ignored = factoryDataSource.registerCheckout(deadline)) {
@@ -1593,7 +1618,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
                     return abandonCheckout(outcome, factoryDataSource, error);
                 } catch (ExecutionException error) {
                     if (error.getCause() instanceof SQLException sql && AgentRpcError.isExpiredLogin(sql)) {
-                        checkout.cancel(true);
+                        outcome.cancelWait(checkout);
                     }
                     throwCheckoutFailure(error.getCause());
                     throw new IllegalStateException("unreachable");
@@ -1606,10 +1631,18 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             ConnectionFactoryDataSource factoryDataSource,
             long attemptBaseline,
             OperationDeadline deadline,
-            CompletableFuture<Connection> outcome
+            PendingCheckout outcome
         ) {
             try {
-                Connection connection = dataSource.getConnection();
+                if (outcome.isDone()) return;
+                Connection connection;
+                PendingCheckout.WAITING.set(outcome);
+                try {
+                    connection = dataSource.getConnection();
+                    PendingCheckout.connectionAcquired();
+                } finally {
+                    PendingCheckout.WAITING.remove();
+                }
                 factoryDataSource.completeHikariCheckout(connection);
                 if (!outcome.complete(connection)) {
                     releaseExecutor.releaseLate(
@@ -2019,6 +2052,8 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
             this.connection = (Connection) Proxy.newProxyInstance(JdbcConnectionPoolRegistry.class.getClassLoader(),
                 new Class<?>[]{Connection.class, HikariSetupTrackedConnection.class}, (proxy, method, arguments) -> {
                     String name = method.getName();
+                    // Hikari 可能在 getConnection 返回前就开始校验从池中取出的连接。
+                    PendingCheckout.connectionAcquired();
                     if ("completeHikariSetup".equals(name) && method.getParameterCount() == 0) {
                         setupAttempt.completeSuccessfully();
                         return null;

@@ -14,8 +14,8 @@ function requireDdl(value: unknown): asserts value {
 function tableName(tokens: Token[], start: number, adapter: Adapter) {
   const path = readQualifiedName(tokens, start, adapter);
   requireDdl(path && path.parts.length <= 2);
-  const name = path.parts.at(-1)!.name;
-  const schema = path.parts.at(-2)?.name;
+  const name = path.parts[path.parts.length - 1].name;
+  const schema = path.parts[path.parts.length - 2]?.name;
   requireDdl(name && name !== "__proto__" && !name.includes("\0") && !schema?.includes("\0"));
   return { name, schema, next: path.nextIndex };
 }

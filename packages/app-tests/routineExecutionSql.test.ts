@@ -26,7 +26,7 @@ test("builds procedure execution templates from parameter values", () => {
       routineName: "refresh_stats",
       parameters,
     }),
-    'CALL "public"."refresh_stats"(' + "'it''s ready', 3, TRUE);",
+    `CALL "public"."refresh_stats"(CAST(E'it''s ready' AS text), CAST(E'3' AS integer), CAST(E'true' AS boolean), NULL);`,
   );
 
   assert.equal(

@@ -1772,7 +1772,7 @@ function togglePartitionParent(row: ObjectBrowserRow) {
 function canRename(row: ObjectBrowserRow) {
   if (row.type === "INDEX") return false;
   return (
-    supportsObjectRename(effectiveDatabaseType.value, row.type) ||
+    supportsObjectRename(effectiveDatabaseType.value, row.type, props.catalog) ||
     ((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (row.type === "PROCEDURE" || row.type === "FUNCTION")) ||
     supportsSourceBackedRoutineRename(effectiveDatabaseType.value, row.type as ObjectSourceKind)
   );
@@ -3284,7 +3284,7 @@ async function refreshRenamePreviewSql() {
   const requestId = ++renamePreviewRequestId;
   const row = renameTarget.value;
   const newName = renameInput.value.trim();
-  if (!showRenameDialog.value || !row || row.type === "INDEX" || !newName || newName === row.name) {
+  if (!showRenameDialog.value || !row || row.type === "INDEX" || (effectiveDatabaseType.value === "doris" && !canRename(row)) || !newName || newName === row.name) {
     renamePreviewSqlText.value = "";
     viewRenamePlan.value = undefined;
     routineRenamePlan.value = undefined;
@@ -3452,7 +3452,7 @@ watch([showRenameDialog, renameTarget, renameInput, selectedSchema, () => props.
 async function confirmRename() {
   const row = renameTarget.value;
   let newName = renameInput.value.trim();
-  if (!row || row.type === "INDEX" || !newName || newName === row.name) return;
+  if (!row || row.type === "INDEX" || (effectiveDatabaseType.value === "doris" && !canRename(row)) || !newName || newName === row.name) return;
   renameError.value = "";
   const oldPinnedNode = pinnedTreeNodeForObjectBrowserRow(row);
   const oldLegacyPinnedNodes = legacyPinnedTreeNodesForObjectBrowserRow(row);

@@ -4655,7 +4655,7 @@ function nodeRenameObjectType(node: TreeNode = activeNode.value): RenameableObje
 const canRenameObject = computed(() => {
   const node = activeNode.value;
   const objectType = nodeRenameObjectType(node);
-  return !!objectType && (supportsObjectRename(currentDatabaseType(), objectType) || (databaseTypeForNode(node) === "oceanbase-oracle" && (objectType === "PROCEDURE" || objectType === "FUNCTION")) || supportsSourceBackedRoutineRename(currentDatabaseType(), objectType as any));
+  return !!objectType && (supportsObjectRename(currentDatabaseType(), objectType, node.catalog) || (databaseTypeForNode(node) === "oceanbase-oracle" && (objectType === "PROCEDURE" || objectType === "FUNCTION")) || supportsSourceBackedRoutineRename(currentDatabaseType(), objectType as any));
 });
 
 function canRenamePostgresSchema(node: TreeNode): boolean {
@@ -4877,7 +4877,7 @@ async function refreshRenameObjectPreviewSql() {
     return;
   }
   const objectType = nodeRenameObjectType(node);
-  if (!objectType) {
+  if (!objectType || (databaseTypeForNode(node) === "doris" && !supportsObjectRename("doris", objectType, node.catalog))) {
     renameObjectPreviewSql.value = "";
     return;
   }
@@ -5374,7 +5374,7 @@ async function confirmRenameObject() {
     }
 
     const objectType = nodeRenameObjectType(node);
-    if (!objectType) return;
+    if (!objectType || (dbType === "doris" && !supportsObjectRename(dbType, objectType, node.catalog))) return;
     if ((dbType === "oracle" || dbType === "oceanbase-oracle") && objectType === "TABLE") {
       const plan = tableRenamePlan.value;
       const schema = node.schema || node.database;

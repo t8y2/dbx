@@ -29,6 +29,9 @@ describe("Doris object rename", () => {
       const type = effectiveDatabaseTypeForConnection({ db_type: "mysql", driver_profile });
       expect(type).toBe("doris");
       expect(supportsObjectRename(type, "TABLE")).toBe(true);
+      expect(supportsObjectRename(type, "TABLE", "internal")).toBe(true);
+      expect(supportsObjectRename(type, "TABLE", "iceberg")).toBe(false);
+      expect(supportsObjectRename(type, "TABLE", "default_catalog")).toBe(false);
       for (const objectType of ["VIEW", "MATERIALIZED_VIEW", "PROCEDURE", "FUNCTION", "EVENT"] as const) {
         expect(supportsObjectRename(type, objectType)).toBe(false);
       }

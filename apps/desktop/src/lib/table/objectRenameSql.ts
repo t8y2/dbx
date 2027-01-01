@@ -1,5 +1,6 @@
 import type { DatabaseObjectType, DatabaseType } from "@/types/database";
 import * as api from "@/lib/backend/api";
+import { isInternalDorisCatalog } from "@/lib/database/databaseFeatureSupport";
 
 export type RenameableObjectType = DatabaseObjectType;
 
@@ -20,14 +21,16 @@ const postgresLikeRenameTypes = new Set<DatabaseType>(["postgres", "redshift", "
 
 const oracleLikeRenameTypes = new Set<DatabaseType>(["oracle", "dameng"]);
 
-export function supportsObjectRename(databaseType: DatabaseType | undefined, objectType: RenameableObjectType): boolean {
+export function supportsObjectRename(databaseType: DatabaseType | undefined, objectType: RenameableObjectType, catalog?: string | null): boolean {
   if (!databaseType) return false;
   if (databaseType === "sqlserver") return true;
   if (objectType === "PROCEDURE" || objectType === "FUNCTION") {
     return false;
   }
   if (databaseType === "sqlite" || databaseType === "rqlite" || databaseType === "turso" || databaseType === "cloudflare-d1" || databaseType === "duckdb") return objectType === "TABLE";
-  if (databaseType === "spark" || databaseType === "transwarp" || databaseType === "doris" || databaseType === "starrocks" || databaseType === "saphana") return objectType === "TABLE";
+  // 重命名执行入口不携带外部 Catalog，避免误操作内部库的同名表。
+  if (databaseType === "doris") return objectType === "TABLE" && (!catalog || isInternalDorisCatalog(undefined, catalog));
+  if (databaseType === "spark" || databaseType === "transwarp" || databaseType === "starrocks" || databaseType === "saphana") return objectType === "TABLE";
   if (databaseType === "oceanbase-oracle") return objectType === "TABLE" || objectType === "VIEW";
   if (databaseType === "mysql" || databaseType === "goldendb") return objectType === "TABLE" || objectType === "VIEW";
   if (postgresLikeRenameTypes.has(databaseType)) return objectType === "TABLE" || objectType === "VIEW" || objectType === "MATERIALIZED_VIEW";

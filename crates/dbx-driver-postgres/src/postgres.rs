@@ -671,7 +671,7 @@ fn pg_ndim_array_element_json(element_type: Option<&Type>, bytes: &[u8]) -> serd
     }
     if <f32 as FromSql>::accepts(ty) {
         if let Ok(value) = <f32 as FromSql>::from_sql(ty, bytes) {
-            return pg_float_number(value as f64);
+            return pg_float4_number(value);
         }
     }
     if <f64 as FromSql>::accepts(ty) {
@@ -1156,7 +1156,7 @@ fn pg_array_to_json_value(row: &impl ValueRow, idx: usize) -> Option<serde_json:
         return Some(pg_optional_array_to_json(values, super::safe_i64_to_json));
     }
     if let Ok(values) = row.try_get::<_, Vec<Option<f32>>>(idx) {
-        return Some(pg_optional_array_to_json(values, |v| pg_float_number(v as f64)));
+        return Some(pg_optional_array_to_json(values, pg_float4_number));
     }
     if let Ok(values) = row.try_get::<_, Vec<Option<f64>>>(idx) {
         return Some(pg_optional_array_to_json(values, pg_float_number));
@@ -16762,6 +16762,20 @@ cat >&3"#,
         assert_eq!(value("float4", Type::FLOAT4, f32::NAN.to_be_bytes().to_vec()), serde_json::json!("NaN"));
         assert_eq!(value("float8", Type::FLOAT8, 1.5f64.to_be_bytes().to_vec()).to_string(), "1.5");
         assert_eq!(value("float4", Type::FLOAT4, 0.1f32.to_be_bytes().to_vec()).to_string(), "0.1");
+    }
+
+    #[test]
+    fn pg_float4_arrays_keep_the_float4_digits() {
+        let value = |ty: Type, raw: Vec<u8>| {
+            let kind = classify_pg_type(ty.name());
+            pg_value_to_json_classified(&BinaryCell { ty, raw }, 0, kind)
+        };
+        let elements = [Some(0.1f32.to_be_bytes().to_vec()), Some(0.2f32.to_be_bytes().to_vec()), None];
+
+        let flat = pg_array_binary(Type::FLOAT4.oid(), &elements);
+        assert_eq!(value(Type::FLOAT4_ARRAY, flat).to_string(), "[0.1,0.2,null]");
+        let nested = postgres_ndim_array_binary(&Type::FLOAT4, &[1, 3], &elements);
+        assert_eq!(value(Type::FLOAT4_ARRAY, nested), "{{0.1,0.2,NULL}}");
     }
 
     #[test]

@@ -3011,6 +3011,16 @@ export default withEnglishFallback({
     timeAxisNoDataBack: "범주로 되돌리기",
     columnsAsXAxis: "열 이름을 X축에 표시",
   },
+  rowDocument: {
+    title: "선택한 행으로 문서 만들기",
+    hint: "{count}개 행. 표시된 열 중 마스킹되지 않은 열만 사용하고 서식 파일은 연결별로 로컬에 저장합니다.",
+    new: "새 서식 파일",
+    syntax: "column은 열 이름, default는 NULL 대체값입니다. format은 date 또는 number, replace는 [이전, 이후]입니다. 변수는 HTML 본문에만 사용하세요.",
+    invalid: "서식, 열 이름 및 잘린 값을 확인하세요. 정적 HTML은 최대 512K자입니다.",
+    selection: "1~100개 행, 최대 10000개 셀을 선택하세요.",
+    storageError: "서식이 변경되었거나 저장할 수 없습니다. 다시 여세요.",
+    duplicate: "이미 있는 이름입니다.",
+  },
   grid: {
     insertFileTargetHint: "이번 INSERT 내보내기에만 적용됩니다. 따옴표 없이 이름을 입력하세요. 스키마를 비우면 테이블 이름만 사용합니다.",
     formatterEnumMapping: "열거 값 매핑",

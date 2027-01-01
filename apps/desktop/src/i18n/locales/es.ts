@@ -3106,6 +3106,16 @@ export default withEnglishFallback({
     timeAxisNoDataBack: "Volver a categorías",
     columnsAsXAxis: "Nombres de columnas en el eje X",
   },
+  rowDocument: {
+    title: "Crear documento con las filas seleccionadas",
+    hint: "{count} filas. Solo columnas visibles sin máscara. Las plantillas se guardan localmente por conexión.",
+    new: "Nueva plantilla",
+    syntax: "Usa column para el nombre y default para NULL. format admite date o number y replace [antes, después]. Variables solo en texto HTML.",
+    invalid: "Revisa la plantilla, columnas y datos truncados. Solo HTML estático de hasta 512K caracteres.",
+    selection: "Selecciona entre 1 y 100 filas y hasta 10000 celdas disponibles.",
+    storageError: "Las plantillas cambiaron o no se guardaron. Vuelve a abrir el diálogo.",
+    duplicate: "Ya existe ese nombre.",
+  },
   grid: {
     insertFileTargetHint: "Solo para esta exportación INSERT. Escribe los nombres sin comillas. Deja el esquema vacío para usar solo el nombre de la tabla.",
     formatterEnumMapping: "Mapeo de valores",

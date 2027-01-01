@@ -3404,6 +3404,16 @@ export default {
     timeAxisNoDataBack: "Back to category",
     columnsAsXAxis: "Column names on X axis",
   },
+  rowDocument: {
+    title: "Create document from selected rows",
+    hint: "{count} selected rows. Only visible, unmasked columns are used. Templates are saved locally per connection.",
+    new: "New template",
+    syntax: "Set column to the column name and default for NULL. Use format (date or number) and replace [old, new]. Variables are for HTML text only.",
+    invalid: "Check the template, column names or truncated values. Only static HTML up to 512K characters is supported.",
+    selection: "Select 1 to 100 rows with up to 10000 available cells.",
+    storageError: "Templates changed or could not be saved. Reopen this dialog.",
+    duplicate: "Template name already exists.",
+  },
   grid: {
     insertFileTargetHint: "Applies only to this INSERT export. Enter names without quotes. Leave the schema blank for just the table name.",
     formatterEnumMapping: "Enum Mapping",

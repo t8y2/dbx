@@ -2702,6 +2702,16 @@ export default withEnglishFallback({
     showLabels: "Pokaż wartości",
     columnsAsXAxis: "Nazwy kolumn na osi X",
   },
+  rowDocument: {
+    title: "Utwórz dokument z wybranych wierszy",
+    hint: "Wybrano {count} wierszy. Tylko widoczne kolumny bez maski. Szablony lokalne dla połączenia.",
+    new: "Nowy szablon",
+    syntax: "column oznacza kolumnę, default zastępuje NULL. Użyj format (date lub number) i replace [stary, nowy]. Zmienne tylko w tekście HTML.",
+    invalid: "Sprawdź szablon, kolumny i obcięte wartości. Statyczny HTML do 512K znaków.",
+    selection: "Wybierz 1–100 wierszy i do 10000 dostępnych komórek.",
+    storageError: "Szablony zmieniono lub nie zapisano. Otwórz okno ponownie.",
+    duplicate: "Nazwa już istnieje.",
+  },
   grid: {
     insertFileTargetHint: "Tylko dla tego eksportu INSERT. Podaj nazwy bez cudzysłowów. Pozostaw schemat pusty, aby użyć samej nazwy tabeli.",
     formatterEnumMapping: "Mapowanie wartości",

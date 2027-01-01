@@ -2990,6 +2990,16 @@ export default withEnglishFallback({
     timeAxisNoDataBack: "切回類別軸",
     columnsAsXAxis: "欄名作為橫軸",
   },
+  rowDocument: {
+    title: "依範本產生所選列文件",
+    hint: "已選 {count} 列。僅使用可見且未遮罩的欄位，範本依連線儲存在本機。",
+    new: "新增範本",
+    syntax: "column 指定欄名，default 用於 NULL。format 可填 date 或 number，replace 可填 [原文, 新文]。變數限 HTML 正文。",
+    invalid: "請檢查範本、欄名或截斷值。僅支援靜態 HTML，輸出上限 512K 字元。",
+    selection: "請選取 1 至 100 列，最多 10000 個可用儲存格。",
+    storageError: "範本庫已變更或無法儲存，請重新開啟。",
+    duplicate: "範本名稱已存在。",
+  },
   grid: {
     insertFileTargetHint: "僅影響本次匯出的 INSERT。請分別填入不含引號的名稱，結構描述留空時僅寫入表名。",
     formatterEnumMapping: "列舉映射",

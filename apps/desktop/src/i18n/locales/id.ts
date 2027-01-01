@@ -2632,6 +2632,16 @@ export default withEnglishFallback({
     showLabels: "Tampilkan Nilai",
     columnsAsXAxis: "Nama kolom pada sumbu X",
   },
+  rowDocument: {
+    title: "Buat dokumen dari baris terpilih",
+    hint: "{count} baris. Hanya kolom terlihat tanpa penyamaran. Templat lokal per koneksi.",
+    new: "Templat baru",
+    syntax: "column adalah nama kolom, default untuk NULL. Gunakan format (date atau number) dan replace [lama, baru]. Variabel hanya dalam teks HTML.",
+    invalid: "Periksa templat, kolom dan nilai terpotong. HTML statis hingga 512K karakter.",
+    selection: "Pilih 1–100 baris dengan maksimal 10000 sel yang tersedia.",
+    storageError: "Templat berubah atau gagal disimpan. Buka kembali dialog.",
+    duplicate: "Nama sudah ada.",
+  },
   grid: {
     insertFileTargetHint: "Hanya untuk ekspor INSERT ini. Ketik nama tanpa tanda kutip. Kosongkan skema untuk menggunakan nama tabel saja.",
     formatterEnumMapping: "Pemetaan Enum",

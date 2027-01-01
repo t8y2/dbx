@@ -3006,6 +3006,16 @@ export default withEnglishFallback({
     timeAxisNoDataBack: "Torna alle categorie",
     columnsAsXAxis: "Nomi delle colonne sull’asse X",
   },
+  rowDocument: {
+    title: "Crea documento dalle righe selezionate",
+    hint: "{count} righe. Solo colonne visibili non mascherate. Modelli locali per connessione.",
+    new: "Nuovo modello",
+    syntax: "column indica la colonna, default sostituisce NULL. Usa format (date o number) e replace [prima, dopo]. Variabili solo nel testo HTML.",
+    invalid: "Verifica modello, colonne e valori troncati. Solo HTML statico fino a 512K caratteri.",
+    selection: "Seleziona da 1 a 100 righe e fino a 10000 celle disponibili.",
+    storageError: "Modelli modificati o non salvati. Riapri la finestra.",
+    duplicate: "Nome già esistente.",
+  },
   grid: {
     insertFileTargetHint: "Solo per questa esportazione INSERT. Inserisci i nomi senza virgolette. Lascia vuoto lo schema per usare solo il nome della tabella.",
     formatterEnumMapping: "Mappatura dei valori",

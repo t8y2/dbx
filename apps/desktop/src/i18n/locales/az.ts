@@ -2372,6 +2372,16 @@ export default withEnglishFallback({
     showLabels: "Dəyərləri göstər",
     columnsAsXAxis: "X oxunda sütun adları",
   },
+  rowDocument: {
+    title: "Seçilmiş sətirlərdən sənəd yarat",
+    hint: "{count} sətir. Yalnız görünən, maskalanmamış sütunlar. Şablonlar hər bağlantı üçün lokal saxlanır.",
+    new: "Yeni şablon",
+    syntax: "column sütun adıdır, default NULL üçündür. format (date və ya number) və replace [köhnə, yeni] istifadə edin. Dəyişənlər yalnız HTML mətnindədir.",
+    invalid: "Şablonu, sütunları və kəsilmiş dəyərləri yoxlayın. Statik HTML ən çox 512K simvoldur.",
+    selection: "1–100 sətir, ən çox 10000 xana seçin.",
+    storageError: "Şablonlar dəyişib və ya saxlanmadı. Yenidən açın.",
+    duplicate: "Bu ad artıq mövcuddur.",
+  },
   grid: {
     insertFileTargetHint: "Yalnız bu INSERT ixracına aiddir. Adları dırnaqsız daxil edin. Yalnız cədvəl adı üçün sxemi boş saxlayın.",
     formatterEnumMapping: "Sadalanan dəyərlərin xəritəsi",

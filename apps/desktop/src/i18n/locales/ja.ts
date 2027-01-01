@@ -3280,6 +3280,16 @@ export default withEnglishFallback({
     timeAxisNoDataBack: "カテゴリに戻す",
     columnsAsXAxis: "列名を横軸に表示",
   },
+  rowDocument: {
+    title: "選択行から文書を作成",
+    hint: "{count} 行を選択中。表示中のマスクされていない列のみ使用し、テンプレートは接続ごとにローカル保存します。",
+    new: "新規テンプレート",
+    syntax: "column は列名、default は NULL 用です。format は date または number、replace は [旧, 新]。変数は HTML 本文のみで使えます。",
+    invalid: "テンプレート、列名、切り詰め値を確認してください。静的 HTML は最大 512K 文字です。",
+    selection: "1～100 行、最大 10000 セルを選択してください。",
+    storageError: "テンプレートが変更されたか保存できません。開き直してください。",
+    duplicate: "名前が重複しています。",
+  },
   grid: {
     insertFileTargetHint: "今回の INSERT 出力にのみ適用します。名前は引用符なしで入力し、表名のみの場合はスキーマを空欄にします。",
     formatterEnumMapping: "列挙値のマッピング",

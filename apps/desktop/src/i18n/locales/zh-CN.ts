@@ -3329,6 +3329,16 @@ export default withEnglishFallback({
     timeAxisNoDataBack: "切回类别轴",
     columnsAsXAxis: "列名作为横轴",
   },
+  rowDocument: {
+    title: "按模板生成所选行文档",
+    hint: "已选 {count} 行。仅使用可见且未遮罩的列，模板按连接保存在本机。",
+    new: "新建模板",
+    syntax: "column 指定列名，default 用于 NULL。format 可填 date 或 number，replace 可填 [原文, 新文]。变量限 HTML 正文。",
+    invalid: "请检查模板、列名或截断值。只支持静态 HTML，输出上限 512K 字符。",
+    selection: "请选择 1 至 100 行，最多 10000 个可用单元格。",
+    storageError: "模板库已变更或无法保存，请重新打开。",
+    duplicate: "模板名称已存在。",
+  },
   grid: {
     insertFileTargetHint: "只影响本次导出的 INSERT。请分别填写不带引号的名称，模式留空时只写表名。",
     formatterEnumMapping: "枚举映射",

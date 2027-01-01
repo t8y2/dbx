@@ -498,6 +498,8 @@ import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import { useCellDetailEditor, type UseCellDetailEditorReturn } from "@/composables/useCellDetailEditor";
 import { useDataGridCellDetailEdit } from "@/composables/useDataGridCellDetailEdit";
 import { useTheme } from "@/composables/useTheme";
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
+import { isSystemSchemaName } from "@/lib/database/visibleDatabases";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { TABLE_FONT_SIZE_DEFAULT, useSettingsStore } from "@/stores/settingsStore";
@@ -1042,6 +1044,8 @@ const columnTypeMap = computed(() => {
 });
 const resolvedConnectionConfig = computed(() => connectionStore.getConfig(props.connectionId ?? ""));
 const PostgresTablePrivilegesDialog = defineAsyncComponent(() => import("@/components/admin/PostgresTablePrivilegesDialog.vue"));
+const PostgresPublicationsDialog = defineAsyncComponent(() => import("@/components/admin/PostgresPublicationsDialog.vue"));
+const publicationsOpen = ref(false);
 const tablePrivilegesOpen = ref(false);
 const tablePrivilegesTarget = computed(() => {
   const connection = resolvedConnectionConfig.value;
@@ -1052,10 +1056,18 @@ const tablePrivilegesTarget = computed(() => {
   if (props.context !== "table-data" || connection?.db_type !== "postgres" || !database || !schema || !meta?.tableName || !["TABLE", "BASE TABLE", "PARTITIONED TABLE"].includes(tableType)) return undefined;
   return { connection, database, schema, table: meta.tableName };
 });
+const publicationsTarget = computed(() => {
+  const target = tablePrivilegesTarget.value;
+  if (!target || !isNativePostgresProfile(target.connection.db_type, target.connection.driver_profile) || isSystemSchemaName("postgres", target.schema) || props.tableMeta?.catalog || props.tableMeta?.tableType?.toUpperCase() === "PARTITIONED TABLE") return undefined;
+  return target;
+});
 watch(
   () => [tablePrivilegesTarget.value?.connection.id, tablePrivilegesTarget.value?.database, tablePrivilegesTarget.value?.schema, tablePrivilegesTarget.value?.table],
   (next, previous) => {
-    if (next.some((value, index) => value !== previous[index])) tablePrivilegesOpen.value = false;
+    if (next.some((value, index) => value !== previous[index])) {
+      tablePrivilegesOpen.value = false;
+      publicationsOpen.value = false;
+    }
   },
 );
 const compatibilityReadOnly = computed(() => mysqlDataCharsetEnabled(resolvedConnectionConfig.value));
@@ -17010,6 +17022,7 @@ onActivated(() => {
 onDeactivated(() => {
   resultStatisticsOpen.value = false;
   tablePrivilegesOpen.value = false;
+  publicationsOpen.value = false;
   if (sqlPreviewMode.value === "dialog") closeSqlPreview();
   gridClipboardActive = false;
   binaryTextPreviewDetail.value = null;
@@ -20132,6 +20145,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   <span class="table-info-action-label">{{ t("contextMenu.dropAllIndexes") }}</span>
                 </Button>
               </div>
+              <Button v-if="publicationsTarget" variant="ghost" size="icon" class="h-5 w-5 shrink-0" :title="t('grid.postgresPublications')" :aria-label="t('grid.postgresPublications')" data-table-publications @click="publicationsOpen = true">
+                <Network class="w-3 h-3" />
+              </Button>
               <Button v-if="tablePrivilegesTarget" variant="ghost" size="icon" class="h-5 w-5 shrink-0" :title="t('grid.postgresTablePrivileges')" :aria-label="t('grid.postgresTablePrivileges')" @click="tablePrivilegesOpen = true">
                 <ShieldCheck class="w-3 h-3" />
               </Button>
@@ -20955,6 +20971,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         {{ resultCellHoverPreview.text }}
       </div>
     </Teleport>
+    <PostgresPublicationsDialog v-if="publicationsOpen && publicationsTarget" v-model:open="publicationsOpen" v-bind="publicationsTarget" />
     <PostgresTablePrivilegesDialog v-if="tablePrivilegesOpen && tablePrivilegesTarget" v-model:open="tablePrivilegesOpen" v-bind="tablePrivilegesTarget" />
   </div>
 </template>

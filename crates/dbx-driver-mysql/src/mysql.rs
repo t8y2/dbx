@@ -10931,6 +10931,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mysql_transfer_checkout_recovers_before_sending_the_statement_once() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (_stalled, _) = listener.accept().await.unwrap();
+            let (replacement, _) = listener.accept().await.unwrap();
+            mysql_metadata_test_socket_for_version(replacement, b"5.7.44", &[]).await
+        });
+        let opts = mysql_async::OptsBuilder::default()
+            .ip_or_hostname("127.0.0.1")
+            .tcp_port(port)
+            .user(Some("transfer-test"))
+            .max_allowed_packet(Some(1024 * 1024))
+            .wait_timeout(Some(60))
+            .prefer_socket(false)
+            .pool_opts(Some(
+                mysql_async::PoolOpts::new().with_constraints(mysql_async::PoolConstraints::new(0, 2).unwrap()),
+            ));
+        let pool = MySqlPool::new_with_checkout_timeout(opts, 2, Duration::from_secs(1));
+        let sql = "INSERT INTO orders (id) VALUES (7)";
+        let result = execute_query_with_max_rows_progress(
+            &pool,
+            sql,
+            false,
+            None,
+            Default::default(),
+            std::sync::Arc::new(crate::execution::StreamProgressClock::new()),
+            Some(Duration::from_secs(3)),
+        )
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        pool.disconnect().await.unwrap();
+        let queries = tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+        assert_eq!(queries.iter().filter(|query| query.as_str() == sql).count(), 1);
+    }
+
+    #[tokio::test]
     async fn mysql_checkout_fault_injection_preserves_create_stage_when_handshake_hangs() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let address = listener.local_addr().unwrap();

@@ -77,3 +77,18 @@ it("preserves a selected summary for a completed non-tabular run", async () => {
   expect(view.value).toBe("summary");
   expect(select).not.toHaveBeenCalled();
 });
+
+it("does not switch away from a tabular result even when it has zero rows", async () => {
+  const { view, tab, result } = await mountResult(false);
+  tab.result = { ...result, columns: ["id"] };
+  tab.isExecuting = false;
+  await nextTick();
+  expect(view.value).toBe("result");
+});
+it("uses the summary when the selected result has neither rows nor messages", async () => {
+  const { view, tab, result } = await mountResult(false);
+  tab.result = { ...result, messages: [], affected_rows: 2 };
+  tab.isExecuting = false;
+  await nextTick();
+  expect(view.value).toBe("summary");
+});

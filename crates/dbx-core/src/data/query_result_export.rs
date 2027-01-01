@@ -1073,6 +1073,7 @@ fn manual_transaction_page_options(
         result_session_id: if use_agent_result_session { session_id.map(str::to_owned) } else { None },
         execution_id: request.execution_id.clone(),
         timeout_secs: request.timeout_secs,
+        exact_text: true,
         ..Default::default()
     }
 }
@@ -1632,6 +1633,7 @@ async fn export_query_result_core_inner(
                 client_session_id: request.client_session_id.clone(),
                 execution_id: request.execution_id.clone(),
                 catalog: request.catalog.clone(),
+                exact_text: true,
                 ..Default::default()
             },
         ));
@@ -1728,6 +1730,7 @@ async fn export_query_result_core_inner(
                 client_session_id: request.client_session_id.clone(),
                 execution_id: request.execution_id.clone(),
                 catalog: request.catalog.clone(),
+                exact_text: true,
                 ..Default::default()
             }
         } else {
@@ -1738,6 +1741,7 @@ async fn export_query_result_core_inner(
                 client_session_id: request.client_session_id.clone(),
                 execution_id: request.execution_id.clone(),
                 catalog: request.catalog.clone(),
+                exact_text: true,
                 ..Default::default()
             }
         };
@@ -2218,7 +2222,7 @@ async fn try_export_mysql_query_result_stream(
         mysql_dialect,
         &export_cancelled,
         format.eq_ignore_ascii_case("sql"),
-        pool.data_charset(),
+        crate::db::mysql::MySqlTextReading::exact(pool.data_charset()),
         |item| {
             if export_cancelled.load(Ordering::SeqCst)
                 || cancel_token.as_ref().is_some_and(|token| token.is_cancelled())

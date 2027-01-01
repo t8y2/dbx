@@ -121,12 +121,8 @@ pub fn build_table_search_conditions(
     }
     for column in &numeric_columns {
         let identifier = quote_table_identifier(database_type, &column.name);
-        let literal = crate::data_grid_sql::clickhouse_float_predicate_literal(
-            numeric_term.as_deref().unwrap_or_default().to_string(),
-            database_type,
-            Some(&column.data_type),
-        );
-        conditions.push(number_search_condition(database_type, &column.data_type, &identifier, &literal));
+        let term = numeric_term.as_deref().unwrap_or_default();
+        conditions.push(search_equality(database_type, &column.data_type, &identifier, term, Some(term)));
     }
     if conditions.is_empty() {
         return None;
@@ -221,12 +217,27 @@ pub fn build_search_result_where(options: SearchResultWhereOptions) -> String {
             if value.is_null() {
                 format!("{identifier} IS NULL")
             } else {
-                let literal = crate::data_grid_sql::clickhouse_float_predicate_literal(
-                    sql_value_literal(options.database_type, column, value),
-                    options.database_type,
-                    Some(&column.data_type),
-                );
-                format!("{identifier} = {literal}")
+                let numeric_literal = match value {
+                    Value::Number(number) => Some(number.to_string()),
+                    Value::String(text) if is_numeric_search_column(column) => parse_numeric_term(text),
+                    _ => None,
+                };
+                match numeric_literal {
+                    Some(literal) => search_equality(
+                        options.database_type,
+                        &column.data_type,
+                        &identifier,
+                        &literal,
+                        Some(value.as_str().unwrap_or(&literal)),
+                    ),
+                    None => search_equality(
+                        options.database_type,
+                        &column.data_type,
+                        &identifier,
+                        &sql_value_literal(options.database_type, value),
+                        None,
+                    ),
+                }
             }
         })
         .collect::<Vec<_>>()
@@ -350,12 +361,13 @@ fn text_search_condition(
     )
 }
 
-/// PostgreSQL and its relatives compare a number only with a number type. Other databases convert.
-fn number_search_condition(
+/// Use the same typed equality when searching and reopening a result row.
+fn search_equality(
     database_type: Option<DatabaseType>,
     data_type: &str,
     identifier: &str,
     literal: &str,
+    numeric_text: Option<&str>,
 ) -> String {
     const PLAIN_NUMBERS: &[&str] = &[
         "tinyint",
@@ -381,9 +393,13 @@ fn number_search_condition(
         "float8",
         "double",
     ];
-    if !crate::data_grid_sql::is_postgres_like_pattern_database(database_type) {
+    let literal =
+        crate::data_grid_sql::clickhouse_float_predicate_literal(literal.to_string(), database_type, Some(data_type));
+    let Some(numeric_text) =
+        numeric_text.filter(|_| crate::data_grid_sql::is_postgres_like_pattern_database(database_type))
+    else {
         return format!("{identifier} = {literal}");
-    }
+    };
     let data_type = data_type.to_ascii_lowercase();
     let mut words = data_type.split('(').next().unwrap_or_default().split_whitespace();
     if words.clone().any(|word| word == "money") {
@@ -393,10 +409,10 @@ fn number_search_condition(
         return format!("{identifier} = {literal}");
     }
     // The name is the user's own, such as an enum `paint_kind` or a domain `positive_int`.
-    format!("CAST({identifier} AS TEXT) = '{literal}'")
+    format!("CAST({identifier} AS TEXT) = {}", sql_string_literal(database_type, numeric_text))
 }
 
-fn sql_value_literal(database_type: Option<DatabaseType>, column: &DatabaseSearchColumn, value: &Value) -> String {
+fn sql_value_literal(database_type: Option<DatabaseType>, value: &Value) -> String {
     match value {
         Value::Null => "NULL".to_string(),
         Value::Number(number) => number.to_string(),
@@ -408,9 +424,6 @@ fn sql_value_literal(database_type: Option<DatabaseType>, column: &DatabaseSearc
             }
         }
         Value::String(value) => {
-            if is_numeric_search_column(column) && parse_numeric_term(value).is_some() {
-                return value.trim().to_string();
-            }
             if database_type == Some(DatabaseType::SqlServer) {
                 format!("N{}", sql_string_literal(database_type, value))
             } else {
@@ -589,6 +602,23 @@ mod tests {
                 assert_eq!(condition(database_type, own_type).unwrap(), "CAST(\"c\" AS TEXT) = '42'");
             }
         }
+    }
+
+    #[test]
+    fn postgres_reopens_results_with_their_search_equality() {
+        let columns = vec![col("price", "money", true), col("amount", "numeric", true), col("tag", "paint_kind", true)];
+        let where_clause = build_search_result_where(SearchResultWhereOptions {
+            database_type: Some(DatabaseType::Postgres),
+            columns,
+            result_columns: vec!["price".to_string(), "amount".to_string(), "tag".to_string()],
+            row: vec![serde_json::json!("42.00"), serde_json::json!("42.000"), serde_json::json!(" 042 ")],
+            matched_columns: vec![],
+        });
+
+        assert_eq!(
+            where_clause,
+            r#"CAST("price" AS NUMERIC) = 42.00 AND "amount" = 42.000 AND CAST("tag" AS TEXT) = ' 042 '"#
+        );
     }
 
     #[test]

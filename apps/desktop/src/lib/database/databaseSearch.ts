@@ -1,5 +1,6 @@
 import type { ColumnInfo, DatabaseType } from "@/types/database.ts";
 import * as api from "@/lib/backend/api.ts";
+import { canonicalDecimal } from "@/lib/database/numericComparison.ts";
 
 export interface DatabaseSearchSqlOptions {
   databaseType?: DatabaseType;
@@ -53,6 +54,11 @@ export function isNumericSearchColumn(column: SearchableColumn): boolean {
   return NUMBER_TYPES.some((numberType) => type.includes(numberType));
 }
 
+// Match PostgreSQL's typed equality in database_search_sql.rs. An inferred
+// user-defined type keeps textual instead of decimal equality for its labels.
+const POSTGRES_SEARCH_TYPES = new Set<DatabaseType>(["postgres", "redshift", "gaussdb", "kwdb", "kingbase", "highgo", "uxdb", "vastbase", "gbase8c", "opengauss"]);
+const POSTGRES_NUMERIC_TYPES = new Set(["tinyint", "smallint", "mediumint", "int", "integer", "bigint", "int1", "int2", "int4", "int8", "int16", "smallserial", "serial", "bigserial", "numeric", "decimal", "number", "real", "float", "float4", "float8", "double", "money"]);
+
 function cleanTerm(term: string): string {
   return term.trim();
 }
@@ -71,9 +77,10 @@ function columnByName(columns: ColumnInfo[], name: string): ColumnInfo | undefin
   return columns.find((column) => column.name.toLowerCase() === name.toLowerCase());
 }
 
-export function findMatchedSearchColumns(resultColumns: string[], row: unknown[], columns: ColumnInfo[], term: string): string[] {
+export function findMatchedSearchColumns(resultColumns: string[], row: unknown[], columns: ColumnInfo[], term: string, databaseType?: DatabaseType): string[] {
   const query = cleanTerm(term).toLowerCase();
   const numericTerm = parseNumericTerm(term);
+  const decimalTerm = numericTerm === null ? undefined : canonicalDecimal(numericTerm);
   if (!query) return [];
 
   const matches: string[] = [];
@@ -83,9 +90,14 @@ export function findMatchedSearchColumns(resultColumns: string[], row: unknown[]
     const column = columnByName(columns, columnName);
     if (!column || (!isTextSearchColumn(column) && !isNumericSearchColumn(column))) return;
 
-    if (isNumericSearchColumn(column) && numericTerm && String(value).trim() === numericTerm) {
-      matches.push(columnName);
-      return;
+    if (isNumericSearchColumn(column) && numericTerm && (typeof value === "string" || typeof value === "number")) {
+      const typeName = normalizedType(column).split("(")[0]!.trim().split(/\s+/)[0]!;
+      const compareAsText = databaseType && POSTGRES_SEARCH_TYPES.has(databaseType) && !POSTGRES_NUMERIC_TYPES.has(typeName);
+      const equal = compareAsText ? String(value) === numericTerm : decimalTerm !== undefined && canonicalDecimal(value) === decimalTerm;
+      if (equal) {
+        matches.push(columnName);
+        return;
+      }
     }
 
     if (isTextSearchColumn(column) && String(value).toLowerCase().includes(query)) {

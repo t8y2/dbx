@@ -1558,7 +1558,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
         private TrackedPhysicalConnection rejected;
         private boolean acquired;
         private boolean settingNetworkTimeout;
-        private boolean interruptedForExpiry;
+        private boolean expiryInterruptRequested;
 
         private boolean usingConnection() {
             // 驱逐旧连接后，Hikari 会在同一个借用任务里继续等待替代连接。
@@ -1570,7 +1570,7 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
         }
 
         private synchronized void cancelWait(Future<?> task) {
-            if (!usingConnection() && !settingNetworkTimeout) interruptedForExpiry = task.cancel(true);
+            if (!usingConnection()) expiryInterruptRequested = settingNetworkTimeout || task.cancel(true);
         }
 
         private synchronized void validating(TrackedPhysicalConnection connection, boolean networkTimeout) {
@@ -1585,6 +1585,8 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
 
         private synchronized void networkTimeoutFinished() {
             settingNetworkTimeout = false;
+            // 旧连接校验失败后仍须完整恢复网络时限，再唤醒等待替代连接的借用。
+            if (expiryInterruptRequested && !usingConnection()) Thread.currentThread().interrupt();
         }
 
         private synchronized void connectionAcquired() {
@@ -1595,8 +1597,8 @@ final class JdbcConnectionPoolRegistry implements AutoCloseable {
 
         private void clearExpiryInterrupt() {
             // 连接交接可能恰好与过期唤醒并发，不能把本次唤醒的中断带入校验或延迟归还。
-            if (interruptedForExpiry) {
-                interruptedForExpiry = false;
+            if (expiryInterruptRequested) {
+                expiryInterruptRequested = settingNetworkTimeout && !usingConnection();
                 Thread.interrupted();
             }
         }

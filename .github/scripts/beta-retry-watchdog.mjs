@@ -13,6 +13,7 @@
 //   - run_attempt must be 1 (retry once; a second failure stays for a human)
 
 import { execFileSync } from "node:child_process";
+import { matchingAgentRun } from "./agent-release-tags.mjs";
 
 function ghJson(args) {
   const out = execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -102,9 +103,23 @@ if (blocked) {
   // included the tag and always referred to the beta commit itself.
   const [blockedTag, agentSha = run.headSha] = blocked.name.slice(gatePrefix.length).split(" at ");
   const { workflow_runs: builds } = ghJson(["api", `repos/${repo}/actions/workflows/agents-release.yml/runs?head_sha=${agentSha}`]);
-  const matching = builds.filter((build) => build.head_branch === blockedTag && build.head_sha === agentSha);
-  const release = matching.find((build) => build.event === "push") ?? matching.find((build) => build.conclusion === "success");
+  const release = matchingAgentRun(builds, blockedTag, agentSha);
   if (release?.conclusion !== "success") {
+    if (release?.status === "completed") {
+      // Retry only a runner startup failure. A step that ran and failed needs
+      // to surface its own error, and the beta retry stays available.
+      if (release.run_attempt === 1 && ["startup_failure", "failure"].includes(release.conclusion)) {
+        const { jobs: agentJobs } = ghJson(["api", "repos/" + repo + "/actions/runs/" + release.id + "/jobs?per_page=100"]);
+        const failedJobs = agentJobs.filter((job) => !["success", "skipped"].includes(job.conclusion));
+        const startupFailure = release.conclusion === "startup_failure" || failedJobs.some((job) => job.conclusion === "startup_failure");
+        if (startupFailure && failedJobs.every((job) => job.conclusion === "startup_failure")) {
+          console.log("Retrying agent runner startup for " + blockedTag + " (" + release.html_url + ").");
+          execFileSync("gh", ["run", "rerun", String(release.id), "--repo", repo, "--failed"], { stdio: "inherit" });
+          process.exit(0);
+        }
+      }
+      console.log("::warning::Agents Release " + blockedTag + " failed: " + release.html_url);
+    }
     console.log(`Skip: waiting for ${blockedTag} to succeed before retrying publish.`);
     process.exit(0);
   }

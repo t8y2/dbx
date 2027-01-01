@@ -181,3 +181,22 @@ test("position-only interaction does not read cells and sparse copies resolve on
   assert.deepEqual(selection.selectedCells.value.rows, [[1, "value1"], [99999]]);
   assert.deepEqual(reads, [1, 99999]);
 });
+
+test("clearing the grid removes all selection types and resets Shift anchors", () => {
+  const selection = createSelection();
+  assert.equal(selection.clearAllSelections(), false);
+  selection.selectSingleCell(0, 1);
+  selection.extendCellSelectionTo(2, 2);
+  assert.equal(selection.clearAllSelections(), true);
+  assert.equal(selection.selectedCellCount.value, 0);
+  assert.equal(selection.selectionFocus.value, null);
+  selection.selectRow(2);
+  selection.clearAllSelections();
+  assert.equal(selection.hasRowSelection.value, false);
+  assert.equal(selection.lastClickedRowIndex.value, null);
+  selection.selectColumn(0);
+  selection.clearAllSelections();
+  assert.equal(selection.hasColumnSelection.value, false);
+  selection.selectColumn(2, mouseEvent({ shiftKey: true }));
+  assert.deepEqual([...selection.selectedColumnIndexes.value], [2]);
+});

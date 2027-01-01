@@ -11,6 +11,7 @@ type ContextMenuItemsSource = ContextMenuItem[] | (() => ContextMenuItem[]);
 
 const props = defineProps<{
   items: ContextMenuItemsSource;
+  consumeEscape?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -122,6 +123,10 @@ function onScroll(e: Event) {
 
 function onKeydown(e: KeyboardEvent) {
   if (["Alt", "Control", "Meta", "Shift"].includes(e.key)) return;
+  if (props.consumeEscape && show.value && e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+  }
   close();
 }
 

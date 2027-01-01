@@ -70,6 +70,7 @@ export interface SavedOpenTab {
   externalSqlIgnoredFileVersion?: QueryTab["externalSqlIgnoredFileVersion"];
   externalSqlFileMissing?: boolean;
   lastExecutedSql?: string;
+  lastConsoleSql?: string;
   resultBaseSql?: string;
   resultSortedSql?: string;
   resultSortColumn?: string;
@@ -150,6 +151,9 @@ function shouldPersistTabSql(tab: QueryTab) {
 // Restart and window transfers both require a self-contained tab. Routine
 // sessions and source loads belong to the original window.
 export function canSerializeOpenTab(tab: Partial<Pick<QueryTab, "mode" | "sourceLoad" | "typeManagementDraft">>): boolean {
+  // Console tabs are session-scoped (terminal history is not restorable);
+  // like the native clients' command windows they do not survive restarts.
+  if (tab.mode === "console") return false;
   return tab.mode !== "pl-routine" && (!tab.sourceLoad || !!tab.typeManagementDraft);
 }
 
@@ -274,6 +278,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       ...(tab.externalSqlIgnoredFileVersion ? { externalSqlIgnoredFileVersion: tab.externalSqlIgnoredFileVersion } : {}),
       ...(tab.externalSqlFileMissing ? { externalSqlFileMissing: true } : {}),
       ...(tab.lastExecutedSql !== undefined ? { lastExecutedSql: truncateForPersistence(tab.lastExecutedSql) } : {}),
+      ...(tab.lastConsoleSql !== undefined ? { lastConsoleSql: truncateForPersistence(tab.lastConsoleSql) } : {}),
       ...(tab.resultBaseSql !== undefined ? { resultBaseSql: truncateForPersistence(tab.resultBaseSql) } : {}),
       ...(tab.resultSortedSql !== undefined ? { resultSortedSql: truncateForPersistence(tab.resultSortedSql) } : {}),
       ...(tab.resultSortColumn !== undefined ? { resultSortColumn: tab.resultSortColumn } : {}),
@@ -392,6 +397,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         mode,
         mongoQueryLanguage: tab.mongoQueryLanguage === "sql" ? "sql" : undefined,
         sql,
+        lastConsoleSql: typeof tab.lastConsoleSql === "string" ? tab.lastConsoleSql : undefined,
         isExecuting: false,
         redisMonitorActive: false,
         isCancelling: false,

@@ -13802,6 +13802,18 @@ export default withEnglishFallback({
     unavailable: "Detail partisi tidak tersedia.",
     searchPlaceholder: "Cari partisi…",
   },
+  console: {
+    title: "Antarmuka Baris Perintah",
+    welcome: "Terhubung ke {name}. Masukkan SQL atau perintah klien, tekan Enter untuk menjalankan; pernyataan yang belum selesai dilanjutkan dengan ->; EXIT untuk keluar. ↑/↓ untuk menelusuri riwayat, Ctrl+C untuk membatalkan atau mengosongkan.",
+    noPreviousStatement: "Tidak ada pernyataan sebelumnya yang dapat dijalankan ulang.",
+    exitAcknowledged: "EXIT telah dikonfirmasi; antarmuka baris perintah sedang ditutup.",
+    paste: "Tempel",
+    copy: "Salin",
+    clipboardFailed: "Operasi papan klip gagal: {message}",
+    executionNotSent: "Eksekusi dibatalkan atau diblokir oleh kebijakan keamanan; pernyataan tidak dikirim ke database.",
+    running: "Menjalankan…",
+    unsupportedType: "Tipe koneksi ini tidak mendukung antarmuka baris perintah SQL",
+  },
   sessionDiagnostics: {
     sqlChanged: 'Sesi beralih ke pernyataan SQL lain. Data tingkat sesi tetap terbaru, tetapi SQL, rencana, dan statistik tidak tersedia untuk snapshot SQL asli. Pilih "Diagnosis SQL terbaru" untuk mengganti snapshot.',
     diagnoseLatestSql: "Diagnosis SQL terbaru",

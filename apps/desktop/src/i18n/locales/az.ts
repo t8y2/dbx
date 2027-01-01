@@ -12901,6 +12901,18 @@ export default withEnglishFallback({
     unavailable: "Bölmə təfərrüatları əlçatan deyil.",
     searchPlaceholder: "Bölmələri axtar…",
   },
+  console: {
+    title: "Əmr sətri interfeysi",
+    welcome: "{name} bağlantısı quruldu. SQL və ya müştəri əmrlərini daxil edin, icra etmək üçün Enter; tamamlanmamış ifadələr -> ilə davam etdirilir; çıxmaq üçün EXIT. Tarixçə üçün ↑/↓, ləğv etmək və ya təmizləmək üçün Ctrl+C.",
+    noPreviousStatement: "Yenidən icra ediləcək əvvəlki ifadə yoxdur.",
+    exitAcknowledged: "EXIT təsdiqləndi, əmr sətri interfeysi bağlanır.",
+    paste: "Yapışdır",
+    copy: "Kopyala",
+    clipboardFailed: "Mübadilə buferi əməliyyatı uğursuz oldu: {message}",
+    executionNotSent: "İcra ləğv edildi və ya təhlükəsizlik siyasəti tərəfindən bloklandı; verilənlər bazasına heç bir ifadə göndərilmədi.",
+    running: "İcra olunur…",
+    unsupportedType: "Bu bağlantı növü SQL əmr sətri interfeysini dəstəkləmir",
+  },
   sessionDiagnostics: {
     sqlChanged: 'Sessiya başqa SQL bəyanatına keçdi. Sessiya səviyyəli məlumatlar cari qalır, lakin ilkin SQL snapshot-u üçün SQL, plan və statistika əlçatan deyil. Snapshot-u əvəz etmək üçün "Ən son SQL-i diaqnostika et" seçin.',
     diagnoseLatestSql: "Ən son SQL-i diaqnostika et",

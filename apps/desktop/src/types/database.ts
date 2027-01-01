@@ -2973,6 +2973,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   externalSqlFileMissing?: boolean;
   originalSql?: string;
   lastExecutedSql?: string;
+  /** Last successful single statement for SQL*Plus `/`, not the submitted batch. */
+  lastConsoleSql?: string;
   /** Ephemeral UI progress for sequential Elasticsearch cursor requests. */
   resultPageJumpProgress?: QueryPageJumpProgress;
   pinned?: boolean;
@@ -3036,6 +3038,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   mode:
     | "data"
     | "query"
+    | "console"
     | "redis"
     | "redis-dashboard"
     | "mongo"

@@ -26,6 +26,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -966,6 +967,38 @@ class JdbcConnectionPoolingTest {
         } finally {
             releaseValidation.countDown();
             worker.shutdownNow();
+        }
+    }
+
+    @Test
+    void expiredLoginAfterEvictingStaleConnectionStillStopsTheWaitingCheckout() throws Exception {
+        AtomicInteger opens = new AtomicInteger();
+        AtomicBoolean expired = new AtomicBoolean();
+        AtomicReference<Connection> physical = new AtomicReference<>();
+        String url = h2Url("expired_after_eviction");
+        JdbcConnectionPoolRegistry.ConnectionFactory factory = () -> {
+            if (expired.get()) {
+                opens.incrementAndGet();
+                throw new SQLInvalidAuthorizationSpecException("Your password has expired.", "01000");
+            }
+            Connection raw = openH2(url, opens);
+            physical.set(raw);
+            return raw;
+        };
+        try (JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(poolSettings(1))) {
+            registry.borrow("stale-login", factory).close();
+            // 连接归池后由对端断开，下一次校验需要驱逐它并等待重新建连。
+            physical.get().close();
+            Thread.sleep(600L);
+            expired.set(true);
+            SQLException error = assertThrows(SQLException.class, () -> registry.borrow("stale-login", factory));
+            assertEquals("01000", error.getSQLState());
+            assertEquals(2, opens.get());
+            expired.set(false);
+            try (JdbcConnectionPoolRegistry.Lease retry = registry.borrow("stale-login", factory)) {
+                assertTrue(retry.connection().isValid(1));
+                assertEquals(3, opens.get());
+            }
         }
     }
 

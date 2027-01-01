@@ -1679,8 +1679,9 @@ impl DbxMcpServer {
         allow_database_switch: bool,
         defer_token_consumption: bool,
     ) -> Result<(McpGlobalPolicy, Option<String>), CallToolResult> {
-        let high_risk = classify_sql_risk_for_database(sql, connection.db_type).is_ok_and(|risk| risk == SqlRisk::Ddl)
-            || is_dangerous_sql_for_database(sql, connection.db_type);
+        let sql_db_type = connection.effective_sql_database_type();
+        let high_risk = classify_sql_risk_for_database(sql, sql_db_type).is_ok_and(|risk| risk == SqlRisk::Ddl)
+            || is_dangerous_sql_for_database(sql, sql_db_type);
         if !high_risk {
             return Ok((policy.clone(), None));
         }
@@ -1759,8 +1760,9 @@ impl DbxMcpServer {
         sql: &str,
         token: Option<&str>,
     ) -> Result<dbx_core::agent_tools::AgentSqlPermissions, CallToolResult> {
-        let high_risk = classify_sql_risk_for_database(sql, connection.db_type).is_ok_and(|risk| risk == SqlRisk::Ddl)
-            || is_dangerous_sql_for_database(sql, connection.db_type);
+        let sql_db_type = connection.effective_sql_database_type();
+        let high_risk = classify_sql_risk_for_database(sql, sql_db_type).is_ok_and(|risk| risk == SqlRisk::Ddl)
+            || is_dangerous_sql_for_database(sql, sql_db_type);
         if high_risk {
             if current.confirmation_policy() != admitted_policy.confirmation_policy() {
                 return Err(tool_error("SQL_BLOCKED", "SQL confirmation policy changed while queued. Retry the call."));
@@ -2035,8 +2037,8 @@ impl DbxMcpServer {
             execution_time_ms: started_at.elapsed().as_millis(),
             success,
             error,
-            activity_kind: mcp_sql_activity_kind(sql, connection.db_type).to_string(),
-            operation: mcp_sql_operation(sql, connection.db_type),
+            activity_kind: mcp_sql_activity_kind(sql, connection.effective_sql_database_type()).to_string(),
+            operation: mcp_sql_operation(sql, connection.effective_sql_database_type()),
             target: String::new(),
             affected_rows,
             rollback_sql: None,
@@ -3548,6 +3550,7 @@ impl DbxMcpServer {
             Err(error) => return error,
         };
         let connection = &resolved.connection;
+        let sql_db_type = connection.effective_sql_database_type();
         if read_only {
             // The catalog advertises dbx_query only for SQL-capable
             // connections. Reject the remaining non-SQL types explicitly so a
@@ -3563,16 +3566,14 @@ impl DbxMcpServer {
                     ),
                 );
             }
-            if let Err(error) =
-                dbx_core::query::read_only_gate::require_single_read_only_statement(&sql, connection.db_type)
-            {
+            if let Err(error) = dbx_core::query::read_only_gate::require_single_read_only_statement(&sql, sql_db_type) {
                 return tool_error("READ_ONLY_QUERY_REJECTED", error.to_string());
             }
             // The classifier catches locking reads and writable CTEs; the
             // keyword scan catches dialect-specific writes such as MySQL
             // executable comments and SELECT ... INTO OUTFILE. Fail closed on
             // either signal, matching validate_sql_policy.
-            if is_write_sql_for_database(&sql, connection.db_type) {
+            if is_write_sql_for_database(&sql, sql_db_type) {
                 return tool_error(
                     "READ_ONLY_QUERY_REJECTED",
                     "The statement is not read-only; the request was rejected",
@@ -3828,7 +3829,7 @@ impl DbxMcpServer {
         };
         let (page_size, max_rows_clamped_to) =
             resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
-        let was_read_only_sql = !is_write_sql_for_database(&sql, connection.db_type);
+        let was_read_only_sql = !is_write_sql_for_database(&sql, sql_db_type);
         let cursor_owner = CursorOwnerContext {
             connection_id: connection.id.clone(),
             database: database.clone(),
@@ -3845,7 +3846,7 @@ impl DbxMcpServer {
                 return tool_error("TRANSACTION_SQL_BLOCKED", error);
             }
             if let Some(reason) =
-                confirmed_batch_sql_block_reason(&sql, connection.db_type, permissions.confirmed_write_sql.as_deref())
+                confirmed_batch_sql_block_reason(&sql, sql_db_type, permissions.confirmed_write_sql.as_deref())
             {
                 return tool_error("SQL_BLOCKED", reason);
             }
@@ -3910,7 +3911,7 @@ impl DbxMcpServer {
             }
             if let Some(reason) = confirmed_batch_sql_block_reason(
                 &sql,
-                refreshed.connection.db_type,
+                refreshed.connection.effective_sql_database_type(),
                 refreshed_permissions.confirmed_write_sql.as_deref(),
             ) {
                 return tool_error("SQL_BLOCKED", reason);
@@ -4292,9 +4293,11 @@ impl DbxMcpServer {
         // must not smuggle a different write/DDL statement past that binding.
         // Fail closed on the whole script when it contains a write and is not
         // exactly the confirmed SQL — matching execute_query's anti-replay rule.
-        if let Some(message) =
-            confirmed_batch_sql_block_reason(sql, connection.db_type, permissions.confirmed_write_sql.as_deref())
-        {
+        if let Some(message) = confirmed_batch_sql_block_reason(
+            sql,
+            connection.effective_sql_database_type(),
+            permissions.confirmed_write_sql.as_deref(),
+        ) {
             return tool_error("SQL_BLOCKED", message);
         }
         if let Some(session) = session.as_ref().filter(|session| session.transaction_owner.is_some()) {
@@ -4363,7 +4366,7 @@ impl DbxMcpServer {
             };
             if let Some(message) = confirmed_batch_sql_block_reason(
                 sql,
-                refreshed.connection.db_type,
+                refreshed.connection.effective_sql_database_type(),
                 refreshed_permissions.confirmed_write_sql.as_deref(),
             ) {
                 return tool_error("SQL_BLOCKED", message);
@@ -9112,14 +9115,14 @@ fn validate_sql_policy(
         dbx_core::query::mysql_data_charset_policy::check_sql(sql, &connection.name)
             .map_err(|error| tool_error("MYSQL_DATA_CHARSET_SQL_BLOCKED", error))?;
     }
-    if !allow_database_switch && mcp_sql_has_forbidden_database_switch(sql, connection.db_type) {
+    let sql_db_type = connection.effective_sql_database_type();
+    if !allow_database_switch && mcp_sql_has_forbidden_database_switch(sql, sql_db_type) {
         return Err(tool_error(
             "SQL_BLOCKED",
             "MCP does not allow USE or persistent database switching outside a session. Open one with dbx_open_session to run stateful queries.",
         ));
     }
-    let risk =
-        classify_sql_risk_for_database(sql, connection.db_type).map_err(|error| tool_error("SQL_BLOCKED", error))?;
+    let risk = classify_sql_risk_for_database(sql, sql_db_type).map_err(|error| tool_error("SQL_BLOCKED", error))?;
     if risk == SqlRisk::Transaction {
         return Err(tool_error("SQL_BLOCKED", "Transaction statements are not supported by MCP."));
     }
@@ -9127,7 +9130,7 @@ fn validate_sql_policy(
     // does recognize (locking reads, side-effect functions, writable CTEs), and
     // those statements would otherwise reach the database whenever high-risk SQL
     // is permitted. Fail closed on either signal so read-only stays read-only.
-    let is_write = risk != SqlRisk::ReadOnly || is_write_sql_for_database(sql, connection.db_type);
+    let is_write = risk != SqlRisk::ReadOnly || is_write_sql_for_database(sql, sql_db_type);
     if policy.read_only && is_write {
         return Err(tool_error(
             "MCP_READ_ONLY",
@@ -9140,7 +9143,7 @@ fn validate_sql_policy(
             format!("Connection \"{}\" has read-only protection enabled. SQL write blocked.", connection.name),
         ));
     }
-    let high_risk = risk == SqlRisk::Ddl || is_dangerous_sql_for_database(sql, connection.db_type);
+    let high_risk = risk == SqlRisk::Ddl || is_dangerous_sql_for_database(sql, sql_db_type);
     if high_risk && !policy.allow_dangerous_sql {
         return Err(tool_error("SQL_BLOCKED", "High-risk SQL is disabled in DBX MCP settings."));
     }
@@ -18666,6 +18669,423 @@ mod tests {
             .map(|tool| tool.name.to_string())
             .collect::<HashSet<_>>();
         assert!(!redis_names.contains("dbx_explain_query"));
+    }
+
+    #[tokio::test]
+    async fn informix_custom_url_controls_scoped_read_only_queries_and_cursor_pages() {
+        for (db_type, prefix, key) in [
+            ("informix", "jdbc:informix-sqli", "INFORMIXSERVER"),
+            ("gbase8s", "jdbc:gbasedbt-sqli", "GBASEDBTSERVER"),
+            ("jdbc", "jdbc:informix-sqli", "INFORMIXSERVER"),
+            ("jdbc", "jdbc:gbasedbt-sqli", "GBASEDBTSERVER"),
+        ] {
+            let cursors = QueryCursorStore::new();
+            let server_for = |instance: &str| {
+                let mut conn = connection("db", "db", db_type, "DB_DEFAULT");
+                conn.informix_server = "saved".into();
+                conn.gbase_server = "saved".into();
+                conn.connection_string = Some(format!("{prefix}://dbhost:9088/DB_DEFAULT:{key}={instance}"));
+                let policy = McpGlobalPolicy {
+                    read_only: true,
+                    connection_policies: vec![dbx_core::storage::McpConnectionPolicy {
+                        connection_id: "db".into(),
+                        read_only: true,
+                        allow_dangerous_sql: false,
+                        execution_mode_configured: true,
+                        execution_mode_policy_version: Some(dbx_core::mcp_policy::MCP_EXECUTION_POLICY_VERSION),
+                        database_scope: dbx_core::storage::McpDatabaseScope::Selected,
+                        allowed_databases: vec!["DB_DEFAULT".into()],
+                        database_policies: Vec::new(),
+                        allow_salesforce_dml: false,
+                    }],
+                    ..Default::default()
+                };
+                let mut snapshot = empty_query_result();
+                snapshot.columns = vec!["id".into()];
+                snapshot.rows = vec![vec![json!(1)], vec![json!(2)]];
+                let backend = Arc::new(FakeBackend {
+                    connections: vec![conn],
+                    policy,
+                    query_result: Some(snapshot),
+                    snapshot_buffered: true,
+                    ..Default::default()
+                });
+                DbxMcpServer::with_runtime_options(backend, McpScope::default(), false)
+                    .with_cursor_store(cursors.clone())
+            };
+            let request = |sql, cursor| {
+                Parameters(ReadOnlyQueryRequest {
+                    selector: selector("db"),
+                    database: None,
+                    sql,
+                    cursor,
+                    cell_window: CellWindowArgs::default(),
+                    max_rows: Some(1),
+                    timeout_secs: None,
+                })
+            };
+            let server = server_for("actual");
+            let sql = |instance: &str| format!("SELECT id FROM DB_DEFAULT@{instance}:OWNER_A.TBL_X");
+            let remote = server.execute_read_only_query(request(Some(sql("saved")), None)).await;
+            assert!(result_text(&remote).contains("DATABASE_OUT_OF_SCOPE"), "{prefix}: {}", result_text(&remote));
+            let first = server.execute_read_only_query(request(Some(sql("actual")), None)).await;
+            assert_ne!(first.is_error, Some(true), "{prefix}: {}", result_text(&first));
+            let cursor = first.structured_content.as_ref().unwrap()["next_cursor"].as_str().unwrap().to_string();
+
+            // 翻页时重新检查原语句的实例归属，拒绝后不能消耗仍然有效的原游标。
+            let changed = server_for("changed");
+            let denied = changed.execute_read_only_query(request(None, Some(cursor.clone()))).await;
+            assert!(result_text(&denied).contains("DATABASE_OUT_OF_SCOPE"), "{prefix}: {}", result_text(&denied));
+            let next = server.execute_read_only_query(request(None, Some(cursor))).await;
+            assert_ne!(next.is_error, Some(true), "{prefix}: {}", result_text(&next));
+            assert_eq!(next.structured_content.unwrap()["result"]["rows"], json!([[2]]));
+        }
+    }
+
+    #[tokio::test]
+    async fn informix_and_gbase8s_cross_db_queries_enforce_mcp_scope_and_database_switch_rules() {
+        for (id, db_type_str, conn_str) in [
+            ("ifx", "informix", None),
+            ("gb8s", "gbase8s", None),
+            ("jdbc-ifx", "jdbc", Some("jdbc:informix-sqli://127.0.0.1:9088/DB_DEFAULT:INFORMIXSERVER=ol_srv")),
+            ("jdbc-gb8s", "jdbc", Some("jdbc:gbasedbt-sqli://127.0.0.1:9088/DB_DEFAULT:GBASEDBTSERVER=ol_srv")),
+        ] {
+            let mut conn = connection(id, id, db_type_str, "DB_DEFAULT");
+            if let Some(url) = conn_str {
+                conn.connection_string = Some(url.to_string());
+            } else if db_type_str == "gbase8s" {
+                conn.gbase_server = "ol_srv".to_string();
+            } else {
+                conn.informix_server = "ol_srv".to_string();
+            }
+
+            // 1. Selected scope allowing only DB_DEFAULT must block DB_A:OWNER_A.TBL_X and remote @server.
+            let restricted_policy = McpGlobalPolicy {
+                read_only: false,
+                allow_dangerous_sql: false,
+                connection_policies: vec![dbx_core::storage::McpConnectionPolicy {
+                    connection_id: id.to_string(),
+                    read_only: false,
+                    allow_dangerous_sql: false,
+                    execution_mode_configured: true,
+                    execution_mode_policy_version: Some(dbx_core::mcp_policy::MCP_EXECUTION_POLICY_VERSION),
+                    database_scope: dbx_core::storage::McpDatabaseScope::Selected,
+                    allowed_databases: vec!["DB_DEFAULT".to_string()],
+                    database_policies: Vec::new(),
+                    allow_salesforce_dml: false,
+                }],
+                ..Default::default()
+            };
+            let restricted_backend = Arc::new(FakeBackend {
+                connections: vec![conn.clone()],
+                policy: restricted_policy,
+                ..Default::default()
+            });
+            let restricted_server =
+                DbxMcpServer::with_runtime_options(restricted_backend.clone(), McpScope::default(), false);
+
+            let blocked_cross_db = restricted_server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector(id),
+                    database: None,
+                    sql: Some("SELECT * FROM DB_A:OWNER_A.TBL_X".to_string()),
+                    cursor: None,
+                    session_id: None,
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert!(
+                result_text(&blocked_cross_db).contains("DATABASE_OUT_OF_SCOPE"),
+                "{id}: {}",
+                result_text(&blocked_cross_db)
+            );
+
+            let blocked_remote_server = restricted_server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector(id),
+                    database: None,
+                    sql: Some("SELECT * FROM DB_DEFAULT@remote_srv:OWNER_A.TBL_X".to_string()),
+                    cursor: None,
+                    session_id: None,
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert!(
+                result_text(&blocked_remote_server).contains("DATABASE_OUT_OF_SCOPE"),
+                "{id}: {}",
+                result_text(&blocked_remote_server)
+            );
+
+            // Same-database owner.table stays in DB_DEFAULT and is allowed.
+            let same_db_ok = restricted_server
+                .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                    selector: selector(id),
+                    database: None,
+                    sql: Some("SELECT * FROM OWNER_A.TBL_X".to_string()),
+                    cursor: None,
+                    cell_window: CellWindowArgs::default(),
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert_ne!(same_db_ok.is_error, Some(true), "{id}: {}", result_text(&same_db_ok));
+
+            // 2. Selected scope allowing DB_DEFAULT + DB_A allows cross-db SELECT and scoped writes,
+            // blocks DATABASE switch outside sessions, and allows DATABASE DB_A inside a session.
+            let allowed_policy = McpGlobalPolicy {
+                read_only: false,
+                allow_dangerous_sql: false,
+                connection_policies: vec![dbx_core::storage::McpConnectionPolicy {
+                    connection_id: id.to_string(),
+                    read_only: false,
+                    allow_dangerous_sql: false,
+                    execution_mode_configured: true,
+                    execution_mode_policy_version: Some(dbx_core::mcp_policy::MCP_EXECUTION_POLICY_VERSION),
+                    database_scope: dbx_core::storage::McpDatabaseScope::Selected,
+                    allowed_databases: vec!["DB_DEFAULT".to_string(), "DB_A".to_string()],
+                    database_policies: Vec::new(),
+                    allow_salesforce_dml: false,
+                }],
+                ..Default::default()
+            };
+            let allowed_backend =
+                Arc::new(FakeBackend { connections: vec![conn.clone()], policy: allowed_policy, ..Default::default() });
+            let allowed_server =
+                DbxMcpServer::with_runtime_options(allowed_backend.clone(), McpScope::default(), false);
+
+            for sql in [
+                "SELECT * FROM DB_A:OWNER_A.TBL_X",
+                r#"SELECT * FROM db_a:"owner_a".tbl_x"#,
+                "SELECT * FROM DB_A@ol_srv:OWNER_A.TBL_X",
+            ] {
+                let ro_ok = allowed_server
+                    .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                        selector: selector(id),
+                        database: None,
+                        sql: Some(sql.to_string()),
+                        cursor: None,
+                        cell_window: CellWindowArgs::default(),
+                        max_rows: None,
+                        timeout_secs: None,
+                    }))
+                    .await;
+                assert_ne!(ro_ok.is_error, Some(true), "{id} {sql}: {}", result_text(&ro_ok));
+            }
+
+            let scoped_write_ok = allowed_server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector(id),
+                    database: None,
+                    sql: Some("UPDATE DB_A:OWNER_A.TBL_X SET status = 'ok' WHERE id = 1".to_string()),
+                    cursor: None,
+                    session_id: None,
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert_ne!(scoped_write_ok.is_error, Some(true), "{id}: {}", result_text(&scoped_write_ok));
+
+            // DATABASE DB_A outside session is blocked as persistent switch; in dbx_query it is rejected as read-only violation.
+            let switch_outside_session = allowed_server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector(id),
+                    database: None,
+                    sql: Some("DATABASE DB_A".to_string()),
+                    cursor: None,
+                    session_id: None,
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert!(
+                result_text(&switch_outside_session).contains("SQL_BLOCKED"),
+                "{id}: {}",
+                result_text(&switch_outside_session)
+            );
+
+            let switch_in_ro_query = allowed_server
+                .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                    selector: selector(id),
+                    database: None,
+                    sql: Some("DATABASE DB_A".to_string()),
+                    cursor: None,
+                    cell_window: CellWindowArgs::default(),
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert!(
+                result_text(&switch_in_ro_query).contains("READ_ONLY_QUERY_REJECTED"),
+                "{id}: {}",
+                result_text(&switch_in_ro_query)
+            );
+
+            // Inside dbx_open_session: DATABASE DB_A is allowed (in scope) while DATABASE DB_B is blocked (out of scope).
+            let opened = allowed_server
+                .open_session(Parameters(OpenSessionRequest {
+                    selector: selector(id),
+                    database: None,
+                    enable_transactions: false,
+                }))
+                .await;
+            let session_id = opened_session_id(&opened);
+
+            let switch_in_session_ok = allowed_server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector(id),
+                    database: None,
+                    sql: Some("DATABASE DB_A".to_string()),
+                    cursor: None,
+                    session_id: Some(session_id.clone()),
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert_ne!(switch_in_session_ok.is_error, Some(true), "{id}: {}", result_text(&switch_in_session_ok));
+
+            let switch_in_session_blocked = allowed_server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector(id),
+                    database: None,
+                    sql: Some("DATABASE DB_B".to_string()),
+                    cursor: None,
+                    session_id: Some(session_id),
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert!(
+                result_text(&switch_in_session_blocked).contains("DATABASE_OUT_OF_SCOPE"),
+                "{id}: {}",
+                result_text(&switch_in_session_blocked)
+            );
+
+            // 3. Per-database execution policies must block cross-db DB_A:OWNER_A.TBL_X from DB_DEFAULT,
+            // while allowing explicit database="DB_A" targeting OWNER_A.TBL_X.
+            let per_db_policy = McpGlobalPolicy {
+                read_only: false,
+                allow_dangerous_sql: false,
+                connection_policies: vec![dbx_core::storage::McpConnectionPolicy {
+                    connection_id: id.to_string(),
+                    read_only: false,
+                    allow_dangerous_sql: false,
+                    execution_mode_configured: true,
+                    execution_mode_policy_version: Some(dbx_core::mcp_policy::MCP_EXECUTION_POLICY_VERSION),
+                    database_scope: dbx_core::storage::McpDatabaseScope::All,
+                    allowed_databases: Vec::new(),
+                    database_policies: vec![dbx_core::storage::McpDatabasePolicy {
+                        database_name: "DB_A".to_string(),
+                        read_only: true,
+                        allow_dangerous_sql: false,
+                    }],
+                    allow_salesforce_dml: false,
+                }],
+                ..Default::default()
+            };
+            let per_db_backend =
+                Arc::new(FakeBackend { connections: vec![conn.clone()], policy: per_db_policy, ..Default::default() });
+            let per_db_server = DbxMcpServer::with_runtime_options(per_db_backend, McpScope::default(), false);
+
+            let cross_db_exec_policy_blocked = per_db_server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector(id),
+                    database: Some("DB_DEFAULT".to_string()),
+                    sql: Some("SELECT * FROM DB_A:OWNER_A.TBL_X".to_string()),
+                    cursor: None,
+                    session_id: None,
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert!(
+                result_text(&cross_db_exec_policy_blocked).contains("DATABASE_EXECUTION_POLICY_OUT_OF_SCOPE"),
+                "{id}: {}",
+                result_text(&cross_db_exec_policy_blocked)
+            );
+
+            let explicit_db_a_ok = per_db_server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector(id),
+                    database: Some("DB_A".to_string()),
+                    sql: Some("SELECT * FROM OWNER_A.TBL_X".to_string()),
+                    cursor: None,
+                    session_id: None,
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert_ne!(explicit_db_a_ok.is_error, Some(true), "{id}: {}", result_text(&explicit_db_a_ok));
+        }
+    }
+
+    #[tokio::test]
+    async fn informix_and_gbase8s_execute_and_show_preserves_query_error_and_enforces_cross_db_scope() {
+        let sql_error =
+            "Agent RPC error (-1): java.sql.SQLException: The specified table (OWNER_A.TBL_X) is not in the database.";
+        for db_type_str in ["informix", "gbase8s"] {
+            let conn = connection(db_type_str, db_type_str, db_type_str, "DB_DEFAULT");
+            let policy = McpGlobalPolicy {
+                connection_policies: vec![dbx_core::storage::McpConnectionPolicy {
+                    connection_id: db_type_str.to_string(),
+                    read_only: false,
+                    allow_dangerous_sql: false,
+                    execution_mode_configured: true,
+                    execution_mode_policy_version: Some(dbx_core::mcp_policy::MCP_EXECUTION_POLICY_VERSION),
+                    database_scope: dbx_core::storage::McpDatabaseScope::Selected,
+                    allowed_databases: vec!["DB_DEFAULT".to_string()],
+                    database_policies: Vec::new(),
+                    allow_salesforce_dml: false,
+                }],
+                ..Default::default()
+            };
+            let backend = Arc::new(FakeBackend {
+                connections: vec![conn],
+                policy,
+                bridge_error: Some(format!("QUERY_ERROR: {sql_error}")),
+                ..Default::default()
+            });
+            let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+
+            let query_error = server
+                .execute_and_show(Parameters(ExecuteAndShowRequest {
+                    selector: selector(db_type_str),
+                    sql: "SELECT * FROM OWNER_A.TBL_X".to_string(),
+                    database: None,
+                }))
+                .await;
+            assert_eq!(result_text(&query_error), format!("Error [QUERY_ERROR]: {sql_error}"));
+
+            let out_of_scope = server
+                .execute_and_show(Parameters(ExecuteAndShowRequest {
+                    selector: selector(db_type_str),
+                    sql: "SELECT * FROM DB_A:OWNER_A.TBL_X".to_string(),
+                    database: None,
+                }))
+                .await;
+            assert!(
+                result_text(&out_of_scope).contains("DATABASE_OUT_OF_SCOPE"),
+                "{db_type_str}: {}",
+                result_text(&out_of_scope)
+            );
+        }
     }
 
     #[tokio::test]

@@ -20,7 +20,7 @@ async function mountTabs(split = false, grouped = false) {
   setActivePinia(pinia);
   const store = useQueryStore();
   if (grouped) useSettingsStore().editorSettings.tabGroupMode = "database";
-  const ids = ["a", "b", "c"].map((title) => store.createTab("conn", grouped ? title : "db", title));
+  const ids = ["a", "b", "c"].map((title) => store.createTab("conn", grouped && title === "c" ? "other" : "db", title));
   if (split) store.splitTabRight(ids[2]!);
   const group = store.groups[0]!;
   const host = document.createElement("div");
@@ -99,7 +99,7 @@ it("uses the pointer rather than the projected edge when transferring between pa
 
 it("keeps the tail target over the empty strip but drops it outside the bar", async () => {
   const { tabs, group, ids, pointer, host } = await mountTabs();
-  const strip = host.querySelector(".app-tab-scroll")!;
+  const strip = host.querySelector("[data-tab-strip-tail]")!;
   await pointer("pointerdown", 116, tabs[1]);
   await pointer("pointermove", 225);
   vi.mocked(document.elementFromPoint).mockReturnValue(null);
@@ -112,14 +112,21 @@ it("keeps the tail target over the empty strip but drops it outside the bar", as
   expect(group.tabIds).toEqual([ids[0], ids[2], ids[1]]);
 });
 
-it("looks across a group header without changing the tab database", async () => {
+it("keeps grouped drops at the visible boundary without changing database or group order", async () => {
   const { tabs, group, ids, pointer, store, host } = await mountTabs(false, true);
-  expect(host.querySelectorAll(".tab-group-header").length).toBeGreaterThan(1);
-  await pointer("pointerdown", 116, tabs[1]);
-  await pointer("pointermove", 161);
-  expect(tabs[2]!.style.boxShadow).toContain("-3px");
-  await pointer("pointerup", 161);
-  expect(group.tabIds).toEqual([ids[0], ids[2], ids[1]]);
-  expect(store.tabs.find((tab) => tab.id === ids[1])?.database).toBe("b");
+  const headers = host.querySelectorAll(".tab-group-header");
+  expect(headers).toHaveLength(2);
+  await pointer("pointerdown", 12, tabs[0]);
+  await pointer("pointermove", 196);
+  expect(tabs[1]!.style.boxShadow).toContain("-3px");
+  await pointer("pointermove", 335);
+  expect(tabs[1]!.style.boxShadow).toContain("-3px");
+  expect(tabs[2]!.style.boxShadow).not.toContain("3px");
+  vi.mocked(document.elementFromPoint).mockReturnValue(headers[1]!);
+  await pointer("pointermove", 286);
+  expect(tabs[1]!.style.boxShadow).toContain("-3px");
+  await pointer("pointerup", 286);
+  expect(group.tabIds).toEqual([ids[1], ids[0], ids[2]]);
+  expect(store.tabs.find((tab) => tab.id === ids[0])?.database).toBe("db");
   expect([...host.querySelectorAll<HTMLElement>("[data-tab-id]")].map((el) => el.dataset.tabId)).toEqual(group.tabIds);
 });

@@ -2620,15 +2620,20 @@ function handleTabPointerMove(event: PointerEvent) {
   drag.targetTabId = null;
   drag.position = null;
   let pointerPosition = isVerticalLayout.value ? event.clientY : event.clientX;
-  const section = element?.closest(".tab-section");
-  if (!isVerticalLayout.value && drag.sourceWidth && groupElement === sourceBar && section && section === groupTabDragSourceEl?.closest(".tab-section")) {
-    const forward = event.clientX > drag.startX;
-    pointerPosition = event.clientX - drag.grabOffset + (forward ? drag.sourceWidth : 0);
-    if (tabElement) {
-      tabElement = horizontalDragTarget(tabElement, pointerPosition, event.clientY, forward);
-    } else {
-      const edgeTab = document.elementFromPoint(pointerPosition, event.clientY)?.closest<HTMLElement>("[data-tab-id]");
-      if (edgeTab?.closest(".tab-section") === section) tabElement = edgeTab;
+  if (!isVerticalLayout.value && drag.sourceWidth && groupElement === sourceBar && groupTabDragSourceEl && element) {
+    const section = element.closest(".tab-section");
+    const sameSection = section && section === groupTabDragSourceEl.closest(".tab-section");
+    const stripGap = element.matches(".app-tab-scroll, .app-tab-strip") && !hasHorizontalFixedRows.value;
+    if (sameSection || stripGap) {
+      const forward = event.clientX > drag.startX;
+      pointerPosition = event.clientX - drag.grabOffset + (forward ? drag.sourceWidth : 0);
+      // 指针离开最后一个标签时，仍可从起点沿本行找到末项；工具按钮和其他分屏不作为起点。
+      if (tabElement || stripGap || element.matches(".tab-section, [data-tab-strip-tail]") || element.closest(".tab-group-header")) {
+        // 分组顺序由组标题控制，单个标签只能在自己的组内落位。
+        const group = groupTabDragSourceEl.closest(".tab-group-entry")?.getAttribute("data-tab-group-id");
+        const anchor = tabElement && (!group || tabElement.closest(".tab-group-entry")?.getAttribute("data-tab-group-id") === group) ? tabElement : groupTabDragSourceEl;
+        tabElement = horizontalDragTarget(anchor, pointerPosition, event.clientY, forward);
+      }
     }
   }
   if (tabElement && groupElement) {
@@ -3244,7 +3249,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                     </div>
                   </CustomContextMenu>
                 </template>
-                <div v-if="!section.pinned" :class="tabTailDragRegionClass" data-tauri-drag-region="false" />
+                <div v-if="!section.pinned" :class="tabTailDragRegionClass" data-tab-strip-tail data-tauri-drag-region="false" />
               </div>
             </div>
           </template>

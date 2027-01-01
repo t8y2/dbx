@@ -203,3 +203,15 @@ it("ignores a retained draft action after switching to a different data tab", as
   expect(query.tabs.map((tab) => tab.mode)).toEqual(["data", "data"]);
   expect(execute).not.toHaveBeenCalled();
 });
+
+it("keeps manual transactions and stale results out of independent DELETE drafts", async () => {
+  const { host, query } = await mountGrid("uid=1", "table-data", true);
+  const button = host.querySelector<HTMLButtonElement>("[data-key-delete-draft]")!;
+  const tab = query.tabs[0]!;
+  tab.autoCommit = false;
+  button.click();
+  tab.autoCommit = true;
+  tab.result = { ...tab.result!, rows: [[2, "stale"]] };
+  button.click();
+  expect(query.tabs).toHaveLength(1);
+});

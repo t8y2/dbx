@@ -4918,15 +4918,15 @@ const keyDeleteDraft = computed(() => {
   const meta = props.tableMeta;
   const connection = resolvedConnectionConfig.value;
   const where = currentWhereInput();
-  if (props.context !== "table-data" || !canUseWhereSearch.value || !where || !meta?.database || !connection || !props.tabId || props.customSaveHandler || props.sourceColumns) return;
-  if (!isNativeMysqlTableConnection(connection, resolvedDatabaseType.value) || connection.read_only || productionProtected.value || !effectiveEditable.value || !canDeleteRows.value || !canEditExistingRows.value) return;
-  if (meta.database !== props.database || (props.executionDatabase && props.executionDatabase !== meta.database) || !canReloadWithoutDiscardingEdits.value || transactionActive.value || gridSurfaceBusy.value) return;
-  if (hasPendingConditionInputs() || typedWhereDraft.value || structuredWhereDraft.value || hasActiveFilter.value || isApplyingWhere.value || isConditionalUpdateActive.value) return;
+  if (props.context !== "table-data" || !canUseWhereSearch.value || !where || !meta?.database || !connection || !props.tabId || props.customSaveHandler || props.sourceColumns) return undefined;
+  if (!isNativeMysqlTableConnection(connection, resolvedDatabaseType.value) || connection.read_only || productionProtected.value || !effectiveEditable.value || !canDeleteRows.value || !canEditExistingRows.value) return undefined;
+  if (meta.database !== props.database || (props.executionDatabase && props.executionDatabase !== meta.database) || !canReloadWithoutDiscardingEdits.value || transactionActive.value || gridSurfaceBusy.value) return undefined;
+  if (hasPendingConditionInputs() || typedWhereDraft.value || structuredWhereDraft.value || hasActiveFilter.value || isApplyingWhere.value || isConditionalUpdateActive.value) return undefined;
   const tab = queryStore.tabs.find((item) => item.id === props.tabId);
-  if (!tab || tab.mode !== "data" || tab.id !== queryStore.activeTabId || tab.connectionId !== connection.id || tab.database !== meta.database || tab.tableMeta?.tableName !== meta.tableName || tab.tableMetaPending) return;
-  if (tab.txnSessionId || tab.autoCommitOpenTransaction || tab.isExecuting || tab.catalog || (tab.schema && tab.schema !== meta.database) || toRaw(tab.result) !== toRaw(props.result) || tab.whereInput?.trim() !== where.trim()) return;
+  if (!tab || tab.mode !== "data" || tab.id !== queryStore.activeTabId || tab.connectionId !== connection.id || tab.database !== meta.database || tab.tableMeta?.tableName !== meta.tableName || tab.tableMetaPending) return undefined;
+  if (tab.autoCommit === false || tab.txnSessionId || tab.autoCommitOpenTransaction || tab.isExecuting || tab.catalog || (tab.schema && tab.schema !== meta.database) || toRaw(tab.result) !== toRaw(props.result) || tab.whereInput?.trim() !== where.trim()) return undefined;
   const draft = mysqlKeyDeleteDraft(meta, props.result, where);
-  if (!draft || !visibleColumnIndexes.value.includes(draft.index) || resolvedColumnFormatters.value[draft.index]?.kind === "mask") return;
+  if (!draft || !visibleColumnIndexes.value.includes(draft.index) || resolvedColumnFormatters.value[draft.index]?.kind === "mask") return undefined;
   return { ...draft, connectionId: connection.id, database: meta.database };
 });
 

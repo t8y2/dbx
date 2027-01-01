@@ -25,6 +25,8 @@ it.each(["", "1=1", "uid=uid", "uid=1 OR 1=1", "uid=1; SELECT 1", "uid=1/*x*/", 
 it("requires a single real primary key, unambiguous columns and a complete result", () => {
   for (const patch of [
     { tableType: "VIEW" },
+    { database: " " },
+    { tableName: " " },
     { primaryKeys: ["uid", "note"] },
     { virtualPrimaryKeys: ["uid"] },
     { physicalPrimaryKeys: [] },

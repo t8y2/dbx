@@ -6,9 +6,9 @@ import type { QueryResult } from "@/types/database";
 
 export function mysqlKeyDeleteDraft(meta: DataTabTableMeta, result: QueryResult, where: string) {
   const { database, tableName, primaryKeys, physicalPrimaryKeys, columns } = meta;
-  if (!database || !tableName || meta.catalog || (meta.schema && meta.schema !== database) || !isKnownBaseTableType(meta.tableType)) return;
+  if (!database?.trim() || !tableName.trim() || meta.catalog || (meta.schema && meta.schema !== database) || !isKnownBaseTableType(meta.tableType)) return;
   const key = primaryKeys[0];
-  if (!key || primaryKeys.length !== 1 || meta.virtualPrimaryKeys?.length || (physicalPrimaryKeys && (physicalPrimaryKeys.length !== 1 || physicalPrimaryKeys[0] !== key))) return;
+  if (!key?.trim() || primaryKeys.length !== 1 || meta.virtualPrimaryKeys?.length || (physicalPrimaryKeys && (physicalPrimaryKeys.length !== 1 || physicalPrimaryKeys[0] !== key))) return;
   const keys = columns.filter((column) => column.is_primary_key);
   if (keys.length !== 1 || keys[0]?.name !== key || !isMysqlIntegerType(keys[0].data_type)) return;
   const index = result.columns.indexOf(key);

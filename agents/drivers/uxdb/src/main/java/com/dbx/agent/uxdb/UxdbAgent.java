@@ -7,9 +7,12 @@ import com.dbx.agent.PostgresLikeAgent;
 import com.dbx.agent.PostgresLikeAgentProfile;
 import com.uxsino.uxdb.Driver;
 import com.uxsino.uxdb.UXProperty;
+import com.uxsino.uxdb.util.GT;
+import com.uxsino.uxdb.util.USQLState;
 
 import java.net.SocketTimeoutException;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
 import java.util.Properties;
@@ -43,8 +46,10 @@ public final class UxdbAgent extends PostgresLikeAgent {
         int original = UXProperty.SOCKET_TIMEOUT.getInt(configured);
         int readTimeout = original > 0 ? Math.min(seconds, original) : seconds;
 
-        // connectTimeout 只限制 TCP 建连。登录阶段等待服务端响应也需要套接字读取上限。
-        String loginUrl = JdbcAgentProfile.appendUrlParams(url, "socketTimeout=" + readTimeout);
+        String loginTimeout = loginDeadlineSeconds(configured, seconds);
+        // socketTimeout 限制单次读取，loginTimeout 覆盖整个 JDBC 登录。
+        String loginUrl = JdbcAgentProfile.appendUrlParams(url,
+            "loginTimeout=" + loginTimeout + "&socketTimeout=" + readTimeout);
         Connection connection;
         try {
             // 用户提供的套接字工厂自行管理生命周期，不替换其传输逻辑。
@@ -55,6 +60,12 @@ public final class UxdbAgent extends PostgresLikeAgent {
             if (error.getCause() instanceof SocketTimeoutException) {
                 throw new SQLTimeoutException(
                     "UXDB login read timeout after " + readTimeout + "s", error.getSQLState(), error.getErrorCode(), error
+                );
+            }
+            if (USQLState.CONNECTION_UNABLE_TO_CONNECT.getState().equals(error.getSQLState())
+                    && GT.tr("Connection attempt timed out.").equals(error.getMessage())) {
+                throw new SQLTimeoutException(
+                    "UXDB login timeout after " + loginTimeout + "s", error.getSQLState(), error.getErrorCode(), error
                 );
             }
             throw error;
@@ -71,6 +82,21 @@ public final class UxdbAgent extends PostgresLikeAgent {
             }
             throw error;
         }
+    }
+
+    private static String loginDeadlineSeconds(Properties configured, int limitSeconds) {
+        String explicit = UXProperty.LOGIN_TIMEOUT.get(configured);
+        if (explicit != null) {
+            try {
+                float seconds = Float.parseFloat(explicit);
+                return seconds >= 0.001f && seconds < limitSeconds ? Float.toString(seconds)
+                    : Integer.toString(limitSeconds);
+            } catch (NumberFormatException invalidTimeout) {
+                // UXDB uses the DriverManager default when the URL value is invalid.
+            }
+        }
+        int jdbcDefault = DriverManager.getLoginTimeout();
+        return Integer.toString(jdbcDefault > 0 ? Math.min(jdbcDefault, limitSeconds) : limitSeconds);
     }
 
     public static void main(String[] args) {

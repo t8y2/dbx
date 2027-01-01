@@ -127,6 +127,7 @@ import EnumCellEditor from "@/components/grid/EnumCellEditor.vue";
 import DataGridReadonlyTextSelection from "@/components/grid/DataGridReadonlyTextSelection.vue";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
 import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
+import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 import GridSnapshotDialog from "@/components/grid/GridSnapshotDialog.vue";
 import type { QueryResult, ColumnInfo, ConstraintInfo, DatabaseType, DorisTableLayout, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TriggerInfo, TableInfoTab, QueryResultSourceColumnRef, QueryPageJumpProgress } from "@/types/database";
@@ -16751,7 +16752,7 @@ watch(
   },
 );
 
-const cellLookup = shallowRef<{ columnIndex: number; dialog: { connectionId: string; database: string; columnName: string; value: CellValue } }>();
+const cellLookup = shallowRef<{ columnIndex: number; dialog: { connectionId: string; database: string; columnName: string; value: CellValue; relationSource?: { table: string; column: string } } }>();
 const cellLookupMasked = computed(() => !!cellLookup.value && resolvedColumnFormatters.value[cellLookup.value.columnIndex]?.kind === "mask");
 watch([() => props.result, currentForeignKeyTableIdentity, () => queryStore.activeTabId, cellLookupMasked], () => {
   cellLookup.value = undefined;
@@ -16777,7 +16778,13 @@ function contextCellLookupItem(): ContextMenuItem | null {
     icon: ArrowUpRight,
     action: () => {
       if (source !== props.result || sourceTable !== currentForeignKeyTableIdentity.value || sourceTab !== queryStore.activeTabId || tableStructureDatabase.value !== database || masked()) return;
-      cellLookup.value = { columnIndex: cell.col, dialog: { connectionId, database, columnName, value: row.data[cell.col] } };
+      const config = resolvedConnectionConfig.value;
+      const table = props.tableMeta?.tableName;
+      const column = tableColumnForGridColumn(cell.col)?.name;
+      const value = row.data[cell.col];
+      const exactValue = value != null && (typeof value !== "number" || (Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value))));
+      const relationSource = table && column && exactValue && column === (props.sourceColumns?.[cell.col] ?? columnName) && config && usesLightweightMysqlBrowser(config) ? { table, column } : undefined;
+      cellLookup.value = { columnIndex: cell.col, dialog: { connectionId, database, columnName, value, relationSource } };
     },
   };
 }

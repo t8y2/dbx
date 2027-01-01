@@ -7,6 +7,7 @@ import i18n from "@/i18n";
 import { checkConnectionHealth, deleteSchemaCachePrefix, executeQuery, executeScript, listDatabases, listSchemaInfos, listSchemas, listTables, saveConnections, saveSchemaCache, saveTableVGroups } from "@/lib/backend/api";
 import { buildDatabaseTreeNodes } from "@/lib/database/databaseTree";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
+import { sidebarFilterGroups } from "@/lib/sidebar/sidebarObjectNameFilter";
 import { executeMysqlDatabaseRename } from "@/lib/table/mysqlDatabaseRename";
 import { createTableVGroup, emptyTableVGroupLayout, moveTableToVGroup, tableVGroupScopeKey } from "@/lib/table/tableVGroup";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -526,7 +527,8 @@ it("moves saved database and object name filters without changing sibling scopes
   ];
   const filter = { includePatterns: ["tenant_%"], excludePatterns: ["tenant_tmp"] };
   onTestFinished(() => localStorage.removeItem("dbx-sidebar-table-name-filters"));
-  for (const scope of [database, views, ...siblings]) store.setSidebarTableNameFilter(store.tableNameFilterScopeKey(scope), filter);
+  const saved = [{ name: "订单:中文/100%", ...filter }];
+  for (const scope of [database, views, ...siblings]) store.setSidebarTableNameFilter(store.tableNameFilterScopeKey(scope), filter, scope === views ? saved : undefined);
   await confirm();
   const restored = useConnectionStore(createPinia());
   for (const current of [store, restored]) {
@@ -534,7 +536,13 @@ it("moves saved database and object name filters without changing sibling scopes
       expect(current.tableNameFilterForScope({ ...scope, database: "nacos-config" })).toEqual(filter);
       expect(current.tableNameFilterForScope(scope)).toBeUndefined();
     }
-    for (const scope of siblings) expect(current.tableNameFilterForScope(scope)).toEqual(filter);
+    const groups = (scope: typeof views) => sidebarFilterGroups(current.sidebarTableNameFilters, current.tableNameFilterScopeKey(scope));
+    expect(groups(views)).toEqual([]);
+    expect(groups({ ...views, database: "nacos-config" })).toEqual(saved);
+    for (const scope of siblings) {
+      expect(current.tableNameFilterForScope(scope)).toEqual(filter);
+      expect(groups(scope)).toEqual([]);
+    }
   }
 });
 

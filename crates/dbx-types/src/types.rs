@@ -925,7 +925,8 @@ fn is_exact_decimal_type(data_type: &str) -> bool {
             .all(|character| character.is_ascii_digit() || character == ',' || character.is_whitespace())
 }
 
-fn decimal_round_trips_through_f64(value: &str) -> bool {
+/// Whether a decimal's value survives conversion to a double and back to JSON.
+pub fn decimal_round_trips_through_f64(value: &str) -> bool {
     let Ok(number) = value.parse::<f64>() else { return false };
     if !number.is_finite() || (number == 0.0 && canonical_decimal(value).is_some_and(|decimal| decimal.digits != "0")) {
         return false;

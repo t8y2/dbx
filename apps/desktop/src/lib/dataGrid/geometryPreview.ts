@@ -301,6 +301,59 @@ export function renderWktOnCanvas(canvas: HTMLCanvasElement, wkt: string): void 
   if (geometry) renderGeometryOnCanvas(canvas, geometry);
 }
 
+export function geometryColumnIndices(columnTypes: readonly string[] | undefined, spatialColumns?: readonly { column_index: number }[]): number[] {
+  const indices = new Set<number>();
+  if (columnTypes && columnTypes.length > 0) {
+    for (let i = 0; i < columnTypes.length; i++) {
+      const base = (columnTypes[i] ?? "")
+        .trim()
+        .toLowerCase()
+        .split(/[(:\s]/)[0];
+      if (base === "geometry" || base === "geography") indices.add(i);
+    }
+  } else if (spatialColumns) {
+    for (const entry of spatialColumns) {
+      if (typeof entry.column_index === "number" && entry.column_index >= 0) {
+        indices.add(entry.column_index);
+      }
+    }
+  }
+  return [...indices].sort((a, b) => a - b);
+}
+
+// 预览允许补零、忽略额外维度；导出限于完整的二维坐标，其他值原样保留。
+const coordinateNumber = String.raw`[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?`;
+const coordinatePair = new RegExp(String.raw`^(${coordinateNumber})\s+(${coordinateNumber})$`);
+
+export function spatialJsonValue(value: unknown, srid: number | null): unknown {
+  if (typeof value !== "string") return value;
+  const wkt = cleanWktInput(value);
+  if (!/^(?:MULTI)?(?:POINT|LINESTRING|POLYGON)\s*\(/i.test(wkt) || !wkt.endsWith(")")) return value;
+  const body = wkt.slice(wkt.indexOf("("));
+  if (/[(,]\s*[,)]/.test(body)) return value;
+  let depth = 0;
+  let count = 0;
+  for (const part of body.matchAll(/[(),]|[^(),]+/g)) {
+    const token = part[0].trim();
+    if (token === "(") {
+      depth++;
+      if (depth > 3) return value;
+    } else if (token === ")") {
+      depth--;
+      if (depth < 0) return value;
+    } else if (token && token !== ",") {
+      const pair = coordinatePair.exec(token);
+      if (!pair || !Number.isFinite(Number(pair[1])) || !Number.isFinite(Number(pair[2]))) return value;
+      count++;
+    }
+  }
+  if (depth !== 0 || !count) return value;
+  const geometry = wktToGeoJson(wkt);
+  if (!geometry || geometry.coordinates.flat(3).length !== count * 2) return value;
+  const embedded = value.trim().match(/^SRID=(\d+)\s*;/i);
+  return { ...geometry, srid: embedded ? Number(embedded[1]) : srid };
+}
+
 /** GeoJSON geometry type. */
 export interface GeoJsonGeometry {
   type: string;

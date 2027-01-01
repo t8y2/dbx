@@ -34,6 +34,7 @@ mod mysql_binary;
 mod mysql_dameng;
 mod mysql_doris;
 use mysql_remote_read::CompressedSession;
+mod mongo_values;
 mod mysql_load;
 mod mysql_local_copy;
 mod mysql_remote_read;
@@ -4778,7 +4779,8 @@ fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
 
 /// PostgreSQL reports a default as an expression. Kept are the constants and the current time, which
 /// MySQL can say too; a sequence, a function or a default of a type that takes none is left out.
-fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
+/// `expression_defaults` tells whether the server takes one for text and JSON, in parentheses.
+fn postgres_to_mysql_default(value: &str, target_type: &str, expression_defaults: bool) -> Option<String> {
     static CONSTANT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(r#"(?s)\A\(?('(?:[^']|'')*'|-?[0-9.]+)\)?(?:::[a-zA-Z_ ."]+(?:\([0-9, ]+\)[a-zA-Z_ ]*)?)?\z"#)
             .expect("valid constant regex")
@@ -4795,7 +4797,10 @@ fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
         target_type.strip_suffix(')').and_then(|kind| kind.split_once('(')).unwrap_or((target_type, "0"));
     let constant = CONSTANT.captures(value).map(|found| found[1].to_string());
     match base.trim().to_ascii_uppercase().as_str() {
-        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "BLOB" | "LONGBLOB" | "JSON" => None,
+        "BLOB" | "LONGBLOB" => None,
+        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "JSON" => {
+            constant.filter(|_| expression_defaults).as_deref().and_then(postgres_mysql_text_default)
+        }
         "TINYINT" if value.eq_ignore_ascii_case("true") => Some("1".into()),
         "TINYINT" if value.eq_ignore_ascii_case("false") => Some("0".into()),
         "DATETIME" => match NOW.captures(&value.to_ascii_uppercase()) {
@@ -4810,6 +4815,31 @@ fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
         // A backslash is an ordinary character in PostgreSQL's constants.
         _ => constant.map(|value| value.replace('\\', r"\\")),
     }
+}
+
+fn postgres_mysql_text_default(literal: &str) -> Option<String> {
+    let value = literal.strip_prefix('\'')?.strip_suffix('\'')?;
+    if !value.contains('\\') {
+        return Some(format!("({literal})"));
+    }
+
+    // A hex literal preserves the original backslash under either MySQL SQL mode.
+    let value = value.replace("''", "'");
+    let hex = value.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    Some(format!("(CONVERT(X'{hex}' USING utf8mb4))"))
+}
+
+/// MySQL supports text and JSON expression defaults since 8.0.13. NDB does
+/// not support expression defaults, even on a server with a recent version.
+fn mysql_takes_expression_defaults(version: &str, default_storage_engine: &str) -> bool {
+    let other = ["mariadb", "tidb", "oceanbase", "starrocks", "doris"];
+    let lower = version.to_ascii_lowercase();
+    let mut parts = version.split(|c: char| !c.is_ascii_digit()).map_while(|part| part.parse::<u32>().ok());
+    let number = [(); 3].map(|()| parts.next().unwrap_or_default());
+    number >= [8, 0, 13]
+        && !other.iter().any(|name| lower.contains(name))
+        && !default_storage_engine.is_empty()
+        && !["ndb", "ndbcluster"].iter().any(|name| default_storage_engine.eq_ignore_ascii_case(name))
 }
 
 fn dameng_to_postgres_default(value: &str, target_type: &str) -> Option<String> {
@@ -4848,6 +4878,7 @@ fn column_default_clause(
     source_db: &DatabaseType,
     target_db: &DatabaseType,
     target_type: &str,
+    expression_defaults: bool,
 ) -> Option<String> {
     if is_postgres_compat_transfer(source_db, target_db) {
         return postgres_default_clause(column, source_schema, target_schema, source_db, target_db);
@@ -4862,7 +4893,8 @@ fn column_default_clause(
             return None;
         }
         if is_postgres_transfer_dialect(source_db) && *target_db == DatabaseType::Mysql {
-            return postgres_to_mysql_default(default_value, target_type).map(|value| format!("DEFAULT {value}"));
+            return postgres_to_mysql_default(default_value, target_type, expression_defaults)
+                .map(|value| format!("DEFAULT {value}"));
         }
         return Some(format!("DEFAULT {}", format_mysql_default_literal(default_value, &column.data_type)));
     }
@@ -6956,6 +6988,7 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
             _ => "DOUBLE".into(),
         },
         "decimal" | "numeric" | "number" if *target_db == DatabaseType::DuckDb => duckdb_decimal_type(&t),
+        "decimal" | "numeric" | "number" if is_sqlite_transfer_dialect(target_db) => sqlite_decimal_type(&t).into(),
         "decimal" | "numeric" | "number" => {
             if t.contains('(') {
                 let params = &t[t.find('(').unwrap()..];
@@ -7110,6 +7143,27 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
     }
 }
 
+/// SQLite NUMERIC affinity converts decimal text to a signed integer or a double.
+/// Use TEXT if either the precision or the magnitude can make that conversion lose digits.
+fn sqlite_decimal_type(source_type: &str) -> &'static str {
+    let Some((params, _)) = source_type.split_once('(').and_then(|(_, tail)| tail.split_once(')')) else {
+        return "TEXT";
+    };
+    let mut parts = params.split(',').map(str::trim);
+    let precision = parts.next().and_then(|value| value.parse::<i32>().ok());
+    let scale = parts.next().map_or(Some(0), |value| value.parse::<i32>().ok());
+    match (precision, scale, parts.next()) {
+        (Some(precision), Some(scale), None)
+            if precision > 0 && scale <= 0 && precision.saturating_sub(scale) <= 18 =>
+        {
+            "NUMERIC"
+        }
+        // A positive scale above 307 can produce subnormal values or underflow.
+        (Some(1..=15), Some(1..=307), None) => "NUMERIC",
+        _ => "TEXT",
+    }
+}
+
 /// SQLite and the databases that embed it (`rqlite`, Turso, Cloudflare D1) all
 /// use SQLite's storage classes, where any column with INTEGER affinity holds a
 /// 64-bit signed integer regardless of the width its declared type suggests.
@@ -7178,6 +7232,7 @@ fn generate_create_table_ddl_with_column_quoting(
         catalog,
         quote_target_column_names,
         false,
+        false,
     )
 }
 
@@ -7194,6 +7249,7 @@ fn generate_create_table_ddl_with_source_profile(
     catalog: Option<&str>,
     quote_target_column_names: bool,
     strip_not_null: bool,
+    expression_defaults: bool,
 ) -> String {
     let full_table = qualified_table(table, schema, target_db, catalog);
     // MySQL-compatible profiles can return SQL literals instead of raw string values.
@@ -7313,9 +7369,15 @@ fn generate_create_table_ddl_with_source_profile(
                         && (mysql_identity_source
                             || mysql_extra_clauses.as_ref().is_some_and(|extra| extra.auto_increment));
                     if !skip_default && !mysql_auto_increment {
-                        if let Some(default_clause) =
-                            column_default_clause(c, source_schema, schema, source_db, target_db, &mapped_type)
-                        {
+                        if let Some(default_clause) = column_default_clause(
+                            c,
+                            source_schema,
+                            schema,
+                            source_db,
+                            target_db,
+                            &mapped_type,
+                            expression_defaults,
+                        ) {
                             line.push(' ');
                             line.push_str(&default_clause);
                         }
@@ -9732,24 +9794,49 @@ fn transfer_offset_page_sql(
     catalog: Option<&str>,
     identifier_quote: Option<&str>,
 ) -> String {
-    let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
     let col_list = columns
         .iter()
         .map(|c| quote_identifier_with_explicit_quote(c, db_type, identifier_quote))
         .collect::<Vec<_>>()
         .join(", ");
+    transfer_offset_page_sql_from_projection(
+        &col_list,
+        table,
+        schema,
+        db_type,
+        offset,
+        limit,
+        order_by_columns,
+        catalog,
+        identifier_quote,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transfer_offset_page_sql_from_projection(
+    col_list: &str,
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    offset: u64,
+    limit: usize,
+    order_by_columns: &[String],
+    catalog: Option<&str>,
+    identifier_quote: Option<&str>,
+) -> String {
+    let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
     let order_expression =
         postgres_order_by_expression_with_identifier_quote(order_by_columns, db_type, identifier_quote);
 
     match db_type {
         DatabaseType::Iris => {
             let order_by = format!(" ORDER BY {}", order_expression.as_deref().unwrap_or("%ID"));
-            build_iris_table_select_sql(&col_list, &full_table, "", &order_by, limit, offset)
+            build_iris_table_select_sql(col_list, &full_table, "", &order_by, limit, offset)
         }
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => {
             let order_by = order_expression.map(|value| format!(" ORDER BY {value}")).unwrap_or_default();
             let base_sql = format!("SELECT {col_list} FROM {full_table}{order_by}");
-            oracle_rownum_page_sql(&col_list, base_sql, offset, limit)
+            oracle_rownum_page_sql(col_list, base_sql, offset, limit)
         }
         DatabaseType::Informix => {
             let order_by = order_expression.map(|value| format!(" ORDER BY {value}")).unwrap_or_default();
@@ -9761,7 +9848,7 @@ fn transfer_offset_page_sql(
         }
         DatabaseType::SqlServer => {
             let order_by = order_expression.unwrap_or_else(|| "(SELECT NULL)".to_string());
-            sqlserver_row_number_page_sql(&col_list, &full_table, &order_by, offset, limit)
+            sqlserver_row_number_page_sql(col_list, &full_table, &order_by, offset, limit)
         }
         DatabaseType::Dameng => {
             let order_by = order_expression.unwrap_or_else(|| "(SELECT NULL)".to_string());
@@ -10119,12 +10206,35 @@ pub fn keyset_pagination_sql_with_identifier_quote(
     limit: usize,
     identifier_quote: Option<&str>,
 ) -> String {
-    let full_table = qualified_table_with_identifier_quote(table, schema, db_type, None, identifier_quote);
     let col_list = columns
         .iter()
         .map(|c| quote_identifier_with_identifier_quote(c, db_type, identifier_quote))
         .collect::<Vec<_>>()
         .join(", ");
+    keyset_page_sql_from_projection(
+        &col_list,
+        table,
+        schema,
+        db_type,
+        primary_keys,
+        last_pk_values,
+        limit,
+        identifier_quote,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn keyset_page_sql_from_projection(
+    col_list: &str,
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    primary_keys: &[String],
+    last_pk_values: &[serde_json::Value],
+    limit: usize,
+    identifier_quote: Option<&str>,
+) -> String {
+    let full_table = qualified_table_with_identifier_quote(table, schema, db_type, None, identifier_quote);
     let order = primary_keys
         .iter()
         .map(|pk| format!("{} ASC", quote_identifier_with_identifier_quote(pk, db_type, identifier_quote)))
@@ -10136,7 +10246,7 @@ pub fn keyset_pagination_sql_with_identifier_quote(
     match db_type {
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => {
             let base_sql = format!("SELECT {col_list} FROM {full_table}{where_clause} ORDER BY {order}");
-            oracle_rownum_page_sql(&col_list, base_sql, 0, limit)
+            oracle_rownum_page_sql(col_list, base_sql, 0, limit)
         }
         DatabaseType::Informix => {
             format!("SELECT FIRST {limit} {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
@@ -10863,18 +10973,6 @@ fn mongo_documents_to_rows(documents: &[serde_json::Value], columns: &[String]) 
                 .iter()
                 .map(|column| object.and_then(|values| values.get(column)).cloned().unwrap_or(serde_json::Value::Null))
                 .collect()
-        })
-        .collect()
-}
-
-fn sql_rows_to_mongo_documents(columns: &[String], rows: &[Vec<serde_json::Value>]) -> Vec<serde_json::Value> {
-    rows.iter()
-        .map(|row| {
-            let mut document = serde_json::Map::new();
-            for (index, column) in columns.iter().enumerate() {
-                document.insert(column.clone(), row.get(index).cloned().unwrap_or(serde_json::Value::Null));
-            }
-            serde_json::Value::Object(document)
         })
         .collect()
 }
@@ -15261,6 +15359,13 @@ where
     let mut keyset_usable = true;
     // Table-level paging order, resolved on the first page and reused after.
     let mut paging_order_cache: Option<TransferPagingOrder> = None;
+    let mysql_timestamps_use_epoch = *source_db_type == DatabaseType::Mysql
+        && state
+            .configs
+            .read()
+            .await
+            .get(&request.source_connection_id)
+            .is_some_and(|config| is_mysql_compatible_transfer_profile(config.driver_profile.as_deref()));
 
     loop {
         if is_cancelled(&request.transfer_id).await {
@@ -15302,7 +15407,22 @@ where
                 request.source_catalog.as_deref(),
             )
             .await?;
-            let col_names = columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
+            let mysql_timestamps = if mysql_timestamps_use_epoch {
+                columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, column)| {
+                        column
+                            .data_type
+                            .split('(')
+                            .next()
+                            .is_some_and(|base| base.trim().eq_ignore_ascii_case("timestamp"))
+                    })
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             let paging_order = match paging_order_cache.as_ref() {
                 Some(paging_order) => paging_order.clone(),
                 None => {
@@ -15327,9 +15447,22 @@ where
             } else {
                 None
             };
+            let quote = if keyset_indexes.is_some() {
+                quote_identifier_with_identifier_quote
+            } else {
+                quote_identifier_with_explicit_quote
+            };
+            let mut projection =
+                columns.iter().map(|column| quote(&column.name, source_db_type, source_quote)).collect::<Vec<_>>();
+            // Keep the regular row and its keyset values unaltered. An additional
+            // expression supplies the stored UTC instant, including across DST changes.
+            for index in &mysql_timestamps {
+                projection.push(format!("CAST(FLOOR(UNIX_TIMESTAMP({}) * 1000) AS SIGNED)", projection[*index]));
+            }
+            let projection = projection.join(", ");
             let sql = if keyset_indexes.is_some() {
-                keyset_pagination_sql_with_identifier_quote(
-                    &col_names,
+                keyset_page_sql_from_projection(
+                    &projection,
                     table,
                     &request.source_schema,
                     source_db_type,
@@ -15339,8 +15472,8 @@ where
                     source_quote,
                 )
             } else {
-                transfer_offset_page_sql(
-                    &col_names,
+                transfer_offset_page_sql_from_projection(
+                    &projection,
                     table,
                     &request.source_schema,
                     source_db_type,
@@ -15368,7 +15501,7 @@ where
                     }
                 }
             }
-            sql_rows_to_mongo_documents(&col_names, &result.rows)
+            mongo_values::sql_rows_to_mongo_documents(&columns, &result.rows, &mysql_timestamps)
         };
 
         let row_count = documents.len();
@@ -15377,25 +15510,14 @@ where
         }
 
         if is_mongodb_transfer_type(target_db_type) {
-            if is_mongodb_transfer_type(source_db_type) {
-                insert_mongo_documents_extended_json_for_transfer(
-                    state,
-                    &request.target_connection_id,
-                    &request.target_database,
-                    &target_table,
-                    &documents,
-                )
-                .await
-            } else {
-                insert_mongo_documents_for_transfer(
-                    state,
-                    &request.target_connection_id,
-                    &request.target_database,
-                    &target_table,
-                    &documents,
-                )
-                .await
-            }
+            insert_mongo_documents_extended_json_for_transfer(
+                state,
+                &request.target_connection_id,
+                &request.target_database,
+                &target_table,
+                &documents,
+            )
+            .await
             .map_err(|e| format!("Insert failed for MongoDB collection '{target_table}' at offset {offset}: {e}"))?;
         } else {
             if !sql_target_prepared {
@@ -15434,6 +15556,7 @@ where
                             request.target_catalog.as_deref(),
                             request.quote_target_column_names,
                             request.strip_not_null,
+                            false,
                         );
                         let target_table_created = transfer_create_table_created(
                             execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&ddl, target_quote))
@@ -22947,6 +23070,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             None,
             true,
             false,
+            false,
         );
         assert!(default_ddl.contains("\"id\" INTEGER GENERATED BY DEFAULT AS IDENTITY NOT NULL"), "{default_ddl}");
         assert!(default_ddl.contains("\"name\" VARCHAR(100 CHAR) NOT NULL"), "{default_ddl}");
@@ -22966,6 +23090,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             None,
             true,
             true,
+            false,
         );
         assert!(stripped_ddl.contains("\"id\" INTEGER GENERATED BY DEFAULT AS IDENTITY NOT NULL"), "{stripped_ddl}");
         assert!(stripped_ddl.contains("\"name\" VARCHAR(100 CHAR),"), "{stripped_ddl}");
@@ -23004,6 +23129,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 None,
                 true,
                 true,
+                false,
             );
             let lines: Vec<&str> = ddl.lines().collect();
             let tenant_line = lines.iter().find(|line| line.contains("tenant_id")).expect("tenant_id line");
@@ -23548,7 +23674,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
         let column = db::ColumnInfo { column_default: Some("b'0'".to_string()), ..test_column("deleted", "bit(1)") };
         assert_eq!(
-            column_default_clause(&column, "app", "app", &DatabaseType::Mysql, &DatabaseType::Mysql, "bit(1)"),
+            column_default_clause(&column, "app", "app", &DatabaseType::Mysql, &DatabaseType::Mysql, "bit(1)", false),
             Some("DEFAULT b'0'".to_string())
         );
     }
@@ -26104,19 +26230,6 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         };
 
         assert_eq!(mongo_documents_for_transfer(result, true), vec![json!({"id": 1}), json!({"id": 2})]);
-    }
-
-    #[test]
-    fn sql_rows_to_mongo_documents_maps_columns_to_fields() {
-        let documents = sql_rows_to_mongo_documents(
-            &[String::from("id"), String::from("name"), String::from("active")],
-            &[vec![json!(1), json!("Ada")], vec![json!(2), json!("Grace"), json!(true)]],
-        );
-
-        assert_eq!(
-            documents,
-            vec![json!({"id": 1, "name": "Ada", "active": null}), json!({"id": 2, "name": "Grace", "active": true})]
-        );
     }
 
     #[test]
@@ -32389,14 +32502,54 @@ SELECT 1 FROM dual"#
             ("lower('A'::text)", "VARCHAR(20)", None),
             ("'a'::text || 'b'::text", "VARCHAR(20)", None),
         ] {
-            assert_eq!(postgres_to_mysql_default(value, target).as_deref(), expected, "{value}");
+            assert_eq!(postgres_to_mysql_default(value, target, false).as_deref(), expected, "{value}");
+        }
+        for (value, target, expected) in [
+            ("'none'::text", "TEXT", Some("('none')")),
+            (r"'it''s C:\tmp'::text", "LONGTEXT", Some("(CONVERT(X'6974277320433a5c746d70' USING utf8mb4))")),
+            ("'{}'::jsonb", "JSON", Some("('{}')")),
+            (r#"'{"x":"\n"}'::jsonb"#, "JSON", Some("(CONVERT(X'7b2278223a225c6e227d' USING utf8mb4))")),
+            (r"'\x00'::bytea", "LONGBLOB", None),
+            ("lower('A'::text)", "TEXT", None),
+            ("'new'::character varying", "VARCHAR(20)", Some("'new'")),
+        ] {
+            assert_eq!(postgres_to_mysql_default(value, target, true).as_deref(), expected, "{value}");
         }
         // The other databases of the family take other types, so their defaults stay as they were.
         let column = db::ColumnInfo { column_default: Some("now()".into()), ..test_column("at", "timestamp") };
         assert_eq!(
-            column_default_clause(&column, "app", "app", &DatabaseType::Postgres, &DatabaseType::Doris, "TIMESTAMP"),
+            column_default_clause(
+                &column,
+                "app",
+                "app",
+                &DatabaseType::Postgres,
+                &DatabaseType::Doris,
+                "TIMESTAMP",
+                true
+            ),
             Some("DEFAULT now()".into())
         );
+    }
+
+    #[test]
+    fn only_mysql_itself_takes_expression_defaults() {
+        for (version, takes) in [
+            ("8.0.13", true),
+            ("8.4.6", true),
+            ("9.1.0-commercial", true),
+            ("8.0.12", false),
+            ("5.7.44-log", false),
+            ("8.0.11-TiDB-v8.1.0", false),
+            ("8.0.30-TiDB-v7.5.0", false),
+            ("5.5.5-10.6.12-MariaDB", false),
+            ("11.4.2-MariaDB", false),
+            ("", false),
+        ] {
+            assert_eq!(mysql_takes_expression_defaults(version, "InnoDB"), takes, "{version}");
+        }
+        for engine in ["ndbcluster", "NDB", ""] {
+            assert!(!mysql_takes_expression_defaults("8.4.6", engine), "{engine}");
+        }
     }
 
     #[test]
@@ -32425,6 +32578,33 @@ SELECT 1 FROM dual"#
             normalize_postgres_transfer_bytea(&mut rows, &columns, &DatabaseType::Postgres, &target);
             assert_eq!(escape_value_typed(&rows[0][0], &target, Some(kind)), literal, "{target:?}");
         }
+    }
+
+    #[test]
+    fn decimals_a_double_cannot_keep_are_text_in_sqlite() {
+        for (source, target) in [
+            ("numeric(10,2)", "NUMERIC"),
+            ("numeric(15, 6)", "NUMERIC"),
+            ("numeric(16,6)", "TEXT"),
+            ("decimal(18,0)", "NUMERIC"),
+            ("decimal(18)", "NUMERIC"),
+            ("decimal(19,0)", "TEXT"),
+            ("numeric(13,-5)", "NUMERIC"),
+            ("numeric(15,-5)", "TEXT"),
+            ("number(16,-2)", "NUMERIC"),
+            ("numeric(3,307)", "NUMERIC"),
+            ("numeric(3,350)", "TEXT"),
+            ("decimal(20,6) unsigned", "TEXT"),
+            ("numeric", "TEXT"),
+            ("number(*,2)", "TEXT"),
+        ] {
+            for target_db in
+                [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1]
+            {
+                assert_eq!(map_column_type(source, &DatabaseType::Postgres, &target_db), target, "{source}");
+            }
+        }
+        assert_eq!(map_column_type("DECIMAL(38,10)", &DatabaseType::Sqlite, &DatabaseType::Sqlite), "DECIMAL(38,10)");
     }
 
     #[test]

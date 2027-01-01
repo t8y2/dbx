@@ -585,6 +585,7 @@ function annotateQueryResultSources(
   sourceDocumentSql?: string,
   sqlServerBatch?: ReturnType<typeof sqlServerResultBatchRanges>,
   executionTarget?: MultiDbExecutionTarget,
+  parameterSource?: { editorSql: string; template: string },
 ): { results: QueryResult[]; useDatabase?: string } {
   if (executionTarget && results.length > 1) results[0]!.batchExecutionTarget = executionTarget;
   // A connection-level target has an explicit empty database. The saved
@@ -637,6 +638,9 @@ function annotateQueryResultSources(
   }
   if (sqlServerSources) useDatabase = sqlServerUseDatabase;
   const statements = sqlServerSources ?? splitSqlStatementRanges(sql, databaseType, parameterOptions);
+  const markerLines = parameterSource && !implicitBatch && !variableSources && statements.length > 1 ? parameterMarkerLineOffsets(parameterSource.editorSql, parameterSource.template, sourceOffset, statements.length, databaseType, parameterOptions) : undefined;
+  // 不完整的手动事务或夹杂消息的返回值只能使用后端给出的语句编号。
+  const oneToOne = markerLines && !endedManualTransaction && statements.length === dataResults.length && dataResults.every((result) => !result.server_message && result.statement_index === undefined);
   // The backend positions errors against the SQL it actually received. When the
   // sent SQL was rewritten (pagination wrapper, injected hidden keys…), record
   // each statement's executed text so the error mapper can project the position
@@ -672,6 +676,7 @@ function annotateQueryResultSources(
       markResultReplayUnavailable(result);
       continue;
     }
+    if (markerLines && !result.server_message && (oneToOne || explicitIndex === sourceIndex)) result.parameterMarkerLine = markerLines[sourceIndex];
     const sourcePreamble = sqlServerSources?.[sourceIndex]?.preamble;
     annotateQueryResultSource(result, statement.sql, statementDatabase || labelDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to }, sourcePreamble);
     const executedStatement = sourcePreamble && dataResults.length === 1 && executedSql && executedSql !== sql ? executedSql : alignedExecutedStatements?.[sourceIndex]?.sql;
@@ -10349,6 +10354,7 @@ export const useQueryStore = defineStore("query", () => {
         options?.sourceOffset === undefined || options?.manualSelection ? undefined : tab.sql,
         sqlServerBatch,
         resultExecutionTarget,
+        !tab.batchSqlExecution && options?.parameterTemplate ? { editorSql: tab.sql, template: options.parameterTemplate } : undefined,
       );
       if (previousResultComments.size > 0) {
         annotatedResults.results.forEach((result, index) => {

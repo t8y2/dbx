@@ -2026,6 +2026,8 @@ export interface QueryResult {
    * back to the whole submitted script.
    */
   sourceStatementAmbiguous?: true;
+  /** 仅供无批次进度时的编辑器行首标记使用，不参与结果重放。 */
+  parameterMarkerLine?: number;
   /** Absolute offsets in the editor document at execution time. */
   sourceFrom?: number;
   sourceTo?: number;

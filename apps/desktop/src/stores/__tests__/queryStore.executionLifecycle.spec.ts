@@ -1125,7 +1125,8 @@ describe("query execution ownership", () => {
     vi.mocked(api.beginManualTransaction).mockResolvedValue("mysql-manual");
     vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), statement_index: index, execution_error: true, manual_transaction_session_ended: true }]);
     await store.executeCurrentSql("SELECT 123456789;\nSELECT 3", { tabId: id, parameterTemplate: tab.sql });
-    const markers = statementExecutionMarkers(tab.sql, tab.results, "mysql", tab.resultBaseSql, tab.resultEditorFingerprint);
+    const results = tab.results ?? (tab.result ? [tab.result] : undefined);
+    const markers = statementExecutionMarkers(tab.sql, results, "mysql", tab.resultBaseSql, tab.resultEditorFingerprint);
     expect(markers).toMatchObject(index === undefined ? [] : [{ from: tab.sql.indexOf("SELECT :b"), status: "error" }]);
   });
 

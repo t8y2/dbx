@@ -714,11 +714,11 @@ export function statementExecutionMarkers(
     // Their preserved editor ranges still identify the executed selection; never
     // infer an unindexed result's position from its order in the result array.
     if (statementIndex === undefined) {
-      if (!absoluteRange || !submittedStatementTexts.has(result.sourceStatement)) continue;
+      if ((!absoluteRange && result.parameterMarkerLine === undefined) || !submittedStatementTexts.has(result.sourceStatement)) continue;
     } else if (submittedStatements[statementIndex]?.sql !== result.sourceStatement) continue;
     const range = absoluteRange ?? (submittedSql === editorSql && statementIndex !== undefined ? submittedStatements[statementIndex] : undefined);
-    if (!range) continue;
-    const from = lineStartOffset(editorSql, range.from);
+    const from = result.parameterMarkerLine ?? (range ? lineStartOffset(editorSql, range.from) : undefined);
+    if (from === undefined) continue;
     const current = byLine.get(from) ?? { success: 0, error: 0 };
     if (result.execution_error === true) current.error += 1;
     else current.success += 1;

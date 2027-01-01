@@ -22,6 +22,7 @@ import { useSettingsStore } from "../settingsStore";
 vi.mock("@/lib/diagram/explainPlan", async (load) => ({ ...(await load<typeof import("@/lib/diagram/explainPlan")>()), buildExplainSql: vi.fn() }));
 vi.mock("@/lib/backend/api", async (load) => ({
   ...(await load<typeof import("@/lib/backend/api")>()),
+  saveOpenTabsState: vi.fn(),
   cancelQuery: vi.fn(),
   executeQuery: vi.fn(),
   getExplainInfo: vi.fn(),
@@ -80,6 +81,59 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  describe("editor draft before execution", () => {
+    function setupDraft() {
+      const context = setupSql();
+      context.tab.sql = "SELECT :customer;\\nSELECT 2;";
+      vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
+      return context;
+    }
+
+    it("leaves normal runs on the existing deferred save by default", async () => {
+      const { store, id } = setupDraft();
+      await store.executeCurrentSql("SELECT 71", { tabId: id });
+      expect(api.saveOpenTabsState).not.toHaveBeenCalled();
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+    });
+
+    it("waits for the original script, not the selected statement or substituted values", async () => {
+      const { store, id, tab } = setupDraft();
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      const disk = deferred<void>();
+      vi.mocked(api.saveOpenTabsState).mockReturnValueOnce(disk.promise);
+      const first = store.executeCurrentSql("SELECT 71", { tabId: id });
+      await vi.waitFor(() => expect(api.saveOpenTabsState).toHaveBeenCalledOnce());
+      const snapshot = vi.mocked(api.saveOpenTabsState).mock.calls[0]![0];
+      expect(snapshot.tabs.find((item) => item.id === id)?.sql).toBe(tab.sql);
+      expect(JSON.stringify(snapshot)).not.toContain("SELECT 71");
+      expect(await store.executeCurrentSql("SELECT 71", { tabId: id })).toBe(false);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      disk.resolve();
+      await first;
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2]).toContain("SELECT 71");
+      expect(store.isTabDirty(tab)).toBe(true);
+    });
+
+    it.each(["cancel", "edit", "database", "error"])("does not dispatch stale SQL on %s", async (reason) => {
+      const { store, id, tab } = setupDraft();
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      const disk = deferred<void>();
+      vi.mocked(api.saveOpenTabsState).mockReturnValueOnce(disk.promise);
+      const run = store.executeCurrentSql("SELECT 71", { tabId: id });
+      await vi.waitFor(() => expect(api.saveOpenTabsState).toHaveBeenCalledOnce());
+      if (reason === "cancel") await store.cancelTabExecution(id);
+      if (reason === "edit") tab.sql = "SELECT 2";
+      if (reason === "database") store.updateDatabase(id, "other");
+      if (reason === "error") disk.reject(new Error("disk full"));
+      else disk.resolve();
+      expect(await run).toBe(false);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.cancelQuery).not.toHaveBeenCalled();
+      expect(tab.isExecuting).toBe(false);
+    });
+  });
+
   describe("Oracle batch row identity (#18280)", () => {
     const a = "SELECT * FROM TEMP_IDS_A T WHERE 1=1";
     const b = "SELECT * FROM TEMP_IDS_B T WHERE 1=1";

@@ -8583,6 +8583,9 @@ export default withEnglishFallback({
     executeSync: "執行同步",
     syncSuccess: "同步執行成功",
     swap: "交換來源與目標",
+    syncHistory: "同步記錄",
+    syncHistoryHint: "目前視窗最近 50 次同步。已處理數包含失敗項目，不代表已提交。",
+    syncProcessed: "已處理",
     syncProgress: "執行中： {current}/{total}",
     syncSummary: "成功 {success} 條，失敗 {failed} 條",
     operationLabel: {

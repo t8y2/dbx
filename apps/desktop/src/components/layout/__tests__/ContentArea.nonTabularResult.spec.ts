@@ -11,6 +11,12 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import type { TabOutputView } from "@/types/database";
 import ContentArea from "../ContentArea.vue";
 
+// 只验证结果区选中了哪个面板，不让网格预加载跨过组件测试的卸载时机。
+vi.mock("@/components/grid/DataGrid.vue", () => ({
+  __esModule: true,
+  default: { template: "<div data-grid-root />" },
+}));
+
 async function mountResult(parallel: boolean, initial: TabOutputView = "result", dbType: "oracle" | "redis" | "elasticsearch" = "oracle") {
   const installedPlugins = vi.spyOn(api, "listPlugins").mockResolvedValue([]);
   onTestFinished(() => {
@@ -84,11 +90,13 @@ it("preserves a selected summary for a completed non-tabular run", async () => {
 });
 
 it("does not switch away from a tabular result even when it has zero rows", async () => {
-  const { view, tab, result } = await mountResult(false);
+  const { root, view, tab, result } = await mountResult(false);
   tab.result = { ...result, columns: ["id"] };
   tab.isExecuting = false;
+  await vi.dynamicImportSettled();
   await nextTick();
   expect(view.value).toBe("result");
+  expect(root.querySelector("[data-grid-root]")).not.toBeNull();
 });
 it("uses the summary when the selected result has neither rows nor messages", async () => {
   const { view, tab, result } = await mountResult(false);
@@ -104,7 +112,9 @@ it("keeps a Redis console response visible even when it has no grid columns", as
   tab.sql = "PING";
   tab.result = { ...result, redis_console_output: "PONG", sourceStatement: tab.sql };
   tab.isExecuting = false;
-  await vi.waitFor(() => expect(root.querySelector("[data-redis-query-console]")?.textContent).toContain("PONG"));
+  await nextTick();
+  await vi.dynamicImportSettled();
+  expect(root.querySelector("[data-redis-query-console]")?.textContent).toContain("PONG");
   expect(view.value).toBe("result");
   expect(select).not.toHaveBeenCalledWith(tab.id, "messages");
 });
@@ -114,7 +124,9 @@ it("keeps an Elasticsearch REST response in its JSON panel", async () => {
   tab.sql = "GET /_cluster/health";
   tab.result = { ...result, columns: ["status", "response"], rows: [[200, '{"status":"green"}']], sourceStatement: tab.sql };
   tab.isExecuting = false;
-  await vi.waitFor(() => expect(root.querySelector("[data-elasticsearch-json-response-root]")?.textContent).toContain("HTTP 200"));
+  await nextTick();
+  await vi.dynamicImportSettled();
+  expect(root.querySelector("[data-elasticsearch-json-response-root]")?.textContent).toContain("HTTP 200");
   expect(view.value).toBe("result");
   expect(select).not.toHaveBeenCalledWith(tab.id, "messages");
 });

@@ -4552,13 +4552,26 @@ fn postgres_column_type_sql(
     source_db: &DatabaseType,
     target_db: &DatabaseType,
 ) -> String {
+    let mapped_type = mapped_column_type_sql(column, source_schema, target_schema, source_db, target_db);
+    // A ClickHouse column takes no NULL unless its type says so: it would store 0, an empty text
+    // or the year 1970 instead. Types from ClickHouse already encode their nullability.
+    let needs_nullable = *target_db == DatabaseType::ClickHouse && source_db != target_db;
+    if needs_nullable && column.is_nullable {
+        format!("Nullable({mapped_type})")
+    } else {
+        mapped_type
+    }
+}
+
+fn mapped_column_type_sql(
+    column: &db::ColumnInfo,
+    source_schema: &str,
+    target_schema: &str,
+    source_db: &DatabaseType,
+    target_db: &DatabaseType,
+) -> String {
     let clickhouse_type = clickhouse_temporal_column_type(column, source_db, target_db)
         .or_else(|| clickhouse_numeric_column_type(column, source_db, target_db));
-    if is_mongodb_transfer_type(source_db) && *target_db == DatabaseType::ClickHouse {
-        // Any document can lack a field. ClickHouse would otherwise store 0 or the year 1970.
-        let mapped_type = clickhouse_type.unwrap_or_else(|| map_column_type(&column.data_type, source_db, target_db));
-        return format!("Nullable({mapped_type})");
-    }
     if let Some(mapped_type) = clickhouse_type {
         return mapped_type;
     }
@@ -7650,6 +7663,9 @@ fn generate_create_table_ddl_with_source_profile(
             ddl.push_str(" ENGINE = MergeTree() ORDER BY tuple()");
         } else {
             ddl.push_str(&format!(" ENGINE = MergeTree() ORDER BY ({})", pks.join(", ")));
+            if columns.iter().any(|column| column.is_primary_key && column.is_nullable) {
+                ddl.push_str(" SETTINGS allow_nullable_key = 1");
+            }
         }
     }
 
@@ -12381,7 +12397,7 @@ pub async fn get_columns_for_transfer(
         }
         PoolKind::Sqlite(p) => {
             let p = p.clone();
-            db::sqlite::get_columns(&p, &schema, &table).await
+            db::sqlite::get_columns_with_effective_nullability(&p, &schema, &table).await
         }
         _ => Err("Unsupported database type".to_string()),
     }
@@ -25242,7 +25258,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             None,
         );
 
-        assert!(ddl.contains("`created_at` DateTime64(6)"), "ddl: {ddl}");
+        assert!(ddl.contains("`created_at` Nullable(DateTime64(6))"), "ddl: {ddl}");
     }
 
     #[test]
@@ -26567,6 +26583,88 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             |column| clickhouse_temporal_column_type(column, &DatabaseType::Postgres, &DatabaseType::ClickHouse);
         assert_eq!(ddl_type(&zoned).as_deref(), Some("DateTime64(3, 'UTC')"));
         assert_eq!(ddl_type(&test_column("t", "timestamp(3)")).as_deref(), Some("DateTime64(3)"));
+    }
+
+    #[test]
+    fn only_columns_that_can_be_null_are_nullable_in_clickhouse() {
+        use DatabaseType::*;
+        let column = |data_type: &str, is_nullable: bool, is_primary_key: bool| db::ColumnInfo {
+            is_nullable,
+            is_primary_key,
+            ..test_column("c", data_type)
+        };
+        for (source, column, expected) in [
+            (Postgres, column("integer", true, false), "Nullable(INTEGER)"),
+            (Postgres, column("integer", false, false), "INTEGER"),
+            (Sqlite, column("text", true, true), "Nullable(TEXT)"),
+            (Mysql, column("datetime(3)", true, false), "Nullable(DateTime64(3))"),
+            (Postgres, column("integer[]", true, false), "Nullable(TEXT)"),
+            (ClickHouse, column("Array(Int32)", true, false), "Array(Int32)"),
+            (ClickHouse, column("Nullable(Int32)", true, false), "Nullable(Int32)"),
+        ] {
+            assert_eq!(postgres_column_type_sql(&column, "", "", &source, &ClickHouse), expected, "{source:?}");
+        }
+        assert_eq!(postgres_column_type_sql(&column("integer", true, false), "", "", &Postgres, &Mysql), "INT");
+    }
+
+    #[tokio::test]
+    async fn clickhouse_ddl_keeps_sqlite_nullable_sorting_keys() {
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE nullable_key (id TEXT PRIMARY KEY);
+             CREATE TABLE indexed_integer_key (id INTEGER PRIMARY KEY DESC);
+             CREATE TABLE rowid_key (id INTEGER PRIMARY KEY);
+             CREATE TABLE required_key (id TEXT NOT NULL PRIMARY KEY);",
+        )
+        .await
+        .unwrap();
+
+        for (table, nullable) in
+            [("nullable_key", true), ("indexed_integer_key", true), ("rowid_key", false), ("required_key", false)]
+        {
+            let columns = db::sqlite::get_columns_with_effective_nullability(&pool, "main", table).await.unwrap();
+            assert_eq!(columns[0].is_nullable, nullable, "{table}");
+            let ddl = generate_create_table_ddl(
+                &columns,
+                table,
+                "",
+                "",
+                &DatabaseType::ClickHouse,
+                &DatabaseType::Sqlite,
+                None,
+                None,
+            );
+            assert_eq!(ddl.contains("Nullable("), nullable, "{ddl}");
+            assert_eq!(ddl.contains("SETTINGS allow_nullable_key = 1"), nullable, "{ddl}");
+        }
+    }
+
+    #[tokio::test]
+    async fn transfer_accepts_omitted_sqlite_rowid_alias_but_requires_indexed_keys() {
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE rowid_key (id INTEGER NOT NULL PRIMARY KEY, value TEXT);
+             CREATE TABLE indexed_key (id INTEGER PRIMARY KEY DESC NOT NULL, value TEXT);
+             CREATE TABLE without_rowid (id INTEGER PRIMARY KEY, value TEXT) WITHOUT ROWID;",
+        )
+        .await
+        .unwrap();
+
+        for (table, generated) in [("rowid_key", true), ("indexed_key", false), ("without_rowid", false)] {
+            let columns = db::sqlite::get_columns_with_effective_nullability(&pool, "main", table).await.unwrap();
+            assert!(!columns[0].is_nullable, "{table}");
+            assert_eq!(column_is_auto_increment(&columns[0]), generated, "{table}");
+            let validation =
+                validate_preexisting_target_columns(&columns, &["value".into()], &DatabaseType::Sqlite, true, table);
+            assert_eq!(validation.is_ok(), generated, "{table}: {validation:?}");
+        }
+
+        let result = db::sqlite::execute_query(&pool, "INSERT INTO rowid_key (value) VALUES ('copied') RETURNING id;")
+            .await
+            .unwrap();
+        assert_eq!(result.rows, vec![vec![serde_json::json!(1)]]);
     }
 
     #[test]

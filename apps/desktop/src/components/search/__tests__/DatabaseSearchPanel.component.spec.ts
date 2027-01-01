@@ -4,16 +4,24 @@ import { createApp, nextTick, reactive } from "vue";
 import { createI18n } from "vue-i18n";
 import DatabaseSearchPanel from "../DatabaseSearchPanel.vue";
 
-const { getConfig, ensureConnected, executeQuery, listTables } = vi.hoisted(() => ({ getConfig: vi.fn(), ensureConnected: vi.fn(), executeQuery: vi.fn(), listTables: vi.fn() }));
+const { getConfig, ensureConnected, executeQuery, listTables, getColumns, buildDatabaseSearchColumnsSql, buildDatabaseSearchSql } = vi.hoisted(() => ({
+  getColumns: vi.fn(),
+  buildDatabaseSearchColumnsSql: vi.fn(),
+  buildDatabaseSearchSql: vi.fn(),
+  getConfig: vi.fn(),
+  ensureConnected: vi.fn(),
+  executeQuery: vi.fn(),
+  listTables: vi.fn(),
+}));
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ getConfig, ensureConnected }) }));
-vi.mock("@/lib/backend/api", () => ({ executeQuery, listTables }));
+vi.mock("@/lib/backend/api", () => ({ executeQuery, listTables, getColumns, buildDatabaseSearchColumnsSql, buildDatabaseSearchSql }));
 
 beforeEach(() => {
   vi.resetAllMocks();
 });
 
-async function mountPanel(driverProfile = "sqlserver") {
-  const config = reactive({ db_type: "sqlserver", driver_profile: driverProfile });
+async function mountPanel(driverProfile = "sqlserver", databaseType = "sqlserver") {
+  const config = reactive({ db_type: databaseType, driver_profile: driverProfile });
   getConfig.mockReturnValue(config);
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -101,4 +109,24 @@ it.each(["success", "error"])("discards a late source query %s after switching t
   expect(executeQuery).toHaveBeenCalledOnce();
   expect(listTables).not.toHaveBeenCalled();
   expect(panel.getCurrentState()).toMatchObject({ results: [], generalError: "" });
+});
+
+it.each(["catalog", "empty catalog", "failing catalog"])("reads the columns of one PostgreSQL table when the schema has none: %s", async (outcome) => {
+  const { panel } = await mountPanel("postgres", "postgres");
+  listTables.mockResolvedValue([{ name: "orders", table_type: "TABLE" }]);
+  getColumns.mockResolvedValue([{ name: "note", data_type: "text", is_primary_key: false }]);
+  buildDatabaseSearchColumnsSql.mockImplementation(async (options: { tableName?: string }) => ({ sql: options.tableName ? "ONE TABLE" : "ALL TABLES" }));
+  buildDatabaseSearchSql.mockResolvedValue({ sql: "SEARCH", columns: [] });
+  executeQuery.mockImplementation(async (_connection: string, _database: string, sql: string) => {
+    if (sql !== "ONE TABLE") return { columns: [], rows: [] };
+    if (outcome === "failing catalog") throw new Error("permission denied");
+    return { columns: ["table_name", "column_name", "data_type", "is_primary_key"], rows: outcome === "catalog" ? [["orders", "paint", "paint_kind", false]] : [] };
+  });
+
+  await panel.startSearch();
+
+  expect(buildDatabaseSearchColumnsSql).toHaveBeenCalledWith(expect.objectContaining({ schema: "sales", tableName: "orders" }));
+  const fromCatalog = outcome === "catalog";
+  expect(getColumns).toHaveBeenCalledTimes(fromCatalog ? 0 : 1);
+  expect(buildDatabaseSearchSql).toHaveBeenCalledWith(expect.objectContaining({ columns: [expect.objectContaining({ name: fromCatalog ? "paint" : "note" })] }));
 });

@@ -245,7 +245,7 @@ const oceanbaseOracleCapabilities = capabilities({
   addPrimaryKey: true,
 });
 
-// Dameng (DM8): ALTER TABLE ... DROP PRIMARY KEY / ADD PRIMARY KEY is official DDL.
+// Dameng (DM8): the key is dropped by its constraint name, then ADD PRIMARY KEY.
 // Keep separate from Oracle-compatible engines so UI cannot enable PK edits without verified DDL.
 const damengCapabilities = capabilities({
   ...oracleCompatibleCapabilities,

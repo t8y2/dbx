@@ -41,6 +41,7 @@ import { crossFamilyTransferableKinds, isSameTransferFamily, isTransferPairSuppo
 import ObjectSelectionTree from "@/components/transfer/ObjectSelectionTree.vue";
 import TransferTaskTree from "@/components/transfer/TransferTaskTree.vue";
 import DataTransferProgressDialog from "@/components/transfer/DataTransferProgressDialog.vue";
+import DailyTransfer from "./DailyTransfer.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import SqlPreviewPanel from "@/components/editor/SqlPreviewPanel.vue";
 import SchemaDiffDeployStep from "@/components/diff/SchemaDiffDeployStep.vue";
@@ -2337,6 +2338,7 @@ watch(
         </div>
       </div>
 
+      <DailyTransfer v-if="activeTaskId" :key="activeTaskId" :task-id="activeTaskId" :disabled="!canStart || isSubmitting || isConfigDirty || skipTargetForeignKeyChecks" />
       <div v-if="isPreparingReview" class="shrink-0 space-y-1.5">
         <p role="status" class="flex justify-between text-xs text-muted-foreground">
           {{ t("transfer.preparingReview") }}

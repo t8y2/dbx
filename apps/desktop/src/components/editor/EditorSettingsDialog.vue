@@ -893,6 +893,7 @@ const editShowExecutionTargetPicker = ref(settingsStore.editorSettings.showExecu
 const editShowStatementRunButtons = ref(settingsStore.editorSettings.showStatementRunButtons);
 const editLocateCursorOnGutterExecute = ref(settingsStore.editorSettings.locateCursorOnGutterExecute);
 const editNotifySlowQueryCompletion = ref(settingsStore.editorSettings.notifySlowQueryCompletion);
+const editNotifyBackgroundTaskCompletion = ref(settingsStore.editorSettings.notifyBackgroundTaskCompletion);
 const editShowLineNumbers = ref(settingsStore.editorSettings.showLineNumbers);
 const editShowStatementEndFoldMarkers = ref(settingsStore.editorSettings.showStatementEndFoldMarkers);
 const editShowCurrentStatementFrame = ref(settingsStore.editorSettings.showCurrentStatementFrame);
@@ -1529,6 +1530,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     showStatementRunButtons: editShowStatementRunButtons.value,
     locateCursorOnGutterExecute: editLocateCursorOnGutterExecute.value,
     notifySlowQueryCompletion: editNotifySlowQueryCompletion.value,
+    notifyBackgroundTaskCompletion: editNotifyBackgroundTaskCompletion.value,
     showLineNumbers: editShowLineNumbers.value,
     showStatementEndFoldMarkers: editShowStatementEndFoldMarkers.value,
     showCurrentStatementFrame: editShowCurrentStatementFrame.value,
@@ -2433,6 +2435,7 @@ function syncEditorSettingsDraftFromStore() {
   editShowStatementRunButtons.value = settingsStore.editorSettings.showStatementRunButtons;
   editLocateCursorOnGutterExecute.value = settingsStore.editorSettings.locateCursorOnGutterExecute;
   editNotifySlowQueryCompletion.value = settingsStore.editorSettings.notifySlowQueryCompletion;
+  editNotifyBackgroundTaskCompletion.value = settingsStore.editorSettings.notifyBackgroundTaskCompletion;
   editShowLineNumbers.value = settingsStore.editorSettings.showLineNumbers;
   editShowStatementEndFoldMarkers.value = settingsStore.editorSettings.showStatementEndFoldMarkers;
   editShowCurrentStatementFrame.value = settingsStore.editorSettings.showCurrentStatementFrame;
@@ -2674,6 +2677,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   showStatementRunButtons: editShowStatementRunButtons,
   locateCursorOnGutterExecute: editLocateCursorOnGutterExecute,
   notifySlowQueryCompletion: editNotifySlowQueryCompletion,
+  notifyBackgroundTaskCompletion: editNotifyBackgroundTaskCompletion,
   showLineNumbers: editShowLineNumbers,
   showStatementEndFoldMarkers: editShowStatementEndFoldMarkers,
   showCurrentStatementFrame: editShowCurrentStatementFrame,
@@ -3398,6 +3402,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
     editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
     editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
+    editNotifyBackgroundTaskCompletion.value = DEFAULT_EDITOR_SETTINGS.notifyBackgroundTaskCompletion;
     editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
     editShowStatementEndFoldMarkers.value = DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers;
     editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
@@ -3668,6 +3673,7 @@ function resetAllDefaults() {
   editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
   editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
   editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
+  editNotifyBackgroundTaskCompletion.value = DEFAULT_EDITOR_SETTINGS.notifyBackgroundTaskCompletion;
   editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
   editShowStatementEndFoldMarkers.value = DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers;
   editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
@@ -9976,6 +9982,16 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="editor-notify-slow-query-completion" v-model="editNotifySlowQueryCompletion" class="mt-0.5" />
+                </div>
+
+                <div data-settings-search-id="editor-notify-background-task-completion" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('editor-notify-background-task-completion')]">
+                  <div class="space-y-1">
+                    <Label for="editor-notify-background-task-completion">{{ t("settings.notifyBackgroundTaskCompletion") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.notifyBackgroundTaskCompletionDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-notify-background-task-completion" v-model="editNotifyBackgroundTaskCompletion" class="mt-0.5" />
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

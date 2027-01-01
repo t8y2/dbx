@@ -1157,6 +1157,7 @@ export interface EditorSettings {
   showStatementRunButtons: boolean;
   locateCursorOnGutterExecute: boolean;
   notifySlowQueryCompletion: boolean;
+  notifyBackgroundTaskCompletion: boolean;
   showLineNumbers: boolean;
   showStatementEndFoldMarkers: boolean;
   showCurrentStatementFrame: boolean;
@@ -1677,6 +1678,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   showStatementRunButtons: true,
   locateCursorOnGutterExecute: true,
   notifySlowQueryCompletion: false,
+  notifyBackgroundTaskCompletion: false,
   showLineNumbers: true,
   showStatementEndFoldMarkers: true,
   showCurrentStatementFrame: true,
@@ -2561,6 +2563,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     showExecutionTargetPicker: settings.showExecutionTargetPicker ?? DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker,
     showStatementRunButtons: typeof settings.showStatementRunButtons === "boolean" ? settings.showStatementRunButtons : DEFAULT_EDITOR_SETTINGS.showStatementRunButtons,
     notifySlowQueryCompletion: settings.notifySlowQueryCompletion === true,
+    notifyBackgroundTaskCompletion: settings.notifyBackgroundTaskCompletion === true,
     locateCursorOnGutterExecute: typeof settings.locateCursorOnGutterExecute === "boolean" ? settings.locateCursorOnGutterExecute : DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute,
     showLineNumbers: typeof settings.showLineNumbers === "boolean" ? settings.showLineNumbers : DEFAULT_EDITOR_SETTINGS.showLineNumbers,
     showStatementEndFoldMarkers: typeof settings.showStatementEndFoldMarkers === "boolean" ? settings.showStatementEndFoldMarkers : DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers,
@@ -3655,6 +3658,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.showStatementRunButtons !== undefined) editorSettings.value.showStatementRunButtons = partial.showStatementRunButtons === true;
     if (partial.locateCursorOnGutterExecute !== undefined) editorSettings.value.locateCursorOnGutterExecute = partial.locateCursorOnGutterExecute === true;
     if (partial.notifySlowQueryCompletion !== undefined) editorSettings.value.notifySlowQueryCompletion = partial.notifySlowQueryCompletion === true;
+    if (partial.notifyBackgroundTaskCompletion !== undefined) editorSettings.value.notifyBackgroundTaskCompletion = partial.notifyBackgroundTaskCompletion === true;
     if (partial.showLineNumbers !== undefined) editorSettings.value.showLineNumbers = partial.showLineNumbers === true;
     if (partial.showStatementEndFoldMarkers !== undefined) editorSettings.value.showStatementEndFoldMarkers = partial.showStatementEndFoldMarkers === true;
     if (partial.showCurrentStatementFrame !== undefined) editorSettings.value.showCurrentStatementFrame = partial.showCurrentStatementFrame === true;

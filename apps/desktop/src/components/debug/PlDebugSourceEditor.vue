@@ -75,6 +75,14 @@ const host = ref<HTMLElement | null>(null);
 const loadedSource = ref("");
 const loading = ref(false);
 const loadError = ref<string | null>(null);
+const retryRevision = ref(0);
+
+// The debug tab is unique and can be in an inactive split. Go through its
+// normal close path so draft consent and release confirmation still apply.
+function closeDebugTab() {
+  const tab = queries.tabs.find((item) => item.mode === "pl-debug");
+  if (tab) queries.closeTab(tab.id);
+}
 let loadToken = 0;
 let editorView: EditorView | null = null;
 let mountGeneration = 0;
@@ -177,7 +185,7 @@ const activeCurrentLine = computed<number | null>(() => {
 // The launcher may leave `loadedSource` from a previous session; the debug tab is
 // reused across sessions, so the request identity decides when to reload.
 watch(
-  () => [sourceRequest.value, sourceConnection.value, sourceDatabase.value, sourceTarget.value?.schema, sourceConnection.value ? connectionStore.connectionStateRevision(sourceConnection.value) : null] as const,
+  () => [sourceRequest.value, sourceConnection.value, sourceDatabase.value, sourceTarget.value?.schema, sourceConnection.value ? connectionStore.connectionStateRevision(sourceConnection.value) : null, retryRevision.value] as const,
   async ([request, connectionId, database, schema, revision]) => {
     const token = ++loadToken;
     loadedSource.value = "";
@@ -312,9 +320,14 @@ onBeforeUnmount(() => {
     <div v-if="loading" class="flex flex-1 items-center justify-center gap-1.5 text-xs text-muted-foreground">
       <Loader2 class="h-3.5 w-3.5 animate-spin" />
       {{ t("plDebug.source.loading") }}
+      <Button variant="outline" size="sm" :disabled="store.closeBusy" @click="closeDebugTab">{{ t("contextMenu.closeTab") }}</Button>
     </div>
-    <div v-else-if="statusMessage" class="flex flex-1 items-center justify-center px-3 text-center text-xs text-muted-foreground">
-      {{ statusMessage }}
+    <div v-else-if="statusMessage" class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-3 text-center text-xs text-muted-foreground">
+      <p role="status" class="max-w-full overflow-auto break-words">{{ statusMessage }}</p>
+      <div class="flex shrink-0 items-center gap-2">
+        <Button v-if="!frameView && sourceRequest && sourceConnection && sourceDatabase" variant="outline" size="sm" :disabled="store.busy || store.recoveryRequired" @click="retryRevision++">{{ t("common.retry") }}</Button>
+        <Button variant="outline" size="sm" :disabled="store.closeBusy" @click="closeDebugTab">{{ t("contextMenu.closeTab") }}</Button>
+      </div>
     </div>
     <div v-show="!loading && !statusMessage" ref="host" class="pl-debug-source-editor min-h-0 flex-1 overflow-hidden"></div>
   </div>

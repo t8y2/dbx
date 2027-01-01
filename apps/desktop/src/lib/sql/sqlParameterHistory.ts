@@ -40,27 +40,42 @@ function normalizeInput(input: SqlParameterInput): SqlParameterInput | null {
   return { kind: input.kind, value };
 }
 
+function historyEntries(history: StoredSqlParameterHistory, name: string): SqlParameterInput[] {
+  const entries = history.parameters[normalizeParameterName(name)];
+  return Array.isArray(entries) ? entries.slice(0, MAX_SQL_PARAMETER_HISTORY) : [];
+}
+
 export function loadSqlParameterHistory(name: string): SqlParameterInput[] {
-  return (readHistory().parameters[normalizeParameterName(name)] ?? []).slice(0, MAX_SQL_PARAMETER_HISTORY);
+  return historyEntries(readHistory(), name);
+}
+
+export function loadSqlParameterHistories(names: string[]): Record<string, SqlParameterInput[]> {
+  const history = readHistory();
+  return Object.fromEntries(names.map((name) => [name, historyEntries(history, name)]));
 }
 
 export function rememberSqlParameterValue(name: string, input: SqlParameterInput): SqlParameterInput[] {
-  const normalized = normalizeInput(input);
-  if (!normalized) return loadSqlParameterHistory(name);
-
-  const history = readHistory();
-  const key = normalizeParameterName(name);
-  const previous = history.parameters[key] ?? [];
-  history.parameters[key] = [normalized, ...previous.filter((entry) => entry.value !== normalized.value || entry.kind !== normalized.kind)].slice(0, MAX_SQL_PARAMETER_HISTORY);
-  writeHistory(history);
-  return history.parameters[key];
+  return rememberSqlParameterValues({ [name]: input })[name];
 }
 
 export function rememberSqlParameterValues(values: Record<string, SqlParameterInput>): Record<string, SqlParameterInput[]> {
-  const result: Record<string, SqlParameterInput[]> = {};
+  // 参数共用一份历史记录，批量提交只解析和序列化一次。
+  const history = readHistory();
+  const result: Record<string, SqlParameterInput[]> = Object.create(null);
+  let changed = false;
   for (const [name, input] of Object.entries(values)) {
-    result[name] = rememberSqlParameterValue(name, input);
+    const normalized = normalizeInput(input);
+    const previous = historyEntries(history, name);
+    if (!normalized) {
+      result[name] = previous;
+      continue;
+    }
+    const entries = [normalized, ...previous.filter((entry) => entry.value !== normalized.value || entry.kind !== normalized.kind)].slice(0, MAX_SQL_PARAMETER_HISTORY);
+    history.parameters[normalizeParameterName(name)] = entries;
+    result[name] = entries;
+    changed = true;
   }
+  if (changed) writeHistory(history);
   return result;
 }
 

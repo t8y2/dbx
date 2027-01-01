@@ -14722,6 +14722,15 @@ export default withEnglishFallback({
     tuplesOutChart: "タプル読み取り",
     blockIoChart: "ブロック I/O",
   },
+  sqlServerBackup: {
+    title: "SQL Serverのバックアップと復元",
+    path: "SQL Serverホスト上の.bakの絶対パス",
+    backup: "完全バックアップ（コピーのみ、追記）",
+    restore: "新しいデータベースに復元",
+    files: "FILELISTONLYの各論理ファイルに新しいパスを指定",
+    invalid: "パス、バックアップセット番号、必須項目と重複を確認してください。",
+    hint: "SQLの生成のみ行います。復元前にバックアップセット、全ファイルと移動先を確認し、VERIFYONLYを実行してください。",
+  },
   databaseBackup: {
     savedTimeZoneHint: "次回の実行はスケジュールに保存されたタイムゾーンで計算されます。",
     backgroundWorker: "DBX 終了後もバックアップを継続",

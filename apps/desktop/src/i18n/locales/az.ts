@@ -10847,6 +10847,15 @@ export default withEnglishFallback({
     standardSqlInsert: "Cədvəl məlumatları üçün standart SQL INSERT ifadələrindən istifadə et",
     standardSqlInsertDescription: "ANSI standartına uyğun olaraq identifikatorlar qoşa dırnaq işarələri içində yazılır və müxtəlif verilənlər bazalarında işləyən skalyar literallardan istifadə olunur. DDL və digər obyektlər mənbə verilənlər bazasının dialektində qalır.",
   },
+  sqlServerBackup: {
+    title: "SQL Server ehtiyat nüsxəsi və bərpa",
+    path: "SQL Server hostunda mütləq .bak yolu",
+    backup: "Tam COPY_ONLY nüsxəsi (əlavə et)",
+    restore: "Yeni verilənlər bazasına bərpa et",
+    files: "FILELISTONLY siyahısındakı hər fayl üçün yeni yol göstərin",
+    invalid: "Yolu, nüsxə nömrəsini və tələb olunan sahələri yoxlayın. Təkrara yol verməyin.",
+    hint: "Yalnız SQL yaradır. Bərpadan əvvəl nüsxə dəstini, faylları və hədəfləri yoxlayıb VERIFYONLY icra edin.",
+  },
   databaseBackup: {
     savedTimeZoneHint: "Növbəti icra planda saxlanılan saat qurşağına əsaslanır.",
     backgroundWorker: "DBX bağlandıqdan sonra ehtiyat nüsxələməni davam etdir",

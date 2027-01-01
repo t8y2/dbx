@@ -14954,6 +14954,15 @@ export default withEnglishFallback({
     operationFailed: "La operación falló",
     operationFailedWithMessage: "La operación falló: {message}",
   },
+  sqlServerBackup: {
+    title: "Copia y restauración de SQL Server",
+    path: "Ruta absoluta del .bak en el servidor SQL Server",
+    backup: "Copia completa COPY_ONLY (anexar)",
+    restore: "Restaurar en una base nueva",
+    files: "Asigne una ruta nueva a cada archivo de FILELISTONLY",
+    invalid: "Revise la ruta, el número de copia y los campos obligatorios. Evite duplicados.",
+    hint: "Solo genera SQL. Antes de restaurar, compruebe la copia, los archivos y sus destinos, y ejecute VERIFYONLY.",
+  },
   databaseBackup: {
     savedTimeZoneHint: "La próxima ejecución usa la zona horaria guardada en la programación.",
     backgroundWorker: "Continuar copias al cerrar DBX",

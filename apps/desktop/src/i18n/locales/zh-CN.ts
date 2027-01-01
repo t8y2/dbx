@@ -13782,6 +13782,15 @@ export default withEnglishFallback({
     exportCancelled: "导出已取消",
     runInBackground: "后台运行",
   },
+  sqlServerBackup: {
+    title: "SQL Server备份与还原",
+    path: "SQL Server主机上的.bak绝对路径",
+    backup: "整库备份（仅复制，追加备份集）",
+    restore: "还原到新数据库",
+    files: "为FILELISTONLY的每个逻辑文件指定新路径",
+    invalid: "请检查路径、备份集编号及当前操作的必填项，文件和库名不能冲突。",
+    hint: "仅生成SQL，不自动执行。还原前请核对备份集编号、全部文件及目标路径，并运行VERIFYONLY。",
+  },
   databaseBackup: {
     savedTimeZoneHint: "下次执行时间按计划中保存的时区计算。",
     backgroundWorker: "关闭 DBX 后继续备份",

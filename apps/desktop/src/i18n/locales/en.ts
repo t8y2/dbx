@@ -13831,6 +13831,15 @@ export default {
     exportCancelled: "Export cancelled",
     runInBackground: "Run in background",
   },
+  sqlServerBackup: {
+    title: "SQL Server backup and restore",
+    path: "Absolute .bak path on the SQL Server host",
+    backup: "Full copy-only backup (append)",
+    restore: "Restore to a new database",
+    files: "Set a new path for every logical file in FILELISTONLY",
+    invalid: "Check the path, backup set number and required fields. Avoid duplicate names and paths.",
+    hint: "Generates SQL only. Before restoring, check the backup set, all files and destinations, then run VERIFYONLY.",
+  },
   databaseBackup: {
     savedTimeZoneHint: "The next run uses the schedule's saved time zone.",
     backgroundWorker: "Background backups after closing DBX",

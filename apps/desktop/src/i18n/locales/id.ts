@@ -11680,6 +11680,15 @@ export default withEnglishFallback({
     rowLimitSortLatestFirst: "Terbaru dahulu",
     rowsPerTableLimit: "Jumlah baris per tabel",
   },
+  sqlServerBackup: {
+    title: "Pencadangan dan pemulihan SQL Server",
+    path: "Jalur absolut .bak di host SQL Server",
+    backup: "Cadangan lengkap COPY_ONLY (tambahkan)",
+    restore: "Pulihkan ke basis data baru",
+    files: "Isi jalur baru tiap berkas dalam FILELISTONLY",
+    invalid: "Periksa jalur, nomor cadangan, dan isian wajib. Hindari duplikat.",
+    hint: "Hanya membuat SQL. Sebelum memulihkan, periksa set cadangan, berkas dan tujuan, lalu jalankan VERIFYONLY.",
+  },
   databaseBackup: {
     savedTimeZoneHint: "Proses berikutnya menggunakan zona waktu yang tersimpan pada jadwal.",
     backgroundWorker: "Pencadangan latar belakang setelah DBX ditutup",

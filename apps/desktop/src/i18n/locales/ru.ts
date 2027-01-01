@@ -13694,6 +13694,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Сохранять зашифрованный пароль на текущем сервере DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Пароль будет зашифрован и сохранён на сервере и не попадёт в снимок.",
     sidebarObjectInfoModeCommentBelow: "Комментарий (отображается под именем)",
+    splitQueryResults: "Показывать результаты запроса в каждой панели",
+    splitQueryResultsDescription: "При одновременном отображении нескольких редакторов SQL показывать соответствующие результаты запросов в каждой панели.",
     dataGridTypeColorSchemeLight: "Цветовая схема светлой темы",
     dataGridTypeColorSchemeDark: "Цветовая схема тёмной темы",
     dataGridTypeColorSchemeBuiltIn: "Встроенная цветовая схема",

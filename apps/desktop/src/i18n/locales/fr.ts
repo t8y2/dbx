@@ -12766,6 +12766,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Enregistrer le mot de passe chiffré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseDescriptionWeb: "Le mot de passe sera chiffré et conservé sur le serveur ; il ne sera pas écrit dans l'instantané.",
     sidebarObjectInfoModeCommentBelow: "Commentaire (affiché sous le nom)",
+    splitQueryResults: "Afficher les résultats de requête dans chaque volet",
+    splitQueryResultsDescription: "Lorsque plusieurs éditeurs SQL sont affichés simultanément, affichez les résultats de requête correspondants dans leur volet respectif.",
     dataGridTypeColorSchemeLight: "Palette du thème clair",
     dataGridTypeColorSchemeDark: "Palette du thème sombre",
     dataGridTypeColorSchemeBuiltIn: "Palette intégrée",

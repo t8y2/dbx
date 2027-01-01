@@ -12194,6 +12194,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "현재 DBX 서버에 암호화된 비밀번호 저장",
     syncSnippetRememberPassphraseDescriptionWeb: "비밀번호는 서버에 암호화되어 저장되며, 스냅샷에 기록되지 않습니다.",
     sidebarObjectInfoModeCommentBelow: "주석(이름 아래에 표시)",
+    splitQueryResults: "각 분할 창에 쿼리 결과 표시",
+    splitQueryResultsDescription: "여러 SQL 편집기를 동시에 표시할 때 각 분할 창에 해당 쿼리 결과를 표시합니다.",
     dataGridTypeColorSchemeLight: "라이트 테마 색상 구성",
     dataGridTypeColorSchemeDark: "다크 테마 색상 구성",
     dataGridTypeColorSchemeBuiltIn: "기본 제공 색상 구성",

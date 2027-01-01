@@ -14051,6 +14051,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "บันทึกรหัสผ่านที่เข้ารหัสไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseDescriptionWeb: "รหัสผ่านจะถูกเข้ารหัสและบันทึกไว้ที่เซิร์ฟเวอร์ และจะไม่ถูกเขียนลงในสแนปช็อต",
     sidebarObjectInfoModeCommentBelow: "คอมเมนต์ (แสดงใต้ชื่อ)",
+    splitQueryResults: "แสดงผลลัพธ์คิวรีในแต่ละแผง",
+    splitQueryResultsDescription: "เมื่อแสดงตัวแก้ไข SQL หลายตัวพร้อมกัน ให้แสดงผลลัพธ์คิวรีที่สอดคล้องกันในแผงของแต่ละตัว",
     dataGridTypeColorSchemeLight: "ชุดสีธีมสว่าง",
     dataGridTypeColorSchemeDark: "ชุดสีธีมมืด",
     dataGridTypeColorSchemeBuiltIn: "ชุดสีในตัว",

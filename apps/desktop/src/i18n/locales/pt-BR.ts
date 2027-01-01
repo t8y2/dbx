@@ -12484,6 +12484,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Salvar a senha criptografada no servidor DBX atual",
     syncSnippetRememberPassphraseDescriptionWeb: "A senha será salva criptografada no servidor e não será gravada no snapshot.",
     sidebarObjectInfoModeCommentBelow: "Comentário (exibido abaixo do nome)",
+    splitQueryResults: "Exibir resultados da consulta em cada painel",
+    splitQueryResultsDescription: "Ao exibir vários editores SQL simultaneamente, mostrar os resultados de consulta correspondentes em seus respectivos painéis.",
     dataGridTypeColorSchemeLight: "Esquema de cores do tema claro",
     dataGridTypeColorSchemeDark: "Esquema de cores do tema escuro",
     dataGridTypeColorSchemeBuiltIn: "Esquema de cores integrado",

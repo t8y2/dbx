@@ -11423,6 +11423,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Simpan kata sandi terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseDescriptionWeb: "Kata sandi akan disimpan terenkripsi di server dan tidak akan ditulis ke snapshot.",
     sidebarObjectInfoModeCommentBelow: "Komentar (ditampilkan di bawah nama)",
+    splitQueryResults: "Tampilkan hasil kueri di setiap panel",
+    splitQueryResultsDescription: "Saat menampilkan beberapa editor SQL secara bersamaan, tampilkan hasil kueri yang sesuai di panel masing-masing.",
     dataGridTypeColorSchemeLight: "Skema warna tema terang",
     dataGridTypeColorSchemeDark: "Skema warna tema gelap",
     dataGridTypeColorSchemeBuiltIn: "Skema warna bawaan",

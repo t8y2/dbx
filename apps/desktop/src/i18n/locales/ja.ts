@@ -12505,6 +12505,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "現在の DBX サーバー側に暗号化されたパスワードを保存",
     syncSnippetRememberPassphraseDescriptionWeb: "パスワードはサーバー側で暗号化して保存され、スナップショットには書き込まれません。",
     sidebarObjectInfoModeCommentBelow: "コメント（名前の下に表示）",
+    splitQueryResults: "各ペインにクエリ結果を表示",
+    splitQueryResultsDescription: "複数の SQL エディタを同時に表示している場合、それぞれのペインに対応するクエリ結果を表示します。",
     dataGridTypeColorSchemeLight: "ライトテーマ配色",
     dataGridTypeColorSchemeDark: "ダークテーマ配色",
     dataGridTypeColorSchemeBuiltIn: "内蔵配色",

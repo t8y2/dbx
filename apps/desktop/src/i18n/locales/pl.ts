@@ -11485,6 +11485,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",
     sidebarObjectInfoModeCommentBelow: "Komentarz (wyświetlany pod nazwą)",
+    splitQueryResults: "Wyświetlaj wyniki zapytań w każdym panelu",
+    splitQueryResultsDescription: "Gdy jednocześnie wyświetlanych jest wiele edytorów SQL, wyświetlaj odpowiednie wyniki zapytań w ich osobnych panelach.",
     dataGridTypeColorSchemeLight: "Schemat kolorów jasnego motywu",
     dataGridTypeColorSchemeDark: "Schemat kolorów ciemnego motywu",
     dataGridTypeColorSchemeBuiltIn: "Wbudowany schemat kolorów",

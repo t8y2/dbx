@@ -6205,6 +6205,9 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             if let Some(temporal_literal) = format_oracle_temporal_sql_literal(s, db_type, column_type) {
                 return temporal_literal;
             }
+            if let Some(literal) = format_oracle_binary_or_lob_sql_literal(val, s, db_type, column_type) {
+                return literal;
+            }
             if matches!(db_type, DatabaseType::H2 | DatabaseType::Sqlite)
                 && column_type.is_some_and(is_binary_transfer_column_type)
             {
@@ -6449,6 +6452,40 @@ fn format_xugu_binary_sql_literal(value: &str, db_type: &DatabaseType, column_ty
     // Keeping binary bytes out of string literals avoids accidental charset
     // conversion while transferring BINARY/BLOB columns through the Agent.
     Some(format!("X'{hex}'"))
+}
+
+/// Oracle needs `HEXTORAW` for binary values, and character LOBs longer than a string literal
+/// are concatenated from pieces.
+fn format_oracle_binary_or_lob_sql_literal(
+    value: &serde_json::Value,
+    text: &str,
+    db_type: &DatabaseType,
+    column_type: Option<&str>,
+) -> Option<String> {
+    if !matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
+        return None;
+    }
+    let column_type = column_type?;
+    let base = column_type.trim().to_ascii_lowercase();
+    let base = base.split('(').next().unwrap_or("").trim();
+    if base == "blob" {
+        let raw = crate::data_grid_sql::format_oracle_raw_literal_text(text)?;
+        // On Oracle an empty string becomes NULL; an empty bytea needs an empty LOB.
+        return Some(if text.eq_ignore_ascii_case("0x") {
+            "EMPTY_BLOB()".to_string()
+        } else {
+            format!("TO_BLOB({raw})")
+        });
+    }
+    if matches!(base, "raw" | "long raw") || is_binary_transfer_column_type(column_type) {
+        return crate::data_grid_sql::format_oracle_raw_literal_text(text);
+    }
+    if matches!(base, "clob" | "nclob") {
+        return crate::data_grid_sql::format_oracle_lob_export_literal(value, Some(*db_type), Some(column_type))
+            .ok()
+            .flatten();
+    }
+    None
 }
 
 fn format_xugu_typed_sql_literal(value: &str, db_type: &DatabaseType, column_type: Option<&str>) -> Option<String> {
@@ -16066,6 +16103,8 @@ fn normalize_postgres_transfer_bytea(
                 | DatabaseType::H2
                 | DatabaseType::Db2
                 | DatabaseType::Xugu
+                | DatabaseType::Oracle
+                | DatabaseType::OceanbaseOracle
         )
     {
         return;
@@ -32453,6 +32492,20 @@ SELECT 1 FROM dual"#
     }
 
     #[test]
+    fn escape_value_typed_writes_binary_and_long_lob_values_oracle_accepts() {
+        let oracle = DatabaseType::Oracle;
+        for column_type in ["RAW(16)", "LONG RAW", "varbinary(16)"] {
+            let literal = escape_value_typed(&json!("0x00ffde"), &oracle, Some(column_type));
+            assert_eq!(literal, "HEXTORAW('00ffde')", "{column_type}");
+        }
+        assert_eq!(escape_value_typed(&json!("0x00ff"), &oracle, Some("VARCHAR2(20)")), "'0x00ff'");
+
+        let long = escape_value_typed(&json!("y".repeat(5000)), &oracle, Some("CLOB"));
+        assert!(long.starts_with("TO_CLOB('y") && long.contains("') || TO_CLOB('y"), "{}", &long[..40]);
+        assert_eq!(escape_value_typed(&json!("it's"), &oracle, Some("CLOB")), "'it''s'");
+    }
+
+    #[test]
     fn escape_value_typed_writes_integer_booleans_for_oracle_family_targets() {
         // The DDL side maps boolean to NUMBER(1) for the Oracle family (#12453), so the
         // data side must write the integer spelling there or the insert fails on the
@@ -32811,6 +32864,54 @@ SELECT 1 FROM dual"#
             escape_value_typed(&rows[0][1], &DatabaseType::SqlServer, Some("VARBINARY(MAX)")),
             r"CONVERT(VARBINARY(MAX), N'\x4142')"
         );
+    }
+
+    #[test]
+    fn postgres_transfer_writes_bytea_as_blobs_in_oracle_family_targets() {
+        let columns = [test_column("PAYLOAD", "bytea"), test_column("LABEL", "text")];
+        let names = columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
+        let source = DatabaseType::Postgres;
+        for target in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            let binary_type = map_column_type("bytea", &source, &target);
+            assert_eq!(binary_type, "BLOB");
+            let types = [Some(binary_type), Some("VARCHAR2(20)".to_string())];
+            let oversized_hex = "00ff".repeat(1000) + "a1";
+            let mut rows = vec![
+                vec![json!(r"\x00ff10"), json!(r"\x00ff10")],
+                vec![json!("0XfEdC"), json!("uppercase prefix")],
+                vec![json!(r"\x"), json!("empty")],
+                vec![json!("0X"), json!("upper empty")],
+                vec![serde_json::Value::Null, json!("null")],
+                vec![json!(format!(r"\x{oversized_hex}")), json!("oversized")],
+            ];
+            normalize_postgres_transfer_bytea(&mut rows, &columns, &source, &target);
+            let statements = generate_transfer_write_sql_batches_with_column_quoting(
+                &TransferMode::Append,
+                &names,
+                &types,
+                &rows,
+                "ITEMS",
+                "APP",
+                &target,
+                &[],
+                None,
+                false,
+                false,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            let sql = statements.join("\n");
+            assert!(sql.contains(r"VALUES (TO_BLOB(HEXTORAW('00ff10')), '\x00ff10')"), "{target:?}: {sql}");
+            assert!(sql.contains("VALUES (TO_BLOB(HEXTORAW('fEdC')), 'uppercase prefix')"), "{target:?}: {sql}");
+            assert!(sql.contains("VALUES (EMPTY_BLOB(), 'empty')"), "{target:?}: {sql}");
+            assert!(sql.contains("VALUES (EMPTY_BLOB(), 'upper empty')"), "{target:?}: {sql}");
+            assert!(sql.contains("VALUES (NULL, 'null')"), "{target:?}: {sql}");
+            // The SQL transfer path has no LOB bind yet. Keep the whole value so a server
+            // literal limit causes an error instead of silently changing its bytes.
+            assert!(sql.contains(&format!("VALUES (TO_BLOB(HEXTORAW('{oversized_hex}')), 'oversized')")), "{target:?}");
+        }
     }
 
     #[test]

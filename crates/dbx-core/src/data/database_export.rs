@@ -1181,6 +1181,9 @@ fn format_export_sql_literal_typed(
             return format_ch_array_sql_literal(arr);
         }
     }
+    if let Some(literal) = format_oracle_raw_export_literal(value, database_type, column_type) {
+        return literal;
+    }
     if let Some(literal) = format_oracle_export_temporal_literal(value, database_type, column_type) {
         return literal;
     }
@@ -1342,6 +1345,21 @@ fn format_sqlserver_binary_export_literal(value: &Value) -> Option<String> {
         return None;
     }
     Some(format!("0x{hex}"))
+}
+
+fn format_oracle_raw_export_literal(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+) -> Option<String> {
+    if !matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)) {
+        return None;
+    }
+    let column_type = column_type?.trim().to_ascii_lowercase();
+    if column_type.split('(').next().map(str::trim) != Some("raw") && column_type != "long raw" {
+        return None;
+    }
+    crate::data_grid_sql::format_oracle_raw_literal_text(value.as_str()?)
 }
 
 fn is_sqlserver_unicode_export_type(column_type: &str) -> bool {
@@ -11932,6 +11950,31 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');",
                 "INSERT INTO `users` (`id`, `name`) VALUES (2, 'Linus');",
             ]
+        );
+    }
+
+    #[test]
+    fn oracle_export_writes_raw_values_as_hextoraw() {
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::Oracle),
+            identifier_quote: None,
+            schema: None,
+            table_name: Some("BINS".to_string()),
+            qualified_table_name: None,
+            columns: vec!["R".to_string(), "LR".to_string(), "NOTE".to_string()],
+            column_types: ["RAW(16)", "LONG RAW", "VARCHAR2(20)"].map(|kind| Some(kind.to_string())).to_vec(),
+            column_extras: Vec::new(),
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: vec![vec![json!("0x00ffdeadbeef"), json!("0x01"), json!("0x01")]],
+            batch_size: Some(10),
+            preserve_original_language: false,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec!["INSERT INTO \"BINS\" (\"R\", \"LR\", \"NOTE\") VALUES (HEXTORAW('00ffdeadbeef'), HEXTORAW('01'), '0x01');"]
         );
     }
 

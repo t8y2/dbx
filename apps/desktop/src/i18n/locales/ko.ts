@@ -2742,6 +2742,10 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    businessTags: "업무 태그",
+    businessTagsHint: "열려 있는 테이블과 저장된 쿼리를 선택하세요. 태그를 눌러 열어도 저장된 SQL을 실행하거나 다른 탭을 닫지 않습니다.",
+    businessTagsInvalid: "업무 태그 데이터 형식이 올바르지 않습니다. 원본을 유지했습니다. 복구 후 다시 시도하세요.",
+    businessTagsStorageError: "태그를 읽거나 저장할 수 없습니다. 다른 창에서 변경했을 수 있습니다. 다시 여세요.",
     sql: "SQL",
     emptyGroup: "열려 있는 탭 없음",
     table: "테이블",

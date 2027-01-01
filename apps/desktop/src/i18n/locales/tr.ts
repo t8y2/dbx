@@ -2172,6 +2172,10 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    businessTags: "İş etiketleri",
+    businessTagsHint: "Açık tabloları ve kayıtlı sorguları seçin. Etikete tıklamak bunları kayıtlı SQL’i çalıştırmadan ve diğer sekmeleri kapatmadan açar.",
+    businessTagsInvalid: "Etiket verileri geçersiz. Özgün içerik korundu. Verileri geri yükledikten sonra yeniden deneyin.",
+    businessTagsStorageError: "Etiketler okunamadı veya kaydedilemedi. Başka bir pencerede değişmiş olabilirler. Yeniden açın.",
     sql: "SQL",
     emptyGroup: "Açık Sekme Yok",
     table: "Tablo",

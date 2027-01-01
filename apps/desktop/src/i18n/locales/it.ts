@@ -2820,6 +2820,10 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    businessTags: "Etichette di lavoro",
+    businessTagsHint: "Scegli tabelle e query salvate aperte. Un clic sull’etichetta le apre senza eseguire SQL salvato o chiudere altre schede.",
+    businessTagsInvalid: "Dati delle etichette non validi. Il contenuto originale è conservato. Riprova dopo il ripristino.",
+    businessTagsStorageError: "Impossibile leggere o salvare le etichette. Potrebbero essere cambiate. Riapri la finestra.",
     sql: "SQL",
     emptyGroup: "Nessuna scheda aperta",
     table: "Tabella",

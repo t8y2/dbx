@@ -3046,6 +3046,10 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    businessTags: "业务标签",
+    businessTagsHint: "从已打开的表和SQL库查询中选择。点击标签打开表数据和查询，不执行保存的SQL，不关闭其他页签。",
+    businessTagsInvalid: "业务标签数据格式异常，已保留原始内容。请在数据恢复后重试。",
+    businessTagsStorageError: "无法保存或读取标签，可能已在其他窗口更改。请重新打开。",
     sql: "SQL",
     emptyGroup: "暂无打开的页签",
     table: "表",

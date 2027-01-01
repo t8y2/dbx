@@ -132,25 +132,31 @@ pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| context("Failed to inspect the DBX update cache file", path, error))?;
+fn read_bounded(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(context("Failed to inspect the DBX update cache file", path, error)),
+    };
     if !metadata.file_type().is_file() || metadata.len() > limit {
         return Err("Invalid cached update file.".into());
     }
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(context("Failed to open the DBX update cache file", path, error)),
+    };
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .map_err(|error| context("Failed to open the DBX update cache file", path, error))?
-        .take(limit + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| context("Failed to read the DBX update cache file", path, error))?;
     if bytes.len() as u64 > limit {
         return Err("Cached update file exceeds limit.".into());
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
-pub(super) fn read(root: &Path) -> Result<Option<(CacheRecord, Vec<u8>)>, String> {
+fn read_record(root: &Path) -> Result<Option<CacheRecord>, String> {
     let ready = root.join("ready");
     let metadata = match fs::symlink_metadata(&ready) {
         Ok(metadata) => metadata,
@@ -160,16 +166,62 @@ pub(super) fn read(root: &Path) -> Result<Option<(CacheRecord, Vec<u8>)>, String
     if !metadata.file_type().is_dir() {
         return Err("Invalid cached update directory.".into());
     }
-    let record: CacheRecord = serde_json::from_slice(&read_bounded(&ready.join("metadata.json"), 4 * 1024 * 1024)?)
-        .map_err(|e| e.to_string())?;
+    let Some(record) = read_bounded(&ready.join("metadata.json"), 4 * 1024 * 1024)? else { return Ok(None) };
+    let record: CacheRecord = serde_json::from_slice(&record).map_err(|error| error.to_string())?;
     if record.schema_version != 1 {
         return Err("Unsupported cached update schema.".into());
     }
-    let bytes = read_bounded(&ready.join("package"), 512 * 1024 * 1024)?;
+    Ok(Some(record))
+}
+
+pub(super) fn read(root: &Path) -> Result<Option<(CacheRecord, Vec<u8>)>, String> {
+    let Some(record) = read_record(root)? else { return Ok(None) };
+    let Some(bytes) = read_bounded(&root.join("ready/package"), 512 * 1024 * 1024)? else { return Ok(None) };
     if record.package_length != bytes.len() as u64 || record.package_sha256 != digest(&bytes) {
         return Err("Cached update package is corrupt.".into());
     }
     Ok(Some((record, bytes)))
+}
+
+/// Called under the shared lock after a verified load found an eviction.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn recover(root: &Path, record: &CacheRecord, bytes: &[u8]) -> Result<(), String> {
+    let existing = read_record(root)?;
+    if existing.as_ref().is_some_and(|stored| stored.info.cache_id != record.info.cache_id) {
+        return Err("Cached update is missing or changed.".into());
+    }
+    if let Some(package) = read_bounded(&root.join("ready/package"), 512 * 1024 * 1024)? {
+        if digest(&package) != record.package_sha256 {
+            return Err("Cached update is missing or changed.".into());
+        }
+    }
+    commit(root, record, bytes)
+}
+
+pub(super) fn discard_matching(root: &Path, cache_id: &str) -> Result<(), String> {
+    if read_record(root)?.is_some_and(|record| record.info.cache_id == cache_id) {
+        discard(root)?;
+    }
+    Ok(())
+}
+
+pub(super) fn lock(app: &tauri::AppHandle) -> Result<fs::File, String> {
+    use tauri::Manager;
+    // Profiles share the bundle cache. Store the lock outside the evictable cache
+    // so the cache directory can disappear without creating a new lock inode.
+    let directory = app.path().app_local_data_dir().map_err(|error| error.to_string())?;
+    fs::create_dir_all(&directory)
+        .map_err(|error| context("Failed to create the updater lock directory", &directory, error))?;
+    let path = directory.join("signed-update-v1.lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|error| context("Failed to open the updater cache lock", &path, error))?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(|error| context("Failed to lock the updater cache", &path, error))?;
+    Ok(lock)
 }
 
 /// Only called while the updater state is idle and exclusively locked.
@@ -439,6 +491,32 @@ mod tests {
         assert_eq!(attempts, 1);
         assert!(error.contains("Failed to finalize the DBX update cache"), "{error}");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovered_cache_does_not_replace_a_different_profiles_package() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let saved = b"original update";
+        let current = b"new download";
+        let record = record_for(saved);
+        let mut other = record_for(current);
+        other.info.cache_id = "other-profile".into();
+        commit(root, &record, saved).unwrap();
+        for evicted in ["ready/package", "ready/metadata.json"] {
+            fs::remove_file(root.join(evicted)).unwrap();
+            assert!(read(root).unwrap().is_none());
+            recover(root, &record, saved).unwrap();
+            assert_eq!(read(root).unwrap().unwrap().1, saved);
+        }
+        fs::write(root.join("ready/package"), b"corrupt data").unwrap();
+        assert!(read(root).is_err());
+        assert!(recover(root, &record, saved).is_err());
+
+        commit(root, &other, current).unwrap();
+        assert!(recover(root, &record, saved).is_err());
+        discard_matching(root, &record.info.cache_id).unwrap();
+        assert_eq!(read(root).unwrap().unwrap().1, current);
     }
 
     #[test]

@@ -29,6 +29,7 @@ system-fonts = ["dbx-core/system-fonts"]
 tauri-build = { version = "2.5.6", features = [] }
 
 [dependencies]
+fs2 = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tempfile = "3"
@@ -86,7 +87,6 @@ sys-locale = "0.3"
 sysinfo = { version = "0.32", features = ["system"] }
 
 [target.'cfg(not(windows))'.dev-dependencies]
-fs2 = "0.4"
 same-file = "1"
 
 [dev-dependencies]

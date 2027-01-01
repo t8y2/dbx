@@ -234,9 +234,10 @@ function targetObjectName(object: SchemaDiffObject): string {
                 <ChevronRight v-else class="w-3.5 h-3.5" />
               </button>
               <span v-else class="w-3.5 shrink-0" />
-              <input type="checkbox" class="accent-primary shrink-0" :checked="schemaDiffObjectSelectionState(object).checked" :indeterminate="schemaDiffObjectSelectionState(object).indeterminate" @click.stop @change="onObjectCheckboxChange(object, $event)" />
+              <input type="checkbox" class="accent-primary shrink-0" :disabled="object.comparisonOnly" :checked="schemaDiffObjectSelectionState(object).checked" :indeterminate="schemaDiffObjectSelectionState(object).indeterminate" @click.stop @change="onObjectCheckboxChange(object, $event)" />
               <component :is="getObjectIcon(object.objectKind)" class="w-3.5 h-3.5 shrink-0" :class="getObjectIconColor(object.objectKind)" />
               <span class="text-xs truncate" :class="object.operationType === 'create' ? 'text-green-500' : ''">{{ sourceObjectName(object) }}</span>
+              <span v-if="object.comparisonOnly" class="text-[10px] text-muted-foreground shrink-0">{{ t("diff.noDeployScript") }}</span>
               <span v-if="object.children?.length" class="text-[10px] text-muted-foreground shrink-0">{{ schemaDiffSelectionTargets(object).filter((child) => child.selected).length }}/{{ schemaDiffSelectionTargets(object).length }}</span>
             </div>
             <div v-else />

@@ -265,6 +265,8 @@ const FN_CREATE: &str = "{create_kw} {name} {definition};";
 const FN_DROP: &str = "DROP FUNCTION IF EXISTS {name}{cascade};";
 const SEQ_CREATE: &str =
     "CREATE SEQUENCE {name} AS {data_type} START WITH {start_value} INCREMENT BY {increment} MINVALUE {min_value} MAXVALUE {max_value} {cycle};";
+const GAUSSDB_SEQ_CREATE: &str =
+    "CREATE SEQUENCE {name} INCREMENT BY {increment} MINVALUE {min_value} MAXVALUE {max_value} START WITH {start_value} {cycle};";
 const SEQ_ALTER: &str =
     "ALTER SEQUENCE {name} AS {data_type} START WITH {start_value} INCREMENT BY {increment} MINVALUE {min_value} MAXVALUE {max_value} {cycle};";
 const SEQ_DROP: &str = "DROP SEQUENCE {name}{cascade};";
@@ -856,7 +858,15 @@ pub fn profile_for(db_type: DatabaseType) -> DdlDialectProfile {
         }
 
         // PostgreSQL family
-        Postgres | Redshift | Gaussdb | Kingbase | Highgo | Vastbase | OpenGauss | Kwdb | Uxdb | Gbase8c => {
+        Gaussdb => {
+            // GaussDB has no AS data_type clause. ALTER support varies by compatibility
+            // mode, so do not emit the PostgreSQL ALTER or restart an existing sequence.
+            let mut profile = postgres_family(db_type);
+            profile.sequence_create_template = Some(GAUSSDB_SEQ_CREATE);
+            profile.sequence_alter_template = None;
+            profile
+        }
+        Postgres | Redshift | Kingbase | Highgo | Vastbase | OpenGauss | Kwdb | Uxdb | Gbase8c => {
             postgres_family(db_type)
         }
 

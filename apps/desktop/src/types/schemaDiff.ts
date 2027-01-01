@@ -354,6 +354,11 @@ export function getDefaultOptionsForDbType(dbType: string): SchemaDiffCompareOpt
   if (dbType === "postgres" || dbType === "opengauss") {
     return { ...DEFAULT_POSTGRES_OPTIONS };
   }
+  if (dbType === "gaussdb" || dbType === "kingbase") {
+    // Both expose sequence definitions. Leave last-value reads opt-in, since
+    // legacy catalogs can require a separate query per sequence.
+    return { ...DEFAULT_MYSQL_OPTIONS, sequences: true };
+  }
   return { ...DEFAULT_MYSQL_OPTIONS };
 }
 

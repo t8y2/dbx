@@ -19,6 +19,7 @@ pub mod redis_ops;
 pub mod snapshot_export;
 mod sqlserver_agent_batch;
 pub mod sqlserver_manual_transaction;
+pub mod table_conditions;
 pub mod two_phase_commit;
 
 pub use dbx_drivers::execution::{

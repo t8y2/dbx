@@ -1002,11 +1002,35 @@ fn has_dialect_specific_write_statement(sql: &str, database_type: DatabaseType) 
         contains_unquoted_keyword(sql, &PostgreSqlDialect {}, "INTO")
     } else {
         match database_type {
-            DatabaseType::SqlServer => contains_unquoted_keyword(sql, &MsSqlDialect {}, "INTO"),
+            DatabaseType::SqlServer => {
+                SQLSERVER_WRITE_KEYWORDS.iter().any(|keyword| contains_unquoted_keyword(sql, &MsSqlDialect {}, keyword))
+            }
             _ => false,
         }
     }
 }
+
+/// T-SQL needs no `;` between statements, so `SELECT 1 EXEC p` runs `p`. These are
+/// reserved keywords that no read contains unquoted. The verbs of
+/// [`DANGEROUS_SQL_KEYWORDS`] are found without this list.
+const SQLSERVER_WRITE_KEYWORDS: &[&str] = &[
+    "INTO",
+    "EXEC",
+    "EXECUTE",
+    "GRANT",
+    "REVOKE",
+    "DENY",
+    "BACKUP",
+    "RESTORE",
+    "COMMIT",
+    "ROLLBACK",
+    "DBCC",
+    "KILL",
+    "SHUTDOWN",
+    "RECONFIGURE",
+    "WRITETEXT",
+    "UPDATETEXT",
+];
 
 fn contains_keyword_sequence(sql: &str, first: &str, second: &str) -> bool {
     let words = sql.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_').filter(|word| !word.is_empty());
@@ -3257,6 +3281,18 @@ mod tests {
             "WITH active AS (SELECT * FROM users WHERE active = 1) SELECT * INTO #active_users FROM active",
         ] {
             assert!(is_write_sql_for_database(sql, DatabaseType::SqlServer), "expected write SQL: {sql}");
+        }
+    }
+
+    #[test]
+    fn a_sqlserver_read_can_be_followed_by_a_write_without_a_semicolon() {
+        for sql in
+            ["SELECT 1 EXEC sp_x", "SELECT id FROM t WHERE (1 = 1) KILL 55 --)", "SELECT 1 GRANT SELECT ON a TO b"]
+        {
+            assert!(is_write_sql_for_database(sql, DatabaseType::SqlServer), "expected write SQL: {sql}");
+        }
+        for sql in ["SELECT [exec], 'kill 55' FROM t -- exec x", "SELECT executed_at, backup_id FROM t"] {
+            assert!(!is_write_sql_for_database(sql, DatabaseType::SqlServer), "expected read-only SQL: {sql}");
         }
     }
 

@@ -3096,6 +3096,7 @@ export default withEnglishFallback({
     calculateTotalRows: "전체 행 수 집계",
     calculateTotalRowsInline: "(전체 행 수 집계)",
     calculateTotalRowsFailed: "집계 실패: {message}",
+    notACondition: "WHERE와 ORDER BY에는 조건과 정렬만 입력할 수 있으며 다른 문은 입력할 수 없습니다. 아무것도 실행되지 않았습니다.",
     rowsAffected: "{count}행 영향 받음",
     querySuccess: "쿼리가 성공적으로 실행되었습니다",
     noRows: "데이터 없음",

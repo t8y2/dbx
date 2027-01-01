@@ -3303,6 +3303,7 @@ export default withEnglishFallback({
     calculateTotalRows: "นับแถวทั้งหมด",
     calculateTotalRowsInline: "(นับแถวทั้งหมด)",
     calculateTotalRowsFailed: "นับไม่สำเร็จ: {message}",
+    notACondition: "WHERE และ ORDER BY รับได้เฉพาะเงื่อนไขและลำดับการเรียง ไม่รับคำสั่งอื่น ยังไม่มีการรันคำสั่งใด",
     tableOperationFailed: "การดำเนินการกับตารางล้มเหลว: {message}",
     rowsAffected: "มีผลกับ {count} แถว",
     agentExecuteTime: "การเรียกใช้: {duration}",

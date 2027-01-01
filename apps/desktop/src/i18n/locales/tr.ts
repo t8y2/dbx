@@ -2406,6 +2406,7 @@ export default withEnglishFallback({
     calculateTotalRows: "Toplam satırları say",
     calculateTotalRowsInline: "(toplam satırları say)",
     calculateTotalRowsFailed: "Sayma başarısız: {message}",
+    notACondition: "WHERE ve ORDER BY yalnızca bir koşul ve sıralama alır, başka deyim almaz. Hiçbir şey çalıştırılmadı.",
     rowsAffected: "{count} satır etkilendi",
     querySuccess: "Sorgu başarıyla çalıştırıldı",
     noRows: "Veri yok",

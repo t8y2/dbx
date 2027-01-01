@@ -6,6 +6,7 @@ use crate::commands::connection::AppState;
 use dbx_core::backend_error::BackendError;
 use dbx_core::db;
 use dbx_core::models::connection::DatabaseType;
+use dbx_core::query::table_conditions;
 use dbx_core::query_cancel::RunningTaskMetadata;
 use dbx_core::sql::split_sql_statements;
 
@@ -903,10 +904,7 @@ pub fn build_table_select_sql(
     options: dbx_core::sql_dialect::TableDataSelectSqlOptions,
     include_database_name: Option<bool>,
 ) -> Result<String, String> {
-    Ok(dbx_core::sql_dialect::build_table_data_select_sql_with_database(
-        options,
-        include_database_name.unwrap_or(false),
-    ))
+    table_conditions::table_select_sql(options, include_database_name.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -1358,19 +1356,19 @@ pub fn build_data_grid_column_values_filter_condition(
 pub fn build_data_grid_column_distinct_values_sql(
     options: dbx_core::data_grid_sql::DataGridColumnDistinctValuesSqlOptions,
 ) -> Result<String, String> {
-    Ok(dbx_core::data_grid_sql::build_data_grid_column_distinct_values_sql(options))
+    table_conditions::column_distinct_values_sql(options)
 }
 
 #[tauri::command]
 pub fn build_data_grid_count_sql(options: dbx_core::data_grid_sql::DataGridCountSqlOptions) -> Result<String, String> {
-    Ok(dbx_core::data_grid_sql::build_data_grid_count_sql(options))
+    table_conditions::count_sql(options)
 }
 
 #[tauri::command]
 pub fn build_data_grid_conditional_update_sql(
     options: dbx_core::data_grid_sql::DataGridConditionalUpdateSqlOptions,
 ) -> Result<Option<String>, String> {
-    Ok(dbx_core::data_grid_sql::build_data_grid_conditional_update_sql(options))
+    table_conditions::conditional_update_sql(options)
 }
 
 #[tauri::command]

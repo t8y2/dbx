@@ -2667,6 +2667,7 @@ export default withEnglishFallback({
     calculateTotalRows: "Hitung total baris",
     calculateTotalRowsInline: "(hitung total baris)",
     calculateTotalRowsFailed: "Penghitungan gagal: {message}",
+    notACondition: "WHERE dan ORDER BY hanya menerima kondisi dan urutan, bukan pernyataan lain. Tidak ada yang dijalankan.",
     rowsAffected: "{count} baris terpengaruh",
     agentExecuteTime: "Eksekusi: {duration}",
     serverExecuteTime: "Eksekusi database: {duration}",

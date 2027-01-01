@@ -134,6 +134,41 @@ test("data reload executes before slow metadata refresh completes", async () => 
   }
 });
 
+test.each(["reload", "sort"] as const)("%s shows a refused condition and sends nothing", async (action) => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
+  const refused = "WHERE and ORDER BY take a condition and an order, not other statements. Nothing was run.";
+  const requested: string[] = [];
+  globalThis.fetch = (async (input) => {
+    const { pathname } = new URL(String(input), "http://localhost");
+    requested.push(pathname);
+    if (pathname === "/api/query/build-table-select-sql") return Response.json({ message: refused }, { status: 400 });
+    return Response.json(pathname.startsWith("/api/schema/") ? [] : null);
+  }) as typeof fetch;
+
+  try {
+    setActivePinia(createPinia());
+    const queryStore = useQueryStore();
+    useConnectionStore().addEphemeralConnection(conn("mysql-1"));
+    const tabId = queryStore.createTab("mysql-1", "app", "users", "data");
+    queryStore.setTableMeta(tabId, { tableName: "users", tableType: "TABLE", columns: [], primaryKeys: [] });
+    const tab = queryStore.tabs.find((item) => item.id === tabId)!;
+    const actions = useDataGridActions(computed(() => tab));
+    const where = "1=1) ; DELETE FROM x; --";
+    await assert.rejects(action === "reload" ? actions.onReloadData(tabId, undefined, undefined, where, undefined, 50, 0) : actions.onSort(tabId, "id", 0, "asc", where));
+
+    assert.deepEqual(tab.result?.rows, [[refused]]);
+    assert.equal(tab.result?.execution_error, true);
+    assert.equal(tab.isExecuting, false);
+    assert.ok(requested.includes("/api/query/build-table-select-sql"));
+    assert.ok(!requested.some((path) => path.startsWith("/api/query/execute")), requested.join());
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test.each(["invalidated", "expired", "reconnected", "different key", "changed while preparing", "switched table", "pending edit"] as const)("explicit quick refresh reuses only current table metadata: %s", async (scenario) => {
   const restoreStorage = installMemoryStorage();
   const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");

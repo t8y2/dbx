@@ -3191,6 +3191,7 @@ export default withEnglishFallback({
     calculateTotalRows: "Contar total de linhas",
     calculateTotalRowsInline: "(contar total de linhas)",
     calculateTotalRowsFailed: "Falha ao contar: {message}",
+    notACondition: "WHERE e ORDER BY aceitam uma condição e uma ordenação, não outras instruções. Nada foi executado.",
     rowsAffected: "{count} linhas afetadas",
     querySuccess: "Consulta executada com sucesso",
     noRows: "Sem dados",

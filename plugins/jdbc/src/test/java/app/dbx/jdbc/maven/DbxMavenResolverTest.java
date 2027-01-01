@@ -1,6 +1,8 @@
 package app.dbx.jdbc.maven;
 
+import com.sun.net.httpserver.SimpleFileServer;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -76,6 +78,49 @@ class DbxMavenResolverTest {
         Path jar = artifact(repository, "driver", "");
         Files.delete(jar.resolveSibling("driver-1.0.pom"));
         assertThrows(DependencyResolutionException.class, () -> resolve(repository, home.resolve("maven-cache")));
+    }
+
+    @Test
+    void singleHttpRepositoryDownloadsTheDriverIntoTheConfiguredCache() throws Exception {
+        Path repository = home.resolve("remote");
+        Path driver = artifact(repository, "driver", "");
+        Path cache = home.resolve("maven-cache");
+        var server = SimpleFileServer.createFileServer(
+            new InetSocketAddress("127.0.0.1", 0), repository, SimpleFileServer.OutputLevel.NONE);
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+            var result = DbxMavenResolver.resolve(new String[] {
+                "resolve", "--coordinate", "fixture:driver:1.0", "--local-repo", cache.toString(), "--repo", url
+            });
+            Path cached = cache.resolve(repository.relativize(driver));
+            assertEquals(List.of(cached), result.artifacts().stream().map(a -> Path.of(a.file())).toList());
+            assertEquals(-1, Files.mismatch(driver, cached));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void multipleRepositoriesResolveTheDriverAndItsRuntimeDependencyFromDifferentSources() throws Exception {
+        Path primary = home.resolve("primary");
+        Path secondary = home.resolve("secondary");
+        Path cache = home.resolve("maven-cache");
+        Path driver = artifact(primary, "driver", """
+            <dependencies>
+              <dependency>
+                <groupId>fixture</groupId><artifactId>codec</artifactId><version>1.0</version><scope>runtime</scope>
+              </dependency>
+            </dependencies>
+            """);
+        Path codec = artifact(secondary, "codec", "");
+        var result = DbxMavenResolver.resolve(new String[] {
+            "resolve", "--coordinate", "fixture:driver:1.0", "--local-repo", cache.toString(),
+            "--repo", primary.toUri().toString(), "--repo", secondary.toUri().toString()
+        });
+        assertEquals(
+            List.of(cache.resolve(primary.relativize(driver)), cache.resolve(secondary.relativize(codec))),
+            result.artifacts().stream().map(a -> Path.of(a.file())).toList());
     }
 
     private DbxMavenResolver.ResolveResult resolve(Path repository, Path cache) throws Exception {

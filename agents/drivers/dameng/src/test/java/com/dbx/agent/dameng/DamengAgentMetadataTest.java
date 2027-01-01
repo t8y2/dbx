@@ -129,6 +129,51 @@ class DamengAgentMetadataTest {
     }
 
     @Test
+    void legacyDamengNamesTheConstraintOfThePrimaryKey() {
+        List<List<Object>> key = List.of(List.of((short) 2, "LINE", "PK_ORDERS"), List.of((short) 1, "ID", "PK_ORDERS"));
+        List<Object> id = List.of("INDEX33", "ID", (short) 1, false);
+        List<Object> line = List.of("INDEX33", "LINE", (short) 2, false);
+        List<Object> other = List.of("IDX_LINE", "LINE", (short) 1, true);
+
+        List<IndexInfo> indexes = legacyIndexes(List.of(id, line, other), key);
+        Assertions.assertEquals(List.of("INDEX33", "IDX_LINE"), indexes.stream().map(IndexInfo::getName).toList());
+        Assertions.assertTrue(indexes.get(0).getIs_primary());
+        Assertions.assertEquals("PK_ORDERS", indexes.get(0).getPrimary_key_constraint_name());
+        Assertions.assertFalse(indexes.get(1).getIs_primary());
+
+        indexes = legacyIndexes(List.of(other), key);
+        Assertions.assertEquals(List.of("IDX_LINE", "PK_ORDERS"), indexes.stream().map(IndexInfo::getName).toList());
+        Assertions.assertEquals(List.of("ID", "LINE"), indexes.get(1).getColumns());
+
+        indexes = legacyIndexes(List.of(id, line), List.of());
+        Assertions.assertFalse(indexes.get(0).getIs_primary());
+    }
+
+    private static List<IndexInfo> legacyIndexes(List<List<Object>> indexes, List<List<Object>> key) {
+        DatabaseMetaData metadata = proxy(DatabaseMetaData.class, (method, args) -> switch (method.getName()) {
+            case "getIndexInfo" -> namedResultSet(List.of("INDEX_NAME", "COLUMN_NAME", "ORDINAL_POSITION", "NON_UNIQUE"), indexes);
+            case "getPrimaryKeys" -> namedResultSet(List.of("KEY_SEQ", "COLUMN_NAME", "PK_NAME"), key);
+            default -> defaultValue(method.getReturnType());
+        });
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, proxy(Connection.class, (method, args) ->
+            "getMetaData".equals(method.getName()) ? metadata : defaultValue(method.getReturnType())));
+        setLegacyJdbcMetadata(agent, true);
+        return agent.listIndexes("APP", "ORDERS");
+    }
+
+    private static ResultSet namedResultSet(List<String> columns, List<List<Object>> rows) {
+        int[] row = {-1};
+        return proxy(ResultSet.class, (method, args) -> {
+            if ("next".equals(method.getName())) return ++row[0] < rows.size();
+            if (method.getName().startsWith("get") && args != null && args[0] instanceof String column) {
+                return rows.get(row[0]).get(columns.indexOf(column));
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    @Test
     void listDatabasesPrefersFullSchemaCatalogOverPrivilegeFilteredAllUsers() {
         DamengAgent agent = new DamengAgent();
         List<String> sqls = new ArrayList<>();

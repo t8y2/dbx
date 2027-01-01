@@ -3268,15 +3268,50 @@ public final class DamengAgent extends AbstractJdbcAgent {
     public List<IndexInfo> listIndexes(String rawSchema, String table) {
         final String schema = normalizeSchema(rawSchema);
         if (legacyJdbcMetadata) {
-            return StandardJdbcMetadata.INSTANCE.listIndexes(
+            List<IndexInfo> indexes = StandardJdbcMetadata.INSTANCE.listIndexes(
                 requireConnected(),
                 DM6_METADATA_PROFILE,
                 getConfiguredDatabase(),
                 schema,
                 table
             );
+            return unchecked(() -> withPrimaryKeyFromJdbcMetadata(indexes, schema, table));
         }
         return unchecked(() -> tableIndexes(schema, table));
+    }
+
+    /**
+     * JDBC lists the index behind a primary key like any other unique index. Dropping the key
+     * takes the name of its constraint, which only getPrimaryKeys tells.
+     */
+    private List<IndexInfo> withPrimaryKeyFromJdbcMetadata(List<IndexInfo> indexes, String schema, String table) throws SQLException {
+        String name = null;
+        java.util.TreeMap<Short, String> columns = new java.util.TreeMap<>();
+        try (ResultSet rs = requireConnected().getMetaData().getPrimaryKeys(null, schema, table)) {
+            while (rs.next()) {
+                columns.put(rs.getShort("KEY_SEQ"), rs.getString("COLUMN_NAME"));
+                name = rs.getString("PK_NAME");
+            }
+        }
+        List<String> key = new ArrayList<>(columns.values());
+        if (key.isEmpty() || !notBlank(name)) {
+            return indexes;
+        }
+        List<IndexInfo> result = new ArrayList<>(indexes);
+        IndexInfo primary = null;
+        for (IndexInfo index : result) {
+            boolean named = name.equals(index.getName());
+            if (named || (primary == null && index.getIs_unique() && key.equals(index.getColumns()))) {
+                primary = index;
+            }
+        }
+        if (primary == null) {
+            primary = new IndexInfo(name, key, true, true);
+            result.add(primary);
+        }
+        primary.setIs_primary(true);
+        primary.setPrimary_key_constraint_name(name);
+        return result;
     }
 
     private List<IndexInfo> tableIndexes(String schema, String table) throws Exception {

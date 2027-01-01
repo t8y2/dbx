@@ -273,8 +273,12 @@ func (r *rows) Next(dest []driver.Value) error {
 		return io.EOF
 	}
 
-	// Fetch the row directly into the destination slice
-	r.cursor.fetchOneDriver(r.ctx, dest)
+	// FETCH_NEXT advances the server cursor. A transport error can leave its
+	// position unknown, so return it before attempting to consume a row.
+	if err := r.cursor.Err; err != nil {
+		return err
+	}
+	r.cursor.readDriverRow(dest)
 	if r.cursor.Err != nil {
 		return r.cursor.Err
 	}

@@ -1726,12 +1726,12 @@ pub fn agent_execute_query_params(
     params
 }
 
-/// Hive keeps the initial statement context for the entire cursor. The export
+/// HiveServer2 Go agents keep the initial statement context for the entire cursor. The export
 /// caller already bounds each execute/fetch RPC and cancels stalled sessions;
 /// a second, cumulative deadline would also charge earlier pages and file I/O.
 pub(crate) fn agent_export_statement_timeout_secs(db_type: Option<DatabaseType>, secs: u64) -> u64 {
     match db_type {
-        Some(DatabaseType::Hive | DatabaseType::Kyuubi) => 0,
+        Some(DatabaseType::Hive | DatabaseType::Kyuubi | DatabaseType::Impala | DatabaseType::Argo) => 0,
         _ => secs,
     }
 }
@@ -11266,7 +11266,7 @@ for line in sys.stdin:
         use crate::query_result_export::export_query_result_core;
         use crate::table_export::{export_table_data_core, table_export_client_session_id};
 
-        for db_type in [DatabaseType::Hive, DatabaseType::Kyuubi, DatabaseType::Argo] {
+        for db_type in [DatabaseType::Hive, DatabaseType::Kyuubi, DatabaseType::Impala, DatabaseType::Argo] {
             let (state, dir, runtime) = query_agent_test_state(
                 db_type,
                 r#"import json, sys
@@ -11320,7 +11320,7 @@ for line in sys.stdin:
             assert_eq!(calls[1]["method"], "execute_query_page");
             assert_eq!(calls[2]["method"], "start_table_read");
             for call in &calls[1..] {
-                assert_eq!(call["params"]["timeoutSecs"], if db_type == DatabaseType::Argo { 7 } else { 0 });
+                assert_eq!(call["params"]["timeoutSecs"], 0, "{db_type:?} export cursor");
             }
         }
     }

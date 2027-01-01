@@ -38,6 +38,8 @@ type fetchProbe struct {
 	maxRows   int64
 	hasMore   bool
 	onExecute func(context.Context) error
+	fetchErr  error
+	fetches   int
 }
 
 func (p *fetchProbe) Driver() driver.Driver { return &Driver{} }
@@ -62,6 +64,10 @@ func (p *fetchProbe) Call(ctx context.Context, method string, args, result thrif
 	case *hiveserver.TCLIServiceGetResultSetMetadataResult:
 		out.Success = &hiveserver.TGetResultSetMetadataResp{Status: status, Schema: &hiveserver.TTableSchema{}}
 	case *hiveserver.TCLIServiceFetchResultsResult:
+		p.fetches++
+		if p.fetches == 1 && p.fetchErr != nil {
+			return thrift.ResponseMeta{}, p.fetchErr
+		}
 		p.maxRows = args.(*hiveserver.TCLIServiceFetchResultsArgs).Req.MaxRows
 		out.Success = &hiveserver.TFetchResultsResp{Status: status, HasMoreRows: &p.hasMore, Results: &hiveserver.TRowSet{
 			Columns: []*hiveserver.TColumn{{I64Val: &hiveserver.TI64Column{}}},
@@ -114,6 +120,24 @@ func TestSQLQueryUsesStatementFetchSize(t *testing.T) {
 		if probe.maxRows != int64(test.want) {
 			t.Errorf("fetch size %d: HS2 requested %d rows, want %d", test.size, probe.maxRows, test.want)
 		}
+	}
+}
+
+func TestSQLQueryReturnsFailedFetchWithoutAdvancingCursorAgain(t *testing.T) {
+	fetchErr := errors.New("fetch response lost")
+	probe := &fetchProbe{fetchErr: fetchErr}
+	db := sql.OpenDB(probe)
+	defer db.Close()
+	rows, err := db.QueryContext(context.Background(), "SELECT id FROM t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() || !errors.Is(rows.Err(), fetchErr) {
+		t.Fatalf("fetch error = %v, want %v", rows.Err(), fetchErr)
+	}
+	if probe.fetches != 1 {
+		t.Fatalf("issued %d FETCH_NEXT requests after a lost response, want one", probe.fetches)
 	}
 }
 

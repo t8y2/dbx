@@ -27,6 +27,8 @@ export const MCP_TOOL_OPTIONS = [
   { name: "dbx_list_databases", labelKey: "settings.mcpToolListDatabases" },
   { name: "dbx_list_tables", labelKey: "settings.mcpToolListTables" },
   { name: "dbx_describe_table", labelKey: "settings.mcpToolDescribeTable" },
+  { name: "dbx_list_indexes", labelKey: "settings.mcpToolListIndexes" },
+  { name: "dbx_get_table_ddl", labelKey: "settings.mcpToolGetTableDdl" },
   { name: "dbx_list_routines", labelKey: "settings.mcpToolListRoutines" },
   { name: "dbx_get_routine_source", labelKey: "settings.mcpToolGetRoutineSource" },
   { name: "dbx_get_schema_context", labelKey: "settings.mcpToolGetSchemaContext" },

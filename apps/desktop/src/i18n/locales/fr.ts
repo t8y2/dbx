@@ -12766,6 +12766,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Enregistrer le mot de passe chiffré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseDescriptionWeb: "Le mot de passe sera chiffré et conservé sur le serveur ; il ne sera pas écrit dans l'instantané.",
     sidebarObjectInfoModeCommentBelow: "Commentaire (affiché sous le nom)",
+    mcpToolListIndexes: "Lister les index",
+    mcpToolGetTableDdl: "DDL de création de table",
     dataGridTypeColorSchemeLight: "Palette du thème clair",
     dataGridTypeColorSchemeDark: "Palette du thème sombre",
     dataGridTypeColorSchemeBuiltIn: "Palette intégrée",

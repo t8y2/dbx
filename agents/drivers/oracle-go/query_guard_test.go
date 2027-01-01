@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sijms/go-ora/v2/network"
 )
 
 // Adapt the existing scripted drivers to the same interfaces as go-ora. The
@@ -93,6 +95,36 @@ func (r *oracleGuardBlockedRows) Next([]driver.Value) error {
 	close(r.blocked)
 	<-r.ctx.Done()
 	return r.ctx.Err()
+}
+
+func TestOracleExecServerErrorLeavesTransactionCommittable(t *testing.T) {
+	ctx := context.Background()
+	drv := &oracleManualTxDriver{}
+	underlying := &oracleGuardTestConn{Conn: &oracleManualTxConn{driver: drv}}
+	conn := &oracleQueryConnection{oracleThinConnection: underlying}
+	tx, err := conn.BeginTx(ctx, driver.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := conn.ExecContext(ctx, "UPDATE T SET A = 2", nil); err != nil {
+		t.Fatal(err)
+	}
+	triggerError := &network.OracleError{ErrCode: 20001, ErrMsg: "ORA-20001: invalid NUMBER supplied by application"}
+	conn.oracleThinConnection = oracleGuardErrorConn{
+		oracleThinConnection: underlying,
+		err:                  fmt.Errorf("execution failed: %w", triggerError),
+	}
+	if _, err := conn.ExecContext(ctx, "UPDATE T SET A = 3", nil); !errors.Is(err, triggerError) {
+		t.Fatalf("expected the trigger error, got %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("the earlier successful write should still be committable: %v", err)
+	}
+	if !drv.committed || drv.rolledBack || !conn.IsValid() {
+		t.Fatalf("unexpected transaction outcome after the trigger error: committed=%v rolledBack=%v valid=%v",
+			drv.committed, drv.rolledBack, conn.IsValid())
+	}
 }
 
 func TestRuntimeMetadataPanicReleasesRowsBeforeAndDuringFirstPage(t *testing.T) {

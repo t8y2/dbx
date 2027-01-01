@@ -26,6 +26,8 @@ import { assessProductionSql, productionContextForDatabase } from "@/lib/databas
 import { connectionIsEffectivelyReadOnly, ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
 import { isSchemaAware, supportsDatabaseCreation, supportsSqlFileExecution, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
 import { hasConnectionScript } from "@/lib/sql/sqlConnectionDirectives";
+import GaussdbCreateCompatibility from "@/components/sidebar/GaussdbCreateCompatibility.vue";
+import { canSetGaussdbCompatibility, withGaussdbCompatibility } from "@/lib/database/gaussdbCreateCompatibility";
 import { buildCreateDatabaseSql } from "@/lib/database/createDatabaseSql";
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
@@ -183,6 +185,7 @@ const targetNamespace = ref("");
 const databaseOptions = ref<string[]>([]);
 const newDatabaseOpen = ref(false);
 const newDatabaseName = ref("");
+const gaussdbCompatibility = ref("");
 const creatingDatabase = ref(false);
 const loadingDatabases = ref(false);
 // Second-level namespace for engines that layer schemas under a database (PostgreSQL,
@@ -1046,7 +1049,12 @@ const canCreateTargetDatabase = computed(() => {
   return !!connection && !namespacePickerListsSchemas.value && connection.db_type !== "mongodb" && supportsDatabaseCreation(connection.db_type);
 });
 
+watch([connectionId, open], () => {
+  gaussdbCompatibility.value = "";
+});
+
 function openNewDatabase() {
+  gaussdbCompatibility.value = "";
   newDatabaseName.value = "";
   newDatabaseOpen.value = true;
 }
@@ -1057,22 +1065,26 @@ async function createTargetDatabase() {
   const connection = selectedConnection.value;
   const name = newDatabaseName.value.trim();
   if (!id || !connection || !name || creatingDatabase.value) return;
+  const mode = gaussdbCompatibility.value;
+  const current = () => open.value && newDatabaseOpen.value && connectionId.value === id && selectedConnection.value === connection && gaussdbCompatibility.value === mode && newDatabaseName.value.trim() === name;
   creatingDatabase.value = true;
   try {
     await store.ensureConnected(id);
-    const sql = await buildCreateDatabaseSql({
+    const statement = await buildCreateDatabaseSql({
       databaseType: connection.db_type,
       driverProfile: connection.driver_profile,
       target: "database",
       name,
       identifierQuote: store.connectionIdentifierQuote?.(id),
     });
+    if (mode && !current()) return;
+    const sql = withGaussdbCompatibility(statement, connection, mode);
     const result = await executeWithProductionSqlGuard({
       connection,
       database: "",
       sql,
       source: t("sqlFile.title"),
-      execute: () => executeQuery(id, "", sql),
+      execute: async () => (mode && !current() ? undefined : executeQuery(id, "", sql)),
     });
     if (result === undefined) return;
     await store.ensureVisibleDatabase(id, name);
@@ -2402,6 +2414,7 @@ watch(
               </div>
             </div>
 
+            <GaussdbCreateCompatibility v-if="canCreateTargetDatabase && newDatabaseOpen && canSetGaussdbCompatibility(selectedConnection)" v-model="gaussdbCompatibility" :disabled="creatingDatabase" />
             <div v-if="canCreateTargetDatabase && newDatabaseOpen" class="flex items-center gap-1.5" data-sql-file-new-database-form>
               <Input v-model="newDatabaseName" class="h-8 min-w-0 flex-1 text-xs" :disabled="creatingDatabase" :placeholder="t('sqlFile.newDatabasePlaceholder')" @keydown.enter.prevent="createTargetDatabase" />
               <Button size="sm" class="h-8 shrink-0 text-xs" :disabled="creatingDatabase || !newDatabaseName.trim()" @click="createTargetDatabase">

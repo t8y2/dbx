@@ -16922,6 +16922,55 @@ second</t></si>
     }
 
     #[test]
+    fn oracle_update_existing_import_uses_only_mapped_non_key_columns_in_source_order() {
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1, 2, 3],
+            vec!["TENANT".into(), "ID".into(), "Display Name".into(), "SEEN".into()],
+            vec![Some("NUMBER".into()), Some("NUMBER".into()), Some("VARCHAR2(64)".into()), Some("DATE".into())],
+        );
+        let rows = vec![
+            vec![
+                serde_json::json!(1),
+                serde_json::json!(2),
+                serde_json::json!("O'Brien,甲"),
+                serde_json::json!("2026-10-09 12:34:56"),
+            ],
+            vec![serde_json::json!(1), serde_json::json!(2), serde_json::json!("new"), serde_json::Value::Null],
+            vec![serde_json::json!(2), serde_json::json!(2), serde_json::json!("another"), serde_json::Value::Null],
+        ];
+        let build = |policy, hard_limit| {
+            build_import_insert_batches_with_plan(
+                &rows,
+                &plan,
+                "Order Items",
+                "APP",
+                &DatabaseType::Oracle,
+                false,
+                policy,
+                &["TENANT".into(), "ID".into()],
+                None,
+                hard_limit,
+                0,
+            )
+        };
+        let batches = build(TableImportConflictPolicy::UpdateExisting, None).unwrap();
+        assert_eq!(batches.len(), 3);
+        for batch in &batches {
+            assert_eq!(batch.row_count, 1);
+            assert!(batch.sql.starts_with("MERGE INTO \"APP\".\"Order Items\" t USING (SELECT "));
+            assert!(batch.sql.contains("ON (t.\"TENANT\" = s.\"TENANT\" AND t.\"ID\" = s.\"ID\")"));
+            assert!(batch.sql.contains("WHEN MATCHED THEN UPDATE SET t.\"Display Name\" = s.\"Display Name\", t.\"SEEN\" = s.\"SEEN\"\nWHEN NOT MATCHED THEN INSERT"));
+            assert!(!batch.sql.contains("UNION ALL"));
+        }
+        assert!(batches[0].sql.contains("'O''Brien,甲' AS \"Display Name\""));
+        assert!(batches[0].sql.contains("TO_DATE('2026-10-09 12:34:56', 'YYYY-MM-DD HH24:MI:SS') AS \"SEEN\""));
+        assert!(batches[1].sql.contains("'new' AS \"Display Name\", NULL AS \"SEEN\""));
+        assert!(batches[2].sql.contains("'another' AS \"Display Name\""));
+        assert!(build(TableImportConflictPolicy::UpdateExisting, Some(20)).is_err());
+        assert!(build(TableImportConflictPolicy::Error, None).unwrap()[0].sql.starts_with("INSERT ALL"));
+    }
+
+    #[test]
     fn iris_import_uses_single_row_values_statements() {
         let mappings = vec![TableImportColumnMapping {
             source_column: "id".to_string(),

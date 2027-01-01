@@ -370,6 +370,8 @@ async fn post_token_form(
     let endpoint = policy.parse_url(&token_endpoint(&base), "token endpoint").map_err(TokenEndpointError::Other)?;
     let client = reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
+        // Token requests can carry credentials in the body. Send them only to this endpoint.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|err| TokenEndpointError::Other(oauth_error(format!("failed to create HTTP client: {err}"))))?;
     let response = client
@@ -489,8 +491,8 @@ async fn device_authorization_request_policy(
     params: &SfOauthParams,
     policy: EndpointPolicy,
 ) -> Result<SfDeviceAuthorization, String> {
-    let form =
-        [("response_type", DEVICE_RESPONSE_TYPE), ("client_id", params.client_id.trim()), ("scope", OAUTH_SCOPES)];
+    // Salesforce uses the scopes configured for the app when this request omits scope.
+    let form = [("response_type", DEVICE_RESPONSE_TYPE), ("client_id", params.client_id.trim())];
     let value = post_token_form(params, &form, policy).await.map_err(token_error_to_string)?;
     let required = |key: &str| {
         value
@@ -967,6 +969,7 @@ mod tests {
             r#"{"error":"access_denied","error_description":"user said no"}"#.to_string(),
             r#"{"error":"expired_token"}"#.to_string(),
             r#"{"access_token":"device-token","refresh_token":"device-refresh","instance_url":"https://acme.my.salesforce.com"}"#.to_string(),
+            r#"{"access_token":"api-only-token","instance_url":"https://acme.my.salesforce.com"}"#.to_string(),
         ])
         .await;
         let p = params(&base);
@@ -998,9 +1001,17 @@ mod tests {
             }
             other => panic!("expected success, got {other:?}"),
         }
+        match device_poll_policy(&p, "dev-code", 5, policy).await.unwrap() {
+            SfDevicePoll::Success { token } => {
+                assert_eq!(token.access_token, "api-only-token");
+                assert!(token.refresh_token.is_none());
+            }
+            other => panic!("expected success, got {other:?}"),
+        }
         server.abort();
         let recorded = requests.lock().unwrap();
         assert!(recorded[0].contains("response_type=device_code") && !recorded[0].contains("grant_type"));
+        assert!(!recorded[0].contains("scope="));
         assert!(recorded[1].contains("grant_type=device&"));
         assert!(recorded[1].contains("code=dev-code"));
     }

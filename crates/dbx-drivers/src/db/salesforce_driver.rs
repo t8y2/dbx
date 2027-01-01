@@ -160,9 +160,14 @@ impl SfClient {
             return Err("Salesforce access token is required. Paste a session/access token, or sign in via OAuth (desktop app).".to_string());
         }
         let api_version = salesforce_api_version(external_config)?;
-        let http = http_client_builder(timeout)
-            .build()
-            .map_err(|error| format!("Failed to initialize Salesforce HTTP client: {error}"))?;
+        let http = http_client_builder(timeout);
+        let http = if instance_url.starts_with("https://") {
+            http.https_only(true)
+        } else {
+            // An explicit loopback HTTP endpoint must not redirect requests beyond it.
+            http.redirect(reqwest::redirect::Policy::none())
+        };
+        let http = http.build().map_err(|error| format!("Failed to initialize Salesforce HTTP client: {error}"))?;
         Ok(Self {
             http,
             instance_url,

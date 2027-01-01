@@ -1253,8 +1253,42 @@ fn pg_type_is_reg_type(pg_type: &Type) -> bool {
     )
 }
 
+/// Built-in types whose binary payload has no decoder here. Read as a generic
+/// value, the payload itself reaches the grid, exports and transfers: as control
+/// characters when it happens to be valid UTF-8, as hexadecimal otherwise.
+/// PostgreSQL's text output is the literal that the server also accepts back.
+fn pg_type_has_no_binary_decoder(pg_type: &Type) -> bool {
+    match pg_type.kind() {
+        Kind::Range(_) => *pg_type != Type::DATE_RANGE,
+        Kind::Multirange(_) => true,
+        Kind::Array(element_type) => {
+            matches!(element_type.kind(), Kind::Range(_))
+                || matches!(*element_type, Type::BYTEA | Type::MONEY | Type::POINT | Type::TS_VECTOR)
+                || pg_type_has_no_binary_decoder(element_type)
+        }
+        _ => matches!(
+            *pg_type,
+            Type::TSQUERY
+                | Type::BOX
+                | Type::LINE
+                | Type::LSEG
+                | Type::PATH
+                | Type::POLYGON
+                | Type::CIRCLE
+                | Type::PG_LSN
+                | Type::XID8
+                | Type::JSONPATH
+                | Type::PG_SNAPSHOT
+                | Type::TXID_SNAPSHOT
+        ),
+    }
+}
+
 fn pg_type_requires_text_protocol(pg_type: &Type, col_type: PgColType) -> bool {
-    if pg_type.oid() == Type::RECORD.oid() || pg_type.oid() == Type::RECORD_ARRAY.oid() || pg_type_is_reg_type(pg_type)
+    if pg_type.oid() == Type::RECORD.oid()
+        || pg_type.oid() == Type::RECORD_ARRAY.oid()
+        || pg_type_is_reg_type(pg_type)
+        || pg_type_has_no_binary_decoder(pg_type)
     {
         return true;
     }
@@ -14293,6 +14327,52 @@ mod tests {
         ] {
             assert!(pg_type_is_reg_type(&pg_type));
             assert!(pg_type_requires_text_protocol(&pg_type, PgColType::Other));
+        }
+    }
+
+    #[test]
+    fn postgres_types_without_a_binary_decoder_use_text_protocol() {
+        for pg_type in [
+            Type::INT4_RANGE,
+            Type::INT8_RANGE,
+            Type::NUM_RANGE,
+            Type::TS_RANGE,
+            Type::TSTZ_RANGE,
+            Type::INT4MULTI_RANGE,
+            Type::DATEMULTI_RANGE,
+            Type::INT4_RANGE_ARRAY,
+            Type::DATE_RANGE_ARRAY,
+            Type::INT4MULTI_RANGE_ARRAY,
+            Type::TSQUERY,
+            Type::BOX,
+            Type::LINE,
+            Type::LSEG,
+            Type::PATH,
+            Type::POLYGON,
+            Type::CIRCLE,
+            Type::PG_LSN,
+            Type::XID8,
+            Type::JSONPATH,
+            Type::BOX_ARRAY,
+            Type::BYTEA_ARRAY,
+            Type::MONEY_ARRAY,
+            Type::POINT_ARRAY,
+            Type::TS_VECTOR_ARRAY,
+        ] {
+            assert!(pg_type_requires_text_protocol(&pg_type, classify_pg_type(pg_type.name())), "{pg_type}");
+        }
+        for pg_type in [
+            Type::DATE_RANGE,
+            Type::POINT,
+            Type::BYTEA,
+            Type::MONEY,
+            Type::TS_VECTOR,
+            Type::TEXT_ARRAY,
+            Type::NUMERIC_ARRAY,
+            Type::UUID_ARRAY,
+            Type::INET_ARRAY,
+        ] {
+            assert!(!pg_type_requires_text_protocol(&pg_type, classify_pg_type(pg_type.name())), "{pg_type}");
         }
     }
 

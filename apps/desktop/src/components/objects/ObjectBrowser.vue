@@ -1976,16 +1976,23 @@ function copyTableInfoColumnDetails() {
   if (ordered.length === 0) return;
   const databaseType = tableStructureDatabaseType.value;
   const positionByColumn = new Map(sortedTableColumns.value.map((column, index) => [column, index + 1] as const));
-  const rows = ordered.map((column) => ({
-    index: positionByColumn.get(column) ?? 0,
-    name: column.name,
-    type: tableInfoColumnType(column.data_type),
-    nullable: column.is_nullable,
-    defaultValue: tableColumnDefaultDisplayValue(column.column_default),
-    comment: column.comment ?? "",
-    lengthPrecision: columnLengthPrecisionForCopy(databaseType, columnDataTypeWithMetadata(column, databaseType)),
-    primaryKey: column.is_primary_key,
-  }));
+  const rows = ordered.flatMap((column) => {
+    const index = positionByColumn.get(column);
+    if (index === undefined) return [];
+    return [
+      {
+        index,
+        name: column.name,
+        type: tableInfoColumnType(column.data_type),
+        nullable: column.is_nullable,
+        defaultValue: tableColumnDefaultDisplayValue(column.column_default),
+        comment: column.comment ?? "",
+        lengthPrecision: columnLengthPrecisionForCopy(databaseType, columnDataTypeWithMetadata(column, databaseType)),
+        primaryKey: column.is_primary_key,
+      },
+    ];
+  });
+  if (rows.length === 0) return;
   const text = buildAdvancedColumnInfoCopyText(rows, {
     index: "#",
     name: t("grid.columnName"),

@@ -6,6 +6,7 @@ import { keymap as codeMirrorKeymap } from "@codemirror/view";
 import { getStarRocksCapabilities } from "@/lib/table/starrocksCapabilities";
 import { starRocksAlterOptionsFromDdl, starRocksColumnDefinitionLocked, type StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import { getColumnDefaultValuePresets } from "@/lib/table/columnDefaultPresets";
+import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { applyDdlSchemaQualifier, supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
@@ -1634,8 +1635,9 @@ const STRUCTURE_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-column-widths
 const STRUCTURE_INDEX_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-index-column-widths";
 const STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY = "dbx-structure-editor-sql-preview-collapsed";
 const FIELD_SHORTCUT_TOOLTIP_DELAY_MS = 500;
+const COPY_COLUMNS_SHORTCUT = "Mod+Shift+C";
 const addColumnShortcutLabel = computed(() => formatShortcutDisplay("Shift+Enter"));
-const copyColumnsShortcutLabel = computed(() => formatShortcutDisplay("Mod+Shift+C"));
+const copyColumnsShortcutLabel = computed(() => formatShortcutDisplay(COPY_COLUMNS_SHORTCUT));
 const COLUMN_GRID_SHORTCUT_NATIVE_TEXT_SELECTOR = "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='combobox']";
 // WebKitGTK pays for every mounted control, including off-screen rows. Let
 // the scroller measure tall viewports instead of always constructing 24 rows.
@@ -6665,14 +6667,11 @@ async function copyColumnDdl(targets: EditableStructureColumn[]) {
 }
 
 function displayStructureColumnType(dataType: string): string {
-  if (databaseType.value === "gaussdb" && connection.value?.driver_profile?.toLowerCase() === "gaussdb-m") {
-    return gaussdbMTypeDisplayName(dataType);
-  }
-  return displayColumnDataType(databaseType.value, dataType);
+  return displayColumnDataType(databaseType.value, gaussdbMDataTypeDisplayName(dataType));
 }
 
 function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
-  const draftIndexById = new Map(visibleColumnEntries.value.map(({ column, index }) => [column.id, index]));
+  const draftIndexById = new Map(columns.value.map((column, index) => [column.id, index]));
   const dbType = databaseType.value;
   return targets.flatMap((column) => {
     const draftIndex = draftIndexById.get(column.id);
@@ -6683,7 +6682,7 @@ function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
         name: column.name,
         type: displayStructureColumnType(column.dataType),
         nullable: column.isNullable,
-        defaultValue: column.defaultValue === "" ? "—" : column.defaultValue,
+        defaultValue: tableColumnDefaultDisplayValue(column.defaultValue === "" ? null : column.defaultValue),
         comment: column.comment,
         lengthPrecision: columnLengthPrecisionForCopy(dbType, column.dataType),
         primaryKey: column.isPrimaryKey,
@@ -6720,10 +6719,12 @@ function onColumnGridKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || eventTargetUsesNativeClipboard(event)) return;
   // With selected rows, Ctrl/Cmd+Shift+C copies advanced column info; without
   // a selection it bubbles to the editor shortcut that opens the
-  // copy-fields-from-another-table picker (#13719).
+  // copy-fields-from-another-table picker (#13719). Column field inputs are
+  // excluded by the native-clipboard guard above and keep the window-level
+  // dialog shortcut for that input focus case.
   if (isModShiftShortcut(event, "c")) {
-    const targets = selectedColumnsInOrder();
-    if (targets.length === 0 || event.repeat) return;
+    const targets = columnGridAdvancedCopyTargets(event);
+    if (targets.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
     void copyColumnAdvancedInfo(targets);
@@ -6735,6 +6736,18 @@ function onColumnGridKeydown(event: KeyboardEvent) {
   event.preventDefault();
   event.stopPropagation();
   if (!event.repeat) void copyColumnDdl(targets);
+}
+
+/**
+ * Shared precedence for Ctrl/Cmd+Shift+C inside the column grid: selected rows
+ * copy advanced column info, while an empty selection falls through to the
+ * editor-level "copy fields from another table" dialog (#13719).
+ */
+function columnGridAdvancedCopyTargets(event: KeyboardEvent): EditableStructureColumn[] {
+  if (!isModShiftShortcut(event, "c") || event.repeat) return [];
+  const target = event.target;
+  if (!(target instanceof Element) || !target.closest("[data-column-shortcut-grid]") || eventTargetUsesNativeClipboard(event)) return [];
+  return selectedColumnsInOrder();
 }
 
 /**
@@ -6762,7 +6775,7 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
     {
       label: t("contextMenu.copyAdvancedInfo"),
       icon: ClipboardList,
-      shortcut: formatShortcut("Mod+Shift+C"),
+      shortcut: formatShortcut(COPY_COLUMNS_SHORTCUT),
       disabled: targets.length === 0,
       action: () => void copyColumnAdvancedInfo(targets),
     },
@@ -8948,7 +8961,7 @@ function onStructureEditorKeydown(event: KeyboardEvent) {
     // the native-clipboard guard below so it still works while a column field input
     // has focus, but still only inside this editor instance and outside dialogs/popovers.
     const target = event.target;
-    if (target instanceof Element && rootRef.value?.contains(target) && !target.closest('[role="dialog"], [role="alertdialog"]')) {
+    if (target instanceof Element && rootRef.value?.contains(target) && !target.closest('[role="dialog"], [role="alertdialog"]') && columnGridAdvancedCopyTargets(event).length === 0) {
       event.preventDefault();
       event.stopPropagation();
       void openCopyColumnsDialog();

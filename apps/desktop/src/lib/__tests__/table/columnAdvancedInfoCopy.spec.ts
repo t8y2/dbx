@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildAdvancedColumnInfoCopyText, type AdvancedColumnInfoCopyLabels, type AdvancedColumnInfoCopyRow } from "@/lib/table/columnAdvancedInfoCopy";
-import { columnDataTypeWithMetadata, columnLengthPrecisionForCopy } from "@/lib/table/tableStructureEditorState";
+import { columnDataTypeWithMetadata, columnLengthPrecisionForCopy, createColumnDrafts } from "@/lib/table/tableStructureEditorState";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 
 const zhLabels: AdvancedColumnInfoCopyLabels = {
@@ -72,10 +72,23 @@ describe("advanced column info copy TSV", () => {
     expect(columnLengthPrecisionForCopy("postgres", "timestamp(3) with time zone[]")).toBe("3");
     expect(columnLengthPrecisionForCopy("postgres", "timestamptz(6)[][]")).toBe("6");
     expect(columnLengthPrecisionForCopy("postgres", "numeric(10,2)[]")).toBe("10,2");
+    expect(columnLengthPrecisionForCopy("postgres", "varchar(30) []")).toBe("30");
+    expect(columnLengthPrecisionForCopy("postgres", "timestamp(3) with time zone []")).toBe("3");
+    expect(columnLengthPrecisionForCopy("postgres", "character varying(40)[]")).toBe("40");
     expect(columnLengthPrecisionForCopy("postgres", "date[]")).toBe("");
     expect(columnLengthPrecisionForCopy("mysql", "enum('a','b')")).toBe("");
+    expect(columnLengthPrecisionForCopy("mysql", "enum('a','b')[]")).toBe("");
     expect(columnLengthPrecisionForCopy("mysql", "set('x','y')")).toBe("");
+    expect(columnLengthPrecisionForCopy("mysql", "set('x','y')[]")).toBe("");
     expect(columnLengthPrecisionForCopy("gbase", "enum('a','b')")).toBe("");
+  });
+
+  it("prepares the same effective type for drafts and the object-browser copy path", () => {
+    const columns = [column({ name: "code", data_type: "varchar", character_maximum_length: 30 }), column({ name: "amount", data_type: "decimal", numeric_precision: 10, numeric_scale: 2 }), column({ name: "status", data_type: "enum", enum_values: ["a", "b"] })];
+    const drafts = createColumnDrafts(columns, "mysql");
+    expect(drafts.map((draft) => draft.dataType)).toEqual(["varchar(30)", "decimal(10,2)", "enum('a','b')"]);
+    expect(drafts.map((draft) => columnLengthPrecisionForCopy("mysql", draft.dataType))).toEqual(columns.map((item) => columnLengthPrecisionForCopy("mysql", columnDataTypeWithMetadata(item, "mysql"))));
+    expect(drafts.map((draft) => columnLengthPrecisionForCopy("mysql", draft.dataType))).toEqual(["30", "10,2", ""]);
   });
 
   it("keeps the existing spreadsheet quoting and formula guard for all cells", () => {

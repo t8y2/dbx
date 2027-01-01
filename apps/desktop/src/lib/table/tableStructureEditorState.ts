@@ -1337,7 +1337,7 @@ function columnDataTypeForEditor(column: ColumnInfo, databaseType?: DatabaseType
 export function createColumnDrafts(columns: ColumnInfo[], databaseType?: DatabaseType): EditableStructureColumn[] {
   return columns.map((column, index) => {
     const defaultValue = columnDefaultForEditor(column, databaseType);
-    const enumValues = isMysqlEnumDataType(databaseType, column.data_type) ? [...(column.enum_values ?? [])] : undefined;
+    const enumValues = columnEnumValuesForMetadata(column, databaseType);
     const dataType = columnDataTypeWithEnumValues(column, databaseType, enumValues);
     return {
       id: `existing:${column.name}`,
@@ -1364,8 +1364,11 @@ export function createColumnDrafts(columns: ColumnInfo[], databaseType?: Databas
  * value so both tabs describe the same table identically.
  */
 export function columnDataTypeWithMetadata(column: ColumnInfo, databaseType?: DatabaseType): string {
-  const enumValues = isMysqlEnumDataType(databaseType, column.data_type) ? [...(column.enum_values ?? [])] : undefined;
-  return columnDataTypeWithEnumValues(column, databaseType, enumValues);
+  return columnDataTypeWithEnumValues(column, databaseType, columnEnumValuesForMetadata(column, databaseType));
+}
+
+function columnEnumValuesForMetadata(column: ColumnInfo, databaseType: DatabaseType | undefined): string[] | undefined {
+  return isMysqlEnumDataType(databaseType, column.data_type) ? [...(column.enum_values ?? [])] : undefined;
 }
 
 function columnDataTypeWithEnumValues(column: ColumnInfo, databaseType: DatabaseType | undefined, enumValues: string[] | undefined): string {
@@ -1382,26 +1385,33 @@ const ARRAY_SUFFIX_PATTERN = /(?:\s*\[\s*\])+\s*$/;
  * (`INTERVAL DAY(2) TO SECOND(6)` → `2,6`), PostgreSQL array columns keep
  * their explicit typmod precision (`timestamp(3) with time zone[]` → `3`)
  * even though array length editing is disabled, and enum/set member lists are
- * never reported as lengths.
+ * never reported as lengths. `rawDataType` must be the effective type string
+ * the tab displays (metadata-enriched via `columnDataTypeWithMetadata`, or a
+ * draft's `dataType`), not a bare base name without its length metadata.
  */
 export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefined, rawDataType: string): string {
   const intervalPrecision = intervalLengthPrecisionForCopy(rawDataType);
-  if (intervalPrecision !== null) return intervalPrecision;
+  if (intervalPrecision !== undefined) return intervalPrecision;
   const parsed = splitDataTypeForDatabase(databaseType, rawDataType);
   const baseType = parsed.baseType.trim().replace(/\s+/g, " ").toLowerCase();
   if (baseType === "enum" || baseType === "set") return "";
   if (!parsed.params) return "";
-  if (ARRAY_SUFFIX_PATTERN.test(rawDataType.trim())) {
+  if (ARRAY_SUFFIX_PATTERN.test(rawDataType) || ARRAY_SUFFIX_PATTERN.test(parsed.baseType)) {
     const elementType = parsed.baseType.replace(ARRAY_SUFFIX_PATTERN, "").trim();
     return isDataTypeLengthDisabled(databaseType, elementType) ? "" : parsed.params;
   }
   return [dataTypeLengthInputValue(databaseType, rawDataType), dataTypeLengthUnitValue(databaseType, rawDataType)].filter(Boolean).join(" ");
 }
 
-/** Return the interval's leading-field and fractional-second precisions, or null when the type is not an interval. */
-function intervalLengthPrecisionForCopy(rawDataType: string): string | null {
+/**
+ * Return the interval's leading-field and fractional-second precisions.
+ * `undefined` means the type is not an interval; an empty string means it is a
+ * handled interval declaration without precision, so callers must not fall
+ * back to the generic parser for it.
+ */
+function intervalLengthPrecisionForCopy(rawDataType: string): string | undefined {
   const trimmed = rawDataType.trim();
-  if (!/^interval\b/i.test(trimmed)) return null;
+  if (!/^interval\b/i.test(trimmed)) return undefined;
   // Do not let the generic "first parenthesis to last parenthesis" parser turn
   // `DAY(2) TO SECOND(6)` into a SQL fragment.
   const match = trimmed.match(/^interval(?:\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s+to\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s*\[\s*\])*$/i);

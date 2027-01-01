@@ -4,21 +4,49 @@
 //! would become a string in MongoDB. A value that its BSON type cannot hold exactly stays text,
 //! except that a BSON date has milliseconds.
 
+use mongodb::bson::Decimal128;
 use serde_json::{json, Map, Value};
 
 use crate::db;
 
-pub(super) fn sql_rows_to_mongo_documents(columns: &[db::ColumnInfo], rows: &[Vec<Value>]) -> Vec<Value> {
-    let types = columns.iter().map(|column| column.data_type.trim().to_ascii_lowercase()).collect::<Vec<_>>();
+pub(super) fn sql_rows_to_mongo_documents(
+    columns: &[db::ColumnInfo],
+    rows: &[Vec<Value>],
+    mysql_timestamps: &[usize],
+) -> Vec<Value> {
+    let types = columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            let projected_millis = mysql_timestamps.binary_search(&index).ok().map(|position| columns.len() + position);
+            (column.data_type.trim().to_ascii_lowercase(), projected_millis)
+        })
+        .collect::<Vec<_>>();
     rows.iter()
         .map(|row| {
-            let fields = columns.iter().zip(&types).enumerate().map(|(index, (column, data_type))| {
-                let value = row.get(index).map_or(Value::Null, |value| mongo_value(value, data_type));
-                (column.name.clone(), value)
-            });
+            let fields =
+                columns.iter().zip(&types).enumerate().map(|(index, (column, (data_type, projected_millis)))| {
+                    let value = match (row.get(index), projected_millis) {
+                        (None | Some(Value::Null), _) => Value::Null,
+                        (Some(value), None) => mongo_value(value, data_type),
+                        (Some(value), Some(position)) => row
+                            .get(*position)
+                            .and_then(mysql_timestamp_millis)
+                            .map(bson_date)
+                            .unwrap_or_else(|| value.clone()),
+                    };
+                    (column.name.clone(), value)
+                });
             Value::Object(fields.collect::<Map<_, _>>())
         })
         .collect()
+}
+
+fn mysql_timestamp_millis(value: &Value) -> Option<i64> {
+    let millis = value.as_i64().or_else(|| value.as_str()?.parse().ok())?;
+    // MySQL can return zero for the special zero timestamp. A real TIMESTAMP
+    // starts at 1970-01-01 00:00:01 UTC.
+    (millis >= 1_000).then_some(millis)
 }
 
 fn mongo_value(value: &Value, data_type: &str) -> Value {
@@ -70,13 +98,8 @@ fn long_integer(text: &str) -> Option<Value> {
 }
 
 fn decimal(text: &str) -> Option<Value> {
-    let is_number = text == "NaN" || (text.parse::<f64>().is_ok() && text.contains(|c: char| c.is_ascii_digit()));
-    (is_number && significant_digits(text) <= 34).then(|| json!({"$numberDecimal": text}))
-}
-
-fn significant_digits(number: &str) -> usize {
-    let digits = number.split(['e', 'E']).next().unwrap_or_default();
-    digits.chars().filter(char::is_ascii_digit).skip_while(|digit| *digit == '0').count()
+    // Use the same exact Decimal128 parser as the BSON write path.
+    text.parse::<Decimal128>().ok().map(|number| json!({"$numberDecimal": number.to_string()}))
 }
 
 /// A time without a zone counts as UTC, as MongoDB has no other.
@@ -85,7 +108,11 @@ fn date_time(text: &str) -> Option<Value> {
         chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f")
             .map(|time| time.and_utc().timestamp_millis())
     });
-    millis.ok().map(|millis| json!({"$date": {"$numberLong": millis.to_string()}}))
+    millis.ok().map(bson_date)
+}
+
+fn bson_date(millis: i64) -> Value {
+    json!({"$date": {"$numberLong": millis.to_string()}})
 }
 
 fn binary(text: &str) -> Option<Value> {
@@ -113,8 +140,9 @@ fn is_plain_json(value: &Value) -> bool {
         Value::Array(values) => values.iter().all(is_plain_json),
         Value::Object(fields) => fields.iter().all(|(key, value)| !key.starts_with('$') && is_plain_json(value)),
         Value::Number(number) => {
-            let text = number.to_string();
-            number.as_i64().is_some() || (text.contains(['.', 'e', 'E']) && significant_digits(&text) <= 15)
+            let text = number.as_str();
+            number.as_i64().is_some()
+                || (text.contains(['.', 'e', 'E']) && crate::types::decimal_round_trips_through_f64(text))
         }
         _ => true,
     }
@@ -217,11 +245,20 @@ mod tests {
             ("text", "42"),
             ("json", r#"{"$date":"x"}"#),
             ("json", r#"[12345678901234567890]"#),
+            ("json", r#"{"rate":1e-999}"#),
+            ("json", r#"{"rate":1e999}"#),
+            ("json", r#"{"rate":8e-324}"#),
             ("integer[]", "[0:1]={1,2}"),
         ] {
             assert_eq!(mongo_value(&json!(value), data_type), json!(value), "{data_type}");
         }
         assert_eq!(mongo_value(&Value::Null, "integer"), Value::Null);
+        let too_small = format!("0.{}1", "0".repeat(6999));
+        assert_eq!(mongo_value(&json!(too_small), "numeric"), json!(too_small));
+        assert_eq!(
+            mongo_value(&json!(r#"{"rate":3.141592653589793}"#), "jsonb"),
+            json!({"rate": std::f64::consts::PI})
+        );
     }
 
     #[test]
@@ -244,9 +281,27 @@ mod tests {
     }
 
     #[test]
+    fn mysql_timestamps_use_the_server_instant_and_preserve_zero_timestamps() {
+        let columns = [column("event", "timestamp(6)"), column("wall_clock", "datetime(6)")];
+        let rows = [
+            vec![json!("1970-01-01 08:00:01.234567"), json!("1970-01-01 08:00:01.234567"), json!("1234")],
+            vec![json!("0000-00-00 00:00:00"), Value::Null, json!(0)],
+            vec![Value::Null, Value::Null, Value::Null],
+        ];
+        assert_eq!(
+            sql_rows_to_mongo_documents(&columns, &rows, &[0]),
+            [
+                json!({"event": bson_date(1_234), "wall_clock": bson_date(28_801_234)}),
+                json!({"event": "0000-00-00 00:00:00", "wall_clock": null}),
+                json!({"event": null, "wall_clock": null}),
+            ]
+        );
+    }
+
+    #[test]
     fn rows_fill_missing_values_with_null() {
         let documents =
-            sql_rows_to_mongo_documents(&[column("id", "integer"), column("name", "text")], &[vec![json!("1")]]);
+            sql_rows_to_mongo_documents(&[column("id", "integer"), column("name", "text")], &[vec![json!("1")]], &[]);
         assert_eq!(documents, [json!({"id": {"$numberInt": "1"}, "name": null})]);
     }
 }

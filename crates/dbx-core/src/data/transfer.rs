@@ -9733,24 +9733,49 @@ fn transfer_offset_page_sql(
     catalog: Option<&str>,
     identifier_quote: Option<&str>,
 ) -> String {
-    let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
     let col_list = columns
         .iter()
         .map(|c| quote_identifier_with_explicit_quote(c, db_type, identifier_quote))
         .collect::<Vec<_>>()
         .join(", ");
+    transfer_offset_page_sql_from_projection(
+        &col_list,
+        table,
+        schema,
+        db_type,
+        offset,
+        limit,
+        order_by_columns,
+        catalog,
+        identifier_quote,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transfer_offset_page_sql_from_projection(
+    col_list: &str,
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    offset: u64,
+    limit: usize,
+    order_by_columns: &[String],
+    catalog: Option<&str>,
+    identifier_quote: Option<&str>,
+) -> String {
+    let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
     let order_expression =
         postgres_order_by_expression_with_identifier_quote(order_by_columns, db_type, identifier_quote);
 
     match db_type {
         DatabaseType::Iris => {
             let order_by = format!(" ORDER BY {}", order_expression.as_deref().unwrap_or("%ID"));
-            build_iris_table_select_sql(&col_list, &full_table, "", &order_by, limit, offset)
+            build_iris_table_select_sql(col_list, &full_table, "", &order_by, limit, offset)
         }
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => {
             let order_by = order_expression.map(|value| format!(" ORDER BY {value}")).unwrap_or_default();
             let base_sql = format!("SELECT {col_list} FROM {full_table}{order_by}");
-            oracle_rownum_page_sql(&col_list, base_sql, offset, limit)
+            oracle_rownum_page_sql(col_list, base_sql, offset, limit)
         }
         DatabaseType::Informix => {
             let order_by = order_expression.map(|value| format!(" ORDER BY {value}")).unwrap_or_default();
@@ -9762,7 +9787,7 @@ fn transfer_offset_page_sql(
         }
         DatabaseType::SqlServer => {
             let order_by = order_expression.unwrap_or_else(|| "(SELECT NULL)".to_string());
-            sqlserver_row_number_page_sql(&col_list, &full_table, &order_by, offset, limit)
+            sqlserver_row_number_page_sql(col_list, &full_table, &order_by, offset, limit)
         }
         DatabaseType::Dameng => {
             let order_by = order_expression.unwrap_or_else(|| "(SELECT NULL)".to_string());
@@ -10120,12 +10145,35 @@ pub fn keyset_pagination_sql_with_identifier_quote(
     limit: usize,
     identifier_quote: Option<&str>,
 ) -> String {
-    let full_table = qualified_table_with_identifier_quote(table, schema, db_type, None, identifier_quote);
     let col_list = columns
         .iter()
         .map(|c| quote_identifier_with_identifier_quote(c, db_type, identifier_quote))
         .collect::<Vec<_>>()
         .join(", ");
+    keyset_page_sql_from_projection(
+        &col_list,
+        table,
+        schema,
+        db_type,
+        primary_keys,
+        last_pk_values,
+        limit,
+        identifier_quote,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn keyset_page_sql_from_projection(
+    col_list: &str,
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    primary_keys: &[String],
+    last_pk_values: &[serde_json::Value],
+    limit: usize,
+    identifier_quote: Option<&str>,
+) -> String {
+    let full_table = qualified_table_with_identifier_quote(table, schema, db_type, None, identifier_quote);
     let order = primary_keys
         .iter()
         .map(|pk| format!("{} ASC", quote_identifier_with_identifier_quote(pk, db_type, identifier_quote)))
@@ -10137,7 +10185,7 @@ pub fn keyset_pagination_sql_with_identifier_quote(
     match db_type {
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => {
             let base_sql = format!("SELECT {col_list} FROM {full_table}{where_clause} ORDER BY {order}");
-            oracle_rownum_page_sql(&col_list, base_sql, 0, limit)
+            oracle_rownum_page_sql(col_list, base_sql, 0, limit)
         }
         DatabaseType::Informix => {
             format!("SELECT FIRST {limit} {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
@@ -15250,6 +15298,13 @@ where
     let mut keyset_usable = true;
     // Table-level paging order, resolved on the first page and reused after.
     let mut paging_order_cache: Option<TransferPagingOrder> = None;
+    let mysql_timestamps_use_epoch = *source_db_type == DatabaseType::Mysql
+        && state
+            .configs
+            .read()
+            .await
+            .get(&request.source_connection_id)
+            .is_some_and(|config| is_mysql_compatible_transfer_profile(config.driver_profile.as_deref()));
 
     loop {
         if is_cancelled(&request.transfer_id).await {
@@ -15291,7 +15346,22 @@ where
                 request.source_catalog.as_deref(),
             )
             .await?;
-            let col_names = columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
+            let mysql_timestamps = if mysql_timestamps_use_epoch {
+                columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, column)| {
+                        column
+                            .data_type
+                            .split('(')
+                            .next()
+                            .is_some_and(|base| base.trim().eq_ignore_ascii_case("timestamp"))
+                    })
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             let paging_order = match paging_order_cache.as_ref() {
                 Some(paging_order) => paging_order.clone(),
                 None => {
@@ -15316,9 +15386,22 @@ where
             } else {
                 None
             };
+            let quote = if keyset_indexes.is_some() {
+                quote_identifier_with_identifier_quote
+            } else {
+                quote_identifier_with_explicit_quote
+            };
+            let mut projection =
+                columns.iter().map(|column| quote(&column.name, source_db_type, source_quote)).collect::<Vec<_>>();
+            // Keep the regular row and its keyset values unaltered. An additional
+            // expression supplies the stored UTC instant, including across DST changes.
+            for index in &mysql_timestamps {
+                projection.push(format!("CAST(FLOOR(UNIX_TIMESTAMP({}) * 1000) AS SIGNED)", projection[*index]));
+            }
+            let projection = projection.join(", ");
             let sql = if keyset_indexes.is_some() {
-                keyset_pagination_sql_with_identifier_quote(
-                    &col_names,
+                keyset_page_sql_from_projection(
+                    &projection,
                     table,
                     &request.source_schema,
                     source_db_type,
@@ -15328,8 +15411,8 @@ where
                     source_quote,
                 )
             } else {
-                transfer_offset_page_sql(
-                    &col_names,
+                transfer_offset_page_sql_from_projection(
+                    &projection,
                     table,
                     &request.source_schema,
                     source_db_type,
@@ -15357,7 +15440,7 @@ where
                     }
                 }
             }
-            mongo_values::sql_rows_to_mongo_documents(&columns, &result.rows)
+            mongo_values::sql_rows_to_mongo_documents(&columns, &result.rows, &mysql_timestamps)
         };
 
         let row_count = documents.len();

@@ -183,6 +183,21 @@ async function verifyCursor(target: OracleDiagnosticTarget, reader: SessionDiagn
   return !!current && cursorKey(current) === cursorKey(target.cursor);
 }
 
+// Bind capture is shared by a cursor across executions and sessions. Keep this
+// read separate from automatic diagnostics and never substitute samples in SQL.
+export async function readOracleBindSamples(target: OracleDiagnosticTarget, reader: SessionDiagnosticReader): Promise<DiagnosticSection<Pick<QueryResult, "columns" | "rows">>> {
+  const source = "GV$SQL_BIND_CAPTURE";
+  const stillCurrent = async () => executionMatches(target, await liveSession(target, reader)) && (await verifyCursor(target, reader));
+  if (target.sqlSnapshotChanged || !target.cursor || !(await stillCurrent())) return diagnosticUnavailable(source, "target_changed");
+  const result = await reader.query(
+    `SELECT b.POSITION,b.NAME,b.DATATYPE_STRING,b.WAS_CAPTURED,TO_CHAR(b.LAST_CAPTURED,'YYYY-MM-DD HH24:MI:SS') AS LAST_CAPTURED,CASE WHEN b.WAS_CAPTURED='YES' THEN b.VALUE_STRING END AS VALUE_STRING FROM ${source} b JOIN ${CURSOR_SOURCE} s ON b.INST_ID=s.INST_ID AND b.HASH_VALUE=s.HASH_VALUE AND b.SQL_ID=s.SQL_ID AND b.CHILD_NUMBER=s.CHILD_NUMBER AND b.CHILD_ADDRESS=s.CHILD_ADDRESS${target.legacy ? "" : " AND b.CON_ID=s.CON_ID"} WHERE ${cursorWhere(target, "s", true)} AND s.FIRST_LOAD_TIME=${diagnosticLiteral(target.cursor.firstLoadTime)} ORDER BY b.POSITION`,
+    256,
+  );
+  if (!(await stillCurrent())) return diagnosticUnavailable(source, "target_changed");
+  if (!result.rows.length) return diagnosticUnavailable(source, "not_collected");
+  return diagnosticSection(source, { columns: result.columns, rows: result.rows }, !diagnosticResultComplete(result) || !!result.large_value_cells?.length);
+}
+
 async function readCursor(target: OracleDiagnosticTarget, reader: SessionDiagnosticReader, publish: DiagnosticPublish): Promise<DiagnosticMetric[] | null> {
   const source = `${CURSOR_SOURCE}.SQL_FULLTEXT`;
   const result = await reader.query(

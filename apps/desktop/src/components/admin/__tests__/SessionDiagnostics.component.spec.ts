@@ -7,18 +7,21 @@ import type { ProcessRow } from "@/lib/database/processListDrivers";
 import SessionDiagnostics from "../SessionDiagnostics.vue";
 
 const mocks = vi.hoisted(() => ({
+  bindSamples: null as ReturnType<typeof shallowRef<unknown>> | null,
   snapshot: null as ReturnType<typeof shallowRef<SessionDiagnosticsSnapshot>> | null,
   busy: null as ReturnType<typeof ref<boolean>> | null,
   error: null as ReturnType<typeof ref<string>> | null,
   cleanupFailed: null as ReturnType<typeof ref<boolean>> | null,
   selection: null as ReturnType<typeof shallowRef<Record<string, string | undefined>>> | null,
   refresh: vi.fn(async () => {}),
+  loadBindSamples: vi.fn(),
   diagnoseLatestSql: vi.fn(async () => {}),
   stop: vi.fn(),
 }));
 
 vi.mock("@/composables/useSessionDiagnostics", async () => {
   const { ref: createRef, shallowRef: createShallowRef } = await import("vue");
+  mocks.bindSamples = createShallowRef();
   mocks.snapshot = createShallowRef(emptySessionDiagnostics("oracle"));
   mocks.busy = createRef(false);
   mocks.error = createRef("");
@@ -33,6 +36,8 @@ vi.mock("@/composables/useSessionDiagnostics", async () => {
       selection: mocks.selection,
       refresh: mocks.refresh,
       diagnoseLatestSql: mocks.diagnoseLatestSql,
+      bindSamples: mocks.bindSamples,
+      loadBindSamples: mocks.loadBindSamples,
       stop: mocks.stop,
     }),
   };
@@ -103,11 +108,13 @@ afterEach(() => {
   app?.unmount();
   app = undefined;
   document.body.replaceChildren();
+  mocks.bindSamples!.value = undefined;
   mocks.snapshot!.value = emptySessionDiagnostics("oracle");
   mocks.busy!.value = false;
   mocks.error!.value = "";
   mocks.cleanupFailed!.value = false;
   mocks.refresh.mockClear();
+  mocks.loadBindSamples.mockClear();
   mocks.diagnoseLatestSql.mockClear();
   mocks.stop.mockClear();
 });
@@ -189,4 +196,24 @@ describe("SessionDiagnostics layout", () => {
     expect(latest.disabled).toBe(true);
     expect(button("grid.refresh")!.disabled).toBe(true);
   });
+});
+
+it("requests historical Oracle bind samples only on an explicit click for the current SQL", async () => {
+  mount();
+  setSnapshot({ sql: { state: "ready", source: "GV$SQL", sampledAt: "", data: { text: "select :n from dual", completeness: "complete" } } });
+  await nextTick();
+  expect(mocks.loadBindSamples).not.toHaveBeenCalled();
+  button("sessionDiagnostics.oracleBindSamples")!.click();
+  expect(mocks.loadBindSamples).toHaveBeenCalledOnce();
+  setSnapshot({ stale: true });
+  await nextTick();
+  expect(button("sessionDiagnostics.oracleBindSamples")).toBeUndefined();
+});
+
+it("shows the server diagnostic for a failed sample separately from the SQL", async () => {
+  mount();
+  setSnapshot({ sql: { state: "ready", source: "GV$SQL", sampledAt: "", data: { text: "select :n from dual", completeness: "complete" } } });
+  mocks.bindSamples!.value = { state: "error", source: "GV$SQL_BIND_CAPTURE", sampledAt: "", error: "sample fixture failed" };
+  await nextTick();
+  expect(document.querySelector('section [role="alert"]')?.textContent).toBe("sample fixture failed");
 });

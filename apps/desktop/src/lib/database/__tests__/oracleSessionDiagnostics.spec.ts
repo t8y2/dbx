@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { QueryResult } from "@/types/database";
-import { captureOracleDiagnosticTarget, collectOracleSessionDiagnostics, oracleLongOperationProgress, OracleDiagnosticSessionChangedError, parseOracleCachedPlan } from "../oracleSessionDiagnostics";
+import { readOracleBindSamples, captureOracleDiagnosticTarget, collectOracleSessionDiagnostics, oracleLongOperationProgress, OracleDiagnosticSessionChangedError, parseOracleCachedPlan } from "../oracleSessionDiagnostics";
 import { emptySessionDiagnostics, mergeSessionDiagnostics, type SessionDiagnosticsSnapshot } from "../sessionDiagnostics";
 
 const sqlId = "0123456789abc";
@@ -126,6 +126,7 @@ function fixture(
       }
       return result([{ ...live, SQL_ID: activeSqlId, ...(options.idle ? { SQL_ID: null, CHILD_NUMBER: null, SQL_EXEC_ID: null, SQL_EXEC_START: null } : {}), ...(options.sqlSwitched && sessionReads > 1 ? { SQL_ID: "fedcba9876543" } : {}) }]);
     }
+    if (sql.includes("FROM GV$SQL_BIND_CAPTURE b")) return result([{ POSITION: 1, NAME: ":n", WAS_CAPTURED: "YES", VALUE_STRING: "sample" }]);
     if (sql.includes("FROM GV$SQL s")) {
       cursorReads++;
       if (options.cursorError) throw new Error(options.cursorError);
@@ -532,6 +533,30 @@ describe("Oracle session-linked diagnostics", () => {
     ]) {
       const raw = result([row]);
       expect(parseOracleCachedPlan(raw)).toMatchObject({ incomplete: true, plan: { databaseType: "oracle", raw, nodes: [] } });
+    }
+  });
+});
+
+describe("Oracle historical bind samples", () => {
+  it.each([11, 19])("scopes a read to the selected child, generation and instance on Oracle %d", async (major) => {
+    const f = fixture();
+    const target = await captureOracleDiagnosticTarget({ ...session, sqlId }, major, f.reader);
+    const samples = await readOracleBindSamples(target, f.reader);
+    expect(samples.data?.rows[0]).toEqual([1, ":n", "YES", "sample"]);
+    const sql = f.query.mock.calls.find(([query]) => query.includes("GV$SQL_BIND_CAPTURE"))![0];
+    expect(sql.startsWith("SELECT ")).toBe(true);
+    for (const part of ["s.INST_ID=2", "b.INST_ID=s.INST_ID", "b.CHILD_ADDRESS=s.CHILD_ADDRESS", "b.HASH_VALUE=s.HASH_VALUE", "s.CHILD_NUMBER=1", "s.SQL_ID='0123456789abc'", "RAWTOHEX(s.CHILD_ADDRESS)='000000001234ABCD'", "s.FIRST_LOAD_TIME='2026-10-21/19:50:00'"]) expect(sql).toContain(part);
+    expect(sql.includes("CON_ID")).toBe(major >= 12);
+    if (major >= 12) expect(sql).toContain("b.CON_ID=s.CON_ID");
+  });
+  it("never queries binds for a switched session and drops results on cursor replacement", async () => {
+    for (const options of [{ sqlSwitched: true }, { changedCursor: true }, { sessionRow: (read: number) => (read > 2 ? null : live) }]) {
+      const f = fixture(options);
+      const target = await captureOracleDiagnosticTarget({ ...session, sqlId }, 19, f.reader);
+      const samples = await readOracleBindSamples(target, f.reader);
+      expect(samples.reason).toBe("target_changed");
+      expect(samples.data).toBeUndefined();
+      if ("sqlSwitched" in options) expect(f.query.mock.calls.some(([query]) => query.includes("GV$SQL_BIND_CAPTURE"))).toBe(false);
     }
   });
 });

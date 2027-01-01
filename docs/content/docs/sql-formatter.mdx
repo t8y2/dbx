@@ -11,6 +11,12 @@ Use the **Format SQL** toolbar button or the configurable formatting command doc
   Formatting only rewrites text and never executes SQL. Unsupported syntax returns an error and leaves the original text unchanged. One formatting operation accepts at most `1,000,000` characters.
 </Callout>
 
+## Format SQL with a local program
+
+In the desktop query editor, choose **Format SQL with a local program**. Select a trusted executable and confirm the program and arguments. DBX sends one selection or the whole document to standard input as UTF-8. The program must write the formatted SQL to standard output. Input and output are each limited to 4 MiB. If the program fails or times out, DBX keeps the original SQL.
+
+On Windows, DBX starts the launcher in a private Job Object and stops its workers when the operation ends. On Linux and macOS, DBX stops the launcher's process group and waits for the launcher to exit. A worker that creates a new session or moves to another process group can outlive the operation. Use a formatter that stays in the foreground.
+
 ## Dialect Selection
 
 DBX currently uses dedicated formatter grammars for:

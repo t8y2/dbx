@@ -9,6 +9,11 @@ import { useQueryStore } from "@/stores/queryStore";
 import type { TreeNode } from "@/types/database";
 import SidebarTreeRuntimeHost from "../SidebarTreeRuntimeHost.vue";
 
+vi.mock("@/lib/backend/api", async (original) => ({
+  ...(await original<typeof import("@/lib/backend/api")>()),
+  listPlugins: async () => [],
+}));
+
 async function setup(source = 'Sales."West"') {
   const pinia = createPinia();
   const store = useConnectionStore(pinia);
@@ -69,4 +74,63 @@ it("previews raw database names and opens a distinct maintenance draft without c
   expect(queries.tabs[0]).toMatchObject({ connectionId: "pg", database: "postgres", sql: expected });
   expect(connect).not.toHaveBeenCalled();
   expect(execute).not.toHaveBeenCalled();
+});
+
+it("offers cloning only for an unprotected PostgreSQL database", async () => {
+  const { node, clone, store } = await setup("sales");
+  expect(clone()).toBeDefined();
+  for (const db of ["", "template0", "template1"]) expect(clone({ ...node, database: db })).toBeUndefined();
+  expect(clone({ ...node, type: "schema", schema: "public" })).toBeUndefined();
+  expect(clone({ ...node, catalog: "external" })).toBeUndefined();
+  const config = store.connections[0];
+  config.read_only = true;
+  expect(clone()).toBeUndefined();
+  config.read_only = false;
+  config.is_production = true;
+  expect(clone()).toBeUndefined();
+  config.is_production = false;
+  config.production_databases = ["sales"];
+  expect(clone()).toBeUndefined();
+  config.production_databases = [];
+  for (const profile of ["opentenbase", "polardb-postgres", "cockroachdb"]) {
+    config.driver_profile = profile;
+    expect(clone()).toBeUndefined();
+  }
+});
+
+it("preserves an existing draft, uses template1 for postgres and never executes when cancelled", async () => {
+  const { open, queries, execute } = await setup("postgres");
+  const first = queries.createTab("pg", "template1", i18n.global.t("contextMenu.clonePostgresDatabase"), "query", undefined, "SELECT 7;");
+  const dialog = await open();
+  (await type(dialog, "test_copy")).click();
+  await nextTick();
+  expect(queries.tabs.find((tab) => tab.id === first)?.sql).toBe("SELECT 7;");
+  expect(queries.tabs).toHaveLength(2);
+  expect(queries.tabs[1]).toMatchObject({ database: "template1", sql: 'CREATE DATABASE "test_copy" WITH TEMPLATE "postgres";' });
+  const another = await open();
+  await type(another, "other_copy");
+  another.querySelector<HTMLButtonElement>('form button[type="button"]')!.click();
+  await nextTick();
+  expect(queries.tabs).toHaveLength(2);
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("rechecks the database list and protection when the dialog is open", async () => {
+  const { open, queries, store } = await setup("sales");
+  const dialog = await open();
+  const submit = await type(dialog, "reporting");
+  expect(submit.disabled).toBe(false);
+  store.connections[0].production_databases = ["reporting"];
+  await nextTick();
+  expect(submit.disabled).toBe(true);
+  store.connections[0].production_databases = [];
+  store.connections[0].read_only = true;
+  await nextTick();
+  expect(submit.disabled).toBe(true);
+  store.connections[0].read_only = false;
+  store.treeNodes[0].children = [];
+  await nextTick();
+  expect(submit.disabled).toBe(true);
+  dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  expect(queries.tabs).toHaveLength(0);
 });

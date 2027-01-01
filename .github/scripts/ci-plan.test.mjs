@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { goAgents, integrationCases, rustAgents, rustGroups } from "./ci-config.mjs";
 import { cargoMetadata, changedPaths, changedWorkflowJobs, planCi } from "./ci-plan.mjs";
-import { rustCommand } from "./ci-rust.mjs";
+import { rustCommand, rustInvocations } from "./ci-rust.mjs";
 import { gateFailures } from "./ci-gate.mjs";
 import { assertCoverage, parseCoverage } from "./ci-rust-coverage.mjs";
 
@@ -70,6 +70,7 @@ const routedJobs = {
   "windows-standard-check": "windows_standard",
   "windows-win7-bundle": "windows_win7_bundle",
   "duckdb-windows-driver": "duckdb_windows",
+  "oracle-oci-windows": "oracle_oci_windows",
   jdbc: "jdbc",
   "offline-jdbc-release": "offline_jdbc",
   "nix-packaging": "nix",
@@ -456,6 +457,35 @@ test("nextest, doctests and coverage select identical packages and features in e
   assert.throws(() => rustCommand("unknown", "workspace", "full"));
 });
 
+test("CLI process tests run separately from the desktop executable with the same name", () => {
+  for (const mode of ["fast", "full"]) {
+    for (const group of ["application", "workspace"]) {
+      const [app, cli] = rustInvocations("test", group, mode);
+      const original = rustCommand("test", group, mode);
+      const packageFlags = (args) => args.slice(3, args.indexOf("--locked"));
+      assert.deepEqual(
+        packageFlags(app),
+        group === "workspace"
+          ? ["--workspace", "--exclude", "dbx-cli"]
+          : rustGroups.application.filter((name) => name !== "dbx-cli").flatMap((name) => ["--package", name]),
+      );
+      assert.deepEqual(packageFlags(cli), ["--package", "dbx-cli"]);
+      for (const invocation of [app, cli]) {
+        assert.deepEqual(invocation.slice(0, 3), original.slice(0, 3));
+        assert.deepEqual(invocation.slice(invocation.indexOf("--locked"), -1), original.slice(original.indexOf("--locked"), -1));
+      }
+      assert.equal(app.at(-1), original.at(-1) + ",dbx-mcp/default");
+      assert.deepEqual(cli.at(-1).split(","), original.at(-1).split(",").filter((feature) => feature.startsWith("dbx-core/")));
+    }
+  }
+  for (const group of ["foundation", "drivers"]) {
+    assert.deepEqual(rustInvocations("test", group, "fast"), [rustCommand("test", group, "fast")]);
+  }
+  for (const action of ["clippy", "doctest", "tree"]) {
+    assert.deepEqual(rustInvocations(action, "workspace", "fast"), [rustCommand(action, "workspace", "fast")]);
+  }
+});
+
 function results(files) {
   const selected = plan(files);
   return {
@@ -607,7 +637,7 @@ test("coverage audit rejects lost features, omitted packages, and overlapping gr
 
 test("GitHub-native gate rejects missing or invalid Windows routing and skipped selected jobs", () => {
   const needs = results(["docs/README.md"]);
-  const windowsJobs = ["windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver"];
+  const windowsJobs = ["windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver", "oracle-oci-windows"];
   for (const job of windowsJobs) {
     needs[job] = { result: "skipped" };
     needs.changes.outputs[routedJobs[job]] = "false";

@@ -1507,6 +1507,9 @@ async fn export_query_result_core_inner(
     if format != "csv" && format != "xlsx" && format != "json" && format != "txt" && format != "sql" {
         return Err(format!("Unsupported streaming query-result export format: {format}"));
     }
+    if build_export_query_pagination_plan(request, request.page_size, 0, None, false).changes_data {
+        return Err(crate::sql_risk::NOT_REPEATED.into());
+    }
 
     let page_size = request.page_size.max(1);
     let effective_row_limit = effective_row_limit(request);
@@ -2121,8 +2124,16 @@ async fn try_export_mysql_query_result_stream(
             return Err(MYSQL_EXPORT_SOURCE_TRANSACTION_ACTIVE.into());
         }
         // The script may have switched databases after this result was produced.
-        crate::query::apply_mysql_client_session_context(state, &pool_key, &pool, &mut conn, Some(database), false)
-            .await?;
+        crate::query::apply_mysql_client_session_context(
+            state,
+            &pool_key,
+            &pool,
+            &mut conn,
+            Some(database),
+            false,
+            false,
+        )
+        .await?;
     } else {
         if let Some(catalog) = catalog {
             // The database name may exist only in this catalog. Select the catalog first, as in normal queries.
@@ -4304,6 +4315,19 @@ mod tests {
                 streaming_pagination_preflight_error(&req, 100, false, false, req.use_agent_cursor),
                 Some(STREAMING_PAGINATION_UNSUPPORTED_ERROR)
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_export_does_not_run_a_statement_that_changes_data_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        // The connection is unknown, so anything that would run fails with another error.
+        let state = AppState::new(storage);
+        for sql in ["WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", "DELETE FROM t RETURNING *"] {
+            let request = query_request(DatabaseType::Postgres, sql);
+            let error = export_query_result_core(&state, &request, None, |_| {}).await.unwrap_err();
+            assert_eq!(error, crate::sql_risk::NOT_REPEATED);
         }
     }
 

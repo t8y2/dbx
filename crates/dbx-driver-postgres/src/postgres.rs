@@ -379,14 +379,25 @@ impl<'a> FromSql<'a> for PgSystemU32 {
     }
 }
 
-/// A `FromSql` adapter that accepts any PostgreSQL type and reads its raw
-/// bytes as a UTF-8 string. This is used as a last-resort fallback to handle
-/// custom types (enums, domains, etc.) that tokio_postgres cannot map to
+// PostgreSQL tidsend writes the block number and offset in network byte order.
+// Small tuple IDs are also valid UTF-8, but consist almost entirely of control bytes.
+fn decode_pg_tid(raw: &[u8]) -> Option<String> {
+    let &[a, b, c, d, e, f] = raw else { return None };
+    let block = u32::from_be_bytes([a, b, c, d]);
+    let offset = u16::from_be_bytes([e, f]);
+    Some(format!("({block},{offset})"))
+}
+
+/// Decode tuple IDs before treating unhandled values as UTF-8 strings.
+/// This fallback covers custom types (enums, domains, etc.) that tokio_postgres cannot map to
 /// built-in Rust types in the binary protocol.
 struct PgAnyString(String);
 
 impl<'a> FromSql<'a> for PgAnyString {
-    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        if *ty == Type::TID {
+            return decode_pg_tid(raw).map(Self).ok_or_else(|| "invalid PostgreSQL tid binary value".into());
+        }
         std::str::from_utf8(raw)
             .map(|s| PgAnyString(s.to_string()))
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Sync + Send>)
@@ -410,6 +421,23 @@ impl<'a> FromSql<'a> for PgNumeric {
 }
 
 fn decode_pg_numeric_bytes(raw: &[u8]) -> Option<String> {
+    decode_pg_numeric_binary(raw).or_else(|| {
+        // 部分兼容库在二进制结果中返回十进制文本。仅接受完整数值，不经浮点转换，以保留精度和末尾零。
+        let text = std::str::from_utf8(raw).ok()?;
+        if matches!(text, "NaN" | "Infinity" | "-Infinity") {
+            return Some(text.to_owned());
+        }
+        let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+        let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+        let valid = match unsigned.split_once('.') {
+            Some((whole, fraction)) => digits(whole) && !fraction.is_empty() && digits(fraction),
+            None => !unsigned.is_empty() && digits(unsigned),
+        };
+        valid.then(|| normalize_pg_numeric_text(text))
+    })
+}
+
+fn decode_pg_numeric_binary(raw: &[u8]) -> Option<String> {
     const POSITIVE: u16 = 0x0000;
     const NEGATIVE: u16 = 0x4000;
     const NAN: u16 = 0xC000;
@@ -650,6 +678,11 @@ fn pg_ndim_array_element_json(element_type: Option<&Type>, bytes: &[u8]) -> serd
         if let Ok(value) = <f64 as FromSql>::from_sql(ty, bytes) {
             return pg_float_number(value);
         }
+    }
+    if *ty == Type::TID {
+        return decode_pg_tid(bytes)
+            .map(serde_json::Value::String)
+            .unwrap_or_else(|| super::binary_value_to_json(bytes));
     }
     if *ty == Type::NUMERIC {
         if let Some(text) = decode_pg_numeric_bytes(bytes) {
@@ -1452,6 +1485,42 @@ fn normalize_pg_numeric_text(value: &str) -> String {
     }
 }
 
+fn pg_bytea_text_to_json(value: &str) -> Option<serde_json::Value> {
+    if let Some(hex) = value.strip_prefix(r"\x") {
+        if !dbx_sql_core::value_literals::is_postgres_bytea_hex_payload(hex) {
+            return None;
+        }
+        let mut encoded = String::with_capacity(value.len());
+        encoded.push_str("0x");
+        encoded.extend(hex.bytes().map(|digit| digit.to_ascii_lowercase() as char));
+        return Some(serde_json::Value::String(encoded));
+    }
+
+    // PostgreSQL's escape output uses doubled backslashes and three-digit octal escapes.
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut remaining = value.as_bytes();
+    while !remaining.is_empty() {
+        remaining = match remaining {
+            [b'\\', b'\\', rest @ ..] => {
+                bytes.push(b'\\');
+                rest
+            }
+            [b'\\', a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', rest @ ..] => {
+                bytes.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                rest
+            }
+            [b'\\', ..] => return None,
+            [byte @ b' '..=b'~', rest @ ..] => {
+                bytes.push(*byte);
+                rest
+            }
+            _ => return None,
+        };
+    }
+
+    Some(super::binary_value_to_json(&bytes))
+}
+
 fn pg_text_fallback_value_with_spatial(
     value: &str,
     col_type: Option<PgColType>,
@@ -1471,6 +1540,9 @@ fn pg_text_fallback_value_with_spatial(
             Some(parsed) => (serde_json::Value::Bool(parsed), None, false),
             None => (serde_json::Value::String(value.to_string()), None, false),
         },
+        Some(PgColType::Bytea) => {
+            (pg_bytea_text_to_json(value).unwrap_or_else(|| serde_json::Value::String(value.to_string())), None, false)
+        }
         Some(PgColType::Numeric) => (serde_json::Value::String(normalize_pg_numeric_text(value)), None, false),
         Some(_) => (serde_json::Value::String(value.to_string()), None, false),
         None => decode_pg_text_wkb(value)
@@ -2372,6 +2444,8 @@ async fn execute_select_prepared(
     );
     let mut truncated = false;
 
+    let mut budget = super::QuerySnapshotBudget::current();
+    let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
     let rows_start = Instant::now();
     while let Some(row_result) = stream.next().await {
         if let Some(progress_clock) = progress_clock {
@@ -2393,6 +2467,10 @@ async fn execute_select_prepared(
             }
             values.push(value);
         }
+        if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &row_srids, &[], &[])) {
+            truncated = true;
+            break;
+        }
         result_rows.push(values);
         spatial_values.push(row_srids);
     }
@@ -2412,6 +2490,7 @@ async fn execute_select_prepared(
         column_sortables: Vec::new(),
         spatial_columns,
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values,
         rows: result_rows,
         affected_rows: 0,
@@ -2456,6 +2535,8 @@ async fn execute_select_text(
             .filter_map(|(index, col_type)| (*col_type == PgColType::Geometry).then_some(index)),
     );
     let mut truncated = false;
+    let mut budget = super::QuerySnapshotBudget::current();
+    let mut row_limit = row_limit;
 
     while let Some(message) = stream.next().await {
         if let Some(progress_clock) = progress_clock {
@@ -2477,6 +2558,12 @@ async fn execute_select_text(
                         .map(|c| client.decode(c.name()))
                         .collect::<Result<_, _>>()
                         .map_err(pg_error_to_string)?;
+                }
+                if result_rows.is_empty() {
+                    if let Some(limit) = &mut budget {
+                        row_limit =
+                            limit.include_columns(&columns, prepared_column_types.as_deref().unwrap_or_default());
+                    }
                 }
                 if result_rows.len() >= row_limit {
                     truncated = true;
@@ -2502,6 +2589,10 @@ async fn execute_select_text(
                         }
                     }
                 }
+                if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &row_srids, &[], &[])) {
+                    truncated = true;
+                    break;
+                }
                 result_rows.push(values);
                 spatial_values.push(row_srids);
             }
@@ -2523,6 +2614,7 @@ async fn execute_select_text(
         column_sortables: Vec::new(),
         spatial_columns,
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values,
         rows: result_rows,
         affected_rows: 0,
@@ -5992,6 +6084,7 @@ fn gauss_partition_nodes(
             is_leaf: !has_children,
             row_estimate: row.row_estimate,
             total_bytes: None,
+            tablespace: None,
             children: child_nodes,
         });
     }
@@ -6153,6 +6246,7 @@ fn build_partition_nodes(
             is_leaf: children.is_empty(),
             row_estimate,
             total_bytes,
+            tablespace: None,
             children,
         });
     }
@@ -6793,6 +6887,7 @@ async fn list_indexes_for_relations_with_sql(
             column_opclasses: key_opclasses,
             key_options,
             constraint_backed: pg_row_try_bool(row, 13).unwrap_or(false),
+            primary_key_constraint_name: None,
         });
     }
     Ok(result)
@@ -10246,11 +10341,7 @@ fn postgres_relation_case_insensitive_sql() -> &'static str {
        AND lower(c.relname) = lower($2) \
        AND (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN pg_catalog.pg_table_is_visible(c.oid) \
                  ELSE lower(n.nspname) = lower($1) END) \
-       AND 1 = (SELECT count(*) FROM pg_catalog.pg_class c2 \
-                JOIN pg_catalog.pg_namespace n2 ON n2.oid = c2.relnamespace \
-                WHERE n2.nspname = n.nspname AND lower(c2.relname) = lower(c.relname) \
-                  AND c2.relkind IN ('r','p','f','v','m')) \
-     LIMIT 1"
+     LIMIT 2"
 }
 
 async fn resolve_relation_case_insensitive(
@@ -10260,11 +10351,9 @@ async fn resolve_relation_case_insensitive(
 ) -> Result<Option<(String, String)>, PgError> {
     let client = &EncodingClient::new(client);
     let rows = postgres_query_cached(client, postgres_relation_case_insensitive_sql(), &[&schema, &table]).await?;
-    Ok(rows.first().and_then(|row| {
-        let schema = row.try_get::<_, Option<String>>(0).ok().flatten()?;
-        let table = row.try_get::<_, Option<String>>(1).ok().flatten()?;
-        Some((schema, table))
-    }))
+    // 模式名和表名都可能只差大小写，只有整个候选集唯一时才能作为写入目标。
+    let [row] = rows.as_slice() else { return Ok(None) };
+    Ok(Some((row.try_get(0)?, row.try_get(1)?)))
 }
 
 async fn get_columns_with_tiers(
@@ -10823,6 +10912,7 @@ pub async fn execute_query_with_max_rows(
                 column_sortables: Vec::new(),
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: affected,
@@ -11686,6 +11776,7 @@ async fn execute_query_with_max_rows_inner(
             column_sortables: Vec::new(),
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows: affected,
@@ -11972,6 +12063,7 @@ async fn list_indexes_with_sql(
                 column_opclasses: key_opclasses,
                 key_options,
                 constraint_backed: pg_row_try_bool(row, 12).unwrap_or(false),
+                primary_key_constraint_name: None,
             }
         })
         .collect())
@@ -12033,7 +12125,8 @@ pub async fn list_invalid_indexes(pool: &Pool, schema: &str, table: &str) -> Res
 }
 
 fn postgres_foreign_keys_sql() -> &'static str {
-    "SELECT con.conname AS constraint_name, \
+    concat!(
+        "SELECT con.conname AS constraint_name, \
      a.attname AS column_name, \
      ref_n.nspname AS ref_schema, \
      ref_c.relname AS ref_table, \
@@ -12041,16 +12134,16 @@ fn postgres_foreign_keys_sql() -> &'static str {
      con.confupdtype::text AS on_update_raw, \
      con.confdeltype::text AS on_delete_raw \
      FROM pg_catalog.pg_constraint con \
-     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_catalog.pg_class ref_c ON ref_c.oid = con.confrelid \
      JOIN pg_catalog.pg_namespace ref_n ON ref_n.oid = ref_c.relnamespace \
      JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS fk(attnum, ord) ON true \
-     JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = fk.attnum AND NOT a.attisdropped \
+     JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = fk.attnum AND NOT a.attisdropped \
      JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS pk(attnum, ord) ON pk.ord = fk.ord \
      JOIN pg_catalog.pg_attribute ref_a ON ref_a.attrelid = ref_c.oid AND ref_a.attnum = pk.attnum AND NOT ref_a.attisdropped \
-     WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
-     ORDER BY con.conname, fk.ord"
+     WHERE con.contype = 'f' AND con.conrelid = ",
+        postgres_relation_oid_lookup_sql!(),
+        " ORDER BY con.conname, fk.ord"
+    )
 }
 
 // Pre-9.4 sibling of `postgres_foreign_keys_sql`: WITH ORDINALITY requires
@@ -12060,7 +12153,8 @@ fn postgres_foreign_keys_sql() -> &'static str {
 // (implicit LATERAL), so bound the series by INDEX_MAX_KEYS (32, stable across
 // PostgreSQL 9–18) and cap the ordinal with a join-condition guard instead.
 fn postgres_foreign_keys_compat_sql() -> &'static str {
-    "SELECT con.conname AS constraint_name, \
+    concat!(
+        "SELECT con.conname AS constraint_name, \
      a.attname AS column_name, \
      ref_n.nspname AS ref_schema, \
      ref_c.relname AS ref_table, \
@@ -12068,15 +12162,15 @@ fn postgres_foreign_keys_compat_sql() -> &'static str {
      con.confupdtype::text AS on_update_raw, \
      con.confdeltype::text AS on_delete_raw \
      FROM pg_catalog.pg_constraint con \
-     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_catalog.pg_class ref_c ON ref_c.oid = con.confrelid \
      JOIN pg_catalog.pg_namespace ref_n ON ref_n.oid = ref_c.relnamespace \
      JOIN generate_series(1, 32) AS fk(ord) ON fk.ord <= array_length(con.conkey, 1) \
-     JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = (con.conkey)[fk.ord] AND NOT a.attisdropped \
+     JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = (con.conkey)[fk.ord] AND NOT a.attisdropped \
      JOIN pg_catalog.pg_attribute ref_a ON ref_a.attrelid = ref_c.oid AND ref_a.attnum = (con.confkey)[fk.ord] AND NOT ref_a.attisdropped \
-     WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
-     ORDER BY con.conname, fk.ord"
+     WHERE con.contype = 'f' AND con.conrelid = ",
+        postgres_relation_oid_lookup_sql!(),
+        " ORDER BY con.conname, fk.ord"
+    )
 }
 
 async fn list_foreign_keys_with_sql(
@@ -12120,7 +12214,6 @@ pub async fn list_opengauss_foreign_keys(
     schema: &str,
     table: &str,
 ) -> Result<Vec<ForeignKeyInfo>, String> {
-    let schema = if schema.is_empty() { "public" } else { schema };
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
     let rows = postgres_query_cached(client, opengauss_foreign_keys_sql(), &[&schema, &table])
@@ -12171,18 +12264,19 @@ pub async fn list_opengauss_foreign_keys(
 }
 
 fn opengauss_foreign_keys_sql() -> &'static str {
-    "SELECT con.conname, \
+    concat!(
+        "SELECT con.conname, \
             ref_n.nspname, ref_c.relname, \
             COALESCE(con.conkey::text, ''), COALESCE(con.confkey::text, ''), \
             con.confupdtype::text, con.confdeltype::text, \
             con.conrelid::oid, con.confrelid::oid \
      FROM pg_catalog.pg_constraint con \
-     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_catalog.pg_class ref_c ON ref_c.oid = con.confrelid \
      JOIN pg_catalog.pg_namespace ref_n ON ref_n.oid = ref_c.relnamespace \
-     WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
-     ORDER BY con.conname"
+     WHERE con.contype = 'f' AND con.conrelid = ",
+        postgres_relation_oid_lookup_sql!(),
+        " ORDER BY con.conname"
+    )
 }
 
 fn postgres_table_dependencies_sql() -> &'static str {
@@ -13144,6 +13238,44 @@ mod tests {
             array.into_iter().map(|value| value.map(|value| value.0)).collect::<Vec<_>>(),
             vec![Some(tiny), None, Some(huge)]
         );
+    }
+
+    #[test]
+    fn postgres_numeric_accepts_decimal_text_in_binary_results_without_losing_scale() {
+        for value in ["12345.670", "20.00", "-0.003", "123456789012345678901234567890.0100"] {
+            let decoded = PgNumeric::from_sql(&Type::NUMERIC, value.as_bytes()).unwrap();
+            assert_eq!(decoded.0, value);
+        }
+    }
+
+    #[test]
+    fn postgres_numeric_text_fallback_keeps_mixed_array_nulls_and_rejects_partial_numbers() {
+        let raw = postgres_numeric_array_binary(&[
+            Some(postgres_numeric_binary(0, 0x0000, 2, &[12, 5000])),
+            None,
+            Some(text_bytes("-.0070")),
+            Some(text_bytes("+42")),
+        ]);
+        let array = Vec::<Option<PgNumeric>>::from_sql(&Type::NUMERIC_ARRAY, &raw).unwrap();
+        let elements = array.iter().map(|v| v.as_ref().map(|n| n.0.as_str())).collect::<Vec<_>>();
+        assert_eq!(elements, [Some("12.50"), None, Some("-0.0070"), Some("+42")]);
+
+        for invalid in ["", "-", "+.", "1.", "1.2.3", "1e", "--1", " 1", "1.0 ", "NULL", "１", "1\0"] {
+            assert!(PgNumeric::from_sql(&Type::NUMERIC, invalid.as_bytes()).is_err(), "{invalid:?}");
+        }
+        assert!(PgNumeric::from_sql(&Type::NUMERIC, b"1\xff").is_err());
+    }
+
+    #[test]
+    fn postgres_numeric_text_fallback_matches_binary_special_values_only_for_exact_spellings() {
+        for (sign, text) in [(0xC000, "NaN"), (0xD000, "Infinity"), (0xF000, "-Infinity")] {
+            let binary = postgres_numeric_binary(0, sign, 0, &[]);
+            assert_eq!(decode_pg_numeric_bytes(text.as_bytes()), decode_pg_numeric_bytes(&binary));
+            assert_eq!(pg_text_fallback_value(text, Some(PgColType::Numeric)).0, serde_json::json!(text));
+        }
+        for invalid in ["nan", "NaNx", "NaN\0", "+Infinity", "Infinity ", "-Inf", "1Infinity"] {
+            assert!(decode_pg_numeric_bytes(invalid.as_bytes()).is_none(), "{invalid:?}");
+        }
     }
 
     #[test]
@@ -15155,6 +15287,50 @@ mod tests {
     }
 
     #[test]
+    fn postgres_text_fallback_decodes_bytea_and_preserves_typed_text() {
+        for (wire_value, canonical) in [
+            (r"\x41275c00FF", "0x41275c00ff"),
+            (r"A'\\\000\377", "0x41275c00ff"),
+            (r"\x", "0x"),
+            ("", "0x"),
+            ("0x41", "0x30783431"),
+        ] {
+            assert_eq!(
+                pg_text_fallback_value(wire_value, Some(PgColType::Bytea)),
+                (serde_json::json!(canonical), None)
+            );
+            assert_eq!(
+                pg_text_fallback_value(wire_value, Some(PgColType::Other)),
+                (serde_json::json!(wire_value), None)
+            );
+        }
+        for invalid in [r"\x1", r"\xGG", r"\400", r"\98", "é"] {
+            assert!(pg_bytea_text_to_json(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a PostgreSQL database"]
+    async fn postgres_text_fallback_preserves_bytea_in_mixed_rows() {
+        let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+        let pool = connect_with_local_timezone(&url, Duration::from_secs(10), "UTC")
+            .await
+            .expect("connect PostgreSQL database");
+        let client = pool.get().await.expect("checkout PostgreSQL database");
+
+        // The RECORD column forces the prepared result onto the text protocol.
+        let query = "SELECT decode('41275c00ff', 'hex'), chr(92) || 'x41275c00ff', ROW(1), NULL::bytea";
+        for output in ["hex", "escape"] {
+            client.batch_execute(&format!("SET bytea_output = '{output}'")).await.unwrap();
+            let result = execute_select_query(&client, query, Instant::now(), 1).await.unwrap();
+            assert_eq!(
+                result.rows[0],
+                serde_json::json!(["0x41275c00ff", "\\x41275c00ff", "(1)", null]).as_array().unwrap().as_slice()
+            );
+        }
+    }
+
+    #[test]
     fn postgres_text_fallback_adds_leading_zero_to_fractional_numeric() {
         // The binary decoder already emits these with a leading zero; text
         // results from TBase/GaussDB must agree (issue #15198).
@@ -15466,6 +15642,87 @@ cat >&3"#,
         assert!(columns[0].is_primary_key);
         assert_eq!(columns[0].resolved_schema.as_deref(), Some("ETL"));
         assert_eq!(columns[0].resolved_table.as_deref(), Some("T_DF_BATCH"));
+    }
+
+    #[tokio::test]
+    async fn postgres_foreign_keys_use_the_same_visible_relation_as_columns() {
+        let Some((_container, pool)) = start_docker_postgres().await else {
+            return;
+        };
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                r#"CREATE SCHEMA postgres;
+                   CREATE TABLE postgres.parent (tenant int, id int, PRIMARY KEY (tenant, id));
+                   CREATE TABLE postgres."Order.Line" (
+                       owner_id int, parent_id int,
+                       CONSTRAINT visible_fk FOREIGN KEY (owner_id, parent_id)
+                           REFERENCES postgres.parent (tenant, id) ON DELETE CASCADE
+                   );
+                   CREATE TABLE public.parent (id int PRIMARY KEY);
+                   CREATE TABLE public."Order.Line" (other_id int CONSTRAINT public_fk REFERENCES public.parent);"#,
+            )
+            .await
+            .unwrap();
+        drop(client);
+
+        let table = "Order.Line";
+        let columns = get_columns(&pool, "", table).await.unwrap();
+        assert_eq!(columns[0].name, "owner_id");
+        let visible = list_foreign_keys(&pool, "", table).await.unwrap();
+        let gauss = list_opengauss_foreign_keys(&pool, "", table).await.unwrap();
+        let client = pool.get().await.unwrap();
+        let compat = list_foreign_keys_with_sql(&client, postgres_foreign_keys_compat_sql(), "", table).await.unwrap();
+        drop(client);
+        for keys in [visible, compat, gauss] {
+            assert_eq!(keys.len(), 2, "{keys:?}");
+            assert_eq!(keys[0].name, "visible_fk");
+            assert_eq!(keys[0].ref_schema.as_deref(), Some("postgres"));
+            assert_eq!(keys[0].column, "owner_id");
+            assert_eq!(keys[0].ref_column, "tenant");
+            assert_eq!(keys[1].column, "parent_id");
+            assert_eq!(keys[1].ref_column, "id");
+            assert_eq!(keys[1].on_delete.as_deref(), Some("CASCADE"));
+        }
+        for keys in [
+            list_foreign_keys(&pool, "public", table).await.unwrap(),
+            list_opengauss_foreign_keys(&pool, "public", table).await.unwrap(),
+        ] {
+            assert_eq!(keys.len(), 1);
+            assert_eq!(keys[0].name, "public_fk");
+        }
+        assert!(list_foreign_keys(&pool, "absent", table).await.unwrap().is_empty());
+        assert!(list_opengauss_foreign_keys(&pool, "absent", table).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn postgres_folded_lookup_rejects_multiple_matching_schemas() {
+        let Some((_container, pool)) = start_docker_postgres().await else {
+            return;
+        };
+        pool.get()
+            .await
+            .unwrap()
+            .batch_execute(
+                r#"CREATE SCHEMA "Sales";
+                   CREATE SCHEMA "SALES";
+                   CREATE TABLE "Sales"."Items" (local_id int PRIMARY KEY);
+                   CREATE TABLE "SALES"."ITEMS" (other_id int PRIMARY KEY);
+                   CREATE TABLE public."Batches" (local_id int PRIMARY KEY);
+                   CREATE TABLE public."BATCHES" (other_id int PRIMARY KEY);
+                   CREATE SCHEMA postgres;
+                   CREATE TABLE postgres."Invoices" (local_id int PRIMARY KEY);
+                   CREATE TABLE public."INVOICES" (other_id int PRIMARY KEY);"#,
+            )
+            .await
+            .unwrap();
+
+        for (schema, table) in [("sales", "items"), ("public", "batches"), ("", "invoices")] {
+            let columns = get_columns(&pool, schema, table).await.unwrap();
+            assert!(columns.is_empty(), "{schema}.{table}: {columns:?}");
+        }
+        assert_eq!(get_columns(&pool, "Sales", "Items").await.unwrap()[0].name, "local_id");
+        assert_eq!(get_columns(&pool, "SALES", "ITEMS").await.unwrap()[0].name, "other_id");
     }
 
     #[tokio::test]
@@ -16188,7 +16445,9 @@ cat >&3"#,
         assert!(sql.contains("confdeltype"));
         assert!(sql.contains("ref_n.nspname"));
         assert!(sql.contains("unnest(con.conkey) WITH ORDINALITY"));
-        assert!(sql.contains("n.nspname = $1 AND c.relname = $2"));
+        for sql in [sql, postgres_foreign_keys_compat_sql(), opengauss_foreign_keys_sql()] {
+            assert!(sql.contains(concat!("con.conrelid = ", postgres_relation_oid_lookup_sql!())), "{sql}");
+        }
         assert!(sql.contains("con.contype = 'f'"));
         assert!(sql.contains("NOT a.attisdropped"));
         assert!(sql.contains("JOIN LATERAL"));
@@ -16387,6 +16646,28 @@ cat >&3"#,
             }
             T::from_sql_nullable(&self.ty, Some(&self.raw)).map_err(|e| PgError::Encoding(e.to_string()))
         }
+    }
+
+    #[test]
+    fn pg_tid_uses_unsigned_block_and_offset_in_scalar_and_array_results() {
+        let value = |ty: Type, raw: Vec<u8>| {
+            let kind = classify_pg_type(ty.name());
+            pg_value_to_json_classified(&BinaryCell { ty, raw }, 0, kind)
+        };
+        assert_eq!(value(Type::TID, decode_hex("000000000001")), "(0,1)");
+        assert_eq!(value(Type::TID, decode_hex("010203040506")), "(16909060,1286)");
+        assert_eq!(value(Type::TID, vec![255; 6]), "(4294967295,65535)");
+        assert_eq!(value(Type::TID, vec![0; 6]), "(0,0)");
+        assert_eq!(value(Type::TEXT, b"abcdef".to_vec()), "abcdef");
+        assert!(PgAnyString::from_sql(&Type::TID, &[0; 5]).is_err());
+        assert!(PgAnyString::from_sql(&Type::TID, &[0; 7]).is_err());
+        assert!(Option::<PgAnyString>::from_sql_nullable(&Type::TID, None).unwrap().is_none());
+
+        let elements = [Some(decode_hex("000000010002")), None];
+        let flat = pg_array_binary(Type::TID.oid(), &elements);
+        assert_eq!(value(Type::TID_ARRAY, flat), serde_json::json!(["(1,2)", null]));
+        let nested = postgres_ndim_array_binary(&Type::TID, &[1, 2], &elements);
+        assert_eq!(value(Type::TID_ARRAY, nested), r#"{{"(1,2)",NULL}}"#);
     }
 
     #[test]
@@ -17598,8 +17879,8 @@ cat >&3"#,
         let sql = postgres_relation_case_insensitive_sql();
 
         assert!(sql.contains("lower(c.relname) = lower($2)"), "{sql}");
-        assert!(sql.contains("AND 1 = (SELECT count(*)"), "{sql}");
-        assert!(sql.contains("n2.nspname = n.nspname"), "{sql}");
+        assert!(sql.contains("lower(n.nspname) = lower($1)"), "{sql}");
+        assert!(sql.ends_with("LIMIT 2"), "{sql}");
         assert!(sql.contains("pg_table_is_visible(c.oid)"), "{sql}");
         assert!(sql.contains("c.relkind IN ('r','p','f','v','m')"), "{sql}");
     }
@@ -20035,6 +20316,7 @@ cat >&3"#,
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: Vec::new(),
             rows: vec![vec![
                 serde_json::json!("amount"),
@@ -20380,20 +20662,24 @@ cat >&3"#,
         let client = pool.get().await.expect("checkout postgres");
         assert!(!postgres_client_requires_text_results(&client).await);
 
+        let sql = "SELECT 532::numeric(18,0) AS a, decode('0102', 'hex') AS bin, 7::int4 AS protocol_marker";
+        let binary =
+            execute_select_query(&client, sql, Instant::now(), 10).await.expect("select through binary protocol");
+        assert_eq!(
+            binary.rows,
+            vec![vec![serde_json::json!("532"), serde_json::json!("0x0102"), serde_json::json!(7)]]
+        );
+
         let key = postgres_client_key(&client).await.expect("resolve connection identity");
         mark_postgres_connection_text_results(&key);
         assert!(postgres_client_requires_text_results(&client).await);
-        let result = execute_select_query(
-            &client,
-            "SELECT 532::numeric(18,0) AS a, '\\x0102'::bytea AS bin",
-            Instant::now(),
-            10,
-        )
-        .await
-        .expect("select through text protocol");
-        // The binary path renders bytea as `0x0102`; the PostgreSQL text form
-        // proves the statement was read through the simple query protocol.
-        assert_eq!(result.rows, vec![vec![serde_json::json!("532"), serde_json::json!("\\x0102")]]);
+        let text = execute_select_query(&client, sql, Instant::now(), 10).await.expect("select through text protocol");
+
+        // bytea is canonical in both paths. The int4 distinguishes text rows from binary decoding.
+        assert_eq!(
+            text.rows,
+            vec![vec![serde_json::json!("532"), serde_json::json!("0x0102"), serde_json::json!("7")]]
+        );
     }
 
     #[tokio::test]

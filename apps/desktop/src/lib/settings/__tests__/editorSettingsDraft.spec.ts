@@ -84,6 +84,15 @@ describe("EDITOR_SETTINGS_DRAFT_KEYS", () => {
     expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("showLineNumbers");
   });
 
+  it("persists the end fold marker preference independently of line numbers", () => {
+    const settings = makeSettings({ showStatementEndFoldMarkers: true, showLineNumbers: true });
+    const base = editorSettingsDraftFromSettings(settings);
+    const draft = editorSettingsDraftFromSettings(settings);
+    draft.showStatementEndFoldMarkers = false;
+    expect(editorSettingsPatchFromDraft(draft, base)).toEqual({ showStatementEndFoldMarkers: false });
+    expect(settings.showStatementEndFoldMarkers).toBe(true);
+  });
+
   it("includes the DDL open mode", () => {
     expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("ddlOpenMode");
   });
@@ -729,4 +738,13 @@ it("tracks sidebar hover drafts and normalizes delay before applying", () => {
   const changed = { ...base, sidebarHoverEnabled: false, sidebarHoverDelay: 750 };
   expect(editorSettingsPatchFromDraft(changed, base)).toEqual({ sidebarHoverEnabled: false, sidebarHoverDelay: 750 });
   expect(editorSettingsPatchFromDraft({ ...base, sidebarHoverDelay: 9999 }, base)).toEqual({ sidebarHoverDelay: 2000 });
+});
+
+it("compares main window titles using the persisted normalization and limits", () => {
+  const base = editorSettingsDraftFromSettings(makeSettings({ mainWindowTitle: "My title" }));
+  const draft = { ...base, mainWindowTitle: "  My\ntitle  " };
+  expect(editorSettingsDraftChanged(draft, base)).toBe(false);
+  expect(editorSettingsPatchFromDraft(draft, base)).toEqual({});
+  expect(editorSettingsPatchFromDraft({ ...draft, mainWindowTitle: "  Other\twindow " }, base)).toEqual({ mainWindowTitle: "Other window" });
+  expect(editorSettingsPatchFromDraft({ ...draft, mainWindowTitle: "   " }, base)).toEqual({ mainWindowTitle: "" });
 });

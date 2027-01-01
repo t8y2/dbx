@@ -5,7 +5,9 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import NacosConfigDiffPane from "@/components/nacos/NacosConfigDiffPane.vue";
-import { buildNacosInlineDiff, buildNacosSideBySideDiff, type NacosInlineDiffRow } from "@/lib/nacos/nacosAdmin";
+import { useToast } from "@/composables/useToast";
+import { copyToClipboard } from "@/lib/common/clipboard";
+import { buildNacosMergeDraft, buildNacosInlineDiff, buildNacosSideBySideDiff, type NacosInlineDiffRow } from "@/lib/nacos/nacosAdmin";
 
 const open = defineModel<boolean>("open", { default: false });
 
@@ -19,6 +21,7 @@ const props = withDefaults(
     confirmLabel?: string;
     confirmVariant?: "default" | "destructive";
     showConfirm?: boolean;
+    mergeDraft?: boolean;
     loading?: boolean;
     format?: string;
   }>(),
@@ -39,6 +42,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const { toast } = useToast();
 const inlineCompare = ref(false);
 const rows = computed(() => buildNacosSideBySideDiff(props.before, props.after));
 const inlineRows = computed(() => buildNacosInlineDiff(props.before, props.after));
@@ -97,6 +101,18 @@ function inlineRowSegmentClass(type: NacosInlineDiffRow["type"], changed: boolea
   return "";
 }
 
+const selectedRows = ref(new Set<number>());
+const draft = computed(() => buildNacosMergeDraft(props.before, rows.value, selectedRows.value));
+
+async function copyDraft() {
+  try {
+    await copyToClipboard(draft.value);
+    toast(t("nacos.copied"), 2000);
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
+
 function onConfirm() {
   if (props.loading) return;
   emit("confirm");
@@ -151,6 +167,7 @@ watch(
   [open, rows],
   async () => {
     activeChange.value = 0;
+    selectedRows.value.clear();
     if (!open.value) {
       detachScrollSync?.();
       detachScrollSync = null;
@@ -188,6 +205,10 @@ onBeforeUnmount(() => detachScrollSync?.());
             <input v-model="inlineCompare" type="checkbox" class="h-4 w-4 rounded border-border" />
             <span>{{ t("nacos.inlineCompare") }}</span>
           </label>
+          <label v-if="mergeDraft && !inlineCompare && activeRowIndex != null" class="inline-flex items-center gap-2 text-sm">
+            <input v-model="selectedRows" type="checkbox" :value="activeRowIndex" />
+            {{ t("nacos.takeIncomingLine") }}
+          </label>
           <div class="flex items-center gap-3 text-xs text-muted-foreground">
             <span>{{ t("nacos.diffStats", diffStats) }}</span>
             <div v-if="changedRows.length && !inlineCompare" class="inline-flex items-center gap-1">
@@ -224,7 +245,14 @@ onBeforeUnmount(() => detachScrollSync?.());
         </section>
       </div>
 
+      <section v-if="mergeDraft && selectedRows.size" class="shrink-0 space-y-1 px-5 pb-3">
+        <p class="text-xs text-muted-foreground">{{ t("nacos.draftOnly", { count: selectedRows.size }) }}</p>
+        <pre data-native-clipboard class="max-h-[20vh] min-h-7 overflow-auto rounded border bg-muted/30 p-2 font-mono text-xs select-text">{{ draft }}</pre>
+      </section>
+
       <DialogFooter class="shrink-0 gap-3 border-t bg-muted/20 px-5 pb-6 pt-4">
+        <Button v-if="mergeDraft && selectedRows.size" variant="outline" @click="selectedRows.clear()">{{ t("nacos.clear") }}</Button>
+        <Button v-if="mergeDraft" :disabled="!selectedRows.size" @click="copyDraft">{{ t("nacos.copyDraft") }}</Button>
         <Button v-if="showConfirm" :variant="confirmVariant" class="min-w-24 gap-1.5 px-5" :disabled="loading" @click="onConfirm">
           <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
           {{ confirmLabel || t("nacos.publish") }}

@@ -160,9 +160,14 @@ impl SfClient {
             return Err("Salesforce access token is required. Paste a session/access token, or sign in via OAuth (desktop app).".to_string());
         }
         let api_version = salesforce_api_version(external_config)?;
-        let http = http_client_builder(timeout)
-            .build()
-            .map_err(|error| format!("Failed to initialize Salesforce HTTP client: {error}"))?;
+        let http = http_client_builder(timeout);
+        let http = if instance_url.starts_with("https://") {
+            http.https_only(true)
+        } else {
+            // An explicit loopback HTTP endpoint must not redirect requests beyond it.
+            http.redirect(reqwest::redirect::Policy::none())
+        };
+        let http = http.build().map_err(|error| format!("Failed to initialize Salesforce HTTP client: {error}"))?;
         Ok(Self {
             http,
             instance_url,
@@ -582,13 +587,26 @@ fn normalize_instance_url(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Salesforce instance URL is required (e.g. https://acme.my.salesforce.com).".to_string());
     }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return Ok(trimmed.to_string());
+    let Some((scheme, host)) = trimmed.split_once("://") else {
+        return Ok(format!("https://{trimmed}"));
+    };
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" => Ok(format!("https://{host}")),
+        // Every request carries the access token.
+        "http" if !is_loopback_url(trimmed) => {
+            Err("The Salesforce instance URL must use HTTPS, or the access token would be sent unencrypted."
+                .to_string())
+        }
+        "http" => Ok(format!("http://{host}")),
+        _ => Err(format!("Unsupported Salesforce instance URL scheme: {trimmed}")),
     }
-    if trimmed.contains("://") {
-        return Err(format!("Unsupported Salesforce instance URL scheme: {trimmed}"));
-    }
-    Ok(format!("https://{trimmed}"))
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    Url::parse(url).ok().as_ref().and_then(Url::host_str).is_some_and(|host| {
+        let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+        host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 fn salesforce_api_version(external_config: Option<&Value>) -> Result<String, String> {
@@ -680,6 +698,7 @@ fn parse_soql_response(value: Value, elapsed_ms: u128, max_rows: usize) -> Query
         column_sortables: Vec::new(),
         spatial_columns: Vec::new(),
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: Vec::new(),
         rows,
         affected_rows: total_size,
@@ -876,6 +895,7 @@ fn parse_describe_columns(describe: &Value) -> Vec<ColumnInfo> {
                         collation: None,
                         name,
                         data_type,
+                        ..Default::default()
                     }
                 })
                 .collect()
@@ -1182,6 +1202,7 @@ impl SfClient {
                     column_sortables: vec![false],
                     spatial_columns: Vec::new(),
                     raw_key_cells: Vec::new(),
+                    raw_blob_cells: None,
                     spatial_values: Vec::new(),
                     rows: vec![vec![Value::String(new_id)]],
                     affected_rows: 1,
@@ -1220,6 +1241,7 @@ fn salesforce_affected_query_result(affected_rows: u64, started: Instant) -> Que
         column_sortables: Vec::new(),
         spatial_columns: Vec::new(),
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: Vec::new(),
         rows: Vec::new(),
         affected_rows,
@@ -1242,6 +1264,10 @@ mod tests {
     fn normalize_instance_url_defaults_to_https_and_strips_slash() {
         assert_eq!(normalize_instance_url("acme.my.salesforce.com/").unwrap(), "https://acme.my.salesforce.com");
         assert_eq!(normalize_instance_url("https://login.salesforce.com").unwrap(), "https://login.salesforce.com");
+        assert_eq!(normalize_instance_url("HTTPS://acme.my.salesforce.com").unwrap(), "https://acme.my.salesforce.com");
+        assert!(normalize_instance_url("http://acme.my.salesforce.com").unwrap_err().contains("must use HTTPS"));
+        assert!(normalize_instance_url("http://localhost.example.com").is_err());
+        assert_eq!(normalize_instance_url("http://127.0.0.1:8080/").unwrap(), "http://127.0.0.1:8080");
         assert!(normalize_instance_url("ftp://x").is_err());
         assert!(normalize_instance_url("  ").is_err());
     }

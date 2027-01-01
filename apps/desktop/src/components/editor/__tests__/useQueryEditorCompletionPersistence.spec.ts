@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 
-import { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { reactive, shallowRef } from "vue";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
@@ -26,6 +25,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
   const store = {
     getConfig: vi.fn(() => undefined),
     completionCacheRevision: vi.fn(() => 0),
+    isConnectionClosedByUser: vi.fn(() => false),
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
     lookupLocalCompletionColumns: vi.fn((): SqlCompletionColumn[] => []),
     listCompletionColumns: vi.fn(async (): Promise<SqlCompletionColumn[]> => []),
@@ -126,6 +126,26 @@ describe("QueryEditor completion persistence", () => {
 
     expect(metadata.cachedTables.map((table) => table.name)).toEqual(expect.arrayContaining(["CACHED_TABLE", "REMOTE_TABLE"]));
     expect(store.savePersistedCompletionTables).toHaveBeenCalledWith("connection", "shop", undefined, undefined, [expect.objectContaining({ name: "REMOTE_TABLE" })], true);
+  });
+
+  it("publishes fresh Oracle tables without waiting for a slow disk snapshot (#12255)", async () => {
+    const { metadata, store } = createHarness({ databaseType: "oracle", schema: "APP" });
+    let release!: (value: PersistedCompletionTables) => void;
+    store.loadPersistedCompletionTables.mockReturnValue(new Promise((resolve) => (release = resolve)));
+    store.listCompletionTables.mockResolvedValue([{ name: "CUST_USER", schema: "APP", comment: "fresh" }]);
+
+    const prefetch = metadata.prefetchCompletionTables();
+    await vi.waitFor(() => expect(metadata.cachedTables[0]?.comment).toBe("fresh"));
+    release({
+      version: 1,
+      capturedAt: Date.now(),
+      connectionFingerprint: "fingerprint",
+      complete: true,
+      tables: [{ name: "CUST_USER", schema: "APP", comment: "stale" }],
+    });
+    await prefetch;
+    await Promise.resolve();
+    expect(metadata.cachedTables).toEqual([expect.objectContaining({ name: "CUST_USER", schema: "APP", comment: "fresh" })]);
   });
 
   it("marks a full prefetch page as an incomplete table snapshot", async () => {

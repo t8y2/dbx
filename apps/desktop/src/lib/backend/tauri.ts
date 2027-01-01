@@ -731,6 +731,8 @@ export interface QueryPaginationExecutionPlan {
   useAgentResultSession: boolean;
   paginationRowNumberColumn?: string;
   paginationError?: string;
+  /** The statement changes data: it has no pages and must not run again unasked. */
+  changesData?: boolean;
 }
 
 export type QuerySortDirection = "asc" | "desc";
@@ -944,6 +946,7 @@ export async function aiAgentStream(
   selectedDatabases?: string[],
   allowSkills = false,
   pluginConnectionIds: string[] = [],
+  webSearchEnabled = false,
 ): Promise<string> {
   const unlisten: UnlistenFn = await listen<TauriAgentEvent>("ai-agent-event", (event) => {
     const payload = event.payload;
@@ -970,11 +973,24 @@ export async function aiAgentStream(
       selectedDatabases,
       allowSkills,
       pluginConnectionIds,
+      webSearchEnabled,
     });
   } catch (e) {
     unlisten();
     throw e;
   }
+}
+
+export async function loadWebSearchConfig(): Promise<import("@/types/ai").WebSearchConfig> {
+  return invoke("load_web_search_config");
+}
+
+export async function loadWebSearchStatus(): Promise<import("@/types/ai").WebSearchStatus> {
+  return invoke("load_web_search_status");
+}
+
+export async function saveWebSearchConfig(config: import("@/types/ai").WebSearchConfig): Promise<void> {
+  return invoke("save_web_search_config", { config });
 }
 
 export async function saveAiConfig(config: AiConfig): Promise<void> {
@@ -2318,6 +2334,7 @@ export async function getColumns(connectionId: string, database: string, schema:
 }
 
 export interface TableMetadataBatchRequest {
+  columnsAndIndexesOnly?: boolean;
   connectionId: string;
   database: string;
   tables: { schema: string; name: string }[];
@@ -3045,6 +3062,8 @@ export interface BlobBoundStatement {
   blobParameters: string[];
 }
 
+export type DataGridRollbackUnavailableReason = "missing_primary_key" | "generated_insert_key" | "unrestorable_deleted_row" | "unsupported_engine" | "no_rollback_sql";
+
 export interface DataGridSavePreparation {
   validationError?: string;
   statements: string[];
@@ -3052,10 +3071,15 @@ export interface DataGridSavePreparation {
   executionSchema?: string;
   keylessGuards?: DataGridSaveGuard[];
   boundStatements?: BlobBoundStatement[];
+  rollbackGuards?: DataGridSaveGuard[];
+  rollbackExpectedAffectedRows?: number;
+  rollbackUnavailableReason?: DataGridRollbackUnavailableReason;
+  rollbackBoundStatements?: BlobBoundStatement[];
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return invoke("prepare_data_grid_save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return invoke("prepare_data_grid_save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {
@@ -3298,6 +3322,10 @@ export async function getTableDisplayDdl(connectionId: string, database: string,
   });
 }
 
+export async function getOpenGaussIntervalPartitionSnapshot(connectionId: string, database: string, schema: string, table: string): Promise<string> {
+  return invoke("get_table_ddl", { connectionId, database, schema, table, intervalPartitionSnapshotOnly: true });
+}
+
 export async function prepareSchemaDiff(options: SchemaDiffPreparationOptions): Promise<SchemaDiffPreparation> {
   return schemaDiffPreparationFromWire(await invoke<SchemaDiffPreparationWire>("prepare_schema_diff", { options: schemaDiffPreparationToWire(options) }));
 }
@@ -3306,7 +3334,18 @@ export async function listDialectDataTypes(dialectName: string): Promise<string[
   return invoke("list_dialect_data_types", { dialectName });
 }
 
-export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: DatabaseType, targetSchema?: string, functionDiffs?: FunctionDiff[], sequenceDiffs?: SequenceDiff[], ruleDiffs?: RuleDiff[], ownerDiffs?: OwnerDiff[], cascadeDelete?: boolean, compareCharset?: boolean): Promise<string> {
+export async function generateSchemaSyncSql(
+  diffs: TableDiff[],
+  databaseType: DatabaseType,
+  targetSchema?: string,
+  functionDiffs?: FunctionDiff[],
+  sequenceDiffs?: SequenceDiff[],
+  ruleDiffs?: RuleDiff[],
+  ownerDiffs?: OwnerDiff[],
+  cascadeDelete?: boolean,
+  compareCharset?: boolean,
+  targetServerVersion?: string,
+): Promise<string> {
   return invoke("generate_schema_sync_sql", {
     diffs,
     databaseType,
@@ -3317,6 +3356,7 @@ export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: Da
     ownerDiffs: ownerDiffs ?? [],
     cascadeDelete: cascadeDelete ?? false,
     compareCharset: compareCharset ?? true,
+    ...(targetServerVersion ? { targetServerVersion } : {}),
   });
 }
 
@@ -6770,6 +6810,7 @@ export interface TableImportParseOptions {
   dataStartRow?: number | null;
   lastDataRow?: number | null;
   trimValues?: boolean | null;
+  decodeFormulaGuard?: boolean | null;
   emptyStringAsNull?: boolean | null;
   /** 分隔文本里代表 NULL 的字面量。缺省表示用后端默认值 `\N`；空串表示关闭字面量，退回「空字段即 NULL」。 */
   nullLiteral?: string | null;

@@ -8,6 +8,7 @@ import type { RowStatus } from "@/lib/dataGrid/gridRowStatus";
 import { DATA_GRID_DARK_SEARCH_COLORS, dataGridTypeForeground, resolveDataGridPaintTheme, type DataGridPaintTheme } from "@/lib/dataGrid/dataGridPaintTheme";
 import type { CrosshairTarget } from "@/lib/dataGrid/crosshairHighlight";
 import { resolveDataGridRowNumberLabel } from "@/lib/dataGrid/dataGridRowNumber";
+import type { DataGridRenderMode } from "@/stores/settingsStore";
 import type { Platform } from "@/lib/backend/platform";
 
 export const CANVAS_DATA_GRID_ROW_HEIGHT = 26;
@@ -25,6 +26,11 @@ export function dataGridRowHeight(fontSize: number, padding: number | "auto" = "
  * height within 16,000,000px guarantees safe, uninterrupted virtual scrolling across all browsers.
  */
 export const MAX_CANVAS_DATA_GRID_SCROLL_HEIGHT = 16_000_000;
+
+export function resolveDataGridRenderMode(preferred: DataGridRenderMode, rowCount: number, rowHeight: number): DataGridRenderMode {
+  // DOM 虚拟列表的占位高度受浏览器上限约束，超限时仅当前结果借用画布的滚动映射。
+  return rowCount * rowHeight > MAX_CANVAS_DATA_GRID_SCROLL_HEIGHT ? "canvas" : preferred;
+}
 
 export function canvasDataGridContentHeight(rowCount: number, rowHeight = CANVAS_DATA_GRID_ROW_HEIGHT, maxScrollHeight = MAX_CANVAS_DATA_GRID_SCROLL_HEIGHT): number {
   const virtualHeight = Math.max(1, rowCount * rowHeight);

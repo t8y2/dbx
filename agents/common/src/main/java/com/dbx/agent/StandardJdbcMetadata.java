@@ -3,6 +3,7 @@ package com.dbx.agent;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -229,14 +230,26 @@ public final class StandardJdbcMetadata {
             }
             if (candidates.size() < limit && containsTableLike(kinds)) {
                 appendCompletionTables(candidates, meta, profile, catalog, schema, request, kinds, limit);
-                if (candidates.isEmpty() && profile.getCatalogFallbackEnabled() && configuredDatabase != null && !configuredDatabase.trim().isEmpty()) {
+                if (candidates.isEmpty() && catalog != null && profile.getCatalogFallbackEnabled()) {
+                    appendCompletionTables(candidates, meta, profile, null, schema, request, kinds, limit);
+                }
+                if (candidates.isEmpty()
+                    && profile.getCatalogFallbackEnabled()
+                    && hasConfiguredDatabase(configuredDatabase)
+                    && !configuredDatabase.equals(catalog)) {
                     appendCompletionTables(candidates, meta, profile, configuredDatabase, schema, request, kinds, limit);
                 }
             }
             if (candidates.size() < limit && containsKind(kinds, CompletionAssistantObjectKind.COLUMN)) {
-                appendCompletionColumns(candidates, meta, catalog, schema, request, limit);
-                if (candidates.isEmpty() && profile.getCatalogFallbackEnabled() && configuredDatabase != null && !configuredDatabase.trim().isEmpty()) {
-                    appendCompletionColumns(candidates, meta, configuredDatabase, schema, request, limit);
+                appendCompletionColumns(candidates, meta, profile, catalog, schema, request, limit);
+                if (candidates.isEmpty() && catalog != null && profile.getCatalogFallbackEnabled()) {
+                    appendCompletionColumns(candidates, meta, profile, null, schema, request, limit);
+                }
+                if (candidates.isEmpty()
+                    && profile.getCatalogFallbackEnabled()
+                    && hasConfiguredDatabase(configuredDatabase)
+                    && !configuredDatabase.equals(catalog)) {
+                    appendCompletionColumns(candidates, meta, profile, configuredDatabase, schema, request, limit);
                 }
             }
 
@@ -520,12 +533,65 @@ public final class StandardJdbcMetadata {
         int limit
     ) throws Exception {
         String[] tableTypes = getDriverTableTypes(meta, profile);
-        try (ResultSet rs = meta.getTables(catalog, blankToNull(schema), completionPattern(meta, request), tableTypes)) {
+        String schemaPattern = escapeSchemaPattern(meta, schema, profile.getEscapeSchemaWildcards());
+        int initialSize = result.size();
+        appendCompletionTableMatches(result, meta, catalog, schema, schemaPattern, completionPattern(meta, request), tableTypes, request, kinds, limit, false);
+        // When a widened substring lookup (`%ZMESS%`) yields no hits, retry with an in-order
+        // subsequence pattern (`%Z%M%E%S%S%`) so fuzzy names like `ZMEST_MESSAGE` are still found.
+        if (result.size() == initialSize
+            && request.getMatch_mode() == CompletionAssistantMatchMode.CONTAINS
+            && request.getMask().trim().length() >= 2) {
+            appendCompletionTableMatches(
+                result,
+                meta,
+                catalog,
+                schema,
+                schemaPattern,
+                fuzzyCompletionPattern(meta, request.getMask().trim()),
+                tableTypes,
+                request,
+                kinds,
+                limit,
+                true
+            );
+        }
+        result.sort(Comparator.comparing(CompletionAssistantCandidate::getName));
+    }
+
+    // A null catalog widens JDBC metadata reads to all catalogs. Drivers without
+    // catalogs may still return a blank TABLE_CAT for the requested database.
+    private static boolean matchesCompletionCatalog(ResultSet row, String requestedCatalog, String lookupCatalog) throws SQLException {
+        if (requestedCatalog == null || requestedCatalog.equals(lookupCatalog)) {
+            return true;
+        }
+        String actualCatalog = blankToNull(row.getString("TABLE_CAT"));
+        return actualCatalog == null || requestedCatalog.equals(actualCatalog);
+    }
+
+    private void appendCompletionTableMatches(
+        List<CompletionAssistantCandidate> result,
+        DatabaseMetaData meta,
+        String catalog,
+        String schema,
+        String schemaPattern,
+        String tableNamePattern,
+        String[] tableTypes,
+        CompletionAssistantRequest request,
+        List<CompletionAssistantObjectKind> kinds,
+        int limit,
+        boolean fuzzySubsequence
+    ) throws Exception {
+        String requestedCatalog = blankToNull(request.getDatabase());
+        try (ResultSet rs = meta.getTables(catalog, schemaPattern, tableNamePattern, tableTypes)) {
             while (rs.next() && result.size() < limit) {
+                if (!matchesCompletionCatalog(rs, requestedCatalog, catalog)) {
+                    continue;
+                }
                 String name = rs.getString("TABLE_NAME");
                 String type = normalizeTableType(rs.getString("TABLE_TYPE"));
                 CompletionAssistantCandidateKind kind = completionTableKind(type);
-                if (!completionTableKindAllowed(kind, kinds) || !completionNameMatches(name, request)) {
+                boolean matched = fuzzySubsequence ? completionFuzzyNameMatches(name, request) : completionNameMatches(name, request);
+                if (!completionTableKindAllowed(kind, kinds) || !matched) {
                     continue;
                 }
                 // An unscoped lookup must keep the owner returned by JDBC so
@@ -543,12 +609,12 @@ public final class StandardJdbcMetadata {
                 ));
             }
         }
-        result.sort(Comparator.comparing(CompletionAssistantCandidate::getName));
     }
 
     private void appendCompletionColumns(
         List<CompletionAssistantCandidate> result,
         DatabaseMetaData meta,
+        JdbcAgentProfile profile,
         String catalog,
         String schema,
         CompletionAssistantRequest request,
@@ -558,8 +624,17 @@ public final class StandardJdbcMetadata {
         if (table == null || table.trim().isEmpty()) {
             return;
         }
-        try (ResultSet rs = meta.getColumns(catalog, blankToNull(schema), escapeSchemaPattern(meta, table, true), completionPattern(meta, request))) {
+        String requestedCatalog = blankToNull(request.getDatabase());
+        try (ResultSet rs = meta.getColumns(
+            catalog,
+            escapeSchemaPattern(meta, schema, profile.getEscapeSchemaWildcards()),
+            escapeSchemaPattern(meta, table, true),
+            completionPattern(meta, request)
+        )) {
             while (rs.next() && result.size() < limit) {
+                if (!matchesCompletionCatalog(rs, requestedCatalog, catalog)) {
+                    continue;
+                }
                 String name = rs.getString("COLUMN_NAME");
                 if (!completionNameMatches(name, request)) {
                     continue;
@@ -608,6 +683,30 @@ public final class StandardJdbcMetadata {
         return escaped + "%";
     }
 
+    private static String fuzzyCompletionPattern(DatabaseMetaData meta, String mask) {
+        if (mask.isEmpty()) {
+            return "%";
+        }
+        String escape;
+        try {
+            escape = meta.getSearchStringEscape();
+        } catch (Exception ignored) {
+            escape = null;
+        }
+        StringBuilder builder = new StringBuilder(mask.length() * 2 + 2);
+        builder.append('%');
+        for (int i = 0; i < mask.length(); i++) {
+            String piece = String.valueOf(mask.charAt(i));
+            if (escape != null && !escape.isEmpty()) {
+                piece = piece.replace(escape, escape + escape)
+                    .replace("%", escape + "%")
+                    .replace("_", escape + "_");
+            }
+            builder.append(piece).append('%');
+        }
+        return builder.toString();
+    }
+
     private static boolean completionNameMatches(String name, CompletionAssistantRequest request) {
         if (name == null) {
             return false;
@@ -622,6 +721,27 @@ public final class StandardJdbcMetadata {
             return candidate.contains(expected);
         }
         return candidate.startsWith(expected);
+    }
+
+    private static boolean completionFuzzyNameMatches(String name, CompletionAssistantRequest request) {
+        if (name == null) {
+            return false;
+        }
+        String mask = request.getMask().trim();
+        if (mask.isEmpty()) {
+            return true;
+        }
+        String candidate = request.getCase_sensitive() ? name : name.toLowerCase(Locale.ROOT);
+        String expected = request.getCase_sensitive() ? mask : mask.toLowerCase(Locale.ROOT);
+        int cursor = 0;
+        for (int i = 0; i < expected.length(); i++) {
+            cursor = candidate.indexOf(expected.charAt(i), cursor);
+            if (cursor < 0) {
+                return false;
+            }
+            cursor++;
+        }
+        return true;
     }
 
     private static int boundedLimit(Integer requested) {

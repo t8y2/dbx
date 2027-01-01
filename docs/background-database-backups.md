@@ -116,6 +116,10 @@ persists the outcome before shutdown; allow the configured grace period.
   shows the next occurrence. This sets one start time and keeps the interval.
   Leave it blank to keep the usual scheduling behavior. The quick enable
   switch still schedules the next run one interval from now.
+  When re-enabling or changing the interval, an explicit start identical to
+  the stored instant would be indistinguishable from an unchanged older
+  client request. Choose another time or clear the field to use the interval.
+  If a job has already advanced the schedule, reopen the editor before saving.
 - After downtime, one catch-up job is queued, rather than replaying every missed
   interval. An already active schedule is never queued again.
 - Only connection IDs are stored in backup plans. Every job reloads saved

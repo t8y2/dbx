@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createApp, nextTick, reactive } from "vue";
+import { createApp, nextTick, reactive, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,13 +41,16 @@ vi.mock("@/components/connection/ConnectionGroupPath.vue", () => ({ default: { n
 vi.mock("@/components/common/ProductionContextBadge.vue", () => ({ default: { name: "ProductionContextBadgeStub", template: "<span />" } }));
 vi.mock("@/components/objects/ObjectSourceSaveMenu.vue", () => ({ default: { name: "ObjectSourceSaveMenuStub", template: "<span />" } }));
 
+const locale = ref("en");
+
 vi.mock("vue-i18n", async () => {
   const actual = await vi.importActual<typeof import("vue-i18n")>("vue-i18n");
-  return { ...actual, useI18n: () => ({ t: (key: string) => key }) };
+  return { ...actual, useI18n: () => ({ locale, t: (key: string) => key }) };
 });
 
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
+import { useUiFontFamilyPreview } from "@/composables/useUiFontFamilyPreview";
 import EditorToolbar from "../EditorToolbar.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -121,7 +124,7 @@ describe("EditorToolbar execute-all selection snapshot", () => {
     expect(executedSql).toBe(selectedSql);
   });
 
-  it("moves helpers to More without changing the labeled execute, stop, explain or format actions", async () => {
+  function mountQueryToolbar() {
     const settings = useSettingsStore();
     const onToolbarExecute = vi.fn();
     const onCancel = vi.fn();
@@ -148,6 +151,55 @@ describe("EditorToolbar execute-all selection snapshot", () => {
     app.use(createI18n({ legacy: false, locale: "en", messages: { en: {} } }));
     app.mount(host);
     const action = (key: string) => Array.from(host!.querySelectorAll("button")).find((button) => button.textContent?.trim() === key);
+    return { settings, action, activeTab, onToolbarExecute, onCancel, onExplain, onFormatSql };
+  }
+
+  it("remeasures a fixed-width toolbar when labels or the UI font change", async () => {
+    vi.useFakeTimers();
+    const { previewUiFontFamily, clearUiFontFamilyPreview } = useUiFontFamilyPreview();
+    try {
+      const { settings, action } = mountQueryToolbar();
+      const row = host!.querySelector<HTMLElement>(".app-editor-toolbar")!;
+      const labeled = () => !!action("settings.shortcutExecuteSql");
+      let labelWidth = 900;
+      Object.defineProperties(row, {
+        clientWidth: { get: () => 840 },
+        scrollWidth: { get: () => (labeled() ? labelWidth : 820) },
+      });
+      const settle = async () => {
+        await nextTick();
+        await vi.advanceTimersByTimeAsync(80);
+        await nextTick();
+      };
+      settings.updateEditorSettings({ compactQueryToolbar: true });
+      await settle();
+      expect(labeled()).toBe(false);
+      expect(row.querySelector('button[aria-label="toolbar.moreActions"]')).not.toBeNull();
+      labelWidth = 800;
+      locale.value = "zh-CN";
+      await settle();
+      expect(labeled()).toBe(true);
+      labelWidth = 905;
+      previewUiFontFamily("wide");
+      await settle();
+      expect(labeled()).toBe(false);
+      labelWidth = 800;
+      clearUiFontFamilyPreview();
+      await settle();
+      expect(labeled()).toBe(true);
+      settings.updateEditorSettings({ compactQueryToolbar: false });
+      await settle();
+      expect(labeled()).toBe(false);
+      expect(row.querySelector('button[aria-label="toolbar.moreActions"]')).toBeNull();
+    } finally {
+      locale.value = "en";
+      clearUiFontFamilyPreview();
+      vi.useRealTimers();
+    }
+  });
+
+  it("moves helpers to More without changing the labeled execute, stop, explain or format actions", async () => {
+    const { settings, action, activeTab, onToolbarExecute, onCancel, onExplain, onFormatSql } = mountQueryToolbar();
     expect(action("settings.shortcutExecuteSql")).toBeUndefined();
     settings.updateEditorSettings({ compactQueryToolbar: true });
     await nextTick();

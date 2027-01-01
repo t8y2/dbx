@@ -5,6 +5,7 @@ import { isAiPromptImeCompositionEvent } from "@/lib/ai/aiPromptKeyboard";
 import { ref, shallowRef, triggerRef, computed, nextTick, watch, getCurrentInstance, onActivated, onBeforeUnmount, onDeactivated, onMounted, toRaw, type ComputedRef, type Ref } from "vue";
 import * as api from "@/lib/backend/api";
 import type { DataGridSaveGuard } from "@/lib/backend/tauri";
+import type { MysqlBinaryTextDraft } from "@/lib/dataGrid/binaryCellDownload";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import { coerceDataGridCellValue, dataGridCellEditorText } from "@/lib/dataGrid/dataGridCellCoercion";
 import { focusDataGridEditorWithoutScrolling, preserveDataGridScrollPosition } from "@/lib/dataGrid/dataGridEditorFocus";
@@ -35,7 +36,7 @@ import { assessProductionSql, productionContextForDatabase } from "@/lib/databas
 import { ensureReadOnlyWriteAccess, isWriteUnlockActive } from "@/lib/database/readOnlyWriteAccess";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import type { ColumnInfo, DatabaseType, QueryResult } from "@/types/database";
-import { DBX_NEO4J_ELEMENT_ID_COLUMN, isComputedOrGeneratedColumnInfo, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
+import { DBX_NEO4J_ELEMENT_ID_COLUMN, DBX_ROWID_COLUMN, isComputedOrGeneratedColumnInfo, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
 import { uuid } from "@/lib/common/utils";
@@ -220,6 +221,16 @@ export interface UseDataGridEditorOptions {
   emit: (event: "reload", sql?: string, searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number) => void;
 }
 
+interface EditingCell {
+  rowId: number;
+  col: number;
+  binaryText?: MysqlBinaryTextDraft;
+}
+
+export function snapshotEditingCell(cell: EditingCell): EditingCell {
+  return cell.binaryText ? { ...cell, binaryText: { ...cell.binaryText } } : { ...cell };
+}
+
 interface PendingChangesSnapshot {
   manualSaveRequired?: boolean;
   newRows: CellValue[][];
@@ -227,7 +238,7 @@ interface PendingChangesSnapshot {
   quickEntryDraftRow?: CellValue[];
   dirtyRows: Map<number, Map<number, CellValue>>;
   deletedRows: Set<number>;
-  editingCell?: { rowId: number; col: number } | null;
+  editingCell?: EditingCell | null;
   editValue?: string;
   hasPendingEditorDraft?: boolean;
   transactionActive?: boolean;
@@ -491,7 +502,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     onAdoptedSaveCompleted,
   } = options;
 
-  const editingCell = ref<{ rowId: number; col: number } | null>(null);
+  const editingCell = ref<EditingCell | null>(null);
   const editValue = ref("");
   const scrollerRef = ref<GridScrollerRef | null>(null);
   const dirtyRows = shallowRef<Map<number, Map<number, CellValue>>>(new Map());
@@ -1122,6 +1133,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     if (isConditionalUpdateActive.value || (sources && sources[columnIndex] === undefined) || readonlyColumnIndexes.value?.has(columnIndex)) {
       return false;
     }
+    if (sources?.[columnIndex] === DBX_ROWID_COLUMN && resolvedDatabaseType.value === "oracle" && usesSyntheticRowIdKey("oracle", tableMeta.value?.primaryKeys ?? [])) return false;
     return !isComputedOrGeneratedColumnInfo(tableColumnForGridColumn(columnIndex));
   }
 
@@ -2372,7 +2384,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     const keptNewRows = completed ? [] : snapshot ? keptNewRowsAfter(snapshot) : [...cached.newRows];
     const keptDirtyRows = completed || !snapshot ? new Map<number, Map<number, CellValue>>() : new Map([...cached.dirtyRows].filter(([rowIndex]) => snapshot.dirtyRows.has(rowIndex)));
     const keptDeletedRows = completed || !snapshot ? new Set<number>() : new Set([...cached.deletedRows].filter((rowIndex) => snapshot.deletedRows.has(rowIndex)));
-    const nextEditingCell = completed ? (mounted && editingCell.value ? { ...editingCell.value } : null) : cached.editingCell;
+    const nextEditingCell = completed ? (mounted && editingCell.value ? snapshotEditingCell(editingCell.value) : null) : cached.editingCell;
     const nextEditValue = completed ? (nextEditingCell ? editValue.value : "") : cached.editValue;
     const nextHasPendingEditorDraft = completed ? (mounted ? hasLivePendingEditorDraft() : false) : cached.hasPendingEditorDraft;
     const nextQuickEntryDraftRow = completed ? (draftRowHasValue() ? [...quickEntryDraftRow.value] : undefined) : cached.quickEntryDraftRow;
@@ -3562,7 +3574,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       quickEntryDraftRow: quickEntryDraftRowSnapshot,
       dirtyRows: new Map([...dirtyRows.value].map(([i, m]) => [i, new Map(m)])),
       deletedRows: new Set(deletedRows.value),
-      editingCell: includeEditing && editingCell.value ? { ...editingCell.value } : null,
+      editingCell: includeEditing && editingCell.value ? snapshotEditingCell(editingCell.value) : null,
       editValue: editValue.value,
       hasPendingEditorDraft: hasEditorDraft,
       transactionActive: transactionActive.value,

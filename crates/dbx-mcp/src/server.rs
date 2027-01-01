@@ -1373,6 +1373,17 @@ impl McpScope {
         self.group_ids.is_some() || self.group_paths.is_some()
     }
 
+    /// Apply the same launch restrictions to a connection selected outside the MCP router (e.g. CLI).
+    pub fn allows_connection(
+        &self,
+        layout: &dbx_core::mcp_policy::McpGroupLayout,
+        connection: &dbx_core::models::connection::ConnectionConfig,
+    ) -> bool {
+        self.validate_group_paths(layout).is_ok()
+            && self.matches_group(layout.connections.get(&connection.id))
+            && (!self.connection_scope_enabled() || self.matches(connection))
+    }
+
     fn validate_group_paths(&self, layout: &dbx_core::mcp_policy::McpGroupLayout) -> Result<(), String> {
         // Two sibling groups can have the same display name. Never silently
         // widen a path selector to both groups; stable IDs disambiguate them.
@@ -4832,10 +4843,8 @@ impl DbxMcpServer {
             Ok(access) => access,
             Err(error) => return backend_tool_error("MCP_POLICY_UNAVAILABLE", error),
         };
-        let scoped_access = redis_database_access(&access, &resolved.group_ids, &connection.id, database);
-        let effective_level = access
-            .toolset_ceiling(&connection.id, "redis")
-            .map_or(scoped_access.level, |ceiling| scoped_access.level.min(ceiling));
+        let scoped_access = access.resolve_redis_database(&resolved.group_ids, &connection.id, database);
+        let effective_level = scoped_access.level;
         let required_level = if safety == RedisCommandSafety::Allowed {
             dbx_core::mcp_access::McpAccessLevel::Read
         } else {
@@ -4874,7 +4883,9 @@ impl DbxMcpServer {
                 format!("Dangerous Redis command \"{}\" exceeds the effective MCP permission.", cmd_name),
             );
         }
-        if safety != RedisCommandSafety::Allowed && is_production_database(connection, &database.to_string()) {
+        if safety != RedisCommandSafety::Allowed
+            && dbx_core::production_safety::is_production_redis_database(connection, database)
+        {
             return tool_error("PRODUCTION_WRITE_BLOCKED", "MCP cannot change a production database.");
         }
         if decision == McpCallDecision::Confirm {
@@ -4914,10 +4925,8 @@ impl DbxMcpServer {
                 Ok(access) => access,
                 Err(error) => return backend_tool_error("MCP_POLICY_UNAVAILABLE", error),
             };
-            let scoped = redis_database_access(&access, &refreshed.group_ids, &connection.id, database);
-            let level = access
-                .toolset_ceiling(&connection.id, "redis")
-                .map_or(scoped.level, |ceiling| scoped.level.min(ceiling));
+            let scoped = access.resolve_redis_database(&refreshed.group_ids, &connection.id, database);
+            let level = scoped.level;
             if refreshed.connection != *connection
                 || !scoped.visible
                 || current.confirmation_policy() != policy.confirmation_policy()
@@ -4935,7 +4944,9 @@ impl DbxMcpServer {
             );
         }
         // Production protection is stricter than the opt-in write flags by design.
-        if safety != RedisCommandSafety::Allowed && is_production_database(connection, &database.to_string()) {
+        if safety != RedisCommandSafety::Allowed
+            && dbx_core::production_safety::is_production_redis_database(connection, database)
+        {
             return tool_error(
                 "PRODUCTION_WRITE_BLOCKED",
                 "MCP cannot execute write or dangerous Redis commands against a production database.",
@@ -9563,39 +9574,6 @@ fn markdown_table(headers: &[&str], rows: &[Vec<String>]) -> String {
 
 fn escape_cell(value: &str) -> String {
     value.replace('|', "\\|").replace('\n', " ")
-}
-
-/// Settings inherited from v1 store Redis logical databases under `database`,
-/// while native v2 providers can describe them as `dbIndex`. Resolve the kind
-/// actually present on this connection; if both exist, neither may widen the
-/// other. In particular a selected v1 database must not be checked against an
-/// empty dbIndex allowlist, nor may its per-database level be skipped.
-fn redis_database_access(
-    access: &dbx_core::mcp_access::McpAccessPolicy,
-    group_ids: &[String],
-    connection_id: &str,
-    database: u32,
-) -> dbx_core::mcp_access::McpResolvedAccess {
-    let has_kind = |kind: &str| {
-        access.rules.keys().any(|target| {
-            matches!(target, dbx_core::mcp_access::McpRuleTarget::Scope { connection_id: id, scope, .. }
-                if id == connection_id && scope == kind)
-        })
-    };
-    let has_database = has_kind("database");
-    let has_index = has_kind("dbIndex");
-    let value = database.to_string();
-    let mut resolved = access.resolve(
-        group_ids,
-        connection_id,
-        Some((if has_index && !has_database { "dbIndex" } else { "database" }, &value)),
-    );
-    if has_index && has_database {
-        let indexed = access.resolve(group_ids, connection_id, Some(("dbIndex", &value)));
-        resolved.visible &= indexed.visible;
-        resolved.level = resolved.level.min(indexed.level);
-    }
-    resolved
 }
 
 fn redis_database(connection: &dbx_core::models::connection::ConnectionConfig) -> Option<u32> {
@@ -14538,13 +14516,13 @@ mod tests {
             McpRuleTarget::Scope { connection_id: "redis".into(), scope: "dbIndex".into(), value: "0".into() },
             McpAccessRule { visible: Some(true), access: Some(McpAccessLevel::Write), ..Default::default() },
         );
-        assert!(redis_database_access(&access, &[], "redis", 0).visible);
-        assert!(!redis_database_access(&access, &[], "redis", 1).visible);
+        assert!(access.resolve_redis_database(&[], "redis", 0).visible);
+        assert!(!access.resolve_redis_database(&[], "redis", 1).visible);
         access.rules.insert(
             McpRuleTarget::Scope { connection_id: "redis".into(), scope: "database".into(), value: "0".into() },
             McpAccessRule { visible: Some(true), ceiling: Some(McpAccessLevel::Read), ..Default::default() },
         );
-        let resolved = redis_database_access(&access, &[], "redis", 0);
+        let resolved = access.resolve_redis_database(&[], "redis", 0);
         assert!(resolved.visible);
         assert_eq!(resolved.level, McpAccessLevel::Read);
     }

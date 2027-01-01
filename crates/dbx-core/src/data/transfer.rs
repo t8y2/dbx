@@ -4552,14 +4552,14 @@ fn postgres_column_type_sql(
     source_db: &DatabaseType,
     target_db: &DatabaseType,
 ) -> String {
-    let clickhouse_temporal_type = clickhouse_temporal_column_type(column, source_db, target_db);
+    let clickhouse_type = clickhouse_temporal_column_type(column, source_db, target_db)
+        .or_else(|| clickhouse_numeric_column_type(column, source_db, target_db));
     if is_mongodb_transfer_type(source_db) && *target_db == DatabaseType::ClickHouse {
         // Any document can lack a field. ClickHouse would otherwise store 0 or the year 1970.
-        let mapped_type =
-            clickhouse_temporal_type.unwrap_or_else(|| map_column_type(&column.data_type, source_db, target_db));
+        let mapped_type = clickhouse_type.unwrap_or_else(|| map_column_type(&column.data_type, source_db, target_db));
         return format!("Nullable({mapped_type})");
     }
-    if let Some(mapped_type) = clickhouse_temporal_type {
+    if let Some(mapped_type) = clickhouse_type {
         return mapped_type;
     }
     if is_postgres_compat_transfer(source_db, target_db) {
@@ -4617,6 +4617,54 @@ fn clickhouse_temporal_column_type(
     // A point in time reads the same everywhere only if the column names its zone.
     let zone = if is_time_with_zone_type(source_type) { ", 'UTC'" } else { "" };
     Some(format!("DateTime64({scale}{zone})"))
+}
+
+/// The number types that hold every value of the source column. In ClickHouse `NUMERIC` has no
+/// decimals, and a value outside the range of an integer type becomes another number.
+fn clickhouse_numeric_column_type(
+    column: &db::ColumnInfo,
+    source_db: &DatabaseType,
+    target_db: &DatabaseType,
+) -> Option<String> {
+    let source_type = column.data_type.trim().to_ascii_lowercase();
+    if *target_db != DatabaseType::ClickHouse || source_db == target_db || is_postgres_array_type(&source_type) {
+        return None;
+    }
+    let base = source_type.split(['(', ' ']).next().unwrap_or_default();
+    let integer = match base {
+        "decimal" | "numeric" | "number" => return Some(clickhouse_decimal_type(column, &source_type)),
+        // SQLite stores every one of these as a double.
+        "real" | "float" if is_sqlite_transfer_dialect(source_db) => "Float64",
+        "tinyint" => "UInt8",
+        "smallint" => "UInt16",
+        "mediumint" | "int" | "integer" => "UInt32",
+        "bigint" => "UInt64",
+        _ => return None,
+    };
+    (integer == "Float64" || source_type.contains("unsigned")).then(|| integer.to_string())
+}
+
+fn clickhouse_decimal_type(column: &db::ColumnInfo, source_type: &str) -> String {
+    const MAX_DIGITS: i32 = 76;
+    let parameters = source_type.split_once('(').and_then(|(_, rest)| rest.split_once(')')).map(|(text, _)| text);
+    let mut parameters = parameters.into_iter().flat_map(|text| text.split(',')).map(|text| text.trim().parse().ok());
+    let (precision, scale) = match parameters.next().flatten() {
+        Some(precision) => (Some(precision), parameters.next().flatten()),
+        None => (column.numeric_precision, column.numeric_scale),
+    };
+    let scale = scale.unwrap_or(0);
+    match precision.filter(|precision| *precision > 0) {
+        // A negative scale adds zeros before the point; a scale beyond the precision only after it.
+        Some(precision) => {
+            let (digits, scale) = ((precision - scale.min(0)).max(scale), scale.max(0));
+            if digits <= MAX_DIGITS {
+                format!("Decimal({digits}, {scale})")
+            } else {
+                target_text_type(&DatabaseType::ClickHouse).to_string()
+            }
+        }
+        None => format!("Decimal({MAX_DIGITS}, {})", MAX_DIGITS / 2),
+    }
 }
 
 fn clickhouse_datetime64_scale(column: &db::ColumnInfo) -> u8 {
@@ -26345,6 +26393,40 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         assert_eq!(postgres_column_type_sql(&column, "", "", &MongoDb, &ClickHouse), "Nullable(DateTime64(3, 'UTC'))");
         let count = test_column("n", "bigint");
         assert_eq!(postgres_column_type_sql(&count, "", "", &MongoDb, &ClickHouse), "Nullable(BIGINT)");
+    }
+
+    #[test]
+    fn clickhouse_columns_hold_every_number_of_the_source() {
+        use DatabaseType::*;
+        for (source, source_type, expected) in [
+            (Postgres, "numeric(10,2)", "Decimal(10, 2)"),
+            (Mysql, "decimal(65,30)", "Decimal(65, 30)"),
+            (Mysql, "decimal(10,2) unsigned", "Decimal(10, 2)"),
+            (Postgres, "numeric", "Decimal(76, 38)"),
+            (Oracle, "NUMBER(5)", "Decimal(5, 0)"),
+            (Oracle, "NUMBER(5,-2)", "Decimal(7, 0)"),
+            (Postgres, "numeric(3,5)", "Decimal(5, 5)"),
+            (Postgres, "numeric(100,2)", "TEXT"),
+            (Postgres, "numeric(10,2)[]", "TEXT"),
+            (Mysql, "tinyint unsigned", "UInt8"),
+            (Mysql, "smallint(5) unsigned", "UInt16"),
+            (Mysql, "mediumint unsigned", "UInt32"),
+            (Mysql, "int(10) unsigned zerofill", "UInt32"),
+            (Mysql, "bigint(20) unsigned", "UInt64"),
+            (Mysql, "bigint", "BIGINT"),
+            (Mysql, "float", "FLOAT"),
+            (Sqlite, "REAL", "Float64"),
+        ] {
+            let column = db::ColumnInfo { is_nullable: false, ..test_column("c", source_type) };
+            assert_eq!(postgres_column_type_sql(&column, "", "", &source, &ClickHouse), expected, "{source_type}");
+        }
+        let column = db::ColumnInfo {
+            numeric_precision: Some(12),
+            numeric_scale: Some(4),
+            is_nullable: false,
+            ..test_column("c", "NUMBER")
+        };
+        assert_eq!(postgres_column_type_sql(&column, "", "", &Oracle, &ClickHouse), "Decimal(12, 4)");
     }
 
     #[test]

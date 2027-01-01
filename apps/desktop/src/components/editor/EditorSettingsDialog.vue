@@ -106,6 +106,7 @@ import {
   type DataTabReuseMode,
   type DataGridFilterEditorView,
   type DataGridToolbarLayout,
+  type NonTabularOutput,
   type MultiStatementDefaultView,
   type DefaultExplainView,
   type ResultTabNamingMode,
@@ -407,6 +408,7 @@ import { DEFAULT_SQL_SNIPPETS } from "@/lib/sql/sqlCompletion";
 import AiProviderLogo from "@/components/icons/AiProviderLogo.vue";
 import AppLogo from "@/components/icons/AppLogo.vue";
 import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
+import ProductionScopeOverview from "@/components/settings/ProductionScopeOverview.vue";
 import WebLoginCaptchaSetting from "@/components/settings/WebLoginCaptchaSetting.vue";
 import SettingsTransferPanel from "@/components/settings/SettingsTransferPanel.vue";
 import McpInstallPanel from "@/components/settings/McpInstallPanel.vue";
@@ -892,6 +894,7 @@ const editShowStatementRunButtons = ref(settingsStore.editorSettings.showStateme
 const editLocateCursorOnGutterExecute = ref(settingsStore.editorSettings.locateCursorOnGutterExecute);
 const editNotifySlowQueryCompletion = ref(settingsStore.editorSettings.notifySlowQueryCompletion);
 const editShowLineNumbers = ref(settingsStore.editorSettings.showLineNumbers);
+const editShowStatementEndFoldMarkers = ref(settingsStore.editorSettings.showStatementEndFoldMarkers);
 const editShowCurrentStatementFrame = ref(settingsStore.editorSettings.showCurrentStatementFrame);
 const editShowInsertValueHints = ref(settingsStore.editorSettings.showInsertValueHints);
 const editShowConnectionGroupPath = ref(settingsStore.editorSettings.showConnectionGroupPath);
@@ -973,7 +976,9 @@ const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMod
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
+const editMainWindowTitle = ref(settingsStore.editorSettings.mainWindowTitle);
 const editTabGroupFollowsSidebar = ref(settingsStore.editorSettings.tabGroupFollowsSidebar);
+const editAllowSmallMainWindow = ref(settingsStore.editorSettings.allowSmallMainWindow);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
 const LINUX_FLOATING_FRAME_UNAVAILABLE_KEYS: Record<string, string> = {
   dmabuf_disabled: "settings.linuxFloatingFrameUnavailableDmabuf",
@@ -1027,6 +1032,7 @@ const dataGridFilterViewPreviewExpanded = ref(true);
 const editDataGridTextFilterPanelHeight = ref(settingsStore.editorSettings.dataGridTextFilterPanelHeight);
 const editDefaultAutoKeepResults = ref(settingsStore.editorSettings.defaultAutoKeepResults);
 const editPinResultTabOnClick = ref(settingsStore.editorSettings.pinResultTabOnClick);
+const editNonTabularOutput = ref<NonTabularOutput>(settingsStore.editorSettings.nonTabularOutput);
 const editMultiStatementDefaultView = ref<MultiStatementDefaultView>(settingsStore.editorSettings.multiStatementDefaultView);
 const editDefaultExplainView = ref<DefaultExplainView>(settingsStore.editorSettings.defaultExplainView);
 const editDataGridAutoTransposeSingleRow = ref(settingsStore.editorSettings.dataGridAutoTransposeSingleRow);
@@ -1524,6 +1530,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     locateCursorOnGutterExecute: editLocateCursorOnGutterExecute.value,
     notifySlowQueryCompletion: editNotifySlowQueryCompletion.value,
     showLineNumbers: editShowLineNumbers.value,
+    showStatementEndFoldMarkers: editShowStatementEndFoldMarkers.value,
     showCurrentStatementFrame: editShowCurrentStatementFrame.value,
     showInsertValueHints: editShowInsertValueHints.value,
     showConnectionGroupPath: editShowConnectionGroupPath.value,
@@ -1579,7 +1586,9 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabMaxWidth: editTabMaxWidth.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
     tabGroupRows: editTabGroupRows.value,
+    mainWindowTitle: editMainWindowTitle.value,
     tabGroupFollowsSidebar: editTabGroupFollowsSidebar.value,
+    allowSmallMainWindow: editAllowSmallMainWindow.value,
     showColumnCommentsInHeader: editShowColumnCommentsInHeader.value,
     dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea.value,
     showColumnTypesInHeader: editShowColumnTypesInHeader.value,
@@ -1606,6 +1615,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridTextFilterPanelHeight: editDataGridTextFilterPanelHeight.value,
     defaultAutoKeepResults: editDefaultAutoKeepResults.value,
     pinResultTabOnClick: editPinResultTabOnClick.value,
+    nonTabularOutput: editNonTabularOutput.value,
     multiStatementDefaultView: editMultiStatementDefaultView.value,
     defaultExplainView: editDefaultExplainView.value,
     dataGridAutoTransposeSingleRow: editDataGridAutoTransposeSingleRow.value,
@@ -2424,6 +2434,7 @@ function syncEditorSettingsDraftFromStore() {
   editLocateCursorOnGutterExecute.value = settingsStore.editorSettings.locateCursorOnGutterExecute;
   editNotifySlowQueryCompletion.value = settingsStore.editorSettings.notifySlowQueryCompletion;
   editShowLineNumbers.value = settingsStore.editorSettings.showLineNumbers;
+  editShowStatementEndFoldMarkers.value = settingsStore.editorSettings.showStatementEndFoldMarkers;
   editShowCurrentStatementFrame.value = settingsStore.editorSettings.showCurrentStatementFrame;
   editShowInsertValueHints.value = settingsStore.editorSettings.showInsertValueHints;
   editShowConnectionGroupPath.value = settingsStore.editorSettings.showConnectionGroupPath;
@@ -2479,7 +2490,9 @@ function syncEditorSettingsDraftFromStore() {
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
+  editMainWindowTitle.value = settingsStore.editorSettings.mainWindowTitle;
   editTabGroupFollowsSidebar.value = settingsStore.editorSettings.tabGroupFollowsSidebar;
+  editAllowSmallMainWindow.value = settingsStore.editorSettings.allowSmallMainWindow;
   editShowColumnCommentsInHeader.value = settingsStore.editorSettings.showColumnCommentsInHeader;
   editDataGridColumnCommentsInInfoArea.value = settingsStore.editorSettings.dataGridColumnCommentsInInfoArea;
   editShowColumnTypesInHeader.value = settingsStore.editorSettings.showColumnTypesInHeader;
@@ -2506,6 +2519,7 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridTextFilterPanelHeight.value = settingsStore.editorSettings.dataGridTextFilterPanelHeight;
   editDefaultAutoKeepResults.value = settingsStore.editorSettings.defaultAutoKeepResults;
   editPinResultTabOnClick.value = settingsStore.editorSettings.pinResultTabOnClick;
+  editNonTabularOutput.value = settingsStore.editorSettings.nonTabularOutput;
   editMultiStatementDefaultView.value = settingsStore.editorSettings.multiStatementDefaultView;
   editDefaultExplainView.value = settingsStore.editorSettings.defaultExplainView;
   editDataGridAutoTransposeSingleRow.value = settingsStore.editorSettings.dataGridAutoTransposeSingleRow;
@@ -2661,6 +2675,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   locateCursorOnGutterExecute: editLocateCursorOnGutterExecute,
   notifySlowQueryCompletion: editNotifySlowQueryCompletion,
   showLineNumbers: editShowLineNumbers,
+  showStatementEndFoldMarkers: editShowStatementEndFoldMarkers,
   showCurrentStatementFrame: editShowCurrentStatementFrame,
   showInsertValueHints: editShowInsertValueHints,
   showConnectionGroupPath: editShowConnectionGroupPath,
@@ -2712,7 +2727,9 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabMaxWidth: editTabMaxWidth,
   tabDoubleClickAction: editTabDoubleClickAction,
   tabGroupRows: editTabGroupRows,
+  mainWindowTitle: editMainWindowTitle,
   tabGroupFollowsSidebar: editTabGroupFollowsSidebar,
+  allowSmallMainWindow: editAllowSmallMainWindow,
   showColumnCommentsInHeader: editShowColumnCommentsInHeader,
   dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea,
   showColumnTypesInHeader: editShowColumnTypesInHeader,
@@ -2739,6 +2756,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridTextFilterPanelHeight: editDataGridTextFilterPanelHeight,
   defaultAutoKeepResults: editDefaultAutoKeepResults,
   pinResultTabOnClick: editPinResultTabOnClick,
+  nonTabularOutput: editNonTabularOutput,
   multiStatementDefaultView: editMultiStatementDefaultView,
   defaultExplainView: editDefaultExplainView,
   dataGridAutoTransposeSingleRow: editDataGridAutoTransposeSingleRow,
@@ -3381,6 +3399,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
     editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
     editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
+    editShowStatementEndFoldMarkers.value = DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers;
     editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
     editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
     editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
@@ -3456,7 +3475,9 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
+    editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
     editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
+    editAllowSmallMainWindow.value = DEFAULT_EDITOR_SETTINGS.allowSmallMainWindow;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
     editMinimizeToTrayOnStart.value = DEFAULT_DESKTOP_SETTINGS.minimize_to_tray_on_start;
     editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
@@ -3543,6 +3564,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridTextFilterPanelHeight.value = DEFAULT_EDITOR_SETTINGS.dataGridTextFilterPanelHeight;
     editDefaultAutoKeepResults.value = DEFAULT_EDITOR_SETTINGS.defaultAutoKeepResults;
     editPinResultTabOnClick.value = DEFAULT_EDITOR_SETTINGS.pinResultTabOnClick;
+    editNonTabularOutput.value = DEFAULT_EDITOR_SETTINGS.nonTabularOutput;
     editMultiStatementDefaultView.value = DEFAULT_EDITOR_SETTINGS.multiStatementDefaultView;
     editDefaultExplainView.value = DEFAULT_EDITOR_SETTINGS.defaultExplainView;
     editDataGridAutoTransposeSingleRow.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoTransposeSingleRow;
@@ -3617,6 +3639,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
 }
 
 function resetAllDefaults() {
+  editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
   historyRetention.reset();
   mcpHistoryRetention.reset();
   // Same contract as resetDefaultsForTab: a full reset also exits any
@@ -3646,6 +3669,7 @@ function resetAllDefaults() {
   editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
   editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
   editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
+  editShowStatementEndFoldMarkers.value = DEFAULT_EDITOR_SETTINGS.showStatementEndFoldMarkers;
   editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
   editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
   editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
@@ -3721,6 +3745,7 @@ function resetAllDefaults() {
   editDataGridTextFilterPanelHeight.value = DEFAULT_EDITOR_SETTINGS.dataGridTextFilterPanelHeight;
   editDefaultAutoKeepResults.value = DEFAULT_EDITOR_SETTINGS.defaultAutoKeepResults;
   editPinResultTabOnClick.value = DEFAULT_EDITOR_SETTINGS.pinResultTabOnClick;
+  editNonTabularOutput.value = DEFAULT_EDITOR_SETTINGS.nonTabularOutput;
   editMultiStatementDefaultView.value = DEFAULT_EDITOR_SETTINGS.multiStatementDefaultView;
   editDefaultExplainView.value = DEFAULT_EDITOR_SETTINGS.defaultExplainView;
   editDataGridAutoTransposeSingleRow.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoTransposeSingleRow;
@@ -7531,7 +7556,8 @@ watch(activeSettingsTab, async (tab) => {
   // 离开快捷键页签会卸载录入按钮，而被移除的焦点元素不会再收到 blur：不在这里
   // 复位的话，录入态会残留到下次回到该页签（届时按钮已不在焦点上，吞不掉快捷键）。
   if (tab !== "shortcuts") applyShortcutRecording(false);
-  void resetSettingsContentScroll();
+  // 搜索定位在渲染后滚动到目标行，切换分类时不能再把它滚回顶部。
+  if (!pendingSettingsSearchResult) void resetSettingsContentScroll();
   if (tab === "mcp" && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
   if (tab === "ai" && !isWeb) void refreshCcSwitchPluginAvailability();
   if (tab === "ai" && aiIsCliProvider.value) void ensureCliMcpStatus();
@@ -9805,6 +9831,16 @@ onUnmounted(() => {
 
                 <div class="settings-item flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/20 px-2 py-1.5">
                   <div class="flex min-w-0 items-center gap-1">
+                    <Label for="editor-show-statement-end-fold-markers" class="truncate text-xs">{{ t("settings.showStatementEndFoldMarkers") }}</Label>
+                    <HelpTooltip :label="t('settings.showStatementEndFoldMarkers')" trigger-class="[&_svg]:h-3 [&_svg]:w-3" content-class="max-w-64">
+                      {{ t("settings.showStatementEndFoldMarkersDescription") }}
+                    </HelpTooltip>
+                  </div>
+                  <Switch id="editor-show-statement-end-fold-markers" v-model="editShowStatementEndFoldMarkers" size="sm" />
+                </div>
+
+                <div class="settings-item flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/20 px-2 py-1.5">
+                  <div class="flex min-w-0 items-center gap-1">
                     <Label for="editor-show-current-statement-frame" class="truncate text-xs">{{ t("settings.showCurrentStatementFrame") }}</Label>
                     <HelpTooltip :label="t('settings.showCurrentStatementFrame')" trigger-class="[&_svg]:h-3 [&_svg]:w-3" content-class="max-w-64">
                       {{ t("settings.showCurrentStatementFrameDescription") }}
@@ -10438,6 +10474,8 @@ onUnmounted(() => {
                     </div>
                   </div>
                 </div>
+
+                <ProductionScopeOverview />
 
                 <div data-editor-dangerous-operations-guard data-settings-search-id="editor-block-ddl-execution" class="settings-item rounded-md border bg-muted/20 p-3 md:col-span-2">
                   <div class="flex min-w-0 items-start justify-between gap-4">
@@ -11102,6 +11140,10 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4">
+                <Label for="allow-small-window">{{ t("settings.allowSmallMainWindow") }}</Label>
+                <Switch id="allow-small-window" v-model="editAllowSmallMainWindow" />
+              </div>
               <div v-if="!isWeb && !isMacOS()" data-settings-search-id="appearance-window-controls-style" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-window-controls-style')]">
                 <div class="space-y-1">
                   <Label for="window-controls-style">{{ t("settings.windowControlsStyle") }}</Label>
@@ -11206,6 +11248,10 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <div v-if="!isWeb" class="settings-item space-y-2">
+                <Label for="main-window-title">{{ t("settings.mainWindowTitle") }}</Label>
+                <Input id="main-window-title" v-model="editMainWindowTitle" placeholder="DBX" maxlength="96" />
+              </div>
               <div class="settings-appearance-group" data-icon-theme-settings>
                 <Label>{{ t("settings.iconTheme") }}</Label>
                 <div class="settings-appearance-choice-grid settings-icon-theme-grid">
@@ -12424,6 +12470,22 @@ onUnmounted(() => {
                     <p class="text-xs text-muted-foreground">{{ t("settings.pinResultTabOnClickDescription") }}</p>
                   </div>
                   <Switch id="pin-result-tab-on-click" v-model="editPinResultTabOnClick" :aria-label="t('settings.pinResultTabOnClick')" />
+                </div>
+                <div data-settings-search-id="non-tabular-output" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('non-tabular-output')]">
+                  <div class="min-w-0 space-y-1">
+                    <Label for="non-tabular-output">{{ t("settings.nonTabularOutput") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.nonTabularOutputDescription") }}</p>
+                  </div>
+                  <Select v-model="editNonTabularOutput">
+                    <SelectTrigger id="non-tabular-output" class="h-8 w-32 shrink-0">
+                      <SelectValue :placeholder="t('settings.nonTabularOutput')" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">{{ t("settings.nonTabularAuto") }}</SelectItem>
+                      <SelectItem value="summary">{{ t("tabs.executionSummary") }}</SelectItem>
+                      <SelectItem value="messages">{{ t("tabs.messages") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div data-settings-search-id="multi-statement-default-view" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('multi-statement-default-view')]">
                   <div class="min-w-0 space-y-1">

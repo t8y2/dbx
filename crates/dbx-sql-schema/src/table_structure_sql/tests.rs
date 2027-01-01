@@ -1018,6 +1018,7 @@ fn existing_index(name: &str, columns: &[&str], is_unique: bool) -> EditableStru
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
     index
 }
@@ -1137,6 +1138,7 @@ fn builds_mysql_column_and_index_changes() {
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
     let mut email_index = index("uniq_users_email", &["email"]);
     email_index.is_unique = true;
@@ -2400,6 +2402,7 @@ fn builds_informix_column_and_index_changes() {
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
     let mut email_index = index("uniq_users_email", &["email"]);
     email_index.is_unique = true;
@@ -3133,6 +3136,7 @@ fn iris_drop_index_includes_table_name() {
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
 
     let result = build_table_structure_change_sql(TableStructureSqlOptions {
@@ -3608,6 +3612,7 @@ fn gbase8a_uses_limited_mysql_ddl() {
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
 
     let result = build_table_structure_change_sql(TableStructureSqlOptions {
@@ -4510,6 +4515,7 @@ fn qualifies_attached_sqlite_table_and_index_changes() {
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
     let email_index = index("idx_users_email", &["email"]);
 
@@ -7042,43 +7048,77 @@ fn dameng_adds_new_primary_key_column_before_adding_constraint() {
     );
 }
 
+fn dameng_primary_index(constraint_name: &str) -> EditableStructureIndex {
+    let mut index = existing_primary_index("INDEX33555548", &["id"]);
+    index.original.as_mut().unwrap().primary_key_constraint_name = Some(constraint_name.to_string());
+    index
+}
+
+#[test]
+fn dameng_drop_primary_key_quotes_the_actual_constraint_and_table_names() {
+    let drop = |schema: Option<&str>, table: &str, constraint: &str| {
+        let mut options = structure_change_options(
+            DatabaseType::Dameng,
+            schema,
+            table,
+            vec![existing_pk_column("id", "INT", true, false)],
+        );
+        options.indexes = vec![dameng_primary_index(constraint)];
+        let result = build_table_structure_change_sql(options);
+        assert!(result.warnings.is_empty());
+        result.statements
+    };
+
+    assert_eq!(
+        drop(Some("it's"), "my \"t'", "PK \"current'"),
+        [r#"ALTER TABLE "it's"."my ""t'" DROP CONSTRAINT "PK ""current'";"#],
+    );
+    assert_eq!(drop(None, "users", "CONS134218764"), [r#"ALTER TABLE "users" DROP CONSTRAINT "CONS134218764";"#]);
+}
+
 #[test]
 fn builds_dameng_alter_table_drop_primary_key() {
-    // DM8 official: DROP PRIMARY KEY [RESTRICT|CASCADE]; default RESTRICT (no CASCADE from editor).
-    let result = build_table_structure_change_sql(structure_change_options(
+    let mut options = structure_change_options(
         DatabaseType::Dameng,
         Some("SYSDBA"),
         "users",
         vec![existing_pk_column("id", "INT", true, false)],
-    ));
+    );
+    options.indexes = vec![dameng_primary_index("CONS134218764")];
 
-    assert_eq!(result.warnings, Vec::<String>::new());
-    assert_eq!(result.statements, vec!["ALTER TABLE \"SYSDBA\".\"users\" DROP PRIMARY KEY;"]);
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty());
+    assert_eq!(result.statements, [r#"ALTER TABLE "SYSDBA"."users" DROP CONSTRAINT "CONS134218764";"#]);
 }
 
 #[test]
-fn builds_dameng_alter_table_change_primary_key() {
-    // DBeaver/Navicat-style modify: drop existing key then add the new one (never ADD without DROP).
-    let mut old_pk = existing_pk_column("id", "INT", true, false);
-    old_pk.id = "old_id".to_string();
-    let mut new_pk = existing_pk_column("code", "VARCHAR(50)", false, true);
-    new_pk.id = "new_code".to_string();
-
-    let result = build_table_structure_change_sql(structure_change_options(
+fn dameng_refuses_a_primary_key_drop_without_the_constraint_name() {
+    let mut options = structure_change_options(
         DatabaseType::Dameng,
         Some("SYSDBA"),
         "users",
-        vec![old_pk, new_pk],
-    ));
-
-    assert_eq!(result.warnings, Vec::<String>::new());
-    assert_eq!(
-        result.statements,
-        vec![
-            "ALTER TABLE \"SYSDBA\".\"users\" DROP PRIMARY KEY;",
-            "ALTER TABLE \"SYSDBA\".\"users\" ADD PRIMARY KEY (\"code\");",
-        ]
+        vec![existing_pk_column("id", "INT", true, false)],
     );
+    options.indexes = vec![existing_primary_index("INDEX33555548", &["id"])];
+    options.table_comment = Some("pending edit".into());
+
+    let result = build_table_structure_change_sql(options);
+    assert!(result.statements.is_empty());
+    assert!(result.warnings[0].contains("primary key constraint name"));
+}
+
+#[test]
+fn dameng_refuses_to_replace_a_primary_key_in_separately_committed_statements() {
+    let mut old_pk = existing_pk_column("id", "INT", true, false);
+    old_pk.id = "old_id".into();
+    let mut new_pk = existing_pk_column("code", "VARCHAR(50)", false, true);
+    new_pk.id = "new_code".into();
+    let mut options = structure_change_options(DatabaseType::Dameng, Some("SYSDBA"), "users", vec![old_pk, new_pk]);
+    options.indexes = vec![dameng_primary_index("CONS134218764")];
+
+    let result = build_table_structure_change_sql(options);
+    assert!(result.statements.is_empty());
+    assert!(result.warnings[0].contains("Dameng commits primary-key DDL separately"));
 }
 
 #[test]
@@ -7133,7 +7173,7 @@ fn builds_sqlserver_alter_table_drop_primary_key() {
 }
 
 #[test]
-fn dameng_validates_new_primary_key_column_before_replacing_existing_key() {
+fn dameng_refuses_the_entire_replacement_before_altering_the_new_column() {
     let mut old_pk = existing_pk_column("id", "INT", true, false);
     old_pk.id = "old_id".to_string();
     let mut code = existing_pk_column("code", "VARCHAR(50)", false, true);
@@ -7147,15 +7187,8 @@ fn dameng_validates_new_primary_key_column_before_replacing_existing_key() {
         vec![old_pk, code],
     ));
 
-    assert_eq!(result.warnings, Vec::<String>::new());
-    assert_eq!(
-        result.statements,
-        vec![
-            "ALTER TABLE \"SYSDBA\".\"users\" MODIFY (\"code\" VARCHAR(50) NOT NULL);",
-            "ALTER TABLE \"SYSDBA\".\"users\" DROP PRIMARY KEY;",
-            "ALTER TABLE \"SYSDBA\".\"users\" ADD PRIMARY KEY (\"code\");",
-        ]
-    );
+    assert!(result.statements.is_empty());
+    assert!(result.warnings[0].contains("Dameng commits primary-key DDL separately"));
 }
 
 #[test]
@@ -12820,6 +12853,7 @@ fn oscar_drop_index_with_schema_qualifier() {
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
 
     let result = build_table_structure_change_sql(TableStructureSqlOptions {
@@ -13408,6 +13442,7 @@ fn gaussdb_m_existing_index(
         key_metadata_complete: false,
         column_opclasses: vec![],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
     idx
 }
@@ -13838,6 +13873,7 @@ fn postgres_index_opclass_from_original_when_editable_empty() {
         key_metadata_complete: false,
         column_opclasses: vec![Some("gin_trgm_ops".to_string())],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
 
     let result = build_table_structure_change_sql(index_change_options(DatabaseType::Postgres, Some("public"), idx));
@@ -13868,6 +13904,7 @@ fn postgres_index_no_rebuild_when_original_has_opclass_and_edit_is_identical() {
         key_metadata_complete: false,
         column_opclasses: vec![Some("gin_trgm_ops".to_string())],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
 
     let result = build_table_structure_change_sql(index_change_options(DatabaseType::Postgres, Some("public"), idx));
@@ -13897,6 +13934,7 @@ fn postgres_index_rebuild_when_opclass_changed() {
         key_metadata_complete: false,
         column_opclasses: vec![None], // was default, now gin_trgm_ops
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
 
     let result = build_table_structure_change_sql(index_change_options(DatabaseType::Postgres, Some("public"), idx));
@@ -13999,6 +14037,7 @@ fn postgres_expression_index_appends_opclass() {
         key_metadata_complete: false,
         column_opclasses: vec![None],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
 
     let result = build_table_structure_change_sql(index_change_options(DatabaseType::Postgres, Some("public"), idx));
@@ -14048,6 +14087,7 @@ fn postgres_expression_index_opclass_round_trips_from_indclass() {
         key_metadata_complete: false,
         column_opclasses: vec![Some("public.gin_trgm_ops".to_string())],
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
 
     let result = build_table_structure_change_sql(index_change_options(DatabaseType::Postgres, Some("public"), idx));
@@ -15958,6 +15998,7 @@ fn kingbase_mysql_mode_alter_table_uses_backticks_for_all_structure_operations()
         key_metadata_complete: false,
         column_opclasses: Vec::new(),
         constraint_backed: false,
+        primary_key_constraint_name: None,
     });
 
     let fk = EditableStructureForeignKey {
@@ -16550,6 +16591,7 @@ fn sqlserver_computed_column_validations_and_dependency_guards() {
             key_metadata_complete: false,
             column_opclasses: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }),
         oracle_original_missing: false,
         marked_for_drop: false,

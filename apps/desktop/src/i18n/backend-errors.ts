@@ -95,6 +95,8 @@ const exactMessageKeys: Record<string, string> = {
   "SQL folder is outside the opened root folder": "sqlFileTree.folderOutsideRoot",
   "Plugin update is in progress. Please try again after it finishes.": "pluginPlatform.updateInProgress",
   "Plugin update blocked by active operations. Please wait for them to finish.": "pluginPlatform.updateBlockedByOperations",
+  // crates/dbx-sql-core/src/sql_risk.rs
+  "This statement changes data. It is not run again for another page, order, count or export.": "grid.statementNotRepeated",
   [PHOENIX_DRIVER_NOT_INSTALLED_ERROR]: "connection.phoenixDriverNotInstalled",
   [PHOENIX_JDBC_PLUGIN_NOT_INSTALLED_ERROR]: "connection.phoenixDriverNotInstalled",
 };

@@ -35,6 +35,8 @@ export interface ConnectionParameterMetadata {
 
 const param = (name: string, type: ConnectionParameterDefinition["type"], description: string, descriptionZh: string, options: Partial<ConnectionParameterDefinition> = {}): ConnectionParameterDefinition => ({ name, type, description, descriptionZh, source: "dbx", ...options });
 
+export const SQLITE_ENCODINGS = ["UTF-8", "UTF-16LE", "UTF-16BE"] as const;
+
 // These are DBX's actual native transport options, not Connector/J's property list.
 // JDBC-reported definitions are merged separately and stay scoped to that driver.
 const MYSQL_PARAMETERS = [
@@ -139,7 +141,10 @@ export function connectionParameterCatalog(context: ConnectionParameterContext):
     case "redis":
       return [param("insecure", "boolean", "Disable verification of the TLS certificate.", "禁用 TLS 证书验证。", { aliases: ["tls_insecure", "accept_invalid_certs"], managedBy: "tls" })];
     case "sqlite":
-      return [param("sqlite_extension", "file", "An explicitly configured SQLite extension to load.", "明确指定要加载的 SQLite 扩展。", { repeatable: true })];
+      return [
+        param("dbx_sqlite_encoding", "enum", "Text encoding for new local SQLite databases only.", "仅用于新建本地 SQLite 数据库的字符集。", { choices: [...SQLITE_ENCODINGS], managedBy: "charset", descriptionKey: "connection.sqliteEncodingHint" }),
+        param("sqlite_extension", "file", "An explicitly configured SQLite extension to load.", "明确指定要加载的 SQLite 扩展。", { repeatable: true }),
+      ];
     default:
       return [];
   }

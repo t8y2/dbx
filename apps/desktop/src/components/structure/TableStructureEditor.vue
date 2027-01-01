@@ -113,7 +113,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
-import { quotePostgresIdentifier } from "@/lib/database/databaseUserAdmin";
+import { quotePostgresIdentifier, quoteSqlString } from "@/lib/database/databaseUserAdmin";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { isSystemSchemaName } from "@/lib/database/visibleDatabases";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
@@ -2975,8 +2975,39 @@ const postgresConstraintTable = computed(() => {
   return `${quotePostgresIdentifier(schema)}.${quotePostgresIdentifier(props.tableName)}`;
 });
 
+const postgresCheckTarget = computed(() => {
+  const table = postgresConstraintTable.value;
+  if (!table || !connection.value || activeTab.value !== "constraints" || !triggerStructureActive.value || constraintsLoading.value || loading.value || !store.connectedIds.has(props.connectionId)) return undefined;
+  const checks = constraintsForTab.value.filter((info) => info.constraint_type === "CHECK");
+  if (!checks.length) return undefined;
+  return { table, connectionId: props.connectionId, database: props.database, revision: store.connectionStateRevision(props.connectionId), fingerprint: connectionConfigFingerprint(connection.value), maxRows: checks.length };
+});
+const localPostgresChecks = shallowRef<{ target: typeof postgresCheckTarget.value; names: Set<string> }>();
+watch(
+  postgresCheckTarget,
+  async (target, _, onCleanup) => {
+    localPostgresChecks.value = undefined;
+    if (!target) return;
+    let current = true;
+    onCleanup(() => (current = false));
+    // 本地定义与父表同名同条件的 CHECK 会合并，仍有继承来源时不能在子表删除。
+    const table = quoteSqlString(target.table.replaceAll("\\", "\\\\"));
+    const sql = `SELECT conname::text FROM pg_catalog.pg_constraint WHERE conrelid = E${table}::pg_catalog.regclass AND contype = 'c' AND conislocal AND coninhcount = 0`;
+    try {
+      const result = await api.executeQuery(target.connectionId, target.database, sql, undefined, undefined, { maxRows: target.maxRows });
+      if (!current || postgresCheckTarget.value !== target) return;
+      localPostgresChecks.value = { target, names: new Set(result.rows.flatMap(([name]) => (typeof name === "string" ? [name] : []))) };
+    } catch (error) {
+      if (current && postgresCheckTarget.value === target) toast(error instanceof Error ? error.message : String(error), 5000);
+    }
+  },
+  { immediate: true },
+);
+
 function canDraftPostgresConstraintDrop(info: ConstraintInfo) {
-  return !!postgresConstraintTable.value && !!info.name && ["PRIMARY KEY", "CHECK", "UNIQUE", "EXCLUDE"].includes(info.constraint_type);
+  if (!postgresConstraintTable.value || !info.name) return false;
+  if (info.constraint_type === "CHECK") return !!localPostgresChecks.value && localPostgresChecks.value.target === postgresCheckTarget.value && localPostgresChecks.value.names.has(info.name);
+  return ["PRIMARY KEY", "UNIQUE", "EXCLUDE"].includes(info.constraint_type);
 }
 
 function draftPostgresConstraintDrop(info: ConstraintInfo) {

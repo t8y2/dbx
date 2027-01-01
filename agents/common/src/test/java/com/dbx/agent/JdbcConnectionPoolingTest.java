@@ -970,6 +970,48 @@ class JdbcConnectionPoolingTest {
     }
 
     @Test
+    void expiredLoginDoesNotInterruptAnotherCheckoutValidatingAnExistingConnection() throws Exception {
+        AtomicInteger opens = new AtomicInteger();
+        AtomicBoolean validate = new AtomicBoolean();
+        CountDownLatch validating = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        String url = h2Url("expired_during_validation");
+        JdbcConnectionPoolRegistry.ConnectionFactory factory = () -> {
+            if (opens.get() > 0) {
+                opens.incrementAndGet();
+                throw new SQLInvalidAuthorizationSpecException("Your password has expired.", "08P02");
+            }
+            return validationBlockingOnceConnection(openH2(url, opens), validate, validating, resume);
+        };
+        try (JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(poolSettings(2, 0, 2, 2))) {
+            registry.borrow("shared-login", factory).close();
+            // 等 Hikari 的短时免检窗口结束，让下一次借用进入物理连接校验。
+            Thread.sleep(600L);
+            validate.set(true);
+            Future<JdbcConnectionPoolRegistry.Lease> existing = worker.submit(() -> registry.borrow("shared-login", factory));
+            assertTrue(validating.await(1, TimeUnit.SECONDS));
+            try {
+                SQLException error = assertThrows(SQLException.class, () -> registry.borrow("shared-login", factory));
+                assertEquals("08P02", error.getSQLState());
+                assertEquals(2, opens.get());
+            } finally {
+                resume.countDown();
+            }
+            try (JdbcConnectionPoolRegistry.Lease lease = existing.get(1, TimeUnit.SECONDS)) {
+                assertTrue(lease.connection().isValid(1));
+            }
+            try (JdbcConnectionPoolRegistry.Lease retry = registry.borrow("shared-login", factory)) {
+                assertTrue(retry.connection().isValid(1));
+                assertEquals(2, opens.get());
+            }
+        } finally {
+            resume.countDown();
+            worker.shutdownNow();
+        }
+    }
+
+    @Test
     void expiredLoginFailsOneCheckoutWithoutReopeningOrPoisoningAnotherAttempt() throws Exception {
         AtomicInteger opens = new AtomicInteger();
         AtomicBoolean expired = new AtomicBoolean(true);

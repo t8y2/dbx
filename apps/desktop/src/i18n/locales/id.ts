@@ -6383,6 +6383,8 @@ export default withEnglishFallback({
     densityCompact: "Ringkas",
     densityStandard: "Standar",
     densityComfortable: "Lega",
+    dataPreview: "Pratinjau data",
+    dataPreviewHint: "{count} baris pertama {table} dalam mode baca saja, tanpa perubahan struktur yang belum diterapkan.",
     columns: "Kolom",
     indexes: "Indeks",
     foreignKeys: "Kunci Asing",

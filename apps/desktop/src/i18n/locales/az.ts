@@ -5775,6 +5775,8 @@ export default withEnglishFallback({
     densityCompact: "Yığcam",
     densityStandard: "Standart",
     densityComfortable: "Rahat",
+    dataPreview: "Ön baxış",
+    dataPreviewHint: "{table} cədvəlinin ilk {count} sətri yalnız oxumaq üçündür. Gözləyən struktur dəyişiklikləri daxil deyil.",
     columns: "Sütunlar",
     indexes: "İndekslər",
     foreignKeys: "Xarici açarlar",

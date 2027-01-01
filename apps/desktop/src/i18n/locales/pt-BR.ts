@@ -7305,6 +7305,8 @@ export default withEnglishFallback({
     densityCompact: "Compacta",
     densityStandard: "Padrão",
     densityComfortable: "Confortável",
+    dataPreview: "Prévia dos dados",
+    dataPreviewHint: "Primeiras {count} linhas de {table} em modo somente leitura, sem alterações de estrutura pendentes.",
     columns: "Colunas",
     indexes: "Índices",
     foreignKeys: "Chaves estrangeiras",

@@ -7946,6 +7946,8 @@ export default withEnglishFallback({
     densityCompact: "กะทัดรัด",
     densityStandard: "มาตรฐาน",
     densityComfortable: "พอดี",
+    dataPreview: "ดูตัวอย่างข้อมูล",
+    dataPreviewHint: "แสดง {count} แถวแรกของ {table} แบบอ่านอย่างเดียว โดยไม่รวมการเปลี่ยนแปลงโครงสร้างที่ยังไม่ได้ใช้",
     columns: "คอลัมน์",
     indexes: "Index",
     foreignKeys: "Foreign Keys",

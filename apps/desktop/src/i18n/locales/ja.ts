@@ -7410,6 +7410,8 @@ export default withEnglishFallback({
     densityCompact: "コンパクト",
     densityStandard: "標準",
     densityComfortable: "快適",
+    dataPreview: "データプレビュー",
+    dataPreviewHint: "{table} の先頭 {count} 行を読み取り専用で表示します。未適用の構造変更は含まれません。",
     columns: "列",
     indexes: "インデックス",
     foreignKeys: "外部キー",

@@ -6523,6 +6523,8 @@ export default withEnglishFallback({
     densityCompact: "緊湊",
     densityStandard: "標準",
     densityComfortable: "寬鬆",
+    dataPreview: "資料預覽",
+    dataPreviewHint: "唯讀預覽 {table} 的前 {count} 列，不含未提交的結構變更。",
     columns: "欄位",
     indexes: "索引",
     foreignKeys: "外鍵",

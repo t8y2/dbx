@@ -198,7 +198,16 @@ import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/
 import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, quoteFoldingDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import {
+  codeMirrorSqlDialect,
+  codeMirrorSqlDialectForConnection,
+  connectionObjectTreeNodeSchema,
+  connectionObjectTreeQuerySchema,
+  connectionUsesDatabaseObjectTreeMode,
+  objectListSchemaForConnection,
+  quoteFoldingDatabaseTypeForConnection,
+  tableStructureDatabaseTypeForConnection,
+} from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
 import type {
@@ -290,6 +299,7 @@ import * as api from "@/lib/backend/api";
 import { EditorView } from "@codemirror/view";
 
 const ObjectSourceDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceDialog.vue"));
+const TableDataPreview = defineAsyncComponent(() => import("./TableDataPreview.vue"));
 const TriggerStatementEditor = defineAsyncComponent(() => import("./TriggerStatementEditor.vue"));
 const { t } = useI18n();
 const { isDark, themePalette, activeCustomUiColors } = useTheme();
@@ -367,6 +377,15 @@ const emit = defineEmits<{
 }>();
 
 const activeTab = ref<TableInfoTab>("columns");
+// 预览只属于当前视图，结构草稿仍保存最后打开的元数据页签。
+const previewingData = ref(false);
+const visibleTab = computed<TableInfoTab | "preview">({
+  get: () => (previewingData.value ? "preview" : activeTab.value),
+  set: (tab) => {
+    previewingData.value = tab === "preview";
+    if (tab !== "preview") activeTab.value = tab;
+  },
+});
 
 // DBX hides native scrollbars, so the columns/indexes tables only had the custom
 // horizontal bar. Render the same overlay affordance vertically for whichever
@@ -2760,6 +2779,9 @@ const forceSyncVersion = computed(() => {
   return tab?.structureForceSyncVersion ?? 0;
 });
 const isCreateMode = computed(() => !props.tableName);
+const canPreviewTableData = computed(
+  () => !isCreateMode.value && hasStructureDatabaseContext.value && !props.catalog && !props.exactIdentity && (!props.tableType || props.tableType === "table") && connection.value && ["mysql", "postgres", "sqlite", "sqlserver", "oracle"].includes(connection.value.db_type),
+);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
 const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && (isCreateMode.value ? partitionDdlSupported.value : isPartitionedParent.value || isTablePartition.value));
@@ -8853,6 +8875,7 @@ function isPlainModDeleteShortcut(event: KeyboardEvent): boolean {
 }
 
 function onStructureEditorKeydown(event: KeyboardEvent) {
+  if (previewingData.value) return;
   // Desktop blocks F5 before this bubble listener and marks it defaultPrevented.
   // Handle the shortcut first so that guard still refreshes the open table (#11850).
   if (isPlainStructureRefreshShortcut(event)) {
@@ -9031,6 +9054,7 @@ onActivated(() => {
   if (activeTab.value === "ddl") scheduleDdlEditorInit();
 });
 onDeactivated(() => {
+  previewingData.value = false;
   editingColumnNameId.value = undefined;
   triggerStructureActive.value = false;
   cancelTriggerStructureConfirmation();
@@ -9204,6 +9228,7 @@ watch(structureCapabilities, () => {
 });
 
 watch([() => props.initialTab, () => props.initialTabRequestId, () => props.initialTarget], () => {
+  previewingData.value = false;
   if (props.initialTab) applyInitialStructureTab();
   applyInitialStructureTarget();
 });
@@ -9220,6 +9245,9 @@ watch([() => props.connectionId, () => props.database, databaseType], () => {
   void loadCharsetMetadata();
 });
 
+watch([draftTargetIdentity, () => connection.value && connectionConfigFingerprint(connection.value)], () => {
+  previewingData.value = false;
+});
 watch(draftTargetIdentity, () => {
   editingColumnNameId.value = undefined;
   columnNameFilterOpen.value = false;
@@ -9382,11 +9410,11 @@ watch(activeTab, () => {
   syncDraftToParent();
 });
 
-watch([activeTab, loading, indexesLoading, visibleColWidths, indexColWidths], observeStructureHorizontalScroller, { deep: true, flush: "post", immediate: true });
+watch([visibleTab, loading, indexesLoading, visibleColWidths, indexColWidths], observeStructureHorizontalScroller, { deep: true, flush: "post", immediate: true });
 
 // Tab availability, density and translations all change the space the actions
 // need. Re-measure the full layout instead of keeping widths from another view.
-watch([activeTab, isCreateMode, databaseType, tableMetadataCapabilities, showPartitionsTab, showLayoutTab, localStructureDensity, structureDensityOptions], () => {
+watch([visibleTab, isCreateMode, databaseType, tableMetadataCapabilities, showPartitionsTab, showLayoutTab, localStructureDensity, structureDensityOptions], () => {
   structureToolbarRequiredWidths = {};
   structureToolbarCondensedAtWidth = 0;
   structureToolbarTier.value = 0;
@@ -9835,7 +9863,7 @@ watch(
 
     <div v-else class="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
       <div class="min-h-0 min-w-0 flex-1 overflow-hidden rounded-md border">
-        <Tabs v-model="activeTab" class="structure-tabs h-full min-h-0">
+        <Tabs v-model="visibleTab" class="structure-tabs h-full min-h-0">
           <div
             ref="structureToolbarRef"
             class="structure-toolbar col-start-1 row-start-1 flex min-w-0 shrink-0 items-center justify-between gap-2 border-b px-2 py-[var(--structure-header-py)]"
@@ -9853,8 +9881,9 @@ watch(
               <TabsTrigger v-if="tableMetadataCapabilities.triggers" value="triggers">{{ t("structureEditor.triggers") }}</TabsTrigger>
               <TabsTrigger v-if="showPartitionsTab" value="partitions">{{ t("structureEditor.partitions") }}</TabsTrigger>
               <TabsTrigger v-if="showLayoutTab" value="layout">{{ t("dorisLayout.tab") }}</TabsTrigger>
+              <TabsTrigger v-if="canPreviewTableData" value="preview" data-structure-preview>{{ t("structureEditor.dataPreview") }}</TabsTrigger>
             </TabsList>
-            <div class="structure-toolbar-actions flex shrink-0 items-center gap-1.5">
+            <div v-show="!previewingData" class="structure-toolbar-actions flex shrink-0 items-center gap-1.5">
               <Button v-if="!isCreateMode" size="sm" variant="outline" :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']" :title="t('contextMenu.viewData')" :aria-label="t('contextMenu.viewData')" data-structure-view-data @click="emit('viewData')">
                 <Rows3 :class="structureIconClass" />
                 <span class="structure-toolbar-label">{{ t("contextMenu.viewData") }}</span>
@@ -10158,6 +10187,9 @@ watch(
             </div>
           </div>
 
+          <TabsContent v-if="previewingData && canPreviewTableData && connection" value="preview" class="col-start-1 row-start-2 m-0 min-h-0 flex-1 overflow-hidden p-0 data-[state=active]:flex data-[state=active]:flex-col">
+            <TableDataPreview :connection="connection" :database="database" :schema="connectionObjectTreeNodeSchema(connection, database, schema)" :table-name="tableName" />
+          </TabsContent>
           <TabsContent v-if="tableMetadataCapabilities.columns" value="columns" class="col-start-1 row-start-2 m-0 min-h-0 flex-1 overflow-hidden p-0 data-[state=active]:flex data-[state=active]:flex-col">
             <div class="min-h-0 flex-1">
               <CustomContextMenu :items="activeColumnContextMenuItems" @close="clearColumnContextMenuTarget" v-slot="columnContextMenuSlot">
@@ -11126,12 +11158,12 @@ watch(
             </table>
           </TabsContent>
 
-          <div v-if="hasStructureHorizontalOverflow && (activeTab === 'columns' || activeTab === 'indexes')" ref="structureHorizontalScrollbarTrackRef" class="structure-horizontal-scrollbar col-start-1 row-start-3" @pointerdown="startStructureHorizontalScrollbarDrag">
+          <div v-if="!previewingData && hasStructureHorizontalOverflow && (activeTab === 'columns' || activeTab === 'indexes')" ref="structureHorizontalScrollbarTrackRef" class="structure-horizontal-scrollbar col-start-1 row-start-3" @pointerdown="startStructureHorizontalScrollbarDrag">
             <div ref="structureHorizontalScrollbarThumbRef" class="structure-horizontal-scrollbar__thumb" />
           </div>
 
           <div
-            v-if="hasStructureVerticalOverflow && (activeTab === 'columns' || activeTab === 'indexes')"
+            v-if="!previewingData && hasStructureVerticalOverflow && (activeTab === 'columns' || activeTab === 'indexes')"
             ref="structureVerticalScrollbarTrackRef"
             class="structure-vertical-scrollbar col-start-2 row-start-2"
             :class="{ 'structure-vertical-scrollbar--scrolling': isStructureVerticalScrollbarScrolling, 'structure-vertical-scrollbar--dragging': isStructureVerticalScrollbarDragging }"

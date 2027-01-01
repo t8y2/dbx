@@ -9,7 +9,7 @@ import { nativeJobAdminEngine } from "@/lib/database/nativeJobAdmin";
 import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { pagesTablePartitionsWithRootPage, loadsChildTablesOnDemand } from "@/lib/database/databaseFeatureSupport";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
-import type { ConnectionConfig, DatabaseType, DatabaseConnectionInfo, CatalogInfo, ObjectInfo, SchemaInfo, SidebarLayout, TableNameFilter, TableInfo, TreeNode, TriggerInfo, VectorCollectionMeta } from "@/types/database";
+import type { ConnectionConfig, ConnectionGroup, DatabaseType, DatabaseConnectionInfo, CatalogInfo, ObjectInfo, SchemaInfo, SidebarLayout, TableNameFilter, TableInfo, TreeNode, TriggerInfo, VectorCollectionMeta } from "@/types/database";
 import {
   inheritNaturalTreeNodeOrder,
   hasExplicitTreeLayoutOrder,
@@ -39,6 +39,7 @@ import {
   findConnectionLocation,
   createGroup as createGroupOp,
   renameGroup as renameGroupOp,
+  updateGroup as updateGroupOp,
   deleteGroups as deleteGroupsOp,
   discardEmptyGroupCopy,
   connectionIdsInGroups as connectionIdsInGroupsOp,
@@ -54,6 +55,7 @@ import {
   connectionGroupDestinationRows,
   connectionGroupIdForSelection,
   findEntryParentGroupId,
+  type ConnectionGroupUpdatePatch,
   type DropPosition,
   type ReorderEntriesOptions,
 } from "@/lib/sidebar/sidebarLayout";
@@ -9831,12 +9833,19 @@ export const useConnectionStore = defineStore("connection", () => {
       updateLayoutAndRebuild(result.layout);
       return result.groupId;
     },
+    getConnectionGroup(groupId: string): ConnectionGroup | undefined {
+      return sidebarLayout.value.groups.find((group) => group.id === groupId);
+    },
     renameConnectionGroup(groupId: string, name: string) {
       updateLayoutAndRebuild(renameGroupOp(sidebarLayout.value, groupId, name));
     },
+    updateConnectionGroup(groupId: string, patch: ConnectionGroupUpdatePatch) {
+      const nextLayout = updateGroupOp(sidebarLayout.value, groupId, patch);
+      if (nextLayout !== sidebarLayout.value) updateLayoutAndRebuild(nextLayout);
+    },
     setConnectionGroupColor(groupId: string, color: string) {
-      const layout = sidebarLayout.value;
-      updateLayoutAndRebuild({ ...layout, groups: layout.groups.map((group) => (group.id === groupId ? { ...group, color: color || undefined } : group)) });
+      const nextLayout = updateGroupOp(sidebarLayout.value, groupId, { color });
+      if (nextLayout !== sidebarLayout.value) updateLayoutAndRebuild(nextLayout);
     },
     async deleteConnectionGroup(groupId: string) {
       await enqueueConnectionGroupMutation(() => removeConnectionGroups([groupId]));

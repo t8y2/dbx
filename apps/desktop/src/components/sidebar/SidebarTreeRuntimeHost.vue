@@ -19,6 +19,8 @@ import { useSidebarTableMutationRuntime } from "@/composables/useSidebarTableMut
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { connectionColorOptions } from "@/lib/connection/connectionColors";
+import { isQuickMenuPresetConnectionColor, normalizeConnectionGroupColor } from "@/lib/sidebar/connectionGroupMeta";
+import SidebarConnectionGroupEditDialog from "./SidebarConnectionGroupEditDialog.vue";
 import { useSidebarTreeToolRuntime } from "@/composables/useSidebarTreeToolRuntime";
 import { canDropDatabaseNode, notifyDatabaseBrowserMutation } from "@/lib/database/databaseBrowserActions";
 import { dropDatabaseOtherSessionCount } from "@/lib/database/dropDatabaseError";
@@ -97,6 +99,8 @@ import {
   Link2,
   Palette,
   Circle,
+  Pipette,
+  SlidersHorizontal,
 } from "@lucide/vue";
 import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, useConnectionStore } from "@/stores/connectionStore";
@@ -571,11 +575,30 @@ const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/
 const batchForceRefreshStructuresTarget = shallowRef<TreeNode | null>(null);
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
 const oracleTableGrantsTarget = shallowRef<{ connectionId: string; database: string; schema: string; tableName: string; catalog?: string } | null>(null);
+const editingConnectionGroup = ref<{ groupId: string; name: string; color: string; icon: string } | null>(null);
 function openBatchForceRefreshTableStructures() {
   batchForceRefreshStructuresTarget.value = { ...activeNode.value };
 }
 function openModelGeneration() {
   modelGenerationTarget.value = { ...activeNode.value };
+}
+function openEditConnectionGroupDialog() {
+  const node = activeNode.value;
+  if (node.type !== "connection-group") return;
+  const group = connectionStore.getConnectionGroup(node.id);
+  editingConnectionGroup.value = {
+    groupId: node.id,
+    name: group?.name ?? node.label,
+    color: group?.color ?? node.sidebarColor ?? "",
+    icon: group?.icon ?? node.sidebarIcon ?? "",
+  };
+}
+function handleSaveConnectionGroup(payload: { groupId: string; name: string; color: string; icon: string }) {
+  connectionStore.updateConnectionGroup(payload.groupId, {
+    name: payload.name,
+    color: payload.color,
+    icon: payload.icon,
+  });
 }
 const activeNode = shallowRef<TreeNode>(props.node);
 let acceptedSelectionIds: readonly string[] | null = null;
@@ -8692,21 +8715,38 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     addBatchConnectionTestItem(items, connectionStore.connectionIdsInGroups([node.id]));
     items.push({ label: "", separator: true });
     items.push({
+      sidebarActionId: "connectionGroup.editGroup",
+      label: t("connectionGroup.editGroup"),
+      action: openEditConnectionGroupDialog,
+      icon: SlidersHorizontal,
+    });
+    items.push({
       label: t("connectionGroup.renameGroup"),
       action: startRenameGroup,
       icon: Pencil,
       shortcut: shortcutRename,
     });
+    const currentGroupColor = normalizeConnectionGroupColor(node.sidebarColor) || "";
     items.push({
       label: t("connection.color"),
       icon: Palette,
-      children: connectionColorOptions.map((color) => ({
-        label: t(color.labelKey),
-        checked: color.value === (node.sidebarColor || ""),
-        icon: Circle,
-        iconClass: `rounded-full ${color.class}`,
-        action: () => connectionStore.setConnectionGroupColor(node.id, color.value),
-      })),
+      children: [
+        ...connectionColorOptions.map((color) => ({
+          label: t(color.labelKey),
+          checked: color.value === currentGroupColor,
+          icon: Circle,
+          iconClass: `rounded-full ${color.class}`,
+          action: () => connectionStore.setConnectionGroupColor(node.id, color.value),
+        })),
+        { label: "", separator: true },
+        {
+          sidebarActionId: "connectionGroup.customColor",
+          label: t("connection.colorCustom"),
+          checked: Boolean(currentGroupColor && !isQuickMenuPresetConnectionColor(currentGroupColor)),
+          icon: Pipette,
+          action: openEditConnectionGroupDialog,
+        },
+      ],
     });
     items.push({ label: "", separator: true });
     items.push({
@@ -10535,6 +10575,20 @@ defineExpose({
     @confirm="cloneDialog.confirm"
   />
   <SidebarBatchConnectionTestDialog v-if="batchTestConnectionIds.length" :connection-ids="batchTestConnectionIds" @close="batchTestConnectionIds = []" />
+  <SidebarConnectionGroupEditDialog
+    v-if="editingConnectionGroup"
+    :open="true"
+    :group-id="editingConnectionGroup.groupId"
+    :initial-name="editingConnectionGroup.name"
+    :initial-color="editingConnectionGroup.color"
+    :initial-icon="editingConnectionGroup.icon"
+    @update:open="
+      (open) => {
+        if (!open) editingConnectionGroup = null;
+      }
+    "
+    @save="handleSaveConnectionGroup"
+  />
   <SidebarBatchForceRefreshStructuresDialog v-if="batchForceRefreshStructuresTarget" :key="batchForceRefreshStructuresTarget.id" :node="batchForceRefreshStructuresTarget" @close="batchForceRefreshStructuresTarget = null" />
   <MongoCreateCollectionDialog v-if="mongoCreateCollectionTarget" v-model:open="mongoCreateCollectionOpen" :connection-id="mongoCreateCollectionTarget.connectionId" :database="mongoCreateCollectionTarget.database" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />

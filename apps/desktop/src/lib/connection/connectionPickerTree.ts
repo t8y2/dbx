@@ -1,5 +1,6 @@
 import { matchPlainSidebarLabel } from "@/lib/sidebar/sidebarSearch";
-import type { SidebarLayout, SidebarOrderEntry } from "@/types/database";
+import type { ConnectionGroup, SidebarLayout, SidebarOrderEntry } from "@/types/database";
+import { normalizeConnectionGroupColor, normalizeConnectionGroupIcon } from "@/lib/sidebar/connectionGroupMeta";
 
 export interface ConnectionPickerConnection {
   id: string;
@@ -16,6 +17,25 @@ export interface ConnectionPickerRow {
   depth: number;
   /** Only meaningful for group rows: whether the group is currently collapsed. */
   collapsed: boolean;
+  /** Optional normalized custom color for group rows. */
+  color?: string;
+  /** Optional normalized custom icon preset key for group rows. */
+  icon?: string;
+}
+
+function groupRow(group: ConnectionGroup, depth: number, collapsed: boolean): ConnectionPickerRow {
+  const groupColor = normalizeConnectionGroupColor(group.color);
+  const groupIcon = normalizeConnectionGroupIcon(group.icon);
+  return {
+    key: `group:${group.id}`,
+    kind: "group",
+    id: group.id,
+    label: group.name,
+    depth,
+    collapsed,
+    ...(groupColor ? { color: groupColor } : {}),
+    ...(groupIcon ? { icon: groupIcon } : {}),
+  };
 }
 
 function groupEntryChildren(entry: Extract<SidebarOrderEntry, { type: "group" }>): SidebarOrderEntry[] {
@@ -78,7 +98,7 @@ export function buildConnectionPickerRows(layout: SidebarLayout, connections: re
         const groupScore = score(group.name) || (parentPath && !ancestorMatched ? score(path) : 0);
         const children = visitSearch(groupEntryChildren(entry), depth + 1, path, ancestorMatched || groupScore > 0);
         if (!children.length) continue;
-        const row: ConnectionPickerRow = { key: `group:${group.id}`, kind: "group", id: group.id, label: group.name, depth, collapsed: false };
+        const row = groupRow(group, depth, false);
         const best = children[0]!;
         results.push({ nameScore: best.nameScore, groupScore: Math.max(groupScore, best.groupScore), rows: [row, ...children.flatMap((child) => child.rows)] });
       }
@@ -114,7 +134,7 @@ export function buildConnectionPickerRows(layout: SidebarLayout, connections: re
       // caller passes a filtered list such as transfer-capable connections).
       if (!subtreeHasConnection(groupEntryChildren(entry))) continue;
       const collapsed = collapsedGroupIds.has(group.id);
-      rows.push({ key: `group:${group.id}`, kind: "group", id: group.id, label: group.name, depth, collapsed });
+      rows.push(groupRow(group, depth, collapsed));
       if (!collapsed) visitTree(groupEntryChildren(entry), depth + 1);
     }
   };

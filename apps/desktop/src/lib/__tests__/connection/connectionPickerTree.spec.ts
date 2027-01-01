@@ -85,6 +85,22 @@ describe("buildConnectionPickerRows", () => {
     expect(rows.every((row) => !row.collapsed)).toBe(true);
   });
 
+  it("keeps nested group appearance when a pinyin search expands and ranks collapsed subtrees", () => {
+    const styled = layout();
+    styled.groups[0] = { ...styled.groups[0]!, icon: "CLOUD", color: "#C2F" };
+    styled.groups[1] = { ...styled.groups[1]!, icon: "shield", color: "#06b6d4" };
+    const collapsed = new Set(["g1", "g2"]);
+    const candidates = [...connections, { id: "exact", name: "hd" }];
+    const tree = buildConnectionPickerRows(styled, candidates, collapsed, "");
+    expect(tree[0]).toMatchObject({ id: "g1", collapsed: true, icon: "cloud", color: "#cc22ff" });
+
+    const rows = buildConnectionPickerRows(styled, candidates, collapsed, "hd");
+    expect(kinds(rows)).toEqual(["connection:exact@0", "group:g1@0", "group:g2@1", "connection:c1@2"]);
+    expect(rows[1]).toEqual({ ...tree[0], collapsed: false });
+    expect(rows[2]).toMatchObject({ collapsed: false, icon: "shield", color: "#06b6d4" });
+    expect(connectionPickerSelectableRows(rows).map((row) => row.id)).toEqual(["exact", "c1"]);
+  });
+
   it("ranks sibling subtrees by their best result, including connections missing from the layout", () => {
     const candidates = [
       { id: "c1", name: "本地测试库" },

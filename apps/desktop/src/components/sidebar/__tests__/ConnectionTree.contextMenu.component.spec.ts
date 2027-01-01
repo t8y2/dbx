@@ -3,7 +3,7 @@ import { createPinia } from "pinia";
 import { createApp, nextTick } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
-import { invokePlugin, listPlugins } from "@/lib/backend/api";
+import { invokePlugin, listPlugins, loadSidebarLayout, saveSidebarLayout } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import ConnectionTree from "../ConnectionTree.vue";
@@ -12,6 +12,8 @@ vi.mock("@/lib/backend/api", async (original) => ({
   ...(await original<typeof import("@/lib/backend/api")>()),
   listPlugins: vi.fn(),
   invokePlugin: vi.fn(),
+  loadSidebarLayout: vi.fn().mockResolvedValue(null),
+  saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
   listInstalledAgents: async () => [],
   listInstalledAgentsLocal: async () => [],
 }));
@@ -51,6 +53,123 @@ const menu = () => document.querySelector<HTMLElement>("[data-dbx-context-menu]"
 const disconnect = () => menu()?.querySelector('[data-menu-action="contextMenu.disconnectConnection"]');
 
 const pluginResult = (label: string) => ({ items: [{ label, action: { type: "invoke", id: "inspect" } }] });
+
+it("edits, persists and resets group appearance from the tree context menu", async () => {
+  const { open, store } = await mountTree(false);
+  const save = vi.mocked(saveSidebarLayout).mockClear();
+  const id = store.createConnectionGroup("Legacy");
+  const row = () => document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!;
+  const icon = () => row().querySelector<SVGElement>("[data-connection-group-icon]")!;
+  const dialog = () => document.querySelector<HTMLElement>("[data-connection-group-edit-dialog]")!;
+  const submit = () => dialog().querySelector<HTMLButtonElement>("[data-group-edit-save]")!;
+  const input = (selector: string, value: string) => {
+    const element = dialog().querySelector<HTMLInputElement>(selector)!;
+    element.value = value;
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const colorOption = async () => {
+    const button = [...menu()!.querySelectorAll("button")].find((item) => item.textContent?.trim() === i18n.global.t("connection.color"));
+    button!.click();
+    await nextTick();
+    return [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((item) => item.textContent?.trim() === i18n.global.t("connection.colorCustom"))!;
+  };
+
+  await nextTick();
+  expect(icon().dataset.connectionGroupIcon).toBe("folder");
+  expect(icon().hasAttribute("data-connection-group-color")).toBe(false);
+  expect(icon().style.color).toBe("");
+  await open(id);
+  const edit = menu()!.querySelector<HTMLButtonElement>('[data-menu-action="connectionGroup.editGroup"]')!;
+  expect(edit.textContent?.trim()).toBe(i18n.global.t("connectionGroup.editGroup"));
+  edit.click();
+  await nextTick();
+  expect(dialog()).toBeTruthy();
+  input("[data-group-edit-name]", "Production EU");
+  // Invalid hex disables save and shows error
+  input("[data-group-color-input]", "#zzzzzz");
+  await nextTick();
+  expect(dialog().querySelector("[data-group-color-error]")).toBeTruthy();
+  expect(submit().disabled).toBe(true);
+
+  // Valid custom hex + built-in icon preset
+  input("[data-group-color-input]", "0ea5e9");
+  dialog().querySelector<HTMLButtonElement>('[data-group-icon-option="cloud"]')!.click();
+  await nextTick();
+  expect(dialog().querySelector("[data-group-color-error]")).toBeNull();
+  expect(submit().disabled).toBe(false);
+  submit().click();
+  await nextTick();
+  const styled = { id, name: "Production EU", collapsed: false, color: "#0ea5e9", icon: "cloud" };
+  expect(store.getConnectionGroup(id)).toEqual(styled);
+  expect(store.treeNodes.find((node) => node.id === id)).toMatchObject({ label: styled.name, sidebarColor: styled.color, sidebarIcon: styled.icon });
+  expect(icon().dataset.connectionGroupIcon).toBe(styled.icon);
+  expect(icon().dataset.connectionGroupColor).toBe(styled.color);
+  expect(icon().style.color).toBeTruthy();
+  // Debounced save persists the updated layout with color and icon
+  await vi.waitFor(() => expect(save.mock.calls.at(-1)?.[0].groups.find((group) => group.id === id)).toEqual(styled));
+
+  // Custom non-preset color is checked on the custom color menu entry
+  await open(id);
+  const custom = await colorOption();
+  expect(custom.querySelector(".lucide-check")).toBeTruthy();
+  // Reopen dialog, click Reset Style, and save to clear color & icon
+  custom.click();
+  await nextTick();
+  dialog().querySelector<HTMLButtonElement>("[data-group-reset-appearance]")!.click();
+  await nextTick();
+  submit().click();
+  await nextTick();
+  const reset = { id, name: styled.name, collapsed: false };
+  expect(store.getConnectionGroup(id)).toStrictEqual(reset);
+  const node = store.treeNodes.find((entry) => entry.id === id)!;
+  expect(node.sidebarColor).toBeUndefined();
+  expect(node.sidebarIcon).toBeUndefined();
+  expect(icon().dataset.connectionGroupIcon).toBe("folder");
+  expect(icon().hasAttribute("data-connection-group-color")).toBe(false);
+  expect(icon().style.color).toBe("");
+  await vi.waitFor(() => expect(save.mock.calls.at(-1)?.[0].groups.find((group) => group.id === id)).toStrictEqual(reset));
+});
+
+it("restores styled and legacy groups while keeping live connection counts and batch actions", async () => {
+  const { open, store, settings } = await mountTree(false);
+  settings.editorSettings.sidebarShowGroupConnectionCounts = true;
+  // Mock connections in group
+  vi.mocked(loadSidebarLayout).mockResolvedValueOnce({
+    groups: [
+      { id: "legacy", name: "Legacy", collapsed: false },
+      { id: "styled", name: "Styled", collapsed: false, color: "#ec4899", icon: "star" },
+    ],
+    order: [
+      { type: "group", id: "legacy", children: [] },
+      { type: "group", id: "styled", connectionIds: ["a", "b"] },
+    ],
+  });
+  await store.syncSidebarLayoutOnce();
+  await nextTick();
+  const legacy = store.treeNodes.find((node) => node.id === "legacy")!;
+  expect(legacy.sidebarIcon).toBeUndefined();
+  expect(legacy.sidebarColor).toBeUndefined();
+  const styled = store.treeNodes.find((node) => node.id === "styled")!;
+  expect(styled).toMatchObject({ sidebarColor: "#ec4899", sidebarIcon: "star" });
+  const row = document.querySelector<HTMLElement>('[data-node-id="styled"]')!;
+  expect(row.querySelector('[data-connection-group-icon="star"][data-connection-group-color="#ec4899"]')).toBeTruthy();
+  for (const connected of [1, 2]) {
+    if (connected === 2) store.connectedIds.add("b");
+    await nextTick();
+    expect(row.querySelector("[data-sidebar-group-connection-count]")?.textContent?.trim()).toBe(`${connected}/2`);
+    await open("styled");
+    const connect = menu()!.querySelector<HTMLButtonElement>('[data-menu-action="connectionGroup.openConnections"]')!;
+    const close = menu()!.querySelector<HTMLButtonElement>('[data-menu-action="connectionGroup.closeConnections"]')!;
+    expect(connect.disabled).toBe(connected === 2);
+    expect(connect.textContent).toContain(i18n.global.t("connectionGroup.openConnections", { count: 2 - connected }));
+    expect(close.disabled).toBe(false);
+    expect(close.textContent).toContain(i18n.global.t("connectionGroup.closeConnections", { count: connected }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  }
+  styled.sidebarIcon = "future-unrecognized-icon";
+  await nextTick();
+  expect(row.querySelector('[data-connection-group-icon="folder"][data-connection-group-color="#ec4899"]')).toBeTruthy();
+});
 
 it("opens static contributions with the built-in actions without calling a resolver", async () => {
   const { open } = await mountTree(false);

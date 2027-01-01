@@ -18,7 +18,7 @@ const { t } = useI18n();
 const settings = useSettingsStore();
 const schemaAware = props.dialect === "postgres" || props.dialect === "sqlserver";
 const schemas = ref<string[]>([]);
-const selectedSchema = ref("");
+const selectedSchema = ref(schemaAware ? "" : (props.dialect === "sqlite" && props.schema) || props.database);
 const search = ref("");
 const objects = ref<TableInfo[]>([]);
 const loading = ref(false);
@@ -38,7 +38,7 @@ async function loadPage(append = false) {
   loading.value = true;
   error.value = "";
   try {
-    const rows = await listTables(props.connectionId, props.database, selectedSchema.value, search.value.trim() || undefined, pageSize, append ? objects.value.length : 0, ["TABLE", "VIEW"], props.catalog, undefined, true);
+    const rows = await listTables(props.connectionId, props.database, selectedSchema.value, search.value.trim() || undefined, pageSize, append ? objects.value.length : 0, ["TABLE", "VIEW"], props.catalog);
     if (request !== generation) return;
     objects.value = append ? objects.value.concat(rows) : rows;
     more.value = rows.length === pageSize;
@@ -87,16 +87,16 @@ async function addTable(object?: TableInfo) {
   adding.value = true;
   error.value = "";
   try {
-    const { columns } = await loadTableColumns({ connectionId: props.connectionId, database: props.database, schema: owner, currentSchema: props.schema, catalog: props.catalog, tableName: object.name, tableType: object.table_type, databaseType: props.dialect, exactIdentity: true });
+    const { columns } = await loadTableColumns({ connectionId: props.connectionId, database: props.database, schema: owner, catalog: props.catalog, tableName: object.name, tableType: object.table_type, databaseType: props.dialect });
     if (request !== generation) return;
     if (!columns.length) {
       error.value = t("grid.noColumnsFound");
       return;
     }
-    const table: SelectTable = { id: nextId++, name: object.name, schema: props.dialect === "mysql" ? props.database : owner, columns: columns.map(({ name, data_type }) => ({ name, data_type })), foreignKeys: [], join: "INNER", on: [] };
+    const table: SelectTable = { id: nextId++, name: object.name, schema: owner, columns: columns.map(({ name, data_type }) => ({ name, data_type })), foreignKeys: [], join: "INNER", on: [] };
     if (!isViewTableType(object.table_type)) {
       try {
-        table.foreignKeys = await listForeignKeys(props.connectionId, props.database, owner, object.name, props.catalog, true);
+        table.foreignKeys = await listForeignKeys(props.connectionId, props.database, owner, object.name, props.catalog);
       } catch (e) {
         // 没有读取外键的权限时保留手动选列入口，不能把失败当成已确认的关联。
         if (request === generation) error.value = formatError(e);

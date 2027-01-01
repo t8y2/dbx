@@ -23,11 +23,15 @@ export function safeLocalStorageSet(key: string, value: string): boolean {
   }
 }
 
-export function safeLocalStorageRemove(key: string) {
+export function safeLocalStorageRemove(key: string): boolean {
   try {
-    globalThis.localStorage?.removeItem(key);
+    const storage = globalThis.localStorage;
+    if (!storage) return false;
+    storage.removeItem(key);
+    return true;
   } catch (error) {
     storageWarn("remove", key, error);
+    return false;
   }
 }
 

@@ -67,7 +67,7 @@ function isFilterMode(value: unknown): value is DataGridContextFilterMode {
   return typeof value === "string" && FILTER_MODES.has(value as DataGridContextFilterMode);
 }
 
-function sanitizeRule(value: unknown): DataGridStructuredFilterRule | undefined {
+export function sanitizeDataGridStructuredFilterRule(value: unknown): DataGridStructuredFilterRule | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const rule = value as Partial<DataGridStructuredFilterRule>;
   if (typeof rule.id !== "string" || typeof rule.columnName !== "string") return undefined;
@@ -96,7 +96,7 @@ function sanitizeServerColumnFilter(value: unknown): DataGridCachedServerColumnF
 }
 
 function sanitizeRules(rules: unknown[]): DataGridStructuredFilterRule[] {
-  return rules.map(sanitizeRule).filter((rule): rule is DataGridStructuredFilterRule => !!rule);
+  return rules.map(sanitizeDataGridStructuredFilterRule).filter((rule): rule is DataGridStructuredFilterRule => !!rule);
 }
 
 function sanitizeGroups(value: unknown): DataGridStructuredFilterCacheState["groups"] {

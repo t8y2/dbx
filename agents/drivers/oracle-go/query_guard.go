@@ -84,10 +84,10 @@ func (e oracleProtocolDecodeError) Unwrap() error { return e.err }
 
 // isOracleProtocolDecodeFailure reports whether err is one of the go-ora errors
 // raised when it misreads a response, for example on a NULL value of an object
-// type such as MDSYS.SDO_GEOMETRY. Server errors (ORA-xxxxx) carry none of these
-// messages, so they leave the session in service.
+// type such as MDSYS.SDO_GEOMETRY. A typed server error can contain any message
+// text, so only classify decoder messages after excluding Oracle server errors.
 func isOracleProtocolDecodeFailure(err error) bool {
-	if err == nil {
+	if err == nil || oracleVendorCode(err) != nil {
 		return false
 	}
 	message := err.Error()

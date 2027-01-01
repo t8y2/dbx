@@ -10,23 +10,24 @@ import (
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
-// This is the bar that finds in a value, and replaces where the value is edited
-// (TextContentSearchBar.vue). It searches the text as it is shown.
+// textFind is the bar that finds in a text that is no SQL, and replaces where the text is
+// edited (TextContentSearchBar.vue). It searches the text as it is shown.
+type textFind struct {
+	findBar
+	refocus bool // the text takes the keyboard in the next paint
 
-// surface is the view that is on screen, with its document.
-func (t *valueText) surface() (*codeeditor.Editor, *textedit.Editor) {
-	if t.edits {
-		return &t.view, t.view.Document
-	}
-	return &t.read.view, t.read.document
+	// What is on screen, and whether it can be changed, as of this paint.
+	view     *codeeditor.Editor
+	document *textedit.Editor
+	edits    bool
 }
 
-func (t *valueText) openFind() {
-	_, document := t.surface()
+func (t *textFind) openFind() {
+	document := t.document
 	if document == nil {
 		return
 	}
-	bar, selection := &t.find, document.Selection()
+	bar, selection := &t.findBar, document.Selection()
 	if selection.Start != selection.End {
 		text := document.String()
 		if selected := text[document.ByteOffset(selection.Start):document.ByteOffset(selection.End)]; len(selected) < 1000 && onOneLine(selected) == selected {
@@ -37,52 +38,52 @@ func (t *valueText) openFind() {
 	bar.open, bar.focus = true, true
 }
 
-func (t *valueText) closeFind() {
-	t.find.open = false
-	if view, document := t.surface(); document != nil {
-		document.SetSelection(textedit.Range{Start: document.Caret(), End: document.Caret()})
-		view.Snapshot.Marks = nil
+func (t *textFind) closeFind() {
+	t.open = false
+	if t.document != nil {
+		t.document.SetSelection(textedit.Range{Start: t.document.Caret(), End: t.document.Caret()})
+		t.view.Snapshot.Marks = nil
 	}
 	t.refocus = true
 }
 
 // selectedMatch is the match that is selected, or -1.
-func (t *valueText) selectedMatch(document *textedit.Editor) int {
-	selection := document.Selection()
-	return find.Index(t.find.matches, document.ByteOffset(selection.Start), document.ByteOffset(selection.End))
+func (t *textFind) selectedMatch() int {
+	selection := t.document.Selection()
+	return find.Index(t.matches, t.document.ByteOffset(selection.Start), t.document.ByteOffset(selection.End))
 }
 
 // step selects the next match or the one before, going round at the ends.
-func (t *valueText) step(forward bool) {
-	view, document := t.surface()
-	t.find.search(document.String())
+func (t *textFind) step(forward bool) {
+	document := t.document
+	t.search(document.String())
 	selection := document.Selection()
-	at := find.Previous(t.find.matches, document.ByteOffset(selection.Start))
+	at := find.Previous(t.matches, document.ByteOffset(selection.Start))
 	if forward {
-		at = find.Next(t.find.matches, document.ByteOffset(selection.End))
+		at = find.Next(t.matches, document.ByteOffset(selection.End))
 	}
-	t.selectMatch(view, document, at)
+	t.selectMatch(at)
 }
 
-func (t *valueText) selectMatch(view *codeeditor.Editor, document *textedit.Editor, at int) {
+func (t *textFind) selectMatch(at int) {
 	if at < 0 {
 		return
 	}
-	match := t.find.matches[at]
-	document.SetSelection(textedit.Range{Start: document.RuneIndex(match.Start), End: document.RuneIndex(match.End)})
-	view.Code.Reveal(match.End)
+	match := t.matches[at]
+	t.document.SetSelection(textedit.Range{Start: t.document.RuneIndex(match.Start), End: t.document.RuneIndex(match.End)})
+	t.view.Code.Reveal(match.End)
 }
 
 // replace writes the replacement in place of the match that is selected and goes to the
 // next, or of all of them.
-func (t *valueText) replace(all bool) {
-	_, document := t.surface()
+func (t *textFind) replace(all bool) {
+	document := t.document
 	if !t.edits || document == nil {
 		return
 	}
-	bar, text := &t.find, document.String()
+	bar, text := &t.findBar, document.String()
 	bar.search(text)
-	at := t.selectedMatch(document)
+	at := t.selectedMatch()
 	var place textedit.Span
 	var value string
 	switch {
@@ -105,7 +106,7 @@ func (t *valueText) replace(all bool) {
 	}
 }
 
-func (t *valueText) findKey(event gfx.KeyEvent, replacing bool) gfx.EventResult {
+func (t *textFind) findKey(event gfx.KeyEvent, replacing bool) gfx.EventResult {
 	switch {
 	case event.Release:
 		return gfx.EventResult{}
@@ -122,9 +123,10 @@ func (t *valueText) findKey(event gfx.KeyEvent, replacing bool) gfx.EventResult 
 }
 
 // declareFind shows the bar and marks what it finds in the view, which was declared before.
-func (t *valueText) declareFind() {
-	bar := &t.find
-	view, document := t.surface()
+// edits tells whether the text can be changed.
+func (t *textFind) declareFind(view *codeeditor.Editor, document *textedit.Editor, edits bool) {
+	t.view, t.document, t.edits = view, document, edits
+	bar := &t.findBar
 	if !bar.open || document == nil {
 		return
 	}
@@ -133,9 +135,9 @@ func (t *valueText) declareFind() {
 		bar.replaceKeys = func(event gfx.KeyEvent) gfx.EventResult { return t.findKey(event, true) }
 	}
 	if bar.search(document.String()) && bar.query.Text() != "" {
-		t.selectMatch(view, document, find.Next(bar.matches, document.ByteOffset(document.Selection().Start)))
+		t.selectMatch(find.Next(bar.matches, document.ByteOffset(document.Selection().Start)))
 	}
-	at := t.selectedMatch(document)
+	at := t.selectedMatch()
 	view.Snapshot.Marks, view.Snapshot.CurrentMark = bar.matches, textedit.Span{}
 	if at >= 0 {
 		view.Snapshot.CurrentMark = bar.matches[at]

@@ -123,6 +123,9 @@ func (w *workspace) newQuery() {
 	if w.sidebar.used {
 		tab, node = node, tab
 	}
+	if !slices.ContainsFunc(w.connections, func(c connection) bool { return c.takesQueries() }) {
+		return
+	}
 	w.openQuery("", newQueryTarget(w.connections, w.open, tab, node), "")
 }
 
@@ -148,5 +151,9 @@ func newQueryTarget(connections []connection, open []string, places ...target) t
 }
 
 func (w *workspace) openConnectionQuery(c *connection) {
+	if !c.takesQueries() {
+		w.sidebar.reveal(w, target{ConnectionID: c.ID})
+		return
+	}
 	w.openQuery("", target{ConnectionID: c.ID, Database: c.Database}, "")
 }

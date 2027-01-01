@@ -407,28 +407,32 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	if area.Shortcut(0, "f5") {
 		ui.After(func() { s.refresh(n) })
 	}
-	if area.Shortcut(0, "f2") && n.object.ordinary() && n.kind == objectNode && n.of == collectionKind {
-		s.workspace.renameCollection(n.request())
-	}
 	if len(s.picks.ids) > 0 && area.Shortcut(0, "escape") {
 		s.picks.clear()
 		ui.Canvas().RequestFrame()
 	}
-	if area.Shortcut(0, "f2") && n.kind == connectionGroupNode {
-		s.renameGroup(n)
+	// A key is for the first who asks for it, so each is asked for once.
+	if area.Shortcut(0, "f2") {
+		switch {
+		case n.object.ordinary() && n.kind == objectNode && n.of == collectionKind:
+			s.workspace.renameCollection(n.request())
+		case n.kind == connectionGroupNode:
+			s.renameGroup(n)
+		case n.kind == databaseGroupNode:
+			s.renameDatabaseGroup(n)
+		}
 	}
-	if area.Shortcut(0, "f2") && n.kind == databaseGroupNode {
-		s.renameDatabaseGroup(n)
-	}
-	if area.Shortcut(0, "delete") && n.kind == databaseGroupNode {
-		s.arrangement.deleting = n
-	} else if area.Shortcut(0, "delete") {
-		if n.kind == connectionGroupNode {
+	if area.Shortcut(0, "delete") {
+		if n.kind == databaseGroupNode {
+			s.arrangement.deleting = n
+		} else if n.kind == connectionGroupNode {
 			s.askDeleteGroup(n)
 		} else if n.kind == connectionNode {
 			s.workspace.deleteConnections(s.actsOn(n.at.ConnectionID))
 		} else if n.kind == queryNode {
 			s.workspace.library.panel.ask(s.workspace, n.savedID)
+		} else if s.nacosChanges(n) {
+			ui.After(func() { s.workspace.deleteNamespace(n) })
 		} else if s.droppable(n) {
 			ui.After(func() { s.drop(n) })
 		}
@@ -467,7 +471,7 @@ func (s *sidebar) toggle(row treeRow) {
 func (s *sidebar) activate(row treeRow, again bool) {
 	n := row.node
 	group := n.countsChildren() || n.kind == connectionGroupNode || n.kind == databaseGroupNode || n.kind == extensionsNode || n.kind == eventTriggersNode
-	if again && n.kind == connectionNode && !speaksElastic(s.workspace.databaseType(n.at)) && !s.workspace.isQueue(n.at) {
+	if again && n.kind == connectionNode && !speaksElastic(s.workspace.databaseType(n.at)) && !s.workspace.isQueue(n.at) && !s.isNacos(n) {
 		s.workspace.openDatabases(n.at.ConnectionID)
 		return
 	}
@@ -486,6 +490,8 @@ func (s *sidebar) activate(row treeRow, again bool) {
 		s.workspace.openKeys(n.at.ConnectionID)
 	case n.kind == redisNode:
 		s.workspace.openRedis(n.at)
+	case n.kind == namespaceNode || n.kind == nacosAccessNode:
+		s.openNacosNode(n)
 	case n.kind == objectNode && n.of.opensData():
 		s.openData(n, false)
 	case n.kind == objectNode && n.of.hasSource():
@@ -523,7 +529,7 @@ func (s *sidebar) refresh(n *treeNode) {
 		}
 		return
 	}
-	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode || n.kind == mqNode || n.kind == keysNode {
+	if n.kind == detailNode || n.kind == memberNode || n.kind == objectNode && !n.branch() || n.kind == extensionNode || n.kind == eventTriggerNode || n.kind == redisNode || n.kind == mqNode || n.kind == keysNode || n.kind == namespaceNode || n.kind == nacosAccessNode {
 		n = n.parent
 	}
 	s.workspace.metadata.forget(n.at.ConnectionID) // completion reads the names again too

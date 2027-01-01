@@ -155,6 +155,10 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 		return nodeIcon{&lucide.FileCode, blue400}
 	case extensionsNode, eventTriggersNode:
 		return nodeIcon{&lucide.Package, violet500}
+	case namespaceNode:
+		return nodeIcon{&lucide.FolderOpen, sky}
+	case nacosAccessNode:
+		return nodeIcon{&lucide.ShieldCheck, sky}
 	case gridFSNode:
 		return nodeIcon{&lucide.Archive, cyan500}
 	case usersNode:
@@ -343,7 +347,7 @@ func (s *sidebar) declareName(n *treeNode) {
 	if n.counted && n.loaded && n.countsChildren() {
 		ui.Text(strconv.Itoa(n.count())).FontSize(10).Color(mutedInk).Shrink(0)
 	}
-	if (n.kind == databaseNode || n.kind == schemaNode) && s.marksProduction(n) {
+	if (n.kind == databaseNode || n.kind == schemaNode || n.kind == namespaceNode) && s.marksProduction(n) {
 		productionBadge()
 	}
 	if n.standard {

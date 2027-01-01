@@ -9,6 +9,7 @@ use dbx_core::connection::{
     AppState, connection_configs_pool_equivalent, connection_configs_session_credentials_compatible,
 };
 use dbx_core::models::connection::{ConnectionConfig, ConnectionTestResult, DatabaseType, TransportLayerConfig};
+use dbx_core::nacos::config::take_transient_passwords;
 use dbx_core::query::mysql_data_charset_policy;
 use dbx_core::runtime_config::TEST_PROBE_ID_PREFIX;
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,7 @@ pub(crate) struct DefaultDatabase {
 /// What a list of connections shows. It has no secrets.
 #[derive(Serialize)]
 pub(crate) struct ConnectionSummary {
-    id: String,
+    pub(crate) id: String,
     name: String,
     db_type: DatabaseType,
     driver_profile: Option<String>,
@@ -56,6 +57,8 @@ pub(crate) struct ConnectionSummary {
     production_badge_scope: Option<String>,
     /// How the keys of a Redis connection are shown, as JSON.
     redis: Option<String>,
+    /// What only a connection to Nacos has, as JSON.
+    nacos: Option<String>,
     /// What kind of message queue it is, as JSON.
     mq: Option<String>,
     /// Which databases and schemas are shown, in one word that changes when they do.
@@ -122,6 +125,7 @@ impl From<&ConnectionConfig> for ConnectionSummary {
                 .production_badge_scope
                 .and_then(|scope| serde_json::to_value(scope).ok()?.as_str().map(str::to_owned)),
             redis: crate::redis::look(config),
+            nacos: crate::nacos::look(config),
             mq: crate::mq::look(config),
             shown: json!([
                 config.visible_databases,
@@ -262,7 +266,11 @@ pub(crate) async fn editor_settings(state: &AppState) -> Result<Map<String, Valu
 /// because the user chose not to save it.
 pub(crate) fn runtime_config(config: &ConnectionConfig) -> (ConnectionConfig, String) {
     let mut config = config.canonicalized();
-    let password = if config.save_password { String::new() } else { std::mem::take(&mut config.password) };
+    let password = match config.db_type {
+        _ if config.save_password => String::new(),
+        DatabaseType::Nacos => take_transient_passwords(&mut config).primary.unwrap_or_default(),
+        _ => std::mem::take(&mut config.password),
+    };
     (config, password)
 }
 
@@ -283,10 +291,12 @@ pub(crate) async fn store(state: &AppState, configs: &[ConnectionConfig]) -> Res
             }
         }
         state.session_credentials.set(OWNER, &config.id, &password);
+        crate::nacos::remember_passwords(state, config);
     }
     drop(current);
     for id in changed {
         state.remove_connection_pools_detached_checked(&id).await?;
+        state.nacos_registry.drop_connection(&id).await;
         crate::mq::forget(state, &id).await;
     }
     Ok(())
@@ -305,7 +315,7 @@ impl Session {
             let ids: Vec<_> = state.configs.read().await.keys().cloned().collect();
             let mut open = Vec::new();
             for id in ids {
-                if state.is_connection_open(&id).await {
+                if state.is_connection_open(&id).await || state.nacos_registry.is_open(&id).await {
                     open.push(id);
                 }
             }
@@ -397,6 +407,7 @@ impl Session {
             state.storage.delete_table_vgroups_for_connection(&request.id).await?;
             state.configs.write().await.remove(&request.id);
             state.session_credentials.clear_connection(&request.id);
+            state.nacos_registry.drop_connection(&request.id).await;
             crate::mq::forget(&state, &request.id).await;
             state.remove_connection_pools_detached_checked(&request.id).await
         })
@@ -410,6 +421,7 @@ impl Session {
     pub(crate) fn reconnect(&self, request: ConnectionId) -> Result<(), String> {
         self.run(move |state| async move {
             state.remove_connection_pools_detached_checked(&request.id).await?;
+            state.nacos_registry.drop_connection(&request.id).await;
             crate::mq::forget(&state, &request.id).await;
             state.get_or_create_pool(&request.id, None).await.map(|_| ())
         })
@@ -428,6 +440,9 @@ impl Session {
             let config = draft.resolved(&state).await?;
             let database = config.database.clone();
             probe(&state, config, async |state, id| {
+                if let Some(info) = crate::nacos::test(state, id).await? {
+                    return Ok(ConnectionTestResult::success("Connection successful").with_database_info(Some(info)));
+                }
                 state.get_or_create_pool(id, database.as_deref()).await?;
                 // What the server says about itself is an extra: a test has passed without it.
                 let info = state.connection_database_info(id, database.as_deref()).await.unwrap_or_default();
@@ -447,7 +462,11 @@ impl Session {
             config.show_system_schemas = false;
             let hidden = config.clone();
             let schemas = crate::tree::starts_with_schemas(&config);
+            let nacos = config.db_type == DatabaseType::Nacos;
             let names = probe(&state, config, async |state, id| {
+                if nacos {
+                    return crate::nacos::namespace_ids(state, id).await;
+                }
                 state.get_or_create_pool(id, None).await?;
                 if schemas {
                     return dbx_core::schema::list_schemas_core_with_visible_filter(state, id, "", false).await;
@@ -459,7 +478,9 @@ impl Session {
             Ok(names
                 .into_iter()
                 .map(|name| DatabaseChoice {
-                    system: if schemas {
+                    system: if nacos {
+                        false
+                    } else if schemas {
                         !crate::tree::shows_schema(&hidden, "", &name)
                     } else {
                         !crate::tree::shows_database(&hidden, &name)
@@ -473,7 +494,7 @@ impl Session {
 
 /// Connect with a configuration under a name of its own, so that this neither uses nor
 /// disturbs a connection of the user.
-async fn probe<T>(
+pub(crate) async fn probe<T>(
     state: &Arc<AppState>,
     mut config: ConnectionConfig,
     work: impl AsyncFnOnce(&Arc<AppState>, &str) -> Result<T, String>,

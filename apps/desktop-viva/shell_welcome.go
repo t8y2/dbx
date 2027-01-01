@@ -26,7 +26,12 @@ func (w *workspace) declareWelcome() {
 }
 
 func (w *workspace) declareCounts() {
-	types := map[string]bool{}
+	types, connected := map[string]bool{}, 0
+	for _, root := range w.sidebar.contents.roots {
+		if w.sidebar.connected(root) {
+			connected++
+		}
+	}
 	for _, c := range w.connections {
 		types[c.DatabaseType] = true
 	}
@@ -35,7 +40,7 @@ func (w *workspace) declareCounts() {
 			label string
 			icon  gfx.Icon
 			n     int
-		}{{"Connections", lucide.Database, len(w.connections)}, {"Connected", lucide.ShieldCheck, len(w.open)}, {"Database Types", lucide.Sparkles, len(types)}} {
+		}{{"Connections", lucide.Database, len(w.connections)}, {"Connected", lucide.ShieldCheck, connected}, {"Database Types", lucide.Sparkles, len(types)}} {
 			startCard().Basis(0).Grow(1).PadX(16).PadY(12).Background(muted.WithAlpha(muted.Alpha * 0.2)).Children(func() {
 				ui.Row().Height(16).Gap(8).Items(ui.Center).Children(func() {
 					ui.Icon(count.icon).Size(14, 14).Color(mutedInk)

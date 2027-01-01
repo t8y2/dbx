@@ -49,6 +49,9 @@ var (
 	succeededFill, failedFill  = ui.RGB(5, 150, 105), ui.RGB(220, 38, 38)
 )
 
+// selectionFill is behind selected code and selected text of a reply, in both themes.
+var selectionFill = ui.RGBA(148, 163, 184, 0.38)
+
 var _ = themed(func(pick shades) {
 	codeColors = [codeInkCount]ui.Color{
 		plainInk:      pick(ui.RGB(56, 58, 66), ui.RGB(171, 178, 191)),
@@ -64,11 +67,10 @@ var _ = themed(func(pick shades) {
 	}
 	codePaper = pick(paper, ui.RGB(40, 44, 52))
 	caretInk = pick(ui.RGB(0, 0, 0), ui.RGB(82, 139, 255))
-	selection := ui.RGBA(148, 163, 184, 0.38)
 	codeStyle = components.CodeEditorStyle{
 		Flush: true, LineHeight: prefs.codeLine(), NaturalPitch: true, TextInset: 2, ScrollPastEnd: true,
 		Foreground: codeColors[plainInk], Background: codePaper,
-		CurrentLine: pick(ui.RGB(232, 232, 232), ui.RGB(56, 63, 75)), GutterBorder: selection, Selection: selection,
+		CurrentLine: pick(ui.RGB(232, 232, 232), ui.RGB(56, 63, 75)), GutterBorder: selectionFill, Selection: selectionFill,
 		LineNumber: pick(ui.RGB(35, 120, 147), ui.RGB(125, 135, 153)), CurrentLineNumber: pick(ui.RGB(11, 33, 111), ui.RGB(125, 135, 153)),
 		Bracket: pick(ui.RGBA(50, 140, 130, 0.32), ui.RGBA(186, 208, 248, 0.28)),
 		Match:   ui.RGBA(255, 255, 0, 0.33), CurrentMatch: ui.RGBA(255, 106, 0, 0.33),

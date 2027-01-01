@@ -159,6 +159,9 @@ func (s *sidebar) locateIn(n *treeNode, at target, object treeObject) {
 			if database := n.find(redisNode, at.Database); database != nil {
 				return database
 			}
+			if namespace := n.find(namespaceNode, at.Database); namespace != nil {
+				return namespace
+			}
 			return n.find(databaseNode, at.Database)
 		case databaseNode:
 			if at.Schema != "" {
@@ -175,7 +178,7 @@ func (s *sidebar) locateIn(n *treeNode, at target, object treeObject) {
 		}
 		return nil
 	}
-	if n.kind == redisNode || n.kind == keysNode || n.kind == objectNode || n.kind == databaseNode && at.Schema == "" && object.Name == "" || n.kind == schemaNode && object.Name == "" {
+	if n.kind == redisNode || n.kind == keysNode || n.kind == namespaceNode || n.kind == objectNode || n.kind == databaseNode && at.Schema == "" && object.Name == "" || n.kind == schemaNode && object.Name == "" {
 		return
 	}
 	s.contents.open(n, func() {

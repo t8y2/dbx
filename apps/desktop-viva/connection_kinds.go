@@ -128,6 +128,7 @@ var connectionKinds = []connectionKind{
 	{"cnosdb", "CnosDB", "cnosdb", timeSeries, 8902, "root", "", postgresURL},
 	{"iotdb", "Apache IoTDB", "iotdb", timeSeries, 6667, "root", "", "iotdb://user:password@host:6667/root.test"},
 
+	{"nacos", "Nacos", "nacos", registries, 8848, "", "", ""},
 	{"pulsar", "Apache Pulsar", "mq", queues, 8080, "", "", ""},
 	{"kafka", "Apache Kafka", "mq", queues, 9092, "", "", ""},
 	{"rocketmq", "Apache RocketMQ", "mq", queues, 9876, "", "", ""},
@@ -251,12 +252,12 @@ func (k *connectionKind) hasClearPassword() bool {
 }
 
 func (k *connectionKind) hasParameters() bool {
-	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis", "mq", "mqtt", "etcd", "zookeeper")
+	return !k.isType("sqlite", "manticoresearch", "turso", "mongodb", "redis", "mq", "mqtt", "nacos", "etcd", "zookeeper")
 }
 
 // hasDatabase reports whether the form asks for a database.
 func (k *connectionKind) hasDatabase() bool {
-	return !k.isFile() && !k.isType("turso", "jdbc", "spanner", "mq", "mqtt", "etcd", "zookeeper")
+	return !k.isFile() && !k.isType("turso", "jdbc", "spanner", "mq", "mqtt", "nacos", "etcd", "zookeeper")
 }
 
 // singleDatabase reports whether a connection is to one database.
@@ -265,7 +266,7 @@ func (k *connectionKind) singleDatabase() bool {
 }
 
 func (k *connectionKind) hasSchemas() bool {
-	return !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch")
+	return !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
 }
 
 // hidesSystem reports whether what belongs to the server can be shown.
@@ -306,5 +307,5 @@ func (k *connectionKind) hasIdleTimeout() bool {
 }
 
 func (k *connectionKind) choosesDatabases() bool {
-	return !k.isType("turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch")
+	return !k.isType("turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
 }

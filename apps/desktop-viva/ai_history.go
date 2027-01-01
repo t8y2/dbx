@@ -41,7 +41,7 @@ type storedMessage struct {
 	Failed    bool            `json:"failed,omitempty"`
 	At        *storedTarget   `json:"sourceBinding,omitempty"`
 	Omitted   bool            `json:"selectionsOmitted,omitempty"`
-	Mentions  json.RawMessage `json:"mentions,omitempty"`
+	Mentions  []aiMention     `json:"mentions,omitempty"`
 	Covered   json.RawMessage `json:"coveredMessages,omitempty"`
 	Skills    json.RawMessage `json:"loadedSkillIds,omitempty"`
 }
@@ -71,6 +71,7 @@ func (c *aiChat) stored(connectionName string) storedChat {
 	for _, message := range c.messages {
 		kept := message.kept
 		kept.Role, kept.Content, kept.Reasoning, kept.Kind, kept.Failed = "assistant", message.text, message.reasoning, message.kind, message.failed
+		kept.Mentions = message.mentions
 		kept.Omitted = message.omitted || len(message.excerpts) > 0
 		if message.user {
 			kept.Role = "user"
@@ -97,7 +98,7 @@ func (chat storedChat) restored(mode aiMode) *aiChat {
 	for _, kept := range chat.Messages {
 		message := &aiMessage{
 			user: kept.Role == "user", text: kept.Content, reasoning: kept.Reasoning, kind: kept.Kind, failed: kept.Failed,
-			omitted: kept.Omitted, at: c.at, kept: kept,
+			omitted: kept.Omitted, mentions: kept.Mentions, at: c.at, kept: kept,
 		}
 		if kept.At != nil {
 			message.at = target{ConnectionID: kept.At.ConnectionID, Database: kept.At.Database, Schema: kept.At.Schema}

@@ -147,6 +147,7 @@ impl Session {
             for config in given.iter().chain(&saved) {
                 let (runtime, password) = runtime_config(config);
                 state.session_credentials.set(OWNER, &config.id, &password);
+                crate::nacos::remember_passwords(&state, config);
                 configs.insert(config.id.clone(), runtime);
             }
             drop(configs);

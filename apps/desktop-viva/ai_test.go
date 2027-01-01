@@ -212,7 +212,7 @@ func TestChatIsStoredWithoutItsExcerpts(t *testing.T) {
 
 func TestStoredChatKeepsWhatOtherClientsAdded(t *testing.T) {
 	const source = `{"id":"a","title":"t","pluginConnectionIds":["p"],"assistantMode":"agent","assistantAction":"auto","createdAt":"then","updatedAt":"now",` +
-		`"messages":[{"role":"user","content":"x","mentions":[{"kind":"table"}]},{"role":"assistant","content":"y","loadedSkillIds":["k"]}]}`
+		`"messages":[{"role":"user","content":"x","mentions":[{"kind":"file","raw":"@{a.csv}","name":"a.csv"}]},{"role":"assistant","content":"y","loadedSkillIds":["k"]}]}`
 	var stored storedChat
 	if err := json.Unmarshal([]byte(source), &stored); err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestStoredChatKeepsWhatOtherClientsAdded(t *testing.T) {
 		t.Errorf("got %s %s", chat.mode, chat.action)
 	}
 	data, _ := json.Marshal(chat.stored("c"))
-	for _, want := range []string{`"pluginConnectionIds":["p"]`, `"assistantAction":"auto"`, `"mentions":[{"kind":"table"}]`, `"loadedSkillIds":["k"]`, `"createdAt":"then"`} {
+	for _, want := range []string{`"pluginConnectionIds":["p"]`, `"assistantAction":"auto"`, `"mentions":[{"kind":"file","raw":"@{a.csv}","name":"a.csv"}]`, `"loadedSkillIds":["k"]`, `"createdAt":"then"`} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("%s is not in %s", want, data)
 		}

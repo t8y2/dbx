@@ -96,6 +96,34 @@ var FlaskConical = gfx.Icon{
 	},
 }
 
+// hourglass is a compiled vector icon.
+var Hourglass = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(5.0, 22.0),
+		gfx.LineTo(19.0, 22.0),
+		gfx.MoveTo(5.0, 2.0),
+		gfx.LineTo(19.0, 2.0),
+		gfx.MoveTo(17.0, 22.0),
+		gfx.LineTo(17.0, 17.828),
+		gfx.CubicTo(16.9999, 17.2976, 16.7891, 16.789, 16.414, 16.414),
+		gfx.LineTo(12.0, 12.0),
+		gfx.LineTo(7.586, 16.414),
+		gfx.CubicTo(7.2109, 16.789, 7.00011, 17.2976, 7.0, 17.828),
+		gfx.LineTo(7.0, 22.0),
+		gfx.MoveTo(7.0, 2.0),
+		gfx.LineTo(7.0, 6.172),
+		gfx.CubicTo(7.00011, 6.70239, 7.2109, 7.21101, 7.586, 7.586),
+		gfx.LineTo(12.0, 12.0),
+		gfx.LineTo(16.414, 7.586),
+		gfx.CubicTo(16.7891, 7.21101, 16.9999, 6.70239, 17.0, 6.172),
+		gfx.LineTo(17.0, 2.0),
+	},
+}
+
 // message-square-plus is a compiled vector icon.
 var MessageSquarePlus = gfx.Icon{
 	ViewBox: 24.0,

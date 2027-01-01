@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"regexp"
 	"strconv"
 
@@ -20,6 +21,19 @@ func (e *locatedError) Error() string { return e.message }
 // (sql_error_position.rs), counted from one.
 var errorMarker = regexp.MustCompile(`\nDBX_SQL_ERROR_POSITION:(\d+)$`)
 
+// failedStage is the first line of the message of a failed query, which query.rs writes.
+var failedStage = regexp.MustCompile(`^Database returned an SQL error \(stage: (\w+)\)\.`)
+
+// ownWords puts what this client says about an error into the language of the user. What the
+// server said stays.
+func ownWords(message string) string {
+	found := failedStage.FindStringSubmatch(message)
+	if found == nil {
+		return message
+	}
+	return trf("Database returned an SQL error (stage: %s).", found[1]) + message[len(found[0]):]
+}
+
 // locateError takes the place of an error out of its message.
 func locateError(err error) error {
 	if err == nil {
@@ -27,10 +41,13 @@ func locateError(err error) error {
 	}
 	found := errorMarker.FindStringSubmatchIndex(err.Error())
 	if found == nil {
+		if message := ownWords(err.Error()); message != err.Error() {
+			return errors.New(message)
+		}
 		return err
 	}
 	position, _ := strconv.Atoi(err.Error()[found[2]:found[3]])
-	return &locatedError{message: err.Error()[:found[0]], character: position - 1}
+	return &locatedError{message: ownWords(err.Error()[:found[0]]), character: position - 1}
 }
 
 type result uint8

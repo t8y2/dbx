@@ -60,7 +60,8 @@ func (w *workspace) openDock(panel dockPanel) {
 	} else if panel == aiDock {
 		d.width = cmp.Or(w.panes.layout.AIWidth, aiWidth)
 		w.ai.panel.focus = true
-		w.loadAI() // another client may have changed them
+		w.loadLibrary() // whose queries a question can name
+		w.loadAI()      // another client may have changed them
 	}
 	if open := panel == libraryDock; open != w.panes.layout.LibraryOpen {
 		w.keepLayout(func(l *layout) { l.LibraryOpen = open })

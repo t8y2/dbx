@@ -48,6 +48,10 @@
       "zh-CN": "阿里云",
       "zh-TW": "阿里雲"
     },
+    "Admin": {
+      "zh-CN": "管理员",
+      "zh-TW": "管理員"
+    },
     "Allow the cleartext authentication plugin.": {
       "zh-CN": "允许明文密码认证插件。",
       "zh-TW": "允許明文密碼認證外掛程式。"
@@ -79,6 +83,14 @@
     "Client private key path on the machine running DBX.": {
       "zh-CN": "运行 DBX 的主机上的客户端私钥路径。",
       "zh-TW": "執行 DBX 的主機上的用戶端私密金鑰路徑。"
+    },
+    "Configuration changed after preview": {
+      "zh-CN": "预览后配置已发生变化",
+      "zh-TW": "預覽後設定已變更"
+    },
+    "Configuration changed after replacement": {
+      "zh-CN": "替换后配置已发生变化",
+      "zh-TW": "取代後設定已變更"
     },
     "Conflicting Databend ssl and sslmode parameters": {
       "zh-CN": "Databend 的 ssl 与 sslmode 参数冲突",
@@ -216,9 +228,17 @@
       "zh-CN": "代理 {number}",
       "zh-TW": "代理 {number}"
     },
+    "Published content verification failed": {
+      "zh-CN": "发布内容校验失败",
+      "zh-TW": "發佈內容驗證失敗"
+    },
     "Repository": {
       "zh-CN": "仓库",
       "zh-TW": "儲存庫"
+    },
+    "Rollback verification failed": {
+      "zh-CN": "回滚校验失败",
+      "zh-TW": "回復驗證失敗"
     },
     "Revoke Lease {id}? All Keys attached to it are deleted at once.": {
       "zh-CN": "撤销 Lease {id}？绑定到它的所有 Key 会立即删除。",
@@ -1071,10 +1091,6 @@
     "{name} was changed in the database after its draft was made. Edit its structure again.": {
       "zh-CN": "{name} 在草稿创建后已在数据库中发生更改，请重新编辑其结构。",
       "zh-TW": "{name} 在草稿建立後已在資料庫中發生變更，請重新編輯其結構。"
-    },
-    "Draft": {
-      "zh-CN": "草稿",
-      "zh-TW": "草稿"
     },
     "Uncommitted changes": {
       "zh-CN": "未提交的更改",

@@ -16,19 +16,22 @@ const SOURCE: &str = include_str!("../js/mongo.js");
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MEMORY: usize = 1 << 30;
 
-struct Call {
+/// A call of a function of a script, for the thread its engine is on.
+pub(crate) struct Call {
     function: &'static str,
     request: String,
     reply: Sender<Result<String, String>>,
 }
 
-/// The one engine, on a thread of its own: it keeps the script, which takes longer to load
-/// than a completion may.
-static ENGINE: LazyLock<Sender<Call>> = LazyLock::new(|| {
+static ENGINE: LazyLock<Sender<Call>> = LazyLock::new(|| start("mongo script", SOURCE, "mongo"));
+
+/// Start an engine on a thread of its own: it keeps the script, which takes longer to load
+/// than a completion may. global is the name the bundle declares.
+pub(crate) fn start(name: &'static str, source: &'static str, global: &'static str) -> Sender<Call> {
     let (calls, waiting) = channel::<Call>();
     let run = move || {
         let until = Rc::new(Cell::new(Instant::now() + TIMEOUT));
-        let engine = Engine::new(SOURCE, "mongo", until.clone());
+        let engine = Engine::new(source, global, until.clone());
         for call in waiting {
             until.set(Instant::now() + TIMEOUT);
             let reply =
@@ -37,12 +40,20 @@ static ENGINE: LazyLock<Sender<Call>> = LazyLock::new(|| {
         }
     };
     // A document can be nested deeper than a stack of the usual size may allow.
-    let started = std::thread::Builder::new().name("mongo script".into()).stack_size(8 << 20).spawn(run);
+    let started = std::thread::Builder::new().name(name.into()).stack_size(8 << 20).spawn(run);
     if let Err(error) = started {
-        eprintln!("The MongoDB script does not start: {error}");
+        eprintln!("The {name} does not start: {error}");
     }
     calls
-});
+}
+
+/// Call a function of a script, with its parameter and its reply as JSON.
+pub(crate) fn ask(engine: &Sender<Call>, function: &'static str, request: String) -> Result<String, String> {
+    let (reply, waiting) = channel();
+    let stopped = |_| "The script has stopped".to_string();
+    engine.send(Call { function, request, reply }).map_err(|_| stopped(()))?;
+    waiting.recv().map_err(|_| stopped(()))?
+}
 
 struct Engine {
     /// The name the script declares its functions in.
@@ -110,11 +121,7 @@ pub(crate) fn call_alone_in<T: DeserializeOwned>(
 /// Call a function of the script.
 pub(crate) fn call<T: DeserializeOwned>(function: &'static str, request: &impl Serialize) -> Result<T, String> {
     let request = serde_json::to_string(request).map_err(|error| error.to_string())?;
-    let (reply, waiting) = channel();
-    let stopped = |_| "The MongoDB script has stopped".to_string();
-    ENGINE.send(Call { function, request, reply }).map_err(|_| stopped(()))?;
-    let reply = waiting.recv().map_err(|_| stopped(()))??;
-    serde_json::from_str(&reply).map_err(|error| error.to_string())
+    serde_json::from_str(&ask(&ENGINE, function, request)?).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

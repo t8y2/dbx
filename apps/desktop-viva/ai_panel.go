@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -19,6 +20,7 @@ type aiPanel struct {
 	choosing                     bool // the menu of modes and actions is open
 	models                       bool // and the one of the models
 	search                       ui.Field
+	mention                      mentionList
 	export                       bool
 	keys                         func(gfx.KeyEvent) gfx.EventResult
 }
@@ -116,7 +118,7 @@ func (p *aiPanel) declareMessages(w *workspace) {
 			})
 		})
 		scroll := area.ScrollState()
-		scroll.Follow(true)
+		scroll.Follow(c.edit == nil)
 		if p.toEnd {
 			p.toEnd = false
 			scroll.ScrollToEnd()
@@ -174,6 +176,9 @@ func (p *aiPanel) declareComposer(w *workspace) {
 	c := w.chat()
 	if p.keys == nil {
 		p.keys = func(event gfx.KeyEvent) gfx.EventResult {
+			if p.mention.key(w, event) {
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
 			if event.Key != gfx.KeyEnter || event.Modifiers != 0 || event.Release {
 				return gfx.EventResult{}
 			}
@@ -181,9 +186,14 @@ func (p *aiPanel) declareComposer(w *workspace) {
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 	}
-	ui.Column().FillWidth().Shrink(0).PadSides(0, 8, 8, 8).Children(func() {
-		ui.Column().FillWidth().Pad(4).Gap(4).Radius(10).Border(1, hairline).Background(paper).Children(func() {
+	p.mention.follow(w)
+	p.mention.declare(w)
+	ui.Column().FillWidth().Shrink(0).PadSides(0, 8, 8, 8).Gap(6).Children(func() {
+		p.declareQueued(w)
+		ui.Column().FillWidth().Pad(4).Gap(4).Radius(10).Border(1, hairline).Background(paper).DrawOver(func(d *ui.DrawContext) { p.mention.bounds = d.Rect }).Children(func() {
 			ui.Row().FillWidth().Height(24).Gap(2).Items(ui.Center).Children(func() { p.declareTarget(w) })
+			ui.Row().FillWidth().PadX(4).Children(func() { w.ai.templates.declare(w) })
+			c.mentions = declareMentions(c.mentions)
 			if len(c.excerpts) > 0 {
 				ui.Flow().FillWidth().PadX(4).Gap(4).Children(func() {
 					gone := -1
@@ -199,7 +209,7 @@ func (p *aiPanel) declareComposer(w *workspace) {
 				})
 			}
 			ui.Key("prompt")
-			field := ui.TextArea(&c.prompt, tr("Ask a question"), tr(c.doing().placeholder)).Border(0, gfx.Color{}).Shadow(gfx.ShadowNone).FillWidth().Height(84).PadX(4).FontSize(12).EnterRouting(true).OnKey(p.keys)
+			field := ui.TextArea(&c.prompt, tr("Ask a question"), tr(c.doing().placeholder)+" "+tr("Type @ to add available objects or files as context")).Border(0, gfx.Color{}).Shadow(gfx.ShadowNone).FillWidth().Height(84).PadX(4).FontSize(12).EnterRouting(true).OnKey(p.keys)
 			if p.focus {
 				p.focus = false
 				ui.Canvas().RequestFocus(field.N().ID)
@@ -217,7 +227,7 @@ func (p *aiPanel) declareComposer(w *workspace) {
 // declareTarget chooses the database that the chat is about.
 func (p *aiPanel) declareTarget(w *workspace) {
 	c := w.chat()
-	retarget := func(at target) { c.at, c.chosen = at, true }
+	retarget := func(at target) { c.at, c.chosen, c.mentions = at, true, nil }
 	name, brand := tr("Select connection"), ""
 	names := make([]string, len(w.connections))
 	for i, connection := range w.connections {
@@ -393,24 +403,48 @@ func (p *aiPanel) declareModels(w *workspace) {
 	})
 }
 
+// declareQueued shows the message that waits for the end of the reply.
+func (p *aiPanel) declareQueued(w *workspace) {
+	c := w.chat()
+	if c.queued == "" {
+		return
+	}
+	ui.Row().FillWidth().MinHeight(28).PadX(9).PadY(4).Gap(6).Items(ui.Center).Radius(7).Border(1, primaryInk.WithAlpha(0.3)).Background(primaryInk.WithAlpha(0.06)).Children(func() {
+		ui.Icon(lucide.Hourglass).Size(14, 14).Shrink(0).Color(ink)
+		label := "Queued to send — %s"
+		if c.run != nil {
+			label = "Waiting — %s"
+		}
+		ui.Text(trf(label, strings.Join(strings.Fields(c.queued), " "))).FontSize(11).Color(ink).Ellipsis().Basis(0).Grow(1)
+		if c.run == nil && textButton(tr("Send queued message"), primaryButton, nil).Height(22).FontSize(10).Clicked() {
+			ui.After(func() { w.sendQueued(c) })
+		}
+		if replyButton("Edit queued message", lucide.Pencil) {
+			c.prompt.SetText(c.queued)
+			c.queued, p.focus = "", true
+			ui.After(func() { w.keepChat(c) })
+		}
+		if replyButton("Remove queued message", lucide.X) {
+			c.queued = ""
+			ui.After(func() { w.keepChat(c) })
+		}
+	})
+}
+
 func (p *aiPanel) declareSend(w *workspace) {
 	c := w.chat()
-	label, icon, fill, tint := "Send", lucide.ArrowUp, primaryInk, onPrimary
-	if c.run != nil {
-		label, icon, fill, tint = "Stop generating", lucide.Square, danger, gfx.RGB(255, 255, 255)
+	button := func(label string, icon gfx.Icon, fill, tint gfx.Color, on bool) bool {
+		b := ui.ButtonBase(tr(label)).Size(28, 28).Shrink(0).Radius(14).Center().Background(fill).Focus(focusLook()).Tooltip(tr(label))
+		b.Children(func() { ui.Icon(icon).Size(16, 16).Color(tint) })
+		return enabled(b, on).Clicked()
 	}
-	button := ui.ButtonBase(tr(label)).Size(28, 28).Shrink(0).Radius(14).Center().Background(fill).Focus(focusLook()).Tooltip(tr(label))
-	button.Children(func() { ui.Icon(icon).Size(16, 16).Color(tint) })
-	on := c.prompt.Text() != "" || len(c.excerpts) > 0
-	if c.run != nil {
-		on = !c.run.stopping
-	}
-	if enabled(button, on).Clicked() {
+	written := strings.TrimSpace(c.prompt.Text()) != ""
+	if c.run != nil && button("Stop generating", lucide.Square, danger, gfx.RGB(255, 255, 255), !c.run.stopping) {
 		p.focus = true
-		if c.run != nil {
-			c.stop()
-		} else {
-			ui.After(w.ask)
-		}
+		c.stop()
+	}
+	if (c.run == nil || written) && button("Send", lucide.ArrowUp, primaryInk, onPrimary, written || len(c.excerpts)+len(c.mentions) > 0) {
+		p.focus = true
+		ui.After(w.ask)
 	}
 }

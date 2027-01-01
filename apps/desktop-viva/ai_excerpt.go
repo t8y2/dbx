@@ -5,7 +5,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/vivaui/viva/gfx"
-	"github.com/vivaui/viva/ui"
 
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
@@ -73,19 +72,11 @@ func (x *aiExcerpt) name() string {
 
 // declare shows an excerpt as a small label and reports that the user took it away.
 func (x *aiExcerpt) declare(color gfx.Color, removable bool) (removed bool) {
-	name := x.name()
-	about := trf("%s · %d chars", name, utf16Length(x.Content))
+	about := trf("%s · %d chars", x.name(), utf16Length(x.Content))
 	if x.Truncated {
 		about += " · " + tr("Truncated")
 	}
-	ui.Row().Height(20).PadX(6).Gap(4).Radius(5).Items(ui.Center).MinWidth(0).Border(1, color.WithAlpha(0.3)).Hit(ui.ID(), about).Tooltip(about).Children(func() {
-		ui.Icon(lucide.FileCode).Size(12, 12).Shrink(0).Color(color)
-		ui.Text(name).FontSize(11).Color(color).Ellipsis().MinWidth(0)
-		if removable {
-			removed = replyButton("Remove", lucide.X)
-		}
-	})
-	return removed
+	return nameChip(x.name(), about, lucide.FileCode, color, removable) && removable
 }
 
 // openChatOn shows the assistant with a chat on a database: the one on screen when it is on
@@ -99,7 +90,7 @@ func (w *workspace) openChatOn(at target) {
 		if len(c.messages) > 0 {
 			w.newChat()
 		}
-		c.excerpts = nil // they are of the other one
+		c.excerpts, c.mentions = nil, nil // they are of the other one
 	}
 	c.at, c.chosen = at, true
 	w.ai.panel.focus = true
@@ -131,7 +122,7 @@ func (p *resultPane) fixWithAI(message string) {
 	w.openChatOn(at)
 	c := w.chat()
 	c.mode, c.action, c.picked = askMode, "fix", aiPick{askMode, "fix"}
-	c.excerpts = nil
+	c.excerpts, c.mentions = nil, nil
 	if strings.TrimSpace(sql) != "" {
 		c.excerpts = []aiExcerpt{newExcerpt(failedExcerpt, fullTitle(p.tab), sql)}
 	}

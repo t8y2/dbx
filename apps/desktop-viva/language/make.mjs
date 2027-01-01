@@ -18,7 +18,7 @@ const languages = ["az", "es", "fr", "id", "it", "ja", "ko", "pl", "pt-BR", "ru"
 
 // The parts of the web client this client does not have. Their texts are a third of all.
 const unused = new Set(
-  "consul damengDump damengUserAdmin docs doltVersionControl meilisearch migration nacos nativeJobs oceanbaseCloneDialog oceanbasePrimaryKey oracleDatapump oracleSecurity plDebug pluginPlatform sqlServerTrace starrocksLayout xuguUserPermissions".split(" "),
+  "consul damengDump damengUserAdmin docs doltVersionControl meilisearch migration nativeJobs oceanbaseCloneDialog oceanbasePrimaryKey oracleDatapump oracleSecurity plDebug pluginPlatform sqlServerTrace starrocksLayout xuguUserPermissions".split(" "),
 );
 // What is used of them all the same: the comparison of two texts, which etcd has too.
 const used = new Set(["inlineCompare", "diffStats", "previousDifference", "nextDifference", "currentVersionContent", "publishVersionContent"].map((name) => `nacos.${name}`));

@@ -108,7 +108,7 @@ func (t *sidebarTree) load(n *treeNode, then func()) {
 					}
 				} else {
 					t.profiles[n.at.ConnectionID] = profile
-					n.adopt(children)
+					n.adopt(t.showNacos(n, children))
 					t.labelRedis(n)
 					n.loaded = true
 					t.number(n.children)
@@ -171,6 +171,9 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 			indices := *n
 			indices.at.Database = elasticPlace
 			return t.fetchObjects(&indices, 0)
+		}
+		if databaseType == "nacos" {
+			return t.fetchNacos(n.at)
 		}
 		if databaseType == "mq" {
 			return t.fetchMq(n.at)

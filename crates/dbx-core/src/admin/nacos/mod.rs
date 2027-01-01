@@ -115,6 +115,11 @@ impl NacosAdminRegistry {
         build_admin(cfg, new_rnacos_console_session())
     }
 
+    /// Whether a connection has been used since it was last dropped.
+    pub async fn is_open(&self, connection_id: &str) -> bool {
+        self.instances.read().await.contains_key(connection_id)
+    }
+
     pub async fn drop_connection(&self, connection_id: &str) {
         self.instances.write().await.remove(connection_id);
         self.build_locks.write().await.remove(connection_id);

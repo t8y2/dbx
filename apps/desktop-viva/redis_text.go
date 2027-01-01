@@ -274,9 +274,8 @@ type valueText struct {
 	read  sqlView
 	style components.CodeEditorStyle
 
-	find    findBar
+	find    textFind
 	focused bool // the text has the keyboard
-	refocus bool // it takes it in the next paint
 }
 
 func (t *valueText) prefs() *valuePrefs { return &t.workspace.panes.layout.RedisValues }
@@ -621,7 +620,7 @@ func (t *valueText) declare(size float32, save func()) {
 		snapshot := &t.view.Snapshot
 		snapshot.FontSize, snapshot.Wrap, snapshot.CaretColor = size, wrap, caretInk
 		t.dress(snapshot, t.asJSON)
-		t.declareFind()
+		t.find.declareFind(&t.view, t.view.Document, true)
 		pane().Children(func() {
 			box := codeeditor.View("Value", &t.view).Fill()
 			if box.Shortcut(ui.Primary, "s") && save != nil {
@@ -635,7 +634,7 @@ func (t *valueText) declare(size float32, save func()) {
 	if t.read.document == nil || t.read.sql != text {
 		t.read.fill(text) // before it is searched
 	}
-	t.declareFind()
+	t.find.declareFind(&t.read.view, t.read.document, false)
 	pane().Children(func() {
 		box := t.read.show("Value", text, components.CodeEditorSnapshot{TabWidth: 2, Style: &t.style, ScrollbarID: codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown})
 		snapshot := &t.read.view.Snapshot
@@ -661,10 +660,10 @@ func (t *valueText) declare(size float32, save func()) {
 func (t *valueText) keyboard(box ui.Box) {
 	t.focused = box.State().Focused
 	if box.Shortcut(ui.Primary, "f") {
-		t.openFind()
+		t.find.openFind()
 	}
-	if t.refocus {
-		t.refocus = false
+	if t.find.refocus {
+		t.find.refocus = false
 		box.RequestFocus()
 	}
 }

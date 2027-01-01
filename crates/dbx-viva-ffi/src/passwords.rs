@@ -186,6 +186,7 @@ fn lacks_password(config: &ConnectionConfig, error: &str) -> bool {
     config.password.is_empty()
         && match config.db_type {
             DatabaseType::Mysql => error.contains("access denied for user") && error.contains("using password: no"),
+            DatabaseType::Nacos => !config.save_password && error.contains("nacos_error[authfailed]"),
             DatabaseType::Sqlite => error.contains("selected file is not a valid sqlite database file"),
             _ => false,
         }
@@ -252,7 +253,10 @@ impl Session {
         run: impl Fn() -> Result<T, String>,
     ) -> Result<T, String> {
         let (opening, passive) = (
-            OPENING.contains(&method) || method.starts_with("redis.") || method.starts_with("mq."),
+            OPENING.contains(&method)
+                || method.starts_with("redis.")
+                || method.starts_with("mq.")
+                || crate::nacos::connects(method),
             PASSIVE.contains(&method),
         );
         let starting = STARTING.contains(&method);

@@ -14,6 +14,7 @@ import (
 // databases with these names.
 type productionScope struct {
 	id, path  string
+	kind      string
 	databases []string
 	whole     bool
 }
@@ -27,7 +28,7 @@ func (w *workspace) productionScopes() []productionScope {
 	var scopes []productionScope
 	for i := range w.connections {
 		c := &w.connections[i]
-		scope := productionScope{id: c.ID, whole: c.Production}
+		scope := productionScope{id: c.ID, kind: c.DatabaseType, whole: c.Production}
 		if !scope.whole {
 			scope.databases = slices.DeleteFunc(strings.Split(c.ProductionDatabases, "\n"), func(name string) bool { return name == "" })
 		}
@@ -81,12 +82,13 @@ func (w *workspace) declareProductionScopes() {
 					rule()
 				}
 				ui.Row().FillWidth().PadX(12).PadY(8).Gap(12).Items(ui.Start).Children(func() {
-					about := "All databases"
+					words := productionWordsOf(scope.kind)
+					about := tr(words.all)
 					if !scope.whole {
-						about = trf("Production databases (%d) · %s", len(scope.databases), strings.Join(scope.databases, ", "))
+						about = trf(words.chosen+" (%d) · %s", len(scope.databases), strings.Join(scope.databases, ", "))
 					}
 					ui.Wrap(scope.path).FontSize(12).LineHeight(16).Weight(gfx.WeightMedium).Color(ink).Basis(0).Grow(1)
-					ui.Wrap(tr(about)).FontSize(12).LineHeight(16).Color(ink).Basis(0).Grow(1)
+					ui.Wrap(about).FontSize(12).LineHeight(16).Color(ink).Basis(0).Grow(1)
 				})
 			}
 		})

@@ -29,6 +29,8 @@ const (
 	redisNode           // a database of Redis
 	keysNode            // the keys of etcd or ZooKeeper
 	gridFSNode          // the buckets of a database of MongoDB
+	namespaceNode       // of Nacos
+	nacosAccessNode     // the users and roles of Nacos
 	mqNode              // a tenant of a message queue, or all of its topics
 	databaseGroupNode   // databases the user put together
 	indexFilterNode     // the field that narrows the indices of an Elasticsearch server
@@ -62,6 +64,7 @@ type treeNode struct {
 	savedID  string    // of a queryNode
 	group    string    // the ID of a connectionGroupNode or a databaseGroupNode
 	keys     *uint64   // how many a redisNode has
+	about    string    // the description of a namespaceNode
 }
 
 // branch reports whether the node can hold others. One that turned out to be empty
@@ -71,7 +74,7 @@ func (n *treeNode) branch() bool {
 		return false
 	}
 	switch n.kind {
-	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, indexFilterNode:
+	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, indexFilterNode, namespaceNode, nacosAccessNode:
 		return false
 	case objectNode:
 		return n.of.opensData() && !n.object.isSearchIndex() || n.of == typeObjectKind && n.object.HasMembers
@@ -96,7 +99,7 @@ type identity struct {
 
 func (n *treeNode) identity() identity {
 	name := n.label
-	if n.kind == redisNode {
+	if n.kind == redisNode || n.kind == namespaceNode {
 		name = n.at.Database
 	}
 	if n.kind == objectNode {
@@ -116,6 +119,7 @@ func (n *treeNode) adopt(children []*treeNode) {
 		if old := before[child.identity()]; old != nil {
 			old.label, old.comment, old.note, old.object = child.label, child.comment, child.note, child.object
 			old.index, old.nullable, old.standard, old.keys = child.index, child.nullable, child.standard, child.keys
+			old.about = child.about
 			old.adoptPartitions(child)
 			children[i] = old
 		}
@@ -159,7 +163,7 @@ func (n *treeNode) close() {
 // change while it is open.
 func (n *treeNode) shown() string {
 	switch n.kind {
-	case groupNode, detailGroupNode, partitionsNode, usersNode, extensionsNode, eventTriggersNode, queriesNode, moreNode:
+	case groupNode, detailGroupNode, partitionsNode, usersNode, extensionsNode, eventTriggersNode, queriesNode, moreNode, nacosAccessNode:
 		return tr(n.label)
 	}
 	return n.label

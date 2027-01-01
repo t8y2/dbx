@@ -216,7 +216,7 @@ func (w *workspace) decline(message *aiMessage) {
 	if message.proposal.SQL != "" {
 		text = "Do not execute the SQL shown above. Continue the conversation."
 	}
-	w.sendToAI(aiRequest{text: tr(text), at: message.at})
+	w.sendToAI(w.chat(), aiRequest{text: tr(text), at: message.at})
 }
 
 // agree lets the assistant do what it proposed. That it wants to change something is a
@@ -225,7 +225,7 @@ func (w *workspace) decline(message *aiMessage) {
 func (w *workspace) agree(message *aiMessage) {
 	sql, at := message.proposal.SQL, message.at
 	if sql == "" {
-		w.sendToAI(aiRequest{text: tr("Execute the action you just proposed above; do not ask for confirmation again."), at: at})
+		w.sendToAI(w.chat(), aiRequest{text: tr("Execute the action you just proposed above; do not ask for confirmation again."), at: at})
 		return
 	}
 	c := w.chat()
@@ -253,7 +253,7 @@ func (w *workspace) agree(message *aiMessage) {
 				if c.mode == agentMode {
 					request.confirmed = sql
 				}
-				w.sendToAI(request)
+				w.sendToAI(c, request)
 			}
 		}
 	})

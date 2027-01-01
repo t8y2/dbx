@@ -79,6 +79,9 @@ func (w *workspace) declareAdvanced() {
 	if d.kind.isType("elasticsearch") {
 		d.declareElasticCheck()
 	}
+	if d.kind.isNacos() {
+		d.declareNacosAdvanced()
+	}
 	if d.kind.isType("gaussdb") {
 		w.declareGaussDB()
 	}
@@ -229,9 +232,38 @@ var badgeScopeHints = map[string]string{
 	"table":      "Show PROD on connections, databases, schemas, and object rows.",
 }
 
+// productionWords are the texts about what of a connection is in production.
+type productionWords struct{ disabled, some, all, whole, choose, chosen, title, about, search, failed, none, empty string }
+
+func productionWordsOf(databaseType string) productionWords {
+	if databaseType == "nacos" {
+		return productionWords{
+			disabled: "Enable this to protect every namespace or selected namespaces.",
+			some:     "Selected namespaces", all: "All namespaces",
+			whole:  "Every namespace on this connection uses production safeguards.",
+			choose: "Choose the namespaces that need production safeguards. The first selection includes all namespaces.",
+			chosen: "Production namespaces", title: "Select production namespaces",
+			about:  "Choose the namespaces on \"%s\" that need production safeguards.",
+			search: "Search namespaces...", failed: "Could not load namespaces: %s",
+			none: "Select at least one namespace.", empty: "No namespaces are available to select.",
+		}
+	}
+	return productionWords{
+		disabled: "Enable this to protect every database or selected databases.",
+		some:     "Selected databases", all: "All databases",
+		whole:  "Every database on this connection uses production safeguards.",
+		choose: "Choose the databases that need production safeguards. The first selection includes all databases.",
+		chosen: "Production databases", title: "Select production databases",
+		about:  "Choose the databases on \"%s\" that need production safeguards.",
+		search: "Search databases...", failed: "Could not load databases: %s",
+		none: "Select at least one database.", empty: "No databases are available to select.",
+	}
+}
+
 func (w *workspace) declareProduction() {
 	d := &w.dialog
 	config := &d.config
+	words := productionWordsOf(config.DatabaseType)
 	ui.Row().FillWidth().Gap(16).PadX(13).PadY(11).Radius(6).Border(1, productionEdge).Background(productionFill).Children(func() {
 		ui.Row().Width(120).Shrink(0).Height(20).Gap(4).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.ShieldAlert).Size(14, 14).Color(productionInk)
@@ -247,7 +279,7 @@ func (w *workspace) declareProduction() {
 				}
 			})
 			if !d.protects {
-				hint(tr("Enable this to protect every database or selected databases."))
+				hint(tr(words.disabled))
 				return
 			}
 			w.declareProductionScope()
@@ -264,6 +296,7 @@ func (w *workspace) declareProduction() {
 func (w *workspace) declareProductionScope() {
 	d := &w.dialog
 	config := &d.config
+	words := productionWordsOf(config.DatabaseType)
 	single := d.kind.singleDatabase()
 	if single {
 		config.Production = true
@@ -271,9 +304,9 @@ func (w *workspace) declareProductionScope() {
 	ui.Text(tr("Protection scope")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 	ui.Row().FillWidth().Height(32).Pad(3).Radius(6).Background(muted).Children(func() {
 		for _, all := range []bool{true, false} {
-			name := "Selected databases"
+			name := words.some
 			if all {
-				name = "All databases"
+				name = words.all
 			}
 			ui.Key(name)
 			tab := ui.TabBase(&config.Production, all, name).Basis(0).Grow(1).FillHeight().Items(ui.Center).Justify(ui.Center).Radius(4).Focus(focusLook())
@@ -288,12 +321,12 @@ func (w *workspace) declareProductionScope() {
 	})
 	if config.Production {
 		config.ProductionDatabases = nil
-		hint(tr("Every database on this connection uses production safeguards."))
+		hint(tr(words.whole))
 		return
 	}
-	hint(tr("Choose the databases that need production safeguards. The first selection includes all databases."))
+	hint(tr(words.choose))
 	ui.Row().FillWidth().Children(func() {
-		ui.Text(tr("Production databases")).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		ui.Text(tr(words.chosen)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 		ui.Spacer()
 		summary := "No databases selected"
 		if n := len(config.ProductionDatabases); n > 0 {
@@ -301,7 +334,7 @@ func (w *workspace) declareProductionScope() {
 		}
 		ui.Text(tr(summary)).FontSize(12).Color(mutedInk)
 	})
-	button := compactButton("Select production databases", &lucide.ListFilter).FillWidth()
+	button := compactButton(words.title, &lucide.ListFilter).FillWidth()
 	if enabled(button, d.busy == noWork).Clicked() {
 		w.pickProductionDatabases()
 	}

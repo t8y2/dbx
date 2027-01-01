@@ -39,6 +39,7 @@ var keptInEnglish = []string{
 	"table_suggest.go label", "ai_chat.go \n\n```sql\n%s\n```\n\n", "ai_message.go ↑%s ↓%s tokens", "kv_dialogs.go Blob (Base64)", "settings_ai.go X-Tenant-ID",
 	"mq_browser.go problem", "mq_browser.go text", "mq_clients.go rate", "mq_core.go units[unit]", "mq_form.go sample", "mq_form.go Authorization", "mq_page.go text", "mq_page.go name", "mq_page.go message", "mq_policies.go text", "mq_policies.go note", "mq_records.go Protobuf", "mq_send.go {\"key\": \"value\"}",
 	"mq_exchanges.go (AMQP default)", "mq_form_parts.go placeholder", "mq_form_parts.go title", "mq_host_policies.go ^dbx-", "mq_message_page.go application/json", "mq_message_page.go name", "mq_queues.go about", "mq_queues.go label", "mq_queues.go name",
+	"nacos_access.go text", "nacos_dashboard.go shownSize(resource(\"vmsBytes\"))", "nacos_dashboard.go unit", "nacos_editor.go text", "nacos_editor.go reason", "nacos_form.go problem", "nacos_replace_page.go undone", "nacos_services_page.go notice", "nacos_services_page.go blocks[i].note", "nacos_services_page.go intro",
 }
 
 // sameEverywhere are texts that are written so in every language. Texts without a small
@@ -54,6 +55,7 @@ var sameEverywhere = []string{
 	"my-database", "my-instance", "my-project", "org.h2.Driver", "sa", "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9...",
 	"Apache Hive", "Apache Kylin", "ArgoDB (Transwarp)", "Dameng", "DuckDB 1.5.6", "DuckDB 2.0.1", "GBase 8a", "GBase 8c", "GBase 8s", "Ignite 2.x", "Ignite 3.x",
 	"KingbaseES", "Maven Central", "南大通用 GBase 8a",
+	"OpenAPI + Prometheus", "OpenAPI", "tag1,tag2", "Nacos 2.x", "Nacos 3.x", "r-nacos",
 	"redis-1:6379\nredis-2:6379", "sentinel-1:26379\nsentinel-2:26379", "Redis Pub/Sub",
 	"DbUnit", "tenant-a", "Deflate", "Msgpack", "PHP Serialize", "Pickle", "Protobuf", "Stream", "Zlib", "GitHub", "JSON Lines", "Markdown", "MongoDB", "MySQL", "Oracle", "PostgreSQL", "PostgreSQL %s", "SQLite", "npx @dbx-app/mcp-server",
 	"AMQP %s",

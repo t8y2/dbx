@@ -51,7 +51,8 @@ type aiMessage struct {
 	omitted  bool          // it had excerpts that were not stored
 	at       target        // which database the reply is about
 	excerpts []aiExcerpt   // what the user added from elsewhere
-	proposal *aiProposal   // what the reply asks for, if anything
+	mentions []aiMention
+	proposal *aiProposal // what the reply asks for, if anything
 	look     messageLook
 }
 
@@ -86,13 +87,21 @@ type aiPick struct {
 	action string
 }
 
+// aiEdit is a question of the chat while the user changes it.
+type aiEdit struct {
+	at       int // which message
+	text     ui.Field
+	mentions []aiMention
+	focus    bool
+}
+
 // aiChat is a chat. A reply to it goes on while another is on screen.
 type aiChat struct {
 	id      string // in the store
 	name    string // that it was stored with
 	created string
 	plugins json.RawMessage
-	queued  string
+	queued  string // what is sent when the reply has ended
 	picked  aiPick
 
 	messages []*aiMessage
@@ -102,17 +111,20 @@ type aiChat struct {
 	action   string
 	prompt   ui.Field
 	excerpts []aiExcerpt // for the next question
+	mentions []aiMention
+	edit     *aiEdit
 	run      *aiRun
 }
 
 // assistant is the AI panel and what it needs.
 type assistant struct {
-	settings aiSettings
-	loaded   bool
-	chat     *aiChat
-	running  []*aiChat // that wait for a reply
-	past     chatList
-	panel    aiPanel
+	settings  aiSettings
+	loaded    bool
+	chat      *aiChat
+	running   []*aiChat // that wait for a reply
+	past      chatList
+	templates templateSet
+	panel     aiPanel
 }
 
 func newAIChat(mode aiMode) *aiChat {
@@ -154,6 +166,9 @@ func (c *aiChat) title() string {
 			for _, excerpt := range message.excerpts {
 				title += excerpt.name() + " "
 			}
+			for _, mention := range message.mentions {
+				title += mention.Raw + " "
+			}
 			runes := []rune(strings.TrimSpace(title + message.text))
 			return string(runes[:min(len(runes), 50)])
 		}
@@ -173,26 +188,49 @@ type aiRequest struct {
 	text      string
 	at        target
 	excerpts  []aiExcerpt
+	mentions  []aiMention
+	pick      aiPick // in place of what the chat is set to
 	confirmed string // a statement that changes something and that the user agreed to
 }
 
-// ask sends what the user typed.
+// ask sends what the user typed, or keeps it until the reply that is on its way has come.
 func (w *workspace) ask() {
 	c := w.chat()
 	text := strings.TrimSpace(c.prompt.Text())
-	if text == "" && len(c.excerpts) == 0 || c.run != nil {
+	if c.run != nil {
+		if text != "" {
+			c.queued = text
+			c.prompt.SetText("")
+			c.excerpts, c.mentions = nil, nil // only the text waits
+			w.keepChat(c)
+			w.toast("Message queued to send after the current task")
+		}
 		return
 	}
-	if w.sendToAI(aiRequest{text: text, at: c.at, excerpts: c.excerpts}) {
+	if text == "" && len(c.excerpts)+len(c.mentions) == 0 {
+		return
+	}
+	if w.sendToAI(c, aiRequest{text: text, at: c.at, excerpts: c.excerpts, mentions: c.mentions}) {
 		c.prompt.SetText("")
-		c.excerpts = nil
+		c.excerpts, c.mentions = nil, nil
 	}
 }
 
-// sendToAI sends a question and waits for the reply. It reports false when there is nobody
-// to send it to.
-func (w *workspace) sendToAI(request aiRequest) bool {
-	c, settings, text, at := w.chat(), &w.ai.settings, request.text, request.at
+// sendQueued sends what waited.
+func (w *workspace) sendQueued(c *aiChat) {
+	text := c.queued
+	if text == "" || c.run != nil {
+		return
+	}
+	if c.queued = ""; !w.sendToAI(c, aiRequest{text: text, at: c.at}) {
+		c.queued = text
+	}
+}
+
+// sendToAI sends a question of a chat and waits for the reply. It reports false when there
+// is nobody to send it to.
+func (w *workspace) sendToAI(c *aiChat, request aiRequest) bool {
+	settings, text, at := &w.ai.settings, request.text, request.at
 	if w.connection(at.ConnectionID) == nil {
 		w.toaster.Show(tr("Select connection"), "", ui.ToastDefault)
 		return false
@@ -202,11 +240,16 @@ func (w *workspace) sendToAI(request aiRequest) bool {
 		w.toaster.Show(tr("AI is not configured. Please set up your AI provider in Settings > AI."), "", ui.ToastDefault)
 		return false
 	}
-	c.chosen = true
+	c.chosen, c.edit = true, nil
+	pick := request.pick
+	if pick.mode == "" {
+		pick = aiPick{c.mode, c.action}
+	}
 	question := aiQuestion{
-		ConfigID: config.ID, Model: model, ConnectionID: at.ConnectionID, Mode: c.mode, Action: c.action, Locale: language.Code(),
+		ConfigID: config.ID, Model: model, ConnectionID: at.ConnectionID, Mode: pick.mode, Action: pick.action, Locale: language.Code(),
 		Text: text, Messages: c.history(), Target: aiContext{ConnectionID: at.ConnectionID, Database: at.Database, Schema: at.Schema},
 		Databases: []string{}, WithResult: settings.Selection.WithResult, Selections: request.excerpts, Confirmed: request.confirmed,
+		Mentions: append([]aiMention{}, request.mentions...), SQLFiles: []namedSQL{}, Templates: w.ai.templates.use(w, at),
 	}
 	if at.Database != "" {
 		question.Databases = append(question.Databases, at.Database)
@@ -214,9 +257,14 @@ func (w *workspace) sendToAI(request aiRequest) bool {
 	if tab := w.tab(); tab != nil && tab.at == at {
 		question.look(tab)
 	}
+	for _, mention := range request.mentions {
+		if file := w.library.file(mention.ID); mention.Kind == fileMention && file != nil {
+			question.SQLFiles = append(question.SQLFiles, namedSQL{file.ID, file.Name, file.SQL})
+		}
+	}
 
 	reply := &aiMessage{at: at}
-	c.messages = append(c.messages, &aiMessage{user: true, text: text, excerpts: request.excerpts}, reply)
+	c.messages = append(c.messages, &aiMessage{user: true, text: text, excerpts: request.excerpts, mentions: request.mentions}, reply)
 	ctx, stop := context.WithCancel(context.Background())
 	now := time.Now()
 	run := &aiRun{stop: stop, message: reply, started: now}
@@ -235,6 +283,9 @@ func (w *workspace) sendToAI(request aiRequest) bool {
 				w.ai.running = slices.DeleteFunc(w.ai.running, func(other *aiChat) bool { return other == c })
 				w.keepChat(c)
 				w.weigh(c)
+				if run.message.kind != confirmKind { // which the user has to answer first
+					w.sendQueued(c)
+				}
 			}
 		}
 	})
@@ -275,7 +326,7 @@ func failedResult(message string) *aiResult {
 func (c *aiChat) history() []aiTurn {
 	turns := []aiTurn{}
 	for _, message := range c.messages {
-		turn := aiTurn{Role: "assistant", Kind: message.kind, Content: message.text, Selections: message.excerpts, Omitted: message.omitted}
+		turn := aiTurn{Role: "assistant", Kind: message.kind, Content: message.text, Selections: message.excerpts, Mentions: message.mentions, Omitted: message.omitted}
 		if message.user {
 			turn.Role = "user"
 		}
@@ -366,17 +417,25 @@ func (c *aiChat) stop() {
 	}
 }
 
-// askAgain sends one of the user's messages another time, in place of all after it.
-func (w *workspace) askAgain(at int) {
-	c := w.chat()
-	if c.run != nil {
+// resend sends a question of the chat in place of the one it has there and of all after it.
+func (w *workspace) resend(c *aiChat, at int, request aiRequest) {
+	if c.run != nil || at >= len(c.messages) {
 		return
 	}
-	question, messages := c.messages[at], c.messages
+	messages := c.messages
 	c.messages = messages[:at:at]
-	if !w.sendToAI(aiRequest{text: question.text, at: c.at, excerpts: question.excerpts}) {
+	request.at, request.excerpts = c.at, messages[at].excerpts
+	if !w.sendToAI(c, request) {
 		c.messages = messages
 	}
+}
+
+// continueReply asks for the rest of a reply that was cut off.
+func (w *workspace) continueReply(c *aiChat, message *aiMessage) {
+	w.sendToAI(c, aiRequest{
+		text: tr("Continue the previous truncated answer from where it stopped. Do not repeat earlier content or execute SQL."),
+		at:   message.at, pick: aiPick{askMode, generalAction},
+	})
 }
 
 // readableJSON is JSON over several lines. A tool's text is that text.

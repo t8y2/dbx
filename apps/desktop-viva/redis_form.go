@@ -22,7 +22,7 @@ type redisSettings struct {
 	ClusterNodes     string   `json:"redis_cluster_nodes"`
 	KeySeparator     string   `json:"redis_key_separator"`
 	KeyFilter        *string  `json:"redis_key_filter"`
-	KeyTemplates     []string `json:"redis_key_templates"`
+	KeyTemplates     []string `json:"redis_key_templates,omitempty"` // left out for none: the core takes no null
 	ScanPageSize     int      `json:"redis_scan_page_size,omitempty"`
 }
 

@@ -99,11 +99,15 @@ func (s *sidebar) marksProduction(n *treeNode) bool {
 	if c == nil {
 		return false
 	}
-	active, scope := c.production(n.at.Database)
+	database := n.at.Database
+	if n.kind == namespaceNode {
+		database = publicNamespace(database)
+	}
+	active, scope := c.production(database)
 	switch n.kind {
 	case connectionNode:
 		return active || scope == "connection" && c.ProductionDatabases != ""
-	case databaseNode, schemaNode:
+	case databaseNode, schemaNode, namespaceNode:
 		return active && scope != "connection"
 	case objectNode, extensionNode, eventTriggerNode:
 		return active && scope == "table"

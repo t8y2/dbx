@@ -35,6 +35,10 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.declareRedisMenu(row, n)
 		return
 	}
+	if n.kind == namespaceNode || n.kind == nacosAccessNode {
+		s.declareNacosMenu(row, n)
+		return
+	}
 	if n.kind == queriesNode || n.kind == queryNode {
 		s.declareQueryMenu(row, n)
 		return
@@ -105,6 +109,7 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		}
 		s.databaseExportMenu(n, item)
 		s.adminItems(n, menu)
+		s.nacosItems(n, item)
 		menu.Separator()
 		compares := s.comparesSchema(n)
 		if data || compares || s.hasDiagram(n) {

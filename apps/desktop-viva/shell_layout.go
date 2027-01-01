@@ -67,7 +67,10 @@ type layout struct {
 	RedisChannels map[string][]string `json:"redisChannels,omitempty"`
 	RedisValues   valuePrefs          `json:"redisValues"`
 
-	Mq string `json:"messageQueues,omitempty"` // an mqLayout, as JSON for the same reason
+	NacosListShare float32                     `json:"nacosListShare,omitempty"`
+	NacosPageSize  int                         `json:"nacosPageSize,omitempty"`
+	NacosPins      map[string][]nacosConfigKey `json:"nacosPins,omitempty"`     // by connection and namespace
+	Mq             string                      `json:"messageQueues,omitempty"` // an mqLayout, as JSON for the same reason
 }
 
 // withDefaults fills in what a file does not have and brings the rest into range.

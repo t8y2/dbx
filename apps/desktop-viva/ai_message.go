@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/app"
@@ -17,10 +18,11 @@ import (
 
 // messageLook is what a message is painted with.
 type messageLook struct {
-	source   string
-	parts    []*messagePart
-	thoughts bool // its reasoning is on screen
-	copied   copyMark
+	source    string
+	parts     []*messagePart
+	thoughts  bool // its reasoning is on screen
+	resending bool // the user is asked whether to send it again
+	copied    copyMark
 }
 
 // messagePart is text in Markdown, or the code between two fences.
@@ -95,23 +97,130 @@ const aiFont, aiLine = 12, 19.5
 func (w *workspace) declareQuestion(at int) {
 	c := w.chat()
 	message := c.messages[at]
+	if c.edit != nil && c.edit.at == at && c.run == nil {
+		w.declareEdit(c)
+		return
+	}
 	ui.Column().FillWidth().Items(ui.End).Gap(6).Children(func() {
-		ui.Column().MaxWidth(0.9 * w.dock.messageRoom()).PadX(12).PadY(8).Gap(6).Radius(10).Background(primaryInk).Children(func() {
+		ui.Column().MaxWidth(0.9 * w.dock.messageRoom()).PadX(12).PadY(8).Gap(6).Items(ui.Start).Radius(10).Background(primaryInk).Children(func() {
 			for i := range message.excerpts {
 				ui.KeyInt(i)
 				message.excerpts[i].declare(onPrimary, false)
 			}
+			for i := range message.mentions {
+				ui.KeyInt(100 + i)
+				mention := message.mentions[i]
+				if nameChip(mention.label(), mention.Raw, mention.icon(), onPrimary, false) {
+					ui.After(func() { w.openMention(mention) })
+				}
+			}
 			if message.text != "" {
 				ui.Wrap(message.text).FontSize(aiFont).LineHeight(16).Color(onPrimary)
 			}
+			if message.omitted && len(message.excerpts) == 0 {
+				ui.Wrap(tr("Content unavailable after reload; it will not be sent again")).FontSize(11).LineHeight(14).Color(onPrimary.WithAlpha(0.7))
+			}
 		})
 		ui.Row().Gap(8).Children(func() {
-			if c.run == nil && replyButton("Resend this message", lucide.RefreshCw) {
-				ui.After(func() { w.askAgain(at) })
+			if c.run == nil {
+				if replyButton("Edit message", lucide.Pencil) {
+					c.edit = &aiEdit{at: at, mentions: slices.Clone(message.mentions), focus: true}
+					c.edit.text.SetText(message.text)
+				}
+				w.declareResend(c, at)
 			}
 			message.look.copied.declare("Copy message", message.text)
 		})
 	})
+}
+
+// declareResend sends a question again once the user has agreed to lose what is after it.
+func (w *workspace) declareResend(c *aiChat, at int) {
+	look := &c.messages[at].look
+	button := ui.ButtonBase(tr("Resend this message")).Size(14, 14).Shrink(0).HitOutset(4, 4, 4, 4).Tooltip(tr("Resend this message"))
+	button.Children(func() { ui.Icon(lucide.RefreshCw).Size(14, 14).Color(mutedInk) })
+	if button.Clicked() {
+		look.resending = !look.resending
+	}
+	ui.Popover(button, &look.resending, ui.PopoverSpec{Width: 280, Side: ui.PopoverTop, Align: ui.End, Offset: 8, Padding: 12, Instant: true, Radius: 6}, func() {
+		ui.Wrap(tr("Resend this message? This turn and later replies will be replaced.")).FontSize(12).LineHeight(16).Color(ink).FillWidth()
+		ui.Row().FillWidth().Gap(8).MarginTop(8).Children(func() {
+			ui.Spacer()
+			if textButton(tr("Cancel"), outlineButton, nil).Height(28).FontSize(12).Clicked() {
+				look.resending = false
+			}
+			if textButton(trIn("ai.editResend", "Resend"), primaryButton, nil).Height(28).FontSize(12).Clicked() {
+				look.resending = false
+				message := c.messages[at]
+				ui.After(func() { w.resend(c, at, aiRequest{text: message.text, mentions: message.mentions}) })
+			}
+		})
+	})
+}
+
+// declareEdit lets the user change a question. Sending it takes the place of it and of all
+// after it.
+func (w *workspace) declareEdit(c *aiChat) {
+	edit := c.edit
+	send := func() {
+		if text := strings.TrimSpace(edit.text.Text()); text != "" || len(edit.mentions) > 0 {
+			w.resend(c, edit.at, aiRequest{text: text, mentions: edit.mentions})
+		}
+	}
+	keys := func(event gfx.KeyEvent) gfx.EventResult {
+		switch {
+		case event.Release || event.Modifiers != 0:
+			return gfx.EventResult{}
+		case event.Key == gfx.KeyEnter:
+			send()
+		case event.Key == gfx.KeyEscape:
+			c.edit = nil
+		default:
+			return gfx.EventResult{}
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	ui.Column().FillWidth().Items(ui.End).Gap(6).Children(func() {
+		if edit.mentions = declareMentions(edit.mentions); len(edit.mentions) > 0 {
+			ui.Slot().Height(0)
+		}
+		ui.Key("edit")
+		field := ui.TextArea(&edit.text, tr("Edit message"), "").Width(0.9 * w.dock.messageRoom()).Height(72).FontSize(12).EnterRouting(true).OnKey(keys)
+		if edit.focus {
+			edit.focus = false
+			end := edit.text.GetEditor().RuneIndex(len(edit.text.Text()))
+			edit.text.Select(end, end)
+			ui.Canvas().RequestFocus(field.N().ID)
+		}
+		ui.Row().Gap(8).Children(func() {
+			if textButton(trIn("ai.editCancel", "Cancel"), quietButton, nil).Height(24).FontSize(11).Clicked() {
+				c.edit = nil
+			}
+			if textButton(trIn("ai.editResend", "Resend"), primaryButton, nil).Height(24).FontSize(11).Clicked() {
+				ui.After(send)
+			}
+		})
+	})
+}
+
+// declareMentions shows what a question is about, and returns what is left of it.
+func declareMentions(mentions []aiMention) []aiMention {
+	if len(mentions) == 0 {
+		return nil
+	}
+	gone := -1
+	ui.Flow().FillWidth().PadX(4).Gap(4).Children(func() {
+		for i := range mentions {
+			ui.KeyInt(i)
+			if nameChip(mentions[i].label(), mentions[i].Raw, mentions[i].icon(), mutedInk, true) {
+				gone = i
+			}
+		}
+	})
+	if gone >= 0 {
+		return slices.Delete(mentions, gone, gone+1)
+	}
+	return mentions
 }
 
 // messageRoom is the width of the chat.
@@ -170,6 +279,13 @@ func (w *workspace) declareReply(message *aiMessage) {
 			}
 			if message.kind == truncatedKind {
 				ui.Wrap(tr("Output reached the model limit and is incomplete. Continue to generate the rest.")).FontSize(11).LineHeight(16).Color(warning).FillWidth()
+				if c := w.chat(); c.run == nil && c.queued == "" && message == c.messages[len(c.messages)-1] {
+					ui.Row().Children(func() {
+						if proposalButton(tr("Continue generating"), outlineButton, lucide.Play).Clicked() {
+							ui.After(func() { w.continueReply(c, message) })
+						}
+					})
+				}
 			}
 			w.declareProposal(message)
 		})
@@ -254,7 +370,7 @@ func (s *aiStep) declare() {
 
 func (p *messagePart) declareText(w *workspace) {
 	state := &p.text
-	state.Source, state.AutoHeight = p.source, true
+	state.Source, state.AutoHeight, state.Selectable = p.source, true, true
 	state.Style = markdown.Style{Size: aiFont, CodeSize: 11, LineHeight: aiLine, FillTables: true, InlineCodePadX: 4}
 	state.Look = markdownLook
 	if state.Pointer == nil {
@@ -276,7 +392,7 @@ var markdownLook markdown.Look
 var _ = themed(func(pick shades) {
 	markdownLook = markdown.Look{
 		Text: ink, Muted: mutedInk, Link: pick(gfx.RGB(37, 99, 235), gfx.RGB(96, 165, 250)), CodeFill: paper, InlineCodeFill: muted.Mix(ink, 0.04), Line: hairline.Mix(ink, 0.06),
-		Selection: accent, Radius: 6,
+		Selection: selectionFill, Radius: 6,
 	}
 })
 

@@ -315,7 +315,7 @@ func (c *connectionConfig) complete() error {
 			return err
 		}
 	}
-	if err := c.completeRedis(); err != nil {
+	if err := errors.Join(c.completeRedis(), c.completeNacos()); err != nil {
 		return err
 	}
 	if problem := c.fileRouteProblem(); problem != "" {

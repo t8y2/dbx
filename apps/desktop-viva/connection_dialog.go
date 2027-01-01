@@ -35,8 +35,10 @@ type connectionDialog struct {
 	drag     ui.DragState
 	protects bool // production safeguards are on, also while no database is chosen
 
-	parameters parameterEditor
-	databases  databasePicker
+	parameters     parameterEditor
+	databases      databasePicker
+	scope          scopePicker
+	everyNamespace bool // of Nacos shows, also those that come later
 
 	task      int // tells the reply of the last test or save from one it replaced
 	busy      dialogWork
@@ -142,6 +144,7 @@ func (d *connectionDialog) begin(kind *connectionKind, config connectionConfig) 
 	d.beginMq()
 	d.fieldStates, d.custom, d.urls = newFieldStates(), new(ui.ColorPickerState), map[string]string{}
 	d.tested, d.showNotes = d.config.tested(), prefs.ConnectionNotes
+	d.everyNamespace = d.editing && len(config.VisibleDatabases) == 0 && len(config.nacos().Managed) == 0
 	d.protects = config.Production || len(config.ProductionDatabases) > 0
 	if len(config.Layers) > 0 {
 		d.layer = config.Layers[0].ID
@@ -287,6 +290,10 @@ func (w *workspace) testTunnel() {
 }
 
 func (w *workspace) saveConnection() {
+	if !w.dialog.scoped() {
+		w.pickNamespaces(false)
+		return
+	}
 	connect := !w.dialog.editing
 	reaches := connect && !w.dialog.kind.isType("jdbc") // which the web client leaves to the user
 	w.attempt(saveWork, func(draft connectionDraft) (func(), error) {
@@ -369,7 +376,11 @@ func (w *workspace) declareConnectionForm() (dismissed, closed bool) {
 	if d.outcome != "" && d.outdated() {
 		d.forget()
 	}
-	return dialog{title: tr(title), width: 660 + widerLabels() + max(wider("Back", "Select Visible Databases", "Test", "Save & Connect"), 0), height: 800}.declare(func() {
+	room := float32(0) // for the longer name of the button for namespaces
+	if d.kind.isNacos() {
+		room = 120 + max(wider("Detect and select accessible namespaces"), 0)
+	}
+	return dialog{title: tr(title), width: 660 + room + widerLabels() + max(wider("Back", "Select Visible Databases", "Test", "Save & Connect"), 0), height: 800}.declare(func() {
 		d.declareTabs()
 		ui.Key(string(d.tab))
 		ui.Scroll().FillWidth().Basis(0).Grow(1).MarginRight(-17).Children(func() {
@@ -390,6 +401,7 @@ func (w *workspace) declareConnectionForm() (dismissed, closed bool) {
 			w.declareFailure()
 		}
 		d.databases.declare(d)
+		d.scope.declare(w)
 	}, w.declareConnectionButtons)
 }
 
@@ -440,6 +452,9 @@ func (w *workspace) declareConnectionButtons() {
 		if enabled(button, idle && complete).Clicked() {
 			w.pickVisibleDatabases()
 		}
+	}
+	if d.kind.isNacos() && enabled(textButton(tr(scopeTitle(&d.config)), outlineButton, &lucide.ListFilter), idle && complete).Clicked() {
+		ui.After(func() { w.pickNamespaces(false) })
 	}
 	label := "Test"
 	if d.busy == testWork {

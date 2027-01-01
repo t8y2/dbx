@@ -68,6 +68,9 @@ type aiSelection struct {
 	DefaultMode aiMode    `json:"defaultMode"`
 	WithResult  bool      `json:"includeQueryResult"`
 	RestoreLast bool      `json:"restoreLastConversation"`
+	// The templates to choose at the start, by the type of the database.
+	DefaultTemplates map[string][]string `json:"defaultTemplatesByDbType"`
+	LastTemplates    map[string][]string `json:"lastUsedTemplatesByDbType"`
 }
 
 type aiSettings struct {
@@ -129,20 +132,30 @@ type aiTest struct {
 
 // aiQuestion is a turn of the chat for the core, with all that a model is told.
 type aiQuestion struct {
-	ConfigID     string      `json:"configId"`
-	Model        string      `json:"model"`
-	ConnectionID string      `json:"connectionId"`
-	Mode         aiMode      `json:"mode"`
-	Action       string      `json:"action"`
-	Locale       string      `json:"locale"`
-	Text         string      `json:"text"`
-	Messages     []aiTurn    `json:"messages"`
-	Target       aiContext   `json:"target"`
-	Table        *aiTable    `json:"table,omitempty"`
-	Databases    []string    `json:"databases"`
-	WithResult   bool        `json:"includeQueryResult"`
-	Selections   []aiExcerpt `json:"selections"`
-	Confirmed    string      `json:"confirmedSql,omitempty"`
+	ConfigID     string       `json:"configId"`
+	Model        string       `json:"model"`
+	ConnectionID string       `json:"connectionId"`
+	Mode         aiMode       `json:"mode"`
+	Action       string       `json:"action"`
+	Locale       string       `json:"locale"`
+	Text         string       `json:"text"`
+	Messages     []aiTurn     `json:"messages"`
+	Target       aiContext    `json:"target"`
+	Table        *aiTable     `json:"table,omitempty"`
+	Databases    []string     `json:"databases"`
+	WithResult   bool         `json:"includeQueryResult"`
+	Selections   []aiExcerpt  `json:"selections"`
+	Confirmed    string       `json:"confirmedSql,omitempty"`
+	Mentions     []aiMention  `json:"mentions"`
+	SQLFiles     []namedSQL   `json:"sqlFiles"`
+	Templates    []aiTemplate `json:"templates"`
+}
+
+// namedSQL is a file of the SQL library.
+type namedSQL struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	SQL  string `json:"sql"`
 }
 
 // aiTurn is a message before the question.
@@ -151,6 +164,7 @@ type aiTurn struct {
 	Kind       string      `json:"kind,omitempty"`
 	Content    string      `json:"content"`
 	Selections []aiExcerpt `json:"selections,omitempty"`
+	Mentions   []aiMention `json:"mentions,omitempty"`
 	Omitted    bool        `json:"selectionsOmitted,omitempty"`
 }
 
@@ -194,6 +208,7 @@ type aiEvent struct {
 }
 
 func (w *workspace) loadAI() {
+	w.loadTemplates()
 	w.background.run(func() func() {
 		var settings aiSettings
 		err := w.core.call("ai.load", struct{}{}, &settings)

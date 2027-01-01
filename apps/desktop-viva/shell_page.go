@@ -135,6 +135,12 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		tab = w.reopenRedis(saved)
 	case redisDashboardKind:
 		tab = w.reopenRedisDashboard(saved)
+	case nacosKind:
+		tab = w.reopenNacos(saved)
+	case nacosDashboardKind:
+		tab = w.reopenNacosDashboard(saved)
+	case nacosAccessKind:
+		tab = w.reopenNacosAccess(saved)
 	case mqKind:
 		tab = w.reopenMq(saved)
 	case objectsKind, databasesKind, usersKind, sessionsKind, dashboardKind:
@@ -190,6 +196,8 @@ func kindIcon(kind tabKind) gfx.Icon {
 		return lucide.KeyRound
 	case redisKind:
 		return lucide.Database
+	case nacosKind:
+		return lucide.Network
 	}
 	if page, ok := pageKinds[kind]; ok {
 		return *page.icon
@@ -214,6 +222,8 @@ func kindLabel(kind tabKind) string {
 		return "Keys"
 	case redisKind:
 		return "Redis"
+	case nacosKind:
+		return "Nacos"
 	}
 	if page, ok := pageKinds[kind]; ok {
 		return page.label

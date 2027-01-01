@@ -76,8 +76,9 @@ func providerLogo(id string, size float32) {
 
 // aiPage is the assistant's section of the settings. It changes at once what it changes.
 type aiPage struct {
-	form     *aiForm
-	deleting *aiConfig
+	form      *aiForm
+	deleting  *aiConfig
+	templates templatePage
 
 	turns, retries     string
 	instructions       ui.Field
@@ -304,6 +305,7 @@ func (w *workspace) declareAISettings() {
 	p.declareNumber(w, "Max Retries", "Number of automatic retries on transient API errors (rate limits, timeouts, network blips). Applies to all API-backed AI providers. CLI providers are unaffected.",
 		&p.retries, settings.MaxRetries, 0, 10, 2, func(n int) aiSettingsPatch { return aiSettingsPatch{MaxRetries: &n} })
 	p.declareInstructions(w, settings)
+	p.templates.declare(w)
 	p.declareDeletion(w)
 }
 

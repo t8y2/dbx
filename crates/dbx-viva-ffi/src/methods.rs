@@ -13,6 +13,7 @@ use crate::kv;
 use crate::mongo_files;
 use crate::mongo_script;
 use crate::mq;
+use crate::nacos;
 use crate::query;
 use crate::redis;
 use crate::roles;
@@ -49,6 +50,10 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "ai.pinChat" => with(params, |change| session.pin_ai_chat(change)),
         "ai.deleteChat" => with(params, |chat| session.delete_ai_chat(chat)),
         "ai.exportChat" => with(params, |chat| session.export_ai_chat(chat)),
+        "ai.mentions" => with(params, |search| session.ai_mentions(search)),
+        "ai.templates" => with(params, |nothing| session.ai_templates(nothing)),
+        "ai.saveTemplate" => with(params, |written| session.save_ai_template(written)),
+        "ai.deleteTemplate" => with(params, |template| session.delete_ai_template(template)),
         "ai.proposal" => with(params, |reply| session.ai_proposal(reply)),
         "ai.ask" => with(params, |question| session.ask_ai(question)),
         "backups.command" => with(params, |command| session.backup_command(command)),
@@ -293,6 +298,7 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "table.filter" => with(params, |request| session.table_filter(request)),
         "table.distinct" => with(params, |request| session.distinct_values(request)),
         "table.values" => with(params, |request| session.table_values(request)),
+        _ if method.starts_with("nacos.") => nacos::call(session, method, params),
         _ if method.starts_with("etcd.") => etcd::call(session, method, params),
         _ if method.starts_with("kv.") => kv::call(session, method, params),
         _ if method.starts_with("redis.") => redis::call(session, method, params),

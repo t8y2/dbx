@@ -396,12 +396,13 @@ func checkMark(on bool) {
 
 func (p *databasePicker) declareProduction(d *connectionDialog, name string) {
 	cancel := false
-	dismissed, closed := dialog{title: tr("Select production databases"), width: 460}.declare(func() {
+	words := productionWordsOf(d.config.DatabaseType)
+	dismissed, closed := dialog{title: tr(words.title), width: 460}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.Wrap(trf("Choose the databases on %q that need production safeguards.", name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
-			ui.TextField(&p.search[availableSide], tr("Search databases..."), tr("Search databases...")).Icon(lucide.Search).FillWidth()
+			ui.Wrap(trf(words.about, name)).FontSize(14).LineHeight(20).Color(mutedInk).FillWidth()
+			ui.TextField(&p.search[availableSide], tr(words.search), tr(words.search)).Icon(lucide.Search).FillWidth()
 			if p.failure != "" {
-				failureBox(trf("Could not load databases: %s", p.failure))
+				failureBox(trf(words.failed, p.failure))
 				return
 			}
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
@@ -416,8 +417,12 @@ func (p *databasePicker) declareProduction(d *connectionDialog, name string) {
 					clear(p.selected)
 				}
 			})
+			if len(p.names) == 0 {
+				ui.Text(tr(words.empty)).FontSize(12).Color(mutedInk)
+				return
+			}
 			if len(p.selected) == 0 {
-				ui.Text(tr("Select at least one database.")).FontSize(12).Color(danger)
+				ui.Text(tr(words.none)).FontSize(12).Color(danger)
 			}
 			ui.Scroll().Lazy().FillWidth().Height(288).Pad(4).Radius(6).Border(1, hairline).Children(func() {
 				for _, choice := range p.names {
@@ -425,7 +430,7 @@ func (p *databasePicker) declareProduction(d *connectionDialog, name string) {
 						continue
 					}
 					ui.Key(choice.Name)
-					row := ui.ButtonBase(choice.Name).FillWidth().Height(32).Shrink(0).PadX(8).Gap(8).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(accent))
+					row := ui.ButtonBase(choice.Name).Justify(ui.Start).FillWidth().Height(32).Shrink(0).PadX(8).Gap(8).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(accent))
 					row.Children(func() {
 						checkMark(p.selected[choice.Name])
 						ui.Text(choice.Name).FontSize(14).Color(ink).Ellipsis()

@@ -38,7 +38,7 @@ func (d *connectionDialog) applyURL() {
 func (w *workspace) declareBasics() {
 	d := &w.dialog
 	config, kind, grid := &d.config, d.kind, basicGrid
-	if !kind.isType("jdbc", "mq", "mqtt") { // which has the URL below, or none
+	if !kind.isType("jdbc", "nacos", "mq", "mqtt") { // which have it below, or none
 		d.declareURL()
 	}
 
@@ -70,6 +70,8 @@ func (w *workspace) declareBasics() {
 		w.declareKeyServer()
 	case kind.isRedis():
 		d.declareRedis()
+	case kind.isNacos():
+		d.declareNacos()
 	case kind.isMq():
 		d.declareMq()
 		w.declareNeededDriver()

@@ -36,6 +36,7 @@ type connectionLook struct {
 	ProductionDatabases string `json:"production_databases"` // one on a line
 	BadgeScope          string `json:"production_badge_scope"`
 	Redis               string `json:"redis"` // a redisLook as JSON
+	Nacos               string `json:"nacos"` // a nacosLook
 	Mq                  string `json:"mq"`    // an mqLook as JSON
 }
 
@@ -104,6 +105,7 @@ type workspace struct {
 	mongo        mongoParts
 	elastic      elasticParts
 	redis        redisDialogs
+	nacos        nacosDialogs
 	keysAccess   map[string]keysAccess // of the users of etcd, by connection
 	admin        adminForms
 	height       float32 // of the window, for dialogs that fill it
@@ -239,6 +241,7 @@ func (w *workspace) view() {
 	w.changes.declare(w)
 	w.routine.declare(w)
 	w.redis.declare(w)
+	w.nacos.declare(w)
 	// What a connection asks is over the dialog that opened it.
 	w.declareServerQuestion()
 	w.declarePasswordQuestion()

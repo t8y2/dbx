@@ -99,7 +99,7 @@ func (p *redisPage) baseTitle() string {
 // focusSearch searches the keys, or the text of a value that has the keyboard.
 func (p *redisPage) focusSearch() {
 	if text := &p.viewer.text; p.side == detailSide && text.focused {
-		text.openFind()
+		text.find.openFind()
 		return
 	}
 	p.seeking = true

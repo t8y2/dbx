@@ -19,6 +19,7 @@ const (
 var browserColumns = map[objectColumn]float32{
 	objectNameColumn: 260, objectTypeColumn: 110, rowsColumn: 110, sizeColumn: 100, createdColumn: 150, updatedColumn: 150,
 	charsetColumn: 130, collationColumn: 170, commentColumn: 260,
+	nacosGroupColumn: 90, nacosApplicationColumn: 80, nacosFormatColumn: 60,
 }
 
 func (c objectColumn) leastWidth() float32 {

@@ -12,8 +12,8 @@ const zhLabels: AdvancedColumnInfoCopyLabels = {
   comment: "注释",
   lengthPrecision: "长度/精度",
   primaryKey: "主键",
-  yes: "是",
-  no: "否",
+  primaryKeyYes: "是",
+  primaryKeyNo: "否",
 };
 
 function column(overrides: Partial<ColumnInfo> & Pick<ColumnInfo, "name" | "data_type">): ColumnInfo {
@@ -41,7 +41,7 @@ function viewRow(columnInfo: ColumnInfo, databaseType: DatabaseType, index: numb
 }
 
 describe("advanced column info copy TSV", () => {
-  it("appends oracle length/precision and primary key columns after the six existing columns", () => {
+  it("appends oracle length/precision and localized primary key after the six historical columns", () => {
     const columns = [
       column({ name: "PROGRESS_ID", data_type: "NUMBER(10,2)", is_nullable: false, is_primary_key: true, comment: "progress id" }),
       column({ name: "ORDER_PROGRESS", data_type: "VARCHAR2(30 BYTE)" }),
@@ -64,6 +64,20 @@ describe("advanced column info copy TSV", () => {
     expect(columnLengthPrecisionForCopy("mysql", "int")).toBe("");
   });
 
+  it("extracts interval and array precision without treating enum members as lengths", () => {
+    expect(columnLengthPrecisionForCopy("oracle", "INTERVAL DAY(2) TO SECOND(6)")).toBe("2,6");
+    expect(columnLengthPrecisionForCopy("oracle", "INTERVAL YEAR(4) TO MONTH")).toBe("4");
+    expect(columnLengthPrecisionForCopy("oracle", "INTERVAL DAY TO SECOND(6)")).toBe("6");
+    expect(columnLengthPrecisionForCopy("oracle", "INTERVAL DAY TO SECOND")).toBe("");
+    expect(columnLengthPrecisionForCopy("postgres", "timestamp(3) with time zone[]")).toBe("3");
+    expect(columnLengthPrecisionForCopy("postgres", "timestamptz(6)[][]")).toBe("6");
+    expect(columnLengthPrecisionForCopy("postgres", "numeric(10,2)[]")).toBe("10,2");
+    expect(columnLengthPrecisionForCopy("postgres", "date[]")).toBe("");
+    expect(columnLengthPrecisionForCopy("mysql", "enum('a','b')")).toBe("");
+    expect(columnLengthPrecisionForCopy("mysql", "set('x','y')")).toBe("");
+    expect(columnLengthPrecisionForCopy("gbase", "enum('a','b')")).toBe("");
+  });
+
   it("keeps the existing spreadsheet quoting and formula guard for all cells", () => {
     const rows: AdvancedColumnInfoCopyRow[] = [
       {
@@ -77,7 +91,7 @@ describe("advanced column info copy TSV", () => {
         primaryKey: true,
       },
     ];
-    expect(buildAdvancedColumnInfoCopyText(rows, { ...zhLabels, yes: "Yes", no: "No" })).toBe(["#\t列名\t类型\t可空\t默认值\t注释\t长度/精度\t主键", "1\t'=1+1\tVARCHAR(20)\tNO\t' +SUM(1,1)\t\"line 1\nline 2\tCMD\"\t20\tYes"].join("\n"));
+    expect(buildAdvancedColumnInfoCopyText(rows, { ...zhLabels, primaryKeyYes: "Yes", primaryKeyNo: "No" })).toBe(["#\t列名\t类型\t可空\t默认值\t注释\t长度/精度\t主键", "1\t'=1+1\tVARCHAR(20)\tNO\t' +SUM(1,1)\t\"line 1\nline 2\tCMD\"\t20\tYes"].join("\n"));
   });
 
   it("returns an empty document when no column is selected", () => {

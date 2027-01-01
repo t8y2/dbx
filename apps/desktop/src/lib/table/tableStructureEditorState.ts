@@ -1338,7 +1338,7 @@ export function createColumnDrafts(columns: ColumnInfo[], databaseType?: Databas
   return columns.map((column, index) => {
     const defaultValue = columnDefaultForEditor(column, databaseType);
     const enumValues = isMysqlEnumDataType(databaseType, column.data_type) ? [...(column.enum_values ?? [])] : undefined;
-    const dataType = columnDataTypeWithMetadata(column, databaseType);
+    const dataType = columnDataTypeWithEnumValues(column, databaseType, enumValues);
     return {
       id: `existing:${column.name}`,
       name: column.name,
@@ -1365,16 +1365,48 @@ export function createColumnDrafts(columns: ColumnInfo[], databaseType?: Databas
  */
 export function columnDataTypeWithMetadata(column: ColumnInfo, databaseType?: DatabaseType): string {
   const enumValues = isMysqlEnumDataType(databaseType, column.data_type) ? [...(column.enum_values ?? [])] : undefined;
+  return columnDataTypeWithEnumValues(column, databaseType, enumValues);
+}
+
+function columnDataTypeWithEnumValues(column: ColumnInfo, databaseType: DatabaseType | undefined, enumValues: string[] | undefined): string {
   return enumValues?.length ? mysqlEnumDataType(enumValues) : columnDataTypeForEditor(column, databaseType);
 }
+
+const ARRAY_SUFFIX_PATTERN = /(?:\s*\[\s*\])+\s*$/;
 
 /**
  * Length/precision cell for advanced column info copy. Keeps the dialect's
  * length unit and precision/scale: Oracle `VARCHAR2(30 BYTE)` → `30 BYTE`,
- * `NUMBER(10,2)` → `10,2`; types without parameters return an empty string.
+ * `NUMBER(10,2)` → `10,2`; types without length/precision parameters return an
+ * empty string. Oracle interval precision keeps both endpoints
+ * (`INTERVAL DAY(2) TO SECOND(6)` → `2,6`), PostgreSQL array columns keep
+ * their explicit typmod precision (`timestamp(3) with time zone[]` → `3`)
+ * even though array length editing is disabled, and enum/set member lists are
+ * never reported as lengths.
  */
 export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefined, rawDataType: string): string {
+  const intervalPrecision = intervalLengthPrecisionForCopy(rawDataType);
+  if (intervalPrecision !== null) return intervalPrecision;
+  const parsed = splitDataTypeForDatabase(databaseType, rawDataType);
+  const baseType = parsed.baseType.trim().replace(/\s+/g, " ").toLowerCase();
+  if (baseType === "enum" || baseType === "set") return "";
+  if (!parsed.params) return "";
+  if (ARRAY_SUFFIX_PATTERN.test(rawDataType.trim())) {
+    const elementType = parsed.baseType.replace(ARRAY_SUFFIX_PATTERN, "").trim();
+    return isDataTypeLengthDisabled(databaseType, elementType) ? "" : parsed.params;
+  }
   return [dataTypeLengthInputValue(databaseType, rawDataType), dataTypeLengthUnitValue(databaseType, rawDataType)].filter(Boolean).join(" ");
+}
+
+/** Return the interval's leading-field and fractional-second precisions, or null when the type is not an interval. */
+function intervalLengthPrecisionForCopy(rawDataType: string): string | null {
+  const trimmed = rawDataType.trim();
+  if (!/^interval\b/i.test(trimmed)) return null;
+  // Do not let the generic "first parenthesis to last parenthesis" parser turn
+  // `DAY(2) TO SECOND(6)` into a SQL fragment.
+  const match = trimmed.match(/^interval(?:\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s+to\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s*\[\s*\])*$/i);
+  if (!match) return "";
+  return [match[1], match[2]].filter(Boolean).join(",");
 }
 
 /**

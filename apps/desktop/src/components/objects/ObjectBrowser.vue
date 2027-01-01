@@ -1974,7 +1974,7 @@ function onTableInfoColumnContextMenu(name: string, event: MouseEvent, openMenu:
 function copyTableInfoColumnDetails() {
   const ordered = sortedTableColumns.value.filter((column) => selectedTableInfoColumns.value.includes(column.name));
   if (ordered.length === 0) return;
-  const databaseType = effectiveDatabaseType.value;
+  const databaseType = tableStructureDatabaseType.value;
   const rows = ordered.map((column) => ({
     index: sortedTableColumns.value.findIndex((item) => item.name === column.name) + 1,
     name: column.name,
@@ -1994,8 +1994,8 @@ function copyTableInfoColumnDetails() {
     comment: t("grid.columnComment"),
     lengthPrecision: t("structureEditor.lengthPrecision"),
     primaryKey: t("structureEditor.primaryKey"),
-    yes: t("structureEditor.yes"),
-    no: t("structureEditor.no"),
+    primaryKeyYes: t("structureEditor.yes"),
+    primaryKeyNo: t("structureEditor.no"),
   });
   if (!text) return;
   void copyToClipboard(text)
@@ -2004,7 +2004,7 @@ function copyTableInfoColumnDetails() {
 }
 
 function tableInfoColumnContextMenuItems(): ContextMenuItem[] {
-  return [{ label: t("contextMenu.copyAdvancedInfo"), icon: Copy, shortcut: "Ctrl+Shift+C", action: copyTableInfoColumnDetails }];
+  return [{ label: t("contextMenu.copyAdvancedInfo"), icon: Copy, shortcut: "Mod+Shift+C", action: copyTableInfoColumnDetails }];
 }
 
 function onTableInfoColumnsCopy(event: ClipboardEvent) {

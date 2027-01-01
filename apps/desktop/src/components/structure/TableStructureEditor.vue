@@ -6672,21 +6672,24 @@ function displayStructureColumnType(dataType: string): string {
 }
 
 function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
-  const visible = visibleColumns.value;
+  const draftIndexById = new Map(visibleColumnEntries.value.map(({ column, index }) => [column.id, index]));
   const dbType = databaseType.value;
-  return targets
-    .map((column) => ({ column, position: visible.findIndex((item) => item.id === column.id) }))
-    .filter(({ position }) => position >= 0)
-    .map(({ column, position }) => ({
-      index: position + 1,
-      name: column.name,
-      type: displayStructureColumnType(column.dataType),
-      nullable: column.isNullable,
-      defaultValue: column.defaultValue === "" ? "—" : column.defaultValue,
-      comment: column.comment,
-      lengthPrecision: columnLengthPrecisionForCopy(dbType, column.dataType),
-      primaryKey: column.isPrimaryKey,
-    }));
+  return targets.flatMap((column) => {
+    const draftIndex = draftIndexById.get(column.id);
+    if (draftIndex === undefined) return [];
+    return [
+      {
+        index: draftIndex + 1,
+        name: column.name,
+        type: displayStructureColumnType(column.dataType),
+        nullable: column.isNullable,
+        defaultValue: column.defaultValue === "" ? "—" : column.defaultValue,
+        comment: column.comment,
+        lengthPrecision: columnLengthPrecisionForCopy(dbType, column.dataType),
+        primaryKey: column.isPrimaryKey,
+      },
+    ];
+  });
 }
 
 async function copyColumnAdvancedInfo(targets: EditableStructureColumn[]) {
@@ -6701,15 +6704,15 @@ async function copyColumnAdvancedInfo(targets: EditableStructureColumn[]) {
     comment: t("grid.columnComment"),
     lengthPrecision: t("structureEditor.lengthPrecision"),
     primaryKey: t("structureEditor.primaryKey"),
-    yes: t("structureEditor.yes"),
-    no: t("structureEditor.no"),
+    primaryKeyYes: t("structureEditor.yes"),
+    primaryKeyNo: t("structureEditor.no"),
   });
   if (!text) return;
   try {
     await copyToClipboard(text);
     toast(t("contextMenu.copyAdvancedInfo"), 2000);
-  } catch (error: any) {
-    toast(t("grid.copyFailed", { message: error?.message || String(error) }), 5000);
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
   }
 }
 
@@ -6759,7 +6762,8 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
     {
       label: t("contextMenu.copyAdvancedInfo"),
       icon: ClipboardList,
-      shortcut: "Ctrl+Shift+C",
+      shortcut: "Mod+Shift+C",
+      disabled: targets.length === 0,
       action: () => void copyColumnAdvancedInfo(targets),
     },
     {

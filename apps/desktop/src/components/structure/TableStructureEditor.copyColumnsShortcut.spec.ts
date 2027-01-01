@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => ({
     structureEditorDensity: "compact",
     sqlFormatter: {},
     tableColumnTemplateFields: [],
+    hideCommonColumns: false,
+    hiddenCommonColumnNames: null as string[] | null,
     generateSqlQuoteIdentifiers: true,
     shortcuts: {} as { uppercaseSelection?: string; lowercaseSelection?: string; toggleCaseSelection?: string },
   },
@@ -348,6 +350,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.connection.db_type = "mysql";
   mocks.connection.driver_profile = null;
+  mocks.editorSettings.hideCommonColumns = false;
+  mocks.editorSettings.hiddenCommonColumnNames = null;
 });
 
 afterEach(() => {
@@ -546,5 +550,33 @@ describe("TableStructureEditor advanced column info copy", () => {
     action.click();
     await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
     expect(mocks.copyToClipboard).toHaveBeenCalledWith([expectedHeader, "1\tPROGRESS_ID\tNUMBER(10,2)\tNO\t—\tprogress id\t10,2\tstructureEditor.yes", "3\tCREATION_DATE\tDATE\tYES\tsysdate\tcreated at\t\tstructureEditor.no"].join("\n"));
+  });
+
+  it("keeps the row number displayed by the grid when earlier rows are hidden", async () => {
+    mocks.connection.db_type = "oracle";
+    mocks.editorSettings.hideCommonColumns = true;
+    mocks.editorSettings.hiddenCommonColumnNames = ["PROGRESS_ID", "ORDER_PROGRESS"];
+    const root = await mountEditor({ draft: makeOracleDraft() });
+    const row = root.querySelector<HTMLElement>('tr[data-column-id="new:CREATION_DATE"]');
+    if (!row) throw new Error("Missing visible row");
+    expect(root.querySelectorAll("tr[data-column-id]")).toHaveLength(1);
+    expect(row.getAttribute("data-column-row-index")).toBe("2");
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    const scroller = root.querySelector<HTMLElement>("[data-column-shortcut-grid]");
+    if (!scroller) throw new Error("Missing column grid");
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    const expectedDocument = [expectedHeader, "3\tCREATION_DATE\tDATE\tYES\tsysdate\tcreated at\t\tstructureEditor.no"].join("\n");
+    expect(mocks.copyToClipboard).toHaveBeenLastCalledWith(expectedDocument);
+
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 24 }));
+    await nextTick();
+    const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]");
+    if (!menu) throw new Error("Missing shared column context menu");
+    const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("contextMenu.copyAdvancedInfo"));
+    if (!action) throw new Error("Missing advanced copy action");
+    action.click();
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(2));
+    expect(mocks.copyToClipboard).toHaveBeenLastCalledWith(expectedDocument);
   });
 });

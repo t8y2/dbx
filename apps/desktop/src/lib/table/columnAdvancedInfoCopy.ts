@@ -23,18 +23,24 @@ export interface AdvancedColumnInfoCopyLabels {
   comment: string;
   lengthPrecision: string;
   primaryKey: string;
-  yes: string;
-  no: string;
+  primaryKeyYes: string;
+  primaryKeyNo: string;
 }
 
 /**
  * Clipboard TSV shared by the object-browser field tab and the structure
  * editor's field rows. The first six columns keep their historical order and
- * values; length/precision and primary key are appended.
+ * values, including the English `YES`/`NO` nullable cells, so existing
+ * exports stay byte-for-byte compatible. The appended length/precision cell
+ * is dialect formatted text, and the primary-key column uses the localized
+ * yes/no labels (for example 是/否 in Chinese).
  */
 export function buildAdvancedColumnInfoCopyText(rows: readonly AdvancedColumnInfoCopyRow[], labels: AdvancedColumnInfoCopyLabels): string {
   if (rows.length === 0) return "";
   const headers = [labels.index, labels.name, labels.type, labels.nullable, labels.defaultValue, labels.comment, labels.lengthPrecision, labels.primaryKey];
-  const lines = rows.map((row) => [String(row.index), row.name, row.type, row.nullable ? "YES" : "NO", row.defaultValue, row.comment ?? "", row.lengthPrecision, row.primaryKey ? labels.yes : labels.no].map(encodeSpreadsheetTsvCell).join("\t"));
+  const lines = rows.map((row) => {
+    const cells = [String(row.index), row.name, row.type, row.nullable ? "YES" : "NO", row.defaultValue, row.comment ?? "", row.lengthPrecision, row.primaryKey ? labels.primaryKeyYes : labels.primaryKeyNo];
+    return cells.map(encodeSpreadsheetTsvCell).join("\t");
+  });
   return [headers.map(encodeSpreadsheetTsvCell).join("\t"), ...lines].join("\n");
 }

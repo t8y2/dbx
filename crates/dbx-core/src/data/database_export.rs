@@ -932,17 +932,27 @@ struct PostgresExportEnum {
     labels: Vec<String>,
 }
 
-/// A domain or a composite type, which tables of the export may use as a column type.
+/// A domain or composite type, which tables of the export may use as a column type, or something
+/// that its definition needs: a function or a sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PostgresExportType {
-    oid: String,
+    /// The kind (`t`, `f` or `s`) and the oid.
+    key: String,
+    schema: String,
     name: String,
     ddl: String,
-    /// Adds the constraints that are `NOT VALID`, if any. Stored rows may break them, so they
-    /// have to follow the data.
-    unvalidated_ddl: String,
-    /// Types its definition names, array types as their element type.
-    uses: Vec<String>,
+}
+
+/// The types of one export. A type may use a type, function or sequence of any other schema, so the
+/// first schema brings the types of all of them.
+#[derive(Debug, Default)]
+struct PostgresTypeExport {
+    /// Schemas whose types are still to be written.
+    schemas: Vec<String>,
+    /// Adds the constraints that are `NOT VALID`. Stored rows may break them, so they have to follow
+    /// the data of every schema.
+    not_valid: Vec<String>,
+    last_schema: bool,
 }
 
 #[derive(Debug, Default)]
@@ -3357,11 +3367,11 @@ async fn list_postgres_export_enums(
         .collect()
 }
 
-/// Domains and composite types of a schema. Extensions create their own, and the row types of
+/// Domains and composite types of some schemas. Extensions create their own, and the row types of
 /// tables come with the table. The empty `search_path` makes the server qualify every name.
 const POSTGRES_EXPORT_TYPES_SQL: &str =
     "WITH dbx_search_path AS (SELECT pg_catalog.set_config('search_path', '', true) AS applied) \
-     SELECT t.oid::text, t.typname, \
+     SELECT 't' || t.oid::text, n.nspname, t.typname, \
       CASE WHEN t.typtype = 'd' THEN \
         pg_catalog.format('CREATE DOMAIN %I.%I AS ', n.nspname, t.typname) \
         || pg_catalog.format_type(t.typbasetype, t.typtypmod) \
@@ -3371,11 +3381,11 @@ const POSTGRES_EXPORT_TYPES_SQL: &str =
              JOIN pg_catalog.pg_namespace cn ON cn.oid = c.collnamespace \
              WHERE b.oid = t.typbasetype AND b.typcollation <> t.typcollation), '') \
         || COALESCE(' DEFAULT ' || pg_catalog.pg_get_expr(t.typdefaultbin, 0), '') \
-        || CASE WHEN t.typnotnull THEN ' NOT NULL' ELSE '' END \
         || COALESCE((SELECT pg_catalog.string_agg(pg_catalog.format(' CONSTRAINT %I %s', k.conname, \
                pg_catalog.pg_get_constraintdef(k.oid)), '' ORDER BY k.conname) \
              FROM pg_catalog.pg_constraint k \
              WHERE k.contypid = t.oid AND k.contype = 'c' AND k.convalidated), '') \
+        || CASE WHEN t.typnotnull THEN ' NOT NULL' ELSE '' END \
       ELSE \
         pg_catalog.format('CREATE TYPE %I.%I AS (', n.nspname, t.typname) \
         || COALESCE((SELECT pg_catalog.string_agg(pg_catalog.quote_ident(a.attname) || ' ' \
@@ -3389,68 +3399,207 @@ const POSTGRES_EXPORT_TYPES_SQL: &str =
              WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped), '') \
         || ')' \
       END, \
-      COALESCE((SELECT pg_catalog.string_agg(pg_catalog.format('ALTER DOMAIN %I.%I ADD CONSTRAINT %I %s', \
-           n.nspname, t.typname, k.conname, pg_catalog.pg_get_constraintdef(k.oid)), E';\\n' ORDER BY k.conname) \
+      COALESCE((SELECT pg_catalog.json_agg(pg_catalog.json_build_array('c' || k.oid::text, \
+           pg_catalog.format('ALTER DOMAIN %I.%I ADD CONSTRAINT %I %s', \
+             n.nspname, t.typname, k.conname, pg_catalog.pg_get_constraintdef(k.oid))) ORDER BY k.conname)::text \
          FROM pg_catalog.pg_constraint k \
-         WHERE k.contypid = t.oid AND k.contype = 'c' AND NOT k.convalidated), ''), \
-      COALESCE((SELECT pg_catalog.array_to_json(pg_catalog.array_agg( \
-           CASE WHEN u.typcategory = 'A' AND u.typelem <> 0 THEN u.typelem ELSE u.oid END::text ORDER BY u.oid))::text \
-         FROM pg_catalog.pg_type u \
-         WHERE u.oid = t.typbasetype OR u.oid IN (SELECT a.atttypid FROM pg_catalog.pg_attribute a \
-           WHERE t.typtype = 'c' AND a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped)), '[]') \
+         WHERE k.contypid = t.oid AND k.contype = 'c' AND NOT k.convalidated), '[]') \
      FROM pg_catalog.pg_type t \
      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
      LEFT JOIN pg_catalog.pg_class r ON r.oid = t.typrelid \
      CROSS JOIN dbx_search_path path_guard \
-     WHERE n.nspname = $1 AND path_guard.applied IS NOT NULL \
+     WHERE n.nspname = ANY($1) AND path_guard.applied IS NOT NULL \
       AND (t.typtype = 'd' OR (t.typtype = 'c' AND r.relkind = 'c')) \
       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
         WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e') \
-     ORDER BY t.typname";
+     ORDER BY n.nspname, t.typname";
 
+/// What types and functions need, by the keys of `PostgresExportType`. A constraint counts as its
+/// domain, or for itself (`c`) if it is `NOT VALID`, and an array as its element type. Objects below
+/// 16384 come with the server.
+const POSTGRES_EXPORT_TYPE_DEPENDENCIES_SQL: &str = "SELECT \
+      CASE WHEN d.classid = 'pg_catalog.pg_proc'::regclass THEN 'f' || d.objid::text \
+           WHEN k.oid IS NOT NULL THEN CASE WHEN k.convalidated THEN 't' || k.contypid::text ELSE 'c' || k.oid::text END \
+           WHEN c.oid IS NOT NULL THEN 't' || c.reltype::text \
+           ELSE 't' || d.objid::text END, \
+      CASE WHEN d.refclassid = 'pg_catalog.pg_proc'::regclass THEN 'f' || d.refobjid::text \
+           WHEN s.oid IS NOT NULL THEN 's' || s.oid::text \
+           WHEN u.typtype = 'b' AND u.typcategory = 'A' AND u.typelem <> 0 THEN 't' || u.typelem::text \
+           ELSE 't' || u.oid::text END \
+     FROM pg_catalog.pg_depend d \
+     LEFT JOIN pg_catalog.pg_constraint k ON d.classid = 'pg_catalog.pg_constraint'::regclass \
+       AND k.oid = d.objid AND k.contypid <> 0 \
+     LEFT JOIN pg_catalog.pg_class c ON d.classid = 'pg_catalog.pg_class'::regclass \
+       AND c.oid = d.objid AND c.relkind = 'c' \
+     LEFT JOIN pg_catalog.pg_type u ON d.refclassid = 'pg_catalog.pg_type'::regclass AND u.oid = d.refobjid \
+     LEFT JOIN pg_catalog.pg_class s ON d.refclassid = 'pg_catalog.pg_class'::regclass \
+       AND s.oid = d.refobjid AND s.relkind = 'S' \
+     WHERE d.deptype = 'n' AND d.refobjid >= 16384 \
+      AND (d.classid IN ('pg_catalog.pg_type'::regclass, 'pg_catalog.pg_proc'::regclass) \
+        OR k.oid IS NOT NULL OR c.oid IS NOT NULL) \
+      AND (d.refclassid = 'pg_catalog.pg_proc'::regclass OR u.oid IS NOT NULL OR s.oid IS NOT NULL)";
+
+const POSTGRES_EXPORT_TYPE_FUNCTIONS_SQL: &str =
+    "WITH dbx_search_path AS (SELECT pg_catalog.set_config('search_path', '', true) AS applied) \
+     SELECT 'f' || p.oid::text, n.nspname, p.proname, pg_catalog.pg_get_functiondef(p.oid) \
+     FROM pg_catalog.pg_proc p \
+     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+     CROSS JOIN dbx_search_path path_guard \
+     WHERE 'f' || p.oid::text = ANY($1) AND n.nspname = ANY($2) AND path_guard.applied IS NOT NULL \
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_aggregate a WHERE a.aggfnoid = p.oid) \
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
+        WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e') \
+     ORDER BY n.nspname, p.proname, p.oid";
+
+const POSTGRES_EXPORT_TYPE_SEQUENCES_SQL: &str = "SELECT 's' || c.oid::text, n.nspname, c.relname \
+     FROM pg_catalog.pg_class c \
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+     WHERE 's' || c.oid::text = ANY($1) AND n.nspname = ANY($2) \
+     ORDER BY n.nspname, c.relname";
+
+/// The statements for all domains and composite types of `schemas` in an order that PostgreSQL
+/// accepts, and the constraints that have to wait for the data.
 async fn list_postgres_export_types(
     state: &crate::connection::AppState,
     pool_key: &str,
-    schema: &str,
-) -> Result<Vec<PostgresExportType>, String> {
+    schemas: &[String],
+    request: &DatabaseExportRequest,
+    identifier_quote: Option<&str>,
+) -> Result<(Vec<PostgresExportType>, Vec<String>), String> {
+    let type_ddl =
+        |ddl: &str| generate_postgres_type_ddl(&crate::transfer::opengauss::quote_postgres_ddl(ddl, identifier_quote));
     let pool = {
         let pool_handle = state.pool_handle(pool_key).await;
         match pool_handle.as_ref() {
             Some(crate::connection::PoolKind::Postgres(pool)) => pool.clone(),
-            _ => return Ok(Vec::new()),
+            _ => return Ok(Default::default()),
         }
     };
-    let client = pool.get().await.map_err(|e| e.to_string())?;
-    let client = crate::db::postgres::PostgresTextClient::new(&client);
-    let rows = client
-        .query(POSTGRES_EXPORT_TYPES_SQL, &[&schema])
-        .await
-        .map_err(crate::db::postgres::pg_error_to_string_plain)?;
-    let types = rows
-        .into_iter()
-        .map(|row| {
-            let (oid, name, ddl, unvalidated_ddl): (String, String, String, String) =
-                (row.get(0), row.get(1), row.get(2), row.get(3));
-            let uses: String = row.get(4);
-            let uses = serde_json::from_str::<Vec<String>>(&uses)
-                .map_err(|e| format!("invalid PostgreSQL type references for {name}: {e}"))?;
-            Ok(PostgresExportType { oid, name, ddl, unvalidated_ddl, uses })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(sort_postgres_export_types(types))
+    let pooled = pool.get().await.map_err(|e| e.to_string())?;
+    let client = crate::db::postgres::PostgresTextClient::new(&pooled);
+    let pg_error = crate::db::postgres::pg_error_to_string_plain;
+
+    let mut types = Vec::new();
+    let mut not_valid = Vec::new();
+    let mut roots = Vec::new();
+    for row in client.query(POSTGRES_EXPORT_TYPES_SQL, &[&schemas]).await.map_err(pg_error)? {
+        let (key, schema, name, ddl): (String, String, String, String) =
+            (row.get(0), row.get(1), row.get(2), row.get(3));
+        let constraints: String = row.get(4);
+        let constraints = serde_json::from_str::<Vec<(String, String)>>(&constraints)
+            .map_err(|e| format!("invalid PostgreSQL domain constraints for {name}: {e}"))?;
+        for (constraint, ddl) in constraints {
+            roots.push(constraint);
+            not_valid.push(type_ddl(&ddl));
+        }
+        roots.push(key.clone());
+        types.push(PostgresExportType { key, schema, name, ddl: type_ddl(&ddl) });
+    }
+    if types.is_empty() {
+        return Ok((types, not_valid));
+    }
+
+    let rows = client.query(POSTGRES_EXPORT_TYPE_DEPENDENCIES_SQL, &[]).await.map_err(pg_error)?;
+    let dependencies = rows.iter().map(|row| (row.get(0), row.get(1))).collect::<Vec<(String, String)>>();
+    let needed = postgres_type_requirements(roots, &dependencies);
+    let (functions, sequences): (Vec<_>, Vec<_>) =
+        needed.into_iter().filter(|key| !key.starts_with(['t', 'c'])).partition(|key| key.starts_with('f'));
+    if !functions.is_empty() {
+        let rows = client.query(POSTGRES_EXPORT_TYPE_FUNCTIONS_SQL, &[&functions, &schemas]).await.map_err(pg_error)?;
+        for row in rows {
+            let definition: String = row.try_get(3).map_err(|e| e.to_string())?;
+            // The target keeps a function that it has already. The body may name a table that comes later.
+            let definition = definition.trim_end().replacen("CREATE OR REPLACE ", "CREATE ", 1);
+            let ddl = format!("PERFORM pg_catalog.set_config('check_function_bodies', 'off', true);\n{definition}");
+            types.push(PostgresExportType {
+                key: row.get(0),
+                schema: row.get(1),
+                name: row.get(2),
+                ddl: generate_postgres_type_ddl(&ddl),
+            });
+        }
+    }
+    if !sequences.is_empty() {
+        let rows = client.query(POSTGRES_EXPORT_TYPE_SEQUENCES_SQL, &[&sequences, &schemas]).await.map_err(pg_error)?;
+        // The pool may have no second connection for the query below.
+        drop(pooled);
+        let mut definitions: HashMap<String, Vec<PostgresExportSequence>> = HashMap::new();
+        for row in rows {
+            let (key, schema, name): (String, String, String) = (row.get(0), row.get(1), row.get(2));
+            if !definitions.contains_key(&schema) {
+                let fail_on_error = request.fail_on_error;
+                let listed = list_postgres_export_sequences(
+                    state,
+                    pool_key,
+                    &schema,
+                    &[],
+                    None,
+                    &[],
+                    true,
+                    true,
+                    true,
+                    fail_on_error,
+                )
+                .await?;
+                definitions.insert(schema.clone(), listed);
+            }
+            // The sequence of a serial or identity column comes with its table.
+            let sequence = definitions[&schema].iter().find(|item| item.name == name && !item.created_by_table);
+            if let Some(sequence) = sequence {
+                let mut ddl =
+                    generate_postgres_sequence_create_ddl(sequence, &schema).replacen(" IF NOT EXISTS", "", 1);
+                // The value of an owned sequence depends on its table, so it follows the data.
+                let value = generate_postgres_sequence_setval_sql(sequence, &schema)
+                    .filter(|_| request.include_data && sequence.owner_table.is_none());
+                if let Some(value) = value {
+                    ddl.push_str(&format!(";\n{}", value.trim_end_matches(';').replacen("SELECT ", "PERFORM ", 1)));
+                }
+                types.push(PostgresExportType { key, schema, name, ddl: type_ddl(&ddl) });
+            }
+        }
+    }
+    Ok((sort_postgres_export_types(types, &dependencies), not_valid))
 }
 
-/// Puts every type after the types it uses. `ALTER TYPE ... ADD ATTRIBUTE` can make an older
-/// type use a newer one, so neither names nor oids give that order.
-fn sort_postgres_export_types(types: Vec<PostgresExportType>) -> Vec<PostgresExportType> {
+/// Everything that `roots` need, directly or through something else.
+fn postgres_type_requirements(roots: Vec<String>, dependencies: &[(String, String)]) -> Vec<String> {
+    let mut uses: HashMap<&str, Vec<&String>> = HashMap::new();
+    for (dependent, dependency) in dependencies {
+        uses.entry(dependent).or_default().push(dependency);
+    }
+    let mut seen = roots.iter().cloned().collect::<HashSet<_>>();
+    let mut needed = roots;
+    let mut index = 0;
+    while index < needed.len() {
+        for dependency in uses.get(needed[index].as_str()).into_iter().flatten() {
+            if seen.insert(dependency.to_string()) {
+                needed.push(dependency.to_string());
+            }
+        }
+        index += 1;
+    }
+    needed
+}
+
+/// Puts everything after what it uses. `ALTER TYPE ... ADD ATTRIBUTE` can make an older type use a
+/// newer one, so neither names nor oids give that order.
+fn sort_postgres_export_types(
+    types: Vec<PostgresExportType>,
+    dependencies: &[(String, String)],
+) -> Vec<PostgresExportType> {
     let mut pending = types;
     let mut sorted = Vec::with_capacity(pending.len());
     while !pending.is_empty() {
-        let waiting = pending.iter().map(|item| item.oid.clone()).collect::<HashSet<_>>();
+        let waiting = pending.iter().map(|item| item.key.as_str()).collect::<HashSet<_>>();
+        let blocked = dependencies
+            .iter()
+            .filter(|(dependent, dependency)| dependent != dependency && waiting.contains(dependency.as_str()))
+            .map(|(dependent, _)| dependent.as_str())
+            .collect::<HashSet<_>>();
         let (ready, rest): (Vec<_>, Vec<_>) =
-            pending.into_iter().partition(|item| !item.uses.iter().any(|used| waiting.contains(used)));
+            pending.iter().cloned().partition(|item| !blocked.contains(item.key.as_str()));
         if ready.is_empty() {
-            // PostgreSQL allows no cycles here; keep the types if that ever changes.
+            // Only a domain whose default is a function that returns this domain gets here.
             sorted.extend(rest);
             break;
         }
@@ -3460,7 +3609,7 @@ fn sort_postgres_export_types(types: Vec<PostgresExportType>) -> Vec<PostgresExp
     sorted
 }
 
-/// Creates a domain or composite type unless the target database has it already.
+/// Creates a type, or something that types need, unless the target database has it already.
 ///
 /// A type can also need something the script creates later, such as the row type of a table.
 /// That is a warning, so it only stops the restore where a table really needs the type.
@@ -3472,7 +3621,7 @@ fn generate_postgres_type_ddl(ddl: &str) -> String {
     format!(
         "DO {tag} BEGIN\n\
          {ddl};\n\
-         EXCEPTION WHEN duplicate_object OR duplicate_table THEN NULL;\n\
+         EXCEPTION WHEN duplicate_object OR duplicate_table OR duplicate_function THEN NULL;\n\
          WHEN undefined_object OR undefined_table OR undefined_function OR undefined_column OR invalid_schema_name THEN\n\
          RAISE WARNING 'type not created: %', SQLERRM;\n\
          END {tag};"
@@ -5837,6 +5986,7 @@ async fn export_postgres_schemas_sql_core(
         let mut schema_outputs = Vec::with_capacity(schemas.len());
         let mut database_quote = None;
         let mut citus_distributions = None;
+        let mut type_export = PostgresTypeExport { schemas: schemas.clone(), ..Default::default() };
         let mut rows_exported = 0_u64;
         let mut error_count = 0_u64;
         let mut error_summary = None;
@@ -5872,6 +6022,7 @@ async fn export_postgres_schemas_sql_core(
             } else {
                 None
             };
+            type_export.last_schema = schema_index + 1 == schemas.len();
             Box::pin(export_database_sql_core_inner_with_phases(
                 state,
                 &schema_request,
@@ -5880,6 +6031,7 @@ async fn export_postgres_schemas_sql_core(
                 true,
                 &mut database_quote,
                 &mut citus_distributions,
+                &mut type_export,
             ))
             .await?;
             let terminal = terminal.lock().expect("export terminal mutex poisoned").clone();
@@ -6106,6 +6258,8 @@ async fn export_database_sql_core_inner(
 ) -> Result<(), String> {
     let mut database_quote = None;
     let mut citus_distributions = None;
+    let mut type_export =
+        PostgresTypeExport { schemas: vec![request.schema.clone()], last_schema: true, ..Default::default() };
     Box::pin(export_database_sql_core_inner_with_phases(
         state,
         request,
@@ -6114,6 +6268,7 @@ async fn export_database_sql_core_inner(
         false,
         &mut database_quote,
         &mut citus_distributions,
+        &mut type_export,
     ))
     .await
 }
@@ -6134,6 +6289,7 @@ async fn database_export_identifier_quote(
     crate::transfer::opengauss_pool_identifier_quote(state, connection_id, pool_key, db_type).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn export_database_sql_core_inner_with_phases(
     state: &Arc<crate::connection::AppState>,
     request: &DatabaseExportRequest,
@@ -6142,6 +6298,7 @@ async fn export_database_sql_core_inner_with_phases(
     preserve_table_boundaries: bool,
     database_quote: &mut Option<String>,
     citus_distributions: &mut Option<crate::db::postgres::CitusDistributions>,
+    type_export: &mut PostgresTypeExport,
 ) -> Result<(), String> {
     let _snapshot_keep_alive = if let Some(snapshot_session_id) = request.snapshot_session_id.as_deref() {
         Some(crate::query::keep_manual_transaction_alive(state, snapshot_session_id).await?)
@@ -6260,79 +6417,65 @@ async fn export_database_sql_core_inner_with_phases(
         } else {
             PostgresExtensionMembers::default()
         };
-    let postgres_extensions = if request.include_structure && matches!(db_type, DatabaseType::Postgres) {
-        match crate::schema::list_extensions_core(
-            state,
-            &request.connection_id,
-            &request.database,
-            Some(&request.schema),
-        )
-        .await
-        {
-            Ok(extensions) => extensions
-                .into_iter()
-                .map(|extension| PostgresExportExtension {
-                    name: extension.name,
-                    schema: extension.schema.unwrap_or_else(|| request.schema.clone()),
-                })
-                .collect(),
-            Err(e) => {
-                record_export_error(
+    let mut postgres_extensions = Vec::new();
+    let mut postgres_enums = Vec::new();
+    let mut postgres_types = Vec::new();
+    if request.include_structure && matches!(db_type, DatabaseType::Postgres) {
+        let type_schemas = std::mem::take(&mut type_export.schemas);
+        for schema in &type_schemas {
+            match crate::schema::list_extensions_core(state, &request.connection_id, &request.database, Some(schema))
+                .await
+            {
+                Ok(extensions) => {
+                    postgres_extensions.extend(extensions.into_iter().map(|extension| PostgresExportExtension {
+                        name: extension.name,
+                        schema: extension.schema.unwrap_or_else(|| schema.clone()),
+                    }))
+                }
+                Err(e) => record_export_error(
                     &mut file,
                     request.fail_on_error,
                     format!("exporting extensions: {e}"),
                     &mut lenient_errors,
-                )?;
-                Vec::new()
+                )?,
             }
-        }
-    } else {
-        Vec::new()
-    };
-    let postgres_enums = if request.include_structure && matches!(db_type, DatabaseType::Postgres) {
-        match await_export_operation(
-            &request.export_id,
-            Box::pin(list_postgres_export_enums(state, &pool_key, &request.schema)),
-        )
-        .await
-        {
-            Ok(enums) => enums,
-            Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
-            Err(e) => {
-                record_export_error(
+            match await_export_operation(
+                &request.export_id,
+                Box::pin(list_postgres_export_enums(state, &pool_key, schema)),
+            )
+            .await
+            {
+                Ok(enums) => postgres_enums.extend(enums),
+                Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
+                Err(e) => record_export_error(
                     &mut file,
                     request.fail_on_error,
                     format!("exporting enums: {e}"),
                     &mut lenient_errors,
-                )?;
-                Vec::new()
+                )?,
             }
         }
-    } else {
-        Vec::new()
-    };
-    let postgres_types = if request.include_structure && matches!(db_type, DatabaseType::Postgres) {
-        match await_export_operation(
-            &request.export_id,
-            Box::pin(list_postgres_export_types(state, &pool_key, &request.schema)),
-        )
-        .await
-        {
-            Ok(types) => types,
-            Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
-            Err(e) => {
-                record_export_error(
+        if !type_schemas.is_empty() {
+            match await_export_operation(
+                &request.export_id,
+                Box::pin(list_postgres_export_types(state, &pool_key, &type_schemas, request, identifier_quote)),
+            )
+            .await
+            {
+                Ok((types, not_valid)) => {
+                    postgres_types = types;
+                    type_export.not_valid = not_valid;
+                }
+                Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
+                Err(e) => record_export_error(
                     &mut file,
                     request.fail_on_error,
                     format!("exporting domains and composite types: {e}"),
                     &mut lenient_errors,
-                )?;
-                Vec::new()
+                )?,
             }
         }
-    } else {
-        Vec::new()
-    };
+    }
     let all_tables = filter_export_table_infos(all_tables, &[], &request.excluded_tables)
         .into_iter()
         .filter(|table| !postgres_extension_members.relation_names.contains(&table.name))
@@ -6439,6 +6582,13 @@ async fn export_database_sql_core_inner_with_phases(
     } else {
         Vec::new()
     };
+
+    // These precede the types anyway.
+    postgres_types.retain(|item| {
+        !item.key.starts_with('s')
+            || item.schema != request.schema
+            || !postgres_sequences.iter().any(|sequence| sequence.owner_table.is_none() && sequence.name == item.name)
+    });
 
     // Keep parent tables first for engines that restore inline foreign keys.
     // PostgreSQL cleanup is grouped separately and its foreign keys are deferred.
@@ -6614,9 +6764,9 @@ async fn export_database_sql_core_inner_with_phases(
     let mut total_rows_exported = 0_u64;
     let mut deferred_postgres_indexes = Vec::new();
     let mut deferred_postgres_triggers = Vec::new();
-    // `NOT VALID` domain constraints and the inline foreign keys collected from table DDL,
+    // Inline foreign keys collected from table DDL while writing structure,
     // emitted at the end of the file (see `extract_deferred_foreign_keys`).
-    let mut deferred_constraints: Vec<String> = Vec::new();
+    let mut deferred_foreign_keys: Vec<String> = Vec::new();
     // total_objects is known later for the write phase; preparing updates stay
     // presence-only so the UI does not show a counter that later resets.
     emit_database_export_running(&on_progress, &request.export_id, "", 0, 0, 0, true);
@@ -6913,12 +7063,7 @@ async fn export_database_sql_core_inner_with_phases(
             total_rows_exported,
             false,
         );
-        let ddl = crate::transfer::opengauss::quote_postgres_ddl(&exported_type.ddl, identifier_quote);
-        writeln!(file, "{}\n", generate_postgres_type_ddl(&ddl)).map_err(|e| format!("Failed to write file: {e}"))?;
-        if !exported_type.unvalidated_ddl.is_empty() {
-            let ddl = crate::transfer::opengauss::quote_postgres_ddl(&exported_type.unvalidated_ddl, identifier_quote);
-            deferred_constraints.push(generate_postgres_type_ddl(&ddl));
-        }
+        writeln!(file, "{}\n", exported_type.ddl).map_err(|e| format!("Failed to write file: {e}"))?;
         object_index += 1;
     }
 
@@ -7035,7 +7180,7 @@ async fn export_database_sql_core_inner_with_phases(
                     let ddl = if defers_export_inline_foreign_keys(db_type) {
                         let (stripped, deferred) =
                             extract_deferred_foreign_keys(&ddl, &request.schema, table_name, db_type);
-                        deferred_constraints.extend(deferred);
+                        deferred_foreign_keys.extend(deferred);
                         stripped
                     } else {
                         ddl
@@ -7999,9 +8144,14 @@ async fn export_database_sql_core_inner_with_phases(
     // Deferred foreign keys (PostgreSQL & Dameng) come after every table and
     // row exists, so the script replays into an empty database no matter what
     // order (or cycle) the schema's foreign key graph has (issues #10575, #17256).
-    for statement in deferred_constraints {
+    for statement in deferred_foreign_keys {
         writeln!(file, "{}\n", crate::transfer::opengauss::quote_postgres_ddl(&statement, identifier_quote))
             .map_err(|e| format!("Failed to write file: {e}"))?;
+    }
+    if type_export.last_schema {
+        for statement in std::mem::take(&mut type_export.not_valid) {
+            writeln!(file, "{statement}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+        }
     }
 
     // For MySQL: re-enable foreign key checks
@@ -8242,18 +8392,18 @@ mod tests {
         linux_mount_source_from_mountinfo, linux_mount_source_from_proc, linux_network_file_identity_from_mountinfo,
         matched_row_limit_sort_column, mysql_database_export_preamble, mysql_view_dependencies_from_rows,
         mysql_view_dependencies_sql, native_stream_order_expression, normalize_export_table_ddl,
-        normalize_native_stream_result, postgres_restore_cleanup_sql, record_export_destination_identity,
-        record_export_error, remaining_rows_under_limit, replace_database_export_select_list,
-        snapshot_capped_select_sql, sort_export_views_by_dependencies, sort_postgres_export_types,
-        sorted_cap_order_expression, split_postgres_export_table_ddl, write_database_export_rows,
-        write_database_export_rows_with_mode, write_row_limit_sort_fallback_comment, BuildDatabaseSqlExportOptions,
-        BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions, DatabaseExportObjectCounts,
-        DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions, ExportDestinationIdentity, ExportedTableSql,
-        PostgresExportEnum, PostgresExportExtension, PostgresExportSequence, PostgresExportType,
-        PostgresExtensionMembers, SqlInsertDialect, SqlInsertMode, DATABASE_EXPORT_INSERT_BATCH_SIZE,
-        DATABASE_EXPORT_ROW_LIMIT, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL, POSTGRES_EXPORT_SEQUENCES_SQL,
-        POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL, POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL,
-        POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL,
+        normalize_native_stream_result, postgres_restore_cleanup_sql, postgres_type_requirements,
+        record_export_destination_identity, record_export_error, remaining_rows_under_limit,
+        replace_database_export_select_list, snapshot_capped_select_sql, sort_export_views_by_dependencies,
+        sort_postgres_export_types, sorted_cap_order_expression, split_postgres_export_table_ddl,
+        write_database_export_rows, write_database_export_rows_with_mode, write_row_limit_sort_fallback_comment,
+        BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions,
+        DatabaseExportObjectCounts, DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions,
+        ExportDestinationIdentity, ExportedTableSql, PostgresExportEnum, PostgresExportExtension,
+        PostgresExportSequence, PostgresExportType, PostgresExtensionMembers, SqlInsertDialect, SqlInsertMode,
+        DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL,
+        POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL,
+        POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL, POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL,
     };
     use super::{
         await_export_operation, await_export_stream_operation, clear_export_cancelled, combine_schema_sql_export,
@@ -9860,22 +10010,27 @@ mod tests {
     }
 
     #[test]
-    fn postgres_types_follow_the_types_they_use() {
-        let exported = |oid: &str, uses: &[&str]| PostgresExportType {
-            oid: oid.to_string(),
-            name: format!("t{oid}"),
+    fn postgres_types_follow_what_they_use() {
+        let exported = |key: &str| PostgresExportType {
+            key: key.to_string(),
+            schema: "public".to_string(),
+            name: key.to_string(),
             ddl: String::new(),
-            unvalidated_ddl: String::new(),
-            uses: uses.iter().map(|used| used.to_string()).collect(),
         };
-        // 23 is a built-in type, and 1 was altered to use the newer types 3 and 2.
-        let sorted = sort_postgres_export_types(vec![
-            exported("1", &["23", "3", "2"]),
-            exported("2", &["23"]),
-            exported("3", &["2"]),
-            exported("4", &[]),
-        ]);
-        assert_eq!(sorted.iter().map(|item| item.oid.as_str()).collect::<Vec<_>>(), ["2", "4", "3", "1"]);
+        // t1 was altered to use the newer t3, and t3 calls f5, which calls f6. c9 is not exported here.
+        let dependencies = [("t1", "t3"), ("t3", "f5"), ("f5", "f6"), ("t2", "s7"), ("f8", "s7"), ("c9", "f4")]
+            .map(|(dependent, dependency)| (dependent.to_string(), dependency.to_string()));
+        let keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            postgres_type_requirements(keys(&["c9", "t1", "t2", "t3"]), &dependencies),
+            keys(&["c9", "t1", "t2", "t3", "f4", "s7", "f5", "f6"])
+        );
+        let sorted = sort_postgres_export_types(
+            ["t1", "t2", "t3", "f4", "f5", "f6", "s7"].map(exported).to_vec(),
+            &dependencies,
+        );
+        let sorted = sorted.iter().map(|item| item.key.as_str()).collect::<Vec<_>>();
+        assert_eq!(sorted, ["f4", "f6", "s7", "t2", "f5", "t3", "t1"]);
     }
 
     #[test]

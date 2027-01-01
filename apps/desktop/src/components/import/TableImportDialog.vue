@@ -2217,8 +2217,9 @@ watch([titleRow, dataStartRow, lastDataRow], () => {
   }
   void reloadBatchPreviews("rows");
 });
-watch([sourceFormat, trimValues, decodeFormulaGuard, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
-watch([textEncoding, decimalSeparator], schedulePreviewReloadForTextOptions);
+watch([sourceFormat, trimValues, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
+// The guard is part of a header, so the names of the columns change with it.
+watch([textEncoding, decimalSeparator, decodeFormulaGuard], schedulePreviewReloadForTextOptions);
 watch([newTableName, columnMapping, columnGenerators, generatedColumns, columnDataTypes], saveActiveBatchTask, { deep: true });
 watch(wizardStep, (step) => {
   if (step !== "mapping") {

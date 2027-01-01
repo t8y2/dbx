@@ -5678,6 +5678,7 @@ fn is_grid_update_omitted_column(
     primary_key_set: &[String],
 ) -> bool {
     is_synthetic_row_id(database_type, name)
+        || is_sqlserver_rowversion_column(database_type, column_info)
         || is_clickhouse_key_column(database_type, column_info, name, primary_key_set)
         || is_non_identity_generated_column(column_info)
         || is_sqlserver_computed_column(database_type, column_info)
@@ -5713,7 +5714,7 @@ fn is_clickhouse_partition_key_column(
 /// grid copy path carries table metadata (sys.columns) types here, where the
 /// column surfaces as `timestamp`; result-set types (`varbinary` on TDS) would
 /// not identify it.
-fn is_sqlserver_rowversion_column(
+pub fn is_sqlserver_rowversion_column(
     database_type: Option<DatabaseType>,
     column_info: Option<&DataGridColumnInfo>,
 ) -> bool {
@@ -17698,6 +17699,38 @@ mod tests {
             assert_eq!(result.validation_error, None, "{data_type}");
             assert_eq!(result.statements, ["INSERT INTO [dbo].[t] ([name]) VALUES (N'new');"], "{data_type}");
         }
+    }
+
+    #[test]
+    fn editing_a_sqlserver_row_ignores_the_generated_rowversion() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::SqlServer),
+            identifier_quote: None,
+            compatibility_mode: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("dbo".to_string()),
+                table_name: "t".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![
+                    pk_column("id", "int", false, None),
+                    column("name", "nvarchar", true, None),
+                    column("version", "timestamp", false, None),
+                ]),
+            },
+            columns: ["id", "name", "version"].map(String::from).to_vec(),
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("old"), json!("0x0000000000000001")]],
+            dirty_rows: vec![(0, vec![(1, json!("new")), (2, Value::Null)])],
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(result.statements, ["UPDATE [dbo].[t] SET [name] = N'new' WHERE [id] = 1;"]);
     }
 
     #[test]

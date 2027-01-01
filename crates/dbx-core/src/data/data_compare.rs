@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 
 use crate::connection::AppState;
 use crate::data_grid_sql::{
-    format_grid_sql_literal as format_data_grid_sql_literal, is_grid_insert_omitted_column, DataGridColumnInfo,
+    format_grid_sql_literal as format_data_grid_sql_literal, is_grid_insert_omitted_column,
+    is_sqlserver_rowversion_column, DataGridColumnInfo,
 };
 use crate::models::connection::DatabaseType;
 use crate::query::{execute_sql_statement_with_options, QueryExecutionOptions};
@@ -19,8 +20,8 @@ use crate::sql_dialect::{
 };
 use crate::transfer::{
     generate_comment_ddl, generate_create_table_ddl, is_identity_column_extra,
-    is_postgres_generated_always_identity_extra, kingbase_sequence_sync_statement, postgres_sequence_sync_statement,
-    wrap_dameng_identity_insert_sql_for_table,
+    is_postgres_generated_always_identity_extra, kingbase_sequence_sync_statement, postgres_column_type_sql,
+    postgres_sequence_sync_statement, wrap_dameng_identity_insert_sql_for_table,
 };
 
 use super::sample_pairing::retain_shared_sample_rows_by_key;
@@ -233,6 +234,11 @@ pub struct DataCompareFromTablesPreparation {
     pub row_budget: usize,
     #[serde(default)]
     pub sync_eligible: bool,
+    #[serde(default)]
+    pub sync_blocked_by_rowversion: bool,
+    /// Column metadata of an SQL Server target that will be created during sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_column_info: Option<Vec<DataGridColumnInfo>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub degradation_level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -518,8 +524,6 @@ pub async fn prepare_data_compare_from_tables(
             }
         };
 
-    let sync_eligible = matches!(degradation_level, DegradationLevel::Full) && !source_truncated && !target_truncated;
-
     let target_columns = get_columns_core(
         state,
         &options.target_connection_id,
@@ -528,6 +532,13 @@ pub async fn prepare_data_compare_from_tables(
         &options.target_table,
     )
     .await?;
+    let column_info = target_columns.into_iter().map(data_grid_column_info).collect::<Vec<_>>();
+    let sync_blocked_by_rowversion =
+        has_rowversion_sync_key(Some(target_database_type), &options.key_columns, &column_info);
+    let sync_eligible = matches!(degradation_level, DegradationLevel::Full)
+        && !source_truncated
+        && !target_truncated
+        && !sync_blocked_by_rowversion;
 
     // Checksums must judge the same scope the diff judges: an ignored column's value
     // difference is tolerated by the diff, so it cannot flip the checksum verdict.
@@ -554,7 +565,7 @@ pub async fn prepare_data_compare_from_tables(
         columns: options.columns,
         key_columns: options.key_columns,
         ignored_columns: options.ignored_columns,
-        column_info: target_columns.into_iter().map(data_grid_column_info).collect(),
+        column_info,
         source_rows,
         target_rows,
         database_type: Some(target_database_type),
@@ -574,6 +585,8 @@ pub async fn prepare_data_compare_from_tables(
         target_truncated,
         row_budget,
         sync_eligible,
+        sync_blocked_by_rowversion,
+        target_column_info: None,
         degradation_level: Some(degradation_level.to_string()),
         sampling_rate: Some(sampling_rate),
         confidence_score: Some(confidence_score),
@@ -637,7 +650,6 @@ pub async fn prepare_data_compare_missing_target(
     )
     .await?;
     let source_truncated = source_row_count > row_budget as u64;
-    let sync_eligible = !source_truncated;
     let result = missing_target_diff(&column_names, &options.key_columns, source_rows);
     let mut pre_sync_statements = Vec::new();
     pre_sync_statements.push(format!(
@@ -665,7 +677,30 @@ pub async fn prepare_data_compare_missing_target(
         .map(|statement| format!("{statement};")),
     );
 
-    let column_info = source_columns.iter().cloned().map(data_grid_column_info).collect::<Vec<_>>();
+    // The new table's SQL Server types govern insertability and key safety. A source
+    // temporal TIMESTAMP can become DATETIME2, while SQL Server TIMESTAMP is ROWVERSION.
+    let column_info = source_columns
+        .into_iter()
+        .map(|column| {
+            let target_data_type = (target_database_type == DatabaseType::SqlServer).then(|| {
+                postgres_column_type_sql(
+                    &column,
+                    &options.source_schema,
+                    &options.target_schema,
+                    &source_database_type,
+                    &target_database_type,
+                )
+            });
+            let mut info = data_grid_column_info(column);
+            if let Some(data_type) = target_data_type {
+                info.data_type = data_type;
+            }
+            info
+        })
+        .collect::<Vec<_>>();
+    let sync_blocked_by_rowversion =
+        has_rowversion_sync_key(Some(target_database_type), &options.key_columns, &column_info);
+    let sync_eligible = !source_truncated && !sync_blocked_by_rowversion;
     let sync_plan = build_data_compare_sync_plan_from_refs(&[DataCompareSyncPlanTableRef {
         table_name: &options.target_table,
         schema: Some(&options.target_schema),
@@ -688,6 +723,8 @@ pub async fn prepare_data_compare_missing_target(
         target_truncated: false,
         row_budget,
         sync_eligible,
+        sync_blocked_by_rowversion,
+        target_column_info: (target_database_type == DatabaseType::SqlServer).then_some(column_info),
         degradation_level: Some(should_degrade(source_row_count, 0, &threshold).to_string()),
         sampling_rate: Some(if source_truncated { row_budget as f64 / source_row_count.max(1) as f64 } else { 1.0 }),
         confidence_score: Some(if source_truncated { 0.5 } else { 1.0 }),
@@ -737,6 +774,9 @@ fn build_data_compare_sync_plan_from_refs(tables: &[DataCompareSyncPlanTableRef<
     let mut delete_count = 0;
 
     for table in tables {
+        if has_rowversion_sync_key(table.database_type, table.key_columns, table.column_info) {
+            continue;
+        }
         insert_count += table.diff.added.len();
         update_count += table
             .diff
@@ -1794,6 +1834,19 @@ fn column_info_for<'a>(columns: &'a [DataGridColumnInfo], name: &str) -> Option<
     columns.iter().find(|column| column.name.to_ascii_lowercase() == normalized)
 }
 
+// ROWVERSION values come from the target database's counter and cannot carry
+// the source match key into a synced row.
+fn has_rowversion_sync_key(
+    database_type: Option<DatabaseType>,
+    key_columns: &[String],
+    column_info: &[DataGridColumnInfo],
+) -> bool {
+    database_type == Some(DatabaseType::SqlServer)
+        && key_columns
+            .iter()
+            .any(|column| is_sqlserver_rowversion_column(database_type, column_info_for(column_info, column)))
+}
+
 /// Whether a sync statement can give the column a value. Generated, computed and rowversion columns are the
 /// server's own, by the rule an edit in the grid follows.
 fn is_writable_sync_column(
@@ -2746,6 +2799,46 @@ mod tests {
             preparation.sync_sql,
             "INSERT INTO [dbo].[t] ([id], [name]) VALUES (1, N'a');\nUPDATE [dbo].[t] SET [name] = N'new' WHERE [id] = 3;"
         );
+    }
+
+    #[test]
+    fn sqlserver_rowversion_match_keys_keep_compare_read_only() {
+        for data_type in ["timestamp", "rowversion"] {
+            let columns = vec!["version".to_string(), "name".to_string()];
+            let key_columns = vec!["version".to_string()];
+            let column_info = vec![data_compare_column("version", data_type), data_compare_column("name", "nvarchar")];
+            let preparation = prepare_data_compare(DataComparePreparationOptions {
+                ignored_columns: Vec::new(),
+                table_name: "t".to_string(),
+                schema: Some("dbo".to_string()),
+                columns: columns.clone(),
+                key_columns: key_columns.clone(),
+                column_info: column_info.clone(),
+                source_rows: vec![vec![json!("0x0000000000000001"), json!("Ada")]],
+                target_rows: vec![vec![json!("0x0000000000000002"), json!("Ada")]],
+                database_type: Some(DatabaseType::SqlServer),
+            })
+            .unwrap();
+
+            assert_eq!(preparation.result.added.len(), 1);
+            assert_eq!(preparation.result.removed.len(), 1);
+            assert!(preparation.sync_statements.is_empty());
+
+            let plan = build_data_compare_sync_plan(DataCompareSyncPlanOptions {
+                tables: vec![DataCompareSyncPlanTableOptions {
+                    table_name: "t".to_string(),
+                    schema: Some("dbo".to_string()),
+                    columns,
+                    key_columns,
+                    column_info,
+                    diff: preparation.result,
+                    database_type: Some(DatabaseType::SqlServer),
+                    pre_sync_statements: Vec::new(),
+                    sync_eligible: true,
+                }],
+            });
+            assert_eq!((plan.insert_count, plan.delete_count, plan.statement_count), (0, 0, 0));
+        }
     }
 
     #[test]

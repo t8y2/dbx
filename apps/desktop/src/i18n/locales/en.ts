@@ -11334,6 +11334,7 @@ export default {
     batchSummary: "Compared {tables} tables: {different} different, {same} identical, {failed} failed; added {added}, removed {removed}, modified {modified}",
     comparingTable: "Comparing {current}/{total}: {table}",
     keyColumnsInline: "Key columns: {columns}",
+    rowversionSyncBlocked: "Choose a stable match column to sync. SQL Server generates ROWVERSION independently in each database.",
     selectedInline: "Selected {selected}/{total}",
     selectedSummary: "Selected: added {added}, removed {removed}, modified {modified}",
     selectAllKind: "Select all {kind}",

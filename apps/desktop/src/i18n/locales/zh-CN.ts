@@ -11289,6 +11289,7 @@ export default withEnglishFallback({
     batchSummary: "已比较 {tables} 张表：存在差异 {different} 张，一致 {same} 张，失败 {failed} 张；累计新增 {added} 行，删除 {removed} 行，修改 {modified} 行",
     comparingTable: "正在比较 {current}/{total}：{table}",
     keyColumnsInline: "匹配字段：{columns}",
+    rowversionSyncBlocked: "请选择稳定的匹配字段后再同步。SQL Server 在各数据库中独立生成 ROWVERSION。",
     selectedInline: "已选择 {selected}/{total}",
     selectedSummary: "当前选择：新增 {added} 行，删除 {removed} 行，修改 {modified} 行",
     selectAllKind: "全选{kind}",

@@ -2167,6 +2167,7 @@ export default withEnglishFallback({
   tabs: {
     businessTags: "İş etiketləri",
     businessTagsHint: "Açıq cədvəlləri və saxlanmış sorğuları seçin. Etiket onları saxlanmış SQL-i icra etmədən və digər vərəqləri bağlamadan açır.",
+    businessTagsInvalid: "Teq məlumatları yanlışdır. Orijinal məzmun saxlanılıb. Məlumatı bərpa etdikdən sonra yenidən cəhd edin.",
     businessTagsStorageError: "Etiketlər oxunmadı və ya saxlanmadı. Başqa pəncərədə dəyişmiş ola bilər. Yenidən açın.",
     sql: "SQL",
     emptyGroup: "Açıq vərəq yoxdur",

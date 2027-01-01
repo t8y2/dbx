@@ -2795,6 +2795,7 @@ export default withEnglishFallback({
   tabs: {
     businessTags: "業務標籤",
     businessTagsHint: "從已開啟的資料表和SQL庫查詢中選取。按一下標籤即可開啟資料表和查詢，不執行儲存的SQL或關閉其他分頁。",
+    businessTagsInvalid: "業務標籤資料格式異常，已保留原始內容。請在資料復原後重試。",
     businessTagsStorageError: "無法儲存或讀取標籤，可能已在其他視窗變更。請重新開啟。",
     sql: "SQL",
     emptyGroup: "暫無開啟的頁籤",

@@ -3073,6 +3073,7 @@ export default withEnglishFallback({
   tabs: {
     businessTags: "業務タグ",
     businessTagsHint: "開いているテーブルと保存済みクエリから選択します。タグを押して開いても、保存済みSQLは実行せず、他のタブは閉じません。",
+    businessTagsInvalid: "業務タグのデータ形式が不正です。元の内容は保持されています。復元後に再試行してください。",
     businessTagsStorageError: "タグの読み書きに失敗しました。他のウィンドウで変更された可能性があります。開き直してください。",
     sqlTruncatedOnRestore: "{count} 個のタブで SQL がセッション復元の上限を超えたため、先頭部分のみ保持されました。全文は以下に保存されました:\n{detail}",
     sqlTruncatedNoPath: "（復元ファイルを利用できないため、切り捨てられた部分は保存されませんでした）",

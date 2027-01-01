@@ -2902,6 +2902,7 @@ export default withEnglishFallback({
   tabs: {
     businessTags: "Etiquetas de trabajo",
     businessTagsHint: "Selecciona tablas y consultas guardadas abiertas. Pulsa una etiqueta para abrirlas sin ejecutar SQL guardado ni cerrar otras pestañas.",
+    businessTagsInvalid: "Datos de etiquetas no válidos. Se conserva el contenido original. Vuelve a intentarlo tras restaurar los datos.",
     businessTagsStorageError: "No se pudieron leer o guardar las etiquetas. Pueden haber cambiado. Vuelve a abrir el diálogo.",
     sql: "SQL",
     emptyGroup: "No hay pestañas abiertas",

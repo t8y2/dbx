@@ -2899,6 +2899,7 @@ export default withEnglishFallback({
   tabs: {
     businessTags: "Etiquetas de trabalho",
     businessTagsHint: "Selecione tabelas e consultas salvas abertas. Clique na etiqueta para abri-las sem executar SQL salvo nem fechar outras abas.",
+    businessTagsInvalid: "Dados de etiquetas inválidos. O conteúdo original foi mantido. Tente novamente após restaurar os dados.",
     businessTagsStorageError: "Falha ao ler ou salvar etiquetas. Outra janela pode tê-las alterado. Reabra o diálogo.",
     sql: "SQL",
     emptyGroup: "Nenhuma aba aberta",

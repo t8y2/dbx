@@ -2460,6 +2460,7 @@ export default withEnglishFallback({
   tabs: {
     businessTags: "Tagi robocze",
     businessTagsHint: "Wybierz otwarte tabele i zapisane zapytania. Kliknięcie tagu otworzy je bez wykonywania zapisanego SQL ani zamykania innych kart.",
+    businessTagsInvalid: "Nieprawidłowe dane etykiet. Zachowano oryginalną treść. Spróbuj ponownie po przywróceniu danych.",
     businessTagsStorageError: "Nie można odczytać lub zapisać tagów. Być może zostały zmienione w innym oknie. Otwórz okno ponownie.",
     sql: "SQL",
     emptyGroup: "Brak otwartych kart",

@@ -9,7 +9,8 @@ import { useQueryStore } from "@/stores/queryStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
-import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { useToast } from "@/composables/useToast";
+import { safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { businessTagEntry, businessTagKey, readBusinessTags, type BusinessTagEntry, type BusinessTag } from "@/lib/tabs/businessTags";
 
 const open = defineModel<boolean>("open", { required: true });
@@ -19,8 +20,18 @@ const connections = useConnectionStore();
 const library = useSavedSqlStore();
 const { openTableTarget } = useNavigationTargets({ showFieldLineageDialog: ref(false), showDatabaseSearchDialog: ref(false), showDiagramDialog: ref(false) });
 const storageKey = "dbx-business-tags-v1";
-let snapshot = safeLocalStorageGet(storageKey);
-const tags = ref(readBusinessTags(snapshot));
+const { toast } = useToast();
+let snapshot: string | null | undefined;
+const tags = ref<BusinessTag[] | null>(null);
+
+// null 表示此窗口还没有标签，访问失败时不能把已有内容当成空列表。
+function readSnapshot() {
+  try {
+    return globalThis.localStorage?.getItem(storageKey);
+  } catch {
+    return undefined;
+  }
+}
 const editing = ref<BusinessTag>();
 const removing = ref<BusinessTag>();
 const name = ref("");
@@ -67,7 +78,7 @@ function save() {
     next[index < 0 ? next.length : index] = { name: name.value.trim(), entries };
   } else return;
   const json = JSON.stringify(next);
-  if (safeLocalStorageGet(storageKey) !== snapshot || !safeLocalStorageSet(storageKey, json)) {
+  if (snapshot === undefined || readSnapshot() !== snapshot || !safeLocalStorageSet(storageKey, json)) {
     error.value = t("tabs.businessTagsStorageError");
     return;
   }
@@ -77,19 +88,25 @@ function save() {
   error.value = "";
 }
 
+function findOpenEntry(entry: BusinessTagEntry) {
+  return queries.tabs.find((tab) => {
+    const current = businessTagEntry(tab);
+    return current && businessTagKey(current) === businessTagKey(entry);
+  });
+}
+
 async function restore(tag: BusinessTag) {
   if (busy.value) return;
   busy.value = true;
   error.value = "";
+  let background = false;
   try {
+    const pending = [];
     for (const entry of tag.entries) {
       if (!open.value) return;
       const connection = connections.getConfig(entry.connectionId);
       if (!connection) throw new Error(t("sidebar.locateTargetNotFound"));
-      const existing = queries.tabs.find((tab) => {
-        const current = businessTagEntry(tab);
-        return current && businessTagKey(current) === businessTagKey(entry);
-      });
+      const existing = findOpenEntry(entry);
       if (existing) {
         queries.switchTab(existing.id);
       } else if (entry.kind === "query") {
@@ -98,21 +115,33 @@ async function restore(tag: BusinessTag) {
         if (!file || file.connectionId !== entry.connectionId || connections.getConfig(entry.connectionId) !== connection || queries.tabs.some((tab) => tab.savedSqlId === entry.fileId)) throw new Error(t("sidebar.locateTargetNotFound"));
         queries.openSavedSql(file, { targetMode: "saved" });
       } else {
-        // 只打开表的当前数据，不从标签恢复任意过滤条件或历史 SQL。
-        await openTableTarget({ connectionId: entry.connectionId, database: entry.database, catalog: entry.catalog, schema: entry.schema, tableName: entry.tableName, tableType: entry.tableType, whereInput: "" });
+        pending.push({ entry, connection });
       }
     }
     open.value = false;
+    background = true;
+    // 先恢复已有页和 SQL 库查询，再逐表读取，避免慢查询占用对话框或同时占满连接池。
+    for (const { entry, connection } of pending) {
+      if (connections.getConfig(entry.connectionId) !== connection) throw new Error(t("sidebar.locateTargetNotFound"));
+      if (findOpenEntry(entry)) continue;
+      // 只打开表的当前数据，不从标签恢复任意过滤条件或历史 SQL。
+      await openTableTarget({ connectionId: entry.connectionId, database: entry.database, catalog: entry.catalog, schema: entry.schema, tableName: entry.tableName, tableType: entry.tableType });
+    }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    const message = e instanceof Error ? e.message : String(e);
+    if (background) toast(message, 5000);
+    else error.value = message;
   } finally {
     busy.value = false;
   }
 }
 
-onMounted(async () => {
+async function loadTags() {
+  snapshot = readSnapshot();
+  tags.value = snapshot === undefined ? null : readBusinessTags(snapshot);
+  error.value = "";
   if (!tags.value) {
-    error.value = t("tabs.businessTagsStorageError");
+    error.value = t(snapshot === undefined ? "tabs.businessTagsStorageError" : "tabs.businessTagsInvalid");
     return;
   }
   if (tags.value.length === 0) edit();
@@ -121,7 +150,9 @@ onMounted(async () => {
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   }
-});
+}
+
+onMounted(loadTags);
 </script>
 
 <template>
@@ -168,6 +199,7 @@ onMounted(async () => {
           <Button :disabled="!!editing && (!name.trim() || !checked.length || duplicate)" @click="save">{{ t(removing ? "common.delete" : "common.save") }}</Button>
         </template>
         <Button v-else-if="tags" :disabled="busy" @click="edit()"><Plus class="size-4" />{{ t("connectionGroup.newGroup") }}</Button>
+        <Button v-else variant="outline" @click="loadTags">{{ t("common.retry") }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

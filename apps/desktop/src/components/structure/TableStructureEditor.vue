@@ -2755,9 +2755,9 @@ const triggerTimingOptions = computed(() => (databaseType.value === "sqlserver" 
 const triggerEventOptions = ["INSERT", "UPDATE", "DELETE"];
 const metadataSchema = computed(() => (props.exactIdentity ? (props.schema ?? "") : connectionObjectTreeQuerySchema(connection.value, props.database, props.schema)));
 const oracleGrantsTarget = computed(() => {
-  const { connectionId, database, tableName, tableType, catalog } = props;
-  const schema = metadataSchema.value;
-  if (databaseType.value !== "oracle" || (tableType && tableType !== "table") || !connectionId || !database || !schema || !tableName) return;
+  // 字典查询必须有明确表属主，不能把连接服务名当作模式名。
+  const { connectionId, database, schema, tableName, tableType, catalog } = props;
+  if (databaseType.value !== "oracle" || (tableType && tableType !== "table") || !connectionId || !database || !schema?.trim() || !tableName) return undefined;
   return { connectionId, database, schema, tableName, catalog };
 });
 const oracleGrantsOpen = ref(false);

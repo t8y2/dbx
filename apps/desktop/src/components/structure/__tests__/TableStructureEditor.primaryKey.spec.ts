@@ -228,7 +228,7 @@ it("reads Oracle table and column grants only on demand and keeps the partition 
     const column = sql.includes("ALL_COL_PRIVS");
     return { columns: ["GRANTEE", "PRIVILEGE", "GRANTOR", "COLUMN_NAME"], rows: [["REPORTS", column ? "UPDATE" : "SELECT", "APP", column ? "TENANT" : null]], affected_rows: 0, execution_time_ms: 1 };
   });
-  const target = reactive({ connectionId: "ora", database: "sales", schema: "APP", tableName: "Items'24", initialTab: "partitions" as const, initialTabRequestId: 1 });
+  const target = reactive({ connectionId: "ora", database: "sales", schema: "APP", tableName: "Items'24", tableType: "table" as "table" | "view", initialTab: "partitions" as const, initialTabRequestId: 1 });
   const host = document.body.appendChild(document.createElement("div"));
   const pinia = createPinia();
   const app = createApp(() => h(TooltipProvider, null, () => h(TableStructureEditor, { ...target })));
@@ -256,6 +256,22 @@ it("reads Oracle table and column grants only on demand and keeps the partition 
     await nextTick();
     expect(grants()).toBeNull();
     expect(reads).toHaveLength(4);
+    host.querySelector<HTMLButtonElement>("[data-structure-table-grants]")!.click();
+    await vi.waitFor(() => expect(reads).toHaveLength(8));
+    expect(reads.slice(4).every((sql) => sql.includes(" = 'ARCHIVE' AND TABLE_NAME = 'Items''24'"))).toBe(true);
+    target.tableType = "view";
+    await nextTick();
+    expect(grants()).toBeNull();
+    expect(host.querySelector("[data-structure-table-grants]")).toBeNull();
+    target.tableType = "table";
+    target.schema = "";
+    await nextTick();
+    expect(host.querySelector("[data-structure-table-grants]")).toBeNull();
+    target.schema = "APP";
+    target.tableName = "";
+    await nextTick();
+    expect(host.querySelector("[data-structure-table-grants]")).toBeNull();
+    expect(reads).toHaveLength(8);
   } finally {
     app.unmount();
     host.remove();

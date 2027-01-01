@@ -39,6 +39,7 @@ import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStor
 import type { TransferColumnNameCase, TransferContent, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/api";
 import { crossFamilyTransferableKinds, isSameTransferFamily, isTransferPairSupported, transferObjectFamily, transferObjectKindsForDatabase, transferSchemasForDatabase } from "@/lib/database/transferObjectKinds";
 import ObjectSelectionTree from "@/components/transfer/ObjectSelectionTree.vue";
+import TransferSequence from "./TransferSequence.vue";
 import TransferTaskTree from "@/components/transfer/TransferTaskTree.vue";
 import DataTransferProgressDialog from "@/components/transfer/DataTransferProgressDialog.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
@@ -2348,6 +2349,7 @@ watch(
         </div>
       </div>
 
+      <TransferSequence :disabled="isSubmitting" />
       <DialogFooter class="shrink-0">
         <div class="mr-auto flex items-center gap-2">
           <Switch id="transfer-auto-close-on-start" v-model="autoCloseOnStart" size="sm" />

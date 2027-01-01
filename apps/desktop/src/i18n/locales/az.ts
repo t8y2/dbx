@@ -280,6 +280,9 @@ export default withEnglishFallback({
     partial: "Əmrlər ayrı-ayrılıqda tətbiq olunur. Xəta baş verərsə, bəzi dəyişikliklər saxlanıla bilər.",
   },
   tableColumnPaste,
+  graph: {
+    connectResultNodes: "Nəticə düyünlərini birləşdir",
+  },
   objectDependencies: {
     dependencies: "Asılılıqlar",
     dependents: "Asılı obyektlər",

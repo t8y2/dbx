@@ -645,6 +645,7 @@ export default withEnglishFallback({
     zoomOut: "缩小",
     fit: "适应画布",
     layout: "重新布局",
+    connectResultNodes: "连接结果节点",
     exportPng: "导出 PNG",
     clearSelection: "取消选择",
     save: "保存",

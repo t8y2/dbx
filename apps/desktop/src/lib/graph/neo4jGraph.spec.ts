@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { applyNeo4jGraphPropertyToResult, buildNeo4jGraphExpand, buildNeo4jGraphPropertyUpdate } from "./neo4jGraph";
+import { applyNeo4jGraphPropertyToResult, buildNeo4jGraphConnectNodes, buildNeo4jGraphConnectNodesFallback, buildNeo4jGraphExpand, buildNeo4jGraphPropertyUpdate, isNeo4jUnknownElementIdError, NEO4J_CONNECT_MAX_EDGES, NEO4J_CONNECT_MAX_NODES } from "./neo4jGraph";
 import { extractGraphCells, graphPropertyFromUpdateResult, type GraphEdge, type GraphNode } from "./graphResult";
 import { graphAdapterForDatabase } from "./graphAdapters";
+import { isProvenReadOnlyCypher } from "@/lib/sql/cypherReadOnly";
 import type { QueryResult } from "@/types/database";
 
 const node: GraphNode = { id: "n", vid: { type: "neo4j-element-id", value: "4:sample:1" }, labels: ["Person"], properties: [{ owner: "", name: "age", type: "int", value: "9007199254740993" }] };
@@ -78,7 +79,63 @@ describe("Neo4j graph adapter", () => {
     expect(result.rows[0][0]).toBe('(:Person {"age":9007199254740994})');
     expect(result.graph_data?.nodes[0].properties[0].value).toBe("9007199254740994");
     expect(graphAdapterForDatabase("neo4j")?.buildExpand).toBe(buildNeo4jGraphExpand);
+    expect(graphAdapterForDatabase("neo4j")?.buildConnectNodes).toBe(buildNeo4jGraphConnectNodes);
     expect(graphAdapterForDatabase("nebula")).toBeDefined();
+    expect(graphAdapterForDatabase("nebula")?.buildConnectNodes).toBeUndefined();
     expect(graphAdapterForDatabase("mysql")).toBeUndefined();
+  });
+
+  it("builds bounded read-only connect-nodes queries for Neo4j 4.x numeric id() and 5.x elementId()", () => {
+    const legacyNodes: GraphNode[] = [
+      { id: "n1", vid: { type: "neo4j-id", value: "1" }, labels: ["Person"], properties: [] },
+      { id: "n2", vid: { type: "neo4j-id", value: "9007199254740993" }, labels: ["Person"], properties: [] },
+      { id: "n1-dup", vid: { type: "neo4j-id", value: "1" }, labels: ["Person"], properties: [] },
+    ];
+    const legacyQuery = buildNeo4jGraphConnectNodes(legacyNodes)!;
+    expect(legacyQuery).toBe(`WITH [1, 9007199254740993] AS dbx_ids MATCH (a)-[r]->(b) WHERE id(a) IN dbx_ids AND id(b) IN dbx_ids RETURN r LIMIT ${NEO4J_CONNECT_MAX_EDGES}`);
+    expect(legacyQuery).not.toContain("elementId");
+    expect(isProvenReadOnlyCypher(legacyQuery)).toBe(true);
+
+    const modernNodes: GraphNode[] = [
+      { id: "m1", vid: { type: "neo4j-element-id", value: "4:sample:1" }, labels: ["Person"], properties: [] },
+      { id: "m2", vid: { type: "neo4j-element-id", value: "4:sample:2" }, labels: ["Company"], properties: [] },
+      { id: "m1-dup", vid: { type: "neo4j-element-id", value: "4:sample:1" }, labels: ["Person"], properties: [] },
+    ];
+    const modernQuery = buildNeo4jGraphConnectNodes(modernNodes)!;
+    expect(modernQuery).toBe(`WITH ["4:sample:1", "4:sample:2"] AS dbx_ids MATCH (a)-[r]->(b) WHERE elementId(a) IN dbx_ids AND elementId(b) IN dbx_ids RETURN r LIMIT ${NEO4J_CONNECT_MAX_EDGES}`);
+    expect(isProvenReadOnlyCypher(modernQuery)).toBe(true);
+
+    // Single node still queries so self-loops `(n)-[r]->(n)` are discovered.
+    expect(buildNeo4jGraphConnectNodes([legacyNodes[0]])).toBe(`WITH [1] AS dbx_ids MATCH (a)-[r]->(b) WHERE id(a) IN dbx_ids AND id(b) IN dbx_ids RETURN r LIMIT ${NEO4J_CONNECT_MAX_EDGES}`);
+  });
+
+  it("caps connect-nodes batches, filters unsafe identities, and falls back from unknown elementId()", () => {
+    const oversized = Array.from({ length: NEO4J_CONNECT_MAX_NODES + 25 }, (_, index): GraphNode => ({
+      id: `n-${index}`,
+      vid: { type: "neo4j-id", value: String(index) },
+      labels: ["Node"],
+      properties: [],
+    }));
+    const cappedQuery = buildNeo4jGraphConnectNodes(oversized)!;
+    const idList = cappedQuery.slice(cappedQuery.indexOf("[") + 1, cappedQuery.indexOf("]")).split(", ");
+    expect(idList).toHaveLength(NEO4J_CONNECT_MAX_NODES);
+    expect(idList[0]).toBe("0");
+    expect(idList[idList.length - 1]).toBe(String(NEO4J_CONNECT_MAX_NODES - 1));
+
+    expect(buildNeo4jGraphConnectNodes([])).toBeUndefined();
+    expect(buildNeo4jGraphConnectNodes([{ ...node, vid: undefined }])).toBeUndefined();
+    expect(buildNeo4jGraphConnectNodes([{ ...node, vid: { type: "neo4j-id", value: "1; DELETE n" } }])).toBeUndefined();
+    expect(buildNeo4jGraphConnectNodes([{ ...node, vid: { type: "neo4j-element-id", value: "bad\u0000id" } }])).toBeUndefined();
+
+    const numericElementNodes: GraphNode[] = [
+      { id: "e1", vid: { type: "neo4j-element-id", value: "10" }, labels: ["Person"], properties: [] },
+      { id: "e2", vid: { type: "neo4j-element-id", value: "20" }, labels: ["Person"], properties: [] },
+    ];
+    expect(isNeo4jUnknownElementIdError("Neo.ClientError.Statement.SyntaxError: Unknown function 'elementId'")).toBe(true);
+    expect(isNeo4jUnknownElementIdError(new Error("Unknown function `elementId`"))).toBe(true);
+    expect(isNeo4jUnknownElementIdError("Connection refused")).toBe(false);
+    expect(buildNeo4jGraphConnectNodesFallback(numericElementNodes, new Error("Unknown function 'elementId'"))).toBe(`WITH [10, 20] AS dbx_ids MATCH (a)-[r]->(b) WHERE id(a) IN dbx_ids AND id(b) IN dbx_ids RETURN r LIMIT ${NEO4J_CONNECT_MAX_EDGES}`);
+    expect(buildNeo4jGraphConnectNodesFallback([node], new Error("Unknown function 'elementId'"))).toBeUndefined();
+    expect(buildNeo4jGraphConnectNodesFallback(numericElementNodes, new Error("Syntax error"))).toBeUndefined();
   });
 });

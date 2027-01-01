@@ -39,8 +39,73 @@ export function buildNeo4jGraphPropertyUpdate(entity: GraphNode | GraphEdge, pro
   return `MATCH ${pattern} WHERE ${predicates.join(" AND ")} SET ${target} = ${target} WITH ${variable} WHERE ${target} = ${propertyValue(property.type, property.value)} SET ${target} = ${propertyValue(property.type, value)} RETURN ${target} AS dbx_value`;
 }
 
+export const NEO4J_CONNECT_MAX_NODES = 500;
+export const NEO4J_CONNECT_MAX_EDGES = 2000;
+
+function tryInteger(value: string | boolean): string | undefined {
+  try {
+    return integer(value);
+  } catch {
+    return undefined;
+  }
+}
+
+export function isNeo4jUnknownElementIdError(error: unknown): boolean {
+  const message = typeof error === "string" ? error : error instanceof Error ? error.message : String(error ?? "");
+  return /unknown function\s*['"`]?elementid['"`]?/iu.test(message);
+}
+
 export function buildNeo4jGraphExpand(node: GraphNode): string {
   return `MATCH (n) WHERE ${identity("n", node.vid)} OPTIONAL MATCH (n)-[r]-(m) RETURN n, r, m LIMIT 200`;
+}
+
+// Bound both the ID list and returned edge count so large `MATCH (n) RETURN n` results stay responsive.
+export function buildNeo4jGraphConnectNodes(nodes: readonly GraphNode[], forceLegacyIds = false): string | undefined {
+  let mode: "neo4j-id" | "neo4j-element-id" | undefined = forceLegacyIds ? "neo4j-id" : undefined;
+  if (!mode) {
+    for (const node of nodes) {
+      if (node.vid?.type === "neo4j-id" && tryInteger(node.vid.value) !== undefined) {
+        mode = "neo4j-id";
+        break;
+      }
+      if (node.vid?.type === "neo4j-element-id" && node.vid.value && !JSON.stringify(node.vid.value).includes("\\u")) {
+        mode = "neo4j-element-id";
+        break;
+      }
+    }
+  }
+  if (!mode) return undefined;
+
+  const literals: string[] = [];
+  const seen = new Set<string>();
+  for (const node of nodes) {
+    if (literals.length >= NEO4J_CONNECT_MAX_NODES) break;
+    const vid = node.vid;
+    if (!vid) continue;
+    if (mode === "neo4j-id") {
+      if (vid.type !== "neo4j-id" && (!forceLegacyIds || vid.type !== "neo4j-element-id")) continue;
+      const numeric = tryInteger(vid.value);
+      if (numeric === undefined || seen.has(numeric)) continue;
+      seen.add(numeric);
+      literals.push(numeric);
+    } else {
+      if (vid.type !== "neo4j-element-id" || !vid.value) continue;
+      const serialized = JSON.stringify(vid.value);
+      // Reject `\u` escapes so strict Cypher read-only verification always accepts the query.
+      if (serialized.includes("\\u") || seen.has(serialized)) continue;
+      seen.add(serialized);
+      literals.push(serialized);
+    }
+  }
+  if (!literals.length) return undefined;
+  const fn = mode === "neo4j-id" ? "id" : "elementId";
+  return `WITH [${literals.join(", ")}] AS dbx_ids MATCH (a)-[r]->(b) WHERE ${fn}(a) IN dbx_ids AND ${fn}(b) IN dbx_ids RETURN r LIMIT ${NEO4J_CONNECT_MAX_EDGES}`;
+}
+
+export function buildNeo4jGraphConnectNodesFallback(nodes: readonly GraphNode[], error: unknown): string | undefined {
+  if (!isNeo4jUnknownElementIdError(error)) return undefined;
+  if (!nodes.some((node) => node.vid?.type === "neo4j-element-id" && !!node.vid.value)) return undefined;
+  return buildNeo4jGraphConnectNodes(nodes, true);
 }
 
 function propertiesJSON(properties: GraphProperty[]): string {

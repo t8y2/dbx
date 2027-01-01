@@ -498,6 +498,7 @@ export default withEnglishFallback({
     zoomOut: "Riduci",
     fit: "Adatta il grafo",
     layout: "Riorganizza",
+    connectResultNodes: "Collega i nodi del risultato",
     exportPng: "Esporta PNG",
     clearSelection: "Deseleziona",
     save: "Salva",

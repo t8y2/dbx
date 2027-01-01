@@ -3,10 +3,15 @@ import { classifySqlRisk } from "./sqlRisk";
 
 describe("Neo4j read-only query safety", () => {
   it.each(["SHOW DATABASES", "EXPLAIN MATCH (n) RETURN n"])("preserves read-only metadata and plans: %s", (sql) => expect(classifySqlRisk(sql, { dialect: "neo4j" }).risk).toBe("read"));
-  it.each(["MATCH (n)-->(m) RETURN n,m", "MATCH (n) WHERE elementId(n) = '4:id:1' OPTIONAL MATCH (n)-[r]-(m) RETURN n,r,m LIMIT 200", "// SET is a comment\nMATCH (n:`DELETE`) WHERE n.name = 'CREATE; SET' RETURN n", "UNWIND [1,2] AS x RETURN x; RETURN 1", "/* comment */ WITH 1 AS x RETURN x"])(
-    "allows pure Cypher reads: %s",
-    (sql) => expect(classifySqlRisk(sql, { dialect: "neo4j" }).risk).toBe("read"),
-  );
+  it.each([
+    "MATCH (n)-->(m) RETURN n,m",
+    "MATCH (n) WHERE elementId(n) = '4:id:1' OPTIONAL MATCH (n)-[r]-(m) RETURN n,r,m LIMIT 200",
+    "WITH [1, 2, 3] AS dbx_ids MATCH (a)-[r]->(b) WHERE id(a) IN dbx_ids AND id(b) IN dbx_ids RETURN r LIMIT 2000",
+    'WITH ["4:id:1", "4:id:2"] AS dbx_ids MATCH (a)-[r]->(b) WHERE elementId(a) IN dbx_ids AND elementId(b) IN dbx_ids RETURN r LIMIT 2000',
+    "// SET is a comment\nMATCH (n:`DELETE`) WHERE n.name = 'CREATE; SET' RETURN n",
+    "UNWIND [1,2] AS x RETURN x; RETURN 1",
+    "/* comment */ WITH 1 AS x RETURN x",
+  ])("allows pure Cypher reads: %s", (sql) => expect(classifySqlRisk(sql, { dialect: "neo4j" }).risk).toBe("read"));
 
   it.each([
     "MATCH (n)-->(m) SET n.x = 1 RETURN n",

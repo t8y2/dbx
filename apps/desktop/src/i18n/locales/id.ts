@@ -225,6 +225,9 @@ export default withEnglishFallback({
     partial: "Pernyataan diterapkan satu per satu. Sebagian perubahan mungkin tetap berlaku jika terjadi kesalahan.",
   },
   tableColumnPaste,
+  graph: {
+    connectResultNodes: "Hubungkan node hasil",
+  },
   objectDependencies: {
     dependencies: "Dependensi",
     dependents: "Objek yang bergantung",

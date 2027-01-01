@@ -500,6 +500,7 @@ export default withEnglishFallback({
     zoomOut: "Alejar",
     fit: "Ajustar grafo",
     layout: "Reorganizar",
+    connectResultNodes: "Conectar nodos de resultado",
     exportPng: "Exportar PNG",
     clearSelection: "Deseleccionar",
     save: "Guardar",

@@ -280,6 +280,9 @@ export default withEnglishFallback({
     partial: "Komutlar ayrı ayrı uygulanır. Hata durumunda bazı değişiklikler kalıcı olabilir.",
   },
   tableColumnPaste,
+  graph: {
+    connectResultNodes: "Sonuç düğümlerini bağla",
+  },
   objectDependencies: {
     dependencies: "Bağımlılıklar",
     dependents: "Bağımlı nesneler",

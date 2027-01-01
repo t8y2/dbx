@@ -4552,13 +4552,27 @@ fn postgres_column_type_sql(
     source_db: &DatabaseType,
     target_db: &DatabaseType,
 ) -> String {
+    let mapped_type = mapped_column_type_sql(column, source_schema, target_schema, source_db, target_db);
+    // A ClickHouse column takes no NULL unless its type says so: it would store 0, an empty text
+    // or the year 1970 instead. A type of ClickHouse itself already says it, and a key column
+    // must not be Nullable.
+    let needs_nullable = *target_db == DatabaseType::ClickHouse && source_db != target_db;
+    if needs_nullable && column.is_nullable && !column.is_primary_key {
+        format!("Nullable({mapped_type})")
+    } else {
+        mapped_type
+    }
+}
+
+fn mapped_column_type_sql(
+    column: &db::ColumnInfo,
+    source_schema: &str,
+    target_schema: &str,
+    source_db: &DatabaseType,
+    target_db: &DatabaseType,
+) -> String {
     let clickhouse_type = clickhouse_temporal_column_type(column, source_db, target_db)
         .or_else(|| clickhouse_numeric_column_type(column, source_db, target_db));
-    if is_mongodb_transfer_type(source_db) && *target_db == DatabaseType::ClickHouse {
-        // Any document can lack a field. ClickHouse would otherwise store 0 or the year 1970.
-        let mapped_type = clickhouse_type.unwrap_or_else(|| map_column_type(&column.data_type, source_db, target_db));
-        return format!("Nullable({mapped_type})");
-    }
     if let Some(mapped_type) = clickhouse_type {
         return mapped_type;
     }
@@ -25201,7 +25215,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             None,
         );
 
-        assert!(ddl.contains("`created_at` DateTime64(6)"), "ddl: {ddl}");
+        assert!(ddl.contains("`created_at` Nullable(DateTime64(6))"), "ddl: {ddl}");
     }
 
     #[test]
@@ -26470,6 +26484,28 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             |column| clickhouse_temporal_column_type(column, &DatabaseType::Postgres, &DatabaseType::ClickHouse);
         assert_eq!(ddl_type(&zoned).as_deref(), Some("DateTime64(3, 'UTC')"));
         assert_eq!(ddl_type(&test_column("t", "timestamp(3)")).as_deref(), Some("DateTime64(3)"));
+    }
+
+    #[test]
+    fn only_columns_that_can_be_null_are_nullable_in_clickhouse() {
+        use DatabaseType::*;
+        let column = |data_type: &str, is_nullable: bool, is_primary_key: bool| db::ColumnInfo {
+            is_nullable,
+            is_primary_key,
+            ..test_column("c", data_type)
+        };
+        for (source, column, expected) in [
+            (Postgres, column("integer", true, false), "Nullable(INTEGER)"),
+            (Postgres, column("integer", false, false), "INTEGER"),
+            (Postgres, column("integer", true, true), "INTEGER"),
+            (Mysql, column("datetime(3)", true, false), "Nullable(DateTime64(3))"),
+            (Postgres, column("integer[]", true, false), "Nullable(TEXT)"),
+            (ClickHouse, column("Array(Int32)", true, false), "Array(Int32)"),
+            (ClickHouse, column("Nullable(Int32)", true, false), "Nullable(Int32)"),
+        ] {
+            assert_eq!(postgres_column_type_sql(&column, "", "", &source, &ClickHouse), expected, "{source:?}");
+        }
+        assert_eq!(postgres_column_type_sql(&column("integer", true, false), "", "", &Postgres, &Mysql), "INT");
     }
 
     #[test]

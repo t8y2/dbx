@@ -11,13 +11,14 @@ vi.mock("@/lib/backend/platform", () => ({ isWindows: vi.fn() }));
 let unmount: () => void;
 afterEach(() => unmount());
 
-function mount(windows: boolean, overrides: Partial<McpServerStatus> = {}) {
+function mount(windows: boolean, overrides: Partial<McpServerStatus> = {}, web = false) {
   vi.mocked(isWindows).mockReturnValue(windows);
   const root = document.createElement("div");
   const onCopy = vi.fn();
   const onInstall = vi.fn();
   const onDismiss = vi.fn();
   const app = createApp(McpInstallPanel, {
+    web,
     mcpStatus: {
       installed: true,
       installation_source: "native",
@@ -71,4 +72,16 @@ it("keeps Homebrew's original command visible with no Windows alternatives", () 
   expect(root.querySelector("details")).toBeNull();
   root.querySelector("button")!.click();
   expect(onCopy).toHaveBeenCalledWith("install", "brew upgrade t8y2/tap/dbx-mcp");
+});
+
+it.each([false, true])("offers a copy-only npm upgrade command in Web regardless of Windows detection (%s)", (windows) => {
+  const { root, onCopy, onInstall } = mount(windows, {}, true);
+  const command = "npm install -g @dbx-app/mcp-server@latest";
+  expect(root.textContent).toContain(command);
+  expect(root.textContent).toContain(en.settings.mcpUpdateCommand);
+  expect(root.textContent).not.toMatch(/powershell|brew upgrade|SHA512 mismatch/i);
+  expect(root.querySelectorAll("button")).toHaveLength(1);
+  root.querySelector("button")!.click();
+  expect(onCopy).toHaveBeenCalledExactlyOnceWith("install", command);
+  expect(onInstall).not.toHaveBeenCalled();
 });

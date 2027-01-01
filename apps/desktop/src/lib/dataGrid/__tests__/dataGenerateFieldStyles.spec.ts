@@ -28,3 +28,20 @@ it("preserves long digit strings and leading zeros through preview, INSERT and s
     random.mockRestore();
   }
 });
+
+it("keeps the existing bounds for keys, unrelated names and decimals", () => {
+  const base = { dataType: "int", numericPrecision: 10 };
+  expect(defaultGeneratorParams("age", { ...base, uniqueConstraint: true }, "number")).toMatchObject({ max: 999999, unique: true });
+  expect(defaultGeneratorParams("sex", { ...base, isPrimaryKey: true }, "number").max).toBe(999999);
+  expect(defaultGeneratorParams("package", base, "number").max).toBe(999999);
+  expect(defaultGeneratorParams("age", { dataType: "decimal(5,2)" }, "number").numberType).toBe("decimal");
+  expect(findGeneratorKey("gender", "varchar(10)")).toBe("gender");
+  expect(findGeneratorKey("sex", "tinyint(1)")).toBe("enum");
+  expect(generateValue("age", "integer", "number", 0, { min: 121, max: 121 })).toBe(121);
+});
+
+it("fits digits to the character budget and leaves other formats available", () => {
+  expect(generateValue("code", "varchar(7)", "text", 0, { digitsOnly: true, minLength: 16, maxLength: 32 }, null, "mysql")).toMatch(/^\d{7}$/);
+  expect(generateValue("code", "varchar(50)", "text", 0, { digitsOnly: true, minLength: 28, maxLength: 32 }, null, "mysql")).toMatch(/^\d{28,32}$/);
+  expect(generateValue("code", "varchar(50)", "text", 0, { digitsOnly: false, textFormat: "version" })).toMatch(/^v?\d+\.\d+\.\d+$/);
+});

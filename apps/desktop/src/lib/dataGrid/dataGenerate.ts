@@ -111,6 +111,7 @@ export interface GeneratorParams {
   // text
   minLength?: number;
   maxLength?: number;
+  digitsOnly?: boolean;
   textFormat?: "lorem" | "alphanumeric" | "hex" | "bcrypt" | "version" | "language" | "currency" | "slug" | "tag_list" | "level" | "channel";
   // date/time
   allDay?: boolean;
@@ -1432,6 +1433,11 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
     if (shape) return constrainOracleNumber({ ...params, min: 0, max: 999999 }, shape);
     const isDecimal = type.includes("decimal") || type.includes("numeric") || type.includes("float") || type.includes("double") || type === "real";
     const col = _columnName.toLowerCase();
+    // 仅为普通整数列提供可编辑的初始范围，避免压缩主键和唯一列的可用值域。
+    if (!attrs.isPrimaryKey && !attrs.uniqueConstraint && !attrs.isAutoIncrement && /^(?:tinyint|smallint|mediumint|integer|int[248]?|bigint)(?: unsigned)?$/.test(normalizeColumnDataType(type))) {
+      if (col === "age") return { ...params, numberType: "integer", min: 0, max: 120 };
+      if (col === "sex" || col === "gender") return { ...params, numberType: "integer", min: 0, max: 1 };
+    }
     const isAmount = /price|amount|total|cost|fee|balance|salary|income|revenue|tax|discount|money|payment|price/i.test(col);
     const isBigAmount = /salary|income|revenue|balance|total/i.test(col);
     const isPrice = /price|fee|cost|payment|amount|discount/i.test(col);
@@ -2054,6 +2060,12 @@ function generateColumnValue(columnName: string, dataType: string, key: string, 
     return Array.from({ length }, () => (Math.random() < 0.5 ? "0" : "1")).join("");
   }
   if (key === "text") {
+    if (params?.digitsOnly) {
+      // 逐位生成文本，避免前导零丢失或长编号发生整数舍入。
+      const min = Math.max(1, Math.floor(params.minLength || 50));
+      const max = Math.max(min, Math.floor(params.maxLength || 500));
+      return randFromCharSet("0123456789", randInt(min, max));
+    }
     const fmt = params?.textFormat ?? "lorem";
     if (fmt === "bcrypt") {
       const b64chars = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";

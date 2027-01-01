@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createPinia } from "pinia";
-import { createApp, h, ref } from "vue";
+import { createApp, h, nextTick, ref } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import i18n from "@/i18n";
@@ -78,4 +78,28 @@ it.each(["grid", "compact"] as const)("copies just the tables inside a backwards
       { database: "sales", tableName: "item_b" },
     ],
   });
+});
+
+it.each(["blur", "Escape", "scroll", "switch", "card"] as const)("does not copy a cancelled grid drag after %s", async (reason) => {
+  const { store, grid, drag, release, database, cards } = await mount("grid");
+  drag(10, 250, reason === "card" ? cards[0] : grid);
+  if (reason === "Escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  if (reason === "blur") window.dispatchEvent(new Event("blur"));
+  if (reason === "scroll") grid.dispatchEvent(new Event("scroll"));
+  if (reason === "switch") database.value = "archive";
+  await nextTick();
+  expect(grid.querySelector("[data-grid-selection-box]")).toBeNull();
+  release(250);
+  expect(clipboard.copyToClipboard).not.toHaveBeenCalled();
+  expect(store.treeClipboard).toBeNull();
+});
+
+it("passes only the two captured source names to the transfer dialog in a different database", async () => {
+  const { store, grid, drag, release, database } = await mount("compact");
+  drag(10, 250);
+  release(250);
+  database.value = "archive";
+  await nextTick();
+  grid.dispatchEvent(new KeyboardEvent("keydown", { key: "v", metaKey: true, bubbles: true }));
+  expect(store.transferSource).toMatchObject({ connectionId: "mysql", database: "sales", tables: ["item_a", "item_b"], targetConnectionId: "mysql", targetDatabase: "archive" });
 });

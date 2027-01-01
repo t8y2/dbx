@@ -430,7 +430,7 @@ describe("query execution ownership", () => {
       executableSql: computed(() => sql),
     });
     const snapshot = { fullSql, selectedSql: sql, selectionFrom: 10, selectionTo: fullSql.length, cursorPos: 10, manualSelection: true as const, parallelReads: true as const };
-    return { tab, store, id, history, run: () => runner.tryExecuteInNewResultTab(snapshot, { tabId: id }) };
+    return { tab, store, id, history, run: () => runner.tryExecuteInNewResultTab(snapshot, { tabId: id }), ordinary: () => runner.tryExecuteInNewResultTab({ ...snapshot, parallelReads: undefined }, { tabId: id }) };
   }
 
   it.each(["mysql", "oracle"] as const)("starts a whole %s read selection before either result returns", async (dialect) => {
@@ -457,6 +457,27 @@ describe("query execution ownership", () => {
 
   it.each(["UPDATE t SET id=1", "SELECT @x", "SELECT * FROM t FOR UPDATE", "SELECT :id", "SELECT GET_LOCK('test', 0)"])("rejects the entire selection before starting a query alongside %s", async (other) => {
     const { run } = parallelSelection("SELECT 1; " + other);
+    vi.stubGlobal("window", { setTimeout });
+    try {
+      expect((await run()).status).toBe("not-started");
+      expect(api.executeMulti).not.toHaveBeenCalled();
+      expect(api.executeMultiWithProgress).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("leaves the ordinary selection command on the existing batch path", async () => {
+    const { ordinary } = parallelSelection("SELECT 1; SELECT 2;");
+    await ordinary();
+    expect(api.executeMultiWithProgress).toHaveBeenCalledOnce();
+    expect(api.executeMulti).not.toHaveBeenCalled();
+  });
+
+  it.each(["manual", "stale", "single"] as const)("does not launch reads for a %s selection", async (scenario) => {
+    const { tab, run } = parallelSelection(scenario === "single" ? "SELECT 'one;two';" : "SELECT 1; SELECT 2;");
+    if (scenario === "manual") tab.autoCommit = false;
+    if (scenario === "stale") tab.sql = "SELECT 3;";
     vi.stubGlobal("window", { setTimeout });
     try {
       expect((await run()).status).toBe("not-started");

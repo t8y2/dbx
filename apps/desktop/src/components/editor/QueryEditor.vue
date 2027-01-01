@@ -1261,7 +1261,7 @@ function executeScriptFromContextPosition() {
 function parallelReadSelectionAction() {
   const { databaseType, connectionId, database, schema, tabId } = props;
   if (props.hideExecutionControls || props.isExecuting || !tabId || (databaseType !== "mysql" && databaseType !== "oracle")) return;
-  if (!selectedSql.value.includes(";")) return;
+  if (!selectedSql.value.includes(";") || splitSqlStatementRanges(selectedSql.value, databaseType).length < 2) return;
   const editor = view.value;
   const snapshot = captureExecutionSnapshot();
   if (!editor || !snapshot?.manualSelection || snapshot.disjointSelection) return;

@@ -340,6 +340,7 @@ import {
   POSTGRES_DATABASE_ENCODINGS,
 } from "@/lib/database/createDatabaseCharsetOptions";
 import { executeWithProductionContextGuard, executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
+import { buildMysqlIndexPasteSql, copiedMysqlIndex, type MysqlIndexClipboard } from "@/lib/sidebar/mysqlIndexClipboard";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
 import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
@@ -1823,11 +1824,42 @@ function openTransferFromTreeClipboard(): boolean {
   return true;
 }
 
+let indexPastePending = false;
+
+async function pasteMysqlIndex(clipboard: MysqlIndexClipboard, node: TreeNode) {
+  if (indexPastePending || !node.connectionId || !node.database) return;
+  const { connectionId, database } = node;
+  const target = connectionStore.getConfig(connectionId);
+  const source = connectionStore.getConfig(clipboard.connectionId);
+  const available = () => connectionStore.connectedIds.has(connectionId) && connectionStore.connectedIds.has(clipboard.connectionId) && connectionStore.getConfig(connectionId) === target && connectionStore.getConfig(clipboard.connectionId) === source;
+  const message = t("contextMenu.indexPasteUnavailable");
+  if (!target || !source || !available()) {
+    toast(message, 5000);
+    return;
+  }
+  indexPastePending = true;
+  try {
+    const sql = await buildMysqlIndexPasteSql(clipboard, node, target, message);
+    if (!available() || connectionStore.selectedTreeNodeId !== node.id || connectionStore.treeClipboard !== clipboard || connectionIsEffectivelyReadOnly(target)) return;
+    const tabId = queryStore.createTab(connectionId, database, clipboard.index.name, "query", undefined, undefined, undefined, { forceNew: true });
+    queryStore.updateSql(tabId, sql);
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 5000);
+  } finally {
+    indexPastePending = false;
+  }
+}
+
 function requestPasteTreeClipboard(): boolean {
   claimTreeItemDialogOwnership();
   ensureDangerDialogRouting();
   routeTreeItemDialogController();
   const clipboard = connectionStore.treeClipboard;
+  if (clipboard?.kind === "mysql-index-copy") {
+    if (activeNode.value.type !== "table" || connectionStore.selectedTreeNodeIds.length > 1) return false;
+    void pasteMysqlIndex(clipboard, activeNode.value);
+    return true;
+  }
   if (clipboard?.kind === "saved-sql-copy") {
     const target = savedSqlPasteTargetForNode(activeNode.value);
     if (!target || clipboard.fileIds.length === 0) return false;
@@ -3510,7 +3542,7 @@ async function copySelectedNames() {
 function updateTreeClipboardForNodes(nodes: TreeNode[]) {
   const tableNodes = nodes.filter((node): node is DuplicateStructureSource => node.type === "table" && !!node.connectionId && !!node.database && typeof node.label === "string");
   if (tableNodes.length === 0) {
-    connectionStore.treeClipboard = null;
+    connectionStore.treeClipboard = nodes.length === 1 && nodes[0]?.connectionId ? copiedMysqlIndex(nodes[0], connectionStore.getConfig(nodes[0].connectionId)) : null;
     return;
   }
   if (tableNodes.some((node) => databaseTypeForNode(node) === "victoriametrics")) {

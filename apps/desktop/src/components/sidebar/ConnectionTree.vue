@@ -5,6 +5,7 @@ import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { ScanSearch, Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { copiedMysqlIndex } from "@/lib/sidebar/mysqlIndexClipboard";
 import { useReadOnlyUnlockStore } from "@/stores/readOnlyUnlockStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
@@ -3728,7 +3729,9 @@ function copySelectedSidebarNames(): boolean {
             tableComment: node.comment,
           })),
         }
-      : null;
+      : nodes.length === 1 && nodes[0]?.connectionId
+        ? copiedMysqlIndex(nodes[0], store.getConfig(nodes[0].connectionId))
+        : null;
   const activeNodeId = store.selectedTreeNodeId;
   const activeNode = activeNodeId ? (flatTreeIndex.value.nodeById.get(activeNodeId) ?? nodes[0]!) : nodes[0]!;
   const config = activeNode.connectionId ? store.getConfig(activeNode.connectionId) : undefined;
@@ -3763,6 +3766,7 @@ function requestSelectedSidebarPaste(): boolean {
   if (clipboard?.kind === "saved-sql-copy" && clipboard.fileIds.length > 0) {
     return pasteHandlerRegistry.request(selectedNodeId);
   }
+  if (clipboard?.kind === "mysql-index-copy") return pasteHandlerRegistry.request(selectedNodeId);
   if (clipboard?.kind !== "table-copy" || clipboard.tables.length === 0) return false;
 
   return pasteHandlerRegistry.request(selectedNodeId);

@@ -4882,6 +4882,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "Yeni Tablo Olarak Çoğalt",
     duplicateNamePlaceholder: "Yeni tablo adı",
     copyView: "Görünümü kopyala",
+    indexPasteUnavailable: "Dizin taslağı oluşturulamadı. Kaynağın değişmediğini ve hedefin sütunları eşleşen, aynı adlı dizini olmayan, yazılabilir bir MySQL 8 InnoDB tablosu olduğunu doğrulayın.",
     pasteView: "Görünümü yapıştır",
     copyTable: "Tabloyu Kopyala",
     pasteTable: "Tabloyu Yapıştır",

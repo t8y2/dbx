@@ -6057,6 +6057,7 @@ export default withEnglishFallback({
     },
     openTabGroupInNewWindow: "Ouvrir le groupe dans une nouvelle fenêtre",
     openTabInNewWindow: "Ouvrir l'onglet dans une nouvelle fenêtre",
+    indexPasteUnavailable: "Impossible de préparer l’index. Vérifiez que la source est inchangée et que la cible MySQL 8 InnoDB est accessible en écriture, avec les mêmes colonnes et sans index du même nom.",
     pasteView: "Coller la vue",
     renameDatabaseMysqlGrantsNotMigrated: 'Ces comptes ont des droits sur la base, la table ou les colonnes de "{name}" : {grantees}. MySQL ne migre pas les droits vers le nouveau nom ; réattribuez-les après le renommage.',
     renameDatabaseMysqlIncomplete: 'Toutes les tables ont été déplacées vers "{newName}", mais "{oldName}" a été conservée car elle contient encore {objects}. Vérifiez-la et supprimez-la manuellement.',

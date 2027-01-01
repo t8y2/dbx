@@ -5290,6 +5290,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "Sklonuj jako nową tabelę",
     duplicateNamePlaceholder: "Nazwa nowej tabeli",
     copyView: "Kopiuj widok",
+    indexPasteUnavailable: "Nie można przygotować indeksu. Sprawdź, czy źródło nie uległo zmianie, a tabela docelowa MySQL 8 InnoDB jest zapisywalna, ma zgodne kolumny i nie ma indeksu o tej nazwie.",
     pasteView: "Wklej widok",
     copyTable: "Kopiuj tabelę",
     pasteTable: "Wklej tabelę",

@@ -6298,6 +6298,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "克隆为新表",
     duplicateNamePlaceholder: "新表名",
     copyView: "复制视图",
+    indexPasteUnavailable: "无法生成索引草稿。请确认源索引未变化，目标为可写的 MySQL 8 InnoDB 表，列名一致且没有同名索引。",
     pasteView: "粘贴视图",
     copyTable: "复制表",
     pasteTable: "粘贴表",

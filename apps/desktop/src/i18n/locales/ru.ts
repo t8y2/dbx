@@ -5976,6 +5976,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "Клонировать как новую таблицу",
     duplicateNamePlaceholder: "Имя новой таблицы",
     copyView: "Копировать представление",
+    indexPasteUnavailable: "Не удалось создать черновик индекса. Проверьте, что источник не изменён, а целевая таблица MySQL 8 InnoDB доступна для записи, содержит нужные столбцы и не имеет одноимённого индекса.",
     pasteView: "Вставить представление",
     copyTable: "Копировать таблицу",
     pasteTable: "Вставить таблицу",

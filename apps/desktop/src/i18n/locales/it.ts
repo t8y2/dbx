@@ -5804,6 +5804,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "Clona as Nuova Tabella",
     duplicateNamePlaceholder: "Nuovo nome tabella",
     copyView: "Copia vista",
+    indexPasteUnavailable: "Impossibile preparare l’indice. Verifica che l’origine sia invariata e la tabella MySQL 8 InnoDB di destinazione sia scrivibile con colonne corrispondenti e senza indice omonimo.",
     pasteView: "Incolla vista",
     copyTable: "Copia tabella",
     pasteTable: "Incolla tabella",

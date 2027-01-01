@@ -6380,6 +6380,7 @@ export default {
     duplicateNameTitle: "Clone as New Table",
     duplicateNamePlaceholder: "New table name",
     copyView: "Copy View",
+    indexPasteUnavailable: "Cannot draft the index. Check that the source is unchanged and the target is a writable MySQL 8 InnoDB table with matching columns and no index of the same name.",
     pasteView: "Paste View",
     copyTable: "Copy Table",
     pasteTable: "Paste Table",

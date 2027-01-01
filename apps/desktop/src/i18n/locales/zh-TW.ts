@@ -5784,6 +5784,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "克隆為新資料表",
     duplicateNamePlaceholder: "新資料表名稱",
     copyView: "複製檢視",
+    indexPasteUnavailable: "無法產生索引草稿。請確認來源索引未變動，目標為可寫入的 MySQL 8 InnoDB 資料表，欄位名稱相符且沒有同名索引。",
     pasteView: "貼上檢視",
     copyTable: "複製資料表",
     pasteTable: "貼上資料表",

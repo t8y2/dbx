@@ -1,5 +1,6 @@
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
+import type { MysqlIndexClipboard } from "@/lib/sidebar/mysqlIndexClipboard";
 import type { SqlFilePreview } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
 import { ref, computed, watch, markRaw } from "vue";
@@ -400,6 +401,7 @@ interface TreeClipboardConnectionEntry {
 }
 
 export type TreeClipboard =
+  | MysqlIndexClipboard
   | {
       kind: "table-copy";
       tables: TreeClipboardTableEntry[];

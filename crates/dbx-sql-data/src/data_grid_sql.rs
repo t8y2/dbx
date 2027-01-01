@@ -4497,7 +4497,7 @@ fn is_oracle_raw_column_type(data_type: &str) -> bool {
 /// Binary values are read as `0x…` text. Oracle takes a plain string for a binary column as
 /// hexadecimal digits only, so the prefix fails with ORA-01465.
 pub fn format_oracle_raw_literal_text(text: &str) -> Option<String> {
-    let hex = text.strip_prefix("0x")?;
+    let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"))?;
     if hex.len() % 2 == 0 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
         Some(format!("HEXTORAW('{hex}')"))
     } else {

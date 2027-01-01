@@ -1935,10 +1935,12 @@ async fn mysql_transfer_object_source(
             .is_some_and(|config| db::doris::is_native_profile(&config.db_type, config.driver_profile.as_deref()))
     };
     if native_doris_view {
-        let source = with_transfer_pool_recovery(state, pool_key, TransferExecutionSafety::WriteNoReplay, |key| {
-            let query = &query;
-            async move {
-                crate::query::check_read_only_for_connection(state, &key, query).await?;
+        let source = with_transfer_pool_recovery(
+            state,
+            pool_key,
+            &query,
+            TransferExecutionSafety::WriteNoReplay,
+            |key| async move {
                 let PoolKind::Mysql(pool, _) = ensure_transfer_statement_pool(state, &key).await? else {
                     return Ok(None);
                 };
@@ -1951,8 +1953,8 @@ async fn mysql_transfer_object_source(
                     None => read.await,
                 };
                 result.map(Some)
-            }
-        })
+            },
+        )
         .await?;
         if let Some(source) = source {
             return Ok(source);
@@ -11777,7 +11779,7 @@ async fn execute_on_pool_with_options(
     max_rows: Option<usize>,
     safety: TransferExecutionSafety,
 ) -> Result<db::QueryResult, String> {
-    with_transfer_pool_recovery(state, pool_key, safety, |key| async move {
+    with_transfer_pool_recovery(state, pool_key, sql, safety, |key| async move {
         execute_on_pool_once(state, &key, sql, max_rows).await
     })
     .await
@@ -11786,6 +11788,7 @@ async fn execute_on_pool_with_options(
 async fn with_transfer_pool_recovery<T, F>(
     state: &AppState,
     pool_key: &str,
+    sql: &str,
     safety: TransferExecutionSafety,
     execute: impl Fn(String) -> F,
 ) -> Result<T, String>
@@ -11797,6 +11800,9 @@ where
     let mut current_pool_key = pool_key.to_string();
 
     for attempt in 0..2 {
+        // Read-only check: block transfer operations in readonly mode.
+        // 本地只读拒绝不进入驱动故障恢复，避免错误文案中的 connection 触发重连。
+        crate::query::check_read_only_for_connection(state, &current_pool_key, sql).await?;
         let result = execute(current_pool_key.clone()).await;
         let Some(error) = result.as_ref().err() else {
             return result;
@@ -11889,8 +11895,6 @@ async fn execute_on_pool_once(
     let (_connection_id, _database, db_type, query_timeout_secs) = transfer_pool_context(state, pool_key).await;
     let query_timeout = query_timeout_duration(query_timeout_secs);
 
-    // Read-only check: block transfer operations in readonly mode.
-    crate::query::check_read_only_for_connection(state, pool_key, sql).await?;
     let pool = ensure_transfer_statement_pool(state, pool_key).await?;
 
     // Transfer reads run under the per-connection operation budget. Drivers that

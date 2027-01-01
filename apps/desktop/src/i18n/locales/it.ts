@@ -12083,6 +12083,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Salva la password cifrata sul server DBX corrente",
     syncSnippetRememberPassphraseDescriptionWeb: "La password verrà salvata in modo cifrato sul server e non verrà scritta nello snapshot.",
     sidebarObjectInfoModeCommentBelow: "Commento (visualizzato sotto il nome)",
+    dataTabShowConnectionName: "La scheda Dati mostra il nome della connessione",
+    dataTabShowConnectionNameDescription: "La scheda Dati utilizza «nome tabella{'@'}nome connessione» come titolo, anche quando sono abilitati i titoli delle schede abbreviati.",
     dataGridTypeColorSchemeLight: "Schema colori tema chiaro",
     dataGridTypeColorSchemeDark: "Schema colori tema scuro",
     dataGridTypeColorSchemeBuiltIn: "Schema colori integrato",

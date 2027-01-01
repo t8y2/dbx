@@ -12484,6 +12484,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Salvar a senha criptografada no servidor DBX atual",
     syncSnippetRememberPassphraseDescriptionWeb: "A senha será salva criptografada no servidor e não será gravada no snapshot.",
     sidebarObjectInfoModeCommentBelow: "Comentário (exibido abaixo do nome)",
+    dataTabShowConnectionName: "Mostrar nome da conexão na aba de dados",
+    dataTabShowConnectionNameDescription: "A aba de dados usa \"nome da tabela{'@'}nome da conexão\" como título, inclusive quando a opção de encurtar títulos das abas está ativada.",
     dataGridTypeColorSchemeLight: "Esquema de cores do tema claro",
     dataGridTypeColorSchemeDark: "Esquema de cores do tema escuro",
     dataGridTypeColorSchemeBuiltIn: "Esquema de cores integrado",

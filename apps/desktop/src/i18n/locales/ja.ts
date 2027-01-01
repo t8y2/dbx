@@ -12505,6 +12505,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "現在の DBX サーバー側に暗号化されたパスワードを保存",
     syncSnippetRememberPassphraseDescriptionWeb: "パスワードはサーバー側で暗号化して保存され、スナップショットには書き込まれません。",
     sidebarObjectInfoModeCommentBelow: "コメント（名前の下に表示）",
+    dataTabShowConnectionName: "データタブに接続名を表示",
+    dataTabShowConnectionNameDescription: "データタブでは「テーブル名{'@'}接続名」をタイトルとして使用します。タブタイトルの短縮が有効な場合も含みます。",
     dataGridTypeColorSchemeLight: "ライトテーマ配色",
     dataGridTypeColorSchemeDark: "ダークテーマ配色",
     dataGridTypeColorSchemeBuiltIn: "内蔵配色",

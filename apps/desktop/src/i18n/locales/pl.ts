@@ -11485,6 +11485,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",
     sidebarObjectInfoModeCommentBelow: "Komentarz (wyświetlany pod nazwą)",
+    dataTabShowConnectionName: "Pokaż nazwę połączenia na karcie danych",
+    dataTabShowConnectionNameDescription: "Karta danych używa „nazwa tabeli{'@'}nazwa połączenia” jako tytułu, również gdy włączone jest skracanie tytułów kart.",
     dataGridTypeColorSchemeLight: "Schemat kolorów jasnego motywu",
     dataGridTypeColorSchemeDark: "Schemat kolorów ciemnego motywu",
     dataGridTypeColorSchemeBuiltIn: "Wbudowany schemat kolorów",

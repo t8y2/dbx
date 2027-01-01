@@ -10485,6 +10485,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Şifrelenmiş parolayı mevcut DBX sunucusunda sakla",
     syncSnippetRememberPassphraseDescriptionWeb: "Parola sunucuda şifrelenerek saklanır ve anlık görüntüye yazılmaz.",
     sidebarObjectInfoModeCommentBelow: "Yorum (isim altında gösterilir)",
+    dataTabShowConnectionName: "Veri sekmesinde bağlantı adını göster",
+    dataTabShowConnectionNameDescription: "Veri sekmesi, kısaltılmış sekme başlıkları etkinleştirildiğinde de dahil olmak üzere başlık olarak \"tablo adı{'@'}bağlantı adı\" ifadesini kullanır.",
     dataGridTypeColorSchemeLight: "Açık tema renk şeması",
     dataGridTypeColorSchemeDark: "Koyu tema renk şeması",
     dataGridTypeColorSchemeBuiltIn: "Yerleşik renk şeması",

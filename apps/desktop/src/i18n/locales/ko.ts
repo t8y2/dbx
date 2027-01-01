@@ -12194,6 +12194,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "현재 DBX 서버에 암호화된 비밀번호 저장",
     syncSnippetRememberPassphraseDescriptionWeb: "비밀번호는 서버에 암호화되어 저장되며, 스냅샷에 기록되지 않습니다.",
     sidebarObjectInfoModeCommentBelow: "주석(이름 아래에 표시)",
+    dataTabShowConnectionName: "데이터 탭에 연결 이름 표시",
+    dataTabShowConnectionNameDescription: "데이터 탭에서 「테이블 이름{'@'}연결 이름」을 제목으로 사용하며, 탭 제목 줄이기를 활성화한 경우에도 마찬가지입니다.",
     dataGridTypeColorSchemeLight: "라이트 테마 색상 구성",
     dataGridTypeColorSchemeDark: "다크 테마 색상 구성",
     dataGridTypeColorSchemeBuiltIn: "기본 제공 색상 구성",

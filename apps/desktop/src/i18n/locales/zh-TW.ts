@@ -11189,6 +11189,8 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "開啟外掛中心",
     sqlVariableSyntax_dollar: "美元工作階段變數",
     sqlVariableSyntax_dollarDescription: "在 DuckDB 中透過內聯變數宣告展開 $name 參照。",
+    dataTabShowConnectionName: "資料分頁顯示連線名稱",
+    dataTabShowConnectionNameDescription: "資料分頁使用「表名{'@'}連線名稱」作為標題，包括啟用縮短分頁標題時。",
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",

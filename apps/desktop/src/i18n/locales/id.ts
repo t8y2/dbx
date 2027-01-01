@@ -11423,6 +11423,8 @@ export default withEnglishFallback({
     syncSnippetRememberPassphraseWeb: "Simpan kata sandi terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseDescriptionWeb: "Kata sandi akan disimpan terenkripsi di server dan tidak akan ditulis ke snapshot.",
     sidebarObjectInfoModeCommentBelow: "Komentar (ditampilkan di bawah nama)",
+    dataTabShowConnectionName: "Tab data menampilkan nama koneksi",
+    dataTabShowConnectionNameDescription: "Tab data menggunakan \"nama tabel{'@'}nama koneksi\" sebagai judul, termasuk saat judul tab yang dipendekkan diaktifkan.",
     dataGridTypeColorSchemeLight: "Skema warna tema terang",
     dataGridTypeColorSchemeDark: "Skema warna tema gelap",
     dataGridTypeColorSchemeBuiltIn: "Skema warna bawaan",

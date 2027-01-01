@@ -16,6 +16,7 @@ const transferTaskId = ref<string | null>(null);
 const transferReexecuteTask = ref<ExportTask | null>(null);
 const showSchemaDiffDialog = ref(false);
 const showDataCompareDialog = ref(false);
+const showJsonModelDialog = ref(false);
 const showSqlFileDialog = ref(false);
 const showDiagramDialog = ref(false);
 const showDocsDialog = ref(false);
@@ -142,6 +143,10 @@ function clearTransferPrefill() {
 export function openSchemaDiffSession(sessionId: string): void {
   schemaDiffSessionId.value = sessionId;
   showSchemaDiffDialog.value = true;
+}
+
+export function openJsonModelDialog(): void {
+  showJsonModelDialog.value = true;
 }
 
 export function openDataCompareSession(sessionId: string): void {
@@ -677,6 +682,7 @@ export function useDialogSources() {
     transferReexecuteTask,
     showSchemaDiffDialog,
     showDataCompareDialog,
+    showJsonModelDialog,
     showSqlFileDialog,
     showDiagramDialog,
     showDocsDialog,

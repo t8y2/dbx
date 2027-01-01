@@ -5407,6 +5407,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    onlyDefault: "Hanya tampilkan skema bawaan atau skema login “{schema}”",
+    noDefaultMatch: "Tidak ada kecocokan tunggal untuk skema bawaan atau nama login",
     title: "Filter Skema",
     detailLabel: "Skema yang terlihat",
     detailActionLabel: 'Konfigurasikan skema yang terlihat untuk "{connection}"',

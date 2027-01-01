@@ -234,6 +234,7 @@ import {
   filterVisibleDatabaseNames,
   filterSchemaNamesForVisiblePicker,
   buildDraftVisibleSchemasConnectionId,
+  matchingDefaultVisibleSchema,
   normalizeVisibleSchemaSelection,
 } from "@/lib/database/visibleDatabases";
 import { isSchemaAware, isSingleDatabase, supportsDataDictionary, supportsShowSystemObjectsSetting, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
@@ -463,7 +464,8 @@ const isLoadingVisibleDatabases = ref(false);
 // Replaced wholesale, never mutated: shallow refs keep tens of thousands of
 // names (ProxySQL) out of deep reactivity.
 const visibleDatabaseNames = shallowRef<string[]>([]);
-const visibleDatabaseSelection = shallowRef<Set<string>>(new Set());
+const manualVisibleDatabaseSelection = shallowRef<Set<string>>(new Set());
+const onlyDefaultVisibleSchema = ref(false);
 const visibleDatabaseError = ref("");
 const visibleDatabaseShowSystem = ref(false);
 const showVisibleNacosNamespacesDialog = ref(false);
@@ -4629,6 +4631,15 @@ const defaultListedVisibleDatabaseNames = computed(() => {
   return filterDatabaseNamesForVisiblePicker(visibleDatabaseNames.value, connection);
 });
 const listedVisibleDatabaseNames = computed(() => (visibleDatabaseShowSystem.value ? visibleDatabaseNames.value : defaultListedVisibleDatabaseNames.value));
+const matchingVisibleSchema = computed(() => (visibleFilterUsesSchemas.value ? matchingDefaultVisibleSchema(listedVisibleDatabaseNames.value, form.value) : undefined));
+// 勾选时只替换待保存的结果，取消勾选后继续使用原有的多选草稿。
+const visibleDatabaseSelection = computed({
+  get: () => (onlyDefaultVisibleSchema.value && matchingVisibleSchema.value ? new Set([matchingVisibleSchema.value]) : manualVisibleDatabaseSelection.value),
+  set: (names: Set<string>) => {
+    onlyDefaultVisibleSchema.value = false;
+    manualVisibleDatabaseSelection.value = names;
+  },
+});
 const visibleDatabasePatternMatchedNames = computed(() => visibleDatabasePatternMatches(visibleDatabaseNames.value, visibleDatabaseUserPatterns.value));
 const visibleDatabaseCanSave = computed(() => canSaveVisibleDatabaseSelection([...visibleDatabaseSelection.value], visibleDatabaseUserPatterns.value));
 const visibleDatabaseShowsNothing = computed(() => visibleDatabaseFilterShowsNothing(visibleDatabaseSelection.value, visibleDatabaseUserPatterns.value, visibleDatabasePatternMatchedNames.value));
@@ -12477,10 +12488,16 @@ function openExternalUrl(url: string) {
         {{ t("visibleDatabases.patternsNoMatch") }}
       </p>
 
-      <label v-if="visibleDatabaseHasSystemObjects" class="flex h-8 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground">
-        <input v-model="visibleDatabaseShowSystem" type="checkbox" class="h-3.5 w-3.5 accent-primary" :disabled="isLoadingVisibleDatabases || !!visibleDatabaseError" />
-        <span>{{ t(visibleSystemObjectsLabelKey) }}</span>
-      </label>
+      <div v-if="visibleDatabaseHasSystemObjects || (visibleFilterUsesSchemas && !visibleDatabaseError)" class="flex flex-wrap items-center gap-x-4 px-1 text-xs">
+        <label v-if="visibleFilterUsesSchemas && !visibleDatabaseError" class="flex h-8 min-w-0 items-center gap-2">
+          <input v-model="onlyDefaultVisibleSchema" type="checkbox" class="h-3.5 w-3.5 accent-primary" :disabled="!matchingVisibleSchema" />
+          <span class="truncate" :title="matchingVisibleSchema">{{ matchingVisibleSchema ? t("visibleSchemas.onlyDefault", { schema: matchingVisibleSchema }) : t("visibleSchemas.noDefaultMatch") }}</span>
+        </label>
+        <label v-if="visibleDatabaseHasSystemObjects" class="flex h-8 items-center gap-2 rounded-md text-muted-foreground">
+          <input v-model="visibleDatabaseShowSystem" type="checkbox" class="h-3.5 w-3.5 accent-primary" :disabled="onlyDefaultVisibleSchema || isLoadingVisibleDatabases || !!visibleDatabaseError" />
+          <span>{{ t(visibleSystemObjectsLabelKey) }}</span>
+        </label>
+      </div>
 
       <div v-if="isLoadingVisibleDatabases || visibleDatabaseError" class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
         <div v-if="isLoadingVisibleDatabases" class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -12489,7 +12506,7 @@ function openExternalUrl(url: string) {
         </div>
         <textarea v-else-if="visibleDatabaseError" class="h-full w-full resize-none overflow-auto border-0 bg-transparent p-3 text-sm leading-5 text-destructive outline-none" :value="t(visibleObjectLoadFailedKey, { message: visibleDatabaseError })" readonly />
       </div>
-      <VisibleNameTransfer v-else v-model="visibleDatabaseSelection" :names="listedVisibleDatabaseNames" :pattern-matches="visibleFilterUsesSchemas ? undefined : visibleDatabasePatternMatchedNames" :search-hint="t(visibleObjectSearchHintKey)" />
+      <VisibleNameTransfer v-else v-model="visibleDatabaseSelection" :disabled="onlyDefaultVisibleSchema" :names="listedVisibleDatabaseNames" :pattern-matches="visibleFilterUsesSchemas ? undefined : visibleDatabasePatternMatchedNames" :search-hint="t(visibleObjectSearchHintKey)" />
 
       <DialogFooter>
         <Button variant="ghost" class="sm:mr-auto" :disabled="isLoadingVisibleDatabases" @click="showAllVisibleDatabases">{{ t("visibleDatabases.showAll") }}</Button>

@@ -6249,6 +6249,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    onlyDefault: "Mostrar solo el esquema predeterminado o de inicio de sesión «{schema}»",
+    noDefaultMatch: "No hay una coincidencia única para el esquema predeterminado o el usuario",
     applyToOtherDatabases: "Aplicar a otras bases de datos visibles",
     applyToOtherDatabasesHint: "Reemplaza los filtros de las bases de datos visibles de esta conexión que contengan algún esquema seleccionado.",
     batchSaveFailed: "No se pudieron aplicar los filtros de esquemas: {message}",

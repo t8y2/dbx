@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => {
       connectedIds: new Set<string>(),
       startEditing: vi.fn(),
       stopEditing: vi.fn(),
+      updateConnection: vi.fn(async () => {}),
     },
     tunnel: { profiles: [], profileById: vi.fn(), init: vi.fn(async () => {}) },
     api: {
@@ -47,7 +48,11 @@ const mocks = vi.hoisted(() => {
       listJdbcMavenBundles: vi.fn(async () => []),
       listJdbcLocalBundles: vi.fn(async () => []),
       listSshConfigHosts: vi.fn(async () => []),
-      listInstalledAgentsLocal: vi.fn(async () => []),
+      listInstalledAgentsLocal: vi.fn(async () => [] as { db_type: string; installed: boolean }[]),
+      listInstalledAgents: vi.fn(async () => [] as { db_type: string; installed: boolean }[]),
+      connectDb: vi.fn(async () => {}),
+      disconnectDb: vi.fn(async () => {}),
+      listSchemas: vi.fn(async () => ["SALES", "WAREHOUSE", "REPORTING"]),
     },
   };
 });
@@ -240,4 +245,37 @@ it.each([
   expect(document.body.textContent?.includes("SAP HANA · FIELD_DB")).toBe(!overridden);
   expect(field.disabled).toBe(overridden);
   expect(document.getElementById(field.getAttribute("aria-describedby")!)?.textContent).toContain("databaseName");
+});
+
+it("restores the manual Dameng schema draft when toggled off and saves only the matching schema when enabled", async () => {
+  const editConfig: ConnectionConfig = { ...config, db_type: "dameng", driver_profile: "dm", driver_label: "DM", port: 5236, username: "warehouse" };
+  mocks.connection.getConfig.mockReturnValue(editConfig);
+  const installed = [{ db_type: "dameng", installed: true }];
+  mocks.api.listInstalledAgentsLocal.mockResolvedValueOnce(installed);
+  mocks.api.listInstalledAgents.mockResolvedValueOnce(installed);
+  app = createApp({ render: () => h(TooltipProvider, null, () => h(ConnectionDialog, { open: true, editConfig })) });
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  app.mount(document.createElement("div"));
+  const button = (label: string) => Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === label);
+  await vi.waitFor(() => expect(button(en.contextMenu.configureVisibleObjects)).toBeDefined());
+  button(en.contextMenu.configureVisibleObjects)!.click();
+  const toggle = () =>
+    Array.from(document.querySelectorAll("label"))
+      .find((item) => item.textContent?.includes("WAREHOUSE"))
+      ?.querySelector("input");
+  await vi.waitFor(() => expect(toggle()).toBeDefined());
+  toggle()!.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Visible: 1"));
+  toggle()!.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Visible: 3"));
+  toggle()!.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Visible: 1"));
+  const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"]');
+  Array.from(dialogs[1]!.querySelectorAll("button"))
+    .find((item) => item.textContent?.trim() === en.visibleSchemas.save)!
+    .click();
+  await vi.waitFor(() => expect(button("1/3 selected")).toBeDefined());
+  button(en.connection.save)!.click();
+  await vi.waitFor(() => expect(mocks.connection.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ visible_schemas: { "": ["WAREHOUSE"] } })));
+  expect(mocks.api.listSchemas).toHaveBeenCalledOnce();
 });

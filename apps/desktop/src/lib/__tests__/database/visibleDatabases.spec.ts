@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionUsesVisibleSchemaFilter, filterSchemaNamesForConnection, filterSchemaNamesForVisiblePicker, isSystemSchemaName, visibleNameMatchesSearch } from "@/lib/database/visibleDatabases";
+import { connectionUsesVisibleSchemaFilter, filterSchemaNamesForConnection, filterSchemaNamesForVisiblePicker, isSystemSchemaName, matchingDefaultVisibleSchema, visibleNameMatchesSearch } from "@/lib/database/visibleDatabases";
 
 describe("visibleNameMatchesSearch", () => {
   it("keeps the case-insensitive substring match when no wildcard is used", () => {
@@ -218,5 +218,38 @@ describe("MySQL system databases and the show-system setting", () => {
     const { filterDatabaseNamesForVisiblePicker } = await import("@/lib/database/visibleDatabases");
     // The setting governs schemas inside a database there, so template databases stay hidden.
     expect(filterDatabaseNamesForVisiblePicker(["app", "postgres", "template0", "template1"], { db_type: "postgres", show_system_schemas: true })).toEqual(["app", "postgres"]);
+  });
+});
+
+describe("matchingDefaultVisibleSchema", () => {
+  const dameng = { db_type: "dameng", username: "warehouse" } as const;
+
+  it("selects one returned login schema without changing the saved name or widening the filter", () => {
+    const names = ["WAREHOUSE", "Warehouse_Archive", "ANALYTICS", "SYSDBA"];
+    const match = matchingDefaultVisibleSchema(names, dameng);
+    expect(match).toBe("WAREHOUSE");
+    expect(filterSchemaNamesForConnection(names, { ...dameng, visible_schemas: { "": [match!] } }, "_")).toEqual(["WAREHOUSE"]);
+  });
+
+  it("prefers the explicit default and never substitutes the login if that schema is missing", () => {
+    const config = { ...dameng, default_schema: "Reporting" };
+    expect(matchingDefaultVisibleSchema(["WAREHOUSE", "Reporting", "REPORTING"], config)).toBe("Reporting");
+    expect(matchingDefaultVisibleSchema(["WAREHOUSE"], config)).toBeUndefined();
+  });
+
+  it("rejects ambiguous or missing matches and non-schema roots", () => {
+    expect(matchingDefaultVisibleSchema(["Warehouse", "WAREHOUSE"], dameng)).toBeUndefined();
+    expect(matchingDefaultVisibleSchema(["Warehouse", "warehouse"], dameng)).toBe("warehouse");
+    expect(matchingDefaultVisibleSchema(["WAREHOUSE_ARCHIVE"], dameng)).toBeUndefined();
+    expect(matchingDefaultVisibleSchema(["PUBLIC"], { db_type: "oracle", username: "" })).toBeUndefined();
+    expect(matchingDefaultVisibleSchema(["warehouse"], { ...dameng, db_type: "postgres" })).toBeUndefined();
+    expect(matchingDefaultVisibleSchema(["warehouse"], { ...dameng, db_type: "mysql" })).toBeUndefined();
+  });
+
+  it("removes tenant suffixes only for OceanBase Oracle logins", () => {
+    const username = "app@orders#cluster";
+    expect(matchingDefaultVisibleSchema(["APP"], { db_type: "oceanbase-oracle", username })).toBe("APP");
+    expect(matchingDefaultVisibleSchema(["APP"], { db_type: "oracle", username })).toBeUndefined();
+    expect(matchingDefaultVisibleSchema(["APP", "app@orders#cluster"], { db_type: "oracle", username })).toBe(username);
   });
 });

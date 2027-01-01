@@ -6414,6 +6414,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    onlyDefault: "既定またはログイン名と一致するスキーマ「{schema}」のみ表示",
+    noDefaultMatch: "既定またはログイン名に一致するスキーマを特定できません",
     applyToOtherDatabases: "ほかの表示中のデータベースにも適用",
     applyToOtherDatabasesHint: "この接続で、選択したスキーマを含む表示中のデータベースのフィルターを置き換えます。",
     batchSaveFailed: "スキーマフィルターを適用できませんでした：{message}",

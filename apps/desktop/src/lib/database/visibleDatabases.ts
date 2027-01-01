@@ -304,6 +304,19 @@ export function connectionUsesVisibleSchemaFilter(connection: VisibleDatabaseCon
   return connectionUsesConnectionRootSchemaMode(connection);
 }
 
+export function matchingDefaultVisibleSchema(names: readonly string[], connection: VisibleDatabaseConnection): string | undefined {
+  if (!connectionUsesVisibleSchemaFilter(connection)) return undefined;
+  const login = connection.username?.trim();
+  const user = effectiveDatabaseTypeForConnection(connection) === "oceanbase-oracle" ? login?.split("@")[0] : login;
+  const target = connection.default_schema?.trim() || user;
+  // 模式列表不携带所有者。仅匹配服务端已返回的名称，不推断权限或补入未列出的模式。
+  if (!target) return undefined;
+  if (names.includes(target)) return target;
+  const folded = target.toLowerCase();
+  const matches = names.filter((name) => name.toLowerCase() === folded);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function visibleSchemaFilterIsEnabled(visibleSchemas: Record<string, string[]> | undefined, database: string): boolean {
   return Array.isArray(visibleSchemas?.[database]);
 }

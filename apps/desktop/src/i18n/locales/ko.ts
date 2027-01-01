@@ -5986,6 +5986,8 @@ export default withEnglishFallback({
     },
   },
   visibleSchemas: {
+    onlyDefault: "기본 또는 로그인 이름과 일치하는 스키마 “{schema}”만 표시",
+    noDefaultMatch: "기본 스키마 또는 로그인 이름과 일치하는 스키마를 하나로 정할 수 없습니다",
     applyToOtherDatabases: "다른 표시 데이터베이스에도 적용",
     applyToOtherDatabasesHint: "이 연결의 표시 데이터베이스 중 선택한 스키마가 있는 데이터베이스의 필터를 바꿉니다.",
     batchSaveFailed: "스키마 필터를 적용할 수 없습니다: {message}",

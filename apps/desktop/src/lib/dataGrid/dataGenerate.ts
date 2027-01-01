@@ -1004,7 +1004,7 @@ function formatFullName(first: string, last: string, lang: string): string {
 
 const GeneratorFunctions: Record<string, (params?: GeneratorParams) => string> = {
   full_name: (params) => {
-    const lang = params?.languages?.[0] ?? "en";
+    const lang = pickLang(params?.languages, "en");
     const fnMap: Record<string, string[]> = {
       en: firstNames,
       zh_hans: ["伟", "芳", "娜", "秀英", "敏", "静", "丽", "强", "磊", "洋"],

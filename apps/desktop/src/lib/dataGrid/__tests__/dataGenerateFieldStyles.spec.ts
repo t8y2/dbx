@@ -45,3 +45,17 @@ it("fits digits to the character budget and leaves other formats available", () 
   expect(generateValue("code", "varchar(50)", "text", 0, { digitsOnly: true, minLength: 28, maxLength: 32 }, null, "mysql")).toMatch(/^\d{28,32}$/);
   expect(generateValue("code", "varchar(50)", "text", 0, { digitsOnly: false, textFormat: "version" })).toMatch(/^v?\d+\.\d+\.\d+$/);
 });
+
+it("samples every selected name language while preserving Chinese text gender", () => {
+  const random = vi.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    const options = { languages: ["en", "zh_hans"] };
+    expect(generateValue("name", "varchar(32)", "full_name", 0, options)).toMatch(/^[a-z]+ [a-z]+$/i);
+    expect(generateValue("sex", "varchar(2)", "gender", 0, { languages: ["zh"] })).toBe("男");
+    random.mockReturnValue(0.999);
+    expect(generateValue("name", "varchar(32)", "full_name", 1, options)).toMatch(/^[\u4e00-\u9fff]+$/);
+    expect(generateValue("sex", "varchar(2)", "gender", 1, { languages: ["zh"] })).toBe("女");
+  } finally {
+    random.mockRestore();
+  }
+});

@@ -99,3 +99,30 @@ it("ignores a late response after closing and opening another database", async (
   expect(editDatabaseCollation.value).toBe("utf8mb4_bin");
   expect(editDatabasePropertiesPreviewSql.value).toBe("ALTER DATABASE reports COLLATE utf8mb4_bin");
 });
+
+it("keeps actual database values if only the suggestion lists are unavailable", async () => {
+  const { open } = await mountHost();
+  api.read.mockImplementation(async (_, db) => {
+    if (!db) throw new Error("SHOW not available");
+    return { columns: ["DEFAULT_COLLATION_NAME", "DEFAULT_CHARACTER_SET_NAME"], rows: [["utf8mb4_0900_ai_ci", "utf8mb4"]] };
+  });
+  await open();
+  expect(editDatabaseCharset.value).toBe("utf8mb4");
+  expect(editDatabaseCollation.value).toBe("utf8mb4_0900_ai_ci");
+  expect(editDatabasePropertiesPreviewSql.value).toContain("utf8mb4_0900_ai_ci");
+});
+
+it("does not overwrite the latest preview when an older collation change finishes late", async () => {
+  const { open } = await mountHost();
+  api.read.mockImplementation(async (_, db) => (db ? properties("utf8mb4_bin") : empty));
+  await open();
+  const slow = Promise.withResolvers<string>();
+  api.build.mockReturnValueOnce(slow.promise);
+  editDatabaseCollation.value = "utf8mb4_unicode_ci";
+  await nextTick();
+  editDatabaseCollation.value = "utf8mb4_general_ci";
+  await vi.waitFor(() => expect(editDatabasePropertiesPreviewSql.value).toContain("utf8mb4_general_ci"));
+  slow.resolve("ALTER DATABASE orders COLLATE utf8mb4_unicode_ci");
+  await nextTick();
+  expect(editDatabasePropertiesPreviewSql.value).toContain("utf8mb4_general_ci");
+});

@@ -85,9 +85,13 @@ function declarationValue(value: string, values: Map<string, string>, now: numbe
   }
 
   // 只解释带比较和两个分支的整数条件式，普通 SQL 片段沿用原样替换。
-  if (!value.startsWith("(") || !value.includes("?") || !value.includes(":")) return value;
+  if (!value.startsWith("(") || !value.includes("?")) return value;
   const condition = /^\(\s*([+\-\p{L}\p{N}_]+)\s*(>=|<=|==|!=|>|<)\s*([+\-\p{L}\p{N}_]+)\s*\)\s*\?\s*([^:]+):(.+)$/u.exec(value);
-  if (!condition) return value;
+  if (!condition) {
+    // 仅将简单比较后的问号认作条件式，保留 JSON 运算符及类型转换。
+    if (/^\(\s*[+\-\p{L}\p{N}_]*\s*(?:[<>!=]=?|<>)\s*[+\-\p{L}\p{N}_]*\s*\)\s*\?/u.test(value)) throw new InvalidInlineExpression();
+    return value;
+  }
   const [, left, operator, right, yes, no] = condition;
   const a = integerOperand(left, values);
   const b = integerOperand(right, values);

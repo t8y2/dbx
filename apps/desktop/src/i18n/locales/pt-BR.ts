@@ -1351,6 +1351,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Pesquisar somente no banco de dados selecionado",
     searchExpandedBranchesOnly: "Pesquisar apenas nas ramificações expandidas",
     searchInSelectedDatabase: "Pesquisar {name}",
+    splitFilter: "Filtre os objetos carregados por nome do banco e da tabela; separe vários termos com {'|'}",
+    filterDbNames: "Nome do banco A{'|'}B",
+    filterTableNames: "Nome da tabela A{'|'}B",
   },
   savedSql: {
     mysqlReplacementScript: "Script de substituição MySQL",

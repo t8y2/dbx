@@ -8,6 +8,11 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
+// All editor windows share this gate, including paths that alias the same
+// file through links or case differences. Readers must not see a truncated
+// file mid-write. Native dialogs and user decisions stay outside the lock.
+static EXTERNAL_SQL_ACCESS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 const MAX_EXTERNAL_SQL_EDITOR_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MIN_EXTERNAL_SQL_EDITOR_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_EXTERNAL_SQL_EDITOR_FILE_BYTES_LIMIT: u64 = 4096 * 1024 * 1024;
@@ -123,7 +128,9 @@ pub async fn save_external_sql_file(
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .ok_or("Select a default SQL save directory before saving directly")?;
+        let writer = EXTERNAL_SQL_ACCESS.write().await;
         return tauri::async_runtime::spawn_blocking(move || {
+            let _writer = writer;
             save_external_sql_to_directory(
                 &directory,
                 &default_file_name,
@@ -311,6 +318,7 @@ async fn read_external_sql_file_content_async(
     max_size_bytes: u64,
     encoding: Option<&str>,
 ) -> Result<ExternalSqlFileReadResult, String> {
+    let reader = EXTERNAL_SQL_ACCESS.read().await;
     let file = tokio::fs::File::open(&path).await.map_err(|e| format!("Failed to read SQL file: {e}"))?;
     let metadata = file.metadata().await.map_err(|e| format!("Failed to inspect SQL file: {e}"))?;
     if !metadata.is_file() {
@@ -321,6 +329,7 @@ async fn read_external_sql_file_content_async(
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(max_size_bytes + 1).read_to_end(&mut bytes).await.map_err(|e| format!("Failed to read SQL file: {e}"))?;
+    drop(reader);
     if exceeds_external_sql_editor_limit(bytes.len() as u64, max_size_bytes) {
         return Ok(ExternalSqlFileReadResult::TooLarge { size_bytes: bytes.len() as u64, max_size_bytes });
     }
@@ -337,6 +346,7 @@ async fn read_external_sql_file_content_async(
 }
 
 async fn inspect_external_sql_file_async(path: PathBuf) -> Result<ExternalSqlFileStatus, String> {
+    let _reader = EXTERNAL_SQL_ACCESS.read().await;
     match tokio::fs::metadata(&path).await {
         Ok(metadata) if metadata.is_file() => {
             Ok(ExternalSqlFileStatus::Present { size_bytes: metadata.len(), modified_ns: modified_ns(&metadata) })
@@ -385,6 +395,7 @@ async fn write_external_sql_file_checked_async(
     force: bool,
     encoding: &str,
 ) -> Result<ExternalSqlFileWriteResult, String> {
+    let writer = EXTERNAL_SQL_ACCESS.write().await;
     // "auto" means "keep whatever the file already is". Writing UTF-8 for it silently
     // re-encoded existing GBK/UTF-16 files when the editor only had the automatic mode
     // (#17041). Resolve it against the bytes on disk first; a new file has nothing to
@@ -411,18 +422,19 @@ async fn write_external_sql_file_checked_async(
         }
     }
 
-    let bytes = encode_sql_file_text(&content, encoding)?;
-    let hash = content_hash(&bytes);
-    tokio::fs::write(&path, &bytes).await.map_err(|error| format!("Failed to save SQL file: {error}"))?;
-    let metadata =
-        tokio::fs::metadata(&path).await.map_err(|error| format!("Failed to inspect saved SQL file: {error}"))?;
-    Ok(ExternalSqlFileWriteResult::Written {
-        version: ExternalSqlFileVersion {
-            size_bytes: metadata.len(),
-            modified_ns: modified_ns(&metadata),
-            content_hash: hash,
-        },
+    // File I/O on the blocking pool can outlive its awaiting IPC future.
+    // Keep the guard with the actual write until the new version is known.
+    let encoding = encoding.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let _writer = writer;
+        let bytes = encode_sql_file_text(&content, &encoding)?;
+        std::fs::write(&path, &bytes).map_err(|error| format!("Failed to save SQL file: {error}"))?;
+        let metadata =
+            std::fs::metadata(&path).map_err(|error| format!("Failed to inspect saved SQL file: {error}"))?;
+        Ok(ExternalSqlFileWriteResult::Written { version: external_sql_file_version(&metadata, &bytes) })
     })
+    .await
+    .map_err(|error| format!("Failed to save SQL file: {error}"))?
 }
 
 async fn save_external_sql_file_content_async(
@@ -723,6 +735,72 @@ mod tests {
         assert!(matches!(result, ExternalSqlFileWriteResult::Conflict { .. }));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 2;");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn simultaneous_manual_and_auto_saves_cannot_both_replace_one_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("query.sql");
+        for (first, second) in [("manual", "autosave"), ("autosave", "manual")] {
+            std::fs::write(&path, "original").unwrap();
+            let write = |text: &str| {
+                write_external_sql_file_checked_async(
+                    path.clone(),
+                    text.to_string(),
+                    Some(content_hash(b"original")),
+                    false,
+                    false,
+                    "auto",
+                )
+            };
+            // Poll in a known order on this runtime. The first save must hold
+            // the transaction across the asynchronous read, check and write.
+            let (accepted, stale) = tokio::join!(biased; write(first), write(second));
+            let ExternalSqlFileWriteResult::Written { version } = accepted.unwrap() else {
+                panic!("first save did not commit");
+            };
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+            assert_eq!(version.content_hash, content_hash(first.as_bytes()));
+            assert_eq!(stale.unwrap(), ExternalSqlFileWriteResult::Conflict { current_version: version });
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_snapshot_and_stale_save_via_alias_observe_the_committed_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("query.sql");
+        let alias = directory.path().join("alias.sql");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::hard_link(&path, &alias).unwrap();
+        let (saved, snapshot, stale) = tokio::join!(
+            biased;
+            save_external_sql_file_content_async(Some(path), "new contents".to_string(), "auto"),
+            read_external_sql_file_content_async(alias.clone(), 1024, None),
+            write_external_sql_file_checked_async(
+                alias.clone(), "autosave".to_string(), Some(content_hash(b"old")), false, false, "auto"
+            ),
+        );
+        let version = saved.unwrap().unwrap().version;
+        let ExternalSqlFileReadResult::Content { content, version: observed, .. } = snapshot.unwrap() else {
+            panic!("missing snapshot");
+        };
+        assert_eq!(content, "new contents");
+        assert_eq!(observed, version);
+        assert_eq!(stale.unwrap(), ExternalSqlFileWriteResult::Conflict { current_version: version });
+        assert_eq!(std::fs::read_to_string(alias).unwrap(), "new contents");
+    }
+
+    #[tokio::test]
+    async fn concurrent_recreation_conflicts_instead_of_clobbering_the_new_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("query.sql");
+        let create = |text: &str| {
+            write_external_sql_file_checked_async(path.clone(), text.to_string(), None, true, false, "utf8")
+        };
+        let (first, stale) = tokio::join!(biased; create("new"), create("stale"));
+        assert!(matches!(first.unwrap(), ExternalSqlFileWriteResult::Written { .. }));
+        assert!(matches!(stale.unwrap(), ExternalSqlFileWriteResult::Conflict { .. }));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "new");
     }
 
     #[tokio::test]

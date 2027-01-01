@@ -137,6 +137,8 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import { localSqlSaveFileName } from "@/lib/sql/localSqlSaveFileName";
+import { withExternalSqlFileAccess } from "@/lib/sql/externalSqlFileChanges";
+import { useExternalSqlRevisions } from "@/composables/useExternalSqlRevisions";
 import { externalSqlFileOpenErrorMessage, externalSqlEditorMaxBytes, isSqlFilePath, isSqlOrScriptFilePath, queryTabExternalFilePath, sqlFileTitleFromPath } from "@/lib/sql/sqlFileOpen";
 
 import type { ConnectionConfig, DatabaseType, ObjectBrowserFilter, ObjectSourceKind, PackageMemberFocus, QueryTab, TableInfoTab, TabOutputView, TreeNode } from "@/types/database";
@@ -1246,9 +1248,14 @@ function toggleZenMode() {
 const externalSqlFileChanges = useExternalSqlFileChanges({
   activeTab,
   recreateFile: async (tab) => {
-    const result = await writeExternalSqlTab(tab, { expectedMissing: true });
-    if (result === "retry") toast(t("externalSqlFile.changedAgain"), 5000);
-    return result === "saved";
+    const path = tab.externalSqlPath;
+    if (!path) return false;
+    return withExternalSqlFileAccess(path, async () => {
+      if (tab.externalSqlPath !== path || !queryStore.tabs.includes(tab)) return false;
+      const result = await writeExternalSqlTab(tab, { expectedMissing: true });
+      if (result === "retry") toast(t("externalSqlFile.changedAgain"), 5000);
+      return result === "saved";
+    });
   },
   saveAsFile: (tab) => saveExternalSqlTabAs(tab),
   closeTab: (tab) => queryStore.closeTab(tab.id),
@@ -1491,6 +1498,24 @@ function requestActiveEditorExecuteInNewResultTab(source?: "pointer" | "keyboard
   void tryExecuteInNewResultTab(undefined, targetTabId ? { tabId: targetTabId } : undefined);
 }
 
+const {
+  openHistory,
+  current: historyTab,
+  state: historyFile,
+  selected: historyId,
+  canSave: canAutoSaveFile,
+  restore: restoreRevision,
+} = useExternalSqlRevisions(
+  () => queryStore.tabs,
+  {
+    write: api.writeExternalSqlFile,
+    format: (tab) => formattedSqlForSave(tab, false),
+    update: (id, sql) => queryStore.updateSql(id, sql),
+    saved: finishExternalSqlSave,
+  },
+  () => toast(t("savedSql.fileSavePaused"), 5000),
+);
+const historyIndex = ref(0);
 const toolbarAgentDriverUpdateCount = computed(() => Math.max(agentDriverUpdateCount.value, componentUpdates.driverUpdateCount.value));
 const toolbarDriverUpdateCount = computed(() => toolbarAgentDriverUpdateCount.value);
 const toolbarJdbcUpdateAvailable = computed(() => componentUpdates.jdbcUpdateAvailable.value);
@@ -1552,6 +1577,10 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   saveSql: (tabId: string) => void openSaveSqlDialog(tabId),
   ...(isDesktop
     ? {
+        externalSqlHistory: (id: string) => {
+          historyIndex.value = 0;
+          openHistory(id);
+        },
         saveSqlAsLocalFile: (tabId: string) => {
           const tab = queryStore.tabs.find((item) => item.id === tabId);
           if (tab?.savedSqlId) void saveExternalSqlTabAs(tab, tab.title);
@@ -3002,20 +3031,29 @@ function handleCloseActionPromptOpenChange(open: boolean) {
   }
 }
 
+function finishExternalSqlSave(tab: QueryTab, version: NonNullable<QueryTab["externalSqlFileVersion"]>, sql: string) {
+  if (!tab.externalSqlPath) return;
+  rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema });
+  queryStore.markExternalSqlFileSaved(tab.id, version, sql);
+}
+
 async function writeExternalSqlTab(tab: QueryTab, options: { closeAfterSave?: boolean; expectedContentHash?: string; expectedMissing?: boolean } = {}): Promise<"saved" | "retry" | "failed"> {
   if (!tab.externalSqlPath || !isTauriRuntime()) return "failed";
   try {
-    const result = await api.writeExternalSqlFile(tab.externalSqlPath, await formattedSqlForSave(tab), {
+    const path = tab.externalSqlPath;
+    const sql = await formattedSqlForSave(tab);
+    if (tab.externalSqlPath !== path || !queryStore.tabs.includes(tab)) return "failed";
+    const result = await api.writeExternalSqlFile(path, sql, {
       expectedContentHash: options.expectedContentHash,
       expectedMissing: options.expectedMissing,
       // "auto" tells the backend to keep the file's current encoding (#17041).
       encoding: tab.externalSqlEncoding ?? "auto",
     });
     if (result.kind !== "written") return "retry";
-    rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema });
-    queryStore.markExternalSqlFileSaved(tab.id, result.version);
+    if (tab.externalSqlPath !== path || !queryStore.tabs.includes(tab)) return "failed";
+    finishExternalSqlSave(tab, result.version, sql);
     toast(t("savedSql.saved"), 2000);
-    if (options.closeAfterSave) queryStore.closeTab(tab.id, { force: true });
+    if (options.closeAfterSave && tab.sql === sql) queryStore.closeTab(tab.id, { force: true });
     return "saved";
   } catch (e: any) {
     toast(t("toolbar.sqlSaveFailed", { message: e?.message || String(e) }), 5000);
@@ -3025,22 +3063,16 @@ async function writeExternalSqlTab(tab: QueryTab, options: { closeAfterSave?: bo
 
 async function saveExternalSqlPath(tab: QueryTab, options: { closeAfterSave?: boolean } = {}): Promise<boolean> {
   if (!tab.externalSqlPath || !isTauriRuntime()) return false;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const preparation = await externalSqlFileChanges.prepareSave(tab);
-    if (!preparation.proceed) {
-      if (options.closeAfterSave && queryStore.tabs.some((candidate) => candidate.id === tab.id) && !queryStore.isTabDirty(tab)) {
-        queryStore.closeTab(tab.id, { force: true });
-      }
-      return true;
-    }
-    const result = await writeExternalSqlTab(tab, {
+  const result = await externalSqlFileChanges.saveWithChecks(tab, (preparation) =>
+    writeExternalSqlTab(tab, {
       closeAfterSave: options.closeAfterSave,
       expectedContentHash: preparation.expectedContentHash,
       expectedMissing: preparation.expectedMissing,
-    });
-    if (result !== "retry") return true;
+    }),
+  );
+  if (result === "skipped" && options.closeAfterSave && queryStore.tabs.includes(tab) && !queryStore.isTabDirty(tab)) {
+    queryStore.closeTab(tab.id, { force: true });
   }
-  toast(t("externalSqlFile.checkFailed", { message: t("externalSqlFile.changedAgain") }), 5000);
   return true;
 }
 
@@ -3083,7 +3115,7 @@ function resetSaveSqlFolderForTab(tab: QueryTab) {
  * SQL, the tab content is also updated so the editor reflects exactly what was
  * saved and stays clean if `markTabClean` runs afterwards.
  */
-async function formattedSqlForSave(tab: QueryTab): Promise<string> {
+async function formattedSqlForSave(tab: QueryTab, apply = true): Promise<string> {
   if (!settingsStore.editorSettings.formatSqlOnSqlFileSave) return tab.sql;
   const connection = connectionStore.getConfig(tab.connectionId);
   const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
@@ -3108,7 +3140,9 @@ async function formattedSqlForSave(tab: QueryTab): Promise<string> {
         if (structured.kind === "unsupported") return sql;
         return formatSqlForEditing(sql, sqlFormatDialectForDbType(databaseType), settingsStore.editorSettings.sqlFormatter);
       },
-      (formatted) => queryStore.updateSql(tab.id, formatted),
+      (formatted) => {
+        if (apply) queryStore.updateSql(tab.id, formatted);
+      },
     );
   } catch {
     return tab.sql;
@@ -7102,6 +7136,32 @@ onUnmounted(() => {
             <Button variant="outline" @click="cancelPendingSaveAndClose()">{{ t("dangerDialog.cancel") }}</Button>
             <Button ref="saveSqlConfirmButtonRef" data-test="save-sql-dialog-confirm" :disabled="saveSqlFolderCreationPending || !saveSqlName.trim()" @click="confirmSaveSqlToLibrary">{{ t("savedSql.save") }}</Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog :open="!!historyFile && !!historyTab" @update:open="!$event && (historyId = '')">
+        <DialogContent v-if="historyFile && historyTab" class="sm:max-w-[900px]">
+          <DialogHeader>
+            <DialogTitle>{{ t("savedSql.fileRevisions") }}</DialogTitle>
+            <DialogDescription>{{ t("savedSql.fileRevisionLimit") }}</DialogDescription>
+          </DialogHeader>
+          <label class="flex items-center gap-2"><input type="checkbox" v-model="historyFile.enabled" :disabled="historyFile.saving || (!historyFile.enabled && !canAutoSaveFile(historyTab))" />{{ t("savedSql.fileAutoSave") }}</label>
+          <select v-if="historyFile.versions.length" v-model="historyIndex" class="rounded border bg-background p-2" :aria-label="t('savedSql.fileRevisions')">
+            <option v-for="(revision, index) in historyFile.versions" :key="index" :value="index">{{ index + 1 }} · {{ new Date(revision.at).toLocaleString() }}</option>
+          </select>
+          <div v-if="historyFile.versions[historyIndex]" class="grid grid-cols-2 gap-3 text-xs">
+            <section class="min-w-0">
+              {{ t("savedSql.fileVersion") }}
+              <pre class="mt-1 h-56 overflow-auto rounded border bg-muted/30 p-2">{{ historyFile.versions[historyIndex]?.sql }}</pre>
+            </section>
+            <section class="min-w-0">
+              {{ t("savedSql.fileCurrent") }}
+              <pre class="mt-1 h-56 overflow-auto rounded border bg-muted/30 p-2">{{ historyTab.sql }}</pre>
+            </section>
+          </div>
+          <DialogFooter
+            ><Button variant="outline" @click="historyId = ''">{{ t("common.close") }}</Button
+            ><Button :disabled="historyFile.saving || historyTab.sql.length > 256 * 1024 || !historyFile.versions[historyIndex] || historyFile.versions[historyIndex]?.sql === historyTab.sql" @click="restoreRevision(historyIndex)">{{ t("savedSql.fileRestore") }}</Button></DialogFooter
+          >
         </DialogContent>
       </Dialog>
       <QueryEditorDdlViewDialog

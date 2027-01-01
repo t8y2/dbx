@@ -2,7 +2,7 @@ import { computed, onScopeDispose, ref, watch, type ComputedRef } from "vue";
 import { useI18n } from "vue-i18n";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
-import { externalSqlFileContentMatchesBaseline, externalSqlFileMetadataMatches, externalSqlFileVersionWasIgnored } from "@/lib/sql/externalSqlFileChanges";
+import { withExternalSqlFileAccess, externalSqlFileContentMatchesBaseline, externalSqlFileMetadataMatches, externalSqlFileVersionWasIgnored } from "@/lib/sql/externalSqlFileChanges";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { externalSqlEditorMaxBytes } from "@/lib/sql/sqlFileOpen";
@@ -77,7 +77,7 @@ export function useExternalSqlFileChanges(options: UseExternalSqlFileChangesOpti
   let unlistenWindowFocus: (() => void) | undefined;
   let activeCheckRunning = false;
   let recheckActive = false;
-  const isCurrentFile = (tab: QueryTab, path: string) => !disposed && tab.externalSqlPath === path && queryStore.tabs.some((candidate) => candidate.id === tab.id && candidate.externalSqlPath === path);
+  const isCurrentFile = (tab: QueryTab, path: string) => !disposed && tab.externalSqlPath === path && queryStore.tabs.includes(tab);
 
   const promptOpen = computed(() => pendingPrompt.value !== null);
 
@@ -184,6 +184,12 @@ export function useExternalSqlFileChanges(options: UseExternalSqlFileChangesOpti
     }
   }
 
+  function replayPendingCheck() {
+    if (!recheckActive || disposed || activeCheckRunning || checksSuspended || pendingPrompt.value) return;
+    recheckActive = false;
+    queueMicrotask(() => void checkActiveFile());
+  }
+
   async function checkActiveFile() {
     if (checksSuspended || pendingPrompt.value || activeCheckRunning) {
       recheckActive = true;
@@ -193,7 +199,13 @@ export function useExternalSqlFileChanges(options: UseExternalSqlFileChangesOpti
     if (!tab?.externalSqlPath) return;
     activeCheckRunning = true;
     try {
-      const change = await detectChange(tab);
+      // A file notification can arrive before the IPC save response. Wait
+      // for the editor baseline, but never hold the queue during a dialog.
+      const path = tab.externalSqlPath;
+      const change = await withExternalSqlFileAccess(path, async () => {
+        if (!isCurrentFile(tab, path) || options.activeTab.value?.id !== tab.id) return null;
+        return detectChange(tab);
+      });
       if (!change || !isCurrentFile(tab, change.path) || options.activeTab.value?.id !== tab.id) return;
       if (change.kind === "modified" && !queryStore.isTabDirty(tab)) {
         queryStore.applyExternalSqlFileSnapshot(tab.id, change.snapshot.content, change.snapshot.version);
@@ -211,11 +223,25 @@ export function useExternalSqlFileChanges(options: UseExternalSqlFileChangesOpti
       options.reportError(t("externalSqlFile.checkFailed", { message: error?.message || String(error) }));
     } finally {
       activeCheckRunning = false;
-      if (recheckActive && !disposed && !checksSuspended && !pendingPrompt.value) {
-        recheckActive = false;
-        queueMicrotask(() => void checkActiveFile());
-      }
+      replayPendingCheck();
     }
+  }
+
+  async function saveWithChecks(tab: QueryTab, write: (preparation: ExternalSqlFileSavePreparation) => Promise<"saved" | "retry" | "failed">) {
+    const path = tab.externalSqlPath;
+    if (!path) return;
+    return withExternalSqlFileAccess(path, async () => {
+      // Check the baseline *after* an in-flight autosave has acknowledged
+      // its version, and keep the queue until write updates that baseline.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (!isCurrentFile(tab, path)) return;
+        const preparation = await prepareSave(tab);
+        if (!isCurrentFile(tab, path)) return;
+        if (!preparation.proceed) return "skipped";
+        if ((await write(preparation)) !== "retry") return;
+      }
+      options.reportError(t("externalSqlFile.checkFailed", { message: t("externalSqlFile.changedAgain") }));
+    });
   }
 
   async function prepareSave(tab: QueryTab): Promise<ExternalSqlFileSavePreparation> {
@@ -250,6 +276,9 @@ export function useExternalSqlFileChanges(options: UseExternalSqlFileChangesOpti
       return { proceed: false };
     } finally {
       checksSuspended -= 1;
+      // A tab switch during confirmation may be its only notification.
+      // Same-file checks still queue behind the save and its acknowledgement.
+      replayPendingCheck();
     }
   }
 
@@ -292,6 +321,6 @@ export function useExternalSqlFileChanges(options: UseExternalSqlFileChangesOpti
     promptOpen,
     resolvePrompt,
     checkActiveFile,
-    prepareSave,
+    saveWithChecks,
   };
 }

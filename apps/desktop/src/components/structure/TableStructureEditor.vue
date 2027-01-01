@@ -10879,13 +10879,13 @@ watch(
                                   <span class="min-w-0 truncate">{{ t("structureEditor.autoIncrement") }}</span>
                                 </label>
                                 <template v-if="isSqlServerIdentityChecked(column) && !isSqlServerComputedChecked(column)">
-                                  <span v-if="!column.original" class="shrink-0 text-muted-foreground">{{ t("structureEditor.identitySeed") }}</span>
+                                  <span v-if="!column.original" class="ml-2 shrink-0 text-muted-foreground">{{ t("structureEditor.identitySeed") }}</span>
                                   <Input
                                     :model-value="sqlServerIdentitySeedDisplay(column)"
                                     type="text"
                                     inputmode="numeric"
                                     :aria-invalid="sqlServerIdentityInputInvalid(column, 'seed')"
-                                    :class="[structureControlClass, 'shrink-0 font-mono', column.original ? 'w-14' : 'w-40', sqlServerIdentityInputInvalid(column, 'seed') && 'border-destructive']"
+                                    :class="[structureControlClass, 'shrink-0 font-mono', column.original ? 'w-14' : 'w-40', sqlServerIdentityInputInvalid(column, 'seed') && 'text-destructive']"
                                     :placeholder="t('structureEditor.identitySeed')"
                                     :aria-label="t('structureEditor.identitySeed')"
                                     :title="column.original ? `${t('structureEditor.identitySeed')}: ${sqlServerIdentitySeedDisplay(column)} — ${t('structureEditor.sqlServerIdentityExistingReadonlyHint')}` : t('structureEditor.identitySeed')"
@@ -10893,13 +10893,13 @@ watch(
                                     data-sqlserver-identity-seed
                                     @update:model-value="(v) => updateSqlServerIdentityParameter(column, 'seed', v)"
                                   />
-                                  <span v-if="!column.original" class="shrink-0 text-muted-foreground">{{ t("structureEditor.identityIncrement") }}</span>
+                                  <span v-if="!column.original" class="ml-2 shrink-0 text-muted-foreground">{{ t("structureEditor.identityIncrement") }}</span>
                                   <Input
                                     :model-value="sqlServerIdentityIncrementDisplay(column)"
                                     type="text"
                                     inputmode="numeric"
                                     :aria-invalid="sqlServerIdentityInputInvalid(column, 'increment')"
-                                    :class="[structureControlClass, 'shrink-0 font-mono', column.original ? 'w-14' : 'w-40', sqlServerIdentityInputInvalid(column, 'increment') && 'border-destructive']"
+                                    :class="[structureControlClass, 'shrink-0 font-mono', column.original ? 'w-14' : 'w-40', sqlServerIdentityInputInvalid(column, 'increment') && 'text-destructive']"
                                     :placeholder="t('structureEditor.identityIncrement')"
                                     :aria-label="t('structureEditor.identityIncrement')"
                                     :title="column.original ? `${t('structureEditor.identityIncrement')}: ${sqlServerIdentityIncrementDisplay(column)} — ${t('structureEditor.sqlServerIdentityExistingReadonlyHint')}` : t('structureEditor.identityIncrement')"

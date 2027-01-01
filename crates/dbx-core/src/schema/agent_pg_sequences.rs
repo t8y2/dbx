@@ -8,6 +8,7 @@
 //! `information_schema.sequences` instead (t8y2/dbx#9016).
 
 use crate::db;
+use crate::db::agent_driver::AgentCallError;
 use crate::query::{agent_execute_query_params, QueryExecutionOptions};
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,6 +44,11 @@ impl PgCatalog {
     }
 }
 
+// Only the Kingbase Go agent reports this RPC code. It signals that an
+// unpinned physical connection was lost, not that replay is safe. We own
+// the SQL in this module, so the decision to repeat it belongs here.
+const KINGBASE_SEQUENCE_SESSION_LOST: i64 = -32064;
+
 async fn query_result(
     client: Arc<db::agent_driver::PooledAgentClient>,
     database: &str,
@@ -56,8 +62,30 @@ async fn query_result(
         None,
         QueryExecutionOptions { max_rows: Some(max_rows), ..Default::default() },
     );
+    execute_sequence_read(client.as_ref(), params, timeout_duration).await
+}
+
+async fn execute_sequence_read(
+    client: &db::agent_driver::PooledAgentClient,
+    params: serde_json::Value,
+    timeout_duration: Option<Duration>,
+) -> Result<db::QueryResult, String> {
     let mut client = client.lock().await;
-    client.execute_query_with_timeout(params, timeout_duration).await
+    // Older agents ignore the optional diagnostic and keep their normal
+    // catalog fallback. No user query option can request a replay.
+    let mut first = params.clone();
+    first["kingbaseSequenceMetadata"] = true.into();
+    let started = std::time::Instant::now();
+    match client.execute_query_typed_with_timeout(first, timeout_duration).await {
+        Err(error @ AgentCallError::Legacy { rpc_code: Some(KINGBASE_SEQUENCE_SESSION_LOST), .. }) => {
+            let remaining = timeout_duration.map(|limit| limit.saturating_sub(started.elapsed()));
+            if remaining.is_some_and(|limit| limit.is_zero()) {
+                return Err(error.into_legacy_string());
+            }
+            client.execute_query_with_timeout(params, remaining).await
+        }
+        result => result.map_err(AgentCallError::into_legacy_string),
+    }
 }
 
 async fn query_result_with_catalog_fallback(
@@ -308,6 +336,42 @@ pub(super) async fn sequence_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sequence_metadata_retries_only_a_lost_session_once() {
+        use crate::db::agent_driver::{AgentDriverClient, AgentLaunchSpec, PooledAgentClient};
+
+        // A server message matching the driver's diagnostic isn't a retry
+        // signal. A second failure must reach the normal catalog fallback.
+        let script = r#"import json, sys
+print(json.dumps({'ready':True}), flush=True)
+for attempt, line in enumerate(sys.stdin, 1):
+    request = json.loads(line)
+    if request['method'] != 'execute_query': break
+    params = request['params']
+    if attempt == 1 or (sys.argv[1] == 'twice' and attempt == 2):
+        code = -32064 if params.get('kingbaseSequenceMetadata') and sys.argv[1] != 'ordinary' else -1
+        body = {'error': {'code': code, 'message': "kb: unexpected message 'C' in simple query execution (call %d)" % attempt}}
+    else:
+        body = {'result': {'columns':['attempt'], 'rows':[[attempt]], 'affected_rows':0, 'execution_time_ms':0}}
+    print(json.dumps({'jsonrpc':'2.0', 'id':request['id'], **body}), flush=True)
+"#;
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let sql = sequence_source_sql("app", "seq", PgCatalog::Sys);
+        let params = agent_execute_query_params(&sql, Some("db"), None, QueryExecutionOptions::default());
+        assert!(params.get("kingbaseSequenceMetadata").is_none());
+        for mode in ["retry", "twice", "ordinary"] {
+            let client =
+                AgentDriverClient::spawn(AgentLaunchSpec::new(python).with_args(["-c", script, mode])).await.unwrap();
+            let pooled = PooledAgentClient::new(client);
+            let result = execute_sequence_read(&pooled, params.clone(), Some(Duration::from_secs(5))).await;
+            match mode {
+                "retry" => assert_eq!(result.unwrap().rows[0][0], 2),
+                "twice" => assert!(result.unwrap_err().contains("call 2")),
+                _ => assert!(result.unwrap_err().contains("call 1")),
+            }
+        }
+    }
 
     #[test]
     fn list_sequences_sql_uses_native_catalog_and_escapes_schema() {

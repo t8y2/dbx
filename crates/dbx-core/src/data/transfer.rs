@@ -7041,6 +7041,17 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
         _ => base.split(' ').next().unwrap_or(base).trim(),
     };
 
+    // An unsigned MySQL integer needs the next wider type on a target without unsigned
+    // types, or the upper half of its range is rejected. SQL Server's TINYINT is 0 to 255.
+    if *source_db == DatabaseType::Mysql && t.split_whitespace().any(|part| matches!(part, "unsigned" | "zerofill")) {
+        base = match base {
+            "tinyint" if *target_db != DatabaseType::SqlServer => "smallint",
+            "smallint" => "int",
+            "int" | "integer" => "bigint",
+            _ => base,
+        };
+    }
+
     // SQLite has no integer widths: every column whose declared type carries the
     // `INT` substring — `INTEGER`, `INT`, `TINYINT`, `SMALLINT`, even the
     // SQLite-only `UNSIGNED BIG INT` spelling — is stored as a full 64-bit signed
@@ -7275,7 +7286,11 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
             _ => "VARCHAR(36)".into(),
         },
         "bit" => match target_db {
-            target_db if is_postgres_transfer_dialect(target_db) => "BOOLEAN".into(),
+            // MySQL's BIT(n) is a bit field, and only BIT(1) is a flag.
+            target_db if is_postgres_transfer_dialect(target_db) => match mysql_bit_width(&t, source_db) {
+                Some(width) if width > 1 => format!("BIT({width})"),
+                _ => "BOOLEAN".into(),
+            },
             // Dameng's BIT holds a single bit and silently truncates a longer bit
             // string (`'1010'` reads back as `1`, verified against DM8 8.1.5.8), and
             // Oracle has no BIT type at all, so a PostgreSQL bit string is kept
@@ -7293,6 +7308,13 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
         },
         _ => target_text_type(target_db).into(),
     }
+}
+
+fn mysql_bit_width(source_type: &str, source_db: &DatabaseType) -> Option<u8> {
+    if *source_db != DatabaseType::Mysql {
+        return None;
+    }
+    source_type.split(['(', ')']).nth(1)?.trim().parse().ok()
 }
 
 /// SQLite NUMERIC affinity converts decimal text to a signed integer or a double.
@@ -33175,13 +33197,38 @@ SELECT 1 FROM dual"#
 
     #[test]
     fn map_column_type_preserves_numeric_type_from_mysql_to_postgres() {
-        assert_eq!(map_column_type("int unsigned", &DatabaseType::Mysql, &DatabaseType::Postgres), "INTEGER");
-        assert_eq!(map_column_type("int unsigned zerofill", &DatabaseType::Mysql, &DatabaseType::Postgres), "INTEGER");
+        assert_eq!(map_column_type("int unsigned", &DatabaseType::Mysql, &DatabaseType::Postgres), "BIGINT");
+        assert_eq!(map_column_type("int unsigned zerofill", &DatabaseType::Mysql, &DatabaseType::Postgres), "BIGINT");
         assert_eq!(map_column_type("bigint unsigned", &DatabaseType::Mysql, &DatabaseType::Postgres), "BIGINT");
         assert_eq!(
             map_column_type("bigint unsigned zerofill", &DatabaseType::Mysql, &DatabaseType::Postgres),
             "BIGINT"
         );
+    }
+
+    #[test]
+    fn map_column_type_keeps_the_range_of_unsigned_mysql_integers() {
+        for (source, postgres, sql_server) in [
+            ("tinyint unsigned", "SMALLINT", "TINYINT"),
+            ("smallint unsigned", "INTEGER", "INT"),
+            ("mediumint unsigned", "INTEGER", "INT"),
+            ("int(10) unsigned", "BIGINT", "BIGINT"),
+            ("int(8) zerofill", "BIGINT", "BIGINT"),
+            ("smallint", "SMALLINT", "SMALLINT"),
+            ("int(11)", "INTEGER", "INT"),
+        ] {
+            assert_eq!(map_column_type(source, &DatabaseType::Mysql, &DatabaseType::Postgres), postgres, "{source}");
+            assert_eq!(map_column_type(source, &DatabaseType::Mysql, &DatabaseType::SqlServer), sql_server, "{source}");
+        }
+    }
+
+    #[test]
+    fn map_column_type_keeps_mysql_bit_fields_in_postgres() {
+        for (source, mapped) in
+            [("bit(1)", "BOOLEAN"), ("bit", "BOOLEAN"), ("bit(8)", "BIT(8)"), ("bit(64)", "BIT(64)")]
+        {
+            assert_eq!(map_column_type(source, &DatabaseType::Mysql, &DatabaseType::Postgres), mapped, "{source}");
+        }
     }
 
     #[test]

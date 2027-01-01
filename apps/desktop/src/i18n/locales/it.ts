@@ -1029,6 +1029,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "Etichette della barra degli strumenti a destra",
     showRightToolbarLabels: "Mostra le etichette della barra degli strumenti a destra",
     hideRightToolbarLabels: "Nascondi le etichette della barra degli strumenti a destra",
+    uploadSnippet: "Seleziona e carica nello snippet (senza credenziali)",
   },
   multiDbExecute: {
     scriptRequired: "Usa l’esecuzione su più database per controllare l’intero script con direttive di connessione.",
@@ -12097,6 +12098,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "In DuckDB, espandi i riferimenti $name tramite dichiarazioni di variabili inline.",
     dataGridAutoLoadTableText: "Carica automaticamente il testo completo della pagina corrente",
     dataGridAutoLoadTableTextDescription: "Quando si sfogliano i dati della tabella, carica automaticamente il contenuto completo del testo lungo della pagina corrente. Con pagine grandi, i tempi di caricamento e l'utilizzo di memoria potrebbero aumentare.",
+    snippetReviewRequired: "Caricamento non completato: controlla le impostazioni dello snippet o se il remoto è stato modificato.",
     allowSmallMainWindow: "Consenti al window manager di ridurre la finestra principale sotto 760 × 600",
   },
   driverStore: {

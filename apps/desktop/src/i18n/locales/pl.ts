@@ -793,6 +793,7 @@ export default withEnglishFallback({
     alwaysOnTopOff: "Nie utrzymuj na wierzchu",
     blockDangerousRedisCommands: "Blokuj niebezpieczne polecenia",
     multiDbExecute: "Wykonaj w wielu bazach",
+    uploadSnippet: "Wybierz i prześlij do fragmentu kodu (bez poświadczeń)",
   },
   multiDbExecute: {
     scriptRequired: "Użyj wykonania w wielu bazach, aby sprawdzić cały skrypt z dyrektywami połączeń.",
@@ -11499,6 +11500,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "W DuckDB rozwijaj odwołania $name za pomocą deklaracji zmiennej inline.",
     dataGridAutoLoadTableText: "Automatycznie wczytuj pełny tekst bieżącej strony",
     dataGridAutoLoadTableTextDescription: "Podczas przeglądania danych tabeli automatycznie ładuj pełną zawartość długiego tekstu na bieżącej stronie. W przypadku dużych stron może to zwiększyć czas ładowania i zużycie pamięci.",
+    snippetReviewRequired: "Przesyłanie nie zostało ukończone; sprawdź ustawienia fragmentu kodu lub czy zdalna wersja uległa zmianie.",
     allowSmallMainWindow: "Zezwalaj menedżerowi okien na zmniejszanie okna głównego poniżej 760 × 600",
   },
   driverStore: {

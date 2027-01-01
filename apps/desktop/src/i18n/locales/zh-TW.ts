@@ -1019,6 +1019,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "右側工具列文字",
     showRightToolbarLabels: "顯示右側工具列文字",
     hideRightToolbarLabels: "隱藏右側工具列文字",
+    uploadSnippet: "選擇並上傳至程式碼片段（不含憑證）",
   },
   multiDbExecute: {
     scriptRequired: "腳本含連線指令，請用「多庫執行」預覽整份腳本。",
@@ -11192,6 +11193,7 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    snippetReviewRequired: "上傳未完成，請檢查程式碼片段設定或遠端是否已變更。",
     allowSmallMainWindow: "允許視窗管理員將主視窗縮小至 760 × 600 以下",
   },
   driverStore: {

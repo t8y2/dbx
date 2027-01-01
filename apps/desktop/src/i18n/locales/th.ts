@@ -1114,6 +1114,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "ข้อความแถบเครื่องมือด้านขวา",
     showRightToolbarLabels: "แสดงข้อความแถบเครื่องมือด้านขวา",
     hideRightToolbarLabels: "ซ่อนข้อความแถบเครื่องมือด้านขวา",
+    uploadSnippet: "เลือกและอัปโหลดไปยังโค้ดสแนปเป็ต (ไม่รวมข้อมูลรับรอง)",
   },
   multiDbExecute: {
     scriptRequired: "ใช้การดำเนินการหลายฐานข้อมูลเพื่อตรวจสอบสคริปต์ทั้งหมดที่มีคำสั่งระบุการเชื่อมต่อ",
@@ -14065,6 +14066,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "ขยายการอ้างอิง $name ผ่านการประกาศตัวแปรแบบอินไลน์ใน DuckDB",
     dataGridAutoLoadTableText: "โหลดข้อความเต็มของหน้าปัจจุบันอัตโนมัติ",
     dataGridAutoLoadTableTextDescription: "เมื่อเรียกดูข้อมูลในตาราง จะโหลดเนื้อหาเต็มของข้อความยาวในหน้าปัจจุบันโดยอัตโนมัติ เมื่อพบหน้าขนาดใหญ่อาจทำให้เวลาโหลดและการใช้หน่วยความจำเพิ่มขึ้น",
+    snippetReviewRequired: "การอัปโหลดยังไม่เสร็จสิ้น โปรดตรวจสอบการตั้งค่าโค้ดสแนปเป็ตหรือตรวจสอบว่ารีโมตมีการเปลี่ยนแปลงหรือไม่",
     allowSmallMainWindow: "อนุญาตให้ตัวจัดการหน้าต่างย่อหน้าต่างหลักให้เล็กลงต่ำกว่า 760 × 600",
   },
   driverStore: {

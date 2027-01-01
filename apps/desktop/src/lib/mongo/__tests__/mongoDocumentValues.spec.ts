@@ -225,3 +225,12 @@ it("keeps typed dates through insert and update while round-tripping literal tex
   expect(mongoDocumentGridExternalValue(literal)).toBe(cell);
   expect(buildMongoInsertDocument([literal], ["note"])).toEqual({ note: cell });
 });
+
+it("masks the displayed Mongo value for dates, escaped text, nested JSON and literal NULL", () => {
+  const date = 'ISODate("2026-09-24T02:00:00.000Z")';
+  const values = [mongoDocumentGridValue(date, { $date: "2026-09-24T02:00:00.000Z" }), mongoDocumentGridValue("\u0000dbx:mongo-document-grid:json:private"), mongoDocumentGridValue({ n: 1 }), "NULL"];
+  for (const value of values) {
+    const original = mongoDocumentGridDisplayText(value)!;
+    expect(mongoDocumentGridDisplayText(value, { kind: "mask", prefix: 1, suffix: 1 })).toBe(original.slice(0, 1) + "*".repeat(original.length - 2) + original.slice(-1));
+  }
+});

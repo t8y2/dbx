@@ -15570,7 +15570,7 @@ LIMIT 100;</pre>
                         </div>
                       </TabsContent>
 
-                      <TabsContent value="stdio" data-settings-search-id="mcp-stdio" class="m-0 space-y-4">
+                      <TabsContent value="stdio" data-settings-search-id="mcp-stdio" :class="['m-0 space-y-4', settingsSearchTargetClass('mcp-stdio')]">
                         <div
                           v-if="!isWeb && (mcpKeychainNeedsAuthorization || mcpKeychainMessage)"
                           class="space-y-2 rounded-md border px-3 py-2.5 text-xs"

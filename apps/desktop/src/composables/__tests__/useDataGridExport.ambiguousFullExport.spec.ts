@@ -61,7 +61,7 @@ function makeResult(overrides: Partial<QueryResult> = {}): QueryResult {
   return { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, has_more: false, page_has_more: false, ...overrides };
 }
 
-function setupSheets(results: QueryResult[], databaseType: DatabaseType = "sqlserver") {
+function setupSheets(results: QueryResult[], databaseType: DatabaseType = "sqlserver", includeDatabaseName = false) {
   const sheets = ref<DataGridExportSheet[]>(results.map((result, index) => ({ sheetName: `Result ${index + 1}`, result })));
   const activeResult = ref<QueryResult>(results[0]!);
   const fullExportResult = vi.fn(async () => activeResult.value);
@@ -73,7 +73,7 @@ function setupSheets(results: QueryResult[], databaseType: DatabaseType = "sqlse
     databaseType: computed(() => databaseType),
     connectionId: computed(() => "original"),
     database: computed(() => "db"),
-    includeDatabaseName: computed(() => false),
+    includeDatabaseName: computed(() => includeDatabaseName),
     context: computed(() => "results" as const),
     sourceColumns: computed(() => ["id"]),
     columnTypes: computed(() => ["int"]),
@@ -231,6 +231,19 @@ describe("all result SQL export", () => {
       ["orders", "dbo", undefined],
     ]);
     expect(mocks.writeText).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("honors optional schema qualification for PostgreSQL (%s)", async (includeDatabaseName) => {
+    const result = () => makeResult({ sourceStatement: "SELECT id FROM sales.orders" });
+    const { exportApi, sheets } = setupSheets([result(), result()], "postgres", includeDatabaseName);
+    for (const sheet of sheets.value) {
+      sheet.resolveInsertMetadata = async () => ({ tableMeta: { schema: "sales", tableName: "orders", primaryKeys: ["id"] }, querySourceColumns: ["id"] });
+    }
+
+    await exportApi.exportAllResultsSql();
+
+    const schema = includeDatabaseName ? "sales" : undefined;
+    expect(mocks.buildInsert.mock.calls.map(([target]) => target.schema)).toEqual([schema, schema]);
   });
 
   it("uses the resolved SQL Server table's database when the SELECT names a database other than the execution database", async () => {

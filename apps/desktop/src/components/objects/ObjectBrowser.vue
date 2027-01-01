@@ -1411,6 +1411,9 @@ const OBJECT_COMPACT_GAP = 4;
 //   + optional comment row:   text-[10px](15) + gap-1(4) = 19
 // If the card gains a new metadata row, add a matching constant and include it below.
 const OBJECT_GRID_CARD_BASE_H = 112;
+// 最窄卡片约可显示九个全角字符。为长名称统一预留两行，避免虚拟滚动行高随卡片变化。
+const hasLongGridNames = computed(() => rows.value.some((row) => row.displayName.length > 9));
+const OBJECT_GRID_EXTRA_NAME_H = 36;
 const OBJECT_GRID_CARD_TIMESTAMP_H = 19;
 const OBJECT_GRID_CARD_COMMENT_H = 19;
 const OBJECT_GRID_CARD_SAFETY = 6; // buffer for sub-pixel font differences
@@ -1418,6 +1421,7 @@ const OBJECT_GRID_CARD_SAFETY = 6; // buffer for sub-pixel font differences
 const objectGridRowHeight = computed(() => {
   if (isCompactView.value) return 28 + OBJECT_COMPACT_GAP;
   let cardH = OBJECT_GRID_CARD_BASE_H;
+  if (hasLongGridNames.value) cardH += OBJECT_GRID_EXTRA_NAME_H;
   if (hasCreatedAt.value || hasUpdatedAt.value) cardH += OBJECT_GRID_CARD_TIMESTAMP_H;
   if (hasAnyComment.value) cardH += OBJECT_GRID_CARD_COMMENT_H;
   return cardH + OBJECT_GRID_GAP + OBJECT_GRID_CARD_SAFETY;
@@ -8417,7 +8421,13 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <component :is="iconFor(item)" class="h-6 w-6" :class="iconClass(item.type)" />
                       <CircleX v-if="item.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-0.5 -bottom-0.5 h-4 w-4 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
                     </div>
-                    <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="w-full truncate text-sm font-medium leading-tight text-foreground focus-visible:outline focus-visible:outline-primary" />
+                    <ObjectNameLabel
+                      :row="item"
+                      :highlight="quickLocateHighlight"
+                      v-bind="objectTableFocusAttrs(item, active)"
+                      class="w-full shrink-0 text-sm font-medium leading-[18px] text-foreground focus-visible:outline focus-visible:outline-primary"
+                      :class="hasLongGridNames ? 'line-clamp-3 h-[54px] break-all' : 'truncate'"
+                    />
                     <div class="flex items-center gap-1.5">
                       <span class="text-xs text-muted-foreground">{{ typeLabel(item) }}</span>
                       <span v-if="item.valid != null" class="rounded border px-1 py-px text-[10px] font-medium" :class="item.valid ? 'border-emerald-500/30 text-emerald-600' : 'border-destructive/30 text-destructive'">

@@ -1101,65 +1101,91 @@ fn decode_pg_point_list(raw: &[u8]) -> Option<String> {
     Some(decode_pg_points(&raw[cursor..], count)?.join(","))
 }
 
-/// `tsquerysend` writes the query in prefix order with the right operand first. The output follows
-/// PostgreSQL's `infix`, parentheses included.
+/// `tsquerysend` writes the query in prefix order with the right operand first, so read backwards
+/// it is postfix. The output follows PostgreSQL's `infix`, parentheses included.
 fn decode_pg_tsquery(raw: &[u8]) -> Option<String> {
-    // Deeper than any query that a person writes, and still safe for the stack.
-    const MAX_DEPTH: usize = 512;
-
-    fn node(raw: &[u8], cursor: &mut usize, parent: u8, right_of_phrase: bool, depth: usize) -> Option<String> {
-        let byte = |cursor: &mut usize| {
-            let value = raw.get(*cursor).copied();
-            *cursor += 1;
-            value
-        };
-        if depth == 0 {
-            return None;
-        }
-        if byte(cursor)? == 1 {
-            let weights = byte(cursor)?;
-            let prefix = byte(cursor)? != 0;
-            let length = raw.get(*cursor..)?.iter().position(|byte| *byte == 0)?;
-            let lexeme = std::str::from_utf8(&raw[*cursor..*cursor + length]).ok()?;
-            *cursor += length + 1;
-            let mut text = format!("'{}'", escape_tsvector_lexeme(lexeme));
-            if weights != 0 || prefix {
-                text.push(':');
-                text.extend(prefix.then_some('*'));
-                text.extend(
-                    [(8, 'A'), (4, 'B'), (2, 'C'), (1, 'D')].iter().filter(|w| weights & w.0 != 0).map(|w| w.1),
-                );
-            }
-            return Some(text);
-        }
-        let operator = byte(cursor)?;
-        let (priority, symbol) = match operator {
-            1 => (4, String::new()),
-            2 => (2, "&".to_string()),
-            3 => (1, "|".to_string()),
-            4 => match read_u16_be(raw, cursor)? {
-                1 => (3, "<->".to_string()),
-                distance => (3, format!("<{distance}>")),
-            },
-            _ => return None,
-        };
-        let text = if operator == 1 {
-            format!("!{}", node(raw, cursor, priority, false, depth - 1)?)
-        } else {
-            let right = node(raw, cursor, priority, operator == 4, depth - 1)?;
-            let left = node(raw, cursor, priority, false, depth - 1)?;
-            format!("{left} {symbol} {right}")
-        };
-        let parentheses = priority < parent || (operator == 4 && right_of_phrase);
-        Some(if parentheses { format!("( {text} )") } else { text })
+    enum Item {
+        Operand(String),
+        Operator { code: u8, distance: u16 },
     }
+
+    const NOT: u8 = 1;
+    const AND: u8 = 2;
+    const OR: u8 = 3;
+    const PHRASE: u8 = 4;
+    let priority = |code: u8| match code {
+        OR => 1,
+        AND => 2,
+        PHRASE => 3,
+        _ => 4,
+    };
 
     let mut cursor = 0;
-    if read_i32_be(raw, &mut cursor)? == 0 {
-        return (raw.len() == 4).then(String::new);
+    let count = read_i32_be(raw, &mut cursor)?;
+    let mut items = Vec::new();
+    for _ in 0..count {
+        let (&kind, &code) = (raw.get(cursor)?, raw.get(cursor + 1)?);
+        cursor += 2;
+        if kind != 1 {
+            let distance = if code == PHRASE { read_u16_be(raw, &mut cursor)? } else { 0 };
+            items.push(Item::Operator { code, distance });
+            continue;
+        }
+        let (weights, prefix) = (code, *raw.get(cursor)? != 0);
+        cursor += 1;
+        let length = raw.get(cursor..)?.iter().position(|byte| *byte == 0)?;
+        let lexeme = std::str::from_utf8(&raw[cursor..cursor + length]).ok()?;
+        cursor += length + 1;
+        let mut text = format!("'{}'", escape_tsvector_lexeme(lexeme));
+        if weights != 0 || prefix {
+            text.push(':');
+            text.extend(prefix.then_some('*'));
+            text.extend([(8, 'A'), (4, 'B'), (2, 'C'), (1, 'D')].iter().filter(|w| weights & w.0 != 0).map(|w| w.1));
+        }
+        items.push(Item::Operand(text));
     }
-    let text = node(raw, &mut cursor, 0, false, MAX_DEPTH)?;
-    (cursor == raw.len()).then_some(text)
+    if cursor != raw.len() {
+        return None;
+    }
+
+    // Each finished part with its operator, 0 for a lexeme.
+    let mut parts: Vec<(String, u8)> = Vec::new();
+    let enclose = |(text, code): (String, u8), parent: u8, right: bool| {
+        let parentheses =
+            code != 0 && (priority(code) < priority(parent) || (right && code == PHRASE && parent == PHRASE));
+        if parentheses {
+            format!("( {text} )")
+        } else {
+            text
+        }
+    };
+    for item in items.into_iter().rev() {
+        match item {
+            Item::Operand(text) => parts.push((text, 0)),
+            Item::Operator { code: NOT, .. } => {
+                let text = enclose(parts.pop()?, NOT, false);
+                parts.push((format!("!{text}"), NOT));
+            }
+            Item::Operator { code, distance } => {
+                let symbol = match (code, distance) {
+                    (AND, _) => "&".to_string(),
+                    (OR, _) => "|".to_string(),
+                    (PHRASE, 1) => "<->".to_string(),
+                    (PHRASE, distance) => format!("<{distance}>"),
+                    _ => return None,
+                };
+                let right = enclose(parts.pop()?, code, true);
+                let mut text = enclose(parts.pop()?, code, false);
+                let _ = write!(text, " {symbol} {right}");
+                parts.push((text, code));
+            }
+        }
+    }
+    match parts.len() {
+        0 => Some(String::new()),
+        1 => parts.pop().map(|part| part.0),
+        _ => None,
+    }
 }
 
 /// Decode pgvector binary format into a Vec<f32>.

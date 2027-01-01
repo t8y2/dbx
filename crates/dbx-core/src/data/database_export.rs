@@ -1086,6 +1086,11 @@ fn format_standard_sql_literal(
     if is_postgres_bytea_export_column(database_type, column_type) {
         return format_postgres_bytea_export_literal(value);
     }
+    if database_type == Some(DatabaseType::Postgres) {
+        if let Some(literal) = column_type.and_then(|kind| format_postgres_money_literal(value, kind)) {
+            return literal;
+        }
+    }
     if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
@@ -1234,8 +1239,20 @@ pub(crate) fn format_postgres_money_literal(value: &Value, column_type: &str) ->
     match column_type.trim().to_ascii_lowercase().as_str() {
         "money" => number(value),
         "money[]" | "_money" => {
-            let elements = value.as_array()?.iter().map(number).collect::<Option<Vec<_>>>()?;
-            Some(format!("'{{{}}}'::numeric[]", elements.join(",")))
+            let text = match value {
+                // An array with more than one dimension comes as its text.
+                Value::String(text) => {
+                    let mut elements = text.split(['{', '}', ',']).filter(|element| !element.is_empty());
+                    elements
+                        .all(|element| element == "NULL" || is_export_numeric_literal(element))
+                        .then(|| text.clone())?
+                }
+                _ => {
+                    let elements = value.as_array()?.iter().map(number).collect::<Option<Vec<_>>>()?;
+                    format!("{{{}}}", elements.join(","))
+                }
+            };
+            Some(format!("CAST('{text}' AS numeric[])"))
         }
         _ => None,
     }
@@ -10510,9 +10527,13 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         };
         assert_eq!(literal(json!("-1234.50"), "money"), "-1234.50");
         assert_eq!(literal(json!(null), "money"), "NULL");
-        assert_eq!(literal(json!(["12.50", null]), "money[]"), "'{12.50,NULL}'::numeric[]");
+        assert_eq!(literal(json!(["12.50", null]), "money[]"), "CAST('{12.50,NULL}' AS numeric[])");
+        assert_eq!(literal(json!("{{12.50},{NULL}}"), "money[]"), "CAST('{{12.50},{NULL}}' AS numeric[])");
         // A result with a timestamp is read as text, where the server has already formatted the value.
         assert_eq!(literal(json!("$1,234.50"), "money"), "'$1,234.50'");
+        assert_eq!(literal(json!("{{$12.50}}"), "money[]"), "'{{$12.50}}'");
+        let standard = super::format_standard_sql_literal(&json!("12.50"), Some(DatabaseType::Postgres), Some("money"));
+        assert_eq!(standard, "12.50");
         assert_eq!(literal(json!("12.50"), "text"), "'12.50'");
     }
 

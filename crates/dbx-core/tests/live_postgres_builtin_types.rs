@@ -91,6 +91,12 @@ async fn postgres_builtin_types_read_as_postgres_prints_them() {
         assert_eq!(result.rows[0][0], result.rows[0][1], "{literal}");
         assert_eq!(result.rows[0][2], json!(42), "{literal}");
     }
+    // A chain that is long enough to overflow the stack of a recursive reader.
+    let chain = vec!["word"; 5000].join(" & ");
+    let sql = format!("SELECT q, q::text FROM to_tsquery('simple', '{chain}') q");
+    let result = postgres::execute_query(&pool, &sql).await.unwrap();
+    assert_eq!(result.rows[0][0], result.rows[0][1]);
+
     for literal in ARRAYS {
         let sql = format!("SELECT {literal}, array_to_json(({literal})::text[])::text, 42");
         let result = postgres::execute_query(&pool, &sql).await.unwrap_or_else(|error| panic!("{literal}: {error}"));
@@ -132,7 +138,8 @@ async fn postgres_builtin_types_survive_json_export_and_sql_restore_in_another_l
         source.clone(),
         format!(
             "CREATE TABLE public.items AS SELECT 42 AS id, ARRAY[1,2] AS nums, \
-             1234.50::numeric::money AS price, ARRAY[1234.50, -0.05, NULL]::numeric[]::money[] AS prices, {}",
+             1234.50::numeric::money AS price, ARRAY[1234.50, -0.05, NULL]::numeric[]::money[] AS prices, \
+             '{{{{1234.50}},{{NULL}}}}'::numeric[]::money[] AS price_grid, {}",
             columns.join(", ")
         ),
     )
@@ -173,7 +180,7 @@ async fn postgres_builtin_types_survive_json_export_and_sql_restore_in_another_l
     .await;
 
     let names = (0..literals.len()).map(|i| format!("c{i}::text")).collect::<Vec<_>>().join(", ");
-    let sql = format!("SELECT id, nums, price::numeric, prices::numeric[], {names} FROM public.items ORDER BY id");
+    let sql = format!("SELECT id, nums, price::numeric, prices::numeric[], price_grid::numeric[], {names} FROM public.items ORDER BY id");
     let expected = run(source.clone(), sql.clone()).await.rows;
     let (mut actual, mut transferred, mut copied) = (Vec::new(), Ok(0), Vec::new());
     if restored.is_ok() {

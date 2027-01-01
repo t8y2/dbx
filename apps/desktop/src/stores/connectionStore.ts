@@ -1,3 +1,4 @@
+import { pendingWorkspaceSidebar, workspaceSidebarSnapshot } from "@/lib/app/workspaceSidebar";
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
 import type { SqlFilePreview } from "@/lib/backend/api";
@@ -5252,7 +5253,8 @@ export const useConnectionStore = defineStore("connection", () => {
     );
   }
 
-  async function loadDatabases(connectionId: string, options?: LoadTreeOptions) {
+  const cachedRootRefreshes = new Map<string, Promise<boolean>>();
+  async function loadDatabases(connectionId: string, options?: LoadTreeOptions & { cachedRootRefresh?: boolean }) {
     if (options?.force) {
       // Single-database engines keep their schemas under the connection root, so
       // creating or dropping one lands here instead of loadSchemas. A forced
@@ -5268,7 +5270,14 @@ export const useConnectionStore = defineStore("connection", () => {
       if (cacheHit) {
         // Render the last known metadata immediately; network validation and refresh
         // continue in the background so opening a connection never waits on them.
-        void loadDatabases(connectionId, { ...options, force: true }).catch(() => undefined);
+        const refresh = loadDatabases(connectionId, { ...options, force: true, cachedRootRefresh: true }).then(
+          () => true,
+          () => false,
+        );
+        cachedRootRefreshes.set(connectionId, refresh);
+        void refresh.then(() => {
+          if (cachedRootRefreshes.get(connectionId) === refresh) cachedRootRefreshes.delete(connectionId);
+        });
         return;
       }
     }
@@ -5473,7 +5482,8 @@ export const useConnectionStore = defineStore("connection", () => {
             }
           }
           const liveNode = treeNodeLoadTarget(load);
-          if (liveNode) liveNode.isExpanded = true;
+          // The cache already expanded this root. A later user collapse takes precedence.
+          if (liveNode && !options?.cachedRootRefresh) liveNode.isExpanded = true;
           if (options?.force) void loadSidebarDatabaseStorage(connectionId, { force: true });
         } catch (e) {
           recordMetadataLoadError(connectionId, e, load);
@@ -7672,6 +7682,45 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  const pendingSidebar = ref(new Map<string, string[]>());
+  const workspaceSidebarExpansion = computed(() => workspaceSidebarSnapshot(treeNodes.value, pendingSidebar.value));
+  const restoringSidebar = new WeakSet<string[]>();
+  const activeWorkspaceLoads = new Set<() => void>();
+  function stageWorkspaceSidebar(snapshot: unknown) {
+    for (const cancel of activeWorkspaceLoads) cancel();
+    activeWorkspaceLoads.clear();
+    pendingSidebar.value = pendingWorkspaceSidebar(snapshot);
+  }
+
+  // Restore lazily on a deliberate connection open. Restoring a workspace
+  // must not reconnect every server on startup or override a newer collapse.
+  async function restoreWorkspaceSidebar(node: TreeNode) {
+    const id = node.connectionId;
+    if (!id || node.type !== "connection" || !node.isExpanded || activeTreeLoadSearchFilter()) return;
+    const pending = pendingSidebar.value.get(id);
+    if (!pending) return;
+    // The first click can paint cached children while the same click's connection
+    // attempt is still in flight. Reuse its refresh and never trigger another connect.
+    const refresh = cachedRootRefreshes.get(id);
+    if (restoringSidebar.has(pending)) return;
+    restoringSidebar.add(pending);
+    // Replacing the pending map also invalidates work already below the root.
+    const workspace = pendingSidebar.value;
+    const ownsPath = () => workspace === pendingSidebar.value && workspace.get(id) === pending && !!node.isExpanded && !activeTreeLoadSearchFilter() && findConnectionNode(id) === node;
+    try {
+      if (refresh && !(await refresh)) return;
+      const epoch = treeNodeLoads.observe(node.id);
+      const current = () => ownsPath() && epoch.isCurrent() && connectedIds.value.has(id);
+      if (!current()) return;
+      await restoreExpandedChildren(node, new Set(pending), { connectedOnly: true }, current, true);
+      if (current()) workspace.delete(id);
+    } catch (error) {
+      if (ownsPath()) recordMetadataLoadError(id, error);
+    } finally {
+      restoringSidebar.delete(pending);
+    }
+  }
+
   function collectExpandedNodeIds(nodes: TreeNode[], ids = new Set<string>()): Set<string> {
     for (const node of nodes) {
       if (node.isExpanded) ids.add(node.id);
@@ -7753,6 +7802,11 @@ export const useConnectionStore = defineStore("connection", () => {
       await loadTables(node.connectionId, node.database, node.schema, options);
     } else if ((node.type === "table" || node.type === "view" || node.type === "materialized_view") && node.connectionId && hasTreeNodeDatabaseContext(node)) {
       await loadTableGroups(node.connectionId, node.database, node.label, node.schema, node.id, node.catalog);
+    } else if (node.type === "package") {
+      await loadPackageMembers(node, options);
+    } else if (packageMemberGroupOwnerId(node)) {
+      // Xugu builds these local procedure/function groups from the parent request.
+      node.isExpanded = true;
     } else if (node.type === "type" && isXuguTypeMemberContainer(node, getConfig(node.connectionId || "")?.db_type)) {
       // Xugu object types expose attributes and methods through the scoped
       // completion endpoint. Do not route them through the generic custom-type
@@ -7786,15 +7840,46 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
-  async function restoreExpandedChildren(node: TreeNode, expandedIds: Set<string>, options?: LoadTreeOptions, isCurrent: () => boolean = () => true) {
+  async function restoreExpandedChildren(node: TreeNode, expandedIds: Set<string>, options?: LoadTreeOptions, isCurrent: () => boolean = () => true, workspace = false) {
     if (!isCurrent()) return;
     if (!node.children) return;
     for (const child of node.children) {
       if (!isCurrent()) return;
       if (!expandedIds.has(child.id)) continue;
-      await loadTreeNodeChildren(child, options);
+      if (workspace) {
+        // Cancel only the load owned by this restore. A later manual click
+        // has a newer generation and must keep its response and spinner.
+        let epoch: ReturnType<typeof treeNodeLoads.observe> | undefined;
+        let cancelled = false;
+        const cancel = () => {
+          cancelled = true;
+          if (!epoch?.isCurrent() || !child.isLoading) return;
+          treeNodeLoads.cancel(child.id);
+          child.isLoading = false;
+        };
+        // A metadata coordinator can defer begin() until after this turn.
+        const stop = watch(
+          () => child.isLoading,
+          (loading) => {
+            if (!loading || epoch) return;
+            epoch = treeNodeLoads.observe(child.id);
+            if (cancelled) cancel();
+          },
+          { flush: "sync" },
+        );
+        activeWorkspaceLoads.add(cancel);
+        try {
+          await loadTreeNodeChildren(child, options);
+        } finally {
+          stop();
+          activeWorkspaceLoads.delete(cancel);
+        }
+        if (!isCurrent()) return;
+        // These containers have prebuilt children and only toggle locally.
+        if (["saved-sql-root", "saved-sql-folder", "type-attributes", "type-methods", "tablespace", "group-datafiles", "table-vgroup"].includes(child.type)) child.isExpanded = true;
+      } else await loadTreeNodeChildren(child, options);
       if (!isCurrent()) return;
-      await restoreExpandedChildren(child, expandedIds, options, isCurrent);
+      await restoreExpandedChildren(child, expandedIds, options, isCurrent, workspace);
     }
   }
 
@@ -9684,6 +9769,9 @@ export const useConnectionStore = defineStore("connection", () => {
     setBeforeConnectHandler,
     initFromDisk,
     loadDatabases,
+    workspaceSidebarExpansion,
+    stageWorkspaceSidebar,
+    restoreWorkspaceSidebar,
     loadSidebarDatabaseStorage,
     loadSidebarTableStorage,
     sidebarTableSizeBytes,

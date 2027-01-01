@@ -32,6 +32,20 @@ fn postgres_jdbc_pool_keys_preserve_database_role_and_session_identity() {
 }
 
 #[test]
+fn panwei_jdbc_pool_keys_follow_the_selected_database() {
+    for url in ["jdbc:panweidb://localhost:5432/postgres", "jdbc:PanWeiDB://localhost/postgres"] {
+        let mut cfg = config(url);
+        cfg.jdbc_driver_class = None;
+        let key = |database| base_pool_key_for_config(Some(&cfg), "conn", database, None, false);
+        assert_eq!(key(None), "conn");
+        assert_ne!(key(Some("testdb")), key(Some("postgres")));
+        assert_ne!(key(Some("testdb")), key(None));
+        cfg.db_type = DatabaseType::Postgres;
+        assert!(!is_postgres_jdbc(&cfg));
+    }
+}
+
+#[test]
 fn postgres_jdbc_routing_scope_keeps_other_vendor_pool_defaults() {
     for url in [
         "jdbc:h2:file:./sample",
@@ -40,6 +54,7 @@ fn postgres_jdbc_routing_scope_keeps_other_vendor_pool_defaults() {
         "jdbc:hive2://localhost/default",
         "jdbc:kingbase8://localhost/a",
         "jdbc:postgresqlx://localhost/a",
+        "jdbc:panweidb2://localhost/a",
     ] {
         let config = config(url);
         assert!(!is_postgres_jdbc(&config));

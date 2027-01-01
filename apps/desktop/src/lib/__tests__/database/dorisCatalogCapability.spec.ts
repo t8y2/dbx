@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionIsDorisFamilyCatalogCapable, isDorisFamilyCatalogCapable, isInternalDorisCatalog, shouldShowDorisCatalogTree } from "@/lib/database/databaseFeatureSupport";
+import { connectionIsDorisFamilyCatalogCapable, isDorisFamilyCatalogCapable, isInternalDorisCatalog, normalizeDorisExternalCatalogName, shouldShowDorisCatalogTree } from "@/lib/database/databaseFeatureSupport";
 import type { ConnectionConfig } from "@/types/database";
 
 function conn(db_type: ConnectionConfig["db_type"], driver_profile?: string | null): Pick<ConnectionConfig, "db_type" | "driver_profile"> {
@@ -82,5 +82,29 @@ describe("isInternalDorisCatalog", () => {
     expect(isInternalDorisCatalog(null, "internal")).toBe(true);
     expect(isInternalDorisCatalog("", "default_catalog")).toBe(false);
     expect(isInternalDorisCatalog(undefined, undefined)).toBe(false);
+  });
+});
+
+describe("normalizeDorisExternalCatalogName", () => {
+  const catalogs = [
+    { name: "default_catalog", catalog_type: "Internal" },
+    { name: "hive_catalog", catalog_type: "Hive" },
+    { name: "internal", catalog_type: "iceberg" },
+  ];
+
+  it("maps built-in internal catalogs to undefined", () => {
+    expect(normalizeDorisExternalCatalogName(undefined)).toBeUndefined();
+    expect(normalizeDorisExternalCatalogName("")).toBeUndefined();
+    expect(normalizeDorisExternalCatalogName("default_catalog")).toBeUndefined();
+    expect(normalizeDorisExternalCatalogName("DEFAULT_CATALOG")).toBeUndefined();
+    expect(normalizeDorisExternalCatalogName("internal")).toBeUndefined();
+    expect(normalizeDorisExternalCatalogName("DEFAULT_CATALOG", catalogs)).toBeUndefined();
+  });
+
+  it("preserves external catalog names and matches known catalog casing", () => {
+    expect(normalizeDorisExternalCatalogName("hive_catalog")).toBe("hive_catalog");
+    expect(normalizeDorisExternalCatalogName("HIVE_CATALOG", catalogs)).toBe("hive_catalog");
+    // Type-based detection overrides the literal name when catalog metadata is known.
+    expect(normalizeDorisExternalCatalogName("internal", catalogs)).toBe("internal");
   });
 });

@@ -1,4 +1,5 @@
 import type { ColumnInfo, DatabaseConnectionInfo, DatabaseType, ForeignKeyInfo, IndexInfo, TriggerInfo } from "@/types/database.ts";
+import { originalMysqlDirections } from "./mysqlIndexOrder";
 import type { ColumnExtra, EditableStructureColumn, EditableStructureForeignKey, EditableStructureIndex, EditableStructureTrigger } from "@/lib/table/tableStructureEditorSql.ts";
 import { getStarRocksCapabilities, STARROCKS_DATA_TYPES } from "@/lib/table/starrocksCapabilities";
 import { exactOracleTriggerMetadata, oracleTriggerIdentityKey } from "@/lib/database/oracleTriggerIdentity";
@@ -919,6 +920,19 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
+export function canEditKingbaseAutoIncrement(column: EditableStructureColumn, columns: readonly EditableStructureColumn[], firstKey = columns.find((item) => !item.markedForDrop && item.isPrimaryKey)): boolean {
+  if (column.extra.autoIncrement) return true;
+  if (!column.isPrimaryKey || column.markedForDrop) return false;
+  return (
+    firstKey?.id === column.id &&
+    /^(?:tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8)(?:\s*\(\d+\))?(?:\s+unsigned)?$/i.test(column.dataType.trim()) &&
+    !column.defaultValue.trim() &&
+    !column.extra.identity &&
+    (!column.original?.extra?.trim() || column.original.extra.trim().toLowerCase() === "auto_increment") &&
+    !columns.some((other) => !other.markedForDrop && other.extra.autoIncrement)
+  );
+}
+
 /** Whether a SQL Server `ColumnInfo.extra` marks a computed column (with or without its definition). */
 export function isSqlServerComputedColumnExtra(extra: string | null | undefined): boolean {
   const lower = (extra ?? "").trim().toLowerCase();
@@ -1118,6 +1132,7 @@ export function parseExtraToColumnExtra(extra: string | null | undefined, databa
         result.identity.increment = Number(sequenceMatch[2]);
       }
     } else if (databaseType === "kingbase") {
+      if (lower === "auto_increment") result.autoIncrement = true;
       // SQLServer compatibility reports IDENTITY(seed, increment) instead of PostgreSQL identity syntax.
       const sqlServerIdentityMatch = lower.match(/identity\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/i);
       if (sqlServerIdentityMatch) {
@@ -1495,7 +1510,7 @@ export function sortStructureIndexColumnOptions<T extends { name: string }>(opti
   return [...picked, ...unpicked];
 }
 
-export function createIndexDrafts(indexes: IndexInfo[]): EditableStructureIndex[] {
+export function createIndexDrafts(indexes: IndexInfo[], mysql = false): EditableStructureIndex[] {
   return indexes.map((index) => ({
     id: index.owner == null ? `existing:${index.name}` : `existing-owned-index:${JSON.stringify([index.owner, index.name])}`,
     name: index.name,
@@ -1509,6 +1524,7 @@ export function createIndexDrafts(indexes: IndexInfo[]): EditableStructureIndex[
     includedColumns: index.included_columns ? [...index.included_columns] : [],
     comment: index.comment ?? "",
     columnOpclasses: index.column_opclasses ? [...index.column_opclasses] : [],
+    ...(mysql ? { keyDirections: originalMysqlDirections(index) } : {}),
     original: index,
     markedForDrop: false,
   }));
@@ -1729,21 +1745,16 @@ export function splitDataType(raw: string): { baseType: string; params: string }
   return { baseType, params };
 }
 
-function splitPostgresTemporalDataType(raw: string): { baseType: string; params: string } | null {
-  // format_type() places the precision before the time-zone qualifier. Keep
-  // that qualifier in the base selector so editing only the precision cannot
-  // silently turn timestamptz into timestamp. The anchored built-in names
-  // deliberately exclude domains and schema-qualified custom types.
-  const match = raw.trim().match(/^(TIME|TIMESTAMP|TIMETZ|TIMESTAMPTZ)\s*\(([^()]*)\)(?:\s+((?:WITH|WITHOUT)\s+TIME\s+ZONE))?((?:\s*\[\])*)$/i);
+function parsePostgresTemporalDataType(raw: string, dbType: DatabaseType) {
+  // format_type() places precision before the qualifier. Match built-in type
+  // names only, so domains and schema-qualified custom types stay untouched.
+  const match = raw.trim().match(/^(TIME|TIMESTAMP|TIMETZ|TIMESTAMPTZ)(?:\s*\(([^()]*)\))?(?:\s+((?:WITH(?:\s+LOCAL)?|WITHOUT)\s+TIME\s+ZONE))?((?:\s*\[\])*)$/i);
   if (!match) return null;
   const typeName = match[1]!;
   const qualifier = match[3]?.replace(/\s+/g, " ");
   if (qualifier && !/^(?:TIME|TIMESTAMP)$/i.test(typeName)) return null;
-  const arraySuffix = (match[4] ?? "").replace(/\s+/g, "");
-  return {
-    baseType: `${typeName}${qualifier ? ` ${qualifier}` : ""}${arraySuffix}`,
-    params: match[2]!.trim(),
-  };
+  if (qualifier?.toUpperCase() === "WITH LOCAL TIME ZONE" && (dbType !== "kingbase" || typeName.toUpperCase() !== "TIMESTAMP")) return null;
+  return { typeName, qualifier, params: match[2]?.trim(), arraySuffix: (match[4] ?? "").replace(/\s+/g, "") };
 }
 
 function splitDataTypeForDatabase(dbType: DatabaseType | undefined, raw: string): { baseType: string; params: string } {
@@ -1755,9 +1766,12 @@ function splitDataTypeForDatabase(dbType: DatabaseType | undefined, raw: string)
     const parsed = splitDuckdbScalarDataType(raw);
     if (parsed) return parsed;
   }
-  if (dbType === "postgres") {
-    const parsed = splitPostgresTemporalDataType(raw);
-    if (parsed) return parsed;
+  if (dbType === "postgres" || dbType === "kingbase") {
+    const parsed = parsePostgresTemporalDataType(raw, dbType);
+    if (parsed?.params !== undefined) {
+      const qualifier = parsed.qualifier ? ` ${parsed.qualifier}` : "";
+      return { baseType: `${parsed.typeName}${qualifier}${parsed.arraySuffix}`, params: parsed.params };
+    }
   }
   if (dbType === "xugu") {
     const match = raw.trim().match(/^(TIME|TIMESTAMP)\s*\(([^()]*)\)\s+WITH\s+TIME\s+ZONE$/i);
@@ -1923,9 +1937,10 @@ function combineQualifiedTemporalType(baseType: string, params: string, dbType: 
     const match = baseType.trim().match(/^(TIMESTAMP)\s+WITHOUT\s+TIME\s+ZONE$/i);
     return match ? (params ? `${match[1]}(${params}) WITHOUT TIME ZONE` : baseType.trim()) : null;
   }
-  if (dbType === "postgres") {
-    const match = baseType.trim().match(/^(TIME|TIMESTAMP)\s+((?:WITH|WITHOUT)\s+TIME\s+ZONE)$/i);
-    return match ? (params ? `${match[1]}(${params}) ${match[2]!.replace(/\s+/g, " ")}` : baseType.trim()) : null;
+  if (dbType === "postgres" || dbType === "kingbase") {
+    const parsed = parsePostgresTemporalDataType(baseType, dbType);
+    if (!parsed?.qualifier || parsed.arraySuffix || parsed.params !== undefined) return null;
+    return params ? `${parsed.typeName}(${params}) ${parsed.qualifier}` : baseType.trim();
   }
   if (dbType !== "xugu") return null;
   const match = baseType.trim().match(/^(TIME|TIMESTAMP)\s+WITH\s+TIME\s+ZONE$/i);
@@ -1961,7 +1976,7 @@ function isTemporalPrecisionType(dbType: DatabaseType | undefined, baseType: str
     case "vastbase":
     case "kingbase":
     case "redshift":
-      return ["time", "time without time zone", "time with time zone", "timestamp", "timestamp without time zone", "timestamp with time zone"].includes(normalized);
+      return ["time", "time without time zone", "time with time zone", "timestamp", "timestamp without time zone", "timestamp with time zone"].includes(normalized) || (dbType === "kingbase" && normalized === "timestamp with local time zone");
     case "sqlserver":
       return ["time", "datetime2", "datetimeoffset"].includes(normalized);
     case "oracle":

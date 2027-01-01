@@ -73,7 +73,8 @@ it("opens only the missing table and reuses the dirty query without executing or
   restore();
   await vi.waitFor(() => expect(activate).toHaveBeenCalledWith("q"));
   expect(navigation.openTableTarget).toHaveBeenCalledTimes(1);
-  expect(navigation.openTableTarget).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "c", database: "shop", schema: "sales", tableName: "orders", whereInput: "" }));
+  expect(navigation.openTableTarget).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "c", database: "shop", schema: "sales", tableName: "orders" }));
+  expect(navigation.openTableTarget.mock.calls[0][0].whereInput).toBeUndefined();
   expect(load).not.toHaveBeenCalled();
   expect(open).not.toHaveBeenCalled();
   expect(run).not.toHaveBeenCalled();
@@ -112,4 +113,56 @@ it("does not overwrite an edit saved by a second window", async () => {
   await nextTick();
   expect(dialog.querySelector('[role="alert"]')).toBeTruthy();
   expect(localStorage.getItem("dbx-business-tags-v1")).toBe(changed);
+});
+
+it("opens a saved query and releases the modal before a slow table finishes", async () => {
+  const { queries, open, restore } = await mountTags();
+  queries.tabs = [];
+  let finish!: () => void;
+  navigation.openTableTarget.mockImplementation(() => new Promise<void>((resolve) => (finish = resolve)));
+  restore();
+  await vi.waitFor(() => expect(navigation.openTableTarget).toHaveBeenCalledOnce());
+  expect(open).toHaveBeenCalledOnce();
+  expect(navigation.openTableTarget.mock.calls[0][0].whereInput).toBeUndefined();
+  finish();
+});
+
+it("distinguishes blocked storage from missing or malformed tags and retries without overwriting", async () => {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  vi.spyOn(useSavedSqlStore(), "initFromStorage").mockResolvedValue(undefined);
+  const key = "dbx-business-tags-v1";
+  localStorage.setItem(key, "{bad");
+  const app = createApp(() => h(BusinessTagsDialog, { open: true }))
+    .use(pinia)
+    .use(i18n);
+  onTestFinished(() => {
+    app.unmount();
+    vi.restoreAllMocks();
+    localStorage.removeItem(key);
+  });
+  const read = localStorage.getItem.bind(localStorage);
+  const blocked = vi.spyOn(localStorage, "getItem").mockImplementation((name) => {
+    if (name === key) throw new Error("blocked");
+    return read(name);
+  });
+  app.mount(document.createElement("div"));
+  const alert = () => document.querySelector('[role="alert"]')?.textContent;
+  const retry = () =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+      .find((button) => button.textContent.trim() === i18n.global.t("common.retry"))!
+      .click();
+  await vi.waitFor(() => expect(alert()).toBeTruthy());
+  const before = alert();
+  blocked.mockRestore();
+  retry();
+  await nextTick();
+  expect(alert()).toBeTruthy();
+  expect(alert()).not.toBe(before);
+  expect(read(key)).toBe("{bad");
+  localStorage.setItem(key, "[]");
+  retry();
+  await nextTick();
+  expect(alert()).toBeFalsy();
+  expect(document.querySelector('[role="dialog"] input:not([type=checkbox])')).toBeTruthy();
 });

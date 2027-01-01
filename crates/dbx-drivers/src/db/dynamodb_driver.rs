@@ -470,6 +470,43 @@ async fn execute_partiql(
     unreachable!("the final page returns an explicitly truncated result")
 }
 
+/// One page of a PartiQL `SELECT`. `session_id` of the result is the `NextToken` of the next page.
+pub async fn execute_statement_page(
+    client: &DynamoDbClient,
+    source: &str,
+    page_size: usize,
+    token: Option<&str>,
+) -> Result<QueryResult, String> {
+    let started = Instant::now();
+    let page_size = page_size.max(1);
+    let mut documents = Vec::new();
+    let mut next_token = token.map(str::to_string);
+    let mut seen_tokens = HashSet::new();
+    // `Limit` counts the items read, so a page of a selective WHERE takes more requests. After
+    // many of them the page stays short, and the next one continues there.
+    for _ in 0..1000 {
+        let limit = (page_size - documents.len()).min(MAX_PAGE_SIZE as usize) as i32;
+        let request =
+            client.client.execute_statement().statement(source).limit(limit).set_next_token(next_token.take());
+        let output = request.send().await.map_err(|error| dynamodb_sdk_error!("DynamoDB PartiQL failed", error))?;
+        for item in output.items() {
+            documents.push(Value::Object(attribute_map_to_json(item)?));
+        }
+        next_token = output.next_token().filter(|token| !token.is_empty()).map(str::to_string);
+        let Some(token) = &next_token else { break };
+        if documents.len() >= page_size {
+            break;
+        }
+        if !seen_tokens.insert(token.clone()) {
+            return Err("DynamoDB PartiQL returned a repeated pagination token".to_string());
+        }
+    }
+    let mut result = documents_query_result(documents, false, started);
+    result.has_more = next_token.is_some();
+    result.session_id = next_token;
+    Ok(result)
+}
+
 fn parse_dynamodb_statement(source: &str) -> Result<DynamoDbStatement, String> {
     let mut lines = source.lines();
     let header = lines
@@ -1702,6 +1739,29 @@ mod tests {
         assert_eq!(requests[1]["NextToken"], "second");
         assert_eq!(requests[2]["NextToken"], "third");
         assert_eq!(requests[2]["Limit"], 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn partiql_pages_ask_for_their_size_and_continue_with_the_token() {
+        let item = |key: &str| serde_json::json!({"pk": {"S": key}});
+        let (client, requests, server) = partiql_test_server(vec![
+            serde_json::json!({"Items": [item("a")], "NextToken": "second"}),
+            serde_json::json!({"Items": [item("b")], "NextToken": "third"}),
+            serde_json::json!({"Items": [item("c")]}),
+        ])
+        .await;
+        let sql = "SELECT * FROM \"items\"";
+        let first = execute_statement_page(&client, sql, 2, None).await.unwrap();
+        assert_eq!((first.rows.len(), first.has_more, first.truncated), (2, true, false));
+        assert_eq!(first.session_id.as_deref(), Some("third"));
+        let last = execute_statement_page(&client, sql, 2, first.session_id.as_deref()).await.unwrap();
+        assert_eq!(last.rows, [vec![Value::String("c".into())]]);
+        assert_eq!((last.has_more, last.session_id), (false, None));
+        let requests = requests.lock().await;
+        let sent = requests.iter().map(|request| (request["Limit"].clone(), request["NextToken"].clone()));
+        let expected = [(2, Value::Null), (1, "second".into()), (2, "third".into())];
+        assert!(sent.eq(expected.map(|(limit, token)| (Value::from(limit), token))));
         server.abort();
     }
 

@@ -475,6 +475,17 @@ function exactTotalFromIncompletePage(result: QueryResult, pageLimit: number | u
   return (pageOffset ?? 0) + result.rows.length;
 }
 
+/** Items of a schemaless table have different attributes, so a later page can bring new columns. */
+export function withColumnsOfBothPages(previous: QueryResult, segment: QueryResult): [QueryResult, QueryResult] {
+  const columns = [...new Set([...previous.columns, ...segment.columns])];
+  const align = (page: QueryResult): QueryResult => {
+    if (page.columns.length === columns.length && page.columns.every((column, index) => column === columns[index])) return page;
+    const indexes = columns.map((column) => page.columns.indexOf(column));
+    return { ...page, columns, rows: page.rows.map((row) => indexes.map((index) => (index < 0 ? null : row[index]!))) };
+  };
+  return [align(previous), align(segment)];
+}
+
 export function appendQueryResultSegment(previous: QueryResult, segment: QueryResult, maxRows: number): QueryResult {
   if (segment.execution_error) {
     throw segment.error ? new BackendErrorException(segment.error) : new BackendErrorException(String(segment.rows[0]?.[0] ?? "Failed to load the next result segment"));
@@ -8681,7 +8692,9 @@ export const useQueryStore = defineStore("query", () => {
     }
 
     function assignAppendedResult(current: QueryTab, previous: QueryResult, segment: QueryResult, maxRows: number) {
-      const appended = appendQueryResultSegment(previous, segment, maxRows);
+      const schemaless = useConnectionStore().getConfig(current.connectionId)?.db_type === "dynamodb";
+      const pages = schemaless && !segment.execution_error ? withColumnsOfBothPages(previous, segment) : ([previous, segment] as const);
+      const appended = appendQueryResultSegment(...pages, maxRows);
       const clearLocalSort = current.resultSortMode === "local" && appended.rows.length > previous.rows.length;
       if (clearLocalSort) {
         // Existing row positions remain stable, but the added segment is unsorted.

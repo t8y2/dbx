@@ -6921,6 +6921,7 @@ export default withEnglishFallback({
   userAdmin: {
     oracleTablespaceQuotas: "Квоты табличных пространств",
     oracleTablespaceQuotaHint: "Явные квоты в байтах без учёта системной привилегии UNLIMITED TABLESPACE.",
+    oracleTablespaceQuotaUnlimited: "Без ограничений",
     accountStatus: "Состояние блокировки",
     accountAll: "Все состояния",
     accountLocked: "Заблокирована",

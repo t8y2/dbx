@@ -81,7 +81,7 @@ async function readQuotas() {
               <tr v-for="row in quotas.rows" :key="row.tablespace" class="border-t">
                 <td class="p-1">{{ row.tablespace }}</td>
                 <td>{{ row.used || t("oracleSecurity.unknown") }}</td>
-                <td>{{ row.limit === "-1" ? "UNLIMITED" : row.limit || t("oracleSecurity.unknown") }}</td>
+                <td>{{ row.limit === "-1" ? t("userAdmin.oracleTablespaceQuotaUnlimited") : row.limit || t("oracleSecurity.unknown") }}</td>
               </tr>
             </tbody>
           </table>

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick, ref } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
-import i18n from "@/i18n";
+import i18n, { currentLocale, previewLocale } from "@/i18n";
 import { executeQuery } from "@/lib/backend/api";
 import { loadOracleSecurity } from "@/lib/database/oracleSecurity";
 import type { QueryResult } from "@/types/database";
@@ -16,6 +16,7 @@ const quotas = result(
   [
     ["TEST_DATA", "9007199254740993", "-1"],
     ["FULL", "0", "0"],
+    ["HIDDEN", "1", null],
   ],
 );
 
@@ -57,7 +58,6 @@ it("uses the selected user's metadata and reads explicit quotas only on demand",
   await vi.waitFor(() => expect(host.textContent).toContain("9007199254740993"));
   expect(executeQuery).toHaveBeenCalledOnce();
   expect(vi.mocked(executeQuery).mock.calls[0][2]).toContain("WHERE USERNAME = 'Reader'");
-  expect(host.textContent).toContain("UNLIMITED");
   expect([...host.querySelectorAll("[data-user-quotas] tbody tr")][1].textContent).toBe("FULL00");
   principal.value = "READER";
   await nextTick();
@@ -66,6 +66,26 @@ it("uses the selected user's metadata and reads explicit quotas only on demand",
   principal.value = "VIEWER";
   await nextTick();
   expect(button()).toBeNull();
+});
+
+it("localizes explicit quota limits without changing the SQL privilege name or reloading quotas", async () => {
+  const originalLocale = currentLocale();
+  onTestFinished(() => previewLocale(originalLocale));
+  vi.mocked(executeQuery).mockResolvedValue(quotas);
+  const { host, button } = await mount();
+  button()!.click();
+  await vi.waitFor(() => expect(host.querySelector("[data-user-quotas]")).not.toBeNull());
+  for (const [locale, unlimited, unknown] of [
+    ["zh-CN", "不限", "不可见"],
+    ["en", "Unlimited", "Unavailable"],
+  ] as const) {
+    await previewLocale(locale);
+    await nextTick();
+    const limits = [...host.querySelectorAll("[data-user-quotas] tbody td:last-child")].map((cell) => cell.textContent);
+    expect(limits).toEqual([unlimited, "0", unknown]);
+    expect(host.querySelector("[data-user-tablespaces] p")?.textContent).toContain("UNLIMITED TABLESPACE");
+  }
+  expect(executeQuery).toHaveBeenCalledOnce();
 });
 
 it("ignores a late response after a connection change and never queries for an unsupported driver", async () => {

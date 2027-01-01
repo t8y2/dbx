@@ -6462,6 +6462,7 @@ export default withEnglishFallback({
   userAdmin: {
     oracleTablespaceQuotas: "테이블스페이스 할당량",
     oracleTablespaceQuotaHint: "명시된 할당량을 바이트 단위로 표시합니다. UNLIMITED TABLESPACE 시스템 권한은 반영하지 않습니다.",
+    oracleTablespaceQuotaUnlimited: "무제한",
     accountStatus: "잠금 상태",
     accountAll: "모든 상태",
     accountLocked: "잠김",

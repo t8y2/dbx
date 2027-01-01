@@ -6566,6 +6566,7 @@ export default withEnglishFallback({
   userAdmin: {
     oracleTablespaceQuotas: "表領域の割当て制限",
     oracleTablespaceQuotaHint: "明示的に設定された割当て制限をバイト単位で表示します。UNLIMITED TABLESPACE システム権限の影響は含まれません。",
+    oracleTablespaceQuotaUnlimited: "無制限",
     accountStatus: "ロック状態",
     accountAll: "すべての状態",
     accountLocked: "ロック済み",

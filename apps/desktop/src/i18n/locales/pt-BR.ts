@@ -6358,6 +6358,7 @@ export default withEnglishFallback({
   userAdmin: {
     oracleTablespaceQuotas: "Cotas de tablespace",
     oracleTablespaceQuotaHint: "Cotas explícitas em bytes, sem considerar o privilégio de sistema UNLIMITED TABLESPACE.",
+    oracleTablespaceQuotaUnlimited: "Sem limite",
     accountStatus: "Estado de bloqueio",
     accountAll: "Todos os estados",
     accountLocked: "Bloqueada",

@@ -2283,15 +2283,15 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         });
 
     let mysql_auto_increment_index =
-        insert_columns
-            .iter()
-            .map(|(index, _, _)| *index)
-            .find(|index| {
+        if insert_dialect == SqlInsertDialect::Source && options.database_type == Some(DatabaseType::Mysql) {
+            insert_columns.iter().map(|(index, _, _)| *index).find(|index| {
                 options.column_extras.get(*index).and_then(|extra| extra.as_deref()).is_some_and(|extra| {
                     extra.split_whitespace().any(|word| word.eq_ignore_ascii_case("auto_increment"))
                 })
             })
-            .filter(|_| options.database_type == Some(DatabaseType::Mysql));
+        } else {
+            None
+        };
     // Multi-row batches are written one tuple per line (issue #9814) so exported
     // `.sql` files stay readable in plain text editors. Statements that hold a
     // single tuple keep the compact `VALUES (..);` form, which also preserves
@@ -14030,6 +14030,24 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             // Only the statement that holds the zero runs under the changed mode.
             assert_eq!(sql, format!("{}\n{enable}\n{}\n{restore}", inserts[0], inserts[1]));
         }
+    }
+
+    #[test]
+    fn standard_sql_insert_for_mysql_zero_auto_increment_id_replays_in_sqlite() {
+        let options = serde_json::from_value(json!({
+            "databaseType": "mysql", "insertDialect": "standard", "tableName": "users",
+            "columns": ["id", "name"], "columnTypes": ["int", "text"],
+            "columnExtras": ["auto_increment", null], "rows": [[0, "anonymous"]]
+        }))
+        .unwrap();
+        let sql = build_export_sql_insert(options).unwrap();
+        let sqlite = rusqlite::Connection::open_in_memory().unwrap();
+        sqlite.execute_batch("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);").unwrap();
+        sqlite.execute_batch(&sql).unwrap_or_else(|error| panic!("could not replay {sql}: {error}"));
+        let restored = sqlite
+            .query_row("SELECT id, name FROM users", [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .unwrap();
+        assert_eq!(restored, (0, "anonymous".to_string()));
     }
 
     #[test]

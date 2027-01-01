@@ -40,6 +40,49 @@ describe("Oracle routine parameter SQL", () => {
   });
 });
 
+describe("PostgreSQL compatible procedure metadata", () => {
+  const target = { connectionId: "td", databaseType: "postgres" as const, database: "app", schema: "CMSCONFIG", routineName: "P_EMP02090" };
+  const columns = ["name", "data_type", "mode", "ordinal", "has_default", "signature_count"];
+
+  beforeEach(() => {
+    apiMocks.executeQuery.mockReset();
+  });
+
+  it("reads only the selected procedure using the procedure flags supported by the object browser", async () => {
+    const routineSignature = 'IN "I_BUSI_DATE" character, OUT "O_RETURN_MSG" character varying, OUT "O_RETURN_CODE" integer';
+    apiMocks.executeQuery.mockResolvedValueOnce(
+      queryResult(columns, [
+        ["I_BUSI_DATE", "character", "IN", 1, false, 1],
+        ["O_RETURN_MSG", "character varying", "OUT", 2, false, 1],
+        ["O_RETURN_CODE", "integer", "OUT", 3, false, 1],
+      ]),
+    );
+    const args = await loadRoutineParameters({ ...target, routineSignature });
+    const sql = apiMocks.executeQuery.mock.calls[0][2];
+    expect(sql).toContain("pg_catalog.row_to_json(p)->>'prokind' = 'p'");
+    expect(sql).toContain("pg_catalog.row_to_json(p)->>'prosp' = 'true'");
+    expect(sql).not.toContain("p.prokind");
+    expect(sql).toContain(`pg_catalog.pg_get_function_identity_arguments(p.oid) = E'${routineSignature}'`);
+    expect(args.map(({ name, mode }) => [name, mode])).toEqual([
+      ["I_BUSI_DATE", "IN"],
+      ["O_RETURN_MSG", "OUT"],
+      ["O_RETURN_CODE", "OUT"],
+    ]);
+    const call = buildProcedureExecutionSqlFromValues({ ...target, parameters: args.map((p) => ({ ...p, value: p.mode === "IN" ? "20261231" : "ignored" })) });
+    expect(call).toBe(`CALL "CMSCONFIG"."P_EMP02090"(CAST(E'20261231' AS pg_catalog.bpchar), NULL, NULL);`);
+  });
+
+  it("distinguishes an explicit empty signature from absent or stale signatures", async () => {
+    apiMocks.executeQuery.mockResolvedValueOnce(queryResult(columns, [[null, null, "IN", 1, false, 1]]));
+    await expect(loadRoutineParameters({ ...target, routineSignature: "" })).resolves.toEqual([]);
+    expect(apiMocks.executeQuery.mock.calls[0][2]).toContain("length(pg_catalog.pg_get_function_identity_arguments(p.oid)) = 0");
+    apiMocks.executeQuery.mockResolvedValueOnce(queryResult(columns, [["x", "integer", "IN", 1, false, 2]]));
+    await expect(loadRoutineParameters(target)).rejects.toThrow("selected procedure signature");
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    await expect(loadRoutineParameters({ ...target, routineSignature: "IN old integer" })).rejects.toThrow("selected procedure signature");
+  });
+});
+
 describe("GaussDB routine parameter metadata", () => {
   const columns = ["name", "data_type", "mode", "ordinal", "has_default", "signature_count"];
 

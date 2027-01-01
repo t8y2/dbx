@@ -11192,6 +11192,10 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    damengDownloads: "達夢用戶端下載指南",
+    damengConnecting: "正在連線資料庫",
+    damengResolving: "正在檢查達夢工具",
+    damengUseClient: "使用並儲存 {dir}",
     allowSmallMainWindow: "允許視窗管理員將主視窗縮小至 760 × 600 以下",
   },
   driverStore: {

@@ -12097,6 +12097,10 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "In DuckDB, espandi i riferimenti $name tramite dichiarazioni di variabili inline.",
     dataGridAutoLoadTableText: "Carica automaticamente il testo completo della pagina corrente",
     dataGridAutoLoadTableTextDescription: "Quando si sfogliano i dati della tabella, carica automaticamente il contenuto completo del testo lungo della pagina corrente. Con pagine grandi, i tempi di caricamento e l'utilizzo di memoria potrebbero aumentare.",
+    damengDownloads: "Guida al download del client Dameng",
+    damengConnecting: "Connessione al database in corso",
+    damengResolving: "Verifica degli strumenti Dameng in corso",
+    damengUseClient: "Usa e salva {dir}",
     allowSmallMainWindow: "Consenti al window manager di ridurre la finestra principale sotto 760 × 600",
   },
   driverStore: {

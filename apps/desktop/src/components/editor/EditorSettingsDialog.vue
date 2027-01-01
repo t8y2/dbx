@@ -7327,7 +7327,10 @@ const changingPassword = ref(false);
 
 async function scrollToInitialSettingsSection() {
   await nextTick();
-  if (props.initialSection === "welcome-page-settings") {
+  if (props.initialSection === "data-dameng-client-bin-dir") {
+    const entry = settingsSearchEntries.value.find((item) => item.id === props.initialSection);
+    if (entry) await revealSettingsSearchTarget(entry);
+  } else if (props.initialSection === "welcome-page-settings") {
     await revealSettingsSearchTarget({ id: "appearance-welcome-page", category: "appearance", title: t("settings.welcomePage"), description: t("settings.welcomePageDescription"), categoryLabel: t("settings.appearanceTab"), targetId: "welcome-page-settings" });
   } else if (props.initialSection === "editor-block-ddl-execution") {
     await revealSettingsSearchTarget({ id: "editor-block-ddl-execution", category: "editor", title: t("settings.blockDdlExecution"), description: t("settings.blockDdlExecutionDescription"), categoryLabel: t("settings.editorTab"), targetId: "editor-block-ddl-execution" });
@@ -13198,7 +13201,9 @@ onUnmounted(() => {
                       <X class="h-4 w-4" />
                     </Button>
                   </div>
-                  <p class="text-xs text-muted-foreground">{{ t("settings.damengClientBinDirDescription") }}</p>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("settings.damengClientBinDirDescription") }} <button type="button" class="text-primary underline" @click="openExternalUrl('https://eco.dameng.com/document/dm/zh-cn/start/dm-version-acquisition.html')">{{ t("settings.damengDownloads") }}</button>
+                  </p>
                 </div>
                 <div v-if="!isWeb" data-settings-search-id="data-export-auto-open-folder" :class="['flex items-start justify-between gap-3', settingsSearchTargetClass('data-export-auto-open-folder')]">
                   <div class="space-y-0.5">

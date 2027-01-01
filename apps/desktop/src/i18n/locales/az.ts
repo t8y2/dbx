@@ -10604,6 +10604,10 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB-də daxili dəyişən bəyannaməsi vasitəsilə $name istinadlarını genişləndirir.",
     dataGridAutoLoadTableText: "Cari səhifənin tam mətnini avtomatik yüklə",
     dataGridAutoLoadTableTextDescription: "Cədvəl məlumatlarına baxarkən cari səhifədəki uzun mətnin tam məzmununu avtomatik yükləyir. Böyük səhifələrdə yükləmə müddətini və yaddaş istifadəsini artıra bilər.",
+    damengDownloads: "Dameng müştəri yükləmə təlimatı",
+    damengConnecting: "Verilənlər bazasına qoşulur",
+    damengResolving: "Dameng alətləri yoxlanılır",
+    damengUseClient: "İstifadə et və saxla {dir}",
     allowSmallMainWindow: "Pəncərə menecerinə əsas pəncərəni 760 × 600-dən kiçik etməyə icazə ver",
   },
   driverStore: {

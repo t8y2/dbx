@@ -24,7 +24,7 @@ function userDatabase(value: string): boolean {
 }
 
 function serverPath(value: string): boolean {
-  if (value !== value.trim() || controlCharacters.test(value) || /'\s*(?:[;+]|--|\/\*)/.test(value)) return false;
+  if (value !== value.trim() || controlCharacters.test(value)) return false;
   // Linux文件名允许冒号，Windows路径中的冒号只能出现在盘符后。
   if (value.startsWith("/")) {
     const parts = value.slice(1).split("/");

@@ -122,6 +122,30 @@ describe("SQL Server native backup drafts", () => {
   });
 
   it.each([
+    ["D:\\DB backups\\clients'-2026.bak", "D:\\DB backups\\clients''-2026.bak"],
+    ["D:\\DB backups\\clients'--2026.bak", "D:\\DB backups\\clients''--2026.bak"],
+    ["D:\\DB backups\\clients';2026.bak", "D:\\DB backups\\clients'';2026.bak"],
+    ["D:\\DB backups\\clients'+partners.bak", "D:\\DB backups\\clients''+partners.bak"],
+    ["/data/clients'-2026.bak", "/data/clients''-2026.bak"],
+    ["/data/clients'--2026.bak", "/data/clients''--2026.bak"],
+    ["/data/clients';2026.bak", "/data/clients'';2026.bak"],
+    ["/data/clients'+partners.bak", "/data/clients''+partners.bak"],
+    ["/data/a'; SELECT 1; --.bak", "/data/a''; SELECT 1; --.bak"],
+    ["/data/a' + N'b.bak", "/data/a'' + N''b.bak"],
+  ])("keeps punctuation after apostrophes inside quoted media and MOVE paths %j", (value, escaped) => {
+    const header = sqlServerBackupDraft("header", { ...form, path: value });
+    expect(header).toBe(`RESTORE HEADERONLY FROM DISK = N'${escaped}';`);
+    expect(splitSqlStatementRanges(header, "sqlserver")).toHaveLength(1);
+
+    for (const extension of [".mdf", ".bak"]) {
+      const destination = { name: "other", path: value.replace(".bak", extension) };
+      const restore = sqlServerBackupDraft("restore", { ...form, moves: [...moves, destination] });
+      expect(restore).toContain(`MOVE N'other' TO N'${escaped.replace(".bak", extension)}', STATS = 10;`);
+      expect(splitSqlStatementRanges(restore, "sqlserver")).toHaveLength(1);
+    }
+  });
+
+  it.each([
     "\\\\server\\share.bak",
     "\\\\server\\\\file.bak",
     "\\\\\\share\\file.bak",
@@ -142,8 +166,6 @@ describe("SQL Server native backup drafts", () => {
     "/data/a\tb.bak",
     "/data/a\u007fb.bak",
     "/data/a\u2028b.bak",
-    "/data/a'; SELECT 1; --.bak",
-    "/data/a' + N'b.bak",
   ])("rejects unsafe media and MOVE paths %j", (value) => {
     expect(sqlServerBackupDraft("header", { ...form, path: value })).toBe("");
     expect(sqlServerBackupDraft("restore", { ...form, moves: [...moves, { name: "other", path: value }] })).toBe("");

@@ -3,8 +3,10 @@
 mod admin;
 mod ai;
 mod ai_context;
+mod ai_files;
 mod ai_history;
 mod ai_mentions;
+mod ai_search;
 mod ai_templates;
 mod backups;
 mod bundles;
@@ -74,6 +76,7 @@ mod timeouts;
 mod transfer;
 mod tree;
 mod tunnels;
+mod vectors;
 
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};

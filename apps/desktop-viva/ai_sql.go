@@ -3,7 +3,6 @@ package main
 import (
 	"strings"
 
-	"github.com/vivaui/viva/gfx"
 	textedit "github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 
@@ -198,17 +197,13 @@ func (w *workspace) declareProposal(message *aiMessage) {
 		yes, no = "Confirm execution", trIn("ai.writeSqlConfirmNo", "Cancel")
 	}
 	ui.Row().Gap(8).MarginTop(8).Children(func() {
-		if proposalButton(tr(yes), primaryButton, lucide.Check).Clicked() {
+		if messageButton(tr(yes), primaryButton, &lucide.Check).Clicked() {
 			ui.After(func() { w.agree(message) })
 		}
-		if proposalButton(tr(no), outlineButton, lucide.X).Clicked() {
+		if messageButton(tr(no), outlineButton, &lucide.X).Clicked() {
 			ui.After(func() { w.decline(message) })
 		}
 	})
-}
-
-func proposalButton(label string, kind buttonKind, icon gfx.Icon) ui.Box {
-	return textButton(label, kind, &icon).Height(28).FontSize(11)
 }
 
 func (w *workspace) decline(message *aiMessage) {

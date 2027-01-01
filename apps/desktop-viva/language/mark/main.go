@@ -36,13 +36,14 @@ var keptInEnglish = []string{
 	"table_structure.go after", "table_structure.go column", "table_structure.go enum(%s)", "table_structure_columns.go preset[0]",
 	"redis_console.go db%d>", "redis_form.go insecure", "redis_sidebar.go label",
 	"mongo_field.go f.name", "mongo_gridfs.go field.label", "mongo_gridfs.go units[unit]", "mongo_gridfs.go about",
-	"table_suggest.go label",
+	"table_suggest.go label", "ai_partner.go label", "settings_ai_search.go label",
 	"mq_browser.go problem", "mq_browser.go text", "mq_clients.go rate", "mq_core.go units[unit]", "mq_form.go sample", "mq_form.go Authorization", "mq_page.go text",
 	"mq_page.go name", "mq_page.go message", "mq_policies.go text", "mq_policies.go note", "mq_records.go Protobuf", "mq_send.go {\"key\": \"value\"}",
 	"mq_exchanges.go (AMQP default)", "mq_form_parts.go placeholder", "mq_form_parts.go title", "mq_host_policies.go ^dbx-", "mq_message_page.go application/json",
 	"mq_message_page.go name", "mq_queues.go about", "mq_queues.go label", "mq_queues.go name", "mq_rocket_groups.go label", "mq_rocket_topics.go title", "mq_table.go said", "mq_rocket_groups.go broker", "mq_rocket_groups.go queue",
 	"ai_chat.go \n\n```sql\n%s\n```\n\n", "ai_message.go ↑%s ↓%s tokens", "kv_dialogs.go Blob (Base64)", "settings_ai.go X-Tenant-ID",
 	"mongo_field.go name", "elastic_profile.go self %s", "elastic_profile.go total %s", "elastic_profile.go name", "elastic_profile.go %sns", "elastic_response.go HTTP %s", "result_toolbar.go default.%s", "elastic_page.go compare", "elastic_page.go boolClauses[0]", "elastic_sidebar.go DELETE /%s", `elastic_sidebar.go SELECT * FROM "%s"`, "nacos_access.go text", "nacos_dashboard.go shownSize(resource(\"vmsBytes\"))", "nacos_dashboard.go unit", "nacos_editor.go text", "nacos_editor.go reason", "nacos_form.go problem", "nacos_replace_page.go undone", "nacos_services_page.go notice", "nacos_services_page.go blocks[i].note", "nacos_services_page.go intro",
+	"vector_request.go line", "vector_request.go POST %s/delete?wait=true", "vector_request.go PUT %s?wait=true", "vector_request.go POST %s/search", "vector_request.go POST %s/scroll", "vector_request.go POST /v2/vectordb/entities/%s", "vector_request.go action", "vector_request.go DELETE /v1/objects/{id}", "vector_request.go POST /v1/objects", "vector_request.go POST /v1/graphql", "vector_request.go GET /v1/objects?class=%s&limit=100", "vector_request.go POST %s/delete", "vector_request.go POST %s/upsert", "vector_request.go POST %s/query", "vector_request.go POST %s/get", "mongo_fields.go text",
 }
 
 // sameEverywhere are texts that are written so in every language. Texts without a small
@@ -52,7 +53,7 @@ var sameEverywhere = []string{
 	"#2563eb", "#7c3aed", "#db2777", "#dc2626",
 	"kind", "kind:column", "kind:file", "kind:table", "source:remote",
 	"%d ms", "%d μs", "%s ms", "%s µs", "KiB", "%dpx", "%gpx", "px",
-	"find", "sort", `{"uploadDate":-1}`, `{"name":1}`, `{ "status": "active" }`, "$external", "mongodb+srv://user:pass@cluster.mongodb.net/mydb", "JavaScript (mongosh)", "en, th, en_US, simple", "example_bucket",
+	"topK", "find", "sort", `{"uploadDate":-1}`, `{"name":1}`, `{ "status": "active" }`, "$external", "mongodb+srv://user:pass@cluster.mongodb.net/mydb", "JavaScript (mongosh)", "en, th, en_US, simple", "example_bucket",
 	"orders-2026", "Mapping · ES 7+",
 	"Aa", "Ctrl", "Ctrl+1–%d", "Del", "Esc",
 	"my-database", "my-instance", "my-project", "org.h2.Driver", "sa", "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9...",
@@ -60,7 +61,7 @@ var sameEverywhere = []string{
 	"KingbaseES", "Maven Central", "南大通用 GBase 8a",
 	"OpenAPI + Prometheus", "OpenAPI", "tag1,tag2", "Nacos 2.x", "Nacos 3.x", "r-nacos",
 	"redis-1:6379\nredis-2:6379", "sentinel-1:26379\nsentinel-2:26379", "Redis Pub/Sub",
-	"DbUnit", "tenant-a", "Deflate", "Msgpack", "PHP Serialize", "Pickle", "Protobuf", "Stream", "Zlib", "GitHub", "JSON Lines", "Markdown", "MongoDB", "MySQL", "Oracle", "PostgreSQL", "PostgreSQL %s", "SQLite", "npx @dbx-app/mcp-server",
+	"DbUnit", "sk-...", "tenant-a", "Deflate", "Msgpack", "PHP Serialize", "Pickle", "Protobuf", "Stream", "Zlib", "GitHub", "JSON Lines", "Markdown", "MongoDB", "MySQL", "Oracle", "PostgreSQL", "PostgreSQL %s", "SQLite", "npx @dbx-app/mcp-server",
 	"AMQP %s",
 	"v2 (etcd 2.x)", "v3 (etcd 3.x)",
 	// What the web client's dashboard of etcd has in English everywhere.

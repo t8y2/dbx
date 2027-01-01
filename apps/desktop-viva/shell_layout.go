@@ -47,6 +47,7 @@ type layout struct {
 	LibraryOpen  bool    `json:"libraryOpen"`
 	LibraryWidth float32 `json:"libraryWidth"`
 	AIWidth      float32 `json:"aiWidth,omitempty"`
+	WebSearch    bool    `json:"aiWebSearch,omitempty"` // while it stays on
 	// LibraryFolders are the IDs of the open folders between spaces, so layouts compare.
 	LibraryFolders string `json:"libraryFolders"`
 

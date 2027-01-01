@@ -26,15 +26,20 @@ func brandBitmap(name string) gfx.Bitmap {
 	if known, ok := brandImages[name]; ok {
 		return known
 	}
-	var bitmap gfx.Bitmap
-	if data, err := brandFiles.ReadFile("brand/" + name + ".png"); err == nil {
-		if picture, _, err := image.Decode(bytes.NewReader(data)); err == nil {
-			bitmap = toBitmap(picture)
-			bitmap.ID = 0xdb0<<32 | uint64(len(brandImages)+1)
-		}
-	}
+	bitmap := embeddedBitmap(brandFiles, "brand/"+name+".png")
+	bitmap.ID = 0xdb0<<32 | uint64(len(brandImages)+1)
 	brandImages[name] = bitmap
 	return bitmap
+}
+
+// embeddedBitmap is a picture of the application, or zero when there is none of the name.
+func embeddedBitmap(files embed.FS, name string) gfx.Bitmap {
+	if data, err := files.ReadFile(name); err == nil {
+		if picture, _, err := image.Decode(bytes.NewReader(data)); err == nil {
+			return toBitmap(picture)
+		}
+	}
+	return gfx.Bitmap{}
 }
 
 func toBitmap(picture image.Image) gfx.Bitmap {

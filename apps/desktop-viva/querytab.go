@@ -12,6 +12,7 @@ import (
 type queryTab struct {
 	// documents is the page the results are of when they are the documents of a collection.
 	documents *documentsPage
+	vectors   *vectorPage // the same for a collection of vectors
 	tabHead
 	at      target
 	saved   string     // the SQL that is not a change: what the tab opened with
@@ -203,7 +204,7 @@ func (tab *queryTab) unsaved() bool {
 
 // pageSize is how many rows the tab reads at first.
 func (tab *queryTab) pageSize() int {
-	if tab.table != nil || tab.documents != nil {
+	if tab.table != nil || tab.documents != nil || tab.vectors != nil {
 		return prefs.TablePageSize
 	}
 	return prefs.PageSize

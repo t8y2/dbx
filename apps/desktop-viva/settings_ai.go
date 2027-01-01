@@ -7,7 +7,9 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/markdown"
 
+	"github.com/t8y2/dbx/apps/desktop-viva/language"
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
 
@@ -16,6 +18,9 @@ import (
 type aiProvider struct {
 	id, label, endpoint, model string
 	style, auth                string
+	kind                       string // what the core knows it as, which is its ID for most
+	abroad                     string // the endpoint outside of China, where it is another
+	partner                    *aiPartner
 	logo                       *gfx.Icon
 	dark                       bool // the logo is black
 }
@@ -29,25 +34,39 @@ const (
 )
 
 var aiProviders = []aiProvider{
-	{"claude", "Claude", "https://api.anthropic.com/v1/messages", "claude-sonnet-4-20250514", chatStyle, keyAuth, &AiAnthropic, true},
-	{"openai", "OpenAI", "https://api.openai.com/v1/chat/completions", "gpt-4o-mini", chatStyle, bearerAuth, &AiOpenai, true},
-	{"gemini", "Gemini", "https://generativelanguage.googleapis.com", "gemini-1.5-pro", chatStyle, keyAuth, &AiGooglegemini, false},
-	{"deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-v4-flash", chatStyle, bearerAuth, &AiDeepseek, false},
-	{"kimi", "Kimi", "https://api.moonshot.cn/v1", "", chatStyle, bearerAuth, nil, false},
-	{"qwen", "Qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", chatStyle, bearerAuth, &AiAlibabacloud, false},
-	{"zhipu", "Zhipu", "https://open.bigmodel.cn/api/paas/v4", "glm-5.3", chatStyle, bearerAuth, &AiZhipu, false},
-	{"minimax", "MiniMax", "https://api.minimax.io/v1", "MiniMax-M3.1-Flash", chatStyle, bearerAuth, &AiMinimax, false},
-	{"ollama", "Ollama", "http://localhost:11434/v1", "llama3.1", chatStyle, bearerAuth, &AiOllama, true},
-	{"anthropic-compatible", "Anthropic Compatible", "", "", messagesStyle, bearerAuth, &AiAnthropic, true},
-	{"openai-compatible", "OpenAI Compatible", "", "", chatStyle, bearerAuth, &AiOpenai, true},
-	{"custom", "Custom", "", "", chatStyle, bearerAuth, nil, false},
+	{id: "claude", kind: "claude", label: "Claude", style: chatStyle, auth: keyAuth, endpoint: "https://api.anthropic.com/v1/messages", model: "claude-sonnet-4-20250514", logo: &AiAnthropic, dark: true},
+	{id: "openai", kind: "openai", label: "OpenAI", style: chatStyle, auth: bearerAuth, endpoint: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini", logo: &AiOpenai, dark: true},
+	{id: "gemini", kind: "gemini", label: "Gemini", style: chatStyle, auth: keyAuth, endpoint: "https://generativelanguage.googleapis.com", model: "gemini-1.5-pro", logo: &AiGooglegemini},
+	{id: "deepseek", kind: "deepseek", label: "DeepSeek", style: chatStyle, auth: bearerAuth, endpoint: "https://api.deepseek.com/v1", model: "deepseek-v4-flash", logo: &AiDeepseek},
+	{id: "kimi", kind: "kimi", label: "Kimi", style: chatStyle, auth: bearerAuth, endpoint: "https://api.moonshot.cn/v1"},
+	{id: "qwen", kind: "qwen", label: "Qwen", style: chatStyle, auth: bearerAuth, endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", logo: &AiAlibabacloud},
+	{id: "zhipu", kind: "zhipu", label: "Zhipu", style: chatStyle, auth: bearerAuth, endpoint: "https://open.bigmodel.cn/api/paas/v4", abroad: "https://api.z.ai/api/paas/v4", model: "glm-5.3", logo: &AiZhipu},
+	{id: "zhipu-coding-plan", kind: "zhipu", label: "Zhipu Coding Plan", style: chatStyle, auth: bearerAuth, endpoint: "https://open.bigmodel.cn/api/coding/paas/v4", abroad: "https://api.z.ai/api/coding/paas/v4", model: "glm-5.3", logo: &AiZhipu},
+	{id: "minimax", kind: "minimax", label: "MiniMax", style: chatStyle, auth: bearerAuth, endpoint: "https://api.minimax.io/v1", model: "MiniMax-M3.1-Flash", logo: &AiMinimax},
+	{id: "ollama", kind: "ollama", label: "Ollama", style: chatStyle, auth: bearerAuth, endpoint: "http://localhost:11434/v1", model: "llama3.1", logo: &AiOllama, dark: true},
+	{id: "anthropic-compatible", kind: "anthropic-compatible", label: "Anthropic Compatible", style: messagesStyle, auth: bearerAuth, logo: &AiAnthropic, dark: true},
+	{id: "openai-compatible", kind: "openai-compatible", label: "OpenAI Compatible", style: chatStyle, auth: bearerAuth, logo: &AiOpenai, dark: true},
+	{id: "custom", kind: "custom", label: "Custom", style: chatStyle, auth: bearerAuth},
 }
 
 func aiProviderOf(id string) *aiProvider {
-	if i := slices.IndexFunc(aiProviders, func(provider aiProvider) bool { return provider.id == id }); i >= 0 {
-		return &aiProviders[i]
+	for _, list := range [][]aiProvider{aiProviders, aiPartners} {
+		if i := slices.IndexFunc(list, func(provider aiProvider) bool { return provider.id == id }); i >= 0 {
+			return &list[i]
+		}
 	}
-	return &aiProvider{id: id, label: id}
+	return &aiProvider{id: id, kind: id, label: id}
+}
+
+// address is the endpoint its settings begin with: getAiProviderPresetDefaultEndpoint.
+func (p *aiProvider) address() string {
+	switch inChina := language.Code() == "zh-CN"; {
+	case p.id == "minimax" && inChina:
+		return "https://api.minimaxi.com/v1"
+	case p.abroad != "" && !inChina:
+		return p.abroad
+	}
+	return p.endpoint
 }
 
 func (p *aiProvider) name() string {
@@ -57,12 +76,13 @@ func (p *aiProvider) name() string {
 	return p.label
 }
 
-// providerLogo shows a provider in a square of size.
-func providerLogo(id string, size float32) {
-	provider := aiProviderOf(id)
+// declareLogo shows a provider in a square of size.
+func (provider *aiProvider) declareLogo(size float32) {
 	switch {
-	case id == "custom":
+	case provider.id == "custom":
 		ui.Icon(lucide.Settings2).Size(size, size).Shrink(0).Color(mutedInk)
+	case provider.logo == nil && provider.partner != nil:
+		ui.Image(partnerLogo(provider.id)).Size(size, size).Shrink(0)
 	case provider.logo == nil:
 		ui.Row().Size(size, size).Shrink(0).Radius(3).Background(muted).Center().Children(func() {
 			ui.Text(strings.ToUpper(provider.label[:1])).FontSize(8).Bold().Color(ink)
@@ -79,6 +99,7 @@ type aiPage struct {
 	form      *aiForm
 	deleting  *aiConfig
 	templates templatePage
+	search    searchPage
 
 	turns, retries     string
 	instructions       ui.Field
@@ -90,6 +111,7 @@ type aiPage struct {
 // aiForm is a provider while the user changes it.
 type aiForm struct {
 	id, name, provider, auth string
+	chosen                   string // the ID among the presets
 	key                      string
 	hasKey, reveal           bool
 	endpoint, style, model   string
@@ -101,6 +123,8 @@ type aiForm struct {
 
 	found            []string // the models the provider has
 	finding, picking bool
+	choosing         bool // of the providers
+	about            markdown.State
 	problem          string
 	testing, saving  bool
 	result           *aiTest
@@ -126,7 +150,7 @@ func newAIForm(config *aiConfig) *aiForm {
 		return strconv.Itoa(*v)
 	}
 	form := &aiForm{
-		id: config.ID, name: config.Name, provider: config.Provider, auth: config.AuthMethod, hasKey: config.HasKey, endpoint: config.Endpoint,
+		id: config.ID, name: config.Name, chosen: config.preset().id, provider: config.Provider, auth: config.AuthMethod, hasKey: config.HasKey, endpoint: config.Endpoint,
 		style: config.APIStyle, model: config.Model, models: config.Models, window: number(config.Window), output: number(config.MaxOutput),
 		proxied: config.Proxied, anyCert: config.AnyCert, proxy: config.Proxy,
 	}
@@ -140,9 +164,15 @@ func newAIForm(config *aiConfig) *aiForm {
 // choose begins the settings of a provider anew. A key is for one provider only.
 func (f *aiForm) choose(id string) {
 	provider := aiProviderOf(id)
-	f.provider, f.auth, f.endpoint, f.style, f.model = id, provider.auth, provider.endpoint, provider.style, provider.model
+	f.chosen, f.provider, f.auth, f.endpoint, f.style, f.model = id, provider.kind, provider.auth, provider.address(), provider.style, provider.model
 	f.key, f.hasKey, f.models, f.found, f.result = "", false, nil, nil, nil
+	if provider.partner != nil && provider.model != "" {
+		f.models = []aiModel{{Name: provider.model}}
+	}
 }
+
+// preset is the provider the user chose, or the one the stored settings look like.
+func (f *aiForm) preset() *aiProvider { return aiProviderOf(f.chosen) }
 
 // change is the form for the core.
 func (f *aiForm) change() aiConfigChange {
@@ -207,24 +237,32 @@ func (f *aiForm) test(w *workspace) {
 	})
 }
 
+// models are what a provider says it has.
+func (core *coreSession) models(config aiConfigChange) ([]string, error) {
+	var models []struct {
+		ID string `json:"id"`
+	}
+	err := core.call("ai.models", config, &models)
+	names := make([]string, len(models))
+	for i, model := range models {
+		names[i] = model.ID
+	}
+	return names, err
+}
+
 // find asks the provider for its models.
 func (f *aiForm) find(w *workspace) {
 	f.finding, f.found, f.problem = true, nil, ""
 	request := f.change()
 	w.background.run(func() func() {
-		var models []struct {
-			ID string `json:"id"`
-		}
-		err := w.core.call("ai.models", request, &models)
+		models, err := w.core.models(request)
 		return func() {
 			f.finding = false
 			if err != nil {
 				f.problem, f.picking = tr("Failed to load models")+": "+explained(err.Error()), false
 				return
 			}
-			for _, model := range models {
-				f.found = append(f.found, model.ID)
-			}
+			f.found = models
 		}
 	})
 }
@@ -282,6 +320,8 @@ func (w *workspace) declareAISettings() {
 	p.fill(settings)
 	p.declareNumber(w, "Agent Turn Limit", "Maximum tool-call turns per API agent run before it pauses and asks you to continue. CLI providers use their own run limits.",
 		&p.turns, settings.MaxTurns, 5, 500, 30, func(n int) aiSettingsPatch { return aiSettingsPatch{MaxTurns: &n} })
+	p.search.declare(w)
+	ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 	settingCard("Default AI Mode", "Mode used when starting a new AI conversation. Switching mode in the current conversation does not change this setting.", func() {
 		mode := settings.Selection.DefaultMode
 		if mode != agentMode {
@@ -290,6 +330,11 @@ func (w *workspace) declareAISettings() {
 		if ui.Select(&mode, []aiMode{askMode, agentMode}, aiMode.label).Label(tr("Default AI Mode")).Width(120).Height(32).Shrink(0).Changed() {
 			settings.Selection.DefaultMode = mode
 			w.changeAI(aiSettingsPatch{Selection: map[string]any{"defaultMode": mode}})
+		}
+	}).Shrink(0)
+	settingCard("Auto Intent Routing by Default", "Start new AI conversations with the Auto action: the assistant detects your intent at send time and routes it to a concrete action. Does not change the current conversation.", func() {
+		if settingSwitch("Auto Intent Routing by Default", &settings.Selection.Auto, 32, 18).Changed() {
+			w.changeAI(aiSettingsPatch{Selection: map[string]any{"defaultAutoRouting": settings.Selection.Auto}})
 		}
 	}).Shrink(0)
 	settingCard("Restore last AI conversation", "When enabled, opening the AI assistant loads the most recently updated conversation instead of a blank one.", func() {
@@ -329,7 +374,7 @@ func (p *aiPage) declareConfig(w *workspace, config *aiConfig) {
 		row.Border(1, primaryInk.WithAlpha(0.6)).Background(primaryInk.WithAlpha(0.06))
 	}
 	row.Children(func() {
-		providerLogo(config.Provider, 16)
+		config.preset().declareLogo(16)
 		ui.Column().Basis(0).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Row().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(config.Name).FontSize(14).LineHeight(18).Weight(gfx.WeightMedium).Color(ink).Ellipsis()
@@ -339,7 +384,7 @@ func (p *aiPage) declareConfig(w *workspace, config *aiConfig) {
 					})
 				}
 			})
-			about := aiProviderOf(config.Provider).name()
+			about := config.preset().name()
 			if config.runsCommand() {
 				about += " · " + tr("only in the DBX desktop client")
 			}
@@ -454,12 +499,9 @@ func (f *aiForm) declare(w *workspace) {
 	}
 	formRow("Config Name", func() { field(&f.name, "Config Name", "Enter config name") })
 	formRow("Provider", func() {
-		chosen, ids := f.provider, make([]string, len(aiProviders))
-		for i, provider := range aiProviders {
-			ids[i] = provider.id
-		}
-		if ui.Select(&chosen, ids, func(id string) string { return aiProviderOf(id).name() }).Label(tr("Provider")).Width(240).Height(32).Changed() {
-			f.choose(chosen)
+		f.declareProviders()
+		if partner := f.preset().partner; partner != nil {
+			partner.declareAbout(w, &f.about)
 		}
 	})
 	claude := f.provider == "claude" || f.provider == "anthropic-compatible" || f.style == messagesStyle
@@ -478,7 +520,17 @@ func (f *aiForm) declare(w *workspace) {
 		if f.hasKey {
 			hint = "Saved. Type to replace it."
 		}
-		passwordField(&f.key, &f.reveal, keyLabel, hint).FillWidth().FontSize(12)
+		partner := f.preset().partner
+		if partner == nil {
+			passwordField(&f.key, &f.reveal, keyLabel, hint).FillWidth().FontSize(12)
+			return
+		}
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			passwordField(&f.key, &f.reveal, keyLabel, hint).Basis(0).Grow(1).FontSize(12)
+			if textButton(tr("Get API key"), outlineButton, &lucide.ExternalLink).Clicked() {
+				w.openURL(partner.keys)
+			}
+		})
 	})
 	formRow("Endpoint", func() {
 		field(&f.endpoint, "Endpoint", "https://")

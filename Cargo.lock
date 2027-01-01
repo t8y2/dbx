@@ -2819,6 +2819,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "dbx-core",
+ "encoding_rs",
  "futures",
  "getrandom 0.3.4",
  "iana-time-zone",

@@ -177,7 +177,7 @@ func TestFailureSaysWhatToLookAt(t *testing.T) {
 
 func TestChatIsStoredWithoutItsExcerpts(t *testing.T) {
 	at := target{ConnectionID: "c", Database: "d", Schema: "s"}
-	chat := newAIChat(agentMode)
+	chat := (&aiSelection{DefaultMode: agentMode}).newChat()
 	chat.id, chat.at, chat.picked = "a", at, aiPick{askMode, "fix"}
 	chat.messages = []*aiMessage{
 		{user: true, text: "why", excerpts: []aiExcerpt{{Source: editorExcerpt, Label: "tab", Content: "SELECT 1"}}},
@@ -197,7 +197,7 @@ func TestChatIsStoredWithoutItsExcerpts(t *testing.T) {
 	if stored.Title != "tab why" {
 		t.Errorf("got title %q", stored.Title)
 	}
-	again := stored.restored(agentMode)
+	again := stored.restored(&aiSelection{DefaultMode: agentMode})
 	if again.at != at || !again.chosen || again.mode != askMode || again.action != "fix" || again.title() != "tab why" {
 		t.Errorf("got %+v", again)
 	}
@@ -217,8 +217,8 @@ func TestStoredChatKeepsWhatOtherClientsAdded(t *testing.T) {
 	if err := json.Unmarshal([]byte(source), &stored); err != nil {
 		t.Fatal(err)
 	}
-	chat := stored.restored(askMode)
-	if chat.mode != agentMode || chat.action != generalAction {
+	chat := stored.restored(&aiSelection{})
+	if chat.mode != agentMode || chat.action != autoAction {
 		t.Errorf("got %s %s", chat.mode, chat.action)
 	}
 	data, _ := json.Marshal(chat.stored("c"))

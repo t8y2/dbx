@@ -50,6 +50,8 @@ func modelNames(models []aiModel) []string {
 	return names
 }
 
+func (c *aiConfig) preset() *aiProvider { return presetOf(c.Provider, c.Endpoint) }
+
 // runsCommand reports whether the provider is a program on this computer, which this
 // client cannot start.
 func (c *aiConfig) runsCommand() bool {
@@ -64,21 +66,24 @@ type aiChoice struct {
 
 // aiSelection is what the clients remember of the assistant; see AiChatSelectionState.
 type aiSelection struct {
-	Active      *aiChoice `json:"active"`
-	DefaultMode aiMode    `json:"defaultMode"`
-	WithResult  bool      `json:"includeQueryResult"`
-	RestoreLast bool      `json:"restoreLastConversation"`
+	Active      *aiChoice        `json:"active"`
+	DefaultMode aiMode           `json:"defaultMode"`
+	WithResult  bool             `json:"includeQueryResult"`
+	RestoreLast bool             `json:"restoreLastConversation"`
+	Auto        bool             `json:"defaultAutoRouting"`
+	Efforts     []aiEffortChoice `json:"effortPreferences"`
 	// The templates to choose at the start, by the type of the database.
 	DefaultTemplates map[string][]string `json:"defaultTemplatesByDbType"`
 	LastTemplates    map[string][]string `json:"lastUsedTemplatesByDbType"`
 }
 
 type aiSettings struct {
-	Configs      []aiConfig  `json:"configs"`
-	Selection    aiSelection `json:"selection"`
-	MaxTurns     int         `json:"maxAgentTurns"`
-	MaxRetries   int         `json:"maxRetries"`
-	Instructions string      `json:"instructions"`
+	Configs      []aiConfig     `json:"configs"`
+	Selection    aiSelection    `json:"selection"`
+	MaxTurns     int            `json:"maxAgentTurns"`
+	MaxRetries   int            `json:"maxRetries"`
+	Instructions string         `json:"instructions"`
+	WebSearch    aiSearchStatus `json:"webSearch"`
 }
 
 func (s *aiSettings) config(id string) *aiConfig {
@@ -134,6 +139,7 @@ type aiTest struct {
 type aiQuestion struct {
 	ConfigID     string       `json:"configId"`
 	Model        string       `json:"model"`
+	Effort       *aiEffort    `json:"effort,omitempty"`
 	ConnectionID string       `json:"connectionId"`
 	Mode         aiMode       `json:"mode"`
 	Action       string       `json:"action"`
@@ -148,6 +154,9 @@ type aiQuestion struct {
 	Confirmed    string       `json:"confirmedSql,omitempty"`
 	Mentions     []aiMention  `json:"mentions"`
 	SQLFiles     []namedSQL   `json:"sqlFiles"`
+	Files        []*aiFile    `json:"files"`
+	Images       []aiImage    `json:"images"`
+	WebSearch    bool         `json:"webSearch"`
 	Templates    []aiTemplate `json:"templates"`
 }
 
@@ -166,6 +175,7 @@ type aiTurn struct {
 	Selections []aiExcerpt `json:"selections,omitempty"`
 	Mentions   []aiMention `json:"mentions,omitempty"`
 	Omitted    bool        `json:"selectionsOmitted,omitempty"`
+	Files      []*aiFile   `json:"files,omitempty"`
 }
 
 // aiContext is what the user looks at: AiContextTarget of ai.ts.
@@ -193,6 +203,7 @@ type aiResult struct {
 type aiEvent struct {
 	Type      string          `json:"type"`
 	Delta     string          `json:"delta"`
+	Action    string          `json:"action"`
 	Turn      int             `json:"turn"`
 	CallID    string          `json:"tool_call_id"`
 	Tool      string          `json:"tool_name"`

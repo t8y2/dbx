@@ -84,10 +84,11 @@ func (c *aiChat) stored(connectionName string) storedChat {
 }
 
 // restored is the chat as it was stored.
-func (chat storedChat) restored(mode aiMode) *aiChat {
-	c := newAIChat(mode)
+func (chat storedChat) restored(settings *aiSelection) *aiChat {
+	c := settings.newChat()
 	c.id, c.name, c.created, c.plugins, c.queued = chat.ID, chat.Title, chat.Created, chat.Plugins, chat.Queued
-	c.at, c.chosen = target{ConnectionID: chat.ConnectionID, Database: chat.Database, Schema: chat.Schema}, true
+	c.move(target{ConnectionID: chat.ConnectionID, Database: chat.Database, Schema: chat.Schema})
+	c.chosen = true
 	c.picked = aiPick{chat.Mode, chat.Action}
 	if chat.Mode == askMode || chat.Mode == agentMode {
 		c.mode = chat.Mode
@@ -146,7 +147,7 @@ func (w *workspace) openChat(id string) {
 			if err != nil {
 				w.report(err)
 			} else if w.chat() == before {
-				w.ai.chat = chat.restored(w.ai.settings.Selection.DefaultMode)
+				w.ai.chat = chat.restored(&w.ai.settings.Selection)
 				w.ai.panel.toEnd = true
 				w.weigh(w.ai.chat)
 			}

@@ -52,6 +52,8 @@ type aiMessage struct {
 	at       target        // which database the reply is about
 	excerpts []aiExcerpt   // what the user added from elsewhere
 	mentions []aiMention
+	files    []*aiFile
+	routed   string      // the action that was found for the question
 	proposal *aiProposal // what the reply asks for, if anything
 	look     messageLook
 }
@@ -71,12 +73,14 @@ type aiStep struct {
 // aiRun is a reply on its way.
 type aiRun struct {
 	stop     context.CancelFunc
+	question *aiMessage
 	message  *aiMessage
 	started  time.Time
 	heard    time.Time
 	turn     int
 	tool     string
 	writing  bool // text has come
+	routing  bool // the model is asked which action it is
 	stopping bool
 	ended    bool // the model is done, if not the core
 }
@@ -92,6 +96,7 @@ type aiEdit struct {
 	at       int // which message
 	text     ui.Field
 	mentions []aiMention
+	files    []*aiFile
 	focus    bool
 }
 
@@ -106,12 +111,16 @@ type aiChat struct {
 
 	messages []*aiMessage
 	at       target
-	chosen   bool // the user chose at, or has asked something there
+	scope    []string // the databases the model may look at, at's among them
+	chosen   bool     // the user chose at, or has asked something there
 	mode     aiMode
 	action   string
 	prompt   ui.Field
 	excerpts []aiExcerpt // for the next question
 	mentions []aiMention
+	files    []*aiFile
+	reading  int // how many times files are being read for it
+	draft    int // counts the questions, as files that are read are for one of them
 	edit     *aiEdit
 	run      *aiRun
 }
@@ -122,22 +131,33 @@ type assistant struct {
 	loaded    bool
 	chat      *aiChat
 	running   []*aiChat // that wait for a reply
+	searching bool      // the next question may search the web
 	past      chatList
 	templates templateSet
 	panel     aiPanel
 }
 
-func newAIChat(mode aiMode) *aiChat {
-	if mode != agentMode {
-		mode = askMode
+// newChat is a chat as the settings begin one.
+func (s *aiSelection) newChat() *aiChat {
+	mode := askMode
+	if s.DefaultMode == agentMode {
+		mode = agentMode
 	}
-	return &aiChat{mode: mode, action: generalAction}
+	return &aiChat{mode: mode, action: s.action()}
+}
+
+// action is the one a mode begins with.
+func (s *aiSelection) action() string {
+	if s.Auto {
+		return autoAction
+	}
+	return generalAction
 }
 
 // chat is the one on screen.
 func (w *workspace) chat() *aiChat {
 	if w.ai.chat == nil {
-		w.ai.chat = newAIChat(w.ai.settings.Selection.DefaultMode)
+		w.ai.chat = w.ai.settings.Selection.newChat()
 	}
 	return w.ai.chat
 }
@@ -179,8 +199,20 @@ func (c *aiChat) title() string {
 // follow points a chat that has not begun at the database the user works with.
 func (c *aiChat) follow(tab *queryTab) {
 	if !c.chosen && tab != nil && tab.at.ConnectionID != "" {
-		c.at = tab.at
+		c.move(tab.at)
 	}
+}
+
+// move points the chat elsewhere. The databases it looks at stay while it is about one of
+// them: resolveComposerDatabaseReset.
+func (c *aiChat) move(at target) {
+	if at.ConnectionID != c.at.ConnectionID || !slices.Contains(c.scope, at.Database) {
+		c.scope = nil
+		if at.Database != "" {
+			c.scope = []string{at.Database}
+		}
+	}
+	c.at = at
 }
 
 // aiRequest is a question on its way out.
@@ -189,6 +221,7 @@ type aiRequest struct {
 	at        target
 	excerpts  []aiExcerpt
 	mentions  []aiMention
+	files     []*aiFile
 	pick      aiPick // in place of what the chat is set to
 	confirmed string // a statement that changes something and that the user agreed to
 }
@@ -201,19 +234,28 @@ func (w *workspace) ask() {
 		if text != "" {
 			c.queued = text
 			c.prompt.SetText("")
-			c.excerpts, c.mentions = nil, nil // only the text waits
+			c.clearDraft() // only the text waits
 			w.keepChat(c)
 			w.toast("Message queued to send after the current task")
 		}
 		return
 	}
-	if text == "" && len(c.excerpts)+len(c.mentions) == 0 {
+	if text == "" && !c.hasContext() {
 		return
 	}
-	if w.sendToAI(c, aiRequest{text: text, at: c.at, excerpts: c.excerpts, mentions: c.mentions}) {
+	if w.sendToAI(c, aiRequest{text: text, at: c.at, excerpts: c.excerpts, mentions: c.mentions, files: c.files}) {
 		c.prompt.SetText("")
-		c.excerpts, c.mentions = nil, nil
+		c.clearDraft()
 	}
+}
+
+// hasContext reports whether there is something to send besides text.
+func (c *aiChat) hasContext() bool { return len(c.excerpts)+len(c.mentions)+len(c.files) > 0 }
+
+// clearDraft forgets what the next question was about.
+func (c *aiChat) clearDraft() {
+	c.excerpts, c.mentions, c.files = nil, nil, nil
+	c.draft++
 }
 
 // sendQueued sends what waited.
@@ -240,19 +282,35 @@ func (w *workspace) sendToAI(c *aiChat, request aiRequest) bool {
 		w.toaster.Show(tr("AI is not configured. Please set up your AI provider in Settings > AI."), "", ui.ToastDefault)
 		return false
 	}
+	for _, file := range request.files {
+		if file.unreadable(config) {
+			w.toast(unreadablePicture)
+			return false
+		}
+	}
 	c.chosen, c.edit = true, nil
 	pick := request.pick
 	if pick.mode == "" {
 		pick = aiPick{c.mode, c.action}
 	}
 	question := aiQuestion{
-		ConfigID: config.ID, Model: model, ConnectionID: at.ConnectionID, Mode: pick.mode, Action: pick.action, Locale: language.Code(),
+		ConfigID: config.ID, Model: model, Effort: settings.effort(aiChoice{config.ID, model}), ConnectionID: at.ConnectionID, Mode: pick.mode, Action: pick.action, Locale: language.Code(),
 		Text: text, Messages: c.history(), Target: aiContext{ConnectionID: at.ConnectionID, Database: at.Database, Schema: at.Schema},
-		Databases: []string{}, WithResult: settings.Selection.WithResult, Selections: request.excerpts, Confirmed: request.confirmed,
+		Databases: slices.Clone(c.scope), WebSearch: w.searches(), Files: []*aiFile{}, Images: []aiImage{}, WithResult: settings.Selection.WithResult, Selections: request.excerpts, Confirmed: request.confirmed,
 		Mentions: append([]aiMention{}, request.mentions...), SQLFiles: []namedSQL{}, Templates: w.ai.templates.use(w, at),
 	}
-	if at.Database != "" {
-		question.Databases = append(question.Databases, at.Database)
+	if !slices.Contains(question.Databases, at.Database) { // what is sent again can be about another one
+		question.Databases = []string{at.Database}[:min(len(at.Database), 1)]
+	}
+	w.ai.searching = false
+	mentions := slices.Clone(request.mentions)
+	for _, file := range request.files {
+		mentions = append(mentions, file.mention())
+		if file.isPicture() {
+			question.Images = append(question.Images, aiImage{file.MediaType, file.Data})
+		} else {
+			question.Files = append(question.Files, file)
+		}
 	}
 	if tab := w.tab(); tab != nil && tab.at == at {
 		question.look(tab)
@@ -264,10 +322,11 @@ func (w *workspace) sendToAI(c *aiChat, request aiRequest) bool {
 	}
 
 	reply := &aiMessage{at: at}
-	c.messages = append(c.messages, &aiMessage{user: true, text: text, excerpts: request.excerpts, mentions: request.mentions}, reply)
+	asked := &aiMessage{user: true, text: text, excerpts: request.excerpts, mentions: mentions, files: request.files}
+	c.messages = append(c.messages, asked, reply)
 	ctx, stop := context.WithCancel(context.Background())
 	now := time.Now()
-	run := &aiRun{stop: stop, message: reply, started: now}
+	run := &aiRun{stop: stop, question: asked, message: reply, started: now}
 	c.run = run
 	w.ai.running = append(w.ai.running, c)
 	w.ai.panel.toEnd = true
@@ -329,6 +388,11 @@ func (c *aiChat) history() []aiTurn {
 		turn := aiTurn{Role: "assistant", Kind: message.kind, Content: message.text, Selections: message.excerpts, Mentions: message.mentions, Omitted: message.omitted}
 		if message.user {
 			turn.Role = "user"
+			for _, file := range message.files {
+				if !file.isPicture() {
+					turn.Files = append(turn.Files, file)
+				}
+			}
 		}
 		turns = append(turns, turn)
 	}
@@ -344,6 +408,10 @@ func (c *aiChat) hear(run *aiRun, events []aiEvent) {
 	for _, event := range events {
 		run.heard = now
 		switch event.Type {
+		case "routing":
+			run.routing = true
+		case "routed":
+			run.routing, run.question.routed = false, event.Action
 		case "turn_start":
 			run.turn, run.tool = event.Turn, ""
 		case "text_delta":
@@ -468,6 +536,8 @@ func (r *aiRun) status() string {
 	switch {
 	case r.stopping:
 		return tr("Cancelling…")
+	case r.routing:
+		return tr("Detecting intent…")
 	case idle > aiIdle && r.tool != "":
 		return trf("Waiting for this step · Last activity %ds ago · Running %s", idle, toolLabel(r.tool))
 	case idle > aiIdle:

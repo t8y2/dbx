@@ -252,4 +252,30 @@ mod tests {
         let order: Value = call("sortRules", &json!({ "sort": "{n: -1, at: 1}" })).unwrap();
         assert_eq!(call::<String>("sortOf", &json!({ "rules": order })).unwrap(), r#"{"n":-1,"at":1}"#);
     }
+
+    #[test]
+    fn a_document_is_edited_by_its_fields() {
+        let text = r#"{"_id":{"$oid":"65f0c0ffee00000000000001"},"n":12345678901234567,"s":"a\nb","list":[1,{"x":null}],"on":true}"#;
+        let fields: Value = call("documentFields", &json!({ "text": text, "kind": "elasticsearch" })).unwrap();
+        let part = |at: &str| fields.pointer(at).unwrap().clone();
+        assert_eq!(
+            (part("/0/fixed"), part("/1/text"), part("/2/text")),
+            (json!(true), json!("12345678901234567"), json!(r#""a\nb""#))
+        );
+        assert_eq!((part("/3/kind"), part("/3/fields/1/fields/0/text")), (json!("array"), json!("null")));
+        let back: String = call("fieldsDocument", &json!({ "fields": fields, "kind": "elasticsearch" })).unwrap();
+        let same = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        assert_eq!(same(&back), same(text));
+        let twice = json!([{"name": "a", "kind": "value", "text": "1", "fixed": false, "fields": []}, {"name": "a ", "kind": "value", "text": "2", "fixed": false, "fields": []}]);
+        let error = call::<String>("fieldsDocument", &json!({ "fields": twice, "kind": "mongodb" })).unwrap_err();
+        assert!(error.contains("Duplicate field name: a"), "{error}");
+    }
+
+    #[test]
+    fn documents_are_checked_before_they_are_added() {
+        let check = |text: &str| call::<Value>("checkDocuments", &json!({ "text": text })).unwrap();
+        assert_eq!(check("[{}, {}]"), json!({ "count": 2, "list": true }));
+        assert_eq!(check("{\n  \"a\": ]\n}")["error"]["line"], 2);
+        assert_eq!(check("[]")["error"]["kind"], "empty-array");
+    }
 }

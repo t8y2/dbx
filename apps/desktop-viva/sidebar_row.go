@@ -110,6 +110,9 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 	case databaseGroupNode:
 		return folder(emerald)
 	case databaseNode:
+		if n.vectors {
+			return nodeIcon{&lucide.Database, cyan500}
+		}
 		if n.loaded {
 			return nodeIcon{&lucide.Database, yellow}
 		}
@@ -131,6 +134,9 @@ func iconOf(n *treeNode, expanded bool) nodeIcon {
 	case partitionsNode:
 		return folder(green400)
 	case groupNode, objectNode:
+		if n.object.holdsVectors() {
+			return vectorIcon
+		}
 		return objectIcons[n.of]
 	case detailGroupNode:
 		if n.of == partitionDetail || n.of == subpartitionDetail {

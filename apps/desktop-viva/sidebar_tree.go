@@ -172,6 +172,11 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 			indices.at.Database = elasticPlace
 			return t.fetchObjects(&indices, 0)
 		}
+		if profile.Place != "" {
+			collections := *n
+			collections.at.Database = profile.Place
+			return t.fetchObjects(&collections, 0)
+		}
 		if databaseType == "nacos" {
 			return t.fetchNacos(n.at)
 		}
@@ -186,11 +191,17 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 		var databases []treeDatabase
 		err := t.call("tree.databases", n.at, &databases)
 		nodes := databaseNodes(n.at, databases)
+		for _, node := range nodes {
+			node.vectors = databaseType == "milvus"
+		}
 		if databaseType == "postgres" {
 			nodes = append(nodes, &treeNode{kind: usersNode, label: "Users & Privileges", at: n.at})
 		}
 		return nodes, err
 	case databaseNode:
+		if databaseType == "milvus" {
+			return t.fetchObjects(n, 0)
+		}
 		if databaseType == "mongodb" {
 			nodes, err := t.fetchObjects(n, 0)
 			return slices.Insert(nodes, 0, &treeNode{kind: gridFSNode, label: "GridFS", at: n.at}), err

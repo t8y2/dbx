@@ -13,6 +13,8 @@ type treeProfile struct {
 	TableGroups []objectKind `json:"tableGroups"`
 	Cascades    bool         `json:"cascades"`
 	Diagrams    bool         `json:"diagrams"`
+	// Place is the database of the collections of vectors right below the connection.
+	Place string `json:"place"`
 }
 
 // objectKind is the core's name of a kind of object, and of a detail of a table.

@@ -96,6 +96,27 @@ var FlaskConical = gfx.Icon{
 	},
 }
 
+// globe is a compiled vector icon.
+var Globe = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(22.0, 12.0),
+		gfx.CubicTo(22.0, 17.5228, 17.5228, 22.0, 12.0, 22.0),
+		gfx.CubicTo(6.47715, 22.0, 2.0, 17.5228, 2.0, 12.0),
+		gfx.CubicTo(2.0, 6.47715, 6.47715, 2.0, 12.0, 2.0),
+		gfx.CubicTo(17.5228, 2.0, 22.0, 6.47715, 22.0, 12.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(12.0, 2.0),
+		gfx.CubicTo(6.66667, 7.6, 6.66667, 16.4, 12.0, 22.0),
+		gfx.CubicTo(17.3333, 16.4, 17.3333, 7.6, 12.0, 2.0),
+		gfx.MoveTo(2.0, 12.0),
+		gfx.LineTo(22.0, 12.0),
+	},
+}
+
 // hourglass is a compiled vector icon.
 var Hourglass = gfx.Icon{
 	ViewBox: 24.0,
@@ -121,6 +142,35 @@ var Hourglass = gfx.Icon{
 		gfx.LineTo(16.414, 7.586),
 		gfx.CubicTo(16.7891, 7.21101, 16.9999, 6.70239, 17.0, 6.172),
 		gfx.LineTo(17.0, 2.0),
+	},
+}
+
+// image is a compiled vector icon.
+var Image = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(19.0, 3.0),
+		gfx.CubicTo(20.1046, 3.0, 21.0, 3.89543, 21.0, 5.0),
+		gfx.LineTo(21.0, 19.0),
+		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
+		gfx.LineTo(5.0, 21.0),
+		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
+		gfx.LineTo(3.0, 5.0),
+		gfx.CubicTo(3.0, 3.89543, 3.89543, 3.0, 5.0, 3.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(11.0, 9.0),
+		gfx.CubicTo(11.0, 10.1046, 10.1046, 11.0, 9.0, 11.0),
+		gfx.CubicTo(7.89543, 11.0, 7.0, 10.1046, 7.0, 9.0),
+		gfx.CubicTo(7.0, 7.89543, 7.89543, 7.0, 9.0, 7.0),
+		gfx.CubicTo(10.1046, 7.0, 11.0, 7.89543, 11.0, 9.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(21.0, 15.0),
+		gfx.LineTo(17.914, 11.914),
+		gfx.CubicTo(17.133, 11.1332, 15.867, 11.1332, 15.086, 11.914),
+		gfx.LineTo(6.0, 21.0),
 	},
 }
 

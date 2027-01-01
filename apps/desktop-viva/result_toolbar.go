@@ -276,6 +276,7 @@ func (p *resultPane) declareActions(current *statementResult) {
 			ui.Text(tr("Read-only result")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		})
 	}
+	p.declareSideButton(current)
 	if p.actionButton("Refresh", lucide.RefreshCcw, faint(ink, idle)).Disabled(!idle).Tooltip(trf("Refresh (%s)", keyWords("Mod+R"))).Clicked() {
 		p.refresh()
 	}
@@ -288,6 +289,7 @@ func (p *resultPane) declareActions(current *statementResult) {
 		view.finish()
 		view.addRow()
 	}
+	p.declareDocumentRows(current, idle)
 	turn := p.actionButton("Transpose Row", lucide.Rows3, ink)
 	if view.turned.open {
 		turn.Background(accent)

@@ -515,6 +515,7 @@ type mongoParts struct {
 	indexes    indexManager
 	reading    mongoImport
 	dump       mongoDump
+	document   documentDialog
 }
 
 func (m *mongoParts) declare(w *workspace) {
@@ -522,6 +523,7 @@ func (m *mongoParts) declare(w *workspace) {
 	m.indexes.declare(w)
 	m.reading.declare(w)
 	m.dump.declare(w)
+	m.document.declare(w)
 	m.database.declare(w)
 	m.question.declare() // which the others ask
 }

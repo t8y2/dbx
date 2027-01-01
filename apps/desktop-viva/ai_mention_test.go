@@ -26,13 +26,13 @@ func TestMentionIsWrittenAsTheWebClientWritesIt(t *testing.T) {
 	for _, test := range []struct{ schema, table, want string }{
 		{"s", "orders", "@s.orders"}, {"", "客户", "@客户"}, {"my schema", `a"b`, `@"my schema"."a""b"`},
 	} {
-		if got := mentionTable(at, test.schema, test.table).Raw; got != test.want {
+		if got := mentionTable(at, test.schema, test.table, false).Raw; got != test.want {
 			t.Errorf("got %s, want %s", got, test.want)
 		}
 	}
 	chat := &aiChat{}
-	chat.mention(mentionTable(at, "s", "orders"))
-	chat.mention(mentionTable(at, "s", "ORDERS"))
+	chat.mention(mentionTable(at, "s", "orders", false))
+	chat.mention(mentionTable(at, "s", "ORDERS", false))
 	if len(chat.mentions) != 1 {
 		t.Errorf("got %+v", chat.mentions)
 	}

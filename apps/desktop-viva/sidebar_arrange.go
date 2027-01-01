@@ -144,6 +144,8 @@ func (s *sidebar) pinOf(n *treeNode) (pinned, bool) {
 	switch {
 	case n.kind == databaseNode && mongo:
 		pin.kind = "mongo-db"
+	case n.kind == databaseNode && n.vectors:
+		pin.kind = "vector-database"
 	case n.kind == databaseNode:
 		pin.kind = "database"
 	case n.kind == gridFSNode:
@@ -157,6 +159,9 @@ func (s *sidebar) pinOf(n *treeNode) (pinned, bool) {
 		pin.name, pin.signature = n.object.Name, n.object.Signature
 		if n.object.isSearchIndex() {
 			pin.kind = "elasticsearch-index"
+		}
+		if n.object.holdsVectors() {
+			pin.kind, pin.signature = "vector-collection", ""
 		}
 	}
 	return pin, pin.kind != ""

@@ -47,6 +47,7 @@ type resultPane struct {
 	details   ui.TextSelectionState
 	plan      planPane
 	response  responsePane
+	side      documentSide
 	chart     chartPane
 	timer     refreshTimer
 	width     float32 // of the bars, as painted last
@@ -90,7 +91,7 @@ type statementResult struct {
 
 func (p *resultPane) init(tab *queryTab) {
 	p.tab, p.size = tab, tab.pageSize()
-	p.keeper.on = prefs.KeepResults && tab.table == nil && tab.documents == nil
+	p.keeper.on = prefs.KeepResults && tab.table == nil && tab.documents == nil && tab.vectors == nil
 }
 
 // current is the result on screen, or nil.
@@ -272,6 +273,8 @@ func (p *resultPane) declare(*queryTab) {
 		} else if documents := p.tab.documents; documents != nil {
 			documents.declareConditions()
 			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
+		} else if p.tab.vectors != nil {
+			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
 		} else {
 			if current := p.current(); current != nil {
 				p.response.profile.follow(p.tab.workspace, current)
@@ -282,7 +285,9 @@ func (p *resultPane) declare(*queryTab) {
 			}
 			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
 		}
-		p.declareProblem()
+		if p.tab.vectors == nil { // which shows it above
+			p.declareProblem()
+		}
 		if current := p.current(); p.showsGrid(current) {
 			p.detail.declare(p, current)
 			p.declareStatus(current)
@@ -332,8 +337,10 @@ func (p *resultPane) declareView() {
 	case current.hasRows():
 		ui.Row().FillWidth().Basis(0).Grow(1).Children(func() {
 			ui.KeyInt(p.shown)
-			p.declareGrid(current)
-			p.declareFind(&current.grid)
+			p.side.beside(p, current, func() {
+				p.declareGrid(current)
+				p.declareFind(&current.grid)
+			})
 		})
 	default:
 		ui.Column().Fill().Items(ui.Center).Justify(ui.Center).Children(func() {

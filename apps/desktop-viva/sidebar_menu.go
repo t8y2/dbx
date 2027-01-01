@@ -53,6 +53,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 	if s.declareElasticMenu(row, n) {
 		return
 	}
+	if s.declareVectorMenu(row, n) {
+		return
+	}
 	if s.declareMongoMenu(row, n) {
 		return
 	}
@@ -191,11 +194,14 @@ func (s *sidebar) droppable(n *treeNode) bool {
 	if s.isMongo(n) {
 		return s.mongoDroppable(n)
 	}
+	if s.hasVectors(n) {
+		return s.vectorsDroppable(n)
+	}
 	return n.kind == objectNode && n.of.hasSource() || (n.kind == databaseNode || n.kind == schemaNode) && s.administered(n)
 }
 
 func (s *sidebar) drop(n *treeNode) {
-	if !s.dropMongo(n) && !s.dropPlace(n) {
+	if !s.dropMongo(n) && !s.dropVectors(n) && !s.dropPlace(n) {
 		s.alter(n, dropAction)
 	}
 }

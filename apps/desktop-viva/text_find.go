@@ -201,3 +201,21 @@ func (t *textFind) declareFind(view *codeeditor.Editor, document *textedit.Edito
 		})
 	})
 }
+
+// keyboard gives the text the key that finds in it, and the keyboard once the bar is closed.
+func (t *textFind) keyboard(box ui.Box) ui.Box {
+	if box.Shortcut(ui.Primary, "f") {
+		t.openFind()
+	}
+	if t.refocus {
+		t.refocus = false
+		box.RequestFocus()
+	}
+	return box
+}
+
+// over shows the bar over a view that is only read, which declare declares.
+func (t *textFind) over(view *sqlView, declare func() ui.Box) ui.Box {
+	t.declareFind(&view.view, view.document, false)
+	return t.keyboard(declare())
+}

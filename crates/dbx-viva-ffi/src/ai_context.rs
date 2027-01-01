@@ -2,7 +2,9 @@
 //! js/web-ai.js, so both clients send the same. That code asks for tables and columns, and
 //! they are read here, as many at a time as it asks for.
 
-use dbx_core::ai::{AiMessage, AiTaskContract};
+use std::time::Duration;
+
+use dbx_core::ai::{self, AiCompletionRequest, AiConfig, AiMessage, AiTaskContract};
 use dbx_core::connection::AppState;
 use dbx_core::docs::annotations::{load_annotations, resolve_notes_path};
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
@@ -13,10 +15,14 @@ use rquickjs::{
     CatchResultExt, CaughtError, Context, Error, FromJs, Function, Object, Promise, Runtime, function::IntoArgs,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+
+use crate::tasks::Task;
 
 pub(crate) const SOURCE: &str = include_str!("../js/web-ai.js");
 const MEMORY: usize = 256 << 20;
+/// INTENT_CLASSIFY_TIMEOUT_MS of aiIntentRouter.ts.
+const ROUTING: Duration = Duration::from_secs(3);
 
 /// A request for a model, as `buildAgentRequest` of ai.ts makes it.
 #[derive(Deserialize)]
@@ -95,6 +101,8 @@ impl Script {
 
 pub(crate) async fn prepare(
     state: &AppState,
+    task: &Task,
+    config: &AiConfig,
     connection: &ConnectionConfig,
     mut wanted: Map<String, Value>,
 ) -> Result<Request, String> {
@@ -113,7 +121,7 @@ pub(crate) async fn prepare(
             return read(request);
         }
         let asked: Vec<Asked> = read(script.call("questions", ())?)?;
-        let answers = join_all(asked.into_iter().map(|asked| answer(state, connection, asked))).await;
+        let answers = join_all(asked.into_iter().map(|asked| answer(state, task, config, connection, asked))).await;
         script.call::<_, ()>("answer", (serde_json::to_string(&answers).map_err(|error| error.to_string())?,))?;
     }
 }
@@ -142,13 +150,52 @@ fn read<T: for<'a> Deserialize<'a>>(json: String) -> Result<T, String> {
     serde_json::from_str(&json).map_err(|error| error.to_string())
 }
 
-async fn answer(state: &AppState, connection: &ConnectionConfig, asked: Asked) -> Answer {
-    let result = find(state, connection, &asked).await;
+async fn answer(
+    state: &AppState,
+    task: &Task,
+    config: &AiConfig,
+    connection: &ConnectionConfig,
+    asked: Asked,
+) -> Answer {
+    let result = match asked.method.as_str() {
+        "complete" => {
+            task.tell(&json!({"type": "routing"}));
+            complete(config, asked.args).await.map(Value::from)
+        }
+        "routed" => {
+            task.tell(&json!({"type": "routed", "action": asked.args.first()}));
+            Ok(Value::Null)
+        }
+        _ => find(state, connection, &asked).await,
+    };
     let (value, error) = match result {
         Ok(value) => (Some(value), None),
         Err(error) => (None, Some(error)),
     };
     Answer { id: asked.id, value, error }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Completion {
+    system_prompt: String,
+    messages: Vec<AiMessage>,
+    max_tokens: u32,
+}
+
+/// A short question to the model itself, with the settings that the script does not have.
+async fn complete(config: &AiConfig, mut arguments: Vec<Value>) -> Result<String, String> {
+    let asked = arguments.pop().unwrap_or_default();
+    let asked: Completion = serde_json::from_value(asked).map_err(|error| error.to_string())?;
+    let request = AiCompletionRequest {
+        config: config.clone(),
+        system_prompt: asked.system_prompt,
+        messages: asked.messages,
+        task_contract: None,
+        max_tokens: Some(asked.max_tokens),
+        prompt_cache_key: None,
+    };
+    tokio::time::timeout(ROUTING, ai::complete(&request)).await.map_err(|error| error.to_string())?
 }
 
 async fn find(state: &AppState, connection: &ConnectionConfig, asked: &Asked) -> Result<Value, String> {

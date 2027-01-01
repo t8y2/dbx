@@ -23,12 +23,13 @@ const (
 	chinese     kindCategory = "Chinese DBs"
 	lightweight kindCategory = "Lightweight"
 	documents   kindCategory = "Docs/Cache/Search"
+	graphs      kindCategory = "Graph/Vector"
 	timeSeries  kindCategory = "Time series"
 	registries  kindCategory = "Registry/Config"
 	queues      kindCategory = "Message queues"
 )
 
-var kindCategories = []kindCategory{relational, analytics, chinese, lightweight, documents, timeSeries, registries, queues}
+var kindCategories = []kindCategory{relational, analytics, chinese, lightweight, documents, graphs, timeSeries, registries, queues}
 
 const (
 	mysqlURL    = "mysql://user:password@host:port/database"
@@ -122,6 +123,11 @@ var connectionKinds = []connectionKind{
 	{"easysearch", "Easysearch", "easysearch", documents, 9200, "", "", "http://user:password@host:port"},
 	{"manticoresearch", "Manticore Search", "manticoresearch", documents, 9306, "root", "", mysqlURL},
 	{"cassandra", "Cassandra", "cassandra", documents, 9042, "cassandra", "", postgresURL},
+
+	{"qdrant", "Qdrant", "qdrant", graphs, 6333, "", "", "http://user:password@host:port"},
+	{"milvus", "Milvus", "milvus", graphs, 19530, "root", "", "http://user:password@host:port"},
+	{"weaviate", "Weaviate", "weaviate", graphs, 8080, "", "", "http://user:password@host:port"},
+	{"chromadb", "ChromaDB", "chromadb", graphs, 8000, "", "", "http://user:password@host:port"},
 
 	{"questdb", "QuestDB", "questdb", timeSeries, 8812, "questdb", "", postgresURL},
 	{"tdengine", "TDengine", "tdengine", timeSeries, 6041, "root", "", "tdengine://user:password@host:6041/database"},
@@ -239,8 +245,11 @@ func (k *connectionKind) hasPostgresTLS() bool {
 }
 
 func (k *connectionKind) hasPlainTLS() bool {
-	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper", "elasticsearch", "easysearch")
+	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper", "elasticsearch", "easysearch") || k.hasVectors()
 }
+
+// hasVectors reports whether it is a database that searches vectors.
+func (k *connectionKind) hasVectors() bool { return vectorProducts[k.databaseType] != "" }
 
 func (k *connectionKind) hasTLS() bool {
 	return k.hasMySQLTLS() || k.hasPostgresTLS() || k.hasPlainTLS()
@@ -266,7 +275,7 @@ func (k *connectionKind) singleDatabase() bool {
 }
 
 func (k *connectionKind) hasSchemas() bool {
-	return !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
+	return !k.hasVectors() && !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
 }
 
 // hidesSystem reports whether what belongs to the server can be shown.
@@ -307,5 +316,5 @@ func (k *connectionKind) hasIdleTimeout() bool {
 }
 
 func (k *connectionKind) choosesDatabases() bool {
-	return !k.isType("turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
+	return !k.hasVectors() && !k.isType("turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch", "nacos")
 }

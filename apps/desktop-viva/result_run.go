@@ -92,6 +92,10 @@ func (p *resultPane) refresh() {
 		documents.refresh()
 		return
 	}
+	if vectors := p.tab.vectors; vectors != nil {
+		vectors.refresh()
+		return
+	}
 	gate, result := &p.tab.editor.safety, p.current()
 	if p.loading || p.saving || result == nil || gate.asking {
 		return
@@ -213,6 +217,9 @@ func (p *resultPane) sort(by *columnSort) {
 	}
 	result := p.current()
 	set, page := &result.grid.set, result.page
+	if p.tab.vectors != nil && by != nil {
+		by.local = true // a request has no order
+	}
 	sorted := page.Sort != nil
 	page.by, page.Sort = by, nil
 	if by != nil && !by.local {

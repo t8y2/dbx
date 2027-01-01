@@ -125,6 +125,8 @@ func (w *workspace) reopen(saved savedTab) tabPage {
 		tab = w.reopenSearch(saved)
 	case documentsKind:
 		tab = w.reopenDocuments(saved)
+	case vectorsKind:
+		tab = w.reopenVectors(saved)
 	case bucketsKind, bucketKind:
 		if tab = w.reopenStored(saved); tab == nil {
 			return nil
@@ -190,6 +192,8 @@ func kindIcon(kind tabKind) gfx.Icon {
 		return lucide.Table
 	case documentsKind:
 		return lucide.Table
+	case vectorsKind:
+		return lucide.TableProperties
 	case structureKind:
 		return lucide.PencilRuler
 	case searchKind:
@@ -216,6 +220,8 @@ func kindLabel(kind tabKind) string {
 		return "Table"
 	case documentsKind:
 		return "MongoDB"
+	case vectorsKind:
+		return "Vector"
 	case structureKind:
 		return "Edit Structure"
 	case searchKind:

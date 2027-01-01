@@ -65,6 +65,7 @@ type treeNode struct {
 	group    string    // the ID of a connectionGroupNode or a databaseGroupNode
 	keys     *uint64   // how many a redisNode has
 	about    string    // the description of a namespaceNode
+	vectors  bool      // a databaseNode of Milvus
 }
 
 // branch reports whether the node can hold others. One that turned out to be empty
@@ -77,7 +78,7 @@ func (n *treeNode) branch() bool {
 	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, indexFilterNode, namespaceNode, nacosAccessNode:
 		return false
 	case objectNode:
-		return n.of.opensData() && !n.object.isSearchIndex() || n.of == typeObjectKind && n.object.HasMembers
+		return n.of.opensData() && !n.object.isSearchIndex() && !n.object.holdsVectors() || n.of == typeObjectKind && n.object.HasMembers
 	}
 	return true
 }

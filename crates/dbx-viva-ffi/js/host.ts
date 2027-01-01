@@ -39,7 +39,14 @@ export const listTables = ask("tables");
 export const listSchemas = ask("schemas");
 export const vectorListCollections = ask("collections");
 export const loadDocsAnnotations = ask("annotations");
+export const aiComplete = ask("complete");
 export const tableReads = { getColumns: ask("columns"), listIndexes: ask("indexes"), listForeignKeys: ask("foreignKeys") };
+
+/** Tell which action was found for the question. */
+export const routed = ask("routed");
+
+// Rust ends what takes too long.
+Object.assign(globalThis, { setTimeout: () => 0, clearTimeout: () => undefined });
 
 let locale = "en";
 export const currentLocale = () => locale;

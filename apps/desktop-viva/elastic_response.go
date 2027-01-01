@@ -41,6 +41,7 @@ type responsePane struct {
 	raw       sqlView
 	rawStyle  components.CodeEditorStyle
 	list      ui.ListState
+	find      textFind
 
 	profile profilePane
 }
@@ -175,12 +176,14 @@ func (v *responsePane) declare(p *resultPane, r *statementResult) {
 		v.rawStyle = codeStyle
 		v.rawStyle.GutterBorder, v.rawStyle.ScrollPastEnd = gfx.Color{}, false
 		ui.Column().FillWidth().Basis(0).Grow(1).PadX(12).PadTop(16).Children(func() {
-			v.raw.show(tr("Raw content"), v.body, components.CodeEditorSnapshot{
-				FontSize: 14, TabWidth: 2, Style: &v.rawStyle, ScrollbarID: codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown,
-			}).FillWidth().Basis(0).Grow(1)
+			v.find.over(&v.raw, func() ui.Box {
+				return v.raw.show(tr("Raw content"), v.body, components.CodeEditorSnapshot{
+					FontSize: 14, TabWidth: 2, Style: &v.rawStyle, ScrollbarID: codeeditor.Shown, HorizontalScrollbarID: codeeditor.Shown,
+				}).FillWidth().Basis(0).Grow(1)
+			})
 		})
 	case responseJSON:
-		v.json.declare(tr("JSON view"), v.laid).FillWidth().Basis(0).Grow(1)
+		v.find.over(&v.json.sqlView, func() ui.Box { return v.json.declare(tr("JSON view"), v.laid).FillWidth().Basis(0).Grow(1) })
 	case responseHits:
 		ui.Row().FillWidth().Basis(0).Grow(1).Children(func() {
 			ui.Column().Width(208).FillHeight().Shrink(0).Pad(6).Background(muted.WithAlpha(muted.Alpha * 0.1)).Children(func() {
@@ -199,7 +202,9 @@ func (v *responsePane) declare(p *resultPane, r *statementResult) {
 				}).Fill()
 			})
 			ui.Row().Width(1).FillHeight().Background(hairline)
-			v.doc.declare(tr("Document View"), v.hitten).Basis(0).Grow(1).FillHeight()
+			ui.Column().Basis(0).Grow(1).FillHeight().Children(func() {
+				v.find.over(&v.doc.sqlView, func() ui.Box { return v.doc.declare(tr("Document View"), v.hitten).FillWidth().Basis(0).Grow(1) })
+			})
 		})
 	}
 }

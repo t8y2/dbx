@@ -51,6 +51,7 @@ type indexFacts struct {
 	text    string
 	failure string
 	view    jsonView
+	find    textFind
 
 	fields    map[string]bool // the index has, or nil when none can be added
 	name      string
@@ -189,7 +190,7 @@ func (f *indexFacts) declare(w *workspace) {
 				})
 				return
 			}
-			f.view.declare(title, f.text).Basis(0).Grow(1).FillWidth()
+			f.find.over(&f.view.sqlView, func() ui.Box { return f.view.declare(title, f.text).Basis(0).Grow(1).FillWidth() })
 			switch {
 			case f.fields != nil:
 				f.declareNewField(w)

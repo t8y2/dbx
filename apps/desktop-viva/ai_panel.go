@@ -16,13 +16,19 @@ type aiPanel struct {
 	focus bool // the next paint gives the prompt the keyboard
 	toEnd bool // the next paint shows the end of the chat
 
-	connection, database, schema picker
-	choosing                     bool // the menu of modes and actions is open
-	models                       bool // and the one of the models
-	search                       ui.Field
-	mention                      mentionList
-	export                       bool
-	keys                         func(gfx.KeyEvent) gfx.EventResult
+	connection, schema picker
+	choosing           bool // the menu of modes and actions is open
+	models             bool // and the one of the models
+	scope              picker
+	catalogs           map[string]*modelCatalog // by the configuration
+	typing             string                   // the configuration that gets another model
+	typed              string
+	effort             effortMenu
+	dropped            ui.FileDropState
+	search             ui.Field
+	mention            mentionList
+	export             bool
+	keys               func(gfx.KeyEvent) gfx.EventResult
 }
 
 func (p *aiPanel) declare(w *workspace) {
@@ -79,7 +85,7 @@ func aiButton(label string, icon gfx.Icon) bool {
 
 // newChat begins another chat, on what the user works with.
 func (w *workspace) newChat() {
-	w.ai.chat = newAIChat(w.ai.settings.Selection.DefaultMode)
+	w.ai.chat = w.ai.settings.Selection.newChat()
 	w.ai.panel.focus = true
 }
 
@@ -140,12 +146,18 @@ type aiAction struct {
 	icon                   gfx.Icon
 }
 
-const generalAction = "general"
+const (
+	generalAction = "general"
+	autoAction    = "auto" // the question tells which it is
+)
+
+var auto = aiAction{autoAction, "Auto", "Ask a question and I'll help you analyze it...", lucide.Sparkles}
 
 var general = aiAction{generalAction, "General", "Ask a question and I'll help you analyze it...", lucide.MessageSquarePlus}
 
 var aiActions = map[aiMode][]aiAction{
 	askMode: {
+		auto,
 		general,
 		{"generate", "Generate SQL", "Describe what you want to query, e.g. orders per user in the last 7 days", lucide.WandSparkles},
 		{"explain", "Explain SQL", "Optional: add what you want to understand", lucide.CircleQuestionMark},
@@ -155,6 +167,7 @@ var aiActions = map[aiMode][]aiAction{
 		{"sampleData", "Sample Data", "Describe the sample data or test statements to generate", lucide.TestTube},
 	},
 	agentMode: {
+		auto,
 		general,
 		{"query", "Query Data", "Describe what to query or count, e.g. order totals by region this month", lucide.Search},
 		{"exploreSchema", "Inspect Schema", "Describe the table or structure to inspect, e.g. columns and indexes of orders", lucide.Table},
@@ -188,7 +201,10 @@ func (p *aiPanel) declareComposer(w *workspace) {
 	}
 	p.mention.follow(w)
 	p.mention.declare(w)
-	ui.Column().FillWidth().Shrink(0).PadSides(0, 8, 8, 8).Gap(6).Children(func() {
+	if _, paths := p.dropped.Dropped(); len(paths) > 0 && c.run == nil {
+		w.attach(c, droppedPaths(paths))
+	}
+	ui.Column().FillWidth().Shrink(0).PadSides(0, 8, 8, 8).Gap(6).DropFiles(&p.dropped).Children(func() {
 		p.declareQueued(w)
 		ui.Column().FillWidth().Pad(4).Gap(4).Radius(10).Border(1, hairline).Background(paper).DrawOver(func(d *ui.DrawContext) { p.mention.bounds = d.Rect }).Children(func() {
 			ui.Row().FillWidth().Height(24).Gap(2).Items(ui.Center).Children(func() { p.declareTarget(w) })
@@ -208,15 +224,18 @@ func (p *aiPanel) declareComposer(w *workspace) {
 					}
 				})
 			}
+			c.files = w.declareFiles(c.files)
 			ui.Key("prompt")
-			field := ui.TextArea(&c.prompt, tr("Ask a question"), tr(c.doing().placeholder)+" "+tr("Type @ to add available objects or files as context")).Border(0, gfx.Color{}).Shadow(gfx.ShadowNone).FillWidth().Height(84).PadX(4).FontSize(12).EnterRouting(true).OnKey(p.keys)
+			field := ui.TextArea(&c.prompt, tr("Ask a question"), tr(c.doing().placeholder)+" "+tr("Type @ to add available objects or files as context")).Border(0, gfx.Color{}).Shadow(gfx.ShadowNone).FillWidth().Height(84).PadX(4).FontSize(12).EnterRouting(true).OnKey(p.keys).OnPaste(func(string) bool { return w.pasteFiles() })
 			if p.focus {
 				p.focus = false
 				ui.Canvas().RequestFocus(field.N().ID)
 			}
 			ui.Row().FillWidth().Height(32).PadX(4).Gap(6).Items(ui.Center).Children(func() {
+				p.declareAttach(w)
 				p.declareAction(w)
 				ui.Spacer()
+				p.declareSearch(w)
 				p.declareModels(w)
 				p.declareSend(w)
 			})
@@ -227,7 +246,10 @@ func (p *aiPanel) declareComposer(w *workspace) {
 // declareTarget chooses the database that the chat is about.
 func (p *aiPanel) declareTarget(w *workspace) {
 	c := w.chat()
-	retarget := func(at target) { c.at, c.chosen, c.mentions = at, true, nil }
+	retarget := func(at target) {
+		c.move(at)
+		c.chosen, c.mentions = true, nil
+	}
 	name, brand := tr("Select connection"), ""
 	names := make([]string, len(w.connections))
 	for i, connection := range w.connections {
@@ -247,14 +269,7 @@ func (p *aiPanel) declareTarget(w *workspace) {
 	if w.connection(c.at.ConnectionID) == nil {
 		return
 	}
-	p.database.load(w, target{ConnectionID: c.at.ConnectionID}, w.core.databases)
-	look = pickerLook{tight: true, icon: &lucide.Database, tint: mutedInk, label: c.at.Database, width: 239, search: "Search databases...", empty: "No matches"}
-	if look.label == "" {
-		look.label = tr("Select database")
-	}
-	if i, ok := p.database.declare(look, c.at.Database); ok {
-		retarget(target{ConnectionID: c.at.ConnectionID, Database: p.database.names[i]})
-	}
+	p.declareScope(w, func(database string) { retarget(target{ConnectionID: c.at.ConnectionID, Database: database}) })
 	if !kindOf(w.connection(c.at.ConnectionID).DatabaseType, "").hasSchemas() {
 		return
 	}
@@ -309,7 +324,8 @@ func (p *aiPanel) declareAction(w *workspace) {
 					ui.Text(mode.label()).FontSize(12).Weight(gfx.WeightMedium).Color(color)
 				})
 				if tab.Clicked() && mode != c.mode {
-					c.mode, c.action, c.picked = mode, generalAction, aiPick{mode, generalAction}
+					c.mode, c.action = mode, w.ai.settings.Selection.action()
+					c.picked = aiPick{mode, c.action}
 				}
 			}
 		})
@@ -341,6 +357,227 @@ func choiceRow(label string, chosen bool, mark func()) bool {
 	return row.Clicked()
 }
 
+// declareAttach is the button for files.
+func (p *aiPanel) declareAttach(w *workspace) {
+	c := w.chat()
+	button := ui.ButtonBase(tr("Attach image or text file")).Size(28, 28).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).
+		Tooltip(tr("Attach images or text files. Up to 4 images (12 MB total) and 8 text files (32,000 characters total)."))
+	if p.dropped.Over() && c.run == nil {
+		button.Background(primaryInk.WithAlpha(0.15))
+	}
+	button.Children(func() {
+		if c.reading > 0 {
+			ui.Spinner().Size(14, 14)
+		} else {
+			ui.Icon(lucide.Plus).Size(14, 14).Color(ink)
+		}
+	})
+	if enabled(button, c.run == nil).Clicked() {
+		ui.After(w.pickFiles)
+	}
+}
+
+// declareSearch lets the next question search the web.
+func (p *aiPanel) declareSearch(w *workspace) {
+	status := &w.ai.settings.WebSearch
+	if !status.Usable {
+		return
+	}
+	on, tint := w.searches(), ink
+	hint := "Turn on web search for this message. The AI decides when to search public web content."
+	switch {
+	case on && status.Toggle == stickyWeb:
+		hint = "Web search stays on until you turn it off. The AI can look up public documentation and cite sources."
+	case on:
+		hint = "Web search is on for this message. The AI can look up public documentation and cite sources."
+	case status.Toggle == stickyWeb:
+		hint = "Turn on web search. It stays on until you turn it off."
+	}
+	button := ui.ToggleBase(&on, trIn("ai.webSearchToggle", "Web search")).Size(28, 28).Shrink(0).Radius(6).Center().Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(tr(hint))
+	if on {
+		tint = primaryInk
+		button.Background(primaryInk.WithAlpha(0.1))
+	}
+	button.Children(func() { ui.Icon(lucide.Globe).Size(14, 14).Color(tint) })
+	if button.Changed() {
+		w.setSearching(on)
+	}
+}
+
+// declareScope chooses the databases the model may look at, and which of them the chat is
+// about. Only that one is where statements run.
+func (p *aiPanel) declareScope(w *workspace, aim func(database string)) {
+	c, list := w.chat(), &p.scope
+	list.load(w, target{ConnectionID: c.at.ConnectionID}, w.core.databases)
+	label := strings.Join(c.scope, ", ")
+	if label == "" {
+		label = tr("Select database")
+	}
+	button := ui.ButtonBase(label).Height(24).PadX(4).Gap(4).Radius(8).Items(ui.Center).Shrink(1).MinWidth(26).Clip().Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+	button.Children(func() {
+		ui.Icon(lucide.Database).Size(14, 14).Shrink(0).Color(mutedInk)
+		ui.Text(label).FontSize(12).Color(mutedInk).Ellipsis().MinWidth(0)
+		ui.Icon(lucide.ChevronDown).Size(14, 14).Shrink(0).Color(faded(mutedInk, 0.6))
+	})
+	if button.Clicked() {
+		list.toggle()
+	}
+	ui.Popover(button, &list.open, ui.PopoverSpec{Width: 320, Align: ui.Start, Offset: 4, Padding: 6, Instant: true, Radius: 6}, func() {
+		ui.TextField(&list.query, tr("Search databases..."), tr("Search databases...")).Icon(lucide.Search).FillWidth().Height(26).FontSize(12).AutoFocus()
+		if len(c.scope) > 1 {
+			ui.Row().FillWidth().PadY(4).Justify(ui.End).Children(func() {
+				if messageButton(tr("Clear selection"), quietButton, &lucide.X).Clicked() {
+					c.look([]string{c.at.Database})
+				}
+			})
+		}
+		shown := matchingNames(list.names, list.query.Text())
+		ui.Scroll().FillWidth().MaxHeight(256).Children(func() {
+			for _, name := range shown {
+				ui.Key(name)
+				ui.Row().FillWidth().Height(30).PadRight(4).Gap(4).Items(ui.Center).Radius(4).Children(func() {
+					on := slices.Contains(c.scope, name)
+					row := ui.ToggleBase(&on, name).Basis(0).Grow(1).FillHeight().MinWidth(0).PadX(8).Gap(8).Radius(4).Items(ui.Center).Justify(ui.Start).Hover(ui.Look{}.Background(muted)).Focus(focusLook())
+					row.Children(func() {
+						ui.Row().Size(16, 16).Shrink(0).Children(func() {
+							if on {
+								ui.Icon(lucide.Check).Size(16, 16).Color(ink)
+							}
+						})
+						ui.Text(name).FontSize(14).Color(ink).Ellipsis().MinWidth(0)
+					})
+					if row.Changed() {
+						c.toggleDatabase(name, aim)
+					}
+					if name == c.at.Database {
+						ui.Row().Height(18).PadX(6).Radius(3).Center().Shrink(0).Background(primaryInk.WithAlpha(0.1)).Children(func() {
+							ui.Text(trIn("ai.databaseTarget", "Target")).FontSize(10).Weight(gfx.WeightMedium).Color(primaryInk)
+						})
+						return
+					}
+					if quiet := ui.ButtonBase(tr("Set as target") + ": " + name).Height(18).PadX(6).Radius(3).Center().Shrink(0).Hover(ui.Look{}.Background(muted)).Focus(focusLook()); quiet.Children(func() {
+						ui.Text(tr("Set as target")).FontSize(10).Color(mutedInk)
+					}).Clicked() {
+						c.aimAt(name, aim)
+					}
+				})
+			}
+		})
+		note := list.failure
+		if note == "" && len(shown) == 0 {
+			if note = tr("No databases found"); list.loading {
+				note = tr("Loading...")
+			}
+		}
+		if note != "" {
+			ui.Paragraph(note, 4).FontSize(12).Color(mutedInk)
+		}
+	})
+}
+
+// toggleDatabase adds a database or takes it away. The one the chat is about stays, and a
+// chat that is about none yet begins with this one.
+func (c *aiChat) toggleDatabase(name string, aim func(string)) {
+	switch {
+	case c.at.Database == "":
+		aim(name)
+	case !slices.Contains(c.scope, name):
+		c.look(append(slices.Clone(c.scope), name))
+	case name != c.at.Database:
+		c.look(slices.DeleteFunc(slices.Clone(c.scope), func(other string) bool { return other == name }))
+	}
+}
+
+// aimAt makes the chat about another database, which the others stay beside.
+func (c *aiChat) aimAt(name string, aim func(string)) {
+	if !slices.Contains(c.scope, name) {
+		c.scope = append(slices.Clone(c.scope), name)
+	}
+	aim(name)
+}
+
+// look sets the databases, and drops the mentions of those that are not among them.
+func (c *aiChat) look(databases []string) {
+	c.scope, c.chosen = databases, true
+	c.mentions = slices.DeleteFunc(c.mentions, func(mention aiMention) bool {
+		return mention.Kind == tableMention && !slices.Contains(databases, mention.Database)
+	})
+}
+
+// modelCatalog is what a provider says it has.
+type modelCatalog struct {
+	loading bool
+	failure string
+	names   []string
+}
+
+// loadModels asks a provider for its models.
+func (p *aiPanel) loadModels(w *workspace, config *aiConfig) {
+	if p.catalogs == nil {
+		p.catalogs = map[string]*modelCatalog{}
+	}
+	catalog := &modelCatalog{loading: true}
+	p.catalogs[config.ID] = catalog
+	request := aiConfigChange{config.ID, map[string]any{}}
+	w.background.run(func() func() {
+		names, err := w.core.models(request)
+		return func() {
+			if catalog.loading, catalog.names = false, names; err != nil {
+				catalog.failure = err.Error()
+			}
+		}
+	})
+}
+
+// chooseModel has a model answer from now on.
+func (p *aiPanel) chooseModel(w *workspace, choice aiChoice) {
+	w.ai.settings.Selection.Active = &choice
+	w.changeAI(aiSettingsPatch{Selection: map[string]any{"active": choice}})
+	p.effort.open = false
+}
+
+// changeModels stores which models the user has added to a provider.
+func (w *workspace) changeModels(config *aiConfig, change map[string]any) {
+	id := config.ID
+	w.background.run(func() func() {
+		err := w.core.call("ai.saveConfig", aiConfigChange{id, change}, new(string))
+		return func() { w.report(err); w.loadAI() }
+	})
+}
+
+// addModel adds a model the user typed the name of, and chooses it.
+func (p *aiPanel) addModel(w *workspace, config *aiConfig) {
+	name := strings.TrimSpace(p.typed)
+	p.typing, p.typed = "", ""
+	if name == "" {
+		return
+	}
+	if !slices.ContainsFunc(config.Models, func(model aiModel) bool { return model.Name == name }) {
+		config.Models = append(slices.Clone(config.Models), aiModel{Name: name})
+		w.changeModels(config, map[string]any{"models": config.Models})
+	}
+	p.chooseModel(w, aiChoice{config.ID, name})
+}
+
+// removeModel takes a model the user had added away again.
+func (p *aiPanel) removeModel(w *workspace, config *aiConfig, name string) {
+	config.Models = slices.DeleteFunc(slices.Clone(config.Models), func(model aiModel) bool { return model.Name == name })
+	change := map[string]any{"models": append([]aiModel{}, config.Models...)}
+	if config.Model == name {
+		config.Model = ""
+		if len(config.Models) > 0 {
+			config.Model = config.Models[0].Name
+		}
+		change["model"] = config.Model
+	}
+	w.changeModels(config, change)
+	if active := w.ai.settings.Selection.Active; active != nil && *active == (aiChoice{config.ID, name}) {
+		if left := config.models(); len(left) > 0 {
+			p.chooseModel(w, aiChoice{config.ID, left[0]})
+		}
+	}
+}
+
 // declareModels chooses the model that answers.
 func (p *aiPanel) declareModels(w *workspace) {
 	settings := &w.ai.settings
@@ -351,54 +588,111 @@ func (p *aiPanel) declareModels(w *workspace) {
 	}
 	button := menuChip(label, func() {
 		if config != nil {
-			providerLogo(config.Provider, 16)
+			config.preset().declareLogo(16)
 		}
 	})
 	if button.Clicked() {
-		p.models = !p.models
-		p.search.SetText("")
+		if p.models = !p.models; p.models {
+			p.search.SetText("")
+			p.typing, p.effort.open = "", false
+			for i := range settings.Configs {
+				if other := &settings.Configs[i]; !other.runsCommand() && p.catalogs[other.ID] == nil {
+					p.loadModels(w, other)
+				}
+			}
+		}
 	}
 	ui.Popover(button, &p.models, ui.PopoverSpec{Width: 320, Side: ui.PopoverTop, Align: ui.End, Offset: 4, Padding: 8, Instant: true, Radius: 6}, func() {
 		ui.TextField(&p.search, tr("Search models"), tr("Search models")).Icon(lucide.Search).FillWidth().Height(28).FontSize(12).AutoFocus()
-		shown := 0
 		ui.Scroll().FillWidth().MaxHeight(300).MarginTop(4).Children(func() {
 			for i := range settings.Configs {
-				other := &settings.Configs[i]
-				if other.runsCommand() {
-					continue
-				}
-				ui.Key(other.ID)
-				matching := matchingNames(other.models(), p.search.Text())
-				if len(matching) == 0 {
-					continue
-				}
-				shown += len(matching)
-				ui.Row().FillWidth().Height(28).Shrink(0).PadX(8).Gap(8).Items(ui.Center).Children(func() {
-					providerLogo(other.Provider, 16)
-					ui.Text(other.Name).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis().Basis(0).Grow(1)
-					if other.Default {
-						ui.Text(trIn("ai.default", "Default")).FontSize(11).Color(mutedInk)
-					}
-				})
-				for _, name := range matching {
-					ui.Key(other.ID + "/" + name)
-					if choiceRow(name, other == config && name == model, func() { ui.Slot().Size(16, 16).Shrink(0) }) {
-						choice := aiChoice{other.ID, name}
-						settings.Selection.Active = &choice
-						w.changeAI(aiSettingsPatch{Selection: map[string]any{"active": choice}})
-						p.models, p.focus = false, true
-					}
+				if other := &settings.Configs[i]; !other.runsCommand() {
+					ui.Key(other.ID)
+					ui.Column().FillWidth().Children(func() { p.declareConfig(w, other, config == other, model) })
 				}
 			}
 		})
-		if shown == 0 {
-			ui.Text(tr("No matching models")).FontSize(12).Color(mutedInk).MarginTop(8)
-		}
 		rule()
+		if config != nil && model != "" {
+			p.effort.declare(w, aiChoice{config.ID, model})
+		}
 		if choiceRow(tr("Settings"), false, func() { ui.Icon(lucide.Settings).Size(14, 14).Color(mutedInk) }) {
 			p.models = false
 			w.settings.section = aiSection
 			ui.After(w.openSettings)
+		}
+	})
+}
+
+// declareConfig shows a provider and its models.
+func (p *aiPanel) declareConfig(w *workspace, config *aiConfig, used bool, model string) {
+	catalog := p.catalogs[config.ID]
+	if catalog == nil {
+		catalog = &modelCatalog{}
+	}
+	names := config.models()
+	for _, name := range catalog.names {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	if query := p.search.Text(); !strings.Contains(strings.ToLower(config.Name), strings.ToLower(query)) {
+		names = matchingNames(names, query)
+	}
+	ui.Row().FillWidth().Height(28).Shrink(0).PadX(8).Gap(8).Items(ui.Center).Children(func() {
+		config.preset().declareLogo(16)
+		ui.Text(config.Name).FontSize(12).Weight(gfx.WeightMedium).Color(ink).Ellipsis().Basis(0).Grow(1)
+		if catalog.loading {
+			ui.Spinner().Size(12, 12)
+		}
+		if config.Default {
+			ui.Text(trIn("ai.default", "Default")).FontSize(11).Color(mutedInk)
+		}
+	})
+	for _, name := range names {
+		ui.Key("model " + name)
+		added := !slices.Contains(catalog.names, name) && !catalog.loading && slices.ContainsFunc(config.Models, func(model aiModel) bool { return model.Name == name })
+		if preset := config.preset(); preset.partner != nil && preset.model == name {
+			added = false // it comes with the partner
+		}
+		ui.Row().FillWidth().Gap(2).Items(ui.Center).Children(func() {
+			ui.Column().Basis(0).Grow(1).MinWidth(0).Children(func() {
+				if choiceRow(name, used && name == model, func() { ui.Slot().Size(16, 16).Shrink(0) }) {
+					p.chooseModel(w, aiChoice{config.ID, name})
+					p.models, p.focus = false, true
+				}
+			})
+			if added && iconButton("Delete", lucide.X).Clicked() {
+				ui.After(func() { p.removeModel(w, config, name) })
+			}
+		})
+	}
+	ui.Key("more")
+	if len(names) == 0 && !catalog.loading {
+		ui.Text(tr("No matching models")).FontSize(12).Color(mutedInk).PadX(8).PadY(6)
+	}
+	if catalog.failure != "" {
+		ui.Row().FillWidth().Height(24).PadX(8).Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(tr("Failed to load models")).FontSize(10).Color(mutedInk).Ellipsis().Basis(0).Grow(1).Tooltip(explained(catalog.failure))
+			if messageButton(tr("Retry"), quietButton, nil).Clicked() {
+				p.loadModels(w, config)
+			}
+		})
+	}
+	if p.typing != config.ID {
+		if choiceRow(tr("Enter model ID manually"), false, func() { ui.Icon(lucide.Pencil).Size(12, 12).Color(mutedInk) }) {
+			p.typing, p.typed = config.ID, ""
+			if used {
+				p.typed = model
+			}
+		}
+		return
+	}
+	ui.Row().FillWidth().PadX(8).PadY(4).Gap(4).Items(ui.Center).Children(func() {
+		field := ui.TextField(&p.typed, tr("Model ID"), tr("Model ID")).Basis(0).Grow(1).Height(26).FontSize(12).AutoFocus()
+		submitted := field.Submitted()
+		if messageButton(tr("Confirm"), primaryButton, nil).Clicked() || submitted {
+			ui.After(func() { p.addModel(w, config) })
 		}
 	})
 }
@@ -416,7 +710,7 @@ func (p *aiPanel) declareQueued(w *workspace) {
 			label = "Waiting — %s"
 		}
 		ui.Text(trf(label, strings.Join(strings.Fields(c.queued), " "))).FontSize(11).Color(ink).Ellipsis().Basis(0).Grow(1)
-		if c.run == nil && textButton(tr("Send queued message"), primaryButton, nil).Height(22).FontSize(10).Clicked() {
+		if c.run == nil && messageButton(tr("Send queued message"), primaryButton, nil).Clicked() {
 			ui.After(func() { w.sendQueued(c) })
 		}
 		if replyButton("Edit queued message", lucide.Pencil) {
@@ -443,7 +737,7 @@ func (p *aiPanel) declareSend(w *workspace) {
 		p.focus = true
 		c.stop()
 	}
-	if (c.run == nil || written) && button("Send", lucide.ArrowUp, primaryInk, onPrimary, written || len(c.excerpts)+len(c.mentions) > 0) {
+	if (c.run == nil || written) && button("Send", lucide.ArrowUp, primaryInk, onPrimary, written || c.hasContext()) && c.reading == 0 {
 		p.focus = true
 		ui.After(w.ask)
 	}

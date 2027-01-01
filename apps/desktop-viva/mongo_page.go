@@ -48,6 +48,8 @@ type documentsPage struct {
 	reader   documentReader
 	index    indexSearch
 	pageText pageText
+	// The menus of what the page opens with and of the ways to add a document.
+	defaulting, adding bool
 }
 
 // openDocuments shows the tab of a collection, or opens one. another opens a second.
@@ -59,6 +61,7 @@ func (w *workspace) openDocuments(object objectRequest, another bool) {
 		}
 	}
 	page := newDocumentsPage(w, object)
+	page.useDefaults()
 	w.insertTab(len(w.tabs), page)
 	page.load()
 }
@@ -417,6 +420,7 @@ func (p *documentsPage) declareHeading() {
 			})
 		})
 		quiet(tr(p.countLabel())).MarginLeft(4).Shrink(0)
+		p.declareDefaults()
 		if p.view != documentGrid {
 			p.declarePaging()
 		}
@@ -513,17 +517,24 @@ func (p *documentsPage) declarePaging() {
 	})
 }
 
+// documentButtons is the room that the buttons only MongoDB has take of the conditions.
+const documentButtons = 300
+
 // declareConditions is the bar over the grid: which documents are read, and what can be done
 // with them.
 func (p *documentsPage) declareConditions() {
 	pane := &p.rows.results
 	current := pane.current()
-	tight := p.room < narrowBar
+	narrow := float32(narrowBar)
+	if !p.elastic() {
+		narrow += documentButtons
+	}
+	tight := p.room < narrow
 	pane.tight = tight
 	bar := ui.Row().FillWidth().Height(11 + max(p.find.height(), p.order.height())).Shrink(0).Items(ui.Start).Clip().Background(barFill)
 	bar.DrawOver(func(d *ui.DrawContext) {
 		before := p.room
-		if p.room = d.Rect.Width; before < narrowBar != (p.room < narrowBar) {
+		if p.room = d.Rect.Width; before < narrow != (p.room < narrow) {
 			ui.Canvas().RequestFrame()
 		}
 	}).Children(func() {

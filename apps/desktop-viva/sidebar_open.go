@@ -68,6 +68,10 @@ func (s *sidebar) openData(n *treeNode, another bool) {
 			}
 		}
 	}
+	if n.object.holdsVectors() {
+		s.workspace.openVectors(n.request())
+		return
+	}
 	if n.of == collectionKind {
 		s.workspace.openDocuments(n.request(), another)
 		return

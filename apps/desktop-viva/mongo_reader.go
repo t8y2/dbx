@@ -2,8 +2,10 @@ package main
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -29,12 +31,14 @@ type documentReader struct {
 	text    documentText
 	asks    int
 	view    jsonView
+	find    textFind
 	hovered int
 
 	editing, adding bool
 	saving          bool
 	failure         string
 	editor          jsonEditor
+	fields          fieldEditor
 }
 
 // documentText is a document to read, and to edit.
@@ -43,9 +47,14 @@ type documentText struct {
 	Edited string `json:"edited"`
 }
 
-func (r *documentReader) changed() bool { return r.editing && r.editor.text() != r.editor.given }
+func (r *documentReader) changed() bool {
+	return r.editing && (r.fields.on || r.editor.text() != r.editor.given)
+}
 
-func (r *documentReader) stop() { r.editing, r.adding, r.failure = false, false, "" }
+func (r *documentReader) stop() {
+	r.editing, r.adding, r.failure = false, false, ""
+	r.fields = fieldEditor{}
+}
 
 func (r *documentReader) close() {
 	r.stop()
@@ -117,9 +126,78 @@ func (r *documentReader) edit() {
 	r.editor.set(r.text.Edited)
 }
 
+// kind is the server the document is for, as the script names it.
+func (r *documentReader) kind() string {
+	if r.page.elastic() {
+		return "elasticsearch"
+	}
+	return "mongodb"
+}
+
+// byFields goes over to the fields of the document or back to its JSON, which both can have
+// been edited.
+func (r *documentReader) byFields(on bool) {
+	if r.fields.on == on || r.saving {
+		return
+	}
+	r.failure = ""
+	if !on {
+		r.written(func(text string) {
+			given := r.editor.given
+			r.fields = fieldEditor{}
+			r.editor.set(text)
+			r.editor.given = given // it was changed since
+		})
+		return
+	}
+	w, request := r.page.workspace, map[string]string{"text": r.editor.text(), "kind": r.kind()}
+	w.background.run(func() func() {
+		var fields []*documentValue
+		err := w.core.call("documents.fields", request, &fields)
+		return func() {
+			if !r.editing {
+				return
+			}
+			if err != nil {
+				r.failure = err.Error()
+				return
+			}
+			r.fields = fieldEditor{on: true, fields: fields}
+			r.fields.take(fields)
+		}
+	})
+}
+
+// written hands the document as JSON to then, also when its fields are edited.
+func (r *documentReader) written(then func(text string)) {
+	if !r.fields.on {
+		then(r.editor.text())
+		return
+	}
+	w := r.page.workspace
+	data, err := json.Marshal(map[string]any{"fields": r.fields.fields, "kind": r.kind()})
+	if err != nil {
+		r.failure = err.Error()
+		return
+	}
+	w.background.run(func() func() {
+		var text string
+		err := w.core.call("documents.text", json.RawMessage(data), &text)
+		return func() {
+			if !r.editing {
+				return
+			}
+			if err != nil {
+				r.failure = err.Error()
+				return
+			}
+			then(text)
+		}
+	})
+}
+
 // save writes what was typed, in place of the document or as a new one.
 func (r *documentReader) save(done func(saved bool)) {
-	p := r.page
 	if r.saving {
 		return
 	}
@@ -128,21 +206,26 @@ func (r *documentReader) save(done func(saved bool)) {
 		done(false)
 		return
 	}
-	change := mongoSave{target: p.at, Name: p.object.Name, Kind: "insert", Changes: map[string]string{"text": r.editor.text()}, Confirmed: true}
+	r.written(func(text string) { r.saveText(text, done) })
+}
+
+func (r *documentReader) saveText(text string, done func(saved bool)) {
+	p := r.page
+	change := mongoSave{target: p.at, Name: p.object.Name, Kind: "insert", Changes: map[string]string{"text": text}, Confirmed: true}
 	shell := fmt.Sprintf("db.getCollection(%s).insertOne(…)", quoted(p.object.Name))
 	if !r.adding {
 		change.Kind = "replace"
 		change.Changes = struct {
 			mongoSource
 			Text string `json:"text"`
-		}{p.shown.Source.of(r.row - 1), r.editor.text()}
+		}{p.shown.Source.of(r.row - 1), text}
 		shell = fmt.Sprintf("db.getCollection(%s).replaceOne({_id: %s}, …)", quoted(p.object.Name), r.id)
 	}
 	if p.elastic() {
 		if shell = p.requestFor("POST", ""); !r.adding {
 			shell = p.requestFor("PUT", r.id)
 		}
-		shell += "\n" + r.editor.text()
+		shell += "\n" + text
 	}
 	r.write(change, shell, func(err error) {
 		if err != nil {
@@ -230,7 +313,7 @@ func (r *documentReader) declare() {
 					r.declareEditor()
 				} else {
 					ui.Column().FillWidth().Basis(0).Grow(1).PadY(8).Background(barFill).Children(func() {
-						r.view.declare("Document", r.text.Shown).Fill()
+						r.find.over(&r.view.sqlView, func() ui.Box { return r.view.declare("Document", r.text.Shown).FillWidth().Basis(0).Grow(1) })
 						r.view.view.Snapshot.LineNumbers = false
 					})
 				}
@@ -292,6 +375,20 @@ func (r *documentReader) declareHeading() {
 			}
 			return
 		}
+		ui.Row().Height(22).Shrink(0).MarginRight(4).Radius(6).Border(1, hairline).Clip().Children(func() {
+			for i, label := range []string{"JSON", "Fields"} {
+				button := ui.ButtonBase(tr(label)).FillHeight().PadX(8).Center().Disabled(r.saving).Hover(ui.Look{}.Background(accent))
+				if r.fields.on == (i == 1) {
+					button.Background(accent)
+				}
+				if button.Children(func() { ui.Text(tr(label)).FontSize(12).Weight(gfx.WeightMedium) }).Clicked() {
+					ui.After(func() { r.byFields(i == 1) })
+				}
+			}
+		})
+		if r.fields.on && resultButton("Add Field", lucide.Plus, ink).Disabled(r.saving).Clicked() {
+			r.fields.add(nil)
+		}
 		if resultButton("Discard", lucide.X, ink).Disabled(r.saving).Clicked() {
 			if r.adding {
 				r.close()
@@ -303,11 +400,28 @@ func (r *documentReader) declareHeading() {
 			ui.After(func() { r.save(func(bool) {}) })
 		}
 	})
-	if r.editing && !r.adding {
+	if r.editing && !r.adding && !r.fields.on {
 		ui.Row().FillWidth().Height(26).Shrink(0).PadX(16).Items(ui.Center).Background(barFill).DrawOver(drawLowerEdge).Children(func() {
 			ui.Text(tr("JSON save replaces the whole document. Changing _id creates a new document and deletes the old one.")).FontSize(11).Color(mutedInk).Ellipsis()
 		})
 	}
+}
+
+// askToRemove asks before a field goes, as the web client does.
+func (r *documentReader) askToRemove() {
+	field, from := r.fields.doomed, r.fields.from
+	if field == nil {
+		return
+	}
+	r.fields.doomed = nil
+	detail := trf("Field: %s", firstText(strings.TrimSpace(field.Name), tr("Field")))
+	if from != nil && from.Kind == listPart {
+		detail = trf("Array item index: %d", slices.Index(from.Fields, field))
+	}
+	r.page.workspace.mongo.question.ask(mongoQuestion{
+		title: "Dangerous Operation", action: "Delete Field", message: "This delete operation may be irreversible. Continue?", detail: detail,
+		agreed: func() { r.fields.remove(field, from) },
+	})
 }
 
 // primaryAction is the filled button of a bar.
@@ -323,8 +437,14 @@ func primaryAction(label string, icon gfx.Icon, on bool) bool {
 }
 
 func (r *documentReader) declareEditor() {
+	if r.fields.on {
+		ui.Column().FillWidth().Basis(0).Grow(1).Background(barFill).Children(func() { r.fields.declare(r.saving) })
+		r.askToRemove()
+		return
+	}
 	ui.Column().FillWidth().Basis(0).Grow(1).Pad(8).Background(barFill).Children(func() {
-		box := r.editor.declare("Document", r.saving)
+		r.find.declareFind(&r.editor.view, r.editor.view.Document, !r.saving)
+		box := r.find.keyboard(r.editor.declare("Document", r.saving))
 		if box.Shortcut(ui.Primary, "s") {
 			ui.After(func() { r.save(func(bool) {}) })
 		}
@@ -398,6 +518,7 @@ type pageText struct {
 	of   *mongoDocuments
 	text string
 	view jsonView
+	find textFind
 }
 
 // mostPageText is how much of it is shown; it can be copied as a whole.
@@ -422,7 +543,7 @@ func (t *pageText) declare(p *documentsPage) {
 		if len(shown) > mostPageText {
 			shown = shown[:mostPageText]
 		}
-		t.view.declare("Page of documents", shown).FillWidth().Basis(0).Grow(1)
+		t.find.over(&t.view.sqlView, func() ui.Box { return t.view.declare("Page of documents", shown).FillWidth().Basis(0).Grow(1) })
 		if len(shown) < len(t.text) {
 			rule()
 			ui.Row().FillWidth().Height(24).Shrink(0).PadX(12).Items(ui.Center).Children(func() {

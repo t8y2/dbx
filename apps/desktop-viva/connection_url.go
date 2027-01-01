@@ -31,6 +31,7 @@ var urlSchemes = map[string]string{
 	"kingbase": "kingbase", "kingbase8": "kingbase", "gaussdb": "gaussdb", "gbase": "gbase", "yashandb": "yashandb", "tdengine": "tdengine",
 	"taosws": "tdengine", "taoswss": "tdengine", "taos-ws": "tdengine", "taos-rs": "tdengine", "oscar": "oscar", "xugu": "xugu", "iotdb": "iotdb",
 	"iris": "iris", "cache": "cache", "etcd": "etcd", "zookeeper": "zookeeper", "redis": "redis", "rediss": "redis", "elasticsearch": "elasticsearch", "easysearch": "easysearch",
+	"qdrant": "qdrant", "milvus": "milvus", "weaviate": "weaviate", "chromadb": "chromadb",
 }
 
 func kindByProfile(profile string) *connectionKind {
@@ -47,7 +48,7 @@ func kindOfScheme(scheme string, chosen *connectionKind) *connectionKind {
 	postgres := scheme == "postgres" || scheme == "postgresql"
 	switch {
 	case scheme == "http" || scheme == "https":
-		if chosen.is("clickhouse", "rqlite", "elasticsearch", "easysearch") {
+		if chosen.is("clickhouse", "rqlite", "elasticsearch", "easysearch") || chosen.hasVectors() {
 			return chosen
 		}
 		return nil
@@ -317,7 +318,7 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 		scheme, tls = "clickhouse", "secure=1"
 	case kind.isType("rqlite"):
 		scheme = "http"
-	case speaksElastic(kind.databaseType):
+	case speaksElastic(kind.databaseType) || kind.hasVectors():
 		if scheme = "http"; c.SSL {
 			scheme = "https"
 		}

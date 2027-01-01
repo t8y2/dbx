@@ -34,6 +34,7 @@ import {
 import { shownCell, type Cell } from "./mongo-cells";
 import { complaint } from "./mongo-complaints";
 
+export * from "./document-text";
 export * from "./elastic";
 export * from "./elastic-editor";
 export * from "./mongo-builders";

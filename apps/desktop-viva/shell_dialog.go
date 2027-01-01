@@ -147,8 +147,17 @@ const (
 // textButton is the web client's Button at its default size, with an optional icon
 // before its label.
 func textButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
+	return sizedButton(label, kind, icon, 32, 14)
+}
+
+// messageButton is the Button at the size it has in a message of the assistant.
+func messageButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
+	return sizedButton(label, kind, icon, 26, 11)
+}
+
+func sizedButton(label string, kind buttonKind, icon *gfx.Icon, height, font float32) ui.Box {
 	look, tint := ui.Look{}.Background(muted), ink
-	button := ui.ButtonBase(tr(label)).Height(32).Shrink(0).PadX(10).Gap(8).Items(ui.Center).Radius(6).Focus(focusLook())
+	button := ui.ButtonBase(tr(label)).Height(height).Shrink(0).PadX(10).Gap(font/2 + 1).Items(ui.Center).Radius(6).Focus(focusLook())
 	switch kind {
 	case primaryButton:
 		tint, look = onPrimary, ui.Look{}
@@ -164,9 +173,9 @@ func textButton(label string, kind buttonKind, icon *gfx.Icon) ui.Box {
 	}
 	return button.Hover(look).Children(func() {
 		if icon != nil {
-			ui.Icon(*icon).Size(16, 16).Color(tint)
+			ui.Icon(*icon).Size(font+2, font+2).Color(tint)
 		}
-		ui.Text(tr(label)).FontSize(14).Weight(gfx.WeightMedium).Color(tint)
+		ui.Text(tr(label)).FontSize(font).Weight(gfx.WeightMedium).Color(tint)
 	})
 }
 

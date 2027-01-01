@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/ebitengine/purego v0.11.1
-	github.com/vivaui/viva v0.7.4-0.20270101034101-b175bdaff114
+	github.com/vivaui/viva v0.7.4-0.20270101050408-8a49751b01d5
 	golang.org/x/sys v0.50.0
 )
 

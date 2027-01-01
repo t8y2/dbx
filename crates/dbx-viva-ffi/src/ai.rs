@@ -6,11 +6,15 @@ use std::sync::Arc;
 use dbx_core::agent_events::AgentEvent;
 use dbx_core::agent_loop::{AgentLoopContext, run_agent_loop};
 use dbx_core::agent_tools::confirmed_write_sql_permissions;
-use dbx_core::ai::{self, AiChatSelectionState, AiConfig, AiConfigItem, AiEffortSelection, AiModelInfo};
+use dbx_core::ai::{
+    self, AiChatSelectionState, AiConfig, AiConfigItem, AiEffortCapability, AiEffortSelection, AiInlineImage,
+    AiModelInfo,
+};
 use dbx_core::connection::AppState;
 use dbx_core::production_safety::is_production_database;
+use dbx_core::web_search::{WebSearchService, WebSearchStatus};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::ai_context::{self, Proposal};
 use crate::session::{Session, configured};
@@ -21,6 +25,7 @@ use crate::tasks::Task;
 /// dbx-core keeps these fields encrypted.
 const CLI_ENVIRONMENTS: &str = "CliEnv";
 const HIDDEN: &str = "***";
+const DELETED: &str = "The AI settings were deleted";
 
 /// The settings of a provider as the application may have them.
 fn shown(item: &AiConfigItem) -> Result<Value, String> {
@@ -85,6 +90,7 @@ pub(crate) struct AiSettings {
     max_agent_turns: u32,
     max_retries: u32,
     instructions: String,
+    web_search: WebSearchStatus,
 }
 
 /// The settings to change; the others stay as they are stored.
@@ -112,6 +118,12 @@ pub(crate) struct AiConfigChange {
 #[derive(Deserialize)]
 pub(crate) struct AiConfigId {
     id: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AiModel {
+    id: String,
+    model: String,
 }
 
 #[derive(Serialize)]
@@ -155,6 +167,7 @@ impl Session {
                 max_agent_turns: storage.load_max_agent_turns().await?,
                 max_retries: storage.load_max_retries().await?,
                 instructions: storage.load_ai_global_custom_instructions().await?,
+                web_search: storage.load_web_search_status().await?,
             })
         })
     }
@@ -222,6 +235,15 @@ impl Session {
         })
     }
 
+    /// How hard a model can be told to think.
+    pub(crate) fn ai_effort(&self, model: AiModel) -> Result<AiEffortCapability, String> {
+        self.run(|state| async move {
+            let mut config = config_item(&state, &model.id).await?.ok_or(DELETED)?.config;
+            with_retries(&state, &mut config).await;
+            ai::resolve_model_effort_core(&config, &model.model).await.map_err(without_secrets(&config))
+        })
+    }
+
     pub(crate) fn ai_proposal(&self, reply: Reply) -> Result<Option<Proposal>, String> {
         ai_context::proposal(reply.content, reply.kind)
     }
@@ -252,12 +274,16 @@ pub(crate) struct Question {
     /// The statement that changes something and that the user has agreed to, for this once.
     #[serde(default)]
     confirmed_sql: Option<String>,
+    #[serde(default)]
+    images: Vec<AiInlineImage>,
+    #[serde(default)]
+    web_search: bool,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
 
 async fn reply(state: Arc<AppState>, task: Arc<Task>, question: Question) -> Result<(), String> {
-    let item = config_item(&state, &question.config_id).await?.ok_or("The AI settings were deleted")?;
+    let item = config_item(&state, &question.config_id).await?.ok_or(DELETED)?;
     let mut config = item.config;
     if ai::is_cli_provider(&config.provider) {
         return Err("AI providers that are a command are not supported by this client.".into());
@@ -271,24 +297,40 @@ async fn reply(state: Arc<AppState>, task: Arc<Task>, question: Question) -> Res
     let agent = question.mode == "agent";
     let mut wanted = question.rest;
     wanted.insert("mode".into(), question.mode.into());
+    wanted.insert("confirmed".into(), question.confirmed_sql.is_some().into());
+    // The script needs to know that there are pictures, and not what is on them.
+    let empty: Vec<_> =
+        question.images.iter().map(|image| json!({"mediaType": image.media_type, "data": ""})).collect();
+    wanted.insert("images".into(), empty.into());
     wanted.insert("instructions".into(), state.storage.load_ai_global_custom_instructions().await?.into());
     wanted.insert(
         "config".into(),
-        serde_json::json!({
+        json!({
             "provider": config.provider,
             "maxOutputTokens": config.max_output_tokens,
             "enableThinking": config.enable_thinking,
         }),
     );
-    let request = tokio::select! {
-        request = ai_context::prepare(&state, &connection, wanted) => request?,
+    let mut request = tokio::select! {
+        request = ai_context::prepare(&state, &task, &config, &connection, wanted) => request?,
         () = task.cancellation.cancelled() => return Ok(()),
     };
+
+    if let Some(asked) = request.messages.last_mut().filter(|_| !question.images.is_empty()) {
+        asked.images = question.images;
+    }
 
     let confirmed = question.confirmed_sql;
     if confirmed.is_some() && connection.read_only && !state.write_unlock_windows.is_active(&connection.id).await {
         return Err("This connection is read-only.".into());
     }
+
+    let web_search = if question.web_search {
+        let config = state.storage.load_web_search_config().await?;
+        Some(Arc::new(WebSearchService::new(&config).map_err(|error| error.to_string())?))
+    } else {
+        None
+    };
 
     let session = uuid::Uuid::new_v4().to_string();
     let stop = ai::register_stream(&session).await;
@@ -311,7 +353,7 @@ async fn reply(state: Arc<AppState>, task: Arc<Task>, question: Question) -> Res
         session_id: Some(session.clone()),
         host_runtime: Some(tokio::runtime::Handle::current()),
         allow_skills: false,
-        web_search: None,
+        web_search,
     };
     let told = Arc::clone(&task);
     let run = run_agent_loop(

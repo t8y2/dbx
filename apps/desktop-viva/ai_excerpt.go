@@ -5,6 +5,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 
 	"github.com/t8y2/dbx/apps/desktop-viva/lucide"
 )
@@ -90,9 +91,10 @@ func (w *workspace) openChatOn(at target) {
 		if len(c.messages) > 0 {
 			w.newChat()
 		}
-		c.excerpts, c.mentions = nil, nil // they are of the other one
+		c.clearDraft() // it is of the other one
 	}
-	c.at, c.chosen = at, true
+	c.move(at)
+	c.chosen = true
 	w.ai.panel.focus = true
 }
 
@@ -106,7 +108,7 @@ func (e *sqlEditor) sendToChat() {
 	w := e.tab.workspace
 	w.openChatOn(e.tab.at)
 	if problem := w.chat().add(newExcerpt(editorExcerpt, fullTitle(e.tab), sql)); problem != "" {
-		w.toast(problem)
+		w.toaster.Show(tr(problem), "", ui.ToastDefault)
 	}
 }
 
@@ -122,7 +124,7 @@ func (p *resultPane) fixWithAI(message string) {
 	w.openChatOn(at)
 	c := w.chat()
 	c.mode, c.action, c.picked = askMode, "fix", aiPick{askMode, "fix"}
-	c.excerpts, c.mentions = nil, nil
+	c.clearDraft()
 	if strings.TrimSpace(sql) != "" {
 		c.excerpts = []aiExcerpt{newExcerpt(failedExcerpt, fullTitle(p.tab), sql)}
 	}

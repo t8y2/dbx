@@ -32,10 +32,15 @@ const (
 
 var plainName = regexp.MustCompile(`^[\p{L}_][\p{L}\p{N}_$]*$`)
 
-func mentionTable(at target, schema, table string) aiMention {
+// mentionTable names a table, with its database when there are several to choose from.
+func mentionTable(at target, schema, table string, several bool) aiMention {
 	m := aiMention{Kind: tableMention, ConnectionID: at.ConnectionID, Database: at.Database, Schema: schema, Table: table}
+	database := ""
+	if several {
+		database = at.Database
+	}
 	var parts []string
-	for _, part := range []string{schema, table} {
+	for _, part := range []string{database, schema, table} {
 		if part != "" && !plainName.MatchString(part) {
 			part = `"` + strings.ReplaceAll(part, `"`, `""`) + `"`
 		}
@@ -52,20 +57,29 @@ func mentionFile(file savedFile) aiMention {
 }
 
 func (m *aiMention) label() string {
-	switch {
-	case m.Kind != tableMention:
+	if m.Kind != tableMention {
 		return m.Name
-	case m.Schema != "":
-		return m.Schema + "." + m.Table
 	}
-	return m.Table
+	parts := []string{m.Schema, m.Table}
+	if m.Raw == mentionTable(target{Database: m.Database}, m.Schema, m.Table, true).Raw {
+		parts = []string{m.Database, m.Schema, m.Table}
+	}
+	return strings.Join(slices.DeleteFunc(parts, func(part string) bool { return part == "" }), ".")
 }
 
+// isFile reports whether it is a file whose content was sent.
+func (m aiMention) isFile() bool { return m.Kind != tableMention && m.Kind != fileMention }
+
 func (m *aiMention) icon() gfx.Icon {
-	if m.Kind == tableMention {
+	switch m.Kind {
+	case tableMention:
 		return lucide.Table
+	case fileMention:
+		return lucide.FileCode
+	case pictureMention:
+		return lucide.Image
 	}
-	return lucide.FileCode
+	return lucide.FileText
 }
 
 // openMention shows what a question named.
@@ -119,6 +133,7 @@ type mentionList struct {
 	open     bool
 	found    mentionSearch
 	at       target
+	scope    int    // of how many databases
 	closed   string // the text for which the user closed it
 	wait     *time.Timer
 	loads    int
@@ -150,10 +165,11 @@ func (l *mentionList) follow(w *workspace) {
 		return
 	}
 	l.closed = ""
-	if l.open && l.found == found && l.at == c.at {
+	if l.open && l.found == found && l.at == c.at && l.scope == len(c.scope) {
 		return
 	}
 	l.open, l.found, l.at, l.loading, l.failure, l.selected = true, found, c.at, true, "", 0
+	l.scope = len(c.scope)
 	l.loads++
 	load := l.loads
 	if l.wait != nil {
@@ -184,7 +200,10 @@ func tableType(kind string) string {
 const mentionedFiles = 50 // at most
 
 func (l *mentionList) load(w *workspace) {
-	at, query, load := l.at, l.found.query, l.loads
+	at, query, load, databases := l.at, l.found.query, l.loads, slices.Clone(w.chat().scope)
+	if len(databases) == 0 {
+		databases = []string{at.Database}
+	}
 	schemas := kindOf(w.databaseType(at), "").hasSchemas()
 	var files []mentionOffer
 	name := strings.ToLower(strings.Trim(query, "\"`{}"))
@@ -201,22 +220,24 @@ func (l *mentionList) load(w *workspace) {
 	}
 	w.background.run(func() func() {
 		var tables []struct {
-			Schema string `json:"schema"`
-			Name   string `json:"name"`
-			Kind   string `json:"kind"`
+			Database string `json:"database"`
+			Schema   string `json:"schema"`
+			Name     string `json:"name"`
+			Kind     string `json:"kind"`
 		}
 		err := w.core.call("ai.mentions", struct {
 			target
-			HasSchemas bool   `json:"hasSchemas"`
-			Query      string `json:"query"`
-		}{at, schemas, query}, &tables)
+			Databases  []string `json:"databases"`
+			HasSchemas bool     `json:"hasSchemas"`
+			Query      string   `json:"query"`
+		}{at, databases, schemas, query}, &tables)
 		return func() {
 			if l.loads != load {
 				return
 			}
 			l.loading, l.items = false, nil
 			for _, table := range tables {
-				l.items = append(l.items, mentionOffer{mentionTable(at, table.Schema, table.Name), tableType(table.Kind)})
+				l.items = append(l.items, mentionOffer{mentionTable(target{ConnectionID: at.ConnectionID, Database: table.Database}, table.Schema, table.Name, len(databases) > 1), tableType(table.Kind)})
 			}
 			l.items = append(l.items, files...)
 			if err != nil && len(files) == 0 {

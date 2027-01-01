@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ func TestASchedulesDirectoryStaysBelowTheChosenOne(t *testing.T) {
 	times := scheduleTimes{backupSchedule: backupSchedule{Name: "Nightly", RunDirectory: "{schedule}/{date}", TimeZone: "Europe/Berlin"}}
 	times.coming = time.Date(2027, 1, 1, 23, 30, 0, 0, time.UTC)
 	config := backupConfig{Directory: "/b", FileName: "{database}-{timestamp}", Format: gzipBackup}
-	if path := times.examplePath(&config); path != "/b/Nightly/20270102/database-20270102-003000.sql.gz" {
+	if path := filepath.ToSlash(times.examplePath(&config)); path != "/b/Nightly/20270102/database-20270102-003000.sql.gz" {
 		t.Error(path)
 	}
 }

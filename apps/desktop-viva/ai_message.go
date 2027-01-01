@@ -110,21 +110,35 @@ func (w *workspace) declareQuestion(at int) {
 			for i := range message.mentions {
 				ui.KeyInt(100 + i)
 				mention := message.mentions[i]
+				if slices.ContainsFunc(message.files, func(file *aiFile) bool { return file.mention() == mention }) {
+					continue // there is a card of it
+				}
 				if nameChip(mention.label(), mention.Raw, mention.icon(), onPrimary, false) {
 					ui.After(func() { w.openMention(mention) })
 				}
 			}
 			if message.text != "" {
-				ui.Wrap(message.text).FontSize(aiFont).LineHeight(16).Color(onPrimary)
+				ui.Wrap(message.text).FontSize(aiFont).LineHeight(16).Color(onPrimary).MaxWidth(0.9*w.dock.messageRoom() - 24)
 			}
-			if message.omitted && len(message.excerpts) == 0 {
-				ui.Wrap(tr("Content unavailable after reload; it will not be sent again")).FontSize(11).LineHeight(14).Color(onPrimary.WithAlpha(0.7))
+			if message.omitted && len(message.excerpts) == 0 || len(message.files) == 0 && slices.ContainsFunc(message.mentions, aiMention.isFile) {
+				ui.Wrap(tr("Content unavailable after reload; it will not be sent again")).FontSize(11).LineHeight(14).Color(onPrimary.WithAlpha(0.7)).MaxWidth(0.9*w.dock.messageRoom() - 24)
 			}
 		})
+		if len(message.files) > 0 {
+			ui.Flow().MaxWidth(0.9 * w.dock.messageRoom()).Justify(ui.End).Gap(6).Children(func() {
+				for i, file := range message.files {
+					ui.KeyInt(i)
+					file.declare(w, nil, false)
+				}
+			})
+		}
+		if message.routed != "" {
+			w.declareRouted(c, message.routed)
+		}
 		ui.Row().Gap(8).Children(func() {
 			if c.run == nil {
 				if replyButton("Edit message", lucide.Pencil) {
-					c.edit = &aiEdit{at: at, mentions: slices.Clone(message.mentions), focus: true}
+					c.edit = &aiEdit{at: at, mentions: message.references(), files: message.files, focus: true}
 					c.edit.text.SetText(message.text)
 				}
 				w.declareResend(c, at)
@@ -132,6 +146,33 @@ func (w *workspace) declareQuestion(at int) {
 			message.look.copied.declare("Copy message", message.text)
 		})
 	})
+}
+
+// references are the mentions of a message besides its files.
+func (m *aiMessage) references() []aiMention {
+	return slices.DeleteFunc(slices.Clone(m.mentions), aiMention.isFile)
+}
+
+// declareRouted shows the action that was found for a question. It is a button that
+// chooses the action for the next ones.
+func (w *workspace) declareRouted(c *aiChat, action string) {
+	for _, mode := range []aiMode{c.mode, askMode, agentMode} {
+		i := slices.IndexFunc(aiActions[mode], func(other aiAction) bool { return other.id == action })
+		if i < 0 {
+			continue
+		}
+		found := aiActions[mode][i]
+		about := trf("Switch to %s", tr(found.label))
+		chip := ui.ButtonBase(about).Height(18).PadX(6).Gap(4).Radius(9).Items(ui.Center).Border(1, hairline).Hover(ui.Look{}.Background(muted)).Focus(focusLook()).Tooltip(about)
+		chip.Children(func() {
+			ui.Icon(lucide.Sparkles).Size(12, 12).Color(mutedInk)
+			ui.Text(trf("Auto · %s", tr(found.label))).FontSize(10).Color(mutedInk)
+		})
+		if chip.Clicked() {
+			c.mode, c.action, c.picked = mode, action, aiPick{mode, action}
+		}
+		return
+	}
 }
 
 // declareResend sends a question again once the user has agreed to lose what is after it.
@@ -146,13 +187,15 @@ func (w *workspace) declareResend(c *aiChat, at int) {
 		ui.Wrap(tr("Resend this message? This turn and later replies will be replaced.")).FontSize(12).LineHeight(16).Color(ink).FillWidth()
 		ui.Row().FillWidth().Gap(8).MarginTop(8).Children(func() {
 			ui.Spacer()
-			if textButton(tr("Cancel"), outlineButton, nil).Height(28).FontSize(12).Clicked() {
+			if messageButton(tr("Cancel"), outlineButton, nil).Clicked() {
 				look.resending = false
 			}
-			if textButton(trIn("ai.editResend", "Resend"), primaryButton, nil).Height(28).FontSize(12).Clicked() {
+			if messageButton(trIn("ai.editResend", "Resend"), primaryButton, nil).Clicked() {
 				look.resending = false
 				message := c.messages[at]
-				ui.After(func() { w.resend(c, at, aiRequest{text: message.text, mentions: message.mentions}) })
+				ui.After(func() {
+					w.resend(c, at, aiRequest{text: message.text, mentions: message.references(), files: message.files})
+				})
 			}
 		})
 	})
@@ -163,8 +206,8 @@ func (w *workspace) declareResend(c *aiChat, at int) {
 func (w *workspace) declareEdit(c *aiChat) {
 	edit := c.edit
 	send := func() {
-		if text := strings.TrimSpace(edit.text.Text()); text != "" || len(edit.mentions) > 0 {
-			w.resend(c, edit.at, aiRequest{text: text, mentions: edit.mentions})
+		if text := strings.TrimSpace(edit.text.Text()); text != "" || len(edit.mentions)+len(edit.files) > 0 {
+			w.resend(c, edit.at, aiRequest{text: text, mentions: edit.mentions, files: edit.files})
 		}
 	}
 	keys := func(event gfx.KeyEvent) gfx.EventResult {
@@ -184,6 +227,7 @@ func (w *workspace) declareEdit(c *aiChat) {
 		if edit.mentions = declareMentions(edit.mentions); len(edit.mentions) > 0 {
 			ui.Slot().Height(0)
 		}
+		edit.files = w.declareFiles(edit.files)
 		ui.Key("edit")
 		field := ui.TextArea(&edit.text, tr("Edit message"), "").Width(0.9 * w.dock.messageRoom()).Height(72).FontSize(12).EnterRouting(true).OnKey(keys)
 		if edit.focus {
@@ -193,10 +237,10 @@ func (w *workspace) declareEdit(c *aiChat) {
 			ui.Canvas().RequestFocus(field.N().ID)
 		}
 		ui.Row().Gap(8).Children(func() {
-			if textButton(trIn("ai.editCancel", "Cancel"), quietButton, nil).Height(24).FontSize(11).Clicked() {
+			if messageButton(trIn("ai.editCancel", "Cancel"), quietButton, nil).Clicked() {
 				c.edit = nil
 			}
-			if textButton(trIn("ai.editResend", "Resend"), primaryButton, nil).Height(24).FontSize(11).Clicked() {
+			if messageButton(trIn("ai.editResend", "Resend"), primaryButton, nil).Clicked() {
 				ui.After(send)
 			}
 		})
@@ -281,7 +325,7 @@ func (w *workspace) declareReply(message *aiMessage) {
 				ui.Wrap(tr("Output reached the model limit and is incomplete. Continue to generate the rest.")).FontSize(11).LineHeight(16).Color(warning).FillWidth()
 				if c := w.chat(); c.run == nil && c.queued == "" && message == c.messages[len(c.messages)-1] {
 					ui.Row().Children(func() {
-						if proposalButton(tr("Continue generating"), outlineButton, lucide.Play).Clicked() {
+						if messageButton(tr("Continue generating"), outlineButton, &lucide.Play).Clicked() {
 							ui.After(func() { w.continueReply(c, message) })
 						}
 					})
@@ -374,17 +418,22 @@ func (p *messagePart) declareText(w *workspace) {
 	state.Style = markdown.Style{Size: aiFont, CodeSize: 11, LineHeight: aiLine, FillTables: true, InlineCodePadX: 4}
 	state.Look = markdownLook
 	if state.Pointer == nil {
-		state.Pointer = func(event gfx.PointerEvent) gfx.EventResult {
-			if i, ok := state.LinkIndex(event.Target); ok && event.Kind == gfx.PointerUp {
-				if link := state.Link(i); strings.HasPrefix(link, "https://") || strings.HasPrefix(link, "http://") {
-					w.openURL(link)
-				}
-				return gfx.EventResult{Handled: true, Repaint: true}
-			}
-			return gfx.EventResult{}
-		}
+		state.Pointer = w.followLink(state)
 	}
 	markdown.View(tr("AI"), state).FillWidth()
+}
+
+// followLink opens the links of a text.
+func (w *workspace) followLink(state *markdown.State) func(gfx.PointerEvent) gfx.EventResult {
+	return func(event gfx.PointerEvent) gfx.EventResult {
+		if i, ok := state.LinkIndex(event.Target); ok && event.Kind == gfx.PointerUp {
+			if link := state.Link(i); strings.HasPrefix(link, "https://") || strings.HasPrefix(link, "http://") {
+				w.openURL(link)
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		return gfx.EventResult{}
+	}
 }
 
 var markdownLook markdown.Look

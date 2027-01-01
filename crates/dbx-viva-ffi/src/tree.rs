@@ -19,6 +19,7 @@ use dbx_core::db_admin_sql::{
     TableChildObjectType, build_drop_object_sql, build_drop_table_child_object_sql, build_drop_table_sql,
     build_empty_table_sql, build_truncate_table_sql,
 };
+use dbx_core::document_ops;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::mongo_ops;
 use dbx_core::schema;
@@ -29,6 +30,7 @@ use serde_json::Value;
 use crate::connections::editor_settings;
 use crate::elastic::speaks_elastic;
 use crate::session::{Session, Target};
+use crate::vectors::{keeps_vectors, vector_place};
 
 /// What the tree of a connection is made of.
 #[derive(Serialize, Debug, PartialEq)]
@@ -48,6 +50,9 @@ pub(crate) struct TreeProfile {
     cascades: bool,
     /// A diagram can show its tables and their relations.
     diagrams: bool,
+    /// The database of what comes below the connection itself, for collections of vectors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -147,6 +152,7 @@ impl Session {
         let config = self.connection(&target.connection_id)?;
         let mut profile = profile(&database_type(&config));
         profile.table_groups.extend(partition_groups(&config));
+        profile.place = vector_place(&config);
         Ok(profile)
     }
 
@@ -154,9 +160,12 @@ impl Session {
         let config = self.connection(&target.connection_id)?;
         let id = target.connection_id;
         let mongo = config.db_type == DatabaseType::MongoDb;
+        let vectors = keeps_vectors(config.db_type);
         let (databases, settings) = self.run(move |state| async move {
             let databases = if mongo {
                 mongo_ops::mongo_list_databases_core(&state, &id).await?
+            } else if vectors {
+                document_ops::list_databases_core(&state, &id).await?
             } else {
                 schema::list_databases_core(&state, &id).await?.into_iter().map(|database| database.name).collect()
             };
@@ -202,6 +211,9 @@ impl Session {
         }
         if speaks_elastic(config.db_type) {
             return self.elastic_indices(request.target);
+        }
+        if keeps_vectors(config.db_type) {
+            return self.vector_collections(request.target);
         }
         let database_type = database_type(&config);
         let roots = pages_table_roots(&database_type);
@@ -516,6 +528,11 @@ impl TreeObject {
         Self { table_type: Some("SEARCH_INDEX".into()), aliases, ..Self::collection(name, "") }
     }
 
+    /// A collection of vectors. `id` is what requests call it.
+    pub(crate) fn vectors(name: String, id: String) -> Self {
+        Self { table_type: Some("VECTORS".into()), signature: Some(id), ..Self::collection(name, "") }
+    }
+
     /// A collection of MongoDB, a view on some, or a time series.
     pub(crate) fn collection(name: String, kind: &str) -> Self {
         let table_type = match kind {
@@ -677,6 +694,7 @@ fn profile(database_type: &str) -> TreeProfile {
     }
     let root_schemas = matches!(database_type, "oracle" | "dameng" | "oceanbase-oracle");
     TreeProfile {
+        place: None,
         root_schemas,
         schemas: !root_schemas && has_trait(database_type, "treeSchema"),
         groups: groups.to_vec(),

@@ -2755,6 +2755,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "Espace des onglets",
+    moveWorkspace: "Déplacer vers un espace",
+    defaultWorkspace: "Espace par défaut",
+    workspaceHint: "Saisissez un nom ou choisissez un espace existant. Seuls les onglets du volet courant sont regroupés. Effacez le nom pour revenir à l’espace par défaut.",
+    workspaceSaveFailed: "Échec de l’enregistrement. Vérifiez le nom et l’état de l’onglet.",
     sql: "SQL",
     emptyGroup: "Aucun onglet ouvert",
     table: "Table",

@@ -2793,6 +2793,11 @@ export default withEnglishFallback({
     scriptExecutionNoTimeout: "腳本已開始執行，用戶端不設逾時；需要時點「停止」取消",
   },
   tabs: {
+    workspace: "分頁工作區",
+    moveWorkspace: "移至工作區",
+    defaultWorkspace: "預設工作區",
+    workspaceHint: "輸入名稱建立工作區，或選擇已有工作區。只整理目前窗格的分頁，清除名稱可移回預設工作區。",
+    workspaceSaveFailed: "無法儲存工作區，請檢查名稱或分頁狀態。",
     sql: "SQL",
     emptyGroup: "暫無開啟的頁籤",
     table: "資料表",

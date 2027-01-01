@@ -2732,6 +2732,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "탭 작업 영역",
+    moveWorkspace: "작업 영역으로 이동",
+    defaultWorkspace: "기본 작업 영역",
+    workspaceHint: "새 이름을 입력하거나 기존 작업 영역을 선택하세요. 현재 창의 탭만 그룹화합니다. 이름을 지우면 기본 작업 영역으로 돌아갑니다.",
+    workspaceSaveFailed: "저장할 수 없습니다. 이름과 탭 상태를 확인하세요.",
     sql: "SQL",
     emptyGroup: "열려 있는 탭 없음",
     table: "테이블",

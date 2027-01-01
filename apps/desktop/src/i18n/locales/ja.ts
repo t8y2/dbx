@@ -3071,6 +3071,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "タブのワークスペース",
+    moveWorkspace: "ワークスペースに移動",
+    defaultWorkspace: "既定のワークスペース",
+    workspaceHint: "新しい名前を入力するか、既存のワークスペースを選択します。現在のペインのタブのみをまとめます。名前を消すと既定に戻ります。",
+    workspaceSaveFailed: "保存できません。名前とタブの状態を確認してください。",
     sqlTruncatedOnRestore: "{count} 個のタブで SQL がセッション復元の上限を超えたため、先頭部分のみ保持されました。全文は以下に保存されました:\n{detail}",
     sqlTruncatedNoPath: "（復元ファイルを利用できないため、切り捨てられた部分は保存されませんでした）",
     sql: "SQL",

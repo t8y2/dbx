@@ -2162,6 +2162,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "Sekme çalışma alanı",
+    moveWorkspace: "Çalışma alanına taşı",
+    defaultWorkspace: "Varsayılan alan",
+    workspaceHint: "Yeni bir ad girin veya mevcut bir alan seçin. Yalnızca bu paneldeki sekmeler gruplanır. Varsayılan alana dönmek için adı silin.",
+    workspaceSaveFailed: "Kaydedilemedi. Adı ve sekme durumunu denetleyin.",
     sql: "SQL",
     emptyGroup: "Açık Sekme Yok",
     table: "Tablo",

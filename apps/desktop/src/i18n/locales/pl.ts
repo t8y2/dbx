@@ -2458,6 +2458,11 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    workspace: "Obszar kart",
+    moveWorkspace: "Przenieś do obszaru roboczego",
+    defaultWorkspace: "Obszar domyślny",
+    workspaceHint: "Wpisz nową nazwę lub wybierz istniejący obszar. Grupowane są tylko karty w bieżącym panelu. Wyczyść nazwę, aby wrócić do obszaru domyślnego.",
+    workspaceSaveFailed: "Nie udało się zapisać. Sprawdź nazwę i stan karty.",
     sql: "SQL",
     emptyGroup: "Brak otwartych kart",
     table: "Tabela",

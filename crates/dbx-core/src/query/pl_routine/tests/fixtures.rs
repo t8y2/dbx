@@ -120,6 +120,7 @@ for line in sys.stdin:
                 workspace_client_session_id: Some("ordinary-tab".into()),
                 sqlserver: None,
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Agent {
+                    backup_snapshot: false,
                     client: self.client.clone(),
                     client_session_id: "ordinary-tab".into(),
                     database: Some("APP".into()),

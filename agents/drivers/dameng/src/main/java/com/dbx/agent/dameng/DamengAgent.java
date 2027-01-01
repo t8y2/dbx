@@ -136,10 +136,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
             String value = resultSet.getString(index);
             return resultSet.wasNull() ? null : value;
         }
-        if (sqlType == Types.FLOAT) {
-            return readFloatColumn(resultSet, index);
-        }
-        return super.resultValue(resultSet, index, sqlType);
+        // Retain the Dameng-specific FLOAT, LOB, BIT and spatial conversions.
+        return resultValue(resultSet, index, sqlType);
     }
 
     // DM FLOAT is double precision (the driver reports precision 53); getFloat would round it to 7 digits.
@@ -147,6 +145,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
         double value = resultSet.getDouble(index);
         return resultSet.wasNull() ? null : value;
     }
+
+    private volatile boolean manualTransactionPinned;
     private volatile boolean legacyJdbcMetadata;
     private volatile boolean dbmsOutputInitializationSupported = true;
     private final Map<Object, Boolean> dbmsOutputInitializedConnections =
@@ -217,10 +217,43 @@ public final class DamengAgent extends AbstractJdbcAgent {
         // DamengDriverLoader owns their lifecycle; a logical session must not
         // close or clear the shared driver here.
         super.disconnect();
+        manualTransactionPinned = false;
+    }
+
+    @Override
+    public Map<String, Object> beginManualTransaction(String schema) {
+        Map<String, Object> result = super.beginManualTransaction(schema);
+        // Without the JDBC pool the RPC server normally validates and may
+        // replace the connection between requests. A backup must fail on
+        // connection loss instead of continuing outside its transaction.
+        manualTransactionPinned = true;
+        Map<String, Object> receipt = new LinkedHashMap<>(result);
+        receipt.put("manualTransactionPinned", true);
+        return receipt;
+    }
+
+    @Override
+    public boolean permitsAutomaticReconnect() {
+        return !manualTransactionPinned;
+    }
+
+    @Override
+    public Map<String, Object> commitManualTransaction() {
+        Map<String, Object> result = super.commitManualTransaction();
+        manualTransactionPinned = false;
+        return result;
+    }
+
+    @Override
+    public Map<String, Object> rollbackManualTransaction() {
+        Map<String, Object> result = super.rollbackManualTransaction();
+        manualTransactionPinned = false;
+        return result;
     }
 
     @Override
     protected void afterConnect(ConnectParams params, Connection connection) {
+        manualTransactionPinned = false;
         connectedUsername = params.getUsername();
         legacyJdbcMetadata = usesLegacyJdbcMetadata(connection);
     }
@@ -3891,7 +3924,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
             options.getMaxRows(),
             options.getFetchSize(),
             options.getTimeoutSecs(),
-            this::resultValue,
+            resultValueReader(),
             DamengAgent::statementPrintMessages
         );
     }
@@ -3904,7 +3937,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
         uncheckedVoid(() -> initializeDbmsOutputIfNeeded(sql));
         return JdbcExecutor.current().executeAll(
             requireConnected(), sql, options.getMaxRows(), options.getFetchSize(), options.getTimeoutSecs(),
-            this::resultValue, schema, this::setSchemaSQL, DamengAgent::statementPrintMessages
+            resultValueReader(), schema, this::setSchemaSQL, DamengAgent::statementPrintMessages
         );
     }
 
@@ -4024,7 +4057,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
             schema,
             this::setSchemaSQL,
             options,
-            this::resultValue,
+            resultValueReader(),
             DamengAgent::statementPrintMessages
         );
     }
@@ -4037,7 +4070,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
             schema,
             this::setSchemaSQL,
             options,
-            this::resultValue
+            resultValueReader()
         );
     }
 

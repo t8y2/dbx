@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import * as api from "@/lib/backend/api";
+import { listDatabaseBackupTables } from "@/lib/backup/databaseBackupMetadata";
+import type { DatabaseType } from "@/types/database";
 import { Button } from "@/components/ui/button";
 import TableMultiSelect from "@/components/diff/TableMultiSelect.vue";
-import { databaseBackupTableSelectionScopeKey, databaseBackupTableTargetKey, supportsScheduledDatabaseBackup, type DatabaseBackupTableTarget, type DatabaseBackupTableSelectionState } from "@/lib/backup/scheduledDatabaseBackup";
+import { databaseBackupTableSelectionScopeKey, databaseBackupTableTargetKey, type DatabaseBackupTableTarget, type DatabaseBackupTableSelectionState } from "@/lib/backup/scheduledDatabaseBackup";
 
 const props = defineProps<{
   connectionId: string;
-  databaseType?: string;
+  databaseType?: DatabaseType;
   databases: string[];
   modelValue: DatabaseBackupTableTarget[];
 }>();
@@ -28,7 +29,7 @@ const available = computed(() => new Map(tables.value.map((target) => [databaseB
 const selectedKeys = computed(() => props.modelValue.map(databaseBackupTableTargetKey));
 const missing = computed(() => (loaded.value && !loadError.value ? props.modelValue.filter((target) => !available.value.has(databaseBackupTableTargetKey(target))) : []));
 const labels = computed(() => Object.fromEntries(tables.value.map((target) => [databaseBackupTableTargetKey(target), label(target)])));
-const searchValues = computed(() => Object.fromEntries(tables.value.map((target) => [databaseBackupTableTargetKey(target), [target.database, target.schema, target.table].join(".")])));
+const searchValues = computed(() => Object.fromEntries(tables.value.map((target) => [databaseBackupTableTargetKey(target), labelParts(target).join(".")])));
 const ready = computed(() => loadedScopeKey.value === scopeKey.value && loaded.value && !loading.value && !loadError.value && props.databases.length > 0 && props.modelValue.length > 0 && missing.value.length === 0);
 watch(
   () => ({ scopeKey: scopeKey.value, ready: ready.value }),
@@ -36,9 +37,13 @@ watch(
   { immediate: true, flush: "sync" },
 );
 
+function labelParts(target: DatabaseBackupTableTarget): string[] {
+  return props.databaseType === "mysql" || props.databaseType === "dameng" ? [target.database, target.table] : [target.database, target.schema, target.table];
+}
+
 function label(target: DatabaseBackupTableTarget): string {
   // Quoting each part makes names containing dots unambiguous in the picker.
-  const parts = props.databaseType === "mysql" ? [target.database, target.table] : [target.database, target.schema, target.table];
+  const parts = labelParts(target);
   const quote = props.databaseType === "mysql" ? "`" : '"';
   return parts.map((part) => `${quote}${part.replaceAll(quote, quote + quote)}${quote}`).join(".");
 }
@@ -55,16 +60,9 @@ async function loadTables() {
   loading.value = !!connectionId && databases.length > 0;
   if (!connectionId || databases.length === 0) return;
   try {
-    if (!supportsScheduledDatabaseBackup(databaseType)) throw new Error("Unsupported backup connection");
-    const result = await Promise.all(
-      databases.map(async (database) => {
-        const schemas = databaseType === "mysql" ? [database] : (await api.listSchemas(connectionId, database)).filter((schema) => schema !== "information_schema" && !schema.startsWith("pg_"));
-        const groups = await Promise.all(schemas.map(async (schema) => (await api.listTables(connectionId, database, schema)).map((table) => ({ database, schema, table: table.name }))));
-        return groups.flat();
-      }),
-    );
+    const result = await listDatabaseBackupTables(connectionId, databaseType, databases);
     if (current !== generation) return;
-    tables.value = [...new Map(result.flat().map((target) => [databaseBackupTableTargetKey(target), target])).values()].sort((left, right) => label(left).localeCompare(label(right)));
+    tables.value = [...new Map(result.map((target) => [databaseBackupTableTargetKey(target), target])).values()].sort((left, right) => label(left).localeCompare(label(right)));
     loadedScopeKey.value = requestedScopeKey;
     loaded.value = true;
   } catch {

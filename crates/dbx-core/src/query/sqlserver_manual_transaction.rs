@@ -203,6 +203,7 @@ pub async fn begin(
             cleanup_guard,
         },
         Some(PoolKind::Agent(client)) => TxnConnection::Agent {
+            backup_snapshot: false,
             client,
             client_session_id,
             database: database_context.map(str::to_owned),
@@ -1054,6 +1055,7 @@ for line in sys.stdin:
                     ends: state.sqlserver_transaction_ends.clone(),
                 }),
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Agent {
+                    backup_snapshot: false,
                     client: Arc::new(PooledAgentClient::new(client)),
                     client_session_id,
                     database: Some("db".to_owned()),

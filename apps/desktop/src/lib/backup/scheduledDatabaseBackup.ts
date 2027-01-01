@@ -25,9 +25,9 @@ export function normalizeDatabaseBackupOutputCompression(value: unknown): Databa
   return value === "gzip" || value === "nb3" ? value : "none";
 }
 
-const CONSISTENT_BACKUP_DATABASE_TYPES = new Set(["mysql", "postgres", "opengauss"]);
+const CONSISTENT_BACKUP_DATABASE_TYPES = new Set(["mysql", "postgres", "opengauss", "kingbase", "dameng"]);
 // The backend writes and restores Navicat `.nb3` archives for MySQL and PostgreSQL only
-// (`navicat_nb3.rs`); openGauss backups must use plain or gzipped SQL.
+// (`navicat_nb3.rs`); openGauss, Kingbase and Dameng backups must use plain or gzipped SQL.
 const NAVICAT_BACKUP_DATABASE_TYPES = new Set<DatabaseType>(["mysql", "postgres"]);
 
 export class DatabaseBackupConnectionQueue {
@@ -66,8 +66,11 @@ export function supportsNavicatBackupFormat(databaseTypes: readonly (DatabaseTyp
 }
 
 export function resolveScheduledDatabaseBackupTargets(configuredDatabases: readonly string[], availableDatabases: readonly string[], databaseType?: DatabaseType): string[] {
-  const available = [...new Set(availableDatabases.map((database) => database.trim()).filter(Boolean))];
-  if (configuredDatabases.length === 0) return available.filter((database) => !isSystemDatabaseName(databaseType, database));
+  const userTargetsOnly = databaseType === "dameng" || databaseType === "kingbase";
+  const excludeSystem = userTargetsOnly || configuredDatabases.length === 0;
+  const names = userTargetsOnly ? availableDatabases : availableDatabases.map((database) => database.trim());
+  const available = [...new Set(names.filter((database) => database.trim() && !(excludeSystem && isSystemDatabaseName(databaseType, database))))];
+  if (configuredDatabases.length === 0) return available;
 
   const missing = configuredDatabases.filter((database) => !available.includes(database));
   if (missing.length > 0) {

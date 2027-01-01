@@ -59,6 +59,63 @@ class DamengAgentTest extends JdbcFakeExecutionBehaviorTest {
     }
 
     @Test
+    void manualTransactionsPreventReconnectUntilCommitOrRollbackSucceeds() {
+        DamengAgent agent = new DamengAgent();
+        assertThrows(IllegalStateException.class, () -> agent.beginManualTransaction(null));
+        assertTrue(agent.permitsAutomaticReconnect());
+        TestSupport.setPrivateConnection(agent, transactionConnection(false));
+        var receipt = agent.beginManualTransaction(null);
+        assertEquals(true, receipt.get("ok"));
+        assertEquals(true, receipt.get("manualTransactionPinned"));
+        assertFalse(agent.permitsAutomaticReconnect());
+        assertThrows(IllegalStateException.class, () -> agent.beginManualTransaction(null));
+        assertFalse(agent.permitsAutomaticReconnect());
+        agent.rollbackManualTransaction();
+        assertTrue(agent.permitsAutomaticReconnect());
+
+        agent.beginManualTransaction(null);
+        assertFalse(agent.permitsAutomaticReconnect());
+        agent.commitManualTransaction();
+        assertTrue(agent.permitsAutomaticReconnect());
+    }
+
+    @Test
+    void failedRollbackDoesNotLetTheRpcServerReplaceTheConnection() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, transactionConnection(true));
+        agent.beginManualTransaction(null);
+        RuntimeException error = assertThrows(RuntimeException.class, agent::rollbackManualTransaction);
+        assertEquals("connection lost", error.getCause().getMessage());
+        assertFalse(agent.permitsAutomaticReconnect());
+        agent.disconnect();
+        assertTrue(agent.permitsAutomaticReconnect());
+    }
+
+    private static Connection transactionConnection(boolean failRollback) {
+        return (Connection) Proxy.newProxyInstance(
+            Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, new InvocationHandler() {
+                private boolean autoCommit = true;
+
+                @Override
+                public Object invoke(Object proxy, Method method, Object[] args) throws SQLException {
+                    return switch (method.getName()) {
+                        case "getAutoCommit" -> autoCommit;
+                        case "setAutoCommit" -> {
+                            autoCommit = (boolean) args[0];
+                            yield null;
+                        }
+                        case "rollback" -> {
+                            if (failRollback) throw new SQLException("connection lost");
+                            yield null;
+                        }
+                        default -> defaultValue(method.getReturnType());
+                    };
+                }
+            }
+        );
+    }
+
+    @Test
     void executeQueryReturnsPlanRowsForExplainStatements() {
         DamengAgent agent = new DamengAgent();
         TestSupport.setPrivateConnection(agent, JdbcAgentFake.connection());

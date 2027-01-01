@@ -36,6 +36,29 @@ it("accepts JSON, distinguishes empty text from NULL, and never expands a placeh
   expect(html).toContain("<p>{{name}}</p>");
 });
 
+it("treats numeric and boolean YAML defaults and replacements as display text", () => {
+  const template = `fields:
+  qty: { column: qty, default: 0, replace: [1, false] }
+  ok: { column: ok, default: false, replace: [true, 1] }
+  code: { column: code, default: 9007199254740993, replace: [0, "<b>none</b>"] }
+html: "<p>{{qty}} / {{ok}} / {{code}}</p>"`;
+  const html = buildRowDocument(template, {
+    columns: ["qty", "ok", "code"],
+    rows: [
+      [null, null, null],
+      ["1", "true", "0"],
+      ["", "", ""],
+    ],
+  });
+  expect(html).toContain("<p>0 / false / 9007199254740993</p>");
+  expect(html).toContain("<p>false / 1 / &lt;b&gt;none&lt;/b&gt;</p>");
+  expect(html).toContain("<p> /  / </p>");
+});
+
+it.each(["default: null", "default: .inf", "default: [1]", "replace: ['', 0]", "replace: [false, {a: 1}]", "replace: [1, null]"])("rejects invalid field values %s", (field) => {
+  expect(() => buildRowDocument(`fields: { n: { column: name, ${field} } }\nhtml: "<p>{{n}}</p>"`, sample)).toThrow();
+});
+
 it.each(["<script>1</script>", "<meta http-equiv='refresh'>", '<i onclick="foo">text</i>', '<span class="{{name}}">value</span>', "<style>{{name}}</style>", "<p>{{missing}}</p>"])("refuses active or ambiguous template content %#", (html) => {
   expect(() => buildRowDocument(JSON.stringify({ fields: { name: { column: "name" } }, html }), sample)).toThrow();
 });

@@ -24,15 +24,22 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+function fieldText(value: unknown, key: "default" | "replace") {
+  if (typeof value === "string" || typeof value === "boolean" || typeof value === "bigint" || (typeof value === "number" && Number.isFinite(value))) return String(value);
+  throw new Error(key);
+}
+
 function bindField(config: unknown, columns: string[]) {
   if (!record(config) || typeof config.column !== "string") throw new Error("fields");
   const index = columns.indexOf(config.column);
   if (index < 0 || columns.lastIndexOf(config.column) !== index) throw new Error("column");
   const { format, replace } = config;
-  if (config.default !== undefined && typeof config.default !== "string") throw new Error("default");
+  const fallback = config.default === undefined ? "" : fieldText(config.default, "default");
   if (format !== undefined && format !== "date" && format !== "number") throw new Error("format");
-  if (replace !== undefined && (!Array.isArray(replace) || replace.length !== 2 || typeof replace[0] !== "string" || !replace[0] || typeof replace[1] !== "string")) throw new Error("replace");
-  const fallback = config.default ?? "";
+  if (replace !== undefined && (!Array.isArray(replace) || replace.length !== 2)) throw new Error("replace");
+  const from = replace === undefined ? undefined : fieldText(replace[0], "replace");
+  const to = replace === undefined ? "" : fieldText(replace[1], "replace");
+  if (from === "") throw new Error("replace");
   return (row: RowDocumentSource["rows"][number]) => {
     const value = row[index];
     if (value === undefined) throw new Error("column");
@@ -41,10 +48,10 @@ function bindField(config: unknown, columns: string[]) {
     let text = value;
     if (format === "date") text = applyColumnFormatter(text, { kind: "datetime", unit: "auto", pattern: "YYYY-MM-DD", timezone: undefined });
     if (format === "number") text = applyColumnFormatter(text, { kind: "number", useGrouping: true });
-    if (Array.isArray(replace) && text.includes(replace[0])) {
-      const parts = text.split(replace[0]);
-      if (text.length + (parts.length - 1) * (replace[1].length - replace[0].length) > maxDocumentLength) throw new Error("size");
-      text = parts.join(replace[1]);
+    if (from && text.includes(from)) {
+      const parts = text.split(from);
+      if (text.length + (parts.length - 1) * (to.length - from.length) > maxDocumentLength) throw new Error("size");
+      text = parts.join(to);
     }
     return text;
   };
@@ -52,7 +59,8 @@ function bindField(config: unknown, columns: string[]) {
 
 export function buildRowDocument(source: string, data: RowDocumentSource): string {
   if (!source.trim() || source.length > maxTemplateLength || !data.rows.length || data.rows.length > maxDocumentRows) throw new Error("size");
-  const doc = parseDocument(source);
+  // 模板中的整数可能是超出安全整数范围的编号，转换为展示文本前保留原精度。
+  const doc = parseDocument(source, { intAsBigInt: true });
   if (doc.errors.length || doc.warnings.length) throw new Error("template");
   const spec: unknown = doc.toJS({ maxAliasCount: 0 });
   if (!record(spec) || !record(spec.fields) || typeof spec.html !== "string" || !spec.html.trim()) throw new Error("template");

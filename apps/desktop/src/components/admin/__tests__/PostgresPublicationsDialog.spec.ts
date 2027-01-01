@@ -4,6 +4,7 @@ import { createApp, h, nextTick, ref } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
 import * as api from "@/lib/backend/api";
+import { supportsPostgresPublications } from "@/lib/table/tableStructureCapabilities";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import type { QueryResult } from "@/types/database";
@@ -123,4 +124,30 @@ it("ignores a metadata response delivered after closing", async () => {
   await nextTick();
   expect(document.querySelector("[data-publication]")).toBeNull();
   expect(query.tabs).toHaveLength(0);
+});
+
+it.each([
+  [undefined, undefined, false],
+  ["postgres", "unknown", false],
+  ["postgres", "PostgreSQL 14.18 on x86_64", false],
+  ["polardb-postgres", "14.9", false],
+  ["polardb-postgres", "PostgreSQL 15.7", true],
+  ["opentenbase", "PostgreSQL 15.7", false],
+  ["postgres", "15", true],
+  [undefined, "PostgreSQL 16.16 on aarch64", true],
+] as const)("checks the profile %s and version %s before requesting publications", (profile, version, supported) => {
+  expect(supportsPostgresPublications("postgres", profile, version)).toBe(supported);
+});
+
+it("explains when the current table is not eligible and offers no draft", async () => {
+  await mount(false, Promise.resolve({ ...result, rows: [] }));
+  await vi.waitFor(() => expect(document.body.textContent).toContain(i18n.global.t("grid.postgresPublicationUnavailable")));
+  expect(document.querySelector("[data-publication-create]")).toBeNull();
+});
+
+it("allows an eligible table in a database without publications", async () => {
+  await mount(false, Promise.resolve({ ...result, rows: [[null, "", "", 0]] }));
+  await vi.waitFor(() => expect(document.querySelector("[data-publication-create]")).toBeTruthy());
+  expect(document.body.textContent).toContain(i18n.global.t("common.noResults"));
+  expect(document.body.textContent).not.toContain(i18n.global.t("grid.postgresPublicationUnavailable"));
 });

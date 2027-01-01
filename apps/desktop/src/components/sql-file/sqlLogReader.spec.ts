@@ -74,3 +74,17 @@ it("rejects invalid UTF-8 instead of silently changing the log", async () => {
   await reader.close();
   expect(close).toHaveBeenCalledOnce();
 });
+
+it("releases a handle returned after the user closes the viewer", async () => {
+  const { reader, close } = fixture(bytes("SELECT 1;"));
+  let resolveOpen!: (handle: unknown) => void;
+  const read = vi.fn();
+  open.mockImplementationOnce(() => new Promise((resolve) => (resolveOpen = resolve)));
+  const pending = reader.poll();
+  await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+  await reader.close();
+  resolveOpen({ read, close });
+  await pending;
+  expect(close).toHaveBeenCalledOnce();
+  expect(read).not.toHaveBeenCalled();
+});

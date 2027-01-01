@@ -19,7 +19,7 @@ export type TableVGroupDropPosition = "before" | "after" | "inside";
  * procedures / triggers 对应 #9446 方向一与 #9733；其余容器类别为同一机制的
  * 全量补齐（与 groupDefs 的库级对象容器一一对应）。
  */
-export type TableVGroupObjectKind = "databases" | "tables" | "views" | "materialized_views" | "procedures" | "functions" | "triggers" | "sequences" | "events" | "synonyms" | "jobs" | "packages" | "types";
+export type TableVGroupObjectKind = "databases" | "tables" | "views" | "materialized_views" | "procedures" | "functions" | "table_valued_functions" | "scalar_functions" | "triggers" | "sequences" | "events" | "synonyms" | "jobs" | "packages" | "types";
 
 export interface TableVGroupScope {
   connectionId?: string;
@@ -102,6 +102,12 @@ export function tableVGroupScopeKey(scope: TableVGroupScope): string | null {
   return parts.join("\u0000");
 }
 
+/** Groups made before SQL Server functions were split into two folders are stored for the flat folder. */
+export function flatFunctionVGroupScopeKey(scope: TableVGroupScope): string | null {
+  if (scope.objectType !== "table_valued_functions" && scope.objectType !== "scalar_functions") return null;
+  return tableVGroupScopeKey({ ...scope, objectType: "functions" });
+}
+
 const TABLE_VGROUP_NODE_ID_PREFIX = "table-vgroup:";
 
 const TABLE_VGROUP_LAYOUT_VERSION = 1;
@@ -135,6 +141,11 @@ export function tableVGroupKindOfContainerNode(node: Pick<TreeNode, "type" | "ta
     case "group-internal-functions":
     case "group-udf-functions":
       return "functions";
+    // Separate layouts: a complete listing of one folder prunes members it does not contain.
+    case "group-table-valued-functions":
+      return "table_valued_functions";
+    case "group-scalar-functions":
+      return "scalar_functions";
     case "group-triggers":
       // 双栖 type：库级触发器列表与表结构子组共用；表子级带 tableName。
       return node.tableName ? null : "triggers";
@@ -167,6 +178,8 @@ const TABLE_VGROUP_KIND_ROW_TYPES: Record<TableVGroupObjectKind, Record<string, 
   materialized_views: { materialized_view: true },
   procedures: { procedure: true },
   functions: { function: true },
+  table_valued_functions: { function: true },
+  scalar_functions: { function: true },
   triggers: { trigger: true },
   sequences: { sequence: true },
   events: { event: true },
@@ -1023,6 +1036,26 @@ export function collectTableTreeNames(nodes: readonly TreeNode[], kind: TableVGr
   };
   walk(nodes);
   return names;
+}
+
+/**
+ * The part of a flat functions layout that belongs to one of the split folders.
+ * `names` must be the complete list of that folder. A group whose members all
+ * live in the other folder is left out; one that was already empty is kept.
+ */
+export function splitFunctionVGroupLayout(layout: TableVGroupLayout, names: ReadonlySet<string>): TableVGroupLayout {
+  const keptGroupIds = new Set<string>();
+  const split = (entries: TableVGroupOrderEntry[]): TableVGroupOrderEntry[] =>
+    entries.flatMap((entry): TableVGroupOrderEntry[] => {
+      if (entry.type === "table") return names.has(entry.name) ? [{ ...entry }] : [];
+      const members = entryChildren(entry);
+      const children = split(members);
+      if (members.length && !children.length) return [];
+      keptGroupIds.add(entry.id);
+      return [{ type: "group", id: entry.id, children }];
+    });
+  const order = split(layout.order);
+  return { enabled: layout.enabled, version: layout.version, groups: layout.groups.filter((group) => keptGroupIds.has(group.id)), order };
 }
 
 /**

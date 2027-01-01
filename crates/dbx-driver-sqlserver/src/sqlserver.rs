@@ -3544,8 +3544,21 @@ fn sqlserver_hidden_schema_names() -> &'static [&'static str] {
     ]
 }
 
-pub async fn list_objects(client: &mut SqlServerClient, schema: &str) -> Result<Vec<crate::types::ObjectInfo>, String> {
-    let sql = sqlserver_list_objects_sql(schema);
+/// Object type reported for functions that return a table, when the caller asked for split function kinds.
+pub const TABLE_VALUED_FUNCTION_OBJECT_TYPE: &str = "FUNCTION_TABLE_VALUED";
+/// Object type reported for functions that return a single value, when the caller asked for split function kinds.
+pub const SCALAR_FUNCTION_OBJECT_TYPE: &str = "FUNCTION_SCALAR";
+
+/// Lists the objects of `schema`.
+///
+/// Functions are reported as plain `FUNCTION` unless `split_function_kinds` is set, so only
+/// callers that ask for the narrower kinds have to know about them.
+pub async fn list_objects(
+    client: &mut SqlServerClient,
+    schema: &str,
+    split_function_kinds: bool,
+) -> Result<Vec<crate::types::ObjectInfo>, String> {
+    let sql = sqlserver_list_objects_sql(schema, split_function_kinds);
     let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows
@@ -3569,8 +3582,13 @@ pub async fn list_objects(client: &mut SqlServerClient, schema: &str) -> Result<
         .collect())
 }
 
-fn sqlserver_list_objects_sql(schema: &str) -> String {
+fn sqlserver_list_objects_sql(schema: &str, split_function_kinds: bool) -> String {
     let s = schema.replace('\'', "''");
+    let (scalar_function, table_valued_function) = if split_function_kinds {
+        (SCALAR_FUNCTION_OBJECT_TYPE, TABLE_VALUED_FUNCTION_OBJECT_TYPE)
+    } else {
+        ("FUNCTION", "FUNCTION")
+    };
     let object_visibility = sqlserver_visible_object_predicate();
     format!(
         "SELECT o.name, \
@@ -3578,11 +3596,11 @@ fn sqlserver_list_objects_sql(schema: &str) -> String {
            WHEN 'U' THEN 'TABLE' \
            WHEN 'V' THEN 'VIEW' \
            WHEN 'P' THEN 'PROCEDURE' \
-           WHEN 'FN' THEN 'FUNCTION' \
-           WHEN 'IF' THEN 'FUNCTION' \
-           WHEN 'TF' THEN 'FUNCTION' \
-           WHEN 'FS' THEN 'FUNCTION' \
-           WHEN 'FT' THEN 'FUNCTION' \
+           WHEN 'FN' THEN '{scalar_function}' \
+           WHEN 'IF' THEN '{table_valued_function}' \
+           WHEN 'TF' THEN '{table_valued_function}' \
+           WHEN 'FS' THEN '{scalar_function}' \
+           WHEN 'FT' THEN '{table_valued_function}' \
            ELSE o.type_desc \
          END AS object_type, \
          o.create_date, \
@@ -8212,10 +8230,29 @@ mod tests {
 
     #[test]
     fn sqlserver_list_objects_sql_includes_timestamps() {
-        let sql = sqlserver_list_objects_sql("dbo");
+        let sql = sqlserver_list_objects_sql("dbo", false);
 
         assert!(sql.contains("create_date"));
         assert!(sql.contains("modify_date"));
+    }
+
+    #[test]
+    fn sqlserver_list_objects_sql_splits_function_kinds_only_on_request() {
+        let plain = sqlserver_list_objects_sql("dbo", false);
+        let split = sqlserver_list_objects_sql("dbo", true);
+
+        for function_type in ["FN", "IF", "TF", "FS", "FT"] {
+            assert!(plain.contains(&format!("WHEN '{function_type}' THEN 'FUNCTION' ")), "{function_type}");
+        }
+        for (function_type, expected) in [
+            ("FN", "FUNCTION_SCALAR"),
+            ("FS", "FUNCTION_SCALAR"),
+            ("IF", "FUNCTION_TABLE_VALUED"),
+            ("TF", "FUNCTION_TABLE_VALUED"),
+            ("FT", "FUNCTION_TABLE_VALUED"),
+        ] {
+            assert!(split.contains(&format!("WHEN '{function_type}' THEN '{expected}' ")), "{function_type}");
+        }
     }
 
     #[test]
@@ -8227,7 +8264,7 @@ mod tests {
             "(o.is_ms_shipped = 0 OR s.name = 'cdc' OR DB_NAME() IN ('master', 'model', 'msdb', 'tempdb'))"
         );
         assert!(sqlserver_list_tables_sql("cdc", None, Some(200), None).contains(predicate));
-        assert!(sqlserver_list_objects_sql("cdc").contains(predicate));
+        assert!(sqlserver_list_objects_sql("cdc", false).contains(predicate));
     }
 
     #[test]
@@ -8237,7 +8274,9 @@ mod tests {
         assert!(predicate.contains("DB_NAME() IN ('master', 'model', 'msdb', 'tempdb')"));
         assert!(sqlserver_list_tables_sql("dbo", None, Some(200), None).contains(predicate));
         assert!(sqlserver_table_objects_sql("dbo", None, Some(200), None).contains(predicate));
-        assert!(sqlserver_list_objects_sql("dbo").contains(predicate));
+        for split_function_kinds in [false, true] {
+            assert!(sqlserver_list_objects_sql("dbo", split_function_kinds).contains(predicate));
+        }
         assert!(super::sqlserver_object_statistics_dmv_sql("dbo").contains(predicate));
         assert!(super::sqlserver_object_statistics_catalog_sql("dbo").contains(predicate));
     }

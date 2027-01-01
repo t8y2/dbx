@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource } from "@/lib/sidebar/databaseObjectTemplates";
+import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource, sqlServerFunctionTemplatesForGroup } from "@/lib/sidebar/databaseObjectTemplates";
+import { splitSqlStatementRanges, statementRangeAtCursor } from "@/lib/sql/sqlStatementRanges";
+import { routineDefinitionKind } from "@/lib/table/routineDefinitionSave";
 
 // #16030：从「新建存储过程 / 函数 / 触发器」打开的标签页必须带上对象身份，
 // 这样保存走「写回数据库」而不是「存成 SQL 库文件」。名称必须与模板里的 SQL 一致，
@@ -9,6 +11,46 @@ import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource } from "@/li
 // 不能按占位名去替换或删除——评审时用库里已有的 `new_procedure` 复现过它被草稿删掉。
 const node = (type: string, extra: Record<string, unknown> = {}) => ({ type, database: "app", schema: "app", tableName: "orders", ...extra }) as never;
 const connection = (db_type?: string, extra: Record<string, unknown> = {}) => ({ db_type, ...extra }) as never;
+
+describe("SQL Server function templates", () => {
+  const inline = "contextMenu.createInlineTableValuedFunction";
+  const multiStatement = "contextMenu.createMultiStatementTableValuedFunction";
+  const scalar = "contextMenu.createScalarFunction";
+
+  it.each([
+    ["group-function-kinds", [inline, multiStatement, scalar]],
+    ["group-functions", [inline, multiStatement, scalar]],
+    ["group-table-valued-functions", [inline, multiStatement]],
+    ["group-scalar-functions", [scalar]],
+    ["group-procedures", []],
+  ])("offers the kinds that belong in %s", (group, titleKeys) => {
+    expect(sqlServerFunctionTemplatesForGroup(connection("sqlserver"), node(group)).map((template) => template.titleKey)).toEqual(titleKeys);
+  });
+
+  it("creates the function in the folder's schema with the matching return clause", () => {
+    const sql = sqlServerFunctionTemplatesForGroup(connection("sqlserver"), node("group-function-kinds", { schema: "a]b" })).map((template) => template.sql);
+    expect(sql.every((text) => text.includes("\nCREATE FUNCTION [a]]b].[new_function]\n"))).toBe(true);
+    expect(sql[0]).toContain("RETURNS TABLE\n");
+    expect(sql[1]).toContain("RETURNS @Table_Var TABLE\n");
+    expect(sql[2]).toContain("RETURNS INT\n");
+  });
+
+  it("runs and saves as one function definition from the top of the tab", () => {
+    for (const { sql } of sqlServerFunctionTemplatesForGroup(connection("sqlserver"), node("group-function-kinds"))) {
+      expect(statementRangeAtCursor(sql, 0, "sqlserver")?.sql).toBe(sql);
+      expect(splitSqlStatementRanges(sql, "sqlserver")).toHaveLength(1);
+      expect(routineDefinitionKind(sql, "sqlserver")).toBe("FUNCTION");
+    }
+  });
+
+  it("offers nothing where a function cannot be created", () => {
+    const group = "group-function-kinds";
+    expect(sqlServerFunctionTemplatesForGroup(connection("sqlserver", { read_only: true }), node(group))).toEqual([]);
+    expect(sqlServerFunctionTemplatesForGroup(connection("sqlserver"), node(group, { linkedServer: "SRV" }))).toEqual([]);
+    expect(sqlServerFunctionTemplatesForGroup(connection("mysql"), node("group-functions"))).toEqual([]);
+    expect(sqlServerFunctionTemplatesForGroup(undefined, node(group))).toEqual([]);
+  });
+});
 
 describe("template object source", () => {
   it("marks MySQL templates as drafts named after the object inside the SQL", () => {

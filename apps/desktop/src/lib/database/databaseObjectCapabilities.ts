@@ -1,7 +1,7 @@
 import type { DatabaseType } from "@/types/database";
 import type { OracleRoutineKind } from "@/types/schemaDiff";
 
-export type SidebarObjectKind = "TABLE" | "VIEW" | "MATERIALIZED_VIEW" | "PROCEDURE" | "FUNCTION" | "FUNCTION_INTERNAL" | "FUNCTION_UDF" | "TRIGGER" | "EVENT" | "SEQUENCE" | "INDEX" | "SYNONYM" | "JOB" | "PACKAGE" | "PACKAGE_BODY" | "TYPE" | "TYPE_BODY";
+export type SidebarObjectKind = "TABLE" | "VIEW" | "MATERIALIZED_VIEW" | "PROCEDURE" | "FUNCTION" | "FUNCTION_INTERNAL" | "FUNCTION_UDF" | "FUNCTION_TABLE_VALUED" | "FUNCTION_SCALAR" | "TRIGGER" | "EVENT" | "SEQUENCE" | "INDEX" | "SYNONYM" | "JOB" | "PACKAGE" | "PACKAGE_BODY" | "TYPE" | "TYPE_BODY";
 
 export interface DatabaseObjectCapabilities {
   sidebarObjects: SidebarObjectKind[];
@@ -302,6 +302,8 @@ export function normalizeSidebarObjectKind(type: string): SidebarObjectKind {
   const normalized = value.replace(/[\s-]+/g, "_");
   if (normalized.includes("FUNCTION_INTERNAL")) return "FUNCTION_INTERNAL";
   if (normalized.includes("FUNCTION_UDF")) return "FUNCTION_UDF";
+  if (normalized.includes("FUNCTION_TABLE_VALUED")) return "FUNCTION_TABLE_VALUED";
+  if (normalized.includes("FUNCTION_SCALAR")) return "FUNCTION_SCALAR";
   if (normalized.includes("PACKAGE_BODY")) return "PACKAGE_BODY";
   if (normalized.includes("TYPE_BODY")) return "TYPE_BODY";
   if (normalized.includes("PACKAGE")) return "PACKAGE";

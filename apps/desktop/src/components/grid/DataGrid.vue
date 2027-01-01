@@ -105,6 +105,7 @@ import DataGridExtractorDialog from "@/components/grid/DataGridExtractorDialog.v
 import DataGridColumnHeader from "@/components/grid/DataGridColumnHeader.vue";
 import { dataGridColumnSourceText } from "@/lib/dataGrid/columnSourceText";
 import { formatDataGridColumnMetadataForCopy } from "@/lib/dataGrid/dataGridColumnMetadataCopy";
+import DataGridResultConditions from "@/components/grid/DataGridResultConditions.vue";
 import DataGridQueryControls from "@/components/grid/DataGridQueryControls.vue";
 import DataGridFilterBuilder from "@/components/grid/DataGridFilterBuilder.vue";
 import DataGridFilterModeOrderDialog from "@/components/grid/DataGridFilterModeOrderDialog.vue";
@@ -130,6 +131,7 @@ import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetails
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 import GridSnapshotDialog from "@/components/grid/GridSnapshotDialog.vue";
 import type { QueryResult, ColumnInfo, ConstraintInfo, DatabaseType, DorisTableLayout, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TriggerInfo, TableInfoTab, QueryResultSourceColumnRef, QueryPageJumpProgress } from "@/types/database";
+import { isLocalSortTransition } from "@/lib/query/results/resultViewState";
 import { isQueryExecutionErrorResult, queryResultFailure, resultPaginationFailures } from "@/lib/query/queryResultError";
 import { shouldNavigateFromTableInfoColumnClick } from "@/lib/table/tableInfoColumnNavigation";
 import { tableInfoTabForDrawerToggle } from "@/lib/table/tableInfoTabPreference";
@@ -1565,6 +1567,7 @@ const localColumnFilters = ref<Record<number, Set<string>>>(restoreDataGridLocal
 // (which keeps its server-side WHERE filtering). Keyed by column index so a
 // filter on a second column AND-composes with the first instead of replacing it.
 const resultClientFilters = ref<Record<number, ResultClientFilter>>({});
+const resultConditionGeneration = ref(props.viewGeneration);
 const canClientFilterResult = computed(() => !canUseWhereSearch.value);
 /** True while at least one in-memory cell filter actually narrows the rows. */
 const hasResultClientFilters = computed(() => canClientFilterResult.value && Object.keys(resultClientFilters.value).length > 0);
@@ -1649,6 +1652,22 @@ const allFilterModeOptions: Array<{ value: FilterMode; labelKey: string }> = [
 ];
 const supportedFilterModeOptions = computed(() => allFilterModeOptions.filter((option) => filterModeIsSupportedForDatabase(option.value, resolvedDatabaseType.value)));
 const filterModeOptions = computed(() => orderDataGridFilterModeOptions(resolvedDatabaseType.value, supportedFilterModeOptions.value));
+const clientMode: Partial<Record<FilterMode, ResultClientFilterMode>> = {
+  equals: "equals",
+  "not-equals": "not-equals",
+  like: "like",
+  "not-like": "not-like",
+  "less-than": "less-than",
+  "greater-than": "greater-than",
+  "is-null": "is-null",
+  "is-not-null": "is-not-null",
+};
+const resultConditionModes = computed(() =>
+  filterModeOptions.value.flatMap((option) => {
+    const value = clientMode[option.value];
+    return value ? [{ value, labelKey: option.labelKey }] : [];
+  }),
+);
 const defaultFilterMode = computed(() => filterModeOptions.value[0]?.value);
 const filterModeOrderDialogOpen = ref(false);
 function openFilterModeOrderDialog() {
@@ -5963,7 +5982,9 @@ function closeSqlPreview() {
 // generation, so keying the reset on the object dropped the filter (#13419).
 watch(
   () => props.viewGeneration,
-  () => {
+  (current, previous) => {
+    if (isLocalSortTransition(props.result.rows, previous, current)) return;
+    resultConditionGeneration.value = current;
     resultClientFilters.value = {};
   },
 );
@@ -6051,10 +6072,12 @@ const showQuickEntryDraftRow = computed(() =>
     hasPendingChanges: hasPendingChanges.value,
   }),
 );
+const showResultConditions = computed(() => isResultsContext.value && !!props.onEditResultFilter && !hasSearchBarSlot.value && !showTranspose.value && filterEditorView.value === "conditions" && resultConditionIndexes.value.length > 0);
 const showDataGridTopbar = computed(
   () =>
     (useTransaction.value && !!effectiveEditable.value && hasDataGridSaveTarget.value) ||
     hasLocalColumnFilters.value ||
+    showResultConditions.value ||
     canShowWhereSearch.value ||
     hasSearchBarSlot.value ||
     hasResultToolbarLeadingSlot.value ||
@@ -9509,16 +9532,6 @@ async function applyContextFilter(mode: FilterMode) {
     if (!canClientFilterResult.value) return;
     // The client filter mirrors the server submenu minus "custom", which is a
     // SQL condition with no in-memory semantics.
-    const clientMode: Partial<Record<FilterMode, ResultClientFilterMode>> = {
-      equals: "equals",
-      "not-equals": "not-equals",
-      like: "like",
-      "not-like": "not-like",
-      "less-than": "less-than",
-      "greater-than": "greater-than",
-      "is-null": "is-null",
-      "is-not-null": "is-not-null",
-    };
     const mapped = clientMode[mode];
     if (!mapped) return;
     const target = contextFilterTarget.value;
@@ -9837,6 +9850,16 @@ const CELL_FORMAT_CACHE_STRING_KEY_MAX_LENGTH = 512;
 
 const resolvedColumnFormatters = computed(() => props.result.columns.map((_, columnIndex) => columnFormatter(columnIndex)));
 const statisticsColumnIndexes = computed(() => visibleColumnIndexes.value.filter((index) => resolvedColumnFormatters.value[index]?.kind !== "mask"));
+const resultConditionIndexes = computed(() => {
+  const partial = new Set(props.result.large_value_cells?.map((cell) => cell.column_index));
+  return statisticsColumnIndexes.value.filter((index) => !partial.has(index));
+});
+
+function applyResultCondition(filter: ResultClientFilter) {
+  if (!showResultConditions.value || props.loading || !resultConditionIndexes.value.includes(filter.colIndex)) return;
+  resultClientFilters.value = { ...resultClientFilters.value, [filter.colIndex]: filter };
+}
+
 const displayColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
 const exportColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter) => (formatter?.kind === "enum-mapping" ? undefined : formatter)));
 const exportDisplayColumnFormatters = computed(() => exportColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
@@ -18244,6 +18267,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   </SelectContent>
                 </Select>
               </div>
+              <Button v-if="showResultConditions" data-result-toggle type="button" variant="ghost" size="sm" class="h-6 shrink-0 gap-1 px-2 text-xs" :aria-expanded="filterBuilderOpen" :title="t('tabs.batchLoadedRowsOnly')" @click="filterBuilderOpen = !filterBuilderOpen">
+                <Filter class="size-3" />{{ t("grid.localFilter") }} · {{ t("tabs.batchExportLoadedRows", { rows: result.rows.length }) }}
+              </Button>
               <template v-if="hasLocalColumnFilters && !canShowWhereSearch && !hasSearchBarSlot">
                 <div class="flex items-center gap-1 px-2 py-0.5 min-w-0">
                   <button type="button" class="flex shrink-0 items-center gap-1 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/15" :title="t('grid.clearLocalFilters')" @click="clearLocalFilter()">
@@ -18461,6 +18487,23 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </DataGridToolbar>
         </div>
         <slot name="query-workbenches" />
+        <DataGridResultConditions
+          v-if="showResultConditions && filterBuilderOpen"
+          :key="resultConditionGeneration"
+          :columns="result.columns"
+          :indexes="resultConditionIndexes"
+          :column-types="allColumnTypes"
+          :database-type="resolvedDatabaseType"
+          :filters="resultClientFilters"
+          :options="resultConditionModes"
+          :sort-index="sortColIndex"
+          :sort-direction="sortDir"
+          :show-sort="dataGridOrderByVisible"
+          :disabled="loading"
+          @apply="applyResultCondition"
+          @clear="clearResultClientFilters"
+          @sort="applyColumnSort"
+        />
         <DataGridFilterWorkbench
           v-if="canUseWhereSearch && filterEditorView === 'conditions' && filterBuilderOpen"
           ref="filterWorkbenchRef"

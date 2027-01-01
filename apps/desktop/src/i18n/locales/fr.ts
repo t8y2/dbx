@@ -9327,6 +9327,7 @@ export default withEnglishFallback({
     batchSizeAuto: "Automatique",
   },
   tableImport: {
+    uppercaseOracleNames: "Passer les noms simples des tables et colonnes en majuscules pour toutes les nouvelles tables Oracle",
     title: "Importer des données de table",
     minimize: "Réduire l'import",
     restoreImport: "Restaurer l'import",

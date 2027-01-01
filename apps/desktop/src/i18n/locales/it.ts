@@ -8916,6 +8916,7 @@ export default withEnglishFallback({
     batchSizeAuto: "Automatico",
   },
   tableImport: {
+    uppercaseOracleNames: "Converti in maiuscolo i nomi semplici di tabelle e colonne per tutte le nuove tabelle Oracle",
     title: "Importa Dati Tabella",
     titleDatabase: "Importa Dati",
     minimize: "Riduci a icona l'importazione",

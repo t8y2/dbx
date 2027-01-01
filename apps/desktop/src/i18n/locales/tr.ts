@@ -3863,6 +3863,7 @@ export default withEnglishFallback({
     selectGroup: "Grubu seç",
     deselectGroup: "Grup seçimini kaldır",
     connectionCount: "Bağlı {connected} / Toplam {total}",
+    bySubnet: "IPv4 alt ağına göre grupla",
   },
   databaseSearch: {
     chooseObjects: "Tabloları veya görünümleri seç",

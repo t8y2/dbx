@@ -4840,6 +4840,7 @@ export default withEnglishFallback({
     moveToNewGroup: "Переместить в новую группу",
     ungrouped: "Без группы",
     ungroupedLabel: "По умолчанию",
+    bySubnet: "Группировать по подсети IPv4",
     newGroup: "Новая группа...",
     newGroupDefault: "Новая группа",
     deleteGroupConfirmTitle: "Удалить группу",

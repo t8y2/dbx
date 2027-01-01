@@ -4209,6 +4209,7 @@ export default withEnglishFallback({
     selectGroup: "Pilih grup",
     deselectGroup: "Batalkan pilihan grup",
     connectionCount: "Terhubung {connected} / total {total}",
+    bySubnet: "Kelompokkan berdasarkan subnet IPv4",
   },
   databaseSearch: {
     title: "Cari Database",

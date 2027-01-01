@@ -4260,6 +4260,7 @@ export default withEnglishFallback({
     selectGroup: "Wybierz grupę",
     deselectGroup: "Odznacz grupę",
     connectionCount: "Połączono {connected} / łącznie {total}",
+    bySubnet: "Grupuj według podsieci IPv4",
   },
   databaseSearch: {
     title: "Szukaj w bazie danych",

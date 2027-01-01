@@ -9,9 +9,10 @@ use crate::data_grid_sql::{
     data_grid_delete_sql, data_grid_generated_table_name, data_grid_statement,
     format_grid_copy_insert_sql_literal_with_spatial, format_grid_sql_literal_with_context, is_auto_generated_column,
     is_generated_always_identity_column, is_grid_insert_omitted_column, is_non_identity_generated_column,
-    is_primary_key_column, supports_overriding_system_value, supports_relational_copy_predicates, DataGridColumnInfo,
-    DataGridCopyInsertMode, DataGridCopyInsertStatementOptions, DataGridCopyUpdateStatementOptions,
-    DataGridPrimaryKeyMode, DataGridTableMeta, GridLiteralContext,
+    is_primary_key_column, is_sqlserver_computed_column, supports_overriding_system_value,
+    supports_relational_copy_predicates, DataGridColumnInfo, DataGridCopyInsertMode,
+    DataGridCopyInsertStatementOptions, DataGridCopyUpdateStatementOptions, DataGridPrimaryKeyMode, DataGridTableMeta,
+    GridLiteralContext,
 };
 use crate::models::connection::DatabaseType;
 use crate::sql_dialect::uses_single_row_insert_statements;
@@ -394,6 +395,7 @@ pub(super) fn write_sql_deletes(
                 info,
                 false,
                 GridLiteralContext { identifier_quote: quote, ..context.literal_context() },
+                true,
             ));
         }
         delete_statements.push(data_grid_statement(
@@ -553,6 +555,7 @@ pub(super) fn write_sql_deletes_inserts(
                         info,
                         false,
                         GridLiteralContext { identifier_quote: quote, ..context.literal_context() },
+                        true,
                     )
                 })
                 .collect::<Vec<_>>()
@@ -730,7 +733,10 @@ fn sql_selected_data(context: &ExtractContext<'_>, for_update: bool) -> Result<S
             ))
             || (for_update
                 && context.request.options.sql.skip_computed_columns
-                && info.is_some_and(|column| is_non_identity_generated_column(Some(column))))
+                && info.is_some_and(|column| {
+                    is_non_identity_generated_column(Some(column))
+                        || is_sqlserver_computed_column(context.request.database_type, Some(column))
+                }))
             || (context.request.options.sql.skip_generated_columns
                 && info.is_some_and(is_auto_generated_column)
                 && !is_primary_key)
@@ -853,6 +859,7 @@ pub(super) fn write_where_clause(
                 predicate_info[column_index].as_deref(),
                 true,
                 context.literal_context(),
+                true,
             );
             write_bytes(output, predicate.as_bytes())?;
         }
@@ -966,6 +973,7 @@ pub(super) fn write_sql_select(
             context.literal_info(column_info, column).as_deref(),
             true,
             context.literal_context(),
+            true,
         ));
     }
     write_bytes(output, format!("SELECT * FROM {table} WHERE {};", predicates.join(" AND ")).as_bytes())

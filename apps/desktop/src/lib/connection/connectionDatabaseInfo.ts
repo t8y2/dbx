@@ -37,6 +37,16 @@ export function configuredDatabaseProductName(config: Pick<ConnectionConfig, "db
   return config.driver_label?.trim() || config.db_type;
 }
 
+export function parseSapHanaUrlParameters(urlParams?: string): { raw: string; hasDatabaseName: boolean } {
+  // Match the Agent: trim the input before removing '?' and preserve each parameter's spelling.
+  const raw = (urlParams ?? "").trim().replace(/^\?+/, "");
+  return { raw, hasDatabaseName: /(?:^|[&;])databaseName=/i.test(raw) };
+}
+
+export function configuredCurrentDatabase(config: Pick<ConnectionConfig, "db_type" | "database" | "url_params">): string | undefined {
+  return config.db_type === "saphana" && parseSapHanaUrlParameters(config.url_params).hasDatabaseName ? undefined : config.database;
+}
+
 export function normalizeDatabaseConnectionInfo(value: unknown, fallbackProductName?: string, fallbackCurrentDatabase?: string): DatabaseConnectionInfo | undefined {
   const source = isRecord(value) ? value : {};
   const result: DatabaseConnectionInfo = {
@@ -58,7 +68,7 @@ export function normalizeDatabaseConnectionInfo(value: unknown, fallbackProductN
 
 export function normalizeConnectionTestResult(value: unknown, config: ConnectionConfig): ConnectionTestResult {
   const fallbackProductName = configuredDatabaseProductName(config);
-  const fallbackCurrentDatabase = config.database;
+  const fallbackCurrentDatabase = configuredCurrentDatabase(config);
   if (typeof value === "string") {
     return {
       message: value,

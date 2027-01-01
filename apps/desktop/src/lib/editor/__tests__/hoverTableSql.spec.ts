@@ -359,3 +359,9 @@ describe("normalizeAlignedSqlWhitespace", () => {
 );`);
   });
 });
+
+it("keeps external catalog tables out of an internal lookup with the same database and name", () => {
+  const table = { database: "ods", name: "users" };
+  expect(hoverTableMatchesScope({ ...table, catalog: "hive" }, { database: "ods" })).toBe(false);
+  expect(hoverTableMatchesScope(table, { database: "ods" })).toBe(true);
+});

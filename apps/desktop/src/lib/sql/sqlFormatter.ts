@@ -1,9 +1,9 @@
 import { DEFAULT_SQL_FORMATTER_SETTINGS, normalizeSqlFormatterSettings, sqlFormatterOptions, type SqlFormatterIndentStyle, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
-import { formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptions } from "@/lib/sql/layout";
+import { formatSqlClassicCaseLayout, formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptions } from "@/lib/sql/layout";
 import { looksLikeXml } from "@/lib/sql/autoFormat";
 import { formatDataGripSqlUsingWorker } from "@/lib/sql/sqlFormatterWorker";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
-import { indentRoutineBlocks, protectOracleRoutineComments, routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
+import { alignRoutineStatements, indentRoutineBlocks, protectOracleRoutineComments, routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
 import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import { collectSqlDatabaseLinkRanges } from "@/lib/sql/sqlDatabaseLinks";
 import { postgresParameterDialect } from "@/lib/sql/postgresParameterDialect";
@@ -767,10 +767,21 @@ function protectBlockCommentLineEndings(sql: string, dialect: SqlFormatDialect):
 
 export type SqlFormatterDiagnostic = "custom-rules-fallback";
 
+function sqlFormatterEmptyLineMode({ customRulesEnabled, emptyLineMode, preserveEmptyLines }: SqlFormatterSettings) {
+  return customRulesEnabled && emptyLineMode !== "inherit" ? emptyLineMode : preserveEmptyLines ? "preserve" : "remove";
+}
+
 export function sqlFormatterLinesBetweenQueries({ customRulesEnabled, emptyLineMode, linesBetweenQueries }: SqlFormatterSettings) {
   if (customRulesEnabled && emptyLineMode === "remove") return 0;
   if (customRulesEnabled && emptyLineMode === "single" && linesBetweenQueries === 2) return 1;
   return linesBetweenQueries;
+}
+
+const TABULAR_ORACLE_ROUTINE_TYPES = new Set(["procedure", "function", "package"]);
+
+function oracleRoutineType(sql: string, dialect: "oracle" | "dameng"): string {
+  const tokens = tokenizeSqlSemantic(sql, dialect);
+  return tokens[routineDefinitionPosition(tokens)]?.normalized ?? "";
 }
 
 export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "generic", settings: Partial<SqlFormatterSettings> = DEFAULT_SQL_FORMATTER_SETTINGS, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void, requestOwner?: string): Promise<string> {
@@ -794,30 +805,69 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     return restoreMysqlDelimiterBlocks(formatted, protectedBlocks.blocks, protectedBlocks.namespace);
   }
 
-  if ((dialect === "oracle" || dialect === "dameng") && /\btrigger\b/i.test(sql)) {
-    return formatTriggerScript(sql, dialect, normalizedSettings, onDiagnostic);
+  if (dialect === "sqlserver" && /\bgo\b/i.test(sql)) {
+    const { sqlServerGoSeparatorRanges } = await import("@/lib/sql/semantic/diagnostics");
+    const separators = sqlServerGoSeparatorRanges(sql);
+    if (separators.length) {
+      // GO 是客户端批次边界。保留独立行、执行次数与尾注，过程块只影响自身批次的自定义布局。
+      const parts: string[] = [];
+      const blankLines = sqlFormatterEmptyLineMode(normalizedSettings);
+      let cursor = 0;
+      let fallback = false;
+      const formatBatch = (batch: string) =>
+        formatSqlBatch(batch, dialect, normalizedSettings, () => {
+          fallback = true;
+        });
+      const formatGap = (whitespace: string, requiredLineBreaks = 0) => {
+        if (blankLines === "preserve") return whitespace;
+        // GO owns its trailing newline. Only SQL before a separator needs an extra line break.
+        const firstLineBreak = whitespace.indexOf("\n");
+        const blankLineStart = requiredLineBreaks ? firstLineBreak + 1 : 0;
+        const keepBlankLine = blankLines === "single" && whitespace.indexOf("\n", blankLineStart) >= 0;
+        const newline = whitespace[whitespace.lastIndexOf("\n") - 1] === "\r" ? "\r\n" : "\n";
+        return newline.repeat(requiredLineBreaks + (keepBlankLine ? 1 : 0));
+      };
+      for (const separator of separators) {
+        const batch = sql.slice(cursor, separator.from);
+        const content = batch.trimEnd();
+        if (content) parts.push(await formatBatch(content));
+        parts.push(formatGap(batch.slice(content.length), content ? 1 : 0), sql.slice(separator.from, separator.to));
+        cursor = separator.to;
+      }
+      const tail = sql.slice(cursor);
+      parts.push(tail.trim() ? await formatBatch(tail) : formatGap(tail));
+      if (fallback) onDiagnostic?.("custom-rules-fallback");
+      return parts.join("");
+    }
+  }
+  if (dialect === "oracle" || dialect === "dameng") {
+    return formatOracleRoutineScript(sql, dialect, normalizedSettings, onDiagnostic);
   }
   return formatSqlBatch(sql, dialect, normalizedSettings, onDiagnostic);
 }
 
 // The routine formatter recognizes a block only at the start of its input.
-// Isolate complete PL/SQL triggers, leaving ordinary DDL in contiguous batches.
-async function formatTriggerScript(sql: string, dialect: "oracle" | "dameng", settings: SqlFormatterSettings, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void): Promise<string> {
+// Isolate the routines that need their own block layout, leaving ordinary SQL in contiguous batches.
+async function formatOracleRoutineScript(sql: string, dialect: "oracle" | "dameng", settings: SqlFormatterSettings, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void): Promise<string> {
   const formatPart = (part: string) => formatSqlBatch(part, dialect, settings, onDiagnostic);
+  const tabular = settings.indentStyle === "tabularRightFirstKeyword";
+  const candidate = tabular ? /\b(?:trigger|procedure|function|package)\b/i : /\btrigger\b/i;
+  if (!candidate.test(sql)) return formatPart(sql);
+
   const ranges = splitSqlStatementRanges(sql, dialect);
   const parts: string[] = [];
   let cursor = 0;
   for (const [index, range] of ranges.entries()) {
-    if (!/\btrigger\b/i.test(range.sql)) continue;
-    const tokens = tokenizeSqlSemantic(range.sql, dialect);
-    if (tokens[routineDefinitionPosition(tokens)]?.normalized !== "trigger") continue;
+    if (!candidate.test(range.sql)) continue;
+    const type = oracleRoutineType(range.sql, dialect);
+    if (type !== "trigger" && !(tabular && TABULAR_ORACLE_ROUTINE_TYPES.has(type))) continue;
     const before = sql.slice(cursor, range.from).trim();
     if (before) parts.push(await formatPart(before));
-    const trigger = await formatPart(range.sql);
+    const routine = await formatPart(range.sql);
     // The splitter excludes a standalone SQL*Plus slash. Keep it and any
     // trailing comment out of the formatter for the following statement.
     cursor = ranges[index + 1]?.hitFrom ?? sql.length;
-    parts.push(trigger + sql.slice(range.to, cursor).trimEnd());
+    parts.push(routine + sql.slice(range.to, cursor).trimEnd());
   }
   if (!parts.length) return formatPart(sql);
   const after = sql.slice(cursor).trim();
@@ -830,7 +880,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
   const sqlFormatter = await import("sql-formatter");
   const { format, formatDialect } = sqlFormatter;
   const language = formatterLanguage(dialect);
-  const emptyLineMode = normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode !== "inherit" ? normalizedSettings.emptyLineMode : normalizedSettings.preserveEmptyLines ? "preserve" : "remove";
+  const emptyLineMode = sqlFormatterEmptyLineMode(normalizedSettings);
   const linesBetweenQueries = sqlFormatterLinesBetweenQueries(normalizedSettings);
   const settingsForLayout = { ...normalizedSettings, linesBetweenQueries };
   const options = sqlFormatterOptions(settingsForLayout, dialect);
@@ -839,7 +889,8 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     dialectOptions: postgresParameterDialect(sqlFormatter.postgresql, normalizedSettings.paramTypes?.positional),
     cfg: sqlFormatterOptions(settingsForLayout, "postgres"),
   });
-  const routineComments = dialect === "oracle" ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
+  const tabularRoutine = (dialect === "oracle" || dialect === "dameng") && normalizedSettings.indentStyle === "tabularRightFirstKeyword" && /\bcreate\b/i.test(sql) && TABULAR_ORACLE_ROUTINE_TYPES.has(oracleRoutineType(sql, "oracle"));
+  const routineComments = dialect === "oracle" || tabularRoutine ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
   // The external formatter reindents multiline block comments and drops CRs.
   // Preserve affected comments until all formatting and layout passes finish.
   const commentProtection = protectBlockCommentLineEndings(routineComments?.sql ?? sql, dialect);
@@ -901,6 +952,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     }
   };
 
+  const finishLayout = (text: string, custom: boolean) => (custom ? normalizeLikeOperatorCase(text, normalizedSettings, dialect) : applySqlFormatterLayout(text, normalizedSettings, dialect));
   let appliedCustomRules = false;
   const finalizeFormattedSql = (formatted: string): string => {
     if (normalizedSettings.customRulesEnabled && !appliedCustomRules) {
@@ -911,7 +963,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     const restoredDelimiterBlocks = restoreMysqlDelimiterBlocks(restoredDuckDbAliases, delimiterBlocksProtection.blocks, delimiterBlocksProtection.namespace);
     const restoredPartitionValues = restoreDorisPartitionValues(restoredDelimiterBlocks, partitionValuesProtection.values, partitionValuesProtection.namespace);
     const restoredDatabaseLinks = restoreSqlDatabaseLinks(restoredPartitionValues, databaseLinkProtection.markers);
-    const laidOut = appliedCustomRules ? normalizeLikeOperatorCase(restoredDatabaseLinks, normalizedSettings, dialect) : applySqlFormatterLayout(restoredDatabaseLinks, normalizedSettings, dialect);
+    const laidOut = finishLayout(restoredDatabaseLinks, appliedCustomRules);
     const restored = emptyLineProtection ? restoreProtectedEmptyLines(laidOut, emptyLineProtection.markers) : laidOut;
     return commentProtection.markers.size ? restored.replace(/\/\*[+!]?__DBX_PRESERVE_BLOCK_COMMENT_\d+_\d+__\*\//g, (marker) => commentProtection.markers.get(marker) ?? marker) : restored;
   };
@@ -934,10 +986,17 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     keywordCase: normalizedSettings.keywordCase,
     logicalOperatorNewline: normalizedSettings.logicalOperatorNewline,
     commaPosition: normalizedSettings.commaPosition,
+    caseWhenLayout: normalizedSettings.caseWhenLayout,
     newlineBeforeSemicolon: normalizedSettings.newlineBeforeSemicolon,
   };
   const usesLayoutPrinter = (normalizedSettings.layoutStyle === "dbx" || normalizedSettings.layoutStyle === "clauseNewline") && normalizedSettings.indentStyle === "standard";
   const usesTabularRightFirstKeyword = normalizedSettings.indentStyle === "tabularRightFirstKeyword";
+
+  const formatTabular = async (input: string): Promise<string | null> => {
+    const primary = await formatSqlTabularRightFirstKeyword({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
+    if (primary !== null || language === "postgresql") return primary;
+    return formatSqlTabularRightFirstKeyword({ sql: input, ...postgresFallback(), options: layoutOptions });
+  };
 
   const formatOnce = async (input: string): Promise<string> => {
     if (normalizedSettings.customRulesEnabled) {
@@ -948,20 +1007,20 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
       // empty-line markers or spacing overrides. The disabled flag bounds the retry.
       return formatSqlText(sql, dialect, { ...normalizedSettings, customRulesEnabled: false });
     }
-    if (usesTabularRightFirstKeyword) {
-      const primary = await formatSqlTabularRightFirstKeyword({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
-      if (primary !== null) return primary;
-      if (language !== "postgresql") {
-        const pgFallback = await formatSqlTabularRightFirstKeyword({ sql: input, ...postgresFallback(), options: layoutOptions });
-        if (pgFallback !== null) return pgFallback;
-      }
-      return formatWithFallback(input);
-    }
+    if (usesTabularRightFirstKeyword) return (await formatTabular(input)) ?? formatWithFallback(input);
     if (usesLayoutPrinter) {
       const primary = await formatSqlLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
       if (primary !== null) return primary;
       if (normalizedSettings.layoutStyle === "clauseNewline" && language !== "postgresql") {
         const pgFallback = await formatSqlLayout({ sql: input, ...postgresFallback(), options: layoutOptions });
+        if (pgFallback !== null) return pgFallback;
+      }
+    }
+    if (normalizedSettings.caseWhenLayout !== "auto") {
+      const classicCaseLayout = await formatSqlClassicCaseLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
+      if (classicCaseLayout !== null) return classicCaseLayout;
+      if (language !== "postgresql") {
+        const pgFallback = await formatSqlClassicCaseLayout({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
         if (pgFallback !== null) return pgFallback;
       }
     }
@@ -971,8 +1030,17 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
   // Routine bodies have no block nodes in sql-formatter's grammar, so the
   // clause layout prints their statements at column 0. Re-indent them once all
   // other passes have run, i.e. on text that is already the final SQL.
-  const applyRoutineBlockLayout = (formatted: string): string => {
-    const indented = indentRoutineBlocks(formatted, dialect, normalizedSettings.tabWidth, normalizedSettings.useTabs);
+  const applyRoutineBlockLayout = async (formatted: string): Promise<string> => {
+    let indented = indentRoutineBlocks(formatted, tabularRoutine ? "oracle" : dialect, normalizedSettings.tabWidth, normalizedSettings.useTabs, tabularRoutine);
+    if (tabularRoutine) {
+      indented = await alignRoutineStatements(indented, async (statement) => {
+        // 外层已还原数据库链接，内嵌语句再次分词前需保护链接后缀。
+        const links = protectSqlDatabaseLinks(statement, dialect);
+        const custom = normalizedSettings.customRulesEnabled ? await formatSqlLayout({ sql: links.sql, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: { ...layoutOptions, rules: normalizedSettings } }) : null;
+        const aligned = custom ?? (await formatTabular(links.sql));
+        return aligned === null ? null : finishLayout(restoreSqlDatabaseLinks(aligned, links.markers), custom !== null);
+      });
+    }
     return routineComments?.restore(indented) ?? indented;
   };
 

@@ -894,8 +894,22 @@ pub async fn install_agent_release(
     install_pinned_registry(am, registry, db_type, release, app_version, &progress, cancellation).await
 }
 
+// Keep the fixture scoped to the current test, separate from the latest-release
+// cache. Check the exact URL so a lookup of a different release still fails.
+#[cfg(test)]
+tokio::task_local! {
+    static RELEASE_REGISTRY_FIXTURE: (&'static str, AgentRegistry);
+}
+
 async fn fetch_release_registry(release: &str, tokens: &[&AgentInstallCancellation]) -> Result<AgentRegistry, String> {
     let url = versioned_registry_url(release)?;
+    #[cfg(test)]
+    if let Ok(registry) = RELEASE_REGISTRY_FIXTURE.try_with(|(expected, registry)| {
+        assert_eq!(url, *expected);
+        registry.clone()
+    }) {
+        return Ok(registry);
+    }
     let client =
         reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
     let response = open_download_response(&client, &[url], "dbx-agent-manager", tokens).await?;
@@ -5454,6 +5468,26 @@ mod agent_registry_install_tests {
         std::fs::write(cache, bytes).unwrap();
     }
 
+    // Substitute a small platform-local archive but still verify its size,
+    // digest and native executable through the normal installation path.
+    fn cache_hive_jre(am: &AgentManager, old: &mut AgentRegistry, isolated: &str, java: &[u8]) {
+        let archive = historical_jre_archive(java);
+        let runtime = old.jres.get_mut("21").unwrap();
+        let mut asset = runtime.platforms.remove("linux-x64").unwrap();
+        asset.size = archive.len() as u64;
+        asset.sha256 = Some(sha256_bytes(&archive));
+        write_cached_jre_download(
+            am,
+            isolated,
+            &runtime.version,
+            &asset.url,
+            asset.format,
+            asset.sha256.as_deref(),
+            &archive,
+        );
+        runtime.platforms.insert(AgentManager::current_platform().into(), asset);
+    }
+
     #[tokio::test]
     async fn pinned_hive_uses_its_own_kerberos_build_then_switches_back_to_native() {
         let am = test_manager("pinned-hive");
@@ -5467,23 +5501,8 @@ mod agent_registry_install_tests {
         am.save_state(&state).unwrap();
         assert!(!pinned_runtime_ready(&am, &old, "21"));
 
-        // Substitute small, platform-local payloads without relying on the network.
         let jar = test_agent_jar();
-        let archive = historical_jre_archive(&current_platform_native_binary());
-        let runtime = old.jres.get_mut("21").unwrap();
-        let mut asset = runtime.platforms.remove("linux-x64").unwrap();
-        asset.size = archive.len() as u64;
-        asset.sha256 = Some(sha256_bytes(&archive));
-        write_cached_jre_download(
-            &am,
-            isolated,
-            &runtime.version,
-            &asset.url,
-            asset.format,
-            asset.sha256.as_deref(),
-            &archive,
-        );
-        runtime.platforms.insert(platform.into(), asset);
+        cache_hive_jre(&am, &mut old, isolated, &current_platform_native_binary());
         let hive = old.drivers.get_mut("hive").unwrap();
         cache_release_driver(&am, hive.jar.as_mut().unwrap(), "hive", &hive.version, &jar);
         install_pinned_registry(&am, old, "hive", "0.2.60", "1.0.0", &|_| {}, &token).await.unwrap();
@@ -5517,6 +5536,57 @@ mod agent_registry_install_tests {
         assert_eq!(std::fs::read(am.jre_java_path("21")).unwrap(), b"java");
     }
 
+    const HIVE_REGISTRY_URL: &str = "https://github.com/t8y2/dbx/releases/download/agents-v0.2.60/agent-registry.json";
+
+    #[tokio::test]
+    async fn pinned_runtime_registry_keeps_only_the_requested_build() {
+        let (mut old, current) = hive_registries();
+        // Use a hyphenated identifier alongside the legacy and shared entries
+        // so neither a truncated key nor a fallback to the default can pass.
+        let mut runtime = old.jres.remove("21").unwrap();
+        let asset = runtime.platforms["linux-x64"].clone();
+        runtime.platforms.insert(AgentManager::current_platform().into(), asset);
+        old.jre = Some(current.jres["21"].clone());
+        old.jres.insert("21".into(), current.jres["21"].clone());
+        old.jres.insert("21-hive".into(), runtime);
+        let key = "pinned-0.2.60-21-hive";
+        let (source, registry) = RELEASE_REGISTRY_FIXTURE
+            .scope((HIVE_REGISTRY_URL, old), runtime_registry(key, DownloadSource::Cnb))
+            .await
+            .unwrap();
+        assert_eq!(source, DownloadSource::Official);
+        assert!(registry.jre.is_none());
+        assert_eq!(registry.jres.len(), 1);
+        assert_eq!(registry.jres[key].version, "21.0.12+kerberos.1");
+    }
+
+    #[tokio::test]
+    async fn pinned_hive_reinstall_replaces_only_the_isolated_runtime() {
+        let am = test_manager("pinned-hive-reinstall");
+        let (mut old, current) = hive_registries();
+        let key = "pinned-0.2.60-21";
+        install_jre(&am);
+        let java = am.jre_java_path(key);
+        std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+        std::fs::write(&java, b"damaged").unwrap();
+        am.mutate_state(|s| {
+            s.jre_versions.insert("21".into(), current.jres["21"].version.clone());
+            s.jre_versions.insert(key.into(), "stale".into());
+        })
+        .unwrap();
+        cache_hive_jre(&am, &mut old, key, &current_platform_native_binary());
+        RELEASE_REGISTRY_FIXTURE
+            .scope((HIVE_REGISTRY_URL, old), reinstall_agent_jre_from(&am, key, DownloadSource::Cnb, |_| {}))
+            .await
+            .unwrap();
+        let state = am.load_state();
+        assert_eq!(state.jre_versions[key], "21.0.12+kerberos.1");
+        assert_eq!(am.resolve_java_runtime(&state, key).unwrap(), java);
+        assert_eq!(std::fs::read(java).unwrap(), current_platform_native_binary());
+        assert_eq!(state.jre_versions["21"], "21.0.12+kerberos.ec.2");
+        assert_eq!(std::fs::read(am.jre_java_path("21")).unwrap(), b"java");
+    }
+
     #[tokio::test]
     async fn pinned_hive_rejects_missing_or_unverified_runtime_before_any_install() {
         let am = test_manager("pinned-hive-unverified");
@@ -5540,7 +5610,7 @@ mod agent_registry_install_tests {
     }
 
     #[tokio::test]
-    async fn pinned_hive_defers_its_isolated_runtime_while_using_system_java() {
+    async fn pinned_hive_defers_its_runtime_then_recovers_it_on_switch_to_managed_java() {
         let am = test_manager("pinned-hive-system-java");
         let (mut old, current) = hive_registries();
         let token = am.begin_install_cancellation("hive").await;
@@ -5551,8 +5621,9 @@ mod agent_registry_install_tests {
         })
         .unwrap();
         let hive = old.drivers.get_mut("hive").unwrap();
-        cache_release_driver(&am, hive.jar.as_mut().unwrap(), "hive", &hive.version, &test_agent_jar());
-        install_pinned_registry(&am, old, "hive", "0.2.60", "1.0.0", &|_| {}, &token).await.unwrap();
+        let jar = test_agent_jar();
+        cache_release_driver(&am, hive.jar.as_mut().unwrap(), "hive", &hive.version, &jar);
+        install_pinned_registry(&am, old.clone(), "hive", "0.2.60", "1.0.0", &|_| {}, &token).await.unwrap();
         let key = "pinned-0.2.60-21";
         let state = am.load_state();
         assert_eq!(state.installed_drivers["hive"].jre, key);
@@ -5563,6 +5634,21 @@ mod agent_registry_install_tests {
         let row = build_agent_list(&am, Some(&current)).into_iter().find(|d| d.db_type == "hive").unwrap();
         assert_eq!(row.jre, key);
         assert!(!row.jre_installed);
+
+        cache_hive_jre(&am, &mut old, key, &current_platform_native_binary());
+        RELEASE_REGISTRY_FIXTURE
+            .scope((HIVE_REGISTRY_URL, old), ensure_agent_driver_ready_from(&am, "hive", DownloadSource::Cnb))
+            .await
+            .unwrap();
+        agent_driver_runtime_readiness(&am, "hive").unwrap();
+        let state = am.load_state();
+        assert_eq!(state.installed_drivers["hive"].jre, key);
+        assert_eq!(state.installed_drivers["hive"].version, "0.1.33");
+        assert_eq!(std::fs::read(am.driver_jar_path("hive")).unwrap(), jar);
+        assert_eq!(state.jre_versions[key], "21.0.12+kerberos.1");
+        assert_eq!(std::fs::read(am.jre_java_path(key)).unwrap(), current_platform_native_binary());
+        assert_eq!(state.jre_versions["21"], "21.0.12+kerberos.ec.2");
+        assert_eq!(std::fs::read(am.jre_java_path("21")).unwrap(), b"java");
     }
 
     #[test]
@@ -5588,18 +5674,28 @@ mod agent_registry_install_tests {
     async fn pinned_jre_repair_validates_before_replacing_a_working_runtime() {
         let am = test_manager("pinned-jre-repair");
         let key = "pinned-0.2.60-21";
+        let (mut old, current) = hive_registries();
+        install_jre(&am);
         let target = am.jre_java_path(key);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::write(&target, b"original").unwrap();
-        let archive = jre_archive_download_path(&am, key, None);
-        std::fs::write(&archive, historical_jre_archive(b"wrong format")).unwrap();
-        assert!(install_release_jre_archive(&am, key, "21", &archive, None, &[])
+        std::fs::write(&target, current_platform_native_binary()).unwrap();
+        mark_executable(&target).unwrap();
+        let mut before = am.load_state();
+        before.jre_versions.insert("21".into(), current.jres["21"].version.clone());
+        before.jre_versions.insert(key.into(), old.jres["21"].version.clone());
+        am.save_state(&before).unwrap();
+        cache_hive_jre(&am, &mut old, key, b"wrong format");
+        let err = RELEASE_REGISTRY_FIXTURE
+            .scope((HIVE_REGISTRY_URL, old), reinstall_agent_jre_from(&am, key, DownloadSource::Cnb, |_| {}))
             .await
-            .unwrap_err()
-            .contains("Incompatible Java"));
-        assert_eq!(std::fs::read(&target).unwrap(), b"original");
-        assert!(!archive.exists());
-        assert!(am.load_state().jre_versions.is_empty());
+            .unwrap_err();
+        assert!(err.contains("Incompatible Java"), "{err}");
+        let state = am.load_state();
+        assert_eq!(state.jre_versions, before.jre_versions);
+        assert_eq!(am.resolve_java_runtime(&state, key).unwrap(), target);
+        assert_eq!(std::fs::read(&target).unwrap(), current_platform_native_binary());
+        assert_eq!(std::fs::read(am.jre_java_path("21")).unwrap(), b"java");
+        assert!(!jre_archive_download_path(&am, key, None).exists());
     }
 
     #[tokio::test]

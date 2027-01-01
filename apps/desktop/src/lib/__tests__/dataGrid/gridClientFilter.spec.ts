@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchesResultClientFilter, type ResultClientFilter } from "@/lib/dataGrid/gridClientFilter";
+import { compileResultRowFilter, matchesResultClientFilter, type ResultClientFilter } from "@/lib/dataGrid/gridClientFilter";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 
 const row: CellValue[] = ["orders-001", 42, null, "Pending", 3.5];
@@ -92,5 +92,36 @@ describe("matchesResultClientFilter (#13237)", () => {
     expect(matchesResultClientFilter([id], f("less-than", next), "bigint")).toBe(true);
     expect(matchesResultClientFilter([id], f("less-than", id), "bigint")).toBe(false);
     expect(matchesResultClientFilter(["0.12345678901234567891"], f("equals", "0.12345678901234567892"), "decimal(30,20)")).toBe(false);
+  });
+});
+
+describe("compileResultRowFilter", () => {
+  const format = (cell: CellValue) => String(cell);
+  const visible = [0, 1, 2, 3, 4];
+
+  it("treats plain input literally and checks visible columns independently", () => {
+    const match = compileResultRowFilter("PEND", false)!;
+    expect(match(row, visible, format)).toBe(true);
+    expect(match(row, [0, 1, 2], format)).toBe(false);
+    expect(compileResultRowFilter("3.5", false)!([315], [0], format)).toBe(false);
+    expect(compileResultRowFilter("00142", false)!(row, visible, format)).toBe(false);
+  });
+
+  it("restarts global regular expressions on every cell and row", () => {
+    const match = compileResultRowFilter("/^pending$/gi", true)!;
+    expect(match(row, visible, format)).toBe(true);
+    expect(match(row, visible, format)).toBe(true);
+    expect(compileResultRowFilter("^42$", true)!(row, visible, format)).toBe(true);
+  });
+
+  it("uses the supplied presentation and skips nulls", () => {
+    expect(compileResultRowFilter("orders", false)!(row, [0], () => "***")).toBe(false);
+    expect(compileResultRowFilter("^$", true)!(row, [2], format)).toBe(false);
+    expect(compileResultRowFilter("^$", true)!([""], [0], format)).toBe(true);
+  });
+
+  it("leaves the result intact for cleared or malformed patterns", () => {
+    expect(compileResultRowFilter("", false)).toBeNull();
+    expect(compileResultRowFilter("[", true)).toBeNull();
   });
 });

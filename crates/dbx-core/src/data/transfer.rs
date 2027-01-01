@@ -4797,9 +4797,9 @@ fn postgres_to_mysql_default(value: &str, target_type: &str, expression_defaults
     let constant = CONSTANT.captures(value).map(|found| found[1].to_string());
     match base.trim().to_ascii_uppercase().as_str() {
         "BLOB" | "LONGBLOB" => None,
-        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "JSON" => constant
-            .filter(|value| expression_defaults && value.starts_with('\''))
-            .map(|value| format!("({})", value.replace('\\', r"\\"))),
+        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "JSON" => {
+            constant.filter(|_| expression_defaults).as_deref().and_then(postgres_mysql_text_default)
+        }
         "TINYINT" if value.eq_ignore_ascii_case("true") => Some("1".into()),
         "TINYINT" if value.eq_ignore_ascii_case("false") => Some("0".into()),
         "DATETIME" => match NOW.captures(&value.to_ascii_uppercase()) {
@@ -4816,14 +4816,29 @@ fn postgres_to_mysql_default(value: &str, target_type: &str, expression_defaults
     }
 }
 
-/// Whether a MySQL server takes an expression as a default, which text and JSON columns need.
-/// MySQL does since 8.0.13. Servers that only speak its protocol keep doing without.
-fn mysql_takes_expression_defaults(version: &str) -> bool {
+fn postgres_mysql_text_default(literal: &str) -> Option<String> {
+    let value = literal.strip_prefix('\'')?.strip_suffix('\'')?;
+    if !value.contains('\\') {
+        return Some(format!("({literal})"));
+    }
+
+    // A hex literal preserves the original backslash under either MySQL SQL mode.
+    let value = value.replace("''", "'");
+    let hex = value.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    Some(format!("(CONVERT(X'{hex}' USING utf8mb4))"))
+}
+
+/// MySQL supports text and JSON expression defaults since 8.0.13. NDB does
+/// not support expression defaults, even on a server with a recent version.
+fn mysql_takes_expression_defaults(version: &str, default_storage_engine: &str) -> bool {
     let other = ["mariadb", "tidb", "oceanbase", "starrocks", "doris"];
     let lower = version.to_ascii_lowercase();
     let mut parts = version.split(|c: char| !c.is_ascii_digit()).map_while(|part| part.parse::<u32>().ok());
     let number = [(); 3].map(|()| parts.next().unwrap_or_default());
-    number >= [8, 0, 13] && !other.iter().any(|name| lower.contains(name))
+    number >= [8, 0, 13]
+        && !other.iter().any(|name| lower.contains(name))
+        && !default_storage_engine.is_empty()
+        && !["ndb", "ndbcluster"].iter().any(|name| default_storage_engine.eq_ignore_ascii_case(name))
 }
 
 fn dameng_to_postgres_default(value: &str, target_type: &str) -> Option<String> {
@@ -7127,18 +7142,23 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
     }
 }
 
-/// SQLite has no decimal type. A NUMERIC column stores a number as a 64-bit integer when it is
-/// one and as a double otherwise, also when the statement gives it as text, and a double keeps
-/// 15 digits. Decimals that can be longer go to a TEXT column, which keeps every digit; SQLite
-/// still calculates with them, but compares and sorts them as text unless they are cast.
+/// SQLite NUMERIC affinity converts decimal text to a signed integer or a double.
+/// Use TEXT if either the precision or the magnitude can make that conversion lose digits.
 fn sqlite_decimal_type(source_type: &str) -> &'static str {
-    let mut digits =
-        source_type.split(['(', ')']).nth(1).unwrap_or_default().split(',').map(|part| part.trim().parse::<i32>().ok());
-    let precision = digits.next().flatten();
-    let whole = digits.next().is_none_or(|scale| scale == Some(0));
-    match precision {
-        Some(..=15) => "NUMERIC",
-        Some(..=18) if whole => "NUMERIC",
+    let Some((params, _)) = source_type.split_once('(').and_then(|(_, tail)| tail.split_once(')')) else {
+        return "TEXT";
+    };
+    let mut parts = params.split(',').map(str::trim);
+    let precision = parts.next().and_then(|value| value.parse::<i32>().ok());
+    let scale = parts.next().map_or(Some(0), |value| value.parse::<i32>().ok());
+    match (precision, scale, parts.next()) {
+        (Some(precision), Some(scale), None)
+            if precision > 0 && scale <= 0 && precision.saturating_sub(scale) <= 18 =>
+        {
+            "NUMERIC"
+        }
+        // A positive scale above 307 can produce subnormal values or underflow.
+        (Some(1..=15), Some(1..=307), None) => "NUMERIC",
         _ => "TEXT",
     }
 }
@@ -32438,8 +32458,9 @@ SELECT 1 FROM dual"#
         }
         for (value, target, expected) in [
             ("'none'::text", "TEXT", Some("('none')")),
-            (r"'it''s C:\tmp'::text", "LONGTEXT", Some(r"('it''s C:\\tmp')")),
+            (r"'it''s C:\tmp'::text", "LONGTEXT", Some("(CONVERT(X'6974277320433a5c746d70' USING utf8mb4))")),
             ("'{}'::jsonb", "JSON", Some("('{}')")),
+            (r#"'{"x":"\n"}'::jsonb"#, "JSON", Some("(CONVERT(X'7b2278223a225c6e227d' USING utf8mb4))")),
             (r"'\x00'::bytea", "LONGBLOB", None),
             ("lower('A'::text)", "TEXT", None),
             ("'new'::character varying", "VARCHAR(20)", Some("'new'")),
@@ -32476,7 +32497,10 @@ SELECT 1 FROM dual"#
             ("11.4.2-MariaDB", false),
             ("", false),
         ] {
-            assert_eq!(mysql_takes_expression_defaults(version), takes, "{version}");
+            assert_eq!(mysql_takes_expression_defaults(version, "InnoDB"), takes, "{version}");
+        }
+        for engine in ["ndbcluster", "NDB", ""] {
+            assert!(!mysql_takes_expression_defaults("8.4.6", engine), "{engine}");
         }
     }
 
@@ -32517,6 +32541,11 @@ SELECT 1 FROM dual"#
             ("decimal(18,0)", "NUMERIC"),
             ("decimal(18)", "NUMERIC"),
             ("decimal(19,0)", "TEXT"),
+            ("numeric(13,-5)", "NUMERIC"),
+            ("numeric(15,-5)", "TEXT"),
+            ("number(16,-2)", "NUMERIC"),
+            ("numeric(3,307)", "NUMERIC"),
+            ("numeric(3,350)", "TEXT"),
             ("decimal(20,6) unsigned", "TEXT"),
             ("numeric", "TEXT"),
             ("number(*,2)", "TEXT"),

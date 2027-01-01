@@ -216,7 +216,7 @@ func (p *redisDashboard) declareBar() {
 			before := p.node
 			ui.Select(&p.node, p.nodes, func(node string) string { return node }).Label(tr("Node")).MinWidth(140).Height(28).FontSize(12)
 			if p.node != before {
-				ui.After(p.load)
+				p.load() // a choice by key delivers no click, and ui.After would not run it
 			}
 		}
 		ui.Icon(lucide.Clock).Size(12, 12).Shrink(0).Color(mutedInk)

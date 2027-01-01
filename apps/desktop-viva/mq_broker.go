@@ -78,9 +78,11 @@ func (b *mqBrokers) declare() {
 				}
 				controller = trf("Node %s · %s", id, c.ControllerHost)
 			}
-			mqCards("Cluster overview", []mqCard{
-				{lucide.Link, "Cluster ID", firstText(c.ID, tr("Unknown")), false}, {lucide.Server, "Brokers", strconv.Itoa(c.Count), false}, {lucide.Crown, "Controller", controller, false},
-			})
+			cards := []mqCard{{lucide.Link, "Cluster ID", firstText(c.ID, tr("Unknown")), false}, {lucide.Server, "Brokers", strconv.Itoa(c.Count), false}, {lucide.Crown, "Controller", controller, false}}
+			if rocket {
+				cards[2] = mqCard{lucide.Crown, "NameServer", firstText(p.look().NameServers, tr("Unknown")), false}
+			}
+			mqCards("Cluster overview", cards)
 			mqSection("Broker nodes", func() {
 				if len(c.Brokers) == 0 {
 					mqHint(tr("No broker node information"))
@@ -97,12 +99,35 @@ func (b *mqBrokers) declareNodes() {
 	p, c := b.page, &b.cluster
 	kafka := p.is(kafkaQueue)
 	b.table.columns = []mqColumn{{name: "Node ID", width: 100, least: 60}, {name: "Host", width: 220, least: 100, grows: 1}, {name: "Port", width: 100, least: 60}, {name: "Rack", width: 120, least: 60}, {name: "Role", width: 140, least: 80}}
+	rocket := p.is(rocketQueue)
+	if rocket { // which has a name for each broker, and no racks
+		b.table.columns[1], b.table.columns[2], b.table.columns[3] = mqColumn{name: "Broker", said: trIn("mqBroker.brokerName", "Broker name"), width: 180, least: 80, grows: 1}, b.table.columns[1], b.table.columns[2]
+	}
 	if kafka {
 		b.table.columns = append(b.table.columns, mqColumn{name: "Broker configuration", width: 160, least: 80})
 	}
 	mqFramed(len(c.Brokers), 42, func() {
 		b.table.declare(p.workspace, tr("Broker nodes"), len(c.Brokers), 42, nil, func(i, column int) {
 			node := &c.Brokers[i]
+			if rocket {
+				switch column {
+				case 1:
+					mqCellText(orDash(node.Name))
+					return
+				case 2, 3:
+					column--
+				case 4:
+					switch node.Role {
+					case "MASTER":
+						mqBadge(trIn("mqBroker.roleMaster", "Master"), primaryInk)
+					case "SLAVE":
+						mqBadge(trIn("mqBroker.roleSlave", "Slave"), mutedInk)
+					default:
+						mqBadge(tr("Unknown"), mutedInk)
+					}
+					return
+				}
+			}
 			switch column {
 			case 0:
 				mqCellText(strconv.Itoa(node.ID)).Weight(gfx.WeightSemibold)

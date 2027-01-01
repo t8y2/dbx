@@ -215,12 +215,11 @@ func (t *mqTopics) declareViews() {
 		before := view
 		mqChoiceBar(&view, words{{"queues", "Queues"}, {"exchanges", "Exchanges"}})
 		if view != before {
-			ui.After(func() {
-				if t.exchanges = nil; view == "exchanges" {
-					t.exchanges = newMqExchanges(t.page)
-					t.exchanges.load()
-				}
-			})
+			if t.exchanges = nil; view == "exchanges" {
+				t.exchanges = newMqExchanges(t.page)
+				t.exchanges.load()
+			}
+			ui.Canvas().RequestFrame()
 		}
 	})
 }

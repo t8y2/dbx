@@ -39,6 +39,19 @@ func (s *mqPermissions) offered() []string {
 	return []string{"produce", "consume", "functions", "sources", "sinks", "packages"}
 }
 
+// actionName is an action as the systems call it. For RocketMQ there are words.
+func (s *mqPermissions) actionName(action string) string {
+	if s.page.is(rocketQueue) {
+		switch action {
+		case "produce":
+			return tr("Produce")
+		case "consume":
+			return tr("Consume")
+		}
+	}
+	return action
+}
+
 // place is what the permissions are for. Kafka has them for all topics too.
 func (s *mqPermissions) place() map[string]any {
 	p := s.page
@@ -105,7 +118,11 @@ func (s *mqPermissions) revoke(role string) {
 
 func (s *mqPermissions) declare() {
 	p := s.page
-	mqBar("Permissions", func() {
+	title := "Permissions"
+	if p.is(rocketQueue) {
+		title = "Access control"
+	}
+	mqBar(title, func() {
 		ui.Text(p.scopeName()).FontSize(13).Color(mutedInk).Ellipsis()
 		ui.Spacer()
 		mqRefresh(&s.request, func() {
@@ -139,7 +156,7 @@ func (s *mqPermissions) declare() {
 				ui.Text(trIn("mqPermissions.actions", "Actions")).FontSize(13).Color(mutedInk)
 				for _, action := range s.offered() {
 					ui.Key(action)
-					mqNamedCheck(s.actions[action], action)
+					mqNamedCheck(s.actions[action], s.actionName(action))
 				}
 				if enabled(textButton("Grant", primaryButton, nil), !s.saving.busy).Clicked() || submitted {
 					ui.After(s.grant)
@@ -165,7 +182,7 @@ func (s *mqPermissions) declare() {
 			case 1:
 				for _, action := range s.all[role] {
 					ui.Key(action)
-					mqBadge(action, blue500)
+					mqBadge(s.actionName(action), blue500)
 				}
 			case 2:
 				if mqAction("Revoke", dangerButton).Clicked() {

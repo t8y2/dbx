@@ -141,7 +141,7 @@ var connectionKinds = []connectionKind{
 
 // withoutPages are the message queues that cannot be opened yet. The dialog does not offer
 // them, and does not edit them. A queue leaves this list when its pages work.
-var withoutPages = []string{"pulsar", "rocketmq", "mqtt"}
+var withoutPages = []string{"pulsar", "mqtt"}
 
 // kindOf is the kind of a stored connection, or nil when this client has no form for it.
 // The profile can also name one of the drivers of a type, so that it does not have to be known.

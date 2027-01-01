@@ -38,10 +38,16 @@ type mqTopics struct {
 	pause     mqPause
 	sort      string       // by messages: "", "asc" or "desc"
 	exchanges *mqExchanges // shown instead of the queues
+
+	// For RocketMQ.
+	kinds   map[string]bool // that are shown
+	cluster mqCluster
+	brokers mqRequest
+	rocket  rocketTopicDialog
 }
 
 func newMqTopics(p *mqPage) *mqTopics {
-	return &mqTopics{page: p, table: mqTable{name: "topics " + p.look().System}, counts: map[string]*int64{}, pager: newMqPager()}
+	return &mqTopics{page: p, table: mqTable{name: "topics " + p.look().System}, counts: map[string]*int64{}, pager: newMqPager(), kinds: rocketFirstKinds()}
 }
 
 // load reads the topics when the tab is opened, unless the user wants to ask for them.
@@ -49,6 +55,9 @@ func (t *mqTopics) load() {
 	p := t.page
 	if p.is(kafkaQueue) && p.workspace.mqLayout().Manual[p.at.ConnectionID] {
 		return
+	}
+	if p.is(rocketQueue) && p.can.BrokerAdmin { // for the brokers a topic can be made on
+		mqRead(p, &t.brokers, "mq.cluster", nil, func(cluster mqCluster) { t.cluster = cluster })
 	}
 	t.read()
 }
@@ -76,13 +85,24 @@ func (t *mqTopics) arrange() {
 	t.stale, t.shown = false, t.shown[:0]
 	for i := range t.all {
 		topic := &t.all[i]
-		if topic.Internal && !t.system && !t.page.is(pulsarQueue) {
+		if !t.lists(topic) {
 			continue
 		}
 		if strings.Contains(strings.ToLower(topic.Name), query) || strings.Contains(strings.ToLower(topic.Short), query) {
 			t.shown = append(t.shown, i)
 		}
 	}
+}
+
+// lists reports whether topics of this kind are shown.
+func (t *mqTopics) lists(topic *mqTopic) bool {
+	switch {
+	case t.page.is(rocketQueue):
+		return t.kinds[topic.rocketKind()]
+	case t.page.is(pulsarQueue):
+		return true
+	}
+	return !topic.Internal || t.system
 }
 
 func (t *mqTopics) declare() {
@@ -103,6 +123,11 @@ func (t *mqTopics) declare() {
 		t.read()
 	}
 	t.declareBar()
+	rocket := p.is(rocketQueue)
+	if rocket && rocketKindBar(t.kinds) {
+		t.stale = true
+		ui.Canvas().RequestFrame()
+	}
 	switch {
 	case !p.where().whole():
 		mqNotice(tr("Select a tenant and namespace first"))
@@ -114,7 +139,8 @@ func (t *mqTopics) declare() {
 		mqNotice(tr("Click Load topics to fetch the list."))
 	case len(t.all) == 0 && !(rabbit && strings.TrimSpace(t.search) != ""):
 		mqNotice(tr("No topics in this namespace"))
-	case len(t.shown) == 0 && p.is(kafkaQueue) && !t.system && !slices.ContainsFunc(t.all, func(topic mqTopic) bool { return !topic.Internal }):
+	case len(t.shown) == 0 && (rocket && !slices.ContainsFunc(t.all, func(topic mqTopic) bool { return topic.rocketOwn() }) ||
+		p.is(kafkaQueue) && !t.system && !slices.ContainsFunc(t.all, func(topic mqTopic) bool { return !topic.Internal })):
 		mqNotice(tr("No user topics. Enable type filters to inspect internal, retry, or DLQ topics."))
 	case len(t.shown) == 0:
 		mqNotice(tr("No matching topics"))
@@ -123,6 +149,7 @@ func (t *mqTopics) declare() {
 	}
 	t.create.declare(t)
 	t.grow.declare(t)
+	t.rocket.declare(t)
 }
 
 func (t *mqTopics) declareBar() {
@@ -158,7 +185,7 @@ func (t *mqTopics) declareBar() {
 					ui.After(t.read)
 				}
 			}
-		} else if mqCheck(&t.memory, "Include non-persistent topics").Changed() {
+		} else if !p.is(rocketQueue) && mqCheck(&t.memory, "Include non-persistent topics").Changed() {
 			ui.After(t.read)
 		}
 		ui.Spacer()
@@ -189,7 +216,7 @@ func (t *mqTopics) countable() int {
 	}
 	n := 0
 	for i := range t.all {
-		if !t.all[i].Internal || t.system || t.page.is(pulsarQueue) {
+		if t.lists(&t.all[i]) {
 			n++
 		}
 	}
@@ -205,8 +232,12 @@ func (t *mqTopics) declareTable() {
 	}
 	t.table.columns = append(t.table.columns, mqColumn{name: "Actions", width: 200, least: 150, grows: 1})
 	rabbit := p.is(rabbitQueue)
-	if rabbit {
+	rocket := p.is(rocketQueue)
+	switch {
+	case rabbit:
 		t.table.columns = t.queueColumns()
+	case rocket: // its queues are told in a dialog
+		t.table.columns = []mqColumn{t.table.columns[0], t.table.columns[1], {name: "Actions", width: 760, least: 300}}
 	}
 	var missing []string
 	t.table.declare(p.workspace, tr("Topics"), len(t.shown), mqTopicRow, func(i int, row ui.ListRow) {
@@ -235,6 +266,14 @@ func (t *mqTopics) declareTable() {
 			}
 		case "Type":
 			switch {
+			case rocket:
+				kind, tint := topic.rocketKind(), mutedInk
+				if !topic.rocketOwn() {
+					tint = amber500
+				} else if kind != "NORMAL" && kind != "UNSPECIFIED" {
+					tint = blue500
+				}
+				mqBadge(rocketKindText(kind), tint)
 			case topic.Internal:
 				mqBadge(tr("System topic"), amber500)
 			case topic.Partitioned:
@@ -261,7 +300,7 @@ func (t *mqTopics) declareTable() {
 		t.pager.declare(t.request.busy, t.read)
 	}
 	if len(missing) > 0 && !t.counting.busy && t.counting.failure == "" && !t.request.busy {
-		ui.After(func() { t.count(missing) })
+		t.count(missing)
 	}
 }
 
@@ -318,12 +357,16 @@ func (t *mqTopics) declareCount(name string) {
 
 func (t *mqTopics) declareActions(topic *mqTopic) {
 	p := t.page
-	if topic.Partitioned && p.can.PartitionedTopics && !topic.Internal {
+	kept := topic.Internal
+	if p.is(rocketQueue) {
+		kept = !topic.rocketOwn()
+		t.declareRocketActions(*topic)
+	} else if topic.Partitioned && p.can.PartitionedTopics && !topic.Internal {
 		if enabled(mqAction("Adjust partitions", outlineButton), topic.Partitions > 0).Clicked() {
 			t.grow.show(topic)
 		}
 	}
-	if enabled(mqAction("Delete", dangerButton), p.can.DeleteTopic && !topic.Internal && p.ref(topic).Namespace != rabbitAllHosts).Clicked() {
+	if enabled(mqAction("Delete", dangerButton), p.can.DeleteTopic && !kept && p.ref(topic).Namespace != rabbitAllHosts).Clicked() {
 		name, ref := topic.Name, p.ref(topic)
 		ref.Partitioned = nil
 		ui.After(func() {
@@ -347,12 +390,13 @@ type mqTopicForm struct {
 	partitioned bool
 	partitions  string
 	configs     string
+	rocket      rocketTopicFields
 	problem     string
 	request     mqRequest
 }
 
 func (f *mqTopicForm) show(t *mqTopics) {
-	*f = mqTopicForm{open: true, replicas: "1", persistent: true, partitioned: !t.page.is(pulsarQueue), partitions: "4", request: mqRequest{turn: f.request.turn + 1}}
+	*f = mqTopicForm{open: true, replicas: "1", persistent: true, partitioned: !t.page.is(pulsarQueue), partitions: "4", request: mqRequest{turn: f.request.turn + 1}, rocket: newRocketTopicFields(&t.cluster)}
 }
 
 // kafkaConfigs reads settings, one on a line.
@@ -394,8 +438,9 @@ func (f *mqTopicForm) submit(t *mqTopics) {
 		}
 		ref.Configs, ref.Replicas = configs, int(replicas)
 	}
+	rocket := p.is(rocketQueue)
 	var partitions *int
-	if f.partitioned && p.can.PartitionedTopics {
+	if !rocket && f.partitioned && p.can.PartitionedTopics {
 		n, err := strconv.Atoi(strings.TrimSpace(f.partitions))
 		if err != nil || n < 1 {
 			f.problem = tr("Partition count") + ": ≥ 1"
@@ -406,6 +451,13 @@ func (f *mqTopicForm) submit(t *mqTopics) {
 	facts := []string{"virtual host", p.hostOf(ref), "topic", ref.Topic}
 	if partitions != nil {
 		facts = append(facts, "partitions", strconv.Itoa(*partitions))
+	}
+	if rocket {
+		about, problem := f.rocket.fill(&ref)
+		if f.problem = problem; problem != "" {
+			return
+		}
+		facts = append(facts, about...)
 	}
 	if kafka {
 		facts = append(facts, "replication factor", strconv.Itoa(ref.Replicas), "configuration", strings.Join(strings.Fields(f.configs), " "))
@@ -437,13 +489,15 @@ func (f *mqTopicForm) declare(t *mqTopics) {
 					agreed = true
 				}
 			})
-			if p.is(kafkaQueue) {
+			if p.is(rocketQueue) {
+				f.rocket.declare(&t.cluster)
+			} else if p.is(kafkaQueue) {
 				mqField(tr("Replication factor")+"*", func() { ui.TextField(&f.replicas, tr("Replication factor"), "1").FillWidth() })
 			} else {
 				mqCheck(&f.persistent, "Persistent topic (recommended)")
 				mqHint(tr("Persistent topics store messages on disk; non-persistent topics only keep them in memory."))
 			}
-			if p.can.PartitionedTopics {
+			if p.can.PartitionedTopics && !p.is(rocketQueue) {
 				mqCheck(&f.partitioned, "Enable partitions")
 				if f.partitioned {
 					mqField(tr("Partition count")+"*", func() {

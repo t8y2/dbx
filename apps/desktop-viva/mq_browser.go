@@ -312,7 +312,8 @@ func (b *mqBrowser) declareControls() {
 						enabled(box.Height(30).FontSize(12), !busy)
 						if from != b.from {
 							b.from = from
-							ui.After(b.forget)
+							b.forget()
+							ui.Canvas().RequestFrame()
 						}
 					})
 					if b.from == "timestamp" {

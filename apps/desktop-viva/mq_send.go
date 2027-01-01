@@ -25,6 +25,8 @@ type mqSender struct {
 	problem string
 	sent    string // what was told of the last message
 
+	tag string // of RocketMQ
+
 	// For RabbitMQ.
 	exchange string
 	routing  string
@@ -77,12 +79,20 @@ func (s *mqSender) send() {
 	if key := strings.TrimSpace(s.key); key != "" {
 		request["key"] = key
 	}
+	tag := ""
+	if p.is(rocketQueue) {
+		headers := mqHeaders(s.headers)
+		if tag = strings.TrimSpace(s.tag); tag != "" {
+			headers["TAGS"] = tag
+		}
+		request["headers"] = headers
+	}
 	host, properties := "", ""
 	if p.is(rabbitQueue) {
 		host, properties = s.forRabbit(request)
 	}
 	routing, _ := request["routingKey"].(string)
-	operation := mqOperation("Send message", "virtual host", host, "exchange", strings.TrimSpace(s.exchange), "routing key", routing, "properties", properties, "topic", topic, "key", strings.TrimSpace(s.key), "headers", strings.Join(strings.Fields(s.headers), " "), "content", mqPreview(s.text))
+	operation := mqOperation("Send message", "virtual host", host, "exchange", strings.TrimSpace(s.exchange), "routing key", routing, "properties", properties, "topic", topic, "key", strings.TrimSpace(s.key), "tag", tag, "headers", strings.Join(strings.Fields(s.headers), " "), "content", mqPreview(s.text))
 	p.workspace.guardMq(p.at, operation, func() {
 		mqRead(p, &s.request, "mq.send", map[string]any{"req": request}, func(sent mqSent) {
 			partition, offset := "-", "-"
@@ -90,6 +100,9 @@ func (s *mqSender) send() {
 				partition, offset = strconv.Itoa(*sent.Partition), strconv.FormatInt(sent.Offset, 10)
 			}
 			s.sent = trf("Message sent — partition: %s, offset: %s", partition, offset)
+			if p.is(rocketQueue) {
+				s.sent = tr("Message sent")
+			}
 			s.text, s.key = "", ""
 		})
 	})
@@ -107,6 +120,9 @@ func (s *mqSender) declare(fixed bool) {
 			s.names.declare(&s.topic, tr("Target topic"), tr("Select a topic"), topicNames(s.topics))
 		})
 		mqField(tr("Message key"), func() { ui.TextField(&s.key, tr("Message key"), tr("Optional")).FillWidth() })
+		if p.is(rocketQueue) {
+			mqField(tr("Message tag"), func() { ui.TextField(&s.tag, tr("Message tag"), tr("Optional")).FillWidth() })
+		}
 		rabbit := p.is(rabbitQueue)
 		if rabbit {
 			mqField(tr("Exchange"), func() {
@@ -154,6 +170,24 @@ func (s *mqSender) declare(fixed bool) {
 	})
 }
 
+// declareSending is the form for a message in a dialog.
+func (p *mqPage) declareSending() {
+	s := p.sending
+	if s == nil {
+		return
+	}
+	finished := false
+	dismissed, closed := dialog{name: "send message", title: tr("Send Message"), width: 640, fills: true}.declare(func() {
+		ui.Column().FillWidth().PadBottom(8).Children(func() { s.declare(len(s.topics) == 0) })
+	}, func() {
+		ui.Spacer()
+		finished = textButton("Close", outlineButton, nil).Clicked()
+	})
+	if finished || dismissed || closed {
+		p.sending = nil
+	}
+}
+
 // mqFold is a line that opens and closes what is below it. A dot tells that there is
 // something in it while it is closed.
 func mqFold(open *bool, label string, filled bool) bool {
@@ -178,23 +212,24 @@ func mqFold(open *bool, label string, filled bool) bool {
 // kafkaMessages is where the messages of a topic are read and written
 // (KafkaMessagesPanel.vue).
 type kafkaMessages struct {
-	page    *mqPage
-	request mqRequest
-	topics  []mqTopic
-	names   []string
-	chosen  string
-	side    string // what is open above the messages: "", "partitions" or "send"
-	asking  mqRequest
-	kafka   kafkaTopicStats
-	table   mqTable
-	sender  *mqSender
-	browser *mqBrowser
+	page     *mqPage
+	request  mqRequest
+	topics   []mqTopic
+	names    []string
+	chosen   string
+	followed string // the topic the messages are of; the choice also changes between two paints, by a key
+	side     string // what is open above the messages: "", "partitions" or "send"
+	asking   mqRequest
+	kafka    kafkaTopicStats
+	table    mqTable
+	sender   *mqSender
+	browser  *mqBrowser
 }
 
 func newKafkaMessages(p *mqPage) *kafkaMessages {
 	m := &kafkaMessages{page: p, table: mqTable{name: "message partitions"}, sender: newMqSender(p), browser: newMqBrowser(p, false)}
 	if p.topic != nil {
-		m.chosen = p.topic.Short
+		m.chosen, m.followed = p.topic.Short, p.topic.Short
 	}
 	return m
 }
@@ -261,15 +296,16 @@ func (m *kafkaMessages) count() {
 func (m *kafkaMessages) declare() {
 	p := m.page
 	mqBar("", func() {
-		before := m.chosen
 		placeholder := tr("Select a topic")
 		if m.request.busy {
 			placeholder = tr("Loading...")
 		}
 		box := ui.Combobox(&m.chosen, m.names, func(name string) string { return name }, tr("Topic")).Placeholder(placeholder).Width(320).Height(32).FontSize(13)
 		enabled(box, len(m.names) > 0)
-		if m.chosen != before {
-			ui.After(m.follow)
+		if m.chosen != m.followed {
+			m.followed = m.chosen
+			m.follow()
+			ui.Canvas().RequestFrame()
 		}
 		if enabled(squareButton(tr("Refresh topic list"), lucide.RefreshCw), !m.request.busy).Clicked() {
 			ui.After(m.load)

@@ -70,6 +70,8 @@ type mqPage struct {
 	hosts        []string // the virtual hosts of RabbitMQ
 	hosting      mqRequest
 	newNamespace mqNamespaceForm
+
+	sending *mqSender // a message in a dialog
 }
 
 // openMq shows the page of a connection, on a tenant when it is not empty.
@@ -189,6 +191,9 @@ func (w *workspace) reopenMq(saved savedTab) tabPage {
 	_ = json.Unmarshal(saved.State, &state) // the first tab is as good
 	return newMqPage(w, saved.place(), state)
 }
+
+// Viva runs what ui.After gets only in a paint that delivers a click or a pointer. A choice
+// that is made with the keys, or a pause that is over, has to ask the server at once.
 
 // mqRequest is a question to the server, of which only the last answer counts.
 type mqRequest struct {
@@ -315,13 +320,16 @@ func (p *mqPage) show(side mqSide) {
 }
 
 func (p *mqPage) makePanel() mqPanel {
-	rabbit := p.is(rabbitQueue)
+	rabbit, rocket := p.is(rabbitQueue), p.is(rocketQueue)
 	switch p.side {
 	case mqNamespacesSide:
 		return newMqNamespaces(p)
 	case mqTopicsSide:
 		return newMqTopics(p)
 	case mqSubscriptionsSide:
+		if rocket {
+			return newRocketGroups(p)
+		}
 		return newMqSubscriptions(p)
 	case mqGroupsSide:
 		return newKafkaGroups(p)
@@ -336,12 +344,19 @@ func (p *mqPage) makePanel() mqPanel {
 		}
 		return newMqClients(p)
 	case mqMessagesSide:
-		if !p.is(kafkaQueue) {
+		switch {
+		case rocket && !p.look().Proxied: // the proxy only takes messages
+			return newRocketMessages(p, false)
+		case !p.is(kafkaQueue):
 			return newMqMessagePage(p)
 		}
 		return newKafkaMessages(p)
 	case mqBrokerSide:
 		return newMqBrokers(p)
+	case mqProducersSide:
+		return newRocketProducers(p)
+	case mqTraceSide:
+		return newRocketMessages(p, true)
 	case mqPoliciesSide:
 		if rabbit && p.can.Policies {
 			return newRabbitPolicies(p)
@@ -403,6 +418,7 @@ func (p *mqPage) declare() {
 		})
 	})
 	p.newNamespace.declare(p)
+	p.declareSending()
 	p.confirm.declare(p)
 }
 

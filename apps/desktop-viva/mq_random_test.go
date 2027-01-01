@@ -20,8 +20,10 @@ func TestRandomPressesOnAQueuePage(t *testing.T) {
 	defer applyTheme(false)
 	defer func(p preferences) { prefs = p }(prefs)
 	for seed := range uint64(60) {
-		if !pressQueueAtRandom(t, library, kafkaQueue, seed) || !pressQueueAtRandom(t, library, rabbitQueue, seed) {
-			return
+		for _, system := range []string{kafkaQueue, rabbitQueue, rocketQueue} {
+			if !pressQueueAtRandom(t, library, system, seed) {
+				return
+			}
 		}
 	}
 }
@@ -42,7 +44,7 @@ func pressQueueAtRandom(t *testing.T, library, system string, seed uint64) (aliv
 	}()
 	state := t.TempDir()
 	given := json.RawMessage(fmt.Sprintf(`{"id": "q", "name": "Queue", "db_type": "mq", "driver_profile": %[1]q, "host": "127.0.0.1", "port": 1, "username": "", "password": "",
-		"external_config": {"systemKind": %[1]q, "adminUrl": "", "extra": {"bootstrapServers": "127.0.0.1:1", "addresses": "127.0.0.1:1"}}}`, system))
+		"external_config": {"systemKind": %[1]q, "adminUrl": "", "extra": {"bootstrapServers": "127.0.0.1:1", "addresses": "127.0.0.1:1", "namesrvAddr": "127.0.0.1:1"}}}`, system))
 	core, err := openCore(library, sessionOptions{StateDir: state, Connections: []json.RawMessage{given}})
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +91,42 @@ func fillQueue(p *mqPage) {
 		p.hosts = []string{"/", "orders"}
 	}
 	rate, yes := 1.5, true
+	queue := int64(2)
+	rocketOne := rocketMessage{Topic: "orders", ID: "A1", Queue: &queue, Key: "k", Tag: "t", Stored: 1700000000000, Text: text, Headers: map[string]string{"KEYS": "k"}}
 	switch panel := p.panel.(type) {
+	case *rocketGroups:
+		if answered(&panel.request) {
+			online := 1
+			panel.all = []mqSubscription{{Name: "billing", Topics: []string{"orders"}, Online: &online}, {Name: "fifo", GroupType: "FIFO", Model: "BROADCASTING"}, {Name: "own", GroupType: "SYSTEM"}}
+			panel.arrange()
+		}
+		answered(&panel.richer)
+		if d := &panel.detail; d.open && answered(&d.request) {
+			d.members = []mqConsumer{{Name: "c", Address: "h"}}
+			d.taken = []*rocketTaken{{topic: "orders", table: mqTable{name: "rocket progress"}}, {topic: "other", failure: "no", table: mqTable{name: "rocket progress"}}}
+			_ = json.Unmarshal([]byte(`{"msgBacklog": 3, "partitions": [{"partition": 1, "endOffset": 9, "currentOffset": 6, "lag": 3}]}`), &d.taken[0].progress)
+		}
+		answered(&panel.config.loading)
+	case *rocketMessages:
+		if answered(&panel.loading) {
+			panel.topics = []mqTopic{{Name: "orders", Short: "orders", MessageType: "NORMAL"}, {Name: "%DLQ%a", Short: "%DLQ%a", MessageType: "DLQ"}}
+			panel.names, panel.traces = topicNames(panel.topics), rocketTraceTopics(panel.topics)
+		}
+		if answered(&panel.request) {
+			panel.found = []rocketMessage{rocketOne, {}}
+		}
+		answered(&panel.detail.request)
+		if d := &panel.trace; d.open && answered(&d.request) {
+			d.steps = append(rocketSteps("nonsense"), rocketStep{kind: "Pub", at: 1700000000000, success: &yes, fields: []string{"Topic", "orders"}, raw: "Pub", headers: rocketOne.Headers})
+		}
+	case *rocketProducers:
+		if answered(&panel.loading) {
+			panel.topics = []mqTopic{{Name: "orders", Short: "orders", MessageType: "NORMAL"}}
+			panel.names = topicNames(panel.topics)
+		}
+		if answered(&panel.clients.request) {
+			panel.clients.producers = []mqProducer{{Name: "p"}}
+		}
 	case *mqNamespaces:
 		if answered(&panel.request) {
 			panel.all = []mqNamespace{{Name: "/"}, {Name: "orders"}}
@@ -125,6 +162,13 @@ func fillQueue(p *mqPage) {
 		}
 		browse(panel.browser)
 	case *mqTopics:
+		if answered(&panel.brokers) {
+			panel.cluster = mqCluster{Brokers: []mqServer{{Name: "broker-a", Role: "MASTER"}, {Name: "broker-b", Role: "SLAVE"}}}
+		}
+		if d := &panel.rocket; d.open && answered(&d.request) {
+			d.parts, d.groups, d.group = stats.Partitions, []mqSubscription{{Name: "billing", Type: "push"}}, "billing"
+			_ = json.Unmarshal([]byte(`{"queueDatas": [{"brokerName": "a"}], "brokerDatas": [{"brokerName": "a", "brokerAddrs": {"0": "h"}}]}`), &d.route)
+		}
 		if x := panel.exchanges; x != nil {
 			if answered(&x.request) {
 				x.all, x.pager.total, x.pager.more = []mqExchange{{Type: "direct"}, {Name: "events", Type: "topic", Namespace: "orders"}}, 400, true
@@ -136,6 +180,11 @@ func fillQueue(p *mqPage) {
 		if answered(&panel.request) {
 			for i := range 8 {
 				panel.all = append(panel.all, mqTopic{Name: fmt.Sprint("topic ", i), Short: fmt.Sprint("topic ", i), Partitioned: i%3 > 0, Partitions: i, Persistent: i > 1, Internal: i == 5})
+			}
+			if p.is(rocketQueue) {
+				for i, kind := range []string{"NORMAL", "FIFO", "DLQ", "SYSTEM"} {
+					panel.all[i].MessageType = kind
+				}
 			}
 			if p.is(rabbitQueue) {
 				panel.pager.total, panel.pager.more = 400, true

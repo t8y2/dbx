@@ -35,11 +35,14 @@ var keptInEnglish = []string{
 	"sidebar_node.go label",
 	"table_structure.go after", "table_structure.go column", "table_structure.go enum(%s)", "table_structure_columns.go preset[0]",
 	"redis_console.go db%d>", "redis_form.go insecure", "redis_sidebar.go label",
-	"mongo_field.go f.name", "mongo_field.go name", "elastic_profile.go self %s", "elastic_profile.go total %s", "elastic_profile.go name", "elastic_profile.go %sns", "elastic_response.go HTTP %s", "result_toolbar.go default.%s", "elastic_page.go compare", "elastic_page.go boolClauses[0]", "elastic_sidebar.go DELETE /%s", `elastic_sidebar.go SELECT * FROM "%s"`, "mongo_gridfs.go field.label", "mongo_gridfs.go units[unit]", "mongo_gridfs.go about",
-	"table_suggest.go label", "ai_chat.go \n\n```sql\n%s\n```\n\n", "ai_message.go ↑%s ↓%s tokens", "kv_dialogs.go Blob (Base64)", "settings_ai.go X-Tenant-ID",
-	"mq_browser.go problem", "mq_browser.go text", "mq_clients.go rate", "mq_core.go units[unit]", "mq_form.go sample", "mq_form.go Authorization", "mq_page.go text", "mq_page.go name", "mq_page.go message", "mq_policies.go text", "mq_policies.go note", "mq_records.go Protobuf", "mq_send.go {\"key\": \"value\"}",
-	"mq_exchanges.go (AMQP default)", "mq_form_parts.go placeholder", "mq_form_parts.go title", "mq_host_policies.go ^dbx-", "mq_message_page.go application/json", "mq_message_page.go name", "mq_queues.go about", "mq_queues.go label", "mq_queues.go name",
-	"nacos_access.go text", "nacos_dashboard.go shownSize(resource(\"vmsBytes\"))", "nacos_dashboard.go unit", "nacos_editor.go text", "nacos_editor.go reason", "nacos_form.go problem", "nacos_replace_page.go undone", "nacos_services_page.go notice", "nacos_services_page.go blocks[i].note", "nacos_services_page.go intro",
+	"mongo_field.go f.name", "mongo_gridfs.go field.label", "mongo_gridfs.go units[unit]", "mongo_gridfs.go about",
+	"table_suggest.go label",
+	"mq_browser.go problem", "mq_browser.go text", "mq_clients.go rate", "mq_core.go units[unit]", "mq_form.go sample", "mq_form.go Authorization", "mq_page.go text",
+	"mq_page.go name", "mq_page.go message", "mq_policies.go text", "mq_policies.go note", "mq_records.go Protobuf", "mq_send.go {\"key\": \"value\"}",
+	"mq_exchanges.go (AMQP default)", "mq_form_parts.go placeholder", "mq_form_parts.go title", "mq_host_policies.go ^dbx-", "mq_message_page.go application/json",
+	"mq_message_page.go name", "mq_queues.go about", "mq_queues.go label", "mq_queues.go name", "mq_rocket_groups.go label", "mq_rocket_topics.go title", "mq_table.go said", "mq_rocket_groups.go broker", "mq_rocket_groups.go queue",
+	"ai_chat.go \n\n```sql\n%s\n```\n\n", "ai_message.go ↑%s ↓%s tokens", "kv_dialogs.go Blob (Base64)", "settings_ai.go X-Tenant-ID",
+	"mongo_field.go name", "elastic_profile.go self %s", "elastic_profile.go total %s", "elastic_profile.go name", "elastic_profile.go %sns", "elastic_response.go HTTP %s", "result_toolbar.go default.%s", "elastic_page.go compare", "elastic_page.go boolClauses[0]", "elastic_sidebar.go DELETE /%s", `elastic_sidebar.go SELECT * FROM "%s"`, "nacos_access.go text", "nacos_dashboard.go shownSize(resource(\"vmsBytes\"))", "nacos_dashboard.go unit", "nacos_editor.go text", "nacos_editor.go reason", "nacos_form.go problem", "nacos_replace_page.go undone", "nacos_services_page.go notice", "nacos_services_page.go blocks[i].note", "nacos_services_page.go intro",
 }
 
 // sameEverywhere are texts that are written so in every language. Texts without a small

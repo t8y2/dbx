@@ -160,7 +160,7 @@ func (c *mqClients) declareConsumers() {
 		box := ui.Select(&c.chosen, names, func(name string) string { return name }).Label(tr("Subscriptions")).MinWidth(180).Height(28).FontSize(12)
 		enabled(box, len(names) > 0)
 		if c.chosen != before {
-			ui.After(c.ask)
+			c.ask()
 		}
 	})
 	switch {

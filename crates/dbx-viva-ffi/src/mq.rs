@@ -186,6 +186,7 @@ pub(crate) fn look(config: &ConnectionConfig) -> Option<String> {
             "system": stored.system_kind,
             "virtualHost": extra(["virtualHost", "virtual_host"]),
             "cluster": extra(["clusterName", "cluster_name"]),
+            "nameServers": extra(["namesrvAddr", "namesrv_addr"]),
             "proxied": stored.extra["connectionMode"] == "proxy",
             "managed": stored.extra["managementEnabled"] == true,
         })

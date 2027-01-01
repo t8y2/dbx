@@ -315,7 +315,7 @@ func (r *mqRecords) declareSchema() {
 			before := s.kind
 			ui.Select(&s.kind, s.types, func(name string) string { return name }).Label(tr("Choose a message type")).Placeholder(tr("Choose a message type")).MinWidth(200).Height(28).FontSize(12)
 			if s.kind != before {
-				ui.After(r.ask)
+				r.ask()
 			}
 		}
 	})

@@ -213,6 +213,7 @@ func (p *mqPage) declareHosts() {
 			p.openNamespace(name, p.side)
 		})
 	default:
-		ui.After(func() { p.openNamespace(chosen, p.side) })
+		p.openNamespace(chosen, p.side)
+		ui.Canvas().RequestFrame()
 	}
 }

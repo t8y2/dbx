@@ -121,7 +121,7 @@ func (g *mqPager) declare(busy bool, load func()) {
 		enabled(ui.Select(&size, mqPageSizes, func(size int) string { return fmt.Sprint(size) }).Label(tr("Rows per page")).Width(84).Height(28).FontSize(12), !busy)
 		if size != g.size {
 			g.size, g.page = size, 1
-			ui.After(load)
+			load()
 		}
 		if enabled(squareButton(trf("Page %d", max(g.page-1, 1)), lucide.ChevronLeft), !busy && g.page > 1).Clicked() {
 			g.page--

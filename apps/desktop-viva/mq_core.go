@@ -15,6 +15,7 @@ type mqLook struct {
 	System      string `json:"system"`
 	VirtualHost string `json:"virtualHost"`
 	Cluster     string `json:"cluster"`
+	NameServers string `json:"nameServers"`
 	Proxied     bool   `json:"proxied"`
 	Managed     bool   `json:"managed"`
 }

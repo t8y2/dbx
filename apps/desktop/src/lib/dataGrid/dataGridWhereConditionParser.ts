@@ -1,3 +1,4 @@
+import { isNumericColumnType } from "@/lib/dataGrid/dataGridColumnType";
 import { uuid } from "@/lib/common/utils";
 import { filterModeIsSupportedForDatabase, filterModeNeedsValue, formatFilterRawValue, isBooleanType, isNumericType, unwrapOuterParentheses } from "@/lib/dataGrid/dataGridColumnFilter";
 import type { DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
@@ -43,6 +44,7 @@ type ParsedFragment = {
   conjunction: "AND" | "OR";
 };
 
+const COMPARISON_PREDICATE = /^(=|!=|<>|>=|<=|>|<)\s*(.+)$/is;
 const COMPARISON_MODES: Record<string, DataGridContextFilterMode> = {
   "=": "equals",
   "!=": "not-equals",
@@ -53,7 +55,7 @@ const COMPARISON_MODES: Record<string, DataGridContextFilterMode> = {
   "<=": "less-than-or-equal",
 };
 
-function splitTopLevelConjunctions(where: string, allowBetween = false): Array<{ joiner: "AND" | "OR"; text: string }> {
+function splitTopLevelConjunctions(where: string, allowBetween = false, allowMixed = false): Array<{ joiner: "AND" | "OR"; text: string }> {
   const fragments: Array<{ joiner: "AND" | "OR"; text: string }> = [];
   let current = "";
   let joiner: "AND" | "OR" | null = null;
@@ -90,7 +92,7 @@ function splitTopLevelConjunctions(where: string, allowBetween = false): Array<{
     const conjunction = keyword === "AND" || keyword === "OR";
     if (conjunction) {
       const nextJoiner = keyword;
-      if (waitingForRangeAnd || !current.trim() || (joiner && joiner !== nextJoiner)) return [];
+      if (waitingForRangeAnd || !current.trim() || (!allowMixed && joiner && joiner !== nextJoiner)) return [];
       fragments.push({ joiner: joiner ?? "AND", text: current.trim() });
       current = "";
       joiner = nextJoiner;
@@ -136,12 +138,15 @@ function isSingleQuotedLiteral(value: string): boolean {
   return /^'(?:[^'\\\r\n]|'')*'$/.test(value);
 }
 
+// 本地表达式与 SQLite 普通字符串都只用成对单引号表示引号，反斜杠保留原值。
+const PLAIN_STRING_LITERAL = /^'(?:[^'\r\n]|'')*'$/;
+
 /** The structured filter adds its own edge wildcards and escapes the body. */
 function parseLikeLiteral(value: string, tildeEscape: boolean, dialect: "postgres" | "sqlite" | undefined): { mode: DataGridContextFilterMode; pattern: string } | null {
   // PostgreSQL's grid builder uses E strings for backslashes and SUB. Decode
   // only those spellings and doubled quotes, keeping other escapes manual.
   const escapeString = dialect === "postgres" && /^E'(?:[^'\\\r\n]|''|\\(?:\\|x1a))*'$/i.test(value);
-  const standardString = dialect === "sqlite" ? /^'(?:[^'\r\n]|'')*'$/.test(value) : isSingleQuotedLiteral(value);
+  const standardString = dialect === "sqlite" ? PLAIN_STRING_LITERAL.test(value) : isSingleQuotedLiteral(value);
   if (!escapeString && !standardString) return null;
   let literal = value.slice(escapeString ? 2 : 1, -1);
   if (escapeString) literal = literal.replace(/\\(\\|x1a)/gi, (_, escape: string) => (escape === "\\" ? "\\" : "\x1a"));
@@ -352,7 +357,7 @@ function parseFragment(fragment: string, columns: readonly string[], options: Pa
   }
 
   // Only literals survive rebuilding. Keep expressions and column comparisons in WHERE.
-  const comparison = /^(=|!=|<>|>=|<=|>|<)\s*(.+)$/is.exec(predicate);
+  const comparison = COMPARISON_PREDICATE.exec(predicate);
   if (!comparison) return null;
   const mode = COMPARISON_MODES[comparison[1]!];
   const value = comparison[2]!.trim();
@@ -423,4 +428,55 @@ export function parseDataGridWhereCondition(where: string, columns: readonly str
     });
   }
   return rules.every((rule) => rule.columnName && (!filterModeNeedsValue(rule.mode) || rule.rawValue.trim())) ? rules : null;
+}
+
+export type ResultExpression = { groups: ResultExpression[][] } | { columnIndex: number; mode: DataGridContextFilterMode; literal: string };
+
+// 本地表达式用 OR 分组，组内 AND 优先。表数据的 WHERE 导入仍只接受同一种连接词。
+export function parseResultExpression(input: string, columns: readonly string[], types: readonly (string | undefined)[]): ResultExpression | null {
+  const text = input
+    .trim()
+    .replace(/^WHERE(?=\s|\()/i, "")
+    .trim();
+  if (!text || text.length > 4096) return null;
+
+  function parse(source: string, depth: number): ResultExpression | null {
+    if (depth > 32) return null;
+    const inner = unwrapOuterParentheses(source);
+    if (inner !== source) return parse(inner, depth + 1);
+    const parts = splitTopLevelConjunctions(source, false, true);
+    if (!parts.length) return null;
+    if (parts.length > 1) {
+      const groups: ResultExpression[][] = [[]];
+      for (const part of parts) {
+        const child = parse(part.text, depth + 1);
+        if (!child) return null;
+        if (part.joiner === "OR") groups.push([]);
+        groups[groups.length - 1]!.push(child);
+      }
+      return { groups };
+    }
+
+    const match = COLUMN_PREDICATE.exec(source);
+    if (!match) return null;
+    const column = sameColumn(match[1]!, columns);
+    if (!column || columns.indexOf(column) !== columns.lastIndexOf(column)) return null;
+    const columnIndex = columns.indexOf(column);
+    const predicate = match[2]!.trim();
+    const like = /^(NOT\s+)?LIKE\s+(.+)$/is.exec(predicate);
+    if (like && PLAIN_STRING_LITERAL.test(like[2]!)) return { columnIndex, mode: like[1] ? "not-like" : "like", literal: like[2]! };
+    const comparison = COMPARISON_PREDICATE.exec(predicate);
+    if (comparison && PLAIN_STRING_LITERAL.test(comparison[2]!)) {
+      const literal = comparison[2]!;
+      if (isNumericColumnType(types[columnIndex]) && !NUMERIC_COMPARISON_LITERAL.test(literal.slice(1, -1))) return null;
+      return { columnIndex, mode: COMPARISON_MODES[comparison[1]!]!, literal };
+    }
+    const bool = /^(=|!=|<>)\s*(true|false)$/i.exec(predicate);
+    if (bool && !isNumericColumnType(types[columnIndex])) return { columnIndex, mode: COMPARISON_MODES[bool[1]!]!, literal: bool[2]!.toLowerCase() };
+    const parsed = parseFragment(source, columns, {});
+    if (!parsed || !["equals", "not-equals", "greater-than", "less-than", "greater-than-or-equal", "less-than-or-equal", "is-null", "is-not-null"].includes(parsed.mode)) return null;
+    return { columnIndex, mode: parsed.mode, literal: parsed.value };
+  }
+
+  return parse(text, 0);
 }

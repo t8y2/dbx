@@ -3917,6 +3917,7 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
         numeric_scale: num_scale,
         character_maximum_length: max_len,
         enum_values: None,
+        collation: row.try_get::<&str, _>("COLLATION_NAME").ok().flatten().map(str::to_string),
         identity_seed: row
             .try_get::<&str, _>(17)
             .ok()
@@ -4049,7 +4050,8 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED, \
          CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED, \
          CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT, \
-         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT";
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT, \
+         c.collation_name AS COLLATION_NAME";
 
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
     let table_name = sqlserver_nstring_literal(table);
@@ -9862,32 +9864,43 @@ mod tests {
             super::connect(&host, port, &user, &password, Some("tempdb"), None, std::time::Duration::from_secs(10))
                 .await
                 .unwrap();
-        for sql in [
-            "IF OBJECT_ID(N'[测试].[部件]') IS NOT NULL DROP TABLE [测试].[部件]",
-            "IF SCHEMA_ID(N'测试') IS NOT NULL DROP SCHEMA [测试]",
-            "CREATE SCHEMA [测试]",
-            "CREATE TABLE [测试].[部件] ([名称] int NOT NULL)",
-        ] {
-            super::execute_batch(&mut client, sql).await.unwrap();
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let schema = format!("测试_{suffix}");
+        let table = format!("[{schema}].[部件]");
+        super::execute_batch(&mut client, &format!("CREATE SCHEMA [{schema}]")).await.unwrap();
+        let result: Result<_, String> = async {
+            super::execute_batch(
+                &mut client,
+                &format!("CREATE TABLE {table} ([名称] varchar(32) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL)"),
+            )
+            .await?;
+            let objects = super::list_objects(&mut client, &schema).await?;
+            let statistics = super::list_object_statistics(&mut client, &schema).await?;
+            let tables = super::list_tables(&mut client, &schema, Some("部"), None, None).await?;
+            let columns = super::get_columns(&mut client, &schema, "部件").await?;
+            let request = serde_json::from_value(serde_json::json!({
+                "connection_id": "c", "database": "tempdb", "schema": schema, "parent_name": "部件",
+                "object_kinds": ["column"], "mask": "名", "case_sensitive": false
+            }))
+            .map_err(|error| error.to_string())?;
+            let completion = super::completion_assistant_search(&mut client, &request).await?;
+            Ok((objects, statistics, tables, columns, completion))
         }
-
-        let objects = super::list_objects(&mut client, "测试").await.unwrap();
-        assert_eq!(objects.iter().map(|object| object.name.as_str()).collect::<Vec<_>>(), ["部件"]);
-        let statistics = super::list_object_statistics(&mut client, "测试").await.unwrap();
-        assert_eq!(statistics.len(), 1);
-        let tables = super::list_tables(&mut client, "测试", Some("部"), None, None).await.unwrap();
-        assert_eq!(tables.len(), 1);
-        let request: crate::types::CompletionAssistantRequest = serde_json::from_value(serde_json::json!({
-            "connection_id": "c", "database": "tempdb", "schema": "测试", "parent_name": "部件",
-            "object_kinds": ["column"], "mask": "名", "case_sensitive": false
-        }))
+        .await;
+        super::execute_batch(
+            &mut client,
+            &format!("IF OBJECT_ID(N'{table}', 'U') IS NOT NULL DROP TABLE {table}; DROP SCHEMA [{schema}];"),
+        )
+        .await
         .unwrap();
-        let completion = super::completion_assistant_search(&mut client, &request).await.unwrap();
-        assert_eq!(completion.candidates.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["名称"]);
 
-        for sql in ["DROP TABLE [测试].[部件]", "DROP SCHEMA [测试]"] {
-            super::execute_batch(&mut client, sql).await.unwrap();
-        }
+        let (objects, statistics, tables, columns, completion) = result.unwrap();
+        assert_eq!(objects.iter().map(|object| object.name.as_str()).collect::<Vec<_>>(), ["部件"]);
+        assert_eq!(statistics.len(), 1);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(columns.len(), 1);
+        assert_eq!(columns[0].collation.as_deref(), Some("SQL_Latin1_General_CP1_CI_AS"));
+        assert_eq!(completion.candidates.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["名称"]);
     }
 
     #[tokio::test]

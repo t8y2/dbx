@@ -24,8 +24,8 @@ use crate::transfer::{
     format_ch_array_sql_literal, format_pg_array_sql_literal, format_postgres_vector_sql_literal,
     is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_computed_column_extra,
     is_postgres_generated_always_identity_extra, is_postgres_generated_column_extra, is_postgres_vector_type,
-    keyset_pagination_sql_with_identifier_quote, qualified_table_with_explicit_quote, quote_identifier,
-    quote_identifier_with_explicit_quote, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
+    qualified_table_with_explicit_quote, quote_identifier, quote_identifier_with_explicit_quote,
+    quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
 };
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
 use dbx_sql::value_literals::format_pg_array_text;
@@ -6997,7 +6997,13 @@ async fn export_database_sql_core_inner_with_phases(
                     // OFFSET paging path with the sorted order expression.
                     let sort_column = matched_row_limit_sort_column(request, &col_names);
                     let use_keyset =
-                        database_export_uses_keyset(tree_mode, sort_column.as_deref(), has_complete_primary_key);
+                        database_export_uses_keyset(tree_mode, sort_column.as_deref(), has_complete_primary_key)
+                            && crate::transfer::export_keyset_columns_supported(db_type, &primary_keys, &columns);
+                    let default_offset_order = if db_type == DatabaseType::SqlServer && has_complete_primary_key {
+                        primary_keys.as_slice()
+                    } else {
+                        &[]
+                    };
                     let mut last_primary_key_values = Vec::new();
                     let mut offset = 0_u64;
                     // #14750: per-table read/write budget under the request's row cap.
@@ -7194,7 +7200,7 @@ async fn export_database_sql_core_inner_with_phases(
                                     offset,
                                 )?
                             } else if use_keyset {
-                                let sql = keyset_pagination_sql_with_identifier_quote(
+                                let sql = crate::transfer::keyset_pagination_sql_with_column_metadata(
                                     &col_names,
                                     table_name,
                                     &request.schema,
@@ -7203,9 +7209,13 @@ async fn export_database_sql_core_inner_with_phases(
                                     &last_primary_key_values,
                                     page_size,
                                     identifier_quote,
+                                    &columns,
                                 );
                                 replace_database_export_select_list(sql, &col_names, &col_types, &db_type)
-                            } else if sort_column.is_some() || identifier_quote.is_some() {
+                            } else if sort_column.is_some()
+                                || identifier_quote.is_some()
+                                || !default_offset_order.is_empty()
+                            {
                                 // Sorted read (#14799 review): every dialect gets a real
                                 // ORDER BY through the shared filter/order pagination
                                 // builder (Oracle rownum wrap, SQL Server ROW_NUMBER,
@@ -7230,7 +7240,7 @@ async fn export_database_sql_core_inner_with_phases(
                                     page_size,
                                     None,
                                     order.as_deref(),
-                                    &[],
+                                    default_offset_order,
                                     identifier_quote,
                                 );
                                 replace_database_export_select_list(sql, &col_names, &col_types, &db_type)

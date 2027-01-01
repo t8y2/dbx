@@ -30,8 +30,8 @@ export async function loadRoutineParameters(options: LoadRoutineParametersOption
     const source = await api.getObjectSource(options.connectionId, options.database, options.schema || options.database, options.routineName, "PROCEDURE");
     return xuguRoutineMetadataFromDefinition(source.source).parameters;
   }
-  if (options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
-    return loadGaussRoutineParameters(options);
+  if (options.databaseType === "postgres" || options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
+    return loadPostgresRoutineParameters(options);
   }
   const sql = routineParametersQuery(options);
   if (!sql) return [];
@@ -39,15 +39,15 @@ export async function loadRoutineParameters(options: LoadRoutineParametersOption
   return routineParametersFromResult(result, options.databaseType);
 }
 
-type GaussRoutineSignatureFormatter = "pg_get_function_identity_arguments" | "pg_get_function_arguments";
+type PostgresRoutineSignatureFormatter = "pg_get_function_identity_arguments" | "pg_get_function_arguments";
 
-function gaussSqlLiteral(value: string): string {
+function postgresSqlLiteral(value: string): string {
   return `E${quoteSqlLiteral(value.replaceAll("\\", "\\\\"))}`;
 }
 
-async function loadGaussRoutineParameters(options: LoadRoutineParametersOptions): Promise<RoutineParameter[]> {
-  const execute = async (formatter: GaussRoutineSignatureFormatter) => {
-    const result = await api.executeQuery(options.connectionId, options.database, gaussRoutineParametersQuery(options, formatter), options.schema, undefined, { maxRows: 1024, pageSize: 1024 });
+async function loadPostgresRoutineParameters(options: LoadRoutineParametersOptions): Promise<RoutineParameter[]> {
+  const execute = async (formatter: PostgresRoutineSignatureFormatter) => {
+    const result = await api.executeQuery(options.connectionId, options.database, postgresRoutineParametersQuery(options, formatter), options.schema, undefined, { maxRows: 1024, pageSize: 1024 });
     if (result.execution_error) {
       throw new Error(result.error?.detail || String(result.rows[0]?.[0] ?? "Procedure parameter lookup failed"));
     }
@@ -67,10 +67,15 @@ async function loadGaussRoutineParameters(options: LoadRoutineParametersOptions)
   return routineParametersFromResult({ ...result, rows }, options.databaseType).map((parameter, index) => (rows[index][0] ? parameter : { ...parameter, isUnnamed: true }));
 }
 
-function gaussRoutineParametersQuery(options: Pick<LoadRoutineParametersOptions, "databaseType" | "schema" | "routineName" | "routineSignature">, formatter: GaussRoutineSignatureFormatter): string {
+function postgresRoutineParametersQuery(options: Pick<LoadRoutineParametersOptions, "databaseType" | "schema" | "routineName" | "routineSignature">, formatter: PostgresRoutineSignatureFormatter): string {
   const schema = options.schema || "public";
   const signatureExpression = `pg_catalog.${formatter}(p.oid)`;
-  const signatureFilter = options.routineSignature === undefined ? "" : options.routineSignature === "" ? `AND length(${signatureExpression}) = 0` : `AND ${signatureExpression} = ${gaussSqlLiteral(options.routineSignature)}`;
+  let signatureFilter = options.routineSignature === undefined ? "" : options.routineSignature === "" ? `AND length(${signatureExpression}) = 0` : `AND ${signatureExpression} = ${postgresSqlLiteral(options.routineSignature)}`;
+  // TBase 的旧版对象列表可能返回带 DEFAULT 的完整参数签名。
+  if (options.databaseType === "postgres" && formatter === "pg_get_function_identity_arguments" && options.routineSignature && /\bDEFAULT\b/i.test(options.routineSignature)) {
+    const signature = postgresSqlLiteral(options.routineSignature);
+    signatureFilter = `AND (${signatureExpression} = ${signature} OR pg_catalog.pg_get_function_arguments(p.oid) = ${signature})`;
+  }
   return `
 WITH routines AS (
   SELECT p.proargnames, p.proargmodes, p.proallargtypes, p.proargtypes,
@@ -79,8 +84,8 @@ WITH routines AS (
          COUNT(*) OVER () AS signature_count
   FROM pg_catalog.pg_proc p
   JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname = ${gaussSqlLiteral(schema)}
-    AND p.proname = ${gaussSqlLiteral(options.routineName)}
+  WHERE n.nspname = ${postgresSqlLiteral(schema)}
+    AND p.proname = ${postgresSqlLiteral(options.routineName)}
     AND (pg_catalog.row_to_json(p)->>'prokind' = 'p' OR pg_catalog.row_to_json(p)->>'prosp' = 'true')
     AND COALESCE(pg_catalog.row_to_json(p)->>'propackageid', '0') = '0'
     ${signatureFilter}
@@ -195,45 +200,8 @@ export function routineParametersQuery(options: Pick<LoadRoutineParametersOption
     options.schema || (options.databaseType === "postgres" || options.databaseType === "gaussdb" || options.databaseType === "opengauss" ? "public" : "") || (options.databaseType === "mysql" || options.databaseType === "doris" || options.databaseType === "starrocks" ? options.database : "");
   const schema = quoteSqlLiteral(effectiveSchema);
   const name = quoteSqlLiteral(options.routineName);
-  if (options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
-    return gaussRoutineParametersQuery({ ...options, schema: effectiveSchema }, "pg_get_function_identity_arguments");
-  }
-  if (options.databaseType === "postgres") {
-    return `
-SELECT
-  NULLIF(arg.name, '') AS name,
-  arg.data_type,
-  CASE arg.mode
-    WHEN 'i' THEN 'IN'
-    WHEN 'o' THEN 'OUT'
-    WHEN 'b' THEN 'INOUT'
-    WHEN 'v' THEN 'IN'
-    WHEN 't' THEN 'OUT'
-    ELSE 'IN'
-  END AS mode,
-  arg.ordinal,
-  CASE
-    WHEN COALESCE(arg.mode, 'i') IN ('i', 'b', 'v') AND p.pronargdefaults > 0 AND arg.input_ordinal > p.pronargs - p.pronargdefaults THEN TRUE
-    ELSE FALSE
-  END AS has_default
-FROM pg_proc p
-JOIN pg_namespace n ON n.oid = p.pronamespace
-CROSS JOIN LATERAL (
-  SELECT
-    gs.ordinal AS ordinal,
-    p.proargnames[gs.ordinal] AS name,
-    CASE
-      WHEN p.proallargtypes IS NULL THEN p.proargtypes[gs.ordinal - 1]
-      ELSE p.proallargtypes[gs.ordinal]
-    END::regtype::text AS data_type,
-    COALESCE(p.proargmodes[gs.ordinal], 'i') AS mode,
-    COUNT(*) FILTER (WHERE COALESCE(p.proargmodes[gs.ordinal], 'i') IN ('i', 'b', 'v')) OVER (ORDER BY gs.ordinal) AS input_ordinal
-  FROM generate_series(1, COALESCE(array_length(p.proallargtypes, 1), p.pronargs)) AS gs(ordinal)
-) arg
-WHERE p.prokind = 'p'
-  AND n.nspname = ${schema}
-  AND p.proname = ${name}
-ORDER BY arg.ordinal;`.trim();
+  if (options.databaseType === "postgres" || options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
+    return postgresRoutineParametersQuery({ ...options, schema: effectiveSchema }, "pg_get_function_identity_arguments");
   }
   if (options.databaseType === "mysql" || options.databaseType === "doris" || options.databaseType === "starrocks") {
     return `

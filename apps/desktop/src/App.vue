@@ -121,6 +121,7 @@ import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilit
 import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementRequest";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
 import { captureObjectSourceSavePreview, shouldConfirmObjectSourceSave } from "@/lib/editor/objectSourceDiff";
+import { useObjectSourceSaveConfirm } from "@/composables/useObjectSourceSaveConfirm";
 import ObjectSourceSaveConfirmDialog from "@/components/objects/ObjectSourceSaveConfirmDialog.vue";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildMysqlRoutineReplacementSql, buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
@@ -3388,54 +3389,7 @@ function openObjectSourceSaveToLibraryDialogForTab(tabId?: string) {
   openObjectSourceSaveToLibraryDialog(payload);
 }
 
-interface ObjectSourceSaveConfirmState {
-  open: boolean;
-  objectLabel: string;
-  objectType: string;
-  beforeText: string;
-  afterText: string;
-  resolve?: (confirmed: boolean) => void;
-}
-
-const objectSourceSaveConfirm = ref<ObjectSourceSaveConfirmState>({
-  open: false,
-  objectLabel: "",
-  objectType: "",
-  beforeText: "",
-  afterText: "",
-});
-
-function resolveObjectSourceSaveConfirm(confirmed: boolean) {
-  const resolver = objectSourceSaveConfirm.value.resolve;
-  objectSourceSaveConfirm.value = {
-    open: false,
-    objectLabel: "",
-    objectType: "",
-    beforeText: "",
-    afterText: "",
-  };
-  resolver?.(confirmed);
-}
-
-function requestObjectSourceSaveConfirm(tab: QueryTab): Promise<boolean> {
-  const source = tab.objectSource;
-  if (!source) return Promise.resolve(true);
-  const schema = source.schema || tab.schema || tab.database;
-  const objectLabel = schema ? `${schema}.${source.name}` : source.name;
-  return new Promise<boolean>((resolve) => {
-    if (objectSourceSaveConfirm.value.resolve) {
-      objectSourceSaveConfirm.value.resolve(false);
-    }
-    objectSourceSaveConfirm.value = {
-      open: true,
-      objectLabel,
-      objectType: source.objectType,
-      beforeText: tab.originalSql ?? "",
-      afterText: tab.sql,
-      resolve,
-    };
-  });
-}
+const { preview: objectSourceSaveConfirm, resolve: resolveObjectSourceSaveConfirm, request: requestObjectSourceSaveConfirm } = useObjectSourceSaveConfirm();
 
 async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
   const connection = connectionStore.getConfig(tab.connectionId);
@@ -3444,7 +3398,10 @@ async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
   if (!skipConfirmForManagedType && shouldConfirmObjectSourceSave(tab)) {
     if (!connection) return false;
     const previewIsCurrent = captureObjectSourceSavePreview(tab, connection);
-    if (!(await requestObjectSourceSaveConfirm(tab))) return false;
+    const source = tab.objectSource;
+    if (!source) return false;
+    const schema = source.schema || tab.schema || tab.database;
+    if (!(await requestObjectSourceSaveConfirm({ objectLabel: schema ? `${schema}.${source.name}` : source.name, objectType: source.objectType, beforeText: tab.originalSql ?? "", afterText: tab.sql }))) return false;
     if (!queryStore.tabs.includes(tab) || !previewIsCurrent(connectionStore.getConfig(tab.connectionId))) {
       toast(t("objects.sourceIdentityChanged"), 5000);
       return false;
@@ -7135,15 +7092,7 @@ onUnmounted(() => {
         @saved="onQueryEditorObjectSourceSaved"
         @open-object="onOpenDependencyObject"
       />
-      <ObjectSourceSaveConfirmDialog
-        :open="objectSourceSaveConfirm.open"
-        :object-label="objectSourceSaveConfirm.objectLabel"
-        :object-type="objectSourceSaveConfirm.objectType"
-        :before-text="objectSourceSaveConfirm.beforeText"
-        :after-text="objectSourceSaveConfirm.afterText"
-        @confirm="resolveObjectSourceSaveConfirm(true)"
-        @cancel="resolveObjectSourceSaveConfirm(false)"
-      />
+      <ObjectSourceSaveConfirmDialog v-if="objectSourceSaveConfirm" :open="true" v-bind="objectSourceSaveConfirm" @confirm="resolveObjectSourceSaveConfirm(true)" @cancel="resolveObjectSourceSaveConfirm(false)" />
     </TooltipProvider>
     <div id="dbx-query-editor-tooltip-root" class="fixed left-0 top-0 z-[70] h-0 w-0 overflow-visible" :style="editorFontFamilyStyle" />
   </div>

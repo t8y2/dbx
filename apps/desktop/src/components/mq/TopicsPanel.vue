@@ -39,6 +39,7 @@ interface Props {
   namespace?: string;
   readOnly?: boolean;
   supportsPartitionedTopics?: boolean;
+  supportsSubscriptions?: boolean;
   isFlatMqCluster?: boolean;
   mqSystemKind?: MqSystemKind;
   supportsExchanges?: boolean;
@@ -845,7 +846,18 @@ onBeforeUnmount(() => {
                     <RefreshCw :size="14" :class="{ 'motion-safe:animate-spin': retryingKafkaTopic === row.topic.name }" aria-hidden="true" />
                   </button>
                 </div>
-                <div v-if="isRabbitMqCluster" class="topics-col" data-testid="rabbitmq-consumers">{{ row.topic.consumerCount ?? "-" }}</div>
+                <div v-if="isRabbitMqCluster" class="topics-col" data-testid="rabbitmq-consumers">
+                  <button
+                    v-if="supportsSubscriptions && (row.topic.consumerCount ?? 0) > 0 && resolveMqRowNamespace(row.topic, namespace) && !isAllVhostsNamespace(row.topic.namespace)"
+                    type="button"
+                    class="cursor-pointer text-primary underline underline-offset-2"
+                    :aria-label="`${t('mqTopics.actionConsumers')} ${row.topic.namespace || namespace} / ${row.topic.shortName} (${row.topic.consumerCount})`"
+                    @click.stop="emit('navigateTab', { tab: 'subscriptions', topic: row.topic })"
+                  >
+                    {{ row.topic.consumerCount }}
+                  </button>
+                  <template v-else>{{ row.topic.consumerCount ?? "-" }}</template>
+                </div>
                 <div v-if="isRabbitMqCluster" class="topics-col topics-rates" data-testid="rabbitmq-rates" :title="rabbitMqRatesTitle()">
                   <span>{{ formatMqRateCompact(row.topic.publishRate) }}</span>
                   <span class="rate-sep">/</span>

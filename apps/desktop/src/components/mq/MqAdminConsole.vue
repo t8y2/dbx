@@ -502,7 +502,9 @@ onUnmounted(() => {
         <span v-if="breadcrumbNamespace" class="breadcrumb-separator">›</span>
         <button v-if="breadcrumbNamespace" class="breadcrumb-button" @click="goToNamespaceLevel" :title="t('mqAdmin.viewNamespace')">{{ breadcrumbNamespaceLabel }}</button>
         <span v-if="selectedTopic" class="breadcrumb-separator">›</span>
-        <button v-if="selectedTopic" class="breadcrumb-button" @click="goToTopicLevel" :title="t('mqAdmin.viewTopic')">{{ selectedTopic.shortName }}</button>
+        <button v-if="selectedTopic" class="breadcrumb-button" @click="goToTopicLevel" :title="t('mqAdmin.viewTopic')">
+          <template v-if="isRabbitMqCluster && isAllVhostsNamespace(selectedNamespace) && selectedTopic.namespace">{{ selectedTopic.namespace }} / </template>{{ selectedTopic.shortName }}
+        </button>
       </div>
       <div class="toolbar-status">
         <span v-for="channel in rocketMqChannels" :key="channel.channel" :class="{ 'toolbar-error': channel.status === 'degraded' }" :title="channel.error">
@@ -556,6 +558,7 @@ onUnmounted(() => {
         :namespace="effectiveNamespace"
         :read-only="readOnly"
         :supports-partitioned-topics="canManagePartitionedTopics"
+        :supports-subscriptions="canManageSubscriptions"
         :is-flat-mq-cluster="isFlatMqCluster"
         :mq-system-kind="mqSystemKind"
         :supports-exchanges="canManageExchanges"

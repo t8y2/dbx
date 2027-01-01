@@ -199,6 +199,7 @@ test("JRE-only changes use the same numeric predecessor for planning and recover
 
 test("only a new plan creates an immutable agent tag at the beta SHA using the bot token", () => {
   const ready = workflow.slice(workflow.indexOf("\n  release-ready:"), workflow.indexOf("\n  kylin-beta:"));
+  assert.match(ready, /permissions:\s+actions: read\s+# [^\n]+\n\s+contents: write/);
   assert.match(ready, /agent_tag: \$\{\{ steps.agents.outputs.tag \}\}/);
   assert.match(ready, /agent_sha: \$\{\{ steps.agents.outputs.sha \}\}/);
   assert.match(ready, /inputs.release_agents && \(github.repository != 't8y2\/dbx'.*github.ref_type != 'tag'.*github.ref_name != inputs.release_tag[\s\S]*exit 1[\s\S]*Checkout daily beta/);

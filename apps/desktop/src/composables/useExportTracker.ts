@@ -1,6 +1,7 @@
 import { reactive, computed, watch } from "vue";
 import * as api from "@/lib/backend/api";
 import { isTerminalTransferProgress } from "@/lib/backend/transferProgress";
+import { runTableTransfer, type GroupProgress } from "@/lib/backend/parallelTableTransfer";
 import { uuid } from "@/lib/common/utils";
 import { formatQueryDuration } from "@/lib/format/duration";
 import { autoRevealExportedPathIfConfigured } from "@/lib/export/exportPath";
@@ -33,6 +34,7 @@ export interface SqlFileFailureContext {
 }
 
 export interface DataTransferTaskOptions {
+  tableConcurrency?: number;
   sourceSnapshotWarning?: boolean;
   onStarted?: () => void;
   onDone?: () => void | Promise<void>;
@@ -853,8 +855,22 @@ export function useExportTracker() {
 
     void (async () => {
       try {
-        await api.startTransfer(
+        await runTableTransfer(
           request,
+          options.tableConcurrency ?? 1,
+          { start: api.startTransfer, cancel: (id) => api.cancelTransfer(id), keys: (...args) => api.listForeignKeysForDatabase(...args), id: uuid },
+          (cancel) => {
+            taskCancelHandlers.set(request.transferId, async () => {
+              markDataTransferTaskCancelling(request.transferId);
+              try {
+                await cancel();
+              } catch (error) {
+                restoreDataTransferTaskRunning(request.transferId);
+                if (task.status === "Running") task.errorMessage = error instanceof Error ? error.message : String(error);
+                throw error;
+              }
+            });
+          },
           (progress) => {
             terminalStatus = isTerminalTransferProgress(progress) ? progress.status : terminalStatus;
             updateDataTransferTask(progress.transferId, progress);
@@ -882,6 +898,7 @@ export function useExportTracker() {
           task.oracleRoutineDeployment.executing = false;
           if (task.oracleRoutineDeployment.plan) task.oracleRoutineDeployment.plan.ready = false;
         }
+        taskCancelHandlers.delete(request.transferId);
         activeTransferRuns.delete(request.transferId);
       }
     })();
@@ -989,7 +1006,7 @@ export function useExportTracker() {
     task.totalRows = null;
   }
 
-  function updateDataTransferTask(transferId: string, progress: api.TransferProgress) {
+  function updateDataTransferTask(transferId: string, progress: GroupProgress) {
     const task = taskMap.get(transferId);
     if (!task || progress.transferId !== transferId) return;
     const pendingConfirmation = packageTransferConfirmations.get(task);
@@ -1020,9 +1037,9 @@ export function useExportTracker() {
     task.tableIndex = progress.tableIndex;
     task.totalTables = progress.totalTables;
     // 表切换即记一条「开始传输」日志（#13281）：progress 事件可能对同一表多次
-    // 触发（行块推进），只在表名变化时记，避免日志刷屏。
+    // 触发（行块推进）。串行按表名变化，交错并发按各工作线程的首次事件记录。
     const tableChanged = progress.table && progress.table !== task.currentTable;
-    if (tableChanged) {
+    if (progress.firstTableEvent ?? tableChanged) {
       appendTaskLogLine(task, "transfer.log.tableStarted", "info", { table: progress.table, index: progress.tableIndex + 1, total: progress.totalTables || "?" });
     }
     task.currentTable = progress.table || task.currentTable;
@@ -1037,7 +1054,7 @@ export function useExportTracker() {
     if (task.status === "Done") task.overallPercent = 100;
     else if (!packageEvent && progress.totalTables && progress.table && (!task.dataTransferRequest || task.dataTransferRequest.tables.includes(progress.table))) {
       const fraction = progress.status === "tableDone" ? 1 : task.totalRows ? Math.min(1, task.rowsExported / task.totalRows) : 0;
-      const units = progress.tableIndex + fraction;
+      const units = progress.completedUnits ?? progress.tableIndex + fraction;
       task.overallPercent = units || task.totalRows ? Math.min(99, Math.round((units / progress.totalTables) * 100)) : undefined;
     }
     // 终态收尾放在字段全部更新之后：finishDataTransferTask 会把 errorMessage、

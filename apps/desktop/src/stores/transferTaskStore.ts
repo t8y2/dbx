@@ -1,3 +1,4 @@
+import { transferConcurrency } from "@/lib/backend/parallelTableTransfer";
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { uuid } from "@/lib/common/utils";
@@ -129,6 +130,7 @@ function normalizeTask(raw: unknown): TransferTask | null {
       targetTableNameCase: config.targetTableNameCase ?? "preserve",
       targetColumnNameCase: config.targetColumnNameCase ?? "preserve",
       quoteTargetColumnNames: config.quoteTargetColumnNames ?? true,
+      ...(transferConcurrency(config.tableConcurrency) > 1 ? { tableConcurrency: config.tableConcurrency } : {}),
       ...(config.transactionPerTable === true ? { transactionPerTable: true } : {}),
       stripNotNull: config.stripNotNull === true,
       batchSize: typeof config.batchSize === "number" && Number.isSafeInteger(config.batchSize) && config.batchSize >= 0 ? config.batchSize : 1000,

@@ -140,6 +140,7 @@ async fn live_postgres_all_schema_export_restores_one_sql_file() {
             selected_tables: Vec::new(),
             selected_objects: None,
             excluded_tables: Vec::new(),
+            structure_only_tables: Vec::new(),
             include_structure: true,
             include_data: true,
             include_objects: true,

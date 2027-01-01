@@ -15,7 +15,7 @@ import type { DatabaseExportSelectedObject, ExportProgress } from "@/lib/backend
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
 import { databaseOptionsForConnection, fetchNamespaceOptionsForConnection } from "@/composables/useDatabaseOptions";
 import { buildAllDatabaseExportPlan, filterExportableSchemas, generateDatabaseExportId, runDatabaseExportUntilTerminal, runWithDatabaseBackupSnapshot, shouldUseDatabaseBackupSnapshot, type AllDatabaseExportPlanItem } from "@/lib/export/databaseExport";
-import { buildSelectedTablesPayload, databaseExportSelectedObjectsRequest, isDatabaseExportTableSelectionValid, splitDatabaseExportObjectSelection } from "@/lib/export/databaseExportSelection";
+import { buildSelectedTablesPayload, buildStructureOnlyTablesPayload, databaseExportSelectedObjectsRequest, isDatabaseExportTableSelectionValid, splitDatabaseExportObjectSelection } from "@/lib/export/databaseExportSelection";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { useToast } from "@/composables/useToast";
@@ -34,6 +34,7 @@ import type { ManualExportMode } from "@/lib/export/manualExportQueue";
 import type { ExportTask } from "@/composables/useExportTracker";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
+import { isTdengineStableTableType, isViewTableType } from "@/lib/table/tableEditing";
 import { filterTableNames } from "./databaseExportTableFilter";
 
 const { t } = useI18n();
@@ -68,11 +69,13 @@ const schemas = ref<string[]>([]);
 const loadingMeta = ref(false);
 const tables = ref<string[]>([]);
 const selectedTables = ref<string[]>([]);
+const structureOnlyTables = ref(new Set<string>());
 // Set when the dialog opens with objects picked in the object browser: the picked
 // objects the table list cannot show (routines, sequences, packages, ...). The whole
 // selection is then sent as typed `selectedObjects` (#13940).
 const selectedOtherObjects = ref<DatabaseExportSelectedObject[] | null>(null);
 const viewNames = ref<ReadonlySet<string>>(new Set());
+const tablesWithoutRows = ref<ReadonlySet<string>>(new Set());
 const loadingTables = ref(false);
 const tableFilter = ref("");
 const filteredTables = computed(() => {
@@ -252,6 +255,21 @@ const selectedObjectCount = computed(() => selectedTables.value.length + (select
 const selectedObjectNames = () => [...selectedTables.value, ...(selectedOtherObjects.value ?? []).map((object) => object.name)];
 
 const selectedTableSet = computed(() => new Set(selectedTables.value));
+// Deselecting a table or resetting the selection on a namespace change drops its
+// override. Search only filters the visible rows and must not affect the export.
+watch(
+  selectedTables,
+  () => {
+    for (const name of structureOnlyTables.value) {
+      if (!selectedTableSet.value.has(name)) structureOnlyTables.value.delete(name);
+    }
+  },
+  { flush: "sync" },
+);
+const structureOnlyTablesRequest = computed(() => {
+  if (!includeData.value || exportAllDatabases.value || isPostgresAllSchemas.value) return undefined;
+  return buildStructureOnlyTablesPayload(selectedTables.value, structureOnlyTables.value, tablesWithoutRows.value);
+});
 const selectedDatabaseSet = computed(() => new Set(selectedDatabases.value));
 const filteredDatabases = computed(() => {
   const q = databaseFilter.value.trim().toLowerCase();
@@ -423,8 +441,16 @@ async function loadTables(preferredTable = "", preferredTables: string[] = [], p
     tables.value = names;
     // Kingbase 系的 listTables 同时返回视图（relkind v/m）；预填里命中视图的项
     // 必须走 include_objects 通道，否则后端对象门会静默丢弃它们。
-    const viewTypeNames = new Set(tableInfos.filter((table) => table.table_type.toUpperCase().includes("VIEW")).map((table) => table.name));
+    const viewTypeNames = new Set(tableInfos.filter((table) => isViewTableType(table.table_type)).map((table) => table.name));
     viewNames.value = viewTypeNames;
+    // TDengine exports rows from child tables, never from their super table.
+    const withoutRows = new Set(viewTypeNames);
+    if (store.getConfig(connectionId.value)?.db_type === "tdengine") {
+      for (const table of tableInfos) {
+        if (isTdengineStableTableType(table.table_type)) withoutRows.add(table.name);
+      }
+    }
+    tablesWithoutRows.value = withoutRows;
     if (preferredObjects.length > 0) {
       const selection = splitDatabaseExportObjectSelection(preferredObjects, names);
       selectedTables.value = selection.tables;
@@ -519,6 +545,7 @@ async function startDesktopExport() {
     request: {
       selectedTables: selectedTablesRequest(),
       selectedObjects: selectedObjectsRequest(),
+      structureOnlyTables: structureOnlyTablesRequest.value,
       includeStructure: includeStructure.value,
       includeData: includeData.value,
       insertDialect: insertDialect.value,
@@ -564,6 +591,9 @@ async function startDesktopExport() {
     (isPostgresAllSchemas.value ? "" : schema.value) !== captured.schema ||
     exportAllDatabases.value !== captured.allDatabases ||
     connectionConfigFingerprint(currentConfig) !== captured.fingerprint ||
+    includeStructure.value !== captured.request.includeStructure ||
+    includeData.value !== captured.request.includeData ||
+    JSON.stringify(structureOnlyTablesRequest.value) !== JSON.stringify(captured.request.structureOnlyTables) ||
     JSON.stringify(selectedTables.value) !== JSON.stringify(captured.tables) ||
     JSON.stringify(selectedDatabases.value) !== JSON.stringify(captured.databases)
   ) {
@@ -814,6 +844,7 @@ async function startExport() {
           filePath,
           selectedTables: selectedTablesRequest(),
           selectedObjects: selectedObjectsRequest(),
+          structureOnlyTables: structureOnlyTablesRequest.value,
           includeStructure: includeStructure.value,
           includeData: includeData.value,
           insertDialect: insertDialect.value,
@@ -1403,11 +1434,17 @@ watch(
                 </div>
               </div>
               <div class="max-h-40 overflow-auto space-y-1 pr-1">
-                <button v-for="table in filteredTables" :key="table" type="button" class="flex w-full min-w-0 items-center gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-muted" @click="toggleTable(table)">
-                  <CheckSquare v-if="selectedTableSet.has(table)" class="w-3.5 h-3.5 text-primary shrink-0" />
-                  <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-                  <ObjectIcon kind="TABLE" /><span class="truncate">{{ table }}</span>
-                </button>
+                <div v-for="table in filteredTables" :key="table" class="flex min-w-0 items-center gap-2 rounded px-1.5 text-xs hover:bg-muted">
+                  <button type="button" class="flex min-w-0 flex-1 items-center gap-2 py-1 text-left" :aria-pressed="selectedTableSet.has(table)" @click="toggleTable(table)">
+                    <CheckSquare v-if="selectedTableSet.has(table)" class="w-3.5 h-3.5 text-primary shrink-0" />
+                    <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+                    <ObjectIcon kind="TABLE" /><span class="truncate" :title="table">{{ table }}</span>
+                  </button>
+                  <label v-if="selectedTableSet.has(table) && !tablesWithoutRows.has(table) && includeStructure && (includeData || structureOnlyTables.has(table))" class="flex shrink-0 cursor-pointer items-center gap-1.5 py-1">
+                    <input v-model="structureOnlyTables" type="checkbox" :value="table" class="h-3.5 w-3.5 accent-primary" :aria-label="`${table}: ${t('databaseExport.structureOnly')}`" />
+                    {{ t("databaseExport.structureOnly") }}
+                  </label>
+                </div>
               </div>
             </div>
             <div v-else class="text-xs text-muted-foreground">
@@ -1420,11 +1457,14 @@ watch(
             <div class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
               {{ t("databaseExport.options") }}
             </div>
-            <div class="flex items-center gap-2 cursor-pointer text-xs" @click="includeStructure = !includeStructure">
+            <button type="button" class="flex items-center gap-2 cursor-pointer text-xs disabled:cursor-not-allowed disabled:text-muted-foreground" :aria-pressed="includeStructure" :disabled="structureOnlyTables.size > 0" @click="includeStructure = !includeStructure">
               <CheckSquare v-if="includeStructure" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.includeStructure") }}
-            </div>
+            </button>
+            <p v-if="structureOnlyTables.size" class="pl-5 text-[11px] text-muted-foreground">
+              {{ t("databaseExport.structureOnlyHint", { count: structureOnlyTables.size }) }}
+            </p>
             <div v-if="isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="includeCreateDatabase = !includeCreateDatabase">
               <CheckSquare v-if="includeCreateDatabase" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />

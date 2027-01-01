@@ -11,6 +11,13 @@ export function buildSelectedTablesPayload(allTables: string[], selectedTables: 
   return [...filtered, ...nonTables];
 }
 
+/** Use the actual selection, not the optional selectedTables payload (omitted on select-all). */
+export function buildStructureOnlyTablesPayload(selectedTables: readonly string[], marked: ReadonlySet<string>, tablesWithoutRows: ReadonlySet<string>): string[] | undefined {
+  if (!marked.size) return undefined;
+  const names = selectedTables.filter((name) => marked.has(name) && !tablesWithoutRows.has(name));
+  return names.length ? [...new Set(names)] : undefined;
+}
+
 const RELATION_OBJECT_TYPES = new Set(["TABLE", "VIEW", "MATERIALIZED_VIEW"]);
 
 /**

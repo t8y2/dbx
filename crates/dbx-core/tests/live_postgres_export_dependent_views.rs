@@ -45,6 +45,7 @@ fn export_request(export_id: String, connection_id: &str, database: &str, file_p
         selected_tables: Vec::new(),
         selected_objects: None,
         excluded_tables: Vec::new(),
+        structure_only_tables: Vec::new(),
         include_structure: true,
         include_data: true,
         include_objects: true,

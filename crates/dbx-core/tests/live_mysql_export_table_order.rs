@@ -94,6 +94,7 @@ async fn live_mysql_database_export_table_order_is_not_alphabetical_when_fk_reor
         selected_tables: Vec::new(),
         selected_objects: None,
         excluded_tables: Vec::new(),
+        structure_only_tables: Vec::new(),
         include_structure: true,
         include_data: false,
         include_objects: false,

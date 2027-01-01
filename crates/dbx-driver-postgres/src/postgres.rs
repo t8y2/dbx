@@ -1052,7 +1052,7 @@ fn decode_pg_builtin_text(ty: &Type, raw: &[u8]) -> Option<String> {
         Type::POINT => decode_pg_point_bytes(raw).map(format_pg_point),
         Type::BOX => Some(decode_pg_points(raw, 2)?.join(",")),
         Type::LSEG => Some(format!("[{}]", decode_pg_points(raw, 2)?.join(","))),
-        Type::LINE => Some(format!("{{{}}}", floats()?.join(","))).filter(|_| raw.len() == 24),
+        Type::LINE if raw.len() == 24 => Some(format!("{{{}}}", floats()?.join(","))),
         Type::CIRCLE => match floats()?.as_slice() {
             [x, y, radius] => Some(format!("<({x},{y}),{radius}>")),
             _ => None,

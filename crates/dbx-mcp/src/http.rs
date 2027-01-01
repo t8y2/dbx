@@ -12,7 +12,7 @@ use crate::{
     cursor::QueryCursorStore,
     diagnostics::health,
     http_auth::{authorize_request, HttpAuth},
-    runtime::{HttpRuntimeConfig, McpTransport},
+    runtime::HttpRuntimeConfig,
     server::{PendingSalesforceWrites, PluginToolsMode, SALESFORCE_WRITE_CONFIRM_TTL},
     DbxBackend, DbxMcpServer, McpScope, McpSessionStore,
 };
@@ -34,6 +34,7 @@ pub fn streamable_http_router(
         allowed_hosts,
         web_mode,
         None,
+        None,
         Default::default(),
         McpSessionStore::new(),
         QueryCursorStore::new(),
@@ -48,6 +49,7 @@ fn build_streamable_http_router(
     auth: HttpAuth,
     allowed_hosts: Vec<String>,
     web_mode: bool,
+    listener_addr: Option<std::net::SocketAddr>,
     cancellation: Option<CancellationToken>,
     session_manager: Arc<NeverSessionManager>,
     sessions: Arc<McpSessionStore>,
@@ -96,7 +98,7 @@ fn build_streamable_http_router(
                 pending_salesforce_writes.clone(),
                 Some(server_auth.clone()),
             )
-            .with_transport(McpTransport::StreamableHttp))
+            .with_http_listener(listener_addr))
         },
         session_manager,
         rmcp_config,
@@ -164,6 +166,7 @@ pub async fn serve_streamable_http_on_listener(
         config.auth,
         config.allowed_hosts,
         false,
+        Some(listener.local_addr()?),
         Some(cancellation.child_token()),
         session_manager.clone(),
         sessions.clone(),
@@ -401,6 +404,7 @@ mod tests {
             HttpAuth::new("http-test-token".to_string(), Vec::<String>::new(), true).unwrap(),
             vec![address.to_string()],
             false,
+            Some(address),
             Some(cancellation.child_token()),
             Arc::new(NeverSessionManager::default()),
             sessions.clone(),

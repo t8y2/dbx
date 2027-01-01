@@ -13,6 +13,8 @@
 //! widen the backend trait: the local backend dispatches to `dbx-core`, other
 //! backends report the product as unavailable.
 
+pub(crate) mod zookeeper;
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -21,6 +23,7 @@ use serde_json::{json, Value};
 pub enum Product {
     Nacos,
     Consul,
+    ZooKeeper,
 }
 
 impl Product {
@@ -28,6 +31,7 @@ impl Product {
         match self {
             Product::Nacos => "nacos",
             Product::Consul => "consul",
+            Product::ZooKeeper => "zookeeper",
         }
     }
 
@@ -38,6 +42,7 @@ impl Product {
         match self {
             Product::Nacos => Some("namespace"),
             Product::Consul => None,
+            Product::ZooKeeper => Some("path"),
         }
     }
 }
@@ -80,6 +85,7 @@ pub async fn dispatch_local(
     match call.product {
         Product::Nacos => dispatch_nacos(state, connection_id, call.operation, &call.args).await,
         Product::Consul => dispatch_consul(state, connection_id, call.operation, &call.args).await,
+        Product::ZooKeeper => zookeeper::dispatch(state, connection_id, call.operation, &call.args).await,
     }
 }
 

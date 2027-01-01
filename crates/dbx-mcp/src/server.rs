@@ -27,6 +27,7 @@ use crate::cursor::{CursorLookupError, CursorOwnerContext, CursorPageResult, Que
 use crate::explain::{build_explain_structured_content, format_explain_result_text, summarize_estimated_plan};
 use crate::http_auth::{AuthenticatedGeneration, HttpAuth};
 use crate::mongo::{self, MongoCommand, MongoSafetyError};
+use crate::products::zookeeper;
 use crate::runtime::McpTransport;
 use crate::session::{McpSession, McpSessionStore};
 use crate::transaction::{TransactionFailure, TransactionResult, TransactionStatus};
@@ -123,6 +124,17 @@ pub struct ConnectionSelector {
     #[schemars(description = "Name of the DBX connection")]
     #[schemars(extend("type" = "string"))]
     pub connection_name: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZooKeeperGetNodeRequest {
+    #[schemars(description = "Exact ID of the authorized ZooKeeper connection")]
+    pub connection_id: String,
+    #[schemars(
+        description = "Explicitly authorized absolute znode path, relative to the connection's configured root"
+    )]
+    pub path: String,
 }
 
 // ---------- Product providers: Nacos ----------
@@ -1455,11 +1467,15 @@ impl DbxMcpServer {
         let expected = match product {
             crate::products::Product::Nacos => DatabaseType::Nacos,
             crate::products::Product::Consul => DatabaseType::Consul,
+            crate::products::Product::ZooKeeper => DatabaseType::ZooKeeper,
         };
         if connection.db_type != expected {
             let available = dbx_core::mcp_catalog::TOOLS
                 .iter()
-                .filter(|descriptor| descriptor.coverage.database_types().contains(&connection.db_type))
+                .filter(|descriptor| {
+                    descriptor.name != zookeeper::TOOL
+                        && descriptor.coverage.database_types().contains(&connection.db_type)
+                })
                 .map(|descriptor| descriptor.name)
                 .collect::<Vec<_>>();
             return tool_error(
@@ -1478,6 +1494,21 @@ impl DbxMcpServer {
             Ok(access) => access,
             Err(error) => return backend_tool_error("MCP_POLICY_UNAVAILABLE", error),
         };
+        if product == crate::products::Product::ZooKeeper {
+            // Never treat an omitted, normalized or differently scoped key as
+            // the authorized target. Recheck both policy snapshots at dispatch.
+            let Some(path) = scope_value else {
+                return tool_error("INVALID_ARGUMENTS", "An absolute ZooKeeper path is required.");
+            };
+            if !self.tool_router.has_route(zookeeper::TOOL)
+                || !policy_allows_tool(&resolved.policy, tool)
+                || self.scope.connection_name.as_ref().is_some_and(|name| name != &connection.name)
+                || args.get("path").and_then(serde_json::Value::as_str) != Some(path)
+                || !zookeeper::allowed(&access, &resolved.group_ids, &connection, Some(path))
+            {
+                return tool_error("SCOPE_OUT_OF_POLICY", "This ZooKeeper path is not explicitly authorized.");
+            }
+        }
         // Nacos APIs default to the connection's configured namespace when
         // the request omits it. A cross-namespace search is the exception:
         // it must be evaluated as an aggregate request, then admitted only
@@ -1869,8 +1900,19 @@ impl DbxMcpServer {
 
     /// Overrides the transport label recorded in MCP call history. Embedded
     /// HTTP servers use this after constructing a per-request server.
-    pub fn with_transport(mut self, transport: McpTransport) -> Self {
-        self.transport = transport;
+    pub fn with_transport(self, transport: McpTransport) -> Self {
+        match transport {
+            McpTransport::StreamableHttp => self.with_http_listener(None),
+            McpTransport::Stdio => Self { transport, ..self },
+        }
+    }
+
+    /// Trust the actual listener, not a requested bind address or a Host header.
+    pub(crate) fn with_http_listener(mut self, address: Option<std::net::SocketAddr>) -> Self {
+        self.transport = McpTransport::StreamableHttp;
+        if !address.is_some_and(|addr| addr.ip().is_loopback()) {
+            self.tool_router.disable_route(zookeeper::TOOL);
+        }
         self
     }
 
@@ -1895,6 +1937,11 @@ impl DbxMcpServer {
             tool_router.disable_route("dbx_update_connection");
             tool_router.disable_route("dbx_duplicate_connection");
             tool_router.disable_route("dbx_remove_connection");
+        }
+        // Embedded Web uses LocalBackend too. Neither Web variant nor a
+        // database/schema-scoped AI session can authorize a znode read.
+        if web_mode || !backend.supports_zookeeper_get() || scope.database.is_some() || scope.schema.is_some() {
+            tool_router.disable_route(zookeeper::TOOL);
         }
         // Desktop UI bridge operations are intentionally unavailable remotely and in scoped AI sessions.
         if web_mode || scope.enabled() {
@@ -2422,6 +2469,30 @@ impl DbxMcpServer {
             Full,
             request.namespace.as_deref(),
             args,
+        )
+        .await
+    }
+
+    #[tool(
+        name = "dbx_zookeeper_get_node",
+        description = "Read one explicitly authorized ZooKeeper znode by exact absolute path. No child listing. Returns path, found and value (utf8/base64, at most 64 KiB encoded; null if absent).",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn zookeeper_get_node(&self, Parameters(request): Parameters<ZooKeeperGetNodeRequest>) -> CallToolResult {
+        if request.connection_id.is_empty()
+            || request.connection_id.trim() != request.connection_id
+            || !dbx_core::mcp_access::valid_zookeeper_path(&request.path)
+        {
+            return tool_error("INVALID_ARGUMENTS", "Expected a connection ID and an exact absolute ZooKeeper path.");
+        }
+        self.run_product_tool(
+            zookeeper::TOOL,
+            &ConnectionSelector { connection_id: Some(request.connection_id), connection_name: None },
+            crate::products::Product::ZooKeeper,
+            "get_node",
+            McpAccessLevel::Read,
+            Some(&request.path),
+            json!({ "path": request.path }),
         )
         .await
     }
@@ -6719,6 +6790,11 @@ impl DbxMcpServer {
                 })
                 .collect(),
         };
+        // Unlike connection-scoped tools, a path grant must be proven even
+        // when discovery falls back to the router after a policy read error.
+        if policy.is_none() || visible_scoped_tools.is_none() {
+            tools.retain(|tool| tool.name.as_ref() != zookeeper::TOOL);
+        }
         tools.extend(plugin_tools);
         for tool in &mut tools {
             normalize_tool_input_schema(tool);
@@ -6779,18 +6855,17 @@ impl DbxMcpServer {
             let has_match = connections.iter().any(|connection| {
                 let matches_type = types.contains(&connection.db_type)
                     || (descriptor.name == "dbx_explain_query" && supports_estimated_plan_for_connection(connection));
+                let groups = group_paths.get(&connection.id).map(|path| path.ids.as_slice()).unwrap_or(&[]);
                 matches_type
                     && (!self.scope.connection_scope_enabled() || self.scope.matches(connection))
                     && self.scope.matches_group(group_paths.get(&connection.id))
                     && policy_allows_connection(&policy, group_paths.get(&connection.id), connection)
-                    && connection_has_tool_access(
-                        &access,
-                        group_paths.get(&connection.id).map(|path| path.ids.as_slice()).unwrap_or(&[]),
-                        &connection.id,
-                        policy_toolset,
-                        scopes,
-                        required,
-                    )
+                    && if descriptor.name == zookeeper::TOOL {
+                        self.scope.connection_name.as_ref().is_none_or(|name| name == &connection.name)
+                            && zookeeper::allowed(&access, groups, connection, None)
+                    } else {
+                        connection_has_tool_access(&access, groups, &connection.id, policy_toolset, scopes, required)
+                    }
             });
             if has_match {
                 visible.insert(descriptor.name);
@@ -7461,7 +7536,15 @@ impl ServerHandler for DbxMcpServer {
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let started = Instant::now();
         let args = serde_json::Value::Object(request.arguments.clone().unwrap_or_default());
-        let arg = |name: &str| args.get(name).and_then(|value| value.as_str()).unwrap_or_default().to_string();
+        // Znode names and values may themselves be secrets. Do not persist
+        // either payload, including in the cancellation fallback entry.
+        let private_node = request.name.as_ref() == zookeeper::TOOL;
+        let arg = |name: &str| {
+            if private_node {
+                return String::new();
+            }
+            args.get(name).and_then(|value| value.as_str()).unwrap_or_default().to_string()
+        };
         // Which MCP client made the call (from `initialize`), for the call
         // history. Informational only: it never takes part in a decision.
         let client = context
@@ -7495,9 +7578,13 @@ impl ServerHandler for DbxMcpServer {
             details_json: Some(details),
             source: "mcp".into(),
             mcp_tool_name: Some(request.name.to_string()),
-            mcp_request_json: Some(bounded_history_request(&args)),
+            mcp_request_json: (!private_node).then(|| bounded_history_request(&args)),
             mcp_response_json: None,
-            mcp_session_id: args.get("session_id").and_then(|v| v.as_str()).map(str::to_owned),
+            mcp_session_id: args
+                .get("session_id")
+                .filter(|_| !private_node)
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
         };
         let mut guard = CallHistoryGuard { backend: self.backend.clone(), fallback: Some(entry.clone()), started };
         let tool_name = request.name.to_string();
@@ -7542,7 +7629,7 @@ impl ServerHandler for DbxMcpServer {
             // allowing a large result to grow the local database indefinitely.
             // Only a completed call has a concrete payload to archive; interim
             // MRTR or task results carry a handle the client resolves later.
-            entry.mcp_response_json = Some(match &result {
+            entry.mcp_response_json = (!private_node).then(|| match &result {
                 Ok(CallToolResponse::Complete(result)) => bounded_history_response(result),
                 Ok(response) => format!("{response:?}"),
                 Err(error) => bounded_history_response(error),
@@ -10561,6 +10648,10 @@ mod tests {
             Ok(self.plugin_providers.clone())
         }
 
+        fn supports_zookeeper_get(&self) -> bool {
+            true
+        }
+
         async fn product_call(
             &self,
             _connection: &ConnectionConfig,
@@ -13166,12 +13257,13 @@ mod tests {
         let server = DbxMcpServer::with_runtime_options(Arc::new(FakeBackend::default()), McpScope::default(), false);
         let tools = server.tool_router.list_all();
         let names = tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
-        // 22 product-provider tools (14 Nacos + 8 Consul), plus the three
-        // runtime-selectable plugin meta tools retained by auto mode.
+        // 23 product-provider tools (14 Nacos + 8 Consul + 1 ZooKeeper), plus
+        // the three runtime-selectable plugin meta tools retained by auto mode.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 54);
+        assert_eq!(tools.len(), 55);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(tools.len(), 52);
+        assert_eq!(tools.len(), 53);
+        assert!(names.contains(&zookeeper::TOOL));
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
         #[cfg(feature = "mq-admin")]
         assert!(names.contains(&"dbx_peek_messages"));
@@ -13379,6 +13471,188 @@ mod tests {
         assert!(!names.contains("dbx_nacos_rollback_config"));
         assert!(!names.contains("dbx_consul_kv_get"));
         assert!(!names.contains("dbx_salesforce_current_user"));
+    }
+
+    #[tokio::test]
+    async fn zookeeper_discovery_and_calls_require_the_same_explicit_grant() {
+        use dbx_core::mcp_access::{McpAccessPolicy, McpAccessRule, McpRuleTarget, McpSubScopeMode};
+        let connection_target = McpRuleTarget::Connection { id: "zk".into() };
+        let target = McpRuleTarget::Scope { connection_id: "zk".into(), scope: "path".into(), value: "/app".into() };
+        for case in [
+            "allowed",
+            "loopback",
+            "remote",
+            "unknown_listener",
+            "missing",
+            "all",
+            "none",
+            "database",
+            "mixed",
+            "implicit",
+            "hidden",
+            "denied",
+            "ceiling",
+            "connection",
+            "group",
+            "group_denied",
+            "layout_error",
+            "tool",
+            "v2_tool",
+            "web",
+            "schema",
+            "db",
+            "other",
+            "name",
+            "wrong_type",
+            "plugin",
+            "one_time",
+        ] {
+            let mut access = McpAccessPolicy::default();
+            let mut grant = McpAccessRule { visible: Some(true), ..Default::default() };
+            let mut rule = McpAccessRule {
+                sub_scope: Some(McpSubScopeMode::Selected),
+                sub_scope_kind: Some("path".into()),
+                ..Default::default()
+            };
+            let mut scope = McpScope::default();
+            let mut policy = McpGlobalPolicy::default();
+            match case {
+                "all" => rule.sub_scope = Some(McpSubScopeMode::All),
+                "none" => rule.sub_scope = Some(McpSubScopeMode::None),
+                "database" => rule.sub_scope_kind = Some("database".into()),
+                "mixed" => {
+                    access.rules.insert(
+                        McpRuleTarget::Scope {
+                            connection_id: "zk".into(),
+                            scope: "database".into(),
+                            value: "other".into(),
+                        },
+                        grant.clone(),
+                    );
+                }
+                "implicit" => grant.visible = None,
+                "hidden" => grant.visible = Some(false),
+                "denied" => grant.access = Some(McpAccessLevel::None),
+                "ceiling" => {
+                    rule.toolset_ceilings.insert("zookeeper.node".into(), McpAccessLevel::None);
+                }
+                "connection" => {
+                    rule.ceiling = Some(McpAccessLevel::None);
+                    grant.access = Some(McpAccessLevel::Full);
+                }
+                "group" => scope.group_ids = Some(vec!["outside".into()]),
+                "group_denied" => {
+                    access.rules.insert(
+                        McpRuleTarget::Group { id: "dev".into() },
+                        McpAccessRule { access: Some(McpAccessLevel::None), ..Default::default() },
+                    );
+                }
+                "layout_error" => scope.group_ids = Some(vec!["dev".into()]),
+                "name" => {
+                    scope.connection_ids = vec!["zk".into()];
+                    scope.connection_name = Some("Different".into());
+                }
+                "v2_tool" => access.allowed_tool_names = Some(vec![]),
+                "tool" => policy.allowed_tool_names = Some(vec![]),
+                "schema" => scope.schema = Some("public".into()),
+                "db" => scope.database = Some("app".into()),
+                "other" => scope.connection_ids = vec!["elsewhere".into()],
+                _ => {}
+            }
+            if case != "missing" {
+                access.rules.insert(connection_target.clone(), rule);
+                access.rules.insert(target.clone(), grant);
+            }
+            let kind = if case == "wrong_type" { "consul" } else { "zookeeper" };
+            let mut conn = connection("zk", "Test", kind, "");
+            conn.one_time = case == "one_time";
+            if case == "plugin" {
+                conn.plugin_id = Some("io.dbx.example".into());
+            }
+            let backend = Arc::new(FakeBackend {
+                connections: vec![conn],
+                policy,
+                access_policy: Some(access),
+                group_details: HashMap::from([("zk".into(), project_path("a1", "A"))]),
+                ..Default::default()
+            });
+            if case == "layout_error" {
+                *backend.group_override.lock().unwrap() = Some(Err("layout unavailable".into()));
+            }
+            let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, case == "web");
+            let server = match case {
+                "loopback" => server.with_http_listener(Some("127.0.0.1:8080".parse().unwrap())),
+                "remote" => server.with_http_listener(Some("0.0.0.0:8080".parse().unwrap())),
+                "unknown_listener" => server.with_transport(McpTransport::StreamableHttp),
+                _ => server,
+            };
+            let allowed = matches!(case, "allowed" | "loopback");
+            assert_eq!(
+                server.policy_filtered_tools().await.iter().any(|t| t.name.as_ref() == zookeeper::TOOL),
+                allowed,
+                "{case}"
+            );
+            for path in ["", "/", "app", "/app/", "/app ", "/app/child", "/App", "/app"] {
+                let result = server
+                    .zookeeper_get_node(Parameters(ZooKeeperGetNodeRequest {
+                        connection_id: "zk".into(),
+                        path: path.into(),
+                    }))
+                    .await;
+                let success = allowed && path == "/app";
+                assert_eq!(result.is_error != Some(true), success, "{case}: {path}");
+                let calls = std::mem::take(&mut *backend.product_calls.lock().unwrap());
+                assert_eq!(calls.len(), usize::from(success));
+                if success {
+                    assert_eq!(calls[0].operation, "get_node");
+                    assert_eq!(calls[0].args, json!({"path":"/app"}));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn zookeeper_protocol_strict_arguments_and_redacted_history() {
+        let access = serde_json::from_value(json!({
+            "version":2,"defaultAccess":"read","rules":[
+                {"target":{"kind":"connection","id":"zk"},"subScope":"selected","subScopeKind":"path"},
+                {"target":{"kind":"scope","connectionId":"zk","scope":"path","value":"/private"},"visible":true}
+            ]
+        }))
+        .unwrap();
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("zk", "Test", "zookeeper", "")],
+            access_policy: Some(access),
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(async move { server.serve(server_transport).await });
+        let mut client = ().serve(client_transport).await.unwrap();
+        let mut service = task.await.unwrap().unwrap();
+        for (args, success) in [
+            (json!({"connection_id":"zk"}), false),
+            (json!({"path":"/private"}), false),
+            (json!({"connection_id":"zk","path":"/private","sql":"private","session_id":"private"}), false),
+            (json!({"connection_id":"zk","path":"/private/child"}), false),
+            (json!({"connection_id":"zk","path":"/private"}), true),
+        ] {
+            let request = CallToolRequestParams::new(zookeeper::TOOL).with_arguments(args.as_object().unwrap().clone());
+            let response = client.peer().call_tool(request).await;
+            assert_eq!(response.is_ok_and(|res| res.is_error != Some(true)), success);
+        }
+        assert_eq!(backend.product_calls.lock().unwrap().len(), 1);
+        {
+            let entries = backend.history.lock().unwrap();
+            assert_eq!(entries.len(), 5);
+            assert!(entries.iter().all(|e| e.mcp_request_json.is_none()
+                && e.mcp_response_json.is_none()
+                && e.mcp_session_id.is_none()
+                && e.sql.is_empty()
+                && e.target.is_empty()));
+        }
+        let _ = client.close_with_timeout(Duration::from_millis(250)).await;
+        let _ = service.close_with_timeout(Duration::from_millis(250)).await;
     }
 
     #[tokio::test]
@@ -13813,9 +14087,10 @@ mod tests {
         let names = server.tool_router.list_all().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         // Product tools stay available: they are bound to in-scope connections.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(names.len(), 45);
+        assert_eq!(names.len(), 46);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(names.len(), 43);
+        assert_eq!(names.len(), 44);
+        assert!(names.iter().any(|name| name == zookeeper::TOOL));
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));
         assert!(!names.iter().any(|name| name == "dbx_update_connection"));
         assert!(!names.iter().any(|name| name == "dbx_duplicate_connection"));

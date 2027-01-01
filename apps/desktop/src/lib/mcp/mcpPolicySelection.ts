@@ -58,6 +58,7 @@ export const MCP_TOOL_OPTIONS = [
   { name: "dbx_nacos_update_instance", labelKey: "settings.mcpToolNacosUpdateInstance" },
   { name: "dbx_nacos_register_instance", labelKey: "settings.mcpToolNacosRegisterInstance" },
   { name: "dbx_nacos_deregister_instance", labelKey: "settings.mcpToolNacosDeregisterInstance" },
+  { name: "dbx_zookeeper_get_node", labelKey: "settings.mcpToolZookeeperGetNode" },
   { name: "dbx_consul_kv_list", labelKey: "settings.mcpToolConsulKvList" },
   { name: "dbx_consul_kv_get", labelKey: "settings.mcpToolConsulKvGet" },
   { name: "dbx_consul_kv_put", labelKey: "settings.mcpToolConsulKvPut" },

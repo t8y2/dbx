@@ -12462,6 +12462,7 @@ export default withEnglishFallback({
     mcpToolApprovalTarget: "Cible",
     mcpToolApprovalTool: "Outil",
     mcpToolConsulKvDelete: "Supprimer la clé Consul KV",
+    mcpToolZookeeperGetNode: "Lire un nœud ZooKeeper",
     mcpToolConsulKvGet: "Lire la clé Consul KV",
     mcpToolConsulKvList: "Lister les clés Consul KV",
     mcpToolConsulKvPut: "Écrire la clé Consul KV",
@@ -12506,6 +12507,7 @@ export default withEnglishFallback({
         description: "Ajouter, dupliquer et supprimer des connexions DBX.",
         title: "Gestion des connexions",
       },
+      zookeeperNode: { title: "Chemins ZooKeeper", description: "Le MCP local ne peut lire que les chemins absolus ajoutés, sans les nœuds enfants." },
       consulKv: {
         description: "Lister, lire, écrire et supprimer des clés Consul KV avec compare-and-set.",
         title: "Gestion du KV",

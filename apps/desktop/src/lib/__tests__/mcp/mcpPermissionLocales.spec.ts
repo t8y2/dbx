@@ -50,7 +50,7 @@ const placeholders = (message: string) => [...message.matchAll(/\{([\w]+)\}/g)].
 // New capability/access-control messages must be translated explicitly. Older
 // installation and SQL-approval labels still use the supported English fallback.
 const requiresOwnTranslation = (key: string) =>
-  /^(settings\.mcp(?:AccessLevel|AccessTree|Database(?:Configure|Apply|SaveHint|SavedInherited|SelectResults|Batch|ShowMore|RemoveConfirm)|Browser|Capabilities|Confirmation|Coverage|ManagementCapabilities$|OpenCallHistory$|PermissionsDraftHint$|Plugin|Tool(?:Approval|Consul|Detail|Nacos|SkippedConnections)|Toolset)|history\.detail\.mcp(?:Client|Transport|Access|Confirmation)$|pluginPlatform\.(?:mcpTools|externalMcp))/.test(
+  /^(settings\.mcp(?:AccessLevel|AccessTree|Database(?:Configure|Apply|SaveHint|SavedInherited|SelectResults|Batch|ShowMore|RemoveConfirm)|Browser|Capabilities|Confirmation|Coverage|ManagementCapabilities$|OpenCallHistory$|PermissionsDraftHint$|Plugin|Tool(?:Approval|Consul|Detail|Nacos|Zookeeper|SkippedConnections)|Toolset)|history\.detail\.mcp(?:Client|Transport|Access|Confirmation)$|pluginPlatform\.(?:mcpTools|externalMcp))/.test(
     key,
   );
 
@@ -71,6 +71,7 @@ describe("MCP permission text", () => {
     }
     if (locale !== "en") {
       for (const key of [
+        "settings.mcpToolZookeeperGetNode",
         "settings.mcpToolNacosSearchConfigs",
         "settings.mcpToolNacosRollbackConfig",
         "settings.mcpToolNacosGetService",

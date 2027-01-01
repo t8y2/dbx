@@ -51,10 +51,14 @@ const CLUSTER_CURSOR_NODE_MASK: u64 = (1 << CLUSTER_CURSOR_NODE_BITS) - 1;
 const CLUSTER_CURSOR_SCAN_MASK: u64 = (1 << (64 - CLUSTER_CURSOR_NODE_BITS)) - 1;
 const CLUSTER_SCAN_SESSION_LIMIT: usize = 128;
 const CLUSTER_SCAN_SESSION_TTL: Duration = Duration::from_secs(5 * 60);
+const DIRECT_SCAN_CURSOR_TOKEN_START: u64 = 1 << 52;
+const DIRECT_SCAN_SESSION_LIMIT: usize = 128;
+const DIRECT_SCAN_SESSION_TTL: Duration = Duration::from_secs(5 * 60);
 const COLLECTION_OVERFLOW_SESSION_LIMIT: usize = 128;
 const COLLECTION_OVERFLOW_SESSION_TTL: Duration = Duration::from_secs(5 * 60);
 const COLLECTION_OVERFLOW_CURSOR_START: u64 = 1 << 52;
 const INVALID_CLUSTER_SCAN_CURSOR_ERROR: &str = "Redis cluster scan cursor is invalid or expired";
+const INVALID_DIRECT_SCAN_CURSOR_ERROR: &str = "Redis scan cursor is invalid or expired";
 const MAX_SAFE_INTEGER_CURSOR: u64 = (1 << 53) - 1;
 /// Keys per packed round trip when a batch also asks for TYPE and TTL.
 ///
@@ -478,12 +482,18 @@ pub struct RedisDirectConnection {
     interactive: Mutex<InteractiveConnection>,
     client: redis::Client,
     timeout: Duration,
+    scan_sessions: Box<Mutex<RedisDirectScanSessions>>,
 }
 
 impl RedisDirectConnection {
     async fn new(client: redis::Client, timeout: Duration) -> Result<Self, String> {
         let connection = connect_client_with_timeout(&client, timeout, "Redis").await?;
-        Ok(Self { interactive: Mutex::new(InteractiveConnection { connection, scan_db: None }), client, timeout })
+        Ok(Self {
+            interactive: Mutex::new(InteractiveConnection { connection, scan_db: None }),
+            client,
+            timeout,
+            scan_sessions: Box::new(Mutex::new(RedisDirectScanSessions::default())),
+        })
     }
 
     pub async fn lock(&self) -> tokio::sync::MappedMutexGuard<'_, redis::aio::MultiplexedConnection> {
@@ -513,8 +523,18 @@ impl RedisDirectConnection {
             select_db(&mut state.connection, db).await?;
             state.scan_db = Some(db);
         }
-        scan_keys_batch_with_limit(&mut state.connection, cursor, pattern, count, max_iterations, include_types, limit)
-            .await
+        scan_direct_keys_batch_with_sessions(
+            &self.scan_sessions,
+            &mut state.connection,
+            db,
+            cursor,
+            pattern,
+            count,
+            max_iterations,
+            include_types,
+            limit,
+        )
+        .await
     }
 
     pub async fn value_scan_connection(&self, db: u32) -> Result<redis::aio::MultiplexedConnection, String> {
@@ -524,6 +544,128 @@ impl RedisDirectConnection {
         select_db(&mut connection, db).await?;
         Ok(connection)
     }
+}
+
+#[derive(Debug, Clone)]
+struct RedisDirectScanSession {
+    db: u32,
+    pattern: String,
+    value_filter: Option<(String, bool)>,
+    server_cursor: String,
+    last_used: Instant,
+}
+
+#[derive(Debug, Default)]
+struct RedisDirectScanSessions {
+    entries: HashMap<u64, RedisDirectScanSession>,
+}
+
+impl RedisDirectScanSessions {
+    fn take_matching(
+        &mut self,
+        cursor: u64,
+        db: u32,
+        pattern: &str,
+        value_filter: &Option<(String, bool)>,
+    ) -> Result<RedisDirectScanSession, String> {
+        self.remove_expired();
+        let matches = self.entries.get(&cursor).is_some_and(|session| {
+            session.db == db && session.pattern == pattern && &session.value_filter == value_filter
+        });
+        if !matches {
+            return Err(INVALID_DIRECT_SCAN_CURSOR_ERROR.to_string());
+        }
+        // 一页可能由多次扫描拼成。页面提交前，旧令牌必须仍指向发起扫描时的位置。
+        if value_filter.is_none() {
+            let entry = self.entries.get_mut(&cursor).ok_or(INVALID_DIRECT_SCAN_CURSOR_ERROR)?;
+            entry.last_used = Instant::now();
+            return Ok(entry.clone());
+        }
+        self.entries.remove(&cursor).ok_or_else(|| INVALID_DIRECT_SCAN_CURSOR_ERROR.to_string())
+    }
+
+    fn insert(&mut self, cursor: Option<u64>, mut session: RedisDirectScanSession) -> u64 {
+        self.remove_expired();
+        while self.entries.len() >= DIRECT_SCAN_SESSION_LIMIT {
+            let Some(oldest) = self.entries.iter().min_by_key(|(_, entry)| entry.last_used).map(|(id, _)| *id) else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+
+        let token = cursor
+            .filter(|value| *value >= DIRECT_SCAN_CURSOR_TOKEN_START && *value <= MAX_SAFE_INTEGER_CURSOR)
+            .unwrap_or_else(|| self.next_available_token());
+        session.last_used = Instant::now();
+        self.entries.insert(token, session);
+        token
+    }
+
+    fn remove_expired(&mut self) {
+        self.entries.retain(|_, entry| entry.last_used.elapsed() < DIRECT_SCAN_SESSION_TTL);
+    }
+
+    fn next_available_token(&mut self) -> u64 {
+        static NEXT_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let span = MAX_SAFE_INTEGER_CURSOR - DIRECT_SCAN_CURSOR_TOKEN_START + 1;
+        loop {
+            let token =
+                DIRECT_SCAN_CURSOR_TOKEN_START + (NEXT_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % span);
+            if !self.entries.contains_key(&token) {
+                return token;
+            }
+        }
+    }
+}
+
+async fn resolve_direct_scan_cursor(
+    sessions: &Mutex<RedisDirectScanSessions>,
+    db: u32,
+    pattern: &str,
+    value_filter: &Option<(String, bool)>,
+    cursor: u64,
+) -> Result<(String, Option<RedisDirectScanSession>), String> {
+    if cursor == 0 {
+        return Ok(("0".to_string(), None));
+    }
+    if cursor >= DIRECT_SCAN_CURSOR_TOKEN_START {
+        let session = sessions.lock().await.take_matching(cursor, db, pattern, value_filter)?;
+        let server_cursor = session.server_cursor.clone();
+        return Ok((server_cursor, Some(session)));
+    }
+    Ok((cursor.to_string(), None))
+}
+
+async fn encode_direct_scan_cursor(
+    sessions: &Mutex<RedisDirectScanSessions>,
+    db: u32,
+    pattern: &str,
+    value_filter: Option<(String, bool)>,
+    reuse_token: Option<u64>,
+    server_cursor: String,
+) -> u64 {
+    if server_cursor == "0" {
+        return 0;
+    }
+    // Standard Redis cursors fit well below DIRECT_SCAN_CURSOR_TOKEN_START; keep
+    // them stateless. Only 64-bit proxy/Dragonfly cursors (> 2^52) or opaque
+    // non-numeric cursors (e.g. Kvrocks) need a JS-safe session token so JSON
+    // serialization never truncates precision.
+    if let Ok(numeric) = server_cursor.parse::<u64>() {
+        if numeric > 0 && numeric < DIRECT_SCAN_CURSOR_TOKEN_START {
+            return numeric;
+        }
+    }
+    sessions.lock().await.insert(
+        reuse_token,
+        RedisDirectScanSession {
+            db,
+            pattern: pattern.to_string(),
+            value_filter,
+            server_cursor,
+            last_used: Instant::now(),
+        },
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -569,7 +711,7 @@ struct RedisClusterKeyScanSession {
     value_filter: Option<(String, bool)>,
     total_keys: u64,
     master_nodes: Vec<RedisNodeEndpoint>,
-    node_cursors: Vec<u64>,
+    node_cursors: Vec<String>,
     node_complete: Vec<bool>,
     next_node_index: usize,
     pattern: String,
@@ -584,7 +726,7 @@ impl RedisClusterKeyScanSession {
             value_filter: None,
             total_keys: 0,
             master_nodes,
-            node_cursors: vec![0; node_count],
+            node_cursors: vec!["0".to_string(); node_count],
             node_complete: vec![false; node_count],
             next_node_index: 0,
             pattern: pattern.to_string(),
@@ -2193,16 +2335,17 @@ where
     } else {
         let mut store = sessions.lock().await;
         store.remove_expired();
-        let session = store.entries.get(&cursor).ok_or(INVALID_CLUSTER_SCAN_CURSOR_ERROR)?;
+        let session = store.entries.get_mut(&cursor).ok_or(INVALID_CLUSTER_SCAN_CURSOR_ERROR)?;
         if session.pattern != pattern || session.db != db || session.value_filter.is_some() {
             return Err(INVALID_CLUSTER_SCAN_CURSOR_ERROR.to_string());
         }
-        (store.take(cursor).ok_or(INVALID_CLUSTER_SCAN_CURSOR_ERROR)?, true)
+        session.last_used = Instant::now();
+        (session.clone(), true)
     };
     let include_total_keys = !can_continue;
-    let retry_session = can_continue.then(|| session.clone());
-
-    let batch = match scan_cluster_keys_batch_on_session(
+    // A failed batch may have advanced across nodes without returning its keys, so retries must resume
+    // from the request's original position rather than the partially mutated session.
+    let batch = scan_cluster_keys_batch_on_session(
         &mut session,
         connect_node,
         pattern,
@@ -2212,24 +2355,13 @@ where
         include_total_keys,
         limit,
     )
-    .await
-    {
-        Ok(batch) => batch,
-        Err(error) => {
-            if let Some(retry_session) = retry_session {
-                // A failed batch may have advanced across nodes without returning its keys, so retries must resume
-                // from the request's original position rather than the partially mutated session.
-                sessions.lock().await.insert(Some(cursor), retry_session);
-            }
-            return Err(error);
-        }
-    };
+    .await?;
 
     if batch.complete {
         return Ok(RedisScanResult { cursor: 0, keys: batch.keys, total_keys: batch.total_keys });
     }
 
-    let session_cursor = sessions.lock().await.insert(can_continue.then_some(cursor), session);
+    let session_cursor = sessions.lock().await.insert(None, session);
     Ok(RedisScanResult { cursor: session_cursor, keys: batch.keys, total_keys: batch.total_keys })
 }
 
@@ -2284,19 +2416,20 @@ where
         let connection = connections[node_index].as_mut().ok_or("Redis cluster node connection unavailable")?;
         let page = scan_keys_batch_inner(
             connection,
-            session.node_cursors[node_index],
+            &session.node_cursors[node_index],
             pattern,
             count,
             1,
             include_types,
             false,
+            true,
             limit,
         )
         .await?;
         all_keys.extend(page.keys);
 
+        session.node_complete[node_index] = page.cursor == "0";
         session.node_cursors[node_index] = page.cursor;
-        session.node_complete[node_index] = page.cursor == 0;
         session.advance_after(node_index);
         let complete = session.is_complete();
 
@@ -2475,7 +2608,7 @@ where
             let con = connections[index].as_mut().ok_or("Redis cluster node connection unavailable")?;
             let page = scan_values_page_inner(
                 con,
-                session.node_cursors[index],
+                &session.node_cursors[index],
                 pattern,
                 query,
                 include_key_matches,
@@ -2486,15 +2619,16 @@ where
             )
             .await?;
             let cancelled = page.cancelled;
-            let page = page.result;
+            let next_cursor = page.cursor;
             keys.extend(page.keys);
             if cancelled {
                 return Ok((keys, session.total_keys, true));
             }
-            session.node_cursors[index] = page.cursor;
-            session.node_complete[index] = page.cursor == 0;
+            let node_done = next_cursor == "0";
+            session.node_cursors[index] = next_cursor;
+            session.node_complete[index] = node_done;
             session.advance_after(index);
-            if !keys.is_empty() || page.cursor != 0 {
+            if !keys.is_empty() || !node_done {
                 break;
             }
         }
@@ -3504,7 +3638,7 @@ fn parse_scan_count_limit(error: &str) -> Option<usize> {
 /// cursor sends exactly what the caller meant to send, only smaller.
 async fn scan_command_with_server_count_limit<C>(
     con: &mut C,
-    cursor: u64,
+    cursor: &str,
     pattern: &str,
     count: usize,
     limit: &mut RedisScanCountLimit,
@@ -3622,7 +3756,53 @@ pub async fn scan_keys_batch_with_limit<C>(
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
-    scan_keys_batch_inner(con, cursor, pattern, count, max_iterations, include_types, true, limit).await
+    let cursor_str = cursor.to_string();
+    let page =
+        scan_keys_batch_inner(con, &cursor_str, pattern, count, max_iterations, include_types, true, false, limit)
+            .await?;
+    let next_cursor = page.cursor.parse::<u64>().map_err(|_| "Invalid Redis SCAN cursor".to_string())?;
+    Ok(RedisScanResult { cursor: next_cursor, keys: page.keys, total_keys: page.total_keys })
+}
+
+/// [`scan_keys_batch_with_limit`] backed by [`RedisDirectConnection`]'s cursor
+/// session table so 64-bit cursors (> JS `MAX_SAFE_INTEGER`, e.g. cloud Redis
+/// proxies / DragonflyDB) and opaque string cursors (e.g. Kvrocks) survive the
+/// JS numeric boundary without precision loss.
+#[allow(clippy::too_many_arguments)]
+pub async fn scan_direct_keys_batch_with_limit(
+    direct: &RedisDirectConnection,
+    db: u32,
+    cursor: u64,
+    pattern: &str,
+    count: usize,
+    max_iterations: usize,
+    include_types: bool,
+    limit: &mut RedisScanCountLimit,
+) -> Result<RedisScanResult, String> {
+    direct.scan_keys_in_db(db, cursor, pattern, count, max_iterations, include_types, limit).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn scan_direct_keys_batch_with_sessions<C>(
+    sessions: &Mutex<RedisDirectScanSessions>,
+    con: &mut C,
+    db: u32,
+    cursor: u64,
+    pattern: &str,
+    count: usize,
+    max_iterations: usize,
+    include_types: bool,
+    limit: &mut RedisScanCountLimit,
+) -> Result<RedisScanResult, String>
+where
+    C: ConnectionLike + Send + Sync + Unpin,
+{
+    let (server_cursor, _) = resolve_direct_scan_cursor(sessions, db, pattern, &None, cursor).await?;
+    let page =
+        scan_keys_batch_inner(con, &server_cursor, pattern, count, max_iterations, include_types, true, false, limit)
+            .await?;
+    let next_cursor = encode_direct_scan_cursor(sessions, db, pattern, None, None, page.cursor).await;
+    Ok(RedisScanResult { cursor: next_cursor, keys: page.keys, total_keys: page.total_keys })
 }
 
 /// Reads the type and the TTL of one chunk of keys with a single packed pipeline.
@@ -3771,26 +3951,53 @@ where
     Ok(rows)
 }
 
+struct RawRedisScanResult {
+    cursor: String,
+    keys: Vec<RedisKeyInfo>,
+    total_keys: u64,
+}
+
+struct RawRedisValueScanPage {
+    cursor: String,
+    keys: Vec<RedisKeyInfo>,
+    total_keys: u64,
+    cancelled: bool,
+}
+
+fn is_exact_key_pattern(pattern: &str) -> bool {
+    !pattern.is_empty()
+        && !pattern.contains('*')
+        && !pattern.contains('?')
+        && !pattern.contains('[')
+        && !pattern.contains('\\')
+}
+
+fn is_redis_moved_error(error: &redis::RedisError) -> bool {
+    matches!(error.kind(), redis::ErrorKind::Server(redis::ServerErrorKind::Moved)) || error.code() == Some("MOVED")
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn scan_keys_batch_inner<C>(
     con: &mut C,
-    cursor: u64,
+    cursor: &str,
     pattern: &str,
     count: usize,
     max_iterations: usize,
     include_types: bool,
     include_total_keys: bool,
+    cluster_node: bool,
     limit: &mut RedisScanCountLimit,
-) -> Result<RedisScanResult, String>
+) -> Result<RawRedisScanResult, String>
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
     let iterations = max_iterations.max(1);
-    let is_exact_match = !pattern.contains('*') && !pattern.contains('?') && !pattern.contains('[');
-    let need_total = include_total_keys && cursor == 0;
+    let is_exact_match = is_exact_key_pattern(pattern);
+    let need_total = include_total_keys && cursor == "0";
     let pipeline_total = need_total && !include_types && !is_exact_match && iterations == 1;
     let mut total_keys: u64 =
         if need_total && !pipeline_total { redis::cmd("DBSIZE").query_async(con).await.unwrap_or(0) } else { 0 };
-    if cursor == 0 && is_exact_match && !pattern.is_empty() {
+    if cursor == "0" && is_exact_match {
         match redis::cmd("EXISTS").arg(pattern).query_async::<bool>(con).await {
             Ok(true) => {
                 let key_type: String = if include_types {
@@ -3816,10 +4023,19 @@ where
                     size: 0,
                     value_preview,
                 };
-                return Ok(RedisScanResult { cursor: 0, keys: vec![key_info], total_keys });
+                return Ok(RawRedisScanResult { cursor: "0".to_string(), keys: vec![key_info], total_keys });
             }
             Ok(false) => {
-                return Ok(RedisScanResult { cursor: 0, keys: vec![], total_keys });
+                return Ok(RawRedisScanResult { cursor: "0".to_string(), keys: vec![], total_keys });
+            }
+            // In Redis Cluster, a direct master node replies MOVED when it does
+            // not own the key's hash slot; falling through to SCAN on that node
+            // would waste iterations and leave the node unfinished.
+            Err(error) if is_redis_moved_error(&error) => {
+                if !cluster_node {
+                    return Err(error.to_string());
+                }
+                return Ok(RawRedisScanResult { cursor: "0".to_string(), keys: vec![], total_keys });
             }
             Err(_) => {}
         }
@@ -3827,12 +4043,12 @@ where
 
     let mut all_keys: Vec<RedisKeyInfo> = Vec::new();
 
-    let mut current_cursor = cursor;
+    let mut current_cursor = cursor.to_string();
 
     for iteration in 0..iterations {
         let raw = scan_command_with_server_count_limit(
             con,
-            current_cursor,
+            &current_cursor,
             pattern,
             count,
             limit,
@@ -3840,7 +4056,7 @@ where
         )
         .await?;
 
-        let (next_cursor, keys) = parse_scan_keys(raw)?;
+        let (next_cursor, keys) = parse_scan_keys_raw(raw)?;
 
         if !keys.is_empty() {
             let (key_types, key_ttls): (Vec<String>, Vec<i64>) = if include_types {
@@ -3899,8 +4115,8 @@ where
             }
         }
 
-        if next_cursor == 0 {
-            return Ok(RedisScanResult { cursor: 0, keys: all_keys, total_keys });
+        if next_cursor == "0" {
+            return Ok(RawRedisScanResult { cursor: "0".to_string(), keys: all_keys, total_keys });
         }
         current_cursor = next_cursor;
 
@@ -3911,7 +4127,7 @@ where
         }
     }
 
-    Ok(RedisScanResult { cursor: current_cursor, keys: all_keys, total_keys })
+    Ok(RawRedisScanResult { cursor: current_cursor, keys: all_keys, total_keys })
 }
 
 fn should_continue_key_scan(
@@ -3987,13 +4203,87 @@ pub async fn scan_values_page_controlled<C>(
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
-    scan_values_page_inner(con, cursor, pattern, query, include_key_matches, count, true, limit, control).await
+    let cursor_str = cursor.to_string();
+    let page =
+        scan_values_page_inner(con, &cursor_str, pattern, query, include_key_matches, count, true, limit, control)
+            .await?;
+    let next_cursor = page.cursor.parse::<u64>().map_err(|_| "Invalid Redis SCAN cursor".to_string())?;
+    Ok(RedisValueScanPage {
+        result: RedisScanResult { cursor: next_cursor, keys: page.keys, total_keys: page.total_keys },
+        cancelled: page.cancelled,
+    })
+}
+
+/// [`scan_values_page_controlled`] backed by [`RedisDirectConnection`]'s cursor
+/// session table for 64-bit / opaque server cursors.
+#[allow(clippy::too_many_arguments)]
+pub async fn scan_direct_values_page_controlled(
+    direct: &RedisDirectConnection,
+    db: u32,
+    cursor: u64,
+    pattern: &str,
+    query: &str,
+    include_key_matches: bool,
+    count: usize,
+    limit: &mut RedisScanCountLimit,
+    control: RedisValueScanControl<'_>,
+) -> Result<RedisValueScanPage, String> {
+    let Some(con) = control.wait(direct.value_scan_connection(db)).await else {
+        return Ok(RedisValueScanPage::cancelled(cursor, 0));
+    };
+    let mut con = con?;
+    let filter = Some((query.to_string(), include_key_matches));
+    let (server_cursor, retry_session) =
+        resolve_direct_scan_cursor(&direct.scan_sessions, db, pattern, &filter, cursor).await?;
+    let page = match scan_values_page_inner(
+        &mut con,
+        &server_cursor,
+        pattern,
+        query,
+        include_key_matches,
+        count,
+        true,
+        limit,
+        control,
+    )
+    .await
+    {
+        Ok(page) => page,
+        Err(error) => {
+            if let Some(retry) = retry_session {
+                direct.scan_sessions.lock().await.insert(Some(cursor), retry);
+            }
+            return Err(error);
+        }
+    };
+    if page.cancelled {
+        if let Some(retry) = retry_session {
+            direct.scan_sessions.lock().await.insert(Some(cursor), retry);
+        }
+        return Ok(RedisValueScanPage {
+            result: RedisScanResult { cursor, keys: page.keys, total_keys: page.total_keys },
+            cancelled: true,
+        });
+    }
+    let next_cursor = encode_direct_scan_cursor(
+        &direct.scan_sessions,
+        db,
+        pattern,
+        filter,
+        retry_session.is_some().then_some(cursor),
+        page.cursor,
+    )
+    .await;
+    Ok(RedisValueScanPage {
+        result: RedisScanResult { cursor: next_cursor, keys: page.keys, total_keys: page.total_keys },
+        cancelled: false,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn scan_values_page_inner<C>(
     con: &mut C,
-    cursor: u64,
+    cursor: &str,
     pattern: &str,
     query: &str,
     include_key_matches: bool,
@@ -4001,30 +4291,37 @@ async fn scan_values_page_inner<C>(
     include_total_keys: bool,
     limit: &mut RedisScanCountLimit,
     control: RedisValueScanControl<'_>,
-) -> Result<RedisValueScanPage, String>
+) -> Result<RawRedisValueScanPage, String>
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
-    let total_keys = if include_total_keys && cursor == 0 {
+    let total_keys = if include_total_keys && cursor == "0" {
         let Some(total_keys) = control.wait(redis::cmd("DBSIZE").query_async::<u64>(con)).await else {
-            return Ok(RedisValueScanPage::cancelled(cursor, 0));
+            return Ok(RawRedisValueScanPage {
+                cursor: cursor.to_string(),
+                keys: Vec::new(),
+                total_keys: 0,
+                cancelled: true,
+            });
         };
         total_keys.unwrap_or(0)
     } else {
         0
     };
     if query.trim().is_empty() {
-        return Ok(RedisValueScanPage {
-            result: RedisScanResult { cursor, keys: Vec::new(), total_keys },
+        return Ok(RawRedisValueScanPage {
+            cursor: cursor.to_string(),
+            keys: Vec::new(),
+            total_keys,
             cancelled: false,
         });
     }
 
     let Some(raw) = control.wait(scan_command_with_server_count_limit(con, cursor, pattern, count, limit, None)).await
     else {
-        return Ok(RedisValueScanPage::cancelled(cursor, total_keys));
+        return Ok(RawRedisValueScanPage { cursor: cursor.to_string(), keys: Vec::new(), total_keys, cancelled: true });
     };
-    let (next_cursor, candidates) = parse_scan_keys(raw?)?;
+    let (next_cursor, candidates) = parse_scan_keys_raw(raw?)?;
     let mut result = Vec::new();
 
     for batch in candidates.chunks(VALUE_SCAN_BATCH_SIZE) {
@@ -4094,8 +4391,8 @@ where
     let cancelled = control.is_cancelled();
     // A Redis cursor advances past the whole SCAN reply. Replay the interrupted
     // page on resume so no unchecked candidate is skipped.
-    let cursor = if cancelled { cursor } else { next_cursor };
-    Ok(RedisValueScanPage { result: RedisScanResult { cursor, keys: result, total_keys }, cancelled })
+    let cursor = if cancelled { cursor.to_string() } else { next_cursor };
+    Ok(RawRedisValueScanPage { cursor, keys: result, total_keys, cancelled })
 }
 
 pub async fn get_value<C>(con: &mut C, key: &[u8]) -> Result<RedisValue, String>
@@ -4616,7 +4913,7 @@ where
     Ok(RedisStreamPendingPage { entries, next_cursor })
 }
 
-fn parse_scan_keys(raw: RedisRawValue) -> Result<(u64, Vec<Vec<u8>>), String> {
+fn parse_scan_keys_raw(raw: RedisRawValue) -> Result<(String, Vec<Vec<u8>>), String> {
     let RedisRawValue::Array(parts) = raw else {
         return Err("Invalid Redis SCAN response".to_string());
     };
@@ -4625,9 +4922,8 @@ fn parse_scan_keys(raw: RedisRawValue) -> Result<(u64, Vec<Vec<u8>>), String> {
     }
 
     let cursor = redis_value_to_string(parts[0].clone())
-        .ok_or_else(|| "Invalid Redis SCAN cursor".to_string())?
-        .parse::<u64>()
-        .map_err(|_| "Invalid Redis SCAN cursor".to_string())?;
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Invalid Redis SCAN cursor".to_string())?;
 
     let RedisRawValue::Array(keys) = &parts[1] else {
         return Err("Invalid Redis SCAN keys payload".to_string());
@@ -4639,6 +4935,13 @@ fn parse_scan_keys(raw: RedisRawValue) -> Result<(u64, Vec<Vec<u8>>), String> {
     }
 
     Ok((cursor, parsed))
+}
+
+#[cfg(test)]
+fn parse_scan_keys(raw: RedisRawValue) -> Result<(u64, Vec<Vec<u8>>), String> {
+    let (cursor, keys) = parse_scan_keys_raw(raw)?;
+    let cursor = cursor.parse::<u64>().map_err(|_| "Invalid Redis SCAN cursor".to_string())?;
+    Ok((cursor, keys))
 }
 
 fn parse_stream_entries(raw: RedisRawValue) -> Vec<RedisStreamEntry> {
@@ -5603,17 +5906,17 @@ where
     C: ConnectionLike + Send + Sync + Unpin,
 {
     let count = scan_count.max(1);
-    let mut cursor = 0u64;
+    let mut cursor = "0".to_string();
     let mut deleted = 0u64;
     loop {
-        let page = scan_keys_batch_inner(con, cursor, pattern, count, 1, false, false, limit).await?;
+        let page = scan_keys_batch_inner(con, &cursor, pattern, count, 1, false, false, false, limit).await?;
         let keys: Result<Vec<Vec<u8>>, String> =
             page.keys.iter().map(|key| redis_key_raw_to_bytes(&key.key_raw)).collect();
         for batch in keys?.chunks(DELETE_KEYS_BY_PATTERN_DELETE_BATCH) {
             deleted += delete_keys(con, batch).await?;
         }
         cursor = page.cursor;
-        if cursor == 0 {
+        if cursor == "0" {
             return Ok(deleted);
         }
     }
@@ -6875,7 +7178,7 @@ mod tests {
             super::RedisClusterKeyScanSession::new(vec![RedisNodeEndpoint { host: "test".to_string(), port: 1 }], "*");
         session.db = 1;
         session.value_filter = Some(("needle".to_string(), false));
-        session.node_cursors[0] = 42;
+        session.node_cursors[0] = "42".to_string();
         let cursor = store.insert(None, session);
         let sessions = tokio::sync::Mutex::new(store);
         for (db, query, include_keys, token) in [
@@ -6900,7 +7203,7 @@ mod tests {
             .await
             .unwrap_err();
             assert_eq!(error, super::INVALID_CLUSTER_SCAN_CURSOR_ERROR);
-            assert_eq!(sessions.lock().await.entries.get(&cursor).unwrap().node_cursors[0], 42);
+            assert_eq!(sessions.lock().await.entries.get(&cursor).unwrap().node_cursors[0], "42");
         }
         let error = super::scan_cluster_values_page_with::<FakeRedisConnection, _, _, _, _>(
             &sessions,
@@ -6918,7 +7221,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error, "network failed");
-        assert_eq!(sessions.lock().await.entries.get(&cursor).unwrap().node_cursors[0], 42);
+        assert_eq!(sessions.lock().await.entries.get(&cursor).unwrap().node_cursors[0], "42");
         let result = super::scan_cluster_values_page_with(
             &sessions,
             || ready(Err("unexpected discovery".to_string())),
@@ -8273,6 +8576,13 @@ mod tests {
     impl TrackedRedisConnection {
         fn new(responses: Vec<RedisRawValue>, commands: Arc<StdMutex<Vec<String>>>) -> Self {
             Self { responses: responses.into_iter().map(Ok).collect(), commands }
+        }
+
+        fn with_results(
+            responses: Vec<redis::RedisResult<RedisRawValue>>,
+            commands: Arc<StdMutex<Vec<String>>>,
+        ) -> Self {
+            Self { responses: responses.into_iter().collect(), commands }
         }
     }
 
@@ -11220,7 +11530,7 @@ mod tests {
         assert!(result.cursor > 0);
         assert_eq!(logs.iter().map(|log| tracked_command_count(log, "SCAN")).collect::<Vec<_>>(), [1, 1, 1]);
         let continued = sessions.lock().await.take(result.cursor).unwrap();
-        assert_eq!(continued.node_cursors, [7, 0, 0]);
+        assert_eq!(continued.node_cursors, ["7", "0", "0"]);
         assert_eq!(continued.node_complete, [false, true, true]);
         assert_eq!(continued.next_node_index, 0);
     }
@@ -11297,7 +11607,7 @@ mod tests {
         ];
         let mut saved_session = super::RedisClusterKeyScanSession::new(masters.clone(), pattern);
         saved_session.node_complete[0] = true;
-        saved_session.node_cursors[1] = 7;
+        saved_session.node_cursors[1] = "7".to_string();
         saved_session.next_node_index = 1;
         let mut saved_sessions = super::RedisClusterScanSessions::default();
         let cursor = saved_sessions.insert(None, saved_session);
@@ -11346,7 +11656,7 @@ mod tests {
         assert_eq!(connect_count.load(Ordering::Relaxed), 2);
         assert_eq!(logs.iter().map(|log| tracked_command_count(log, "DBSIZE")).sum::<usize>(), 0);
         assert_eq!(logs.iter().map(|log| tracked_command_count(log, "SCAN")).sum::<usize>(), 2);
-        assert!(sessions.lock().await.entries.is_empty());
+        assert!(sessions.lock().await.entries.contains_key(&cursor));
     }
 
     #[tokio::test]
@@ -11450,7 +11760,7 @@ mod tests {
         ];
         let mut saved_session = super::RedisClusterKeyScanSession::new(masters.clone(), pattern);
         saved_session.node_complete[0] = true;
-        saved_session.node_cursors[1] = 7;
+        saved_session.node_cursors[1] = "7".to_string();
         saved_session.next_node_index = 1;
         let mut saved_sessions = super::RedisClusterScanSessions::default();
         let cursor = saved_sessions.insert(None, saved_session);
@@ -11478,13 +11788,13 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(result.cursor, cursor);
+        assert_ne!(result.cursor, cursor);
         assert_eq!(result.total_keys, 0);
         assert_eq!(result.keys[0].key_display, "membership:stable-node");
         assert_eq!(tracked_command_count(&commands, "DBSIZE"), 0);
         assert_eq!(tracked_command_count(&commands, "SCAN"), 1);
-        let continued = sessions.lock().await.take(cursor).unwrap();
-        assert_eq!(continued.node_cursors[1], 9);
+        let continued = sessions.lock().await.take(result.cursor).unwrap();
+        assert_eq!(continued.node_cursors[1], "9");
         assert_eq!(continued.next_node_index, 2);
     }
 
@@ -11498,7 +11808,7 @@ mod tests {
         ];
         let mut saved_session = super::RedisClusterKeyScanSession::new(masters.clone(), pattern);
         saved_session.node_complete[0] = true;
-        saved_session.node_cursors[1] = 7;
+        saved_session.node_cursors[1] = "7".to_string();
         saved_session.next_node_index = 1;
         let mut saved_sessions = super::RedisClusterScanSessions::default();
         let cursor = saved_sessions.insert(None, saved_session);
@@ -11538,7 +11848,7 @@ mod tests {
 
         assert_eq!(error, "temporary node failure");
         let restored = sessions.lock().await.entries.get(&cursor).unwrap().clone();
-        assert_eq!(restored.node_cursors[1], 7);
+        assert_eq!(restored.node_cursors[1], "7");
         assert_eq!(restored.next_node_index, 1);
 
         let retry_connected_nodes = connected_nodes.clone();
@@ -11566,16 +11876,346 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(result.cursor, cursor);
+        assert_ne!(result.cursor, cursor);
         assert_eq!(result.total_keys, 0);
         assert_eq!(result.keys[0].key_display, "membership:retried");
         assert_eq!(tracked_command_count(&commands, "DBSIZE"), 0);
         assert_eq!(tracked_command_count(&commands, "SCAN"), 2);
         assert!(commands.lock().unwrap()[1].contains("\r\n7\r\n"));
         assert_eq!(*connected_nodes.lock().unwrap(), vec![masters[1].clone(), masters[2].clone(), masters[1].clone()]);
-        let continued = sessions.lock().await.take(cursor).unwrap();
-        assert_eq!(continued.node_cursors[1], 9);
+        let continued = sessions.lock().await.take(result.cursor).unwrap();
+        assert_eq!(continued.node_cursors[1], "9");
         assert_eq!(continued.next_node_index, 2);
+    }
+
+    #[tokio::test]
+    async fn scan_keys_batch_does_not_shortcut_backslash_escaped_glob_pattern() {
+        let mut con = FakeRedisConnection::new(vec![
+            RedisRawValue::Int(2),
+            scan_response("0", vec![r"path\name"]),
+            RedisRawValue::SimpleString("string".to_string()),
+            RedisRawValue::Int(-1),
+        ]);
+
+        let result = super::scan_keys_batch(&mut con, 0, r"path\\name", 100, 1, true).await.unwrap();
+
+        assert_eq!(result.cursor, 0);
+        assert_eq!(result.keys.len(), 1);
+        assert_eq!(result.keys[0].key_display, r"path\\name");
+        assert_eq!(con.command_count("EXISTS"), 0);
+        assert_eq!(con.command_count("SCAN"), 1);
+    }
+
+    #[tokio::test]
+    async fn cluster_key_batch_exact_match_completes_non_owning_masters_on_moved() {
+        let sessions = tokio::sync::Mutex::new(super::RedisClusterScanSessions::default());
+        let masters = vec![
+            RedisNodeEndpoint { host: "node-a".to_string(), port: 7000 },
+            RedisNodeEndpoint { host: "node-b".to_string(), port: 7001 },
+            RedisNodeEndpoint { host: "node-c".to_string(), port: 7002 },
+        ];
+        let moved = || {
+            redis::RedisError::from((
+                redis::ErrorKind::Server(redis::ServerErrorKind::Moved),
+                "MOVED",
+                "12182 node-c:7002".to_string(),
+            ))
+        };
+        let logs: Vec<_> = (0..masters.len()).map(|_| Arc::new(StdMutex::new(Vec::new()))).collect();
+        let mut connections = HashMap::from([
+            (
+                masters[0].clone(),
+                TrackedRedisConnection::with_results(
+                    vec![Ok(RedisRawValue::Int(100_000)), Err(moved())],
+                    logs[0].clone(),
+                ),
+            ),
+            (
+                masters[1].clone(),
+                TrackedRedisConnection::with_results(
+                    vec![Ok(RedisRawValue::Int(100_000)), Err(moved())],
+                    logs[1].clone(),
+                ),
+            ),
+            (
+                masters[2].clone(),
+                TrackedRedisConnection::with_results(
+                    vec![
+                        Ok(RedisRawValue::Int(100_000)),
+                        Ok(RedisRawValue::Int(1)),
+                        Ok(RedisRawValue::SimpleString("string".to_string())),
+                        Ok(RedisRawValue::Int(-1)),
+                    ],
+                    logs[2].clone(),
+                ),
+            ),
+        ]);
+        let discovered_masters = masters.clone();
+
+        let result = super::scan_cluster_keys_batch_with(
+            &sessions,
+            move || ready(Ok(discovered_masters.clone())),
+            move |endpoint| {
+                ready(connections.remove(&endpoint).ok_or_else(|| format!("unexpected reconnect to {}", endpoint.host)))
+            },
+            0,
+            "migration:user:1:status",
+            100,
+            3,
+            true,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.cursor, 0);
+        assert_eq!(result.keys.len(), 1);
+        assert_eq!(result.keys[0].key_display, "migration:user:1:status");
+        assert_eq!(logs.iter().map(|log| tracked_command_count(log, "SCAN")).sum::<usize>(), 0);
+        assert!(sessions.lock().await.entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn direct_key_batch_preserves_high_bit_u64_and_opaque_string_cursors_via_js_safe_tokens() {
+        let sessions = tokio::sync::Mutex::new(super::RedisDirectScanSessions::default());
+        let high_bit_cursor = "1152921504606846977"; // (1 << 60) | 1 — would lose precision in JS Number
+        let opaque_cursor = "kvrocks:cursor:user:001";
+        let mut con = FakeRedisConnection::with_results(vec![
+            Ok(RedisRawValue::Int(50_000)),
+            Ok(scan_response(high_bit_cursor, vec!["user:1"])),
+            Err(redis::RedisError::from((redis::ErrorKind::Io, "temporary disconnect"))),
+            Ok(scan_response(opaque_cursor, vec!["user:2"])),
+            Ok(scan_response("0", vec!["user:3"])),
+        ]);
+        let mut limit = super::RedisScanCountLimit::new();
+
+        let first = super::scan_direct_keys_batch_with_sessions(
+            &sessions, &mut con, 0, 0, "user:*", 1000, 1, false, &mut limit,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.keys.iter().map(|k| k.key_display.as_str()).collect::<Vec<_>>(), ["user:1"]);
+        assert!(first.cursor >= super::DIRECT_SCAN_CURSOR_TOKEN_START);
+        assert!(first.cursor <= super::MAX_SAFE_INTEGER_CURSOR);
+
+        // Wrong scope/pattern must be rejected without losing the cursor session.
+        let wrong_pattern = super::scan_direct_keys_batch_with_sessions(
+            &sessions,
+            &mut con,
+            0,
+            first.cursor,
+            "other:*",
+            1000,
+            1,
+            false,
+            &mut limit,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(wrong_pattern, super::INVALID_DIRECT_SCAN_CURSOR_ERROR);
+
+        // A transient scan failure restores the session so retrying sends the exact 64-bit cursor.
+        let failed = super::scan_direct_keys_batch_with_sessions(
+            &sessions,
+            &mut con,
+            0,
+            first.cursor,
+            "user:*",
+            1000,
+            1,
+            false,
+            &mut limit,
+        )
+        .await
+        .unwrap_err();
+        assert!(failed.contains("temporary disconnect"), "{failed}");
+
+        let second = super::scan_direct_keys_batch_with_sessions(
+            &sessions,
+            &mut con,
+            0,
+            first.cursor,
+            "user:*",
+            1000,
+            1,
+            false,
+            &mut limit,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.keys.iter().map(|k| k.key_display.as_str()).collect::<Vec<_>>(), ["user:2"]);
+        assert_ne!(second.cursor, first.cursor);
+
+        let third = super::scan_direct_keys_batch_with_sessions(
+            &sessions,
+            &mut con,
+            0,
+            second.cursor,
+            "user:*",
+            1000,
+            1,
+            false,
+            &mut limit,
+        )
+        .await
+        .unwrap();
+        assert_eq!(third.cursor, 0);
+        assert_eq!(third.keys.iter().map(|k| k.key_display.as_str()).collect::<Vec<_>>(), ["user:3"]);
+        assert!(sessions.lock().await.entries.contains_key(&first.cursor));
+
+        let scans: Vec<&String> = con.commands.iter().filter(|packed| packed.contains("\r\nSCAN\r\n")).collect();
+        assert_eq!(scans.len(), 4);
+        assert!(scans[1].contains(&format!("\r\n{high_bit_cursor}\r\n")), "{:?}", scans[1]);
+        assert!(scans[2].contains(&format!("\r\n{high_bit_cursor}\r\n")), "{:?}", scans[2]);
+        assert!(scans[3].contains(&format!("\r\n{opaque_cursor}\r\n")), "{:?}", scans[3]);
+    }
+
+    #[tokio::test]
+    async fn direct_retry_after_second_batch_failure_replays_original_position() {
+        let sessions = tokio::sync::Mutex::new(super::RedisDirectScanSessions::default());
+        let mut con = FakeRedisConnection::with_results(vec![
+            Ok(RedisRawValue::Int(10)),
+            Ok(scan_response("cursor:A", vec!["user:1"])),
+            Ok(scan_response("cursor:B", vec!["user:2"])),
+            Err(redis::RedisError::from((redis::ErrorKind::Io, "batch timeout"))),
+            Ok(scan_response("cursor:B", vec!["user:2"])),
+        ]);
+        let mut limit = super::RedisScanCountLimit::new();
+        let original =
+            super::scan_direct_keys_batch_with_sessions(&sessions, &mut con, 0, 0, "user:*", 1, 1, false, &mut limit)
+                .await
+                .unwrap();
+        let first = super::scan_direct_keys_batch_with_sessions(
+            &sessions,
+            &mut con,
+            0,
+            original.cursor,
+            "user:*",
+            1,
+            1,
+            false,
+            &mut limit,
+        )
+        .await
+        .unwrap();
+        let failure = super::scan_direct_keys_batch_with_sessions(
+            &sessions,
+            &mut con,
+            0,
+            first.cursor,
+            "user:*",
+            1,
+            1,
+            false,
+            &mut limit,
+        )
+        .await
+        .unwrap_err();
+        assert!(failure.contains("batch timeout"));
+        let replay = super::scan_direct_keys_batch_with_sessions(
+            &sessions,
+            &mut con,
+            0,
+            original.cursor,
+            "user:*",
+            1,
+            1,
+            false,
+            &mut limit,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.keys[0].key_display, "user:2");
+        assert!(con.commands.last().unwrap().contains("\r\ncursor:A\r\n"));
+    }
+
+    #[tokio::test]
+    async fn direct_exact_key_returns_moved_instead_of_an_empty_page() {
+        let moved = redis::RedisError::from((
+            redis::ErrorKind::Server(redis::ServerErrorKind::Moved),
+            "MOVED",
+            "12182 node-c:7002".to_string(),
+        ));
+        let mut con = FakeRedisConnection::with_results(vec![Ok(RedisRawValue::Int(10)), Err(moved)]);
+        let msg = super::scan_keys_batch(&mut con, 0, "user:1", 10, 1, false).await.unwrap_err();
+        assert!(msg.contains("MOVED"), "{msg}");
+        assert_eq!(con.command_count("SCAN"), 0);
+    }
+
+    #[tokio::test]
+    async fn cluster_key_batch_preserves_opaque_string_and_high_bit_node_cursors() {
+        let sessions = tokio::sync::Mutex::new(super::RedisClusterScanSessions::default());
+        let masters = vec![
+            RedisNodeEndpoint { host: "node-a".to_string(), port: 7000 },
+            RedisNodeEndpoint { host: "node-b".to_string(), port: 7001 },
+        ];
+        let high_bit_cursor = "1152921504606846977";
+        let opaque_cursor = "kvrocks:shard2:k1";
+        let logs: Vec<_> = (0..masters.len()).map(|_| Arc::new(StdMutex::new(Vec::new()))).collect();
+        let mut first_connections = HashMap::from([
+            (
+                masters[0].clone(),
+                TrackedRedisConnection::new(
+                    vec![RedisRawValue::Int(100), scan_response(high_bit_cursor, vec!["k:a1"])],
+                    logs[0].clone(),
+                ),
+            ),
+            (
+                masters[1].clone(),
+                TrackedRedisConnection::new(
+                    vec![RedisRawValue::Int(100), scan_response(opaque_cursor, vec!["k:b1"])],
+                    logs[1].clone(),
+                ),
+            ),
+        ]);
+        let discovered_masters = masters.clone();
+
+        let page1 = super::scan_cluster_keys_batch_with(
+            &sessions,
+            move || ready(Ok(discovered_masters.clone())),
+            move |endpoint| {
+                ready(
+                    first_connections
+                        .remove(&endpoint)
+                        .ok_or_else(|| format!("unexpected reconnect to {}", endpoint.host)),
+                )
+            },
+            0,
+            "k:*",
+            100,
+            2,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(page1.cursor > 0 && page1.cursor <= super::MAX_SAFE_INTEGER_CURSOR);
+        assert_eq!(page1.keys.iter().map(|k| k.key_display.as_str()).collect::<Vec<_>>(), ["k:a1", "k:b1"]);
+
+        let mut second_connections = HashMap::from([
+            (masters[0].clone(), TrackedRedisConnection::new(vec![scan_response("0", vec!["k:a2"])], logs[0].clone())),
+            (masters[1].clone(), TrackedRedisConnection::new(vec![scan_response("0", vec!["k:b2"])], logs[1].clone())),
+        ]);
+        let page2 = super::scan_cluster_keys_batch_with(
+            &sessions,
+            || ready(Err("continuation must not rediscover topology".to_string())),
+            move |endpoint| {
+                ready(
+                    second_connections
+                        .remove(&endpoint)
+                        .ok_or_else(|| format!("unexpected reconnect to {}", endpoint.host)),
+                )
+            },
+            page1.cursor,
+            "k:*",
+            100,
+            2,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page2.cursor, 0);
+        assert_eq!(page2.keys.iter().map(|k| k.key_display.as_str()).collect::<Vec<_>>(), ["k:a2", "k:b2"]);
+        assert!(logs[0].lock().unwrap().iter().any(|cmd| cmd.contains(&format!("\r\n{high_bit_cursor}\r\n"))));
+        assert!(logs[1].lock().unwrap().iter().any(|cmd| cmd.contains(&format!("\r\n{opaque_cursor}\r\n"))));
     }
 
     #[tokio::test]

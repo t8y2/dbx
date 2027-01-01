@@ -206,11 +206,9 @@ async fn redis_scan_values_controlled(
     let result = match &pool {
         PoolKind::Redis(redis) => match redis.as_ref() {
             RedisConnection::Direct(direct) => {
-                let Some(con) = control.wait(direct.value_scan_connection(*db)).await else {
-                    return Ok(RedisValueScanPage::cancelled(*cursor, 0));
-                };
-                redis_driver::scan_values_page_controlled(
-                    &mut con?,
+                redis_driver::scan_direct_values_page_controlled(
+                    direct,
+                    *db,
                     *cursor,
                     pattern,
                     query,

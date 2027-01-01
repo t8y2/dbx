@@ -38,7 +38,7 @@ export function sidebarTreeArrowAction(rows: readonly FlatTreeNode[], currentNod
     return { kind: "none" };
   }
   if (key === "ArrowLeft") {
-    if (node.isExpanded && node.children?.length) return { kind: "toggle", nodeId: node.id, expanded: false };
+    if (node.isExpanded && (node.children?.length || (node.type === "table-vgroup" && node.hasMembers))) return { kind: "toggle", nodeId: node.id, expanded: false };
     for (let index = currentIndex - 1; index >= 0; index -= 1) {
       if (rows[index]!.depth < current.depth) return { kind: "select", nodeId: rows[index]!.id };
     }

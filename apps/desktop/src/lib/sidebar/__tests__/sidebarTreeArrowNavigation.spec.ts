@@ -145,3 +145,9 @@ describe("sidebar tree arrow navigation", () => {
     ).toEqual({ kind: "toggle", nodeId: "group-tables", expanded: true });
   });
 });
+
+it("collapses a childless deferred folder on ArrowLeft before selecting the parent", () => {
+  const group = { ...node("group", "table-vgroup", [], true), hasMembers: true };
+  const rows = flattenTree([node("db", "database", [group], true)]);
+  expect(sidebarTreeArrowAction(rows, "group", "ArrowLeft")).toEqual({ kind: "toggle", nodeId: "group", expanded: false });
+});

@@ -64,6 +64,15 @@ describe("off-page table group members", () => {
     ],
   };
 
+  it("only fetches visible members for a paginated table list, including expanded nested folders", () => {
+    const loaded = new Set(["already_loaded"]);
+    expect(missingTableVGroupMemberNames(layout, loaded, undefined, {})).toEqual([]);
+    const opened = toggleTableVGroupCollapsed(layout, "parent");
+    expect(missingTableVGroupMemberNames(opened, loaded, undefined, { groupId: "parent" })).toEqual(names);
+    expect(missingTableVGroupMemberNames(opened, loaded, undefined, { groupId: "different" })).toEqual([]);
+    expect(missingTableVGroupMemberNames(toggleTableVGroupCollapsed(opened, "nested"), loaded, undefined, {})).toEqual([]);
+  });
+
   it("includes collapsed and nested members while skipping loaded tables and ungrouped entries", () => {
     expect(missingTableVGroupMemberNames(layout, new Set(["already_loaded"]))).toEqual(names);
     expect(missingTableVGroupMemberNames({ ...layout, enabled: false }, new Set())).toEqual([]);

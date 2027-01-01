@@ -82,6 +82,7 @@ import {
   setTableVGroupsEnabled as setTableVGroupsEnabledOp,
   stripTableVGroupsFromChildren,
   tableVGroupKindOfContainerNode,
+  tableVGroupNodeId,
   tableVGroupPathForTable as tableVGroupPathForTableOp,
   tableVGroupScopeKey,
   toggleTableVGroupCollapsed as toggleTableVGroupCollapsedOp,
@@ -1885,7 +1886,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (shouldApplyVGroups) {
       const vgroupResolved = resolveTableVGroupScope(parent);
       if (vgroupResolved) {
-        children = applyTableVGroupsToChildren(children, tableVGroupLayouts.value[vgroupResolved.scopeKey], vgroupResolved.scope);
+        children = applyTableVGroupsToChildren(children, tableVGroupLayouts.value[vgroupResolved.scopeKey], vgroupResolved.scope, tableVGroupFilter(parent));
       }
     } else if (children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type))) {
       children = stripTableVGroupsFromChildren(children);
@@ -3152,6 +3153,10 @@ export const useConnectionStore = defineStore("connection", () => {
     const normalizedChildren = sortSidebarTreeChildrenForParent(targetNode, childrenWithLinkedServers, config?.db_type);
     setChildren(targetNode, targetNode.type === "connection" && targetNode.connectionId ? withSavedSqlRoot(targetNode.connectionId, normalizedChildren, targetNode) : normalizedChildren);
     targetNode.isExpanded = true;
+    // Cached partial pages may have been saved while the folder was closed.
+    if (targetNode.children?.some((child) => child.type === "table-vgroup" && child.isExpanded && child.hasMembers)) {
+      void loadExpandedTableVGroup(targetNode, load);
+    }
     logMetadataLoadTrace(metadataTraceLogger, trace, "cache-hit", {
       cacheStatus: decoded.isStale ? "stale" : "hit",
       resultCount: normalizedChildren.length,
@@ -8760,7 +8765,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const container = findTableVGroupContainerNode(treeNodes.value, scope, tableName, rowType);
     if (!container?.children) return;
     if (scope.objectType === "databases") {
-      container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), tableVGroupLayouts.value[scopeKey], scope);
+      container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), tableVGroupLayouts.value[scopeKey], scope, tableVGroupFilter(container));
       return;
     }
     if (container.children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type))) {
@@ -8771,17 +8776,17 @@ export const useConnectionStore = defineStore("connection", () => {
     if (parent?.children && !isDatabaseVGroupContainer(parent) && parent.children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type))) {
       parent.children = stripTableVGroupsFromChildren(parent.children);
     }
-    container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), tableVGroupLayouts.value[scopeKey], scope);
+    container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), tableVGroupLayouts.value[scopeKey], scope, tableVGroupFilter(container));
   }
 
-  async function loadMissingTableVGroupMembers(node: TreeNode, children: TreeNode[], load: TreeNodeLoadHandle, querySchema: string, effectiveSchema?: string, searchFilter?: string, tableNameFilter?: TableNameFilter): Promise<TreeNode[]> {
+  async function loadMissingTableVGroupMembers(node: TreeNode, children: TreeNode[], load: TreeNodeLoadHandle, querySchema: string, effectiveSchema?: string, searchFilter?: string, tableNameFilter?: TableNameFilter, groupId?: string): Promise<TreeNode[]> {
     // Search remains a filtered projection. A complete listing already establishes
     // which members exist; only a partial unfiltered list needs supplementation.
     if (!node.connectionId || node.database == null || searchFilter || tableVGroupKindOfContainerNode(node) !== "tables" || !hasTableTreeLoadMore(children)) return children;
     const resolved = resolveTableVGroupScope(node);
     if (!resolved) return children;
     const loadedNames = collectTableTreeNames(children);
-    const memberNames = () => missingTableVGroupMemberNames(tableVGroupLayouts.value[resolved.scopeKey], loadedNames, tableNameFilter);
+    const memberNames = () => missingTableVGroupMemberNames(tableVGroupLayouts.value[resolved.scopeKey], loadedNames, tableNameFilter, { groupId });
     const missing = memberNames();
     if (!missing.length) return children;
 
@@ -8804,7 +8809,8 @@ export const useConnectionStore = defineStore("connection", () => {
     if (batch.length) batches.push(batch);
     const tables: TableInfo[] = [];
     for (const includePatterns of batches) {
-      if (!treeNodeLoadTarget(load)) return children;
+      const target = treeNodeLoadTarget(load);
+      if (!target || (groupId && !target.isExpanded)) return children;
       tables.push(...(await withMetadataLoadTimeout(node.connectionId, api.listTables(node.connectionId, node.database, querySchema, undefined, undefined, undefined, ["TABLE"], node.catalog, { includePatterns, excludePatterns: tableNameFilter?.excludePatterns ?? [] }), "tables")));
     }
     // A group may have been deleted/moved while metadata was loading. Only
@@ -8818,6 +8824,51 @@ export const useConnectionStore = defineStore("connection", () => {
         ? objectGroupChildrenFromObjects({ node, parentNodeId: objectGroupRefreshParentId(node) ?? node.id, effectiveSchema, objectTypes: ["TABLE"], objects: mergeTableInfosIntoObjects([], uniqueTables, effectiveSchema) })
         : buildTableTreeNodes({ nodeId: node.id, connectionId: node.connectionId, database: node.database, schema: effectiveSchema, catalog: node.catalog, tables: uniqueTables });
     return [...children, ...members.filter((child) => child.type === "table")];
+  }
+
+  function tableVGroupFilter(parent: TreeNode) {
+    if (!parent.connectionId || parent.database == null || tableVGroupKindOfContainerNode(parent) !== "tables") return;
+    const connectionId = parent.connectionId;
+    const config = getConfig(connectionId);
+    const catalogDatabase = !!parent.catalog && parent.type === "database";
+    const querySchema = catalogDatabase ? "" : connectionObjectTreeQuerySchema(config, parent.database, parent.schema);
+    const effectiveSchema = catalogDatabase ? undefined : connectionObjectTreeNodeSchema(config, parent.database, parent.schema);
+    const grouped = parent.type === "group-tables";
+    const filter = activeTableNameFilterForScope({
+      connectionId,
+      database: parent.database,
+      catalog: parent.catalog,
+      schema: grouped || catalogDatabase ? parent.schema : (effectiveSchema ?? querySchema),
+      nodeKind: grouped ? parent.type : "simple-tables",
+    });
+    return effectiveTableNameFilterForNode(parent, filter);
+  }
+
+  // The parent's page and offset are independent of virtual folders. Only
+  // append members still missing when a folder finishes loading.
+  async function loadExpandedTableVGroup(parent: TreeNode, load: TreeNodeLoadHandle, groupId?: string) {
+    if (!parent.connectionId || parent.database == null || !parent.children) return;
+    const connectionId = parent.connectionId;
+    const isSearching = () => activeTreeLoadSearchFilter() || sidebarTableSearchQueries.value[parent.id]?.trim() || filteredObjectGroupChildrenIds.has(parent.id);
+    if (isSearching() || !connectedIds.value.has(connectionId)) return;
+    const config = getConfig(connectionId);
+    const catalogDatabase = !!parent.catalog && parent.type === "database";
+    const querySchema = catalogDatabase ? "" : connectionObjectTreeQuerySchema(config, parent.database, parent.schema);
+    const effectiveSchema = catalogDatabase ? undefined : connectionObjectTreeNodeSchema(config, parent.database, parent.schema);
+    const epoch = treeNodeLoads.observe(parent.id);
+    const current = () => epoch.isCurrent() && !isSearching() && treeNodeLoadTarget(load)?.isExpanded && treeNodeLoadRelatedTarget(load, parent) === parent;
+    try {
+      const before = parent.children;
+      const result = await loadMissingTableVGroupMembers(parent, before, load, querySchema, effectiveSchema, undefined, tableVGroupFilter(parent), groupId);
+      if (!current() || result === before || !parent.children || !hasTableTreeLoadMore(parent.children)) return;
+      const loaded = collectTableTreeNames(parent.children);
+      const added = result.slice(before.length).filter((node) => !loaded.has(node.label));
+      if (!added.length) return;
+      if (parent.objectCount != null) parent.objectCount += added.length;
+      setChildren(parent, [...parent.children, ...added]);
+    } catch (error) {
+      if (current()) recordMetadataLoadError(connectionId, error, load);
+    }
   }
 
   /** 分组成员回收：只有「本 scope 的完整列表」才能判定成员存亡。
@@ -9963,7 +10014,17 @@ export const useConnectionStore = defineStore("connection", () => {
       updateTableVGroupLayoutFor(scope, (layout) => reorderTableVGroupEntryOp(layout, draggedEntryId, targetEntryId, position));
     },
     toggleTableVGroupCollapsed(scope: TableVGroupScope, groupId: string) {
-      updateTableVGroupLayoutFor(scope, (layout) => toggleTableVGroupCollapsedOp(layout, groupId));
+      const resolved = resolveTableVGroupScope(scope);
+      if (!resolved) return;
+      const layout = tableVGroupLayouts.value[resolved.scopeKey];
+      if (!layout) return;
+      updateTableVGroupLayout(resolved.scope, resolved.scopeKey, toggleTableVGroupCollapsedOp(layout, groupId));
+      if (resolved.scope.objectType && resolved.scope.objectType !== "tables") return;
+      const parent = findTableVGroupContainerNode(treeNodes.value, resolved.scope);
+      const group = parent?.children && findNode(parent.children, tableVGroupNodeId(groupId));
+      if (!parent || !group?.isExpanded || !group.hasMembers) return;
+      const load = beginTreeNodeLoad(group);
+      return loadExpandedTableVGroup(parent, load, groupId).finally(() => finishTreeNodeLoad(load));
     },
     setTableVGroupsEnabled(scope: TableVGroupScope, enabled: boolean) {
       updateTableVGroupLayoutFor(scope, (layout) => setTableVGroupsEnabledOp(layout, enabled));

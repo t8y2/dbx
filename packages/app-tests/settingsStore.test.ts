@@ -406,6 +406,12 @@ test("defaults statement run buttons to enabled and preserves saved booleans", (
   assert.equal(normalizeEditorSettings({ showStatementRunButtons: "nope" as any }).showStatementRunButtons, true);
 });
 
+test("preserves the existing end fold markers for unset or invalid settings", () => {
+  assert.equal(normalizeEditorSettings({}).showStatementEndFoldMarkers, true);
+  assert.equal(normalizeEditorSettings({ showStatementEndFoldMarkers: false }).showStatementEndFoldMarkers, false);
+  assert.equal(normalizeEditorSettings({ showStatementEndFoldMarkers: "false" as any }).showStatementEndFoldMarkers, true);
+});
+
 test("normalizes SQL snippet enabled state", () => {
   const settings = normalizeEditorSettings({
     snippets: [
@@ -1389,6 +1395,27 @@ test("normalizes tabMenuPreferences allowing closeAll promotion and reordering w
       closeAll: "top",
     },
     order: ["close", "closeAfter", "closeAll"],
+  });
+});
+
+test("defaults legacy DDL preferences to qualified names and persists an explicit opt-out (#15020)", async () => {
+  const defaults = normalizeEditorSettings({});
+  assert.equal(defaults.includeDdlStorage, false);
+  assert.equal(defaults.compactDdlSql, true);
+  assert.equal(defaults.separateDdlIndexes, false);
+  assert.equal(defaults.includeDdlSchema, true);
+  assert.equal(normalizeEditorSettings({ includeDdlSchema: false }).includeDdlSchema, false);
+  assert.equal(normalizeEditorSettings({ includeDdlSchema: "false" as unknown as boolean }).includeDdlSchema, true);
+  await withMockLocalStorage({}, async () => {
+    setActivePinia(createPinia());
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+    store.updateEditorSettings({ includeDdlSchema: false });
+    await store.persistEditorSettings();
+    setActivePinia(createPinia());
+    const reloaded = useSettingsStore();
+    await reloaded.initEditorSettings();
+    assert.equal(reloaded.editorSettings.includeDdlSchema, false);
   });
 });
 

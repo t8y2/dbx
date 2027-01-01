@@ -1468,6 +1468,7 @@ mod tests {
             character_set: None,
             collation: None,
             metadata_capabilities: None,
+            ..Default::default()
         }
     }
 
@@ -2116,6 +2117,7 @@ mod tests {
             rename_candidates: vec![],
             rollback_graph: None,
             compatibility_warnings: vec![],
+            version_compatibility_warnings: vec![],
             permission_diffs: vec![],
             permission_sync_sql: None,
             dependency_graph: None,
@@ -2469,6 +2471,7 @@ mod tests {
                 character_set: None,
                 collation: None,
                 metadata_capabilities: None,
+                ..Default::default()
             }),
             target: Some(ColumnInfo {
                 name: "large_val".to_string(),
@@ -2489,6 +2492,7 @@ mod tests {
                 character_set: None,
                 collation: None,
                 metadata_capabilities: None,
+                ..Default::default()
             }),
             changes: vec!["data_type BIGINT → INT".to_string()],
             add_position: None,

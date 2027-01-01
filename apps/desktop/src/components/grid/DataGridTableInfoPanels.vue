@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import TablePartitionsPanel from "@/components/structure/TablePartitionsPanel.vue";
 import DorisLayoutPanel from "@/components/structure/DorisLayoutPanel.vue";
 import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
+import { formatIndexKeys } from "@/lib/table/mysqlIndexOrder";
+import { hasStructuredSqlServerIdentityMetadata, parseSqlServerIdentityInfo } from "@/lib/table/sqlServerIdentity";
 import { sortObjectBrowserTableColumns, type ObjectBrowserTableColumnSort, type ObjectBrowserTableColumnSortKey } from "@/lib/table/objectBrowserTableInfo";
 import { formatObjectBrowserBytes, formatObjectBrowserCount } from "@/lib/table/objectBrowserRows";
 import type { ColumnInfo, ConstraintInfo, DorisTableLayout, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TableInfoTab, TriggerInfo } from "@/types/database";
@@ -78,6 +80,17 @@ function columnSortIndicator(key: ObjectBrowserTableColumnSortKey): string {
   return direction === "asc" ? "▲" : direction === "desc" ? "▼" : "↕";
 }
 
+const structuredIdentityColumn = computed(() => {
+  const column = props.columns.find((candidate) => hasStructuredSqlServerIdentityMetadata(candidate));
+  if (!column) return null;
+  const info = parseSqlServerIdentityInfo(column);
+  return info ? { name: column.name, ...info } : null;
+});
+
+function structuredColumnIdentityInfo(column: ColumnInfo) {
+  return hasStructuredSqlServerIdentityMetadata(column) ? parseSqlServerIdentityInfo(column) : null;
+}
+
 const overviewRows = computed(() => {
   const rows: { label: string; value: string; mono?: boolean }[] = [
     { label: t("common.table"), value: props.tableName },
@@ -98,6 +111,13 @@ const overviewRows = computed(() => {
     { label: t("grid.tableInfoCheckTime"), value: props.overviewStats?.check_time ?? "", mono: true },
     { label: t("grid.tableInfoIndexLength"), value: formatObjectBrowserBytes(props.overviewStats?.index_length), mono: true },
     { label: t("grid.tableInfoAutoIncrement"), value: props.overviewStats?.auto_increment ?? "", mono: true },
+    ...(structuredIdentityColumn.value
+      ? [
+          { label: t("structureEditor.identitySeed"), value: structuredIdentityColumn.value.seed, mono: true },
+          { label: t("structureEditor.identityIncrement"), value: structuredIdentityColumn.value.increment, mono: true },
+          { label: t("structureEditor.identityCurrentValue"), value: structuredIdentityColumn.value.currentValue ?? t("structureEditor.identityCurrentUnset"), mono: true },
+        ]
+      : []),
     { label: t("grid.tableInfoDataFree"), value: formatObjectBrowserBytes(props.overviewStats?.data_free), mono: true },
   ];
   const query = props.searchQuery.trim().toLowerCase();
@@ -164,6 +184,9 @@ const overviewRows = computed(() => {
                 {{ column.comment }}
               </div>
             </div>
+            <div v-if="structuredColumnIdentityInfo(column)" data-table-info-column-identity class="mt-0.5 font-mono text-[11px] text-muted-foreground truncate">
+              IDENTITY({{ structuredColumnIdentityInfo(column)!.seed }}, {{ structuredColumnIdentityInfo(column)!.increment }}) · {{ t("structureEditor.identityCurrentBadge", { value: structuredColumnIdentityInfo(column)!.currentValue ?? t("structureEditor.identityCurrentUnset") }) }}
+            </div>
           </td>
           <td class="px-3 py-2 font-mono text-[11px] text-muted-foreground">
             {{ props.formatColumnType(column.data_type) }}
@@ -210,7 +233,7 @@ const overviewRows = computed(() => {
               <span v-if="index.index_type" class="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">{{ index.index_type }}</span>
             </div>
             <div class="mt-2 font-mono text-[11px] text-muted-foreground break-all">
-              {{ index.columns.map((column, columnIndex) => column + (index.key_directions?.[columnIndex]?.toUpperCase() === "DESC" ? " DESC" : "")).join(", ") }}
+              {{ formatIndexKeys(index.columns, index.key_directions) }}
             </div>
           </div>
           <Button v-if="props.canManageMongoIndexes && !props.isProtectedMongoIndex(index)" variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-[11px] text-destructive hover:text-destructive" @click="emit('requestDropMongoIndex', index)">

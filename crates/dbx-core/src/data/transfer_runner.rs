@@ -197,7 +197,7 @@ where
             (&request.source_connection_id, &source_pool_key, &source_db_type),
             (&request.target_connection_id, &target_pool_key, &target_db_type),
         ] {
-            if let Err(error) = super::transfer::opengauss_pool_identifier_quote_for_transfer(
+            if let Err(error) = super::transfer::transfer_pool_identifier_quote(
                 &state,
                 connection_id,
                 pool_key,

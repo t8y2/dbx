@@ -212,9 +212,13 @@ pub fn quote_table_identifier(database_type: Option<DatabaseType>, name: &str) -
         // storesUpperCaseIdentifiers=true / supportsMixedCaseIdentifiers=false), so
         // `select * from rs_salest_budget` resolves to RS_SALEST_BUDGET. Quoting the
         // name preserves its case instead, and the generated UPDATE then finds no such
-        // table (#11986). Emit simple names unquoted, as Informix does; a name that
-        // needs quoting keeps the generic double-quote form.
-        Some(DatabaseType::Sundb) if is_simple_informix_identifier(name) => name.to_string(),
+        // table (#11986). Emit simple non-reserved names unquoted, as Informix does; a
+        // name that needs quoting keeps the generic double-quote form. The reserved-word
+        // gate is shared with the structure editor's `quote_ident` so both Sundb arms
+        // never drift apart (#18160).
+        Some(DatabaseType::Sundb) if is_simple_informix_identifier(name) && !is_sundb_reserved_identifier(name) => {
+            name.to_string()
+        }
         // 瀚高（IvorySQL）在 Oracle 兼容模式下会把双引号标识符折叠成大写：
         // `"rmw"."orders"` 会去找 RMW.ORDERS，对库里的小写对象必然报"关系不存在"。
         // 而不加引号的名字按小写解析，能正确命中。因此小写安全名字一律不加引号，
@@ -267,6 +271,136 @@ fn is_explicitly_quoted_identifier(name: &str) -> bool {
         && ((name.starts_with('"') && name.ends_with('"'))
             || (name.starts_with('`') && name.ends_with('`'))
             || (name.starts_with('[') && name.ends_with(']')))
+}
+
+/// SUNDB keeps its reserved-word list server-side (the driver's `getSQLKeywords()` reads
+/// `DICTIONARY_SCHEMA.IMPLEMENTATION_INFO@LOCAL`), so it cannot be enumerated offline. This
+/// subset follows the Oracle reserved words SUNDB's DDL surface is patterned on (`DUAL`,
+/// `COMMENT ON`, `SET SCHEMA`, sequence DDL) and covers the words generated statements can
+/// actually emit as bare identifiers. Quoting a non-reserved name is always safe (a quoted
+/// name exact-matches its stored spelling), so the list errs toward inclusion; baring a
+/// missed word only risks the pre-#18156 quoted form, which was the previous behavior.
+/// Notably *excluded* are names the editor legitimately meets that sqlparser would flag:
+/// `STATUS` (#18156's own column), `YEAR` (#12002), `NAME`, `TYPE`, `DATA`, `COUNT`. The
+/// classic Oracle list also reserves `LEVEL` (`FOR UPDATE` / `LEVEL` in hierarchical
+/// queries), so it stays in the subset — quoting it costs nothing and baring it risks a
+/// syntax error.
+const SUNDB_RESERVED_IDENTIFIERS: &[&str] = &[
+    "ACCESS",
+    "ADD",
+    "ALL",
+    "ALTER",
+    "AND",
+    "ANY",
+    "AS",
+    "ASC",
+    "AUDIT",
+    "BETWEEN",
+    "BY",
+    "CHAR",
+    "CHECK",
+    "CLUSTER",
+    "COLUMN",
+    "COMMENT",
+    "COMPRESS",
+    "CONNECT",
+    "CREATE",
+    "CURRENT",
+    "DATE",
+    "DECIMAL",
+    "DEFAULT",
+    "DELETE",
+    "DESC",
+    "DISTINCT",
+    "DROP",
+    "ELSE",
+    "EXCLUSIVE",
+    "EXISTS",
+    "FILE",
+    "FLOAT",
+    "FOR",
+    "FROM",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "IDENTIFIED",
+    "IMMEDIATE",
+    "IN",
+    "INCREMENT",
+    "INDEX",
+    "INITIAL",
+    "INSERT",
+    "INTEGER",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "LEVEL",
+    "LIKE",
+    "LOCK",
+    "LONG",
+    "MAXEXTENTS",
+    "MINUS",
+    "MLSLABEL",
+    "MODE",
+    "MODIFY",
+    "NOAUDIT",
+    "NOCOMPRESS",
+    "NOT",
+    "NOWAIT",
+    "NULL",
+    "NUMBER",
+    "OF",
+    "OFFLINE",
+    "ON",
+    "ONLINE",
+    "OPTION",
+    "OR",
+    "ORDER",
+    "PCTFREE",
+    "PRIOR",
+    "PUBLIC",
+    "RAW",
+    "RENAME",
+    "RESOURCE",
+    "REVOKE",
+    "ROW",
+    "ROWID",
+    "ROWNUM",
+    "ROWS",
+    "SELECT",
+    "SESSION",
+    "SET",
+    "SHARE",
+    "SIZE",
+    "SMALLINT",
+    "START",
+    "SUCCESSFUL",
+    "SYNONYM",
+    "SYSDATE",
+    "TABLE",
+    "THEN",
+    "TO",
+    "TRIGGER",
+    "UID",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USER",
+    "VALIDATE",
+    "VALUES",
+    "VARCHAR",
+    "VARCHAR2",
+    "VIEW",
+    "WHENEVER",
+    "WHERE",
+    "WITH",
+];
+
+/// Whether `name` spells a SUNDB reserved word in the conservative subset above. Shared by
+/// the data layer's `quote_table_identifier` and the structure editor's `quote_ident`
+/// (dbx-sql-schema) so the two Sundb arms cannot drift apart (#18160).
+pub fn is_sundb_reserved_identifier(name: &str) -> bool {
+    SUNDB_RESERVED_IDENTIFIERS.iter().any(|keyword| keyword.eq_ignore_ascii_case(name))
 }
 
 pub fn is_simple_lower_identifier(name: &str) -> bool {
@@ -607,6 +741,16 @@ fn is_simple_unquoted_identifier(name: &str) -> bool {
         && chars.all(|ch| ch == '_' || ch == '$' || ch.is_ascii_alphanumeric())
 }
 
+/// Whether a PostgreSQL identifier may be written without delimiters and still
+/// address the object the catalog reported. PostgreSQL folds every unquoted name
+/// to lowercase, so only an all-lowercase simple name is equivalent: a catalog
+/// name such as `Amount` must keep its quotes, otherwise `Amount` folds to
+/// `amount` and addresses a different column when both exist (#17794).
+/// Reserved words and names the grammar cannot carry bare keep their quotes.
+pub fn is_optional_postgres_identifier(name: &str) -> bool {
+    is_simple_lower_identifier(name) && !is_postgres_reserved_identifier(name)
+}
+
 /// SAP HANA 2.0 / Cloud `RESERVED_KEYWORDS` plus core SQL reserved words that
 /// must remain double-quoted in INSERT table/column references.
 pub fn is_saphana_reserved_identifier(name: &str) -> bool {
@@ -930,6 +1074,19 @@ mod tests {
         // 大写或关键字名字仍保留引号，避免改变其它引擎的行为。
         assert_eq!(quote_table_identifier(Some(DatabaseType::Highgo), "MixedCase"), "\"MixedCase\"");
         assert_eq!(quote_table_identifier(Some(DatabaseType::Highgo), "order"), "\"order\"");
+    }
+
+    #[test]
+    fn optional_postgres_identifier_requires_the_folded_spelling() {
+        // #17794: PostgreSQL folds every unquoted identifier to lowercase, so only a
+        // name that already is the folded spelling may lose its quotes. `Amount`
+        // would otherwise address the separate `amount` column.
+        for safe in ["col_name", "amount", "_id", "col$1"] {
+            assert!(is_optional_postgres_identifier(safe), "expected bare-safe: {safe}");
+        }
+        for quoted in ["Amount", "AMOUNT", "COL_NAME", "order", "my col", "col-name", "中文"] {
+            assert!(!is_optional_postgres_identifier(quoted), "expected quoted: {quoted}");
+        }
     }
 
     #[test]

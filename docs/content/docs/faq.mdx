@@ -81,6 +81,19 @@ DBX prints how it built the window to the terminal at startup: `[WINDOW] Linux m
 
 If the default opaque window still has problems, include the DBX version, installation format, KDE/Plasma version, Wayland/X11 session type, graphics hardware and driver details, and system WebKitGTK version in your report.
 
+## Which database should I check when a PostgreSQL foreign table fails?
+
+If the tree opens the table but the SQL tab reports `relation does not exist` (`42P01`), or the structure view opened from SQL cannot find it, [verify the current database in the query editor](/en/docs/query-editor). In the same tab, check the local object type. Replace `ext.orders` with your schema and table name.
+
+```sql
+SELECT c.relkind FROM pg_catalog.pg_class c
+WHERE c.oid = to_regclass('ext.orders');
+```
+
+- No rows indicate that the name did not resolve. Check the destination database and schema used for `IMPORT FOREIGN SCHEMA`. After `ALTER FOREIGN TABLE ... RENAME TO`, use the new name. Reopen the structure view from the intended database.
+- A value of `f` confirms a local foreign table. This check does not contact the remote server. If reading data still fails, keep the full error and check the foreign server, user mapping, remote object name and read permissions.
+- Any other value identifies another kind of object with the same name. Verify the target before running further SQL.
+
 ## Garbled PostgreSQL / openGauss text
 
 For a database declared as `LATIN1` whose legacy text actually contains GB18030 bytes, enter the following in **Edit connection → Connection → URL parameters**:

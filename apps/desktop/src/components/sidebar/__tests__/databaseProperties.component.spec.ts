@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 import { createPinia } from "pinia";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { createApp, h, nextTick, ref } from "vue";
+import { createApp, h, nextTick, ref, unref } from "vue";
 import i18n from "@/i18n";
 import { buildDatabaseTreeNodes } from "@/lib/database/databaseTree";
 import { useConnectionStore } from "@/stores/connectionStore";
 import SidebarTreeRuntimeHost from "../SidebarTreeRuntimeHost.vue";
-import { editDatabaseCharset, editDatabaseCollation, editDatabasePropertiesLoading, editDatabasePropertiesPreviewSql, resetSidebarTreeDialogState, showEditDatabasePropertiesDialog } from "../sidebarTreeDialogState";
+import { editDatabaseCharset, editDatabaseCollation, editDatabaseCommentText, editDatabasePropertiesLoading, editDatabasePropertiesPreviewSql, resetSidebarTreeDialogState, showEditDatabasePropertiesDialog } from "../sidebarTreeDialogState";
 
 const api = vi.hoisted(() => ({
   read: vi.fn(),
@@ -25,12 +25,12 @@ vi.mock("@/lib/backend/api", async (original) => ({
 const empty = { columns: [], rows: [] };
 const properties = (collation: string) => ({ columns: ["charset", "collation"], rows: [["utf8mb4", collation]] });
 
-async function mountHost() {
+async function mountHost(databaseType: "mysql" | "postgres" = "mysql") {
   api.build.mockClear();
   api.read.mockReset();
   const pinia = createPinia();
   const store = useConnectionStore(pinia);
-  store.connections = [{ id: "c", name: "Demo", db_type: "mysql", host: "localhost", port: 3306, username: "reader", password: "" }];
+  store.connections = [{ id: "c", name: "Demo", db_type: databaseType, host: "localhost", port: 3306, username: "reader", password: "" }];
   store.connectedIds.add("c");
   vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
   const nodes = buildDatabaseTreeNodes("c", [{ name: "orders" }, { name: "reports" }]);
@@ -48,6 +48,7 @@ async function mountHost() {
   await nextTick();
   return {
     open: (index = 0) => host.value!.buildContextMenu(nodes[index]!).find((item) => item.sidebarActionId === "contextMenu.editDatabaseProperties")!.action!(),
+    saving: () => unref(onOpenDialogController.mock.lastCall![0].savingDatabaseProperties),
     confirm: () => onOpenDialogController.mock.lastCall![0].confirmEditDatabaseProperties(),
   };
 }
@@ -125,4 +126,57 @@ it("does not overwrite the latest preview when an older collation change finishe
   slow.resolve("ALTER DATABASE orders COLLATE utf8mb4_unicode_ci");
   await nextTick();
   expect(editDatabasePropertiesPreviewSql.value).toContain("utf8mb4_general_ci");
+});
+
+it.each([
+  { columns: ["comment"], rows: [] },
+  { columns: ["datname"], rows: [["orders"]] },
+  { columns: ["comment"], rows: [[]] },
+  { columns: [], rows: [{ datname: "orders" }] },
+])("does not offer to clear a database comment when metadata is incomplete ($rows)", async (result) => {
+  const { open, confirm } = await mountHost("postgres");
+  api.read.mockResolvedValue(result);
+  await open();
+  await confirm();
+  expect(showEditDatabasePropertiesDialog.value).toBe(false);
+  expect(editDatabasePropertiesPreviewSql.value).toBe("");
+  expect(api.build).not.toHaveBeenCalled();
+  expect(api.read).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { row: [null], expected: "" },
+  { row: [""], expected: "" },
+  { row: [" 订单 "], expected: " 订单 " },
+  { row: { COMMENT: "备注" }, expected: "备注" },
+])("keeps a returned database comment including SQL NULL ($row)", async ({ row, expected }) => {
+  const { open } = await mountHost("postgres");
+  api.read.mockResolvedValue({ columns: ["COMMENT"], rows: [row] });
+  await open();
+  expect(showEditDatabasePropertiesDialog.value).toBe(true);
+  expect(editDatabaseCommentText.value).toBe(expected);
+  expect(api.build).toHaveBeenCalledWith(expect.objectContaining({ name: "orders", comment: expected }));
+});
+
+it.each(["mysql", "postgres"] as const)("distinguishes initial preview and saving for %s", async (databaseType) => {
+  const { open, saving, confirm } = await mountHost(databaseType);
+  const preview = Promise.withResolvers<string>();
+  const submit = Promise.withResolvers<string>();
+  api.build.mockReturnValueOnce(preview.promise).mockReturnValueOnce(submit.promise);
+  api.read.mockResolvedValue(databaseType === "postgres" ? { columns: ["comment"], rows: [["示例"]] } : properties("utf8mb4_bin"));
+  const opening = open();
+  await vi.waitFor(() => expect(api.build).toHaveBeenCalledOnce());
+  const before = { saving: saving(), loading: editDatabasePropertiesLoading.value };
+  preview.resolve("preview");
+  await opening;
+  const savingRequest = confirm();
+  await vi.waitFor(() => expect(api.build).toHaveBeenCalledTimes(2));
+  const during = { saving: saving(), loading: editDatabasePropertiesLoading.value };
+  showEditDatabasePropertiesDialog.value = false;
+  submit.resolve("cancelled");
+  await savingRequest;
+  expect(before).toEqual({ saving: false, loading: true });
+  expect(during).toEqual({ saving: true, loading: true });
+  expect(saving()).toBe(false);
+  expect(api.read.mock.calls.some(([, , sql]) => sql === "cancelled")).toBe(false);
 });

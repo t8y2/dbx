@@ -4032,6 +4032,10 @@ fn transport_layer_ssh_key_passphrase_key(index: usize, layer: &TransportLayerCo
     format!("{}{}.ssh_key_passphrase", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
 
+fn transport_layer_ssh_totp_secret_key(index: usize, layer: &TransportLayerConfig) -> String {
+    format!("{}{}.ssh_totp_secret", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
+}
+
 fn transport_layer_proxy_password_key(index: usize, layer: &TransportLayerConfig) -> String {
     format!("{}{}.proxy_password", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
@@ -4046,6 +4050,13 @@ fn scrub_transport_layer_secrets(config: &mut ConnectionConfig) {
             TransportLayerConfig::Ssh(ssh) => {
                 ssh.password.clear();
                 ssh.key_passphrase.clear();
+                // Same class of secret as the passphrase: it lives in the
+                // secret store, not in the plaintext config JSON. Scrubbing
+                // leaves `None`, which is what the read path treats as
+                // "load it back from the store".
+                if ssh.totp_secret.is_some() {
+                    ssh.totp_secret = None;
+                }
             }
             TransportLayerConfig::Proxy(proxy) => {
                 proxy.password.clear();
@@ -5841,6 +5852,12 @@ fn merge_missing_tunnel_profile_secrets(profile: &mut TransportLayerConfig, prev
             }
             if current.key_passphrase.is_empty() {
                 current.key_passphrase = previous.key_passphrase.clone();
+            }
+            // Three-state contract: a scrubbed profile carries `None`
+            // ("fetch from the secret blob"), while `Some("")` is a
+            // deliberate clear and must stay empty.
+            if current.totp_secret.is_none() {
+                current.totp_secret = previous.totp_secret.clone();
             }
         }
         (TransportLayerConfig::Proxy(current), TransportLayerConfig::Proxy(previous)) => {
@@ -8130,6 +8147,18 @@ fn persist_connection_in_tx(
                     &transport_layer_ssh_key_passphrase_key(index, layer),
                     &ssh.key_passphrase,
                 )?;
+                // Three-state, matching `persist_transport_layer_secrets`:
+                // absent leaves the stored secret untouched so a payload that
+                // never carried it cannot erase it.
+                if let Some(secret) = ssh.totp_secret.as_deref() {
+                    persist_secret_in_tx(
+                        tx,
+                        codec,
+                        &config.id,
+                        &transport_layer_ssh_totp_secret_key(index, layer),
+                        secret,
+                    )?;
+                }
             }
             TransportLayerConfig::Proxy(proxy) => {
                 persist_secret_in_tx(
@@ -9537,6 +9566,14 @@ impl Storage {
                                 TransportLayerConfig::Proxy(_) | TransportLayerConfig::HttpTunnel(_) => None,
                             })
                             .unwrap_or_default();
+                        // The stored TOTP secret has to come back here too: this is
+                        // the path headless hosts take on every query, and a config
+                        // read straight from storage never carries the value.
+                        if ssh.totp_secret.as_deref().is_none_or(str::is_empty) {
+                            ssh.totp_secret = self
+                                .get_secret(&id, &transport_layer_ssh_totp_secret_key(index, &layer_for_key))
+                                .await?;
+                        }
                     }
                     TransportLayerConfig::Proxy(proxy) => {
                         proxy.password = self
@@ -10300,6 +10337,36 @@ impl Storage {
 // Secrets
 
 impl Storage {
+    /// Fills a transport-layer TOTP secret that only exists in the secret store.
+    ///
+    /// `load_connections` re-reads every transport-layer secret, but the desktop
+    /// connect path receives the config from the frontend instead and nothing
+    /// downstream re-reads the store. A payload built from an older client (or
+    /// from a config that went through persistence) therefore arrives with the
+    /// TOTP secret absent, and a connection with a stored secret would still open
+    /// the interactive dialog.
+    ///
+    /// Only the TOTP secret is filled, and only when it is absent: the passwords
+    /// on this path are the ones the user just typed, and overwriting them from
+    /// the store would undo a deliberate clear. `None` means "not carried by this
+    /// payload"; `Some("")` is a deliberate clear and is left alone.
+    pub async fn hydrate_connection_totp_secrets(&self, config: &mut ConnectionConfig) -> Result<(), String> {
+        let id = config.id.clone();
+        if id.is_empty() {
+            return Ok(());
+        }
+        for index in 0..config.transport_layers.len() {
+            let layer_for_key = config.transport_layers[index].clone();
+            if let TransportLayerConfig::Ssh(ssh) = &mut config.transport_layers[index] {
+                if ssh.totp_secret.is_none() {
+                    ssh.totp_secret =
+                        self.get_secret(&id, &transport_layer_ssh_totp_secret_key(index, &layer_for_key)).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn get_secret(&self, connection_id: &str, key: &str) -> Result<Option<String>, String> {
         let connection_id = connection_id.to_string();
         let key = key.to_string();
@@ -14726,8 +14793,67 @@ mod tests {
             auth_method: "password".to_string(),
             allow_exec_channel_proxy: false,
             proxy_command: String::new(),
+            totp_secret: None,
             profile_id: String::new(),
         })
+    }
+
+    /// A scrubbed profile (what `config_json` stores) must get its TOTP secret
+    /// back from the encrypted blob on read, the same way it gets the password.
+    /// Losing it here is what made profile-backed bastion connections prompt
+    /// for a code even with the secret configured.
+    #[tokio::test]
+    async fn tunnel_profile_round_trip_restores_the_totp_secret() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage =
+            crate::persistence::test_storage::open_unmigrated(&directory.path().join("dbx.db")).await.unwrap();
+
+        let mut profile = ssh_profile("bastion", "hop-secret");
+        if let TransportLayerConfig::Ssh(ssh) = &mut profile {
+            ssh.totp_secret = Some("JBSWY3DPEHPK3PXP".to_string());
+        }
+        storage.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
+
+        // The persisted metadata row must be scrubbed; the secret lives only in
+        // the encrypted blob.
+        let raw: String = storage
+            .with_conn(|conn| {
+                conn.query_row("SELECT config_json FROM tunnel_profiles WHERE id = 'bastion'", [], |row| row.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert!(!raw.contains("JBSWY3DPEHPK3PXP"), "TOTP secret leaked into plaintext config_json");
+
+        let loaded = storage.load_tunnel_profiles().await.unwrap();
+        assert_eq!(loaded, vec![profile]);
+    }
+
+    /// `Some("")` is a deliberate clear: the merge must not resurrect the
+    /// stored secret when the user blanked the field. (`None` would mean
+    /// "untouched" and correctly gets the stored secret back.)
+    #[tokio::test]
+    async fn tunnel_profile_merge_keeps_a_deliberately_cleared_totp_secret() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage =
+            crate::persistence::test_storage::open_unmigrated(&directory.path().join("dbx.db")).await.unwrap();
+
+        let mut profile = ssh_profile("bastion", "hop-secret");
+        if let TransportLayerConfig::Ssh(ssh) = &mut profile {
+            ssh.totp_secret = Some("JBSWY3DPEHPK3PXP".to_string());
+        }
+        storage.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
+
+        let mut cleared = ssh_profile("bastion", "hop-secret");
+        if let TransportLayerConfig::Ssh(ssh) = &mut cleared {
+            ssh.totp_secret = Some(String::new());
+        }
+        storage.save_tunnel_profiles_preserving_secrets(std::slice::from_ref(&cleared)).await.unwrap();
+
+        let loaded = storage.load_tunnel_profiles().await.unwrap();
+        assert!(
+            matches!(&loaded[0], TransportLayerConfig::Ssh(ssh) if ssh.totp_secret.as_deref().is_none_or(str::is_empty))
+        );
     }
 
     #[tokio::test]

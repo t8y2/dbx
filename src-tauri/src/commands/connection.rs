@@ -2703,6 +2703,11 @@ async fn connect_db_inner(
     client_attempt: Option<u64>,
 ) -> Result<ConnectionConnectResult, String> {
     let mut config = config.canonicalized();
+    // A config that went through persistence carries the scrubbed TOTP secret
+    // (`None`), and nothing downstream re-reads the store on this path. Read it
+    // back before anything opens a tunnel, so the desktop connect path sees the
+    // same value `load_connections` gives `dbx-mcp`.
+    state.storage.hydrate_connection_totp_secrets(&mut config).await?;
     state.hydrate_persisted_mqtt_saved_topics(&mut config).await?;
     if config.db_type == DatabaseType::SqlServer {
         state.validate_connection_runtime_options(&config)?;

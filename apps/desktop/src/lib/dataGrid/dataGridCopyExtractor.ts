@@ -159,6 +159,7 @@ export interface DataGridExtractorOptions {
     primaryKeyMode: DataGridPrimaryKeyMode;
     includeDatabaseName: boolean;
     quoteIdentifiers: boolean;
+    quoteVastbaseNumeric?: boolean;
     temporalFormat: "native" | "string";
   };
   json: {
@@ -291,6 +292,7 @@ export function normalizeDataGridExtractorOptions(value: unknown): DataGridExtra
       primaryKeyMode: sql.primaryKeyMode === "exclude-generated" || sql.primaryKeyMode === "exclude-all" || sql.primaryKeyMode === "include" ? sql.primaryKeyMode : sql.excludePrimaryKeysFromInsert === true ? "exclude-generated" : "include",
       includeDatabaseName: sql.includeDatabaseName !== false,
       quoteIdentifiers: sql.quoteIdentifiers !== false,
+      ...(sql.quoteVastbaseNumeric === true ? { quoteVastbaseNumeric: true } : {}),
       temporalFormat: sql.temporalFormat === "string" ? "string" : "native",
     },
     json: {

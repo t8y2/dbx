@@ -23,6 +23,17 @@ describe("data-grid extractor options", () => {
     expect(normalizeDataGridExtractorOptions({ sql: { quoteIdentifiers: "false", temporalFormat: "custom" } }).sql).toMatchObject({ quoteIdentifiers: true, temporalFormat: "native" });
   });
 
+  it("enables quoted Vastbase decimal literals only for a persisted boolean true", () => {
+    const configured = normalizeDataGridExtractorOptions({ sql: { quoteVastbaseNumeric: true, quoteIdentifiers: false, insertMode: "row-by-row" } });
+    expect(configured.sql).toMatchObject({ quoteVastbaseNumeric: true, quoteIdentifiers: false, insertMode: "row-by-row" });
+    expect(normalizeDataGridExtractorOptions(JSON.parse(JSON.stringify(configured)))).toEqual(configured);
+    const defaultSql = normalizeDataGridExtractorOptions(DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS).sql;
+    expect(defaultSql.quoteVastbaseNumeric).toBeFalsy();
+    for (const value of [false, undefined, null, "true", "false", 1, 0, {}, [true]]) {
+      expect(normalizeDataGridExtractorOptions({ sql: { quoteVastbaseNumeric: value } }).sql).toEqual(defaultSql);
+    }
+  });
+
   it("migrates the legacy primary-key flag and normalizes the explicit mode", () => {
     expect(normalizeDataGridExtractorOptions({}).sql.primaryKeyMode).toBe("include");
     expect(normalizeDataGridExtractorOptions({ sql: { excludePrimaryKeysFromInsert: true } }).sql.primaryKeyMode).toBe("exclude-generated");

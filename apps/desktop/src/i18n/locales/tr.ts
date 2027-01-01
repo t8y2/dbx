@@ -2475,6 +2475,7 @@ export default withEnglishFallback({
     copyExtractorIncludeDatabaseName: "Veritabanı adını dahil et",
     copyExtractorInsertMode: "INSERT ifadeleri",
     copyExtractorInsertMerged: "Satırları birleştir",
+    copyQuoteVastbaseNumeric: "NUMERIC ve DECIMAL değerlerini tek tırnak içine al",
     copyExtractorInsertRowByRow: "Her satır için bir ifade",
     copyExtractorPrettyJson: "JSON'u düzenli yazdır",
     copyExtractorCamelCaseJsonFields: "snake_case alanları camelCase'e dönüştür",

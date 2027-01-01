@@ -968,6 +968,7 @@ const editTabWrapMaxRows = ref(settingsStore.editorSettings.tabWrapMaxRows);
 const editCrossWindowTabDragPreviewEnabled = ref(settingsStore.editorSettings.crossWindowTabDragPreviewEnabled);
 const editTabPlacement = ref<TabPlacement>(settingsStore.editorSettings.tabPlacement);
 const editQueryResultsOnRight = ref(settingsStore.editorSettings.queryResultsOnRight);
+const editElasticsearchResultsOnRight = ref(settingsStore.editorSettings.elasticsearchResultsOnRight);
 const editColorizeConnectionSidebar = ref(settingsStore.editorSettings.colorizeConnectionSidebar);
 const editColorizeConnectionTabs = ref(settingsStore.editorSettings.colorizeConnectionTabs);
 const editColorizeConnectionTabsScope = ref<ConnectionTabColorScope>(settingsStore.editorSettings.colorizeConnectionTabsScope);
@@ -1578,6 +1579,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled.value,
     tabPlacement: editTabPlacement.value,
     queryResultsOnRight: editQueryResultsOnRight.value,
+    elasticsearchResultsOnRight: editElasticsearchResultsOnRight.value,
     colorizeConnectionSidebar: editColorizeConnectionSidebar.value,
     colorizeConnectionTabs: editColorizeConnectionTabs.value,
     colorizeConnectionTabsScope: editColorizeConnectionTabsScope.value,
@@ -2482,6 +2484,7 @@ function syncEditorSettingsDraftFromStore() {
   editCrossWindowTabDragPreviewEnabled.value = settingsStore.editorSettings.crossWindowTabDragPreviewEnabled;
   editTabPlacement.value = settingsStore.editorSettings.tabPlacement;
   editQueryResultsOnRight.value = settingsStore.editorSettings.queryResultsOnRight;
+  editElasticsearchResultsOnRight.value = settingsStore.editorSettings.elasticsearchResultsOnRight;
   editColorizeConnectionSidebar.value = settingsStore.editorSettings.colorizeConnectionSidebar;
   editColorizeConnectionTabs.value = settingsStore.editorSettings.colorizeConnectionTabs;
   editColorizeConnectionTabsScope.value = settingsStore.editorSettings.colorizeConnectionTabsScope;
@@ -2719,6 +2722,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled,
   tabPlacement: editTabPlacement,
   queryResultsOnRight: editQueryResultsOnRight,
+  elasticsearchResultsOnRight: editElasticsearchResultsOnRight,
   colorizeConnectionSidebar: editColorizeConnectionSidebar,
   colorizeConnectionTabs: editColorizeConnectionTabs,
   colorizeConnectionTabsScope: editColorizeConnectionTabsScope,
@@ -3467,6 +3471,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editCrossWindowTabDragPreviewEnabled.value = DEFAULT_EDITOR_SETTINGS.crossWindowTabDragPreviewEnabled;
     editTabPlacement.value = DEFAULT_EDITOR_SETTINGS.tabPlacement;
     editQueryResultsOnRight.value = DEFAULT_EDITOR_SETTINGS.queryResultsOnRight;
+    editElasticsearchResultsOnRight.value = DEFAULT_EDITOR_SETTINGS.elasticsearchResultsOnRight;
     editColorizeConnectionSidebar.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionSidebar;
     editColorizeConnectionTabs.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs;
     editColorizeConnectionTabsScope.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabsScope;
@@ -11054,12 +11059,18 @@ onUnmounted(() => {
               </div>
 
               <div class="settings-appearance-group">
-                <div data-settings-search-id="query-results-placement" :class="settingsSearchTargetClass('query-results-placement')" class="flex min-w-0 items-start justify-between gap-4">
-                  <div class="min-w-0 space-y-1">
-                    <Label for="query-results-on-right">{{ t("settings.queryResultsOnRight") }}</Label>
-                    <p class="text-xs text-muted-foreground">{{ t("settings.queryResultsOnRightDescription") }}</p>
+                <div data-settings-search-id="query-results-placement" :class="settingsSearchTargetClass('query-results-placement')" class="min-w-0 space-y-3">
+                  <div class="flex items-start justify-between gap-4">
+                    <div class="min-w-0 space-y-1">
+                      <Label for="query-results-on-right">{{ t("settings.queryResultsOnRight") }}</Label>
+                      <p class="text-xs text-muted-foreground">{{ t("settings.queryResultsOnRightDescription") }}</p>
+                    </div>
+                    <Switch id="query-results-on-right" v-model="editQueryResultsOnRight" class="mt-0.5" />
                   </div>
-                  <Switch id="query-results-on-right" v-model="editQueryResultsOnRight" class="mt-0.5" />
+                  <div class="flex items-center justify-between gap-4">
+                    <Label for="elasticsearch-results-on-right">Elasticsearch · {{ t("settings.queryResultsOnRight") }}</Label>
+                    <Switch id="elasticsearch-results-on-right" :model-value="editQueryResultsOnRight || editElasticsearchResultsOnRight" :disabled="editQueryResultsOnRight" @update:model-value="editElasticsearchResultsOnRight = $event" />
+                  </div>
                 </div>
                 <div class="grid grid-cols-1 gap-4 border-t pt-4 sm:grid-cols-2 xl:grid-cols-3">
                   <div class="space-y-2">

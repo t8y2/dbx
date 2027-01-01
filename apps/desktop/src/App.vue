@@ -135,6 +135,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import { localSqlSaveFileName } from "@/lib/sql/localSqlSaveFileName";
+import { withExternalSqlFileAccess } from "@/lib/sql/externalSqlFileChanges";
 import { useExternalSqlRevisions } from "@/composables/useExternalSqlRevisions";
 import { externalSqlFileOpenErrorMessage, externalSqlEditorMaxBytes, isSqlFilePath, isSqlOrScriptFilePath, queryTabExternalFilePath, sqlFileTitleFromPath } from "@/lib/sql/sqlFileOpen";
 
@@ -1230,9 +1231,14 @@ function toggleZenMode() {
 const externalSqlFileChanges = useExternalSqlFileChanges({
   activeTab,
   recreateFile: async (tab) => {
-    const result = await writeExternalSqlTab(tab, { expectedMissing: true });
-    if (result === "retry") toast(t("externalSqlFile.changedAgain"), 5000);
-    return result === "saved";
+    const path = tab.externalSqlPath;
+    if (!path) return false;
+    return withExternalSqlFileAccess(path, async () => {
+      if (tab.externalSqlPath !== path || !queryStore.tabs.includes(tab)) return false;
+      const result = await writeExternalSqlTab(tab, { expectedMissing: true });
+      if (result === "retry") toast(t("externalSqlFile.changedAgain"), 5000);
+      return result === "saved";
+    });
   },
   saveAsFile: (tab) => saveExternalSqlTabAs(tab),
   closeTab: (tab) => queryStore.closeTab(tab.id),
@@ -3016,7 +3022,7 @@ async function writeExternalSqlTab(tab: QueryTab, options: { closeAfterSave?: bo
   try {
     const path = tab.externalSqlPath;
     const sql = await formattedSqlForSave(tab);
-    if (tab.externalSqlPath !== path) return "failed";
+    if (tab.externalSqlPath !== path || !queryStore.tabs.includes(tab)) return "failed";
     const result = await api.writeExternalSqlFile(path, sql, {
       expectedContentHash: options.expectedContentHash,
       expectedMissing: options.expectedMissing,
@@ -3024,7 +3030,7 @@ async function writeExternalSqlTab(tab: QueryTab, options: { closeAfterSave?: bo
       encoding: tab.externalSqlEncoding ?? "auto",
     });
     if (result.kind !== "written") return "retry";
-    if (tab.externalSqlPath !== path) return "failed";
+    if (tab.externalSqlPath !== path || !queryStore.tabs.includes(tab)) return "failed";
     finishExternalSqlSave(tab, result.version, sql);
     toast(t("savedSql.saved"), 2000);
     if (options.closeAfterSave && tab.sql === sql) queryStore.closeTab(tab.id, { force: true });
@@ -3037,22 +3043,16 @@ async function writeExternalSqlTab(tab: QueryTab, options: { closeAfterSave?: bo
 
 async function saveExternalSqlPath(tab: QueryTab, options: { closeAfterSave?: boolean } = {}): Promise<boolean> {
   if (!tab.externalSqlPath || !isTauriRuntime()) return false;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const preparation = await externalSqlFileChanges.prepareSave(tab);
-    if (!preparation.proceed) {
-      if (options.closeAfterSave && queryStore.tabs.some((candidate) => candidate.id === tab.id) && !queryStore.isTabDirty(tab)) {
-        queryStore.closeTab(tab.id, { force: true });
-      }
-      return true;
-    }
-    const result = await writeExternalSqlTab(tab, {
+  const result = await externalSqlFileChanges.saveWithChecks(tab, (preparation) =>
+    writeExternalSqlTab(tab, {
       closeAfterSave: options.closeAfterSave,
       expectedContentHash: preparation.expectedContentHash,
       expectedMissing: preparation.expectedMissing,
-    });
-    if (result !== "retry") return true;
+    }),
+  );
+  if (result === "skipped" && options.closeAfterSave && queryStore.tabs.includes(tab) && !queryStore.isTabDirty(tab)) {
+    queryStore.closeTab(tab.id, { force: true });
   }
-  toast(t("externalSqlFile.checkFailed", { message: t("externalSqlFile.changedAgain") }), 5000);
   return true;
 }
 

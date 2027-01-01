@@ -1,3 +1,4 @@
+import { withExternalSqlFileAccess } from "@/lib/sql/externalSqlFileChanges";
 import { computed, onScopeDispose, reactive, ref, watch } from "vue";
 import { isSqlOrScriptFilePath } from "@/lib/sql/sqlFileOpen";
 import type { QueryTab } from "@/types/database";
@@ -69,17 +70,20 @@ export function useExternalSqlRevisions<T extends Document>(tabs: () => T[], act
       onPause();
       return;
     }
-    timers.set(
-      id,
-      setTimeout(() => {
-        void save(tab, file);
-      }, 2000),
-    );
+    const timer = setTimeout(() => {
+      void withExternalSqlFileAccess(file.path, async () => {
+        // Editing, closing or a completed manual save can cancel a timer
+        // after it fires but before this path is available.
+        if (timers.get(id) !== timer) return;
+        timers.delete(id);
+        await save(tab, file);
+      });
+    }, 2000);
+    timers.set(id, timer);
   }
   async function save(tab: T, file: FileState) {
     const id = tab.id;
-    timers.delete(id);
-    if (!file.enabled || file.saving || selected.value === id || !canSave(tab) || !tab.sql.trim() || tab.sql === tab.originalSql || tab.externalSqlPath !== file.path || !tabs().includes(tab)) return;
+    if (tracked.get(id) !== file || !file.enabled || file.saving || selected.value === id || !canSave(tab) || !tab.sql.trim() || tab.sql === tab.originalSql || tab.externalSqlPath !== file.path || !tabs().includes(tab)) return;
     const before = tab.originalSql;
     const input = tab.sql;
     const encoding = tab.externalSqlEncoding;

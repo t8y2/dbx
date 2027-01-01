@@ -6419,6 +6419,12 @@ export default withEnglishFallback({
   serverDashboard: {
     title: "서버 대시보드",
     errorLog: "서버 오류 로그",
+    logWindow: "시간 범위",
+    logLevel: "수준",
+    logError: "오류",
+    logWarning: "경고",
+    logNote: "알림",
+    logSystem: "시스템",
     errorLogHint: "세션 시간대로 performance_schema.error_log의 최근 200개 항목을 표시합니다. 수준과 텍스트는 이 항목만 필터링합니다. MySQL 8.0.22 이상 및 읽기 권한이 필요합니다.",
     autoRefresh: "자동 새로고침",
     off: "꺼짐",

@@ -5242,6 +5242,12 @@ export default withEnglishFallback({
   serverDashboard: {
     title: "Serverin idarəetmə paneli",
     errorLog: "Server xəta jurnalı",
+    logWindow: "Vaxt aralığı",
+    logLevel: "Səviyyə",
+    logError: "Xəta",
+    logWarning: "Xəbərdarlıq",
+    logNote: "Qeyd",
+    logSystem: "Sistem",
     errorLogHint: "Sessiya vaxtı ilə performance_schema.error_log cədvəlinin son 200 qeydi. Səviyyə və mətn yalnız bu qeydləri süzür. MySQL 8.0.22+ və oxuma icazəsi tələb olunur.",
     autoRefresh: "Avtomatik yeniləmə",
     off: "Söndürülüb",

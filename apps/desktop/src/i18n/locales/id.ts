@@ -5611,6 +5611,12 @@ export default withEnglishFallback({
   serverDashboard: {
     title: "Dasbor Server",
     errorLog: "Log kesalahan server",
+    logWindow: "Rentang waktu",
+    logLevel: "Tingkat",
+    logError: "Kesalahan",
+    logWarning: "Peringatan",
+    logNote: "Catatan",
+    logSystem: "Sistem",
     errorLogHint: "200 entri terbaru performance_schema.error_log dalam zona waktu sesi. Tingkat dan teks hanya memfilter entri ini. Memerlukan MySQL 8.0.22+ dan izin baca.",
     autoRefresh: "Segarkan otomatis",
     off: "Nonaktif",

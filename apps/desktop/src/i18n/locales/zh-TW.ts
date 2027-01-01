@@ -14205,6 +14205,12 @@ export default withEnglishFallback({
   serverDashboard: {
     title: "伺服器儀表板",
     errorLog: "伺服器錯誤日誌",
+    logWindow: "時間範圍",
+    logLevel: "層級",
+    logError: "錯誤",
+    logWarning: "警告",
+    logNote: "提示",
+    logSystem: "系統",
     errorLogHint: "依工作階段時區顯示 performance_schema.error_log 最近 200 筆。層級和關鍵字僅篩選這些記錄。需 MySQL 8.0.22 以上版本與讀取權限。",
     autoRefresh: "自動重新整理",
     off: "關閉",

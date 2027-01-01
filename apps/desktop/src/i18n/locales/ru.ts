@@ -6663,6 +6663,12 @@ export default withEnglishFallback({
   serverDashboard: {
     title: "Панель сервера",
     errorLog: "Журнал ошибок сервера",
+    logWindow: "Период",
+    logLevel: "Уровень",
+    logError: "Ошибка",
+    logWarning: "Предупреждение",
+    logNote: "Примечание",
+    logSystem: "Система",
     errorLogHint: "Последние 200 записей performance_schema.error_log по времени сеанса. Уровень и текст фильтруют только эти записи. Нужны MySQL 8.0.22+ и доступ на чтение.",
     autoRefresh: "Автообновление",
     off: "Выкл.",

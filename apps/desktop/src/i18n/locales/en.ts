@@ -6991,6 +6991,12 @@ export default {
   serverDashboard: {
     title: "Server Dashboard",
     errorLog: "Server error log",
+    logWindow: "Time range",
+    logLevel: "Level",
+    logError: "Error",
+    logWarning: "Warning",
+    logNote: "Note",
+    logSystem: "System",
     errorLogHint: "Latest 200 entries from performance_schema.error_log in session time. Level and text filter those entries only. Requires MySQL 8.0.22+ and read access.",
     autoRefresh: "Auto-refresh",
     off: "Off",

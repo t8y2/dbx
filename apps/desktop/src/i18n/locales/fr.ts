@@ -6428,6 +6428,12 @@ export default withEnglishFallback({
   serverDashboard: {
     title: "Tableau de bord du serveur",
     errorLog: "Journal des erreurs du serveur",
+    logWindow: "Période",
+    logLevel: "Niveau",
+    logError: "Erreur",
+    logWarning: "Avertissement",
+    logNote: "Note",
+    logSystem: "Système",
     errorLogHint: "200 dernières entrées de performance_schema.error_log à l’heure de la session. Le niveau et le texte filtrent uniquement ces entrées. MySQL 8.0.22+ et accès en lecture requis.",
     autoRefresh: "Actualisation auto",
     off: "Désactivée",

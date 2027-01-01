@@ -5215,6 +5215,12 @@ export default withEnglishFallback({
   serverDashboard: {
     title: "Sunucu Panosu",
     errorLog: "Sunucu hata günlüğü",
+    logWindow: "Zaman aralığı",
+    logLevel: "Düzey",
+    logError: "Hata",
+    logWarning: "Uyarı",
+    logNote: "Not",
+    logSystem: "Sistem",
     errorLogHint: "Oturum saatine göre performance_schema.error_log içindeki son 200 kayıt. Düzey ve metin yalnızca bu kayıtları süzer. MySQL 8.0.22+ ve okuma izni gerekir.",
     autoRefresh: "Otomatik yenile",
     off: "Kapalı",

@@ -14668,6 +14668,12 @@ export default withEnglishFallback({
   serverDashboard: {
     title: "Painel do Servidor",
     errorLog: "Log de erros do servidor",
+    logWindow: "Intervalo",
+    logLevel: "Nível",
+    logError: "Erro",
+    logWarning: "Aviso",
+    logNote: "Nota",
+    logSystem: "Sistema",
     errorLogHint: "Últimas 200 entradas de performance_schema.error_log no fuso da sessão. Nível e texto filtram apenas essas entradas. Requer MySQL 8.0.22+ e acesso de leitura.",
     autoRefresh: "Atualização automática",
     off: "Desligado",

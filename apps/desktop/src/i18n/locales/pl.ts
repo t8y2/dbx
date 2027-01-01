@@ -5657,6 +5657,12 @@ export default withEnglishFallback({
   serverDashboard: {
     title: "Panel serwera",
     errorLog: "Dziennik błędów serwera",
+    logWindow: "Zakres czasu",
+    logLevel: "Poziom",
+    logError: "Błąd",
+    logWarning: "Ostrzeżenie",
+    logNote: "Uwaga",
+    logSystem: "System",
     errorLogHint: "Ostatnie 200 wpisów performance_schema.error_log w strefie sesji. Poziom i tekst filtrują tylko te wpisy. Wymaga MySQL 8.0.22+ i dostępu do odczytu.",
     autoRefresh: "Automatyczne odświeżanie",
     off: "Wył.",

@@ -6,8 +6,10 @@ import { createI18n } from "vue-i18n";
 import TopicsPanel from "./TopicsPanel.vue";
 import RocketMqMessagesPanel from "./RocketMqMessagesPanel.vue";
 
-const api = vi.hoisted(() => ({ mqGetClusterInfo: vi.fn(), mqPeekMessages: vi.fn(), mqListTopics: vi.fn(), mqQueryMessagesByTopic: vi.fn(), mqQueryMessagesByKey: vi.fn() }));
+const api = vi.hoisted(() => ({ mqGetClusterInfo: vi.fn(), mqPeekMessages: vi.fn(), mqListTopics: vi.fn(), mqQueryMessagesByTopic: vi.fn(), mqQueryMessagesByKey: vi.fn(), mqViewMessage: vi.fn(), mqSendMessage: vi.fn() }));
 vi.mock("@/lib/backend/api", () => api);
+const confirmMqWrite = vi.hoisted(() => vi.fn());
+vi.mock("@/composables/useMqMutationGuard", () => ({ useMqMutationGuard: () => ({ confirmMqWrite }) }));
 
 const host = document.createElement("div");
 let app: App;
@@ -134,4 +136,115 @@ it("drops a late error and its loading state after switching connections", async
   expect(host.textContent).not.toContain("old-broker-error");
   done({ messages: [{ msgId: "new", timestamp: Date.parse(begin) }] });
   await vi.waitFor(() => expect(host.querySelector("tbody")?.textContent).toContain("new"));
+});
+
+const viewDetails = () => host.querySelector<HTMLButtonElement>(".operation-cell .btn-sm");
+const resend = () => host.querySelector<HTMLButtonElement>(".dialog-footer .mq-btn-primary");
+const order = (connectionId: string) => ({ msgId: "order-id", topic: "orders", payloadText: `order-${connectionId}` });
+
+function pendingResponse(value: unknown, outcome = "success") {
+  let finish!: () => void;
+  const promise = new Promise((resolve, reject) => {
+    finish = () => (outcome === "success" ? resolve(value) : reject(new Error("old-broker-error")));
+  });
+  return { promise, finish };
+}
+
+async function requestFirstOrder() {
+  api.mqQueryMessagesByTopic.mockImplementation(async (id: string) => ({ messages: [order(id)] }));
+  api.mqViewMessage.mockImplementation(async (id: string) => ({ message: order(id) }));
+  confirmMqWrite.mockResolvedValue(true);
+  const props = await queryTopic();
+  await vi.waitFor(() => expect(viewDetails()?.disabled).toBe(false));
+  viewDetails()!.click();
+  return props;
+}
+
+async function switchAndRequestSecondOrder(props: ReturnType<typeof mount>) {
+  props.connectionId = "second";
+  await nextTick();
+  expect(host.querySelector(".dialog-overlay")).toBeNull();
+  const query = host.querySelector<HTMLButtonElement>(".query-filters .btn-primary")!;
+  await vi.waitFor(() => expect(query.disabled).toBe(false));
+  query.click();
+  await vi.waitFor(() => expect(viewDetails()?.disabled).toBe(false));
+  viewDetails()!.click();
+}
+
+it("closes the old details and ignores a resend confirmation after switching connections", async () => {
+  const confirmation = pendingResponse(true);
+  confirmMqWrite.mockReturnValueOnce(confirmation.promise);
+  const props = await requestFirstOrder();
+  await vi.waitFor(() => expect(resend()?.disabled).toBe(false));
+  resend()!.click();
+  expect(confirmMqWrite).toHaveBeenCalledTimes(1);
+  await switchAndRequestSecondOrder(props);
+  await vi.waitFor(() => expect(host.querySelector(".detail-payload")?.textContent).toBe("order-second"));
+  confirmation.finish();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(api.mqSendMessage).not.toHaveBeenCalled();
+
+  api.mqSendMessage.mockResolvedValue({ topic: "orders", offset: 1 });
+  resend()!.click();
+  await vi.waitFor(() => expect(host.querySelector(".panel-success")).not.toBeNull());
+  expect(api.mqSendMessage).toHaveBeenCalledTimes(1);
+  expect(api.mqSendMessage).toHaveBeenCalledWith("second", expect.objectContaining({ topic: "orders", payloadText: "order-second" }));
+});
+
+it.each([
+  ["connectionId", "success"],
+  ["connectionId", "error"],
+  ["namespace", "success"],
+  ["tenant", "success"],
+] as const)("ignores a late detail after changing %s (%s)", async (field, outcome) => {
+  const oldDetails = pendingResponse({ message: order("first") }, outcome);
+  api.mqViewMessage.mockReturnValueOnce(oldDetails.promise);
+  const props = await requestFirstOrder();
+  expect(api.mqViewMessage).toHaveBeenCalledWith("first", expect.objectContaining({ topic: "orders" }), "order-id");
+  props[field] = "second";
+  await nextTick();
+  oldDetails.finish();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  resend()?.click();
+  await nextTick();
+  expect(api.mqSendMessage).not.toHaveBeenCalled();
+  expect(host.querySelector(".dialog-overlay")).toBeNull();
+});
+
+it("keeps the new connection's details loading when the old request finishes", async () => {
+  const oldDetails = pendingResponse({ message: order("first") });
+  const newDetails = pendingResponse({ message: order("second") });
+  api.mqViewMessage.mockReturnValueOnce(oldDetails.promise).mockReturnValueOnce(newDetails.promise);
+  const props = await requestFirstOrder();
+  await switchAndRequestSecondOrder(props);
+  expect(api.mqViewMessage).toHaveBeenLastCalledWith("second", expect.objectContaining({ topic: "orders" }), "order-id");
+  oldDetails.finish();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(viewDetails()?.disabled).toBe(true);
+  expect(host.querySelector(".dialog-overlay")).toBeNull();
+  newDetails.finish();
+  await vi.waitFor(() => expect(host.querySelector(".detail-payload")?.textContent).toBe("order-second"));
+  expect(viewDetails()?.disabled).toBe(false);
+});
+
+it.each(["success", "error"])("isolates a late resend %s from an ongoing resend on the new connection", async (outcome) => {
+  const oldSend = pendingResponse({ topic: "orders", offset: 1 }, outcome);
+  api.mqSendMessage.mockReturnValueOnce(oldSend.promise);
+  const props = await requestFirstOrder();
+  await vi.waitFor(() => expect(resend()?.disabled).toBe(false));
+  resend()!.click();
+  await vi.waitFor(() => expect(api.mqSendMessage).toHaveBeenCalledWith("first", expect.objectContaining({ payloadText: "order-first" })));
+  await switchAndRequestSecondOrder(props);
+  await vi.waitFor(() => expect(resend()?.disabled).toBe(false));
+  const newSend = pendingResponse({ topic: "orders", offset: 2 });
+  api.mqSendMessage.mockReturnValueOnce(newSend.promise);
+  resend()!.click();
+  await vi.waitFor(() => expect(api.mqSendMessage).toHaveBeenCalledTimes(2));
+  oldSend.finish();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(resend()?.disabled).toBe(true);
+  expect(host.querySelector(".panel-success, .panel-error")).toBeNull();
+  newSend.finish();
+  await vi.waitFor(() => expect(host.querySelector(".panel-success")).not.toBeNull());
+  expect(resend()?.disabled).toBe(false);
 });

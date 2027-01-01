@@ -42,6 +42,7 @@ const queryLoading = ref(false);
 const queryError = ref<string>();
 const queryMessages = ref<RocketMqDisplayMessage[]>([]);
 const activeQueryMode = ref<"topic" | "key" | "msgId">("topic");
+let detailVersion = 0;
 const selectedMessage = ref<RocketMqDisplayMessage>();
 const detailLoading = ref(false);
 const detailError = ref<string>();
@@ -144,7 +145,7 @@ async function runQuery() {
   queryLoading.value = true;
   queryError.value = undefined;
   queryMessages.value = [];
-  selectedMessage.value = undefined;
+  closeDetails();
   try {
     let messages: RocketMqDisplayMessage[];
     if (isDlqTopicSelected.value) {
@@ -197,31 +198,36 @@ async function runQuery() {
 async function viewMessageDetails(message: RocketMqDisplayMessage) {
   const topic = selectedTopicRef.value;
   const msgId = message.messageId?.trim();
-  resendError.value = undefined;
-  resendSuccess.value = undefined;
-  payloadCopied.value = false;
+  closeDetails();
   if (isDlqTopicSelected.value || !topic || !msgId) {
     selectedMessage.value = message;
-    detailError.value = undefined;
     return;
   }
+  const version = detailVersion;
   detailLoading.value = true;
-  detailError.value = undefined;
   try {
     const result = await mqViewMessage(props.connectionId, topic, msgId);
+    if (version !== detailVersion) return;
     const rows = parseRocketMqMessagesFromResult(result);
     selectedMessage.value = rows[0] ?? message;
   } catch (e: unknown) {
+    if (version !== detailVersion) return;
     detailError.value = formatError(e);
     selectedMessage.value = message;
   } finally {
-    detailLoading.value = false;
+    if (version === detailVersion) detailLoading.value = false;
   }
 }
 
 function closeDetails() {
+  // 不同连接可能有相同的消息ID，详情响应和重发确认只在本次打开期间有效。
+  detailVersion++;
+  if (payloadCopiedTimer) clearTimeout(payloadCopiedTimer);
+  if (resendSuccessTimer) clearTimeout(resendSuccessTimer);
   selectedMessage.value = undefined;
+  detailLoading.value = false;
   detailError.value = undefined;
+  resendLoading.value = false;
   resendError.value = undefined;
   resendSuccess.value = undefined;
   payloadCopied.value = false;
@@ -242,15 +248,17 @@ function closeTraceDialog() {
 async function copyPayload() {
   const text = detailPayload.value;
   if (!text) return;
+  const version = detailVersion;
   try {
     await copyToClipboard(text);
+    if (version !== detailVersion) return;
     payloadCopied.value = true;
     if (payloadCopiedTimer) clearTimeout(payloadCopiedTimer);
     payloadCopiedTimer = setTimeout(() => {
       payloadCopied.value = false;
     }, 2000);
   } catch (e: unknown) {
-    detailError.value = formatError(e);
+    if (version === detailVersion) detailError.value = formatError(e);
   }
 }
 
@@ -266,7 +274,8 @@ async function resendMessage() {
     resendError.value = t("mqMessages.readOnlyCannotSend");
     return;
   }
-  if (!(await confirmMqWrite(t("mqMessages.resendMessage")))) return;
+  const version = detailVersion;
+  if (!(await confirmMqWrite(t("mqMessages.resendMessage"))) || version !== detailVersion) return;
   const topic = resendTopic.value;
   const payloadText = detailPayload.value.trim();
   if (!topic) {
@@ -294,24 +303,24 @@ async function resendMessage() {
       payloadText,
       headers,
     };
-    resendSuccess.value = await mqSendMessage(props.connectionId, req);
+    const result = await mqSendMessage(props.connectionId, req);
+    if (version !== detailVersion) return;
+    resendSuccess.value = result;
     clearResendSuccessLater();
   } catch (e: unknown) {
-    resendError.value = formatError(e);
+    if (version === detailVersion) resendError.value = formatError(e);
   } finally {
-    resendLoading.value = false;
+    if (version === detailVersion) resendLoading.value = false;
   }
 }
 
-onUnmounted(() => {
-  if (payloadCopiedTimer) clearTimeout(payloadCopiedTimer);
-  if (resendSuccessTimer) clearTimeout(resendSuccessTimer);
-});
+onUnmounted(closeDetails);
 
 // 主题选择器在更新名称后立即查询，必须先同步作废上次请求，再接收本次结果。
 watch(
   [() => props.connectionId, () => props.tenant, () => props.namespace, topicName, activeQueryMode, isDlqTopicSelected, queryBeginTime, queryEndTime],
   () => {
+    closeDetails();
     queryRequest++;
     queryLoading.value = false;
     queryError.value = undefined;
@@ -326,8 +335,6 @@ watch(
     const range = defaultTimeRange();
     queryBeginTime.value = range.begin;
     queryEndTime.value = range.end;
-    queryMessages.value = [];
-    selectedMessage.value = undefined;
   },
   { immediate: true },
 );
@@ -342,23 +349,9 @@ watch(
 );
 
 watch(isDlqTopicSelected, (isDlq) => {
-  queryError.value = undefined;
-  queryMessages.value = [];
-  selectedMessage.value = undefined;
   if (isDlq) {
     dlqUseKeyQuery.value = false;
   }
-});
-
-watch(activeQueryMode, () => {
-  queryError.value = undefined;
-  queryMessages.value = [];
-  selectedMessage.value = undefined;
-});
-
-watch(topicName, () => {
-  queryMessages.value = [];
-  selectedMessage.value = undefined;
 });
 </script>
 

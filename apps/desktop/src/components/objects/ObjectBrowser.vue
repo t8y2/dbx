@@ -152,6 +152,7 @@ import { PARTITION_TREE_INDENT_PX } from "@/lib/table/pgPartitionPresentation";
 import {
   buildDropObjectSql,
   buildDropTableSql,
+  dorisDropCatalog,
   buildDuplicateTableStructurePlan as buildSharedDuplicateTableStructurePlan,
   buildCopyTableDataSql,
   buildEmptyTableSql,
@@ -3608,10 +3609,17 @@ async function confirmDrop() {
   const start = Date.now();
   let successRecorded = false;
   try {
+    const catalog = row.type === "TABLE" ? dorisDropCatalog(effectiveDatabaseType.value, props.catalog) : undefined;
+    const requestId = dropPreviewRequestId;
     const sql = dropPreviewSql.value || (await buildDropSqlForRow(row, { cascade: canDropTargetCascade.value && dropTableCascade.value }));
+    if (requestId !== dropPreviewRequestId) return;
     executedSql = sql;
-    const executed = await executeObjectBrowserSqlWithProductionGuard(sql, () => api.executeQuery(props.connection.id, props.database, sql));
-    if (!executed) return;
+    const executed = await executeObjectBrowserSqlWithProductionGuard(sql, () => {
+      if (requestId !== dropPreviewRequestId) return Promise.resolve(undefined);
+      if (catalog) return api.executeQuery(props.connection.id, props.database, sql, undefined, undefined, { catalog });
+      return api.executeQuery(props.connection.id, props.database, sql);
+    });
+    if (!executed || requestId !== dropPreviewRequestId) return;
     await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
       connectionId: props.connection.id,
       connectionName: props.connection.name,
@@ -3637,7 +3645,10 @@ async function confirmDrop() {
     toast(t(successKey, { name: row.name }));
     const dropSchema = row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value);
     const cacheSchema = dropSchema || props.database;
-    await Promise.all([invalidateObjectMetadataCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name }), invalidateObjectDdl({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name })]);
+    await Promise.all([
+      invalidateObjectMetadataCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name }),
+      invalidateObjectDdl({ connectionId: props.connection.id, database: props.database, catalog: props.catalog, schema: cacheSchema, tableName: row.name }),
+    ]);
     invalidateObjectBrowserRowsCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema });
     if (sourceRow.value?.id === row.id) closeSource();
     closeDroppedTableObjectTabsForRow(row);
@@ -3670,7 +3681,7 @@ async function buildDropSqlForRow(row: ObjectBrowserRow, options?: { cascade?: b
   if (isOracleFamilyTypeSource(effectiveDatabaseType.value, row.type)) throw new Error(t("objects.typeManagementUseSave"));
   if (row.type === "TYPE" || row.type === "TYPE_BODY") throw new Error(t("objects.sourceReadOnly"));
   if (row.type === "TABLE") {
-    return buildDropTableSql(tableAdminSqlOptions(row, { cascade: options?.cascade && supportsDropTableCascade(effectiveDatabaseType.value) }));
+    return buildDropTableSql(tableAdminSqlOptions(row, { cascade: options?.cascade && supportsDropTableCascade(effectiveDatabaseType.value) }), props);
   }
   return buildDropObjectSql({
     databaseType: effectiveDatabaseType.value,
@@ -3705,7 +3716,10 @@ async function refreshDropPreviewSql() {
     }
     return;
   }
-  const sql = await buildDropSqlForRow(row, { cascade: canDropTargetCascade.value && dropTableCascade.value }).catch(() => "");
+  const sql = await buildDropSqlForRow(row, { cascade: canDropTargetCascade.value && dropTableCascade.value }).catch((error) => {
+    if (requestId === dropPreviewRequestId && effectiveDatabaseType.value === "doris") dropPreviewError.value = error instanceof Error ? error.message : String(error);
+    return "";
+  });
   if (requestId === dropPreviewRequestId) dropPreviewSql.value = sql;
 }
 
@@ -3898,6 +3912,7 @@ function closeDroppedTableObjectTabsForRow(row: ObjectBrowserRow) {
   queryStore.closeDroppedTableObjectTabs({
     connectionId: props.connection.id,
     database: props.database,
+    catalog: props.catalog,
     schema: row.schema || selectedSchema.value,
     name: row.name,
     objectType,
@@ -4050,6 +4065,19 @@ interface BrowserTriggerDropPreview {
   isCurrent: () => boolean;
 }
 let batchDropPreviewRequestId = 0;
+
+// 切换 Doris 目录后，之前的确认和仍在读取的预览不能应用到新目录里的同名对象。
+watch([() => props.connection.id, () => props.database, () => props.catalog, effectiveDatabaseType], (_, previous) => {
+  if (previous[3] !== "doris") return;
+  dropPreviewRequestId++;
+  batchDropPreviewRequestId++;
+  showDropConfirm.value = false;
+  showBatchDropConfirm.value = false;
+  dropTarget.value = null;
+  dropPreviewSql.value = "";
+  batchDropPreviewSql.value = "";
+  batchDropPreviewPending.value = false;
+});
 
 function usesExactTriggerDrop(row: ObjectBrowserRow): boolean {
   return row.type === "TRIGGER" && (!!exactOracleTriggerMetadata(row.trigger) || !!oracleTriggerObjectReadOptions(props.connection, undefined, props.catalog));
@@ -4237,15 +4265,19 @@ async function confirmBatchDropTables() {
   let targets: ObjectBrowserRow[] = [];
   const start = Date.now();
   try {
+    const requestId = batchDropPreviewRequestId;
+    const catalog = dorisDropCatalog(effectiveDatabaseType.value, props.catalog);
     const plan = await fetchBatchDropPlan();
-    if (plan.length === 0) return;
+    if (plan.length === 0 || requestId !== batchDropPreviewRequestId) return;
     targets = plan.map(({ target }) => target);
     batchDropProgress.value = { completed: 0, total: targets.length };
     const tablesOnly = targets.every((row) => row.type === "TABLE");
     const continueOnError = tablesOnly && targets.length > 1 && batchDropContinueOnError.value;
     const useForeignKeyChecks = batchForeignKeyChecksOverride.value;
-    batchSql = useForeignKeyChecks ? foreignKeyChecksPreview(plan.map(({ sql }) => sql).join("\n"), batchForeignKeyChecks.value, effectiveDatabaseType.value) : plan.map(({ sql }) => sql).join(";\n");
+    batchSql = useForeignKeyChecks ? foreignKeyChecksPreview(plan.map(({ sql }) => sql).join("\n"), batchForeignKeyChecks.value, effectiveDatabaseType.value) : plan.map(({ sql }) => sql).join(catalog ? "\n" : ";\n");
+    if (catalog && batchDropPreviewSql.value !== batchSql) throw new Error(t("objects.viewRenameRefresh"));
     const result = await executeObjectBrowserSqlWithProductionGuard(batchSql, async () => {
+      if (requestId !== batchDropPreviewRequestId) return;
       if (useForeignKeyChecks) {
         const outcome = await runObjectBrowserForeignKeyChecksBatch(
           plan,
@@ -4261,13 +4293,13 @@ async function confirmBatchDropTables() {
         plan,
         continueOnError,
         executeStatement: (sql) => api.executeQuery(props.connection.id, props.database, sql),
-        executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(props.connection.id, props.database, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
+        executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(props.connection.id, props.database, catalog ? batchSql : sql, onProgress, undefined, catalog ? { catalog, ...options } : options),
         onProgress: (progress) => {
           batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
         },
       });
     });
-    if (!result) return;
+    if (!result || requestId !== batchDropPreviewRequestId) return;
 
     batchDropRecorded = true;
     await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
@@ -4288,7 +4320,10 @@ async function confirmBatchDropTables() {
       await Promise.all(
         result.succeeded.flatMap((row) => {
           const cacheSchema = row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value || props.database);
-          return [invalidateObjectMetadataCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name }), invalidateObjectDdl({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name })];
+          return [
+            invalidateObjectMetadataCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name }),
+            invalidateObjectDdl({ connectionId: props.connection.id, database: props.database, catalog: props.catalog, schema: cacheSchema, tableName: row.name }),
+          ];
         }),
       );
       for (const cacheSchema of cacheSchemas) {
@@ -8821,7 +8856,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     :sql="dropPreviewSql"
     :confirm-label="t('dangerDialog.deleteConfirm')"
     :close-on-confirm="!dropTarget || !usesExactTriggerDrop(dropTarget)"
-    :confirm-disabled="!!dropTarget && usesExactTriggerDrop(dropTarget) && (!triggerDropPreview?.isCurrent() || browserTriggerBusy)"
+    :confirm-disabled="!!dropPreviewError || (!!dropTarget && usesExactTriggerDrop(dropTarget) && (!triggerDropPreview?.isCurrent() || browserTriggerBusy))"
     @confirm="confirmDrop"
   >
     <template #options>

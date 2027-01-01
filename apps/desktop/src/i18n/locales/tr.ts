@@ -2411,6 +2411,8 @@ export default withEnglishFallback({
     querySuccess: "Sorgu başarıyla çalıştırıldı",
     noRows: "Veri yok",
     noRowsDescription: "Bu sonuç kümesinde kayıt yok.",
+    tdengineStablePreview: "Yalnızca yapı gösteriliyor. Satırları yüklemek için filtre uygulayın.",
+    tdengineFillLastHour: "Son bir saati doldur",
     tdengineStableNeedsCondition: "Süper tablolar otomatik olarak taranmaz. Satırları sorgulamak için filtre çubuğuna bir etiket veya zaman koşulu girin.",
     noSearchResults: "Eşleşme yok",
     noSearchResultsDescription: "Farklı bir anahtar sözcük deneyin.",

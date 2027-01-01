@@ -3357,6 +3357,8 @@ export default withEnglishFallback({
     querySuccess: "クエリが正常に実行されました",
     noRows: "データなし",
     noRowsDescription: "この結果セットにはレコードがありません。",
+    tdengineStablePreview: "構造のみ表示中です。フィルターを適用すると行を読み込みます。",
+    tdengineFillLastHour: "直近 1 時間の条件を入力",
     tdengineStableNeedsCondition: "スーパーテーブルは自動では全件スキャンされません。フィルターバーにタグまたは時間の条件を入力して検索してください。",
     noSearchResults: "一致なし",
     noSearchResultsDescription: "別のキーワードを試してください。",

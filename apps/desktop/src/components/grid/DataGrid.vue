@@ -7689,11 +7689,27 @@ const deleteRowDetails = computed(() => {
 
 const hasVisibleRows = computed(() => displayRowCount.value > 0);
 const hasActiveFilter = computed(() => (dataGridSearchMode.value === "filter" && !replaceOpen.value && searchTarget.value === "data" && !!deferredClientSearchText.value) || rowStatusFilter.value !== "all" || hasLocalColumnFilters.value || hasServerColumnFilters.value);
-const emptyTitle = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRows") : t("grid.noRows")));
 // A TDengine super table is never read without a condition (the SQL builder returns an empty
 // page), so an empty grid there means "add a condition", not "no data".
-const tdengineStableAwaitsCondition = computed(() => resolvedDatabaseType.value === "tdengine" && isTdengineStableTableType(props.tableMeta?.tableType) && !currentWhereInput()?.trim());
+const tdengineStableAwaitsCondition = computed(() => props.context === "table-data" && resolvedDatabaseType.value === "tdengine" && isTdengineStableTableType(props.tableMeta?.tableType) && !currentWhereInput()?.trim());
+const emptyTitle = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRows") : tdengineStableAwaitsCondition.value ? t("grid.tdengineStablePreview") : t("grid.noRows")));
 const emptyDescription = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRowsDescription") : tdengineStableAwaitsCondition.value ? t("grid.tdengineStableNeedsCondition") : t("grid.noRowsDescription")));
+const tdengineTimeFilter = computed(() => {
+  if (!tdengineStableAwaitsCondition.value || !canUseWhereSearch.value || hasActiveFilter.value || hasFilterConditions.value || props.loading || isApplyingWhere.value) return;
+  // 只使用驱动明确标识的首列主时间戳，不能把 TAG 或普通时间列当作时间主键。
+  const column = props.tableMeta?.columns[0];
+  if (!column?.is_primary_key || column.data_type.trim().toUpperCase() !== "TIMESTAMP" || !column.name) return;
+  const name = quoteTableDataIdentifier("tdengine", column.name);
+  return `${name} >= NOW - 1h AND ${name} <= NOW`;
+});
+
+async function stageTdengineTimeFilter() {
+  if (!tdengineTimeFilter.value) return;
+  updateTypedWhereInput(tdengineTimeFilter.value);
+  await nextTick();
+  focusWhere();
+}
+
 watch([hasVisibleRows, () => props.result.columns.length], scheduleScrollerMetricsRefresh, { flush: "post", immediate: true });
 const errorMessage = computed(() => (isErrorResult.value ? String(props.result.rows[0]?.[0] ?? "") : ""));
 function onUserCellSelection() {
@@ -19580,6 +19596,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       </div>
                       <div class="text-xs">{{ emptyDescription }}</div>
                     </div>
+                    <Button v-if="tdengineTimeFilter" type="button" data-tdengine-time-filter class="pointer-events-auto" variant="outline" size="sm" @click="stageTdengineTimeFilter">
+                      {{ t("grid.tdengineFillLastHour") }}
+                    </Button>
                   </div>
                 </div>
 

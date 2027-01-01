@@ -2412,6 +2412,8 @@ export default withEnglishFallback({
     querySuccess: "Sorğu uğurla icra edildi",
     noRows: "Verilənlər yoxdur",
     noRowsDescription: "Bu nəticə dəstində qeyd yoxdur.",
+    tdengineStablePreview: "Yalnız struktur göstərilir. Sətirləri yükləmək üçün filtr tətbiq edin.",
+    tdengineFillLastHour: "Son bir saatı daxil et",
     tdengineStableNeedsCondition: "Super cədvəllər avtomatik skan edilmir. Sətirləri sorğulamaq üçün filtr panelində tag və ya vaxt şərti daxil edin.",
     noSearchResults: "Uyğunluq yoxdur",
     noSearchResultsDescription: "Başqa açar söz sınayın.",

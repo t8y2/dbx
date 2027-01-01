@@ -245,7 +245,8 @@ export function createConnectionLifecycle({
    * 用户点侧栏重连、按 Run、或在对话框里补上密码后，标记不能再拦后续的被动唤醒。
    */
   function clearConnectionClosedByUser(connectionId: string): void {
-    waitingForStartupOpen.value.delete(connectionId);
+    // 保存运行配置也会清理关闭标记，启动等待仍需保留到新配置真正连上。
+    if (connectedIds.value.has(connectionId)) waitingForStartupOpen.value.delete(connectionId);
     if (!connectionId || !userClosedConnectionIds.value.has(connectionId)) return;
     const next = new Set(userClosedConnectionIds.value);
     next.delete(connectionId);

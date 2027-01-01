@@ -164,7 +164,8 @@ import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStat
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
 import { hasUnsafeSqlServerBatchReplay, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble, sqlServerVariableBatchSources } from "@/lib/sql/sqlServerBatchPreamble";
-import { classifySqlRisk, sqlSafetyText } from "@/lib/sql/sqlRisk";
+import { classifySqlRisk, SQL_PRIMARY_STATEMENT_KEYWORDS, sqlSafetyText, tokenizeSqlForRisk } from "@/lib/sql/sqlRisk";
+import { preferredAutoCommit } from "@/lib/query/smartTransaction";
 import { externalSqlFileDisplayTitles, normalizeExternalSqlPath, relocateExternalSqlPathWithinFolder } from "@/lib/sql/sqlFileOpen";
 import { clearDataGridPendingSnapshot, clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState } from "@/composables/useDataGridEditor";
 import { combineDataGridOrderByInputs, copyDataGridSortBuilderStatesForTab } from "@/composables/useDataGridSortBuilder";
@@ -2675,7 +2676,7 @@ export const useQueryStore = defineStore("query", () => {
       pinned: t.pinned,
       mode: t.mode,
       detachedConnectionName: t.detachedConnectionName,
-      autoCommit: t.autoCommit,
+      autoCommit: preferredAutoCommit(t),
       resultAutoSave: t.resultAutoSave,
       uiState: t.uiState,
       structureTableName: t.structureTableName,
@@ -6454,6 +6455,9 @@ export const useQueryStore = defineStore("query", () => {
     isSqlServerTransactionTab,
     reportSqlServerTransactionError,
     setAutoCommit,
+    isSmartTransaction,
+    canToggleSmartTransaction,
+    toggleSmartTransaction,
     markManualTransactionDirty,
     clearTxnPossiblyDirty,
     manualTransactionRollbackNoticeRequired,
@@ -7155,6 +7159,18 @@ export const useQueryStore = defineStore("query", () => {
 
   const runningEditorReads = new WeakMap<QueryTab, { id: string; sql: string; promote: () => boolean }>();
 
+  function smartTransactionRead(sql: string, dialect: DatabaseType) {
+    if (ambiguousSessionSql(sql, dialect)) return false;
+    const { statements } = classifySqlRisk(sql, { dialect });
+    if (!statements.length || statements.some((part) => part.risk !== "read" || !["select", "with", "show", "describe", "desc"].includes(part.firstKeyword ?? ""))) return false;
+    // 同一批次共用一个会话。锁定读取和序列操作保留人工结束事务的机会。
+    const text = sqlSafetyText(sql, dialect);
+    if (/\b(?:for\s+(?:(?:no\s+)?key\s+)?(?:update|share)|lock\s+in\s+share\s+mode|updlock|xlock|holdlock|into|nextval|setval|next\s+value\s+for)\b/i.test(text)) return false;
+    // T-SQL 后续写入可以不带分号，不能只检查批次开头。
+    if (dialect === "sqlserver") return !tokenizeSqlForRisk(text).some(({ normalized }) => SQL_PRIMARY_STATEMENT_KEYWORDS.has(normalized) && !["select", "with", "desc", "values", "table", "replace"].includes(normalized));
+    return true;
+  }
+
   function independentRead(tab: QueryTab, sql: string) {
     if (statefulSessions.has(toRaw(tab))) return false;
     if (tab.mode !== "query" || tab.objectSource || tab.typeManagementDraft || tab.autoCommit === false || tab.txnSessionId || tab.txnStatus || tab.autoCommitOpenTransaction || tab.isCancelling || tab.isExplaining) return false;
@@ -7277,6 +7293,12 @@ export const useQueryStore = defineStore("query", () => {
     const tab = tabs.value.find((item) => item.id === executionTabId);
     if (tab && pendingResultRunPreparations.has(tab)) return false;
     if (tab?.isExecuting) return options?.openInNewResultTab ? executeParallelRead(tab, sql, options) : false;
+    if (tab && isSmartTransaction(tab) && !tab.txnSessionId && !tab.autoCommitOpenTransaction) {
+      if (!canToggleSmartTransaction(tab)) return false;
+      const dialect = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
+      if (!dialect) return false;
+      tab.autoCommit = smartTransactionRead(sql, dialect);
+    }
     const previousGridKeys = tab ? resultGroupGridInstanceKeys(tab) : [];
     if (tab?.mode === "query") {
       tab.resultSortColumn = undefined;
@@ -10098,7 +10120,7 @@ export const useQueryStore = defineStore("query", () => {
           } catch (error) {
             if (execution.cancelled()) return false;
             const risk = classifySqlRisk(sqlToExecute, { dialect: effectiveDbType }).risk;
-            if (effectiveDbType === "sqlserver" || !isUnsupportedManualTransactionMethod(error) || risk !== "read") throw error;
+            if (isSmartTransaction(tab) || effectiveDbType === "sqlserver" || !isUnsupportedManualTransactionMethod(error) || risk !== "read") throw error;
             tab.autoCommit = true;
             clearManualTransactionSession(tab);
             useLegacyReadFallback = true;
@@ -12250,6 +12272,9 @@ export const useQueryStore = defineStore("query", () => {
     updateNacosConfigEditorViewport,
     setMongoQueryLanguage,
     setAutoCommit,
+    isSmartTransaction,
+    canToggleSmartTransaction,
+    toggleSmartTransaction,
     markManualTransactionDirty,
     commitTransaction,
     rollbackTransaction,

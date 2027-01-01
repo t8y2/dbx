@@ -582,13 +582,26 @@ fn normalize_instance_url(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Salesforce instance URL is required (e.g. https://acme.my.salesforce.com).".to_string());
     }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return Ok(trimmed.to_string());
+    let Some((scheme, host)) = trimmed.split_once("://") else {
+        return Ok(format!("https://{trimmed}"));
+    };
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" => Ok(format!("https://{host}")),
+        // Every request carries the access token.
+        "http" if !is_loopback_url(trimmed) => {
+            Err("The Salesforce instance URL must use HTTPS, or the access token would be sent unencrypted."
+                .to_string())
+        }
+        "http" => Ok(format!("http://{host}")),
+        _ => Err(format!("Unsupported Salesforce instance URL scheme: {trimmed}")),
     }
-    if trimmed.contains("://") {
-        return Err(format!("Unsupported Salesforce instance URL scheme: {trimmed}"));
-    }
-    Ok(format!("https://{trimmed}"))
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    Url::parse(url).ok().as_ref().and_then(Url::host_str).is_some_and(|host| {
+        let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+        host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 fn salesforce_api_version(external_config: Option<&Value>) -> Result<String, String> {
@@ -1246,6 +1259,10 @@ mod tests {
     fn normalize_instance_url_defaults_to_https_and_strips_slash() {
         assert_eq!(normalize_instance_url("acme.my.salesforce.com/").unwrap(), "https://acme.my.salesforce.com");
         assert_eq!(normalize_instance_url("https://login.salesforce.com").unwrap(), "https://login.salesforce.com");
+        assert_eq!(normalize_instance_url("HTTPS://acme.my.salesforce.com").unwrap(), "https://acme.my.salesforce.com");
+        assert!(normalize_instance_url("http://acme.my.salesforce.com").unwrap_err().contains("must use HTTPS"));
+        assert!(normalize_instance_url("http://localhost.example.com").is_err());
+        assert_eq!(normalize_instance_url("http://127.0.0.1:8080/").unwrap(), "http://127.0.0.1:8080");
         assert!(normalize_instance_url("ftp://x").is_err());
         assert!(normalize_instance_url("  ").is_err());
     }

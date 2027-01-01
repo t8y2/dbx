@@ -3834,7 +3834,7 @@ fn sqlite_blob_value_to_json(bytes: &[u8], column_decl_type: Option<&str>) -> se
     super::binary_value_to_json(bytes)
 }
 
-fn is_sqlite_text_affinity(column_decl_type: Option<&str>) -> bool {
+pub fn is_sqlite_text_affinity(column_decl_type: Option<&str>) -> bool {
     let upper = column_decl_type.unwrap_or("").to_ascii_uppercase();
     upper.contains("CHAR") || upper.contains("CLOB") || upper.contains("TEXT")
 }

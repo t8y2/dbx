@@ -4468,11 +4468,41 @@ fn is_sqlite_binary_literal_column(
     column_info: Option<&DataGridColumnInfo>,
 ) -> bool {
     is_sqlite_literal_database(database_type)
-        && column_info.is_some_and(|column| {
-            let normalized = column.data_type.trim().trim_matches('"').to_ascii_lowercase();
-            let base = normalized.split(['(', ' ', '\t', '\n']).next().unwrap_or("");
-            matches!(base, "blob" | "binary" | "varbinary")
-        })
+        && column_info.is_some_and(|column| is_sqlite_binary_column_type(&column.data_type))
+}
+
+fn is_sqlite_binary_column_type(data_type: &str) -> bool {
+    let normalized = data_type.trim().trim_matches('"').to_ascii_lowercase();
+    let base = normalized.split(['(', ' ', '\t', '\n']).next().unwrap_or("");
+    matches!(base, "blob" | "binary" | "varbinary")
+}
+
+/// The literal of a SQLite export value that its text alone would get wrong: a tagged cell, a BLOB shown as its
+/// bytes, or the "0x…" preview of a BLOB column in rows that come without tags, such as a grid selection.
+pub fn format_sqlite_export_literal(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+) -> Option<String> {
+    if !is_sqlite_literal_database(database_type) {
+        return None;
+    }
+    if let Some(Value::String(text)) = value.get(SQLITE_TEXT_CELL_KEY) {
+        return Some(format!("'{}'", text.replace('\'', "''")));
+    }
+    if let Some(hex) = value.get(SQLITE_BLOB_CELL_KEY).and_then(sqlite_blob_hex) {
+        return Some(format!("X'{hex}'"));
+    }
+    if let Some(bytes) = value.as_array() {
+        let hex = bytes
+            .iter()
+            .map(|byte| byte.as_u64().and_then(|byte| u8::try_from(byte).ok()).map(|byte| format!("{byte:02x}")))
+            .collect::<Option<String>>()?;
+        return Some(format!("X'{hex}'"));
+    }
+    column_type
+        .filter(|column_type| is_sqlite_binary_column_type(column_type))
+        .and_then(|_| format_sqlite_binary_literal_text(value.as_str()?))
 }
 
 fn format_sqlite_binary_literal_text(text: &str) -> Option<String> {

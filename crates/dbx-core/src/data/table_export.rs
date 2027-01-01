@@ -2323,9 +2323,7 @@ async fn export_table_data_core_inner(
 
                 if use_keyset {
                     // Keyset pagination: track last PK values for next batch
-                    if let Some(last_row) = result.rows.last() {
-                        last_pk_values = pk_indices.iter().map(|&i| last_row[i].clone()).collect();
-                    }
+                    last_pk_values = crate::data::sqlite_export_cells::last_row_key(db_type, &result, &pk_indices)?;
                 } else {
                     offset += row_count as u64;
                 }
@@ -2425,9 +2423,7 @@ async fn export_table_data_core_inner(
                 rows_exported += row_count as u64;
 
                 if use_keyset {
-                    if let Some(last_row) = result.rows.last() {
-                        last_pk_values = pk_indices.iter().map(|&i| last_row[i].clone()).collect();
-                    }
+                    last_pk_values = crate::data::sqlite_export_cells::last_row_key(db_type, &result, &pk_indices)?;
                 } else {
                     offset += row_count as u64;
                 }
@@ -2527,9 +2523,7 @@ async fn export_table_data_core_inner(
 
                 if use_keyset {
                     // Keyset pagination: track last PK values for next batch
-                    if let Some(last_row) = result.rows.last() {
-                        last_pk_values = pk_indices.iter().map(|&i| last_row[i].clone()).collect();
-                    }
+                    last_pk_values = crate::data::sqlite_export_cells::last_row_key(db_type, &result, &pk_indices)?;
                 } else {
                     offset += row_count as u64;
                 }
@@ -2630,9 +2624,7 @@ async fn export_table_data_core_inner(
 
                 rows_exported += row_count as u64;
                 if use_keyset {
-                    if let Some(last_row) = result.rows.last() {
-                        last_pk_values = pk_indices.iter().map(|&i| last_row[i].clone()).collect();
-                    }
+                    last_pk_values = crate::data::sqlite_export_cells::last_row_key(db_type, &result, &pk_indices)?;
                 } else {
                     offset += row_count as u64;
                 }
@@ -2720,9 +2712,7 @@ async fn export_table_data_core_inner(
 
                 rows_exported += row_count as u64;
                 if use_keyset {
-                    if let Some(last_row) = result.rows.last() {
-                        last_pk_values = pk_indices.iter().map(|&i| last_row[i].clone()).collect();
-                    }
+                    last_pk_values = crate::data::sqlite_export_cells::last_row_key(db_type, &result, &pk_indices)?;
                 } else {
                     offset += row_count as u64;
                 }
@@ -2784,7 +2774,7 @@ async fn export_table_data_core_inner(
                 let Some(active_batch_size) = next_export_batch_size(row_limit, rows_exported, batch_size) else {
                     break;
                 };
-                let result = fetch_table_export_batch(
+                let mut result = fetch_table_export_batch(
                     state,
                     &pool_key,
                     request,
@@ -2811,6 +2801,8 @@ async fn export_table_data_core_inner(
                 if row_count == 0 {
                     break;
                 }
+
+                crate::data::sqlite_export_cells::tag_sqlite_cells(db_type, &mut result)?;
 
                 let mut insert_columns = col_names.clone();
                 if let Some(device) = &tree_device {
@@ -2844,9 +2836,7 @@ async fn export_table_data_core_inner(
 
                 rows_exported += row_count as u64;
                 if use_keyset {
-                    if let Some(last_row) = result.rows.last() {
-                        last_pk_values = pk_indices.iter().map(|&i| last_row[i].clone()).collect();
-                    }
+                    last_pk_values = crate::data::sqlite_export_cells::last_row_key(db_type, &result, &pk_indices)?;
                 } else {
                     offset += row_count as u64;
                 }

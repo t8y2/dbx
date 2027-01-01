@@ -10424,7 +10424,7 @@ fn keyset_where_clause(
     }
 }
 
-fn value_to_sql_literal(value: &serde_json::Value, _db_type: &DatabaseType) -> String {
+fn value_to_sql_literal(value: &serde_json::Value, db_type: &DatabaseType) -> String {
     match value {
         serde_json::Value::Null => "NULL".to_string(),
         serde_json::Value::Bool(b) => {
@@ -10436,7 +10436,9 @@ fn value_to_sql_literal(value: &serde_json::Value, _db_type: &DatabaseType) -> S
         }
         serde_json::Value::Number(n) => n.to_string(),
         serde_json::Value::String(s) => quote_string_literal(s),
-        _ => quote_string_literal(&value.to_string()),
+        // A SQLite export tags BLOB keys; their bytes, not their text, bound the next page.
+        _ => crate::data_grid_sql::format_sqlite_export_literal(value, Some(*db_type), None)
+            .unwrap_or_else(|| quote_string_literal(&value.to_string())),
     }
 }
 

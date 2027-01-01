@@ -10269,6 +10269,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "Diferenças exportadas: {path}",
     sideBySideDiff: "Comparação lado a lado",
     noRowOnSide: "Nenhum registro",
+    mappingReset: "Redefinir este mapeamento",
+    mappingInvalid: "O mapeamento de campos apresenta conflitos ou não é mais válido. Selecione novamente.",
+    mapColumns: "Mapeamento de campos desta comparação de tabela única",
+    autoPair: "Correspondência automática",
   },
   settings: {
     snippetsImport: "Importar",

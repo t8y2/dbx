@@ -5141,6 +5141,7 @@ export default withEnglishFallback({
     loadMore: "Daha fazla yükle...",
     extensions: "Uzantılar",
     eventTriggers: "Olay tetikleyicileri",
+    duckDbTemporaryTables: "Geçici Tablolar",
   },
   eventTrigger: {
     detailsTitle: "Olay tetikleyici ayrıntıları",

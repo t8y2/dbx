@@ -5168,6 +5168,7 @@ export default withEnglishFallback({
     loadMore: "Daha çox yüklə...",
     extensions: "Genişləndirmələr",
     eventTriggers: "Hadisə tetikleyiciləri",
+    duckDbTemporaryTables: "Müvəqqəti cədvəllər",
   },
   eventTrigger: {
     detailsTitle: "Hadisə tetikleyicisi detalı",

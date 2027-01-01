@@ -6365,6 +6365,7 @@ export default withEnglishFallback({
     types: "tipo",
     gridfs: "GridFS",
     doltSystemTables: "Tablas del sistema de Dolt",
+    duckDbTemporaryTables: "Tablas temporales",
   },
   userAdmin: {
     accountStatus: "Estado de bloqueo",

@@ -110,6 +110,7 @@ import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomC
 import EditorSearchPanel from "@/components/editor/EditorSearchPanel.vue";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
@@ -5787,6 +5788,48 @@ function onColumnGridPaste(event: ClipboardEvent) {
   applyColumnDefinitions(text, true);
 }
 
+const fieldsToAppend = computed(() => {
+  const fields = store.copiedStructureFields;
+  if (!fields || (fields.originTabId && fields.originTabId === props.originTabId) || fields.databaseType !== databaseType.value || !connection.value || connectionIsEffectivelyReadOnly(connection.value)) return;
+  const source = store.getConfig(fields.connectionId);
+  if (source && tableStructureDatabaseTypeForConnection(source) === fields.databaseType && isCompatibleCopyConnection(source)) return fields.columns;
+});
+
+function copyFieldsAcross(targets: EditableStructureColumn[]) {
+  const type = databaseType.value;
+  if (!type || !props.connectionId || loading.value || saving.value || !targets.length) return;
+  const current = new Set(columns.value);
+  if (targets.some((field) => !current.has(field) || field.markedForDrop || !field.name.trim() || !field.dataType.trim())) {
+    toast(t("tableColumnPaste.syntax"), 5000);
+    return;
+  }
+  // 只在当前窗口保留字段快照，不携带源表主键、标识列或元数据绑定。
+  store.copiedStructureFields = { connectionId: props.connectionId, originTabId: props.originTabId, databaseType: type, columns: targets.map((field) => cloneColumnDraftAsNew(field, uuid)) };
+  toast(t("grid.copied"));
+}
+
+function appendCopiedFields() {
+  const fields = fieldsToAppend.value;
+  if (!fields?.length || !canAddColumn.value || activeTab.value !== "columns" || loading.value || saving.value) return;
+  const key = (field: EditableStructureColumn) => tableStructureIdentifierComparisonKey(field.name, databaseType.value, connection.value?.database_info);
+  // 待删除的字段在保存前仍占用原名。必须整批检查完毕才可以改动目标草稿。
+  const names = new Set(columns.value.map(key));
+  for (const field of fields) {
+    const name = key(field);
+    if (names.has(name)) {
+      toast(t("tableColumnPaste.duplicate"), 5000);
+      return;
+    }
+    names.add(name);
+  }
+  const added = fields.map((field) => cloneColumnDraftAsNew(field, uuid));
+  columns.value.push(...added);
+  const ids = added.map((field) => field.id);
+  setColumnSelection(ids, ids[ids.length - 1], ids[0]);
+  if (usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
+  void focusColumnNameInput(ids[ids.length - 1]);
+}
+
 function applyCopiedColumns() {
   if (!canAddColumn.value || !copySourceCompatible.value || !copySourceScopeReady.value || copySourceScopeLoading.value || copySourceTablesLoading.value || copySourceColumnsLoading.value || copySourceError.value) return;
   const names = new Set(columns.value.filter((column) => !column.markedForDrop).map((column) => tableStructureIdentifierComparisonKey(column.name, databaseType.value, connection.value?.database_info)));
@@ -6686,6 +6729,12 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
   const allDroppable = targets.every((item) => !item.original || canDropColumn(item));
   return [
     ...columnIndexContextMenuItems(targets),
+    {
+      label: t("structureEditor.copyFieldsAcross", { count }),
+      icon: Copy,
+      disabled: loading.value || saving.value || !databaseType.value,
+      action: () => copyFieldsAcross(targets),
+    },
     {
       label: isBatchContext ? t("structureEditor.copySelectedColumns", { count }) : t("structureEditor.copyColumn"),
       icon: Copy,
@@ -10040,6 +10089,20 @@ watch(
                   </div>
                 </TooltipContent>
               </Tooltip>
+              <Button
+                v-if="activeTab === 'columns' && fieldsToAppend?.length"
+                size="sm"
+                variant="outline"
+                :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']"
+                :disabled="!canAddColumn || loading || saving"
+                :title="t('structureEditor.appendCopiedFields', { count: fieldsToAppend.length })"
+                :aria-label="t('structureEditor.appendCopiedFields', { count: fieldsToAppend.length })"
+                data-append-copied-fields
+                @click="appendCopiedFields"
+              >
+                <ClipboardList :class="structureIconClass" />
+                <span class="structure-toolbar-label">{{ t("structureEditor.appendCopiedFields", { count: fieldsToAppend.length }) }}</span>
+              </Button>
               <Button
                 v-if="activeTab === 'columns' && databaseType === 'mysql'"
                 size="sm"

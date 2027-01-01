@@ -6461,6 +6461,8 @@ export default withEnglishFallback({
     partitionSqlPreview: "SQL do wykonania",
     partitionNameRequired: "Wprowadź nazwę partycji.",
     addColumn: "Dodaj kolumnę",
+    copyFieldsAcross: "Skopiuj pola do innej tabeli ({count})",
+    appendCopiedFields: "Wklej pola na końcu ({count})",
     copyColumns: "Kopiuj pola z innej tabeli",
     copyColumn: "Kopiuj kolumnę",
     copyColumnsTitle: "Kopiuj kolumny z innej tabeli",

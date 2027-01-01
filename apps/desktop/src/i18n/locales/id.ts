@@ -6446,6 +6446,8 @@ export default withEnglishFallback({
     partitionSqlPreview: "SQL yang akan dijalankan",
     partitionNameRequired: "Masukkan nama partisi.",
     addColumn: "Tambah Kolom",
+    copyFieldsAcross: "Salin {count} kolom untuk tabel lain",
+    appendCopiedFields: "Tempel {count} kolom di akhir",
     copyColumns: "Salin Field dari Tabel Lain",
     copyColumn: "Salin Kolom",
     copyColumnsTitle: "Salin Kolom dari Tabel Lain",

@@ -7377,6 +7377,8 @@ export default withEnglishFallback({
     partitionSqlPreview: "SQL à exécuter",
     partitionNameRequired: "Saisissez un nom de partition.",
     addColumn: "Ajouter une colonne",
+    copyFieldsAcross: "Copier {count} champs pour une autre table",
+    appendCopiedFields: "Coller {count} champs à la fin",
     copyColumns: "Copier des champs d'une autre table",
     copyColumn: "Copier la colonne",
     copyColumnsTitle: "Copier des colonnes d'une autre table",

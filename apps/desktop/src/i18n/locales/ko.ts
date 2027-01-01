@@ -7201,6 +7201,8 @@ export default withEnglishFallback({
     constraintNotValidated: "검증되지 않음",
     triggers: "트리거",
     addColumn: "컬럼 추가",
+    copyFieldsAcross: "다른 테이블에 사용할 열 {count}개 복사",
+    appendCopiedFields: "끝에 열 {count}개 붙여넣기",
     copyColumns: "다른 테이블에서 필드 복사",
     copyColumn: "컬럼 복사",
     copyColumnsTitle: "다른 테이블에서 컬럼 복사",

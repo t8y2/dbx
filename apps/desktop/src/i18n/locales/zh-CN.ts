@@ -8127,6 +8127,8 @@ export default withEnglishFallback({
     partitionSqlPreview: "将执行的 SQL",
     partitionNameRequired: "请输入分区名称。",
     addColumn: "新增字段",
+    copyFieldsAcross: "跨表复制 {count} 个字段",
+    appendCopiedFields: "末尾粘贴 {count} 个字段",
     copyColumns: "复制其他表字段",
     copyColumn: "复制字段",
     copyColumnsTitle: "从其他表复制字段",

@@ -8009,6 +8009,8 @@ export default withEnglishFallback({
     partitionSqlPreview: "SQL ที่จะเรียกใช้",
     partitionNameRequired: "ป้อนชื่อ Partition",
     addColumn: "เพิ่ม Column",
+    copyFieldsAcross: "คัดลอก {count} ฟิลด์ไปยังตารางอื่น",
+    appendCopiedFields: "วาง {count} ฟิลด์ต่อท้าย",
     copyColumns: "คัดลอก Fields จาก Table อื่น",
     copyColumn: "คัดลอก Column",
     copyColumnsTitle: "คัดลอก Columns จาก Table อื่น",

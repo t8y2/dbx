@@ -5689,6 +5689,8 @@ export default withEnglishFallback({
     triggers: "Tetikleyiciler",
     partitionsTablespace: "Tablo alanı: {tablespace}",
     addColumn: "Sütun Ekle",
+    copyFieldsAcross: "Başka tablo için {count} alanı kopyala",
+    appendCopiedFields: "Sona {count} alan yapıştır",
     copyColumns: "Başka Tablodan Alan Kopyala",
     copyColumn: "Sütunu Kopyala",
     copyColumnsTitle: "Başka Tablodan Sütun Kopyala",

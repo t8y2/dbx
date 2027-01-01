@@ -1,6 +1,6 @@
 import type { DatabaseType, SqlReferenceAnalysis } from "@/types/database";
 import { duplicateResultColumns } from "./duplicateResultColumns";
-import { buildOracleSyntaxDiagnostics } from "./oracleSyntaxDiagnostics";
+import { buildOracleSyntaxDiagnostics, oracleInsertDiagnostics } from "./oracleSyntaxDiagnostics";
 import { analyzeMysqlRoutineSyntax, supportsMysqlRoutineSyntaxDiagnostics } from "./mysqlRoutineSyntaxDiagnostics";
 import { buildSqlServerRoutineSyntaxDiagnostics } from "./sqlServerRoutineSyntaxDiagnostics";
 import { isSqlSemanticDiagnosticInputContext, shouldRunSqlSemanticDiagnostics, sqlSemanticDiagnosticRangesForViewport, sqlServerRoutineDefinitionRangesForViewport } from "./semantic/diagnostics";
@@ -37,6 +37,7 @@ export function analyzeSqlDiagnosticDocument(request: SqlDiagnosticAnalysisReque
     diagnosticRanges,
     duplicateColumns: duplicateResultColumns(diagnosticRanges, request),
     sqlServerRoutineRanges,
+    oracleInsertIssues: shouldRun ? oracleInsertDiagnostics(sql, databaseType, diagnosticRanges, cachedStatements) : [],
     oracleSyntaxDiagnostics: fullAnalysis ? buildOracleSyntaxDiagnostics(sql, databaseType) : [],
     mysqlRoutineAnalysis: fullAnalysis && databaseType === "mysql" && supportsMysqlRoutineSyntaxDiagnostics(request.driverProfile) ? analyzeMysqlRoutineSyntax(sql, cachedStatements) : null,
     sqlServerRoutineDiagnostics: sqlServerRoutineRanges.map((range) => buildSqlServerRoutineSyntaxDiagnostics(range.sql, databaseType)),

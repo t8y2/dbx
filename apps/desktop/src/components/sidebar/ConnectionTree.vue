@@ -45,7 +45,8 @@ import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearch
 import { createSidebarTableCommentUpdates, patchSidebarTableComments } from "@/lib/sidebar/sidebarTableCommentUpdates";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { runSidebarSearchTasks } from "./sidebarSearchTaskRunner";
-import { retainInactiveSidebarNodes, resolveSelectedSidebarSearchDatabase, resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase, sidebarDatabaseSearchNodeTypes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
+import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { matchesSidebarSearchScope, retainInactiveSidebarNodes, resolveSelectedSidebarSearchDatabase, resolveSelectedSidebarSearchSchema, resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase, sidebarDatabaseSearchNodeTypes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import { useSidebarSearchIndexes } from "@/composables/useSidebarSearchIndexes";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
 import { collectSidebarRemoteSearchResults, mergeSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
@@ -274,6 +275,8 @@ const sidebarObjectSourceDialect = computed(() => codeMirrorSqlDialect(sidebarOb
 const sidebarObjectSourceFormatDialect = computed(() => sqlFormatDialectForDbType(sidebarObjectSourceDatabaseType.value));
 type SearchScope = "connection" | "database" | "schema" | "table" | "view";
 const selectedSearchScopes = ref<SearchScope[]>([]);
+const defaultObjectsKey = "dbx-sidebar-default-tables-views";
+const defaultTablesAndViews = ref(safeLocalStorageGet(defaultObjectsKey) === "1");
 const searchOnlySelectedDatabase = ref(false);
 const searchOnlyExpandedBranches = ref(false);
 const selectedSearchDatabase = computed(() => {
@@ -281,7 +284,22 @@ const selectedSearchDatabase = computed(() => {
   const database = resolveSelectedSidebarSearchDatabase(store.treeNodes, store.selectedTreeNodeId);
   return database?.connectionId && database.database != null ? database : undefined;
 });
-const activeSearchDatabase = computed(() => (searchOnlySelectedDatabase.value ? selectedSearchDatabase.value : undefined));
+const searchOnlySelectedSchema = ref(false);
+const selectedSearchSchema = computed(() => {
+  if (!store.selectedTreeNodeId || store.connectionMultiSelectActive || store.selectedTreeNodeIds.length > 1) return undefined;
+  const node = resolveSelectedSidebarSearchSchema(store.treeNodes, store.selectedTreeNodeId);
+  return node?.connectionId && node.database != null && node.schema ? node : undefined;
+});
+const activeSearchDatabase = computed(() => (searchOnlySelectedSchema.value ? selectedSearchSchema.value : searchOnlySelectedDatabase.value ? selectedSearchDatabase.value : undefined));
+watch(
+  () => searchOnlySelectedSchema.value && !selectedSearchSchema.value,
+  (stale) => {
+    if (stale) {
+      searchOnlySelectedSchema.value = false;
+      searchQuery.value = "";
+    }
+  },
+);
 watch(selectedSearchDatabase, (database) => {
   if (!database) searchOnlySelectedDatabase.value = false;
 });
@@ -474,6 +492,17 @@ const sidebarListOptionItems = computed(() => [
     disabled: !selectedSearchDatabase.value && !searchOnlySelectedDatabase.value,
   },
   {
+    value: "default-objects",
+    label: t("sidebar.defaultSearchTablesAndViews"),
+    role: "menuitemcheckbox" as const,
+  },
+  {
+    value: "selected-schema",
+    label: t("sidebar.searchSelectedSchemaOnly"),
+    role: "menuitemcheckbox" as const,
+    disabled: !selectedSearchSchema.value && !searchOnlySelectedSchema.value,
+  },
+  {
     value: "expanded-branches",
     label: t("sidebar.searchExpandedBranchesOnly"),
     role: "menuitemcheckbox" as const,
@@ -520,9 +549,11 @@ const selectedSidebarListOptions = computed(() => [
   ...(settingsStore.editorSettings.sidebarGlobalSearchLocal ? ["local-search"] : []),
   ...(settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && !activeSearchDatabase.value && !searchOnlyExpandedBranches.value && !settingsStore.editorSettings.sidebarGlobalSearchLocal ? ["opened-databases"] : []),
   ...(searchOnlySelectedDatabase.value ? ["selected-database"] : []),
+  ...(searchOnlySelectedSchema.value ? ["selected-schema"] : []),
+  ...(defaultTablesAndViews.value ? ["default-objects"] : []),
   ...(searchOnlyExpandedBranches.value ? ["expanded-branches"] : []),
 ]);
-const hasCustomSidebarListOptions = computed(() => settingsStore.editorSettings.sidebarGlobalSearchLocal || isConnectionListAlphabeticallySorted.value || hasSearchScopeFilter.value || !!activeSearchDatabase.value || searchOnlyExpandedBranches.value);
+const hasCustomSidebarListOptions = computed(() => settingsStore.editorSettings.sidebarGlobalSearchLocal || isConnectionListAlphabeticallySorted.value || defaultTablesAndViews.value || hasSearchScopeFilter.value || !!activeSearchDatabase.value || searchOnlyExpandedBranches.value);
 
 function updateConnectionListSortMode(mode: string) {
   if (mode === "manual" || mode === "asc" || mode === "desc") {
@@ -532,7 +563,10 @@ function updateConnectionListSortMode(mode: string) {
 
 const hasSearchScopeFilter = computed(() => selectedSearchScopes.value.length > 0);
 const searchableNodeTypes = computed<Set<TreeNodeType> | undefined>(() => {
-  if (!hasSearchScopeFilter.value) return undefined;
+  if (!hasSearchScopeFilter.value) {
+    if (!defaultTablesAndViews.value || !searchQuery.value.trim()) return undefined;
+    return new Set<TreeNodeType>([...SEARCH_SCOPE_TO_NODE_TYPES.table, ...SEARCH_SCOPE_TO_NODE_TYPES.view, "materialized_view"]);
+  }
   const types = new Set<TreeNodeType>();
   for (const scope of selectedSearchScopes.value) {
     for (const nodeType of SEARCH_SCOPE_TO_NODE_TYPES[scope]) {
@@ -561,13 +595,30 @@ function selectSidebarListOption(value: string) {
     return;
   }
   if (value === "selected-database") {
-    if (selectedSearchDatabase.value || searchOnlySelectedDatabase.value) searchOnlySelectedDatabase.value = !searchOnlySelectedDatabase.value;
+    if (selectedSearchDatabase.value || searchOnlySelectedDatabase.value) {
+      searchOnlySelectedSchema.value = false;
+      searchOnlySelectedDatabase.value = !searchOnlySelectedDatabase.value;
+    }
+    return;
+  }
+  if (value === "default-objects") {
+    const enabled = !defaultTablesAndViews.value;
+    if (safeLocalStorageSet(defaultObjectsKey, enabled ? "1" : "0")) defaultTablesAndViews.value = enabled;
+    else toast(t("sidebar.searchPreferenceFailed"), 5000);
+    return;
+  }
+  if (value === "selected-schema") {
+    if (selectedSearchSchema.value || searchOnlySelectedSchema.value) {
+      searchOnlySelectedDatabase.value = false;
+      searchOnlySelectedSchema.value = !searchOnlySelectedSchema.value;
+    }
     return;
   }
   if (value === "opened-databases") {
     if (!searchOnlyExpandedBranches.value && !regexMode.value && !settingsStore.editorSettings.sidebarGlobalSearchLocal) {
       const enabled = !!activeSearchDatabase.value || !settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly;
       searchOnlySelectedDatabase.value = false;
+      searchOnlySelectedSchema.value = false;
       settingsStore.updateEditorSettings({ sidebarSearchOpenedDatabasesOnly: enabled });
     }
     return;
@@ -717,6 +768,8 @@ function globalSearchConnectionRoots() {
 }
 
 function globalSearchDatabaseScope(root: TreeNode) {
+  // 按模式收窄后的树只保留该模式的祖先，不可用模式 ID 排除其父数据库。
+  if (activeSearchDatabase.value?.type === "schema") return null;
   if (activeSearchDatabase.value) return new Set([activeSearchDatabase.value.id]);
   return resolveSidebarSearchDatabaseScope(root, {
     enabled: settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly,
@@ -728,7 +781,7 @@ function globalSearchDatabaseScope(root: TreeNode) {
 const globalSearchContext = [
   () => {
     const database = activeSearchDatabase.value;
-    return database ? JSON.stringify([database.connectionId, database.id, database.database, database.catalog]) : "";
+    return database ? JSON.stringify([database.connectionId, database.id, database.database, database.catalog, database.schema]) : "";
   },
   () => regexMode.value,
   () => settingsStore.editorSettings.sidebarSearchMatchMode,
@@ -750,6 +803,7 @@ const globalSearchContext = [
   },
   () => store.sidebarTableSearchIndexInvalidation.revision,
   () => selectedSearchScopes.value.join(","),
+  () => defaultTablesAndViews.value,
 ];
 const qualifiedGlobalSearch = computed(() => {
   if (regexMode.value || !deferredSearchQuery.value) return null;
@@ -861,8 +915,8 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
     const database = activeSearchDatabase.value;
     return collectSidebarRegexIndexScopes(
       {
-        loadSidebarTableSearchIndexScopes: () => store.loadSidebarTableSearchIndexScopes(database ? (scope) => scope.connectionId === database.connectionId && scope.database === database.database && scope.catalog === database.catalog : undefined),
-        loadSidebarTableSearchIndex: (parent) => store.loadSidebarTableSearchIndex(parent.parentNodeId, parent),
+        loadSidebarTableSearchIndexScopes: () => store.loadSidebarTableSearchIndexScopes(database ? (scope) => matchesSidebarSearchScope(scope, database) : undefined),
+        loadSidebarTableSearchIndex: (parent) => (database?.type === "schema" && parent.schema !== database.schema ? Promise.resolve(null) : store.loadSidebarTableSearchIndex(parent.parentNodeId, parent)),
       },
       database ? restrictSidebarSearchTreeToDatabase(store.treeNodes, database) : store.treeNodes,
       shouldCancel,
@@ -885,7 +939,7 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
                 await store.loadSidebarTableSearchIndexScopes(
                   (scope) =>
                     scope.connectionId === connectionId &&
-                    (!database || (scope.database === database.database && scope.catalog === database.catalog)) &&
+                    (!database || matchesSidebarSearchScope(scope, database)) &&
                     includeScope(scope) &&
                     (settingsStore.editorSettings.sidebarObjectDisplay === "simple" ? !scope.nodeType.startsWith("group-") : sidebarIndexedObjectGroupTypes.has(scope.nodeType as TreeNodeType)),
                 )
@@ -922,10 +976,15 @@ function filterGloballyIndexedTables(nodes: TreeNode[], literalConnectionMatches
   const matcher = createSidebarLabelMatcher(qualified?.name ?? deferredSearchQuery.value, { regexMode: regexMode.value, matchMode: searchMatchMode.value });
   const includeComment = regexMode.value || searchMatchMode.value !== "exact";
   const matchingScopes = globalTableSearchScopes.value
-    .filter((scope) => !database || (scope.connectionId === database.connectionId && scope.database === database.database && scope.catalog === database.catalog))
+    .filter((scope) => !database || matchesSidebarSearchScope(scope, database))
     .map((scope) => ({
       ...scope,
-      entries: scope.entries.filter((entry) => (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) && (!!matcher(entry.name, "object") || (includeComment && !!matcher(entry.comment || "", "object")))),
+      entries: scope.entries.filter(
+        (entry) =>
+          (database?.type !== "schema" || !entry.schema || entry.schema === database.schema) &&
+          (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) &&
+          (!!matcher(entry.name, "object") || (includeComment && !!matcher(entry.comment || "", "object"))),
+      ),
     }))
     .filter((scope) => scope.entries.length > 0);
   // Keep the matched namespace and connections that match the literal query.

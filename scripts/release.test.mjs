@@ -242,6 +242,23 @@ test("rollback rejects prerelease tag syntax", () => {
   assert.match(result.stderr, /only supports stable vX\.Y\.Z app releases/);
 });
 
+test("only standalone Windows MCP packages enable native TLS alongside the OS keyring", () => {
+  const { jobs } = parse(readFileSync(packagesWorkflow, "utf8"));
+  const job = jobs["publish-mcp-platforms"];
+  const build = job.steps.find((step) => step.name === "Build Rust MCP binary");
+  for (const { target } of job.strategy.matrix.include) {
+    const os = target.includes("windows") ? "Windows" : target.includes("darwin") ? "macOS" : "Linux";
+    const script = build.run.replaceAll("${{ runner.os }}", os).replaceAll("${{ matrix.target }}", target);
+    // 只记录各发布目标传给 Cargo 的参数，不执行构建。
+    const result = spawnSync("bash", ["-c", `cargo() { echo "$@"; }\n${script}`], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /-p dbx-mcp --features os-keyring\b/, target);
+    assert.equal(result.stdout.includes("reqwest/native-tls"), os === "Windows", target);
+  }
+  const cli = jobs["publish-cli-platforms"].steps.find((step) => step.name === "Build Rust CLI binary");
+  assert.doesNotMatch(cli.run, /reqwest\/native-tls/);
+});
+
 test("launcher packages bypass filtered publishing for provenance", () => {
   const workflow = readFileSync(packagesWorkflow, "utf8");
 

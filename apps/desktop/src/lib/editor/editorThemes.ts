@@ -97,6 +97,17 @@ export function createRunStatementButtonDom(ariaLabel = "Execute statement"): HT
   return marker;
 }
 
+export function createRunCodeBlockButtonDom(ariaLabel = "Execute code block"): HTMLButtonElement {
+  const marker = document.createElement("button");
+  marker.className = "cm-run-statement-marker cm-run-statement-marker--code-block";
+  marker.setAttribute("type", "button");
+  marker.setAttribute("aria-label", ariaLabel);
+  marker.title = ariaLabel;
+  marker.dataset.codeBlockMarker = "true";
+  marker.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="3"></rect><path d="m9 8 6 4-6 4Z"></path></svg>';
+  return marker;
+}
+
 export function sqlSemanticHighlightTheme(EditorView: typeof import("@codemirror/view").EditorView): Extension {
   return cachedEditorTheme(EditorView, "sql-semantic", () =>
     EditorView.theme({
@@ -1092,6 +1103,15 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       background: "rgb(16 185 129 / 0.2)",
       color: "rgb(6 95 70)",
     },
+    ".cm-run-statement-marker--code-block": {
+      background: "rgb(59 130 246 / 0.12)",
+      color: "rgb(29 78 216)",
+      cursor: "pointer",
+    },
+    ".cm-run-statement-marker--code-block:hover": {
+      background: "rgb(59 130 246 / 0.22)",
+      color: "rgb(30 64 175)",
+    },
     "&.cm-editor .cm-run-statement-marker > svg": {
       display: "block",
       flexShrink: "0",
@@ -1141,6 +1161,14 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
     ".dark &.cm-editor .cm-run-statement-marker--active:hover, .dark &.cm-editor .cm-run-statement-marker--executed": {
       color: "rgb(167 243 208)",
     },
+    ".dark &.cm-editor .cm-run-statement-marker--code-block": {
+      background: "rgb(59 130 246 / 0.18)",
+      color: "rgb(147 197 253)",
+    },
+    ".dark &.cm-editor .cm-run-statement-marker--code-block:hover": {
+      background: "rgb(59 130 246 / 0.28)",
+      color: "rgb(191 219 254)",
+    },
   };
 }
 
@@ -1159,6 +1187,8 @@ export function buildSqlCompletionThemeRules(): CodeMirrorStyleSpec {
       borderRadius: "var(--dbx-radius-md)",
       boxShadow: "0 8px 18px rgb(0 0 0 / 0.14)",
       color: "var(--popover-foreground)",
+      display: "flex",
+      flexDirection: "column",
       fontFamily: `var(${EDITOR_FONT_FAMILY_CSS_VAR}, var(--font-mono, monospace))`,
       maxWidth: "min(760px, calc(100vw - 24px))",
       minWidth: "min(280px, calc(100vw - 24px))",
@@ -1168,6 +1198,67 @@ export function buildSqlCompletionThemeRules(): CodeMirrorStyleSpec {
       scrollbarColor: colorMixValue("var(--muted-foreground) transparent", "color-mix(in oklch, var(--muted-foreground) 44%, transparent) transparent"),
       scrollbarWidth: "thin",
       zIndex: "9999",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete[data-dbx-completion-loading]": {
+      paddingBottom: "0",
+    },
+    ".cm-completion-popup-loading": {
+      alignItems: "center",
+      background: colorMixValue("var(--muted)", "color-mix(in oklch, var(--muted) 45%, var(--popover))"),
+      borderTop: colorMixValue("1px solid var(--border)", "1px solid color-mix(in oklch, var(--border) 78%, transparent)"),
+      color: "var(--muted-foreground)",
+      display: "flex",
+      flex: "0 0 auto",
+      fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",
+      fontSize: "11px",
+      fontWeight: "500",
+      gap: "6px",
+      lineHeight: "16px",
+      marginTop: "4px",
+      order: "1",
+      padding: "5px 10px",
+      userSelect: "none",
+    },
+    ".cm-tooltip.cm-completion-loading": {
+      alignItems: "center",
+      background: "var(--popover)",
+      border: colorMixValue("1px solid var(--border)", "1px solid color-mix(in oklch, var(--border) 82%, var(--foreground) 18%)"),
+      borderRadius: "var(--dbx-radius-md)",
+      boxShadow: "0 6px 14px rgb(0 0 0 / 0.12)",
+      color: "var(--muted-foreground)",
+      display: "inline-flex",
+      fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",
+      fontSize: "12px",
+      fontWeight: "500",
+      gap: "6px",
+      padding: "4px 10px",
+      pointerEvents: "none",
+      zIndex: "9999",
+    },
+    ".cm-completion-loading-spinner": {
+      animation: "dbx-completion-loading-spin 0.75s linear infinite",
+      border: colorMixValue("1.5px solid var(--border)", "1.5px solid color-mix(in oklch, var(--muted-foreground) 28%, transparent)"),
+      borderRadius: "9999px",
+      borderTopColor: "var(--primary)",
+      display: "inline-block",
+      flex: "0 0 11px",
+      height: "11px",
+      width: "11px",
+    },
+    ".cm-completion-loading-label": {
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+    },
+    "@keyframes dbx-completion-loading-spin": {
+      to: {
+        transform: "rotate(360deg)",
+      },
+    },
+    "@media (prefers-reduced-motion: reduce)": {
+      ".cm-completion-loading-spinner": {
+        animationDuration: "1.6s",
+      },
     },
     ".cm-tooltip.cm-tooltip-autocomplete *": {
       boxSizing: "border-box",

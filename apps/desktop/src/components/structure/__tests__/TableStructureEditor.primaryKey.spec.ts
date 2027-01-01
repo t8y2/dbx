@@ -21,6 +21,9 @@ vi.mock("@/lib/backend/api", async (original) => ({
   getColumns: vi.fn(),
   listIndexes: vi.fn(async () => []),
   listConstraints: vi.fn(),
+  getTablePartitionStatus: vi.fn(async () => ({ isPartitionedParent: false, isPartition: false, isForeign: false })),
+  getTablePartitioning: vi.fn(),
+  getTableComment: vi.fn(async () => null),
   executeQuery: vi.fn(async () => ({ columns: [], rows: [] })),
 }));
 vi.mock("@/lib/database/oracleConstraints", async (original) => ({
@@ -77,12 +80,25 @@ async function mountEditor(existingPrimaryKey?: TableStructureEditorDraft["exist
   };
 }
 
-it("keeps a pending composite key reorder when returning to the columns tab", async () => {
+it("keeps a pending composite key reorder when returning to the columns tab", async ({ onTestFinished }) => {
+  // 主键草稿的 SQL 预览也会读取约束，先单独验证禁用的删除按钮不会发起读取。
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const editor = await mountEditor({ name: pk.name, originalColumns: names, columns: [...names].reverse() });
   try {
     expect(editor.drop().disabled).toBe(true);
     editor.drop().click();
+    await vi.advanceTimersByTimeAsync(0);
     expect(api.listConstraints).not.toHaveBeenCalled();
+
+    await vi.runOnlyPendingTimersAsync();
+    expect(api.listConstraints).toHaveBeenCalledOnce();
+    expect(editor.drop().disabled).toBe(true);
+    editor.drop().click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.listConstraints).toHaveBeenCalledOnce();
   } finally {
     editor.dispose();
   }
@@ -114,16 +130,81 @@ it("keeps a column edit made while the primary key metadata is loading", async (
     );
     editor.drop().click();
     await vi.waitFor(() => expect(api.getColumns).toHaveBeenCalledOnce());
-    const name = editor.host.querySelector<HTMLInputElement>("[data-column-name-input]")!;
+    // 虚拟列表的 DOM 顺序会变化，编辑和回读都按草稿中的列位置定位。
+    const columnName = (index: number) => editor.host.querySelector<HTMLInputElement>(`[data-column-row-index="${index}"][data-column-row-active="true"] [data-column-name-input]`)!;
+    const name = columnName(0);
+    expect(name.value).toBe(names[0]);
     expect(name.disabled).toBe(false);
     name.value = "CHANGED";
     name.dispatchEvent(new Event("input", { bubbles: true }));
     finish();
     await vi.waitFor(() => expect(readOracleIndexSnapshot).toHaveBeenCalledOnce());
-    await vi.waitFor(() => expect(editor.host.querySelector<HTMLInputElement>("[data-column-name-input]")?.value).toBe("CHANGED"));
+    await vi.waitFor(() => expect(columnName(0).value).toBe("CHANGED"));
+    expect(columnName(1).value).toBe(names[1]);
     expect(editor.drop().disabled).toBe(true);
     expect(editor.host.querySelector('[data-test="existing-primary-key-apply"]')).toBeNull();
   } finally {
     editor.dispose();
+  }
+});
+
+it("renders the Dameng partition hierarchy without PostgreSQL DDL controls", async () => {
+  vi.mocked(api.getColumns).mockResolvedValue(columns);
+  vi.mocked(api.getTablePartitionStatus).mockResolvedValue({ isPartitionedParent: true, isPartition: false, isForeign: false });
+  vi.mocked(api.getTablePartitioning).mockResolvedValue({
+    isPartitioned: true,
+    isPartition: false,
+    strategy: "range",
+    keyDefinition: "RANGE (SALE_DATE)",
+    keyColumns: ["SALE_DATE"],
+    partitions: [
+      {
+        schema: "APP",
+        name: "P2025",
+        strategy: "list",
+        keyDefinition: "LIST (REGION)",
+        boundDefinition: "VALUES LESS THAN (DATETIME'2026-01-01 00:00:00')",
+        isLeaf: false,
+        rowEstimate: 1200,
+        children: [
+          { schema: "APP", name: "P2025_EAST", boundDefinition: "VALUES ('EAST')", isLeaf: true, children: [] },
+          { schema: "APP", name: "P2025_DEF", bound: { kind: "default" }, boundDefinition: "DEFAULT", isLeaf: true, children: [] },
+        ],
+      },
+      {
+        schema: "APP",
+        name: "PMAX",
+        boundDefinition: "VALUES LESS THAN (MAXVALUE)",
+        isLeaf: true,
+        rowEstimate: 0,
+        children: [],
+      },
+    ],
+  });
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createApp({ render: () => h(TooltipProvider, null, () => h(TableStructureEditor, { connectionId: "dm", database: "APP", schema: "APP", tableName: "SALES", initialTab: "partitions", initialTabRequestId: 1 })) });
+  const pinia = createPinia();
+  app.use(pinia).use(i18n);
+  const store = useConnectionStore(pinia);
+  store.connections = [{ id: "dm", name: "Local", db_type: "dameng", database: "APP" } as ConnectionConfig];
+  vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
+  const { t } = i18n.global;
+  try {
+    app.mount(host);
+    await vi.waitFor(() => expect(host.textContent).toContain("P2025_EAST"));
+    expect(api.getTablePartitioning).toHaveBeenCalledWith("dm", "APP", "APP", "SALES");
+    expect([...host.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent?.trim() === t("structureEditor.partitions"))).toBe(true);
+    for (const text of ["RANGE (SALE_DATE)", "P2025", "P2025_EAST", "P2025_DEF", "PMAX", t("structureEditor.partitionChildCount", { count: 2 })]) {
+      expect(host.textContent).toContain(text);
+    }
+    for (const key of ["partitionAdd", "partitionAttach", "partitionDetach", "partitionDrop"]) {
+      const label = t("structureEditor." + key);
+      expect([...host.querySelectorAll("button")].some((button) => button.title === label || button.textContent?.trim() === label)).toBe(false);
+    }
+  } finally {
+    app.unmount();
+    host.remove();
   }
 });

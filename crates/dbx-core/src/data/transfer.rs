@@ -55,6 +55,7 @@ use crate::connection::{config_for_pool_key, AppState, PoolKind};
 use crate::db;
 use crate::db::agent_driver::AgentTableReadStartParams;
 use crate::db::mongo_driver::MongoDocumentResult;
+use crate::db::turso_driver::TursoStatementError;
 use crate::models::connection::{ConnectionConfig, DatabaseType, HttpTunnelProtocol, TransportLayerConfig};
 use crate::object_source_sql::{
     build_executable_object_source_statements, build_mysql_routine_replacement_statements, EditableObjectSourceSqlInput,
@@ -1990,10 +1991,12 @@ async fn mysql_transfer_object_source(
             .is_some_and(|config| db::doris::is_native_profile(&config.db_type, config.driver_profile.as_deref()))
     };
     if native_doris_view {
-        let source = with_transfer_pool_recovery(state, pool_key, TransferExecutionSafety::WriteNoReplay, |key| {
-            let query = &query;
-            async move {
-                crate::query::check_read_only_for_connection(state, &key, query).await?;
+        let source = with_transfer_pool_recovery(
+            state,
+            pool_key,
+            &query,
+            TransferExecutionSafety::WriteNoReplay,
+            |key| async move {
                 let PoolKind::Mysql(pool, _) = ensure_transfer_statement_pool(state, &key).await? else {
                     return Ok(None);
                 };
@@ -2006,8 +2009,8 @@ async fn mysql_transfer_object_source(
                     None => read.await,
                 };
                 result.map(Some)
-            }
-        })
+            },
+        )
         .await?;
         if let Some(source) = source {
             return Ok(source);
@@ -11902,7 +11905,7 @@ async fn execute_on_pool_with_options(
     max_rows: Option<usize>,
     safety: TransferExecutionSafety,
 ) -> Result<db::QueryResult, String> {
-    with_transfer_pool_recovery(state, pool_key, safety, |key| async move {
+    with_transfer_pool_recovery(state, pool_key, sql, safety, |key| async move {
         execute_on_pool_once(state, &key, sql, max_rows).await
     })
     .await
@@ -11911,6 +11914,7 @@ async fn execute_on_pool_with_options(
 async fn with_transfer_pool_recovery<T, F>(
     state: &AppState,
     pool_key: &str,
+    sql: &str,
     safety: TransferExecutionSafety,
     execute: impl Fn(String) -> F,
 ) -> Result<T, String>
@@ -11922,6 +11926,9 @@ where
     let mut current_pool_key = pool_key.to_string();
 
     for attempt in 0..2 {
+        // Read-only check: block transfer operations in readonly mode.
+        // 本地只读拒绝不进入驱动故障恢复，避免错误文案中的 connection 触发重连。
+        crate::query::check_read_only_for_connection(state, &current_pool_key, sql).await?;
         let result = execute(current_pool_key.clone()).await;
         let Some(error) = result.as_ref().err() else {
             return result;
@@ -12005,6 +12012,30 @@ where
     unreachable!("transfer pool execution retry loop runs at most twice")
 }
 
+pub(crate) async fn execute_turso_write_on_pool(
+    state: &AppState,
+    pool_key: &str,
+    sql: &str,
+) -> Result<u64, TursoStatementError> {
+    crate::query::check_read_only_for_connection(state, pool_key, sql)
+        .await
+        .map_err(TursoStatementError::NotDispatched)?;
+    let pool = ensure_transfer_statement_pool(state, pool_key).await.map_err(TursoStatementError::NotDispatched)?;
+    let PoolKind::Turso(client) = pool else {
+        return Err(TursoStatementError::NotDispatched("The import target is not a Turso connection".to_string()));
+    };
+    let (_, _, _, query_timeout_secs) = transfer_pool_context(state, pool_key).await;
+    // A cancelled HTTP response does not cancel the remote write. Preserve the
+    // typed result and return it without replaying this statement.
+    crate::query::wait_for_value_opt(
+        None,
+        query_timeout_duration(query_timeout_secs),
+        db::turso_driver::execute_write(&client, sql),
+    )
+    .await
+    .map_err(TursoStatementError::OutcomeUnknown)?
+}
+
 async fn execute_on_pool_once(
     state: &AppState,
     pool_key: &str,
@@ -12014,8 +12045,6 @@ async fn execute_on_pool_once(
     let (_connection_id, _database, db_type, query_timeout_secs) = transfer_pool_context(state, pool_key).await;
     let query_timeout = query_timeout_duration(query_timeout_secs);
 
-    // Read-only check: block transfer operations in readonly mode.
-    crate::query::check_read_only_for_connection(state, pool_key, sql).await?;
     let pool = ensure_transfer_statement_pool(state, pool_key).await?;
 
     // Transfer reads run under the per-connection operation budget. Drivers that
@@ -12071,6 +12100,14 @@ async fn execute_on_pool_once(
                 progress_clock,
                 query_timeout,
                 skip_foreign_key_checks,
+            )
+            .await
+        }
+        PoolKind::Turso(client) => {
+            wait_for_query_opt(
+                None,
+                query_timeout,
+                db::turso_driver::execute_query_with_max_rows(client, sql, max_rows),
             )
             .await
         }
@@ -12355,6 +12392,7 @@ pub async fn get_columns_for_transfer(
             let p = p.clone();
             db::sqlite::get_columns(&p, &schema, &table).await
         }
+        PoolKind::Turso(client) => db::turso_driver::get_columns(client, &schema, &table).await,
         _ => Err("Unsupported database type".to_string()),
     }
 }

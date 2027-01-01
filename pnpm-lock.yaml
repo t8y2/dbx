@@ -51,6 +51,9 @@ importers:
       '@codemirror/lint':
         specifier: ^6.9.5
         version: 6.9.7
+      '@codemirror/merge':
+        specifier: 6.13.0
+        version: 6.13.0
       '@codemirror/search':
         specifier: ^6.7.0
         version: 6.7.2
@@ -536,6 +539,9 @@ packages:
 
   '@codemirror/lint@6.9.7':
     resolution: {integrity: sha512-28/+iWLYxKxsvGYhSYL7zaCZqLz5+FFFDq9tVsvGv9kv8RY4fFAchJ5WX9M3YrrRlTIsECjsXPqeNgnSmNP2dg==}
+
+  '@codemirror/merge@6.13.0':
+    resolution: {integrity: sha512-JiGYUH7C3o+dDNdc3k8Rcn3aCkczWn3RgonF7n8Psy2S5YRlPFx60NRgcCoO69SVP9lxqDiedqHWt9dNP1dUWw==}
 
   '@codemirror/search@6.7.2':
     resolution: {integrity: sha512-gUYkYhT2+n/+VGZ+8EzE5WFkYZUZYm1VOKDudIsNqh42uRVQJ0a6Yss9sdKT3MeOYfuL1N6AZA57oza0Oyr0LA==}
@@ -4213,6 +4219,14 @@ snapshots:
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.43.0
       crelt: 1.0.7
+
+  '@codemirror/merge@6.13.0':
+    dependencies:
+      '@codemirror/language': 6.13.1
+      '@codemirror/state': 6.7.6
+      '@codemirror/view': 6.43.0
+      '@lezer/highlight': 1.2.5
+      style-mod: 4.1.4
 
   '@codemirror/search@6.7.2':
     dependencies:

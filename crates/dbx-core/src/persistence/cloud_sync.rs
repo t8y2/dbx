@@ -14,6 +14,9 @@ use std::net::{IpAddr, Ipv4Addr};
 
 mod s3;
 mod snapshot_file;
+mod sql_library;
+
+pub use sql_library::WebDavSqlRevision;
 
 pub use s3::{
     forget_s3_secret, resolve_s3_secret, s3_saved_secret_status, save_s3_secret, S3Client, S3Config, S3SecretStatus,
@@ -299,9 +302,12 @@ pub struct SyncCatalogItem {
     pub label: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncSnapshotCatalog {
+    /// Present only when inspecting the separate SQL library resource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql_library_revision: Option<WebDavSqlRevision>,
     pub exported_at: String,
     pub app_version: String,
     pub has_encrypted_secrets: bool,
@@ -422,6 +428,7 @@ pub fn describe_sync_snapshot(
         }
     }
     Ok(SyncSnapshotCatalog {
+        sql_library_revision: None,
         exported_at: snapshot.exported_at.clone(),
         app_version: snapshot.app_version.clone(),
         has_encrypted_secrets: snapshot.encrypted_secrets.is_some(),
@@ -2048,7 +2055,11 @@ pub async fn describe_file_sync_snapshot(
 
 impl WebDavClient {
     pub fn new(config: WebDavConfig) -> Self {
-        let builder = Client::builder();
+        Self::with_redirects(config, reqwest::redirect::Policy::default())
+    }
+
+    fn with_redirects(config: WebDavConfig, policy: reqwest::redirect::Policy) -> Self {
+        let builder = Client::builder().redirect(policy);
         let builder =
             if webdav_endpoint_uses_direct_connection(&config.endpoint) { builder.no_proxy() } else { builder };
         let builder = match config.user_agent.as_deref().map(str::trim).filter(|ua| !ua.is_empty()) {
@@ -2075,19 +2086,35 @@ impl WebDavClient {
     }
 
     pub async fn put_snapshot(&self, snapshot: &SyncSnapshot) -> Result<WebDavSyncSummary, String> {
+        self.require_regular_path()?;
+        self.put_snapshot_with_condition(snapshot, None).await
+    }
+
+    async fn put_snapshot_with_condition(
+        &self,
+        snapshot: &SyncSnapshot,
+        condition: Option<(header::HeaderName, &str)>,
+    ) -> Result<WebDavSyncSummary, String> {
         let remote_path = self.remote_path();
         let (bytes, content_type) = snapshot_file::encode(snapshot, &remote_path)?;
         let byte_count = bytes.len();
         self.ensure_parent_collections(&remote_path).await?;
-        let response = self
-            .request(Method::PUT, &remote_path)?
-            .header(header::CONTENT_TYPE, content_type)
-            .body(bytes)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
+        let mut request = self.request(Method::PUT, &remote_path)?;
+        let conditional = condition.is_some();
+        if let Some((name, value)) = condition {
+            request = request.header(name, value);
+        }
+        let response =
+            request.header(header::CONTENT_TYPE, content_type).body(bytes).send().await.map_err(|e| e.to_string())?;
         let status = response.status();
-        if !status.is_success() {
+        // 202 is still pending and 207 may contain failures. Only report a
+        // conditional PUT as complete when this resource was created or replaced.
+        let completed = if conditional {
+            matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT)
+        } else {
+            status.is_success()
+        };
+        if !completed {
             return Err(snapshot_file::webdav_upload_error(status, content_type));
         }
         Ok(WebDavSyncSummary {
@@ -2099,6 +2126,7 @@ impl WebDavClient {
     }
 
     pub async fn get_snapshot(&self) -> Result<(SyncSnapshot, WebDavSyncSummary), String> {
+        self.require_regular_path()?;
         let remote_path = self.remote_path();
         let response = self.request(Method::GET, &remote_path)?.send().await.map_err(|e| e.to_string())?;
         let status = response.status();

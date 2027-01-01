@@ -40,6 +40,7 @@ it("rejects changed destinations, affected open files and empty exports", () => 
 });
 
 const remote: SyncSnapshotCatalog = {
+  sqlLibraryRevision: { kind: "present", etag: '"one"', digest: "a".repeat(64) },
   exportedAt: "a",
   appVersion: "1",
   hasEncryptedSecrets: false,
@@ -66,12 +67,20 @@ it("rejects paths that can address the full backup or a different host", () => {
   }
 });
 it("permits a missing SQL snapshot only for a first upload", async () => {
-  const missing = async () => {
-    throw new Error("WebDAV download failed with HTTP 404 Not Found");
-  };
+  const missing = async (): Promise<SyncSnapshotCatalog> => ({ ...remote, savedSqlFiles: [], sqlLibraryRevision: { kind: "missing" } });
   const upload = await inspectLibraryTransfer(true, missing, local);
   expect(upload.selection.savedSqlFiles).toEqual(["local"]);
-  await expect(inspectLibraryTransfer(false, missing, local)).rejects.toThrow("404");
+  await expect(inspectLibraryTransfer(false, missing, local)).rejects.toThrow("Missing");
+  await expect(
+    inspectLibraryTransfer(
+      true,
+      async () => {
+        throw new Error("WebDAV download failed with HTTP 404 Not Found");
+      },
+      local,
+    ),
+  ).rejects.toThrow("404");
+  await expect(inspectLibraryTransfer(true, async () => ({ ...remote, sqlLibraryRevision: undefined }), local)).rejects.toThrow("validator");
   await expect(
     inspectLibraryTransfer(
       true,
@@ -93,14 +102,14 @@ it("detects creation, removal and remote changes during upload and download conf
     expect((await read({ ...remote, savedSqlFiles: [{ id: "old", label: "renamed" }] })).revision).not.toBe(before.revision);
     expect((await read({ ...remote })).revision).toBe(before.revision);
     if (upload) {
-      const missing = await inspectLibraryTransfer(
-        true,
-        async () => {
-          throw new Error("WebDAV download failed with HTTP 404 Not Found");
-        },
-        local,
-      );
+      const missing = await inspectLibraryTransfer(true, async () => ({ ...remote, sqlLibraryRevision: { kind: "missing" } }), local);
       expect(missing.revision).not.toBe(before.revision);
     }
   }
+});
+
+it("rejects overwriting a snapshot without a strong validator but permits verified reads", async () => {
+  const inspect = async (): Promise<SyncSnapshotCatalog> => ({ ...remote, sqlLibraryRevision: { kind: "present", etag: null, digest: "a".repeat(64) } });
+  await expect(inspectLibraryTransfer(true, inspect, local)).rejects.toThrow("validator");
+  expect((await inspectLibraryTransfer(false, inspect, local)).selection.savedSqlFiles).toEqual(["old"]);
 });

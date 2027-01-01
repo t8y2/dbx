@@ -1,12 +1,14 @@
 import { libraryCredentialsReady, libraryTarget, validLibraryTarget, inspectLibraryTransfer, libraryTransferReady } from "@/lib/webdav/sqlLibraryWebDav";
 import { readWebDavAutoUploadConfig } from "@/lib/webdav/webdavAutoUploadConfig";
-import { webdavPasswordStatus, cloudSyncLocalCatalog, webdavSyncInspect, webdavSyncUpload, webdavSyncDownload, type SyncSelection, type WebDavConfig } from "@/lib/backend/api";
+import { webdavPasswordStatus, cloudSyncLocalCatalog, webdavSyncInspect, webdavSyncUpload, webdavSyncDownload, type WebDavConfig } from "@/lib/backend/api";
 import { ref, onScopeDispose } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+
+type LibrarySyncPlan = Awaited<ReturnType<typeof inspectLibraryTransfer>> & { upload: boolean; config: WebDavConfig; localVersion: number };
 
 export function useSqlLibraryWebDav() {
   const { t } = useI18n();
@@ -24,7 +26,7 @@ export function useSqlLibraryWebDav() {
     return [t(key), path ?? "*.sql-library.json"].join(" · ");
   }
   const librarySyncBusy = ref(false);
-  const librarySyncPlan = ref<{ upload: boolean; config: WebDavConfig; selection: SyncSelection; revision: string; localVersion: number } | null>(null);
+  const librarySyncPlan = ref<LibrarySyncPlan | null>(null);
   async function checkLibraryAccount(config: WebDavConfig) {
     const ready = await libraryCredentialsReady(config, webdavPasswordStatus);
     if (disposed) return false;
@@ -44,9 +46,9 @@ export function useSqlLibraryWebDav() {
     librarySyncBusy.value = true;
     try {
       if (!(await checkLibraryAccount(target))) return;
-      const { selection, revision } = await inspectLibraryTransfer(
+      const { selection, revision, remoteRevision } = await inspectLibraryTransfer(
         upload,
-        () => webdavSyncInspect(target),
+        () => webdavSyncInspect(target, undefined, true),
         () => cloudSyncLocalCatalog(settingsStore.editorSettings),
       );
       if (disposed) return;
@@ -58,7 +60,7 @@ export function useSqlLibraryWebDav() {
         toast(t("sqlLibrary.webdavBlocked"), 5000);
         return;
       }
-      librarySyncPlan.value = { upload, config: target, selection, revision, localVersion };
+      librarySyncPlan.value = { upload, config: target, selection, revision, remoteRevision, localVersion };
     } catch {
       if (!disposed) toast(guidance("sqlLibrary.webdavFailed", target.remotePath), 5000);
     } finally {
@@ -80,7 +82,7 @@ export function useSqlLibraryWebDav() {
       if (!(await checkLibraryAccount(config))) return;
       const { revision } = await inspectLibraryTransfer(
         upload,
-        () => webdavSyncInspect(config),
+        () => webdavSyncInspect(config, undefined, true),
         () => cloudSyncLocalCatalog(settingsStore.editorSettings),
       );
       if (disposed) return;
@@ -89,7 +91,7 @@ export function useSqlLibraryWebDav() {
         toast(t("sqlLibrary.webdavBlocked"), 5000);
         return;
       }
-      const result = upload ? await webdavSyncUpload(config, undefined, undefined, false, selection) : (await webdavSyncDownload(config, undefined, false, selection)).summary;
+      const result = upload ? await webdavSyncUpload(config, undefined, undefined, false, selection, plan.remoteRevision) : (await webdavSyncDownload(config, undefined, false, selection, plan.remoteRevision)).summary;
       if (!upload) await savedSqlStore.reloadFromStorage();
       toast(t(upload ? "settings.syncUploadSuccess" : "settings.syncDownloadSuccess", { bytes: result.bytes, path: result.remotePath }), 3000);
     } catch {

@@ -558,7 +558,10 @@ export interface SyncSelection {
   syncCredentials: boolean;
 }
 
+export type WebDavSqlRevision = { kind: "missing" } | { kind: "present"; etag: string | null; digest: string };
+
 export interface SyncSnapshotCatalog {
+  sqlLibraryRevision?: WebDavSqlRevision;
   exportedAt: string;
   appVersion: string;
   hasEncryptedSecrets: boolean;
@@ -1449,12 +1452,13 @@ export async function localBackupImport(path: string, secretsPassphrase: string 
   return invoke("local_backup_import", { path, secretsPassphrase, restoreSecrets, selection });
 }
 
-export async function webdavSyncInspect(config: WebDavConfig, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {
-  return invoke("webdav_sync_inspect", { config, secretsPassphrase });
+export async function webdavSyncInspect(config: WebDavConfig, secretsPassphrase?: string, sqlLibrary?: boolean): Promise<SyncSnapshotCatalog> {
+  return invoke("webdav_sync_inspect", { config, secretsPassphrase, sqlLibrary });
 }
 
-export async function webdavSyncUpload(config: WebDavConfig, editorSettings?: unknown, secretsPassphrase?: string, includeSecrets = false, selection?: SyncSelection): Promise<WebDavSyncSummary> {
+export async function webdavSyncUpload(config: WebDavConfig, editorSettings?: unknown, secretsPassphrase?: string, includeSecrets = false, selection?: SyncSelection, sqlLibraryRevision?: WebDavSqlRevision): Promise<WebDavSyncSummary> {
   return invoke("webdav_sync_upload", {
+    sqlLibraryRevision,
     config,
     editorSettings,
     secretsPassphrase,
@@ -1463,8 +1467,8 @@ export async function webdavSyncUpload(config: WebDavConfig, editorSettings?: un
   });
 }
 
-export async function webdavSyncDownload(config: WebDavConfig, secretsPassphrase?: string, restoreSecrets = true, selection?: SyncSelection): Promise<WebDavDownloadResult> {
-  return invoke("webdav_sync_download", { config, secretsPassphrase, restoreSecrets, selection });
+export async function webdavSyncDownload(config: WebDavConfig, secretsPassphrase?: string, restoreSecrets = true, selection?: SyncSelection, sqlLibraryRevision?: WebDavSqlRevision): Promise<WebDavDownloadResult> {
+  return invoke("webdav_sync_download", { config, secretsPassphrase, restoreSecrets, selection, sqlLibraryRevision });
 }
 
 export async function s3SyncTest(config: S3Config): Promise<void> {

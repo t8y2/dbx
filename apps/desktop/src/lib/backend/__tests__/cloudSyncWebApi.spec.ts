@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-describe("WebDAV sync HTTP API", () => {
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke, Channel: class {} }));
+
+describe("WebDAV sync API", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
@@ -80,6 +83,30 @@ describe("WebDAV sync HTTP API", () => {
       url: "/api/cloud-sync/webdav/download",
       body: { config, secretsPassphrase: "sync-passphrase", restoreSecrets: true },
     });
+  });
+
+  it("forwards SQL library inspection and revision guards through both transports", async () => {
+    const fetchMock = stubFetch({});
+    const target = { ...config, remotePath: config.remotePath + ".sql-library.json" };
+    const present = { kind: "present" as const, etag: '"one"', digest: "a".repeat(64) };
+    const missing = { kind: "missing" as const };
+    for (const transport of [await import("@/lib/backend/http"), await import("@/lib/backend/tauri")]) {
+      await transport.webdavSyncInspect(target, undefined, true);
+      await transport.webdavSyncUpload(target, undefined, undefined, false, undefined, missing);
+      await transport.webdavSyncDownload(target, undefined, false, undefined, present);
+    }
+
+    const expected = [
+      ["inspect", { config: target, sqlLibrary: true }],
+      ["upload", { config: target, includeSecrets: false, sqlLibraryRevision: missing }],
+      ["download", { config: target, restoreSecrets: false, sqlLibraryRevision: present }],
+    ] as const;
+    for (const [i, [action, body]] of expected.entries()) {
+      const [url, request] = fetchMock.mock.calls[i] as [string, RequestInit];
+      expect(url).toBe("/api/cloud-sync/webdav/" + action);
+      expect(JSON.parse(String(request.body))).toEqual(body);
+      expect(invoke).toHaveBeenNthCalledWith(i + 1, "webdav_sync_" + action, expect.objectContaining(body));
+    }
   });
 
   it("requests a selectable catalog and sends the selected snapshot items", async () => {

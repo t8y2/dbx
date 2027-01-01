@@ -62,19 +62,20 @@ function onlySql(catalog: SyncSnapshotCatalog) {
 // Inspect twice, before showing the confirmation and again on acceptance.
 // A first upload may create the file. All other errors must block writes.
 export async function inspectLibraryTransfer(upload: boolean, inspect: () => Promise<SyncSnapshotCatalog>, readLocal: () => Promise<Catalog>) {
-  let remote: SyncSnapshotCatalog | null = null;
-  try {
-    remote = await inspect();
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (!upload || !/^WebDAV download failed with HTTP 404(?: Not Found)?$/.test(message)) throw error;
+  const remote = await inspect();
+  const remoteRevision = remote.sqlLibraryRevision;
+  // An old server can return a name-only catalog. It cannot enforce a
+  // conditional write, so never treat a missing validator as a missing file.
+  if (!remoteRevision || (remoteRevision.kind !== "missing" && remoteRevision.kind !== "present")) throw new Error("Missing WebDAV validator");
+  if (remoteRevision.kind === "missing" && !upload) throw new Error("Missing SQL snapshot");
+  if (remoteRevision.kind === "present") {
+    if (!onlySql(remote)) throw new Error("Expected a SQL-only snapshot");
+    if (!/^[a-f0-9]{64}$/.test(remoteRevision.digest) || (upload && !remoteRevision.etag)) throw new Error("Missing WebDAV validator");
   }
-  if (remote && !onlySql(remote)) throw new Error("Expected a SQL-only snapshot");
   const local = await readLocal();
-  const source = upload ? local : remote;
-  if (!source) throw new Error("Missing SQL snapshot");
   return {
-    selection: librarySelection(source),
-    revision: JSON.stringify([remote?.exportedAt, remote?.savedSqlFolders, remote?.savedSqlFiles, local.savedSqlFolders, local.savedSqlFiles]),
+    selection: librarySelection(upload ? local : remote),
+    remoteRevision,
+    revision: JSON.stringify([remoteRevision, remote.exportedAt, remote.savedSqlFolders, remote.savedSqlFiles, local.savedSqlFolders, local.savedSqlFiles]),
   };
 }

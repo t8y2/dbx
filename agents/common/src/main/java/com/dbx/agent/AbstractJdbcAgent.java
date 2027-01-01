@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 
 public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
@@ -666,13 +667,45 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
 
     protected Properties buildConnectionProperties(ConnectParams params) {
         Properties properties = new Properties();
-        if (params.getUsername() != null) {
-            properties.setProperty("user", params.getUsername());
+        applyDriverProperties(properties, params);
+        // Preserve explicit connection credentials; only fall back to user/password in
+        // jdbc_driver_properties when the dedicated credential field is empty.
+        String username = params.getUsername();
+        if (username != null && (!username.isEmpty() || !properties.containsKey("user"))) {
+            properties.setProperty("user", username);
         }
-        if (params.getPassword() != null) {
-            properties.setProperty("password", params.getPassword());
+        String password = params.getPassword();
+        if (password != null && (!password.isEmpty() || !properties.containsKey("password"))) {
+            properties.setProperty("password", password);
         }
         return properties;
+    }
+
+    protected static void applyDriverProperties(Properties properties, ConnectParams params) {
+        for (Map.Entry<String, String> entry : normalizedDriverProperties(params).entrySet()) {
+            properties.setProperty(entry.getKey(), entry.getValue());
+        }
+    }
+
+    static Map<String, String> normalizedDriverProperties(ConnectParams params) {
+        Map<String, String> raw = params == null ? null : params.getJdbc_driver_properties();
+        if (raw == null || raw.isEmpty()) {
+            return java.util.Collections.emptyMap();
+        }
+        Map<String, String> normalized = new TreeMap<>();
+        for (Map.Entry<String, String> entry : raw.entrySet()) {
+            String key = entry.getKey();
+            if (key == null) {
+                continue;
+            }
+            String trimmedKey = key.trim();
+            if (trimmedKey.isEmpty()) {
+                continue;
+            }
+            String value = entry.getValue();
+            normalized.put(trimmedKey, value == null ? "" : value);
+        }
+        return normalized;
     }
 
     @Override
@@ -951,6 +984,9 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
             }
         }
         appendPoolIdentity(identity, "driverProfile", params.getDriver_profile());
+        for (Map.Entry<String, String> entry : normalizedDriverProperties(params).entrySet()) {
+            appendPoolIdentity(identity, "driverProperty:" + entry.getKey(), entry.getValue());
+        }
         String loadedDriver = loadedDriverIdentity();
         if (loadedDriver != null) {
             appendPoolIdentity(identity, "loadedDriver", loadedDriver);

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createApp, h, ref, type App } from "vue";
+import { createApp, h, nextTick, ref, type App } from "vue";
 import { createI18n } from "vue-i18n";
 import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => {
       newConnectionGroupId: null,
       selectedConnectionGroupId: null,
       getConfig: vi.fn(),
+      updateConnection: vi.fn(async () => {}),
       connections: [],
       connectedIds: new Set<string>(),
       startEditing: vi.fn(),
@@ -144,17 +145,21 @@ it("identifies the bad NameServer entry without repeating its content and re-ena
   expect(message.isConnected).toBe(false);
 });
 
-it("opens the parameter editor on the charset row when requested for an existing connection and returns to the dialog on cancel", async () => {
-  mocks.connection.getConfig.mockReturnValue(config);
+function mountDialog(editConfig: ConnectionConfig, initialTab?: "parameters") {
+  mocks.connection.getConfig.mockReturnValue(editConfig);
   const open = ref(true);
   const host = document.createElement("div");
   document.body.appendChild(host);
   app = createApp({
-    render: () => h(TooltipProvider, null, () => h(ConnectionDialog, { open: open.value, "onUpdate:open": (value: boolean) => (open.value = value), editConfig: config, initialTab: "parameters" })),
+    render: () => h(TooltipProvider, null, () => h(ConnectionDialog, { open: open.value, "onUpdate:open": (value: boolean) => (open.value = value), editConfig, initialTab })),
   });
   app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
   app.mount(host);
+  return open;
+}
 
+it("opens the parameter editor on the charset row when requested for an existing connection and returns to the dialog on cancel", async () => {
+  const open = mountDialog(config, "parameters");
   await vi.waitFor(() => expect(document.querySelector("[role='region'][aria-label='Selected parameter'] h3")?.textContent).toBe("charset"));
   const parametersDialog = Array.from(document.querySelectorAll<HTMLElement>("[role='dialog']")).find((dialog) => dialog.textContent?.startsWith("Connection parameters"));
   const cancel = Array.from(parametersDialog!.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.trim() === "Cancel");
@@ -180,6 +185,49 @@ it.each([
     expect(address?.value).toBe(connection_string);
     expect(document.querySelector("[role='dialog']")?.textContent?.includes(en.connection.jdbcUrlBuilder)).toBe(visible);
   });
+});
+
+it("edits and saves custom JDBC driver properties table entries on a JDBC connection", async () => {
+  mountDialog({
+    ...config,
+    id: "jdbc-1",
+    name: "JDBC",
+    db_type: "jdbc",
+    driver_profile: "jdbc",
+    driver_label: "JDBC",
+    host: "",
+    port: 0,
+    connection_string: "jdbc:dm://127.0.0.1:5236/MAIN",
+    jdbc_driver_class: "dm.jdbc.driver.DmDriver",
+    jdbc_driver_paths: ["/drivers/DmJdbcDriver18.jar"],
+    jdbc_driver_properties: { cipherPath: "/opt/sm/certs" },
+  });
+
+  const keys = () => [...document.querySelectorAll<HTMLInputElement>("[data-jdbc-driver-property-key]")];
+  const values = () => [...document.querySelectorAll<HTMLInputElement>("[data-jdbc-driver-property-value]")];
+  await vi.waitFor(() => expect(keys().map((el) => el.value)).toEqual(["cipherPath"]));
+  expect(values().map((el) => el.value)).toEqual(["/opt/sm/certs"]);
+
+  const add = document.querySelector<HTMLButtonElement>("[data-jdbc-driver-property-add]")!;
+  add.click();
+  await nextTick();
+  add.click();
+  await nextTick();
+
+  function input(element: HTMLInputElement, value: string) {
+    element.value = value;
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  input(keys()[1], "  sm4Mode  ");
+  input(values()[1], "CBC");
+  // Leave row 2 key blank; it should be ignored on save.
+  input(keys()[2], "   ");
+  input(values()[2], "ignored");
+  await nextTick();
+
+  const save = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Save")!;
+  save.click();
+  await vi.waitFor(() => expect(mocks.connection.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ jdbc_driver_properties: { cipherPath: "/opt/sm/certs", sm4Mode: "CBC" } })));
 });
 
 it.each([

@@ -14,6 +14,7 @@ import java.lang.reflect.Proxy;
 import java.sql.Statement;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -36,6 +37,71 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 class JdbcConnectionPoolingTest {
     private static final Gson GSON = new Gson();
+
+    @Test
+    void separatesPooledConnectionsWhenDriverPropertiesChange() throws Exception {
+        AtomicInteger physicalOpens = new AtomicInteger();
+        String url = h2Url("driver_properties_pool_identity");
+        try (Connection setup = DriverManager.getConnection(url, "sa", "");
+             JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(poolSettings(4))) {
+            H2TestAgent agent = new H2TestAgent(url, physicalOpens);
+            agent.attachConnectionPoolRegistry(registry);
+            JsonRpcServer server = new JsonRpcServer(agent);
+
+            server.dispatchForRuntime(
+                AgentProtocol.METHOD_CONNECT,
+                JsonParser.parseString(
+                    "{\"database\":\"pooling\",\"username\":\"sa\",\"password\":\"\","
+                        + "\"jdbc_driver_properties\":{\"alpha\":\"1\",\"beta\":\"2\"}}"
+                ).getAsJsonObject()
+            );
+            assertEquals(1, physicalOpens.get());
+
+            // Same logical properties (reordered keys, extra whitespace, ignored blank key) reuse the pool entry.
+            server.dispatchForRuntime(
+                AgentProtocol.METHOD_CONNECT,
+                JsonParser.parseString(
+                    "{\"database\":\"pooling\",\"username\":\"sa\",\"password\":\"\","
+                        + "\"jdbc_driver_properties\":{\" beta \":\"2\",\"alpha\":\"1\",\"   \":\"ignored\"}}"
+                ).getAsJsonObject()
+            );
+            assertEquals(1, physicalOpens.get());
+
+            // Changing a custom driver property invalidates pool reuse and opens a fresh physical connection.
+            server.dispatchForRuntime(
+                AgentProtocol.METHOD_CONNECT,
+                JsonParser.parseString(
+                    "{\"database\":\"pooling\",\"username\":\"sa\",\"password\":\"\","
+                        + "\"jdbc_driver_properties\":{\"alpha\":\"1\",\"beta\":\"3\"}}"
+                ).getAsJsonObject()
+            );
+            assertEquals(2, physicalOpens.get());
+        }
+    }
+
+    @Test
+    void isolatesDriverVersionsAndPropertiesInTheSamePool() throws Exception {
+        AtomicInteger physicalOpens = new AtomicInteger();
+        String url = h2Url("driver_version_and_properties");
+        try (JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(poolSettings(4))) {
+            for (int version = 1; version <= 2; version++) {
+                String identity = "driver-" + version;
+                H2TestAgent agent = new H2TestAgent(url, physicalOpens) {
+                    @Override
+                    protected String loadedDriverIdentity() {
+                        return identity;
+                    }
+                };
+                agent.attachConnectionPoolRegistry(registry);
+                for (String mode : List.of("CBC", "ECB", "CBC")) {
+                    ConnectParams params = new ConnectParams();
+                    params.setJdbc_driver_properties(Map.of("sm4Mode", mode));
+                    agent.connect(params);
+                }
+                assertEquals(version * 2, physicalOpens.get());
+            }
+        }
+    }
 
     @Test
     void unconfirmedRollbackCannotReturnItsTransactionToAnotherSession() throws Exception {

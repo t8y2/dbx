@@ -49,7 +49,7 @@ public final class AccessAgent extends AbstractJdbcAgent {
         if (file.isBlank() || !Files.exists(Path.of(file))) {
             return null;
         }
-        return DriverManager.getConnection(jdbcUrl(params, false), params.getUsername(), params.getPassword());
+        return DriverManager.getConnection(jdbcUrl(params, false), buildConnectionProperties(params));
     }
 
     @Override

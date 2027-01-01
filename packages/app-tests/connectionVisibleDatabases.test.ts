@@ -160,6 +160,36 @@ test("visible schema filters reset when the connection target changes", () => {
   assert.equal(visibleObjectFiltersNeedReset(previous, config({ host: "db2.internal" })), false);
 });
 
+test("visible database selection treats JDBC driver property changes as stale regardless of key order", () => {
+  const previous = config({
+    db_type: "jdbc",
+    connection_string: "jdbc:dm://127.0.0.1:5236/MAIN",
+    jdbc_driver_properties: { cipherPath: "/opt/sm", sm4Mode: "CBC" },
+  });
+  assert.equal(
+    visibleDatabaseSelectionIsStale(
+      previous,
+      config({
+        db_type: "jdbc",
+        connection_string: "jdbc:dm://127.0.0.1:5236/MAIN",
+        jdbc_driver_properties: { " sm4Mode ": "CBC", cipherPath: "/opt/sm", "   ": "ignored" },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    visibleDatabaseSelectionIsStale(
+      previous,
+      config({
+        db_type: "jdbc",
+        connection_string: "jdbc:dm://127.0.0.1:5236/MAIN",
+        jdbc_driver_properties: { cipherPath: "/opt/sm", sm4Mode: "ECB" },
+      }),
+    ),
+    true,
+  );
+});
+
 test("visible database filters survive compatible driver profile switches on the same server (#17400)", () => {
   const previous = config({ db_type: "mysql", driver_profile: "mysql", host: "db.internal", visible_databases: ["app", "billing"] });
   for (const driver_profile of ["polardb", "oceanbase", "tidb", "doris", "starrocks", "mariadb", "custom_mysql"]) {

@@ -40,6 +40,7 @@ public final class Ignite3Agent extends AbstractJdbcAgent {
     @Override
     protected Properties buildConnectionProperties(ConnectParams params) {
         Properties properties = new Properties();
+        applyDriverProperties(properties, params);
         String username = params.getUsername();
         String password = params.getPassword();
         if ((username != null && !username.isEmpty()) || (password != null && !password.isEmpty())) {

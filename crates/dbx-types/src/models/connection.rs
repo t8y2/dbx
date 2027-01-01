@@ -1,7 +1,7 @@
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -385,6 +385,10 @@ pub struct ConnectionConfig {
     pub jdbc_driver_class: Option<String>,
     #[serde(default)]
     pub jdbc_driver_paths: Vec<String>,
+    /// Custom key-value entries forwarded directly into Java `java.util.Properties`
+    /// for JDBC connections (e.g. SM/国密 encryption or custom driver parameters).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub jdbc_driver_properties: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub one_time: bool,
     /// Whether the database password may be persisted locally (SQLite
@@ -415,16 +419,36 @@ pub struct ConnectionConfig {
 impl fmt::Debug for ConnectionConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut value = serde_json::to_value(self).map_err(|_| fmt::Error)?;
-        redact_connection_debug_value(&mut value);
+        redact_connection_debug_value(&mut value, false);
         formatter.debug_tuple("ConnectionConfig").field(&value).finish()
     }
 }
 
-fn redact_connection_debug_value(value: &mut serde_json::Value) {
+/// Normalizes custom JDBC driver properties by trimming keys and discarding blank keys.
+pub fn normalize_jdbc_driver_properties(properties: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut normalized = BTreeMap::new();
+    for (key, value) in properties {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            normalized.insert(trimmed.to_string(), value.clone());
+        }
+    }
+    normalized
+}
+
+fn redact_connection_debug_value(value: &mut serde_json::Value, driver_properties: bool) {
     match value {
         serde_json::Value::Object(object) => {
             for (key, value) in object {
-                let key = key.to_ascii_lowercase().replace(['_', '-'], "");
+                let key = if driver_properties {
+                    percent_decode_str(key)
+                        .decode_utf8_lossy()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .replace(['_', '-', '.', ' '], "")
+                } else {
+                    key.to_ascii_lowercase().replace(['_', '-'], "")
+                };
                 if key.contains("password")
                     || key.contains("passphrase")
                     || key.contains("token")
@@ -432,16 +456,21 @@ fn redact_connection_debug_value(value: &mut serde_json::Value) {
                     || key.contains("apikey")
                     || key == "connectionstring"
                     || key == "initscript"
+                    || (driver_properties
+                        && (matches!(key.as_str(), "pass" | "passcode" | "key" | "logdata")
+                            || ["passwd", "pwd", "credential", "privatekey", "pvtkey", "accesskey"]
+                                .iter()
+                                .any(|needle| key.contains(*needle))))
                 {
                     *value = serde_json::Value::String("[REDACTED]".to_string());
                 } else {
-                    redact_connection_debug_value(value);
+                    redact_connection_debug_value(value, key == "jdbcdriverproperties");
                 }
             }
         }
         serde_json::Value::Array(values) => {
             for value in values {
-                redact_connection_debug_value(value);
+                redact_connection_debug_value(value, driver_properties);
             }
         }
         _ => {}
@@ -973,6 +1002,8 @@ struct ConnectionConfigData {
     #[serde(default)]
     pub jdbc_driver_paths: Vec<String>,
     #[serde(default)]
+    pub jdbc_driver_properties: BTreeMap<String, String>,
+    #[serde(default)]
     pub one_time: bool,
     #[serde(default = "default_true")]
     pub save_password: bool,
@@ -1060,6 +1091,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             connection_secrets: data.connection_secrets,
             jdbc_driver_class: data.jdbc_driver_class,
             jdbc_driver_paths: data.jdbc_driver_paths,
+            jdbc_driver_properties: normalize_jdbc_driver_properties(&data.jdbc_driver_properties),
             one_time: data.one_time,
             save_password: data.save_password,
             read_only: data.read_only,
@@ -1393,6 +1425,7 @@ impl ConnectionConfig {
                 config.driver_label = Some("TDengine".to_string());
             }
         }
+        config.jdbc_driver_properties = normalize_jdbc_driver_properties(&config.jdbc_driver_properties);
         config
     }
 
@@ -3799,6 +3832,7 @@ mod tests {
             connection_secrets: Default::default(),
             jdbc_driver_class: None,
             jdbc_driver_paths: Vec::new(),
+            jdbc_driver_properties: std::collections::BTreeMap::new(),
             one_time: false,
             save_password: true,
             read_only: false,
@@ -3819,13 +3853,73 @@ mod tests {
             "consulToken": "consul-secret",
             "nested": { "OIDCClientSecret": "oidc-secret", "visible": "safe" }
         }));
+        config.jdbc_driver_properties.insert("sslKeyStorePassword".into(), "jdbc-prop-secret".into());
+        config.jdbc_driver_properties.insert("sm4Mode".into(), "CBC".into());
 
         let output = format!("{config:?}");
-        for secret in ["database-password", "inline-secret", "CREATE SECRET leaked", "consul-secret", "oidc-secret"] {
+        for secret in [
+            "database-password",
+            "inline-secret",
+            "CREATE SECRET leaked",
+            "consul-secret",
+            "oidc-secret",
+            "jdbc-prop-secret",
+        ] {
             assert!(!output.contains(secret));
         }
         assert!(output.contains("[REDACTED]"));
         assert!(output.contains("safe"));
+        assert!(output.contains("CBC"));
+    }
+
+    #[test]
+    fn jdbc_driver_properties_defaults_empty_and_normalizes_keys() {
+        let legacy: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "legacy-jdbc",
+            "name": "Legacy JDBC",
+            "db_type": "jdbc",
+            "host": "",
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": null
+        }))
+        .unwrap();
+        assert!(legacy.jdbc_driver_properties.is_empty());
+        assert!(serde_json::to_value(&legacy).unwrap().get("jdbc_driver_properties").is_none());
+
+        let with_props: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "sm-jdbc",
+            "name": "SM JDBC",
+            "db_type": "jdbc",
+            "host": "",
+            "port": 0,
+            "username": "SYSDBA",
+            "password": "",
+            "database": null,
+            "jdbc_driver_properties": {
+                "  cipherPath  ": "/opt/sm",
+                "   ": "ignored",
+                " keyStorePwd ": "store-secret",
+                "extraCredentials": "credential-secret",
+                "access.key": "access-secret",
+                "sm4Mode": "CBC"
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            with_props.jdbc_driver_properties,
+            std::collections::BTreeMap::from([
+                ("access.key".to_string(), "access-secret".to_string()),
+                ("cipherPath".to_string(), "/opt/sm".to_string()),
+                ("extraCredentials".to_string(), "credential-secret".to_string()),
+                ("keyStorePwd".to_string(), "store-secret".to_string()),
+                ("sm4Mode".to_string(), "CBC".to_string()),
+            ])
+        );
+        let debug = format!("{with_props:?}");
+        assert!(!debug.contains("-secret"));
+        assert!(debug.contains("CBC"));
     }
 
     #[test]

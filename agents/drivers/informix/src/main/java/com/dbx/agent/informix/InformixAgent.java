@@ -50,7 +50,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
     private String loginOwner = "";
 
     public InformixAgent() {
-        this((url, params) -> DriverManager.getConnection(url, params.getUsername(), params.getPassword()));
+        this.connectionOpener = (url, params) -> DriverManager.getConnection(url, buildConnectionProperties(params));
     }
 
     InformixAgent(ConnectionOpener connectionOpener) {
@@ -406,6 +406,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
             params.getJdbc_driver_paths()
         );
         copy.setPort_explicit(params.isPort_explicit());
+        copy.setJdbc_driver_properties(params.getJdbc_driver_properties());
         copy.setSsl(params.isSsl());
         copy.setCa_cert_path(params.getCa_cert_path());
         copy.setClient_cert_path(params.getClient_cert_path());

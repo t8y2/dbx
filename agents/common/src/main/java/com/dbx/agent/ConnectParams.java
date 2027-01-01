@@ -2,6 +2,7 @@ package com.dbx.agent;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 public final class ConnectParams {
@@ -16,6 +17,8 @@ public final class ConnectParams {
     private boolean mysql_compat_mode;
     private String jdbc_driver_class;
     private List<String> jdbc_driver_paths;
+    /** Custom key-value entries passed directly to JDBC DriverManager/Driver Properties. */
+    private Map<String, String> jdbc_driver_properties;
     private boolean ssl;
     private String ca_cert_path;
     private String client_cert_path;
@@ -156,6 +159,14 @@ public final class ConnectParams {
         this.jdbc_driver_paths = jdbc_driver_paths;
     }
 
+    public Map<String, String> getJdbc_driver_properties() {
+        return jdbc_driver_properties == null ? Collections.emptyMap() : jdbc_driver_properties;
+    }
+
+    public void setJdbc_driver_properties(Map<String, String> jdbc_driver_properties) {
+        this.jdbc_driver_properties = jdbc_driver_properties;
+    }
+
     public boolean isSsl() {
         return ssl;
     }
@@ -244,6 +255,7 @@ public final class ConnectParams {
             && mysql_compat_mode == that.mysql_compat_mode
             && Objects.equals(jdbc_driver_class, that.jdbc_driver_class)
             && Objects.equals(jdbc_driver_paths, that.jdbc_driver_paths)
+            && Objects.equals(getJdbc_driver_properties(), that.getJdbc_driver_properties())
             && ssl == that.ssl
             && Objects.equals(ca_cert_path, that.ca_cert_path)
             && Objects.equals(client_cert_path, that.client_cert_path)
@@ -258,7 +270,7 @@ public final class ConnectParams {
     @Override
     public int hashCode() {
         return Objects.hash(host, port, database, username, password, url_params, connection_string,
-            port_explicit, mysql_compat_mode, jdbc_driver_class, jdbc_driver_paths, ssl, ca_cert_path, client_cert_path, client_key_path, gbase_server, informix_server, sessionRole, driver_profile, getInit_batches());
+            port_explicit, mysql_compat_mode, jdbc_driver_class, jdbc_driver_paths, getJdbc_driver_properties(), ssl, ca_cert_path, client_cert_path, client_key_path, gbase_server, informix_server, sessionRole, driver_profile, getInit_batches());
     }
 
     @Override
@@ -274,6 +286,7 @@ public final class ConnectParams {
             + ", mysql_compat_mode=" + mysql_compat_mode
             + ", jdbc_driver_class=" + jdbc_driver_class
             + ", jdbc_driver_paths=" + jdbc_driver_paths
+            + ", jdbc_driver_properties_keys=" + getJdbc_driver_properties().keySet()
             + ", ssl=" + ssl
             + ", ca_cert_path=" + ca_cert_path
             + ", client_cert_path=" + client_cert_path

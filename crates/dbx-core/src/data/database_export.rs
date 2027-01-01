@@ -2613,6 +2613,8 @@ fn is_export_insert_column(
         && (database_type != Some(DatabaseType::Postgres) || !is_postgres_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Mysql) || !is_mysql_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Kingbase) || !is_postgres_computed_column_extra(column_extra))
+        && (!database_type.is_some_and(crate::data::oracle_generated::applies_to)
+            || !is_mysql_generated_column_extra(column_extra))
 }
 
 fn is_postgres_json_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {
@@ -6835,6 +6837,23 @@ async fn export_database_sql_core_inner_with_phases(
             let mut col_types = export_columns.iter().map(|c| Some(c.data_type.clone())).collect::<Vec<_>>();
             let mut col_extras = export_columns.iter().map(|c| c.extra.clone()).collect::<Vec<_>>();
             let tree_device = tree_mode.then(|| iotdb_export::device(Some(&request.schema), table_name));
+            let mut identity_restore = None;
+            if crate::data::oracle_generated::applies_to(db_type) {
+                let generated =
+                    crate::data::oracle_generated::read(state, &pool_key, &request.schema, table_name).await;
+                for (name, extra) in col_names.iter().zip(col_extras.iter_mut()) {
+                    if generated.virtual_columns.contains(name) {
+                        *extra = Some(crate::data::oracle_generated::VIRTUAL_COLUMN_EXTRA.to_string());
+                    }
+                }
+                if let Some(identity) = generated.identity.filter(|identity| col_names.contains(&identity.column)) {
+                    let table = crate::transfer::qualified_table(table_name, &request.schema, &db_type, None);
+                    if let Some(sql) = identity.allow_values_sql(&table) {
+                        writeln!(file, "{sql};\n").map_err(|e| format!("Failed to write file: {e}"))?;
+                    }
+                    identity_restore = Some(identity.restore_sql(&table));
+                }
+            }
             if tree_mode {
                 iotdb_export::add_implicit_time(&mut col_names, &mut col_types, &mut col_extras);
             }
@@ -7348,6 +7367,9 @@ async fn export_database_sql_core_inner_with_phases(
                         }
                     }
                 }
+            }
+            if let Some(sql) = identity_restore {
+                writeln!(file, "{sql};\n").map_err(|e| format!("Failed to write file: {e}"))?;
             }
         }
 
@@ -11893,6 +11915,17 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 "INSERT INTO `users` (`id`, `name`) VALUES (2, 'Linus');",
             ]
         );
+    }
+
+    #[test]
+    fn oracle_virtual_columns_are_not_insertable() {
+        use super::is_export_insert_column;
+
+        let extra = Some(crate::data::oracle_generated::VIRTUAL_COLUMN_EXTRA);
+        for database in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            assert!(!is_export_insert_column(Some(database), "TAX", Some("NUMBER"), extra), "{database:?}");
+            assert!(is_export_insert_column(Some(database), "AMOUNT", Some("NUMBER"), None), "{database:?}");
+        }
     }
 
     #[test]

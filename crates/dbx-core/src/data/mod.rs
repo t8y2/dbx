@@ -12,6 +12,7 @@ mod iotdb_export;
 pub mod mongodb_dump;
 pub mod mongodb_import_export;
 pub mod navicat_nb3;
+pub(crate) mod oracle_generated;
 pub mod query_result_export;
 mod sample_pairing;
 pub mod script_generator;

@@ -2002,6 +2002,18 @@ async fn export_table_data_core_inner(
         }
     }
 
+    if request.format.eq_ignore_ascii_case("sql") && crate::data::oracle_generated::applies_to(db_type) {
+        // An INSERT cannot write a virtual column (ORA-54013).
+        let schema = request.schema.as_deref().unwrap_or("");
+        let generated = crate::data::oracle_generated::read(state, &pool_key, schema, &request.table_name).await;
+        column_extras.resize(col_names.len(), None);
+        for (name, extra) in col_names.iter().zip(column_extras.iter_mut()) {
+            if generated.virtual_columns.contains(name) {
+                *extra = Some(crate::data::oracle_generated::VIRTUAL_COLUMN_EXTRA.to_string());
+            }
+        }
+    }
+
     // First validate against the projected/known columns with zero extra metadata
     // round trips. If that passes on an A/default -> B quote override for a
     // column-subset export whose filter/sort still contains a double-quoted token

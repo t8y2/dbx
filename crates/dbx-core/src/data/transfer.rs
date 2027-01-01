@@ -17320,15 +17320,19 @@ where
         apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
     }
 
-    // PostgreSQL and KingbaseES compute generated expressions at the target. Filter the
+    let oracle_generated = if crate::data::oracle_generated::applies_to(*target_db_type) {
+        crate::data::oracle_generated::read(state, target_pool_key, &request.target_schema, &target_table).await
+    } else {
+        Default::default()
+    };
+
+    // PostgreSQL, KingbaseES and Oracle compute generated expressions at the target. Filter the
     // resolved target names so a computed source stays writable into a plain target.
-    let postgres_generated_columns = target_generated_columns(target_db_type, &target_columns);
-    if write_col_names
-        .iter()
-        .any(|name| postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name)))
+    let mut generated_columns = target_generated_columns(target_db_type, &target_columns);
+    generated_columns.extend(oracle_generated.virtual_columns);
+    if write_col_names.iter().any(|name| generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name)))
     {
-        let keep =
-            |name: &str| !postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name));
+        let keep = |name: &str| !generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name));
         let mut kept_columns = Vec::with_capacity(writable_columns.len());
         let mut kept_names = Vec::with_capacity(write_col_names.len());
         let mut kept_types = Vec::with_capacity(col_types.len());
@@ -17411,7 +17415,7 @@ where
             let pks: Vec<String> = transfer_key_columns(&target_columns, target_db_type)
                 .into_iter()
                 .filter(|name| {
-                    postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name))
+                    generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name))
                         || col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name))
                 })
                 .collect();
@@ -17431,6 +17435,26 @@ where
     let overrides_postgres_system_values = !target_is_opengauss
         && matches!(target_db_type, DatabaseType::Postgres | DatabaseType::Kingbase | DatabaseType::H2)
         && selected_columns_include_postgres_generated_always_identity_columns(&col_names, &target_columns);
+    // Oracle refuses copied values of an identity that is `GENERATED ALWAYS`, and its sequence
+    // has to move past them. The statement is also queued, so a failed copy restores the column.
+    let identity_restore = match oracle_generated
+        .identity
+        .filter(|identity| write_col_names.iter().any(|name| name.eq_ignore_ascii_case(&identity.column)))
+    {
+        Some(identity) => {
+            let full_table = qualified_table(&target_table, &request.target_schema, target_db_type, None);
+            if let Some(sql) = identity.allow_values_sql(&full_table) {
+                execute_on_pool(state, target_pool_key, &sql)
+                    .await
+                    .map_err(|error| format!("Failed to accept identity values in '{target_table}': {error}"))?;
+            }
+            let restore = identity.restore_sql(&full_table);
+            pending_fk_alters.push((target_table.clone(), restore.clone()));
+            Some(restore)
+        }
+        None => None,
+    };
+
     // Transfer data in batches
     let batch_size = mysql_batch::rows_per_page(
         state,
@@ -18224,6 +18248,13 @@ where
         tx.finish(&request.transfer_id, transfer_result).await?;
     } else {
         transfer_result?;
+    }
+
+    if let Some(sql) = identity_restore {
+        execute_on_pool(state, target_pool_key, &sql)
+            .await
+            .map_err(|error| format!("Failed to restore the identity column of '{target_table}': {error}"))?;
+        pending_fk_alters.retain(|(_, queued)| queued != &sql);
     }
 
     if *target_db_type == DatabaseType::Xugu && total_transferred > 0 {

@@ -628,3 +628,96 @@ async fn live_mysql_database_export_refuses_a_destination_that_vanished_before_i
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A dump restored into a database with another name must give the same rows, also where the
+/// name of the database was all that told two relations apart.
+#[tokio::test]
+#[ignore = "requires a disposable MySQL endpoint"]
+async fn live_mysql_views_give_the_same_rows_in_a_database_with_another_name() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let connection_id = format!("live-mysql-views-{suffix}");
+    let [source, other, target] = ["src", "crm", "new"].map(|name| format!("dbx_{name}_{suffix}"));
+    let dir = std::env::temp_dir().join(format!("dbx-live-mysql-views-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(connection_id.clone(), live_mysql_config(&connection_id));
+    let run = async |database: &str, sql: &str| {
+        execute_sql_statement(&state, &connection_id, database, sql, None, None).await
+    };
+
+    let views = [
+        // The subquery reads the outer table.
+        ("outer_reference", format!("SELECT `{source}`.t.id FROM `{source}`.t WHERE EXISTS (SELECT 1 FROM `{other}`.t WHERE `{other}`.t.id = `{source}`.t.id)")),
+        // A common table expression has the name of a table.
+        ("shadowed_table", format!("WITH t AS (SELECT id FROM `{source}`.t WHERE id > 1) SELECT s.id, t.id AS n FROM `{source}`.t s LEFT JOIN t ON t.id = s.id")),
+        ("shadowed_reference", format!("WITH t AS (SELECT 5 AS id) SELECT `{source}`.t.id, c.id AS n FROM `{source}`.t JOIN t c")),
+        // `FROM` in an expression, where the alias of a table is the name of the database.
+        ("extracted_year", format!("SELECT EXTRACT(YEAR FROM `{source}`.created_at) AS y FROM `{source}`.orders `{source}` JOIN `{source}`.t ON t.id = `{source}`.id")),
+        ("own_alias", format!("SELECT a.id, b.id AS n FROM `{source}`.t a JOIN `{source}`.orders t ON t.id = a.id JOIN `{source}`.t b ON b.id = t.id")),
+    ];
+    let test_result = async {
+        for database in [&source, &other, &target] {
+            run("", &format!("CREATE DATABASE `{database}`")).await?;
+        }
+        for sql in [
+            format!("CREATE TABLE `{source}`.t (id INT PRIMARY KEY, created_at DATETIME)"),
+            format!("INSERT INTO `{source}`.t VALUES (1, '2001-01-01'), (2, '2002-01-01')"),
+            format!("CREATE TABLE `{source}`.orders (id INT PRIMARY KEY, created_at DATETIME)"),
+            format!("INSERT INTO `{source}`.orders VALUES (1, '2024-01-01'), (2, '2025-01-01')"),
+            format!("CREATE TABLE `{other}`.t (id INT PRIMARY KEY)"),
+            format!("INSERT INTO `{other}`.t VALUES (1)"),
+        ] {
+            run("", &sql).await?;
+        }
+        let mut expected = Vec::new();
+        for (name, select) in &views {
+            run("", &format!("CREATE VIEW `{source}`.`{name}` AS {select}")).await?;
+            expected.push(run(&source, &format!("SELECT * FROM `{name}` ORDER BY 1")).await?.rows);
+        }
+
+        let file_path = dir.join("views.sql");
+        let request: DatabaseExportRequest = serde_json::from_value(serde_json::json!({
+            "exportId": connection_id,
+            "connectionId": connection_id,
+            "database": source,
+            "schema": source,
+            "filePath": file_path,
+            "selectedTables": [],
+            "includeStructure": true,
+            "includeData": true,
+            "includeObjects": true,
+            "dropTableIfExists": true,
+            "failOnError": true,
+            "batchSize": 1000,
+        }))
+        .map_err(|error| error.to_string())?;
+        export_database_sql_core(&state, &request, |_| {}).await?;
+        let import: SqlFileRequest = serde_json::from_value(serde_json::json!({
+            "executionId": connection_id,
+            "connectionId": connection_id,
+            "database": target,
+            "filePath": file_path,
+            "continueOnError": false,
+        }))
+        .map_err(|error| error.to_string())?;
+        let token = CancellationToken::new();
+        execute_sql_file_path(&state, &import, &file_path, token, std::time::Instant::now(), |_| {}).await?;
+
+        // Without its source, a view that still reads it fails.
+        run("", &format!("DROP DATABASE `{source}`")).await?;
+        for ((name, _), expected) in views.iter().zip(expected) {
+            let rows = run(&target, &format!("SELECT * FROM `{name}` ORDER BY 1")).await?.rows;
+            if rows != expected || rows.is_empty() {
+                return Err(format!("{name}: {rows:?} instead of {expected:?}"));
+            }
+        }
+        Ok::<_, String>(())
+    }
+    .await;
+    for database in [&source, &other, &target] {
+        run("", &format!("DROP DATABASE IF EXISTS `{database}`")).await.unwrap();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    test_result.unwrap();
+}

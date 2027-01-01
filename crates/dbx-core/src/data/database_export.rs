@@ -7419,7 +7419,11 @@ async fn export_database_sql_core_inner_with_phases(
             )
             .await
             {
-                Ok(obj_source) => {
+                Ok(mut obj_source) => {
+                    if db_type == DatabaseType::Mysql {
+                        let own = if request.schema.is_empty() { &request.database } else { &request.schema };
+                        obj_source.source = super::mysql_view_ddl::unqualify_mysql_view_ddl(&obj_source.source, own);
+                    }
                     let source = build_database_export_object_source_sql_with_quote(
                         db_type,
                         &ObjectSourceKind::View,

@@ -51,6 +51,11 @@ describe("local SQL relationship diagram", () => {
     expect(result.skipped).toBe(2);
   });
 
+  it("resolves omitted targets in declared primary key order even when the parent comes last", () => {
+    const diagram = parseLocalDdlDiagram("CREATE TABLE child (a int, b int, FOREIGN KEY (a,b) REFERENCES parent); CREATE TABLE parent (PRIMARY KEY(y,x), x int, y int);", "postgres");
+    expect(diagram.relationships.map((rel) => rel.targetColumn)).toEqual(["y", "x"]);
+  });
+
   it.each(["SELECT 1", "CREATE TABLE t (id int", "CREATE TABLE t (id int); CREATE TABLE t (x int)", "CREATE TABLE t (id int, id text)", "CREATE TABLE t AS SELECT 1", "CREATE TABLE t (id int DEFAULT 'x)", " ".repeat(MAX_LOCAL_SCHEMA_SQL_LENGTH + 1)])(
     "rejects invalid, ambiguous or oversized input %#",
     (sql) => {

@@ -70,7 +70,7 @@ export function buildSqlLocalSchemaOverlay(sql: string, options: SqlSemanticBuil
   return { tables: [...tables.values()] };
 }
 
-function splitStatements(tokens: readonly SqlSemanticToken[]): SqlSemanticToken[][] {
+export function splitStatements(tokens: readonly SqlSemanticToken[]): SqlSemanticToken[][] {
   const statements: SqlSemanticToken[][] = [];
   let current: SqlSemanticToken[] = [];
   for (const token of tokens) {
@@ -84,18 +84,18 @@ function splitStatements(tokens: readonly SqlSemanticToken[]): SqlSemanticToken[
   return statements;
 }
 
-function createTableNameIndex(tokens: readonly SqlSemanticToken[]): number {
+export function createTableNameIndex(tokens: readonly SqlSemanticToken[]): number {
   if (tokens[0]?.normalized !== "create") return -1;
   let index = 1;
   while (CREATE_TABLE_MODIFIERS.has(tokens[index]?.normalized ?? "")) index += 1;
   return tokens[index]?.normalized === "table" ? index + 1 : -1;
 }
 
-function skipIfNotExists(tokens: readonly SqlSemanticToken[], index: number): number {
+export function skipIfNotExists(tokens: readonly SqlSemanticToken[], index: number): number {
   return tokens[index]?.normalized === "if" && tokens[index + 1]?.normalized === "not" && tokens[index + 2]?.normalized === "exists" ? index + 3 : index;
 }
 
-function readQualifiedName(tokens: readonly SqlSemanticToken[], start: number, adapter: ReturnType<typeof sqlSemanticDialectFor>): QualifiedLocalName | null {
+export function readQualifiedName(tokens: readonly SqlSemanticToken[], start: number, adapter: ReturnType<typeof sqlSemanticDialectFor>): QualifiedLocalName | null {
   const parts: QualifiedLocalName["parts"] = [];
   let index = start;
   while (tokenIsIdentifier(tokens[index])) {
@@ -155,7 +155,7 @@ function columnDefinitions(statement: readonly SqlSemanticToken[], openIndex: nu
   return columns;
 }
 
-function columnDefinition(tokens: readonly SqlSemanticToken[], table: string, schema: string | undefined, adapter: ReturnType<typeof sqlSemanticDialectFor>): SqlLocalSchemaColumn | null {
+export function columnDefinition(tokens: readonly SqlSemanticToken[], table: string, schema: string | undefined, adapter: ReturnType<typeof sqlSemanticDialectFor>): SqlLocalSchemaColumn | null {
   const first = tokens[0];
   if (!tokenIsIdentifier(first) || (first.kind === "word" && TABLE_CONSTRAINT_START.has(first.normalized))) return null;
   const quoted = first.kind === "quoted_identifier";
@@ -187,7 +187,7 @@ function columnDefinition(tokens: readonly SqlSemanticToken[], table: string, sc
   };
 }
 
-function splitByDepthComma(tokens: readonly SqlSemanticToken[], depth: number): SqlSemanticToken[][] {
+export function splitByDepthComma(tokens: readonly SqlSemanticToken[], depth: number): SqlSemanticToken[][] {
   const groups: SqlSemanticToken[][] = [];
   let current: SqlSemanticToken[] = [];
   for (const token of tokens) {

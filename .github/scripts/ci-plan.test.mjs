@@ -23,7 +23,7 @@ const graph = {
   "dbx-ai-provider": ["dbx-platform"],
   "dbx-plugin-runtime": ["dbx-platform", "dbx-types"],
   "dbx-driver-support": ["dbx-platform", "dbx-types"],
-  "dbx-driver-agent": ["dbx-platform", "dbx-sql-core", "dbx-types"],
+  "dbx-driver-agent": ["dbx-platform", "dbx-sql-core", "dbx-types", "dbx-driver-support"],
   "dbx-driver-elasticsearch": ["dbx-driver-support", "dbx-types"],
   "dbx-driver-mongodb": ["dbx-driver-support", "dbx-types"],
   "dbx-driver-mysql": ["dbx-driver-support", "dbx-sql-core", "dbx-sql-dialect", "dbx-types"],

@@ -5,32 +5,49 @@
 
 use serde_json::Value;
 
+/// How to write a map. `{'k':1}` is fast in the VALUES of an INSERT and wrong anywhere else.
+#[derive(Clone, Copy)]
+pub enum ClickHouseMapSyntax {
+    InsertValues,
+    Expression,
+}
+
 /// The literal of an array, map or tuple for its column type. `None` when the type is none of
 /// these, or the value has another shape.
-pub fn format_clickhouse_nested_sql_literal(value: &Value, column_type: &str) -> Option<String> {
+pub fn format_clickhouse_nested_sql_literal(
+    value: &Value,
+    column_type: &str,
+    maps: ClickHouseMapSyntax,
+) -> Option<String> {
     let (name, _) = type_parts(column_type);
     if !matches!(name, "Array" | "Map" | "Tuple") || !(value.is_array() || value.is_object()) {
         return None;
     }
-    literal(value, column_type)
+    literal(value, column_type, maps)
 }
 
-fn literal(value: &Value, column_type: &str) -> Option<String> {
+fn literal(value: &Value, column_type: &str, maps: ClickHouseMapSyntax) -> Option<String> {
     if value.is_null() {
         return Some("NULL".to_string());
     }
     let (name, arguments) = type_parts(column_type);
     match name {
         "Array" => {
-            let values = value.as_array()?.iter().map(|value| literal(value, arguments));
+            let values = value.as_array()?.iter().map(|value| literal(value, arguments, maps));
             Some(format!("[{}]", values.collect::<Option<Vec<_>>>()?.join(",")))
         }
         "Map" => {
             let [key_type, value_type] = split_arguments(arguments)[..] else { return None };
             let entries = value.as_object()?.iter().map(|(key, value)| {
-                Some(format!("{}:{}", scalar(&Value::String(key.clone()), key_type)?, literal(value, value_type)?))
+                let separator = if matches!(maps, ClickHouseMapSyntax::InsertValues) { ':' } else { ',' };
+                let key = scalar(&Value::String(key.clone()), key_type)?;
+                Some(format!("{key}{separator}{}", literal(value, value_type, maps)?))
             });
-            Some(format!("{{{}}}", entries.collect::<Option<Vec<_>>>()?.join(",")))
+            let entries = entries.collect::<Option<Vec<_>>>()?.join(",");
+            Some(match maps {
+                ClickHouseMapSyntax::InsertValues => format!("{{{entries}}}"),
+                ClickHouseMapSyntax::Expression => format!("map({entries})"),
+            })
         }
         "Tuple" => {
             let elements = split_arguments(arguments);
@@ -41,9 +58,11 @@ fn literal(value: &Value, column_type: &str) -> Option<String> {
             let values = elements.iter().enumerate().map(|(index, element)| {
                 let (name, element_type) = tuple_element(element);
                 let value = if value.is_array() { value.get(index) } else { value.get(name.as_deref()?) };
-                literal(value?, element_type)
+                literal(value?, element_type, maps)
             });
-            Some(format!("({})", values.collect::<Option<Vec<_>>>()?.join(",")))
+            let values = values.collect::<Option<Vec<_>>>()?.join(",");
+            // `(3)` is the number 3.
+            Some(if size == 1 { format!("tuple({values})") } else { format!("({values})") })
         }
         _ => scalar(value, column_type),
     }
@@ -63,8 +82,29 @@ fn scalar(value: &Value, column_type: &str) -> Option<String> {
     Some(if is_number || (name == "Bool" && matches!(text.as_str(), "true" | "false")) {
         text
     } else {
-        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
+        string_literal(&text)
     })
+}
+
+/// Control characters would change the layout of a script, or end it early in some tools.
+fn string_literal(text: &str) -> String {
+    let mut literal = String::from("'");
+    for character in text.chars() {
+        match character {
+            '\\' => literal.push_str("\\\\"),
+            '\'' => literal.push_str("''"),
+            '\0' => literal.push_str("\\0"),
+            '\n' => literal.push_str("\\n"),
+            '\r' => literal.push_str("\\r"),
+            '\t' => literal.push_str("\\t"),
+            '\x08' => literal.push_str("\\b"),
+            '\x0c' => literal.push_str("\\f"),
+            '\x1a' => literal.push_str("\\x1a"),
+            _ => literal.push(character),
+        }
+    }
+    literal.push('\'');
+    literal
 }
 
 /// `Map(String, Int32)` as `Map` and `String, Int32`, without `Nullable` and `LowCardinality`.
@@ -160,7 +200,8 @@ mod tests {
             ("Map(UInt8, Date)", json!({"1": "2026-01-02"}), "{1:'2026-01-02'}"),
             ("Tuple(a Int32, b String)", json!({"b": "x", "a": 1}), "(1,'x')"),
             ("Tuple(Int32, String)", json!([1, "x"]), "(1,'x')"),
-            ("Tuple(Int32)", json!([3]), "(3)"),
+            ("Tuple(Int32)", json!([3]), "tuple(3)"),
+            ("Map(String, String)", json!({"a\n": "\0\u{1a}\t"}), r"{'a\n':'\0\x1a\t'}"),
             ("Tuple(`odd name` UUID, n Nullable(Int64))", json!({"odd name": "a0ee", "n": null}), "('a0ee',NULL)"),
             ("Tuple(e Enum8('a' = 1, 'b, c)' = 2), f Bool)", json!({"e": "b, c)", "f": true}), "('b, c)',true)"),
             (
@@ -177,11 +218,20 @@ mod tests {
             ("Array(String)", json!([]), "[]"),
         ] {
             assert_eq!(
-                format_clickhouse_nested_sql_literal(&value, column_type).as_deref(),
+                format_clickhouse_nested_sql_literal(&value, column_type, ClickHouseMapSyntax::InsertValues).as_deref(),
                 Some(expected),
                 "{column_type}"
             );
         }
+    }
+
+    #[test]
+    fn maps_in_expressions_use_the_function() {
+        let literal = |value, column_type| {
+            format_clickhouse_nested_sql_literal(&value, column_type, ClickHouseMapSyntax::Expression).unwrap()
+        };
+        assert_eq!(literal(json!({"k": {"a": 1}}), "Map(String, Map(String, Int32))"), "map('k',map('a',1))");
+        assert_eq!(literal(json!({}), "Map(String, Int32)"), "map()");
     }
 
     #[test]
@@ -194,7 +244,11 @@ mod tests {
             ("Tuple(a Int32)", json!({"b": 1})),
             ("text", json!([1])),
         ] {
-            assert_eq!(format_clickhouse_nested_sql_literal(&value, column_type), None, "{column_type}");
+            assert_eq!(
+                format_clickhouse_nested_sql_literal(&value, column_type, ClickHouseMapSyntax::InsertValues),
+                None,
+                "{column_type}"
+            );
         }
     }
 }

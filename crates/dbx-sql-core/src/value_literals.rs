@@ -1,6 +1,6 @@
 mod clickhouse;
 
-pub use clickhouse::format_clickhouse_nested_sql_literal;
+pub use clickhouse::{format_clickhouse_nested_sql_literal, ClickHouseMapSyntax};
 
 pub fn format_pg_array_sql_literal(arr: &[serde_json::Value]) -> String {
     if arr.is_empty() {

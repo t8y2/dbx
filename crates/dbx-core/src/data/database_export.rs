@@ -28,7 +28,7 @@ use crate::transfer::{
     quote_identifier_with_explicit_quote, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
 };
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
-use dbx_sql::value_literals::{format_clickhouse_nested_sql_literal, format_pg_array_text};
+use dbx_sql::value_literals::{format_clickhouse_nested_sql_literal, format_pg_array_text, ClickHouseMapSyntax};
 use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 
 static EXPORT_CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
@@ -1177,7 +1177,9 @@ fn format_export_sql_literal_typed(
         }
     }
     if database_type == Some(DatabaseType::ClickHouse) {
-        if let Some(literal) = column_type.and_then(|kind| format_clickhouse_nested_sql_literal(value, kind)) {
+        if let Some(literal) = column_type
+            .and_then(|kind| format_clickhouse_nested_sql_literal(value, kind, ClickHouseMapSyntax::InsertValues))
+        {
             return literal;
         }
     }

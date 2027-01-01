@@ -349,6 +349,12 @@ function updateStructureDraft(draft: TableStructureEditorDraft | undefined, orig
   const tab = originTabId === undefined ? props.activeTab : queryStore.tabs.find((item) => item.id === originTabId);
   if (tab?.mode === "structure") tab.structureDraft = draft;
 }
+/** A query goes the way of the editor, which asks before SQL that changes data. */
+function reexecuteMissingResult() {
+  const tab = props.activeTab;
+  if (tab.mode === "query") emit("execute", tab.id, tab.lastExecutedSql ?? tab.sql);
+  else void queryStore.reloadEvictedTab(tab.id, { reexecuteOnMissing: true });
+}
 /** Clear a consumed editor reveal request so a later normal tab re-visit doesn't re-jump. */
 function clearEditorRevealRequest(tab: { editorRevealRequest?: unknown }): void {
   if (tab.editorRevealRequest !== undefined) {
@@ -3892,7 +3898,7 @@ defineExpose({
               />
               <div v-else-if="activeTab.resultEvicted && activeTab.resultCacheState === 'missing'" class="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
                 <div>{{ t("grid.cachedResultUnavailable") }}</div>
-                <Button v-if="(activeTab.lastExecutedSql ?? activeTab.sql)?.trim()" variant="secondary" size="sm" @click="queryStore.reloadEvictedTab(activeTab.id, { reexecuteOnMissing: true })">
+                <Button v-if="(activeTab.lastExecutedSql ?? activeTab.sql)?.trim()" variant="secondary" size="sm" @click="reexecuteMissingResult">
                   {{ t("grid.reexecuteQuery") }}
                 </Button>
               </div>

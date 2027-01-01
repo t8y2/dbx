@@ -250,6 +250,7 @@ pub async fn list_indexes(client: &TursoClient, _schema: &str, table: &str) -> R
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
     }
 

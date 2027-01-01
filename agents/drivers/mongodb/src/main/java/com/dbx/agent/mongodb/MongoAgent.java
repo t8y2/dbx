@@ -1108,14 +1108,21 @@ public final class MongoAgent {
             iterable = iterable.collation(collation);
         }
 
+        boolean sqlTransfer = params.has("sql_transfer") && params.get("sql_transfer").getAsBoolean();
         List<JsonObject> documents = new ArrayList<>();
         List<JsonObject> canonicalDocuments = new ArrayList<>();
         for (Document document : iterable) {
-            documents.add(bsonToExtendedJson(document));
-            canonicalDocuments.add(bsonToCanonicalExtendedJson(document));
+            if (sqlTransfer) {
+                documents.add(bsonToSqlTransferJson(document));
+            } else {
+                documents.add(bsonToExtendedJson(document));
+                canonicalDocuments.add(bsonToCanonicalExtendedJson(document));
+            }
         }
         Map<String, Object> result = documentQueryResult(documents, total);
-        result.put("extended_documents", canonicalDocuments);
+        if (!sqlTransfer) {
+            result.put("extended_documents", canonicalDocuments);
+        }
         return result;
     }
 
@@ -2500,8 +2507,11 @@ public final class MongoAgent {
     }
 
     static JsonObject bsonToExtendedJson(Document doc) {
-        JsonObject relaxed = JsonParser.parseString(doc.toJson(EXTENDED_JSON_SETTINGS)).getAsJsonObject();
-        return preserveUnsafeLongsForJsonClients(doc, relaxed).getAsJsonObject();
+        return preserveUnsafeLongsForJsonClients(doc, bsonToSqlTransferJson(doc)).getAsJsonObject();
+    }
+
+    static JsonObject bsonToSqlTransferJson(Document doc) {
+        return JsonParser.parseString(doc.toJson(EXTENDED_JSON_SETTINGS)).getAsJsonObject();
     }
 
     static JsonObject bsonToCanonicalExtendedJson(Document doc) {

@@ -36,7 +36,7 @@ use crate::sql_dialect::{
     TablePaginationStrategy,
 };
 use crate::value_literals::{
-    format_ch_array_sql_literal, format_clickhouse_nested_sql_literal, format_pg_array_sql_literal,
+    format_ch_array_sql_literal, format_clickhouse_nested_sql_literal, format_pg_array_sql_literal, ClickHouseMapSyntax,
 };
 use crate::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 use dbx_types::types::{is_opaque_aggregate_state_type, SpatialColumn};
@@ -3760,7 +3760,12 @@ pub(crate) fn format_grid_sql_literal_with_context(
     }
     if database_type == Some(DatabaseType::ClickHouse) {
         let data_type = column_info.map(|column| column.data_type.as_str());
-        if let Some(literal) = data_type.and_then(|kind| format_clickhouse_nested_sql_literal(value, kind)) {
+        // An edited cell holds the JSON text of the value.
+        let edited = value.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let value = edited.as_ref().unwrap_or(value);
+        if let Some(literal) = data_type
+            .and_then(|kind| format_clickhouse_nested_sql_literal(value, kind, ClickHouseMapSyntax::Expression))
+        {
             return literal;
         }
     }
@@ -6088,7 +6093,7 @@ fn column_like_filter_ref(
     }
 }
 
-fn is_postgres_like_pattern_database(database_type: Option<DatabaseType>) -> bool {
+pub(crate) fn is_postgres_like_pattern_database(database_type: Option<DatabaseType>) -> bool {
     matches!(
         database_type,
         Some(
@@ -8999,6 +9004,21 @@ mod tests {
         );
         for database_type in [DatabaseType::ClickHouse, DatabaseType::Databend] {
             assert_eq!(format_grid_sql_literal(&json!([1, 2]), Some(database_type), None), "[1,2]");
+        }
+    }
+
+    #[test]
+    fn edited_clickhouse_maps_and_tuples_follow_their_type() {
+        for (data_type, text, expected) in [
+            ("Map(String, Int32)", r#"{"k": 1}"#, "map('k',1)"),
+            ("Tuple(a Int32, b String)", r#"{"a": 1, "b": "x"}"#, "(1,'x')"),
+            ("Array(String)", r#"["a"]"#, "['a']"),
+            ("String", r#"{"k": 1}"#, r#"'{"k": 1}'"#),
+            ("Map(String, Int32)", "{'k':1}", "'{''k'':1}'"),
+        ] {
+            let column = column("c", data_type, false, None);
+            let literal = format_grid_sql_literal(&json!(text), Some(DatabaseType::ClickHouse), Some(&column));
+            assert_eq!(literal, expected, "{data_type}");
         }
     }
 

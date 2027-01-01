@@ -12552,6 +12552,7 @@ export default withEnglishFallback({
     cancelUpgradeAll: "Cancelar actualización masiva",
   },
   databaseExport: {
+    nb3RestoreHint: "Al restaurar un archivo NB3 con estructura, DBX puede eliminar y volver a crear objetos con el mismo nombre. Comprueba el destino.",
     title: "Exportar base de datos",
     options: "Opciones",
     includeStructure: "Estructura de tablas (DDL)",

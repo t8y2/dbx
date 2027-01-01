@@ -10774,6 +10774,7 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} dəyişdirildi, yenidən başladılır…",
   },
   databaseExport: {
+    nb3RestoreHint: "Strukturlu NB3 ehtiyat nüsxəsini bərpa edərkən DBX eyniadlı obyektləri silib yenidən yarada bilər. Hədəfi yoxlayın.",
     title: "Verilənlər bazasını ixrac et",
     options: "Seçimlər",
     includeStructure: "Cədvəlin quruluşu (DDL)",

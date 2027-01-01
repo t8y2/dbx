@@ -13709,6 +13709,7 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} 已更改，正在重启…",
   },
   databaseExport: {
+    nb3RestoreHint: "恢复含结构的NB3备份时，DBX可能删除并重建同名对象。请先核对恢复目标。",
     title: "导出数据库",
     options: "选项",
     includeStructure: "表结构 (DDL)",

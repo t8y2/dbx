@@ -11607,6 +11607,7 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} diubah, memulai ulang…",
   },
   databaseExport: {
+    nb3RestoreHint: "Saat memulihkan cadangan NB3 dengan struktur, DBX dapat menghapus dan membuat ulang objek bernama sama. Periksa tujuan pemulihan.",
     title: "Ekspor Database",
     options: "Opsi",
     includeStructure: "Struktur tabel (DDL)",

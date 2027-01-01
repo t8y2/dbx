@@ -14234,6 +14234,7 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "เปลี่ยน {target} แล้ว กำลังรีสตาร์ต…",
   },
   databaseExport: {
+    nb3RestoreHint: "เมื่อกู้คืนข้อมูลสำรอง NB3 ที่มีโครงสร้าง DBX อาจลบและสร้างวัตถุชื่อเดียวกันใหม่ โปรดตรวจสอบปลายทางก่อน",
     title: "ส่งออกฐานข้อมูล",
     options: "Options",
     includeStructure: "โครงสร้างตาราง (DDL)",

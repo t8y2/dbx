@@ -151,7 +151,7 @@ const isMysqlFamily = computed(() => store.getConfig(connectionId.value)?.db_typ
 const isPostgresFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres");
 const isPostgresAllSchemas = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres" && schema.value === POSTGRES_ALL_SCHEMAS);
 // 归档按对象类型和名称索引，不能把 PostgreSQL 不同模式的同名表写入同一份文件。
-const canExportNb3 = computed(() => supportsNavicatBackupFormat([store.getConfig(connectionId.value)?.db_type]) && !(isPostgresFamily.value && (isPostgresAllSchemas.value || exportAllDatabases.value)));
+const canExportNb3 = computed(() => supportsNavicatBackupFormat([store.getConfig(connectionId.value)?.db_type]) && (!isPostgresFamily.value || (!!schema.value && !isPostgresAllSchemas.value && !exportAllDatabases.value)));
 const exportNb3 = computed(() => canExportNb3.value && format.value === "nb3");
 const canSplitSqlByTable = computed(() => !exportNb3.value && (exportAllDatabases.value || !isPostgresAllSchemas.value) && (includeStructure.value || includeData.value));
 const splitSqlBySize = computed(() => !exportNb3.value && splitSqlOutput.value === true);
@@ -162,6 +162,20 @@ const sqlSplitOptions = computed<Pick<api.DatabaseExportRequest, "splitMaxMb" | 
   if (splitSqlByTable.value) return { outputCompression: "zipByTable" };
   return splitSqlBySize.value ? { splitMaxMb: normalizedSplitSqlPartMaxMb() } : {};
 });
+
+const outputOptions = computed(
+  () =>
+    ({
+      insertDialect: exportNb3.value ? "source" : insertDialect.value,
+      insertMode: exportNb3.value ? "batch" : insertMode.value,
+      includeObjects: includeObjects.value,
+      includeCreateDatabase: !exportNb3.value && includeCreateDatabase.value,
+      dropTableIfExists: !exportNb3.value && dropTableIfExists.value,
+      omitAutoIncrement: omitAutoIncrement.value,
+      omitDatabaseQualifier: !exportNb3.value && omitDatabaseQualifier.value,
+      ...sqlSplitOptions.value,
+    }) satisfies Partial<api.DatabaseExportRequest>,
+);
 
 // Export state
 const isExporting = ref(false);
@@ -527,16 +541,9 @@ async function startDesktopExport() {
       selectedObjects: selectedObjectsRequest(),
       includeStructure: includeStructure.value,
       includeData: includeData.value,
-      insertDialect: insertDialect.value,
-      insertMode: insertMode.value,
-      includeObjects: includeObjects.value,
-      includeCreateDatabase: includeCreateDatabase.value,
-      dropTableIfExists: dropTableIfExists.value,
-      omitAutoIncrement: omitAutoIncrement.value,
-      omitDatabaseQualifier: omitDatabaseQualifier.value,
       preserveOriginalLanguage: preserveOriginalLanguage.value,
       batchSize: 1000,
-      ...sqlSplitOptions.value,
+      ...outputOptions.value,
       rowLimitPerTable: rowsPerTableLimitRequest(),
       rowLimitSortColumn: rowLimitSortColumnRequest(),
       rowLimitSortDescending: rowLimitSortDescendingRequest(),
@@ -822,17 +829,10 @@ async function startExport() {
           selectedObjects: selectedObjectsRequest(),
           includeStructure: includeStructure.value,
           includeData: includeData.value,
-          insertDialect: insertDialect.value,
-          insertMode: insertMode.value,
-          includeObjects: includeObjects.value,
-          includeCreateDatabase: includeCreateDatabase.value,
-          dropTableIfExists: dropTableIfExists.value,
-          omitAutoIncrement: omitAutoIncrement.value,
-          omitDatabaseQualifier: omitDatabaseQualifier.value,
           preserveOriginalLanguage: preserveOriginalLanguage.value,
           snapshotSessionId,
           batchSize: 1000,
-          ...sqlSplitOptions.value,
+          ...outputOptions.value,
           rowLimitPerTable: rowsPerTableLimitRequest(),
           rowLimitSortColumn: rowLimitSortColumnRequest(),
           rowLimitSortDescending: rowLimitSortDescendingRequest(),
@@ -977,17 +977,10 @@ async function startAllDatabasesExport() {
               filePath,
               includeStructure: includeStructure.value,
               includeData: includeData.value,
-              insertDialect: insertDialect.value,
-              insertMode: insertMode.value,
-              includeObjects: includeObjects.value,
-              includeCreateDatabase: includeCreateDatabase.value,
-              dropTableIfExists: dropTableIfExists.value,
-              omitAutoIncrement: omitAutoIncrement.value,
-              omitDatabaseQualifier: omitDatabaseQualifier.value,
               preserveOriginalLanguage: preserveOriginalLanguage.value,
               snapshotSessionId,
               batchSize: 1000,
-              ...sqlSplitOptions.value,
+              ...outputOptions.value,
               rowLimitPerTable: rowsPerTableLimitRequest(),
               rowLimitSortColumn: rowLimitSortColumnRequest(),
               rowLimitSortDescending: rowLimitSortDescendingRequest(),
@@ -1438,24 +1431,24 @@ watch(
                 <label class="flex items-center gap-1.5"><input v-model="format" type="radio" value="sql" />{{ t("databaseBackup.formatSql") }}</label>
                 <label class="flex items-center gap-1.5"><input v-model="format" type="radio" value="nb3" />{{ t("databaseBackup.formatNb3") }}</label>
               </div>
-              <p v-if="exportNb3" class="text-[11px] leading-relaxed text-muted-foreground">{{ t("databaseBackup.formatNb3Hint") }}</p>
+              <p v-if="exportNb3" class="text-[11px] leading-relaxed text-muted-foreground">{{ t("databaseExport.nb3RestoreHint") }}</p>
             </div>
             <div class="flex items-center gap-2 cursor-pointer text-xs" @click="includeStructure = !includeStructure">
               <CheckSquare v-if="includeStructure" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.includeStructure") }}
             </div>
-            <div v-if="isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="includeCreateDatabase = !includeCreateDatabase">
+            <div v-if="isMysqlFamily && !exportNb3" class="flex items-center gap-2 cursor-pointer text-xs" @click="includeCreateDatabase = !includeCreateDatabase">
               <CheckSquare v-if="includeCreateDatabase" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.includeCreateDatabase") }}
             </div>
-            <div class="flex items-center gap-2 text-xs" :class="includeStructure ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" @click="includeStructure && (dropTableIfExists = !dropTableIfExists)">
+            <div v-if="!exportNb3" class="flex items-center gap-2 text-xs" :class="includeStructure ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" @click="includeStructure && (dropTableIfExists = !dropTableIfExists)">
               <CheckSquare v-if="dropTableIfExists && includeStructure" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.dropTableIfExists") }}
             </div>
-            <p v-if="isPostgresFamily && includeStructure && dropTableIfExists && !includeObjects" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
+            <p v-if="!exportNb3 && isPostgresFamily && includeStructure && dropTableIfExists && !includeObjects" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
               {{ t("databaseExport.dropTableIfExistsWithoutObjects") }}
             </p>
             <div v-if="includeStructure && isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="omitAutoIncrement = !omitAutoIncrement">
@@ -1463,7 +1456,7 @@ watch(
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.omitAutoIncrement") }}
             </div>
-            <div v-if="includeData && isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="omitDatabaseQualifier = !omitDatabaseQualifier">
+            <div v-if="!exportNb3 && includeData && isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="omitDatabaseQualifier = !omitDatabaseQualifier">
               <CheckSquare v-if="omitDatabaseQualifier" class="w-3.5 h-3.5 text-primary shrink-0" />
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.omitDatabaseQualifier") }}
@@ -1478,7 +1471,7 @@ watch(
               <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
               {{ t("databaseExport.includeData") }}
             </div>
-            <div class="space-y-1">
+            <div v-if="!exportNb3" class="space-y-1">
               <button type="button" class="flex items-center gap-2 text-left text-xs" :class="includeData ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" :disabled="!includeData" @click="insertDialect = insertDialect === 'standard' ? 'source' : 'standard'">
                 <CheckSquare v-if="includeData && insertDialect === 'standard'" class="w-3.5 h-3.5 text-primary shrink-0" />
                 <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
@@ -1488,7 +1481,7 @@ watch(
                 {{ t("databaseExport.standardSqlInsertDescription") }}
               </p>
             </div>
-            <div v-if="includeData" class="space-y-1.5 pt-0.5">
+            <div v-if="includeData && !exportNb3" class="space-y-1.5 pt-0.5">
               <div class="text-xs font-medium">{{ t("grid.sqlInsertModeTitle") }}</div>
               <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5">
                 <label class="flex cursor-pointer items-center gap-2 text-xs">

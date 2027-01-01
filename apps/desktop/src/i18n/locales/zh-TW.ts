@@ -11361,6 +11361,7 @@ export default withEnglishFallback({
     cancelUpgradeAll: "取消批次升級",
   },
   databaseExport: {
+    nb3RestoreHint: "還原包含結構的NB3備份時，DBX可能刪除並重建同名物件。請先確認還原目標。",
     title: "匯出資料庫",
     options: "選項",
     includeStructure: "資料表結構 (DDL)",

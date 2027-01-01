@@ -4359,6 +4359,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "No se pudo guardar la consulta predeterminada de esta colección.",
     postgresPublications: "Publicaciones de replicación lógica",
     postgresPublicationHint: "Tablas normales de PostgreSQL 15+. Las acciones solo abren borradores SQL. Solo se puede renombrar o eliminar la publicación completa si esta es su única tabla.",
+    postgresPublicationUnavailable: "La tabla no existe o no es apta. Solo se admiten tablas permanentes normales sin herencia.",
     postgresPublicationName: "Nombre nuevo de publicación (máximo 63 bytes)",
     postgresTablePrivileges: "Permisos de tabla",
     postgresTablePrivilegesChooseRole: "Seleccionar rol",

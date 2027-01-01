@@ -4531,6 +4531,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "このコレクションのデフォルトクエリを保存できません。",
     postgresPublications: "論理レプリケーションのパブリケーション",
     postgresPublicationHint: "PostgreSQL 15 以降の通常テーブルが対象です。操作は SQL の下書きを開くだけです。パブリケーション全体の名前変更と削除は、このテーブルだけを含む場合に限ります。",
+    postgresPublicationUnavailable: "テーブルが存在しないか、公開条件を満たしていません。継承関係のない通常の永続テーブルのみ対応しています。",
     postgresPublicationName: "新しいパブリケーション名（最大 63 バイト）",
     postgresTablePrivileges: "テーブル権限",
     postgresTablePrivilegesChooseRole: "ロールを選択",

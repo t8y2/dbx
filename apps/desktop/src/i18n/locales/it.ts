@@ -4221,6 +4221,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "Impossibile salvare la query predefinita per questa collezione.",
     postgresPublications: "Pubblicazioni di replica logica",
     postgresPublicationHint: "Tabelle ordinarie di PostgreSQL 15+. Le azioni aprono solo bozze SQL. Puoi rinominare o eliminare l’intera pubblicazione solo se contiene esclusivamente questa tabella.",
+    postgresPublicationUnavailable: "Tabella mancante o non idonea. Sono supportate solo tabelle permanenti ordinarie senza ereditarietà.",
     postgresPublicationName: "Nuovo nome della pubblicazione (massimo 63 byte)",
     postgresTablePrivileges: "Privilegi della tabella",
     postgresTablePrivilegesChooseRole: "Seleziona ruolo",

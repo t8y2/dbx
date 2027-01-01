@@ -4537,6 +4537,7 @@ export default {
     tableInfo: "Table Info",
     postgresPublications: "Logical replication publications",
     postgresPublicationHint: "PostgreSQL 15+ regular tables. Actions only open SQL drafts. Rename and drop apply to the whole publication and are available only when this is its sole table.",
+    postgresPublicationUnavailable: "The table is missing or ineligible. Only regular permanent tables without inheritance are supported.",
     postgresPublicationName: "New publication name (up to 63 bytes)",
     postgresTablePrivileges: "Table privileges",
     postgresTablePrivilegesChooseRole: "Choose a role",

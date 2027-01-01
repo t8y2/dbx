@@ -3364,6 +3364,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "Bu koleksiyon için varsayılan sorgu kaydedilemedi.",
     postgresPublications: "Mantıksal çoğaltma yayınları",
     postgresPublicationHint: "PostgreSQL 15+ normal tabloları. İşlemler yalnızca SQL taslağı açar. Yayının tamamını yeniden adlandırma ve silme yalnızca bu tablo tek tabloysa kullanılabilir.",
+    postgresPublicationUnavailable: "Tablo bulunamadı veya uygun değil. Yalnızca kalıtım ilişkisi olmayan normal kalıcı tablolar desteklenir.",
     postgresPublicationName: "Yeni yayın adı (en çok 63 bayt)",
     postgresTablePrivileges: "Tablo ayrıcalıkları",
     postgresTablePrivilegesChooseRole: "Rol seçin",

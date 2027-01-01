@@ -3371,6 +3371,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "Bu kolleksiya üçün defolt sorğunu yadda saxlamaq mümkün deyil.",
     postgresPublications: "Məntiqi replikasiya nəşrləri",
     postgresPublicationHint: "PostgreSQL 15+ adi cədvəlləri. Əməliyyatlar yalnız SQL qaralaması açır. Bütün nəşri yalnız bu cədvəl yeganə olduqda adlandırmaq və ya silmək olar.",
+    postgresPublicationUnavailable: "Cədvəl mövcud deyil və ya uyğun deyil. Yalnız irsiyyətsiz adi daimi cədvəllər dəstəklənir.",
     postgresPublicationName: "Yeni nəşr adı (ən çox 63 bayt)",
     postgresTablePrivileges: "Cədvəl imtiyazları",
     postgresTablePrivilegesChooseRole: "Rol seçin",

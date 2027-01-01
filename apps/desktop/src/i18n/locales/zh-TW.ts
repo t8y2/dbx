@@ -3855,6 +3855,7 @@ export default withEnglishFallback({
     tableInfo: "資料表屬性",
     postgresPublications: "邏輯複寫發佈",
     postgresPublicationHint: "適用於 PostgreSQL 15+ 的一般資料表。操作僅開啟 SQL 草稿。只有僅包含目前資料表的發佈才可產生重新命名或刪除整個發佈的草稿。",
+    postgresPublicationUnavailable: "資料表不存在或不符合發佈條件。僅支援沒有繼承關係的一般持久資料表。",
     postgresPublicationName: "新發佈名稱（最多 63 位元組）",
     postgresTablePrivileges: "資料表權限",
     postgresTablePrivilegesChooseRole: "選擇角色",

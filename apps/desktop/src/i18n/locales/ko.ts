@@ -4180,6 +4180,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "이 컬렉션의 기본 쿼리를 저장할 수 없습니다.",
     postgresPublications: "논리 복제 발행",
     postgresPublicationHint: "PostgreSQL 15 이상 일반 테이블에서 SQL 초안만 엽니다. 현재 테이블만 포함된 경우에만 발행 전체의 이름 변경 및 삭제 초안을 만들 수 있습니다.",
+    postgresPublicationUnavailable: "테이블이 없거나 게시할 수 없습니다. 상속 관계가 없는 일반 영구 테이블만 지원합니다.",
     postgresPublicationName: "새 발행 이름(최대 63바이트)",
     postgresTablePrivileges: "테이블 권한",
     postgresTablePrivilegesChooseRole: "역할 선택",

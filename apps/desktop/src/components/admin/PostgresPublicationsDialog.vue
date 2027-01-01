@@ -125,6 +125,7 @@ function draft(action: "create" | "add" | "rename" | "drop", row?: Publication) 
       </div>
       <p v-if="error" class="break-words text-xs text-destructive" role="alert">{{ error }}</p>
       <p v-else-if="busy" role="status">{{ t("common.loading") }}</p>
+      <p v-else-if="!eligible && page === 0" class="text-sm text-muted-foreground" role="status">{{ t("grid.postgresPublicationUnavailable") }}</p>
       <p v-else-if="!rows.length" class="text-sm text-muted-foreground">{{ t("common.noResults") }}</p>
       <div v-else class="max-h-72 overflow-auto divide-y rounded-md border">
         <div v-for="row in rows" :key="row.name" data-publication class="flex flex-wrap items-center gap-2 p-2 text-xs">

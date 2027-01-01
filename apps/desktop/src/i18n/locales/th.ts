@@ -4487,6 +4487,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "ไม่สามารถบันทึกการสืบค้นเริ่มต้นของคอลเลกชันนี้ได้",
     postgresPublications: "การเผยแพร่การจำลองแบบเชิงตรรกะ",
     postgresPublicationHint: "สำหรับตารางปกติของ PostgreSQL 15 ขึ้นไป การดำเนินการจะเปิดเฉพาะร่าง SQL การเปลี่ยนชื่อหรือลบการเผยแพร่ทั้งหมดทำได้เมื่อมีเพียงตารางนี้เท่านั้น",
+    postgresPublicationUnavailable: "ไม่พบตารางหรือตารางไม่ตรงตามเงื่อนไข รองรับเฉพาะตารางถาวรทั่วไปที่ไม่มีการสืบทอด",
     postgresPublicationName: "ชื่อการเผยแพร่ใหม่ (สูงสุด 63 ไบต์)",
     postgresTablePrivileges: "สิทธิ์ของตาราง",
     postgresTablePrivilegesChooseRole: "เลือกบทบาท",

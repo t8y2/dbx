@@ -4240,6 +4240,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "Impossible d’enregistrer la requête par défaut de cette collection.",
     postgresPublications: "Publications de réplication logique",
     postgresPublicationHint: "Tables ordinaires PostgreSQL 15+. Les actions ouvrent uniquement un brouillon SQL. Renommer ou supprimer la publication entière exige que cette table soit la seule incluse.",
+    postgresPublicationUnavailable: "Table absente ou non admissible. Seules les tables permanentes ordinaires sans héritage sont prises en charge.",
     postgresPublicationName: "Nouveau nom de publication (63 octets maximum)",
     postgresTablePrivileges: "Privilèges de table",
     postgresTablePrivilegesChooseRole: "Choisir un rôle",

@@ -4310,6 +4310,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "Не удалось сохранить запросы по умолчанию для этой коллекции.",
     postgresPublications: "Публикации логической репликации",
     postgresPublicationHint: "Для обычных таблиц PostgreSQL 15+. Действия только открывают черновик SQL. Переименовать или удалить всю публикацию можно только тогда, когда в ней одна текущая таблица.",
+    postgresPublicationUnavailable: "Таблица отсутствует или не подходит для публикации. Поддерживаются только обычные постоянные таблицы без наследования.",
     postgresPublicationName: "Новое имя публикации (до 63 байт)",
     postgresTablePrivileges: "Привилегии таблицы",
     postgresTablePrivilegesChooseRole: "Выберите роль",

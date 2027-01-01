@@ -4461,6 +4461,7 @@ export default withEnglishFallback({
     tableInfo: "表属性",
     postgresPublications: "逻辑复制发布",
     postgresPublicationHint: "PostgreSQL 15+ 普通表。操作只打开 SQL 草稿。仅当发布只包含当前表时，才提供重命名和删除整个发布的草稿。",
+    postgresPublicationUnavailable: "表不存在或不符合发布条件。仅支持没有继承关系的普通持久表。",
     postgresPublicationName: "新发布名称（最多 63 字节）",
     postgresTablePrivileges: "表权限",
     postgresTablePrivilegesChooseRole: "选择角色",

@@ -4357,6 +4357,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "Não foi possível salvar a consulta padrão desta coleção.",
     postgresPublications: "Publicações de replicação lógica",
     postgresPublicationHint: "Tabelas comuns do PostgreSQL 15+. As ações só abrem rascunhos SQL. Só é possível renomear ou excluir a publicação inteira quando esta é a única tabela.",
+    postgresPublicationUnavailable: "Tabela ausente ou não qualificada. Apenas tabelas permanentes comuns sem herança são aceitas.",
     postgresPublicationName: "Novo nome da publicação (até 63 bytes)",
     postgresTablePrivileges: "Privilégios da tabela",
     postgresTablePrivilegesChooseRole: "Selecionar função",

@@ -3742,6 +3742,7 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "Nie udało się zapisać domyślnego zapytania dla tej kolekcji.",
     postgresPublications: "Publikacje replikacji logicznej",
     postgresPublicationHint: "Zwykłe tabele PostgreSQL 15+. Akcje tylko otwierają szkice SQL. Zmiana nazwy i usunięcie całej publikacji są dostępne tylko wtedy, gdy zawiera ona wyłącznie tę tabelę.",
+    postgresPublicationUnavailable: "Tabela nie istnieje lub nie spełnia warunków. Obsługiwane są tylko zwykłe tabele trwałe bez dziedziczenia.",
     postgresPublicationName: "Nowa nazwa publikacji (do 63 bajtów)",
     postgresTablePrivileges: "Uprawnienia tabeli",
     postgresTablePrivilegesChooseRole: "Wybierz rolę",

@@ -1032,6 +1032,9 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Hanya cari database yang dipilih",
     searchExpandedBranchesOnly: "Cari hanya di cabang yang diperluas",
     searchInSelectedDatabase: "Cari {name}",
+    foreignObjects: "Foreign Data Wrapper, server, dan tabel asing",
+    noForeignTables: "Tidak ada objek asing yang cocok",
+    foreignLimit: "Hasil telah dipotong, saat ini menampilkan {count} catatan pertama",
   },
   savedSql: {
     mysqlReplacementScript: "Skrip penggantian MySQL",

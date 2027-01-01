@@ -608,6 +608,7 @@ export const DATA_TYPE_OPTIONS: Record<string, string[]> = {
     "VARCHAR",
     "XML",
   ],
+  db2: ["VARCHAR", "CHAR", "SMALLINT", "INTEGER", "BIGINT", "DECIMAL", "DECFLOAT", "REAL", "DOUBLE", "BOOLEAN", "DATE", "TIME", "TIMESTAMP", "CLOB", "BLOB", "XML"],
   duckdb: ["BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "FLOAT", "DOUBLE", "DECIMAL", "VARCHAR", "TEXT", "BLOB", "DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "INTERVAL", "UUID", "JSON"],
   h2: ["BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "IDENTITY", "DECIMAL", "NUMERIC", "REAL", "DOUBLE", "FLOAT", "CHAR", "CHARACTER", "VARCHAR", "VARCHAR_IGNORECASE", "CLOB", "BINARY", "VARBINARY", "BLOB", "DATE", "TIME", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE", "UUID", "ARRAY", "JSON"],
   cnosdb: ["BOOLEAN", "BIGINT", "BIGINT UNSIGNED", "DOUBLE", "STRING", "BINARY", "TIMESTAMP"],
@@ -2110,6 +2111,7 @@ function isMysqlDeprecatedDefaultParameterType(baseType: string): boolean {
 
 export function isDataTypeLengthDisabled(_dbType: DatabaseType | undefined, baseType: string): boolean {
   const key = baseType.trim().toLowerCase();
+  if (_dbType === "db2") return !["char", "varchar", "decimal", "numeric", "decfloat", "timestamp", "clob", "blob"].includes(key);
   if (_dbType === "spark") return !["char", "varchar", "decimal", "numeric"].includes(key);
   if (_dbType === "starrocks") {
     return !["tinyint", "smallint", "int", "integer", "bigint", "largeint", "char", "varchar", "binary", "varbinary", "decimal", "decimal32", "decimal64", "decimal128", "decimal256"].includes(key);

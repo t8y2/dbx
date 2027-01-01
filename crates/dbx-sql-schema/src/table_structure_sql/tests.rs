@@ -220,6 +220,112 @@ fn structure_change_options(
 }
 
 #[test]
+fn db2_edits_columns_and_comments_in_the_requested_schema() {
+    let mut existing = existing_pk_column("C\"1", "INTEGER", false, false);
+    existing.name = "Name".into();
+    existing.comment = "owner's".into();
+    let mut new = column("New");
+    new.comment = "new user's".into();
+    let mut opts = structure_change_options(DatabaseType::Db2, Some("A\"b"), "orders", vec![existing, new]);
+    opts.table_comment = Some("new table".into());
+    let sql = build_table_structure_change_sql(opts);
+    assert!(sql.warnings.is_empty(), "{:?}", sql.warnings);
+    assert_eq!(
+        sql.statements,
+        [
+            r#"ALTER TABLE "A""b"."orders" RENAME COLUMN "C""1" TO "Name";"#,
+            r#"COMMENT ON COLUMN "A""b"."orders"."Name" IS 'owner''s';"#,
+            r#"ALTER TABLE "A""b"."orders" ADD COLUMN "New" varchar(255);"#,
+            r#"COMMENT ON COLUMN "A""b"."orders"."New" IS 'new user''s';"#,
+            r#"COMMENT ON TABLE "A""b"."orders" IS 'new table';"#,
+        ]
+    );
+}
+
+#[test]
+fn db2_requires_a_default_for_new_nonnullable_columns() {
+    let mut added = column("LABEL");
+    added.is_nullable = false;
+    let mut opts = structure_change_options(DatabaseType::Db2, Some("APP"), "T", vec![added]);
+    let invalid = build_table_structure_change_sql(opts.clone());
+    assert!(invalid.statements.is_empty() && !invalid.warnings.is_empty(), "{invalid:?}");
+    for (kind, value, expected) in [
+        ("VARCHAR(32)", "guest", "'guest'"),
+        ("VARCHAR(32)", "'guest'", "'guest'"),
+        ("CHAR(12)", "O'Brien", "'O''Brien'"),
+        ("VARCHAR(32)", "test (new)", "'test (new)'"),
+        ("CLOB(512)", "guest", "'guest'"),
+        ("VARGRAPHIC(32)", "guest", "'guest'"),
+        ("BLOB(32)", "guest", "BLOB('guest')"),
+        ("BINARY LARGE OBJECT", "O'Brien", "BLOB('O''Brien')"),
+        ("BLOB", "'guest'", "BLOB('guest')"),
+        ("BLOB", "X'4100'", "BLOB(X'4100')"),
+        ("BLOB", "SYSIBM.BLOB('abc')", "SYSIBM.BLOB('abc')"),
+        ("BLOB", "blob(X'00FE')", "blob(X'00FE')"),
+        ("BLOB", "'NULL'", "BLOB('NULL')"),
+        ("BLOB", "EMPTY_BLOB()", "EMPTY_BLOB()"),
+        ("BLOB", "sysibm.empty_blob ( )", "sysibm.empty_blob ( )"),
+        ("CLOB", "EMPTY_CLOB()", "EMPTY_CLOB()"),
+        ("DBCLOB", "EMPTY_DBCLOB()", "EMPTY_DBCLOB()"),
+        ("BLOB", "EMPTY_CLOB()", "BLOB('EMPTY_CLOB()')"),
+        ("BLOB", "BLOB('O''Brien')", "BLOB('O''Brien')"),
+        ("BLOB", "BLOB(CURRENT  SCHEMA)", "BLOB(CURRENT  SCHEMA)"),
+        ("BLOB", "BLOB(CURRENT USER)", "BLOB(CURRENT USER)"),
+        ("BLOB", "''", "BLOB('')"),
+        ("BLOB", "BLOB(sample)", "BLOB('BLOB(sample)')"),
+        ("BLOB", "X'123'", "BLOB('X''123''')"),
+        ("DATE", "2000-01-01", "'2000-01-01'"),
+        ("TIME", "'12:34:56'", "'12:34:56'"),
+        ("TIMESTAMP(6)", "CURRENT TIMESTAMP", "CURRENT TIMESTAMP"),
+        ("INTEGER", "42", "42"),
+    ] {
+        opts.columns[0].data_type = kind.into();
+        opts.columns[0].default_value = value.into();
+        let valid = build_table_structure_change_sql(opts.clone());
+        assert!(valid.warnings.is_empty() && valid.statements.len() == 1, "{valid:?}");
+        assert!(valid.statements[0].contains(&format!("DEFAULT {expected}")), "{valid:?}");
+    }
+}
+
+#[test]
+fn db2_blob_null_and_absent_defaults_stay_absent() {
+    let mut added = column("DATA");
+    added.data_type = "BLOB(32)".into();
+    let mut opts = structure_change_options(DatabaseType::Db2, Some("APP"), "T", vec![added]);
+    for value in ["", " ", "NULL", "  nUlL  "] {
+        opts.columns[0].default_value = value.into();
+        opts.columns[0].is_nullable = true;
+        let nullable = build_table_structure_change_sql(opts.clone());
+        assert!(nullable.warnings.is_empty(), "{nullable:?}");
+        assert_eq!(nullable.statements, [r#"ALTER TABLE "APP"."T" ADD COLUMN "DATA" BLOB(32);"#]);
+        opts.columns[0].is_nullable = false;
+        let required = build_table_structure_change_sql(opts.clone());
+        assert!(required.statements.is_empty() && !required.warnings.is_empty(), "{required:?}");
+    }
+}
+
+#[test]
+fn db2_blocks_unreviewed_column_changes_and_preserves_unchanged_definitions() {
+    let existing = existing_pk_column("ID", "INTEGER", true, true);
+    let mut opts = structure_change_options(DatabaseType::Db2, Some("APP"), "T", vec![existing]);
+    let sql = build_table_structure_change_sql(opts.clone());
+    assert!(sql.statements.is_empty() && sql.warnings.is_empty(), "{sql:?}");
+    for unsupported in ["type", "default", "drop", "nullable"] {
+        let c = &mut opts.columns[0];
+        *c = existing_pk_column("ID", "INTEGER", false, false);
+        match unsupported {
+            "type" => c.data_type = "VARCHAR(16)".into(),
+            "default" => c.default_value = "42".into(),
+            "drop" => c.marked_for_drop = true,
+            "nullable" => c.is_nullable = true,
+            _ => unreachable!(),
+        }
+        let invalid = build_table_structure_change_sql(opts.clone());
+        assert!(invalid.statements.is_empty() && !invalid.warnings.is_empty(), "{unsupported}: {invalid:?}");
+    }
+}
+
+#[test]
 fn oceanbase_existing_primary_key_ordered_change_payload() {
     let options = structure_change_options(
         DatabaseType::OceanbaseOracle,

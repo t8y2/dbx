@@ -648,3 +648,27 @@ it("renames using the saved configuration after a pending visibility update fail
   expect(store.getConfig("c")?.visible_schemas).toEqual({ "nacos-config": ["public"] });
   expect(saveConnections).toHaveBeenLastCalledWith([expect.objectContaining({ id: "c", visible_schemas: { "nacos-config": ["public"] } })]);
 });
+
+it.each(["db2", "dameng"] as const)("separates editing existing %s tables from creating new ones", async (db) => {
+  const pinia = createPinia();
+  const store = useConnectionStore(pinia);
+  store.connections = [{ id: "c", name: db, db_type: db, host: "localhost", port: db === "db2" ? 50000 : 5236, username: "app", password: "" }];
+  store.connectedIds.add("c");
+  const schema = { id: "s", type: "schema", label: "APP", connectionId: "c", database: "TEST", schema: "APP" } as const;
+  const table = { ...schema, id: "t", type: "table", label: "ORDERS", tableName: "ORDERS" } as const;
+  const host = ref<InstanceType<typeof SidebarTreeRuntimeHost>>();
+  const app = createApp({ render: () => h(SidebarTreeRuntimeHost, { ref: host, node: table, depth: 0 }) })
+    .use(pinia)
+    .use(i18n);
+  app.mount(document.createElement("div"));
+  onTestFinished(() => {
+    app.unmount();
+    resetSidebarTreeDialogState();
+  });
+  await nextTick();
+  const ids = host.value!.buildContextMenu(table).map((item) => item.sidebarActionId);
+  expect(ids).toContain("contextMenu.editStructure");
+  if (db === "db2") expect(ids).toContain("contextMenu.renameObject");
+  const create = host.value!.buildContextMenu(schema).some((item) => item.sidebarActionId === "contextMenu.createTable");
+  expect(create).toBe(db === "dameng");
+});

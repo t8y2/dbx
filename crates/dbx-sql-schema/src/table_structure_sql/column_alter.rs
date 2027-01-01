@@ -81,6 +81,11 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
     // into the ADD definition without changing the meaning of position data
     // for existing API callers.
     if options.column.id.starts_with(SINGLE_COLUMN_ADD_PREVIEW_ID_PREFIX) {
+        if dialect == StructureDialect::Db2 {
+            if let Some(error) = db2_add_column_error(&options.column) {
+                return TableStructureSqlResult { statements, warnings: vec![error] };
+            }
+        }
         if !capabilities.add_column {
             warnings.push(format!("Adding columns is not supported for {database_label} from this editor."));
             return TableStructureSqlResult { statements, warnings };
@@ -236,6 +241,9 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
                     options.database_type,
                 ))
             }
+        }
+        StructureDialect::Db2 => {
+            statements.extend(build_db2_existing_column_sql(&table, &options.column, &mut warnings))
         }
         StructureDialect::SapHana => {
             statements.extend(build_saphana_existing_column_sql(&table, &options.column, false))
@@ -637,6 +645,42 @@ pub(super) fn build_mysql_existing_column_clause(column: &EditableStructureColum
         )
     };
     format!("{operation}{position_clause}")
+}
+
+pub(super) fn db2_add_column_error(column: &EditableStructureColumn) -> Option<String> {
+    if !column.is_nullable && normalize_default(Some(&column.default_value)).is_empty() {
+        return Some(format!("Adding NOT NULL column {} on Db2 requires a default value.", column.name));
+    }
+    None
+}
+
+pub(super) fn build_db2_existing_column_sql(
+    table: &str,
+    column: &EditableStructureColumn,
+    warnings: &mut Vec<String>,
+) -> Vec<String> {
+    let Some(original) = &column.original else { return Vec::new() };
+    let dialect = StructureDialect::Db2;
+    // Type and nullability changes can leave the table in REORG-pending state.
+    if column.data_type.trim() != original.data_type.trim()
+        || column.is_nullable != original.is_nullable
+        || normalize_default(Some(&column.default_value)) != original_default(column)
+        || has_column_extra_change(dialect, column)
+    {
+        warnings.push(format!("Only renaming and commenting on existing Db2 column {} are supported.", original.name));
+        return Vec::new();
+    }
+    let name = quote_ident(dialect, column.name.trim());
+    let mut statements = Vec::new();
+    if column.name.trim() != original.name {
+        let old = quote_ident(dialect, &original.name);
+        statements.push(format!("ALTER TABLE {table} RENAME COLUMN {old} TO {name};"));
+    }
+    if clean(&column.comment) != original_comment(column) {
+        let comment = quote_string(&clean(&column.comment));
+        statements.push(format!("COMMENT ON COLUMN {table}.{name} IS {comment};"));
+    }
+    statements
 }
 
 pub(super) fn build_spark_column_sql(

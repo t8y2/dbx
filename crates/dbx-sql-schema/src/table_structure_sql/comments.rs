@@ -60,6 +60,7 @@ pub(super) fn build_table_comment_sql(options: &TableStructureSqlOptions, warnin
         | StructureDialect::Dameng
         | StructureDialect::Oscar
         | StructureDialect::H2
+        | StructureDialect::Db2
         | StructureDialect::SapHana => {
             vec![format!("COMMENT ON TABLE {table} IS {quoted};")]
         }

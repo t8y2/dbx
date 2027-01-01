@@ -10,6 +10,7 @@ pub(super) enum StructureDialect {
     #[cfg(feature = "duckdb-sidecar")]
     DuckDb,
     SqlServer,
+    Db2,
     SapHana,
     Oracle,
     Dameng,
@@ -301,6 +302,14 @@ pub(super) fn capabilities_for(
             foreign_key: true,
             ..base
         },
+        Some(DatabaseType::Db2) => TableStructureCapabilities {
+            dialect: StructureDialect::Db2,
+            add_column: true,
+            rename_column: true,
+            alter_existing_column: true,
+            comment: true,
+            ..base
+        },
         Some(DatabaseType::SapHana) => TableStructureCapabilities {
             dialect: StructureDialect::SapHana,
             add_column: true,
@@ -474,6 +483,7 @@ pub(super) fn dialect_label(dialect: StructureDialect) -> String {
         #[cfg(feature = "duckdb-sidecar")]
         StructureDialect::DuckDb => "duckdb",
         StructureDialect::SqlServer => "sqlserver",
+        StructureDialect::Db2 => "db2",
         StructureDialect::SapHana => "saphana",
         StructureDialect::Oracle => "oracle",
         StructureDialect::Dameng => "dameng",
@@ -500,6 +510,7 @@ pub(super) fn database_type_for_dialect(dialect: StructureDialect) -> Option<Dat
         #[cfg(feature = "duckdb-sidecar")]
         StructureDialect::DuckDb => Some(DatabaseType::DuckDb),
         StructureDialect::SqlServer => Some(DatabaseType::SqlServer),
+        StructureDialect::Db2 => Some(DatabaseType::Db2),
         StructureDialect::SapHana => Some(DatabaseType::SapHana),
         StructureDialect::Oracle => Some(DatabaseType::Oracle),
         StructureDialect::Dameng => Some(DatabaseType::Dameng),

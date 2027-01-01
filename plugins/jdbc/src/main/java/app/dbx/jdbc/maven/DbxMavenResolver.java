@@ -35,8 +35,7 @@ public final class DbxMavenResolver {
 
     public static void main(String[] args) throws Exception {
         try {
-            ResolverOptions options = ResolverOptions.parse(args);
-            ResolveResult result = resolve(options);
+            ResolveResult result = resolve(args);
             JSON.writeValue(System.out, result);
             System.out.println();
         } catch (Throwable err) {
@@ -57,7 +56,8 @@ public final class DbxMavenResolver {
         return cause.getMessage() == null ? cause.toString() : cause.getMessage();
     }
 
-    private static ResolveResult resolve(ResolverOptions options) throws Exception {
+    static ResolveResult resolve(String[] args) throws Exception {
+        ResolverOptions options = ResolverOptions.parse(args);
         RepositorySystem system = new RepositorySystemSupplier().get();
         RepositorySystemSession session = new SessionBuilderSupplier(system)
             .get()

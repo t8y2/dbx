@@ -6173,20 +6173,19 @@ async function refreshDropSchemaPreviewSql() {
 
 function resultColumnValue(result: { columns?: string[]; rows?: unknown[] }, names: string[], requireNamedColumn = false): string {
   const firstRow = result.rows?.[0];
+  let value: unknown;
   if (Array.isArray(firstRow)) {
     const lowerNames = names.map((name) => name.toLowerCase());
     const index = result.columns?.findIndex((column) => lowerNames.includes(column.toLowerCase())) ?? -1;
-    if (requireNamedColumn && index < 0) return "";
-    const value = firstRow[Math.max(0, index)];
-    return value == null ? "" : String(value);
-  }
-  if (firstRow && typeof firstRow === "object") {
+    if (index >= 0 || !requireNamedColumn) value = firstRow[Math.max(0, index)];
+  } else if (firstRow && typeof firstRow === "object") {
     const record = firstRow as Record<string, unknown>;
     const key = Object.keys(record).find((column) => names.some((name) => name.toLowerCase() === column.toLowerCase()));
-    const value = key ? record[key] : undefined;
-    return value == null ? "" : String(value);
+    if (key) value = record[key];
   }
-  return "";
+  // 注释允许为 SQL NULL，但缺少行或列时不能把未知值作为空注释保存。
+  if (requireNamedColumn && value === undefined) throw new Error(t("common.noResults"));
+  return value == null ? "" : String(value);
 }
 
 let editDatabaseTarget: TreeNode | undefined;
@@ -6260,13 +6259,13 @@ async function openEditDatabasePropertiesDialog() {
       const sql = buildGetDatabaseCommentSql({ databaseType: databaseTypeForNode(node), name });
       const result = await api.executeQuery(node.connectionId, name, sql, undefined, undefined, { maxRows: 1 });
       if (!editingDatabase(node)) return;
-      editDatabaseCommentText.value = resultColumnValue(result, ["comment"]);
+      editDatabaseCommentText.value = resultColumnValue(result, ["comment"], true);
     }
     await refreshEditDatabasePropertiesPreviewSql();
   } catch (error) {
     if (!editingDatabase(node)) return;
     showEditDatabasePropertiesDialog.value = false;
-    toast(t("visibleDatabases.loadFailed", { message: translateBackendError(t, error) }), { persistent: true });
+    toast(`${t("contextMenu.editDatabasePropertiesTitle", { name })} · ${translateBackendError(t, error)}`, { persistent: true });
   } finally {
     if (node === editDatabaseTarget) editDatabasePropertiesLoading.value = false;
   }

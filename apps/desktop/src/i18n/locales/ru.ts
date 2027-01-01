@@ -13706,6 +13706,8 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "Открыть центр плагинов",
     sqlVariableSyntax_dollar: "Долларовая сессионная переменная",
     sqlVariableSyntax_dollarDescription: "В DuckDB ссылки $name раскрываются через встроенные объявления переменных.",
+    notifyBackgroundCompletion: "Системные уведомления о фоновых задачах",
+    notifyBackgroundCompletionDescription: "Когда окно не в фокусе, после успешного завершения запроса или ручного экспорта длительностью не менее 10 секунд отправлять системное уведомление.",
     dataGridAutoLoadTableText: "Автоматически загружать полный текст текущей страницы",
     dataGridAutoLoadTableTextDescription: "При просмотре данных таблицы автоматически загружать полное содержимое длинных текстов на текущей странице. На больших страницах это может увеличить время загрузки и потребление памяти.",
     allowSmallMainWindow: "Разрешить оконному менеджеру уменьшать главное окно до размера менее 760 × 600",

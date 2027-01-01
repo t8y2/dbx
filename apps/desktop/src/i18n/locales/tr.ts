@@ -10497,6 +10497,8 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "Eklenti merkezini aç",
     sqlVariableSyntax_dollar: "Dolar oturum değişkeni",
     sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
+    notifyBackgroundCompletion: "Arka plan görevi sistem bildirimi",
+    notifyBackgroundCompletionDescription: "Pencere odaklanmadığında, en az 10 saniye süren bir sorgu veya manuel dışa aktarma başarıyla tamamlandığında sistem bildirimi gönder.",
     dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
     dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
     allowSmallMainWindow: "Pencere yöneticisinin ana pencereyi 760 × 600'ün altına küçültmesine izin ver",

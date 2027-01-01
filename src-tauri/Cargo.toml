@@ -85,6 +85,10 @@ tauri-plugin-clipboard-manager = "2.3.2"
 sys-locale = "0.3"
 sysinfo = { version = "0.32", features = ["system"] }
 
+# The notification plugin's Windows backend links WinRT APIs unavailable on Win7.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+tauri-plugin-notification = "=2.4.0"
+
 [target.'cfg(not(windows))'.dev-dependencies]
 fs2 = "0.4"
 same-file = "1"

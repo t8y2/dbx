@@ -15,3 +15,8 @@ export function isMacOS(): boolean {
 export function isWindows(): boolean {
   return getPlatform() === "windows";
 }
+
+export function supportsBackgroundSystemNotifications(): boolean {
+  const platform = getPlatform();
+  return platform === "macos" || platform === "linux";
+}

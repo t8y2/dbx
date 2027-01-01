@@ -14063,6 +14063,8 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "เปิดศูนย์ปลั๊กอิน",
     sqlVariableSyntax_dollar: "ตัวแปรเซสชันแบบดอลลาร์",
     sqlVariableSyntax_dollarDescription: "ขยายการอ้างอิง $name ผ่านการประกาศตัวแปรแบบอินไลน์ใน DuckDB",
+    notifyBackgroundCompletion: "การแจ้งเตือนระบบสำหรับงานเบื้องหลัง",
+    notifyBackgroundCompletionDescription: "เมื่อหน้าต่างไม่ได้รับโฟกัส หลังจากคิวรีหรือการส่งออกด้วยตนเองที่ใช้เวลาอย่างน้อย 10 วินาทีสำเร็จแล้ว ให้ส่งการแจ้งเตือนระบบ",
     dataGridAutoLoadTableText: "โหลดข้อความเต็มของหน้าปัจจุบันอัตโนมัติ",
     dataGridAutoLoadTableTextDescription: "เมื่อเรียกดูข้อมูลในตาราง จะโหลดเนื้อหาเต็มของข้อความยาวในหน้าปัจจุบันโดยอัตโนมัติ เมื่อพบหน้าขนาดใหญ่อาจทำให้เวลาโหลดและการใช้หน่วยความจำเพิ่มขึ้น",
     allowSmallMainWindow: "อนุญาตให้ตัวจัดการหน้าต่างย่อหน้าต่างหลักให้เล็กลงต่ำกว่า 760 × 600",

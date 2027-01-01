@@ -1,3 +1,4 @@
+import { supportsBackgroundSystemNotifications } from "@/lib/backend/platform";
 import type { ToolbarItemKey } from "@/lib/settings/toolbarCustomization";
 import { getPlatform } from "@/lib/backend/platform";
 import { SQL_VARIABLE_SYNTAX_KEYS, SQL_VARIABLE_SYNTAX_TOKENS } from "@/lib/sql/sqlVariableSyntax";
@@ -174,6 +175,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "editor-run-buttons", category: "editor", titleKey: "settings.showStatementRunButtons", descriptionKey: "settings.showStatementRunButtonsDescription", targetId: "editor" },
   { id: "editor-locate-cursor-on-gutter-execute", category: "editor", titleKey: "settings.locateCursorOnGutterExecute", descriptionKey: "settings.locateCursorOnGutterExecuteDescription", targetId: "editor" },
   { id: "editor-notify-slow-query-completion", category: "editor", titleKey: "settings.notifySlowQueryCompletion", descriptionKey: "settings.notifySlowQueryCompletionDescription", targetId: "editor" },
+  {
+    id: "editor-notify-background-completion",
+    category: "editor",
+    titleKey: "settings.notifyBackgroundCompletion",
+    descriptionKey: "settings.notifyBackgroundCompletionDescription",
+    targetId: "editor-notify-background-completion",
+    visible: (context) => !context.isWeb && supportsBackgroundSystemNotifications(),
+  },
   { id: "editor-line-numbers", category: "editor", titleKey: "settings.showLineNumbers", descriptionKey: "settings.showLineNumbersDescription", targetId: "editor" },
   { id: "editor-statement-end-fold-markers", category: "editor", titleKey: "settings.showStatementEndFoldMarkers", descriptionKey: "settings.showStatementEndFoldMarkersDescription", targetId: "editor" },
   { id: "editor-statement-frame", category: "editor", titleKey: "settings.showCurrentStatementFrame", descriptionKey: "settings.showCurrentStatementFrameDescription", targetId: "editor" },

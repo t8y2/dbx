@@ -12206,6 +12206,8 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "플러그인 센터 열기",
     sqlVariableSyntax_dollar: "달러 세션 변수",
     sqlVariableSyntax_dollarDescription: "DuckDB에서 인라인 변수 선언을 통해 $name 참조를 확장합니다.",
+    notifyBackgroundCompletion: "백그라운드 작업 시스템 알림",
+    notifyBackgroundCompletionDescription: "창에 포커스가 없을 때 10초 이상 소요되는 쿼리 또는 수동 내보내기가 성공하면 시스템 알림을 보냅니다.",
     dataGridAutoLoadTableText: "현재 페이지 전체 텍스트 자동 로드",
     dataGridAutoLoadTableTextDescription: "테이블 데이터를 탐색할 때 현재 페이지의 긴 텍스트 전체 내용을 자동으로 로드합니다. 페이지가 큰 경우 로드 시간과 메모리 사용량이 증가할 수 있습니다.",
     allowSmallMainWindow: "창 관리자가 메인 창을 760 × 600보다 작게 줄이도록 허용",

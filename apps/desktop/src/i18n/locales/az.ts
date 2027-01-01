@@ -10602,6 +10602,8 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "Plagin mərkəzini aç",
     sqlVariableSyntax_dollar: "Dollar sessiya dəyişəni",
     sqlVariableSyntax_dollarDescription: "DuckDB-də daxili dəyişən bəyannaməsi vasitəsilə $name istinadlarını genişləndirir.",
+    notifyBackgroundCompletion: "Fon tapşırıqlarının sistem bildirişi",
+    notifyBackgroundCompletionDescription: "Pəncərə fokusda olmadıqda, ən azı 10 saniyə çəkən sorğu və ya əl ilə ixrac uğurla tamamlandıqda sistem bildirişi göndərilir.",
     dataGridAutoLoadTableText: "Cari səhifənin tam mətnini avtomatik yüklə",
     dataGridAutoLoadTableTextDescription: "Cədvəl məlumatlarına baxarkən cari səhifədəki uzun mətnin tam məzmununu avtomatik yükləyir. Böyük səhifələrdə yükləmə müddətini və yaddaş istifadəsini artıra bilər.",
     allowSmallMainWindow: "Pəncərə menecerinə əsas pəncərəni 760 × 600-dən kiçik etməyə icazə ver",

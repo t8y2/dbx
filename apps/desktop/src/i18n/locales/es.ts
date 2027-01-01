@@ -12380,6 +12380,8 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "Abrir el centro de plugins",
     sqlVariableSyntax_dollar: "Variables de sesión con dólar",
     sqlVariableSyntax_dollarDescription: "Expande referencias $name mediante declaraciones de variables en línea en DuckDB.",
+    notifyBackgroundCompletion: "Notificación del sistema para tareas en segundo plano",
+    notifyBackgroundCompletionDescription: "Cuando la ventana no tiene el foco, envía una notificación del sistema tras completarse correctamente una consulta o una exportación manual que tarde al menos 10 segundos.",
     dataGridAutoLoadTableText: "Cargar automáticamente el texto completo de la página actual",
     dataGridAutoLoadTableTextDescription: "Al explorar los datos de una tabla, cargar automáticamente el contenido completo de los textos largos de la página actual. En páginas grandes, puede aumentar el tiempo de carga y el uso de memoria.",
     allowSmallMainWindow: "Permitir que el gestor de ventanas reduzca la ventana principal por debajo de 760 × 600",

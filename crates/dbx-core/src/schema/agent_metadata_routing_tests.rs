@@ -911,17 +911,39 @@ async fn sundb_table_comment_uses_the_agent_metadata_endpoint() {
 }
 
 #[tokio::test]
-async fn dameng_table_comment_reads_the_dictionary_view() {
+async fn dameng_table_comment_uses_the_agent_metadata_endpoint() {
     let fixture = AgentFixture::new(DatabaseType::Dameng).await;
 
-    let comment = get_table_comment_core(&fixture.state, "conn", "configured", "APP", "ORDERS").await.unwrap();
+    for schema in ["APP", ""] {
+        let comment = get_table_comment_core(&fixture.state, "conn", "configured", schema, "ORDERS").await.unwrap();
+        assert_eq!(comment.as_deref(), Some("View's comment"));
+    }
 
-    // The fixture answers Dameng queries with a first string cell of `ORDERS`.
-    assert_eq!(comment.as_deref(), Some("ORDERS"));
-    let queries = fixture.requests("execute_query");
-    assert_eq!(queries.len(), 1);
-    let sql = queries[0]["params"]["sql"].as_str().unwrap();
-    assert!(sql.contains("FROM ALL_TAB_COMMENTS WHERE OWNER = 'APP' AND TABLE_NAME = 'ORDERS'"), "{sql}");
+    let requests = fixture.requests("get_table_comment");
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["params"]["schema"], "APP");
+    assert_eq!(requests[1]["params"]["schema"], "");
+    assert!(requests.iter().all(|request| request["params"]["table"] == "ORDERS"));
+    assert!(fixture.requests("execute_query").is_empty());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn dameng_table_ddl_without_an_object_kind_comments_on_the_actual_relation() {
+    let fixture = AgentFixture::new(DatabaseType::Dameng).await;
+    for (source, target) in [
+        ("-- View definition\nCREATE OR REPLACE FORCE VIEW \"APP\".\"ORDERS\" AS SELECT 1 AS ID FROM DUAL;", "VIEW"),
+        ("CREATE TABLE \"APP\".\"ORDERS\" (ID INTEGER);", "TABLE"),
+    ] {
+        std::fs::write(fixture.control_path("table-ddl"), source).unwrap();
+        let ddl = get_table_ddl_core(&fixture.state, "conn", "configured", "APP", "ORDERS", None).await.unwrap();
+        let valid_comment = format!("COMMENT ON {target} \"APP\".\"ORDERS\" IS 'View''s comment';");
+        let comments: Vec<_> = ddl
+            .lines()
+            .filter(|line| line.starts_with("COMMENT ON VIEW ") || line.starts_with("COMMENT ON TABLE "))
+            .collect();
+        assert_eq!(comments, [valid_comment.as_str()], "{ddl}");
+    }
     fixture.shutdown().await;
 }
 

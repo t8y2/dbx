@@ -26543,6 +26543,33 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         }
     }
 
+    #[tokio::test]
+    async fn transfer_accepts_omitted_sqlite_rowid_alias_but_requires_indexed_keys() {
+        let pool = db::sqlite::connect_path(":memory:").await.unwrap();
+        db::sqlite::execute_query(
+            &pool,
+            "CREATE TABLE rowid_key (id INTEGER NOT NULL PRIMARY KEY, value TEXT);
+             CREATE TABLE indexed_key (id INTEGER PRIMARY KEY DESC NOT NULL, value TEXT);
+             CREATE TABLE without_rowid (id INTEGER PRIMARY KEY, value TEXT) WITHOUT ROWID;",
+        )
+        .await
+        .unwrap();
+
+        for (table, generated) in [("rowid_key", true), ("indexed_key", false), ("without_rowid", false)] {
+            let columns = db::sqlite::get_columns_with_effective_nullability(&pool, "main", table).await.unwrap();
+            assert!(!columns[0].is_nullable, "{table}");
+            assert_eq!(column_is_auto_increment(&columns[0]), generated, "{table}");
+            let validation =
+                validate_preexisting_target_columns(&columns, &["value".into()], &DatabaseType::Sqlite, true, table);
+            assert_eq!(validation.is_ok(), generated, "{table}: {validation:?}");
+        }
+
+        let result = db::sqlite::execute_query(&pool, "INSERT INTO rowid_key (value) VALUES ('copied') RETURNING id;")
+            .await
+            .unwrap();
+        assert_eq!(result.rows, vec![vec![serde_json::json!(1)]]);
+    }
+
     #[test]
     fn mongo_transfer_falls_back_when_extended_json_row_count_differs() {
         let result = MongoDocumentResult {

@@ -11,13 +11,13 @@ pub mod connection;
 #[allow(dead_code, unused_imports)]
 mod connection_secrets;
 pub mod csv_export;
-pub mod dictionary_chm;
 pub mod dameng_dump;
 pub mod data_compare;
 pub mod database_export;
 pub mod deep_link;
 pub mod diagnostics;
 pub mod dialect_cmd;
+pub mod dictionary_chm;
 pub mod docs;
 pub mod document_cmd;
 pub mod etcd_cmd;

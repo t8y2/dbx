@@ -23,6 +23,7 @@ type preferences struct {
 	InsertHints    bool    `json:"showInsertValueHints"`
 	Diagnostics    string  `json:"sqlSemanticDiagnosticsMode"`
 	WordWrap       bool    `json:"wordWrap"`
+	VimMode        bool    `json:"vimModeEnabled"`
 	AutoClose      bool    `json:"autoCloseBrackets"`
 
 	ExecuteMode string `json:"executeMode"`

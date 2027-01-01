@@ -25,6 +25,12 @@ import (
 // translate: labels that are kept longer than a paint, which what draws them translates,
 // SQL, and what is translated where it is made.
 var keptInEnglish = []string{
+	// What codemirror-vim says in the web client, which translates none of it.
+	"editor_vim.go Mark not set", "editor_vim.go Pattern not found: %s", "editor_vim.go Already at oldest change", "editor_vim.go Already at newest change",
+	"editor_vim_ex.go Mark not set", "editor_vim_ex.go Pattern not found: %s", "editor_vim_ex.go Usage: :dbx <action>",
+	"editor_vim_ex.go Unknown DBX action: %s", `editor_vim_ex.go Not an editor command ":%s"`, "editor_vim_view.go key", `editor_vim_view.go "recording @" + string(v.mem.recording)`,
+	`editor_vim.go "Pattern not found: " + pattern`, `editor_vim_ex.go "Pattern not found: " + pattern`, `editor_vim_ex.go "Pattern not found: " + v.mem.search`,
+	`editor_vim_ex.go "Unknown DBX action: " + args[0]`, `editor_vim_ex.go "Not an editor command \":" + input + "\""`,
 	"connection_copy.go name", "connection_copy.go driver", "connection_copy.go jdbc:%s://%s/%s%s", "connection_failure.go route", "connection_driver.go projects/%s/instances/%s/databases/%s",
 	"connection_driver_form.go SQL Server", "mongo_connection.go MongoDB (Legacy)", "connection_gaussdb.go GaussDB", "connection_driver_form.go SQL Server legacy compatibility component", "driver_agents.go → v", "driver_jdbc.go → v",
 	"connection_kv.go v2 (etcd 2.x)", "connection_kv.go v3 (etcd 3.x)", "connection_kv.go zookeeperExample", "kv_dialogs.go %s · TTL %ds", `kv_files.go "[base64:" + v.Data + "]"`, "kv_find.go format.kind", `kv_find.go "rev " + factText(one.key.Modified)`, "kv_lease.go TTL %ds", "kv_lease.go TTL %ds / %s", "kv_page.go row[0]", "kv_transfer.go t.progress", "etcd_dashboard.go card.name", "etcd_users.go done", "kv_page.go name",

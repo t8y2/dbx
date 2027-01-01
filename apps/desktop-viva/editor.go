@@ -29,6 +29,7 @@ type sqlEditor struct {
 	peeks       []*peekPanel // the structure panels over the editor
 	window      gfx.Rect     // as it was last painted, which places them
 	marks       bookmarks
+	vi          vimView
 	input       window.TextInput
 	tab         *queryTab // the tab it was last declared for, which its keys act on
 	dialect     *dialect
@@ -42,7 +43,7 @@ type sqlEditor struct {
 	foldCaret   int              // where the caret was when what it is in was last unfolded
 	markers     []components.CodeEditorGutterMarker
 	frames      [1]components.CodeEditorFrame
-	layers      [5]components.CodeEditorMarkLayer
+	layers      [7]components.CodeEditorMarkLayer
 	pairs       insertPairs
 	completion  completionList
 	find        findBar
@@ -154,6 +155,7 @@ func (e *sqlEditor) declare(tab *queryTab) {
 			ui.Canvas().RequestFocus(box.N().ID)
 		}
 	})
+	e.declareVimStatus()
 }
 
 // present prepares what the view paints.
@@ -217,6 +219,7 @@ func (e *sqlEditor) present() {
 	e.marks.follow(sql)
 	e.marks.keep(e.tab, sql)
 	snapshot.Bookmarks, snapshot.BookmarkIcon = e.marks.lines, &bookmarkIcon
+	e.presentVim(snapshot, sql)
 	snapshot.Decorations = e.outcome.decorations(sql)
 	if e.problems.follow(e, sql); snapshot.Decorations == nil {
 		snapshot.Decorations = e.problems.decorations()

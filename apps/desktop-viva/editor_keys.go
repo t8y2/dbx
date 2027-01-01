@@ -143,7 +143,11 @@ func (s shortcut) character() string {
 // macOS gives the editor none of them: Option and a letter would be typed, and Command and
 // a letter be dropped.
 func (e *sqlEditor) declareLetterKeys(box ui.Box) {
+	vims := e.vimLetterKeys(box)
 	for _, keys := range letterKeys {
+		if keys.modifiers == control && keys.letter != "" && strings.Contains(vims, keys.letter) {
+			continue
+		}
 		if box.Shortcut(keys.modifiers, keys.character()) {
 			editorShortcuts[keys](e)
 		}
@@ -164,7 +168,7 @@ func (e *sqlEditor) key(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	e.gesture = cursorGesture{}
-	if e.intentionKey(event) || e.completionKey(event) {
+	if e.vimPressed(event) || e.intentionKey(event) || e.completionKey(event) {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	keys := shortcut{modifiers: event.Modifiers, key: event.Key}
@@ -192,6 +196,9 @@ func (e *sqlEditor) key(event gfx.KeyEvent) gfx.EventResult {
 
 // textEvent takes what the platform's text service typed, selected or asks for.
 func (e *sqlEditor) textEvent(event window.TextEvent) (window.TextState, error) {
+	if e.vimTyped(event) {
+		return app.TextStateOf(e.doc()), nil
+	}
 	if event.Kind == window.TextInsert && event.Text == " " && e.expandsSnippet() {
 		return app.TextStateOf(e.doc()), nil
 	}

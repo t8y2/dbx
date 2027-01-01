@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { nextSnippetField, snippetCompletion } from "@codemirror/autocomplete";
 import { history, undo } from "@codemirror/commands";
 import { afterEach, expect, it } from "vitest";
+import { sqlSnippetDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { procedureTemplateActions } from "../queryEditorProcedureTemplates";
 import type { QueryEditorProps } from "../queryEditorTypes";
 
@@ -14,7 +15,7 @@ function open(databaseType: QueryEditorProps["databaseType"] = "oracle") {
   const view = new EditorView({ state });
   views.push(view);
   const props: QueryEditorProps = { databaseType, modelValue: source, tabId: "source", connectionId: "local", database: "shop", schema: "sales" };
-  const menu = () => procedureTemplateActions(view, 8, props, () => view, snippetCompletion);
+  const menu = (dialect = () => props.databaseType, keywordCase: "upper" | "lower" | "preserve" = "preserve") => procedureTemplateActions(view, 8, props, () => view, snippetCompletion, dialect, keywordCase);
   return { view, props, menu };
 }
 
@@ -62,4 +63,30 @@ it.each(["tabId", "connectionId", "database", "schema", "readOnly", "document", 
   const expected = view.state.doc;
   item.action();
   expect(view.state.doc).toBe(expected);
+});
+
+it.each([
+  { db_type: "kingbase", database_info: { compatibilityMode: "oracle" } },
+  { db_type: "kingbase", database_info: { compatibilityMode: "pg" } },
+  { db_type: "jdbc", connection_string: "jdbc:oracle:thin:@//example.invalid:1521/XE" },
+  { db_type: "jdbc", connection_string: "jdbc:postgresql://example.invalid/demo" },
+] as const)("follows the snippet dialect and lower case in $db_type source editors", (connection) => {
+  const { menu, view } = open(connection.db_type);
+  const items = menu(() => sqlSnippetDatabaseTypeForConnection(connection), "lower");
+  expect(items).toHaveLength(3);
+  items[0]!.action();
+  expect(view.state.doc.toString()).toBe("BEGIN\n  if true then\n    null;\n  else\n    null;\n  end if;\nEND;");
+  expect(nextSnippetField(view)).toBe(true);
+  expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("null;");
+});
+
+it("does not use an old menu after the connection compatibility mode changes", () => {
+  const { menu, view } = open("kingbase");
+  const connection = { db_type: "kingbase" as const, database_info: { compatibilityMode: "pg" } };
+  const dialect = () => sqlSnippetDatabaseTypeForConnection(connection);
+  const item = menu(dialect)[0]!;
+  connection.database_info.compatibilityMode = "mysql";
+  expect(menu(dialect)).toEqual([]);
+  item.action();
+  expect(view.state.doc.toString()).toBe(source);
 });

@@ -186,12 +186,64 @@ async fn hourly_stale_edit_after_enqueue_cannot_replay_the_finished_run() {
     run.completed_at = Some(Utc::now().to_rfc3339());
     store.finish(run).await.unwrap();
     let advanced = store.snapshot().await.unwrap().schedules.remove(0);
-    assert_eq!(due.updated_at, advanced.updated_at);
-    assert!(store.save_schedule(due).await.unwrap_err().contains("passed"));
+    assert_ne!(due.updated_at, advanced.updated_at);
+    assert!(store.save_schedule(due).await.unwrap_err().contains("changed"));
     store.enqueue_due().await.unwrap();
     let snapshot = store.snapshot().await.unwrap();
     assert_eq!(snapshot.runs.len(), 1);
     assert_eq!(snapshot.schedules[0].next_run_at, advanced.next_run_at);
+}
+
+#[tokio::test]
+async fn hourly_queued_and_manual_catchups_reject_still_future_drafts() {
+    for manual in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BackupStore::new(dir.path());
+        let mut due = schedule(dir.path());
+        due.frequency = "hourly".into();
+        due.interval_hours = 8;
+        let now = Utc::now();
+        due.updated_at = now.to_rfc3339();
+        due.next_run_at = (now - chrono::Duration::minutes(1)).to_rfc3339();
+        store.migrate(Migration { schedules: vec![due.clone()], runs: vec![] }).await.unwrap();
+        let mut draft = due.clone();
+        draft.next_run_at = (now + chrono::Duration::minutes(30)).to_rfc3339();
+        if manual {
+            store
+                .enqueue(RunRequest { schedule_id: Some(due.id), config: None, display_name: None, time_zone: None })
+                .await
+                .unwrap();
+        } else {
+            store.enqueue_due().await.unwrap();
+        }
+        let mut run = store.claim(false).await.unwrap().unwrap().run;
+        run.status = "success".into();
+        run.completed_at = Some(Utc::now().to_rfc3339());
+        store.finish(run).await.unwrap();
+        let advanced = store.snapshot().await.unwrap().schedules.remove(0);
+        assert!(utc(&advanced.next_run_at) >= now + chrono::Duration::hours(8));
+        assert!(store.save_schedule(draft).await.unwrap_err().contains("changed"));
+        let mut fresh = store.snapshot().await.unwrap().schedules.remove(0);
+        assert_eq!(advanced.next_run_at, fresh.next_run_at);
+        fresh.name = "Renamed".into();
+        assert_eq!(store.save_schedule(fresh).await.unwrap().next_run_at, advanced.next_run_at);
+    }
+}
+
+#[tokio::test]
+async fn hourly_equivalent_offsets_follow_legacy_reenable_instead_of_overriding() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BackupStore::new(dir.path());
+    let mut plan = schedule(dir.path());
+    plan.frequency = "hourly".into();
+    plan.enabled = false;
+    plan.next_run_at = "2099-01-01T17:20:00.000Z".into();
+    store.migrate(Migration { schedules: vec![plan.clone()], runs: vec![] }).await.unwrap();
+    plan.enabled = true;
+    plan.interval_hours = 8;
+    plan.next_run_at = "2099-01-02T01:20:00+08:00".into();
+    let saved = store.save_schedule(plan).await.unwrap();
+    assert_eq!(utc(&saved.next_run_at), utc(&saved.updated_at) + chrono::Duration::hours(8));
 }
 
 #[tokio::test]

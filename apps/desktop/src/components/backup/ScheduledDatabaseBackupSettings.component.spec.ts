@@ -23,12 +23,12 @@ const save = () => Array.from(dialog()!.querySelectorAll("button")).find((button
 const time = () => dialog()?.querySelector<HTMLInputElement>("input[type=time]");
 const saves = () => command.mock.calls.filter(([request]) => request.action === "save");
 
-async function mount() {
+async function mount(overrides: { enabled?: boolean; nextRunAt?: string } = {}) {
   const plan = {
     id: "night",
     connectionId: "pg",
     databases: [],
-    name: "Night",
+    name: overrides.enabled == null ? "Night" : overrides.enabled ? "Change interval" : "Resume",
     destinationDirectory: "/backups",
     frequency: "hourly",
     timeOfDay: "02:00",
@@ -42,6 +42,7 @@ async function mount() {
     tableFilterMode: "all",
     tablePatterns: [],
     retentionCount: 9,
+    ...overrides,
   };
   command.mockImplementation(async ({ action, schedule }) => {
     if (action === "snapshot") return { migrated: true, schedules: [plan], runs: [] };
@@ -54,6 +55,7 @@ async function mount() {
   app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zh } }));
   app.mount(document.body.appendChild(document.createElement("div")));
   const edit = () => document.querySelector<HTMLButtonElement>(`button[title="${zh.databaseBackup.edit}"]`);
+  await vi.waitFor(() => expect(document.body.textContent).toContain(plan.name));
   await vi.waitFor(() => expect(edit()).toBeTruthy());
   edit()!.click();
   await vi.waitFor(() => expect(dialog()).toBeTruthy());
@@ -105,4 +107,49 @@ it("blocks save until the latest preview and drops a superseded response", async
   save().click();
   await vi.waitFor(() => expect(saves()).toHaveLength(1));
   expect(saves()[0]![0].schedule.nextRunAt).toBe("2030-01-01T19:20:00.000Z");
+});
+
+it.each([true, false])("never silently replaces an explicit time equal to the saved instant when a reset is required (enabled: %s)", async (enabled) => {
+  await mount({ enabled, nextRunAt: enabled ? "2030-01-01T17:20:00.000Z" : "2030-01-02T01:20:00+08:00" });
+  if (enabled) {
+    const input = dialog()!.querySelector<HTMLInputElement>('input[max="168"]')!;
+    input.value = "4";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  } else {
+    const switches = dialog()!.querySelectorAll<HTMLButtonElement>('[role="switch"]');
+    switches[switches.length - 1]!.click();
+  }
+  await vi.waitFor(() => expect(time()).toBeTruthy());
+  time()!.value = "01:20";
+  time()!.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.waitFor(() => expect(dialog()!.textContent).toContain("已保存的时刻"));
+  expect(save().disabled).toBe(true);
+  save().click();
+  expect(saves()).toHaveLength(0);
+
+  command.mockResolvedValueOnce("2030-01-01T17:30:00Z");
+  time()!.value = "01:30";
+  time()!.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.waitFor(() => expect(save().disabled).toBe(false));
+  save().click();
+  await vi.waitFor(() => expect(saves()).toHaveLength(1));
+  expect(saves()[0]![0].schedule).toMatchObject({ nextRunAt: "2030-01-01T17:30:00.000Z", intervalHours: enabled ? 4 : 8, enabled: true });
+});
+
+it("clears the ambiguous request to resume with the new interval", async () => {
+  const plan = await mount({ enabled: true, nextRunAt: "2030-01-01T17:20:00.000Z" });
+  const interval = dialog()!.querySelector<HTMLInputElement>('input[max="168"]')!;
+  interval.value = "3";
+  interval.dispatchEvent(new Event("input", { bubbles: true }));
+  time()!.value = "01:20";
+  time()!.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.waitFor(() => expect(time()!.getAttribute("aria-invalid")).toBe("true"));
+  command.mockResolvedValueOnce("2030-01-01T11:00:00Z");
+  time()!.value = "";
+  time()!.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.waitFor(() => expect(save().disabled).toBe(false));
+  expect(command).toHaveBeenLastCalledWith({ action: "preview", schedule: expect.objectContaining({ frequency: "hourly", intervalHours: 3 }) });
+  save().click();
+  await vi.waitFor(() => expect(saves()).toHaveLength(1));
+  expect(saves()[0]![0].schedule).toMatchObject({ intervalHours: 3, nextRunAt: plan.nextRunAt });
 });

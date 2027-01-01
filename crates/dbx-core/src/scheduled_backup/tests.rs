@@ -114,6 +114,45 @@ async fn schedule_survives_reopen_and_rejects_stale_edit() {
 }
 
 #[tokio::test]
+async fn hourly_resume_honors_a_future_start_and_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BackupStore::new(dir.path());
+    let mut plan = schedule(dir.path());
+    plan.frequency = "hourly".into();
+    plan.interval_hours = 8;
+    plan.enabled = false;
+    let mut saved = store.save_schedule(plan).await.unwrap();
+    let start = Utc::now() + chrono::Duration::hours(2);
+    saved.enabled = true;
+    saved.next_run_at = start.to_rfc3339();
+    let resumed = store.save_schedule(saved).await.unwrap();
+    assert_eq!(utc(&resumed.next_run_at), start);
+    let reopened = BackupStore::new(dir.path());
+    reopened.enqueue_due().await.unwrap();
+    let snapshot = reopened.snapshot().await.unwrap();
+    assert!(snapshot.runs.is_empty());
+    assert_eq!(utc(&snapshot.schedules[0].next_run_at), start);
+    assert_eq!(resumed.next_after(start).unwrap(), start + chrono::Duration::hours(8));
+}
+
+#[tokio::test]
+async fn hourly_resume_rejects_invalid_or_expired_overrides_without_advancing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BackupStore::new(dir.path());
+    let mut plan = schedule(dir.path());
+    plan.frequency = "hourly".into();
+    let saved = store.save_schedule(plan).await.unwrap();
+    for start in ["invalid", "2020-01-01T00:00:00Z"] {
+        let mut edit = saved.clone();
+        edit.next_run_at = start.into();
+        assert!(store.save_schedule(edit).await.is_err());
+        let snapshot = store.snapshot().await.unwrap();
+        assert_eq!(snapshot.schedules[0].next_run_at, saved.next_run_at);
+        assert_eq!(snapshot.schedules[0].updated_at, saved.updated_at);
+    }
+}
+
+#[tokio::test]
 async fn migration_is_atomic_idempotent_and_keeps_only_one_catchup_job() {
     let dir = tempfile::tempdir().unwrap();
     let store = BackupStore::new(dir.path());

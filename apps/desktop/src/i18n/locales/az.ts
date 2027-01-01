@@ -6080,6 +6080,10 @@ export default withEnglishFallback({
     copyColumnsApplyWithTypes: "{add} sahə əlavə et, {sync} növü sinxronlaşdır",
   },
   diagram: {
+    localSql: "SQL-dən diaqrama bax",
+    localHint: "UTF-8 cədvəl tərifləri SQL icra edilmədən yerli oxunur. Ən çox 250 000 simvol, 150 cədvəl və 2 000 sütun.",
+    localInvalid: "Fayl və ya cədvəl tərifləri oxunmadı. Dialekti, məzmunu və ölçü hədlərini yoxlayın.",
+    localSkipped: "Ötürülən ifadə və ya məhdudiyyət sayı: {count}",
     addTables: "Cədvəllər əlavə et",
     showMoreFields: "Daha {count} sahə göstər",
     collapseFields: "Sahələri yığ",

@@ -8356,6 +8356,10 @@ export default withEnglishFallback({
     copyColumnsApplyWithTypes: "เพิ่ม {add} ฟิลด์ และซิงค์ {sync} ประเภท",
   },
   diagram: {
+    localSql: "ดูแผนภาพจาก SQL",
+    localHint: "อ่านนิยามตาราง UTF-8 ในเครื่องโดยไม่เรียกใช้ SQL สูงสุด 250,000 อักขระ 150 ตาราง และ 2,000 คอลัมน์",
+    localInvalid: "อ่านไฟล์หรือนิยามตารางไม่ได้ โปรดตรวจสอบภาษาย่อย เนื้อหา และขนาด",
+    localSkipped: "ข้ามคำสั่งหรือข้อจำกัด {count} รายการ",
     addTables: "เพิ่มตาราง",
     showMoreFields: "แสดงอีก {count} ฟิลด์",
     collapseFields: "ย่อฟิลด์",

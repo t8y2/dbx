@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ref } from "vue";
+import LocalDdlDiagramDialog from "./LocalDdlDiagramDialog.vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +15,7 @@ import type { ConnectionConfig } from "@/types/database";
 import type { DiagramExportFormat } from "@/lib/export/diagramFormats";
 
 const { t } = useI18n();
+const showLocalDiagram = ref(false);
 
 const props = defineProps<{
   connectionId: string;
@@ -142,6 +145,8 @@ function connectionIconType(id: string) {
       </Button>
     </div>
 
+    <Button variant="outline" size="sm" class="h-8 shrink-0 px-2 text-xs" @click="showLocalDiagram = true"> <Upload class="mr-1 h-3.5 w-3.5" />{{ t("diagram.localSql") }} </Button>
+    <LocalDdlDiagramDialog v-if="showLocalDiagram" v-model:open="showLocalDiagram" />
     <Button v-if="canAddTables" variant="outline" size="sm" class="h-8 shrink-0 px-2 text-xs" :disabled="loadingDiagram" @click="emit('add-tables')">
       <Plus class="mr-1 h-3.5 w-3.5" />
       {{ t("diagram.addTables") }}

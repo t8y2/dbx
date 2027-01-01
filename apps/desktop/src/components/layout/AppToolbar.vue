@@ -30,6 +30,7 @@ import {
   PinOff,
   CalendarClock,
   Waypoints,
+  Network,
   RefreshCw,
   AppWindow,
   PanelsTopLeft,
@@ -55,6 +56,8 @@ import { isWindows } from "@/lib/backend/platform";
 
 const RecentClosedTabsDialog = defineAsyncComponent(() => import("@/components/tabs/RecentClosedTabsDialog.vue"));
 const showRecentClosedTabs = ref(false);
+const LocalDdlDiagramDialog = defineAsyncComponent(() => import("@/components/diagram/LocalDdlDiagramDialog.vue"));
+const showLocalDiagram = ref(false);
 
 const GithubIcon = {
   render() {
@@ -864,6 +867,14 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
       disabled: !props.hasSqlFileConnections,
     });
   }
+  items.push({
+    value: "local-ddl-diagram",
+    label: t("diagram.localSql"),
+    icon: Network,
+    action: () => {
+      showLocalDiagram.value = true;
+    },
+  });
   if (toolbarItems.value.schemaDiff) {
     items.push({
       value: "schema-diff",
@@ -1367,6 +1378,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
     >
 
     <WindowControls v-if="showControls" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
+    <LocalDdlDiagramDialog v-if="showLocalDiagram" v-model:open="showLocalDiagram" />
     <RecentClosedTabsDialog v-if="showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
   </div>
 </template>

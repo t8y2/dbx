@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, defineAsyncComponent, onBeforeUnmount } from "vue";
+import { computed, ref, shallowRef, toRaw, watch, defineAsyncComponent, onBeforeUnmount } from "vue";
 import { Play, RefreshCcw, RotateCcw, Save, Search, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
@@ -39,6 +39,8 @@ interface VectorTabUiState {
 }
 const { initialState: restoredUiState, track: trackUiState } = useTabUiState<VectorTabUiState>({}, "VectorBrowser");
 
+const dataGridRef = ref<InstanceType<typeof DataGrid>>();
+const weaviateBrowseResult = shallowRef<QueryResult>();
 const loading = ref(false);
 const cancelling = ref(false);
 const executionId = ref("");
@@ -104,6 +106,23 @@ const operationIcon = computed(() => {
 const needsExplicitSearchVector = computed(() => operationMode.value === "search" && props.databaseType === "weaviate" && props.dimension == null && parseVector(searchVector.value) == null);
 const executeDisabled = computed(() => loading.value || !requestText.value.trim() || needsExplicitSearchVector.value);
 
+// 只信任当前集合的默认对象列表，自定义 GraphQL 投影中的同名字段不代表对象身份。
+const selectedObject = computed(() => {
+  if (props.databaseType !== "weaviate" || operationMode.value !== "browse" || !requestIsDefault.value || loading.value || weaviateBrowseResult.value !== toRaw(result.value)) return;
+  const grid = dataGridRef.value;
+  const target = grid?.inspectSelectedRow();
+  if (!grid || !target || !/^[A-Z][A-Za-z0-9_]*$/.test(props.collection)) return;
+  const { columns, rows } = result.value;
+  const idIndex = columns.indexOf("id");
+  const classIndex = columns.indexOf("class");
+  if (idIndex < 0 || classIndex < 0 || columns.includes("tenant") || !grid.isColumnVisible(idIndex) || !grid.isColumnVisible(classIndex)) return;
+  const row = rows[target.sourceIndex];
+  const id = row?.[idIndex];
+  if (row?.[classIndex] !== props.collection || typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return;
+  return { id, openDetails: target.openDetails };
+});
+const canSearchObject = computed(() => Number.isInteger(searchTopK.value) && searchTopK.value >= 1 && searchTopK.value <= 1000);
+
 watch(
   () => [props.connectionId, props.databaseType, props.database, props.collection] as const,
   () => {
@@ -118,6 +137,7 @@ watch(
       return;
     }
     invalidateRequest();
+    weaviateBrowseResult.value = undefined;
     resetRequest();
     emit("update:result", undefined);
     error.value = "";
@@ -416,11 +436,28 @@ async function withLoading(run: (id: string) => Promise<void>) {
   }
 }
 
+function publishResult(next: QueryResult, browse = false) {
+  weaviateBrowseResult.value = browse && props.databaseType === "weaviate" ? toRaw(next) : undefined;
+  emit("update:result", next);
+}
+
+function searchSelectedObject() {
+  const target = selectedObject.value;
+  if (!target || !canSearchObject.value) return;
+  const query = `{ Get { ${props.collection}(limit: ${searchTopK.value}, nearObject: {id: "${target.id}"}) { _additional { distance id } } } }`;
+  return withLoading(async (id) => {
+    const matches = await executeRequestText(`POST /v1/graphql\n${JSON.stringify({ query })}`);
+    if (executionId.value !== id) return;
+    publishResult(matches);
+    statusMessage.value = `${t("vector.nearObject")} · ${target.id}`;
+  });
+}
+
 function refreshResult() {
   return withLoading(async (id) => {
     const browseText = defaultRequestText(props.databaseType, props.database, props.collection, "browse");
     const nextResult = await executeRequestText(browseText);
-    if (executionId.value === id) emit("update:result", nextResult);
+    if (executionId.value === id) publishResult(nextResult, true);
   });
 }
 
@@ -431,12 +468,12 @@ function runRequest() {
     const nextResult = await executeRequestText(requestText.value);
     if (executionId.value !== id) return;
     if (operationMode.value === "browse" || operationMode.value === "search") {
-      emit("update:result", nextResult);
+      publishResult(nextResult, operationMode.value === "browse" && requestIsDefault.value);
     } else {
       const browseText = defaultRequestText(props.databaseType, props.database, props.collection, "browse", true);
       const browseResult = await executeRequestText(browseText);
       if (executionId.value !== id) return;
-      emit("update:result", browseResult);
+      publishResult(browseResult, true);
       statusMessage.value = t("vector.operationSuccess");
     }
   });
@@ -520,6 +557,18 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <div v-if="selectedObject" class="flex shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2 text-xs">
+      <span class="break-all font-mono">{{ selectedObject.id }}</span>
+      <Button size="sm" variant="outline" class="h-7" data-object-details @click="selectedObject?.openDetails()">{{ t("grid.rowDetails") }}</Button>
+      <label class="flex items-center gap-2">
+        topK
+        <input v-model.number="searchTopK" type="number" min="1" max="1000" class="h-7 w-16 rounded border bg-muted/30 px-2" />
+      </label>
+      <Button size="sm" class="h-7" :disabled="!canSearchObject" data-near-object @click="searchSelectedObject">
+        <Search class="h-3.5 w-3.5" />
+        {{ t("vector.nearObject") }}
+      </Button>
+    </div>
     <div v-if="operationMode === 'search'" class="flex shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2">
       <div class="flex items-center gap-1.5 text-xs text-muted-foreground">
         <span>{{ t("vector.vectorLabel") }}</span>
@@ -549,7 +598,7 @@ onBeforeUnmount(() => {
         <ErrorBanner v-if="error" :message="error" copy-mode="label" dismissible @dismiss="error = ''" />
         <div v-else-if="statusMessage" class="border-b bg-emerald-50 px-3 py-1.5 text-xs text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300">{{ statusMessage }}</div>
         <QueryLoadingState v-if="loading && result.columns.length === 0" class="h-full" label-key="editor.fetching" :elapsed-seconds="elapsedSeconds" show-cancel :cancel-disabled="!executionId || cancelling" :cancelling="cancelling" @cancel="cancelRequest" />
-        <DataGrid v-else class="h-full" :result="result" context="results" :sql="requestText" :connection-id="props.connectionId" :database="props.database" :database-type="props.databaseType" :loading="loading" @reload="refreshResult" />
+        <DataGrid v-else ref="dataGridRef" class="h-full" :result="result" context="results" :sql="requestText" :connection-id="props.connectionId" :database="props.database" :database-type="props.databaseType" :loading="loading" @reload="refreshResult" />
       </div>
     </div>
   </div>

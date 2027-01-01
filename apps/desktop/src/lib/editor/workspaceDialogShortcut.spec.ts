@@ -48,3 +48,24 @@ it("honors the toolbar prerequisite for transfer and compare on an empty workspa
   expect(dispatch(document.body, "F8", {}, false)).toBeUndefined();
   expect(dispatch(document.body, "F9", {}, false)).toBeUndefined();
 });
+
+it("accepts explicit bindings from the SQL body but leaves search, widgets and unrelated editors alone", () => {
+  document.body.innerHTML = `
+    <div data-query-editor-root>
+      <input type="search">
+      <div class="cm-content" contenteditable="true" role="textbox"><span>SELECT 1</span><input><span role="textbox"></span></div>
+    </div>
+    <div class="cm-content" contenteditable="true" role="textbox"></div>
+  `;
+  const sql = document.querySelector<HTMLElement>(".cm-content")!;
+  expect(dispatch(sql, "F7")).toBe("newConnection");
+  expect(dispatch(sql.firstElementChild as HTMLElement, "F8")).toBe("openDataTransfer");
+  expect(dispatch(sql, "F9")).toBe("openDataCompare");
+  expect(dispatch(sql, "F7", { isComposing: true })).toBeUndefined();
+  expect(dispatch(sql, "F8", { repeat: true })).toBeUndefined();
+  for (const field of document.querySelectorAll<HTMLElement>("input, span[role=textbox], body > .cm-content")) {
+    expect(dispatch(field, "F8")).toBeUndefined();
+  }
+  sql.parentElement!.setAttribute("role", "dialog");
+  expect(dispatch(sql, "F7")).toBeUndefined();
+});

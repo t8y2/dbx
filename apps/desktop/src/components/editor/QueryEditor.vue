@@ -1140,7 +1140,15 @@ function resolveContextColumnDdlTarget(currentView: EditorViewType, sql: string,
 function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEvent) {
   const pos = currentView.posAtCoords({ x: event.clientX, y: event.clientY });
   contextMenuPosition.value = pos ?? currentView.state.selection.main.head;
-  procedureTemplates.value = procedureTemplateActions(currentView, contextMenuPosition.value, props, () => view.value, codeMirrorRuntime.codeMirrorSnippetCompletion);
+  procedureTemplates.value = procedureTemplateActions(
+    currentView,
+    contextMenuPosition.value,
+    props,
+    () => view.value,
+    codeMirrorRuntime.codeMirrorSnippetCompletion,
+    () => completion.snippetDatabaseType.value,
+    settingsStore.editorSettings.sqlFormatter.keywordCase,
+  );
   clearScheduledPreviewContextRefresh();
   // 预览按“右键点击处”解析当前语句（执行按光标处），右键处与光标一致时才直觉一致。
   syncContextMenuState(currentView, pos ?? undefined, pos ?? undefined);

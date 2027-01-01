@@ -3309,6 +3309,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Niektóre długie wartości tekstowe lub JSON są skrócone na ekranie; wyszukiwanie obejmuje tylko wczytaną zawartość komórek i może pomijać dopasowania.",
     searchOrWhere: "Wyszukaj lub wpisz warunek WHERE...",
     applyWhere: "Zastosuj WHERE",
+    openProjectionQuery: "Otwórz kolumny lub wyrażenia SELECT w nowym zapytaniu",
     filterRows: "Filtruj wiersze",
     filterAllRows: "Wszystkie wiersze",
     filterChangedRows: "Zmieniono",

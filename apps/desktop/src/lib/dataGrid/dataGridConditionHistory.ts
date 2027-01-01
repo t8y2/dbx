@@ -4,7 +4,7 @@ const STORAGE_KEY = "dbx-data-grid-condition-history";
 const MAX_HISTORY_PER_SCOPE = 20;
 
 export type DataGridConditionHistoryKind = "where" | "orderBy";
-type ConditionHistoryStorageKind = DataGridConditionHistoryKind | "mongoFilter";
+type ConditionHistoryStorageKind = DataGridConditionHistoryKind | "mongoFilter" | "select";
 
 export interface DataGridConditionHistoryScope {
   connectionId?: string;
@@ -18,8 +18,11 @@ interface StoredConditionHistory {
   scopes: Record<string, string[]>;
 }
 
-function normalizeConditionInput(value: string | undefined): string {
-  return (value ?? "").trim().replace(/;+$/, "").trim();
+export function normalizeConditionInput(value: string | undefined): string {
+  return (value ?? "")
+    .trim()
+    .replace(/[;\s]+$/, "")
+    .trim();
 }
 
 export function dataGridConditionHistoryScopeKey(kind: ConditionHistoryStorageKind, scope: DataGridConditionHistoryScope): string {
@@ -55,7 +58,7 @@ export function loadDataGridConditionHistory(kind: ConditionHistoryStorageKind, 
 }
 
 function conditionIdentity(kind: ConditionHistoryStorageKind, value: string): string {
-  return kind === "mongoFilter" ? value : value.toLowerCase();
+  return kind === "mongoFilter" || kind === "select" ? value : value.toLowerCase();
 }
 
 export function rememberDataGridConditionHistory(kind: ConditionHistoryStorageKind, scope: DataGridConditionHistoryScope, value: string | undefined): string[] {

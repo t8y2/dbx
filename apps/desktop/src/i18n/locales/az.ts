@@ -2950,6 +2950,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Bəzi uzun mətn/JSON dəyərləri göstərilərkən qısaldılır; axtarış yalnız yüklənmiş xana mətnini əhatə edir və bəzi uyğunluqları tapmaya bilər.",
     searchOrWhere: "Axtarın və ya WHERE ifadəsi daxil edin...",
     applyWhere: "WHERE ifadəsini tətbiq et",
+    openProjectionQuery: "SELECT sütunlarını və ya ifadələrini yeni sorğuda aç",
     filterRows: "Sətirləri süz",
     filterAllRows: "Bütün sətirlər",
     filterChangedRows: "Dəyişdirilmiş",

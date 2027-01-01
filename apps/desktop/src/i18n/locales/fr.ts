@@ -3604,6 +3604,7 @@ export default withEnglishFallback({
     searchTruncatedValuesHint: "Certaines valeurs longues de texte/JSON sont tronquées à l'affichage ; la recherche ne porte que sur le texte des cellules chargées et peut manquer des correspondances.",
     searchOrWhere: "Rechercher, ou saisir une clause WHERE...",
     applyWhere: "Appliquer WHERE",
+    openProjectionQuery: "Ouvrir les colonnes ou expressions SELECT dans une nouvelle requête",
     filterRows: "Filtrer les lignes",
     filterAllRows: "Toutes les lignes",
     filterChangedRows: "Modifiées",

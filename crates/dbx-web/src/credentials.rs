@@ -302,9 +302,31 @@ pub(crate) fn restore_tunnel_from_profiles(
 }
 
 impl WebState {
+    pub async fn reveal_saved_password(&self, credential: &str) -> Result<String, AppError> {
+        if !self.password_viewer_enabled || self.demo_mode {
+            return Err(AppError::forbidden("Password viewing is disabled"));
+        }
+        let unavailable = || AppError::not_found("Saved password unavailable");
+        let encoded = credential.strip_prefix(REFERENCE_PREFIX).ok_or_else(unavailable)?;
+        let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| unavailable())?;
+        let (id, path): (String, String) = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        if path != "/password" {
+            return Err(unavailable());
+        }
+        self.app
+            .storage
+            .load_connections()
+            .await
+            .map_err(|_| unavailable())?
+            .into_iter()
+            .find(|config| config.id == id && !config.password.is_empty())
+            .map(|config| base64::engine::general_purpose::STANDARD.encode(config.password))
+            .ok_or_else(unavailable)
+    }
+
     pub fn connection_response(&self, config: ConnectionConfig) -> ConnectionResponse {
         let jdbc_dialect = jdbc_dialect_hint(&config);
-        let response_config = if self.password_viewer_enabled { config } else { redact(&config) };
+        let response_config = redact(&config);
         ConnectionResponse::with_jdbc_dialect(response_config, jdbc_dialect)
     }
 
@@ -360,7 +382,7 @@ impl WebState {
     }
 
     pub fn ensure_secret_export_allowed(&self, include_secrets: bool) -> Result<(), AppError> {
-        if include_secrets && !self.password_viewer_enabled {
+        if include_secrets && (!self.password_viewer_enabled || self.demo_mode) {
             return Err(AppError::forbidden("Credential export is disabled by DBX_DISABLE_PASSWORD_VIEWER"));
         }
         Ok(())
@@ -597,9 +619,20 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(viewed[0].jdbc_dialect, Some(dbx_core::models::connection::JdbcDialectHint::OceanbaseOracle));
-        assert_eq!(viewed[0].config.connection_string.as_deref(), original.connection_string.as_deref());
-        assert_eq!(viewed[0].config.password, original.password);
+        assert_ne!(viewed[0].config.connection_string.as_deref(), original.connection_string.as_deref());
+        let credential = &viewed[0].config.password;
+        assert!(credential.starts_with(REFERENCE_PREFIX));
+        assert_eq!(
+            state.reveal_saved_password(credential).await.unwrap(),
+            base64::engine::general_purpose::STANDARD.encode(&original.password)
+        );
+        Arc::get_mut(&mut state).unwrap().demo_mode = true;
+        assert!(state.reveal_saved_password(credential).await.is_err());
+        assert!(state.ensure_secret_export_allowed(true).is_err());
+        assert!(state.ensure_secret_export_allowed(false).is_ok());
+        Arc::get_mut(&mut state).unwrap().demo_mode = false;
         Arc::get_mut(&mut state).unwrap().password_viewer_enabled = false;
+        assert!(state.reveal_saved_password(credential).await.is_err());
 
         let Json(mut listed) = connection::load_connections(
             State(state.clone()),
@@ -762,7 +795,8 @@ mod tests {
 
     #[tokio::test]
     async fn shared_tunnel_profiles_hide_and_preserve_passwords() {
-        let (state, _dir) = web_state().await;
+        let (mut state, _dir) = web_state().await;
+        Arc::get_mut(&mut state).unwrap().password_viewer_enabled = true;
         let profile = config().transport_layers.remove(0);
         state.app.storage.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
         let Json(profiles) = crate::routes::tunnel_profiles::load_tunnel_profiles(State(state.clone())).await.unwrap();

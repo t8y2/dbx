@@ -893,6 +893,10 @@ export interface ConsulIntentionMatchRequest {
 export interface ConsulIntentionExactRequest {
   source: string;
   destination: string;
+  sourceNamespace?: string;
+  destinationNamespace?: string;
+  sourcePartition?: string;
+  destinationPartition?: string;
 }
 export interface ConsulIntentionCheckRequest {
   source: string;

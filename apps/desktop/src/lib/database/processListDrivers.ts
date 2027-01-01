@@ -1,8 +1,16 @@
 import type { ConnectionConfig, DatabaseType, QueryResult } from "@/types/database";
+import { isNativeMysqlTableConnection } from "@/lib/table/mysqlTableOpen";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import type { DiagnosticEngine } from "./sessionDiagnostics";
 import { buildXuguKillTransactionSql, mapXuguTransactionRows, XUGU_OWN_SESSION_SQL, XUGU_TRANSACTION_LIST_SQL, xuguTransactionKey } from "./xuguProcessList";
-import { buildCancelQuerySql as buildMysqlCancelQuerySql, buildTerminateSessionSql as buildMysqlTerminateSessionSql, mapProcessRows as mapMysqlProcessRows, PROCESS_LIST_SQL as MYSQL_PROCESS_LIST_SQL, supportsProcessList as supportsMysqlProcessList } from "./mysqlProcessList";
+import {
+  buildMysqlLockDetailsSql,
+  buildCancelQuerySql as buildMysqlCancelQuerySql,
+  buildTerminateSessionSql as buildMysqlTerminateSessionSql,
+  mapProcessRows as mapMysqlProcessRows,
+  PROCESS_LIST_SQL as MYSQL_PROCESS_LIST_SQL,
+  supportsProcessList as supportsMysqlProcessList,
+} from "./mysqlProcessList";
 import {
   buildKingbaseCancelQuerySql,
   buildKingbasePgCancelQuerySql,
@@ -188,6 +196,11 @@ const MYSQL_DRIVER: ProcessListDriver = {
   buildTerminateSessionSql: buildMysqlTerminateSessionSql,
 };
 
+const MYSQL_LOCKS_DRIVER: ProcessListDriver = {
+  ...MYSQL_DRIVER,
+  buildLockDetailsSql: (row) => buildMysqlLockDetailsSql(row.id),
+};
+
 const POSTGRES_DRIVER: ProcessListDriver = {
   listSql: PG_PROCESS_LIST_SQL,
   fallbackListSql: PG_PROCESS_LIST_LEGACY_SQL,
@@ -341,6 +354,7 @@ export function resolveProcessListDriverForConnection(connection: ConnectionConf
     if (MYSQL_LOOKALIKE_JDBC.test(profile)) return null;
   }
   const dbType = effectiveDatabaseTypeForConnection(connection);
+  if (isNativeMysqlTableConnection(connection, dbType)) return MYSQL_LOCKS_DRIVER;
   if (dbType === "gaussdb" && connection.driver_profile?.toLowerCase() === "opengauss") return OPENGAUSS_DRIVER;
   // Xugu's SYS_* transaction views and DBMS_DBA.KILL_TRANS are queried through
   // SYSTEM. A DBA grant in a business database does not make that login SYSDBA.

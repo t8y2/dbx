@@ -4331,7 +4331,7 @@ pub async fn get_columns_for_tables(
         let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
         let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
         for row in &rows {
-            let Some(table_name) = row.get::<&str, _>(17).map(str::to_string) else { continue };
+            let Some(table_name) = row.get::<&str, _>("TABLE_NAME").map(str::to_string) else { continue };
             let Some(key) = sqlserver_batch_table_key(&result, &table_name) else { continue };
             if let Some(bucket) = result.get_mut(&key) {
                 bucket.push(sqlserver_column_metadata_from_row(row).column);
@@ -4342,7 +4342,7 @@ pub async fn get_columns_for_tables(
 }
 
 /// Same SELECT list and joins as [`sqlserver_columns_sql`], with the table name
-/// appended as the trailing column (index 17) and the single-table predicate
+/// appended as the trailing column `TABLE_NAME` and the single-table predicate
 /// widened to an `IN (...)` list over the chunk.
 fn sqlserver_columns_sql_for_tables(schema: &str, tables: &[String]) -> String {
     let schema_filter = sqlserver_schema_name_predicate(schema, "s.name");

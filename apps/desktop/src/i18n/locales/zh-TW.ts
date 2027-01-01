@@ -2421,6 +2421,8 @@ export default withEnglishFallback({
     oracleSysdbaEnable: "以管理員身分連線",
     oracleSysdbaHint: "以 Oracle 高權限管理員身分連線，可執行啟動、關閉、復原資料庫等管理操作。一般查詢與開發通常無需啟用；帳號須已獲授 SYSDBA 權限。使用 SYS 帳號時，DBX 會自動啟用。",
     parameterEditor: {
+      mysqlSession: "每行一條SET，連線或重設後生效。僅限UTF-8字元集、時區偏移和整數使用者變數，請勿填寫敏感資訊。",
+      mysqlSessionInvalid: "請檢查語法、重複項目和時區偏移。其他設定請透過參數表格編輯。",
       title: "連線參數",
       description: "設定目前連線的參數，點擊「套用」後更新連線草稿。",
       configure: "設定…",

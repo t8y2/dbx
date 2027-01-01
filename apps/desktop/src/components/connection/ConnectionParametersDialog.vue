@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { uuid } from "@/lib/common/utils";
 import { normalizeHiveParameterKey } from "@/lib/database/hiveKerberosOptions";
 import { connectionParameterCatalog, connectionParameterSyntax, hasHiveJdbcParameterSemicolon, parameterDefinitionForKey, parameterValueError, type ConnectionParameterContext, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
+import { mysqlSessionScript, writeMysqlSessionScript } from "@/lib/connection/mysqlSessionSetup";
 import { parameterIsSecret, parseConnectionParameters, writeConnectionParameters, type ParameterEntry } from "@/lib/connection/connectionParameterDocument";
 
 const open = defineModel<boolean>("open", { default: false });
@@ -32,7 +33,11 @@ const entries = ref<ParameterEntry[]>([]);
 const rawDraft = ref("");
 const sourceAtOpen = ref("");
 const contextAtOpen = ref("");
-const mode = ref<"table" | "raw">("table");
+type EditorMode = "table" | "raw" | "session";
+const mode = ref<EditorMode>("table");
+const sessionDraft = ref("");
+const sessionSource = ref("");
+const nativeMysql = computed(() => props.context.db_type === "mysql" && (!props.context.driver_profile || props.context.driver_profile === "mysql") && !props.context.connection_string?.trim());
 const filter = ref("all");
 const search = ref("");
 const selectedId = ref("");
@@ -73,9 +78,11 @@ const entryError = (entry: ParameterEntry): string => {
   const error = parameterValueError(definition, entry.value);
   return error ? tr(`${error}Error`) : "";
 };
-const draftValue = computed(() => (mode.value === "raw" ? rawDraft.value : serialized.value.value));
+const sessionValue = computed(() => (mode.value === "session" ? writeMysqlSessionScript(sessionSource.value, sessionDraft.value) : undefined));
+const draftValue = computed(() => (mode.value === "session" ? (sessionValue.value ?? sessionSource.value) : mode.value === "raw" ? rawDraft.value : serialized.value.value));
+const sessionScript = computed(() => (nativeMysql.value && mode.value !== "session" ? mysqlSessionScript(draftValue.value) : undefined));
 const hiveJdbcSemicolon = computed(() => hasHiveJdbcParameterSemicolon(props.context, draftValue.value));
-const invalid = computed(() => hiveJdbcSemicolon.value || (mode.value === "table" && (serialized.value.errors.length > 0 || entries.value.some((entry) => entryError(entry)))));
+const invalid = computed(() => (mode.value === "session" && sessionValue.value === undefined) || hiveJdbcSemicolon.value || (mode.value === "table" && (serialized.value.errors.length > 0 || entries.value.some((entry) => entryError(entry)))));
 
 function loadRaw(value: string) {
   document.value = parseConnectionParameters(value, syntax.value);
@@ -100,8 +107,22 @@ watch(
   },
   { immediate: true },
 );
-function switchMode(next: "table" | "raw") {
+function switchMode(next: EditorMode) {
   if (next === mode.value) return;
+  if (next === "session") {
+    if (invalid.value || sessionScript.value === undefined) return;
+    sessionSource.value = draftValue.value;
+    sessionDraft.value = sessionScript.value;
+    mode.value = next;
+    return;
+  }
+  if (mode.value === "session") {
+    if (sessionValue.value === undefined) return;
+    loadRaw(sessionValue.value);
+    rawVisible.value = !sensitive.value;
+    mode.value = next;
+    return;
+  }
   if (next === "raw") {
     if (serialized.value.errors.length) return;
     rawDraft.value = serialized.value.value;
@@ -163,8 +184,9 @@ function rowValue(row: Row): string {
       </div>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="inline-flex rounded-md border p-0.5" role="group" :aria-label="tr('editMode')">
-          <Button type="button" :aria-pressed="mode === 'table'" :variant="mode === 'table' ? 'secondary' : 'ghost'" size="sm" @click="switchMode('table')">{{ tr("tableMode") }}</Button>
-          <Button type="button" :aria-pressed="mode === 'raw'" :variant="mode === 'raw' ? 'secondary' : 'ghost'" size="sm" :disabled="serialized.errors.length > 0" @click="switchMode('raw')">{{ tr("rawMode") }}</Button>
+          <Button type="button" :disabled="mode === 'session' && invalid" :aria-pressed="mode === 'table'" :variant="mode === 'table' ? 'secondary' : 'ghost'" size="sm" @click="switchMode('table')">{{ tr("tableMode") }}</Button>
+          <Button type="button" :aria-pressed="mode === 'raw'" :variant="mode === 'raw' ? 'secondary' : 'ghost'" size="sm" :disabled="serialized.errors.length > 0 || (mode === 'session' && invalid)" @click="switchMode('raw')">{{ tr("rawMode") }}</Button>
+          <Button v-if="nativeMysql" type="button" :aria-pressed="mode === 'session'" :variant="mode === 'session' ? 'secondary' : 'ghost'" size="sm" :disabled="mode !== 'session' && (invalid || sessionScript === undefined)" @click="switchMode('session')">{{ t("connection.initScript") }}</Button>
         </div>
         <Button v-if="mode === 'table'" type="button" size="sm" variant="outline" @click="addEntry()"><Plus class="mr-1.5 size-3.5" />{{ tr("add") }}</Button>
       </div>
@@ -257,6 +279,11 @@ function rowValue(row: Row): string {
         </div>
         <p v-if="serialized.errors.length" role="alert" class="text-xs text-destructive">{{ tr("serializationError") }}</p>
       </template>
+      <div v-else-if="mode === 'session'" class="flex min-h-0 flex-1 flex-col gap-3">
+        <Label for="mysql-session-setup">{{ tr("mysqlSession") }}</Label>
+        <textarea id="mysql-session-setup" v-model="sessionDraft" class="min-h-40 flex-1 resize-none rounded-md border bg-background p-3 font-mono text-sm" spellcheck="false" :aria-invalid="invalid" placeholder="SET NAMES utf8mb4;&#10;SET time_zone = '+08:00';&#10;SET @batch = 42;" />
+        <p v-if="invalid" role="alert" class="text-xs text-destructive">{{ tr("mysqlSessionInvalid") }}</p>
+      </div>
       <div v-else class="flex min-h-0 flex-1 flex-col gap-3">
         <p class="text-xs leading-5 text-muted-foreground">{{ tr("rawHint") }}</p>
         <template v-if="rawVisible"

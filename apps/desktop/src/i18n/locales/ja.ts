@@ -2638,6 +2638,8 @@ export default withEnglishFallback({
     oracleLegacyCharsetDisabled: "既定（推奨）",
     oracleLegacyCharsetHint: "US7ASCII の旧データで文字化けする場合のみ使用します。Thin ドライバーで、元データを確認した文字コードを選択してください。",
     parameterEditor: {
+      mysqlSession: "接続時とリセット時に実行するSETを1行ずつ入力します。UTF-8、時差、整数のユーザー変数のみ対応。機密情報は入力しないでください。",
+      mysqlSessionInvalid: "構文、重複、時差を確認してください。その他の設定はパラメーター表で編集します。",
       title: "接続パラメーター",
       description: "現在の接続のパラメーターを設定します。「適用」をクリックすると、接続の下書きが更新されます。",
       configure: "設定…",

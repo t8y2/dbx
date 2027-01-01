@@ -2436,6 +2436,8 @@ export default withEnglishFallback({
     oracleLegacyCharsetDisabled: "Predefinito (consigliato)",
     oracleLegacyCharsetHint: "Solo per dati preesistenti in database US7ASCII. Usare il driver Thin e selezionare la codifica verificata dei dati originali.",
     parameterEditor: {
+      mysqlSession: "Un SET per riga alla connessione o al ripristino. Solo UTF-8, scarto orario e variabili utente intere. Evita dati sensibili.",
+      mysqlSessionInvalid: "Controlla sintassi, duplicati e scarto orario. Usa la tabella per le altre opzioni.",
       title: "Parametri di connessione",
       description: "Configura i parametri della connessione corrente; fai clic su «Applica» per aggiornare la bozza della connessione.",
       configure: "Configura…",

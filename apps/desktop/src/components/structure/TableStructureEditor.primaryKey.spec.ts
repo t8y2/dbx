@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => ({
   editorSettings: {
     structureEditorDensity: "compact",
     sqlFormatter: {},
-    tableColumnTemplateFields: [],
+    tableColumnTemplateFields: [] as string[],
     generateSqlQuoteIdentifiers: true,
   },
   toast: vi.fn(),
@@ -861,6 +861,28 @@ describe("TableStructureEditor primary key editing", () => {
 
     await vi.waitFor(() => expect(mocks.previewSqliteTableStructureChange).toHaveBeenCalled());
     expect(root.textContent).toContain(preview);
+  });
+
+  it.each(["users", ""])("adds only missing columns from the selected preset group to a draft (%s)", async (tableName) => {
+    vi.useFakeTimers();
+    const fields = mocks.editorSettings.tableColumnTemplateFields;
+    mocks.editorSettings.tableColumnTemplateFields = ["id | sqlserver:int | group.sqlserver:Audit", "reviewed | sqlserver:datetime | group.sqlserver:Audit", "price | sqlserver:int | group.sqlserver:Sales"];
+    try {
+      mocks.buildCreateTableSql.mockResolvedValue({ statements: [], warnings: [] });
+      const root = await mountEditor("sqlserver", false, { tableName, draftOverride: { ...draft(), newTableName: tableName || "new_orders" } });
+      const selectAudit = async () => {
+        buttonWithText(root, "Audit").dispatchEvent(new Event("select"));
+        await nextTick();
+        await vi.advanceTimersByTimeAsync(350);
+      };
+      await selectAudit();
+      await selectAudit();
+      expect(Array.from(root.querySelectorAll<HTMLInputElement>("[data-column-name-input]"), (input) => input.value)).toEqual(["id", "reviewed"]);
+      const preview = tableName ? mocks.buildTableStructureChangeSql : mocks.buildCreateTableSql;
+      expect(preview.mock.calls[preview.mock.calls.length - 1]?.[0].columns.map((column: { name: string }) => column.name)).toEqual(["id", "reviewed"]);
+    } finally {
+      mocks.editorSettings.tableColumnTemplateFields = fields;
+    }
   });
 
   it("debounces SQL preview generation while editing a column name", async () => {

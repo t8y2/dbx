@@ -1481,6 +1481,8 @@ export default {
     noMatch: "No matches",
   },
   sidebar: {
+    moveLeft: "Move sidebar to the left",
+    moveRight: "Move sidebar to the right",
     sqlServerDatabaseStatus: {
       restoring: "Restoring",
       recovering: "Recovering",
@@ -12124,7 +12126,7 @@ export default {
     sidebarShowConnectionEndpoints: "Show server and account after connection names",
     sidebarShowConnectionEndpointsDescription: "Append server:port{'@'}account after each connection name in the sidebar to tell connections apart.",
     sidebarHoverEnabled: "Auto-expand sidebar on edge hover",
-    sidebarHoverEnabledDescription: "Hover at the left edge to temporarily open the collapsed sidebar. When disabled, use the expand button or keyboard shortcut.",
+    sidebarHoverEnabledDescription: "Hover at the sidebar edge to temporarily open the collapsed sidebar. When disabled, use the expand button or keyboard shortcut.",
     sidebarHoverDelay: "Sidebar edge hover delay (ms)",
     sidebarHoverDelayDescription: "Adjust hover sensitivity: higher values reduce accidental opening. Range: 100–2000 ms; default: 300 ms.",
     hoverTooltipDelay: "Connection & tab hover tooltip delay (ms)",

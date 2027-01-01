@@ -1445,6 +1445,8 @@ export default withEnglishFallback({
     noMatch: "一致する項目がありません",
   },
   sidebar: {
+    moveLeft: "サイドバーを左に移動",
+    moveRight: "サイドバーを右に移動",
     sqlServerDatabaseStatus: {
       restoring: "復元中",
       recovering: "回復中",
@@ -10981,7 +10983,7 @@ export default withEnglishFallback({
     sidebarShowConnectionEndpoints: "接続名の後にサーバーとアカウントを表示",
     sidebarShowConnectionEndpointsDescription: "サイドバーの接続名の後に「サーバー:ポート{'@'}アカウント」を表示し、接続を区別しやすくします。",
     sidebarHoverEnabled: "画面端のホバーでサイドバーを自動展開",
-    sidebarHoverEnabledDescription: "左端にマウスを合わせると、折りたたんだサイドバーを一時的に表示します。無効時は展開ボタンまたはショートカットを使用できます。",
+    sidebarHoverEnabledDescription: "サイドバー側の端にマウスを合わせると、折りたたんだサイドバーを一時的に表示します。無効時は展開ボタンまたはショートカットを使用できます。",
     sidebarHoverDelay: "サイドバーのホバー待機時間（ミリ秒）",
     sidebarHoverDelayDescription: "感度を調整します。値が大きいほど誤表示を防げます。範囲: 100～2000ミリ秒、既定値: 300ミリ秒。",
     hoverTooltipDelay: "接続・タブのホバー表示遅延（ミリ秒）",

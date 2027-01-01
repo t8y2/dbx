@@ -1270,6 +1270,8 @@ export default withEnglishFallback({
     noMatch: "일치 항목이 없습니다",
   },
   sidebar: {
+    moveLeft: "사이드바를 왼쪽으로 이동",
+    moveRight: "사이드바를 오른쪽으로 이동",
     sqlServerDatabaseStatus: {
       restoring: "복원 중",
       recovering: "복구 중",
@@ -10747,7 +10749,7 @@ export default withEnglishFallback({
     sidebarShowConnectionEndpoints: "연결 이름 뒤에 서버와 계정 표시",
     sidebarShowConnectionEndpointsDescription: "사이드바의 연결 이름 뒤에 서버:포트{'@'}계정을 표시하여 연결을 구별하기 쉽게 합니다.",
     sidebarHoverEnabled: "가장자리 호버 시 사이드바 자동 펼치기",
-    sidebarHoverEnabledDescription: "왼쪽 가장자리에 마우스를 올리면 접힌 사이드바가 잠시 표시됩니다. 끄면 펼치기 버튼이나 단축키를 사용하세요.",
+    sidebarHoverEnabledDescription: "사이드바 쪽 가장자리에 마우스를 올리면 접힌 사이드바가 잠시 표시됩니다. 끄면 펼치기 버튼이나 단축키를 사용하세요.",
     sidebarHoverDelay: "사이드바 가장자리 호버 지연(ms)",
     sidebarHoverDelayDescription: "호버 감도를 조절합니다. 값이 클수록 실수로 열릴 가능성이 줄어듭니다. 범위: 100–2000ms, 기본값: 300ms.",
     hoverTooltipDelay: "연결 및 탭 호버 정보 지연 시간 (ms)",

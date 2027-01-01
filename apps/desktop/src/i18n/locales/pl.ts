@@ -1019,6 +1019,8 @@ export default withEnglishFallback({
     noMatch: "Brak wyników",
   },
   sidebar: {
+    moveLeft: "Przenieś pasek boczny w lewo",
+    moveRight: "Przenieś pasek boczny w prawo",
     sqlServerDatabaseStatus: {
       restoring: "Przywracanie",
       recovering: "Odzyskiwanie",
@@ -10423,7 +10425,7 @@ export default withEnglishFallback({
     sidebarShowConnectionEndpoints: "Pokazuj serwer i konto po nazwie połączenia",
     sidebarShowConnectionEndpointsDescription: "Dodaje „serwer:port{'@'}konto” po każdej nazwie połączenia na pasku bocznym, aby łatwo je odróżniać.",
     sidebarHoverEnabled: "Rozwijaj pasek boczny po najechaniu na krawędź",
-    sidebarHoverEnabledDescription: "Najedź na lewą krawędź, aby tymczasowo otworzyć zwinięty pasek boczny. Po wyłączeniu użyj przycisku rozwijania lub skrótu klawiszowego.",
+    sidebarHoverEnabledDescription: "Najedź na krawędź paska bocznego, aby tymczasowo otworzyć zwinięty pasek boczny. Po wyłączeniu użyj przycisku rozwijania lub skrótu klawiszowego.",
     sidebarHoverDelay: "Opóźnienie najechania na krawędź (ms)",
     sidebarHoverDelayDescription: "Dostosuj czułość: wyższe wartości ograniczają przypadkowe otwieranie. Zakres: 100–2000 ms; domyślnie: 300 ms.",
     hoverTooltipDelay: "Opóźnienie podpowiedzi połączeń i kart (ms)",

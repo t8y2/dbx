@@ -1251,6 +1251,8 @@ export default withEnglishFallback({
     noMatch: "沒有符合項目",
   },
   sidebar: {
+    moveLeft: "將側邊欄移到左側",
+    moveRight: "將側邊欄移到右側",
     sqlServerDatabaseStatus: {
       restoring: "還原中",
       recovering: "復原中",
@@ -9714,7 +9716,7 @@ export default withEnglishFallback({
     sidebarShowConnectionEndpoints: "在連線名稱後顯示伺服器與帳號",
     sidebarShowConnectionEndpointsDescription: "在側邊欄連線名稱後顯示「伺服器:連接埠{'@'}帳號」，便於區分不同伺服器或帳號的連線。",
     sidebarHoverEnabled: "滑鼠貼邊自動展開側邊欄",
-    sidebarHoverEnabledDescription: "滑鼠停留在左側邊緣時暫時展開已收合的側邊欄。關閉後可使用展開按鈕或快捷鍵。",
+    sidebarHoverEnabledDescription: "滑鼠停留在側邊欄所在側的邊緣時暫時展開已收合的側邊欄。關閉後可使用展開按鈕或快捷鍵。",
     sidebarHoverDelay: "側邊欄貼邊觸發延遲（毫秒）",
     sidebarHoverDelayDescription: "調整感應區靈敏度：數值越大，越不容易誤觸。範圍 100–2000 毫秒，預設 300 毫秒。",
     hoverTooltipDelay: "連線與分頁懸停資訊延遲（毫秒）",

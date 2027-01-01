@@ -73,6 +73,7 @@ const props = defineProps<{
   workspaceWindowTargets?: Array<{ label: string; title: string }>;
   workspaceWindowNames?: Readonly<Record<string, string>>;
   showSidebarExpand?: boolean;
+  sidebarOnRight?: boolean;
   showAiPanel: boolean;
   activeAiRunCount: number;
   /** Runs awaiting a write confirmation; the badge turns amber to outrank the
@@ -1008,7 +1009,8 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
     <Tooltip v-if="showSidebarExpand">
       <TooltipTrigger as-child>
         <Button variant="ghost" size="icon" class="toolbar-action-button h-8 w-8 shrink-0" :aria-label="t('sidebar.expand')" @click="emit('expand-sidebar')">
-          <ChevronsRight class="h-4 w-4" />
+          <ChevronsLeft v-if="sidebarOnRight" class="h-4 w-4" />
+          <ChevronsRight v-else class="h-4 w-4" />
         </Button>
       </TooltipTrigger>
       <TooltipContent>{{ sidebarExpandTooltip }}</TooltipContent>

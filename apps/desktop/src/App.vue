@@ -764,8 +764,25 @@ function observeWorkspaceLayout() {
 }
 const aiPanelReady = ref(false);
 void loadUiTuning();
-const { sidebarWidth, aiPanelWidth, historyWidth, sqlLibraryWidth, sqlFilePanelWidth, tabBarWidth, tabBarCollapsed, startSidebarResize, startAiPanelResize, startHistoryResize, startSqlLibraryResize, startSqlFilePanelResize, startLeftTabBarResize, startRightTabBarResize, setTabBarCollapsed } =
-  usePanelResize();
+const {
+  sidebarWidth,
+  sidebarOnRight,
+  toggleSidebarSide,
+  aiPanelWidth,
+  historyWidth,
+  sqlLibraryWidth,
+  sqlFilePanelWidth,
+  tabBarWidth,
+  tabBarCollapsed,
+  startSidebarResize,
+  startAiPanelResize,
+  startHistoryResize,
+  startSqlLibraryResize,
+  startSqlFilePanelResize,
+  startLeftTabBarResize,
+  startRightTabBarResize,
+  setTabBarCollapsed,
+} = usePanelResize();
 const aiAssistantRef = ref<AiAssistantHandle | null>(null);
 provide(OPEN_PLUGIN_AI_CONVERSATION, (request) => {
   openAiPanel();
@@ -6360,6 +6377,7 @@ onUnmounted(() => {
           :workspace-window-label="tabWindowTransfer.currentWindowLabel.value"
           :workspace-window-targets="tabWindowTransfer.otherTabWindows.value"
           :workspace-window-names="tabWindowTransfer.workspaceWindowNames.value"
+          :sidebar-on-right="sidebarOnRight"
           :show-sidebar-expand="!sidebarOpen && !isZenMode"
           :show-ai-panel="showAiPanel"
           :active-ai-run-count="activeAiRunCount"
@@ -6421,6 +6439,7 @@ onUnmounted(() => {
           <SidebarReveal
             v-if="!isDetachedWindowContext"
             ref="sidebarRevealRef"
+            :dock-right="sidebarOnRight"
             :pinned="sidebarOpen"
             :overlay-pinned="narrowWebLayout"
             :workspace-minimums="workspaceMinimumsActive"
@@ -6434,6 +6453,8 @@ onUnmounted(() => {
                 ref="appSidebarRef"
                 class="min-h-0 flex-1"
                 :sidebar-width="sidebarWidth"
+                :dock-right="sidebarOnRight"
+                @move-sidebar="toggleSidebarSide"
                 :style="narrowWebLayout ? { maxWidth: 'calc(100vw - 2rem)' } : undefined"
                 :resize-enabled="!narrowWebLayout"
                 :classic-layout="isClassicLayout"

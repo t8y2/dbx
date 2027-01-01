@@ -87,6 +87,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabSortMode",
   "tabMaxWidth",
   "tabDoubleClickAction",
+  "inactiveTabDoubleClickClose",
   "tabGroupRows",
   "mainWindowTitle",
   "tabGroupFollowsSidebar",

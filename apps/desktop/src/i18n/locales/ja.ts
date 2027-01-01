@@ -10644,6 +10644,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "接続色をすべてのタブに適用するか、アクティブなタブにのみ適用するかを制御します。",
     colorizeConnectionTabsScopeAll: "すべてのタブ",
     colorizeConnectionTabsScopeActive: "アクティブなタブのみ",
+    inactiveTabDoubleClickClose: "非アクティブなタブは閉じるボタンのダブルクリックで閉じる",
     tabGroupFollowsSidebar: "サイドバーの接続をクリックして対応する既存のタブグループに切り替える",
     tabPlacement: "タブバーの位置",
     tabPlacementTop: "上",

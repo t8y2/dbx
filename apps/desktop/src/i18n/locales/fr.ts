@@ -10766,6 +10766,7 @@ export default withEnglishFallback({
     tabLayoutWrapDescription: "Les onglets passent sur plusieurs lignes pour tous les afficher en même temps.",
     colorizeConnectionTabs: "Colorer les onglets selon la connexion",
     colorizeConnectionTabsDescription: "Utilise la couleur configurée de chaque connexion pour les onglets de l'éditeur.",
+    inactiveTabDoubleClickClose: "Exiger un double-clic sur le bouton de fermeture des onglets inactifs",
     tabGroupFollowsSidebar: "Afficher le groupe d’onglets existant en cliquant sur une connexion dans la barre latérale",
     tabPlacement: "Position de la barre d'onglets",
     tabPlacementTop: "Haut",

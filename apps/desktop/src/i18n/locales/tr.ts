@@ -8785,6 +8785,7 @@ export default withEnglishFallback({
     tabLayoutScrollDescription: "Taştığında sekmeler tek satırda yatay olarak kayar.",
     tabLayoutWrap: "Çok satırlı kaydırma",
     tabLayoutWrapDescription: "Sekmeler tümünü aynı anda göstermek için birden çok satıra kayar.",
+    inactiveTabDoubleClickClose: "Etkin olmayan sekmeleri kapatmak için kapatma düğmesine çift tıklamayı zorunlu kıl",
     tabGroupFollowsSidebar: "Kenar çubuğunda bir bağlantıya tıklandığında mevcut sekme grubuna geç",
     tabPlacement: "Sekme çubuğu konumu",
     tabPlacementTop: "Üst",

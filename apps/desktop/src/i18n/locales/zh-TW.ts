@@ -9347,6 +9347,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "控制是將連線顏色套用到所有分頁還是僅套用到目前啟用的分頁。",
     colorizeConnectionTabsScopeAll: "所有分頁",
     colorizeConnectionTabsScopeActive: "僅啟用分頁",
+    inactiveTabDoubleClickClose: "連按兩下關閉按鈕才能關閉非使用中的分頁",
     tabGroupFollowsSidebar: "點選側邊欄的連線時切換到對應的現有分頁群組",
     tabPlacement: "標籤欄位置",
     queryResultsOnRight: "在右側顯示查詢結果",

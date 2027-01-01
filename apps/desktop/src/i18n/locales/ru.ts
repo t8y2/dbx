@@ -11854,6 +11854,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "Определяет, применять ли цвет подключения ко всем вкладкам или только к активной.",
     colorizeConnectionTabsScopeAll: "Все вкладки",
     colorizeConnectionTabsScopeActive: "Только активная вкладка",
+    inactiveTabDoubleClickClose: "Требовать двойной щелчок по кнопке закрытия неактивных вкладок",
     tabGroupFollowsSidebar: "При нажатии на подключение на боковой панели переходить к его группе вкладок",
     tabPlacement: "Расположение панели вкладок",
     crossWindowTabDragPreview: "Предпросмотр перетаскивания вкладок между окнами",

@@ -40,6 +40,11 @@ const translate = (key: string) => translations[key] ?? key;
 const allCategories = new Set(Object.keys(categoryLabels) as SettingsCategory[]);
 
 describe("settings search", () => {
+  it("targets the inactive tab switch independently of the tab double-click action", () => {
+    const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, (key) => (key === "settings.inactiveTabDoubleClickClose" ? "非活动标签双击关闭" : key), categoryLabels);
+    expect(searchSettings(entries, "非活动标签双击关闭", "zh-CN").map((entry) => entry.id)).toEqual(["appearance-inactive-tab-close"]);
+  });
+
   it.each([
     ["connection.httpTunnelProtocol", "Tunnel wire protocol", "wire protocol"],
     ["connection.httpTunnelProtocolDbx", "DBX tunnel protocol", "dbx tunnel"],

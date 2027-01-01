@@ -8899,6 +8899,7 @@ export default withEnglishFallback({
     tabLayoutScrollDescription: "Vərəqlər sığmadıqda bir sətirdə üfüqi sürüşdürülür.",
     tabLayoutWrap: "Bir neçə sətrə keçirmə",
     tabLayoutWrapDescription: "Bütün vərəqləri eyni anda göstərmək üçün onlar bir neçə sətrə keçirilir.",
+    inactiveTabDoubleClickClose: "Qeyri-aktiv vərəqlərin bağlama düyməsinə iki dəfə klikləməyi tələb et",
     tabGroupFollowsSidebar: "Yan paneldə bağlantıya kliklədikdə mövcud vərəq qrupuna keç",
     tabPlacement: "Vərəq zolağının mövqeyi",
     tabPlacementTop: "Yuxarı",

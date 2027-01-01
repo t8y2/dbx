@@ -975,6 +975,7 @@ const editTabGroupMode = ref<TabGroupMode>(settingsStore.editorSettings.tabGroup
 const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMode);
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
+const editInactiveTabDoubleClickClose = ref(settingsStore.editorSettings.inactiveTabDoubleClickClose);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
 const editMainWindowTitle = ref(settingsStore.editorSettings.mainWindowTitle);
 const editTabGroupFollowsSidebar = ref(settingsStore.editorSettings.tabGroupFollowsSidebar);
@@ -1585,6 +1586,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabSortMode: editTabSortMode.value,
     tabMaxWidth: editTabMaxWidth.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
+    inactiveTabDoubleClickClose: editInactiveTabDoubleClickClose.value,
     tabGroupRows: editTabGroupRows.value,
     mainWindowTitle: editMainWindowTitle.value,
     tabGroupFollowsSidebar: editTabGroupFollowsSidebar.value,
@@ -2489,6 +2491,7 @@ function syncEditorSettingsDraftFromStore() {
   editTabSortMode.value = settingsStore.editorSettings.tabSortMode;
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
+  editInactiveTabDoubleClickClose.value = settingsStore.editorSettings.inactiveTabDoubleClickClose;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
   editMainWindowTitle.value = settingsStore.editorSettings.mainWindowTitle;
   editTabGroupFollowsSidebar.value = settingsStore.editorSettings.tabGroupFollowsSidebar;
@@ -2726,6 +2729,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabSortMode: editTabSortMode,
   tabMaxWidth: editTabMaxWidth,
   tabDoubleClickAction: editTabDoubleClickAction,
+  inactiveTabDoubleClickClose: editInactiveTabDoubleClickClose,
   tabGroupRows: editTabGroupRows,
   mainWindowTitle: editMainWindowTitle,
   tabGroupFollowsSidebar: editTabGroupFollowsSidebar,
@@ -3474,6 +3478,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabSortMode.value = DEFAULT_EDITOR_SETTINGS.tabSortMode;
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
+    editInactiveTabDoubleClickClose.value = DEFAULT_EDITOR_SETTINGS.inactiveTabDoubleClickClose;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
     editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
     editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
@@ -3652,6 +3657,7 @@ function resetAllDefaults() {
   editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
   editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
   editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
+  editInactiveTabDoubleClickClose.value = DEFAULT_EDITOR_SETTINGS.inactiveTabDoubleClickClose;
   editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
   editCustomThemes.value = [...DEFAULT_EDITOR_SETTINGS.customThemes];
   editActiveCustomThemeId.value = DEFAULT_EDITOR_SETTINGS.activeCustomThemeId;
@@ -11133,6 +11139,10 @@ onUnmounted(() => {
                       </SelectContent>
                     </Select>
                   </div>
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4">
+                  <Label for="inactive-tab-close">{{ t("settings.inactiveTabDoubleClickClose") }}</Label>
+                  <Switch id="inactive-tab-close" v-model="editInactiveTabDoubleClickClose" />
                 </div>
                 <div v-if="editTabGroupRows === 'two-row' && (editTabGroupMode === 'connection' || editTabGroupMode === 'sidebar') && (editTabPlacement === 'top' || editTabPlacement === 'bottom')" class="settings-item flex items-center justify-between gap-4">
                   <Label for="tab-group-follows-sidebar">{{ t("settings.tabGroupFollowsSidebar") }}</Label>

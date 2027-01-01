@@ -12229,6 +12229,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "กำหนดว่าจะใช้สีการเชื่อมต่อกับทุกแท็บหรือเฉพาะแท็บที่เปิดใช้งานอยู่",
     colorizeConnectionTabsScopeAll: "ทุกแท็บ",
     colorizeConnectionTabsScopeActive: "เฉพาะแท็บที่เปิดใช้งาน",
+    inactiveTabDoubleClickClose: "ต้องดับเบิลคลิกปุ่มปิดเพื่อปิดแท็บที่ไม่ได้ใช้งาน",
     tabGroupFollowsSidebar: "สลับไปยังกลุ่มแท็บที่มีอยู่เมื่อคลิกการเชื่อมต่อในแถบด้านข้าง",
     tabPlacement: "ตำแหน่งแถบแท็บ",
     crossWindowTabDragPreview: "ตัวอย่างการลากแท็บข้ามหน้าต่าง",

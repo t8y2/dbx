@@ -9656,6 +9656,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "Pilih apakah warna koneksi diterapkan ke semua tab atau hanya tab yang aktif.",
     colorizeConnectionTabsScopeAll: "Semua tab",
     colorizeConnectionTabsScopeActive: "Hanya tab aktif",
+    inactiveTabDoubleClickClose: "Wajibkan klik ganda pada tombol tutup tab yang tidak aktif",
     tabGroupFollowsSidebar: "Beralih ke grup tab yang ada saat mengeklik koneksi di bilah sisi",
     tabPlacement: "Posisi bilah tab",
     tabPlacementTop: "Atas",

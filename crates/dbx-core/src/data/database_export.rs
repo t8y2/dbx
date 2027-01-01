@@ -602,6 +602,102 @@ async fn list_mysql_export_view_dependencies(
     Ok(mysql_view_dependencies_from_rows(&result.rows))
 }
 
+fn oracle_view_dependencies_sql(schema: &str) -> String {
+    let schema = oracle_sql_string_literal(schema);
+    format!(
+        "SELECT NAME, REFERENCED_NAME FROM ALL_DEPENDENCIES \
+         WHERE OWNER = {schema} AND REFERENCED_OWNER = {schema} \
+         AND TYPE IN ('VIEW', 'MATERIALIZED VIEW') AND NAME <> REFERENCED_NAME \
+         ORDER BY NAME, REFERENCED_NAME"
+    )
+}
+
+fn oracle_sql_string_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// `DBMS_METADATA` names the tablespaces of the source ahead of the query of a materialized view.
+/// A restore into another user or server does not have them.
+fn strip_oracle_mview_tablespaces(ddl: &str) -> String {
+    let (head, query) = ddl.split_at(ddl.find("\n  AS ").unwrap_or(ddl.len()));
+    let mut stripped = String::with_capacity(ddl.len());
+    let mut rest = head;
+    while let Some(start) = rest.find("TABLESPACE \"") {
+        let name = start + "TABLESPACE \"".len();
+        let Some(end) = rest[name..].find('"') else { break };
+        stripped.push_str(rest[..start].trim_end_matches(' '));
+        rest = &rest[name + end + 1..];
+    }
+    stripped.push_str(rest);
+    stripped.push_str(query);
+    stripped
+}
+
+/// The indexes of a materialized view, and on Oracle its comments. Neither is part of its source.
+/// Oracle comments every materialized view `snapshot table for snapshot …` by itself.
+async fn materialized_view_statements(
+    state: &crate::connection::AppState,
+    pool_key: &str,
+    db_type: DatabaseType,
+    schema: &str,
+    view: &str,
+) -> Result<Vec<String>, String> {
+    let rows = |sql: String| async move {
+        crate::transfer::execute_read_on_pool(state, pool_key, &sql).await.map(|result| result.rows)
+    };
+    let text = |row: &[Value], index: usize| row.get(index).and_then(Value::as_str).unwrap_or_default().to_string();
+    let terminated = |statement: String| format!("{};", statement.trim().trim_end_matches(';'));
+
+    if db_type == DatabaseType::Postgres {
+        let name = format!(
+            "{}.{}",
+            crate::transfer::quote_identifier(schema, &db_type),
+            crate::transfer::quote_identifier(view, &db_type)
+        );
+        let indexes = rows(format!(
+            "SELECT pg_catalog.pg_get_indexdef(indexrelid) FROM pg_catalog.pg_index \
+             WHERE indrelid = pg_catalog.to_regclass({}) ORDER BY 1",
+            quote_postgres_string_literal(&name)
+        ))
+        .await?;
+        return Ok(indexes.iter().map(|row| terminated(text(row, 0))).collect());
+    }
+
+    let (owner, table) = (oracle_sql_string_literal(schema), oracle_sql_string_literal(view));
+    // `I_SNAP$…` is the index Oracle maintains itself, and constraints bring their own.
+    let indexes = rows(format!(
+        "SELECT DBMS_METADATA.GET_DDL('INDEX', i.INDEX_NAME, i.OWNER) FROM ALL_INDEXES i \
+         WHERE i.TABLE_OWNER = {owner} AND i.TABLE_NAME = {table} AND i.INDEX_NAME NOT LIKE 'I\\_SNAP$%' ESCAPE '\\' \
+         AND i.INDEX_TYPE <> 'LOB' AND NOT EXISTS (SELECT 1 FROM ALL_CONSTRAINTS c WHERE c.OWNER = i.TABLE_OWNER \
+         AND c.TABLE_NAME = i.TABLE_NAME AND c.INDEX_NAME = i.INDEX_NAME) ORDER BY i.INDEX_NAME"
+    ))
+    .await?;
+    let mut statements =
+        indexes.iter().map(|row| terminated(strip_oracle_mview_tablespaces(&text(row, 0)))).collect::<Vec<_>>();
+
+    let name = crate::transfer::qualified_table(view, schema, &db_type, None);
+    let comments = rows(format!(
+        "SELECT COMMENTS FROM ALL_MVIEW_COMMENTS WHERE OWNER = {owner} AND MVIEW_NAME = {table} AND COMMENTS IS NOT NULL \
+         AND COMMENTS NOT LIKE 'snapshot table for snapshot %'"
+    ))
+    .await?;
+    statements.extend(
+        comments
+            .iter()
+            .map(|row| format!("COMMENT ON MATERIALIZED VIEW {name} IS {};", oracle_sql_string_literal(&text(row, 0)))),
+    );
+    let comments = rows(format!(
+        "SELECT COLUMN_NAME, COMMENTS FROM ALL_COL_COMMENTS WHERE OWNER = {owner} AND TABLE_NAME = {table} \
+         AND COMMENTS IS NOT NULL ORDER BY COLUMN_NAME"
+    ))
+    .await?;
+    statements.extend(comments.iter().map(|row| {
+        let column = crate::transfer::quote_identifier(&text(row, 0), &db_type);
+        format!("COMMENT ON COLUMN {name}.{column} IS {};", oracle_sql_string_literal(&text(row, 1)))
+    }));
+    Ok(statements)
+}
+
 /// Views and materialized views reference relations through their rewrite rules, so
 /// `pg_depend` rows of the rule name every relation a view reads (#14178). The rule
 /// also depends on its own view, which is excluded.
@@ -6120,6 +6216,21 @@ async fn export_database_sql_core_inner_with_phases(
             }
         }
     }
+    if request.include_objects
+        && matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+        && views.len() > 1
+    {
+        let sql = oracle_view_dependencies_sql(&request.schema);
+        match Box::pin(crate::transfer::execute_read_on_pool(state, &pool_key, &sql)).await {
+            // The same two columns as the MySQL catalog query: a view and what it reads.
+            Ok(result) => {
+                views = sort_export_views_by_dependencies(&views, &mysql_view_dependencies_from_rows(&result.rows))
+            }
+            Err(error) => {
+                log::debug!("[database-export] failed to resolve Oracle view dependencies: {error}");
+            }
+        }
+    }
     if request.include_objects && db_type == DatabaseType::Postgres && views.len() > 1 {
         match await_export_operation(
             &request.export_id,
@@ -7392,6 +7503,13 @@ async fn export_database_sql_core_inner_with_phases(
             }
 
             let view_name = &view_info.name;
+            let materialized = view_info.table_type.contains("MATERIALIZED");
+            // Only Oracle needs to be asked for a materialized view by that name.
+            let view_kind = if materialized && matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
+                ObjectSourceKind::MaterializedView
+            } else {
+                ObjectSourceKind::View
+            };
 
             on_progress(ExportProgress {
                 export_id: request.export_id.clone(),
@@ -7413,16 +7531,19 @@ async fn export_database_sql_core_inner_with_phases(
                 &request.database,
                 &request.schema,
                 view_name,
-                crate::db::ObjectSourceKind::View,
+                view_kind.clone(),
                 None,
                 None,
             )
             .await
             {
-                Ok(obj_source) => {
+                Ok(mut obj_source) => {
+                    if view_kind == ObjectSourceKind::MaterializedView {
+                        obj_source.source = strip_oracle_mview_tablespaces(&obj_source.source);
+                    }
                     let source = build_database_export_object_source_sql_with_quote(
                         db_type,
-                        &ObjectSourceKind::View,
+                        &view_kind,
                         view_name,
                         &obj_source.source,
                         &request.schema,
@@ -7460,6 +7581,34 @@ async fn export_database_sql_core_inner_with_phases(
                     } else {
                         source
                     };
+                    let mut source = source;
+                    if materialized
+                        && !source.is_empty()
+                        && (db_type == DatabaseType::Postgres
+                            || matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle))
+                    {
+                        match Box::pin(materialized_view_statements(
+                            state,
+                            &pool_key,
+                            db_type,
+                            &request.schema,
+                            view_name,
+                        ))
+                        .await
+                        {
+                            Ok(statements) => {
+                                for statement in statements {
+                                    source = format!("{}\n{statement}", source.trim_end());
+                                }
+                            }
+                            Err(e) => record_export_error(
+                                &mut file,
+                                request.fail_on_error,
+                                format!("exporting indexes of materialized view {view_name}: {e}"),
+                                &mut lenient_errors,
+                            )?,
+                        }
+                    }
                     if is_export_cancelled(&request.export_id).await {
                         return Err("Export cancelled".to_string());
                     }
@@ -11892,6 +12041,20 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');",
                 "INSERT INTO `users` (`id`, `name`) VALUES (2, 'Linus');",
             ]
+        );
+    }
+
+    #[test]
+    fn oracle_materialized_view_ddl_drops_only_the_tablespaces_ahead_of_the_query() {
+        use super::strip_oracle_mview_tablespaces;
+
+        let ddl = "CREATE MATERIALIZED VIEW \"S\".\"V\" (\"A\")\n  TABLESPACE \"USERS\" \n  BUILD IMMEDIATE\n  \
+                   USING INDEX TABLESPACE \"USERS\" \n  REFRESH FORCE\n  AS select 'TABLESPACE \"X\"' a from dual";
+
+        assert_eq!(
+            strip_oracle_mview_tablespaces(ddl),
+            "CREATE MATERIALIZED VIEW \"S\".\"V\" (\"A\")\n \n  BUILD IMMEDIATE\n  USING INDEX \n  REFRESH FORCE\n  \
+             AS select 'TABLESPACE \"X\"' a from dual"
         );
     }
 

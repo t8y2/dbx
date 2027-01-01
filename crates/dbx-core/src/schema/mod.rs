@@ -3979,6 +3979,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let mut filtered = index("uq_active_code", &["active_code"], true, false);
         filtered.filter = Some("active = true".to_string());
@@ -14326,6 +14327,7 @@ async fn external_driver_gaussdb_m_indexes(
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 });
             }
             // Start new index
@@ -14402,6 +14404,7 @@ async fn external_driver_gaussdb_m_indexes(
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
     }
 
@@ -18307,6 +18310,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: true,
+                primary_key_constraint_name: None,
             },
             db::IndexInfo {
                 owner: None,
@@ -18325,6 +18329,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: true,
+                primary_key_constraint_name: None,
             },
             db::IndexInfo {
                 owner: None,
@@ -18343,6 +18348,7 @@ mod ddl_tests {
                 column_opclasses: Vec::new(),
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
         ];
         let constraints = vec![
@@ -18571,6 +18577,7 @@ mod ddl_tests {
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let ddl = render_postgres_table_ddl("public", "users", &[id], &indexes, &[], None);
@@ -18601,6 +18608,7 @@ mod ddl_tests {
             column_opclasses: vec![None, None],
             key_options: vec![0, 3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
 
         let ddl = render_postgres_table_ddl("public", "users", &[id], &indexes, &[], None);
@@ -18629,6 +18637,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: true,
+            primary_key_constraint_name: None,
         }
     }
 
@@ -18893,6 +18902,7 @@ mod ddl_tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let partition_info = db::postgres::PostgresTablePartitionInfo {
             is_partition: true,
@@ -18948,6 +18958,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: true,
+            primary_key_constraint_name: None,
         }];
         let constraints = vec![db::ConstraintInfo {
             name: "events_2026_code_key".to_string(),
@@ -19017,6 +19028,7 @@ mod ddl_tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }];
         let partition_info = db::postgres::PostgresTablePartitionInfo {
             is_partition: true,
@@ -19623,6 +19635,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
@@ -19653,6 +19666,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
@@ -19685,6 +19699,7 @@ mod ddl_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let ddl = render_sqlserver_table_ddl("dbo", "orders", &columns, &[primary], &[], None);

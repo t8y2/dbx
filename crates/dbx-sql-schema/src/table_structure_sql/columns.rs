@@ -736,6 +736,19 @@ pub(super) fn validate_primary_key_change_scope(options: &TableStructureSqlOptio
     if !supported {
         return vec![unsupported_primary_key_change_warning(options, &change)];
     }
+    if capabilities.dialect == StructureDialect::Dameng && !change.old_ids.is_empty() {
+        if !change.new_ids.is_empty() {
+            return vec![
+                "Dameng commits primary-key DDL separately. Replacing this primary key could leave the table without one if the new key is rejected.".to_string(),
+            ];
+        }
+        if dameng_primary_key_constraint_name(options).is_none() {
+            return vec![
+                "Could not determine the existing Dameng primary key constraint name. Refresh the table structure and try again.".to_string(),
+            ];
+        }
+    }
+
     if let Some(warning) = mysql_auto_increment_primary_key_order_error(options, &change) {
         return vec![warning];
     }
@@ -877,7 +890,11 @@ pub(super) fn build_primary_key_sql(
         _ => None,
     };
 
-    let persisted_primary_key_name = persisted_primary_key.map(|index| index.name.as_str());
+    let persisted_primary_key_name = if dialect == StructureDialect::Dameng {
+        dameng_primary_key_constraint_name(options)
+    } else {
+        persisted_primary_key.map(|index| index.name.as_str())
+    };
     let mut sqlserver_definition = None;
     if dialect == StructureDialect::SqlServer && options.primary_key_columns.is_some() && !change.new_names.is_empty() {
         if let Some(primary) = persisted_primary_key {
@@ -955,13 +972,21 @@ pub(super) fn new_primary_key_constraint_clause(
         .unwrap_or_default()
 }
 
+fn dameng_primary_key_constraint_name(options: &TableStructureSqlOptions) -> Option<&str> {
+    let mut primary_indexes =
+        options.indexes.iter().filter_map(|index| index.original.as_ref().filter(|original| original.is_primary));
+    let original = primary_indexes.next()?;
+    if primary_indexes.next().is_some() {
+        return None;
+    }
+    original.primary_key_constraint_name.as_deref().filter(|name| !name.is_empty())
+}
+
 /// Dialect-specific DROP for an existing primary key.
 ///
 /// - MySQL: `DROP PRIMARY KEY`
-/// - Dameng (DM8): `DROP CONSTRAINT <name>`; some DM8 builds reject `DROP PRIMARY KEY`. The index metadata
-///   only has the name of the index, so the statement looks the constraint's name up itself.
-///   No CASCADE: dependent foreign keys should not be silently removed. DM8 refuses to drop a
-///   clustered primary key, and its message reaches the user.
+/// - Dameng (DM8): DROP CONSTRAINT uses the separately introspected PK name and
+///   retains the server's default RESTRICT behavior. The server rejects clustered keys.
 /// - Postgres: `DROP CONSTRAINT <persisted primary index name>` for PostgreSQL;
 ///   other Postgres-compatible engines retain the existing default-name behavior.
 /// - SQL Server: `DROP CONSTRAINT <persisted primary index name>`; the caller resolves the name
@@ -987,35 +1012,16 @@ fn drop_primary_key_statement(
                 quote_ident_with(dialect, pk_name, options.identifier_quote.as_deref())
             ))
         }
-        StructureDialect::SqlServer => {
+        StructureDialect::SqlServer | StructureDialect::Dameng => {
             let pk_name = persisted_primary_key_name?;
             Some(format!("ALTER TABLE {table} DROP CONSTRAINT {};", quote_ident(dialect, pk_name)))
         }
-        StructureDialect::Dameng => Some(drop_dameng_primary_key_statement(table, options)),
         // 神通 Oscar 实测支持 `ALTER TABLE ... DROP PRIMARY KEY`（与 MySQL 一致）。
         StructureDialect::Mysql | StructureDialect::Sundb | StructureDialect::Oscar => {
             Some(format!("ALTER TABLE {table} DROP PRIMARY KEY;"))
         }
         _ => None,
     }
-}
-
-fn drop_dameng_primary_key_statement(table: &str, options: &TableStructureSqlOptions) -> String {
-    let owner = match options.schema.as_deref().filter(|schema| !schema.trim().is_empty()) {
-        Some(schema) => quote_string(schema),
-        None => "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')".to_string(),
-    };
-    let table_name = quote_string(&options.table_name);
-    let drop_prefix = quote_string(&format!("ALTER TABLE {table} DROP CONSTRAINT \""));
-    format!(
-        r#"DECLARE
-  key_name VARCHAR(128);
-BEGIN
-  SELECT CONSTRAINT_NAME INTO key_name FROM ALL_CONSTRAINTS
-  WHERE OWNER = {owner} AND TABLE_NAME = {table_name} AND CONSTRAINT_TYPE = 'P';
-  EXECUTE IMMEDIATE {drop_prefix} || REPLACE(key_name, '"', '""') || '"';
-END;"#
-    )
 }
 
 fn sqlserver_computed_rebuild_dependencies(options: &TableStructureSqlOptions, column_name: &str) -> Vec<String> {

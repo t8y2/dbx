@@ -862,6 +862,7 @@ mod tests {
             column_opclasses: vec![Some("text_pattern_ops".into())],
             key_options: vec![1],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let index_sql = generate_postgres_index_ddl(std::slice::from_ref(&index), "orders", "public", true);
         let index_operations = postgres_index_operations(std::slice::from_ref(&index), "orders", "orders");

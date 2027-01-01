@@ -1083,6 +1083,7 @@ fn index_info_from_model(model: IndexModel) -> IndexInfo {
         column_opclasses: vec![],
         key_options: Vec::new(),
         constraint_backed: false,
+        primary_key_constraint_name: None,
     }
 }
 
@@ -4739,6 +4740,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         assert_eq!(spec.name, "email_1");
@@ -4771,6 +4773,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         assert_eq!(
@@ -5021,6 +5024,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
             IndexInfo {
                 owner: None,
@@ -5039,6 +5043,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
             IndexInfo {
                 owner: None,
@@ -5057,6 +5062,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
         ];
         let after = vec![before[0].clone(), before[2].clone()];

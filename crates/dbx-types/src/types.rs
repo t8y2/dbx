@@ -1017,6 +1017,9 @@ pub struct IndexInfo {
     /// it, which keeps those indexes on the index-level DDL path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub constraint_backed: bool,
+    /// Name of the persisted primary-key constraint when distinct from its index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_key_constraint_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -23,6 +23,7 @@ import { classifyRedisCommandSafety } from "@/lib/redis/redisCommandSafety";
 import { isRedisCommentLine } from "@/lib/redis/redisCommandTokenizer";
 import { isDangerousSolrRequest } from "@/lib/solr/solrRequestRisk";
 import { isDangerousCouchDbRequest } from "@/lib/couchdb/couchdbRequestRisk";
+import { selectedSqlServerProcedureCall } from "@/lib/table/routineExecutionSql";
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { isElasticsearchRestRequestText, parseElasticsearchRestRequestTarget, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility } from "@/lib/sql/sqlStatementRanges";
 import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlParameterSyntax } from "@/lib/sql/sqlParameters";
@@ -447,7 +448,11 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("no-tab", options.tabId);
     }
-    const { sql, sourceOffset, editorViewportRequestId: snapshotRequestId, manualSelection } = await resolvedExecutableSql(sqlOverride, context);
+    const resolved = await resolvedExecutableSql(sqlOverride, context);
+    const { editorViewportRequestId: snapshotRequestId, manualSelection } = resolved;
+    const call = sourceTab && context.connection?.db_type === "sqlserver" && isSqlExecutionSnapshot(sqlOverride) && resolved.sql === sqlOverride.selectedSql.trim() ? selectedSqlServerProcedureCall(sourceTab, sqlOverride) : undefined;
+    const sql = call ?? resolved.sql;
+    const sourceOffset = call ? undefined : resolved.sourceOffset;
     const editorViewportRequestId = snapshotRequestId ?? options.editorViewportRequestId;
     if (blockSingleConnectionScript(sql, sourceTab, context.connection, sqlOverride)) {
       cancelEditorViewportRequest(editorViewportRequestId);

@@ -11,6 +11,8 @@ import { createColumnDrafts, createIndexDrafts } from "@/lib/table/tableStructur
 import type { TableStructureEditorDraft } from "@/types/database";
 import TableStructureEditor from "../TableStructureEditor.vue";
 
+const readLocalChecks = vi.hoisted(() => vi.fn(async () => [['ck"positive']]));
+
 vi.mock("@/lib/sql/sqlHighlighter", async (original) => ({
   ...(await original<typeof import("@/lib/sql/sqlHighlighter")>()),
   createShikiSqlHighlighter: async () => (text: string) => text,
@@ -22,7 +24,7 @@ vi.mock("@/lib/backend/api", async (original) => ({
   getTablePartitionStatus: vi.fn(async () => ({ isPartitionedParent: false, isPartition: false, isForeign: false })),
   buildTableStructureChangeSql: vi.fn(async () => ({ statements: [], warnings: [] })),
   executeBatch: vi.fn(),
-  executeQuery: vi.fn(async (_id: string, _database: string, sql: string) => ({ columns: ["conname"], rows: sql.includes("pg_catalog.pg_constraint") ? [['ck"positive']] : [], affected_rows: 0, execution_time_ms: 0 })),
+  executeQuery: vi.fn(async (_id: string, _database: string, sql: string) => ({ columns: ["conname"], rows: sql.includes("pg_catalog.pg_constraint") ? await readLocalChecks() : [], affected_rows: 0, execution_time_ms: 0 })),
 }));
 
 vi.mock("@/lib/metadata/objectMetadataCache", async (original) => ({
@@ -135,4 +137,32 @@ it("keeps an existing query intact when drafting a UNIQUE constraint removal", a
   expect(query.tabs.find((tab) => tab.id === existing)?.sql).toBe("SELECT 1;");
   expect(query.tabs.find((tab) => tab.id !== existing)?.sql).toBe('ALTER TABLE ONLY "public"."Order.Items" DROP CONSTRAINT "uq_id" RESTRICT;');
   expect(api.executeBatch).not.toHaveBeenCalled();
+});
+
+it("keeps all definitions and independent actions visible when CHECK ownership cannot be read", async () => {
+  readLocalChecks.mockRejectedValueOnce(new Error("permission denied"));
+  const { host, query } = await mount("constraints", "team's\\east");
+  await vi.waitFor(() => expect(readLocalChecks).toHaveBeenCalledTimes(1));
+  const sql = vi.mocked(api.executeQuery).mock.calls.find(([, , text]) => text.includes("pg_catalog.pg_constraint"))![2];
+  expect(sql).toContain(String.raw`E'"team''s\\east"."Order.Items"'::pg_catalog.regclass`);
+  expect(host.textContent).toContain("parent_only");
+  expect(host.querySelector('[data-postgres-constraint-draft^="ck"]')).toBeNull();
+  expect(host.querySelector('[data-postgres-constraint-draft="uq_id"]')).toBeTruthy();
+  expect(query.tabs).toHaveLength(0);
+});
+
+it("does not reuse an earlier connection's CHECK list after reconnecting", async () => {
+  let resolve!: (rows: string[][]) => void;
+  readLocalChecks.mockReturnValueOnce(new Promise((done) => (resolve = done))).mockResolvedValueOnce([]);
+  const { host, store } = await mount();
+  await vi.waitFor(() => expect(readLocalChecks).toHaveBeenCalledTimes(1));
+  expect(host.querySelector('[data-postgres-constraint-draft^="ck"]')).toBeNull();
+  store.connectedIds.delete("pg");
+  await nextTick();
+  store.connectedIds.add("pg");
+  await vi.waitFor(() => expect(readLocalChecks).toHaveBeenCalledTimes(2));
+  resolve([['ck"positive']]);
+  await nextTick();
+  await nextTick();
+  expect(host.querySelector('[data-postgres-constraint-draft^="ck"]')).toBeNull();
 });

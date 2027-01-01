@@ -15061,7 +15061,7 @@ LIMIT 100;</pre>
                           })
                         }}
                       </p>
-                      <p v-if="mcpInstallError && mcpInstallMessage && aiCliMcpCanInstall" role="alert" class="select-text leading-relaxed text-destructive">
+                      <p v-if="mcpInstallError && mcpInstallMessage" role="alert" class="select-text leading-relaxed text-destructive">
                         {{ mcpInstallMessage }}
                         <button type="button" class="ml-2 underline" @click="mcpInstallMessage = ''">{{ t("common.close") }}</button>
                       </p>

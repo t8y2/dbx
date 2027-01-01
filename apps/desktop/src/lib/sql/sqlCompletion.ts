@@ -3116,8 +3116,20 @@ function maskSqlForStructureScan(sql: string): string {
 }
 
 // Statements users type without a trailing semicolon: a line starting one of
-// these at top level begins a new statement block (t8y2/dbx#9370).
-const STATEMENT_START_LINE_PATTERN = /^(?:select|with|insert|update|delete|create|drop|alter)\b/i;
+// these at top level begins a new statement block (t8y2/dbx#9370, #18063).
+const STATEMENT_START_KEYWORDS = ["select", "with", "insert", "update", "delete", "create", "drop", "alter", "show", "describe", "desc", "explain", "truncate", "grant", "revoke", "commit", "rollback", "begin", "call"] as const;
+const STATEMENT_START_LINE_PATTERN = new RegExp(`^(?:${STATEMENT_START_KEYWORDS.join("|")})\\b`, "i");
+
+function isPartialStatementStartLine(line: string): boolean {
+  const token = line.trim().toLowerCase();
+  return token.length > 0 && !/\s/.test(token) && STATEMENT_START_KEYWORDS.some((keyword) => keyword.startsWith(token) && keyword !== token);
+}
+
+function previousLineContinuesStatement(previousLine: string): boolean {
+  const maskedPreviousLine = maskSqlForStructureScan(previousLine).trimEnd();
+  const lastKeyword = /\b([A-Za-z_][\w$]*)\s*$/.exec(maskedPreviousLine)?.[1]?.toLowerCase();
+  return /(?:[,+*/%=<>|&-])$/.test(maskedPreviousLine) || (!!lastKeyword && INCOMPLETE_SQL_TAIL_KEYWORDS.has(lastKeyword));
+}
 
 function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatementSpan: SqlSemanticSpan): SqlSemanticSpan | null {
   const safeCursor = Math.max(0, Math.min(cursor, sql.length));
@@ -3129,6 +3141,7 @@ function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatemen
   let depth = 0;
   let inWithStatement = false;
   let seenWithMainQuery = false;
+  let previousLine = "";
 
   for (const line of lines) {
     const trimmed = line.trimStart();
@@ -3152,13 +3165,19 @@ function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatemen
           seenWithMainQuery = false;
         }
       } else if (STATEMENT_START_LINE_PATTERN.test(trimmed)) {
+        const isCursorLine = localOffset + line.length === beforeCursor.length;
+        const continuesPreviousLine = isCursorLine && previousLineContinuesStatement(previousLine);
         if (inWithStatement && !seenWithMainQuery && /^(?:insert|update|delete)\b/i.test(trimmed)) {
           seenWithMainQuery = true;
-        } else {
-          start = /^(?:insert|update|delete)\b/i.test(trimmed) ? offset + indentation : null;
+        } else if (!continuesPreviousLine) {
+          start = offset + indentation;
           inWithStatement = false;
           seenWithMainQuery = false;
         }
+      } else if (localOffset + line.length === beforeCursor.length && offset > activeStatementSpan.start && isPartialStatementStartLine(trimmed) && !/[;]\s*$/.test(previousLine) && !previousLineContinuesStatement(previousLine)) {
+        start = offset + indentation;
+        inWithStatement = false;
+        seenWithMainQuery = false;
       }
     }
     for (let i = localOffset; i < localOffset + line.length; i += 1) {
@@ -3166,6 +3185,7 @@ function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatemen
       if (ch === "(") depth += 1;
       else if (ch === ")") depth = Math.max(0, depth - 1);
     }
+    previousLine = line;
     localOffset += line.length;
     if (localOffset < beforeCursor.length) {
       const isCrLf = beforeCursor[localOffset] === "\r" && beforeCursor[localOffset + 1] === "\n";
@@ -3207,6 +3227,7 @@ function currentLineBlockEnd(sql: string, cursor: number, start: number): number
   }
 
   let atCursorLine = true;
+  let previousLine = "";
   while (lineStart < sql.length) {
     const lineEnd = sql.indexOf("\n", lineStart);
     const boundedLineEnd = lineEnd >= 0 ? lineEnd : sql.length;
@@ -3229,7 +3250,8 @@ function currentLineBlockEnd(sql: string, cursor: number, start: number): number
     }
     // The cursor's own line always belongs to the block; only a following
     // top-level statement line ends it.
-    if (!atCursorLine && lineStart > start && depth === 0 && STATEMENT_START_LINE_PATTERN.test(trimmed)) {
+    const continuesPreviousLine = previousLineContinuesStatement(previousLine) && !/^select\b/i.test(trimmed);
+    if (!atCursorLine && lineStart > start && depth === 0 && STATEMENT_START_LINE_PATTERN.test(trimmed) && !continuesPreviousLine) {
       if (isWith && !seenWithMainQuery && /^(?:select|insert|update|delete)\b/i.test(trimmed)) {
         seenWithMainQuery = true;
       } else {
@@ -3245,6 +3267,7 @@ function currentLineBlockEnd(sql: string, cursor: number, start: number): number
     if (depth === 0 && isWith && !seenWithMainQuery && /^(?:select|insert|update|delete)\b/i.test(trimmed)) {
       seenWithMainQuery = true;
     }
+    previousLine = sql.slice(lineStart, boundedLineEnd);
     lineStart = lineEnd + 1;
     atCursorLine = false;
   }
@@ -4897,6 +4920,7 @@ function isAfterJoinOnCondition(beforeToken: string, databaseType: DatabaseType 
 
 const SELECT_BODY_INCOMPLETE_TAIL_KEYWORDS = new Set(["where", "and", "or", "not", "having", "group", "order", "by", "on", "is", "in", "like", "between", ...JOIN_MODIFIERS]);
 const CONDITION_INCOMPLETE_TAIL_KEYWORDS = new Set(["where", "and", "or", "not", "having", "on", "is", "in", "like", "between", "exists"]);
+const INCOMPLETE_SQL_TAIL_KEYWORDS = new Set([...SELECT_BODY_INCOMPLETE_TAIL_KEYWORDS, ...CONDITION_INCOMPLETE_TAIL_KEYWORDS, "case", "distinct", "from", "join", "select", "set", "then", "union"]);
 
 function isAfterConditionExpression(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
   const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions).trimEnd();

@@ -2124,8 +2124,16 @@ async fn try_export_mysql_query_result_stream(
             return Err(MYSQL_EXPORT_SOURCE_TRANSACTION_ACTIVE.into());
         }
         // The script may have switched databases after this result was produced.
-        crate::query::apply_mysql_client_session_context(state, &pool_key, &pool, &mut conn, Some(database), false)
-            .await?;
+        crate::query::apply_mysql_client_session_context(
+            state,
+            &pool_key,
+            &pool,
+            &mut conn,
+            Some(database),
+            false,
+            false,
+        )
+        .await?;
     } else {
         if let Some(catalog) = catalog {
             // The database name may exist only in this catalog. Select the catalog first, as in normal queries.

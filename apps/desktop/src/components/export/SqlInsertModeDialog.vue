@@ -18,6 +18,7 @@ const batchSize = ref(props.defaultBatchSize ?? 0);
 const concurrency = ref(1);
 const executionMode = ref<ManualExportMode>(props.initialExecutionMode);
 const selectedColumnIndexes = ref(props.columns?.map((column) => column.sourceIndex) ?? []);
+const includeTableSchema = ref(props.targetSchema?.included ?? false);
 const splitSqlOutput = ref(false);
 const splitSqlPartMaxMb = ref(100);
 const MIN_SPLIT_SQL_PART_MB = 1;
@@ -29,10 +30,19 @@ const selectedColumns = computed(() => props.columns?.filter((column) => selecte
 const targetTable = ref(props.insertTarget?.tableName ?? "");
 const targetSchema = ref(props.insertTarget?.schema ?? "");
 const tableChanged = computed(() => !!props.insertTarget && targetTable.value !== props.insertTarget.tableName);
-const schemaChanged = computed(() => !!props.insertTarget && targetSchema.value !== (props.insertTarget.schema ?? ""));
+const schemaChanged = computed(() => !!props.insertTarget && targetSchema.value !== (props.insertTarget.schema ?? "") && targetSchema.value !== props.targetSchema?.name);
+const outputSchema = computed(() => (schemaChanged.value ? targetSchema.value.trim() : targetSchema.value));
+// 查询结果以目标模式输入框为准，勾选时可以直接恢复原模式名。
+const includeSchema = computed({
+  get: () => (props.insertTarget ? !!outputSchema.value : includeTableSchema.value),
+  set: (checked: boolean) => {
+    if (props.insertTarget) targetSchema.value = checked ? (props.targetSchema?.name ?? "") : "";
+    else includeTableSchema.value = checked;
+  },
+});
 // 手填目标只收单个名称，限定符和引号由原有方言生成器负责。
 const simpleName = /^[\p{L}_][\p{L}\p{N}_$]*$/u;
-const validTarget = computed(() => (!tableChanged.value || simpleName.test(targetTable.value.trim())) && (!schemaChanged.value || !targetSchema.value.trim() || simpleName.test(targetSchema.value.trim())));
+const validTarget = computed(() => (!tableChanged.value || simpleName.test(targetTable.value.trim())) && (!schemaChanged.value || !outputSchema.value || simpleName.test(outputSchema.value)));
 const canConfirm = computed(() => validTarget.value && (!columnSelectionEnabled.value || selectedColumns.value.length > 0));
 const duplicateColumnNames = computed(() => {
   const counts = new Map<string, number>();
@@ -58,13 +68,14 @@ function onConfirm() {
     props.insertTarget && (tableChanged.value || schemaChanged.value)
       ? {
           tableName: tableChanged.value ? targetTable.value.trim() : props.insertTarget.tableName,
-          schema: schemaChanged.value ? targetSchema.value.trim() || undefined : props.insertTarget.schema,
+          schema: outputSchema.value || undefined,
         }
       : undefined;
   outcomeEmitted = true;
   open.value = false;
   emit("confirm", {
     insertMode: selected.value,
+    ...(props.format === "sql" && props.targetSchema ? { includeSchema: includeSchema.value } : {}),
     ...(insertTarget ? { insertTarget } : {}),
     splitMaxMb: props.allowSplit && splitSqlOutput.value ? normalizedSplitSqlPartMaxMb() : undefined,
     ...(columnSelectionEnabled.value ? { selectedColumns: selectedColumns.value } : {}),
@@ -123,6 +134,11 @@ function onOpenChange(value: boolean) {
               <span class="block text-sm font-medium">{{ t("grid.sqlInsertModeSingle") }}</span>
               <span class="mt-1 block text-xs text-muted-foreground">{{ t("grid.sqlInsertModeSingleDescription") }}</span>
             </span>
+          </label>
+          <label v-if="props.targetSchema" class="flex cursor-pointer items-center gap-2 text-sm">
+            <input v-model="includeSchema" type="checkbox" class="h-4 w-4 shrink-0" data-sql-include-schema />
+            <span class="shrink-0">{{ t("contextMenu.includeDdlSchema") }}</span>
+            <span v-if="props.targetSchema.name && !props.insertTarget" class="truncate font-mono text-muted-foreground" :title="props.targetSchema.name">{{ props.targetSchema.name }}</span>
           </label>
         </template>
         <div v-if="columnSelectionEnabled" class="space-y-2 rounded-md border p-3" data-sql-export-columns>

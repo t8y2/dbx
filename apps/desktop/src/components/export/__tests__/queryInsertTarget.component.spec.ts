@@ -6,9 +6,9 @@ import en from "@/i18n/locales/en";
 import type { SqlExportOptions } from "@/lib/export/sqlInsertMode";
 import SqlInsertModeDialog from "../SqlInsertModeDialog.vue";
 
-function show(target?: { tableName: string; schema?: string }) {
+function show(target?: { tableName: string; schema?: string }, targetSchema?: { name: string; included: boolean }) {
   const confirmed: SqlExportOptions[] = [];
-  const app = createApp({ render: () => h(SqlInsertModeDialog, { open: true, insertTarget: target, onConfirm: (options: SqlExportOptions) => confirmed.push(options) }) });
+  const app = createApp({ render: () => h(SqlInsertModeDialog, { open: true, insertTarget: target, targetSchema, onConfirm: (options: SqlExportOptions) => confirmed.push(options) }) });
   app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
   app.mount(document.createElement("div"));
   onTestFinished(() => app.unmount());
@@ -56,4 +56,34 @@ it.each([
   await enter(field, value);
   document.querySelector<HTMLButtonElement>("[data-sql-insert-mode-confirm]")!.click();
   expect(confirmed[0]?.insertTarget).toEqual({ tableName, schema });
+});
+
+it.each(["Audit Team", "  "])("restores a Kingbase source schema %j verbatim when changing only the target table", async (schema) => {
+  const confirmed = show({ tableName: "users" }, { name: schema, included: false });
+  await nextTick();
+  const checkbox = document.querySelector<HTMLInputElement>("[data-sql-include-schema]")!;
+  const input = document.querySelector<HTMLInputElement>("[data-insert-schema]")!;
+  expect(checkbox.checked).toBe(false);
+  expect(input.value).toBe("");
+  checkbox.click();
+  await nextTick();
+  expect(input.value).toBe(schema);
+  expect(checkbox.checked).toBe(true);
+  await enter("table", "copied_users");
+  document.querySelector<HTMLButtonElement>("[data-sql-insert-mode-confirm]")!.click();
+  expect(confirmed[0]).toMatchObject({ includeSchema: true, insertTarget: { schema, tableName: "copied_users" } });
+});
+
+it("keeps the Kingbase schema checkbox and a manually edited INSERT target in sync", async () => {
+  const confirmed = show({ tableName: "users", schema: "Audit" }, { name: "Audit", included: true });
+  await nextTick();
+  const checkbox = document.querySelector<HTMLInputElement>("[data-sql-include-schema]")!;
+  expect(checkbox.checked).toBe(true);
+  checkbox.click();
+  await nextTick();
+  expect(document.querySelector<HTMLInputElement>("[data-insert-schema]")!.value).toBe("");
+  await enter("schema", "archive");
+  expect(checkbox.checked).toBe(true);
+  document.querySelector<HTMLButtonElement>("[data-sql-insert-mode-confirm]")!.click();
+  expect(confirmed[0]).toMatchObject({ includeSchema: true, insertTarget: { schema: "archive", tableName: "users" } });
 });

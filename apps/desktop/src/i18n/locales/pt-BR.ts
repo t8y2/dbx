@@ -1468,6 +1468,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    autoQueryMetadata: "Carregar automaticamente metadados das colunas da consulta para comentários e edição neste dispositivo",
     mqttPublishHistory: "Histórico de publicação (últimas 50)",
     mqttDeletePublishHistory: "Excluir do histórico: {topic}",
     defaultSqlSaveDirectory: "Pasta padrão para salvar SQL",

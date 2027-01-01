@@ -1448,6 +1448,7 @@ export default withEnglishFallback({
 
   connection: {
     impalaLdapHint: "內建 Impala 驅動程式不會依據 AuthMech=3 啟用 LDAP。如需 LDAP 驗證，請在上方選擇 LDAP。",
+    autoQueryMetadata: "在本機自動載入查詢欄位中繼資料，用於顯示備註和編輯結果",
     defaultSqlSaveDirectory: "SQL 預設儲存目錄",
     chooseSqlSaveDirectory: "選擇 SQL 儲存目錄",
     clearSqlSaveDirectory: "清除 SQL 儲存目錄",

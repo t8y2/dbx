@@ -1458,6 +1458,7 @@ export default withEnglishFallback({
 
   connection: {
     impalaLdapHint: "Il driver Impala integrato non attiva LDAP con AuthMech=3. Per l’autenticazione LDAP, seleziona LDAP qui sopra.",
+    autoQueryMetadata: "Carica automaticamente i metadati delle colonne per i commenti e la modifica dei risultati su questo dispositivo",
     defaultSqlSaveDirectory: "Cartella predefinita per salvare SQL",
     chooseSqlSaveDirectory: "Scegli la cartella per salvare SQL",
     clearSqlSaveDirectory: "Rimuovi la cartella per salvare SQL",

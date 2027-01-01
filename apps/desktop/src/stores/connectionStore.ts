@@ -3645,19 +3645,38 @@ export const useConnectionStore = defineStore("connection", () => {
     return path?.[path.length - 1] ?? null;
   }
 
-  // Oracle 等连接把模式直接放在连接下，勾选项按连接配置的服务名保存，索引则按模式分组。
+  type SidebarTableSearchScope = Pick<TreeNode, "connectionId" | "database" | "schema">;
+
+  // Oracle 等连接按服务名保存勾选项，PostgreSQL 等连接按库名保存。每份选择只构造一次集合。
   const sidebarTableSearchOwners = computed(() => {
-    const owners = new Map<string, Set<string>>();
+    const owners = new Map<string, Map<string, Set<string>>>();
     for (const config of connections.value) {
-      const selected = config.visible_schemas?.[config.database || ""];
-      if (Array.isArray(selected) && connectionUsesVisibleSchemaFilter(config)) owners.set(config.id, new Set(selected));
+      if (!config.visible_schemas) continue;
+      const databases = new Map<string, Set<string>>();
+      for (const [database, selected] of Object.entries(config.visible_schemas)) {
+        if (Array.isArray(selected)) databases.set(database, new Set(selected));
+      }
+      owners.set(config.id, databases);
     }
     return owners;
   });
 
-  function isSidebarTableSearchScopeVisible(scope: Pick<TreeNode, "connectionId" | "database" | "schema">) {
-    const owners = sidebarTableSearchOwners.value.get(scope.connectionId || "");
-    return !owners || owners.has(scope.schema || scope.database || "");
+  function isSidebarTableSearchScopeVisible(scope: SidebarTableSearchScope, schema = scope.schema) {
+    const config = getConfig(scope.connectionId || "");
+    if (!config) return true;
+    const root = connectionUsesVisibleSchemaFilter(config);
+    const owner = schema || (root ? scope.database : undefined);
+    if (!owner) return true;
+    const database = (root ? config.database : scope.database) || "";
+    const selected = sidebarTableSearchOwners.value.get(config.id)?.get(database === "_" ? "" : database);
+    if (selected) return selected.has(owner);
+    // 旧版根模式连接沿用可见数据库列表和通配符，不改变未手动筛选的系统模式策略。
+    return !root || filterSchemaNamesForConnection([owner], config, database, { showSystemSchemas: true }).length > 0;
+  }
+
+  function visibleSidebarTableSearchEntries(scope: SidebarTableSearchScope, entries: TableInfo[]) {
+    if (scope.schema || !sidebarTableSearchOwners.value.has(scope.connectionId || "")) return entries;
+    return entries.filter((entry) => isSidebarTableSearchScopeVisible(scope, entry.schema));
   }
 
   async function loadSidebarTableSearchIndex(parentNodeId: string, identity?: SidebarRegexScopeIdentity): Promise<TableInfo[] | null> {
@@ -3673,7 +3692,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const { entries } = await readSidebarTableSearchIndexCache(cacheKey, scope);
       if (!isSidebarTableSearchScopeVisible(parent)) return null;
       if (entries) await registerSidebarTableSearchIndexScope(parent, cacheKey);
-      return entries && updates.patchEntries(scope, entries);
+      return entries && isSidebarTableSearchScopeVisible(scope) ? updates.patchEntries(scope, visibleSidebarTableSearchEntries(scope, entries)) : null;
     } finally {
       updates.finish();
     }
@@ -3689,7 +3708,7 @@ export const useConnectionStore = defineStore("connection", () => {
         const cached = await readSidebarTableSearchIndexCache(scope.cacheKey, scope);
         if (cached.entries) scopes.push({ scope, entries: cached.entries, stale: cached.stale });
       }
-      return scopes.filter(({ scope }) => isSidebarTableSearchScopeVisible(scope)).map((result) => ({ ...result, entries: updates.patchEntries(result.scope, result.entries) }));
+      return scopes.filter(({ scope }) => isSidebarTableSearchScopeVisible(scope)).map((result) => ({ ...result, entries: updates.patchEntries(result.scope, visibleSidebarTableSearchEntries(result.scope, result.entries)) }));
     } finally {
       updates.finish();
     }
@@ -3813,10 +3832,11 @@ export const useConnectionStore = defineStore("connection", () => {
     // Attribution may be absent per scope (flat engines stay unattributed) —
     // see sidebarTableSearchIndexSchemas.
     const indexSchemas = sidebarTableSearchIndexSchemas(parent);
+    const canPublish = () => sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration) && indexSchemas.every(({ attribution }) => isSidebarTableSearchScopeVisible(parent, attribution));
     for (const { querySchema: scopeQuerySchema, attribution } of indexSchemas) {
       const querySchema = connectionObjectTreeQuerySchema(config, parent.database, scopeQuerySchema || undefined);
       for (let offset = 0; ; offset += pageSize) {
-        if (!sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration)) return [];
+        if (!sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration) || !isSidebarTableSearchScopeVisible(parent, attribution)) return [];
         const page = await listTablesWithOptionalTableNameFilter(connectionId, parent.database, querySchema, undefined, pageSize, offset, objectTypes, parent.catalog, tableNameFilter);
         entries.push(...page.map((row) => (attribution ? { ...row, schema: attribution } : row)));
         if (page.length < pageSize) break;
@@ -3836,10 +3856,10 @@ export const useConnectionStore = defineStore("connection", () => {
         ...(entry.parent_name !== undefined ? { parentName: entry.parent_name } : {}),
       })),
     };
-    if (!sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration)) return [];
+    if (!canPublish()) return [];
     let indexIsCurrent = false;
     await serializeTreeCachePersistence(cacheKey, async () => {
-      if (!sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration)) return;
+      if (!canPublish()) return;
       await api.saveSchemaCache(cacheKey, encodeSchemaTreeCache<TreeNode[]>([], Date.now(), updates.patchIndex(commentScope, tableSearchIndex))).catch(() => undefined);
       if (!sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration)) {
         await api.deleteSchemaCachePrefix(cacheKey).catch(() => undefined);
@@ -3847,9 +3867,9 @@ export const useConnectionStore = defineStore("connection", () => {
       }
       indexIsCurrent = true;
     });
-    if (!indexIsCurrent || !sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration)) return [];
+    if (!indexIsCurrent || !canPublish()) return [];
     await registerSidebarTableSearchIndexScope(parent, cacheKey);
-    if (!sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration)) return [];
+    if (!canPublish()) return [];
     const updatedEntries = updates.patchEntries(commentScope, deduped);
     setSidebarTableSearchIndexMemoryCache(cacheKey, { entries: updatedEntries, stale: false, staleAt: Date.now() + SCHEMA_TREE_CACHE_TTL_MS });
     return updatedEntries;

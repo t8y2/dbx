@@ -225,6 +225,19 @@ export function sqlParameterAnalysisRanges(sql: string, options?: SqlParameterOp
     .map(({ start, end }) => ({ from: start, to: end }));
 }
 
+// 同名参数会统一替换，必须保证每次引用都独占 IN 括号，不能同时用于普通标量或带引号的片段。
+export function sqlInListParameterKeys(sql: string, options?: SqlParameterOptions): Set<string> {
+  const keys = new Set<string>();
+  const blocked = new Set<string>();
+  for (const part of findSqlParameterOccurrences(sql, options)) {
+    if (part.where || part.foreach) return new Set();
+    if (part.replacement || !/\bIN\s*\(\s*$/i.test(sql.slice(0, part.start)) || !/^\s*\)/.test(sql.slice(part.end))) blocked.add(part.key);
+    else keys.add(part.key);
+  }
+  for (const key of blocked) keys.delete(key);
+  return keys;
+}
+
 export function extractSqlParameterDescriptors(sql: string, options?: SqlParameterOptions): SqlParameterDescriptor[] {
   const names = new Set<string>();
   const descriptors: SqlParameterDescriptor[] = [];

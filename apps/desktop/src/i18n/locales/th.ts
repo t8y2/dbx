@@ -10783,6 +10783,8 @@ export default withEnglishFallback({
     dataStartRow: "แถวเริ่มข้อมูล",
     lastDataRow: "แถวข้อมูลสุดท้าย (0 ถึงท้ายสุด)",
     trimValues: "Trim Values",
+    decodeFormulaGuard: "ถอดการป้องกันสเปรดชีตของ DBX",
+    decodeFormulaGuardHint: "เปิดใช้เฉพาะไฟล์ข้อความแบบมีตัวคั่นที่ส่งออกจาก DBX",
     emptyStringAsNull: "String ว่างเป็น NULL",
     emptyStringAsNullHint: "เมื่อเลือก Field ว่างจะนำเข้าเป็น NULL และ \\N จะเป็น Text ธรรมดา มิฉะนั้น Field ว่างจะคงเป็น String ว่างและ \\N จะนำเข้าเป็น NULL",
     emptyStringAsNullExcelHint: "เมื่อเลือก String ว่างจะนำเข้าเป็น NULL มิฉะนั้นจะคงเป็น String ว่าง",

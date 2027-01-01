@@ -10454,6 +10454,8 @@ export default withEnglishFallback({
     dataStartRow: "Начальная строка данных",
     lastDataRow: "Последняя строка данных (0 — до конца)",
     trimValues: "Обрезать значения",
+    decodeFormulaGuard: "Декодировать защиту DBX для электронных таблиц",
+    decodeFormulaGuardHint: "Включайте только для файлов с разделителями, экспортированных из DBX.",
     emptyStringAsNull: "Пустая строка как NULL",
     emptyStringAsNullHint: "Если включено, пустые поля импортируются как NULL, а \\N считается обычным текстом; иначе пустые поля остаются пустыми строками, а \\N импортируется как NULL.",
     emptyStringAsNullExcelHint: "Если включено, пустые строки импортируются как NULL; иначе сохраняются как пустые строки.",

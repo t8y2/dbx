@@ -6749,6 +6749,8 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    sqlServerBlocker: "阻塞会话",
+    sqlServerScope: "仅列出当前账号可见的用户会话。并发请求显示耗时最长的一条，查看其他会话或锁可能需要额外权限。",
     activeSql: "仅运行中的SQL",
     stateTime: "当前状态持续时间",
     queryTime: "查询已运行",

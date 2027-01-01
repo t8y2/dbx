@@ -6278,6 +6278,8 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    sqlServerBlocker: "차단 세션",
+    sqlServerScope: "볼 수 있는 사용자 세션별로 가장 오래 실행 중인 요청을 표시합니다. 다른 세션이나 잠금을 보려면 추가 권한이 필요할 수 있습니다.",
     activeSql: "실행 중인 SQL만",
     stateTime: "현재 상태 지속 시간",
     queryTime: "쿼리 실행 시간",

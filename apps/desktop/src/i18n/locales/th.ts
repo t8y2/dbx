@@ -6635,6 +6635,8 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    sqlServerBlocker: "เซสชันที่บล็อก",
+    sqlServerScope: "แสดงคำขอที่ทำงานนานที่สุดในแต่ละเซสชันผู้ใช้ที่มองเห็นได้ การดูเซสชันอื่นหรือล็อกอาจต้องใช้สิทธิ์เพิ่มเติม",
     activeSql: "เฉพาะ SQL ที่กำลังทำงาน",
     stateTime: "เวลาในสถานะปัจจุบัน",
     queryTime: "ระยะเวลาคิวรี",

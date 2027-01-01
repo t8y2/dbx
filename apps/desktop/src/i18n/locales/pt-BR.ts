@@ -14509,6 +14509,8 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    sqlServerBlocker: "Sessão bloqueadora",
+    sqlServerScope: "Cada sessão visível mostra a solicitação ativa mais longa. Outras sessões ou bloqueios podem exigir permissões adicionais.",
     activeSql: "Somente SQL ativo",
     stateTime: "Tempo no estado atual",
     queryTime: "Duração da consulta",

@@ -5591,6 +5591,8 @@ export default withEnglishFallback({
     noInstalled: "Brak zainstalowanych rozszerzeń.",
   },
   processList: {
+    sqlServerBlocker: "Sesja blokująca",
+    sqlServerScope: "Dla każdej widocznej sesji pokazano najdłużej trwające żądanie. Inne sesje lub blokady mogą wymagać dodatkowych uprawnień.",
     activeSql: "Tylko aktywne zapytania SQL",
     stateTime: "Czas w bieżącym stanie",
     queryTime: "Czas zapytania",

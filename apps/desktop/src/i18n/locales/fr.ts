@@ -6268,6 +6268,8 @@ export default withEnglishFallback({
     noInstalled: "Aucune extension installée.",
   },
   processList: {
+    sqlServerBlocker: "Session bloquante",
+    sqlServerScope: "Chaque session visible affiche sa requête active la plus longue. Les autres sessions et verrous peuvent nécessiter des droits supplémentaires.",
     activeSql: "SQL actif uniquement",
     stateTime: "Durée dans cet état",
     queryTime: "Durée de la requête",

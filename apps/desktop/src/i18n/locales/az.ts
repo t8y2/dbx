@@ -5194,6 +5194,8 @@ export default withEnglishFallback({
     noInstalled: "Heç bir genişləndirmə quraşdırılmayıb.",
   },
   processList: {
+    sqlServerBlocker: "Bloklayan sessiya",
+    sqlServerScope: "Yalnız görünən istifadəçi sessiyaları və hər sessiyanın ən uzun sürən sorğusu göstərilir. Digər sessiya və kilidlər üçün əlavə icazə tələb oluna bilər.",
     activeSql: "Yalnız aktiv SQL",
     stateTime: "Cari vəziyyətin müddəti",
     queryTime: "Sorğunun müddəti",

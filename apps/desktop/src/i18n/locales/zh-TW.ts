@@ -14076,6 +14076,8 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    sqlServerBlocker: "阻塞來源",
+    sqlServerScope: "只列出目前帳號可見的使用者工作階段。並行要求顯示耗時最長的一筆，檢視其他工作階段或鎖定資訊可能需要額外權限。",
     activeSql: "僅執行中的SQL",
     stateTime: "目前狀態持續時間",
     queryTime: "查詢執行時間",

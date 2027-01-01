@@ -5167,6 +5167,8 @@ export default withEnglishFallback({
     noInstalled: "Kurulu uzantı yok.",
   },
   processList: {
+    sqlServerBlocker: "Engelleyen oturum",
+    sqlServerScope: "Görülebilen her kullanıcı oturumunun en uzun süren etkin isteği gösterilir. Diğer oturumlar veya kilitler için ek izin gerekebilir.",
     activeSql: "Yalnızca etkin SQL",
     stateTime: "Mevcut durumda geçen süre",
     queryTime: "Sorgu süresi",

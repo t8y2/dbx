@@ -5544,6 +5544,8 @@ export default withEnglishFallback({
     noInstalled: "Belum ada ekstensi yang terinstal.",
   },
   processList: {
+    sqlServerBlocker: "Sesi pemblokir",
+    sqlServerScope: "Setiap sesi pengguna yang terlihat menampilkan permintaan aktif terlama. Sesi lain dan kunci mungkin memerlukan izin tambahan.",
     activeSql: "Hanya SQL aktif",
     stateTime: "Durasi status saat ini",
     queryTime: "Durasi kueri",

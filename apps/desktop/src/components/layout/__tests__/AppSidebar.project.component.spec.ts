@@ -162,3 +162,13 @@ it("keeps pins scoped without forgetting hidden pins or widening a multi-selecti
   expect(pins()).not.toContain("a_orders");
   expect(store.pinnedSidebarObjects).toHaveLength(2);
 });
+
+it("switches between global-only and all projects without changing active sessions", async () => {
+  const { store, choose, visible } = await sidebar();
+  const active = [...store.connectedIds];
+  await choose(i18n.global.t("sidebar.globalConnections"));
+  expect(visible()).toEqual(["shared"]);
+  await choose(i18n.global.t("sidebar.allProjects"));
+  expect(visible()).toEqual(["shared", "a", "nested", "b"]);
+  expect([...store.connectedIds]).toEqual(active);
+});

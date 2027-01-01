@@ -96,7 +96,7 @@ watch(projects, (groups) => {
   if (projectId.value && !groups.some((group) => group.id === projectId.value)) projectId.value = UNGROUPED_GROUP_VALUE;
 });
 const project = computed(() => {
-  if (!projectId.value) return;
+  if (!projectId.value) return undefined;
   const layout = connectionStore.sidebarLayout;
   // 一级分组是项目，未分组的连接在各项目共用，不另存连接副本。
   const ids = new Set(connectionIdsUnderGroup(layout, projectId.value));

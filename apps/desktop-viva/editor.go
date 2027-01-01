@@ -26,6 +26,8 @@ type sqlEditor struct {
 	rename      renamePanel
 	aliases     aliasMarks
 	intentions  intentionPopup
+	peeks       []*peekPanel // the structure panels over the editor
+	window      gfx.Rect     // as it was last painted, which places them
 	marks       bookmarks
 	input       window.TextInput
 	tab         *queryTab // the tab it was last declared for, which its keys act on
@@ -143,6 +145,7 @@ func (e *sqlEditor) declare(tab *queryTab) {
 		e.declareGoToLine()
 		e.declareRename()
 		e.declareIntentions()
+		e.declarePeeks()
 		e.declareSelectionCount()
 		e.parameters.declare()
 		e.safety.declare()

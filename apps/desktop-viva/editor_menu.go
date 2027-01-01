@@ -73,6 +73,13 @@ func (e *sqlEditor) declareMenu(box ui.Box) {
 					at.Schema = table.Schema
 					e.tab.workspace.openTable(objectRequest{target: at, Name: table.Name, Kind: table.treeKind()}, "")
 				})
+				item(menu, "View Structure", lucide.Columns3, chord{}, true, func() { e.openPeek(*table, "") })
+				if at := e.tab.at; table.treeKind() == tableKind && e.tab.workspace.changesTables(at) {
+					item(menu, "Edit Structure", lucide.PencilRuler, chord{}, true, func() {
+						at.Schema = table.Schema
+						e.tab.workspace.openStructure(objectRequest{target: at, Name: table.Name, Kind: tableKind})
+					})
+				}
 				item(menu, "View DDL", lucide.FileCode, chord{}, true, func() { e.openDDL(*table) })
 			}
 			menu.Separator()

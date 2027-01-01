@@ -233,6 +233,15 @@ func (e *sqlEditor) declareHover(text ui.Box) {
 				ui.Row().FillWidth().Height(18).Items(ui.Center).Children(func() {
 					ui.Text(card.object.Name).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 					ui.Spacer()
+					pin := ui.ButtonBase(tr("Pin table preview")).PadX(6).Height(18).Radius(4).Border(1, hairline).Center().MarginRight(6).Hover(ui.Look{}.Background(muted))
+					pin.Children(func() { ui.Text(tr("Pin table preview")).FontSize(11).Color(mutedInk) })
+					if pin.Clicked() {
+						object, ddl := card.object, card.ddl.Document.String()
+						ui.After(func() {
+							card.leave(false)
+							e.openPeek(object, ddl)
+						})
+					}
 					copyButton := ui.ButtonBase(tr("Copy DDL")).PadX(6).Height(18).Radius(4).Border(1, hairline).Center().Hover(ui.Look{}.Background(muted))
 					copyButton.Children(func() { ui.Text(tr("Copy DDL")).FontSize(11).Color(mutedInk) })
 					if copyButton.Clicked() {

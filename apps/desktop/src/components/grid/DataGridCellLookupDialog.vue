@@ -1,0 +1,235 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { useI18n } from "vue-i18n";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import * as api from "@/lib/backend/api";
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
+import { isBinaryCellColumnType, isBinaryColumnFormat, isBinaryFormattableColumnType } from "@/lib/dataGrid/binaryCellDownload";
+import { isNumericColumnType, resolveDataGridTypeVisualKind } from "@/lib/dataGrid/dataGridColumnType";
+import { isNumericLiteral } from "@/lib/dataGrid/dataGridColumnFilter";
+import { buildDataGridContextFilterCondition } from "@/lib/dataGrid/dataGridSql";
+import { limitDataGridCellDisplay, type CellValue } from "@/lib/dataGrid/cellValue";
+import { applyColumnFormatter, columnFormatterKeys, resolveColumnFormatter, withNumberGrouping } from "@/lib/dataGrid/columnFormatter";
+import { TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues";
+import { uuid } from "@/lib/common/utils";
+import { queryResultFailure } from "@/lib/query/queryResultError";
+import { buildTableSelectSql } from "@/lib/table/tableSelectSql";
+import { useSettingsStore } from "@/stores/settingsStore";
+import type { ColumnInfo, QueryResult } from "@/types/database";
+
+const props = defineProps<{ connectionId: string; database: string; columnName: string; value: CellValue; identifierQuote?: string }>();
+const emit = defineEmits<{ close: []; lookup: [table: string, column: string, condition: string] }>();
+const { t } = useI18n();
+const pageSize = 40;
+const previewLimit = 10;
+const settings = useSettingsStore();
+const preview = shallowRef<QueryResult>();
+const previewing = ref(false);
+let executionId: string | undefined;
+let disposed = false;
+const filter = ref("");
+const tables = shallowRef<string[]>([]);
+const table = ref("");
+const columns = shallowRef<ColumnInfo[]>([]);
+const column = shallowRef<ColumnInfo>();
+const hasMore = ref(false);
+const loadingTables = ref(false);
+const loadingColumns = ref(false);
+const submitting = ref(false);
+const error = ref("");
+let request = 0;
+
+async function loadTables() {
+  const id = ++request;
+  const offset = tables.value.length;
+  loadingTables.value = true;
+  error.value = "";
+  try {
+    const page = await api.listTables(props.connectionId, props.database, props.database, filter.value.trim() || undefined, pageSize + 1, offset, ["TABLE"]);
+    if (request !== id) return;
+    tables.value = [...tables.value, ...page.slice(0, pageSize).map((entry) => entry.name)];
+    hasMore.value = page.length > pageSize;
+  } catch (e) {
+    if (request === id) error.value = String(e);
+  } finally {
+    if (request === id) loadingTables.value = false;
+  }
+}
+
+watch(
+  filter,
+  (_, previous, onCleanup) => {
+    request++;
+    table.value = "";
+    tables.value = [];
+    hasMore.value = false;
+    loadingTables.value = true;
+    if (previous === undefined) return void loadTables();
+    const timeout = setTimeout(loadTables, 200);
+    onCleanup(() => clearTimeout(timeout));
+  },
+  { immediate: true },
+);
+
+watch(table, async (name, _, onCleanup) => {
+  column.value = undefined;
+  columns.value = [];
+  error.value = "";
+  loadingColumns.value = !!name;
+  if (!name) return;
+  let current = true;
+  onCleanup(() => {
+    current = false;
+  });
+  try {
+    const fields = await tableReads.getColumns(props.connectionId, props.database, props.database, name);
+    if (current) columns.value = fields.filter((field) => !isBinaryCellColumnType(field.data_type) && resolveDataGridTypeVisualKind(field.data_type, "mysql") !== "spatial");
+  } catch (e) {
+    if (current) error.value = String(e);
+  } finally {
+    if (current) loadingColumns.value = false;
+  }
+});
+
+// MySQL 将非数字文本与数字列作比较时可能把文本隐式转换为 0，不能据此匹配记录。
+const numericValue = computed(() => typeof props.value !== "string" || isNumericLiteral(props.value.trim()));
+
+watch(column, () => {
+  preview.value = undefined;
+  error.value = "";
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  if (executionId) void api.cancelQuery(executionId).catch((e) => console.warn("[DBX] cancel cell lookup", e));
+});
+
+// 目标表不一定有物理外键，按用户实际选择的库表和查询返回的列名解析显示规则。
+const previewFormatters = computed(() => {
+  const page = preview.value;
+  if (!page) return [];
+  const types = new Map(columns.value.map((field) => [field.name, field.data_type]));
+  const { columnFormatters, customColumnFormatters, globalDateTimeDisplayFormat, globalNumberGrouping } = settings.editorSettings;
+  return page.columns.map((resultColumn, index) => {
+    const keys = columnFormatterKeys({ connectionId: props.connectionId, database: props.database, databaseType: "mysql", tableMeta: { tableName: table.value, database: props.database }, resultColumn });
+    const saved = keys.map((key) => columnFormatters[key]).find(Boolean);
+    const columnType = page.column_types?.[index] || types.get(resultColumn);
+    const usable = saved && (!isBinaryColumnFormat(saved.kind) || isBinaryFormattableColumnType(columnType)) ? saved : undefined;
+    const configured = resolveColumnFormatter(usable, customColumnFormatters, { pattern: globalDateTimeDisplayFormat, columnType });
+    // 外键显示保留原键值，不因预览再查询第三张表。
+    return withNumberGrouping(configured, resolveDataGridTypeVisualKind(columnType, "mysql"), globalNumberGrouping);
+  });
+});
+
+async function lookup(inPlace: boolean) {
+  const field = column.value;
+  if (!field || submitting.value || (isNumericColumnType(field.data_type) && !numericValue.value)) return;
+  submitting.value = true;
+  previewing.value = inPlace;
+  preview.value = undefined;
+  error.value = "";
+  try {
+    const value = props.value === null || (typeof props.value === "boolean" && isNumericColumnType(field.data_type)) ? props.value : String(props.value);
+    const condition = await buildDataGridContextFilterCondition({ databaseType: "mysql", identifierQuote: props.identifierQuote, columnName: field.name, columnInfo: field, mode: "equals", value });
+    if (disposed) return;
+    if (!condition) {
+      error.value = t("grid.filterSqlPreviewEmpty");
+      return;
+    }
+    if (!inPlace) return emit("lookup", table.value, field.name, condition);
+
+    const sql = await buildTableSelectSql({ databaseType: "mysql", identifierQuote: props.identifierQuote, database: props.database, includeDatabaseName: true, tableName: table.value, whereInput: condition, limit: previewLimit });
+    if (disposed) return;
+    executionId = uuid();
+    const [page] = await api.executeMulti(props.connectionId, props.database, sql, undefined, executionId, { maxRows: previewLimit, fetchSize: previewLimit, maxResultBytes: TABLE_DATA_RESULT_MAX_BYTES });
+    executionId = undefined;
+    if (page?.session_id) await api.closeQuerySession(props.connectionId, props.database, page.session_id);
+    if (disposed || !page) return;
+    if (page.execution_error) throw queryResultFailure(page);
+    preview.value = page;
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    executionId = undefined;
+    previewing.value = false;
+    submitting.value = false;
+  }
+}
+</script>
+
+<template>
+  <Dialog :open="true" @update:open="!$event && emit('close')">
+    <DialogContent class="max-h-[90vh] overflow-y-auto" :class="preview ? 'sm:max-w-3xl' : 'sm:max-w-xl'">
+      <DialogHeader>
+        <DialogTitle>{{ t("grid.cellLookup") }}</DialogTitle>
+        <DialogDescription class="truncate font-mono">{{ database }} · {{ columnName }} = {{ value === null ? "NULL" : JSON.stringify(value) }}</DialogDescription>
+      </DialogHeader>
+      <div class="grid min-w-0 grid-cols-2 gap-3 text-xs">
+        <div class="flex min-w-0 flex-col gap-2">
+          <Input v-model="filter" :disabled="submitting" class="h-8 text-xs" :placeholder="t('sidebar.searchTablesInCurrentScope')" :aria-label="t('common.table')" />
+          <div class="h-52 overflow-auto rounded-md border p-1">
+            <button
+              v-for="name in tables"
+              :key="name"
+              type="button"
+              data-lookup-table
+              :title="name"
+              :aria-pressed="name === table"
+              :disabled="submitting"
+              class="block w-full truncate rounded px-2 py-1.5 text-left hover:bg-muted aria-pressed:bg-primary/10 aria-pressed:text-primary"
+              @click="table = name"
+            >
+              {{ name }}
+            </button>
+            <div v-if="loadingTables || !tables.length" class="p-2 text-muted-foreground">{{ t(loadingTables ? "common.loading" : "common.noResults") }}</div>
+            <Button v-if="hasMore && !loadingTables" data-lookup-more size="sm" variant="ghost" class="w-full" :disabled="submitting" @click="loadTables">{{ t("common.more") }}</Button>
+          </div>
+        </div>
+        <div class="flex min-w-0 flex-col gap-2">
+          <span class="flex h-8 items-center font-medium">{{ t("grid.formatterForeignKeyReferenceColumn") }}</span>
+          <div class="h-52 overflow-auto rounded-md border p-1">
+            <button
+              v-for="field in columns"
+              :key="field.name"
+              type="button"
+              data-lookup-column
+              :title="field.name"
+              :aria-pressed="column === field"
+              :disabled="submitting || (isNumericColumnType(field.data_type) && !numericValue)"
+              class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left hover:bg-muted disabled:opacity-50 aria-pressed:bg-primary/10 aria-pressed:text-primary"
+              @click="column = field"
+            >
+              <span class="truncate">{{ field.name }}</span
+              ><span class="truncate text-muted-foreground">{{ field.data_type }}</span>
+            </button>
+            <div v-if="!columns.length" class="p-2 text-muted-foreground">{{ t(loadingColumns ? "common.loading" : table ? "grid.noColumnsFound" : "grid.formatterForeignKeyTablePlaceholder") }}</div>
+          </div>
+        </div>
+      </div>
+      <p v-if="error" class="text-xs text-destructive" role="alert">{{ error }}</p>
+      <p v-if="previewing" role="status" class="text-xs text-muted-foreground">{{ t("common.loading") }}</p>
+      <div v-else-if="preview" data-lookup-results class="max-h-52 min-w-0 overflow-auto rounded-md border text-xs">
+        <p v-if="!preview.rows.length" class="p-2 text-muted-foreground">{{ t("grid.foreignKeyPreviewEmpty", { table }) }}</p>
+        <table v-else class="w-full text-left">
+          <thead class="sticky top-0 bg-background-solid">
+            <tr>
+              <th v-for="(name, i) in preview.columns" :key="i" class="whitespace-nowrap border-b px-2 py-1.5 font-medium">{{ name }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, n) in preview.rows" :key="n" class="border-b last:border-b-0">
+              <td v-for="(value, i) in row" :key="i" class="max-w-60 select-text truncate px-2 py-1.5 font-mono" :class="{ 'italic text-muted-foreground': value === null }">{{ value === null ? "NULL" : limitDataGridCellDisplay(applyColumnFormatter(value, previewFormatters[i])) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <DialogFooter>
+        <Button data-lookup-cancel size="sm" variant="outline" @click="emit('close')">{{ t("common.cancel") }}</Button>
+        <Button size="sm" variant="outline" data-lookup-confirm :disabled="!column || submitting" @click="lookup(false)">{{ t("contextMenu.openInNewDataTab") }}</Button>
+        <Button size="sm" data-lookup-preview :disabled="!column || submitting" @click="lookup(true)">{{ t("grid.cellLookupPreview", { count: previewLimit }) }}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+</template>

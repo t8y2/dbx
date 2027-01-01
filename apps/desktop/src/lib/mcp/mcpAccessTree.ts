@@ -108,6 +108,11 @@ function entryChildren(entry: Extract<SidebarOrderEntry, { type: "group" }>): Si
   return entry.children ?? entry.connectionIds?.map((id) => ({ type: "connection" as const, id })) ?? [];
 }
 
+/** The standalone MCP server loads saved connections from storage on each request. */
+export function selectMcpConnections(connections: readonly ConnectionConfig[]): readonly ConnectionConfig[] {
+  return connections.filter((connection) => connection.one_time !== true);
+}
+
 /** Sidebar order as a tree; connections missing from the layout are appended at the root. */
 export function buildMcpResourceTree(layout: SidebarLayout, connections: readonly ConnectionConfig[]): TreeNode[] {
   const byId = new Map(connections.map((connection) => [connection.id, connection]));
@@ -315,10 +320,13 @@ function keepMatchingWithAncestors(rows: McpTreeRow[], matches: (row: McpTreeRow
 }
 
 /** Number of rows with their own settings, for the summary line. */
-export function countMcpTreeExceptions(policy: ScopeFields, scopeExceptionIds: ReadonlySet<string> = new Set()): { groups: number; connections: number; databases: number } {
+export function countMcpTreeExceptions(policy: ScopeFields, connections: readonly ConnectionConfig[], scopeExceptionIds: ReadonlySet<string> = new Set()): { groups: number; connections: number; databases: number } {
+  // Hidden one-time connections may still have rules from an earlier session.
+  const ids = new Set(connections.map((connection) => connection.id));
+  const rules = policy.connectionPolicies.filter((rule) => ids.has(rule.connectionId));
   return {
     groups: policy.groupPolicies.length,
-    connections: new Set([...scopeExceptionIds, ...policy.connectionPolicies.filter((rule) => rule.executionModeConfigured || rule.databaseScope !== "all" || rule.allowSalesforceDml).map((rule) => rule.connectionId)]).size,
-    databases: policy.connectionPolicies.reduce((total, rule) => total + rule.databasePolicies.length, 0),
+    connections: new Set([...scopeExceptionIds, ...rules.filter((rule) => rule.executionModeConfigured || rule.databaseScope !== "all" || rule.allowSalesforceDml).map((rule) => rule.connectionId)]).size,
+    databases: rules.reduce((total, rule) => total + rule.databasePolicies.length, 0),
   };
 }

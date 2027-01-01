@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, h, nextTick, type App } from "vue";
 import { createI18n } from "vue-i18n";
 import zhMessages from "@/i18n/locales/zh-CN";
-import { clearRedisKeyBrowserState, restoreRedisKeyBrowserState } from "@/lib/tabs/redisKeyBrowserStateCache";
+import { clearRedisKeyBrowserState, restoreRedisKeyBrowserState, saveRedisKeyBrowserState } from "@/lib/tabs/redisKeyBrowserStateCache";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { ConnectionConfig } from "@/types/database";
 import RedisKeyBrowser from "./RedisKeyBrowser.vue";
@@ -198,4 +198,93 @@ it("explains when a metadata filter hides a key matched by the result filter", a
 
   type(await waitElement<HTMLInputElement>(secondary), "missing");
   await vi.waitFor(() => expect(host.textContent).toContain(zh.redis.noMatchingLoadedKeys));
+});
+
+function mockScanPages(nextPage: (cursor: number) => { cursor: number; keys: string[]; type?: string }) {
+  const previous = fetch;
+  const cursors: number[] = [];
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    if (!input.endsWith("/redis/scan-keys-batch")) return previous(input, init);
+    const { cursor } = JSON.parse(String(init?.body));
+    cursors.push(cursor);
+    const page = nextPage(cursor);
+    return Response.json({
+      cursor: page.cursor,
+      total_keys: cursor === 0 ? 10_000 : 0,
+      keys: page.keys.map((name) => ({ key_display: name, key_raw: btoa(name), key_type: page.type ?? "hash", ttl: -1 })),
+    });
+  });
+  return cursors;
+}
+
+it("continues through duplicate SCAN pages to the next unseen namespace", async () => {
+  const cursors = mockScanPages((cursor) => {
+    if (cursor === 0) return { cursor: 57, keys: ["order-other", "auth:user"] };
+    if (cursor === 57) return { cursor: 89, keys: ["auth:user", "order-other"] };
+    return { cursor: 0, keys: ["basicinfo:a", "basicinfo:b"] };
+  });
+  await openBrowser();
+  const more = await waitElement<HTMLButtonElement>("[data-redis-load-more]");
+  more.click();
+  await waitElement('[data-redis-group*="basicinfo"]');
+  expect(cursors).toEqual([0, 57, 89]);
+  expect(host.querySelectorAll(rowSelector("order-other"))).toHaveLength(1);
+  expect(more.disabled).toBe(true);
+});
+
+it("bounds duplicate-only continuations and resumes from the last cursor", async () => {
+  const cursors = mockScanPages((cursor) => ({ cursor: cursor + 1, keys: ["order-other"] }));
+  await openBrowser();
+  const more = await waitElement<HTMLButtonElement>("[data-redis-load-more]");
+  more.click();
+  // The default 50,000 COUNT budget allows 50 iterations at COUNT 1,000,
+  // in batches of 8. Each click must stop after seven calls.
+  await vi.waitFor(() => expect(cursors).toHaveLength(8));
+  await vi.waitFor(() => expect(more.disabled).toBe(false));
+  more.click();
+  await vi.waitFor(() => expect(cursors).toHaveLength(15));
+  expect(cursors).toEqual(Array.from({ length: 15 }, (_, cursor) => cursor));
+});
+
+it("stops a repeating cluster cursor at the page budget without treating it as complete", async () => {
+  const cursors = mockScanPages(() => ({ cursor: 73, keys: ["order-other", "order-other"] }));
+  await openBrowser();
+  const more = await waitElement<HTMLButtonElement>("[data-redis-load-more]");
+  more.click();
+  await vi.waitFor(() => expect(cursors).toEqual([0, 73, 73, 73, 73, 73, 73, 73]));
+  await vi.waitFor(() => expect(more.disabled).toBe(false));
+  expect(host.querySelectorAll(rowSelector("order-other"))).toHaveLength(1);
+});
+
+it("continues a type-filtered scan past known matches and repeated nonmatching keys", async () => {
+  saveRedisKeyBrowserState(stateKey, { searchPattern: "", searchMode: "key", fuzzyKeySearch: false, noExpiryOnly: false, keyTypeFilter: "hash" });
+  let batch = 0;
+  const cursors = mockScanPages((cursor) => {
+    if (cursor === 0) return { cursor: 73, keys: ["order-other"] };
+    batch++;
+    if (batch === 1) return { cursor: 73, keys: ["order-other"] };
+    if (batch < 4) return { cursor: 73, keys: ["other-type", "other-type"], type: "set" };
+    return { cursor: 0, keys: ["new-hash", "new-hash"] };
+  });
+  await openBrowser();
+  const more = await waitElement<HTMLButtonElement>("[data-redis-load-more]");
+  more.click();
+  await waitElement(rowSelector("new-hash"));
+  expect(cursors).toEqual([0, 73, 73, 73, 73]);
+  expect(host.querySelectorAll(rowSelector("new-hash"))).toHaveLength(1);
+  expect(host.querySelector(rowSelector("other-type"))).toBeNull();
+  expect(more.disabled).toBe(true);
+});
+
+it("keeps the database total when the final typed page contains only known keys", async () => {
+  saveRedisKeyBrowserState(stateKey, { searchPattern: "", searchMode: "key", fuzzyKeySearch: false, noExpiryOnly: false, keyTypeFilter: "hash" });
+  const cursors = mockScanPages((cursor) => ({ cursor: cursor === 0 ? 73 : 0, keys: ["order-other"] }));
+  await openBrowser();
+  const updates = vi.spyOn(useConnectionStore(), "updateRedisDbKeyStats");
+  const more = await waitElement<HTMLButtonElement>("[data-redis-load-more]");
+  more.click();
+  await vi.waitFor(() => expect(updates).toHaveBeenCalled());
+  expect(cursors).toEqual([0, 73]);
+  expect(updates).toHaveBeenLastCalledWith(connectionId, 0, { loaded: 1, total: undefined });
+  expect(more.disabled).toBe(true);
 });

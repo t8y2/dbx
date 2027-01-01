@@ -1,4 +1,5 @@
 mod agent_skill;
+mod redis;
 
 use std::{env, path::PathBuf, process::ExitCode, sync::Arc};
 
@@ -20,11 +21,21 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const DIRECT_QUERY_TYPES: &[&str] =
-    &["postgres", "redshift", "mysql", "doris", "starrocks", "manticoresearch", "sqlite", "rqlite", "kwdb", "questdb"];
+const DIRECT_QUERY_TYPES: &[&str] = &[
+    "postgres",
+    "redshift",
+    "mysql",
+    "doris",
+    "starrocks",
+    "manticoresearch",
+    "sqlite",
+    "rqlite",
+    "kwdb",
+    "questdb",
+    "redis",
+];
 const BRIDGE_REQUIRED_TYPES: &[&str] = &[
     "cloudflare-d1",
-    "redis",
     "mongodb",
     "duckdb",
     "clickhouse",
@@ -189,6 +200,9 @@ async fn run(argv: Vec<String>) -> Result<String, (CliError, bool)> {
     // Set aws_lc_rs as the process-level default CryptoProvider to prevent a rustls panic
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
+    if argv.first().is_some_and(|arg| arg == "redis") {
+        return redis::run(&argv[1..]).await;
+    }
     let wants_json = argv.iter().any(|arg| arg == "--json");
     let flags = parse_flags(&argv).map_err(|error| (error, wants_json))?;
     let json_output = flags.format == OutputFormat::Json;
@@ -213,24 +227,18 @@ async fn run(argv: Vec<String>) -> Result<String, (CliError, bool)> {
             .map_err(|error| (error, json_output));
     }
 
-    let backend: Arc<dyn DbxBackend> = if let Ok(base_url) = env::var("DBX_WEB_URL") {
-        Arc::new(
-            WebBackend::new(base_url, env::var("DBX_WEB_PASSWORD").unwrap_or_default())
-                .map_err(|message| (CliError::new("CONNECTION_STORE_ERROR", message), json_output))?,
-        )
-    } else {
-        let db_path = dbx_mcp::paths::storage_db_path()
-            .map_err(|message| (CliError::new("CONNECTION_STORE_ERROR", message), json_output))?;
-        Arc::new(
-            LocalBackend::open(&db_path)
-                .await
-                .map_err(|message| (CliError::new("CONNECTION_STORE_ERROR", message), json_output))?
-                .wait_for_writes(),
-        )
-    };
+    let backend = open_backend().await.map_err(|error| (error, json_output))?;
+    run_with_backend(backend.as_ref(), flags).await.map_err(|error| (error, json_output))
+}
 
-    let result = run_with_backend(backend.as_ref(), flags).await;
-    result.map_err(|error| (error, json_output))
+async fn open_backend() -> Result<Arc<dyn DbxBackend>, CliError> {
+    if let Ok(base_url) = env::var("DBX_WEB_URL") {
+        let web = WebBackend::new(base_url, env::var("DBX_WEB_PASSWORD").unwrap_or_default()).map_err(store_error)?;
+        Ok(Arc::new(web))
+    } else {
+        let db_path = dbx_mcp::paths::storage_db_path().map_err(store_error)?;
+        Ok(Arc::new(LocalBackend::open(&db_path).await.map_err(store_error)?.wait_for_writes()))
+    }
 }
 
 async fn run_with_backend(backend: &dyn DbxBackend, flags: Flags) -> Result<String, CliError> {
@@ -354,7 +362,7 @@ async fn run_query(backend: &dyn DbxBackend, flags: &Flags) -> Result<String, Cl
     if connection.db_type == DatabaseType::Redis {
         return Err(CliError::new(
             "REDIS_COMMAND_REQUIRED",
-            "Redis connections do not accept SQL through dbx query. Use an MCP Redis command tool or DBX directly.",
+            "Redis connections do not accept SQL through dbx query. Use dbx redis --help.",
         ));
     }
     if connection.db_type == DatabaseType::MongoDb {
@@ -1127,12 +1135,16 @@ fn markdown_table(headers: &[&str], rows: &[Value], keys: &[&str]) -> String {
 }
 
 fn csv_table(headers: &[&str], rows: &[Value]) -> String {
-    let mut output = format!("{}\n", headers.join(","));
+    let mut output = headers.iter().map(|header| csv_cell(header)).collect::<Vec<_>>().join(",");
+    output.push('\n');
     for row in rows {
-        output.push_str(&format!(
-            "{}\n",
-            headers.iter().map(|key| csv_cell(&format_cell(&row[*key]))).collect::<Vec<_>>().join(",")
-        ));
+        let cells = headers.iter().map(|key| match &row[*key] {
+            Value::Null => String::new(),
+            Value::String(text) => csv_cell(text),
+            other => csv_cell(&other.to_string()),
+        });
+        output.push_str(&cells.collect::<Vec<_>>().join(","));
+        output.push('\n');
     }
     output
 }
@@ -1147,7 +1159,7 @@ fn format_cell(value: &Value) -> String {
 }
 
 fn csv_cell(value: &str) -> String {
-    if value.contains([',', '"', '\n']) {
+    if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
         value.to_string()
@@ -1155,7 +1167,7 @@ fn csv_cell(value: &str) -> String {
 }
 
 fn usage() -> &'static str {
-    "Usage:\n  dbx doctor [--json]\n  dbx capabilities [--json]\n  dbx agent setup [--skills-dir path] [--force] [--json]\n  dbx agent status [--skills-dir path] [--json]\n  dbx connections list [--json]\n  dbx schema list <connection> [--schema name] [--json]\n  dbx schema describe <connection> <table> [--schema name] [--json]\n  dbx query <connection> <sql> [--file path] [--limit n] [--timeout 10s] [--allow-writes] [--allow-dangerous-sql] [--json]\n  dbx context <connection> [--schema name] [--tables a,b] [--max-tables n] [--json]\n  dbx dbml <connection> [--out path] [--notes path] [--schema name] [--database name] [--tables a,b]\n  dbx docs <connection> [--out path] [--notes path] [--lang code] [--schema name] [--database name] [--tables a,b]\n  dbx open <connection> <table> [--schema name] [--database name] [--json]"
+    "Usage:\n  dbx doctor [--json]\n  dbx capabilities [--json]\n  dbx agent setup [--skills-dir path] [--force] [--json]\n  dbx agent status [--skills-dir path] [--json]\n  dbx connections list [--json]\n  dbx schema list <connection> [--schema name] [--json]\n  dbx schema describe <connection> <table> [--schema name] [--json]\n  dbx query <connection> <sql> [--file path] [--limit n] [--timeout 10s] [--allow-writes] [--allow-dangerous-sql] [--json]\n  dbx redis <connection> [--db index] [--format json|text] [--allow-writes] <command> [args...]\n  dbx context <connection> [--schema name] [--tables a,b] [--max-tables n] [--json]\n  dbx dbml <connection> [--out path] [--notes path] [--schema name] [--database name] [--tables a,b]\n  dbx docs <connection> [--out path] [--notes path] [--lang code] [--schema name] [--database name] [--tables a,b]\n  dbx open <connection> <table> [--schema name] [--database name] [--json]"
 }
 
 #[cfg(test)]
@@ -1294,6 +1306,7 @@ mod tests {
             column_sortables: Vec::new(),
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: Vec::new(),
             affected_rows,
@@ -1465,6 +1478,15 @@ mod tests {
     }
 
     #[test]
+    fn csv_quotes_headers_and_preserves_pipes_and_line_breaks() {
+        let rows = [json!({ "city,state": "A|B", "notes": "one\ntwo", "legacy": "x\ry" })];
+        assert_eq!(
+            csv_table(&["city,state", "notes", "legacy"], &rows),
+            "\"city,state\",notes,legacy\nA|B,\"one\ntwo\",\"x\ry\"\n"
+        );
+    }
+
+    #[test]
     fn dangerous_sql_requires_explicit_permission() {
         let risk = classify_sql_risk_for_database("drop table users", DatabaseType::Postgres).unwrap();
         assert_eq!(risk, SqlRisk::Ddl);
@@ -1479,6 +1501,7 @@ mod tests {
             column_sortables: Vec::new(),
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: Vec::new(),
             affected_rows: 1,
@@ -1541,6 +1564,7 @@ mod tests {
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: Vec::new(),
             rows: vec![vec![serde_json::from_str(value).unwrap()]],
             affected_rows: 0,

@@ -1112,6 +1112,11 @@ function parseRowSourcesAtDepth(state: ParseState, sourceDepth: number, sourceIn
     const item = state.tokens[index];
     if (!item) continue;
     if (item.depth !== sourceDepth) continue;
+    // MySQL SELECT INTO ends a FROM list and introduces destinations rather than a row source.
+    if (state.databaseType === "mysql" && state.statement.kind === "select" && item.kind === "word" && item.normalized === "into") {
+      inCommaTableClause = false;
+      continue;
+    }
     const isUpdateMutation = item.kind === "word" && item.normalized === "update" && updateIntroducesMutationTarget(state.tokens, index);
     if (item.kind === "word") {
       if (((state.statement.kind === "select" || state.statement.kind === "update" || state.statement.kind === "delete") && item.normalized === "from") || isUpdateMutation) {
@@ -1508,25 +1513,47 @@ function projectionAliasesVisibleAt(tokens: readonly SqlSemanticToken[], cursor:
   return activeClause !== undefined && dialect.projectionAliasVisibility[activeClause];
 }
 
-/** Resolve a named derived-table projection on demand for Ctrl/Cmd+click. */
-export function findDerivedTableColumnNavigation(model: SqlSemanticModel, name: string, quoted: boolean): { target: SqlSemanticSpan; source: SqlSemanticSpan } | null {
-  const { qualifierParts, targetSourceId, kind } = model.cursorIntent;
-  if (kind === "suppressed" || qualifierParts.length > 1) return null;
+function columnNavigationContext(model: SqlSemanticModel, qualified: boolean) {
   const tokens = significantTokens(model.tokens).filter((token) => token.span.start >= model.statement.span.start && token.span.end <= model.statement.span.end);
   const ranges = querySourceRanges(tokens, model.cursor);
+  const block = ranges.find(({ endIndex }) => !tokens[endIndex] || model.cursor < tokens[endIndex].span.start);
+  if (!block) return { tokens, ranges, branchTokens: [], source: undefined };
+  const blockTokens = tokens.slice(block.startIndex, block.endIndex);
+  const nextBranch = blockTokens.findIndex((token) => token.depth === block.depth && token.kind === "word" && SET_OPERATORS.has(token.normalized));
+  const branchTokens = nextBranch < 0 ? blockTokens : blockTokens.slice(0, nextBranch);
   let visibleSources = model.rowSources.filter((source) => !source.id.startsWith("cte:"));
-  if (!qualifierParts.length) {
+  if (!qualified) {
     // The model includes enclosing blocks and may include later set branches. Only sources
     // declared in the cursor's own branch count toward an unqualified column's uniqueness.
-    const block = ranges.find(({ endIndex }) => !tokens[endIndex] || model.cursor < tokens[endIndex].span.start);
-    if (!block) return null;
-    const blockTokens = tokens.slice(block.startIndex, block.endIndex);
-    const nextBranch = blockTokens.findIndex((token) => token.depth === block.depth && token.kind === "word" && SET_OPERATORS.has(token.normalized));
-    const branchTokens = nextBranch < 0 ? blockTokens : blockTokens.slice(0, nextBranch);
     const declarationStarts = new Set(branchTokens.filter((token) => token.depth === block.depth).map((token) => token.span.start));
     visibleSources = visibleSources.filter((source) => declarationStarts.has(source.sourceSpan.start));
   }
-  const source = qualifierParts.length ? visibleSources.find((item) => item.id === targetSourceId) : visibleSources.length === 1 ? visibleSources[0] : undefined;
+  const source = qualified ? visibleSources.find((item) => item.id === model.cursorIntent.targetSourceId) : visibleSources.length === 1 ? visibleSources[0] : undefined;
+  return { tokens, ranges, branchTokens, source };
+}
+
+export function physicalColumnNavigationSource(model: SqlSemanticModel, qualified: boolean): SqlSemanticRowSource | undefined {
+  const {
+    cursor,
+    cursorIntent: { kind },
+  } = model;
+  if (model.statement.kind !== "select" || kind === "suppressed") return;
+  const { branchTokens, source } = columnNavigationContext(model, qualified);
+  if (source?.kind !== "table" || source.columnAliases?.length) return;
+  if (model.rowSources.some(({ sourceSpan }) => cursor >= sourceSpan.start && cursor < sourceSpan.end)) return;
+
+  const dialect = SQL_SEMANTIC_DIALECTS[model.dialectId] ?? sqlSemanticDialectFor({ databaseType: model.databaseType });
+  const projection = parseSelectProjections(branchTokens, dialect).find(({ span }) => cursor >= span.start && cursor < span.end);
+  if (projection?.aliasSpan && cursor >= projection.aliasSpan.start && cursor < projection.aliasSpan.end) return;
+  if (!projection && kind !== "column" && kind !== "alias_column") return;
+  return source;
+}
+
+/** Resolve a named derived-table projection on demand for Ctrl/Cmd+click. */
+export function findDerivedTableColumnNavigation(model: SqlSemanticModel, name: string, quoted: boolean): { target: SqlSemanticSpan; source: SqlSemanticSpan } | null {
+  const { qualifierParts, kind } = model.cursorIntent;
+  if (kind === "suppressed" || qualifierParts.length > 1) return null;
+  const { tokens, ranges, source } = columnNavigationContext(model, qualifierParts.length > 0);
   if (source?.kind !== "subquery") return null;
   if (model.cursor >= source.sourceSpan.start && model.cursor <= source.sourceSpan.end) return null;
 

@@ -10267,7 +10267,7 @@ where
                 TableImportStatus::Done,
                 TableImportPhase::Done,
                 rows_imported,
-                rows_imported,
+                sequence_offset,
                 true,
                 total_bytes,
                 total_bytes,
@@ -10280,7 +10280,7 @@ where
         return Ok(import_summary_with_failures(
             &request.import_id,
             rows_imported,
-            rows_imported,
+            sequence_offset,
             started_at,
             &import_failures,
         ));

@@ -89,10 +89,10 @@ func (r *documentReader) open(row int) {
 // fill asks the script for the text of the document.
 func (r *documentReader) fill() {
 	r.asks++
-	asks, w, source := r.asks, r.page.workspace, r.page.shown.Source.of(r.row-1)
+	asks, w, source, method := r.asks, r.page.workspace, r.page.shown.Source.of(r.row-1), r.page.method("document")
 	w.background.run(func() func() {
 		var text documentText
-		err := w.core.call("mongo.document", source, &text)
+		err := w.core.call(method, source, &text)
 		return func() {
 			if r.asks != asks {
 				return
@@ -138,6 +138,12 @@ func (r *documentReader) save(done func(saved bool)) {
 		}{p.shown.Source.of(r.row - 1), r.editor.text()}
 		shell = fmt.Sprintf("db.getCollection(%s).replaceOne({_id: %s}, …)", quoted(p.object.Name), r.id)
 	}
+	if p.elastic() {
+		if shell = p.requestFor("POST", ""); !r.adding {
+			shell = p.requestFor("PUT", r.id)
+		}
+		shell += "\n" + r.editor.text()
+	}
 	r.write(change, shell, func(err error) {
 		if err != nil {
 			r.failure = err.Error()
@@ -152,12 +158,12 @@ func (r *documentReader) save(done func(saved bool)) {
 
 // write sends a change once the user agreed to it where that is needed.
 func (r *documentReader) write(change mongoSave, shell string, done func(error)) {
-	w := r.page.workspace
+	w, method := r.page.workspace, r.page.method("save")
 	r.failure = ""
 	w.guardMongo(change.target, "Document browser", shell, func() {
 		r.saving = true
 		w.background.run(func() func() {
-			err := w.core.call("mongo.save", change, new(saveReply))
+			err := w.core.call(method, change, new(saveReply))
 			return func() {
 				r.saving = false
 				done(err)
@@ -170,14 +176,18 @@ func (r *documentReader) remove(row int) {
 	p := r.page
 	id := p.shown.IDs[row]
 	source := p.shown.Source.of(row)
+	about, shell := trf("Collection: %s\nDocument _id: %s", p.object.Name, id), fmt.Sprintf("db.getCollection(%s).deleteOne({_id: %s})", quoted(p.object.Name), id)
+	if p.elastic() {
+		about, shell = trf("%s index: %s\nDocument _id: %s", productName(p.workspace.databaseType(p.at)), p.object.Name, id), p.requestFor("DELETE", id)
+	}
 	p.workspace.mongo.question.ask(mongoQuestion{
 		title: "Dangerous Operation", action: "Delete",
 		message: "This action permanently deletes data and cannot be undone.",
-		detail:  trf("Collection: %s\nDocument _id: %s", p.object.Name, id),
+		detail:  about,
 		agreed: func() {
 			change := mongoSave{target: p.at, Name: p.object.Name, Kind: "grid", Confirmed: true,
 				Changes: mongoChanges{mongoSource: source, Collection: p.object.Name, Columns: p.shown.Columns, Cells: []mongoCellDraft{}, Deleted: []int{0}, Added: []mongoAddition{}}}
-			r.write(change, fmt.Sprintf("db.getCollection(%s).deleteOne({_id: %s})", quoted(p.object.Name), id), func(err error) {
+			r.write(change, shell, func(err error) {
 				if err != nil {
 					p.workspace.reportOperation(err)
 					return
@@ -423,10 +433,10 @@ func (t *pageText) declare(p *documentsPage) {
 }
 
 func (t *pageText) read(p *documentsPage, documents *mongoDocuments) {
-	w := p.workspace
+	w, method := p.workspace, p.method("json")
 	w.background.run(func() func() {
 		var text string
-		err := w.core.call("mongo.json", documents.Source, &text)
+		err := w.core.call(method, documents.Source, &text)
 		return func() {
 			if t.of != documents {
 				return

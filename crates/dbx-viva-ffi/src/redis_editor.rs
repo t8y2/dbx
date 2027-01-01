@@ -153,6 +153,7 @@ impl Session {
                 query: None,
                 error: None,
                 mongo: None,
+                elastic: None,
             };
             match answer {
                 Ok(answer) => {

@@ -53,6 +53,7 @@ type workspace struct {
 	parameters     parameterHistory
 	rowKeys        map[string][]string // the columns that tell rows apart, by rowKeyOf
 	sidebar        sidebar
+	backups        backups
 	tabs           []tabPage // of all groups
 	groups         []*editorGroup
 	focused        *editorGroup // the one in use; see group
@@ -101,6 +102,7 @@ type workspace struct {
 	changes      changes
 	routine      routineDialog
 	mongo        mongoParts
+	elastic      elasticParts
 	redis        redisDialogs
 	keysAccess   map[string]keysAccess // of the users of etcd, by connection
 	admin        adminForms
@@ -221,6 +223,9 @@ func (w *workspace) view() {
 	w.declareDatabaseExport()
 	w.declareTableExport()
 	w.declareImport()
+	w.declareBackupForm()
+	w.declareBackupNaming()
+	w.declareBackupDeletion()
 	w.declareScript()
 	w.declareDataTransfer()
 	w.resultTransfer.declare(w)
@@ -228,6 +233,7 @@ func (w *workspace) view() {
 	w.declareDataCompare()
 	w.declareDiagram()
 	w.mongo.declare(w)
+	w.elastic.declare(w)
 	w.gate.declare(w)
 	w.admin.declare(w)
 	w.changes.declare(w)
@@ -242,6 +248,7 @@ func (w *workspace) view() {
 	w.declareBatchTest()
 	w.declareCopyQuestion()
 	w.declareCloseQuestion()
+	w.declareBackupQuestion()
 	w.library.saving.declare(w)
 	w.library.panel.question.declare(w)
 	w.declareSettingsQuestion()

@@ -83,6 +83,7 @@ type exportRequest struct {
 // find() of the shell.
 type exportFound struct {
 	Collection *exportConditions `json:"collection,omitempty"`
+	Index      *exportConditions `json:"index,omitempty"` // of Elasticsearch
 	Command    string            `json:"command,omitempty"`
 }
 
@@ -260,7 +261,12 @@ func (p *resultPane) newExport(format exportFormat, scope exportScope) exportJob
 		job.shown = &r.Documents.mongoSource
 	case !job.again:
 	case documents != nil:
-		job.found = &exportFound{Collection: &exportConditions{documents.object.Name, documents.query}}
+		conditions := &exportConditions{documents.object.Name, documents.query}
+		if documents.elastic() {
+			job.found = &exportFound{Index: conditions}
+		} else {
+			job.found = &exportFound{Collection: conditions}
+		}
 	case r.Cells != nil:
 		job.found = &exportFound{Command: r.ExecutedSQL}
 	}

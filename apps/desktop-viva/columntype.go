@@ -30,15 +30,15 @@ var typeKinds = func() map[string]typeKind {
 		kind  typeKind
 		names string
 	}{
-		{stringType, "varchar varchar2 nvarchar nvarchar2 text char bpchar nchar ntext string fixedstring tinytext mediumtext longtext clob nclob long enum enum8 enum16 set character"},
+		{stringType, "varchar varchar2 nvarchar nvarchar2 text char bpchar nchar ntext string fixedstring tinytext mediumtext longtext clob nclob long enum enum8 enum16 set character keyword constant_keyword wildcard match_only_text search_as_you_type completion ip version"},
 		{spatialType, "geometry geography sdo_geometry point linestring polygon multipoint multilinestring multipolygon geometrycollection"},
 		{binaryType, "bytea blob tinyblob mediumblob longblob binary varbinary image raw bfile varbit"},
 		{identifierType, "uuid uniqueidentifier rowid urowid"},
-		{structuredType, "json jsonb jsonpath xml xmltype array map tuple struct row object nested document variant"},
-		{temporalType, "date date32 daten time time64 timen timetz datetime datetime2 datetime4 datetime64 datetimen datetimeoffset datetimeoffsetn smalldatetime timestamp timestampdty timestamptz interval"},
+		{structuredType, "json jsonb jsonpath xml xmltype array map tuple struct row object nested flattened document variant"},
+		{temporalType, "date date_nanos date32 daten time time64 timen timetz datetime datetime2 datetime4 datetime64 datetimen datetimeoffset datetimeoffsetn smalldatetime timestamp timestampdty timestamptz interval"},
 		{booleanType, "bool boolean bit"},
-		{numericType, "float float4 float8 float16 float32 float64 floatn real double decimal decimal32 decimal64 decimal128 decimal256 decimaln numeric numericn number dec fixed money money4 moneyn smallmoney smallmoneyn binary_float binary_double"},
-		{integerType, "tinyint smallint mediumint int integer bigint hugeint uhugeint utinyint usmallint uinteger ubigint bignum serial smallserial bigserial int1 int2 int4 int8 int16 int32 int64 int128 int256 intn uint uint8 uint16 uint32 uint64 uint128 uint256 year"},
+		{numericType, "float float4 float8 float16 float32 float64 floatn real double decimal decimal32 decimal64 decimal128 decimal256 decimaln numeric numericn number dec fixed money money4 moneyn smallmoney smallmoneyn binary_float binary_double half_float scaled_float"},
+		{integerType, "tinyint smallint mediumint int integer bigint hugeint uhugeint utinyint usmallint uinteger ubigint bignum serial smallserial bigserial int1 int2 int4 int8 int16 int32 int64 int128 int256 intn uint uint8 uint16 uint32 uint64 uint128 uint256 year unsigned_long token_count"},
 	} {
 		for name := range strings.FieldsSeq(family.names) {
 			kinds[name] = family.kind
@@ -93,6 +93,18 @@ func typeKindOf(typeName string) typeKind {
 		return structuredType
 	}
 	return typeKinds[typeBase(typeName)]
+}
+
+// shownKind is the family a heading is colored for. Elasticsearch has whole numbers by
+// names that are texts or bytes in other databases.
+func shownKind(typeName, databaseType string) typeKind {
+	if speaksElastic(databaseType) {
+		switch typeBase(typeName) {
+		case "byte", "short", "long":
+			return integerType
+		}
+	}
+	return typeKindOf(typeName)
 }
 
 func isUUID(typeName string) bool {

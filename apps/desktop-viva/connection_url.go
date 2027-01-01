@@ -30,7 +30,7 @@ var urlSchemes = map[string]string{
 	"questdb": "questdb", "rqlite": "rqlite", "databend": "databend", "oracle": "oracle", "db2": "db2", "dm": "dm", "dameng": "dm",
 	"kingbase": "kingbase", "kingbase8": "kingbase", "gaussdb": "gaussdb", "gbase": "gbase", "yashandb": "yashandb", "tdengine": "tdengine",
 	"taosws": "tdengine", "taoswss": "tdengine", "taos-ws": "tdengine", "taos-rs": "tdengine", "oscar": "oscar", "xugu": "xugu", "iotdb": "iotdb",
-	"iris": "iris", "cache": "cache", "etcd": "etcd", "zookeeper": "zookeeper", "redis": "redis", "rediss": "redis",
+	"iris": "iris", "cache": "cache", "etcd": "etcd", "zookeeper": "zookeeper", "redis": "redis", "rediss": "redis", "elasticsearch": "elasticsearch", "easysearch": "easysearch",
 }
 
 func kindByProfile(profile string) *connectionKind {
@@ -47,7 +47,7 @@ func kindOfScheme(scheme string, chosen *connectionKind) *connectionKind {
 	postgres := scheme == "postgres" || scheme == "postgresql"
 	switch {
 	case scheme == "http" || scheme == "https":
-		if chosen.is("clickhouse", "rqlite") {
+		if chosen.is("clickhouse", "rqlite", "elasticsearch", "easysearch") {
 			return chosen
 		}
 		return nil
@@ -317,6 +317,10 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 		scheme, tls = "clickhouse", "secure=1"
 	case kind.isType("rqlite"):
 		scheme = "http"
+	case speaksElastic(kind.databaseType):
+		if scheme = "http"; c.SSL {
+			scheme = "https"
+		}
 	case kind.isMongo():
 		scheme, tls = "mongodb", "tls=true"
 	case kind.isType("opengauss"):
@@ -346,7 +350,8 @@ func connectionURLText(c *connectionConfig, kind *connectionKind, secret bool) s
 	}
 	var out strings.Builder
 	out.WriteString(scheme + "://")
-	if user := strings.TrimSpace(c.Username); (user != "" || secret && c.Password != "") && scheme != "jdbc:opengauss" {
+	keyed := kind.isType("elasticsearch") && c.elastic().Auth == apiKeyAuth // which is no login
+	if user := strings.TrimSpace(c.Username); (user != "" || secret && c.Password != "") && scheme != "jdbc:opengauss" && !keyed {
 		escaped, password := escapeCredential(user), escapeCredential(c.Password)
 		if scheme == "oceanbase" { // the marks of a tenant stay readable
 			plain := strings.NewReplacer("%21", "!", "%24", "$", "%28", "(", "%29", ")", "%2A", "*", "%2C", ",")

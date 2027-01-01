@@ -63,6 +63,11 @@ func (s *mqSubscriptions) declareTable() {
 		{name: "Subscription name", width: 200, least: 120, grows: 1}, {name: "Type", width: 110, least: 70}, {name: "Backlog", width: 100, least: 70},
 		{name: "Consume rate", width: 110, least: 80}, {name: "Consumers", width: 110, least: 80}, {name: "Actions", width: 380, least: 200, grows: 1},
 	}
+	rabbit := p.is(rabbitQueue)
+	if rabbit {
+		s.table.columns = slices.Insert(s.table.columns, 1, mqColumn{name: "Address", width: 150, least: 90, grows: 1})
+		s.table.columns[6].width = 280 // it cannot move a cursor
+	}
 	s.table.declare(p.workspace, tr("Subscriptions"), len(s.all), 44, func(i int, row ui.ListRow) {
 		row.Element.Hover(ui.Look{}.Background(muted.WithAlpha(muted.Alpha * 0.4)))
 		if p.subscription == s.all[i].Name {
@@ -77,6 +82,19 @@ func (s *mqSubscriptions) declareTable() {
 		}
 	}, func(i, column int) {
 		sub := &s.all[i]
+		if rabbit && column == 1 {
+			var addresses []string
+			for _, consumer := range sub.Consumers {
+				if consumer.Address != "" {
+					addresses = append(addresses, consumer.Address)
+				}
+			}
+			mqCellText(orDash(strings.Join(addresses, ", ")))
+			return
+		}
+		if rabbit && column > 1 {
+			column--
+		}
 		switch column {
 		case 0:
 			mqCellText(sub.Name).Weight(gfx.WeightMedium)

@@ -46,6 +46,7 @@ type documentsPage struct {
 	room        float32
 
 	reader   documentReader
+	index    indexSearch
 	pageText pageText
 }
 
@@ -83,7 +84,7 @@ func (p *documentsPage) baseTitle() string         { return cmp.Or(p.title, p.ob
 func (*documentsPage) icon() (gfx.Icon, gfx.Color) { return lucide.Table, green400 }
 
 func (p *documentsPage) facts() [][2]string {
-	return append(p.serverPage.facts()[:2], [2]string{"Collection:", p.object.Name})
+	return append(p.serverPage.facts()[:2], [2]string{map[bool]string{false: "Collection:", true: "Index:"}[p.elastic()], p.object.Name})
 }
 
 func (p *documentsPage) drafted() bool { return p.rows.draftedRows() > 0 || p.reader.changed() }
@@ -107,7 +108,10 @@ func (p *documentsPage) discardDrafts() {
 	p.reader.stop()
 }
 
-func (p *documentsPage) closed() { p.rows.closed() }
+func (p *documentsPage) closed() {
+	p.forgetPages()
+	p.rows.closed()
+}
 
 // load reads the documents the first time the tab is seen.
 func (p *documentsPage) load() {
@@ -119,11 +123,18 @@ func (p *documentsPage) load() {
 }
 
 func (p *documentsPage) typed() mongoQuery {
-	return mongoQuery{Filter: p.find.text(), Sort: p.order.text(), Filters: p.filters}
+	query := mongoQuery{Filter: p.find.text(), Sort: p.order.text(), Filters: p.filters}
+	if p.elastic() {
+		query.Text, query.Rules = p.index.text, p.index.rules.applied
+	}
+	return query
 }
 
 // sample learns the fields of more documents than those on screen, for completion.
 func (p *documentsPage) sample() {
+	if p.elastic() { // which tells of all its fields
+		return
+	}
 	w, object := p.workspace, p.object
 	w.background.run(func() func() {
 		var columns []treeColumn
@@ -159,10 +170,17 @@ func (p *documentsPage) known() []mongoField {
 func (p *documentsPage) read(query mongoQuery, page resultPage, then func()) {
 	pane := &p.rows.results
 	core, object, first := p.workspace.core, p.object, p.shown == nil
-	pane.load(func() func() {
+	fetch := func() (*mongoDocuments, resultPage, error) {
 		documents, err := core.mongoPage(object, query, page)
+		return documents, page, err
+	}
+	if p.elastic() {
+		fetch = p.fetchIndex(query, page)
+	}
+	pane.load(func() func() {
+		documents, page, err := fetch()
 		var indexes []treeIndex
-		if err == nil && (first || page.Offset == 0) && object.TableType != "VIEW" {
+		if err == nil && (first || page.Offset == 0) && object.TableType == "TABLE" {
 			_ = core.call("tree.indexes", object, &indexes) // the documents are what counts
 		}
 		return func() {
@@ -193,6 +211,9 @@ func (p *documentsPage) fail(query mongoQuery, err error) {
 // same.
 func (p *documentsPage) show(query mongoQuery, page resultPage, documents *mongoDocuments, indexes []treeIndex) {
 	pane := &p.rows.results
+	if p.elastic() {
+		p.takeIndex(documents)
+	}
 	result, set := pane.current(), documents.result()
 	set.ExecutionMS = 0 // the web client does not tell
 	same := query == p.query
@@ -228,6 +249,9 @@ func (p *documentsPage) show(query mongoQuery, page resultPage, documents *mongo
 		result.estimate = documents.Total
 	}
 	pane.describe(p.source(), nil)
+	if p.elastic() {
+		delete(result.grid.set.indexes, "_id") // it is no key of the mapping
+	}
 	result.grid.set.view.sort = nil
 	if by := documents.SortedBy; by != nil {
 		if column := slices.Index(set.Columns, by.Column); column >= 0 {
@@ -237,6 +261,7 @@ func (p *documentsPage) show(query mongoQuery, page resultPage, documents *mongo
 	result.grid.set.arrange()
 	pane.refreshPreview()
 	p.reader.follow()
+	p.countIndex()
 }
 
 func (p *documentsPage) source() resultSource {
@@ -244,7 +269,12 @@ func (p *documentsPage) source() resultSource {
 	for _, index := range p.reader.indexes {
 		indexes = append(indexes, index.tableIndex)
 	}
-	return documentSource(p.object, &p.rows.results.current().result, indexes)
+	source := documentSource(p.object, &p.rows.results.current().result, indexes)
+	for i := range source.Table.Columns {
+		column := &source.Table.Columns[i]
+		column.fixed = p.elastic() && column.Name == "_routing"
+	}
+	return source
 }
 
 // apply reads the documents the conditions find, from the first on.
@@ -267,6 +297,7 @@ func (p *documentsPage) refresh() {
 	if query == p.query {
 		page.Offset = p.page.Offset
 	}
+	p.forgetPages() // which are of the documents as they were
 	p.read(query, page, nil)
 	p.sample()
 }
@@ -294,9 +325,9 @@ func (p *documentsPage) sorts(by *columnSort) bool {
 }
 
 func (p *documentsPage) count(done func(total int, err error)) {
-	core, object, filter := p.workspace.core, p.object, p.shown.Filter
+	core, object, filter, method := p.workspace.core, p.object, p.shown.Filter, p.method("count")
 	p.workspace.background.run(func() func() {
-		total, err := core.mongoCount(object, filter)
+		total, err := core.countDocuments(method, object, filter)
 		return func() { done(total, err) }
 	})
 }
@@ -313,10 +344,13 @@ type documentsState struct {
 	Sort    string        `json:"sortInput,omitempty"`
 	Filters bool          `json:"filterEnabled"`
 	View    documentsView `json:"viewMode"`
+	Search  string        `json:"elasticsearchTextSearch,omitempty"`
+	Rules   []*indexRule  `json:"documentFilterRules,omitempty"`
+	Applied string        `json:"appliedDocumentFilter,omitempty"`
 }
 
 func (p *documentsPage) snapshot() savedTab {
-	state, _ := json.Marshal(documentsState{p.object, p.find.text(), p.order.text(), p.filters, p.view})
+	state, _ := json.Marshal(documentsState{p.object, p.find.text(), p.order.text(), p.filters, p.view, p.index.text, p.index.rules.rules, p.index.rules.applied})
 	return savedTab{State: state, SQL: p.object.Name}
 }
 
@@ -329,6 +363,7 @@ func (w *workspace) reopenDocuments(saved savedTab) tabPage {
 	p.title, p.filters, p.view = saved.Title, state.Filters, state.View
 	p.find.set(cmp.Or(state.Filter, "{}"))
 	p.order.set(cmp.Or(state.Sort, "{}"))
+	p.index.restore(state)
 	return p
 }
 
@@ -336,6 +371,9 @@ func (p *documentsPage) declare() {
 	p.load()
 	ui.Column().FillWidth().Basis(0).Grow(1).PadBottom(3).Children(func() {
 		p.declareHeading()
+		if p.elastic() {
+			p.declareSearch()
+		}
 		switch p.view {
 		case documentGrid:
 			p.rows.results.declare(p.rows)
@@ -351,6 +389,8 @@ func (p *documentsPage) declare() {
 func (p *documentsPage) countLabel() string {
 	current := p.rows.results.current()
 	switch {
+	case p.elastic():
+		return "Documents"
 	case p.shown == nil || current == nil:
 		return "0 documents"
 	case !current.counted:
@@ -416,7 +456,9 @@ func (p *documentsPage) declareViews() {
 		}
 		view(documentList, "Document View", 20, func(tint gfx.Color) { ui.Icon(lucide.Braces).Size(12, 12).Color(tint) })
 		view(documentGrid, "Table View", 20, func(tint gfx.Color) { ui.Icon(lucide.Table2).Size(12, 12).Color(tint) })
-		view(documentJSON, "JSON Preview", 37, func(tint gfx.Color) { ui.Text(tr("JSON")).FontSize(11).Mono().Color(tint) })
+		if !p.elastic() {
+			view(documentJSON, "JSON Preview", 37, func(tint gfx.Color) { ui.Text(tr("JSON")).FontSize(11).Mono().Color(tint) })
+		}
 	})
 }
 

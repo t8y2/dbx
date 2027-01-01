@@ -18,6 +18,7 @@ type queryResult struct {
 	ExecutionMS  float64         `json:"execution_time_ms"`
 	Truncated    bool            `json:"truncated"`
 	Messages     []serverMessage `json:"messages"`
+	Body         string          `json:"elasticsearch_raw_body"` // the answer the rows were taken from
 
 	// shortened are the cells that hold only the start of their value.
 	shortened map[datagrid.Cell]bool
@@ -47,6 +48,8 @@ type tableColumn struct {
 	Nullable        bool   `json:"is_nullable"`
 	// EnumValues are the values of an enum column, when the server lists them.
 	EnumValues []string `json:"enum_values"`
+
+	fixed bool // it tells something of the row that cannot be changed
 }
 
 type tableIndex struct {

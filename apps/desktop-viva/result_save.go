@@ -120,8 +120,9 @@ func (p *resultPane) saver(result *statementResult, confirmed bool) func() (save
 	core := p.tab.workspace.core
 	if change, ok := p.documentChanges(result); ok {
 		change.Confirmed = confirmed
+		method := p.documentMethod("save")
 		return func() (reply saveReply, err error) {
-			err = core.call("mongo.save", change, &reply)
+			err = core.call(method, change, &reply)
 			return reply, err
 		}
 	}
@@ -133,8 +134,9 @@ func (p *resultPane) saver(result *statementResult, confirmed bool) func() (save
 func (p *resultPane) previewer(result *statementResult) func() (saveReply, error) {
 	core := p.tab.workspace.core
 	if change, ok := p.documentChanges(result); ok {
+		method := p.documentMethod("plan")
 		return func() (reply saveReply, err error) {
-			err = core.call("mongo.plan", change, &reply)
+			err = core.call(method, change, &reply)
 			return reply, err
 		}
 	}
@@ -217,7 +219,7 @@ func (p *resultPane) declarePreview() {
 				})
 			}
 		default:
-			preview.sql.declare("SQL", sql, dialectFor(p.current().grid.databaseType)).FillWidth().Basis(0).Grow(1)
+			preview.sql.declare("SQL", sql, languageOf(sql, p.current().grid.databaseType)).FillWidth().Basis(0).Grow(1)
 		}
 	})
 }

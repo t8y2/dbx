@@ -17,6 +17,9 @@ type mongoQuery struct {
 	Sort   string `json:"sort"`
 	// Filters is off to read all documents without losing the filter.
 	Filters bool `json:"filters"`
+	// What an index is searched for besides; see indexSearch.
+	Text  string `json:"text,omitempty"`
+	Rules string `json:"rules,omitempty"`
 }
 
 // mongoSource is documents as the core gave them, to be handed back for what is made of them.
@@ -56,6 +59,9 @@ type mongoDocuments struct {
 	Total        int          `json:"total"`
 	Exact        bool         `json:"exact"`
 	Milliseconds float64      `json:"milliseconds"`
+
+	cursors []string // of an index; see takeIndex
+	mapping []mongoField
 }
 
 type mongoSorted struct {
@@ -101,9 +107,9 @@ func (d *mongoDocuments) result() queryResult {
 	return queryResult{Columns: d.Columns, ColumnTypes: d.Types, Rows: plainRows(d.Rows)}
 }
 
-func (core *coreSession) mongoCount(object objectRequest, filter *string) (int, error) {
+func (core *coreSession) countDocuments(method string, object objectRequest, filter *string) (int, error) {
 	var total int
-	err := core.call("mongo.count", struct {
+	err := core.call(method, struct {
 		target
 		Name   string  `json:"name"`
 		Filter *string `json:"filter"`
@@ -188,7 +194,8 @@ func mongoDrafts(set *resultSet, collection string, source mongoSource) mongoCha
 // names reports whether a cell is the _id a stored document is found by, which cannot be
 // changed in place.
 func (set *resultSet) names(cell datagrid.Cell) bool {
-	return set.documents() && set.added(cell.Row) == nil && set.result.Columns[set.column(cell.Column)] == "_id"
+	column := set.column(cell.Column)
+	return set.documents() && (set.added(cell.Row) == nil && set.result.Columns[column] == "_id" || set.table[column] != nil && set.table[column].fixed)
 }
 
 // documents reports whether the rows are documents of a collection.

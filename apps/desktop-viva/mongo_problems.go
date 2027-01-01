@@ -13,7 +13,7 @@ import (
 // problemsDelay is how long the text has to rest before it is looked at.
 const problemsDelay = 500 * time.Millisecond
 
-// shellProblem is what is wrong with a command of the MongoDB shell, or what it may do
+// shellProblem is what is wrong with a command of the MongoDB shell or a request, or what it may do
 // that is not meant.
 type shellProblem struct {
 	span    textedit.Span
@@ -36,7 +36,7 @@ type shellProblems struct {
 
 // follow looks for problems once the text was left alone for a moment.
 func (p *shellProblems) follow(e *sqlEditor, text string) {
-	if !e.shell() {
+	if !e.shell() && !e.tab.requests() {
 		text = ""
 	}
 	if text == p.text {
@@ -60,7 +60,10 @@ func (p *shellProblems) follow(e *sqlEditor, text string) {
 }
 
 func (p *shellProblems) ask(e *sqlEditor) {
-	asks, w, text := p.asks, e.tab.workspace, p.text
+	asks, w, text, method := p.asks, e.tab.workspace, p.text, "mongo.problems"
+	if !e.shell() {
+		method = "elastic.problems"
+	}
 	request := map[string]any{"text": text, "cursor": utf16Len(text[:min(e.caret(), len(text))])}
 	w.background.run(func() func() {
 		var reply []struct {
@@ -68,7 +71,7 @@ func (p *shellProblems) ask(e *sqlEditor) {
 			Message  string
 			Error    bool
 		}
-		err := w.core.call("mongo.problems", request, &reply)
+		err := w.core.call(method, request, &reply)
 		return func() {
 			if p.asks != asks || err != nil {
 				return

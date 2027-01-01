@@ -31,6 +31,7 @@ const (
 	gridFSNode          // the buckets of a database of MongoDB
 	mqNode              // a tenant of a message queue, or all of its topics
 	databaseGroupNode   // databases the user put together
+	indexFilterNode     // the field that narrows the indices of an Elasticsearch server
 )
 
 // treeNode is one entry of the tree. The branches that hold what the server lists are
@@ -70,10 +71,10 @@ func (n *treeNode) branch() bool {
 		return false
 	}
 	switch n.kind {
-	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode:
+	case detailNode, memberNode, extensionNode, eventTriggerNode, moreNode, queryNode, usersNode, gridFSNode, mqNode, indexFilterNode:
 		return false
 	case objectNode:
-		return n.of.opensData() || n.of == typeObjectKind && n.object.HasMembers
+		return n.of.opensData() && !n.object.isSearchIndex() || n.of == typeObjectKind && n.object.HasMembers
 	}
 	return true
 }

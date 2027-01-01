@@ -61,6 +61,9 @@ func (b *targetBar) declare(tab *queryTab, narrow int) {
 		chosen := w.connections[i]
 		tab.retarget(target{ConnectionID: chosen.ID, Database: chosen.Database})
 	}
+	if tab.speaksElastic() {
+		return // all of a server is one place
+	}
 
 	b.database.load(w, target{ConnectionID: at.ConnectionID}, w.core.databases)
 	look := pickerLook{icon: &lucide.Database, tint: databaseTint, label: at.Database, width: 239, search: "Search databases...", empty: "No matches"}

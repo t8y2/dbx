@@ -33,10 +33,15 @@ type mqTopics struct {
 
 	create mqTopicForm
 	grow   mqGrowForm
+
+	pager     mqPager // of RabbitMQ, which hands its queues out in pages
+	pause     mqPause
+	sort      string       // by messages: "", "asc" or "desc"
+	exchanges *mqExchanges // shown instead of the queues
 }
 
 func newMqTopics(p *mqPage) *mqTopics {
-	return &mqTopics{page: p, table: mqTable{name: "topics " + p.look().System}, counts: map[string]*int64{}}
+	return &mqTopics{page: p, table: mqTable{name: "topics " + p.look().System}, counts: map[string]*int64{}, pager: newMqPager()}
 }
 
 // load reads the topics when the tab is opened, unless the user wants to ask for them.
@@ -56,6 +61,10 @@ func (t *mqTopics) read() {
 	t.started = true
 	clear(t.counts)
 	t.counting = mqRequest{turn: t.counting.turn + 1}
+	if p.is(rabbitQueue) {
+		t.readPage()
+		return
+	}
 	fields := map[string]any{"ns": p.where(), "opts": map[string]any{"includeNonPersistent": t.memory}}
 	mqRead(p, &t.request, "mq.topics", fields, func(topics []mqTopic) {
 		t.all, t.stale = topics, true
@@ -81,6 +90,18 @@ func (t *mqTopics) declare() {
 	if t.stale {
 		t.arrange()
 	}
+	rabbit := p.is(rabbitQueue)
+	if rabbit && p.can.Exchanges {
+		t.declareViews()
+		if t.exchanges != nil {
+			t.exchanges.declare()
+			return
+		}
+	}
+	if t.pause.over() {
+		t.pager.page = 1
+		t.read()
+	}
 	t.declareBar()
 	switch {
 	case !p.where().whole():
@@ -91,7 +112,7 @@ func (t *mqTopics) declare() {
 		mqNotice(tr("Loading..."))
 	case !t.started:
 		mqNotice(tr("Click Load topics to fetch the list."))
-	case len(t.all) == 0:
+	case len(t.all) == 0 && !(rabbit && strings.TrimSpace(t.search) != ""):
 		mqNotice(tr("No topics in this namespace"))
 	case len(t.shown) == 0 && p.is(kafkaQueue) && !t.system && !slices.ContainsFunc(t.all, func(topic mqTopic) bool { return !topic.Internal }):
 		mqNotice(tr("No user topics. Enable type filters to inspect internal, retry, or DLQ topics."))
@@ -110,6 +131,9 @@ func (t *mqTopics) declareBar() {
 	mqBar("Topics", func() {
 		if mqSearch(&t.search, "Search topics").Changed() {
 			t.stale = true
+			if p.is(rabbitQueue) { // it has only a page of them here
+				t.pause.start()
+			}
 			ui.Canvas().RequestFrame()
 		}
 		if len(t.all) > 0 {
@@ -148,7 +172,11 @@ func (t *mqTopics) declareBar() {
 		if enabled(pageButton(label, nil, outlineButton), !t.request.busy && p.where().whole()).Clicked() {
 			ui.After(t.read)
 		}
-		if enabled(pageButton("Create Topic", &lucide.Plus, primaryButton), !t.request.busy && p.can.CreateTopic && p.where().whole()).Clicked() {
+		create := pageButton("Create Topic", &lucide.Plus, primaryButton)
+		if p.allHosts() {
+			create.Tooltip(tr("Select a specific namespace to create"))
+		}
+		if enabled(create, !t.request.busy && p.can.CreateTopic && p.where().whole() && !p.allHosts()).Clicked() {
 			t.create.show(t)
 		}
 	})
@@ -156,6 +184,9 @@ func (t *mqTopics) declareBar() {
 
 // countable is how many topics there are without those that are left out.
 func (t *mqTopics) countable() int {
+	if t.page.is(rabbitQueue) {
+		return t.pager.total
+	}
 	n := 0
 	for i := range t.all {
 		if !t.all[i].Internal || t.system || t.page.is(pulsarQueue) {
@@ -173,6 +204,10 @@ func (t *mqTopics) declareTable() {
 		t.table.columns = append(t.table.columns, mqColumn{name: "Messages", said: trIn("mqTopics.messageCount", "Messages"), width: 120, least: 80, about: "(≈)"})
 	}
 	t.table.columns = append(t.table.columns, mqColumn{name: "Actions", width: 200, least: 150, grows: 1})
+	rabbit := p.is(rabbitQueue)
+	if rabbit {
+		t.table.columns = t.queueColumns()
+	}
 	var missing []string
 	t.table.declare(p.workspace, tr("Topics"), len(t.shown), mqTopicRow, func(i int, row ui.ListRow) {
 		topic := &t.all[t.shown[i]]
@@ -189,6 +224,9 @@ func (t *mqTopics) declareTable() {
 		}
 	}, func(i, column int) {
 		topic := &t.all[t.shown[i]]
+		if rabbit && t.declareQueueCell(topic, t.table.columns[column].name) {
+			return
+		}
 		switch t.table.columns[column].name {
 		case "Name":
 			mqCellText(topic.Short).Weight(500)
@@ -219,6 +257,9 @@ func (t *mqTopics) declareTable() {
 			t.declareActions(topic)
 		}
 	})
+	if rabbit {
+		t.pager.declare(t.request.busy, t.read)
+	}
 	if len(missing) > 0 && !t.counting.busy && t.counting.failure == "" && !t.request.busy {
 		ui.After(func() { t.count(missing) })
 	}
@@ -282,11 +323,11 @@ func (t *mqTopics) declareActions(topic *mqTopic) {
 			t.grow.show(topic)
 		}
 	}
-	if enabled(mqAction("Delete", dangerButton), p.can.DeleteTopic && !topic.Internal).Clicked() {
+	if enabled(mqAction("Delete", dangerButton), p.can.DeleteTopic && !topic.Internal && p.ref(topic).Namespace != rabbitAllHosts).Clicked() {
 		name, ref := topic.Name, p.ref(topic)
 		ref.Partitioned = nil
 		ui.After(func() {
-			p.ask("Delete", trf("Delete topic \"%s\"? This action cannot be undone.", ref.Topic), mqOperation("Delete topic", "topic", ref.Topic),
+			p.ask("Delete", trf("Delete topic \"%s\"? This action cannot be undone.", ref.Topic), mqOperation("Delete topic", "virtual host", p.hostOf(ref), "topic", ref.Topic),
 				"mq.deleteTopic", map[string]any{"topic": ref, "force": false}, func() {
 					if p.topic != nil && p.topic.Name == name {
 						p.topic = nil
@@ -362,7 +403,7 @@ func (f *mqTopicForm) submit(t *mqTopics) {
 		}
 		partitions = &n
 	}
-	facts := []string{"topic", ref.Topic}
+	facts := []string{"virtual host", p.hostOf(ref), "topic", ref.Topic}
 	if partitions != nil {
 		facts = append(facts, "partitions", strconv.Itoa(*partitions))
 	}

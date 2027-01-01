@@ -7,6 +7,9 @@ type quitting struct {
 	allow   func()    // closes the window; nil while nobody asked to
 	dropped []tabPage // not to be saved; they keep their changes until the window closes
 	gone    []tabPage // not to come back in the next run
+
+	asking     bool // whether to interrupt the backup this process runs
+	interrupts bool // the user agreed to that
 }
 
 // requestQuit closes the window once nothing is lost by it. The session keeps what is
@@ -33,6 +36,10 @@ func (w *workspace) lostByQuitting() []tabPage {
 func (w *workspace) continueQuitting() {
 	if lost := w.lostByQuitting(); len(lost) > 0 {
 		w.activate(lost[0])
+		return
+	}
+	if w.backups.busy && !w.quit.interrupts {
+		w.quit.asking = true
 		return
 	}
 	quit := w.quit

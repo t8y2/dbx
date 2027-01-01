@@ -15,6 +15,7 @@ const (
 	runMessages
 	explainPlan
 	resultChart
+	searchProfile // of Elasticsearch
 )
 
 // resultPane is everything under the editor: the bars around the grid, the grid of the
@@ -45,6 +46,7 @@ type resultPane struct {
 	record    recordDialog
 	details   ui.TextSelectionState
 	plan      planPane
+	response  responsePane
 	chart     chartPane
 	timer     refreshTimer
 	width     float32 // of the bars, as painted last
@@ -83,6 +85,7 @@ type statementResult struct {
 	counts   bool // they are being counted
 	loaded   bool // all rows were asked for, so there are no pages
 	source   *resultSource
+	cursors  []string // where the pages after the first begin, for Elasticsearch
 }
 
 func (p *resultPane) init(tab *queryTab) {
@@ -159,6 +162,7 @@ func (p *resultPane) show(at target, script string, reply queryPageReply) {
 	p.script, p.ranAt = script, at
 	p.loading, p.err = false, ""
 	p.settle()
+	p.forget(p.results)
 	p.results = nil
 	for _, run := range reply.Statements {
 		p.results = append(p.results, p.newResult(at, run, len(reply.Statements) == 1))
@@ -218,6 +222,7 @@ func (p *resultPane) newResult(at target, run statementRun, alone bool) *stateme
 		r.grid.databaseType = connection.DatabaseType
 	}
 	r.grid.show(run.result)
+	r.readAfter(nil)
 	r.learnTotal()
 	return r
 }
@@ -228,7 +233,7 @@ func firstShown(runs []statementRun) int {
 	rows := -1
 	for i, run := range runs {
 		// The commands of the MongoDB shell go on after one that fails.
-		if run.Error != "" && run.Cells == nil {
+		if run.Error != "" && run.Cells == nil || run.refused() {
 			return i
 		}
 		if rows < 0 && len(run.result.Columns) > 0 {
@@ -268,18 +273,23 @@ func (p *resultPane) declare(*queryTab) {
 			documents.declareConditions()
 			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
 		} else {
+			if current := p.current(); current != nil {
+				p.response.profile.follow(p.tab.workspace, current)
+			}
 			p.declareTabs()
-			p.declareToolbar()
+			if !p.response.open || !p.showsResponse(p.current()) {
+				p.declareToolbar() // the answer of a search has a way back in its own bar
+			}
 			ui.Column().FillWidth().Basis(0).Grow(1).Children(p.declareView)
 		}
 		p.declareProblem()
-		if current := p.current(); p.view == tableData && current != nil && current.hasRows() {
+		if current := p.current(); p.showsGrid(current) {
 			p.detail.declare(p, current)
 			p.declareStatus(current)
 			p.declarePreview()
 		}
 	})
-	if current := p.current(); p.view == tableData && current != nil && current.hasRows() {
+	if current := p.current(); p.showsGrid(current) {
 		p.declareShortcuts(pane, current)
 	}
 	p.dialog.declare()
@@ -299,6 +309,10 @@ func (p *resultPane) declareView() {
 	switch {
 	case p.view == explainPlan:
 		p.declarePlan()
+	case p.view == searchProfile && current != nil && len(p.response.profile.shards) > 0:
+		p.response.profile.declare()
+	case p.showsResponse(current):
+		p.response.declare(p, current)
 	case p.view == resultChart && p.chart.follow(current):
 		p.declareChart(current)
 	case p.loading && current == nil:

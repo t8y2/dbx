@@ -20,13 +20,13 @@ func TestRandomPressesOnAQueuePage(t *testing.T) {
 	defer applyTheme(false)
 	defer func(p preferences) { prefs = p }(prefs)
 	for seed := range uint64(60) {
-		if !pressQueueAtRandom(t, library, seed) {
+		if !pressQueueAtRandom(t, library, kafkaQueue, seed) || !pressQueueAtRandom(t, library, rabbitQueue, seed) {
 			return
 		}
 	}
 }
 
-func pressQueueAtRandom(t *testing.T, library string, seed uint64) (alive bool) {
+func pressQueueAtRandom(t *testing.T, library, system string, seed uint64) (alive bool) {
 	random := rand.New(rand.NewPCG(seed, 11))
 	if seed%4 == 1 {
 		defer func() { _ = speak("en") }()
@@ -37,12 +37,12 @@ func pressQueueAtRandom(t *testing.T, library string, seed uint64) (alive bool) 
 	var path []string
 	defer func() {
 		if failure := recover(); failure != nil {
-			t.Errorf("seed %d: %v after %q\n%s", seed, failure, path[max(0, len(path)-8):], debug.Stack())
+			t.Errorf("%s, seed %d: %v after %q\n%s", system, seed, failure, path[max(0, len(path)-8):], debug.Stack())
 		}
 	}()
 	state := t.TempDir()
-	given := json.RawMessage(`{"id": "q", "name": "Queue", "db_type": "mq", "driver_profile": "kafka", "host": "127.0.0.1", "port": 1, "username": "", "password": "",
-		"external_config": {"systemKind": "kafka", "adminUrl": "", "extra": {"bootstrapServers": "127.0.0.1:1"}}}`)
+	given := json.RawMessage(fmt.Sprintf(`{"id": "q", "name": "Queue", "db_type": "mq", "driver_profile": %[1]q, "host": "127.0.0.1", "port": 1, "username": "", "password": "",
+		"external_config": {"systemKind": %[1]q, "adminUrl": "", "extra": {"bootstrapServers": "127.0.0.1:1", "addresses": "127.0.0.1:1"}}}`, system))
 	core, err := openCore(library, sessionOptions{StateDir: state, Connections: []json.RawMessage{given}})
 	if err != nil {
 		t.Fatal(err)
@@ -50,8 +50,8 @@ func pressQueueAtRandom(t *testing.T, library string, seed uint64) (alive bool) 
 	defer core.close()
 	w := &workspace{core: core}
 	defer w.background.pending.Wait()
-	stored := connection{ID: "q", Name: "Queue", DatabaseType: "mq", DriverProfile: "kafka"}
-	stored.Mq, stored.Production = `{"system": "kafka"}`, seed%7 == 6
+	stored := connection{ID: "q", Name: "Queue", DatabaseType: "mq", DriverProfile: system}
+	stored.Mq, stored.Production = fmt.Sprintf(`{"system": %q}`, system), seed%7 == 6
 	if err := w.restore(state, []connection{stored}); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func pressQueueAtRandom(t *testing.T, library string, seed uint64) (alive bool) 
 	page.topic = &mqTopic{Name: "orders", Short: "orders", Partitioned: true, Partitions: 3, Persistent: true}
 	page.side = page.sides()[int(seed)%len(page.sides())]
 	pressPageAtRandom(t, w, random, &path, func() { fillQueue(page) })
-	t.Logf("%d: %q", seed, path)
+	t.Logf("%s %d: %q", system, seed, path)
 	return true
 }
 
@@ -85,11 +85,61 @@ func fillQueue(p *mqPage) {
 		}
 		b.arrange()
 	}
+	if answered(&p.hosting) {
+		p.hosts = []string{"/", "orders"}
+	}
+	rate, yes := 1.5, true
 	switch panel := p.panel.(type) {
+	case *mqNamespaces:
+		if answered(&panel.request) {
+			panel.all = []mqNamespace{{Name: "/"}, {Name: "orders"}}
+		}
+	case *rabbitClients:
+		if answered(&panel.request) {
+			panel.all = []rabbitConnection{{Name: "a", State: "running", Since: &many, RateIn: &rate}, {Name: "b", Namespace: "orders", Host: "h"}}
+			panel.arrange()
+		}
+		if answered(&panel.asking) {
+			panel.channels = []rabbitChannel{{Name: "1", Prefetch: &one}}
+		}
+	case *rabbitMonitor:
+		if answered(&panel.request) {
+			panel.nodes = []rabbitNode{{Name: "n", Running: true, Memory: &rate, Limit: &rate, Uptime: &many}, {Name: "m"}}
+		}
+	case *rabbitUsers:
+		if answered(&panel.request) {
+			panel.all = []rabbitUser{{Name: "admin", Tags: []string{"administrator"}}, {Name: "guest"}}
+			panel.arrange()
+		}
+		if answered(&panel.asking) {
+			panel.grants = []rabbitGrant{{User: "admin", Host: "/"}, {User: "guest", Host: "orders", Read: ".*"}}
+			panel.arrange()
+		}
+	case *rabbitPolicies:
+		if answered(&panel.request) {
+			panel.all = []rabbitPolicy{{Name: "p", Host: "/", Definition: map[string]any{"max-length": 5.0}}}
+		}
+	case *mqMessagePage:
+		if answered(&panel.request) {
+			panel.sender.topics = []mqTopic{{Short: "orders"}, {Short: "other", Namespace: "orders"}}
+		}
+		browse(panel.browser)
 	case *mqTopics:
+		if x := panel.exchanges; x != nil {
+			if answered(&x.request) {
+				x.all, x.pager.total, x.pager.more = []mqExchange{{Type: "direct"}, {Name: "events", Type: "topic", Namespace: "orders"}}, 400, true
+			}
+			if answered(&x.binding) {
+				x.bound = []mqBinding{{Source: "events", Destination: "orders", Kind: "queue", Arguments: map[string]any{"x": 1.0}}}
+			}
+		}
 		if answered(&panel.request) {
 			for i := range 8 {
 				panel.all = append(panel.all, mqTopic{Name: fmt.Sprint("topic ", i), Short: fmt.Sprint("topic ", i), Partitioned: i%3 > 0, Partitions: i, Persistent: i > 1, Internal: i == 5})
+			}
+			if p.is(rabbitQueue) {
+				panel.pager.total, panel.pager.more = 400, true
+				panel.all[0].Arguments, panel.all[0].Exclusive, panel.all[1].PublishRate = map[string]any{"x-expires": 5.0, "x-other": true}, &yes, &rate
 			}
 			panel.started, panel.stale = true, true
 			panel.counts = map[string]*int64{"topic 0": &many, "topic 1": nil}

@@ -33,7 +33,7 @@ func (tab *queryTab) language() *dialect {
 	if tab.speaksMongo() {
 		return dialectFor("")
 	}
-	return dialectFor(tab.databaseType())
+	return languageOf(tab.editor.text(), tab.databaseType())
 }
 
 // mongoRun is what a command of the shell adds to a statement; see MongoRun in mongo_shell.rs.
@@ -124,6 +124,14 @@ func (p *resultPane) documentChanges(result *statementResult) (mongoSave, bool) 
 	return mongoSave{}, false
 }
 
+// documentMethod is the method of the core that does something with the documents of the pane.
+func (p *resultPane) documentMethod(name string) string {
+	if documents := p.tab.documents; documents != nil {
+		return documents.method(name)
+	}
+	return "mongo." + name
+}
+
 // translate makes SQL into commands of the shell and gives them to proceed.
 func (e *sqlEditor) translate(sql string, proceed func(commands string)) {
 	w := e.tab.workspace
@@ -171,7 +179,7 @@ func (e *sqlEditor) declareLanguage() {
 	}
 }
 
-// afterShellEdit is afterEdit for commands of the shell, where the web client's code tells
+// afterShellEdit is afterEdit for commands of the shell and requests to Elasticsearch, where the web client's code tells
 // when a list opens.
 func (e *sqlEditor) afterShellEdit(before editMark, event window.TextEvent) {
 	deleted := event.Kind == window.TextCommandEvent && event.Command == window.TextDeleteBackward
@@ -189,7 +197,10 @@ func (e *sqlEditor) afterShellEdit(before editMark, event window.TextEvent) {
 func (e *sqlEditor) suggestShell(asked, chosen bool) {
 	list, w := &e.completion, e.tab.workspace
 	list.asks++
-	asks, text, caret := list.asks, e.text(), e.caret()
+	asks, text, caret, method := list.asks, e.text(), e.caret(), "mongo.suggest"
+	if !e.shell() {
+		method = "elastic.suggest"
+	}
 	request := struct {
 		target
 		Place any `json:"place"`
@@ -202,7 +213,7 @@ func (e *sqlEditor) suggestShell(asked, chosen bool) {
 				To                         int
 			}
 		}
-		err := w.core.call("mongo.suggest", request, &reply)
+		err := w.core.call(method, request, &reply)
 		return func() {
 			if list.asks != asks || e.text() != text || e.caret() != caret {
 				return
@@ -230,4 +241,5 @@ func (e *sqlEditor) suggestShell(asked, chosen bool) {
 
 var shellKinds = map[string]completionKind{
 	"column": columnCompletion, "function": functionCompletion, "keyword": keywordCompletion, "snippet": snippetCompletion, "table": tableCompletion,
+	"property": columnCompletion, "text": tableCompletion, // of Elasticsearch
 }

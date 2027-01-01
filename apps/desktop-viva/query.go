@@ -20,6 +20,7 @@ type statementRun struct {
 	Error string          `json:"error"`
 	rowsOfTable
 	mongoRun
+	elasticRun
 
 	result  queryResult // Query as it is shown
 	ran     bool
@@ -42,6 +43,9 @@ type resultPage struct {
 	Offset int           `json:"offset"`
 	Sort   *databaseSort `json:"sort,omitempty"`
 	by     *columnSort   // what the user chose, which the grid may do itself
+	// Cursor is where to read from and Steps the pages to read over, for Elasticsearch.
+	Cursor string `json:"cursor,omitempty"`
+	Steps  int    `json:"steps,omitempty"`
 }
 
 type databaseSort struct {

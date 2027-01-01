@@ -141,7 +141,7 @@ func TestOnlyQueuesWithPagesAreOffered(t *testing.T) {
 	if picker.search = ""; !picker.offers(kindByProfile("kafka")) {
 		t.Error("Kafka is not offered")
 	}
-	for _, stored := range []struct{ databaseType, profile string }{{"mq", "rabbitmq"}, {"mqtt", ""}} {
+	for _, stored := range []struct{ databaseType, profile string }{{"mq", "rocketmq"}, {"mqtt", ""}} {
 		if kind := kindOf(stored.databaseType, stored.profile); kind != nil && kind.is(withoutPages...) {
 			t.Errorf("a stored connection %v is edited as %s", stored, kind.label)
 		}

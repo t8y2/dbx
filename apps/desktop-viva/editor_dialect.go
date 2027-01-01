@@ -33,6 +33,7 @@ type dialect struct {
 	Functions        map[string]string `json:"functions"` // names and the parameters they are completed with
 
 	slashComments bool // // begins a comment, and -- does not
+	requests      bool // it is no SQL but requests to Elasticsearch
 
 	words    map[string]wordClass
 	builtins map[string]bool
@@ -47,6 +48,9 @@ type vocabulary struct {
 	DDL             []string          `json:"ddl"`
 	FunctionDetails map[string]string `json:"functionDetails"`
 }
+
+// requestLanguage is the name of what is no SQL in the editor of an Elasticsearch connection.
+const requestLanguage = "requests"
 
 var loadVocabulary = sync.OnceValue(func() *vocabulary {
 	v := new(vocabulary)
@@ -73,7 +77,8 @@ var loadVocabulary = sync.OnceValue(func() *vocabulary {
 	shell := v.Dialects[v.ByType["jdbc"]]
 	shell.slashComments = true
 	v.ByType["mongodb"] = len(v.Dialects)
-	v.Dialects = append(v.Dialects, shell)
+	v.ByType[requestLanguage] = len(v.Dialects) + 1
+	v.Dialects = append(v.Dialects, shell, dialect{requests: true})
 	return v
 })
 

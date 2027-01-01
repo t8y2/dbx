@@ -467,7 +467,7 @@ func (view *resultGrid) layout(canvas *gfx.Canvas) []datagrid.Column {
 			resultType = set.result.ColumnTypes[i]
 		}
 		column.Right = isNumeric(resultType)
-		column.Subtitle = resultType
+		column.Subtitle = shortTypeName(resultType, headingNames)
 		column.Hint = "Column  " + name
 		if i < len(set.table) && set.table[i] != nil {
 			from := set.table[i]
@@ -487,7 +487,7 @@ func (view *resultGrid) layout(canvas *gfx.Canvas) []datagrid.Column {
 		} else if column.Subtitle != "" {
 			column.Hint += "\nType  " + column.Subtitle
 		}
-		column.SubtitleColor = typeColors[typeKindOf(column.Subtitle)]
+		column.SubtitleColor = typeColors[shownKind(column.Subtitle, view.databaseType)]
 		switch set.indexOf(i) {
 		case primaryIndex:
 			column.Icon, column.IconColor = &KeyRound, gfx.RGB(255, 105, 0)

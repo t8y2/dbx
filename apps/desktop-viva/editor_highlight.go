@@ -25,6 +25,16 @@ func (h *highlighter) update(d *dialect, text string) {
 		return
 	}
 	h.dialect, h.text = d, text
+	h.lines = append(h.lines[:0], 0)
+	for at := range len(text) {
+		if text[at] == '\n' {
+			h.lines = append(h.lines, at+1)
+		}
+	}
+	if d.requests {
+		h.tokens, h.inks = requestTokens(text)
+		return
+	}
 	h.tokens = d.tokenize(text)
 	h.inks = make([]codeInk, len(h.tokens))
 	for i, token := range h.tokens {
@@ -36,12 +46,6 @@ func (h *highlighter) update(d *dialect, text string) {
 	}
 	for _, i := range tableNames(d, text, h.tokens) {
 		h.inks[i] = tableInk
-	}
-	h.lines = append(h.lines[:0], 0)
-	for at := range len(text) {
-		if text[at] == '\n' {
-			h.lines = append(h.lines, at+1)
-		}
 	}
 }
 

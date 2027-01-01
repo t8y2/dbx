@@ -167,6 +167,11 @@ func (t *sidebarTree) fetch(n *treeNode, profile treeProfile, databaseType strin
 			err := t.call("redis.databases", n.at, &databases)
 			return redisNodes(n.at, databases), err
 		}
+		if speaksElastic(databaseType) {
+			indices := *n
+			indices.at.Database = elasticPlace
+			return t.fetchObjects(&indices, 0)
+		}
 		if databaseType == "mq" {
 			return t.fetchMq(n.at)
 		}

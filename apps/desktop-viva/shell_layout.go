@@ -54,9 +54,11 @@ type layout struct {
 	// reason.
 	ObjectColumns string `json:"objectColumns"`
 	// Export are the last options of a database export.
-	Export         *dumpOptions `json:"export,omitempty"`
-	TransferStays  bool         `json:"transferStays"` // the dialog of a transfer, once that runs
-	TableInfoWidth float32      `json:"tableInfoWidth"`
+	Export *dumpOptions `json:"export,omitempty"`
+	// BackupDirectory is where the last backup went.
+	BackupDirectory string  `json:"backupDirectory,omitempty"`
+	TransferStays   bool    `json:"transferStays"` // the dialog of a transfer, once that runs
+	TableInfoWidth  float32 `json:"tableInfoWidth"`
 
 	Chart chartLooks `json:"chart"`
 

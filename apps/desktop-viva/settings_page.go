@@ -22,6 +22,7 @@ const (
 	navigationSettings settingsSection = "Navigation"
 	formatterSettings  settingsSection = "SQL Formatter"
 	dataSettings       settingsSection = "Data"
+	backupSettings     settingsSection = "Database Backups"
 	tunnelSettings     settingsSection = "Tunnels"
 	aiSection          settingsSection = "AI"
 )
@@ -195,7 +196,7 @@ func (w *workspace) declareSettings() {
 			ui.Icon(lucide.Settings).Size(16, 16).Color(ink)
 			ui.Text(tr("Settings")).FontSize(16).Weight(gfx.WeightMedium).Color(ink)
 		})
-		body, sections := ui.Row(), func() ui.Box { return ui.Column().Width(159).Shrink(0).Gap(4) }
+		body, sections := ui.Row(), func() ui.Box { return ui.Column().Width(175).Shrink(0).Gap(4) }
 		if settingsNarrow {
 			body = ui.Column()
 			sections = func() ui.Box { return ui.Scroll().FillWidth().Height(44).Shrink(0).WheelSideways() }
@@ -212,7 +213,7 @@ func (w *workspace) declareSettings() {
 					row = ui.Row().Gap(4)
 				}
 				row.Children(func() {
-					for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, tunnelSettings, aiSection} {
+					for _, section := range []settingsSection{appearanceSettings, editorSettings, formatterSettings, navigationSettings, dataSettings, backupSettings, tunnelSettings, aiSection} {
 						p.declareSection(section)
 					}
 				})
@@ -244,6 +245,8 @@ func (w *workspace) declareSettings() {
 						w.declareFormatterSettings()
 					case dataSettings:
 						p.declareDataSettings()
+					case backupSettings:
+						w.declareBackupSettings()
 					case tunnelSettings:
 						w.declareTunnelSettings()
 					case aiSection:
@@ -260,7 +263,7 @@ func (w *workspace) declareSettings() {
 			buttons = ui.Row().Height(32).Items(ui.Center)
 		}
 		buttons.FillWidth().MarginTop(12).Shrink(0).Gap(8).Children(func() {
-			if p.section != appearanceSettings && p.section != tunnelSettings && p.section != aiSection && textButton(tr("Reset Defaults"), outlineButton, nil).Clicked() {
+			if p.section != appearanceSettings && p.section != backupSettings && p.section != tunnelSettings && p.section != aiSection && textButton(tr("Reset Defaults"), outlineButton, nil).Clicked() {
 				p.reset()
 			}
 			if !settingsSlim {
@@ -288,7 +291,7 @@ func (p *settingsPage) declareSection(section settingsSection) {
 	tint, active := mutedInk, p.section == section
 	button := ui.ButtonBase(tr(string(section))).Height(36).Shrink(0).PadX(12).Items(ui.Center).Justify(ui.Start).Radius(6).Focus(focusLook())
 	if !settingsNarrow {
-		button.Width(132)
+		button.Width(148)
 	}
 	if active {
 		tint = onPrimary

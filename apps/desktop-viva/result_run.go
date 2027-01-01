@@ -47,8 +47,9 @@ func (p *resultPane) runAgain(page resultPage, then func()) {
 		return
 	}
 	at, sql, core := result.at, result.SQL, p.tab.workspace.core
+	asked, known := result.from(page)
 	p.load(func() func() {
-		reply, err := core.readPage(at, sql, page)
+		reply, err := core.readPage(at, sql, asked)
 		return func() {
 			if then != nil {
 				defer then()
@@ -60,6 +61,10 @@ func (p *resultPane) runAgain(page resultPage, then func()) {
 			p.settle()
 			moved := page.Offset != result.page.Offset || page.Size != result.page.Size
 			result.statementRun, result.page, result.loaded = reply.statementRun, page, false
+			if result.readAfter(known); asked.Steps > 0 && len(result.cursors) < page.Offset/page.Size {
+				page.Offset = len(result.cursors) * page.Size // there are no more
+				result.page = page
+			}
 			result.grid.offset, result.grid.unsaved = page.Offset, false
 			result.grid.set.view.sort = page.by
 			result.grid.replace(reply.result)
@@ -165,10 +170,14 @@ func (r *statementResult) learnTotal() {
 	}
 }
 
+// countable reports whether the rows of the whole result can be counted. Elasticsearch tells
+// their number with a page, or does not.
+func (r *statementResult) countable() bool { return r.CountSQL != "" && r.Cursors == nil }
+
 // count counts the rows of the whole result, and then runs next.
 func (p *resultPane) count(next func()) {
 	result := p.current()
-	if result == nil || result.counts || result.CountSQL == "" {
+	if result == nil || result.counts || !result.countable() {
 		return
 	}
 	result.counts = true
@@ -249,6 +258,9 @@ func (r *statementResult) hasNext() bool {
 	if r.counted {
 		return r.page.Offset+r.page.Size < r.total
 	}
+	if r.Cursors != nil {
+		return r.pageNumber() <= len(r.cursors)
+	}
 	return len(r.result.Rows) >= r.page.Size
 }
 
@@ -261,7 +273,7 @@ func (p *resultPane) goTo(number int) {
 	}
 	page.Offset = (max(number, 1) - 1) * page.Size
 	if page.Offset != result.page.Offset {
-		p.read(page)
+		p.walks(page, func() { p.read(page) })
 	}
 }
 
@@ -283,7 +295,7 @@ const loadedAtOnce = 100_000
 // canLoadAll reports whether the rows that are not here can be read. It reads all of
 // them again, which would drop changes.
 func (r *statementResult) canLoadAll() bool {
-	return !r.Writes && len(r.result.Rows) > 0 && (r.whole() || r.grid.set.pending() == 0)
+	return r.Cursors == nil && !r.Writes && len(r.result.Rows) > 0 && (r.whole() || r.grid.set.pending() == 0)
 }
 
 // loadAll reads every row of the result in place of a page, up to the limit when nobody

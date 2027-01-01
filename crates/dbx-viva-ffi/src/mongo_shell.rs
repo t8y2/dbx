@@ -65,11 +65,10 @@ fn commands(text: &str) -> Result<(Vec<Command>, bool), String> {
     Ok((written.into_iter().map(parse).collect(), script))
 }
 
-/// Where the commands of a text are.
-pub(crate) fn ranges(text: &str) -> Result<Vec<StatementRange>, String> {
-    let found: Vec<(usize, usize)> = mongo_script::call("ranges", &json!({ "text": text }))?;
-    let mut places = found.iter().flat_map(|&(from, to)| [from, to]).peekable();
-    let mut bytes = Vec::with_capacity(found.len() * 2);
+/// Places in a text that are counted in UTF-16 units and in order, in bytes.
+pub(crate) fn byte_places(text: &str, places: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut places = places.peekable();
+    let mut bytes = Vec::new();
     let mut units = 0;
     for (at, letter) in text.char_indices().chain([(text.len(), '\0')]) {
         while places.next_if(|&place| place <= units).is_some() {
@@ -77,6 +76,13 @@ pub(crate) fn ranges(text: &str) -> Result<Vec<StatementRange>, String> {
         }
         units += letter.len_utf16();
     }
+    bytes
+}
+
+/// Where the commands of a text are.
+pub(crate) fn ranges(text: &str) -> Result<Vec<StatementRange>, String> {
+    let found: Vec<(usize, usize)> = mongo_script::call("ranges", &json!({ "text": text }))?;
+    let bytes = byte_places(text, found.iter().flat_map(|&(from, to)| [from, to]));
     let range = |ends: &[usize]| {
         let (start, end) = (ends[0], ends[1]);
         let rest = &text[end..];
@@ -383,7 +389,7 @@ impl Session {
     /// Run the commands of a text one after the other. One that fails does not keep the
     /// next from running, as in the web client.
     pub(crate) fn mongo_query(&self, request: QueryRequest) -> Result<QueryRun, String> {
-        let QueryRequest { target, sql, page_size, offset, sort } = request;
+        let QueryRequest { target, sql, page_size, offset, sort, .. } = request;
         let (mut commands, _) = commands(&sql)?;
         let alone = commands.len() == 1;
         if let (Some(sort), [command]) = (sort, commands.as_mut_slice()) {
@@ -424,6 +430,7 @@ impl Session {
                 query: None,
                 error: None,
                 mongo: Some(MongoRun { database: ran_on, ..MongoRun::default() }),
+                elastic: None,
             };
             match ran {
                 Ok((mut result, mongo)) => {
@@ -590,9 +597,9 @@ impl Session {
 #[derive(Deserialize)]
 pub(crate) struct Suggest {
     #[serde(flatten)]
-    target: Target,
+    pub(crate) target: Target,
     /// The text and the cursor in it, for the script.
-    place: Value,
+    pub(crate) place: Value,
 }
 
 /// What has to be known to complete at a place.
@@ -615,12 +622,12 @@ pub(crate) struct Names(Mutex<HashMap<NamesKey, (Instant, Value)>>);
 impl Names {
     const FRESH: Duration = Duration::from_secs(60);
 
-    fn get(&self, key: &NamesKey) -> Option<Value> {
+    pub(crate) fn get(&self, key: &NamesKey) -> Option<Value> {
         let names = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         names.get(key).filter(|(since, _)| since.elapsed() < Self::FRESH).map(|(_, names)| names.clone())
     }
 
-    fn keep(&self, key: NamesKey, value: &Value) {
+    pub(crate) fn keep(&self, key: NamesKey, value: &Value) {
         let mut names = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         names.retain(|_, (since, _)| since.elapsed() < Self::FRESH);
         names.insert(key, (Instant::now(), value.clone()));

@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::connections::decodes;
+use crate::elastic::speaks_elastic;
+use crate::elastic_editor::{self, ElasticRun};
 use crate::mongo_shell::MongoRun;
 use crate::safety::writes;
 use crate::session::{Session, Target, configured};
@@ -42,6 +44,12 @@ pub(crate) struct QueryRequest {
     /// Has the database sort the result by one of its columns.
     #[serde(default)]
     pub(crate) sort: Option<ResultSort>,
+    /// Where to read from, and the pages to read over: Elasticsearch only goes from one page
+    /// to the next.
+    #[serde(default)]
+    pub(crate) cursor: Option<String>,
+    #[serde(default)]
+    pub(crate) steps: usize,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +94,8 @@ pub(crate) struct StatementRun {
     pub(crate) error: Option<String>,
     #[serde(flatten)]
     pub(crate) mongo: Option<MongoRun>,
+    #[serde(flatten)]
+    pub(crate) elastic: Option<ElasticRun>,
 }
 
 /// What a result grid needs to know about the table a query reads.
@@ -119,8 +129,20 @@ impl Session {
         if self.is_redis(&request.target.connection_id)? {
             return self.redis_query(request);
         }
+        let database_type = self.database_type(&request.target.connection_id)?;
+        if speaks_elastic(database_type) {
+            let requests = elastic_editor::requests(&request.sql)?;
+            if !requests.is_empty() {
+                return self.elastic_requests(request, &requests);
+            }
+            if let Some(size) = request.page_size
+                && split_sql_statements_for_database(&request.sql, database_type).len() == 1
+                && !writes(&request.sql, database_type)
+            {
+                return self.elastic_select(request, size);
+            }
+        }
         let target = request.target;
-        let database_type = self.database_type(&target.connection_id)?;
         let script = request.sql.clone();
         let split = split_sql_statements_for_database(&request.sql, database_type);
         let statements = if split.len() > 1 { split } else { vec![request.sql] };
@@ -150,6 +172,7 @@ impl Session {
                 query: None,
                 error: None,
                 mongo: None,
+                elastic: None,
             });
         }
 
@@ -261,7 +284,7 @@ impl Session {
 
 impl ResultSort {
     /// `sql` with its result in this order.
-    fn apply(&self, sql: &str, database_type: DatabaseType) -> Result<String, String> {
+    pub(crate) fn apply(&self, sql: &str, database_type: DatabaseType) -> Result<String, String> {
         let sorted = build_sorted_query_sql(SortedQuerySqlOptions {
             original_sql: sql.into(),
             database_type: Some(database_type),
@@ -280,7 +303,7 @@ impl ResultSort {
 
 /// How to read one page of `statement`, or of `sorted`, which is the same statement in
 /// another order.
-fn page_plan(
+pub(crate) fn page_plan(
     statement: &str,
     sorted: Option<String>,
     database_type: DatabaseType,

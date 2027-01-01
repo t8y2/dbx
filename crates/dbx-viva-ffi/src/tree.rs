@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::connections::editor_settings;
+use crate::elastic::speaks_elastic;
 use crate::session::{Session, Target};
 
 /// What the tree of a connection is made of.
@@ -73,6 +74,9 @@ pub(crate) struct TreeObject {
     has_members: bool,
     parent_name: Option<String>,
     invalid: bool,
+    /// The other names of an index of Elasticsearch.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -195,6 +199,9 @@ impl Session {
         let config = self.connection(&request.target.connection_id)?;
         if config.db_type == DatabaseType::MongoDb {
             return self.mongo_collections(request.target);
+        }
+        if speaks_elastic(config.db_type) {
+            return self.elastic_indices(request.target);
         }
         let database_type = database_type(&config);
         let roots = pages_table_roots(&database_type);
@@ -504,6 +511,11 @@ impl ObjectPage {
 }
 
 impl TreeObject {
+    /// An index of Elasticsearch, which is a collection of documents too.
+    pub(crate) fn index(name: String, aliases: Vec<String>) -> Self {
+        Self { table_type: Some("SEARCH_INDEX".into()), aliases, ..Self::collection(name, "") }
+    }
+
     /// A collection of MongoDB, a view on some, or a time series.
     pub(crate) fn collection(name: String, kind: &str) -> Self {
         let table_type = match kind {
@@ -522,6 +534,7 @@ impl TreeObject {
             has_members: false,
             parent_name: None,
             invalid: false,
+            aliases: Vec::new(),
         }
     }
 }
@@ -539,6 +552,7 @@ impl From<TableInfo> for TreeObject {
             has_members: false,
             parent_name: table.parent_name,
             invalid: table.valid == Some(false),
+            aliases: Vec::new(),
         }
     }
 }
@@ -556,6 +570,7 @@ impl From<ObjectInfo> for TreeObject {
             has_members: object.has_members == Some(true),
             parent_name: object.parent_name,
             invalid: object.valid == Some(false),
+            aliases: Vec::new(),
         }
     }
 }

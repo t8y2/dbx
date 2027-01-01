@@ -20,6 +20,9 @@ type mongoPath struct {
 	Kind       string `json:"kind"`
 	Selectable bool   `json:"selectable"`
 	Depth      int    `json:"depth"`
+
+	Type    string   `json:"type"` // of a field of an index
+	Queries []string `json:"queries"`
 }
 
 // mongoPaths are the fields of the documents of a page.
@@ -42,6 +45,9 @@ func (p *mongoPaths) names() []string {
 
 func (p *mongoPaths) shown(name string) string {
 	if i := slices.IndexFunc(p.all, func(path mongoPath) bool { return path.Path == name }); i >= 0 {
+		if p.all[i].Type != "" {
+			return name + " (" + p.all[i].Type + ")"
+		}
 		return cmp.Or(p.all[i].Shown, name)
 	}
 	return name
@@ -140,6 +146,9 @@ func (p *mongoPaths) declareRow(path mongoPath, parent, chosen bool) (picked boo
 		}
 		item.Children(func() {
 			ui.Text(path.Label).FontSize(12).Mono().Color(faint(ink, path.Selectable)).Ellipsis().Basis(0).Grow(1)
+			if path.Type != "" && path.Selectable {
+				ui.Text("(" + path.Type + ")").FontSize(10).Color(mutedInk).Shrink(0)
+			}
 			if path.Kind != "scalar" {
 				ui.Row().Height(18).PadX(4).Radius(4).Border(1, hairline).Items(ui.Center).Shrink(0).Children(func() {
 					ui.Text(strings.ReplaceAll(path.Kind, "-", " ")).FontSize(10).Color(mutedInk)
@@ -177,9 +186,13 @@ func (b *documentBuilders) learn() {
 	}
 	b.paths.of = shown
 	w := b.page.workspace
+	method, request := "mongo.filterFields", any(shown.Source)
+	if b.page.elastic() {
+		method, request = "elastic.fields", map[string]any{"names": shown.Columns, "types": b.page.fieldTypes()}
+	}
 	w.background.run(func() func() {
 		var paths []mongoPath
-		err := w.core.call("mongo.filterFields", shown.Source, &paths)
+		err := w.core.call(method, request, &paths)
 		return func() {
 			if err == nil && len(paths) > 0 && b.paths.of == shown {
 				b.paths.all = paths
@@ -247,6 +260,10 @@ func (b *documentBuilders) applyFilter() {
 func (b *documentBuilders) declareFilter() {
 	b.learn()
 	p, f := b.page, &b.filter
+	if p.elastic() {
+		p.index.rules.declare(p)
+		return
+	}
 	count := 0
 	if p.query.Filters && !p.find.blank() && p.find.text() == b.written && b.typed != b.written {
 		count = 1

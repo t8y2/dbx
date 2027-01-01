@@ -68,6 +68,7 @@ var (
 	orange400 = gfx.RGB(255, 137, 4)
 	purple    = gfx.RGB(173, 70, 255)
 	sky       = gfx.RGB(0, 166, 244)
+	sky400    = gfx.RGB(0, 188, 255)
 	violet400 = gfx.RGB(166, 132, 255)
 	violet500 = gfx.RGB(142, 81, 255)
 	yellow    = gfx.RGB(240, 177, 0)
@@ -245,6 +246,10 @@ func (s *sidebar) declareRow(i int) {
 	if source, _, ok := s.tree.DragSource(); ok && source == i {
 		content.Opacity(0.5)
 	}
+	if n.kind == indexFilterNode {
+		content.PadSides(0, 8, 0, 0).Children(func() { s.declareIndexFilter(n) })
+		return
+	}
 	content.Children(func() { s.declareContent(row) })
 	if hint := n.hint(); hint != "" {
 		content.Tooltip(hint).TooltipOn(ui.TooltipRight)
@@ -325,6 +330,12 @@ func (s *sidebar) declareName(n *treeNode) {
 		} else {
 			badge("Not null", 4, notNullFill, notNullInk, gfx.WeightRegular)
 		}
+	}
+	if len(n.object.Aliases) > 0 {
+		ui.Row().Gap(4).Shrink(1).MinWidth(0).Items(ui.Center).Children(func() {
+			ui.Icon(lucide.Link2).Size(12, 12).Shrink(0).Color(sky400)
+			ui.Text(strings.Join(n.object.Aliases, ", ")).FontSize(12).Color(mutedInk).Ellipsis().MinWidth(0).Highlight(s.search.mark(strings.Join(n.object.Aliases, ", ")), found)
+		})
 	}
 	if n.note != "" {
 		ui.Text(n.note).FontSize(12).Color(mutedInk).Ellipsis().Shrink(1).MinWidth(0)

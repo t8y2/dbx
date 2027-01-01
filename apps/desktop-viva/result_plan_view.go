@@ -424,16 +424,28 @@ var jsonParts = regexp.MustCompile(`("(?:[^"\\]|\\.)*"\s*:)|("(?:[^"\\]|\\.)*")|
 
 // highlightJSON colors a line of JSON laid out in lines, where nothing goes on in the next.
 func highlightJSON(_ string, _ int, line string, runs []components.CodeEditorRun) []components.CodeEditorRun {
+	for _, run := range jsonRuns(line) {
+		runs = append(runs, components.CodeEditorRun{Start: run.start, End: run.end, Color: codeColors[run.ink]})
+	}
+	return runs
+}
+
+type jsonRun struct {
+	start, end int
+	ink        codeInk
+}
+
+func jsonRuns(line string) (runs []jsonRun) {
 	for _, at := range jsonParts.FindAllStringSubmatchIndex(line, -1) {
-		for i, color := range []codeInk{identifierInk, stringInk, numberInk, builtinInk} {
+		for i, ink := range []codeInk{identifierInk, stringInk, numberInk, builtinInk} {
 			start, end := at[2*i+2], at[2*i+3]
 			if start < 0 {
 				continue
 			}
-			if color == identifierInk {
+			if ink == identifierInk {
 				end = start + strings.LastIndexByte(line[start:end], '"') + 1
 			}
-			runs = append(runs, components.CodeEditorRun{Start: start, End: end, Color: codeColors[color]})
+			runs = append(runs, jsonRun{start, end, ink})
 		}
 	}
 	return runs

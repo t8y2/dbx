@@ -74,6 +74,8 @@ func (e *sqlEditor) followPreferences() {
 	comment := "--"
 	if e.shell() {
 		comment = "//"
+	} else if e.tab != nil && e.tab.requests() {
+		comment = "#"
 	}
 	e.doc().SetCode(textedit.CodeOptions{TabWidth: 2, AutoIndent: true, AutoClose: prefs.AutoClose, LineComment: comment})
 }

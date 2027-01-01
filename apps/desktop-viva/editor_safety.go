@@ -100,7 +100,7 @@ func (g *safetyGate) begin(tab *queryTab, at target, sql string, again bool, pro
 				w.report(err)
 			default:
 				g.questions = questions
-				g.preview.show(dialectFor(tab.databaseType()), sql)
+				g.preview.show(languageOf(sql, tab.databaseType()), sql)
 				g.next()
 			}
 		}

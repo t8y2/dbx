@@ -86,6 +86,11 @@ impl Source {
         Self { typed: typed.filter(|typed| typed.len() == documents.len()), documents }
     }
 
+    /// Whether the documents are texts, which those of Elasticsearch are.
+    pub(crate) fn is_text(&self) -> bool {
+        self.documents.first().is_some_and(Value::is_string)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.documents.len()
     }
@@ -170,8 +175,14 @@ pub(crate) struct SaveReply {
 }
 
 /// What a filter that failed to be read is told as, over what the script says.
-fn unreadable(error: String) -> String {
+pub(crate) fn unreadable(error: String) -> String {
     if error.is_empty() { "The query cannot be read".into() } else { error }
+}
+
+impl SaveReply {
+    pub(crate) fn planned(statements: Vec<String>, needs_confirmation: bool) -> Self {
+        Self { statements, needs_confirmation }
+    }
 }
 
 impl Session {

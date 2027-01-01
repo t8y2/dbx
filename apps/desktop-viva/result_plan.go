@@ -93,7 +93,7 @@ func analyzes(databaseType string) string {
 // explain shows the plan of the selection, or of the statement at the caret.
 func (e *sqlEditor) explain() {
 	tab := e.tab
-	if tab.speaksMongo() || tab.speaksRedis() || tab.busy || e.parameters.asking || e.safety.asking {
+	if tab.speaksMongo() || tab.speaksElastic() || tab.speaksRedis() || tab.busy || e.parameters.asking || e.safety.asking {
 		return
 	}
 	sql, start, _ := e.current()

@@ -144,7 +144,9 @@ func mqCards(title string, cards []mqCard) {
 func mqSection(title string, content func()) {
 	ui.Key(title)
 	ui.Column().FillWidth().Gap(10).Children(func() {
-		ui.Text(tr(title)).FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
+		if title != "" { // it goes on with the last one
+			ui.Text(tr(title)).FontSize(14).Weight(gfx.WeightSemibold).Color(ink)
+		}
 		content()
 	})
 }

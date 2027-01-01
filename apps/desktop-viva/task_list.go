@@ -38,7 +38,7 @@ func (l *taskList) add(task *backgroundTask) {
 // stop cancels all that runs, as the window closes.
 func (l *taskList) stop() {
 	for _, task := range l.tasks {
-		if task.running() {
+		if task.running() && !task.outlives {
 			task.cancel()
 		}
 	}

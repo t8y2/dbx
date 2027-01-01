@@ -1,9 +1,14 @@
 use chrono::Utc;
-use std::{fs::OpenOptions, path::Path, sync::Arc, time::Duration};
+use std::{
+    fs::OpenOptions,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{sync::watch, time::Instant};
 use tokio_util::sync::CancellationToken;
 
-use super::{models::*, BackupService};
+use super::{models::*, service::PARTIAL_SUFFIX, BackupService};
 use crate::{
     connection::AppState,
     database_export::{self, DatabaseExportOutputCompression, DatabaseExportRequest, ExportStatus},
@@ -127,6 +132,7 @@ impl BackupService {
         let Some(job) = self.store.claim(matches!(worker, Worker::Desktop)).await? else {
             return Ok(());
         };
+        let _busy = Busy::new(&self.busy);
         let state = Arc::new(AppState::new_with_plugin_dir(
             self.state.storage.clone(),
             self.state.storage.data_dir().join("plugins"),
@@ -399,8 +405,12 @@ impl BackupService {
                     };
                     let path = output.join(format!("{name}.{extension}"));
                     check_output_ancestors(&path, Path::new(&job.config.destination_directory))?;
-                    if path.try_exists().map_err(|e| e.to_string())? {
-                        return Err(format!("Backup file already exists: {}", path.display()));
+                    // A file under its final name is a whole backup, even after a crash or a power cut.
+                    let partial = partial_path(&path);
+                    for taken in [&path, &partial] {
+                        if taken.try_exists().map_err(|e| e.to_string())? {
+                            return Err(format!("Backup file already exists: {}", taken.display()));
+                        }
                     }
                     if job.run.files.iter().any(|f| Path::new(&f.file_path) == path) {
                         return Err("Backup filename template produced duplicate paths".into());
@@ -409,7 +419,7 @@ impl BackupService {
                         database: database.clone(),
                         schema: schema_name.clone(),
                         display_name: stem,
-                        file_path: path.to_string_lossy().into_owned(),
+                        file_path: partial.to_string_lossy().into_owned(),
                         owned: false,
                     };
                     job.run.files.push(file.clone());
@@ -430,7 +440,7 @@ impl BackupService {
                         include_create_database: false,
                         drop_table_if_exists: job.config.drop_table_if_exists,
                         omit_auto_increment: false,
-                        omit_database_qualifier: false,
+                        omit_database_qualifier: true,
                         preserve_original_language: false,
                         fail_on_error: true,
                         prevent_overwrite: true,
@@ -453,7 +463,7 @@ impl BackupService {
                     let terminal_cancelled = std::sync::atomic::AtomicBool::new(false);
                     let created = Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let result = database_export::track_backup_destination(
-                        path,
+                        partial.clone(),
                         created.clone(),
                         database_export::export_database_sql_core(state, &request, |event| {
                             if matches!(event.status, ExportStatus::Cancelled) {
@@ -492,7 +502,13 @@ impl BackupService {
                         stop.cancel();
                     }
                     check_cancel(stop)?;
+                    publish_backup_file(&partial, &path)?;
+                    if let Some(file) = job.run.files.last_mut() {
+                        file.file_path = path.to_string_lossy().into_owned();
+                    }
+                    self.store.progress(job.run.clone()).await?;
                     job.run.progress_percent = progress.borrow().progress_percent;
+                    progress.send_replace(job.run.clone());
                 }
                 Ok::<_, String>(())
             }
@@ -505,6 +521,43 @@ impl BackupService {
             return Err("No tables matched the backup table scope".into());
         }
         Ok(())
+    }
+}
+
+/// Tells that this process runs a backup, until the run is over and recorded.
+struct Busy<'a>(&'a watch::Sender<bool>);
+
+impl<'a> Busy<'a> {
+    fn new(busy: &'a watch::Sender<bool>) -> Self {
+        busy.send_replace(true);
+        Self(busy)
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
+    }
+}
+
+fn partial_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(PARTIAL_SUFFIX);
+    name.into()
+}
+
+/// Gives a complete file its final name, and never takes the place of another file.
+pub(super) fn publish_backup_file(partial: &Path, path: &Path) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("Failed to complete backup file {}: {error}", path.display());
+    OpenOptions::new().write(true).open(partial).and_then(|file| file.sync_all()).map_err(failed)?;
+    match std::fs::hard_link(partial, path) {
+        Ok(()) => std::fs::remove_file(partial).map_err(failed),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(format!("Backup file already exists: {}", path.display()))
+        }
+        // exFAT drives and some network shares have no hard links.
+        Err(_) if path.try_exists().map_err(failed)? => Err(format!("Backup file already exists: {}", path.display())),
+        Err(_) => std::fs::rename(partial, path).map_err(failed),
     }
 }
 

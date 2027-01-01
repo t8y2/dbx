@@ -155,6 +155,9 @@ func (s *sidebar) pinOf(n *treeNode) (pinned, bool) {
 			collectionKind: "mongo-collection", tableKind: "table", viewKind: "view", materializedViewKind: "materialized_view",
 		}[n.of]
 		pin.name, pin.signature = n.object.Name, n.object.Signature
+		if n.object.isSearchIndex() {
+			pin.kind = "elasticsearch-index"
+		}
 	}
 	return pin, pin.kind != ""
 }
@@ -195,6 +198,13 @@ func (s *sidebar) togglePin(n *treeNode) {
 
 // below are the rows in a node: databases in their groups, and what is pinned first.
 func (s *sidebar) below(n *treeNode) []*treeNode {
+	if n.kind == connectionNode && speaksElastic(s.workspace.databaseType(n.at)) {
+		return s.indicesBelow(n)
+	}
+	return s.pinnedFirst(n)
+}
+
+func (s *sidebar) pinnedFirst(n *treeNode) []*treeNode {
 	if n.kind == connectionNode {
 		if g := s.arrangement.databases[n.at.ConnectionID]; g != nil && !g.hidden && len(g.Groups)+len(g.Order) > 0 {
 			return s.grouped(g, n.children)

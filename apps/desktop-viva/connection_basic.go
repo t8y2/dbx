@@ -62,6 +62,8 @@ func (w *workspace) declareBasics() {
 		w.declareFile()
 	case kind.isType("turso"):
 		d.declareTurso()
+	case kind.isType("elasticsearch"):
+		w.declareElastic()
 	case kind.isMongo():
 		d.declareMongo()
 	case kind.hasKeys():

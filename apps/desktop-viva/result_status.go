@@ -91,7 +91,7 @@ func duration(ms float64) string {
 
 // declareTotal is the size of the whole result, which a press counts.
 func (p *resultPane) declareTotal(r *statementResult) {
-	if r.CountSQL == "" {
+	if r.CountSQL == "" || !r.countable() && !r.counted {
 		return
 	}
 	if r.estimate > 0 && !r.counted {
@@ -204,7 +204,7 @@ func (p *resultPane) declarePager(r *statementResult) {
 		if step("Next page", lucide.ChevronRight, r.hasNext()) {
 			p.goTo(number + 1)
 		}
-		if step("Last page", lucide.ChevronsRight, r.hasNext()) {
+		if step("Last page", lucide.ChevronsRight, r.hasNext() && (r.counted || r.countable())) {
 			p.goToLast()
 		}
 		p.declareLoadAll(r)

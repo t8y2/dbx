@@ -45,6 +45,9 @@ func (w *workspace) declareToolbar() {
 		if len(w.connections) > 0 && toolbarIcon("Data Transfer", lucide.ArrowRightLeft, named).Tooltip(tr("Data Transfer")).Clicked() {
 			w.transferFrom(target{})
 		}
+		if len(w.connections) > 0 && toolbarIcon("Database Backups", lucide.CalendarClock, false).Tooltip(tr("Database Backups")).Clicked() {
+			w.openBackups()
+		}
 		drivers := toolbarButton("Driver Manager").PadX(8).Gap(4).Tooltip(tr("Driver Manager"))
 		drivers.Children(func() {
 			ui.Icon(lucide.Package).Size(14, 14).Color(ink)

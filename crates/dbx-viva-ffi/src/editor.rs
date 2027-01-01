@@ -5,6 +5,8 @@ use dbx_core::schema::{get_columns_core, list_foreign_keys_core, list_tables_cor
 use dbx_core::sql_dialect::quote_table_identifier;
 use serde::{Deserialize, Serialize};
 
+use crate::elastic::speaks_elastic;
+use crate::elastic_editor;
 use crate::mongo_shell;
 use crate::redis_editor;
 use crate::session::{Session, Target};
@@ -165,6 +167,11 @@ impl Session {
         let database_type = self.database_type(&script.target.connection_id)?;
         if database_type == DatabaseType::MongoDb && !script.plain {
             return mongo_shell::ranges(&script.sql);
+        }
+        if speaks_elastic(database_type)
+            && let Some(requests) = elastic_editor::ranges(&script.sql)?
+        {
+            return Ok(requests);
         }
         if database_type == DatabaseType::Redis {
             return Ok(redis_editor::ranges(&script.sql));

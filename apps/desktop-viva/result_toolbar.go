@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,7 +28,7 @@ func (p *resultPane) declareTabs() {
 				label := result.title(i)
 				tab := ui.ButtonBase(label).Height(22).PadX(8).Shrink(0).Radius(6).Items(ui.Center)
 				text := ink
-				if i == p.shown && p.view != explainPlan && p.view != resultChart {
+				if i == p.shown && p.view != explainPlan && p.view != resultChart && p.view != searchProfile {
 					tab, text = tab.Background(primaryInk), onPrimary
 				} else {
 					tab = tab.Hover(ui.Look{}.Background(accent))
@@ -47,7 +48,7 @@ func (p *resultPane) declareTabs() {
 			})
 		}
 		p.declareBatch()
-		if current := p.current(); p.view == tableData && current != nil && current.hasRows() {
+		if current := p.current(); p.showsGrid(current) {
 			p.declareColumnButtons(&current.grid)
 		}
 		p.declareViewOptions()
@@ -64,6 +65,9 @@ func (r *statementResult) title(index int) string {
 		return r.Documents.Database + "." + r.Documents.Collection
 	}
 	if table := tableReadBy(r.SQL); table != "" {
+		if speaksElastic(r.grid.databaseType) {
+			return fmt.Sprintf("default.%s", table)
+		}
 		return table
 	}
 	return trf("Result %s", strconv.Itoa(index+1))
@@ -95,14 +99,21 @@ func (p *resultPane) declareToolbar() {
 			ui.Row().FillHeight().PadX(8).Gap(2).Items(ui.Center).Children(func() {
 				p.viewButton(tableData, "Table Data", nil, 0, p.err != "" || current != nil && (current.hasRows() || current.Error != ""))
 				p.viewButton(runSummary, "Summary", &lucide.ListChecks, 0, len(p.results) > 0)
-				p.viewButton(resultChart, "Chart", &lucide.ChartColumn, 0, p.chart.follow(current))
+				p.viewButton(resultChart, "Chart", &lucide.ChartColumn, 0, !p.showsResponse(current) && p.chart.follow(current))
 				messages := 0
 				for _, result := range p.results {
 					messages += len(result.result.Messages)
 				}
 				p.viewButton(runMessages, "Messages", &lucide.MessageSquareText, messages, messages > 0)
+				if p.showsGrid(current) && current.result.Body != "" {
+					ui.Row().Width(1).Height(16).MarginX(4).Background(hairline)
+					if textOnlyButton("JSON view").Clicked() {
+						p.response.follow(current)
+						p.response.open = true
+					}
+				}
 			})
-			if p.view != tableData || current == nil || !current.hasRows() {
+			if !p.showsGrid(current) {
 				ui.Spacer()
 				ui.Row().FillHeight().PadX(4).Gap(4).Items(ui.Center).Children(p.declareOutputs)
 				return
@@ -126,7 +137,7 @@ func (p *resultPane) declareToolbar() {
 // roomForIcons is how wide the bar is with nothing but icons.
 func (p *resultPane) roomForIcons() float32 {
 	switch current := p.current(); {
-	case p.view != tableData || current == nil || !current.hasRows():
+	case !p.showsGrid(current):
 		return 260
 	case !current.grid.set.editable:
 		return 420
@@ -148,13 +159,16 @@ func rollBar(width, room float32, content func()) {
 
 // declareOutputs is what else there is of the statement, at the right side of the bar.
 func (p *resultPane) declareOutputs() {
-	if current := p.current(); p.view == tableData && current != nil && current.hasRows() && len(current.result.Rows) > 0 {
+	if current := p.current(); p.showsGrid(current) && len(current.result.Rows) > 0 {
 		if p.outputButton("Field statistics", lucide.ChartColumn, ink).Clicked() {
 			current.grid.finish()
 			p.fields.show(&current.result)
 		}
 	}
 	p.viewButton(explainPlan, "Explain Plan", &lucide.GitBranch, 0, p.plan.has())
+	if len(p.response.profile.shards) > 0 {
+		p.viewButton(searchProfile, "Profile", &lucide.Gauge, 0, true)
+	}
 	if len(p.results) > 0 {
 		if p.outputButton("Save Results", lucide.Archive, faint(mutedInk, !p.archiving)).Disabled(p.archiving).Clicked() {
 			ui.After(p.saveArchive)
@@ -257,7 +271,7 @@ func (p *resultPane) declareActions(current *statementResult) {
 	view := &current.grid
 	set := &view.set
 	idle := !p.loading && !p.saving
-	if !set.editable && current.source != nil && p.tab.table == nil {
+	if !set.editable && current.source != nil && p.tab.table == nil && !current.ofRequest() {
 		ui.Row().Height(20).PadX(6).Radius(6).Border(1, hairline).Background(accent).Items(ui.Center).Children(func() {
 			ui.Text(tr("Read-only result")).FontSize(12).Weight(gfx.WeightMedium).Color(mutedInk)
 		})

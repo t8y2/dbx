@@ -66,8 +66,10 @@ type backgroundTask struct {
 	id    int
 	icon  gfx.Icon // while it runs
 	spins bool     // the icon turns
-	title string
-	path  string // what it writes, for the button that shows its folder
+	// outlives: it does not end with the window, or ends in its own way.
+	outlives bool
+	title    string
+	path     string // what it writes, for the button that shows its folder
 
 	state             taskState
 	failure           string

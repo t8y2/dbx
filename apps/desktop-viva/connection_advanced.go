@@ -76,6 +76,9 @@ func section(title string, content func()) {
 
 func (w *workspace) declareAdvanced() {
 	d := &w.dialog
+	if d.kind.isType("elasticsearch") {
+		d.declareElasticCheck()
+	}
 	if d.kind.isType("gaussdb") {
 		w.declareGaussDB()
 	}

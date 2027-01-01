@@ -4,6 +4,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::{models::*, BackupStore};
@@ -25,6 +26,9 @@ pub enum BackupCommand {
     Import { files: Vec<String> },
 }
 
+/// What a file is called until its export is complete.
+pub(super) const PARTIAL_SUFFIX: &str = ".partial";
+
 /// Source of history entries for backup files created outside DBX, such as Navicat `.nb3` archives.
 pub const IMPORTED_SOURCE: &str = "imported";
 
@@ -33,12 +37,19 @@ pub struct BackupService {
     pub(crate) state: Arc<AppState>,
     pub store: BackupStore,
     pub(crate) root: Option<PathBuf>,
+    pub(super) busy: Arc<watch::Sender<bool>>,
 }
 
 impl BackupService {
     /// Web callers must supply a server-owned root, never one from the request.
     pub fn new(state: Arc<AppState>, data_dir: &Path, root: Option<PathBuf>) -> Self {
-        Self { state, store: BackupStore::new(data_dir), root }
+        Self { state, store: BackupStore::new(data_dir), root, busy: Arc::new(watch::channel(false).0) }
+    }
+
+    /// Whether the scheduler of this service runs a backup, which the end of the process would
+    /// interrupt. That of another process is not meant.
+    pub fn watch_busy(&self) -> watch::Receiver<bool> {
+        self.busy.subscribe()
     }
 
     pub fn start(&self, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
@@ -222,6 +233,7 @@ impl BackupService {
             return Err("Backup file escaped its destination".into());
         }
         let name = resolved.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        let name = name.strip_suffix(PARTIAL_SUFFIX).unwrap_or(&name);
         if !name.ends_with(".sql") && !name.ends_with(".sql.gz") && !name.ends_with(".nb3") {
             return Err("Not a SQL backup file".into());
         }

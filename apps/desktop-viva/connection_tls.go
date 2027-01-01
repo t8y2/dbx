@@ -41,6 +41,9 @@ func (d *connectionDialog) declareTLS() {
 		if d.kind.isType("clickhouse", "tdengine") {
 			grid.row(tr("CA Certificate"), func() { d.path(&config.CACert, "CA Certificate", "Optional, e.g. ~/.yandex/RootCA.crt", config.SSL) })
 		}
+		if speaksElastic(d.kind.databaseType) {
+			d.declareElasticTLS()
+		}
 		if d.kind.isType("cassandra") {
 			d.declareStores()
 		}

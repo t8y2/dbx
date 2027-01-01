@@ -32,7 +32,10 @@ import {
   type MongoInputValue,
 } from "@/lib/mongo/mongoDocumentValues";
 import { shownCell, type Cell } from "./mongo-cells";
+import { complaint } from "./mongo-complaints";
 
+export * from "./elastic";
+export * from "./elastic-editor";
 export * from "./mongo-builders";
 export * from "./mongo-forms";
 export * from "./mongo-gridfs";
@@ -224,17 +227,10 @@ function removal(collection: string, page: Documents, row: number): { operation:
   return { operation: { delete: target }, statement: `db.${collection}.deleteOne({_id: ${formatMongoDeleteIdCondition(id, target)}})` };
 }
 
-const COMPLAINTS = {
-  empty: "Invalid JSON",
-  invalid: "Invalid JSON",
-  "not-object": "Document JSON must be an object",
-  "unsupported-number": "JSON contains a number outside MongoDB int64 range",
-};
-
 function parsed(text: string): Document {
   const result = parseDocumentStoreJsonDocument(text, "mongodb");
   if (result.ok) return result.document;
-  throw new Error(result.error === "duplicate-key" ? `Duplicate JSON key: ${result.field}` : COMPLAINTS[result.error]);
+  throw new Error(complaint(result));
 }
 
 /** The documents of a text, each to be inserted. */

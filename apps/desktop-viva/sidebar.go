@@ -44,6 +44,7 @@ type sidebar struct {
 	groups      connectionGroups
 	picks       pickedConnections
 	arrangement treeArrangement
+	indices     map[string]*indicesFilter // of the Elasticsearch connections, by their ID
 }
 
 type connectionOrder uint8
@@ -383,7 +384,7 @@ func (s *sidebar) followFocus(canvas *gfx.Canvas) {
 
 func (s *sidebar) shortcuts(area ui.Box) {
 	n := s.selected
-	if n == nil {
+	if n == nil || n.kind == indexFilterNode {
 		return
 	}
 	if area.Shortcut(ui.Primary, "f") {
@@ -466,7 +467,7 @@ func (s *sidebar) toggle(row treeRow) {
 func (s *sidebar) activate(row treeRow, again bool) {
 	n := row.node
 	group := n.countsChildren() || n.kind == connectionGroupNode || n.kind == databaseGroupNode || n.kind == extensionsNode || n.kind == eventTriggersNode
-	if again && n.kind == connectionNode && !s.workspace.isQueue(n.at) {
+	if again && n.kind == connectionNode && !speaksElastic(s.workspace.databaseType(n.at)) && !s.workspace.isQueue(n.at) {
 		s.workspace.openDatabases(n.at.ConnectionID)
 		return
 	}

@@ -118,6 +118,8 @@ var connectionKinds = []connectionKind{
 	{"zookeeper", "ZooKeeper", "zookeeper", registries, 2181, "", "", "zookeeper://zk-1:2181,zk-2:2181/app"},
 	{"redis", "Redis", "redis", documents, 6379, "", "", "redis://:password@host:port/0"},
 	{"mongodb", "MongoDB", "mongodb", documents, 27017, "", "", "mongodb://user:password@host:port/database"},
+	{"elasticsearch", "Elasticsearch", "elasticsearch", documents, 9200, "", "", "http://user:password@host:port"},
+	{"easysearch", "Easysearch", "easysearch", documents, 9200, "", "", "http://user:password@host:port"},
 	{"manticoresearch", "Manticore Search", "manticoresearch", documents, 9306, "root", "", mysqlURL},
 	{"cassandra", "Cassandra", "cassandra", documents, 9042, "cassandra", "", postgresURL},
 
@@ -138,7 +140,7 @@ var connectionKinds = []connectionKind{
 
 // withoutPages are the message queues that cannot be opened yet. The dialog does not offer
 // them, and does not edit them. A queue leaves this list when its pages work.
-var withoutPages = []string{"pulsar", "rocketmq", "rabbitmq", "mqtt"}
+var withoutPages = []string{"pulsar", "rocketmq", "mqtt"}
 
 // kindOf is the kind of a stored connection, or nil when this client has no form for it.
 // The profile can also name one of the drivers of a type, so that it does not have to be known.
@@ -236,7 +238,7 @@ func (k *connectionKind) hasPostgresTLS() bool {
 }
 
 func (k *connectionKind) hasPlainTLS() bool {
-	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper")
+	return k.isType("clickhouse", "questdb", "redis", "gaussdb", "dameng", "cassandra", "tdengine", "etcd", "zookeeper", "elasticsearch", "easysearch")
 }
 
 func (k *connectionKind) hasTLS() bool {
@@ -263,7 +265,7 @@ func (k *connectionKind) singleDatabase() bool {
 }
 
 func (k *connectionKind) hasSchemas() bool {
-	return !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper")
+	return !k.isType("mysql", "manticoresearch", "goldendb", "clickhouse", "sqlite", "rqlite", "turso", "firebird", "access", "kylin", "cassandra", "tdengine", "cnosdb", "redis", "mongodb", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch")
 }
 
 // hidesSystem reports whether what belongs to the server can be shown.
@@ -304,5 +306,5 @@ func (k *connectionKind) hasIdleTimeout() bool {
 }
 
 func (k *connectionKind) choosesDatabases() bool {
-	return !k.isType("turso", "mq", "mqtt", "etcd", "zookeeper")
+	return !k.isType("turso", "mq", "mqtt", "etcd", "zookeeper", "elasticsearch", "easysearch")
 }

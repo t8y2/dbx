@@ -9,8 +9,9 @@ use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::mq::config::MqAdminConfig;
 use dbx_core::mq::service::*;
 use dbx_core::mq::{
-    AuthAction, ListTopicsOpts, MqListPageRequest, NamespaceRef, PeekMessagesOptions, PolicyScope, ResetPosition,
-    RetentionPolicy, SendMessageRequest, TopicRef,
+    AuthAction, BacklogQuota, DispatchRate, ListTopicsOpts, MqBindingInfo, MqListPageRequest, MqPolicyInfo,
+    MqRawRequest, MqTokenIssueRequest, NamespaceConfig, NamespaceRef, PeekMessagesOptions, PolicyScope, PublishRate,
+    ResetPosition, RetentionPolicy, SendMessageRequest, SkipCount, SubscribeRate, TenantConfig, TopicRef,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -60,7 +61,13 @@ pub(crate) fn call(session: &Session, method: &str, params: &str) -> Result<Box<
     methods! { session, method, params;
         "mq.info" {} => |r| mq_test_connection_core();
         "mq.tenants" {} => |r| mq_list_tenants_core();
+        "mq.createTenant" { name: String, cfg: TenantConfig } => |r| mq_create_tenant_core(&r.name, r.cfg);
+        "mq.updateTenant" { name: String, cfg: TenantConfig } => |r| mq_update_tenant_core(&r.name, r.cfg);
+        "mq.deleteTenant" { name: String, force: bool } => |r| mq_delete_tenant_core(&r.name, r.force);
         "mq.namespaces" { tenant: String } => |r| mq_list_namespaces_core(&r.tenant);
+        "mq.createNamespace" { ns: NamespaceRef, cfg: NamespaceConfig } => |r| mq_create_namespace_core(r.ns, r.cfg);
+        "mq.deleteNamespace" { ns: NamespaceRef, force: bool } => |r| mq_delete_namespace_core(r.ns, r.force);
+        "mq.namespacePolicies" { ns: NamespaceRef } => |r| mq_get_namespace_policies_core(r.ns);
 
         "mq.topics" { ns: NamespaceRef, opts: ListTopicsOpts } => |r| mq_list_topics_core(r.ns, r.opts);
         "mq.topicPage" { ns: NamespaceRef, opts: ListTopicsOpts, pagination: MqListPageRequest } =>
@@ -76,6 +83,15 @@ pub(crate) fn call(session: &Session, method: &str, params: &str) -> Result<Box<
         "mq.subscriptions" { topic: TopicRef } => |r| mq_list_subscriptions_core(r.topic);
         "mq.enrichedSubscriptions" { topic: TopicRef } => |r| mq_enrich_subscriptions_core(r.topic);
         "mq.kafkaGroups" {} => |r| mq_get_kafka_consumer_group_snapshot_core();
+        "mq.createSubscription" { topic: TopicRef, sub: String, pos: ResetPosition } =>
+            |r| mq_create_subscription_core(r.topic, r.sub, r.pos);
+        "mq.skipMessages" { topic: TopicRef, sub: String, count: SkipCount } =>
+            |r| mq_skip_messages_core(r.topic, r.sub, r.count);
+        "mq.expireMessages" { topic: TopicRef, sub: String, expire_seconds: i64 } =>
+            |r| mq_expire_messages_core(r.topic, r.sub, r.expire_seconds);
+        "mq.groupConfig" { group_id: String } => |r| mq_get_consumer_group_config_core(r.group_id);
+        "mq.setGroupConfig" { group_id: String, config: Value } =>
+            |r| mq_alter_consumer_group_config_core(r.group_id, r.config);
         "mq.deleteSubscription" { topic: TopicRef, sub: String, force: bool } =>
             |r| mq_delete_subscription_core(r.topic, r.sub, r.force);
         "mq.resetCursor" { topic: TopicRef, sub: String, pos: ResetPosition } =>
@@ -89,15 +105,57 @@ pub(crate) fn call(session: &Session, method: &str, params: &str) -> Result<Box<
             |r| mq_peek_messages_core(r.topic, r.sub, r.count, r.options);
         "mq.send" { req: SendMessageRequest } => |r| mq_send_message_core(r.req);
 
+        "mq.viewMessage" { topic: TopicRef, msg_id: String } => |r| mq_view_message_core(r.topic, r.msg_id);
+        "mq.messagesByKey" { topic: TopicRef, key: String, begin: i64, end: i64, max_num: u32 } =>
+            |r| mq_query_messages_by_key_core(r.topic, r.key, r.begin, r.end, r.max_num);
+        "mq.messagesByTopic" { topic: TopicRef, begin: i64, end: i64, max_num: u32 } =>
+            |r| mq_query_messages_by_topic_core(r.topic, r.begin, r.end, r.max_num);
+        "mq.trace" { msg_id: String, trace_topic: Option<String> } =>
+            |r| mq_query_message_trace_core(r.msg_id, r.trace_topic);
+        "mq.topicRoute" { topic: TopicRef } => |r| mq_get_topic_route_core(r.topic);
+        "mq.skipAccumulation" { topic: TopicRef } => |r| mq_skip_topic_accumulation_core(r.topic);
+
+        "mq.exchanges" { ns: NamespaceRef, pagination: MqListPageRequest } =>
+            |r| mq_list_exchanges_page_core(r.ns, r.pagination);
+        "mq.createExchange" { ns: NamespaceRef, name: String, kind: String, durable: bool, auto_delete: bool } =>
+            |r| mq_create_exchange_core(r.ns, &r.name, &r.kind, r.durable, r.auto_delete);
+        "mq.deleteExchange" { ns: NamespaceRef, name: String } => |r| mq_delete_exchange_core(r.ns, &r.name);
+        "mq.bindings" { ns: NamespaceRef, exchange: Option<String> } => |r| mq_list_bindings_core(r.ns, r.exchange, None);
+        "mq.bind" { ns: NamespaceRef, binding: MqBindingInfo } => |r| mq_bind_core(r.ns, r.binding);
+        "mq.unbind" { ns: NamespaceRef, binding: MqBindingInfo } => |r| mq_unbind_core(r.ns, r.binding);
+        "mq.connections" { ns: NamespaceRef } => |r| mq_list_client_connections_core(r.ns);
+        "mq.channels" { ns: NamespaceRef, connection: String } => |r| mq_list_client_channels_core(r.ns, Some(r.connection));
+        "mq.closeConnection" { ns: NamespaceRef, name: String } => |r| mq_close_client_connection_core(r.ns, &r.name);
+        "mq.users" {} => |r| mq_list_users_core();
+        "mq.createUser" { name: String, password: String, tags: Vec<String> } =>
+            |r| mq_create_user_core(&r.name, &r.password, r.tags);
+        "mq.deleteUser" { name: String } => |r| mq_delete_user_core(&r.name);
+        "mq.userPermissions" { ns: NamespaceRef } => |r| mq_list_user_permissions_core(r.ns);
+        "mq.grantUser" { ns: NamespaceRef, user: String, configure: String, write: String, read: String } =>
+            |r| mq_grant_user_permission_core(r.ns, &r.user, &r.configure, &r.write, &r.read);
+        "mq.revokeUser" { ns: NamespaceRef, user: String } => |r| mq_revoke_user_permission_core(r.ns, &r.user);
+        "mq.hostPolicies" { ns: NamespaceRef } => |r| mq_list_policies_core(r.ns);
+        "mq.setHostPolicy" { ns: NamespaceRef, policy: MqPolicyInfo } => |r| mq_set_policy_core(r.ns, r.policy);
+        "mq.deleteHostPolicy" { ns: NamespaceRef, name: String } => |r| mq_delete_policy_core(r.ns, &r.name);
+        "mq.overview" {} => |r| mq_get_overview_core();
+        "mq.nodes" {} => |r| mq_list_nodes_core();
+
         "mq.cluster" {} => |r| mq_get_cluster_info_core();
         "mq.brokerConfig" { broker_id: i32 } => |r| mq_get_broker_config_core(r.broker_id);
 
         "mq.policies" { scope: PolicyScope } => |r| mq_get_effective_policies_core(r.scope);
         "mq.setRetention" { scope: PolicyScope, retention: RetentionPolicy } => |r| mq_set_retention_core(r.scope, r.retention);
+        "mq.setPublishRate" { scope: PolicyScope, rate: PublishRate } => |r| mq_set_publish_rate_core(r.scope, r.rate);
+        "mq.setDispatchRate" { scope: PolicyScope, rate: DispatchRate } => |r| mq_set_dispatch_rate_core(r.scope, r.rate);
+        "mq.setSubscribeRate" { scope: PolicyScope, rate: SubscribeRate } => |r| mq_set_subscribe_rate_core(r.scope, r.rate);
+        "mq.setBacklogQuota" { scope: PolicyScope, quota: BacklogQuota } => |r| mq_set_backlog_quota_core(r.scope, r.quota);
         "mq.permissions" { scope: PolicyScope } => |r| mq_list_permissions_core(r.scope);
         "mq.grant" { scope: PolicyScope, role: String, actions: Vec<AuthAction> } =>
             |r| mq_grant_permission_core(r.scope, r.role, r.actions);
         "mq.revoke" { scope: PolicyScope, role: String } => |r| mq_revoke_permission_core(r.scope, r.role);
+        "mq.issueToken" { req: MqTokenIssueRequest } => |r| mq_issue_token_core(r.req);
+        "mq.tokens" { subject: Option<String> } => |r| mq_list_token_records_core(r.subject);
+        "mq.raw" { req: MqRawRequest } => |r| mq_raw_request_core(r.req);
     }
 }
 

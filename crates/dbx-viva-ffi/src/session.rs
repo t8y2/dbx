@@ -9,9 +9,11 @@ use dbx_core::connection::AppState;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::persistence::secret_codec::{SecretCodec, SecretKeyPolicy, managed_key_path};
 use dbx_core::persistence::storage::Storage;
+use dbx_core::scheduled_backup::WORKER_STACK_SIZE;
 use serde::Deserialize;
 use tokio::runtime::Runtime;
 
+use crate::backups::Backups;
 use crate::compare::Comparisons;
 use crate::connections::{OWNER, runtime_config};
 use crate::mongo_shell::Names;
@@ -52,6 +54,7 @@ pub struct Session {
     pub(crate) tasks: Tasks,
     pub(crate) comparisons: Arc<Comparisons>,
     pub(crate) mongo_names: Names,
+    pub(crate) backups: Backups,
 }
 
 /// The configuration of a connection, without a password the user chose not to save.
@@ -122,11 +125,12 @@ impl Session {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             // DBX connection and driver futures can exceed Tokio's default stack size.
-            .thread_stack_size(8 * 1024 * 1024)
+            .thread_stack_size(WORKER_STACK_SIZE)
             .enable_all()
             .build()
             .map_err(|error| error.to_string())?;
         let (state_dir, own_dir) = (options.state_dir, options.own_dir);
+        let data_dir = state_dir.clone();
         let init = runtime.spawn(async move {
             std::fs::create_dir_all(&state_dir).map_err(|error| error.to_string())?;
             let drivers = driver_dir(&state_dir, &own_dir).to_path_buf();
@@ -149,15 +153,18 @@ impl Session {
             Ok::<_, String>(state)
         });
         let state = Arc::new(runtime.block_on(init).map_err(|error| error.to_string())??);
+        let prompts = Prompts::install();
+        let backups = Backups::start(&runtime, &state, &data_dir, prompts.events());
         Ok(Self {
             state,
             runtime,
-            prompts: Prompts::install(),
+            prompts,
             passwords: Passwords::default(),
             scripts: ScriptTasks::default(),
             tasks: Tasks::default(),
             comparisons: Arc::default(),
             mongo_names: Names::default(),
+            backups,
         })
     }
 
@@ -186,7 +193,12 @@ impl Session {
     /// End the session as the desktop client does. What a connection leaves on its server,
     /// such as the program that reads a SQLite file there, is removed before this returns.
     pub(crate) fn close(self) {
+        let ended = self.wait(self.backups.end());
         self.wait(self.state.shutdown(Duration::from_secs(3)));
+        if !ended {
+            // A server that does not answer must not keep the process for ever.
+            self.runtime.shutdown_background();
+        }
     }
 }
 

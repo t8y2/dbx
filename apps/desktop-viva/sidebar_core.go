@@ -72,6 +72,7 @@ type treeObject struct {
 	HasMembers bool       `json:"hasMembers"`
 	ParentName string     `json:"parentName"`
 	Invalid    bool       `json:"invalid"`
+	Aliases    []string   `json:"aliases"` // of an index of Elasticsearch
 }
 
 type objectPage struct {

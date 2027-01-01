@@ -64,6 +64,9 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 		if n.kind == connectionNode && tools.Item(tr("Export All Databases")).Icon(lucide.Upload).Clicked() {
 			ui.After(func() { w.exportDatabases(n.at.ConnectionID) })
 		}
+		if c := w.connection(n.at.ConnectionID); n.kind == connectionNode && c != nil && c.backsUp() && tools.Item(tr("Database Backups")).Icon(lucide.CalendarClock).Clicked() {
+			ui.After(w.openBackups)
+		}
 	}).Icon(lucide.ArrowRightLeft)
 	if n.kind == objectNode {
 		return

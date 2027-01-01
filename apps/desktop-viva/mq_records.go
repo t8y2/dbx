@@ -80,8 +80,13 @@ func (r *mqRecords) declare() {
 func (r *mqRecords) declareList() {
 	b := r.browser
 	chosen := r.message().identity()
+	first := mqColumn{name: "Partition", width: 80, least: 50}
+	rabbit := b.page.is(rabbitQueue)
+	if rabbit {
+		first = mqColumn{name: "#", said: "#", width: 50, least: 40}
+	}
 	r.table.columns = []mqColumn{
-		{name: "Partition", width: 80, least: 50}, {name: "Offset", width: 100, least: 60}, {name: "Key", width: 160, least: 80, grows: 1},
+		first, {name: "Offset", width: 100, least: 60}, {name: "Key", width: 160, least: 80, grows: 1},
 		{name: "Value", width: 260, least: 120, grows: 3}, {name: "Timestamp", width: 160, least: 90},
 	}
 	r.table.declare(b.page.workspace, tr("Messages"), len(b.shown), 32, func(i int, row ui.ListRow) {
@@ -98,7 +103,9 @@ func (r *mqRecords) declareList() {
 		text := ""
 		switch column {
 		case 0:
-			text = firstText(m.Properties["partition"], "—")
+			if text = firstText(m.Properties["partition"], "—"); rabbit {
+				text = strconv.Itoa(m.Position)
+			}
 		case 1:
 			text = firstText(m.ID, "—")
 		case 2:
@@ -128,11 +135,18 @@ func (r *mqRecords) declareMessage() {
 	copied := ""
 	ui.Row().FillWidth().Height(38).Shrink(0).PadX(12).Gap(8).Items(ui.Center).DrawOver(drawLowerEdge).Children(func() {
 		ui.Row().Height(28).Pad(2).Gap(2).Radius(6).Background(muted).Children(func() {
-			for _, part := range []struct{ name, label string }{{"key", "Key"}, {"value", "Value"}, {"headers", "Headers"}} {
+			parts := []struct{ name, label string }{{"key", "Key"}, {"value", "Value"}, {"headers", "Headers"}}
+			if r.browser.page.is(rabbitQueue) {
+				parts = append(parts, struct{ name, label string }{"properties", "Properties"})
+			}
+			for _, part := range parts {
 				ui.Key(part.name)
 				label, tint := tr(part.label), mutedInk
-				if part.name == "headers" {
+				switch part.name {
+				case "headers":
 					label += " " + strconv.Itoa(len(m.Headers))
+				case "properties":
+					label += " " + strconv.Itoa(len(m.Properties))
 				}
 				button := ui.TabBase(&r.part, part.name, label).Height(24).PadX(10).Items(ui.Center).Radius(4).Focus(focusLook())
 				if r.part == part.name {
@@ -166,6 +180,8 @@ func (r *mqRecords) declareMessage() {
 			copied = m.Key
 		case r.part == "headers" && len(m.Headers) > 0:
 			copied = mqFields(m.Headers)
+		case r.part == "properties" && len(m.Properties) > 0:
+			copied = mqFields(m.Properties)
 		case r.part == "value" && r.schema != nil:
 			copied = r.schema.shown
 		case r.part == "value":
@@ -186,7 +202,9 @@ func (r *mqRecords) declareMessage() {
 	case "key":
 		r.declarePlain(m.Key)
 	case "headers":
-		r.declareHeaders(m)
+		declareMqFields(m.Headers)
+	case "properties":
+		declareMqFields(m.Properties)
 	}
 }
 
@@ -203,18 +221,18 @@ func (r *mqRecords) declarePlain(text string) {
 	})
 }
 
-func (r *mqRecords) declareHeaders(m *mqMessage) {
-	if len(m.Headers) == 0 {
+func declareMqFields(fields map[string]string) {
+	if len(fields) == 0 {
 		mqNotice("—")
 		return
 	}
 	ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
 		ui.Column().FillWidth().PadY(4).Children(func() {
-			for _, name := range slices.Sorted(maps.Keys(m.Headers)) {
+			for _, name := range slices.Sorted(maps.Keys(fields)) {
 				ui.Key(name)
 				ui.Row().FillWidth().PadX(12).PadY(6).Gap(12).Items(ui.Start).DrawOver(drawLowerEdge).Children(func() {
 					ui.Wrap(name).FontSize(12).LineHeight(18).Weight(gfx.WeightMedium).Color(ink).Width(200).Shrink(0).OverflowWrap(ui.OverflowWrapAnywhere)
-					ui.Wrap(m.Headers[name]).FontSize(12).LineHeight(18).Mono().Color(ink).Basis(0).Grow(1).MinWidth(0).OverflowWrap(ui.OverflowWrapAnywhere)
+					ui.Wrap(fields[name]).FontSize(12).LineHeight(18).Mono().Color(ink).Basis(0).Grow(1).MinWidth(0).OverflowWrap(ui.OverflowWrapAnywhere)
 				})
 			}
 		})

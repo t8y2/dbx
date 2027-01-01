@@ -31,6 +31,7 @@ type script struct {
 	text       string
 	source     target
 	statements []statement
+	requests   bool // they are requests to Elasticsearch
 	reading    bool
 }
 
@@ -52,12 +53,14 @@ func (s *script) update(tab *queryTab, sql string) {
 	s.reading, s.statements, s.text = true, nil, ""
 	w.background.run(func() func() {
 		statements, _ := w.core.statements(at, sql, plain)
-		return func() { s.reading, s.text, s.source, s.statements = false, sql, at, statements }
+		return func() {
+			s.reading, s.text, s.source, s.statements, s.requests = false, sql, at, statements, tab.speaksElastic() && isRequest(sql)
+		}
 	})
 }
 
 func (s *script) read(tab *queryTab, sql string) {
-	s.text, s.source = sql, tab.at
+	s.text, s.source, s.requests = sql, tab.at, tab.speaksElastic() && isRequest(sql)
 	s.statements, _ = tab.workspace.core.statements(tab.at, sql, tab.mongo.sql)
 }
 
@@ -68,11 +71,13 @@ func (s *script) at(caret int) (statement, bool) {
 	lineStart := strings.LastIndexByte(s.text[:caret], '\n') + 1
 	line := s.text[lineStart:lineEnd(s.text, caret)]
 	code := strings.TrimSpace(line)
-	if code == "" || strings.HasPrefix(code, "--") || strings.HasPrefix(code, "//") {
+	if code == "" || !s.requests && (strings.HasPrefix(code, "--") || strings.HasPrefix(code, "//")) {
 		return statement{}, false
 	}
 	for i, found := range s.statements {
 		switch {
+		case caret < found.Start && s.requests:
+			return found, true // in the comments before it
 		case caret < found.Start:
 			// In front of a statement on its own line.
 			before := s.text[lineStart:found.Start]
@@ -167,7 +172,7 @@ func (e *sqlEditor) runIn(script, sql string, start int) {
 		})
 	}
 	switch {
-	case e.shell(), e.tab.speaksRedis():
+	case e.shell(), e.tab.speaksRedis(), isRequest(sql) && e.tab.speaksElastic():
 		run(sql) // which has no parameters
 	case e.tab.speaksMongo():
 		e.translate(sql, run)

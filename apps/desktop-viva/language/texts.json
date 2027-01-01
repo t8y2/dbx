@@ -1012,6 +1012,18 @@
       "zh-CN": "会话 {pid}",
       "zh-TW": "工作階段 {pid}"
     },
+    "{product} index: {name}\nDocument _id: {id}": {
+      "zh-CN": "{product} 索引：{name}\n文档 _id：{id}",
+      "zh-TW": "{product} 索引：{name}\n文件 _id：{id}"
+    },
+    "Clause": {
+      "zh-CN": "子句",
+      "zh-TW": "子句"
+    },
+    "{count} searches": {
+      "zh-CN": "{count} 次搜索",
+      "zh-TW": "{count} 次搜尋"
+    },
     "Client private key": {
       "zh-CN": "客户端私钥",
       "zh-TW": "用戶端私密金鑰"

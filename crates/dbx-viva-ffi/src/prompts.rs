@@ -38,6 +38,8 @@ pub(crate) enum Event {
     Question(Box<SshPromptRequest>),
     Notice(SshHostKeyNotice),
     Password(PasswordQuestion),
+    /// This client began to back a database up, or is done with it.
+    Backup(bool),
     End,
 }
 
@@ -65,6 +67,10 @@ impl Prompts {
     /// Send an event of this library. It reports whether that could be done.
     pub(crate) fn tell(&self, event: Event) -> bool {
         self.own.try_send(event).is_ok()
+    }
+
+    pub(crate) fn events(&self) -> mpsc::Sender<Event> {
+        self.own.clone()
     }
 
     async fn next(&self) -> Event {

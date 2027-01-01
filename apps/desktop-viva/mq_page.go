@@ -66,6 +66,10 @@ type mqPage struct {
 	asking  mqRequest
 	area    gfx.Rect
 	confirm mqQuestion
+
+	hosts        []string // the virtual hosts of RabbitMQ
+	hosting      mqRequest
+	newNamespace mqNamespaceForm
 }
 
 // openMq shows the page of a connection, on a tenant when it is not empty.
@@ -154,6 +158,9 @@ func (p *mqPage) baseTitle() string {
 func (p *mqPage) load() {
 	p.asked = true
 	p.connect()
+	if p.is(rabbitQueue) {
+		p.loadHosts()
+	}
 	p.show(p.side)
 }
 
@@ -308,7 +315,10 @@ func (p *mqPage) show(side mqSide) {
 }
 
 func (p *mqPage) makePanel() mqPanel {
+	rabbit := p.is(rabbitQueue)
 	switch p.side {
+	case mqNamespacesSide:
+		return newMqNamespaces(p)
 	case mqTopicsSide:
 		return newMqTopics(p)
 	case mqSubscriptionsSide:
@@ -316,16 +326,31 @@ func (p *mqPage) makePanel() mqPanel {
 	case mqGroupsSide:
 		return newKafkaGroups(p)
 	case mqMonitoringSide:
+		if rabbit && p.can.ClusterMonitoring {
+			return newRabbitMonitor(p)
+		}
 		return newMqMonitor(p)
 	case mqClientsSide:
+		if rabbit && p.can.ClientConnections {
+			return newRabbitClients(p)
+		}
 		return newMqClients(p)
 	case mqMessagesSide:
+		if !p.is(kafkaQueue) {
+			return newMqMessagePage(p)
+		}
 		return newKafkaMessages(p)
 	case mqBrokerSide:
 		return newMqBrokers(p)
 	case mqPoliciesSide:
+		if rabbit && p.can.Policies {
+			return newRabbitPolicies(p)
+		}
 		return newMqPolicies(p)
 	case mqPermissionsSide:
+		if rabbit && p.can.UserPermissions {
+			return newRabbitUsers(p)
+		}
 		return newMqPermissions(p)
 	}
 	return nil
@@ -377,6 +402,7 @@ func (p *mqPage) declare() {
 			}
 		})
 	})
+	p.newNamespace.declare(p)
 	p.confirm.declare(p)
 }
 
@@ -493,6 +519,9 @@ func (p *mqPage) declareSides() {
 				}
 			}
 		})
+		if p.is(rabbitQueue) {
+			p.declareHosts()
+		}
 	})
 }
 

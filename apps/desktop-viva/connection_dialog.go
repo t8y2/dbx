@@ -41,6 +41,7 @@ type connectionDialog struct {
 	task      int // tells the reply of the last test or save from one it replaced
 	busy      dialogWork
 	group     string // that a new connection goes in
+	otherPort int    // of the other mode of an Elasticsearch connection
 	byURL     bool   // a MongoDB server is entered as a connection string
 	showNotes bool   // of all connections, in the sidebar
 	tested    []byte // the connection that its information is about
@@ -161,6 +162,7 @@ func (d *connectionDialog) choose(kind *connectionKind) {
 	if d.kind != kind {
 		d.kind = kind
 		d.config.become(kind)
+		d.otherPort = 0
 		d.beginMq()
 		d.fieldStates, d.urls, d.builder = newFieldStates(), map[string]string{}, urlBuilder{}
 		d.manual, d.kerberos, d.spanner = false, false, ""
@@ -198,6 +200,12 @@ func (d *connectionDialog) ready() (connectionDraft, error) {
 	config.Info = d.verified()
 	if d.kind.isMongo() {
 		config.completeMongo(d.byURL)
+	}
+	if d.kind.isType("elasticsearch") {
+		config.completeElastic()
+	}
+	if speaksElastic(config.DatabaseType) && (strings.TrimSpace(config.ClientCert) == "") != (strings.TrimSpace(config.ClientKey) == "") {
+		return connectionDraft{}, errors.New(tr("Client certificate and private key must be provided together."))
 	}
 	config.Layers = append([]transportLayer{}, d.config.Layers...)
 	config.ProductionDatabases = append([]string{}, d.config.ProductionDatabases...)

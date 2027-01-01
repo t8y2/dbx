@@ -18,6 +18,8 @@ use dbx_core::xlsx_export::{XlsxWorksheetData, build_xlsx_workbook_multi_with_fo
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::elastic::speaks_elastic;
+use crate::elastic_editor;
 use crate::mongo_export::{Found, Pages, Shown};
 use crate::query::{query_error, statement_error};
 use crate::safety::writes;
@@ -144,7 +146,12 @@ impl Session {
                 // These are laid out as a whole, so the core has no writer that streams them.
                 let rows = tokio::select! {
                     _ = task.cancellation.cancelled() => return Err(CANCELLED.into()),
-                    rows = read_all(&state, &request.target, &request.sql) => rows?,
+                    rows = async {
+                        match speaks_elastic(database_type) {
+                            true => elastic_editor::read_all(&state, &request.target, &request.sql).await,
+                            false => read_all(&state, &request.target, &request.sql).await,
+                        }
+                    } => rows?,
                 };
                 write_rows(ExportRequest { rows: Some(rows), ..request }, stage.path(), database_type)?
             } else {

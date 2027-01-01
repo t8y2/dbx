@@ -213,6 +213,12 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 		}
 		return
 	}
+	if n.kind == connectionNode && s.workspace.databaseType(n.at) == "elasticsearch" && s.connected(n) {
+		if !s.workspace.readOnlyNow(n.at.ConnectionID) && menu.Item(tr("Create index")).Icon(lucide.Plus).Clicked() {
+			ui.After(func() { s.workspace.elastic.create.ask(s.workspace, n.at.ConnectionID) })
+		}
+		return
+	}
 	if n.kind == connectionNode && s.workspace.databaseType(n.at) == "redis" && s.connected(n) {
 		if menu.Item(tr("Instance Info")).Icon(lucide.Info).Clicked() {
 			ui.After(func() { s.workspace.openRedisDashboard(n.at.ConnectionID) })

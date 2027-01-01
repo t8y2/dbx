@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -60,6 +62,19 @@ func TestRedisEndpoints(t *testing.T) {
 	}{"a": {"a", 5}, "a:7": {"a", 7}, "redis://u:p@a:7/0": {"a", 7}, "[::1]:7": {"::1", 7}, "[::1]": {"::1", 5}, "::1": {"::1", 5}, "a:x": {"a", 5}} {
 		if host, port := redisEndpoint(node, 5); host != want.host || port != want.port {
 			t.Errorf("%s is %s and %d", node, host, port)
+		}
+	}
+}
+
+func TestAStoredConnectionCanBeSavedAgain(t *testing.T) {
+	config, err := decodeConfig([]byte(`{"id":"a","name":"A","db_type":"mysql","driver_profile":"mysql","host":"h","port":3306}`))
+	if err != nil || config.complete() != nil {
+		t.Fatal("the connection is not complete")
+	}
+	written, _ := json.Marshal(config)
+	for _, list := range []string{"redis_key_templates", "agent_java_options", "jdbc_driver_paths"} {
+		if strings.Contains(string(written), `"`+list+`":null`) {
+			t.Errorf("%s is null, which the core refuses", list)
 		}
 	}
 }

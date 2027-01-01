@@ -195,7 +195,7 @@ func (f *documentField) write(text string, from, to int) {
 // not because of something typed.
 func (f *documentField) suggest(asked bool) {
 	editor := f.input.GetEditor()
-	if editor == nil {
+	if editor == nil || f.page.elastic() { // the web client only suggests for MongoDB
 		return
 	}
 	text, selection := f.input.Text(), editor.Selection()
@@ -274,7 +274,7 @@ func (f *documentField) format() {
 	w, text := f.page.workspace, f.input.Text()
 	w.background.run(func() func() {
 		var formatted string
-		err := w.core.call("mongo.format", map[string]string{"text": text}, &formatted)
+		err := w.core.call(f.page.method("format"), map[string]string{"text": text}, &formatted)
 		return func() {
 			if err != nil {
 				w.report(err)
@@ -326,15 +326,19 @@ func (f *documentField) declare(before func()) {
 		label = mutedInk
 	}
 	ui.Key(f.name)
+	name := f.name
+	if name == "find" && f.page.elastic() {
+		name = "filter"
+	}
 	beside := func() ui.Box { return ui.Row().Height(conditionLine).Shrink(0).Gap(4).Items(ui.Center) }
 	ui.Row().Fill().PadX(8).PadTop(5).Gap(4).Items(ui.Start).Children(func() {
 		beside().Children(func() {
 			if before != nil {
 				before()
 			}
-			ui.Text(f.name).FontSize(12).Weight(gfx.WeightMedium).Color(label)
+			ui.Text(name).FontSize(12).Weight(gfx.WeightMedium).Color(label)
 		})
-		field := ui.TextArea(&f.input, f.name, "{}").Basis(0).Grow(1).Height(f.height()).Pad(0).Border(0, ui.Color{}).Radius(0).Background(ui.Color{}).
+		field := ui.TextArea(&f.input, name, "{}").Basis(0).Grow(1).Height(f.height()).Pad(0).Border(0, ui.Color{}).Radius(0).Background(ui.Color{}).
 			FontSize(12).LineHeight(conditionLine).Mono().EnterRouting(true).OnKey(f.keys).DrawOver(func(d *ui.DrawContext) {
 			if f.bounds.Width != d.Rect.Width {
 				d.Canvas.RequestFrame() // its lines wrap elsewhere now
@@ -365,10 +369,10 @@ func (f *documentField) declare(before func()) {
 			if f.blank() {
 				return
 			}
-			if smallIcon(trf("Format JSON of %s", f.name), lucide.Braces) {
+			if smallIcon(trf("Format JSON of %s", name), lucide.Braces) {
 				f.format()
 			}
-			if smallIcon(trf("Clear %s", f.name), lucide.X) {
+			if smallIcon(trf("Clear %s", name), lucide.X) {
 				f.set("{}")
 				f.page.apply()
 			}

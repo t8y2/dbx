@@ -68,6 +68,7 @@ func (w *workspace) listen() {
 				Question *serverQuestion   `json:"question"`
 				Notice   *serverNotice     `json:"notice"`
 				Password *passwordQuestion `json:"password"`
+				Backup   *bool             `json:"backup"`
 			}
 			if w.core.call("prompts.next", struct{}{}, &reply) != nil || json.Unmarshal(reply, &event) != nil {
 				return // the end is a word and not an object
@@ -79,6 +80,10 @@ func (w *workspace) listen() {
 					}
 					if event.Password != nil {
 						w.passwords.ask(*event.Password)
+					}
+					if event.Backup != nil {
+						w.backups.busy = *event.Backup
+						w.readBackups()
 					}
 					if event.Notice != nil {
 						w.toaster.Show(event.Notice.text(), "", ui.ToastWarning)

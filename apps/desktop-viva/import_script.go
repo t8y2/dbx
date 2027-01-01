@@ -108,7 +108,7 @@ func (d *sqlFileRun) ready() bool {
 func (d *sqlFileRun) running() bool { return d.run != nil && d.run.task.running() }
 
 func (d *sqlFileRun) choose() (string, error) {
-	paths, err := app.OpenFiles(app.OpenFileOptions{Title: "Select SQL file", Filters: []app.FileFilter{{Name: "SQL", Pattern: "*.sql;*.txt;*.sql.gz"}}})
+	paths, err := app.OpenFiles(app.OpenFileOptions{Title: "Select SQL file", Filters: []app.FileFilter{{Name: "SQL", Pattern: "*.sql;*.txt;*.sql.gz;*.nb3"}}})
 	if err != nil || len(paths) == 0 {
 		return "", err
 	}

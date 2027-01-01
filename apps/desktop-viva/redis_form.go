@@ -211,6 +211,7 @@ func normalNodes(text string) []string {
 // in. The first node of a list is also the host.
 func (c *connectionConfig) completeRedis() error {
 	if c.DatabaseType != "redis" {
+		c.KeyTemplates = []string{} // the core leaves an empty list out, and takes no null
 		return nil
 	}
 	nodes, port := []string(nil), 0

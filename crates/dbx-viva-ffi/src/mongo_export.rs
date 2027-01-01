@@ -10,6 +10,7 @@ use dbx_core::document_ops::find_documents_core;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::elastic_documents;
 use crate::export::Format;
 use crate::mongo_documents::{Conditions, Source};
 use crate::mongo_script;
@@ -25,23 +26,42 @@ pub(crate) enum Found {
     Collection(Conditions),
     /// A find() of the shell.
     Command(String),
+    /// The conditions over an index of Elasticsearch.
+    Index(elastic_documents::Conditions),
 }
 
 impl Found {
-    /// The documents after the first `skip`.
-    async fn page(&self, state: &AppState, target: &Target, skip: usize, limit: usize) -> Result<Source, String> {
+    /// The documents after the first `skip`, or from a cursor on, and whether there are more.
+    async fn page(
+        &self,
+        state: &AppState,
+        target: &Target,
+        skip: usize,
+        limit: usize,
+        cursor: &mut Option<String>,
+    ) -> Result<(Source, bool), String> {
         let (id, database) = (&target.connection_id, &target.database);
-        match self {
+        let source = match self {
             Self::Collection(conditions) => {
                 let query = conditions.query(skip as u64, limit as i64)?;
                 let (filter, sort) = (query.filter.as_deref(), query.sort.as_deref());
                 let (name, skip, limit) = (&conditions.name, skip as u64, limit as i64);
                 let found =
                     find_documents_core(state, id, database, name, skip, limit, filter, None, sort, None, None, false);
-                Ok(Source::from(found.await?))
+                Source::from(found.await?)
             }
-            Self::Command(text) => read_found(state, id, database, text, skip, limit).await,
-        }
+            Self::Command(text) => read_found(state, id, database, text, skip, limit).await?,
+            Self::Index(conditions) => {
+                let (source, next) = conditions.read(state, id, limit, cursor.as_deref()).await?;
+                let more = next.is_some();
+                if more {
+                    *cursor = next;
+                }
+                return Ok((source, more));
+            }
+        };
+        let more = source.len() >= limit;
+        Ok((source, more))
     }
 
     /// Write the documents page by page and return their number. The columns are those the
@@ -59,19 +79,28 @@ impl Found {
         progress: impl Fn(u64),
     ) -> Result<u64, String> {
         let mut read = 0;
-        loop {
-            let source = tokio::select! {
-                _ = task.cancellation.cancelled() => return Err(crate::export::CANCELLED.into()),
-                page = self.page(state, target, read, limit) => page?,
+        let mut cursor = None;
+        let result = loop {
+            let page = tokio::select! {
+                _ = task.cancellation.cancelled() => break Err(crate::export::CANCELLED.into()),
+                page = self.page(state, target, read, limit, &mut cursor) => page,
             };
-            let found = source.len();
-            write(exported(&source, columns, format, false)?)?;
-            read += found;
+            let written = page.and_then(|(source, more)| {
+                write(exported(&source, columns, format, false)?)?;
+                read += source.len();
+                Ok(more)
+            });
             progress(read as u64);
-            if found < limit {
-                return Ok(read as u64);
+            match written {
+                Ok(true) => {}
+                Ok(false) => break Ok(read as u64),
+                Err(error) => break Err(error),
             }
+        };
+        if let Some(cursor) = cursor {
+            elastic_documents::release(state, &target.connection_id, &cursor).await;
         }
+        result
     }
 }
 
@@ -85,7 +114,19 @@ fn exported(source: &Source, columns: &[String], format: Format, shown: bool) ->
         json: bool,
         shown: bool,
     }
-    mongo_script::call("exported", &Request { source, columns, json: format == Format::Json, shown })
+    let request = Request { source, columns, json: format == Format::Json, shown };
+    if !source.is_text() {
+        return mongo_script::call("exported", &request);
+    }
+    let mut rows: Vec<Vec<Value>> = mongo_script::call("elasticRows", &request)?;
+    for cell in rows.iter_mut().flatten() {
+        // JSON with the numbers that the script has no place for; see js/elastic.ts.
+        if let Value::Object(whole) = cell {
+            let text = whole.remove("raw").unwrap_or_default();
+            *cell = text.as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(text);
+        }
+    }
+    Ok(rows)
 }
 
 /// The documents that rows of a grid were made of.

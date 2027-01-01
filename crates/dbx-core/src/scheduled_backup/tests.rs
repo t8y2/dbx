@@ -292,6 +292,43 @@ async fn imported_navicat_archives_record_their_source_and_web_imports_stay_in_t
     assert_eq!(service.file(&run.id, 0).await.unwrap(), archive.canonicalize().unwrap());
 }
 
+#[test]
+fn a_complete_file_gets_its_name_without_replacing_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let (partial, path) = (dir.path().join("app.sql.partial"), dir.path().join("app.sql"));
+    std::fs::write(&partial, "SELECT 1;").unwrap();
+    super::engine::publish_backup_file(&partial, &path).unwrap();
+    assert!(!partial.exists());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;");
+    std::fs::write(&partial, "SELECT 2;").unwrap();
+    assert!(super::engine::publish_backup_file(&partial, &path).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;");
+}
+
+#[tokio::test]
+async fn what_an_interrupted_run_left_can_be_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("backups");
+    std::fs::create_dir(&root).unwrap();
+    let service = service(dir.path(), None).await;
+    let partial = root.join("app.sql.gz.partial");
+    std::fs::write(&partial, "half").unwrap();
+    let mut run = service.store.enqueue(request(schedule(&root).config)).await.unwrap();
+    service.store.claim(false).await.unwrap();
+    run.files = vec![BackupFile {
+        database: "app".into(),
+        schema: "app".into(),
+        display_name: "app".into(),
+        file_path: partial.to_string_lossy().into_owned(),
+        owned: true,
+    }];
+    service.store.progress(run.clone()).await.unwrap();
+    service.store.recover().await.unwrap();
+    assert!(service.file(&run.id, 0).await.is_err(), "not a backup to restore");
+    service.delete_runs(vec![run.id]).await.unwrap();
+    assert!(!partial.exists());
+}
+
 #[tokio::test]
 async fn deletion_removes_emptied_run_directories_but_keeps_shared_ones_and_the_root() {
     let dir = tempfile::tempdir().unwrap();

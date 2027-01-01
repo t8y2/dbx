@@ -7,6 +7,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::compare;
+use crate::elastic_editor;
 use crate::etcd;
 use crate::kv;
 use crate::mongo_files;
@@ -50,6 +51,7 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "ai.exportChat" => with(params, |chat| session.export_ai_chat(chat)),
         "ai.proposal" => with(params, |reply| session.ai_proposal(reply)),
         "ai.ask" => with(params, |question| session.ask_ai(question)),
+        "backups.command" => with(params, |command| session.backup_command(command)),
         "editor.format" => with(params, |request| session.format_sql(request)),
         "editor.cancelScript" => with(params, |task| session.cancel_script(task)),
         "editor.prepare" => with(params, |request| session.prepare_sql(request)),
@@ -225,6 +227,22 @@ fn call(session: &Session, method: &str, params: &str) -> Result<Box<RawValue>, 
         "source.read" => with(params, |request| session.read_source(request)),
         "source.statements" => with(params, |edited| session.source_statements(edited)),
         "tree.disconnect" => with(params, |target| session.disconnect(target)),
+        "elastic.metadata" => with(params, |request| session.elastic_metadata(request)),
+        "elastic.page" => with(params, |request| session.elastic_page(request)),
+        "elastic.release" => with(params, |request| session.release_elastic(request)),
+        "elastic.count" => with(params, |request| session.elastic_count(request)),
+        "elastic.plan" => with(params, |request| session.plan_elastic(request)),
+        "elastic.save" => with(params, |request| session.save_elastic(request)),
+        "elastic.format" => with(params, |request: Value| mongo_script::call::<Value>("elasticFormat", &request)),
+        "elastic.document" => with(params, |request: Value| mongo_script::call::<Value>("elasticDocument", &request)),
+        "elastic.json" => with(params, |request: Value| mongo_script::call::<Value>("elasticJson", &request)),
+        "elastic.fields" => with(params, |request: Value| mongo_script::call::<Value>("elasticFields", &request)),
+        "elastic.rules" => with(params, |request: Value| mongo_script::call::<Value>("elasticRules", &request)),
+        "elastic.suggest" => with(params, |request| session.suggest_elastic(request)),
+        "elastic.problems" => with(params, elastic_editor::problems),
+        "elastic.profile" => with(params, |request: Value| mongo_script::call::<Value>("elasticProfile", &request)),
+        "elastic.layout" => with(params, |request: Value| elastic_editor::layout(&request)),
+        "elastic.clear" => with(params, |request| session.clear_elastic(request)),
         "mongo.page" => with(params, |request| session.mongo_page(request)),
         "mongo.count" => with(params, |request| session.mongo_count(request)),
         "mongo.plan" => with(params, |request| session.plan_mongo(request)),

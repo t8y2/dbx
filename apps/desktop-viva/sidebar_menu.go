@@ -43,6 +43,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		s.declareDatabaseGroupMenu(row, n)
 		return
 	}
+	if s.declareElasticMenu(row, n) {
+		return
+	}
 	if s.declareMongoMenu(row, n) {
 		return
 	}

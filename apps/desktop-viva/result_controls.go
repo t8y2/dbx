@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -60,6 +61,9 @@ func rule() { ui.Row().FillWidth().Height(1).Shrink(0).Background(hairline) }
 
 // quoteJSON is text as a JSON string.
 func quoteJSON(text string) string {
-	quoted, _ := json.Marshal(text)
-	return string(quoted)
+	var quoted strings.Builder
+	encoder := json.NewEncoder(&quoted)
+	encoder.SetEscapeHTML(false) // it is read by people
+	_ = encoder.Encode(text)
+	return strings.TrimSpace(quoted.String())
 }

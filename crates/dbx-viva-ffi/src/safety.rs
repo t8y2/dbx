@@ -15,6 +15,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::elastic::speaks_elastic;
+use crate::elastic_editor;
 use crate::mongo_shell;
 use crate::redis;
 use crate::redis_editor;
@@ -151,6 +153,19 @@ impl Session {
                 let mut questions = redis_editor::questions(&connection, &database, &script.sql, script.again, guards)?;
                 questions.read_only &= connection.read_only && !unlocked;
                 return Ok(questions);
+            }
+            if speaks_elastic(connection.db_type) {
+                let requests = elastic_editor::requests(&script.sql)?;
+                if !requests.is_empty() {
+                    let write = requests.iter().any(|r| writes(&script.sql[r.start..r.end], connection.db_type));
+                    let dangerous = requests.iter().any(|request| request.dangerous) || script.again && write;
+                    return Ok(Questions {
+                        read_only: write && connection.read_only && !unlocked,
+                        production: write && is_production_database(&connection, &database),
+                        dangerous: dangerous && settings[CONFIRM].as_bool().unwrap_or(true),
+                        ..Questions::default()
+                    });
+                }
             }
             let mut questions = questions(&connection, &database, &script.sql, &settings, unlocked);
             if script.again && settings[CONFIRM].as_bool().unwrap_or(true) {

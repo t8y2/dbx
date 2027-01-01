@@ -15,19 +15,23 @@ import (
 
 // mqSender writes a message to a topic (SendMessagePanel.vue).
 type mqSender struct {
-	page     *mqPage
-	topic    string
-	key      string
-	text     string
-	headers  string
-	open     bool // the headers are shown
-	request  mqRequest
-	problem  string
-	sent     string // what was told of the last message
+	page    *mqPage
+	topic   string
+	key     string
+	text    string
+	headers string
+	open    bool // the headers are shown
+	request mqRequest
+	problem string
+	sent    string // what was told of the last message
+
+	// For RabbitMQ.
 	exchange string
 	routing  string
 	more     bool // the properties are shown
 	fields   map[string]*string
+	names    mqNameField
+	topics   []mqTopic // to choose from
 }
 
 type mqSent struct {
@@ -73,7 +77,12 @@ func (s *mqSender) send() {
 	if key := strings.TrimSpace(s.key); key != "" {
 		request["key"] = key
 	}
-	operation := mqOperation("Send message", "topic", topic, "key", strings.TrimSpace(s.key), "headers", strings.Join(strings.Fields(s.headers), " "), "content", mqPreview(s.text))
+	host, properties := "", ""
+	if p.is(rabbitQueue) {
+		host, properties = s.forRabbit(request)
+	}
+	routing, _ := request["routingKey"].(string)
+	operation := mqOperation("Send message", "virtual host", host, "exchange", strings.TrimSpace(s.exchange), "routing key", routing, "properties", properties, "topic", topic, "key", strings.TrimSpace(s.key), "headers", strings.Join(strings.Fields(s.headers), " "), "content", mqPreview(s.text))
 	p.workspace.guardMq(p.at, operation, func() {
 		mqRead(p, &s.request, "mq.send", map[string]any{"req": request}, func(sent mqSent) {
 			partition, offset := "-", "-"
@@ -91,9 +100,23 @@ func (s *mqSender) declare(fixed bool) {
 	p := s.page
 	ui.Column().FillWidth().MaxWidth(900).Gap(14).Children(func() {
 		mqField(tr("Target topic")+" *", func() {
-			ui.TextField(&s.topic, tr("Target topic"), tr("Select a topic")).FillWidth().Disabled(fixed)
+			if fixed {
+				ui.TextField(&s.topic, tr("Target topic"), tr("Select a topic")).FillWidth().Disabled(true)
+				return
+			}
+			s.names.declare(&s.topic, tr("Target topic"), tr("Select a topic"), topicNames(s.topics))
 		})
 		mqField(tr("Message key"), func() { ui.TextField(&s.key, tr("Message key"), tr("Optional")).FillWidth() })
+		rabbit := p.is(rabbitQueue)
+		if rabbit {
+			mqField(tr("Exchange"), func() {
+				ui.TextField(&s.exchange, tr("Exchange"), tr("Empty = default exchange")).FillWidth()
+				mqHint(tr("When set, the message is published to this exchange instead of directly to the queue."))
+			})
+			if strings.TrimSpace(s.exchange) != "" {
+				mqField(tr("Routing key"), func() { ui.TextField(&s.routing, tr("Routing key"), tr("Optional")).FillWidth() })
+			}
+		}
 		ui.Key("content")
 		ui.Column().FillWidth().Gap(6).Children(func() {
 			ui.Row().FillWidth().Items(ui.Center).Children(func() {
@@ -110,6 +133,9 @@ func (s *mqSender) declare(fixed bool) {
 		})
 		if mqFold(&s.open, "Headers", strings.TrimSpace(s.headers) != "") {
 			ui.TextArea(&s.headers, tr("Headers"), tr("key: value (one per line)")).FillWidth().Height(76).Mono().FontSize(13)
+		}
+		if rabbit && mqFold(&s.more, "Properties", len(s.properties()) > 0) {
+			s.declareProperties()
 		}
 		mqProblem(firstText(s.problem, s.request.failure))
 		ui.Row().Gap(12).Items(ui.Center).Children(func() {

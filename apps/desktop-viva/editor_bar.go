@@ -79,8 +79,8 @@ func (e *sqlEditor) declareBar() {
 			color: runAllInk, disabled: busy || empty}).clicked() {
 			e.runAll()
 		}
-		if e.tab.speaksMongo() {
-			// Its find() explains itself.
+		if e.tab.speaksMongo() || e.tab.speaksElastic() {
+			// A find() explains itself, and a search is profiled.
 		} else if e.tab.speaksRedis() {
 			e.tab.workspace.declareRedisGuard() // there are no plans
 		} else if e.tab.results.plan.loading {
@@ -157,7 +157,10 @@ func (e *sqlEditor) narrowness() int {
 		padding = 24 + 26 // with the gaps between the pickers
 	)
 	pickers := float32(0)
-	for _, label := range []string{e.tab.workspace.connectionName(at.ConnectionID), cmp.Or(at.Database, tr("Select database")), cmp.Or(at.Schema, tr("Select schema"))} {
+	for i, label := range []string{e.tab.workspace.connectionName(at.ConnectionID), cmp.Or(at.Database, tr("Select database")), cmp.Or(at.Schema, tr("Select schema"))} {
+		if i > 0 && e.tab.speaksElastic() {
+			break
+		}
 		if (e.tab.speaksMongo() || e.tab.speaksRedis()) && label == tr("Select schema") {
 			continue
 		}
@@ -261,12 +264,16 @@ func (e *sqlEditor) compress() {
 	if span.Start == span.End {
 		span.Start, span.End = 0, len(e.text())
 	}
+	if e.tab.requests() {
+		e.rewrite(span, compressRequests(e.text()[span.Start:span.End]))
+		return
+	}
 	e.rewrite(span, e.dialect.compress(e.text()[span.Start:span.End]))
 }
 
 // recaseKeywords gives the keywords of the selection or the script the chosen case.
 func (e *sqlEditor) recaseKeywords(lower bool) {
-	if e.shell() {
+	if e.shell() || e.tab.requests() {
 		return // its names are what they are
 	}
 	span := e.selection()

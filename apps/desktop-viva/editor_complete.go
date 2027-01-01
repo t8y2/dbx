@@ -48,7 +48,7 @@ func (e *sqlEditor) beforeEdit() editMark {
 
 // afterEdit opens, narrows or closes the list for what was typed.
 func (e *sqlEditor) afterEdit(before editMark, event window.TextEvent) {
-	if e.shell() {
+	if e.shell() || e.completesRequest() {
 		e.afterShellEdit(before, event)
 		return
 	}
@@ -106,7 +106,7 @@ func (e *sqlEditor) opensCompletion(typed string) bool {
 }
 
 func (e *sqlEditor) startCompletion() {
-	if e.shell() {
+	if e.shell() || e.completesRequest() {
 		e.suggestShell(true, false)
 		return
 	}
@@ -194,7 +194,7 @@ var placeholder = regexp.MustCompile(`\$\{([^}]*)\}`)
 func (e *sqlEditor) accept(item completion) {
 	start, end := e.completion.start, e.caret()+item.over
 	insert := item.apply
-	if !prefs.SpaceAfterCompletion && !e.shell() {
+	if !prefs.SpaceAfterCompletion && !e.shell() && !e.completesRequest() {
 		insert = strings.TrimSuffix(insert, " ")
 	}
 	if strings.HasSuffix(insert, " ") && end < len(e.text()) && e.text()[end] == ' ' {
@@ -257,7 +257,7 @@ func (e *sqlEditor) declareCompletion() {
 	if !list.active {
 		return
 	}
-	if metadata := &e.tab.workspace.metadata; metadata.version != list.version && !e.shell() && !e.tab.speaksRedis() {
+	if metadata := &e.tab.workspace.metadata; metadata.version != list.version && !e.shell() && !e.completesRequest() && !e.tab.speaksRedis() {
 		// What was being read has arrived.
 		if context, ok := readContext(e.dialect, e.text(), e.caret()); ok {
 			e.fillCompletion(context)

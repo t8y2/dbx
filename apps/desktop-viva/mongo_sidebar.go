@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"strings"
 
@@ -228,7 +229,7 @@ func (w *workspace) guardMongo(at target, source, shell string, proceed func()) 
 				return
 			}
 			gate.questions = questions
-			gate.preview.show(dialectFor("mongodb"), shell)
+			gate.preview.show(languageOf(shell, w.databaseType(at)), shell)
 			gate.next()
 		}
 	})
@@ -253,6 +254,9 @@ type mongoQuestion struct {
 	open                           bool
 	title, message, detail, action string
 	shell                          string // shown when it is not ""
+	language                       string // of the shell, MongoDB's when it is ""
+	typed                          string // what the user has to type to agree
+	answer                         string
 	preview                        sqlPreview
 	agreed                         func()
 }
@@ -260,7 +264,7 @@ type mongoQuestion struct {
 func (q *mongoQuestion) ask(question mongoQuestion) {
 	question.open = true
 	*q = question
-	q.preview.show(dialectFor("mongodb"), q.shell)
+	q.preview.show(languageOf(q.shell, cmp.Or(q.language, "mongodb")), q.shell)
 }
 
 func (q *mongoQuestion) declare() {
@@ -278,11 +282,14 @@ func (q *mongoQuestion) declare() {
 			if q.shell != "" {
 				q.preview.declare()
 			}
+			if q.typed != "" {
+				titled(trf("Type %s to confirm", q.typed), func() { ui.TextField(&q.answer, tr("Confirm"), q.typed).FillWidth() }).FillWidth()
+			}
 		})
 	}, func() {
 		ui.Spacer()
 		cancel = textButton("Cancel", outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
-		agreed = textButton(q.action, dangerButton, nil).Clicked()
+		agreed = enabled(textButton(q.action, dangerButton, nil), strings.TrimSpace(q.answer) == q.typed).Clicked()
 	})
 	if agreed {
 		ui.After(q.agreed)

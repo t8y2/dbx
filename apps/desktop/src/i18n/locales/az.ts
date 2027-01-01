@@ -759,6 +759,8 @@ export default withEnglishFallback({
     historyLoadMore: "Daha çox yüklə",
   },
   sidebar: {
+    splitConnections: "Bağlantıları və obyektləri yanaşı göstər",
+    pickConnection: "Soldan bağlantı seçin",
     sqlServerDatabaseStatus: {
       restoring: "Bərpa edilir",
       recovering: "Bərpa prosesi gedir",

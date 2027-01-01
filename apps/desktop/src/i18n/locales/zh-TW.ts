@@ -1251,6 +1251,8 @@ export default withEnglishFallback({
     noMatch: "沒有符合項目",
   },
   sidebar: {
+    splitConnections: "分欄顯示連線與物件",
+    pickConnection: "請從左欄選擇連線",
     sqlServerDatabaseStatus: {
       restoring: "還原中",
       recovering: "復原中",

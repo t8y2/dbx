@@ -1346,6 +1346,8 @@ export default withEnglishFallback({
     noMatch: "ไม่ตรงกัน",
   },
   sidebar: {
+    splitConnections: "แสดงการเชื่อมต่อและวัตถุเคียงข้างกัน",
+    pickConnection: "เลือกการเชื่อมต่อทางด้านซ้าย",
     sqlServerDatabaseStatus: {
       restoring: "กำลังกู้คืนจากสำรอง",
       recovering: "กำลังกู้ระบบ",

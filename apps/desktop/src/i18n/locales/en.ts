@@ -1481,6 +1481,8 @@ export default {
     noMatch: "No matches",
   },
   sidebar: {
+    splitConnections: "Show connections and objects side by side",
+    pickConnection: "Select a connection on the left",
     sqlServerDatabaseStatus: {
       restoring: "Restoring",
       recovering: "Recovering",

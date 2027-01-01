@@ -1242,6 +1242,8 @@ export default withEnglishFallback({
     noMatch: "Совпадений нет",
   },
   sidebar: {
+    splitConnections: "Показывать подключения и объекты рядом",
+    pickConnection: "Выберите подключение слева",
     sqlServerDatabaseStatus: {
       restoring: "Восстановление из копии",
       recovering: "Восстановление",

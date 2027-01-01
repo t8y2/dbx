@@ -122,13 +122,37 @@ describe("query execution ownership", () => {
       expect(store.isTabDirty(tab)).toBe(true);
     });
 
+    it.each([
+      ["commitTransaction", "COMMIT"],
+      ["rollbackTransaction", "ROLLBACK"],
+    ] as const)("keeps %s available for an open explicit transaction when saving fails", async (action, sql) => {
+      const { store, id, tab } = setupDraft();
+      tab.autoCommitOpenTransaction = true;
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      vi.mocked(api.saveOpenTabsState).mockRejectedValueOnce(new Error("disk full"));
+      await store[action](id);
+      expect(api.executeMulti).toHaveBeenCalledOnce();
+      expect(vi.mocked(api.executeMulti).mock.calls[0]?.[2]).toBe(sql);
+      expect(store.isTabDirty(tab)).toBe(true);
+    });
+
+    it("still requires persistence when the editor selection itself contains transaction SQL", async () => {
+      const { store, id, tab } = setupDraft();
+      tab.autoCommitOpenTransaction = true;
+      tab.sql = "SELECT 1; COMMIT;";
+      useSettingsStore().editorSettings.saveDraftBeforeRun = true;
+      vi.mocked(api.saveOpenTabsState).mockRejectedValueOnce(new Error("disk full"));
+      expect(await store.executeCurrentSql("COMMIT", { tabId: id, manualSelection: true })).toBe(false);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+    });
+
     it("does not run when only the truncated preview could be saved", async () => {
       const { store, id, tab } = setupDraft();
       tab.sql = "x".repeat(MAX_PERSISTED_TAB_SQL_CHARS + 1);
       useSettingsStore().editorSettings.saveDraftBeforeRun = true;
       expect(await store.executeCurrentSql("SELECT 71", { tabId: id })).toBe(false);
       expect(api.executeMulti).not.toHaveBeenCalled();
-      expect(useToast().message.value).toBe(i18n.global.t("settings.saveDraftBeforeRunFailed"));
+      expect(useToast().message.value).toBe(i18n.global.t("settings.saveDraftBeforeRunWebLimit", { limit: MAX_PERSISTED_TAB_SQL_CHARS }));
       expect(tab.isExecuting).toBe(false);
     });
 

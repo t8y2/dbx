@@ -59,7 +59,7 @@ async function loadPostgresRoutineParameters(options: LoadRoutineParametersOptio
     result = await execute("pg_get_function_identity_arguments");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (!/pg_get_function_identity_arguments/i.test(message) || !/(?:does not exist|undefined function)/i.test(message)) throw error;
+    if (options.routineSignature === undefined || !/pg_get_function_identity_arguments/i.test(message) || !/(?:does not exist|undefined function|SQLSTATE\s*[:=]?\s*42883\b)/i.test(message)) throw error;
     result = await execute("pg_get_function_arguments");
   }
   if (Number(result.rows[0]?.[5]) !== 1) throw new Error("Could not identify the selected procedure signature");

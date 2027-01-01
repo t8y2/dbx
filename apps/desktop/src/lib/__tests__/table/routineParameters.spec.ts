@@ -72,6 +72,39 @@ describe("PostgreSQL compatible procedure metadata", () => {
     expect(call).toBe(`CALL "CMSCONFIG"."P_EMP02090"(CAST(E'20261231' AS pg_catalog.bpchar), NULL, NULL);`);
   });
 
+  it("accepts a full legacy signature with defaults and escapes its literal", async () => {
+    const routineSignature = "IN arg text DEFAULT 'x\\y'::text";
+    const sql = routineParametersQuery({ ...target, routineSignature });
+    expect(sql).toContain("pg_catalog.pg_get_function_arguments(p.oid) = E'IN arg text DEFAULT ''x\\\\y''::text'");
+    apiMocks.executeQuery.mockRejectedValueOnce(new Error("函数 pg_catalog.pg_get_function_identity_arguments(oid) 不存在 (SQLSTATE 42883)")).mockResolvedValueOnce(queryResult(columns, [["arg", "text", "IN", 1, true, 1]]));
+    await expect(loadRoutineParameters({ ...target, routineSignature })).resolves.toMatchObject([{ name: "arg", hasDefault: true }]);
+    expect(apiMocks.executeQuery.mock.calls[1][2]).not.toContain("pg_get_function_identity_arguments");
+  });
+
+  it.each(["permission denied for function pg_get_function_identity_arguments", "function row_to_json does not exist"])("doesn't fall back for %s", async (message) => {
+    apiMocks.executeQuery.mockRejectedValueOnce(new Error(message));
+    await expect(loadRoutineParameters({ ...target, routineSignature: "IN id integer" })).rejects.toThrow(message);
+    expect(apiMocks.executeQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps bit width and quoted text intact, and refuses to invent a name after an omitted default", () => {
+    const values = [
+      { name: "payload", dataType: "bit", mode: "IN" as const, ordinal: 1, value: "101001" },
+      { name: "note", dataType: "character varying", mode: "INOUT" as const, ordinal: 2, value: "Jim's" },
+      { name: "code", dataType: "integer", mode: "OUT" as const, ordinal: 3, value: "ignored" },
+    ];
+    expect(buildProcedureExecutionSqlFromValues({ ...target, parameters: values })).toBe(`CALL "CMSCONFIG"."P_EMP02090"(CAST(E'101001' AS pg_catalog.bit), CAST(E'Jim''s' AS character varying), NULL);`);
+    expect(
+      buildProcedureExecutionSqlFromValues({
+        ...target,
+        parameters: [
+          { ...values[0], useDefault: true, hasDefault: true },
+          { ...values[2], isUnnamed: true },
+        ],
+      }),
+    ).toBe("");
+  });
+
   it("distinguishes an explicit empty signature from absent or stale signatures", async () => {
     apiMocks.executeQuery.mockResolvedValueOnce(queryResult(columns, [[null, null, "IN", 1, false, 1]]));
     await expect(loadRoutineParameters({ ...target, routineSignature: "" })).resolves.toEqual([]);

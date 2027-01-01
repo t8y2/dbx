@@ -236,6 +236,7 @@ import {
   buildGetSchemaCommentSql,
   buildUpdateDatabasePropertiesSql,
   buildDropTableSql,
+  dorisDropCatalog,
   buildDropTableChildObjectSql,
   buildDuplicateTableStructurePlan,
   buildCopyTableDataSql,
@@ -4214,6 +4215,7 @@ function closeDroppedTableObjectTabsForNode(node: TreeNode, options?: { skipPend
     {
       connectionId: node.connectionId,
       database: node.database,
+      catalog: node.catalog,
       schema: dataTabSchema,
       schemaCandidates: [node.schema, dataTabSchema],
       name: node.label,
@@ -4335,15 +4337,18 @@ async function dropSqlForTreeNode(node: TreeNode, options?: { cascade?: boolean 
   if (isManagedTypeNode(node)) throw new Error(t("objects.typeManagementUseSave"));
   if (node.type === "table" && node.connectionId && node.database) {
     const config = connectionStore.getConfig(node.connectionId);
-    return buildDropTableSql({
-      databaseType: databaseTypeForNode(node),
-      schema: connectionTableSqlSchema(config, node.schema),
-      tableName: node.label,
-      cascade: options?.cascade && supportsDropTableCascade(databaseTypeForNode(node)),
-      identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
-      // PostgreSQL needs `DROP FOREIGN TABLE` for relkind = 'f' (#14717).
-      foreignTable: node.tableType?.toUpperCase() === "FOREIGN TABLE",
-    });
+    return buildDropTableSql(
+      {
+        databaseType: databaseTypeForNode(node),
+        schema: connectionTableSqlSchema(config, node.schema),
+        tableName: node.label,
+        cascade: options?.cascade && supportsDropTableCascade(databaseTypeForNode(node)),
+        identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
+        // PostgreSQL needs `DROP FOREIGN TABLE` for relkind = 'f' (#14717).
+        foreignTable: node.tableType?.toUpperCase() === "FOREIGN TABLE",
+      },
+      node,
+    );
   }
   const objectOptions = dropObjectSqlOptionsForNode(node);
   if (objectOptions) return buildDropObjectSql(objectOptions);
@@ -4760,6 +4765,7 @@ async function executeTreeNodeSqlWithProductionGuard(
   options: {
     database?: string;
     schema?: string | null;
+    catalog?: string;
     executeAsScript?: boolean;
     executionId?: string;
     isCancelledBeforeDispatch?: () => boolean;
@@ -4797,7 +4803,7 @@ async function executeTreeNodeSqlWithProductionGuard(
       if (options.isCancelledBeforeDispatch?.()) throw new Error("Operation cancelled before it was sent to the database.");
       options.markDispatched?.();
       if (options.execute) return options.execute(options.timeoutSecs ?? timeoutSecs);
-      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, schema) : api.executeQuery(node.connectionId!, database, sql, schema, executionId, { timeoutSecs: options.timeoutSecs ?? timeoutSecs });
+      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, schema) : api.executeQuery(node.connectionId!, database, sql, schema, executionId, { timeoutSecs: options.timeoutSecs ?? timeoutSecs, ...(options.catalog ? { catalog: options.catalog } : {}) });
     },
   });
 }
@@ -5661,6 +5667,8 @@ async function confirmBatchDrop() {
     const useCascade = batchDropCascade.value && targets.every((node) => node.type !== "table" || supportsDropTableCascade(databaseTypeForNode(node)));
     if (targets.every((node) => node.type === "table" && node.connectionId && node.database)) {
       const first = targets[0]!;
+      const catalog = dorisDropCatalog(databaseTypeForNode(first), first.catalog);
+      if (targets.some((target) => target.catalog !== first.catalog)) return;
       await connectionStore.ensureConnected(first.connectionId!);
       batchDropProgress.value = { completed: 0, total: targets.length };
       const plan = await Promise.all(
@@ -5671,7 +5679,8 @@ async function confirmBatchDrop() {
         }),
       );
       const foreignKeyScope = batchForeignKeyChecksActive(targets) ? batchForeignKeyChecksScope(targets) : undefined;
-      const batchSql = foreignKeyScope ? batchForeignKeyChecksDisplaySql(targets, plan.map(({ sql }) => sql).join("\n")) : plan.map(({ sql }) => sql).join(";\n");
+      const batchSql = foreignKeyScope ? batchForeignKeyChecksDisplaySql(targets, plan.map(({ sql }) => sql).join("\n")) : plan.map(({ sql }) => sql).join(catalog ? "\n" : ";\n");
+      if (catalog && batchDropPreviewSql.value !== batchSql) throw new Error(t("objects.viewRenameRefresh"));
       const startTime = Date.now();
       const result = await executeWithProductionSqlGuard({
         connection: connectionStore.getConfig(first.connectionId!),
@@ -5695,7 +5704,7 @@ async function confirmBatchDrop() {
             plan,
             continueOnError: batchDropContinueOnError.value,
             executeStatement: (sql) => api.executeQuery(first.connectionId!, first.database!, sql),
-            executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(first.connectionId!, first.database!, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
+            executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(first.connectionId!, first.database!, catalog ? batchSql : sql, onProgress, undefined, catalog ? { catalog, ...options } : options),
             onProgress: (progress) => {
               batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
             },

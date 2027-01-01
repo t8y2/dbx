@@ -53,6 +53,7 @@ const props = defineProps<{
   connectionInitialTab?: ConfigTab;
   showDangerDialog: boolean;
   dangerSql: string;
+  dangerKind: "sql" | "redis";
   dangerDialogMode?: "confirm" | "ddl-blocked";
   dangerBlockedOperations?: string[];
   suppressDangerConfirm: boolean;
@@ -202,6 +203,7 @@ watch(
     :message="isDdlBlockedDialog ? t('settings.ddlExecutionBlocked', { operation: ddlBlockedOperationsText }) : undefined"
     :details-text="isDdlBlockedDialog ? t('settings.blockDdlExecutionScopeHint') : undefined"
     :sql="dangerSql"
+    :prevent-outside-dismiss="!isDdlBlockedDialog && dangerKind === 'sql'"
     :show-confirm="!isDdlBlockedDialog"
     :cancel-label="isDdlBlockedDialog ? t('common.close') : undefined"
     :initial-focus="isDdlBlockedDialog ? 'cancel' : 'confirm'"

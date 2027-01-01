@@ -814,12 +814,6 @@ export function useSqlExecution(deps: {
     // it starts on the summary tab where the in-flight status is rendered
     // instead of leaving an empty data grid up (issue #12283).
     const autoSummaryWhileRunning = statementCount === 1 && !redisConsoleSelected && executionDatabaseType !== "redis" && statementRunsWithoutResultGrid(sql);
-    // Output-view switching belongs to the tab the user is looking at — both
-    // when the query starts and when it finishes.
-    if (deps.activeTab.value?.id === executionTabId) {
-      deps.activeOutputView.value = redisConsoleSelected ? "result" : statementCount > 1 ? settingsStore.editorSettings.multiStatementDefaultView : autoSummaryWhileRunning ? "summary" : "result";
-    }
-    updateExecutionTabUiState(tab, { autoSwitchedToMessagesDuringExecution: false });
     const connName = executionConnection?.name || "";
     const start = Date.now();
     const isRedis = executionDatabaseType === "redis";
@@ -831,7 +825,13 @@ export function useSqlExecution(deps: {
       ...(options.openInNewResultTab ? { openInNewResultTab: true } : {}),
       ...(options.syntaxDialect ? { syntaxDialect: options.syntaxDialect } : {}),
       ...(options.timeoutSecsOverride !== undefined ? { timeoutSecsOverride: options.timeoutSecsOverride } : {}),
-      ...(options.editorViewportRequestId !== undefined ? { onExecutionStarted: () => deps.onExecutionStarted?.(options.editorViewportRequestId!) } : {}),
+      resultOutput: { statementCount },
+      onExecutionStarted: (owner) => {
+        if (deps.activeTab.value?.id === executionTabId && (owner.id === executionTabId || tab.activeResultRunId === owner.id)) {
+          deps.activeOutputView.value = redisConsoleSelected ? "result" : statementCount > 1 ? settingsStore.editorSettings.multiStatementDefaultView : autoSummaryWhileRunning ? "summary" : "result";
+        }
+        if (options.editorViewportRequestId !== undefined) deps.onExecutionStarted?.(options.editorViewportRequestId);
+      },
     });
     if (producedResult === false) {
       // `executeCurrentSql` reports `false` while another request is already
@@ -845,21 +845,22 @@ export function useSqlExecution(deps: {
     const displayed = resolveExecutionTab(executionTabId) ?? tab;
     const currentTab = typeof producedResult === "object" ? producedResult : displayed;
     const executionTabStillActive = deps.activeTab.value?.id === executionTabId && currentTab.result === displayed.result;
+    const resultOutput = currentTab.resultOutput;
     const sqlServerMessageResultIndex = executionDatabaseType === "sqlserver" ? currentTab.results?.findIndex((result) => result.server_message === true) : undefined;
     if (sqlServerMessageResultIndex !== undefined && sqlServerMessageResultIndex >= 0) {
       if (currentTab.result === displayed.result) focusSqlServerDataResult(displayed.id, executionDatabaseType, displayed);
-      if (executionTabStillActive) {
-        deps.activeOutputView.value = currentTab.result?.server_message === true ? "messages" : "result";
+      if (executionTabStillActive && !resultOutput?.selectedViewWhileRunning) {
+        deps.activeOutputView.value = currentTab.result?.server_message === true ? defaultViewForResult(currentTab.result, sql, statementCount === 1 ? settingsStore.editorSettings.nonTabularOutput : undefined) : "result";
       }
     } else if (executionDatabaseType === "sqlserver" && currentTab.result?.server_message === true) {
-      if (executionTabStillActive) {
-        deps.activeOutputView.value = "messages";
+      if (executionTabStillActive && !resultOutput?.selectedViewWhileRunning) {
+        deps.activeOutputView.value = defaultViewForResult(currentTab.result, sql, statementCount === 1 ? settingsStore.editorSettings.nonTabularOutput : undefined);
       }
     } else if (currentTab.result && !currentTab.result.columns.length && !currentTab.results?.some((result) => result.columns.length > 0)) {
-      if (executionTabStillActive && deps.activeOutputView.value !== "messages") {
-        deps.activeOutputView.value = statementCount === 1 ? defaultViewForResult(currentTab.result, sql) : "summary";
+      if (executionTabStillActive && deps.activeOutputView.value !== "messages" && !resultOutput?.selectedViewWhileRunning) {
+        deps.activeOutputView.value = statementCount === 1 ? defaultViewForResult(currentTab.result, sql, settingsStore.editorSettings.nonTabularOutput) : "summary";
       }
-    } else if (currentTab.uiState?.autoSwitchedToMessagesDuringExecution) {
+    } else if (resultOutput?.autoSwitchedToMessages) {
       const hasTabularData =
         !firstQueryExecutionError(currentTab) &&
         !!((currentTab.result?.columns.length && currentTab.result.server_message !== true && !isQueryExecutionErrorResult(currentTab.result)) || currentTab.results?.some((result) => result.columns.length > 0 && result.server_message !== true && !isQueryExecutionErrorResult(result)));
@@ -867,18 +868,17 @@ export function useSqlExecution(deps: {
         const targetView = statementCount > 1 && settingsStore.editorSettings.multiStatementDefaultView === "summary" ? "summary" : "result";
         updateExecutionTabUiState(currentTab, {
           activeOutputView: targetView,
-          autoSwitchedToMessagesDuringExecution: false,
         });
         if (executionTabStillActive) {
           deps.activeOutputView.value = targetView;
         }
       }
-    } else if (executionTabStillActive && autoSummaryWhileRunning && deps.activeOutputView.value === "summary" && ((currentTab.result?.columns.length ?? 0) > 0 || currentTab.results?.some((result) => result.columns.length > 0))) {
+    } else if (executionTabStillActive && !resultOutput?.selectedViewWhileRunning && autoSummaryWhileRunning && deps.activeOutputView.value === "summary" && ((currentTab.result?.columns.length ?? 0) > 0 || currentTab.results?.some((result) => result.columns.length > 0))) {
       // `INSERT ... RETURNING` and siblings do return a grid even though their
       // leading keyword normally means "no result set"; show it once it lands.
       deps.activeOutputView.value = "result";
     }
-    updateExecutionTabUiState(currentTab, { autoSwitchedToMessagesDuringExecution: false });
+    if (resultOutput) resultOutput.autoSwitchedToMessages = false;
     const elapsed = Date.now() - start;
     const failure = firstQueryExecutionError(currentTab);
     const success = !failure;
@@ -1140,6 +1140,7 @@ export function useSqlExecution(deps: {
       }
       return finish({ status, errorMessage });
     };
+    let acceptedOutput = false;
     try {
       if (input.manualTransaction) {
         manualSessionId = await api.beginManualTransaction(executionTab.connectionId, executionTab.database, executionTab.schema, executionTab.catalog);
@@ -1178,8 +1179,17 @@ export function useSqlExecution(deps: {
         worker.lastExecutedSql = sql;
       } else {
         const multiSourceLimit = Math.min(MULTI_SOURCE_MAX_ROWS_PER_SOURCE, effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows) ?? MULTI_SOURCE_MAX_ROWS_PER_SOURCE);
+        const databaseType = effectiveDatabaseTypeForConnection(connection);
+        const compatibility = databaseType === "opengauss" ? connectionStore.databaseCompatibilityMode(executionTab.connectionId, executionTab.database) : databaseType === "kingbase" ? connection.database_info?.compatibilityMode : undefined;
+        const statementCount = input.connectionScript
+          ? splitConnectionScriptStatements(sql, connection, executionTab.database, connectionStore.databaseCompatibilityMode).length
+          : splitSqlStatementRanges(sql, databaseType, { ...sqlStatementParameterOptionsForCompatibility(databaseType, compatibility), syntaxDialect: input.syntaxDialect, rangeDialect: jdbcStatementRangeDialect(connection) }).length;
         await queryStore.executeTabSql(executionTabId, sql, {
           resultBaseSql: sql,
+          resultOutput: { statementCount },
+          onExecutionStarted: () => {
+            acceptedOutput = true;
+          },
           ...(input.connectionScript ? { stopOnStatementError: true, assertScriptDestination, scriptStatementOptions: connectionScriptStatementOptions(connection, executionTab.database, connectionStore.databaseCompatibilityMode) } : {}),
           // A multi-database run is read to be inspected and exported as one
           // merged table, so every source fetches a real body of rows instead of
@@ -1239,10 +1249,18 @@ export function useSqlExecution(deps: {
       // 会让多个 worker 几乎同时改这个共享 ref，导致主视图在 result/summary 间反复
       // 跳动（闪烁/竞态）。worker 结果已由 captureMultiDbExecutionWorkerResult 记录
       // 到 source tab 的 result run 并通过 projectResultRun 投影显示，无需再切主视图。
-      if (!workerId && deps.activeTab.value?.id === tab.id) {
+      if (acceptedOutput && !workerId && deps.activeTab.value?.id === tab.id && !latest.resultOutput?.selectedViewWhileRunning) {
+        const preference = latest.resultOutput?.statementCount === 1 ? settingsStore.editorSettings.nonTabularOutput : undefined;
         // 末尾不再写死 summary：没有网格可显示时交给 defaultViewForResult，它会从结果自带的
         // 语句认出过程块，把块自己写的输出显示出来（#16539）。没有消息时结果仍是 summary。
-        deps.activeOutputView.value = success && latest.result?.server_message === true ? "messages" : success && (latest.result?.columns.length || latest.results?.some((result) => result.columns.length)) ? "result" : latest.result ? defaultViewForResult(latest.result) : "summary";
+        deps.activeOutputView.value =
+          success && latest.result?.server_message === true
+            ? defaultViewForResult(latest.result, sql, preference)
+            : success && (latest.result?.columns.length || latest.results?.some((result) => result.columns.length))
+              ? "result"
+              : latest.result
+                ? defaultViewForResult(latest.result, undefined, preference)
+                : "summary";
       }
       // A target that ran inside a manual transaction keeps its own worker and
       // session alive, and reports the transaction the merged view settles.
@@ -1277,6 +1295,26 @@ export function useSqlExecution(deps: {
     dangerDialogMode.value = "confirm";
     dangerBlockedOperations.value = [];
     showDangerDialog.value = true;
+  }
+
+  let resolveRepeatedStatement: ((confirmed: boolean) => void) | undefined;
+
+  /** The questions of an execution, for SQL that a result runs again. Every change is asked about. */
+  async function confirmRepeatedStatement(sql: string, connection: ConnectionConfig | undefined, database: string): Promise<boolean> {
+    const decision = assessSqlDangerGuard(sql, connection);
+    if (decision.action === "block-ddl") {
+      openDdlBlockedDialog(sql, decision.operations);
+      return false;
+    }
+    if (!(await ensureReadOnlyWriteAccess({ connection, sql, source: t("production.sourceSqlEditor") }))) return false;
+    const production = assessProductionSql(sql, connection, database);
+    if (production.active && production.isMutation) {
+      return productionSafetyStore.requestConfirmation({ sql, connectionName: connection?.name, database, productionDatabases: production.databases, source: t("production.sourceSqlEditor") });
+    }
+    if (!settingsStore.editorSettings.confirmDangerousSqlExecution) return true;
+    resolveRepeatedStatement?.(false);
+    requestDangerConfirmation(sql);
+    return new Promise((resolve) => (resolveRepeatedStatement = resolve));
   }
 
   function cancelActiveExecution(tabId?: string) {
@@ -1383,6 +1421,11 @@ export function useSqlExecution(deps: {
       settingsStore.updateEditorSettings({ confirmDangerousSqlExecution: false });
     }
     suppressDangerConfirm.value = false;
+    if (resolveRepeatedStatement) {
+      resolveRepeatedStatement(true);
+      resolveRepeatedStatement = undefined;
+      return;
+    }
     const tab = resolveExecutionTab(tabId);
     if (!tab) {
       reportDeferredExecution(notStarted("no-tab", tabId));
@@ -1505,6 +1548,8 @@ export function useSqlExecution(deps: {
 
   watch(showDangerDialog, (open) => {
     if (open) return;
+    resolveRepeatedStatement?.(false);
+    resolveRepeatedStatement = undefined;
     const editorViewportRequestId = pendingDangerEditorViewportRequestId.value;
     // Same dismissal contract as the parameter dialog: a tab id still pending here
     // means the user closed the dialog instead of confirming it.
@@ -1531,7 +1576,9 @@ export function useSqlExecution(deps: {
     showResultChangesDialog,
     onResultChangesConfirm,
     confirmReplaceResultGroupChanges,
+    confirmRepeatedStatement,
     pendingDangerSql,
+    pendingDangerKind,
     showDangerDialog,
     suppressDangerConfirm,
     tryExecute,

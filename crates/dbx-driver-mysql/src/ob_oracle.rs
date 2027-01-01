@@ -270,6 +270,7 @@ pub async fn list_indexes(pool: &mysql_async::Pool, schema: &str, table: &str) -
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
         if position != index.columns.len() + 1
             || !matches!(direction.as_str(), "ASC" | "DESC")

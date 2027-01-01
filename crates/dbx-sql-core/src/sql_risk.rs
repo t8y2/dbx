@@ -1,5 +1,7 @@
 use std::ops::ControlFlow;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
     visit_expressions, BinaryOperator, DuplicateTreatment, Expr, FromTable, Function, FunctionArg, FunctionArgExpr,
@@ -10,6 +12,7 @@ use sqlparser::dialect::{
     ClickHouseDialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
     SQLiteDialect,
 };
+use sqlparser::keywords::Keyword;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Token, Tokenizer};
 
@@ -78,8 +81,14 @@ fn classify_statement(stmt: &Statement, detect_select_into: bool) -> SqlRisk {
                 SqlRisk::ReadOnly
             }
         }
-        Statement::Explain { analyze, statement, .. } => {
-            if *analyze {
+        Statement::Explain { analyze, statement, options, .. } => {
+            // `EXPLAIN (ANALYZE) ...` runs the statement as `EXPLAIN ANALYZE ...` does.
+            let analyze = *analyze
+                || options.iter().flatten().any(|option| {
+                    option.name.value.eq_ignore_ascii_case("ANALYZE")
+                        || option.name.value.eq_ignore_ascii_case("ANALYSE")
+                });
+            if analyze {
                 classify_statement(statement, detect_select_into)
             } else {
                 SqlRisk::ReadOnly
@@ -714,6 +723,74 @@ pub fn classify_sql_risk_for_database(sql: &str, database_type: DatabaseType) ->
     let database_type_name = format!("{database_type:?}");
     let normalized = normalize_dialect(&database_type_name);
     classify_sql_risk_with_database(sql, normalized, Some(database_type))
+}
+
+/// Why a statement is not run again for a page, an order, a count or an export.
+/// `apps/desktop/src/i18n/backend-errors.ts` translates this text.
+pub const NOT_REPEATED: &str =
+    "This statement changes data. It is not run again for another page, order, count or export.";
+
+/// Whether running `sql` once more could change something once more.
+///
+/// A statement the classifier cannot read counts as one that changes something. The lock of
+/// `SELECT ... FOR UPDATE` does not count, although the classifier takes it for a write. Nor
+/// does `nextval`: drawing more numbers leaves a gap in the sequence and changes no rows.
+pub fn repeating_changes_data(sql: &str, database_type: DatabaseType) -> bool {
+    static LOCK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)\s(for\s+(no\s+key\s+update|key\s+share|update|share)(\s+of\s+[\w.,\s]+?)?|lock\s+in\s+share\s+mode)",
+            r"(\s+(nowait|skip\s+locked|wait\s+\d+))?(\s+(limit|offset)\s[\w\s,]+)*[\s;]*$",
+        ))
+        .unwrap()
+    });
+    static NEXTVAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bnextval(\s*\()").unwrap());
+    // Reads the parser does not know.
+    const READS: &[&str] = &["TABLE", "VALUES", "SUMMARIZE", "PIVOT", "UNPIVOT"];
+    crate::sql::split_sql_statements_for_database(sql, database_type).iter().any(|statement| {
+        let code = crate::query_execution_sql::strip_sql_comments(statement);
+        let first = code.trim_start().split(|ch: char| !ch.is_ascii_alphanumeric()).next().unwrap_or_default();
+        // The classifier takes all of these for writes. Most of them only set up the session.
+        if first.eq_ignore_ascii_case("USE") {
+            return database_type == DatabaseType::SqlServer
+                && sql_server_after_use(statement)
+                    .is_none_or(|rest| !rest.is_empty() && repeating_changes_data(rest, database_type));
+        }
+        if first.eq_ignore_ascii_case("SET") || first.eq_ignore_ascii_case("PRAGMA") {
+            return crate::query_execution_sql::is_write_sql_for_database(statement, database_type);
+        }
+        // Nebula: the classifier takes the MATCH of nGQL for a write.
+        if database_type == DatabaseType::Nebula {
+            return crate::query_execution_sql::contains_dangerous_sql_keyword(statement);
+        }
+        if READS.iter().any(|read| first.eq_ignore_ascii_case(read)) {
+            let dialect_name = format!("{database_type:?}");
+            let dialect = resolve_dialect(normalize_dialect(&dialect_name));
+            if Parser::parse_sql(dialect.as_ref(), statement).is_err() {
+                return crate::query_execution_sql::contains_dangerous_sql_keyword(statement);
+            }
+        }
+        let changes = |sql: &str| classify_sql_risk_for_database(sql, database_type) != Ok(SqlRisk::ReadOnly);
+        changes(statement) && changes(&NEXTVAL.replace_all(&LOCK.replace(&code, ""), "currval$1"))
+    })
+}
+
+/// T-SQL permits more statements after USE without a semicolon.
+fn sql_server_after_use(sql: &str) -> Option<&str> {
+    let mut parser = Parser::new(&MsSqlDialect {}).try_with_sql(sql).ok()?;
+    parser.expect_keyword(Keyword::USE).ok()?;
+    loop {
+        parser.parse_identifier().ok()?;
+        while parser.consume_token(&Token::SemiColon) {}
+        if !parser.parse_keyword(Keyword::USE) {
+            break;
+        }
+    }
+
+    let next = parser.peek_token();
+    if next.token == Token::EOF {
+        return Some("");
+    }
+    sql_at_location(sql, next.span.start)
 }
 
 /// Map the Salesforce classifier onto the shared risk tiers. A single-record DML
@@ -1457,13 +1534,17 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str], mysql_sour
     }
 }
 
-/// Returns the character at a 1-based `(line, column)` `sqlparser` location.
+/// Returns the source starting at a 1-based `sqlparser` location.
+fn sql_at_location(sql: &str, location: Location) -> Option<&str> {
+    let line = location.line.checked_sub(1)? as usize;
+    let column = location.column.checked_sub(1)? as usize;
+    let rest = sql.splitn(line + 1, '\n').nth(line)?;
+    let (offset, _) = rest.char_indices().nth(column)?;
+    Some(&rest[offset..])
+}
+
 fn sql_char_at(sql: &str, location: Location) -> Option<char> {
-    if location.line == 0 || location.column == 0 {
-        return None;
-    }
-    let line = sql.split('\n').nth((location.line - 1) as usize)?;
-    line.chars().nth((location.column - 1) as usize)
+    sql_at_location(sql, location)?.chars().next()
 }
 
 /// Positively identifies MySQL's built-in `SUM` / `GROUP_CONCAT` aggregates
@@ -2606,6 +2687,60 @@ mod tests {
             assert_eq!(classify_sql_risk_for_database(statement, database_type).unwrap(), SqlRisk::Ddl, "{statement}");
             assert!(is_dangerous_sql_for_database(statement, database_type), "{statement}");
             assert!(is_write_sql_for_database(statement, database_type), "{statement}");
+        }
+    }
+
+    #[test]
+    fn a_statement_that_changes_data_is_told_from_one_that_can_run_again() {
+        use DatabaseType::*;
+        for (database_type, sql, changes) in [
+            (Postgres, "SELECT * FROM t", false),
+            (Postgres, "WITH a AS (SELECT 1) SELECT * FROM a", false),
+            (Postgres, "SELECT * FROM t WHERE note = 'delete from t' -- drop", false),
+            (Postgres, "SELECT * FROM t FOR UPDATE OF t SKIP LOCKED;", false),
+            (Postgres, "SELECT * FROM t FOR UPDATE LIMIT 10", false),
+            (Mysql, "SELECT * FROM t LOCK IN SHARE MODE", false),
+            (Postgres, "EXPLAIN DELETE FROM t", false),
+            (Postgres, "EXPLAIN (ANALYZE) SELECT * FROM t", false),
+            (Mysql, "SET @a = 1; SELECT @a", false),
+            (Mysql, "USE shop; SELECT * FROM t", false),
+            (Nebula, "MATCH (v:t) RETURN v", false),
+            (Postgres, "WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", true),
+            (Postgres, "WITH a AS (UPDATE t SET n = 1 RETURNING *) SELECT * FROM a FOR UPDATE", true),
+            (Postgres, "DELETE FROM t RETURNING *", true),
+            (Postgres, "INSERT INTO t VALUES (1) RETURNING *", true),
+            (Postgres, "UPDATE t SET n = 1 RETURNING * -- for update", true),
+            (Postgres, "SELECT nextval('s'), * FROM t FOR UPDATE", false),
+            (Postgres, "SELECT nextval('s'), setval('t', 1)", true),
+            (Postgres, "WITH a AS (DELETE FROM t RETURNING *) SELECT nextval('s'), * FROM a", true),
+            (Postgres, "TABLE t", false),
+            (Db2, "VALUES CURRENT DATE", false),
+            (Postgres, "VALUES (1), (2)", false),
+            (DuckDb, "PIVOT t ON a USING sum(b)", false),
+            (DuckDb, "SUMMARIZE t", false),
+            (Sqlite, "PRAGMA table_info(t)", false),
+            (Sqlite, "PRAGMA journal_mode = WAL", true),
+            (Postgres, "EXPLAIN ANALYZE DELETE FROM t", true),
+            (Postgres, "EXPLAIN (ANALYZE, FORMAT JSON) DELETE FROM t", true),
+            (Postgres, "SELECT 1; DELETE FROM t", true),
+            (Postgres, "SELECT 1 FOR UPDATE; DELETE FROM t", true),
+            (SqlServer, "DELETE FROM t OUTPUT deleted.*", true),
+            (SqlServer, "EXEC p", true),
+            (Mysql, "CALL p()", true),
+            (SqlServer, "USE shop", false),
+            (SqlServer, "USE [my ]] shop];", false),
+            (SqlServer, "USE shop\nSELECT * FROM t", false),
+            (SqlServer, "USE shop\nSELECT * FROM t\nDELETE FROM t", true),
+            (SqlServer, "USE 店铺#归档 UPDATE orders SET status = 'done'", true),
+            (SqlServer, "USE [archive--east] SELECT 1", false),
+            (SqlServer, "USE [archive#east] UPDATE orders SET status = 'done'", true),
+            (SqlServer, "USE shop /* outer /* note */ done */ UPDATE orders SET status = 'done'", true),
+            (SqlServer, "USE shop USE [北#区]\nSELECT 1", false),
+            (Mysql, "USE shop; SELECT 1", false),
+            (Neo4j, "MATCH (n) DELETE n", true),
+            (Neo4j, "MATCH (n) RETURN n", false),
+        ] {
+            assert_eq!(repeating_changes_data(sql, database_type), changes, "{database_type:?}: {sql}");
         }
     }
 }

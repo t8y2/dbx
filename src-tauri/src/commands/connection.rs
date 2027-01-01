@@ -21,7 +21,6 @@ use dbx_core::models::connection::{
     ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
     OracleConnectVariant,
 };
-pub use dbx_core::path_utils::expand_tilde;
 use dbx_core::runtime_config::{release_runtime_config_on_disconnect, should_retain_runtime_config};
 
 const MONGO_LEGACY_DRIVER_PROFILE: &str = "mongodb-legacy";
@@ -1795,16 +1794,6 @@ pub async fn delete_table_vgroups_for_connection(
     state.storage.delete_table_vgroups_for_connection(&connection_id).await
 }
 
-fn sqlite_extension_specs_from_config(config: &ConnectionConfig) -> Vec<db::sqlite::SqliteExtensionSpec> {
-    db::sqlite::sqlite_extension_specs_from_url_params(config.url_params.as_deref())
-        .into_iter()
-        .map(|mut extension| {
-            extension.path = expand_tilde(&extension.path);
-            extension
-        })
-        .collect()
-}
-
 // Thin wrapper for the test suite below: production callers all go through
 // `connect_sqlite_from_config_with_state` with a real AppState.
 #[cfg(test)]
@@ -1824,18 +1813,7 @@ async fn connect_sqlite_from_config_with_state(
         return Ok(db::sqlite::SqliteHandle::from_worker(worker));
     }
 
-    let sqlite_path = expand_tilde(&config.host);
-    db::sqlite::validate_persistent_attachments(&sqlite_path, &config.password, !config.attached_databases.is_empty())?;
-    let pool = db::sqlite::connect_path_with_cipher_key_and_extensions(
-        &sqlite_path,
-        &config.password,
-        sqlite_extension_specs_from_config(config),
-    )
-    .await?;
-    for attached in &config.attached_databases {
-        db::sqlite::attach_database(&pool, &attached.name, &expand_tilde(&attached.path))?;
-    }
-    Ok(pool)
+    db::sqlite::connect_local(config).await
 }
 
 async fn test_redis_connection(
@@ -2084,6 +2062,7 @@ async fn test_connection_with_info_impl(
                     .await
                     {
                         Ok(pool) => {
+                            database_info = db::sqlite::database_connection_info(&pool).await.ok().flatten();
                             pool.shutdown().await;
                             Ok("Connection successful".to_string())
                         }

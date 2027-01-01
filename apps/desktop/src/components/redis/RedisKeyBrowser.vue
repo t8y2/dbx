@@ -635,7 +635,7 @@ const dangerSql = computed(() => {
             host: config.host,
             port: config.port,
             username: config.username,
-            password: config.password,
+            hasPassword: !!config.password,
             tls: config.ssl,
           }
         : undefined,

@@ -53,7 +53,7 @@ pub struct ConsulAgentMember {
     pub addr: String,
     #[serde(default)]
     pub port: u16,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub tags: BTreeMap<String, String>,
     #[serde(default)]
     pub status: u8,
@@ -87,7 +87,7 @@ pub struct ConsulAgentMetric {
     pub name: String,
     #[serde(default)]
     pub value: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub labels: BTreeMap<String, String>,
 }
 
@@ -96,11 +96,11 @@ pub struct ConsulAgentMetric {
 pub struct ConsulAgentMetrics {
     #[serde(default)]
     pub timestamp: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub gauges: Vec<ConsulAgentMetric>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub counters: Vec<ConsulAgentMetric>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub samples: Vec<ConsulAgentMetric>,
 }
 
@@ -113,15 +113,15 @@ pub struct ConsulAgentService {
     pub id: String,
     #[serde(default)]
     pub service: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub tags: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub meta: BTreeMap<String, String>,
     #[serde(default)]
     pub port: u16,
     #[serde(default)]
     pub address: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub tagged_addresses: BTreeMap<String, ConsulServiceAddress>,
     #[serde(default)]
     pub weights: ConsulServiceWeights,
@@ -143,9 +143,9 @@ pub struct ConsulAgentServiceRegistration {
     pub weights: ConsulServiceWeights,
     pub kind: String,
     pub enable_tag_override: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub tagged_addresses: BTreeMap<String, ConsulServiceAddress>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub ports: Vec<ConsulAgentServicePort>,
     pub proxy: Option<ConsulAgentProxyRegistration>,
     #[serde(default)]
@@ -176,7 +176,7 @@ pub struct ConsulAgentProxyRegistration {
     pub destination_service_id: String,
     pub local_service_address: String,
     pub local_service_port: u16,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub local_service_ports: Vec<String>,
     #[serde(default)]
     pub local_service_socket_path: String,
@@ -184,7 +184,7 @@ pub struct ConsulAgentProxyRegistration {
     pub mode: String,
     #[serde(default)]
     pub transparent_proxy: Option<ConsulAgentTransparentProxy>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub config: BTreeMap<String, serde_json::Value>,
     pub upstreams: Vec<ConsulAgentUpstream>,
     #[serde(default)]
@@ -210,7 +210,7 @@ pub struct ConsulAgentMeshGateway {
 #[serde(rename_all = "camelCase")]
 pub struct ConsulAgentExpose {
     pub checks: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub paths: Vec<ConsulAgentExposePath>,
 }
 
@@ -245,7 +245,7 @@ pub struct ConsulAgentUpstream {
     pub datacenter: String,
     #[serde(default)]
     pub mesh_gateway: Option<ConsulAgentMeshGateway>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::health::null_as_default")]
     pub config: BTreeMap<String, serde_json::Value>,
 }
 

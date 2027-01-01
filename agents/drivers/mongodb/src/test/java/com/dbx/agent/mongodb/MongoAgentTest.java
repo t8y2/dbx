@@ -2276,6 +2276,17 @@ class MongoAgentTest {
     }
 
     @Test
+    void bsonToSqlTransferJsonPreservesBothLongsAndDocumentFields() {
+        long value = 9_007_199_254_740_993L;
+        Document document = new Document("nested", List.of(value, new Document("$numberLong", Long.toString(value))));
+
+        JsonArray nested = MongoAgent.bsonToSqlTransferJson(document).getAsJsonArray("nested");
+        assertTrue(nested.get(0).getAsJsonPrimitive().isNumber());
+        assertEquals(value, nested.get(0).getAsLong());
+        assertEquals(Long.toString(value), nested.get(1).getAsJsonObject().get("$numberLong").getAsString());
+    }
+
+    @Test
     void bsonToExtendedJsonWrapsUnsafeLongsForJsonClients() {
         Document doc = new Document("_id", 144_115_205_316_939_462L)
             .append("nested", new Document("sequence", -144_115_205_316_939_462L))

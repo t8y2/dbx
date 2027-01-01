@@ -401,6 +401,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   // soon as the query changes. Without this flag the list shows "no results" during
   // that window and then fills in, which makes the dialog jump (issue #16498).
   const remoteSearching = ref(false);
+  const remainingRemoteScopes = ref(0);
+  let nextRemoteBatch: (() => Promise<void>) | undefined;
   const sqlFileItems = shallowRef<QuickOpenItem[]>([]);
   let remoteSearchGeneration = 0;
   let remoteSearchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2240,7 +2242,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
 
   async function resolveRemoteSchemaContexts(contexts: RemoteSearchContext[], query: QuickSearchQuery, generation: number): Promise<RemoteSearchContext[]> {
     const schemaFilter = query.filters.schema?.toLocaleLowerCase();
-    if (!schemaFilter) return contexts.slice(0, REMOTE_SEARCH_MAX_REQUESTS);
+    if (!schemaFilter) return contexts;
     const groups = await Promise.all(
       contexts.map(async (context) => {
         const { conn, database } = context;
@@ -2269,13 +2271,12 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       }),
     );
     const scoped: RemoteSearchContext[] = [];
-    for (let index = 0; scoped.length < REMOTE_SEARCH_MAX_REQUESTS; index++) {
+    for (let index = 0; ; index++) {
       let added = false;
       for (const group of groups) {
         if (!group[index]) continue;
         scoped.push(group[index]!);
         added = true;
-        if (scoped.length >= REMOTE_SEARCH_MAX_REQUESTS) break;
       }
       if (!added) break;
     }
@@ -2460,14 +2461,27 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     }
   }
 
-  async function runRemoteSearch(query: string, structureQuery: string, generation: number, contexts: RemoteSearchContext[]): Promise<void> {
+  function searchNextRemoteBatch() {
+    if (remoteSearching.value || options.enabled?.value === false) return;
+    return nextRemoteBatch?.();
+  }
+
+  async function runRemoteSearch(query: string, structureQuery: string, generation: number, scopes: RemoteSearchContext[], offset = 0): Promise<void> {
+    if (generation !== remoteSearchGeneration) return;
+    remoteSearching.value = true;
+    // 每次只查一批已连接的范围，保留前面已命中的结果，避免输入时遍历全部远端库。
+    const contexts = scopes.slice(offset, offset + REMOTE_SEARCH_MAX_REQUESTS);
+    const next = offset + contexts.length;
+    remainingRemoteScopes.value = scopes.length - next;
+    nextRemoteBatch = next < scopes.length ? () => runRemoteSearch(query, structureQuery, generation, scopes, next) : undefined;
+    const previous = remoteItems.value;
     const groups = contexts.map(() => [] as QuickOpenItem[]);
     const structureGroups = contexts.map(() => [] as QuickOpenItem[]);
     const publish = () => {
       if (generation !== remoteSearchGeneration) return;
       // Each request is bounded; keep its candidates until matching and deduplication
       // so table completion cannot crowd fields or comment hits out of another category.
-      remoteItems.value = [...groups.flat(), ...structureGroups.flat()];
+      remoteItems.value = [...previous, ...groups.flat(), ...structureGroups.flat()];
     };
     try {
       await Promise.all(
@@ -2481,9 +2495,9 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
           }
           try {
             try {
-              if (!connectionStore.connectedIds.has(conn.id)) return;
+              if (!connectionStore.connectedIds.has(conn.id) || !quickOpenScopeIncludes(conn.id)) return;
               const tables = await connectionStore.listCompletionTables(conn.id, database, query, REMOTE_SEARCH_RESULTS_PER_REQUEST, schema, !schema, undefined, catalog, { activateConnection: false, allowConnection: false });
-              if (generation !== remoteSearchGeneration) return;
+              if (generation !== remoteSearchGeneration || !connectionStore.connectedIds.has(conn.id)) return;
               groups[index] = tables.slice(0, REMOTE_SEARCH_RESULTS_PER_REQUEST).map((table) => remoteTableItem(table, conn, database, catalog));
               publish();
             } catch {
@@ -2495,7 +2509,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
             releaseRemoteRequestSlot();
           }
           if (generation !== remoteSearchGeneration || !connectionStore.connectedIds.has(conn.id)) return;
-          structureGroups[index] = await runRemoteStructureSearch(structureQuery, generation, conn, database, index, schema, catalog);
+          structureGroups[index] = await runRemoteStructureSearch(structureQuery, generation, conn, database, offset + index, schema, catalog);
           publish();
         }),
       );
@@ -2559,6 +2573,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     cancelStaleRemoteRequestWaiters(remoteSearchGeneration);
     cancelStaleRemoteStructureRequestWaiters(remoteSearchGeneration);
     activeRemoteExecutionIds.clear();
+    nextRemoteBatch = undefined;
+    remainingRemoteScopes.value = 0;
     remoteItems.value = [];
     clearContentResults();
   }
@@ -2594,6 +2610,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     cancelStaleRemoteStructureRequestWaiters(generation);
     if (remoteSearchTimer) clearTimeout(remoteSearchTimer);
     remoteSearchTimer = undefined;
+    nextRemoteBatch = undefined;
+    remainingRemoteScopes.value = 0;
     remoteItems.value = [];
     // Every early return below leaves no request in flight, so the list can settle.
     remoteSearching.value = false;
@@ -3104,6 +3122,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     contentMode,
     contentSearching,
     remoteSearching,
+    remainingRemoteScopes,
+    searchNextRemoteBatch,
     contentSearchError,
     contentGroups,
     displayedSearchQuery,

@@ -6080,7 +6080,7 @@ fn column_like_filter_ref(
     }
 }
 
-fn is_postgres_like_pattern_database(database_type: Option<DatabaseType>) -> bool {
+pub(crate) fn is_postgres_like_pattern_database(database_type: Option<DatabaseType>) -> bool {
     matches!(
         database_type,
         Some(

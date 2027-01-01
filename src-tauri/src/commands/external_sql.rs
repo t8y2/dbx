@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
@@ -258,7 +258,7 @@ fn detected_encoding(bytes: &[u8]) -> &'static str {
     }
 }
 
-fn modified_ns(metadata: &std::fs::Metadata) -> String {
+pub(crate) fn modified_ns(metadata: &std::fs::Metadata) -> String {
     metadata
         .modified()
         .ok()
@@ -278,6 +278,34 @@ fn external_sql_file_version(metadata: &std::fs::Metadata, bytes: &[u8]) -> Exte
         modified_ns: modified_ns(metadata),
         content_hash: content_hash(bytes),
     }
+}
+
+pub(crate) fn external_sql_file_version_with_hash(
+    metadata: &std::fs::Metadata,
+    content_hash: String,
+) -> ExternalSqlFileVersion {
+    ExternalSqlFileVersion { size_bytes: metadata.len(), modified_ns: modified_ns(metadata), content_hash }
+}
+
+pub(crate) fn content_hash_reader(mut reader: impl Read, expected_size: u64) -> Result<String, String> {
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let read = reader.read(&mut buffer).map_err(|error| format!("Failed to hash SQL file: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > expected_size {
+            return Err("file changed while it was being read".to_string());
+        }
+        digest.update(&buffer[..read]);
+    }
+    if total != expected_size {
+        return Err("file changed while it was being read".to_string());
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 #[cfg(test)]

@@ -288,8 +288,8 @@ mod registry;
 use drop::open_dropped_plugin_files;
 pub(crate) use folder::{close_all_plugin_folders, forget_recent_folders};
 use folder::{
-    close_folder, folder_list, folder_write_bytes, folder_write_bytes_chunk, folder_write_text, open_folder,
-    FolderHandleMeta, FolderListResult,
+    close_folder, folder_inspect_editor_entry, folder_list, folder_write_bytes, folder_write_bytes_chunk,
+    folder_write_editor_entry, folder_write_text, open_folder, FolderHandleMeta, FolderListResult,
 };
 pub use registry::close_all_plugin_files;
 use registry::{
@@ -806,6 +806,7 @@ pub async fn plugin_file_folder_open_entry(
     folder_handle_id: String,
     relative_path: String,
     max_size_bytes: Option<u64>,
+    encoding: Option<String>,
 ) -> Result<FolderEntryEditor, String> {
     let limit = Some(max_size_bytes.unwrap_or_else(super::external_sql::max_editor_bytes));
     let (file, size, lease) = open_folder_entry_gated(
@@ -822,9 +823,14 @@ pub async fn plugin_file_folder_open_entry(
         let path = folder::descriptor_path(&file)?;
         let metadata = file.metadata().map_err(|_| "cannot stat file".to_string())?;
         let bytes = folder::read_entry_binary(file, size)?;
-        let (content, version, encoding) =
-            super::external_sql::verified_bytes_snapshot(&metadata, &bytes, Some("auto"))?;
-        Ok(FolderEntryEditor { path: path.to_string_lossy().into_owned(), content, version, encoding })
+        let (content, version, detected_encoding) =
+            super::external_sql::verified_bytes_snapshot(&metadata, &bytes, encoding.as_deref())?;
+        Ok(FolderEntryEditor {
+            path: path.to_string_lossy().into_owned(),
+            content,
+            version,
+            encoding: detected_encoding,
+        })
     })
     .await
     .map_err(|error| error.to_string())?
@@ -849,6 +855,49 @@ pub async fn plugin_file_folder_write_text(
             &content,
             create.unwrap_or(true),
         )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_file_folder_write_editor_entry(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+    relative_path: String,
+    content: String,
+    encoding: Option<String>,
+    expected_content_hash: Option<String>,
+    expected_missing: bool,
+) -> Result<super::external_sql::ExternalSqlFileWriteResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        folder_write_editor_entry(
+            state.inner(),
+            &plugin_id,
+            &folder_handle_id,
+            &relative_path,
+            &content,
+            encoding.as_deref().unwrap_or("auto"),
+            expected_content_hash.as_deref(),
+            expected_missing,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_file_folder_inspect_entry(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+    relative_path: String,
+) -> Result<super::external_sql::ExternalSqlFileStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        folder_inspect_editor_entry(state.inner(), &plugin_id, &folder_handle_id, &relative_path)
     })
     .await
     .map_err(|error| error.to_string())?

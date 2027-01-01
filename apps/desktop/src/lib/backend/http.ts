@@ -6510,11 +6510,26 @@ export async function readPluginLocalFolderBinary(_pluginId: string, _folderHand
   throw new Error("Plugin folder reading is not available in the web backend");
 }
 
-export async function readPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string, _maxSizeBytes?: number): Promise<never> {
+export async function readPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string, _maxSizeBytes?: number, _encoding?: string): Promise<never> {
+  throw new Error("Plugin folder reading is not available in the web backend");
+}
+
+export async function inspectPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<import("@/lib/backend/tauri").ExternalSqlFileStatus> {
   throw new Error("Plugin folder reading is not available in the web backend");
 }
 
 export async function writePluginLocalFolderText(_pluginId: string, _folderHandleId: string, _relativePath: string, _content: string, _create = true): Promise<void> {
+  throw new Error("Plugin folder writing is not available in the web backend");
+}
+
+export async function writePluginLocalFolderEditorEntry(
+  _pluginId: string,
+  _folderHandleId: string,
+  _relativePath: string,
+  _content: string,
+  _encoding = "auto",
+  _options: { expectedContentHash?: string; expectedMissing?: boolean } = {},
+): Promise<import("@/lib/backend/tauri").ExternalSqlFileWriteResult> {
   throw new Error("Plugin folder writing is not available in the web backend");
 }
 

@@ -18,10 +18,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use dbx_core::sql::encode_sql_file_text;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::PluginFileState;
+use crate::commands::external_sql;
 
 /// Bounds the synchronous expansion walk, matching the drop-folder cap.
 const MAX_FOLDER_ENTRIES: usize = 2000;
@@ -1993,6 +1995,87 @@ pub(super) fn folder_write_text(
 ) -> Result<(), String> {
     let directory = prepare_write_dir(state, plugin_id, folder_handle_id, relative_path, create)?;
     write_atomic_in_dir(&directory, content.as_bytes())
+}
+
+/// Saves editor text through the granted directory handle and reports the
+/// resulting external-file version. The destination is always replaced by the
+/// descriptor-anchored atomic writer, so a path swap cannot redirect the save.
+pub(super) fn folder_write_editor_entry(
+    state: &PluginFileState,
+    plugin_id: &str,
+    folder_handle_id: &str,
+    relative_path: &str,
+    content: &str,
+    encoding: &str,
+    expected_content_hash: Option<&str>,
+    expected_missing: bool,
+) -> Result<external_sql::ExternalSqlFileWriteResult, String> {
+    let directory = prepare_write_dir(state, plugin_id, folder_handle_id, relative_path, true)?;
+    let current = match open_read_entry(state, plugin_id, folder_handle_id, relative_path) {
+        Ok((file, metadata, lease)) => {
+            let _lease = lease;
+            if encoding == "auto" {
+                let bytes = read_entry_binary(file, metadata.len())?;
+                let (_, version, detected_encoding) =
+                    external_sql::verified_bytes_snapshot(&metadata, &bytes, Some("auto"))?;
+                Some((version, detected_encoding))
+            } else {
+                let hash =
+                    external_sql::content_hash_reader(file.take(metadata.len().saturating_add(1)), metadata.len())?;
+                let version = external_sql::external_sql_file_version_with_hash(&metadata, hash);
+                Some((version, encoding.to_string()))
+            }
+        }
+        Err(_) => None,
+    };
+    if expected_missing {
+        if let Some((version, _)) = current.as_ref() {
+            return Ok(external_sql::ExternalSqlFileWriteResult::Conflict { current_version: version.clone() });
+        }
+    }
+    if let Some(expected) = expected_content_hash {
+        match current.as_ref() {
+            Some((version, _)) if version.content_hash != expected => {
+                return Ok(external_sql::ExternalSqlFileWriteResult::Conflict { current_version: version.clone() });
+            }
+            None => return Ok(external_sql::ExternalSqlFileWriteResult::Missing),
+            _ => {}
+        }
+    }
+    let effective_encoding = if encoding == "auto" {
+        current.as_ref().map(|(_, detected)| detected.as_str()).unwrap_or("utf8")
+    } else {
+        encoding
+    };
+    let bytes = encode_sql_file_text(content, &effective_encoding)?;
+    let written_hash = external_sql::content_hash(&bytes);
+    write_atomic_in_dir(&directory, &bytes)?;
+
+    let (_file, metadata, lease) = open_read_entry(state, plugin_id, folder_handle_id, relative_path)?;
+    let _lease = lease;
+    let version = external_sql::external_sql_file_version_with_hash(&metadata, written_hash);
+    Ok(external_sql::ExternalSqlFileWriteResult::Written { version })
+}
+
+/// Inspects an editor entry through the granted directory handle without
+/// resolving the renderer-provided absolute path. Entries that can no longer
+/// be opened are reported as missing so callers never fall back to a path read.
+pub(super) fn folder_inspect_editor_entry(
+    state: &PluginFileState,
+    plugin_id: &str,
+    folder_handle_id: &str,
+    relative_path: &str,
+) -> Result<external_sql::ExternalSqlFileStatus, String> {
+    match open_read_entry(state, plugin_id, folder_handle_id, relative_path) {
+        Ok((_file, metadata, lease)) => {
+            drop(lease);
+            Ok(external_sql::ExternalSqlFileStatus::Present {
+                size_bytes: metadata.len(),
+                modified_ns: external_sql::modified_ns(&metadata),
+            })
+        }
+        Err(_) => Ok(external_sql::ExternalSqlFileStatus::Missing),
+    }
 }
 
 /// Writes raw bytes inside a granted folder via atomic replace (PNG / XLSX

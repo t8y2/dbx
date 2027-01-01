@@ -3097,6 +3097,8 @@ pub fn run() {
             commands::plugin_file::plugin_file_folder_read_binary,
             commands::plugin_file::plugin_file_folder_open_entry,
             commands::plugin_file::plugin_file_folder_write_text,
+            commands::plugin_file::plugin_file_folder_write_editor_entry,
+            commands::plugin_file::plugin_file_folder_inspect_entry,
             commands::plugin_file::plugin_file_folder_write_binary,
             commands::plugin_file::plugin_file_folder_close,
             commands::plugin_media::plugin_media_open,

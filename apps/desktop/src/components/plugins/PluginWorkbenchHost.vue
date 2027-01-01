@@ -288,7 +288,11 @@ async function openFolderEntryFromPlugin(pluginId: string, folderHandleId: strin
   const fileApi = await tauriFileApi();
   const entry = await fileApi.readPluginLocalFolderEditorEntry(pluginId, folderHandleId, relativePath, externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb));
   const destination = resolveExternalSqlFileTarget(entry.path, (savedConnectionId) => !!useConnectionStore().getConfig(savedConnectionId), unassociatedExternalSqlFileTarget());
-  useQueryStore().openExternalSqlFile(destination.connectionId, destination.database, entry.path, entry.content, entry.version, destination.catalog, destination.schema, undefined, entry.encoding);
+  useQueryStore().openExternalSqlFile(destination.connectionId, destination.database, entry.path, entry.content, entry.version, destination.catalog, destination.schema, undefined, entry.encoding, {
+    pluginId,
+    folderHandleId,
+    relativePath,
+  });
 }
 
 // OS drops are the one flow where the renderer still names a path: the native

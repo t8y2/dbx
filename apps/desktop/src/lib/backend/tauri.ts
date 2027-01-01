@@ -3693,12 +3693,35 @@ export async function readPluginLocalFolderBinary(pluginId: string, folderHandle
  *  check cannot change what the tab shows. Handing the file to another
  *  application is deliberately not offered: that hand-off can only carry a name,
  *  which the other process would re-open. */
-export async function readPluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string, maxSizeBytes?: number): Promise<{ path: string; content: string; version: ExternalSqlFileVersion; encoding: NonNullable<ExternalSqlFileSnapshot["encoding"]> }> {
-  return invoke("plugin_file_folder_open_entry", { pluginId, folderHandleId, relativePath, maxSizeBytes: maxSizeBytes ?? null });
+export async function readPluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string, maxSizeBytes?: number, encoding?: string): Promise<{ path: string; content: string; version: ExternalSqlFileVersion; encoding: NonNullable<ExternalSqlFileSnapshot["encoding"]> }> {
+  return invoke("plugin_file_folder_open_entry", { pluginId, folderHandleId, relativePath, maxSizeBytes: maxSizeBytes ?? null, encoding: encoding ?? null });
+}
+
+export async function inspectPluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string): Promise<ExternalSqlFileStatus> {
+  return invoke("plugin_file_folder_inspect_entry", { pluginId, folderHandleId, relativePath });
 }
 
 export async function writePluginLocalFolderText(pluginId: string, folderHandleId: string, relativePath: string, content: string, create = true): Promise<void> {
   return invoke("plugin_file_folder_write_text", { pluginId, folderHandleId, relativePath, content, create });
+}
+
+export async function writePluginLocalFolderEditorEntry(
+  pluginId: string,
+  folderHandleId: string,
+  relativePath: string,
+  content: string,
+  encoding = "auto",
+  options: { expectedContentHash?: string; expectedMissing?: boolean } = {},
+): Promise<ExternalSqlFileWriteResult> {
+  return invoke("plugin_file_folder_write_editor_entry", {
+    pluginId,
+    folderHandleId,
+    relativePath,
+    content,
+    encoding,
+    expectedContentHash: options.expectedContentHash ?? null,
+    expectedMissing: options.expectedMissing ?? false,
+  });
 }
 
 export async function writePluginLocalFolderBinary(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, create = true, offset?: number, finish?: boolean): Promise<void> {

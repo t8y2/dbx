@@ -7014,6 +7014,8 @@ export default withEnglishFallback({
     constraintNotValidated: "Non convalidato",
     triggers: "Trigger",
     addColumn: "Aggiungi Colonna",
+    copyFieldsAcross: "Copia {count} campi per un’altra tabella",
+    appendCopiedFields: "Incolla {count} campi in fondo",
     copyColumns: "Copia campi da un'altra tabella",
     copyColumn: "Copia colonna",
     copyColumnsTitle: "Copia colonne da un'altra tabella",

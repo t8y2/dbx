@@ -7734,6 +7734,8 @@ export default withEnglishFallback({
     partitionSqlPreview: "SQL для выполнения",
     partitionNameRequired: "Введите имя раздела.",
     addColumn: "Добавить столбец",
+    copyFieldsAcross: "Копировать поля в другую таблицу ({count})",
+    appendCopiedFields: "Вставить поля в конец ({count})",
     copyColumns: "Копировать поля из другой таблицы",
     copyColumn: "Копировать столбец",
     copyColumnsTitle: "Копирование столбцов из другой таблицы",

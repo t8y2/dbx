@@ -7408,6 +7408,8 @@ export default withEnglishFallback({
     constraintNotValidated: "未検証",
     triggers: "トリガー",
     addColumn: "列を追加",
+    copyFieldsAcross: "別のテーブル用に{count}列をコピー",
+    appendCopiedFields: "末尾に{count}列を貼り付け",
     copyColumns: "別のテーブルから列をコピー",
     copyColumn: "列をコピー",
     copyColumnsTitle: "別のテーブルから列をコピー",

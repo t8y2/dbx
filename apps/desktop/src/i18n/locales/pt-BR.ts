@@ -7303,6 +7303,8 @@ export default withEnglishFallback({
     constraintNotValidated: "Não validada",
     triggers: "Triggers",
     addColumn: "Adicionar coluna",
+    copyFieldsAcross: "Copiar {count} campos para outra tabela",
+    appendCopiedFields: "Colar {count} campos no final",
     copyColumns: "Copiar campos de outra tabela",
     copyColumn: "Copiar coluna",
     copyColumnsTitle: "Copiar colunas de outra tabela",

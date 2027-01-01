@@ -5774,6 +5774,8 @@ export default withEnglishFallback({
     triggers: "Tətikləyicilər",
     partitionsTablespace: "Cədvəl sahəsi: {tablespace}",
     addColumn: "Sütun əlavə et",
+    copyFieldsAcross: "Başqa cədvəl üçün {count} sahəni kopyala",
+    appendCopiedFields: "Sonuna {count} sahə əlavə et",
     copyColumns: "Başqa cədvəldən sahələri kopyala",
     copyColumn: "Sütunu kopyala",
     copyColumnsTitle: "Başqa cədvəldən sütunları kopyala",

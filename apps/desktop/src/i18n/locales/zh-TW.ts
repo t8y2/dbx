@@ -6521,6 +6521,8 @@ export default withEnglishFallback({
     constraintNotValidated: "未驗證",
     triggers: "觸發器",
     addColumn: "新增欄位",
+    copyFieldsAcross: "跨表複製 {count} 個欄位",
+    appendCopiedFields: "在末尾貼上 {count} 個欄位",
     copyColumns: "複製其他資料表欄位",
     copyColumn: "複製欄位",
     copyColumnsTitle: "從其他資料表複製欄位",

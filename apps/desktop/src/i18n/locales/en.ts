@@ -8152,6 +8152,8 @@ export default {
     partitionSqlPreview: "SQL to run",
     partitionNameRequired: "Enter a partition name.",
     addColumn: "Add Column",
+    copyFieldsAcross: "Copy {count} fields to another table",
+    appendCopiedFields: "Append {count} copied fields",
     copyColumns: "Copy Fields from Another Table",
     copyColumn: "Copy Column",
     copyColumnsTitle: "Copy Columns from Another Table",

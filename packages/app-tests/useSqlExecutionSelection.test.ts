@@ -66,12 +66,34 @@ test.each([
     disjointSelection: true as const,
   },
   {
+    scope: "MyBatis条件中的全局变量全部解析后执行完整SQL",
+    prefix: "",
+    selectedSql: "SELECT * FROM orders <where> AND tenant = ${tenant} </where>",
+    expectedSql: "SELECT * FROM orders WHERE tenant = 42",
+    globals: "tenant=42",
+  },
+  {
+    scope: "本机全局变量",
+    prefix: "",
+    selectedSql: "SELECT * FROM ${dev}.orders",
+    expectedSql: "SELECT * FROM demo.orders",
+    globals: "dev=demo",
+  },
+  {
+    scope: "脚本声明优先于全局变量",
+    prefix: "@set dev = local_schema;\n",
+    selectedSql: "SELECT * FROM ${dev}.orders",
+    expectedSql: "SELECT * FROM local_schema.orders",
+    globals: "dev=demo",
+  },
+  {
     scope: "expanded SQL",
     prefix: "@set table_name = orders;\n-- Unselected title\n",
     selectedSql: "SELECT * FROM @table_name",
     expectedSql: "SELECT * FROM orders",
   },
-])("passes through manual selection origin for $scope", async ({ prefix, selectedSql, expectedSql, disjointSelection }) => {
+])("passes through manual selection origin for $scope", async ({ prefix, selectedSql, expectedSql, disjointSelection, globals }) => {
+  if (globals) localStorage.setItem("dbx-sql-global-variables", globals);
   const fullSql = prefix + (disjointSelection ? selectedSql.replace("\n", "\n-- Unselected SQL gap\n") : selectedSql) + ";";
   const selectionFrom = prefix.length;
   const tab = { id: "tab-1", connectionId: "conn-1", database: "app", schema: undefined, title: "SQL", sql: fullSql, mode: "query", isDirty: false, isExecuting: false, isCancelling: false, isExplaining: false };
@@ -401,4 +423,29 @@ test("a request rejected by the execution store leaves the selected output alone
   assert.equal(execute.mock.calls.length, 1);
   assert.equal(result.status, "not-started");
   assert.equal(activeOutputView.value, "summary");
+});
+
+test.each([
+  { scope: "仅剩未配置参数", data: "dev=demo", enabled: true, expected: "demo" },
+  { scope: "语法开关关闭", data: "dev=demo", enabled: false, expected: "${dev}" },
+  { scope: "配置无效", data: "dev=demo\ndev=duplicate", enabled: true, expected: "${dev}" },
+])("全局变量和普通参数混用时保留弹窗与原语法开关（$scope）", async ({ data, enabled, expected }) => {
+  const config = connection();
+  const sql = "SELECT * FROM ${dev}.orders WHERE id=:id";
+  const tab = { id: "source", connectionId: config.id, database: "app", title: "SQL", sql, mode: "query" };
+  const store = useQueryStore();
+  store.tabs.push(tab as any);
+  useConnectionStore().connections = [config] as any;
+  useSettingsStore().editorSettings.sqlVariableSyntaxOverrides = { mysql: { shell: enabled } };
+  localStorage.setItem("dbx-sql-global-variables", data);
+  const execution = useSqlExecution({ activeTab: computed(() => tab as any), activeConnection: computed(() => config as any), executableSql: computed(() => sql), activeOutputView: ref("result") });
+  const run = vi.spyOn(store, "executeCurrentSql").mockResolvedValue(undefined);
+  await execution.tryExecute();
+  assert.equal(execution.showSqlParameterDialog.value, true);
+  assert.equal(execution.sqlParameterSourceSql.value, "SELECT * FROM " + expected + ".orders WHERE id=:id");
+  assert.deepEqual(
+    execution.sqlParameterNames.value.map(({ name }) => name),
+    enabled && expected === "${dev}" ? ["dev", "id"] : ["id"],
+  );
+  assert.equal(run.mock.calls.length, 0);
 });

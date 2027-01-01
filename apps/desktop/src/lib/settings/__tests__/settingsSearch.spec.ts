@@ -41,6 +41,14 @@ const allCategories = new Set(Object.keys(categoryLabels) as SettingsCategory[])
 
 describe("settings search", () => {
   it.each([
+    ["zh-CN", "本机SQL全局变量", "全局变量"],
+    ["en", "Local SQL global variables", "global variables"],
+  ] as const)("按%s标题定位编辑器中的本机全局变量", (locale, title, query) => {
+    const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, (key) => (key === "settings.sqlGlobalVariables" ? title : key), categoryLabels);
+    expect(searchSettings(entries, query, locale)).toEqual(expect.arrayContaining([expect.objectContaining({ id: "editor-sql-global-variables", category: "editor", targetId: "editor", title })]));
+  });
+
+  it.each([
     ["connection.httpTunnelProtocol", "Tunnel wire protocol", "wire protocol"],
     ["connection.httpTunnelProtocolDbx", "DBX tunnel protocol", "dbx tunnel"],
     ["connection.httpTunnelProtocolNavicat", "Navicat tunnel protocol", "navicat tunnel"],

@@ -21,6 +21,12 @@ export function getTreeNodeIconInfo(node: TreeNode): TreeNodeIconInfo | null {
       return { icon: FileCode, colorClass: "text-slate-500" };
     case "vector-database":
       return { icon: Database, colorClass: "text-cyan-500" };
+    case "sqlserver-server-objects":
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-blue-500" };
+    case "sqlserver-server-triggers":
+      return { icon: Zap, colorClass: "text-orange-400" };
+    case "sqlserver-server-trigger":
+      return { icon: Zap, colorClass: "text-orange-300" };
     case "linked-server-root":
       return { icon: Network, colorClass: "text-blue-500" };
     case "linked-server":

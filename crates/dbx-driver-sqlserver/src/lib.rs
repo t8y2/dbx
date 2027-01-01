@@ -8,6 +8,8 @@ pub use dbx_types::types;
 
 mod entra;
 mod entra_interactive;
+mod server_objects;
 mod sqlserver;
 
+pub use server_objects::*;
 pub use sqlserver::*;

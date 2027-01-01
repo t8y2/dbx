@@ -14,7 +14,7 @@ const containerTypes = new Set<TreeNodeType>(["connection-group", "connection", 
 // Linked-server branches proxy remote SQL Server instances whose catalogs and
 // schemas can be slow or unreachable. Never auto-discover them during search;
 // only traverse children already loaded in the tree (matching sidebarGlobalSearchIndex).
-const linkedContainerTypes = new Set<TreeNodeType>(["linked-server-root", "linked-server", "linked-server-catalog"]);
+const linkedContainerTypes = new Set<TreeNodeType>(["sqlserver-server-objects", "linked-server-root", "linked-server", "linked-server-catalog"]);
 
 export async function collectSidebarRemoteSearchResults(options: {
   root: TreeNode;

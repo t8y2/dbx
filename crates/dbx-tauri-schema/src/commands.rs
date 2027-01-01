@@ -178,6 +178,49 @@ pub async fn list_sqlserver_linked_servers(
 }
 
 #[tauri::command]
+pub async fn get_sqlserver_server_object_support(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+) -> Result<db::sqlserver::SqlServerServerObjectSupport, String> {
+    dbx_core::schema::get_sqlserver_server_object_support_core(&state, &connection_id).await
+}
+
+#[tauri::command]
+pub async fn list_sqlserver_server_triggers(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+) -> Result<db::sqlserver::SqlServerServerTriggerList, String> {
+    dbx_core::schema::list_sqlserver_server_triggers_core(&state, &connection_id).await
+}
+
+#[tauri::command]
+pub async fn get_sqlserver_server_trigger_definition(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    name: String,
+) -> Result<db::sqlserver::SqlServerServerTriggerDefinition, String> {
+    dbx_core::schema::get_sqlserver_server_trigger_definition_core(&state, &connection_id, &name).await
+}
+
+#[tauri::command]
+pub async fn get_sqlserver_linked_server_properties(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    name: String,
+) -> Result<Option<db::sqlserver::SqlServerLinkedServerProperties>, String> {
+    dbx_core::schema::get_sqlserver_linked_server_properties_core(&state, &connection_id, &name).await
+}
+
+#[tauri::command]
+pub async fn test_sqlserver_linked_server(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    name: String,
+) -> Result<db::sqlserver::SqlServerLinkedServerTest, String> {
+    dbx_core::schema::test_sqlserver_linked_server_core(&state, &connection_id, &name).await
+}
+
+#[tauri::command]
 pub async fn list_sqlserver_linked_server_catalogs(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

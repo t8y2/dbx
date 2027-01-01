@@ -7,7 +7,7 @@ import { isSidebarSearchPrunedDatabaseNode } from "@/lib/sidebar/sidebarSearchDa
 // structure on open). Bodies are covered by remote object-group search instead.
 export const sidebarIndexedObjectGroupTypes = new Set<TreeNodeType>(["group-tables", "group-dolt-system-tables", "group-views", "group-materialized-views"]);
 const containerTypes = new Set<TreeNodeType>(["database", "schema", "linked-server-schema", "doris-catalog"]);
-const linkedContainerTypes = new Set<TreeNodeType>(["linked-server-root", "linked-server", "linked-server-catalog"]);
+const linkedContainerTypes = new Set<TreeNodeType>(["sqlserver-server-objects", "linked-server-root", "linked-server", "linked-server-catalog"]);
 
 export interface SidebarGlobalSearchIndexLoader {
   loadCachedScopes(): Promise<SidebarRegexIndexScope[]>;

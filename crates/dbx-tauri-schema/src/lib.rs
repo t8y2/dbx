@@ -19,6 +19,11 @@ define_registry![
     get_sqlserver_completion_context,
     list_doris_catalogs,
     list_doris_catalog_databases,
+    get_sqlserver_server_object_support,
+    list_sqlserver_server_triggers,
+    get_sqlserver_server_trigger_definition,
+    get_sqlserver_linked_server_properties,
+    test_sqlserver_linked_server,
     list_sqlserver_linked_servers,
     list_sqlserver_linked_server_catalogs,
     list_sqlserver_linked_server_schemas,
@@ -109,7 +114,7 @@ mod tests {
 
     #[test]
     fn handles_only_schema_commands_including_native_jobs() {
-        assert_eq!(COMMANDS.len(), 73);
+        assert_eq!(COMMANDS.len(), 78);
         assert!(handles("list_databases"));
         assert!(handles("list_sqlserver_sidebar_databases"));
         assert!(handles("list_doris_partitions"));
@@ -124,6 +129,11 @@ mod tests {
         assert!(handles("observe_oracle_routine_operation"));
         assert!(handles("update_oracle_routine_operation_references"));
         assert!(handles("list_event_triggers"));
+        assert!(handles("get_sqlserver_server_object_support"));
+        assert!(handles("list_sqlserver_server_triggers"));
+        assert!(handles("get_sqlserver_server_trigger_definition"));
+        assert!(handles("get_sqlserver_linked_server_properties"));
+        assert!(handles("test_sqlserver_linked_server"));
         for command in [
             "native_job_open_context",
             "native_job_list",

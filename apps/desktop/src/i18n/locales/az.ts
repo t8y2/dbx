@@ -2426,6 +2426,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Başqa açar söz sınayın.",
     noFilteredRows: "Süzgəcə uyğun sətir yoxdur",
     noFilteredRowsDescription: "Axtarış mətnini və ya sətir vəziyyəti süzgəcini dəyişin.",
+    tableServerWarnings: "Verilənlər bazası {count} xəbərdarlıq qaytardı, genişləndirib baxın",
     copy: "Kopyala",
     copyExtractorSmart: "Ağıllı kopyalama",
     copyExtractorRaw: "Orijinal mətn (bir sütun)",

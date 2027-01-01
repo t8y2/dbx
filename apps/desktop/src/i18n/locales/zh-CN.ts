@@ -3433,6 +3433,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "换个关键词试试。",
     noFilteredRows: "没有符合条件的行",
     noFilteredRowsDescription: "调整搜索词或状态筛选试试。",
+    tableServerWarnings: "数据库返回 {count} 条警告，展开查看",
     copy: "复制",
     copyExtractorSmart: "智能复制",
     copyExtractorSingleColumnFormat: "智能复制的单列格式",

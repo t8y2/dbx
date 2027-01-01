@@ -3354,6 +3354,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "ลองใช้คีย์เวิร์ดอื่น",
     noFilteredRows: "ไม่มีแถวตรงกับตัวกรอง",
     noFilteredRowsDescription: "ปรับข้อความค้นหาหรือตัวกรองสถานะแถว",
+    tableServerWarnings: "ฐานข้อมูลส่งคืนคำเตือน {count} รายการ ขยายเพื่อดู",
     copy: "คัดลอก",
     copyExtractorSmart: "คัดลอกอัจฉริยะ",
     copyExtractorRaw: "ข้อความต้นฉบับ (คอลัมน์เดียว)",

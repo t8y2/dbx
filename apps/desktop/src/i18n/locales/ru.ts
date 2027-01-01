@@ -3200,6 +3200,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Попробуйте другое ключевое слово.",
     noFilteredRows: "Нет строк, подходящих под фильтр",
     noFilteredRowsDescription: "Измените текст поиска или фильтр по состоянию строк.",
+    tableServerWarnings: "База данных вернула {count} предупреждений. Разверните, чтобы просмотреть.",
     copy: "Копировать",
     copyExtractorSmart: "Умное копирование",
     copyExtractorRaw: "Исходный текст (один столбец)",

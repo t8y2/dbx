@@ -3371,6 +3371,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "別のキーワードを試してください。",
     noFilteredRows: "フィルターに一致する行がありません",
     noFilteredRowsDescription: "検索テキストまたは行ステータスフィルターを調整してください。",
+    tableServerWarnings: "データベースから {count} 件の警告が返されました。展開して確認",
     copy: "コピー",
     mongoJsonPreview: "JSON プレビュー",
     mongoJsonPreviewEmpty: "プレビューする MongoDB ドキュメントを選択してください。",

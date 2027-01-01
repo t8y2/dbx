@@ -3111,6 +3111,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Prova con un'altra parola chiave.",
     noFilteredRows: "Nessuna riga corrisponde al filtro",
     noFilteredRowsDescription: "Regola il testo di ricerca o il filtro dello stato della riga.",
+    tableServerWarnings: "Il database ha restituito {count} avvisi, espandi per visualizzarli",
     copy: "Copia",
     mongoJsonPreview: "Anteprima JSON",
     mongoJsonPreviewEmpty: "Seleziona un documento MongoDB da visualizzare.",

@@ -3115,6 +3115,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "다른 키워드를 시도해 보세요.",
     noFilteredRows: "필터와 일치하는 행이 없습니다",
     noFilteredRowsDescription: "검색 텍스트나 행 상태 필터를 조정하세요.",
+    tableServerWarnings: "데이터베이스에서 경고 {count}개를 반환했습니다. 펼쳐서 확인",
     copy: "복사",
     copyExtractorSmart: "스마트 복사",
     copyExtractorRaw: "원문 (단일 열)",

@@ -3115,6 +3115,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Essayez un autre mot-clé.",
     noFilteredRows: "Aucune ligne ne correspond au filtre",
     noFilteredRowsDescription: "Ajustez le texte de recherche ou le filtre d'état des lignes.",
+    tableServerWarnings: "La base de données a renvoyé {count} avertissement(s). Développez pour afficher",
     copy: "Copier",
     copyExtractorSmart: "Copie intelligente",
     copyExtractorRaw: "Texte d'origine (colonne unique)",

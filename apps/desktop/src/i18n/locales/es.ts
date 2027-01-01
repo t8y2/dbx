@@ -3212,6 +3212,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Intenta con otra palabra clave.",
     noFilteredRows: "Ninguna fila coincide con el filtro",
     noFilteredRowsDescription: "Ajusta el texto de búsqueda o el filtro de estado de filas.",
+    tableServerWarnings: "La base de datos devolvió {count} advertencias; expanda para ver",
     copy: "Copiar",
     mongoJsonPreview: "Vista previa de JSON",
     mongoJsonPreviewEmpty: "Selecciona un documento de MongoDB para obtener una vista previa.",

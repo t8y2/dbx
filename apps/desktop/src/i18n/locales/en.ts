@@ -3510,6 +3510,7 @@ export default {
     noSearchResultsDescription: "Try a different keyword.",
     noFilteredRows: "No rows match the filter",
     noFilteredRowsDescription: "Adjust the search text or row status filter.",
+    tableServerWarnings: "Database warnings ({count}) — expand to view",
     copy: "Copy",
     copyExtractorSmart: "Smart Copy",
     copyExtractorSingleColumnFormat: "Single-column format",

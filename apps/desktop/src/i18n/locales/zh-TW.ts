@@ -3093,6 +3093,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "換個關鍵字試試。",
     noFilteredRows: "沒有符合條件的資料",
     noFilteredRowsDescription: "調整搜尋詞或狀態篩選試試。",
+    tableServerWarnings: "資料庫回傳 {count} 筆警告，展開查看",
     copy: "複製",
     mongoJsonPreview: "JSON 預覽",
     mongoJsonPreviewEmpty: "選擇一筆 MongoDB 文件以預覽。",

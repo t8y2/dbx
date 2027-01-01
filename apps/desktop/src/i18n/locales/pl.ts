@@ -2786,6 +2786,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Spróbuj innego słowa kluczowego.",
     noFilteredRows: "Żaden wiersz nie spełnia warunków filtra",
     noFilteredRowsDescription: "Zmień wyszukiwany tekst lub filtr stanu wierszy.",
+    tableServerWarnings: "Baza danych zwróciła {count} ostrzeżeń, rozwiń, aby wyświetlić",
     copy: "Kopiuj",
     copyExtractorSmart: "Inteligentne kopiowanie",
     copyExtractorRaw: "Oryginalny tekst (jedna kolumna)",

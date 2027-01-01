@@ -2425,6 +2425,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Farklı bir anahtar sözcük deneyin.",
     noFilteredRows: "Filtreyle eşleşen satır yok",
     noFilteredRowsDescription: "Arama metnini veya satır durumu filtresini değiştirin.",
+    tableServerWarnings: "Veritabanı {count} uyarı döndürdü, genişleterek görüntüleyin",
     copy: "Kopyala",
     copyExtractorSmart: "Akıllı Kopyala",
     copyExtractorRaw: "Özgün Metin (Tek Sütun)",

@@ -2718,6 +2718,7 @@ export default withEnglishFallback({
     noSearchResultsDescription: "Coba kata kunci lain.",
     noFilteredRows: "Tidak ada baris yang cocok dengan filter",
     noFilteredRowsDescription: "Sesuaikan teks pencarian atau filter status baris.",
+    tableServerWarnings: "Database mengembalikan {count} peringatan, perluas untuk melihat",
     copy: "Salin",
     copyExtractorSmart: "Salin Cerdas",
     copyExtractorRaw: "Teks Asli (Satu Kolom)",

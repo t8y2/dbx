@@ -4434,7 +4434,8 @@ defineExpose({
 .sidebar-tree-scrollbar {
   position: absolute;
   top: 0;
-  right: 0;
+  /* Keep the track clear of the sidebar resize handle (3px inside either layout). */
+  right: 4px;
   bottom: 0;
   z-index: 10;
   width: 12px;
@@ -4497,7 +4498,7 @@ html.dbx-legacy-webview.dark .sidebar-tree-scrollbar--dragging .sidebar-tree-scr
 
 .sidebar-tree-horizontal-scrollbar {
   position: absolute;
-  right: 0;
+  right: 4px;
   bottom: 0;
   left: 0;
   z-index: 10;
@@ -4507,7 +4508,7 @@ html.dbx-legacy-webview.dark .sidebar-tree-scrollbar--dragging .sidebar-tree-scr
 }
 
 .sidebar-tree-horizontal-scrollbar--with-vertical {
-  right: 10px;
+  right: 16px;
 }
 
 .sidebar-tree-horizontal-scrollbar__thumb {

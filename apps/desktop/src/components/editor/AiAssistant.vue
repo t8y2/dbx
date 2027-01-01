@@ -168,11 +168,16 @@ import { activeAiRunBinding, aiContextTargetFor, bindingForSnapshot, resolveConv
 import { resolveComposerDatabaseReset, toggleSelectedDatabase, withDatabaseSelected, type AiComposerScope } from "@/lib/ai/aiComposerDatabases";
 import type { AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import {
+  AI_ATTACHMENT_ACCEPT,
+  AI_EXCEL_ATTACHMENT_MAX_BYTES,
   AI_IMAGE_ATTACHMENT_MAX_BYTES,
+  AI_IMAGE_ATTACHMENT_MAX_COUNT,
   AI_IMAGE_ATTACHMENT_TYPES_BY_EXTENSION,
   AI_TEXT_ATTACHMENT_EXTENSIONS,
   AI_TEXT_ATTACHMENT_MAX_BYTES,
   attachmentExtension,
+  isExcelAttachmentName,
+  isTextAttachmentKind,
   buildAiModelInstruction,
   cloneTextAttachmentForEdit,
   createSelectionContext,
@@ -186,10 +191,12 @@ import {
   priorSelectionHistoryNote,
   readTextAttachmentPrefix,
   remainingTextAttachmentChars,
+  removeTextAttachmentWithOwnedImages,
   resolveTextAttachmentEncoding,
   textAttachmentBudgetError,
   selectionContextBudgetError,
   truncateTextAttachmentContent,
+  type AiImageAttachment,
 } from "@/lib/ai/aiAttachments";
 import { getAiConfigRequiresApiKey, isAiConfigModelCandidate, isCliProvider } from "@/lib/ai/aiConfigCandidates";
 import { deleteConversationWithCancellation, stopAiGenerationWithFallback } from "@/lib/ai/aiConversationLifecycle";
@@ -253,6 +260,7 @@ import {
   getAiPluginToolPlugins,
   loadWebSearchStatus,
   listPlugins,
+  parseAiExcelAttachment,
   type AiConversation,
   type AiRun,
   type AiRunStatus,
@@ -1829,7 +1837,7 @@ function startEditMessage(visibleIndex: number) {
     if (source) textAttachmentSources.set(draft, source);
     return draft;
   });
-  editingImageAttachments.value = [...(msg.imageAttachments || [])];
+  editingImageAttachments.value = (msg.imageAttachments || []).map((image) => ({ ...image }));
   nextTick(() => {
     const el = document.querySelector<HTMLTextAreaElement>("[data-edit-textarea]");
     if (el) {
@@ -2325,13 +2333,6 @@ interface AiSqlFileMention {
   raw: string;
   id: string;
   name: string;
-}
-
-interface AiImageAttachment {
-  name: string;
-  mediaType: string;
-  data: string;
-  sizeBytes: number;
 }
 
 type AiPromptMentionChip = (AiTableMention & { kind: "table" }) | AiSqlFileMention;
@@ -3790,7 +3791,12 @@ function removeMentionChip(mention: AiPromptMentionChip) {
 }
 
 function removeCsvAttachment(index: number) {
-  selectedCsvAttachments.value.splice(index, 1);
+  const result = removeTextAttachmentWithOwnedImages(selectedCsvAttachments.value, selectedImageAttachments.value, index);
+  selectedCsvAttachments.value = result.textAttachments;
+  selectedImageAttachments.value = result.imageAttachments;
+  if (result.removedAttachment?.attachmentId && previewImageAttachment.value?.sourceAttachmentId === result.removedAttachment.attachmentId) {
+    previewImageAttachment.value = null;
+  }
   nextTick(() => promptTextareaRef.value?.focus());
 }
 
@@ -3805,6 +3811,7 @@ function textAttachmentEncodingLabel(encoding: AiTextAttachmentResolvedEncoding)
 }
 
 function textAttachmentEncodingOptions(attachment: AiCsvFileContext): Array<{ value: AiTextAttachmentEncoding; label: string }> {
+  if (!isTextAttachmentKind(attachment)) return [];
   const effective = (attachment.encoding || "auto") === "auto" && attachment.effectiveEncoding ? textAttachmentEncodingLabel(attachment.effectiveEncoding) : "";
   return [
     { value: "auto", label: [t("tableImport.encodingAuto"), effective].filter(Boolean).join(" · ") },
@@ -3817,6 +3824,7 @@ function textAttachmentEncodingOptions(attachment: AiCsvFileContext): Array<{ va
 
 function updateTextAttachmentEncoding(attachments: AiCsvFileContext[], index: number, encoding: string) {
   const attachment = attachments[index];
+  if (attachment && !isTextAttachmentKind(attachment)) return;
   const source = attachment ? textAttachmentSources.get(toRaw(attachment)) : undefined;
   if (!attachment || !source) {
     toast(t("ai.attachmentUnavailableAfterReload"), 4000);
@@ -3850,7 +3858,12 @@ function removeEditingMentionChip(index: number) {
 }
 
 function removeEditingCsvAttachment(index: number) {
-  editingCsvAttachments.value.splice(index, 1);
+  const result = removeTextAttachmentWithOwnedImages(editingCsvAttachments.value, editingImageAttachments.value, index);
+  editingCsvAttachments.value = result.textAttachments;
+  editingImageAttachments.value = result.imageAttachments;
+  if (result.removedAttachment?.attachmentId && previewImageAttachment.value?.sourceAttachmentId === result.removedAttachment.attachmentId) {
+    previewImageAttachment.value = null;
+  }
   nextTick(() => {
     const el = document.querySelector<HTMLTextAreaElement>("[data-edit-textarea]");
     el?.focus();
@@ -3918,15 +3931,22 @@ function showImageAttachmentPreview(attachment: AiImageAttachment) {
   previewImageAttachment.value = attachment;
 }
 
+function textAttachmentKind(attachment: AiCsvFileContext): "text" | "excel" {
+  return attachment.kind === "excel" ? "excel" : "text";
+}
+
 function textAttachmentDetail(attachment: AiCsvFileContext, includeEncoding = true): string {
   const size = attachment.sizeBytes != null ? formatAttachmentBytes(attachment.sizeBytes) : "";
-  const encoding = includeEncoding && attachment.effectiveEncoding ? textAttachmentEncodingLabel(attachment.effectiveEncoding) : "";
-  return [size, encoding, attachment.truncated ? t("ai.attachmentTruncatedStatus") : ""].filter(Boolean).join(" · ");
+  const encoding = includeEncoding && isTextAttachmentKind(attachment) && attachment.effectiveEncoding ? textAttachmentEncodingLabel(attachment.effectiveEncoding) : "";
+  const pictures = attachment.kind === "excel" && attachment.pictureCount ? t("ai.excelAttachmentPictureCount", { count: attachment.pictureCount }) : "";
+  const charts = attachment.kind === "excel" && attachment.hasCharts ? t("ai.excelAttachmentHasCharts") : "";
+  return [size, encoding, pictures, charts, attachment.truncated ? t("ai.attachmentTruncatedStatus") : ""].filter(Boolean).join(" · ");
 }
 
 function imageAttachmentDetail(attachment: AiImageAttachment): string {
   const error = activeImageAttachmentSupportError([attachment]);
-  return error ? imageAttachmentSupportErrorMessage(error) : formatAttachmentBytes(attachment.sizeBytes);
+  if (error) return imageAttachmentSupportErrorMessage(error);
+  return [attachment.sourceWorkbookName, attachment.sheetName, formatAttachmentBytes(attachment.sizeBytes)].filter(Boolean).join(" · ");
 }
 
 function activeImageAttachmentSupportError(attachments: readonly AiImageAttachment[]) {
@@ -4279,6 +4299,109 @@ async function addImageAttachment(file: File, expectedEpoch: number) {
   }
 }
 
+async function attachExtractedExcelImages(images: Array<{ name: string; mediaType: string; data: string; sizeBytes: number; sheetName?: string }>, source: { attachmentId: string; workbookName: string }, expectedEpoch: number) {
+  if (!images.length) return;
+  const config = activeFullConfig.value;
+  const supported = images.filter((image) => !imageAttachmentSupportError(config?.provider, [image.mediaType]));
+  if (!supported.length) {
+    toast(t("ai.excelAttachmentPicturesOmitted"), 4000);
+    return;
+  }
+  let omitted = images.length - supported.length;
+  for (const image of supported) {
+    if (expectedEpoch !== attachmentDraftEpoch) return;
+    const budgetError = imageAttachmentBudgetError(selectedImageAttachments.value, image.sizeBytes);
+    if (budgetError || selectedImageAttachments.value.length >= AI_IMAGE_ATTACHMENT_MAX_COUNT) {
+      omitted += 1;
+      continue;
+    }
+    selectedImageAttachments.value.push({
+      name: image.name,
+      mediaType: image.mediaType,
+      data: image.data,
+      sizeBytes: image.sizeBytes,
+      sourceAttachmentId: source.attachmentId,
+      sourceWorkbookName: source.workbookName,
+      ...(image.sheetName ? { sheetName: image.sheetName } : {}),
+    });
+  }
+  if (omitted) toast(t("ai.excelAttachmentPicturesOmitted"), 4000);
+}
+
+async function addExcelAttachmentFromParse(parsed: Awaited<ReturnType<typeof parseAiExcelAttachment>>, expectedEpoch: number) {
+  if (expectedEpoch !== attachmentDraftEpoch) return;
+  const budgetError = textAttachmentBudgetError(selectedCsvAttachments.value);
+  if (budgetError) {
+    toast(t(budgetError === "count" ? "ai.attachmentTextLimit" : "ai.attachmentTextTotalLimit"), 4000);
+    return;
+  }
+  const remainingChars = remainingTextAttachmentChars(selectedCsvAttachments.value);
+  const content = truncateTextAttachmentContent(parsed.content, remainingChars);
+  if (!content.trim()) {
+    toast(t("ai.excelAttachmentEmpty", { name: parsed.name }), 4000);
+    return;
+  }
+  const truncated = parsed.truncated || parsed.content.length > remainingChars;
+  const attachmentId = uuid();
+  const attachment: AiCsvFileContext = {
+    attachmentId,
+    name: parsed.name,
+    content,
+    truncated,
+    sizeBytes: parsed.sizeBytes,
+    kind: "excel",
+    hasPictures: parsed.hasPictures,
+    pictureCount: parsed.pictureCount,
+    hasCharts: parsed.hasCharts,
+  };
+  selectedCsvAttachments.value.push(attachment);
+  if (truncated) toast(t("ai.csvAttachmentTruncated"), 4000);
+  if (parsed.hasCharts) toast(t("ai.excelAttachmentChartsOmitted"), 4000);
+  await attachExtractedExcelImages(parsed.images || [], { attachmentId, workbookName: parsed.name }, expectedEpoch);
+}
+
+async function addExcelAttachmentFile(file: File, expectedEpoch: number) {
+  const budgetError = textAttachmentBudgetError(selectedCsvAttachments.value);
+  if (budgetError) {
+    toast(t(budgetError === "count" ? "ai.attachmentTextLimit" : "ai.attachmentTextTotalLimit"), 4000);
+    return;
+  }
+  if (file.size > AI_EXCEL_ATTACHMENT_MAX_BYTES) {
+    toast(t("ai.excelAttachmentTooLarge", { name: file.name }), 4000);
+    return;
+  }
+  try {
+    const remainingChars = remainingTextAttachmentChars(selectedCsvAttachments.value);
+    const parsed = await parseAiExcelAttachment({ name: file.name, file, maxChars: remainingChars || 1 });
+    await addExcelAttachmentFromParse(parsed, expectedEpoch);
+  } catch (error) {
+    if (expectedEpoch !== attachmentDraftEpoch) return;
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    toast(message.includes("empty") ? t("ai.excelAttachmentEmpty", { name: file.name }) : t("ai.excelAttachmentParseFailed", { name: file.name }), 4000);
+  }
+}
+
+async function addExcelAttachmentPath(path: string, name: string, sizeBytes: number, expectedEpoch: number) {
+  const budgetError = textAttachmentBudgetError(selectedCsvAttachments.value);
+  if (budgetError) {
+    toast(t(budgetError === "count" ? "ai.attachmentTextLimit" : "ai.attachmentTextTotalLimit"), 4000);
+    return;
+  }
+  if (sizeBytes > AI_EXCEL_ATTACHMENT_MAX_BYTES) {
+    toast(t("ai.excelAttachmentTooLarge", { name }), 4000);
+    return;
+  }
+  try {
+    const remainingChars = remainingTextAttachmentChars(selectedCsvAttachments.value);
+    const parsed = await parseAiExcelAttachment({ name, path, maxChars: remainingChars || 1 });
+    await addExcelAttachmentFromParse(parsed, expectedEpoch);
+  } catch (error) {
+    if (expectedEpoch !== attachmentDraftEpoch) return;
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    toast(message.includes("empty") ? t("ai.excelAttachmentEmpty", { name }) : t("ai.excelAttachmentParseFailed", { name }), 4000);
+  }
+}
+
 async function addTextAttachmentBytes(name: string, bytes: Uint8Array, sourceSize: number, expectedEpoch: number) {
   if (!AI_TEXT_ATTACHMENT_EXTENSIONS.has(attachmentExtension(name))) {
     toast(t("ai.attachmentUnsupportedDocument"), 4000);
@@ -4312,6 +4435,10 @@ async function addTextAttachmentBytes(name: string, bytes: Uint8Array, sourceSiz
 }
 
 async function addTextAttachment(file: File, expectedEpoch: number) {
+  if (isExcelAttachmentName(file.name)) {
+    await addExcelAttachmentFile(file, expectedEpoch);
+    return;
+  }
   if (!AI_TEXT_ATTACHMENT_EXTENSIONS.has(attachmentExtension(file.name))) {
     toast(t("ai.attachmentUnsupportedDocument"), 4000);
     return;
@@ -4331,6 +4458,7 @@ async function addAttachmentFilesNow(files: File[], expectedEpoch: number) {
   for (const file of files) {
     if (expectedEpoch !== attachmentDraftEpoch) return;
     if (isImageAttachment(file)) await addImageAttachment(file, expectedEpoch);
+    else if (isExcelAttachmentName(file.name)) await addExcelAttachmentFile(file, expectedEpoch);
     else await addTextAttachment(file, expectedEpoch);
   }
 }
@@ -4432,7 +4560,7 @@ function addDroppedAttachmentPaths(paths: string[]) {
       if (expectedEpoch !== attachmentDraftEpoch) return;
       const name = droppedAttachmentName(path);
       const extension = attachmentExtension(name);
-      if (!AI_IMAGE_ATTACHMENT_TYPES_BY_EXTENSION[extension] && !AI_TEXT_ATTACHMENT_EXTENSIONS.has(extension)) {
+      if (!AI_IMAGE_ATTACHMENT_TYPES_BY_EXTENSION[extension] && !AI_TEXT_ATTACHMENT_EXTENSIONS.has(extension) && !isExcelAttachmentName(name)) {
         toast(t("ai.attachmentUnsupportedDocument"), 4000);
         continue;
       }
@@ -4449,6 +4577,10 @@ function addDroppedAttachmentPaths(paths: string[]) {
           if (expectedEpoch !== attachmentDraftEpoch) return;
           const file = new File([data], name, { type: droppedAttachmentMediaType(name) });
           await addImageAttachment(file, expectedEpoch);
+          continue;
+        }
+        if (isExcelAttachmentName(name)) {
+          await addExcelAttachmentPath(path, name, metadata.size, expectedEpoch);
           continue;
         }
         const handle = await open(path, { read: true });
@@ -7673,8 +7805,8 @@ async function openExternalUrl(url: string) {
                   <div v-if="editingCsvAttachments.length" class="mb-1.5 flex flex-wrap justify-end gap-1.5">
                     <AiAttachmentCard
                       v-for="(attachment, attachmentIndex) in editingCsvAttachments"
-                      :key="`${attachment.name}:${attachmentIndex}`"
-                      kind="text"
+                      :key="attachment.attachmentId || `${attachment.name}:${attachmentIndex}`"
+                      :kind="textAttachmentKind(attachment)"
                       :name="attachment.name"
                       :detail="textAttachmentDetail(attachment, false)"
                       :status="attachment.truncated ? 'truncated' : 'ready'"
@@ -7691,7 +7823,7 @@ async function openExternalUrl(url: string) {
                   <div v-if="editingImageAttachments.length" class="mb-1.5 flex flex-wrap justify-end gap-1.5">
                     <AiAttachmentCard
                       v-for="(attachment, attachmentIndex) in editingImageAttachments"
-                      :key="`${attachment.name}:${attachmentIndex}`"
+                      :key="`${attachment.sourceAttachmentId || 'manual'}:${attachment.sheetName || ''}:${attachment.name}:${attachmentIndex}`"
                       kind="image"
                       :name="attachment.name"
                       :detail="imageAttachmentDetail(attachment)"
@@ -7734,7 +7866,7 @@ async function openExternalUrl(url: string) {
                       <AiAttachmentCard
                         v-for="(attachment, attachmentIndex) in msg.csvAttachments"
                         :key="`text:${attachment.name}:${attachmentIndex}`"
-                        kind="text"
+                        :kind="textAttachmentKind(attachment)"
                         :name="attachment.name"
                         :detail="textAttachmentDetail(attachment)"
                         :status="attachment.truncated ? 'truncated' : 'ready'"
@@ -7754,7 +7886,7 @@ async function openExternalUrl(url: string) {
                       <AiAttachmentCard
                         v-for="(attachment, attachmentIndex) in unavailableMessageAttachments(msg)"
                         :key="`unavailable:${attachment.name}:${attachmentIndex}`"
-                        :kind="attachment.kind === 'image' ? 'image' : 'text'"
+                        :kind="attachment.kind === 'image' ? 'image' : isExcelAttachmentName(attachment.name) ? 'excel' : 'text'"
                         :name="attachment.name"
                         :detail="t('ai.attachmentUnavailableAfterReload')"
                         status="unavailable"
@@ -8493,8 +8625,8 @@ async function openExternalUrl(url: string) {
           <div v-if="selectedCsvAttachments.length || selectedImageAttachments.length" class="mb-1.5 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
             <AiAttachmentCard
               v-for="(attachment, index) in selectedCsvAttachments"
-              :key="`text:${attachment.name}:${index}`"
-              kind="text"
+              :key="attachment.attachmentId || `text:${attachment.name}:${index}`"
+              :kind="textAttachmentKind(attachment)"
               :name="attachment.name"
               :detail="textAttachmentDetail(attachment, false)"
               :status="attachment.truncated ? 'truncated' : 'ready'"
@@ -8509,7 +8641,7 @@ async function openExternalUrl(url: string) {
             />
             <AiAttachmentCard
               v-for="(attachment, index) in selectedImageAttachments"
-              :key="`image:${attachment.name}:${index}`"
+              :key="`image:${attachment.sourceAttachmentId || 'manual'}:${attachment.sheetName || ''}:${attachment.name}:${index}`"
               kind="image"
               :name="attachment.name"
               :detail="imageAttachmentDetail(attachment)"
@@ -8585,7 +8717,7 @@ async function openExternalUrl(url: string) {
             @keydown="onPromptKeydown"
             @paste="onPromptPaste"
           />
-          <input ref="csvFileInputRef" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,.csv,.md,.markdown,.txt,.text,.json,.yaml,.yml,.xml,.log,.tsv,.sql" class="hidden" @change="onCsvFileSelected" />
+          <input ref="csvFileInputRef" type="file" multiple :accept="AI_ATTACHMENT_ACCEPT" class="hidden" @change="onCsvFileSelected" />
           <!-- Gentle >60s hint (Issue #6743 feature 1): never asserts the request is
                stuck/hung, only that it is running long and may be waited on or stopped. -->
           <div v-if="statusLongRunningHintVisible" class="mb-1.5 flex items-center gap-1.5 rounded-[7px] border border-warning/30 bg-warning/10 px-[9px] py-[5px] text-[11px] text-warning">

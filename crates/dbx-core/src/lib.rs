@@ -19,6 +19,7 @@ pub use ai::agent_explain;
 pub use ai::agent_kv;
 pub use ai::agent_loop;
 pub use ai::agent_tools;
+pub use ai::excel_attachment;
 pub use ai::plugin_tools;
 pub use ai::skill_tools;
 pub use ai::tool_approval;

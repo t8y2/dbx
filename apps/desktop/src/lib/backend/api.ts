@@ -442,6 +442,7 @@ export const resolveAiToolApproval = forward("resolveAiToolApproval");
 export const getAiPluginToolPlugins = forward("getAiPluginToolPlugins");
 export const setAiPluginToolPluginEnabled = forward("setAiPluginToolPluginEnabled");
 export const previewPluginAiTools = forward("previewPluginAiTools");
+export const parseAiExcelAttachment = forward("parseAiExcelAttachment");
 export const aiTestConnection = forward("aiTestConnection");
 export const aiListModels = forward("aiListModels");
 export const aiResolveModelEffort = forward("aiResolveModelEffort");

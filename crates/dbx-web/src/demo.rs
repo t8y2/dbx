@@ -83,6 +83,7 @@ const BLOCKED_AI_EXACT: &[&str] = &[
     "ai/test-connection",
     "ai/models",
     "ai/model-effort",
+    "ai/excel-attachment",
     // 允许内置 AI 调用插件工具的开关；预览会拉起插件 sidecar
     "ai/plugin-tools/plugins",
     "ai/plugin-tools/preview",
@@ -228,6 +229,7 @@ mod tests {
             (Method::POST, "ai/provider-config"),
             (Method::POST, "ai/stream"),
             (Method::POST, "ai/test-connection"),
+            (Method::POST, "ai/excel-attachment"),
             (Method::DELETE, "ai/config/cfg-1"),
         ];
         for (method, suffix) in blocked {

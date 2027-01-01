@@ -2906,6 +2906,7 @@ pub fn run() {
             commands::ai::save_ai_run,
             commands::ai::save_ai_run_state,
             commands::ai::load_ai_runs,
+            commands::ai::parse_ai_excel_attachment,
             commands::ai_multi_config::save_ai_configs,
             commands::ai_multi_config::load_ai_configs,
             commands::ai_multi_config::set_default_ai_config,

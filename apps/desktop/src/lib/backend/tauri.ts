@@ -7,7 +7,7 @@ import type { AppThemeMode } from "@/lib/app/appTheme";
 import { disconnectConnectionsBeforeQuit, type DisconnectConnectionsBeforeQuitOptions } from "@/lib/app/appQuitCleanup";
 import type { SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { notifySavedSqlLibraryChanged } from "@/lib/savedSql/savedSqlLibraryEvents";
 import { Channel, Resource } from "@tauri-apps/api/core";
@@ -125,9 +125,9 @@ import type { PluginTableMetadata, PluginTableMetadataRequest } from "@/types/pl
 import type { PluginDataGrant, PluginDataQueryRequest, PluginDataQueryResult } from "@/types/pluginData";
 import type { AiToolApprovalOutcome, PluginToolPreview } from "@/types/pluginAiTools";
 
-function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+function invoke<T>(command: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
   assertUpdateAllowsCommand(command);
-  return tauriInvoke<T>(command, args);
+  return options !== undefined ? tauriInvoke<T>(command, args, options) : tauriInvoke<T>(command, args);
 }
 
 import type { MigrationPreflight, MigrationReport, CredentialResetPreparation, CredentialResetReport } from "./migration";
@@ -1003,6 +1003,67 @@ export async function saveAiProviderConfig(provider: string, config: AiConfig): 
 
 export async function loadAiProviderConfigs(): Promise<Record<string, AiConfig>> {
   return invoke("load_ai_provider_configs");
+}
+
+export interface AiExcelAttachmentImage {
+  name: string;
+  mediaType: string;
+  data: string;
+  sizeBytes: number;
+  sheetName?: string;
+}
+
+export interface AiExcelAttachmentParse {
+  name: string;
+  content: string;
+  truncated: boolean;
+  sizeBytes: number;
+  sheetNames: string[];
+  hasPictures: boolean;
+  pictureCount: number;
+  hasCharts: boolean;
+  images: AiExcelAttachmentImage[];
+}
+
+export interface AiExcelAttachmentParseRequest {
+  name: string;
+  path?: string;
+  file?: File;
+  bytes?: Uint8Array<ArrayBuffer> | ArrayBuffer;
+  maxChars: number;
+}
+
+function encodeUtf8JsonHeader(payload: Record<string, unknown>): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+export async function parseAiExcelAttachment(request: AiExcelAttachmentParseRequest): Promise<AiExcelAttachmentParse> {
+  if (request.path && request.path.trim()) {
+    return invoke("parse_ai_excel_attachment", {
+      request: { name: request.name, path: request.path, maxChars: request.maxChars },
+    });
+  }
+  let body: ArrayBuffer | Uint8Array;
+  if (request.file) {
+    body = await request.file.arrayBuffer();
+  } else if (request.bytes) {
+    body = request.bytes;
+  } else {
+    throw new Error("Excel attachment is missing file data");
+  }
+  return invoke("parse_ai_excel_attachment", body, {
+    headers: {
+      "x-dbx-excel-attachment": encodeUtf8JsonHeader({
+        name: request.name,
+        maxChars: request.maxChars,
+      }),
+    },
+  });
 }
 
 export async function aiTestConnection(config: AiConfig): Promise<AiTestConnectionResult> {

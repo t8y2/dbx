@@ -2683,6 +2683,26 @@ export async function previewPluginAiTools(pluginId: string): Promise<PluginTool
   return post("/api/ai/plugin-tools/preview", { pluginId });
 }
 
+export async function parseAiExcelAttachment(request: import("./tauri").AiExcelAttachmentParseRequest): Promise<import("./tauri").AiExcelAttachmentParse> {
+  const formData = new FormData();
+  if (request.file) {
+    formData.append("file", request.file, request.name);
+  } else if (request.bytes) {
+    const bytes = request.bytes instanceof Uint8Array ? request.bytes : new Uint8Array(request.bytes);
+    formData.append("file", new Blob([bytes]), request.name);
+  } else {
+    throw new Error("Excel attachment is missing file data");
+  }
+  formData.append("name", request.name);
+  formData.append("maxChars", String(request.maxChars));
+  const res = await fetch(apiUrl("/api/ai/excel-attachment"), {
+    method: "POST",
+    body: formData,
+  });
+  if (!res.ok) throw await backendResponseError(res);
+  return res.json();
+}
+
 export async function aiTestConnection(config: AiConfig): Promise<AiTestConnectionResult> {
   return post("/api/ai/test-connection", { config });
 }

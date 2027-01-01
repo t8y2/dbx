@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { AlertTriangle, FileText, Image, X } from "@lucide/vue";
+import { AlertTriangle, FileSpreadsheet, FileText, Image, X } from "@lucide/vue";
 
 withDefaults(
   defineProps<{
-    kind: "image" | "text";
+    kind: "image" | "text" | "excel";
     name: string;
     detail?: string;
     previewUrl?: string;
@@ -47,6 +47,7 @@ function onEncodingChange(event: Event) {
     <div v-else class="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border/70 bg-background text-muted-foreground">
       <AlertTriangle v-if="status === 'unsupported' || status === 'unavailable'" class="h-4 w-4 text-amber-600 dark:text-amber-400" />
       <Image v-else-if="kind === 'image'" class="h-4 w-4" />
+      <FileSpreadsheet v-else-if="kind === 'excel'" class="h-4 w-4" />
       <FileText v-else class="h-4 w-4" />
     </div>
 

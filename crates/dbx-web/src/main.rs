@@ -1514,6 +1514,11 @@ async fn serve() -> Result<(), String> {
         .route("/ai/test-connection", post(routes::ai::ai_test_connection))
         .route("/ai/models", post(routes::ai::ai_list_models))
         .route("/ai/model-effort", post(routes::ai::ai_resolve_model_effort))
+        .route(
+            "/ai/excel-attachment",
+            post(routes::ai::parse_ai_excel_attachment)
+                .layer(DefaultBodyLimit::max(routes::ai::AI_EXCEL_ATTACHMENT_BODY_LIMIT_BYTES)),
+        )
         // Prompt templates
         .route(
             "/prompt-templates",

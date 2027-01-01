@@ -110,6 +110,8 @@ export type AiTextAttachmentEncoding = "auto" | "utf8" | "gbk" | "utf16Le" | "ut
 export type AiTextAttachmentResolvedEncoding = Exclude<AiTextAttachmentEncoding, "auto">;
 
 export interface AiCsvFileContext {
+  /** Session-local identifier linking a workbook attachment to any images extracted from it. */
+  attachmentId?: string;
   name: string;
   content: string;
   truncated?: boolean;
@@ -117,6 +119,11 @@ export interface AiCsvFileContext {
   /** Requested and resolved decoding are retained so users can verify how an attachment was read. */
   encoding?: AiTextAttachmentEncoding;
   effectiveEncoding?: AiTextAttachmentResolvedEncoding;
+  /** Excel workbooks are parsed to text; they do not use the text encoding selector. */
+  kind?: "text" | "excel";
+  hasPictures?: boolean;
+  pictureCount?: number;
+  hasCharts?: boolean;
 }
 
 export interface AiInlineImageContext {

@@ -98,8 +98,15 @@ const STARTING: &[&str] = &[
 
 /// Methods that would open one on their own, to complete what is typed. A method that
 /// opens one is passive too when its caller is, which sets `passive`.
-const PASSIVE: &[&str] =
-    &["editor.objects", "editor.columns", "quick.tables", "quick.columns", "quick.sources", "mongo.suggest"];
+const PASSIVE: &[&str] = &[
+    "editor.objects",
+    "editor.columns",
+    "editor.diagnostics",
+    "quick.tables",
+    "quick.columns",
+    "quick.sources",
+    "mongo.suggest",
+];
 
 #[derive(Default)]
 pub(crate) struct Passwords {

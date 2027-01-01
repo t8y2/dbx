@@ -175,30 +175,3 @@ func TestAliasSpans(t *testing.T) {
 		t.Errorf("a common table expression is marked: %v", spans)
 	}
 }
-
-func TestDuplicateLabels(t *testing.T) {
-	for sql, want := range map[string]string{
-		"select id, name as id from t":                "id",
-		"select a.id, b.id from a, b":                 "id",
-		"SELECT ID, id FROM t":                        "id",
-		"select count(*) n, sum(x) n from t":          "n",
-		"select 1 x, 'a' x, case when 1 then 2 end x": "x x",
-		`select id, id as "ID" from t`:                "",
-		"select distinct a, b from t":                 "",
-		"select a + b, c + b from t":                  "",
-		"select *, * from t":                          "",
-		"select (select 1 as a), 2 as a":              "",
-		"select a, b from t where x in (select c, c)": "",
-		"select a from t union select b, a":           "",
-		"update t set a = 1, a = 2":                   "",
-		"select u.name, u.name from users u":          "name",
-	} {
-		var got []string
-		for _, d := range duplicateLabels("postgres", sql) {
-			got = append(got, sql[d.span.Start:d.span.End])
-		}
-		if strings.Join(got, " ") != want {
-			t.Errorf("%s: %q, want %q", sql, got, want)
-		}
-	}
-}

@@ -17,6 +17,7 @@ mod bundles;
 mod compare;
 mod connections;
 mod consul;
+mod diagnostics;
 mod diagram;
 mod docs;
 mod drivers;

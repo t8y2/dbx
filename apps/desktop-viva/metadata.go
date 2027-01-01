@@ -61,6 +61,7 @@ type metadata struct {
 	databases map[target]*databaseIndex
 	names     map[string][]string // of the databases of a connection, by its ID
 	version   int                 // counts what was read, for a list that waits for it
+	revision  int                 // counts what was dropped, for what keeps its own reading
 }
 
 type databaseIndex struct {
@@ -177,6 +178,7 @@ func (m *metadata) databaseNames(w *workspace, connectionID string) []string {
 
 // forget drops what is known of the databases of a connection.
 func (m *metadata) forget(connectionID string) {
+	m.revision++
 	delete(m.names, connectionID)
 	maps.DeleteFunc(m.databases, func(at target, _ *databaseIndex) bool { return at.ConnectionID == connectionID })
 }

@@ -4,11 +4,9 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
-	textedit "github.com/vivaui/viva/text"
 )
 
-// The names two columns of a result share are underlined as they are typed
-// (duplicateResultColumns.ts): the check the web client makes without asking the server.
+// What the intentions read of a SELECT list, and the icons of the editor's switches.
 
 const (
 	diagnosticsOff = "disabled" // of prefs.Diagnostics, whose other values are "auto" and "enabled"
@@ -65,123 +63,6 @@ func labelOf(item []aliasToken) (aliasToken, bool) {
 	}
 	named := previous.text == ")" || previous.word == "end" || dottedName(item[:len(item)-1]) || len(item) == 2 && previous.kind == aliasValue
 	return last, named
-}
-
-// duplicateLabel is a column name a SELECT list has already used.
-type duplicateLabel struct {
-	span textedit.Span // in the statement
-	name string
-}
-
-func duplicateLabels(databaseType, statement string) []duplicateLabel {
-	if !strings.Contains(statement, ",") || len(statement) > maxRenameBytes {
-		return nil
-	}
-	d := renameDialectFor(databaseType)
-	all, closed := d.tokens(statement)
-	if !closed {
-		return nil
-	}
-	var tokens []aliasToken // outside of parentheses
-	for _, t := range all {
-		if t.depth == 0 && t.kind != aliasComment {
-			tokens = append(tokens, t)
-		}
-	}
-	if len(tokens) == 0 || tokens[0].word != "select" && tokens[0].word != "with" {
-		return nil
-	}
-	s := statementTokens{t: tokens, dialect: d}
-	start := 0
-	for start < len(tokens) && tokens[start].word != "select" {
-		start++
-	}
-	start++
-	if word := s.at(start).word; word == "distinct" || word == "all" {
-		start++
-	}
-	if d.id == "sqlserver" && s.at(start).word == "top" {
-		after := start
-		if s.at(start+1).kind == aliasValue {
-			after += 2
-		} else if s.at(start+1).text == "(" && s.at(start+2).text == ")" {
-			after += 3
-		}
-		if after > start {
-			start = after
-			if s.at(start).word == "percent" {
-				start++
-			}
-			if s.at(start).word == "with" && s.at(start+1).word == "ties" {
-				start += 2
-			}
-		}
-	}
-	var duplicates []duplicateLabel
-	seen := map[string]bool{}
-	for i := start; i <= len(tokens); i++ {
-		t := s.at(i)
-		end := i == len(tokens) || t.text == ";" || t.kind == aliasWord && projectionEnds[t.word]
-		if !end && t.text != "," {
-			continue
-		}
-		if label, ok := labelOf(tokens[min(start, i):i]); ok {
-			// The names are compared as the server gives them, which for a database that
-			// ignores case in aliases is still as they are written.
-			name := label.text
-			if label.kind == aliasQuoted {
-				name = d.key(label)
-			}
-			switch {
-			case label.kind != aliasQuoted && d.id == "postgres":
-				name = strings.ToLower(name)
-			case label.kind != aliasQuoted && (d.id == "oracle" || d.id == "snowflake"):
-				name = strings.ToUpper(name)
-			case label.kind == aliasQuoted && len(label.text) >= 2:
-				name = label.text[1 : len(label.text)-1]
-			}
-			if seen[name] {
-				duplicates = append(duplicates, duplicateLabel{textedit.Span{Start: label.start, End: label.end}, name})
-			}
-			seen[name] = true
-		}
-		if end {
-			break
-		}
-		start = i + 1
-	}
-	return duplicates
-}
-
-// labelCheck keeps what was found in each statement, so that a key typed in a long script
-// reads no more than the statement it is in.
-type labelCheck struct {
-	database string
-	found    map[string][]duplicateLabel
-}
-
-// problems are the duplicate names of the statements of a script.
-func (c *labelCheck) problems(databaseType, sql string, statements []statement) []shellProblem {
-	if c.database != databaseType {
-		c.database, c.found = databaseType, nil
-	}
-	found := make(map[string][]duplicateLabel, len(c.found))
-	var problems []shellProblem
-	for _, at := range statements {
-		text := sql[at.Start:at.End]
-		duplicates, known := c.found[text]
-		if !known {
-			duplicates = duplicateLabels(databaseType, text)
-		}
-		found[text] = duplicates
-		for _, d := range duplicates {
-			problems = append(problems, shellProblem{
-				span: textedit.Span{Start: at.Start + d.span.Start, End: at.Start + d.span.End}, message: trf(duplicateColumn, d.name),
-			})
-		}
-	}
-	c.found = found
-	return problems
 }
 
 // diagnosticsIcon is Lucide's spell-check-2.

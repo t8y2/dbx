@@ -14,12 +14,26 @@ const searchScopeDatabaseTypes = new Set<TreeNodeType>(["database", "mongo-db", 
 export const sidebarDatabaseSearchNodeTypes: ReadonlySet<TreeNodeType> = new Set<TreeNodeType>([...searchScopeDatabaseTypes, "redis-db", "mq-tenant", "nacos-namespace", "consul-root"]);
 
 export function resolveSelectedSidebarSearchDatabase(nodes: readonly TreeNode[], selectedId: string, ancestorDatabase?: TreeNode): TreeNode | undefined {
+  return resolveSearchAncestor(nodes, selectedId, searchScopeDatabaseTypes, ancestorDatabase);
+}
+
+const schemaTypes = new Set<TreeNodeType>(["schema"]);
+
+export function resolveSelectedSidebarSearchSchema(nodes: readonly TreeNode[], selectedId: string): TreeNode | undefined {
+  return resolveSearchAncestor(nodes, selectedId, schemaTypes);
+}
+
+function resolveSearchAncestor(nodes: readonly TreeNode[], selectedId: string, types: ReadonlySet<TreeNodeType>, ancestor?: TreeNode): TreeNode | undefined {
   for (const node of nodes) {
-    const database = searchScopeDatabaseTypes.has(node.type) ? node : ancestorDatabase;
+    const database = types.has(node.type) ? node : ancestor;
     if (node.id === selectedId) return database;
-    const selected = node.children && resolveSelectedSidebarSearchDatabase(node.children, selectedId, database);
+    const selected = node.children && resolveSearchAncestor(node.children, selectedId, types, database);
     if (selected) return selected;
   }
+}
+
+export function matchesSidebarSearchScope(scope: Pick<TreeNode, "connectionId" | "database" | "schema" | "catalog">, selected: TreeNode): boolean {
+  return scope.connectionId === selected.connectionId && scope.database === selected.database && scope.catalog === selected.catalog && (selected.type !== "schema" || scope.schema === selected.schema);
 }
 
 export function restrictSidebarSearchTreeToDatabase(nodes: TreeNode[], database: TreeNode): TreeNode[] {

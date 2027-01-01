@@ -1,7 +1,7 @@
 import { computed, ref, type Ref } from "vue";
 import { expect, test } from "vitest";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
-import { retainInactiveSidebarNodes, sidebarDatabaseSearchNodeTypes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
+import { matchesSidebarSearchScope, retainInactiveSidebarNodes, sidebarDatabaseSearchNodeTypes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import { filterSidebarTree, mergeSidebarRegexIndexScopes, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
 import type { TreeNode } from "@/types/database";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
@@ -108,6 +108,7 @@ function fixture(query: string, scopes: SidebarRegexIndexScope[] = [scope("APP")
     globalTableSearchScopes,
     store: { resolveSidebarSearchDetailTable: (node: TreeNode) => node },
     createSidebarLabelMatcher,
+    matchesSidebarSearchScope,
     mergeSidebarRegexIndexScopes,
     splitQualifiedTableQuery,
     qualifiedTableQueryMatchesScope,
@@ -190,6 +191,7 @@ test.each(["orders", "mydb.orders"])("keeps inactive rows separate from search h
     searchCollapsedIds: ref(new Set()),
     searchExpandedIds: ref(new Set()),
     selectedSearchScopes: ref<string[]>([]),
+    defaultTablesAndViews: ref(false),
     regexMode: ref(false),
   };
   const script = compileConnectionTreeTestScript(["keepInactiveVisible", "onSearchToggle", "selectSidebarListOption", "navigationNodes", "hasSearchScopeFilter", "searchableNodeTypes", "SEARCH_SCOPE_TO_NODE_TYPES", "resetSearchExpandedIdsForQueryChange"]);
@@ -240,4 +242,46 @@ test.each(["orders", "mydb.orders"])("keeps inactive rows separate from search h
   expect(view.navigationNodes.value[0].isExpanded).toBe(true);
   view.selectSidebarListOption("keep-inactive");
   expect(view.navigationNodes.value).toEqual([]);
+});
+
+test("the opt-in table and view default survives reopening without hiding nodes before typing or overriding explicit types", () => {
+  const source = compileConnectionTreeTestScript(["defaultObjectsKey", "defaultTablesAndViews", "selectedSearchScopes", "hasSearchScopeFilter", "searchableNodeTypes", "SEARCH_SCOPE_TO_NODE_TYPES", "selectSidebarListOption", "toggleSearchScope", "clearSearchScopeFilter"]);
+  let preference: string | null = null;
+  let writeEnabled = true;
+  const query = ref("orders");
+  const bind = () => {
+    const args = {
+      computed,
+      ref,
+      sidebarDatabaseSearchNodeTypes,
+      searchQuery: query,
+      safeLocalStorageGet: () => preference,
+      safeLocalStorageSet: (_key: string, value: string) => {
+        if (writeEnabled) preference = value;
+        return writeEnabled;
+      },
+      t: (key: string) => key,
+      toast: () => {},
+    };
+    return new Function(...Object.keys(args), source + ";return {searchableNodeTypes,selectSidebarListOption};")(...Object.values(args)) as { searchableNodeTypes: Ref<Set<string> | undefined>; selectSidebarListOption: (value: string) => void };
+  };
+  const first = bind();
+  expect(first.searchableNodeTypes.value).toBeUndefined();
+  first.selectSidebarListOption("default-objects");
+  const reopened = bind();
+  expect(reopened.searchableNodeTypes.value?.has("table")).toBe(true);
+  expect(reopened.searchableNodeTypes.value?.has("view")).toBe(true);
+  expect(reopened.searchableNodeTypes.value?.has("procedure")).toBe(false);
+  reopened.selectSidebarListOption("scope:connection");
+  expect(reopened.searchableNodeTypes.value).toEqual(new Set(["connection"]));
+  reopened.selectSidebarListOption("clear-scopes");
+  query.value = "";
+  expect(reopened.searchableNodeTypes.value).toBeUndefined();
+  query.value = "orders";
+  writeEnabled = false;
+  reopened.selectSidebarListOption("default-objects");
+  expect(reopened.searchableNodeTypes.value?.has("view")).toBe(true);
+  writeEnabled = true;
+  reopened.selectSidebarListOption("default-objects");
+  expect(bind().searchableNodeTypes.value).toBeUndefined();
 });

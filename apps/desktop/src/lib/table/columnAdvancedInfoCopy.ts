@@ -6,9 +6,11 @@ const LEGACY_NULLABLE_NO = "NO";
 
 export interface AdvancedColumnInfoCopyRow {
   /**
-   * One-based row number shown by the source tab (grid draft row number or
-   * object-browser display position). Preserved as-is for partial selections,
-   * so exported numbers may be non-contiguous; they are not renumbered.
+   * One-based position in the source tab's displayed list: the grid's draft
+   * row number in the structure editor, or the sorted/filtered table-info
+   * display position in the object browser. Preserved as-is for partial
+   * selections, so numbers may be non-contiguous and follow the visible list
+   * order; they are not renumbered or normalized to the underlying table order.
    */
   index: number;
   name: string;
@@ -36,9 +38,6 @@ export interface AdvancedColumnInfoCopyLabels {
   primaryKey: string;
   primaryKeyYes: string;
   primaryKeyNo: string;
-  /** Overrides for the historical English nullable cells; defaults to `YES`/`NO`. */
-  nullableYes?: string;
-  nullableNo?: string;
 }
 
 /** Build the shared column labels from the active translator. */
@@ -68,10 +67,8 @@ export function advancedColumnInfoCopyLabels(translate: (key: string) => string)
 export function buildAdvancedColumnInfoCopyText(rows: readonly AdvancedColumnInfoCopyRow[], labels: AdvancedColumnInfoCopyLabels): string {
   if (rows.length === 0) return "";
   const headers = [labels.index, labels.name, labels.type, labels.nullable, labels.defaultValue, labels.comment, labels.lengthPrecision, labels.primaryKey];
-  const nullableYes = labels.nullableYes ?? LEGACY_NULLABLE_YES;
-  const nullableNo = labels.nullableNo ?? LEGACY_NULLABLE_NO;
   const lines = rows.map((row) => {
-    const cells = [String(row.index), row.name, row.type, row.nullable ? nullableYes : nullableNo, row.defaultValue, row.comment ?? "", row.lengthPrecision, row.primaryKey ? labels.primaryKeyYes : labels.primaryKeyNo];
+    const cells = [String(row.index), row.name, row.type, row.nullable ? LEGACY_NULLABLE_YES : LEGACY_NULLABLE_NO, row.defaultValue, row.comment ?? "", row.lengthPrecision, row.primaryKey ? labels.primaryKeyYes : labels.primaryKeyNo];
     return cells.map(encodeSpreadsheetTsvCell).join("\t");
   });
   return [headers.map(encodeSpreadsheetTsvCell).join("\t"), ...lines].join("\n");

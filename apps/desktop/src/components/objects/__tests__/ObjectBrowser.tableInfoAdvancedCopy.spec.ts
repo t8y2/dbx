@@ -92,6 +92,7 @@ const mountedApps: Array<{ app: App; host: HTMLElement }> = [];
 beforeEach(() => {
   vi.clearAllMocks();
   connection.db_type = "mysql";
+  connection.driver_profile = null;
   mocks.store.treeClipboard = null;
   mocks.listObjects.mockResolvedValue([
     { name: "orders", object_type: "TABLE" },
@@ -219,5 +220,25 @@ describe("ObjectBrowser table-info advanced column copy", () => {
     expect(shortcut.defaultPrevented).toBe(true);
     await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
     expect(mocks.copyToClipboard).toHaveBeenCalledWith([expectedHeader, "1\ttitle\tvarchar(30)\tYES\t—\t\t30\tstructureEditor.no", "2\tcreated_at\ttimestamptz(3)[]\tNO\t—\tcreated\t3\tstructureEditor.no"].join("\n"));
+  });
+
+  it("keeps metadata length/precision for GaussDB M columns instead of reverse-parsing the display label", async () => {
+    connection.db_type = "gaussdb";
+    connection.driver_profile = "gaussdb-m";
+    connection.id = "gaussdb-m-copy-columns";
+    mocks.getColumns.mockResolvedValue([
+      { name: "code", data_type: "bpchar(10)", is_nullable: true, column_default: null, is_primary_key: false, extra: null, comment: null },
+      { name: "tags", data_type: "character varying(64)[]", is_nullable: true, column_default: null, is_primary_key: false, extra: null, comment: null },
+    ]);
+    const host = await mountBrowser();
+    const panel = await openColumnInfo(host, 2);
+    const columns = [...panel.querySelectorAll<HTMLElement>("[data-table-info-column]")];
+    columns[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    columns[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    const columnsArea = panel.querySelector<HTMLElement>("[data-table-info-columns]")!;
+    columnsArea.focus();
+    columnsArea.dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith([expectedHeader, "1\tcode\tbpchar(10)\tYES\t—\t\t10\tstructureEditor.no", "2\ttags\tcharacter varying(64)[]\tYES\t—\t\t64\tstructureEditor.no"].join("\n"));
   });
 });

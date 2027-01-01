@@ -283,6 +283,7 @@ import {
   matchesCopySourceColumnSearch,
   foldCreatedTableName,
   draftColumnNameForSql,
+  columnLengthPrecisionForColumn,
   columnLengthPrecisionForCopy,
 } from "@/lib/table/tableStructureEditorState";
 import { buildAdvancedColumnInfoCopyTextForColumns } from "@/lib/table/columnAdvancedInfoCopy";
@@ -6689,7 +6690,7 @@ function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
         nullable: column.isNullable,
         defaultValue: tableColumnDefaultDisplayValue(column.defaultValue === "" ? null : column.defaultValue),
         comment: column.comment,
-        lengthPrecision: columnLengthPrecisionForCopy(dbType, displayType),
+        lengthPrecision: column.original ? columnLengthPrecisionForColumn(column.original, dbType) : columnLengthPrecisionForCopy(dbType, displayType),
         primaryKey: column.isPrimaryKey,
       },
     ];
@@ -6698,7 +6699,10 @@ function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
 
 async function copyColumnAdvancedInfo(targets: EditableStructureColumn[]) {
   const rows = structureColumnAdvancedInfoRows(targets);
-  if (rows.length === 0) return;
+  if (rows.length === 0) {
+    toast(t("structureEditor.copyColumnsNoFields"), 3000);
+    return;
+  }
   const text = buildAdvancedColumnInfoCopyTextForColumns(rows, (key) => t(key));
   if (!text) return;
   try {
@@ -6739,7 +6743,7 @@ function onColumnGridKeydown(event: KeyboardEvent) {
 function columnGridAdvancedCopyTargets(event: KeyboardEvent): EditableStructureColumn[] {
   if (!isModShiftShortcut(event, "c") || event.repeat) return [];
   const target = event.target;
-  if (!(target instanceof Element) || !target.closest("[data-column-shortcut-grid]") || !isColumnGridShortcutTarget(target) || eventTargetUsesNativeClipboard(event)) return [];
+  if (!(target instanceof Element) || !target.closest("[data-column-shortcut-grid]") || !isColumnGridShortcutTarget(target)) return [];
   return selectedColumnsInOrder();
 }
 
@@ -6754,6 +6758,7 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
   }
   const isBatchContext = selectedColumnIds.value.has(column.id) && selectedColumnIds.value.size > 1;
   const targets = isBatchContext ? selectedColumnsInOrder() : [column];
+  const advancedRows = structureColumnAdvancedInfoRows(targets);
   const count = targets.length;
   const allDroppable = targets.every((item) => !item.original || canDropColumn(item));
   return [
@@ -6768,8 +6773,8 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
     {
       label: t("contextMenu.copyAdvancedInfo"),
       icon: ClipboardList,
-      shortcut: COPY_COLUMNS_SHORTCUT,
-      disabled: targets.length === 0,
+      shortcut: selectedColumnIds.value.has(column.id) ? COPY_COLUMNS_SHORTCUT : undefined,
+      disabled: advancedRows.length === 0,
       action: () => void copyColumnAdvancedInfo(targets),
     },
     {

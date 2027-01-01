@@ -92,6 +92,14 @@ describe("advanced column info copy TSV", () => {
     expect(columnLengthPrecisionForCopy("starrocks", "struct<name VARCHAR(64), amount DECIMAL(18,2)>")).toBe("");
     expect(columnLengthPrecisionForCopy("clickhouse", "Nullable(Decimal(10,2))")).toBe("");
     expect(columnLengthPrecisionForCopy("postgres", "geometry(Point,4326)")).toBe("");
+    expect(columnLengthPrecisionForCopy("questdb", "geohash(5c)")).toBe("5c");
+    expect(columnLengthPrecisionForCopy("questdb", "geohash(20b)")).toBe("20b");
+    expect(columnLengthPrecisionForCopy("questdb", "geohash(5x)")).toBe("");
+    expect(columnLengthPrecisionForCopy("clickhouse", "DateTime64(3, 'UTC')")).toBe("3");
+    expect(columnLengthPrecisionForCopy("clickhouse", "DateTime64(6)")).toBe("6");
+    expect(columnLengthPrecisionForCopy("spark", "INT(11)")).toBe("");
+    expect(columnLengthPrecisionForColumn(column({ name: "code", data_type: "bpchar(10)" }), "gaussdb")).toBe("10");
+    expect(columnLengthPrecisionForColumn(column({ name: "tags", data_type: "character varying(64)[]" }), "gaussdb")).toBe("64");
   });
 
   it("prepares the same effective type for drafts and the object-browser copy path", () => {
@@ -116,7 +124,7 @@ describe("advanced column info copy TSV", () => {
         primaryKey: true,
       },
     ];
-    expect(buildAdvancedColumnInfoCopyText(rows, { ...zhLabels, nullableYes: "Yes", nullableNo: "No", primaryKeyYes: "Yes", primaryKeyNo: "No" })).toBe(["#\t列名\t类型\t可空\t默认值\t注释\t长度/精度\t主键", "1\t'=1+1\tVARCHAR(20)\tNo\t' +SUM(1,1)\t\"line 1\nline 2\tCMD\"\t20\tYes"].join("\n"));
+    expect(buildAdvancedColumnInfoCopyText(rows, { ...zhLabels, primaryKeyYes: "Yes", primaryKeyNo: "No" })).toBe(["#\t列名\t类型\t可空\t默认值\t注释\t长度/精度\t主键", "1\t'=1+1\tVARCHAR(20)\tNO\t' +SUM(1,1)\t\"line 1\nline 2\tCMD\"\t20\tYes"].join("\n"));
   });
 
   it("builds the shared labels through the exported translator factory", () => {

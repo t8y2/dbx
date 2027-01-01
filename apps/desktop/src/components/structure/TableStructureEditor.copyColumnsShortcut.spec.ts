@@ -523,7 +523,7 @@ describe("TableStructureEditor advanced column info copy", () => {
     await nextTick();
     const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]");
     if (!menu) throw new Error("Missing shared column context menu");
-    expect([...menu.querySelectorAll("kbd")].map((item) => item.textContent)).toEqual(["Ctrl", "Shift", "C"]);
+    expect([...menu.querySelectorAll("kbd")]).toHaveLength(0);
     const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("contextMenu.copyAdvancedInfo"));
     if (!action) throw new Error("Missing advanced copy action");
     expect(mocks.copyToClipboard).not.toHaveBeenCalled();
@@ -546,6 +546,7 @@ describe("TableStructureEditor advanced column info copy", () => {
     await nextTick();
     const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]");
     if (!menu) throw new Error("Missing shared column context menu");
+    expect([...menu.querySelectorAll("kbd")].map((item) => item.textContent)).toEqual(["Ctrl", "Shift", "C"]);
     const action = [...menu.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.includes("contextMenu.copyAdvancedInfo"));
     if (!action) throw new Error("Missing advanced copy action");
     action.click();

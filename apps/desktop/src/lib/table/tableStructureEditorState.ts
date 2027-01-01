@@ -1377,6 +1377,7 @@ function columnDataTypeWithEnumValues(column: ColumnInfo, databaseType: Database
 
 const ARRAY_SUFFIX_PATTERN = /(?:\s*\[\s*\])+\s*$/;
 const LENGTH_PRECISION_PARAMS_PATTERN = /^(?:(?:\*|-?\d+)(?:\s*,\s*(?:\*|-?\d+))?|max)(?:\s+(?:BYTE|CHAR))?$/i;
+const QUESTDB_GEOHASH_PRECISION_PATTERN = /^\d+[bc]$/i;
 const INTERVAL_TYPE_PATTERN = /^interval(?:\s*\(\s*(\d+)\s*\))?(?:\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s+to\s+(?:year|month|day|hour|minute|second))?(?:\s*\(\s*(\d+)\s*\))?(?:\s+(?:with|without)\s+time\s+zone)?(?:\s*\[\s*\])*$/i;
 
 /**
@@ -1408,24 +1409,34 @@ export function columnLengthPrecisionForCopy(databaseType: DatabaseType | undefi
   if (baseType === "enum" || baseType === "set") return "";
   if (!parsed.params) return "";
   const trimmedParams = parsed.params.trim();
-  if (!LENGTH_PRECISION_PARAMS_PATTERN.test(trimmedParams)) return "";
+  if (databaseType === "clickhouse" && baseType === "datetime64") {
+    return /^(\d+)(?:\s*,|$)/.exec(trimmedParams)?.[1] ?? "";
+  }
+  if (!isCopyLengthPrecisionParams(trimmedParams, databaseType, baseType)) return "";
   if (ARRAY_SUFFIX_PATTERN.test(rawDataType) || ARRAY_SUFFIX_PATTERN.test(parsed.baseType)) {
     const elementType = parsed.baseType.replace(ARRAY_SUFFIX_PATTERN, "").trim();
     if (isDataTypeLengthDisabled(databaseType, elementType)) return "";
+    if (!isCopyLengthPrecisionParams(trimmedParams, databaseType, elementType.toLowerCase())) return "";
     return normalizeDataTypeParams(databaseType, elementType, trimmedParams);
   }
+  if (isDataTypeLengthDisabled(databaseType, baseType)) return "";
   const combined = [dataTypeLengthInputValue(databaseType, rawDataType), dataTypeLengthUnitValue(databaseType, rawDataType)].filter(Boolean).join(" ");
-  return LENGTH_PRECISION_PARAMS_PATTERN.test(combined) ? combined : "";
+  return isCopyLengthPrecisionParams(combined, databaseType, baseType) ? combined : "";
+}
+
+function isCopyLengthPrecisionParams(value: string, databaseType: DatabaseType | undefined, baseType: string): boolean {
+  if (LENGTH_PRECISION_PARAMS_PATTERN.test(value)) return true;
+  return databaseType === "questdb" && baseType === "geohash" && QUESTDB_GEOHASH_PRECISION_PATTERN.test(value);
 }
 
 /**
  * Metadata-column entry point for advanced copy. Enriches bare metadata types
- * with length/enum information and applies the tab's display-type
- * normalization (when provided) before extracting length/precision.
+ * with length/enum information before extracting length/precision. It keeps
+ * the canonical metadata-enriched type rather than the display-normalized
+ * label so dialect mappings (for example GaussDB M) cannot drop parameters.
  */
-export function columnLengthPrecisionForColumn(column: ColumnInfo, databaseType?: DatabaseType, normalizeDisplayType?: (dataType: string) => string): string {
-  const effectiveType = columnDataTypeWithMetadata(column, databaseType);
-  return columnLengthPrecisionForCopy(databaseType, normalizeDisplayType ? normalizeDisplayType(effectiveType) : effectiveType);
+export function columnLengthPrecisionForColumn(column: ColumnInfo, databaseType?: DatabaseType): string {
+  return columnLengthPrecisionForCopy(databaseType, columnDataTypeWithMetadata(column, databaseType));
 }
 
 /**

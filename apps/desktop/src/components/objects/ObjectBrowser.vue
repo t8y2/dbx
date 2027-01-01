@@ -1983,7 +1983,7 @@ function copyTableInfoColumnDetails() {
             nullable: column.is_nullable,
             defaultValue: tableColumnDefaultDisplayValue(column.column_default),
             comment: column.comment ?? "",
-            lengthPrecision: columnLengthPrecisionForColumn(column, databaseType, tableInfoColumnType),
+            lengthPrecision: columnLengthPrecisionForColumn(column, databaseType),
             primaryKey: column.is_primary_key,
           },
         ]

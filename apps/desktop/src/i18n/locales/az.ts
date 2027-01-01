@@ -828,7 +828,7 @@ export default withEnglishFallback({
   },
   savedSql: {
     tableFolder: "Cədvəlin SQL qovluğu",
-    tableFolderHint: "Əlaqə yerli saxlanılır. Fayllar və alt qovluqlar SQL kitabxanasında qalır. Yalnız eyni bağlantı, kataloq, verilənlər bazası və sxemə aid sorğular göstərilir.",
+    tableFolderHint: "Əlaqə yerli saxlanılır. Fayllar və alt qovluqlar SQL kitabxanasında qalır. Sorğunun bağlantısı və verilənlər bazası, eləcə də göstərilmiş kataloq və sxem cədvələ uyğun olmalıdır. Sorğu saxlanmış hədəflə açılır.",
     unlinkTableFolder: "Əlaqəni sil, faylları saxla",
     tableFolderUnavailable: "SQL kitabxanası qovluğunu və yerli yaddaşı yoxlayın.",
     mysqlReplacementScript: "MySQL əvəzləmə skripti",

@@ -519,8 +519,17 @@ const savedSqlStore = useSavedSqlStore();
 const TableSqlFolderDialog = defineAsyncComponent(() => import("./TableSqlFolderDialog.vue"));
 const tableSqlDialog = shallowRef<{ node: SidebarActionTarget; file: boolean } | null>(null);
 
+function visibleTableSqlNode(target: SidebarActionTarget) {
+  return visibleTreeNodes().find((node) => matchesSidebarActionTarget(node, target) && (node.tableName || node.label) === (target.tableName || target.label) && node.savedSqlFolderId === target.savedSqlFolderId);
+}
+
 function openTableSqlDialog(node: TreeNode, file = false) {
-  tableSqlDialog.value = { node: createSidebarActionTarget(node), file };
+  const target = createSidebarActionTarget(node);
+  if (target.type === "table") {
+    const visible = visibleTableSqlNode(target);
+    if (visible) sidebarTreeContext?.retainSearchDetailTable?.(visible);
+  }
+  tableSqlDialog.value = { node: target, file };
 }
 
 const { toast, dismissToast } = useToast();
@@ -10557,7 +10566,7 @@ defineExpose({
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
-  <TableSqlFolderDialog v-if="tableSqlDialog" :node="tableSqlDialog.node" :file="tableSqlDialog.file" @close="tableSqlDialog = null" />
+  <TableSqlFolderDialog v-if="tableSqlDialog" :node="tableSqlDialog.node" :file="tableSqlDialog.file" :find-visible-node="visibleTableSqlNode" @close="tableSqlDialog = null" />
   <Dialog
     :open="!!aliasDialog"
     @update:open="

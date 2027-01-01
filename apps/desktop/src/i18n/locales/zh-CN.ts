@@ -1488,7 +1488,7 @@ export default withEnglishFallback({
   },
   savedSql: {
     tableFolder: "表的 SQL 文件夹",
-    tableFolderHint: "关联仅保存在本机。文件和子目录保留在 SQL 库中，仅显示连接、目录、数据库和模式一致的查询。",
+    tableFolderHint: "关联仅保存在本机，文件和子目录仍在SQL库中。查询须与表使用同一连接和数据库，已指定的目录和模式也须匹配。打开时沿用查询保存的目标。",
     unlinkTableFolder: "取消关联（保留 SQL 库文件）",
     tableFolderUnavailable: "目录已失效或无法保存本机关联，请检查 SQL 库和本地存储。",
     mysqlReplacementScript: "MySQL 替换脚本",

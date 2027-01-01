@@ -1088,7 +1088,7 @@ export default withEnglishFallback({
   },
   savedSql: {
     tableFolder: "Folder SQL tabeli",
-    tableFolderHint: "Powiązanie jest lokalne. Pliki i podfoldery pozostają w bibliotece SQL. Widoczne są tylko zapytania o tym samym połączeniu, katalogu, bazie i schemacie.",
+    tableFolderHint: "Powiązanie jest lokalne. Pliki i podfoldery pozostają w bibliotece SQL. Połączenie i baza danych muszą być zgodne, podobnie jak katalog i schemat, jeśli je określono. Zapytania otwierają się z zapisanym celem.",
     unlinkTableFolder: "Odłącz i zachowaj pliki",
     tableFolderUnavailable: "Sprawdź folder biblioteki SQL i pamięć lokalną.",
     mysqlReplacementScript: "Skrypt zastąpienia MySQL",

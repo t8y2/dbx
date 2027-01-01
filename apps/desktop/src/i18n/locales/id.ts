@@ -1026,7 +1026,7 @@ export default withEnglishFallback({
   },
   savedSql: {
     tableFolder: "Folder SQL tabel",
-    tableFolderHint: "Tautan disimpan secara lokal. File dan subfolder tetap di pustaka SQL. Hanya kueri dengan koneksi, katalog, basis data dan skema yang sama ditampilkan.",
+    tableFolderHint: "Tautan disimpan secara lokal. File dan subfolder tetap di pustaka SQL. Koneksi dan basis data harus sama, begitu pula katalog dan skema jika ditentukan. Kueri dibuka dengan target yang tersimpan.",
     unlinkTableFolder: "Lepas tautan tanpa menghapus file",
     tableFolderUnavailable: "Periksa folder pustaka SQL dan penyimpanan lokal.",
     mysqlReplacementScript: "Skrip penggantian MySQL",

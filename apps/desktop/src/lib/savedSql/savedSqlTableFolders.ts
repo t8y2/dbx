@@ -7,7 +7,10 @@ export function tableSqlFolderKey(table: TreeNode) {
 }
 
 export function matchesTableSqlScope(node: TreeNode, file: SavedSqlFile) {
-  return file.connectionId === node.connectionId && (file.catalog || "") === (node.catalog || "") && file.database === node.database && (file.schema || "") === (node.schema || "");
+  if (file.connectionId !== node.connectionId || file.database !== node.database) return false;
+  // 仅在已关联的目录中兼容未指定目标的旧查询。打开文件时仍精确核对保存的目标，不替换为表的目标。
+  if (node.type === "table") return (!file.catalog || file.catalog === node.catalog) && (!file.schema || file.schema === node.schema);
+  return (file.catalog || "") === (node.catalog || "") && (file.schema || "") === (node.schema || "");
 }
 
 export function withTableSqlFolder(table: TreeNode, children: TreeNode[], folderId: string | null, folders: readonly SavedSqlFolder[], files: readonly SavedSqlFile[]): TreeNode[] {

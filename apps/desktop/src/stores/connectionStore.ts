@@ -675,6 +675,7 @@ export const useConnectionStore = defineStore("connection", () => {
     reclaimTreeNodeLoad,
     finishTreeNodeLoad,
     findSidebarSearchDetailNode,
+    sidebarSearchDetailTables,
     treeNodeLoadTarget,
     treeNodeInSidebarTree,
     treeNodeLoadRelatedTarget,
@@ -2143,8 +2144,10 @@ export const useConnectionStore = defineStore("connection", () => {
     if (table.type !== "table" || !table.connectionId || table.database === undefined) return children;
     const folderId = safeLocalStorageGet(tableSqlFolderKey(table));
     if (!folderId && !children.some((child) => child.type === "saved-sql-folder")) return children;
-    const files = savedSqlFilesForDatabase(savedSqlFilesByDatabase, { connectionId: table.connectionId, database: table.database, catalog: table.catalog });
-    return withTableSqlFolder(table, children, folderId, savedSqlStore.allFolders, files);
+    const scope = { connectionId: table.connectionId, database: table.database };
+    const files = savedSqlFilesForDatabase(savedSqlFilesByDatabase, scope);
+    const candidates = table.catalog ? [...savedSqlFilesForDatabase(savedSqlFilesByDatabase, { ...scope, catalog: table.catalog }), ...files] : files;
+    return withTableSqlFolder(table, children, folderId, savedSqlStore.allFolders, candidates);
   }
 
   function refreshDatabaseSavedSqlTrees(nodes: TreeNode[] = treeNodes.value) {
@@ -2164,6 +2167,7 @@ export const useConnectionStore = defineStore("connection", () => {
     () => {
       savedSqlFilesByDatabase = indexSavedSqlFilesByDatabase(savedSqlStore.allFiles);
       refreshDatabaseSavedSqlTrees();
+      refreshDatabaseSavedSqlTrees([...sidebarSearchDetailTables.values()]);
     },
     { flush: "post" },
   );

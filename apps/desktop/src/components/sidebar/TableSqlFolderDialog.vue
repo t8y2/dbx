@@ -8,13 +8,14 @@ import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { ensureSqlExtension } from "@/lib/savedSql/savedSqlFileName";
 import { tableSqlFolderKey } from "@/lib/savedSql/savedSqlTableFolders";
+import { buildSavedSqlTreeRows } from "@/lib/savedSql/savedSqlTreeRows";
 import { findSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import type { TreeNode } from "@/types/database";
 
-const props = defineProps<{ node: TreeNode; file: boolean }>();
+const props = defineProps<{ node: TreeNode; file: boolean; findVisibleNode?: (target: TreeNode) => TreeNode | undefined }>();
 const emit = defineEmits<{ close: [] }>();
 const { t } = useI18n();
 const library = useSavedSqlStore();
@@ -31,19 +32,45 @@ const busy = ref(false);
 const ready = ref(false);
 const error = ref("");
 const title = computed(() => t(root ? "savedSql.tableFolder" : props.file ? "savedSql.newQuery" : "savedSql.newSubfolder"));
-const folders = computed(() => (connectionId ? library.listChildFolders(connectionId, savedSqlFolderId) : []));
+const linkedId = root ? safeLocalStorageGet(key) : null;
+const folders = computed(() => {
+  if (!connectionId || !root) return [];
+  const roots = library.listFolders(connectionId);
+  if (!linkedId || roots.some((folder) => folder.id === linkedId)) return roots;
+
+  // 关联目录移到下层后仍按原 ID 回显，其他候选保持为当前连接的根目录。
+  const rows = buildSavedSqlTreeRows(
+    library.allFolders.filter((folder) => folder.connectionId === connectionId),
+    [],
+    { mode: "folder" },
+  );
+  const path: string[] = [];
+  for (const row of rows) {
+    if (row.type !== "folder") continue;
+    path.length = row.depth;
+    path.push(row.folder.name);
+    if (row.folder.id === linkedId) return [...roots, { ...row.folder, name: path.join(" / ") }];
+  }
+  return roots;
+});
 const needsName = computed(() => !root || !selection.value);
 
 onMounted(async () => {
   try {
     await library.initFromStorage();
-    const linked = root ? safeLocalStorageGet(key) : null;
-    if (linked && folders.value.some((folder) => folder.id === linked)) selection.value = linked;
+    if (linkedId && folders.value.some((folder) => folder.id === linkedId)) selection.value = linkedId;
     ready.value = true;
   } catch (e) {
     error.value = savedSqlErrorMessage(e, t);
   }
 });
+
+function currentTarget() {
+  if (!connectionId || !connections.connectedIds.has(connectionId)) return null;
+  // 搜索结果可能已经被过滤掉，详情缓存本身不能证明目标仍然可见。
+  const current = findSidebarActionTarget(connections.treeNodes, props.node) ?? (props.findVisibleNode?.(props.node) ? connections.findSidebarSearchDetailNode(props.node) : null);
+  return current && (current.tableName || current.label) === tableName && current.savedSqlFolderId === savedSqlFolderId ? current : null;
+}
 
 async function save() {
   const value = name.value.trim();
@@ -51,8 +78,7 @@ async function save() {
   error.value = "";
   busy.value = true;
   try {
-    const current = findSidebarActionTarget(connections.treeNodes, props.node);
-    if (!current || (!root && (!savedSqlFolderId || !library.allFolders.some((folder) => folder.id === savedSqlFolderId && folder.connectionId === connectionId)))) {
+    if (!currentTarget() || (!root && (!savedSqlFolderId || !library.allFolders.some((folder) => folder.id === savedSqlFolderId && folder.connectionId === connectionId)))) {
       error.value = t("savedSql.tableFolderUnavailable");
       return;
     }
@@ -62,12 +88,18 @@ async function save() {
       connections.activeConnectionId = connectionId;
     } else {
       if (needsName.value) {
-        if (folders.value.some((folder) => folder.name === value)) {
+        if (library.listChildFolders(connectionId, savedSqlFolderId).some((folder) => folder.name === value)) {
           error.value = t("savedSql.nameConflict", { name: value });
           return;
         }
         const folder = await library.createFolder(connectionId, value, savedSqlFolderId);
-        if (root) selection.value = folder.id;
+        if (root) {
+          selection.value = folder.id;
+          if (!currentTarget()) {
+            error.value = t("savedSql.tableFolderUnavailable");
+            return;
+          }
+        }
       }
       if (root) {
         if (selection.value === "-") safeLocalStorageRemove(key);
@@ -80,7 +112,7 @@ async function save() {
       }
     }
     if (!root) {
-      const parent = findSidebarActionTarget(connections.treeNodes, props.node);
+      const parent = currentTarget();
       if (parent) parent.isExpanded = true;
     }
     emit("close");

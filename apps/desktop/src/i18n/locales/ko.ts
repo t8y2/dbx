@@ -1343,7 +1343,7 @@ export default withEnglishFallback({
   },
   savedSql: {
     tableFolder: "테이블 SQL 폴더",
-    tableFolderHint: "연결 정보는 로컬에만 저장됩니다. 파일과 하위 폴더는 SQL 라이브러리에 남으며 연결, 카탈로그, 데이터베이스, 스키마가 같은 쿼리만 표시됩니다.",
+    tableFolderHint: "연결 정보는 로컬에만 저장되며 파일과 하위 폴더는 SQL 라이브러리에 남습니다. 연결과 데이터베이스가 같고, 지정한 카탈로그와 스키마도 일치하는 쿼리만 표시됩니다. 쿼리는 저장된 대상에서 열립니다.",
     unlinkTableFolder: "연결 해제 및 파일 유지",
     tableFolderUnavailable: "폴더를 사용할 수 없거나 연결을 저장하지 못했습니다. SQL 라이브러리 및 로컬 저장소를 확인하세요.",
     mysqlReplacementScript: "MySQL 교체 스크립트",

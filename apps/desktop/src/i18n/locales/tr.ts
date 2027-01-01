@@ -828,7 +828,7 @@ export default withEnglishFallback({
   },
   savedSql: {
     tableFolder: "Tablo SQL klasörü",
-    tableFolderHint: "Bağlantı yereldir. Dosyalar ve alt klasörler SQL kitaplığında kalır. Yalnızca aynı bağlantı, katalog, veritabanı ve şemadaki sorgular görünür.",
+    tableFolderHint: "Bağlantı yereldir. Dosyalar ve alt klasörler SQL kitaplığında kalır. Bağlantı ve veritabanının yanı sıra varsa belirtilen katalog ve şema da eşleşmelidir. Her sorgu kayıtlı hedefiyle açılır.",
     unlinkTableFolder: "Bağı kaldır ve dosyaları koru",
     tableFolderUnavailable: "SQL kitaplığı klasörünü ve yerel depolamayı kontrol edin.",
     mysqlReplacementScript: "MySQL değiştirme betiği",

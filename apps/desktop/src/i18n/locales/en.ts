@@ -1554,7 +1554,7 @@ export default {
   },
   savedSql: {
     tableFolder: "Table SQL folder",
-    tableFolderHint: "The link is local. Files and subfolders stay in the SQL library. Only queries with the same connection, catalog, database and schema appear here.",
+    tableFolderHint: "The link is local. Files and subfolders stay in the SQL library. Queries must match the connection and database, plus any catalog or schema specified in the query. Each query opens with its saved target.",
     unlinkTableFolder: "Unlink and keep library files",
     tableFolderUnavailable: "Folder unavailable or link could not be saved. Check the SQL library and local storage.",
     mysqlReplacementScript: "MySQL replacement script",

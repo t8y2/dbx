@@ -1334,7 +1334,7 @@ export default withEnglishFallback({
   },
   savedSql: {
     tableFolder: "Cartella SQL della tabella",
-    tableFolderHint: "Il collegamento è locale. File e sottocartelle restano nella libreria SQL. Sono visibili solo le query con stessa connessione, catalogo, database e schema.",
+    tableFolderHint: "Il collegamento è locale. File e sottocartelle restano nella libreria SQL. Devono coincidere la connessione e il database, oltre al catalogo e allo schema se specificati. Ogni query si apre con la destinazione salvata.",
     unlinkTableFolder: "Scollega e conserva i file",
     tableFolderUnavailable: "Controlla la cartella della libreria SQL e lo spazio locale.",
     mysqlReplacementScript: "Script di sostituzione MySQL",

@@ -1324,7 +1324,7 @@ export default withEnglishFallback({
   },
   savedSql: {
     tableFolder: "資料表的 SQL 資料夾",
-    tableFolderHint: "關聯只儲存在本機。檔案和子資料夾保留在 SQL 庫中，只顯示連線、目錄、資料庫與結構描述相符的查詢。",
+    tableFolderHint: "關聯只儲存在本機，檔案和子資料夾仍在SQL庫中。查詢須與資料表使用相同的連線和資料庫，已指定的目錄和結構描述也須相符。開啟時沿用查詢儲存的目標。",
     unlinkTableFolder: "取消關聯（保留 SQL 庫檔案）",
     tableFolderUnavailable: "資料夾已失效或無法儲存本機關聯，請檢查 SQL 庫和本機儲存空間。",
     mysqlReplacementScript: "MySQL 取代指令碼",

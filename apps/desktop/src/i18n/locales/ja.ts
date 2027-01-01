@@ -1518,7 +1518,7 @@ export default withEnglishFallback({
   },
   savedSql: {
     tableFolder: "テーブルの SQL フォルダー",
-    tableFolderHint: "関連付けは端末内に保存します。ファイルとサブフォルダーは SQL ライブラリに残り、同じ接続、カタログ、データベース、スキーマのクエリのみ表示されます。",
+    tableFolderHint: "関連付けは端末内に保存し、ファイルとサブフォルダーはSQLライブラリに残します。接続とデータベースが同じで、指定したカタログやスキーマも一致するクエリを表示します。クエリは保存時の接続先で開きます。",
     unlinkTableFolder: "関連付けを解除してファイルを保持",
     tableFolderUnavailable: "フォルダーまたは関連付けを確認できません。SQL ライブラリとローカルストレージを確認してください。",
     mysqlReplacementScript: "MySQL 置換スクリプト",

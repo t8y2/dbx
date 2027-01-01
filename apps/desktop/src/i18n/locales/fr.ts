@@ -6082,6 +6082,7 @@ export default withEnglishFallback({
     includeDdlSchema: "Inclure le schéma",
     showProcedureTabSignatures: "Afficher les paramètres des procédures dans les titres des onglets",
     splitTab: "Scinder",
+    viewTablespaces: "Afficher les espaces de tables",
     viewPostgresRowLevelSecurity: "Voir la sécurité au niveau des lignes",
     createCollection: "Créer une collection",
     createCollectionNamePlaceholder: "Nom de la collection",

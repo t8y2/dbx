@@ -6208,6 +6208,7 @@ export default {
     editView: "Edit View",
     viewSource: "View Source",
     viewDependencies: "View Dependencies",
+    viewTablespaces: "View tablespaces",
     viewPostgresRowLevelSecurity: "View Row-Level Security",
     viewObject: "View",
     changeOpenMode: "Change open mode",

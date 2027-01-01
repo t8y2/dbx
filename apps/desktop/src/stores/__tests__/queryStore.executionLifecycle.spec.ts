@@ -13,7 +13,7 @@ import { buildTabResultSnapshot } from "@/lib/query/results/resultSnapshot";
 import { firstCompilerErrorPosition } from "@/lib/query/routineCompilation";
 import { useQueryStore } from "../queryStore";
 import { useConnectionStore } from "../connectionStore";
-import { resultRunItems } from "@/lib/tabs/tabPresentation";
+import { resultRunItems, statementExecutionMarkers } from "@/lib/tabs/tabPresentation";
 import { restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { createTabWindowTransfer } from "@/lib/tabs/tabWindowTransfer";
 import * as cache from "@/lib/tabs/tabResultCache";
@@ -1080,6 +1080,52 @@ describe("query execution ownership", () => {
     expect(tab.activeResultRunId).toBe(active!.id);
     expect(resultRunItems(tab).some((run) => run.pending)).toBe(false);
     expect(tab.resultRuns?.map((run) => run.result?.rows)).toEqual([[[1]], [[2]]]);
+  });
+
+  it("anchors parameterized progress to the selected template while keeping the submitted SQL for retries", async () => {
+    const { store, id, tab } = setupSql();
+    const prefix = "SELECT 0;\n";
+    const template = "SELECT :id;\nSELECT :qty";
+    const submitted = "SELECT 'item; 9007199254740993';\nSELECT 3";
+    tab.sql = prefix + template + ";\nSELECT 4";
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    const execute = vi.spyOn(api, "executeMultiWithProgress").mockReturnValueOnce(pending.promise);
+    const running = store.executeCurrentSql(submitted, { tabId: id, sourceOffset: prefix.length, parameterTemplate: template });
+    await vi.advanceTimersByTimeAsync(0);
+    const markers = () => statementExecutionMarkers(tab.sql, tab.results, "mysql", submitted, undefined, tab.batchSqlExecution).map(({ from, status }) => [from, status]);
+    const first = prefix.length;
+    const second = tab.sql.indexOf("SELECT :qty");
+    expect(markers()).toEqual([[first, "running"]]);
+    const progress = execute.mock.calls[0]![3];
+    progress({ executionId: tab.executionId!, statementIndex: 0, completed: 1, total: 2, success: true, executionTimeMs: 2, affectedRows: 0 });
+    expect(markers()).toEqual([
+      [first, "success"],
+      [second, "running"],
+    ]);
+    progress({ executionId: tab.executionId!, statementIndex: 1, completed: 2, total: 2, success: false, executionTimeMs: 3, affectedRows: 0 });
+    pending.resolve([emptyResult(), { ...emptyResult(), execution_error: true }]);
+    await running;
+    expect(markers()).toEqual([
+      [first, "success"],
+      [second, "error"],
+    ]);
+    expect(tab.batchSqlExecution?.submittedSql).toBe(submitted);
+    expect(tab.batchSqlExecution?.items[1]?.from).toBe(prefix.length + submitted.indexOf("SELECT 3"));
+    tab.sql += " ";
+    expect(markers()).toEqual([]);
+  });
+
+  it.each([
+    ["SELECT :amount", "SELECT 17", 1],
+    ["SELECT :other", "SELECT 17", 0],
+    ["SELECT :amount", "SELECT 17; SELECT 20", 0],
+  ] as const)("maps a single parameter only for unchanged source and statement count (%s, %s)", async (editor, submitted, count) => {
+    const { store, id, tab } = setupSql();
+    tab.sql = editor;
+    vi.spyOn(api, "executeMultiWithProgress").mockResolvedValue([emptyResult()]);
+    vi.spyOn(api, "executeMulti").mockResolvedValue([emptyResult()]);
+    await store.executeCurrentSql(submitted, { tabId: id, parameterTemplate: "SELECT :amount" });
+    expect(statementExecutionMarkers(tab.sql, tab.results, "mysql", submitted, undefined, tab.batchSqlExecution)).toHaveLength(count);
   });
 
   it("keeps receiving batch progress after switching back to the pending result tab", async () => {

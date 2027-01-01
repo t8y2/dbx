@@ -98,6 +98,32 @@ test.each([
   assert.equal(executeCurrentSql.mock.calls[0]![1]!.manualSelection, true);
 });
 
+test("keeps the selected parameter template separate from SQL sent to the store", async () => {
+  const config = connection();
+  const prefix = "SELECT 1;\n";
+  const selectedSql = "SELECT :amount";
+  const fullSql = prefix + selectedSql;
+  const store = useQueryStore();
+  const id = store.createTab(config.id, "app", "Stock", "query", undefined, fullSql);
+  vi.spyOn(useConnectionStore(), "getConfig").mockReturnValue(config as any);
+  const run = vi.spyOn(store, "executeCurrentSql").mockResolvedValue(undefined);
+  const execution = useSqlExecution({
+    activeTab: computed(() => store.tabs.find((tab) => tab.id === id)),
+    activeConnection: computed(() => config as any),
+    executableSql: computed(() => selectedSql),
+    activeOutputView: ref("result"),
+  });
+
+  await execution.tryExecute({ fullSql, selectedSql, cursorPos: prefix.length, selectionFrom: prefix.length, selectionTo: fullSql.length, manualSelection: true });
+  assert.equal(execution.showSqlParameterDialog.value, true);
+  assert.equal(run.mock.calls.length, 0);
+  await execution.onSqlParametersConfirm("SELECT 17");
+  assert.equal(run.mock.calls.length, 1);
+  assert.equal(run.mock.calls[0]![0], "SELECT 17");
+  assert.equal(run.mock.calls[0]![1]!.sourceOffset, prefix.length);
+  assert.equal(run.mock.calls[0]![1]!.parameterTemplate, selectedSql);
+});
+
 test("a cursor/target snapshot without manualSelection keeps document comment naming", async () => {
   const fullSql = "-- SELECT * FROM commented_out_table\nSELECT * FROM orders;";
   const selectionFrom = fullSql.indexOf("SELECT * FROM orders");

@@ -604,6 +604,7 @@ export const useConnectionStore = defineStore("connection", () => {
     tableNames?: string[];
     /** Typed object browser selection; the dialog exports exactly these objects. */
     objects?: api.DatabaseExportSelectedObject[];
+    singleTableSql?: boolean;
     allDatabases?: boolean;
   } | null>(null);
   const sidebarLayout = ref<SidebarLayout>(emptyLayout());

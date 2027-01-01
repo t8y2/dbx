@@ -123,6 +123,7 @@ const databaseExportPrefillSchema = ref("");
 const databaseExportPrefillTable = ref("");
 const databaseExportPrefillTables = ref<string[]>([]);
 const databaseExportPrefillObjects = ref<DatabaseExportSelectedObject[]>([]);
+const databaseExportSingleTableSql = ref(false);
 const databaseExportAllDatabases = ref(false);
 
 let watchersRegistered = false;
@@ -456,6 +457,7 @@ export function useDialogSources() {
           databaseExportPrefillTable.value = v.tableName ?? "";
           databaseExportPrefillTables.value = v.tableNames ?? [];
           databaseExportPrefillObjects.value = v.objects ?? [];
+          databaseExportSingleTableSql.value = v.singleTableSql ?? false;
           databaseExportAllDatabases.value = v.allDatabases ?? false;
           showDatabaseExportDialog.value = true;
           connectionStore.databaseExportSource = null;
@@ -780,6 +782,7 @@ export function useDialogSources() {
     databaseExportPrefillTable,
     databaseExportPrefillTables,
     databaseExportPrefillObjects,
+    databaseExportSingleTableSql,
     databaseExportAllDatabases,
     onExportClick,
     onExportConfirm,

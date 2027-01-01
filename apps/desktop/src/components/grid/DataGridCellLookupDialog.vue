@@ -72,7 +72,8 @@ async function showRelations() {
       }
     }
     // 单一出向关系使用原有单元格箭头。这里补齐反向查询和同列多个出向约束的选择。
-    relations.value = outgoing.length > 1 ? [...incoming, ...outgoing] : incoming;
+    // 用户主动打开列表时也应看到唯一的目标，不能把可用关系显示成无结果。
+    relations.value = [...incoming, ...outgoing];
     relationFilter.value = "";
     relationLimit.value = pageSize;
   } catch (e) {

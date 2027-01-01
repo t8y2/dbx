@@ -429,14 +429,34 @@ it.each([null, Number.MAX_SAFE_INTEGER + 1])("does not use a null or imprecise n
   expect(document.querySelector("[data-lookup-relations]")).toBeNull();
 });
 
-it("does not repeat the existing arrow for a single outgoing FK", async () => {
-  const { item } = await mountGrid("204");
+it("shows a single outgoing FK without opening it before confirmation", async () => {
+  const { item, columns } = await mountGrid("204");
   vi.spyOn(api, "listForeignKeysForDatabase").mockResolvedValue({ orders: [{ name: "fk", column: "customer", ref_schema: "sales", ref_table: "users", ref_column: "uid" }] });
   item!.action!();
   await click("[data-lookup-relations]");
   await vi.waitFor(() => expect(document.querySelector("[data-lookup-relations]")).toBeNull());
-  expect(document.querySelector("[data-lookup-relation]")).toBeNull();
+  expect(document.querySelector("[data-lookup-relation]")?.textContent).toContain("fk");
   expect(openTableTarget).not.toHaveBeenCalled();
+  columns.mockResolvedValueOnce([{ name: "uid", data_type: "VARCHAR", is_nullable: false, is_primary_key: true, column_default: null, extra: null }]);
+  await click("[data-lookup-relation]");
+  await vi.waitFor(() => expect(openTableTarget).toHaveBeenCalledOnce());
+  expect(openTableTarget.mock.calls[0]![0]).toMatchObject({ tableName: "users", columnName: "uid", whereInput: "predicate" });
+});
+
+it.each(["mariadb", "mycat"])("keeps the manual lookup and skips relationship reads for %s", async (profile) => {
+  const { item, columns } = await mountGrid("204");
+  const metadata = vi.spyOn(api, "listForeignKeysForDatabase").mockResolvedValue({});
+  const connection = useConnectionStore().getConfig("db")!;
+  if (profile === "mariadb") connection.driver_profile = profile;
+  else connection.database_info = { ...connection.database_info, productVersion: "MyCAT" };
+  item!.action!();
+  await click("[data-lookup-table]");
+  expect(document.querySelector("[data-lookup-relations]")).toBeNull();
+  await click("[data-lookup-column]");
+  await click("[data-lookup-confirm]");
+  expect(columns).toHaveBeenCalledWith("db", "sales", "sales", "order details");
+  expect(metadata).not.toHaveBeenCalled();
+  expect(openTableTarget).toHaveBeenCalledOnce();
 });
 
 it("preserves metadata errors and never falls back to an unrelated column or an unfiltered table", async () => {

@@ -2399,6 +2399,12 @@ function openSchemaIndexInfo(node: TreeNode) {
   queryStore.openObjectBrowser(node.connectionId, node.database, target.schema, node.catalog, undefined, false, "indexes", undefined, { view: target });
 }
 
+function canCreatePostgresTableIndex(node: TreeNode) {
+  if (node.type !== "group-indexes" || !node.connectionId || !node.database || !node.schema || !node.tableName || node.catalog || node.linkedServer) return false;
+  const config = connectionStore.getConfig(node.connectionId);
+  return !!config && isNativePostgresProfile(config.db_type, config.driver_profile) && !connectionIsEffectivelyReadOnly(config) && getTableStructureCapabilities(config.db_type).createIndex;
+}
+
 async function openSchemaIndexCreate() {
   const node = activeNode.value;
   if (node.type !== "group-database-indexes" || !node.connectionId || !node.database || !supportsSchemaIndexManagement(databaseTypeForNode(node)) || connectionIsEffectivelyReadOnly(connectionStore.getConfig(node.connectionId))) return;
@@ -9922,8 +9928,9 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
     const canCreateGroupView = node.type === "group-views" && !!node.connectionId && !!node.database && !["neo4j", "nebula"].includes(currentDatabaseType() || "");
     const canCreateTableGroup = isTableVGroupContainerNode(node);
     const canCreateTrigger = canCreateOracleTriggerAt(node);
+    const canCreatePostgresIndex = canCreatePostgresTableIndex(node);
     const canCreateSchemaIndex = node.type === "group-database-indexes" && supportsSchemaIndexManagement(currentDatabaseType()) && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(node.connectionId || ""));
-    const hasGroupAction = (node.type === "group-tables" && canCreateTable.value) || canCreateTableGroup || canCreateGroupView || canCreateTrigger || !!objectTemplate || hasMongoCreateIndexAction || hasMongoDropAllIndexesAction || canCreateSchemaIndex;
+    const hasGroupAction = (node.type === "group-tables" && canCreateTable.value) || canCreateTableGroup || canCreateGroupView || canCreateTrigger || !!objectTemplate || hasMongoCreateIndexAction || hasMongoDropAllIndexesAction || canCreateSchemaIndex || canCreatePostgresIndex;
     const canLoadAllObjectGroup = node.type === "group-tables" || node.type === "group-dolt-system-tables" || node.type === "group-views" || node.type === "group-materialized-views";
     if (node.type === "group-tables" && canCreateTable.value) {
       items.push(createTableMenuItem());
@@ -9933,6 +9940,18 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
     }
     if (canCreateSchemaIndex) {
       items.push({ label: t("structureEditor.addIndex"), action: openSchemaIndexCreate, icon: Plus });
+    }
+    if (canCreatePostgresIndex) {
+      const target = createSidebarActionTarget(node);
+      items.push({
+        label: t("structureEditor.addIndex"),
+        icon: Plus,
+        action: () => {
+          const current = findSidebarActionTarget(connectionStore.treeNodes, target);
+          if (!current?.connectionId || !current.database || current.tableName !== target.tableName || !canCreatePostgresTableIndex(current)) return;
+          queryStore.openTableStructure(current.connectionId, current.database, current.schema, current.tableName, "indexes", { kind: "index", name: "", action: "create" }, undefined, "table");
+        },
+      });
     }
     if (node.type === "group-events" && node.connectionId && node.database) {
       items.push({ label: t("contextMenu.createEvent"), action: openMysqlEventCreateEditor, icon: Plus });

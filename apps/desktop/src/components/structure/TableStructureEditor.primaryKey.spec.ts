@@ -1755,3 +1755,32 @@ describe("TableStructureEditor metadata loading", () => {
     );
   });
 });
+
+it.each(["loaded", "denied"])("requires readable PostgreSQL index metadata for a single create request (%s)", async (state) => {
+  mocks.connection.db_type = "postgres";
+  mocks.ensureConnected.mockResolvedValue(undefined);
+  mocks.listDataTypes.mockResolvedValue([]);
+  mocks.loadObjectMetadataFacet.mockImplementation(async (_request, facet: string) => {
+    if (state === "denied" && facet === "indexes") throw new Error("index metadata denied");
+    return { value: facet === "columns" ? [{ name: "id", data_type: "int", is_nullable: false, is_primary_key: true, extra: null, column_default: null }] : facet === "owner" ? "app_user" : facet === "comment" ? "" : [], cacheStatus: "remote" };
+  });
+  const root = document.createElement("div");
+  document.body.append(root);
+  const app = createApp(TableStructureEditor, {
+    connectionId: mocks.connection.id,
+    database: "sales",
+    schema: "Private",
+    tableName: "Order Items",
+    initialTab: "indexes",
+    initialTarget: { kind: "index", action: "create", name: "" },
+    initialTabRequestId: 1,
+  });
+  mountedApps.push(app);
+  app.mount(root);
+  if (state === "denied") {
+    await vi.waitFor(() => expect(root.textContent).toContain("index metadata denied"));
+    expect(root.querySelector("[data-new-index-row]")).toBeNull();
+    return;
+  }
+  await vi.waitFor(() => expect(root.querySelectorAll('[data-new-index-row="true"] [data-index-name-input]')).toHaveLength(1));
+});

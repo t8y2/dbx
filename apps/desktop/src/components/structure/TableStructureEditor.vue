@@ -9113,7 +9113,9 @@ function initialTargetKey(target: TableStructureEditorTarget): string {
 
 function applyInitialStructureTarget() {
   const target = props.initialTarget;
-  if (props.exactIdentity && target?.kind === "index") {
+  // PostgreSQL 表下的创建请求复用普通结构页，避免另开精确身份页丢失当前草稿。
+  const createPostgresIndex = databaseType.value === "postgres" && target?.action === "create" && !isCreateMode.value && (!props.tableType || props.tableType === "table");
+  if ((props.exactIdentity || createPostgresIndex) && target?.kind === "index") {
     const key = initialTargetKey(target);
     if (initialIndexTargetError && initialIndexTargetError.key !== key) {
       if (errorMessage.value === initialIndexTargetError.message) errorMessage.value = "";
@@ -9123,7 +9125,7 @@ function applyInitialStructureTarget() {
     activeTab.value = resolveStructureMetadataTab("indexes");
     if (loading.value || indexesLoading.value || !loadedMetadataFacets.has("columns") || !loadedMetadataFacets.has("indexes") || errorMessage.value || secondaryMetadataErrors.value.indexes) return;
     if (target.action === "create") {
-      if (!structureCapabilities.value.createIndex) return;
+      if (!structureCapabilities.value.createIndex || (createPostgresIndex && !columns.value.length)) return;
       if (isOracleConstraintEditor.value && !oracleIndexReady.value) return;
       appliedInitialTargetScrollKey = key;
       lastAppliedInitialTargetRequestId = props.initialTabRequestId;

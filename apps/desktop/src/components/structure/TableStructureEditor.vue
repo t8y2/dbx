@@ -2910,6 +2910,30 @@ watch(
 const canEditExistingPrimaryKey = computed(() => !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle"));
 const hasExistingOraclePrimaryKey = computed(() => canQuickDropExistingPrimaryKey(canEditExistingPrimaryKey.value, columns.value));
 const isOracleConstraintEditor = canEditExistingPrimaryKey;
+const editingOracleNotNullConstraint = shallowRef<ConstraintInfo>();
+const oracleNotNullColumns = computed(() => {
+  const targets = new Map<string, { column?: EditableStructureColumn }>();
+  if (!isOracleConstraintEditor.value || !structureCapabilities.value.alterNullability) return targets;
+
+  const primaryKeyColumns = new Set(constraintsForTab.value.filter((constraint) => constraint.constraint_type === "PRIMARY KEY").flatMap((constraint) => constraint.columns));
+  const columnsByOriginalName = new Map(columns.value.flatMap((column) => (column.original ? [[column.original.name, column] as const] : [])));
+  for (const constraint of constraintsForTab.value) {
+    if (constraint.constraint_type !== "NOT NULL" || constraint.enabled !== true || constraint.columns.length !== 1) continue;
+    const name = constraint.columns[0]!;
+    if (primaryKeyColumns.has(name)) continue;
+    const column = columnsByOriginalName.get(name);
+    if (column?.original?.is_nullable === false && !isColumnNullableDisabled(column)) {
+      targets.set(constraint.name, { column });
+    } else if (!columns.value.length) {
+      // The constraints tab can open before the field metadata has been requested.
+      targets.set(constraint.name, {});
+    }
+  }
+  return targets;
+});
+const canStartOracleConstraintEdit = computed(() => isOracleConstraintEditor.value && !loading.value && !saving.value && !oracleConstraintBusy.value && !oracleConstraintDraft.value && !ddlDirty.value && !hasPendingStructureChanges());
+const canChangeOracleNotNull = computed(() => !loading.value && !secondaryMetadataLoading.value && !saving.value && !primaryKeyBusy.value && !oracleConstraintBusy.value && !oracleConstraintDraft.value && !existingPrimaryKeyDraft.value && !ddlDirty.value);
+
 const existingPrimaryKeyChanged = computed(() => !!existingPrimaryKeyDraft.value && JSON.stringify(existingPrimaryKeyDraft.value.columns) !== JSON.stringify(existingPrimaryKeyDraft.value.originalColumns));
 const canStartExistingPrimaryKeyEdit = computed(() => canEditExistingPrimaryKey.value && !loading.value && !secondaryMetadataLoading.value && !saving.value && !primaryKeyBusy.value && !ddlDirty.value && !hasPendingStructureChanges());
 const primaryKeyAvailableColumns = computed(() => columns.value.filter((column) => column.original && !column.markedForDrop && !existingPrimaryKeyDraft.value?.columns.includes(column.name)));
@@ -2948,12 +2972,12 @@ function oracleIndexLoadIsCurrent(requestId: number, targetIdentity: string, rev
 }
 
 async function editOracleConstraint(info: ConstraintInfo) {
-  if (!isOracleConstraintEditor.value || saving.value || oracleConstraintBusy.value || existingPrimaryKeyChanged.value || hasPendingStructureChanges(false, false)) return;
+  if (!canStartOracleConstraintEdit.value) return;
   const target = oracleConstraintTarget();
   const identity = JSON.stringify(target);
   try {
     await loadStructure(true, { columns: false, indexes: true, constraints: true, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { forceMetadata: true, blockSecondaryMetadata: true, preserveDraft: true });
-    if (primaryKeyUnmounted || identity !== JSON.stringify(oracleConstraintTarget())) return;
+    if (primaryKeyUnmounted || identity !== JSON.stringify(oracleConstraintTarget()) || !canStartOracleConstraintEdit.value) return;
     const current = constraints.value.find((item) => item.name === info.name && item.constraint_type === info.constraint_type);
     if (!current) throw new Error("Constraint metadata changed. Refresh the table definition.");
     const original = oracleConstraintDefinitionFromInfo(current, target);
@@ -2964,7 +2988,7 @@ async function editOracleConstraint(info: ConstraintInfo) {
 }
 
 function deleteOracleConstraint(info: ConstraintInfo) {
-  if (!isOracleConstraintEditor.value || saving.value || oracleConstraintBusy.value || oracleConstraintDraft.value) return;
+  if (!canStartOracleConstraintEdit.value) return;
   try {
     const target = oracleConstraintTarget();
     const original = oracleConstraintDefinitionFromInfo(info, target);
@@ -2975,7 +2999,7 @@ function deleteOracleConstraint(info: ConstraintInfo) {
 }
 
 function addOracleConstraint(kind: "check" | "unique") {
-  if (!isOracleConstraintEditor.value || saving.value || oracleConstraintBusy.value || hasPendingStructureChanges()) return;
+  if (!canStartOracleConstraintEdit.value) return;
   const prefix = kind === "check" ? "DBX_CHECK_" : "DBX_UNIQUE_";
   let suffix = 1;
   while (constraints.value.some((item) => item.name === `${prefix}${suffix}`)) suffix += 1;
@@ -3035,12 +3059,12 @@ function canOpenPairedOracleConstraint(index: EditableStructureIndex): boolean {
 }
 
 async function editOracleUniqueConstraintForIndex(index: EditableStructureIndex) {
-  if (!canOpenPairedOracleConstraint(index)) return;
+  if (!canOpenPairedOracleConstraint(index) || !canStartOracleConstraintEdit.value) return;
   const target = oracleConstraintTarget();
   const identity = JSON.stringify(target);
   try {
     const fresh = await api.listConstraints(target.connectionId, target.database, target.schema, target.tableName, target.catalog, ...(target.exactIdentity ? ([true] as const) : []));
-    if (primaryKeyUnmounted || identity !== JSON.stringify(oracleConstraintTarget())) return;
+    if (primaryKeyUnmounted || identity !== JSON.stringify(oracleConstraintTarget()) || !canStartOracleConstraintEdit.value) return;
     const constraint = fresh.find((item) => item.constraint_type === "UNIQUE" && item.oracle_metadata?.metadataComplete && item.oracle_metadata.owner === target.schema && item.oracle_metadata.indexOwner === target.schema && item.oracle_metadata.indexName === index.original?.name);
     if (!constraint) throw new Error("This unique index has no uniquely paired constraint metadata.");
     activeTab.value = "constraints";
@@ -6903,6 +6927,33 @@ function isColumnNullableDisabled(column: EditableStructureColumn): boolean {
   return column.markedForDrop || column.isPrimaryKey || (!!column.original && !structureCapabilities.value.alterNullability);
 }
 
+async function resolveOracleNotNullColumn(constraint: ConstraintInfo) {
+  const target = oracleNotNullColumns.value.get(constraint.name);
+  if (!target || !canChangeOracleNotNull.value) return;
+  if (target.column) return target.column;
+
+  const identity = draftTargetIdentity();
+  const scope = { ...visibleTableStructureRefreshScope("constraints"), constraints: false, columns: true, tableComment: false };
+  await loadStructure(false, scope, true, { blockSecondaryMetadata: true, preserveDraft: true });
+  if (primaryKeyUnmounted || activeTab.value !== "constraints" || identity !== draftTargetIdentity() || !constraintsForTab.value.includes(constraint) || !canChangeOracleNotNull.value) return;
+  return oracleNotNullColumns.value.get(constraint.name)?.column;
+}
+
+async function editOracleNotNullColumn(constraint: ConstraintInfo) {
+  if (editingOracleNotNullConstraint.value === constraint) {
+    editingOracleNotNullConstraint.value = undefined;
+    return;
+  }
+  if (await resolveOracleNotNullColumn(constraint)) editingOracleNotNullConstraint.value = constraint;
+}
+
+async function toggleOracleNotNullRemoval(constraint: ConstraintInfo) {
+  const column = await resolveOracleNotNullColumn(constraint);
+  if (!column) return;
+  // Stage nullability on the same column draft as the Fields tab, then use its normal SQL preview and save flow.
+  column.isNullable = !column.isNullable;
+}
+
 function isColumnDefaultDisabled(column: EditableStructureColumn): boolean {
   if (databaseType.value === "starrocks" && starRocksColumnDefinitionLocked(column, starrocksAlterContext.value)) return true;
   return column.markedForDrop || (!!column.original && !structureCapabilities.value.alterDefault) || isMysqlGeneratedActive(column) || isSqlServerComputedChecked(column);
@@ -10132,22 +10183,10 @@ watch(
                 <span class="structure-toolbar-label">{{ t("structureEditor.addForeignKey") }}</span>
               </Button>
               <template v-if="activeTab === 'constraints' && isOracleConstraintEditor">
-                <Button
-                  size="sm"
-                  :class="[structureToolbarButtonClass, 'structure-toolbar-action']"
-                  :disabled="saving || oracleConstraintBusy || !!oracleConstraintDraft"
-                  :title="t('structureEditor.addCheckConstraint')"
-                  :aria-label="t('structureEditor.addCheckConstraint')"
-                  @click="addOracleConstraint('check')"
+                <Button size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canStartOracleConstraintEdit" :title="t('structureEditor.addCheckConstraint')" :aria-label="t('structureEditor.addCheckConstraint')" @click="addOracleConstraint('check')"
                   ><Plus :class="structureIconClass" /><span class="structure-toolbar-label">{{ t("structureEditor.addCheckConstraint") }}</span></Button
                 >
-                <Button
-                  size="sm"
-                  :class="[structureToolbarButtonClass, 'structure-toolbar-action']"
-                  :disabled="saving || oracleConstraintBusy || !!oracleConstraintDraft"
-                  :title="t('structureEditor.addUniqueConstraint')"
-                  :aria-label="t('structureEditor.addUniqueConstraint')"
-                  @click="addOracleConstraint('unique')"
+                <Button size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canStartOracleConstraintEdit" :title="t('structureEditor.addUniqueConstraint')" :aria-label="t('structureEditor.addUniqueConstraint')" @click="addOracleConstraint('unique')"
                   ><Plus :class="structureIconClass" /><span class="structure-toolbar-label">{{ t("structureEditor.addUniqueConstraint") }}</span></Button
                 >
               </template>
@@ -10998,16 +11037,9 @@ watch(
                         data-index-name-input
                         @update:model-value="(value: string | number) => onIndexNameInput(index, value)"
                       />
-                      <Button
-                        v-if="canOpenPairedOracleConstraint(index)"
-                        variant="ghost"
-                        size="icon"
-                        :disabled="saving || oracleConstraintBusy || !!oracleConstraintDraft"
-                        :aria-label="`Edit unique constraint ${index.name}`"
-                        :data-paired-unique-constraint="index.name"
-                        @click="editOracleUniqueConstraintForIndex(index)"
-                        >{{ t("common.edit") }}</Button
-                      >
+                      <Button v-if="canOpenPairedOracleConstraint(index)" variant="ghost" size="icon" :disabled="!canStartOracleConstraintEdit" :aria-label="`Edit unique constraint ${index.name}`" :data-paired-unique-constraint="index.name" @click="editOracleUniqueConstraintForIndex(index)">{{
+                        t("common.edit")
+                      }}</Button>
                       <LightTooltip v-if="!index.isPrimary" :text="t('structureEditor.regenerateIndexName')" side="top" nowrap>
                         <Button
                           type="button"
@@ -11289,26 +11321,39 @@ watch(
             <div v-else class="space-y-1.5">
               <div
                 v-for="constraint in constraintsForTab"
+                :data-constraint-row="constraint.name"
                 :key="constraint.name"
                 class="rounded-md border px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)]"
                 :class="constraint.enabled === false && existingPrimaryKeyDraft?.name !== constraint.name ? 'opacity-60' : ''"
               >
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="font-mono font-medium">{{ constraint.name }}</span>
-                  <Badge variant="outline" class="shrink-0">{{ constraint.constraint_type }}</Badge>
-                  <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.enabled === true ? "grid.tableInfoConstraintEnabled" : constraint.enabled === false ? "structureEditor.constraintDisabled" : "grid.tableInfoConstraintEnabledUnknown") }}</Badge>
-                  <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.valid === true ? "grid.tableInfoConstraintValidated" : constraint.valid === false ? "structureEditor.constraintNotValidated" : "grid.tableInfoConstraintValidationUnknown") }}</Badge>
-                  <template v-if="canEditExistingPrimaryKey && constraint.constraint_type === 'PRIMARY KEY'">
-                    <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
-                    <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>
-                  </template>
-                  <template v-if="isOracleConstraintEditor && ['CHECK', 'UNIQUE'].includes(constraint.constraint_type)">
-                    <Button variant="ghost" size="sm" :disabled="loading || saving || oracleConstraintBusy || !!oracleConstraintDraft" :aria-label="`Edit constraint ${constraint.name}`" :data-constraint-edit="constraint.name" @click="editOracleConstraint(constraint)">{{ t("common.edit") }}</Button>
-                    <Button variant="ghost" size="sm" :disabled="loading || saving || oracleConstraintBusy || !!oracleConstraintDraft" :aria-label="`Delete constraint ${constraint.name}`" :data-constraint-delete="constraint.name" @click="deleteOracleConstraint(constraint)">{{
-                      t("common.delete")
-                    }}</Button>
-                  </template>
+                <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3">
+                  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span class="break-all font-mono font-medium">{{ constraint.name }}</span>
+                    <Badge variant="outline" class="shrink-0">{{ constraint.constraint_type }}</Badge>
+                    <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.enabled === true ? "grid.tableInfoConstraintEnabled" : constraint.enabled === false ? "structureEditor.constraintDisabled" : "grid.tableInfoConstraintEnabledUnknown") }}</Badge>
+                    <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.valid === true ? "grid.tableInfoConstraintValidated" : constraint.valid === false ? "structureEditor.constraintNotValidated" : "grid.tableInfoConstraintValidationUnknown") }}</Badge>
+                  </div>
+                  <div class="flex items-center justify-end gap-1">
+                    <template v-if="canEditExistingPrimaryKey && constraint.constraint_type === 'PRIMARY KEY'">
+                      <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
+                      <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>
+                    </template>
+                    <template v-if="isOracleConstraintEditor && ['CHECK', 'UNIQUE'].includes(constraint.constraint_type)">
+                      <Button variant="ghost" size="sm" :disabled="!canStartOracleConstraintEdit" :aria-label="`Edit constraint ${constraint.name}`" :data-constraint-edit="constraint.name" @click="editOracleConstraint(constraint)">{{ t("common.edit") }}</Button>
+                      <Button variant="ghost" size="sm" :disabled="!canStartOracleConstraintEdit" :aria-label="`Delete constraint ${constraint.name}`" :data-constraint-delete="constraint.name" @click="deleteOracleConstraint(constraint)">{{ t("common.delete") }}</Button>
+                    </template>
+                    <template v-if="oracleNotNullColumns.has(constraint.name)">
+                      <Button variant="ghost" size="sm" :disabled="!canChangeOracleNotNull" @click="editOracleNotNullColumn(constraint)">{{ t("common.edit") }}</Button>
+                      <Button variant="ghost" size="sm" :disabled="!canChangeOracleNotNull" @click="toggleOracleNotNullRemoval(constraint)">
+                        {{ t(oracleNotNullColumns.get(constraint.name)?.column?.isNullable ? "structureEditor.restore" : "common.delete") }}
+                      </Button>
+                    </template>
+                  </div>
                 </div>
+                <label v-if="editingOracleNotNullConstraint === constraint && oracleNotNullColumns.get(constraint.name)?.column" class="mt-1.5 flex w-fit items-center gap-1.5">
+                  <input data-oracle-not-null-constraint-input type="checkbox" :checked="oracleNotNullColumns.get(constraint.name)?.column?.isNullable === false" :disabled="!canChangeOracleNotNull" :class="structureCheckboxClass" @change="toggleOracleNotNullRemoval(constraint)" />
+                  {{ t("structureEditor.notNull") }}
+                </label>
                 <div v-if="oracleConstraintDraft?.original?.definition.name === constraint.name" class="mt-2 space-y-2" data-oracle-constraint-editor :data-constraint-editor="constraint.name">
                   <template v-if="oracleConstraintDraft.target?.kind === 'check'">
                     <Input v-model="oracleConstraintDraft.target.definition.name" :placeholder="t('structureEditor.constraintName')" :disabled="oracleConstraintBusy" />

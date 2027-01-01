@@ -1,6 +1,7 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 import { buildGroupedObjectTreeNodes, buildObjectGroupPlaceholderNodes, buildSimpleObjectTreeNodes, buildTableTreeNodes, filterSimpleSidebarSupplementalObjects, mergeTableInfosIntoObjects, mergeTableTreePageChildren } from "../../apps/desktop/src/lib/table/tableTree.ts";
+import { buildObjectBrowserRows, sortObjectBrowserRows } from "../../apps/desktop/src/lib/table/objectBrowserRows.ts";
 import type { ObjectInfo, TableInfo, TreeNode } from "../../apps/desktop/src/types/database.ts";
 
 function table(name: string, parent?: string): TableInfo {
@@ -155,6 +156,30 @@ test("buildTableTreeNodes keeps sidebar tables in natural name order", () => {
     nodes.map((node) => node.label),
     ["chat_staff", "chat_staff_his", "staff", "staff_his"],
   );
+});
+
+test("sidebar and object browser table name sorting share case, numeric, CJK and symbol boundaries", () => {
+  const names = ["users", "Users", "user2", "user10", "订单", "订单_2026", "_private", "-dash", "t_1", "T_2"];
+  const sidebarOrder = buildTableTreeNodes({
+    nodeId: "conn:app",
+    connectionId: "conn",
+    database: "app",
+    tables: names.map((name) => table(name)),
+  }).map((node) => node.label);
+  const objectBrowserOrder = sortObjectBrowserRows(
+    buildObjectBrowserRows({
+      objects: names.map((name) => ({ name, object_type: "TABLE" })),
+      database: "app",
+      fallbackSchema: "app",
+    }),
+    "name",
+    "asc",
+  ).map((row) => row.name);
+
+  assert.deepEqual(sidebarOrder, objectBrowserOrder);
+  assert.ok(sidebarOrder.indexOf("user2") < sidebarOrder.indexOf("user10"), "numeric suffixes sort naturally");
+  const expected = [...names].sort((left, right) => new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare(left, right));
+  assert.deepEqual(sidebarOrder, expected);
 });
 
 test("buildTableTreeNodes does not relocate prefixed business tables by suffix", () => {

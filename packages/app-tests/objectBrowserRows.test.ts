@@ -338,6 +338,36 @@ test("object browser name sort does not relocate prefixed business tables by suf
   );
 });
 
+test("object browser name and timestamp sort modes keep their existing direction and tie-breaks", () => {
+  const rows = buildObjectBrowserRows({
+    objects: [
+      { name: "beta", object_type: "TABLE", schema: "public", created_at: "2026-01-02 00:00:00" },
+      { name: "alpha", object_type: "TABLE", schema: "public", created_at: "2026-01-03 00:00:00" },
+      { name: "gamma", object_type: "TABLE", schema: "public", created_at: "2026-01-01 00:00:00" },
+    ],
+    database: "app",
+    fallbackSchema: "public",
+    needsSchema: true,
+  });
+
+  assert.deepEqual(
+    sortObjectBrowserRows(rows, "name", "asc").map((row) => row.name),
+    ["alpha", "beta", "gamma"],
+  );
+  assert.deepEqual(
+    sortObjectBrowserRows(rows, "name", "desc").map((row) => row.name),
+    ["gamma", "beta", "alpha"],
+  );
+  assert.deepEqual(
+    sortObjectBrowserRows(rows, "created_at", "desc").map((row) => row.name),
+    ["alpha", "beta", "gamma"],
+  );
+  assert.deepEqual(
+    sortObjectBrowserRows(rows, "created_at", "asc").map((row) => row.name),
+    ["gamma", "beta", "alpha"],
+  );
+});
+
 test("object browser rows mark partition-like tables when their parent table exists", () => {
   const rows = buildObjectBrowserRows({
     objects: [

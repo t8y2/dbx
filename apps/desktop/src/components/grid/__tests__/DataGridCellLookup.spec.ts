@@ -402,3 +402,11 @@ it("does not capture a replacement result from an old menu", async () => {
   item.action!();
   expect(listStore.list).toBeUndefined();
 });
+
+it("keeps a referenced result list intact when a new selection has ambiguous escapes", async () => {
+  const { listMenu, listStore } = await mountGrid("a\\b", "VARCHAR", "results");
+  listStore.list = { column: "old", items: [{ kind: "string", value: "kept" }] };
+  const previous = listStore.list;
+  listMenu()!.action!();
+  expect(listStore.list).toBe(previous);
+});

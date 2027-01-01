@@ -17565,8 +17565,9 @@ function resultListMenuItem(): ContextMenuItem | undefined {
         if (!item || item.isDraft || item.isDeleted || item.isNew || item.isDirtyCol[index] || isLargeValuePreview(item, index) || isPendingDecode(item, index)) return undefined;
         return item.data[index];
       });
-      store.list = createSqlResultList(source.columns[index]!, values, type);
-      if (!store.list) return toast(t("grid.invalidInVariable"), 5000);
+      const list = createSqlResultList(source.columns[index]!, values, type);
+      if (!list) return toast(t("grid.invalidInVariable"), 5000);
+      store.list = list;
       toast(t("grid.savedInVariable", { count: values.length }), 5000);
     },
   };

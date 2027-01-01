@@ -3224,14 +3224,14 @@ fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistan
     let like_clause = if like_pattern == "%" {
         String::new()
     } else {
-        format!(" AND LOWER({}) LIKE LOWER('{like_pattern}') ESCAPE '\\' ", "name_expr")
+        format!(" AND LOWER({}) LIKE LOWER(N'{like_pattern}') ESCAPE '\\' ", "name_expr")
     };
     let schema_filter = request
         .schema
         .as_deref()
         .or(request.parent_schema.as_deref())
         .filter(|schema| !schema.trim().is_empty())
-        .map(|schema| format!(" AND s.name = '{}' ", schema.replace('\'', "''")))
+        .map(|schema| format!(" AND s.name = {} ", sqlserver_nstring_literal(schema)))
         .unwrap_or_default();
     let columns_only = object_kinds.len() == 1
         && matches!(object_kinds.first(), Some(crate::types::CompletionAssistantObjectKind::Column));
@@ -3317,15 +3317,15 @@ fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistan
         let column_like = if like_pattern == "%" {
             String::new()
         } else if request.search_in_comments {
-            format!(" AND (LOWER(c.name) LIKE LOWER('{like_pattern}') ESCAPE '\\' OR LOWER(COALESCE(ep.value, '')) LIKE LOWER('{like_pattern}') ESCAPE '\\') ")
+            format!(" AND (LOWER(c.name) LIKE LOWER(N'{like_pattern}') ESCAPE '\\' OR LOWER(COALESCE(ep.value, '')) LIKE LOWER(N'{like_pattern}') ESCAPE '\\') ")
         } else {
-            format!(" AND LOWER(c.name) LIKE LOWER('{like_pattern}') ESCAPE '\\' ")
+            format!(" AND LOWER(c.name) LIKE LOWER(N'{like_pattern}') ESCAPE '\\' ")
         };
         let parent_table_filter = request
             .parent_name
             .as_deref()
             .filter(|table| !table.trim().is_empty())
-            .map(|table| format!(" AND o.name = '{}' ", table.replace('\'', "''")))
+            .map(|table| format!(" AND o.name = {} ", sqlserver_nstring_literal(table)))
             .unwrap_or_default();
         let object_visibility = sqlserver_visible_object_predicate();
         queries.push(format!(
@@ -3357,13 +3357,13 @@ fn sqlserver_completion_object_search_clause(
     if like_pattern == "%" {
         return String::new();
     }
-    let mut predicates = vec![format!("LOWER(o.name) LIKE LOWER('{like_pattern}') ESCAPE '\\'")];
+    let mut predicates = vec![format!("LOWER(o.name) LIKE LOWER(N'{like_pattern}') ESCAPE '\\'")];
     if request.search_in_comments {
-        predicates.push(format!("LOWER(COALESCE(ep.value, '')) LIKE LOWER('{like_pattern}') ESCAPE '\\'"));
+        predicates.push(format!("LOWER(COALESCE(ep.value, '')) LIKE LOWER(N'{like_pattern}') ESCAPE '\\'"));
     }
     if request.search_in_definitions {
         predicates.push(format!(
-            "LOWER(COALESCE(OBJECT_DEFINITION(o.object_id), '')) LIKE LOWER('{like_pattern}') ESCAPE '\\'"
+            "LOWER(COALESCE(OBJECT_DEFINITION(o.object_id), '')) LIKE LOWER(N'{like_pattern}') ESCAPE '\\'"
         ));
     }
     format!(" AND ({}) ", predicates.join(" OR "))
@@ -3417,10 +3417,10 @@ fn sqlserver_list_tables_sql_with_kind(
                 let fuzzy_pattern =
                     crate::sql::fuzzy_like_pattern_with_escape(value.trim(), escape_like_literal);
                 format!(
-                    " AND (LOWER(o.name) LIKE LOWER('{contains_pattern}') ESCAPE '\\' OR LOWER(o.name) LIKE LOWER('{fuzzy_pattern}') ESCAPE '\\') "
+                    " AND (LOWER(o.name) LIKE LOWER(N'{contains_pattern}') ESCAPE '\\' OR LOWER(o.name) LIKE LOWER(N'{fuzzy_pattern}') ESCAPE '\\') "
                 )
             } else {
-                format!(" AND LOWER(o.name) LIKE LOWER('{contains_pattern}') ESCAPE '\\' ")
+                format!(" AND LOWER(o.name) LIKE LOWER(N'{contains_pattern}') ESCAPE '\\' ")
             }
         })
         .unwrap_or_default();
@@ -3591,7 +3591,7 @@ fn sqlserver_list_objects_sql(schema: &str) -> String {
          FROM sys.objects o \
          JOIN sys.schemas s ON s.schema_id = o.schema_id \
          OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.class = 1 AND ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.name = N'MS_Description') ep \
-         WHERE s.name = '{s}' \
+         WHERE s.name = N'{s}' \
            AND o.type IN ('U','V','P','FN','IF','TF','FS','FT') \
            AND {object_visibility} \
          ORDER BY CASE o.type \
@@ -3614,7 +3614,7 @@ fn sqlserver_object_statistics_dmv_sql(schema: &str) -> String {
          FROM sys.objects o \
          JOIN sys.schemas s ON s.schema_id = o.schema_id \
          JOIN sys.dm_db_partition_stats ps ON ps.object_id = o.object_id \
-         WHERE s.name = '{s}' AND o.type = 'U' AND {object_visibility} \
+         WHERE s.name = N'{s}' AND o.type = 'U' AND {object_visibility} \
          GROUP BY o.object_id, o.name \
          ORDER BY o.name"
     )
@@ -3642,7 +3642,7 @@ fn sqlserver_object_statistics_catalog_sql(schema: &str) -> String {
                       ON (au.type IN (1, 3) AND au.container_id = p.hobt_id) \
                       OR (au.type = 2 AND au.container_id = p.partition_id) \
                     GROUP BY p.object_id) sz ON sz.object_id = o.object_id \
-         WHERE s.name = '{s}' AND o.type = 'U' AND {object_visibility} \
+         WHERE s.name = N'{s}' AND o.type = 'U' AND {object_visibility} \
          ORDER BY o.name"
     )
 }
@@ -8255,8 +8255,8 @@ mod tests {
     fn sqlserver_list_tables_filter_is_case_insensitive() {
         let sql = sqlserver_list_tables_sql("dbo", Some("temp"), Some(200), None);
 
-        assert!(sql.contains("LOWER(o.name) LIKE LOWER('%temp%') ESCAPE '\\'"));
-        assert!(sql.contains("LOWER(o.name) LIKE LOWER('%t%e%m%p%') ESCAPE '\\'"));
+        assert!(sql.contains("LOWER(o.name) LIKE LOWER(N'%temp%') ESCAPE '\\'"));
+        assert!(sql.contains("LOWER(o.name) LIKE LOWER(N'%t%e%m%p%') ESCAPE '\\'"));
         assert!(sql.contains("SELECT TOP 200"));
     }
 
@@ -8291,16 +8291,16 @@ mod tests {
     fn sqlserver_list_tables_filter_escapes_like_literals() {
         let sql = sqlserver_list_tables_sql("dbo", Some("Temp_Table[%]"), Some(200), None);
 
-        assert!(sql.contains("LOWER(o.name) LIKE LOWER('%Temp\\_Table\\[\\%]%') ESCAPE '\\'"));
-        assert!(sql.contains("LOWER(o.name) LIKE LOWER('%T%e%m%p%\\_%T%a%b%l%e%\\[%\\%%]%') ESCAPE '\\'"));
+        assert!(sql.contains("LOWER(o.name) LIKE LOWER(N'%Temp\\_Table\\[\\%]%') ESCAPE '\\'"));
+        assert!(sql.contains("LOWER(o.name) LIKE LOWER(N'%T%e%m%p%\\_%T%a%b%l%e%\\[%\\%%]%') ESCAPE '\\'"));
     }
 
     #[test]
     fn sqlserver_list_tables_filter_adds_fuzzy_pattern() {
         let sql = sqlserver_list_tables_sql("dbo", Some("sysu"), Some(200), None);
 
-        assert!(sql.contains("LOWER(o.name) LIKE LOWER('%sysu%') ESCAPE '\\'"));
-        assert!(sql.contains("LOWER(o.name) LIKE LOWER('%s%y%s%u%') ESCAPE '\\'"));
+        assert!(sql.contains("LOWER(o.name) LIKE LOWER(N'%sysu%') ESCAPE '\\'"));
+        assert!(sql.contains("LOWER(o.name) LIKE LOWER(N'%s%y%s%u%') ESCAPE '\\'"));
         assert!(sql.contains("SELECT TOP 200"));
     }
 
@@ -8308,7 +8308,7 @@ mod tests {
     fn sqlserver_list_tables_filter_skips_fuzzy_pattern_for_single_character() {
         let sql = sqlserver_list_tables_sql("dbo", Some("u"), Some(200), None);
 
-        assert!(sql.contains("LOWER(o.name) LIKE LOWER('%u%') ESCAPE '\\'"));
+        assert!(sql.contains("LOWER(o.name) LIKE LOWER(N'%u%') ESCAPE '\\'"));
         assert!(!sql.contains(" OR LOWER(o.name) LIKE"));
         assert!(sql.contains("SELECT TOP 200"));
     }
@@ -8336,8 +8336,8 @@ mod tests {
         assert!(sql.contains("SELECT TOP 100"));
         assert!(sql.contains("FROM sys.objects o"));
         assert!(sql.contains("o.type IN ('U','V')"));
-        assert!(sql.contains("s.name = 'dbo'"));
-        assert!(sql.contains("LOWER(o.name) LIKE LOWER('Temp%') ESCAPE '\\'"));
+        assert!(sql.contains("s.name = N'dbo'"));
+        assert!(sql.contains("LOWER(o.name) LIKE LOWER(N'Temp%') ESCAPE '\\'"));
         assert!(sql.contains("CAST(NULL AS NVARCHAR(128)) AS parent_schema"));
         assert!(sql.contains("CAST(NULL AS NVARCHAR(128)) AS parent_name"));
         assert!(sql.contains("CAST(NULL AS NVARCHAR(128)) AS data_type"));
@@ -8364,8 +8364,8 @@ mod tests {
         let sql = sqlserver_completion_assistant_sql(&request, 50);
 
         assert!(sql.contains("FROM sys.columns c"));
-        assert!(sql.contains("o.name = 'Users'"));
-        assert!(sql.contains("LOWER(c.name) LIKE LOWER('%id%') ESCAPE '\\'"));
+        assert!(sql.contains("o.name = N'Users'"));
+        assert!(sql.contains("LOWER(c.name) LIKE LOWER(N'%id%') ESCAPE '\\'"));
         assert!(sql.contains("ep.value AS object_comment"));
         assert!(sql.contains("ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id"));
         assert!(sql.contains("ep.name = N'MS_Description'"));
@@ -8395,7 +8395,7 @@ mod tests {
 
         // The comment predicate references the OUTER APPLY alias, so it must be
         // valid inside the column query too (it previously had no ep source).
-        assert!(sql.contains("LOWER(COALESCE(ep.value, '')) LIKE LOWER('%order%') ESCAPE '\\'"));
+        assert!(sql.contains("LOWER(COALESCE(ep.value, '')) LIKE LOWER(N'%order%') ESCAPE '\\'"));
         assert!(sql.contains("OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.name = N'MS_Description') ep"));
     }
 
@@ -8447,7 +8447,7 @@ mod tests {
         assert!(sql.contains("FROM tempdb.sys.all_objects o WITH (NOLOCK)"));
         assert!(sql.contains("JOIN tempdb.sys.schemas s WITH (NOLOCK)"));
         assert!(sql.contains("o.type = 'U'"));
-        assert!(sql.contains("LOWER(o.name) LIKE LOWER('#Temp%') ESCAPE '\\'"));
+        assert!(sql.contains("LOWER(o.name) LIKE LOWER(N'#Temp%') ESCAPE '\\'"));
         assert!(sql.contains("CAST(NULL AS NVARCHAR(128)) AS parent_schema"));
         assert!(sql.contains("CAST(NULL AS NVARCHAR(MAX)) AS object_comment"));
     }
@@ -8578,7 +8578,7 @@ mod tests {
 
         assert!(sql.contains("COALESCE(ep.value, '')"));
         assert!(sql.contains("OBJECT_DEFINITION(o.object_id)"));
-        assert!(sql.contains("LOWER('%audit%')"));
+        assert!(sql.contains("LOWER(N'%audit%')"));
     }
 
     #[test]
@@ -9853,6 +9853,45 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires DBX_LIVE_SQLSERVER_HOST/PORT/USER/PASSWORD"]
+    async fn live_sqlserver_metadata_finds_non_latin_names() {
+        let host = std::env::var("DBX_LIVE_SQLSERVER_HOST").unwrap();
+        let port = std::env::var("DBX_LIVE_SQLSERVER_PORT").unwrap().parse().unwrap();
+        let user = std::env::var("DBX_LIVE_SQLSERVER_USER").unwrap();
+        let password = std::env::var("DBX_LIVE_SQLSERVER_PASSWORD").unwrap();
+        let mut client =
+            super::connect(&host, port, &user, &password, Some("tempdb"), None, std::time::Duration::from_secs(10))
+                .await
+                .unwrap();
+        for sql in [
+            "IF OBJECT_ID(N'[测试].[部件]') IS NOT NULL DROP TABLE [测试].[部件]",
+            "IF SCHEMA_ID(N'测试') IS NOT NULL DROP SCHEMA [测试]",
+            "CREATE SCHEMA [测试]",
+            "CREATE TABLE [测试].[部件] ([名称] int NOT NULL)",
+        ] {
+            super::execute_batch(&mut client, sql).await.unwrap();
+        }
+
+        let objects = super::list_objects(&mut client, "测试").await.unwrap();
+        assert_eq!(objects.iter().map(|object| object.name.as_str()).collect::<Vec<_>>(), ["部件"]);
+        let statistics = super::list_object_statistics(&mut client, "测试").await.unwrap();
+        assert_eq!(statistics.len(), 1);
+        let tables = super::list_tables(&mut client, "测试", Some("部"), None, None).await.unwrap();
+        assert_eq!(tables.len(), 1);
+        let request: crate::types::CompletionAssistantRequest = serde_json::from_value(serde_json::json!({
+            "connection_id": "c", "database": "tempdb", "schema": "测试", "parent_name": "部件",
+            "object_kinds": ["column"], "mask": "名", "case_sensitive": false
+        }))
+        .unwrap();
+        let completion = super::completion_assistant_search(&mut client, &request).await.unwrap();
+        assert_eq!(completion.candidates.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["名称"]);
+
+        for sql in ["DROP TABLE [测试].[部件]", "DROP SCHEMA [测试]"] {
+            super::execute_batch(&mut client, sql).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_LIVE_SQLSERVER_HOST/PORT/USER/PASSWORD"]
     async fn live_sqlserver_unterminated_write_keeps_the_following_query_result() {
         let host = std::env::var("DBX_LIVE_SQLSERVER_HOST").unwrap();
         let port = std::env::var("DBX_LIVE_SQLSERVER_PORT").unwrap().parse().unwrap();
@@ -10280,7 +10319,7 @@ mod tests {
         assert!(!sql.contains("dm_db_partition_stats"));
         assert!(sql.contains("sys.partitions"));
         assert!(sql.contains("sys.allocation_units"));
-        assert!(sql.contains("s.name = 'dbo'"));
+        assert!(sql.contains("s.name = N'dbo'"));
         assert!(sql.contains("o.type = 'U'"));
         // LOB allocation units key on partition_id; the others on hobt_id.
         assert!(sql.contains("au.type IN (1, 3) AND au.container_id = p.hobt_id"));
@@ -10296,7 +10335,7 @@ mod tests {
         for sql in
             [super::sqlserver_object_statistics_dmv_sql("it's"), super::sqlserver_object_statistics_catalog_sql("it's")]
         {
-            assert!(sql.contains("s.name = 'it''s'"));
+            assert!(sql.contains("s.name = N'it''s'"));
         }
         assert!(super::sqlserver_object_statistics_dmv_sql("dbo").contains("dm_db_partition_stats"));
     }

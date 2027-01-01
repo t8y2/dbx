@@ -7561,7 +7561,7 @@ fn generate_create_table_ddl_with_source_profile(
 
     let mut ddl = match target_db {
         DatabaseType::SqlServer => {
-            format!("IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = '{table}')\n")
+            format!("IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = N'{table}')\n")
         }
         _ => String::new(),
     };
@@ -10424,7 +10424,7 @@ fn keyset_where_clause(
     }
 }
 
-fn value_to_sql_literal(value: &serde_json::Value, _db_type: &DatabaseType) -> String {
+fn value_to_sql_literal(value: &serde_json::Value, db_type: &DatabaseType) -> String {
     match value {
         serde_json::Value::Null => "NULL".to_string(),
         serde_json::Value::Bool(b) => {
@@ -10435,6 +10435,8 @@ fn value_to_sql_literal(value: &serde_json::Value, _db_type: &DatabaseType) -> S
             }
         }
         serde_json::Value::Number(n) => n.to_string(),
+        // Without `N` SQL Server would compare a key in the database's code page and page past or before it.
+        serde_json::Value::String(s) if *db_type == DatabaseType::SqlServer => format!("N{}", quote_string_literal(s)),
         serde_json::Value::String(s) => quote_string_literal(s),
         _ => quote_string_literal(&value.to_string()),
     }
@@ -16228,13 +16230,13 @@ async fn get_sqlserver_backup_object_names(
     };
     let sql = format!(
         "SELECT name, CAST(0 AS int) AS kind FROM sys.objects \
-         WHERE parent_object_id = OBJECT_ID('{object}') AND type IN ('PK','UQ') \
+         WHERE parent_object_id = OBJECT_ID(N'{object}') AND type IN ('PK','UQ') \
          UNION ALL \
          SELECT name, CAST(1 AS int) AS kind FROM sys.objects \
-         WHERE parent_object_id = OBJECT_ID('{object}') AND type IN ('F','D','C') \
+         WHERE parent_object_id = OBJECT_ID(N'{object}') AND type IN ('F','D','C') \
          UNION ALL \
          SELECT i.name, CAST(2 AS int) AS kind FROM sys.indexes i \
-         WHERE i.object_id = OBJECT_ID('{object}') \
+         WHERE i.object_id = OBJECT_ID(N'{object}') \
            AND i.is_primary_key = 0 AND i.is_unique_constraint = 0 AND i.name IS NOT NULL",
     );
     let result = execute_read_on_pool(state, pool_key, &sql).await?;
@@ -23903,7 +23905,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         );
 
         assert!(ddl.starts_with(
-            "IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'items')\nCREATE TABLE [dbo].[items] (\n"
+            "IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = N'items')\nCREATE TABLE [dbo].[items] (\n"
         ));
         assert!(!ddl.contains("CREATE TABLE IF NOT EXISTS"));
     }
@@ -24086,6 +24088,13 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
 
     #[test]
+    fn sqlserver_keyset_boundaries_are_unicode_literals() {
+        let keys = vec!["k".to_string()];
+        let sql = keyset_pagination_sql(&keys, "t", "dbo", &DatabaseType::SqlServer, &keys, &[json!("甲's")], 2);
+        assert!(sql.contains("WHERE [k] > N'甲''s'"), "{sql}");
+    }
+
+    #[test]
     fn dameng_create_table_omits_if_not_exists_without_changing_other_prefixes() {
         let cols = vec![test_column("id", "int")];
 
@@ -24137,7 +24146,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         assert!(postgres.starts_with("CREATE TABLE IF NOT EXISTS \"public\".\"users\" ("), "ddl: {postgres}");
         assert!(
             sqlserver.starts_with(
-                "IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'users')\nCREATE TABLE [dbo].[users] ("
+                "IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = N'users')\nCREATE TABLE [dbo].[users] ("
             ),
             "ddl: {sqlserver}"
         );

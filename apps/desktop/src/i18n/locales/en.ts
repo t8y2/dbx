@@ -1163,6 +1163,8 @@ export default {
     logoutConfirm: "Are you sure you want to log out?",
   },
   toolbar: {
+    connectOrReconnect: "Connect / Reconnect",
+    confirmInterruptConnection: "{name} has a running query or an open transaction. Continuing may interrupt the query or roll back uncommitted changes. Continue?",
     independentWindow: "Separate Window",
     fileEncoding: "File encoding",
     encodingAuto: "Auto",

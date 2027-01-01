@@ -1097,6 +1097,8 @@ export default withEnglishFallback({
     logoutConfirm: "确定要退出登录吗？",
   },
   toolbar: {
+    connectOrReconnect: "连接 / 重新连接",
+    confirmInterruptConnection: "「{name}」有正在执行的查询或未关闭的事务。继续可能中断查询或回滚未提交的更改。是否继续？",
     independentWindow: "独立窗口",
     fileEncoding: "文件编码",
     encodingAuto: "自动",

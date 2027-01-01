@@ -655,6 +655,7 @@ export default withEnglishFallback({
     logoutConfirm: "Apakah Anda yakin ingin keluar?",
   },
   toolbar: {
+    connectOrReconnect: "Hubungkan / Hubungkan Ulang",
     fileEncoding: "Pengodean berkas",
     encodingAuto: "Otomatis",
     commitOutcomeUnknown: "Hasil commit tidak diketahui dan sesi sudah tidak ada lagi. Verifikasi data sebelum menjalankan SQL ini lagi.",
@@ -731,6 +732,7 @@ export default withEnglishFallback({
     copyMongoShell: "Salin shell yang dibuat",
     mongoShellCopied: "Perintah mongo shell disalin",
     multiDbExecute: "Eksekusi multi-database",
+    confirmInterruptConnection: '"{name}" memiliki kueri yang sedang berjalan atau transaksi yang belum ditutup. Melanjutkan dapat menghentikan kueri atau mengembalikan perubahan yang belum disimpan. Apakah Anda ingin melanjutkan?',
   },
   multiDbExecute: {
     scriptRequired: "Gunakan eksekusi multi-basis data untuk meninjau seluruh skrip dengan arahan koneksi.",

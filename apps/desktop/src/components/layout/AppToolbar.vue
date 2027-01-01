@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ToolbarConnectionActionState } from "@/composables/useToolbarConnectionActions";
 import { TOOLBAR_ITEM_GROUPS, isToolbarMenuItem, toolbarGroupOrder, orderToolbarItems } from "@/lib/settings/toolbarCustomization";
 import { computed, defineAsyncComponent, ref, shallowRef, onMounted, onBeforeUnmount, h, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -23,7 +24,9 @@ import {
   LogOut,
   CloudDownload,
   Package,
+  Plug,
   PlugZap,
+  Unplug,
   FileDown,
   FolderTree,
   Pin,
@@ -95,6 +98,8 @@ const props = defineProps<{
   agentDriverUpdateCount: number;
   hasMcpUpdateAvailable: boolean;
   hasConnections: boolean;
+  connectionActions?: ToolbarConnectionActionState;
+  connectionStateFor?: (connectionId?: string) => ToolbarConnectionActionState | undefined;
   hasClosedTabs?: boolean;
   canNewQuery: boolean;
   hasSqlFileConnections: boolean;
@@ -105,6 +110,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   "expand-sidebar": [];
   "new-connection": [];
+  "connect-or-reconnect": [connectionId: string];
+  "disconnect-connection": [connectionId: string];
   "new-query": [];
   "open-sql-editor-file": [];
   "set-theme-mode": [mode: AppThemeMode];
@@ -810,7 +817,7 @@ function toolbarMenuItemKey(item: ToolbarMenuItem): string {
   return toolbarMenuItemKeys[item.value] ?? item.value;
 }
 
-function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenuItem[] {
+function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean, connection?: ToolbarConnectionActionState): ToolbarMenuItem[] {
   const items: ToolbarMenuItem[] = [];
   items.push({ value: "bookmarks", label: t("editor.bookmarks.workspaceTitle"), icon: BookMarked, action: () => emit("open-bookmarks"), disabled: false });
 
@@ -901,6 +908,33 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
     });
   }
 
+  if (props.hasConnections && toolbarItems.value.connectOrReconnect) {
+    const label = t("toolbar.connectOrReconnect");
+    items.push({
+      value: "connectOrReconnect",
+      label,
+      title: connection ? `${label} · ${connection.name}` : undefined,
+      icon: Plug,
+      disabled: !connection || connection.busy,
+      action: () => {
+        if (connection) emit("connect-or-reconnect", connection.id);
+      },
+    });
+  }
+  if (props.hasConnections && toolbarItems.value.disconnectConnection) {
+    const label = t("contextMenu.closeConnection");
+    items.push({
+      value: "disconnectConnection",
+      label,
+      title: connection ? `${label} · ${connection.name}` : undefined,
+      icon: Unplug,
+      disabled: !connection?.connected || connection.busy,
+      action: () => {
+        if (connection) emit("disconnect-connection", connection.id);
+      },
+    });
+  }
+
   if (toolbarItems.value.newConnection === false) items.push({ value: "new-connection", label: t("toolbar.newConnection"), icon: DatabaseZap, action: () => emit("new-connection"), disabled: false });
   if (toolbarItems.value.newQuery === false && props.canNewQuery) items.push({ value: "new-query", label: t("toolbar.newQuery"), icon: FilePlus2, action: () => emit("new-query"), disabled: false });
   if (toolbarItems.value.settings === false) items.push({ value: "settings", label: t("settings.title"), icon: Settings, action: () => emit("open-settings"), disabled: false });
@@ -921,7 +955,12 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
   return orderToolbarItems(orderedPrimary, orderedToolbarKeys.value.controls, toolbarMenuItemKey);
 }
 
-const visibleMenuActions = computed(() => buildToolbarMenuItems(false));
+const openConnectionMenuTarget = ref<{ id?: string }>();
+function setConnectionMenuOpen(open: boolean) {
+  openConnectionMenuTarget.value = open ? { id: props.connectionActions?.id } : undefined;
+}
+const menuConnection = computed(() => (openConnectionMenuTarget.value ? props.connectionStateFor?.(openConnectionMenuTarget.value.id) : props.connectionActions));
+const visibleMenuActions = computed(() => buildToolbarMenuItems(false, props.connectionActions));
 const pinnedMenuActions = computed(() => {
   const actions = new Map<string, ToolbarMenuItem>();
   for (const item of visibleMenuActions.value) {
@@ -931,11 +970,11 @@ const pinnedMenuActions = computed(() => {
   return actions;
 });
 const primaryToolbarEntries = computed(() => orderedToolbarKeys.value.primary.map((key) => ({ key, menuAction: pinnedMenuActions.value.get(key) })));
-const moreItems = computed(() => visibleMenuActions.value.filter((item) => !pinnedMenuActions.value.has(toolbarMenuItemKey(item))));
+const moreItems = computed(() => buildToolbarMenuItems(false, menuConnection.value).filter((item) => !pinnedMenuActions.value.has(toolbarMenuItemKey(item))));
 
 const showMoreDropdown = computed(() => moreItems.value.length > 0);
 
-const collapsedItems = computed(() => buildToolbarMenuItems(true));
+const collapsedItems = computed(() => buildToolbarMenuItems(true, menuConnection.value));
 
 function runMoreItem(value: string) {
   const item = moreItems.value.find((i) => i.value === value);
@@ -1046,7 +1085,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
         </Button>
         <PluginShortcutToolbar v-if="showPluginCenterShortcuts" dropdown-only :menu-anchor="pluginCenterGroup" @layout-change="handlePluginToolbarLayout" />
       </div>
-      <Button v-if="menuAction && !toolbarCollapsed" :data-toolbar-item="toolbarKey" variant="ghost" size="icon" class="toolbar-action-button h-8 w-8 shrink-0" :disabled="menuAction.disabled" :title="menuAction.label" :aria-label="menuAction.label" @click="menuAction.action">
+      <Button v-if="menuAction && !toolbarCollapsed" :data-toolbar-item="toolbarKey" variant="ghost" size="icon" class="toolbar-action-button h-8 w-8 shrink-0" :disabled="menuAction.disabled" :title="menuAction.title ?? menuAction.label" :aria-label="menuAction.label" @click="menuAction.action">
         <component :is="menuAction.icon" class="size-3.5" />
       </Button>
     </template>
@@ -1062,6 +1101,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       :show-chevron="true"
       check-position="none"
       align="start"
+      @update:open="setConnectionMenuOpen"
       @update:model-value="toolbarCollapsed ? runCollapsedItem($event) : runMoreItem($event)"
     />
 

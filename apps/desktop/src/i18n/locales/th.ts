@@ -1021,6 +1021,7 @@ export default withEnglishFallback({
     logoutConfirm: "คุณแน่ใจหรือไม่ว่าต้องการออกจากระบบ?",
   },
   toolbar: {
+    connectOrReconnect: "เชื่อมต่อ / เชื่อมต่อใหม่",
     fileEncoding: "การเข้ารหัสไฟล์",
     encodingAuto: "อัตโนมัติ",
     immediateSync: "ซิงก์ตอนนี้",
@@ -1114,6 +1115,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "ข้อความแถบเครื่องมือด้านขวา",
     showRightToolbarLabels: "แสดงข้อความแถบเครื่องมือด้านขวา",
     hideRightToolbarLabels: "ซ่อนข้อความแถบเครื่องมือด้านขวา",
+    confirmInterruptConnection: "「{name}」มีคิวรีที่กำลังทำงานหรือธุรกรรมที่ยังไม่ปิด การดำเนินการต่ออาจขัดจังหวะคิวรีหรือย้อนกลับการเปลี่ยนแปลงที่ยังไม่ได้คอมมิต ต้องการดำเนินการต่อหรือไม่",
   },
   multiDbExecute: {
     scriptRequired: "ใช้การดำเนินการหลายฐานข้อมูลเพื่อตรวจสอบสคริปต์ทั้งหมดที่มีคำสั่งระบุการเชื่อมต่อ",

@@ -928,6 +928,7 @@ export default withEnglishFallback({
     logoutConfirm: "Вы действительно хотите выйти?",
   },
   toolbar: {
+    connectOrReconnect: "Подключиться / Переподключиться",
     fileEncoding: "Кодировка файла",
     encodingAuto: "Автоматически",
     immediateSync: "Синхронизировать сейчас",
@@ -1010,6 +1011,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "Подписи правой панели инструментов",
     showRightToolbarLabels: "Показать подписи правой панели инструментов",
     hideRightToolbarLabels: "Скрыть подписи правой панели инструментов",
+    confirmInterruptConnection: "«{name}» имеет выполняющийся запрос или незакрытую транзакцию. Продолжение может прервать запрос или откатить незафиксированные изменения. Продолжить?",
   },
   multiDbExecute: {
     scriptRequired: "Чтобы проверить весь скрипт с директивами подключения, используйте выполнение в нескольких БД.",

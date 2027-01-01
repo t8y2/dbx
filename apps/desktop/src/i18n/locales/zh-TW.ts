@@ -937,6 +937,8 @@ export default withEnglishFallback({
     logoutConfirm: "確定要登出嗎？",
   },
   toolbar: {
+    connectOrReconnect: "連線 / 重新連線",
+    confirmInterruptConnection: "「{name}」有正在執行的查詢或未關閉的交易。繼續可能中斷查詢或復原未提交的變更。是否繼續？",
     independentWindow: "獨立視窗",
     fileEncoding: "檔案編碼",
     encodingAuto: "自動",

@@ -42,6 +42,7 @@ import { enforceRightSidebarPanelExclusivity, RIGHT_SIDEBAR_PANEL_IDS, transitio
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { usePromptTemplateStore } from "@/stores/promptTemplateStore";
 import { useToast } from "@/composables/useToast";
+import { useToolbarConnectionActions } from "@/composables/useToolbarConnectionActions";
 import { formatSqlFormatErrorToast, type SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import ToastHost from "@/components/common/ToastHost.vue";
 import { useTheme } from "@/composables/useTheme";
@@ -864,6 +865,14 @@ const blockingAiRunCount = computed(() => (isDesktop ? blockingDesktopAiRunsForQ
 let aiRunsQuitConfirmed = false;
 
 const activeTab = computed(() => queryStore.tabs.find((t) => t.id === queryStore.activeTabId));
+const {
+  connectionActions: toolbarConnectionActions,
+  connectionStateFor: toolbarConnectionStateFor,
+  runConnectionAction: runToolbarConnectionAction,
+} = useToolbarConnectionActions(
+  lastFocusedSidebarSurface,
+  computed(() => activeTab.value?.connectionId),
+);
 const pluginAiRecommendationsByTab = ref<Record<string, PluginAiRecommendationHostUpdate>>({});
 const activePluginAiRecommendations = computed(() => {
   const tab = activeTab.value;
@@ -6391,11 +6400,15 @@ onUnmounted(() => {
           :agent-driver-update-count="showDriverStoreUpdateBadge"
           :has-mcp-update-available="showMcpSettingsUpdateBadge"
           :has-connections="connectionStore.connections.length > 0"
+          :connection-actions="toolbarConnectionActions"
+          :connection-state-for="toolbarConnectionStateFor"
           :can-new-query="canCreateNewQuery"
           :has-sql-file-connections="hasSqlFileConnections"
           :immediate-syncing="immediateSyncing"
           :show-logout="!isDesktop && needsAuth"
           @new-connection="showConnectionDialog = true"
+          @connect-or-reconnect="runToolbarConnectionAction('connect', $event)"
+          @disconnect-connection="runToolbarConnectionAction('disconnect', $event)"
           @expand-sidebar="setSidebarOpen(true)"
           @new-query="newQuery({ preferredSource: lastFocusedSidebarSurface ? 'sidebar' : undefined })"
           @set-theme-mode="setThemeMode"

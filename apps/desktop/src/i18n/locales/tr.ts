@@ -507,6 +507,7 @@ export default withEnglishFallback({
     logoutConfirm: "Çıkış yapmak istediğinizden emin misiniz?",
   },
   toolbar: {
+    connectOrReconnect: "Bağlan / Yeniden bağlan",
     fileEncoding: "Dosya kodlaması",
     encodingAuto: "Otomatik",
     commitOutcomeUnknown: "Onaylama sonucu bilinmiyor ve oturum artık mevcut değil. SQL'i yeniden çalıştırmadan önce verileri doğrulayın.",
@@ -578,6 +579,7 @@ export default withEnglishFallback({
     copyMongoShell: "Oluşturulan shell'i kopyala",
     mongoShellCopied: "Mongo shell komutu kopyalandı",
     multiDbExecute: "Çoklu veritabanı yürütme",
+    confirmInterruptConnection: '"{name}" bağlantısında çalışan sorgular veya kapatılmamış işlemler var. Devam etmek sorguları kesebilir veya işlenmemiş değişiklikleri geri alabilir. Devam edilsin mi?',
   },
   multiDbExecute: {
     scriptRequired: "Bağlantı yönergeleri içeren betiğin tamamını çoklu veritabanı yürütme ile inceleyin.",

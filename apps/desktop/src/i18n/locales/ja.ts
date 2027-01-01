@@ -1127,6 +1127,7 @@ export default withEnglishFallback({
     logoutConfirm: "ログアウトしてもよろしいですか？",
   },
   toolbar: {
+    connectOrReconnect: "接続 / 再接続",
     independentWindow: "独立ウィンドウ",
     fileEncoding: "ファイルの文字コード",
     encodingAuto: "自動",
@@ -1213,6 +1214,7 @@ export default withEnglishFallback({
     salesforceIdentityNonAdmin: "プロファイルに「すべてのデータの変更」権限はありません — 項目権限とレコード共有が適用されます",
     salesforceIdentityUnknownRights: "プロファイルに「すべてのデータの変更」権限があるか確認できませんでした",
     salesforceIdentityUnknownProfile: "不明なプロファイル",
+    confirmInterruptConnection: "「{name}」には実行中のクエリまたは閉じられていないトランザクションがあります。続行すると、クエリが中断されたり、未コミットの変更がロールバックされる可能性があります。続行しますか？",
   },
   multiDbExecute: {
     scriptRequired: "接続指示を含むスクリプト全体を「複数DB実行」で確認してください。",

@@ -953,6 +953,7 @@ export default withEnglishFallback({
     logoutConfirm: "¿Seguro que deseas cerrar sesión?",
   },
   toolbar: {
+    connectOrReconnect: "Conectar / Reconectar",
     independentWindow: "Ventana independiente",
     fileEncoding: "Codificación del archivo",
     encodingAuto: "Automática",
@@ -1039,6 +1040,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "Texto de la barra de herramientas derecha",
     showRightToolbarLabels: "Mostrar texto de la barra de herramientas derecha",
     hideRightToolbarLabels: "Ocultar texto de la barra de herramientas derecha",
+    confirmInterruptConnection: "«{name}» tiene consultas en ejecución o transacciones sin cerrar. Continuar puede interrumpir consultas o revertir cambios no confirmados. ¿Desea continuar?",
   },
   multiDbExecute: {
     scriptRequired: "Use la ejecución en varias bases para revisar el script completo con directivas de conexión.",

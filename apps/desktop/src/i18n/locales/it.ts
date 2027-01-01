@@ -947,6 +947,7 @@ export default withEnglishFallback({
     logoutConfirm: "Sei sicuro di voler uscire?",
   },
   toolbar: {
+    connectOrReconnect: "Connetti / Riconnetti",
     independentWindow: "Finestra indipendente",
     fileEncoding: "Codifica del file",
     encodingAuto: "Automatica",
@@ -1029,6 +1030,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "Etichette della barra degli strumenti a destra",
     showRightToolbarLabels: "Mostra le etichette della barra degli strumenti a destra",
     hideRightToolbarLabels: "Nascondi le etichette della barra degli strumenti a destra",
+    confirmInterruptConnection: "«{name}» ha query in esecuzione o transazioni non chiuse. Continuare potrebbe interrompere query o eseguire il rollback di modifiche non confermate. Continuare?",
   },
   multiDbExecute: {
     scriptRequired: "Usa l’esecuzione su più database per controllare l’intero script con direttive di connessione.",

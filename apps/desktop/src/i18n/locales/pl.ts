@@ -717,6 +717,7 @@ export default withEnglishFallback({
     logoutConfirm: "Czy na pewno chcesz się wylogować?",
   },
   toolbar: {
+    connectOrReconnect: "Połącz / Połącz ponownie",
     fileEncoding: "Kodowanie pliku",
     encodingAuto: "Automatycznie",
     immediateSync: "Synchronizuj teraz",
@@ -793,6 +794,7 @@ export default withEnglishFallback({
     alwaysOnTopOff: "Nie utrzymuj na wierzchu",
     blockDangerousRedisCommands: "Blokuj niebezpieczne polecenia",
     multiDbExecute: "Wykonaj w wielu bazach",
+    confirmInterruptConnection: "«{name}» ma uruchomione zapytanie lub niezamkniętą transakcję. Kontynuowanie może przerwać zapytanie lub wycofać niezatwierdzone zmiany. Czy kontynuować?",
   },
   multiDbExecute: {
     scriptRequired: "Użyj wykonania w wielu bazach, aby sprawdzić cały skrypt z dyrektywami połączeń.",

@@ -954,6 +954,7 @@ export default withEnglishFallback({
     logoutConfirm: "Tem certeza de que deseja sair?",
   },
   toolbar: {
+    connectOrReconnect: "Conectar / Reconectar",
     independentWindow: "Janela independente",
     fileEncoding: "Codificação do arquivo",
     encodingAuto: "Automática",
@@ -1040,6 +1041,7 @@ export default withEnglishFallback({
     salesforceIdentityNonAdmin: "O perfil não tem “Modify All Data” — as permissões de campo e o compartilhamento de registros se aplicam",
     salesforceIdentityUnknownRights: "Não foi possível determinar se o perfil tem “Modify All Data”",
     salesforceIdentityUnknownProfile: "Perfil desconhecido",
+    confirmInterruptConnection: "“{name}” tem consultas em execução ou transações não fechadas. Continuar pode interromper consultas ou reverter alterações não confirmadas. Deseja continuar?",
   },
   multiDbExecute: {
     scriptRequired: "Use a execução em vários bancos para revisar todo o script com diretivas de conexão.",

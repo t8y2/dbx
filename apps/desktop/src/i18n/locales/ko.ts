@@ -957,6 +957,7 @@ export default withEnglishFallback({
     logoutConfirm: "로그아웃하시겠습니까?",
   },
   toolbar: {
+    connectOrReconnect: "연결 / 다시 연결",
     independentWindow: "별도 창",
     fileEncoding: "파일 인코딩",
     encodingAuto: "자동",
@@ -1038,6 +1039,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "오른쪽 도구 모음 텍스트",
     showRightToolbarLabels: "오른쪽 도구 모음 텍스트 표시",
     hideRightToolbarLabels: "오른쪽 도구 모음 텍스트 숨기기",
+    confirmInterruptConnection: "「{name}」에 실행 중인 쿼리 또는 닫히지 않은 트랜잭션이 있습니다. 계속하면 쿼리가 중단되거나 커밋되지 않은 변경 사항이 롤백될 수 있습니다. 계속하시겠습니까?",
   },
   multiDbExecute: {
     scriptRequired: "연결 지시문이 있는 전체 스크립트를 다중 DB 실행에서 검토하세요.",

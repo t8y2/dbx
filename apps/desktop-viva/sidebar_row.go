@@ -370,11 +370,18 @@ func (s *sidebar) declareName(n *treeNode) {
 			ui.Text(strings.Join(n.object.Aliases, ", ")).FontSize(12).Color(mutedInk).Ellipsis().MinWidth(0).Highlight(s.search.mark(strings.Join(n.object.Aliases, ", ")), found)
 		})
 	}
+	if alias := s.alias(n); alias != "" {
+		ui.Text(alias).FontSize(12).Color(mutedInk).Ellipsis().Shrink(1).MinWidth(0).Highlight(s.search.mark(alias), found)
+	}
 	if n.note != "" {
 		ui.Text(n.note).FontSize(12).Color(mutedInk).Ellipsis().Shrink(1).MinWidth(0)
 	}
 	if n.counted && n.loaded && n.countsChildren() {
-		ui.Text(strconv.Itoa(n.count())).FontSize(10).Color(mutedInk).Shrink(0)
+		count := strconv.Itoa(n.count())
+		if s.filterOf(n) != nil {
+			count += " · " + trIn("tree.tableNameFilterActive", "filtered")
+		}
+		ui.Text(count).FontSize(10).Color(mutedInk).Shrink(0)
 	}
 	if (n.kind == databaseNode || n.kind == schemaNode || n.kind == namespaceNode) && s.marksProduction(n) {
 		productionBadge()

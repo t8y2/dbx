@@ -38,6 +38,8 @@ type pluginPlace struct {
 	Plugin       string         `json:"pluginId"`
 	Contribution string         `json:"contributionId"`
 	Context      map[string]any `json:"context"`
+	Title        string         `json:"title,omitempty"`     // of what opened it
+	Command      string         `json:"commandId,omitempty"` // the one that did
 }
 
 type pluginView struct {
@@ -70,15 +72,18 @@ type pageQuestion struct {
 }
 
 // openPluginView shows a page of a plugin. It is given context, and there is one tab for each
-// connection unless another one is wanted.
-func (w *workspace) openPluginView(connectionID string, of pluginPlace, another bool) {
+// connection unless another one is wanted. It reports whether the page was there before.
+func (w *workspace) openPluginView(connectionID string, of pluginPlace, another bool) (page *pluginView, there bool) {
 	for _, tab := range w.tabs {
 		if p, ok := tab.(*pluginView); ok && !another && p.at.ConnectionID == connectionID && p.of.Plugin == of.Plugin && p.of.Contribution == of.Contribution {
 			w.activate(p)
-			return
+			p.of.Command = cmp.Or(p.of.Command, of.Command)
+			return p, true
 		}
 	}
-	w.insertTab(len(w.tabs), &pluginView{serverPage: w.serverPage(target{ConnectionID: connectionID}), of: of})
+	p := &pluginView{serverPage: w.serverPage(target{ConnectionID: connectionID}), of: of}
+	w.insertTab(len(w.tabs), p)
+	return p, false
 }
 
 // openPluginConnection shows the page that belongs to a connection of a plugin.
@@ -91,7 +96,7 @@ func (w *workspace) openPluginConnection(connection *connection) {
 		switch {
 		case provider.ID != connection.Provider || provider.Type != "connection-provider":
 		case provider.Workbench != "":
-			w.openPluginView(connection.ID, pluginPlace{connection.PluginID, provider.Workbench, map[string]any{
+			w.openPluginView(connection.ID, pluginPlace{Plugin: connection.PluginID, Contribution: provider.Workbench, Context: map[string]any{
 				"connectionId": connection.ID, "providerId": provider.ID, "connectionType": connection.ProviderType, "workbenchId": randomID(),
 				"connection": map[string]any{
 					"id": connection.ID, "name": connection.Name, "host": connection.Host, "port": connection.Port, "username": connection.Username, "readOnly": false,
@@ -128,7 +133,7 @@ func (p *pluginView) baseTitle() string {
 	} else if contribution := p.contribution(); contribution != nil {
 		label = contribution.Label
 	}
-	return cmp.Or(p.title, p.name, label)
+	return cmp.Or(p.title, p.name, p.of.Title, label)
 }
 
 func (p *pluginView) contribution() *pluginContribution {

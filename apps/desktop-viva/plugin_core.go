@@ -68,7 +68,14 @@ type pluginContribution struct {
 	DatabaseType string         `json:"database_type"`
 	Fields       []pluginField  `json:"fields"`
 	Actions      []pluginAction `json:"actions"`
-	Capabilities []string       `json:"capabilities"`
+
+	// What a command, its places, and an entry of a menu have; see plugin_commands.go.
+	Action       *commandAction  `json:"action"`
+	Enablement   *pluginRequires `json:"enablement"`
+	Items        []placement     `json:"items"`
+	Menu         string          `json:"menu"`
+	Dynamic      bool            `json:"dynamic"` // the plugin makes the entries
+	Capabilities []string        `json:"capabilities"`
 }
 
 type pluginCapability struct {
@@ -260,14 +267,17 @@ type pluginStore struct {
 
 	installed []*plugin
 	providers []*pluginProvider
-	loaded    bool
-	access    pluginAccess
-	offers    []*pluginOffer
-	problems  [][2]string // repositories that could not be read, and why
-	offering  bool        // they are being read
-	offered   bool        // they were
-	failure   string
-	load      int
+	menus     pluginMenus
+
+	shortcutBar shortcutState
+	loaded      bool
+	access      pluginAccess
+	offers      []*pluginOffer
+	problems    [][2]string // repositories that could not be read, and why
+	offering    bool        // they are being read
+	offered     bool        // they were
+	failure     string
+	load        int
 
 	search     string
 	publisher  string

@@ -20,8 +20,8 @@ const languages = ["az", "es", "fr", "id", "it", "ja", "ko", "pl", "pt-BR", "ru"
 const unused = new Set(
   "damengDump damengUserAdmin docs doltVersionControl migration nativeJobs oceanbaseCloneDialog oceanbasePrimaryKey oracleDatapump oracleSecurity plDebug starrocksLayout xuguUserPermissions".split(" "),
 );
-// What is used of them all the same: the comparison of two texts, which etcd has too.
-const used = new Set(["inlineCompare", "diffStats", "previousDifference", "nextDifference", "currentVersionContent", "publishVersionContent"].map((name) => `nacos.${name}`));
+// What is used of them all the same: the comparison of two texts, which etcd has too, and the name of the documentation.
+const used = new Set(["inlineCompare", "diffStats", "previousDifference", "nextDifference", "currentVersionContent", "publishVersionContent"].map((name) => `nacos.${name}`).concat("docs.title"));
 
 // The locale files import each other the way a bundler reads it, without extensions.
 registerHooks({

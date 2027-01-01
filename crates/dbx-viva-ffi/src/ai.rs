@@ -18,10 +18,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::ai_context::{self, Proposal};
-use crate::plugin_ai;
 use crate::session::{Session, configured};
 use crate::settings::Nothing;
 use crate::tasks::Task;
+use crate::{plugin_ai, plugin_connections};
 
 /// What the stored settings have that the user must not see: split_ai_config_secrets of
 /// dbx-core keeps these fields encrypted.
@@ -315,6 +315,10 @@ async fn reply(state: Arc<AppState>, task: Arc<Task>, question: Question) -> Res
     let clean = without_secrets(&config);
 
     let agent = question.mode == "agent";
+    for id in &question.plugin_connections {
+        // One that cannot be opened has no tools, and the reply goes on without them.
+        let _ = plugin_connections::revive(&state, id).await;
+    }
     let mut wanted = question.rest;
     if let Some(context) = question.plugin_context {
         wanted.insert("pluginContext".into(), context);

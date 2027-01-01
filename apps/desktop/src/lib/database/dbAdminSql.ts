@@ -3,7 +3,9 @@ import * as api from "@/lib/backend/api";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { createColumnDrafts, createForeignKeyDrafts, createIndexDrafts, createTriggerDrafts } from "@/lib/table/tableStructureEditorState";
 import type { BuildTableStructureChangeSqlOptions } from "@/lib/table/tableStructureEditorSql";
+import { rewriteCreateTableName } from "@/components/transfer/queryResultTransferDdl";
 import { tableDataCopyColumnOptions } from "@/lib/table/tableClipboard";
+import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { isMissingKingbaseCatalogOid, isUnsupportedKingbaseTableComment } from "./kingbaseCatalogCompatibility";
 import { buildOceanbaseTableClone, type OceanbaseTableClone } from "./oceanbaseTableClone";
 
@@ -289,8 +291,27 @@ export function sqlServerClonePrimaryKeyConstraintName(indexes: IndexInfo[], tar
   return name;
 }
 
+const SQLITE_TYPES = new Set<DatabaseType>(["sqlite", "rqlite", "turso", "cloudflare-d1"]);
+
+/** `CREATE TABLE … AS SELECT` keeps only column names and types, so a clone runs the statements
+ * SQLite stored for the table and its indexes again, under new names. Triggers are not copied. */
+async function buildSqliteTableClone(options: DuplicateTableStructurePlanOptions): Promise<DuplicateTableStructurePlan> {
+  const { connectionId, database, sourceName, targetName } = options;
+  const schema = options.schema || undefined;
+  const master = `${schema ? `${quoteTableIdentifier("sqlite", schema)}.` : ""}sqlite_master`;
+  const literal = `'${sourceName.replaceAll("'", "''")}'`;
+  // An index that belongs to a key or a UNIQUE constraint has no statement of its own.
+  const stored = await api.executeQuery(connectionId, database, `SELECT sql FROM ${master} WHERE type IN ('table', 'index') AND tbl_name = ${literal} COLLATE NOCASE AND sql IS NOT NULL ORDER BY type DESC, name`, schema);
+  const source = stored.rows.map((row) => String(row[0])).join(";\n");
+  const target = qualifiedTableName({ databaseType: "sqlite", schema, tableName: targetName });
+  const sql = rewriteCreateTableName(source, target, "sqlite", schema, sourceName);
+  if (!sql) throw new Error(`DBX cannot clone the structure of ${sourceName}: its CREATE TABLE statement is missing or of a kind that cannot be copied.`);
+  return { sql: `${sql};`, sourceColumns: options.sourceColumns, executeAsScript: stored.rows.length > 1 };
+}
+
 export async function buildDuplicateTableStructurePlan(options: DuplicateTableStructurePlanOptions): Promise<DuplicateTableStructurePlan> {
   if (options.databaseType === "oceanbase-oracle") return buildOceanbaseTableClone(options);
+  if (options.databaseType && SQLITE_TYPES.has(options.databaseType)) return buildSqliteTableClone(options);
   if (options.databaseType === "oracle") {
     const columnsPromise = options.sourceColumns ? Promise.resolve(options.sourceColumns) : api.getColumns(options.connectionId, options.database, options.schema || "", options.sourceName, options.catalog);
     const tableCommentPromise =

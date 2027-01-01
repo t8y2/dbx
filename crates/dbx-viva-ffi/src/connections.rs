@@ -2,7 +2,7 @@
 //! the interface has the fields its form edits, by their stored names; everything else a
 //! connection has stays as it was saved.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dbx_core::connection::{
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::session::{Session, configured};
+use crate::session::{Session, Target, configured};
 use crate::settings::EDITOR_SETTINGS;
 use crate::timeouts::TIMEOUTS;
 
@@ -33,6 +33,21 @@ pub(crate) struct ConnectionId {
 pub(crate) struct DefaultDatabase {
     id: String,
     database: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DefaultSchema {
+    id: String,
+    schema: Option<String>,
+}
+
+/// Which databases and schemas of a connection are shown. None shows the usual ones.
+#[derive(Deserialize)]
+pub(crate) struct VisibleObjects {
+    id: String,
+    databases: Option<Vec<String>>,
+    patterns: Option<Vec<String>>,
+    schemas: Option<HashMap<String, Vec<String>>>,
 }
 
 /// What a list of connections shows. It has no secrets.
@@ -428,12 +443,32 @@ impl Session {
 
     /// Change only the database a connection opens.
     pub(crate) fn set_default_database(&self, request: DefaultDatabase) -> Result<ConnectionSummary, String> {
+        self.change_saved(request.id, |config| config.database = request.database)
+    }
+
+    /// Change only the schema in which names are looked up first.
+    pub(crate) fn set_default_schema(&self, request: DefaultSchema) -> Result<ConnectionSummary, String> {
+        self.change_saved(request.id, |config| config.default_schema = request.schema)
+    }
+
+    pub(crate) fn set_visible(&self, request: VisibleObjects) -> Result<ConnectionSummary, String> {
+        self.change_saved(request.id, |config| {
+            config.visible_databases = request.databases;
+            config.visible_database_patterns = request.patterns;
+            config.visible_schemas = request.schemas;
+        })
+    }
+
+    fn change_saved(
+        &self,
+        id: String,
+        change: impl FnOnce(&mut ConnectionConfig) + Send + 'static,
+    ) -> Result<ConnectionSummary, String> {
         self.run(move |state| async move {
             let _guard = EDITOR_SETTINGS.lock().await;
             let mut saved = state.storage.load_connections().await?;
-            saved.retain(|config| config.id == request.id);
-            let config = saved.first_mut().ok_or("Connection config not found")?;
-            config.database = request.database;
+            saved.retain(|config| config.id == id);
+            change(saved.first_mut().ok_or("Connection config not found")?);
             store(&state, &saved).await?;
             Ok(ConnectionSummary::from(&saved[0]))
         })
@@ -448,7 +483,10 @@ impl Session {
     }
 
     pub(crate) fn connect(&self, request: ConnectionId) -> Result<(), String> {
-        self.run(move |state| async move { state.get_or_create_pool(&request.id, None).await.map(|_| ()) })
+        self.run(move |state| async move {
+            crate::plugin_connections::revive(&state, &request.id).await?;
+            state.get_or_create_pool(&request.id, None).await.map(|_| ())
+        })
     }
 
     /// Replace what is open to a connection with a new session.
@@ -493,6 +531,20 @@ impl Session {
                 Ok(ConnectionTestResult::success("Connection successful").with_database_info(info))
             })
             .await
+        })
+    }
+
+    /// All schemas of a database, to choose from.
+    pub(crate) fn all_schemas(&self, target: Target) -> Result<Vec<DatabaseChoice>, String> {
+        let mut usual = self.connection(&target.connection_id)?;
+        usual.visible_schemas = None;
+        usual.show_system_schemas = false;
+        self.run(move |state| async move {
+            let (id, database) = (&target.connection_id, &target.database);
+            let names = dbx_core::schema::list_schemas_core_with_visible_filter(&state, id, database, false).await?;
+            let choice =
+                |name: String| DatabaseChoice { system: !crate::tree::shows_schema(&usual, database, &name), name };
+            Ok(names.into_iter().map(choice).collect())
         })
     }
 

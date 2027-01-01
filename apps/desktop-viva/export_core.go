@@ -136,6 +136,17 @@ type listedTable struct {
 
 func (t listedTable) isView() bool { return strings.Contains(strings.ToUpper(t.Type), "VIEW") }
 
+// kind is tableKindFrom of the web client's data dictionary.
+func (t listedTable) kind() objectKind {
+	switch {
+	case strings.Contains(strings.ToUpper(t.Type), "MATERIALIZED"):
+		return materializedViewKind
+	case t.isView():
+		return viewKind
+	}
+	return tableKind
+}
+
 // exportableTables are the tables and views of a schema by name.
 func (core *coreSession) exportableTables(at target) ([]listedTable, error) {
 	var tables []listedTable

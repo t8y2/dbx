@@ -47,6 +47,11 @@ type changeQuestion struct {
 	execute func(i int) error
 	done    func(outcome []error)
 
+	// typed is what the user has to type to agree, or "". counted says what the statements do.
+	typed   string
+	counted func(statements int) string
+
+	entered    string
 	written    int // tells the reply of the last write from one it replaced
 	statements []string
 	failure    string
@@ -75,6 +80,9 @@ func (q *changeQuestion) rewrite(w *workspace) {
 				return
 			}
 			q.statements = statements
+			if q.counted != nil {
+				q.message = q.counted(len(statements))
+			}
 			q.preview.show(dialectFor(w.databaseType(q.at)), strings.Join(statements, "\n"))
 		}
 	})
@@ -108,8 +116,13 @@ func (c *changes) declare(w *workspace) {
 			if q.options != nil {
 				rewrite = q.options()
 			}
+			if q.typed != "" {
+				label := trf("Type %s to confirm", q.typed)
+				formLabel(label)
+				ui.TextField(&q.entered, label, q.typed).FillWidth().Height(32)
+			}
 			if q.failure != "" {
-				ui.Wrap(q.failure).FontSize(12).Color(danger).FillWidth()
+				ui.Wrap(said(q.failure)).FontSize(12).Color(danger).FillWidth()
 			}
 			if len(q.statements) > 0 {
 				q.preview.declare()
@@ -118,7 +131,7 @@ func (c *changes) declare(w *workspace) {
 	}, func() {
 		ui.Spacer()
 		cancel = textButton(tr("Cancel"), outlineButton, nil).Hit(cancelID, tr("Cancel")).Clicked()
-		agreed = enabled(textButton(tr(action), dangerButton, nil), len(q.statements) > 0).Clicked()
+		agreed = enabled(textButton(tr(action), dangerButton, nil), len(q.statements) > 0 && q.entered == q.typed).Clicked()
 	})
 	switch {
 	case rewrite:

@@ -29,7 +29,7 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 	table := n.kind == objectNode && n.of.opensData()
 	place := n.kind == databaseNode || n.kind == schemaNode || n.kind == groupNode && n.of == tableKind
 	only := c != nil && (looksOnly(c.DatabaseType) || n.at.isLinked())
-	if only && (!table || c.DatabaseType == "nebula") || c == nil || !c.hasTables() || !table && !place && n.kind != connectionNode {
+	if only && (!table || c.DatabaseType == "nebula") || c == nil || !c.hasTables() || !table && !place {
 		return
 	}
 	importing := func(menu *ui.MenuItems, icon gfx.Icon) {
@@ -47,15 +47,12 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 		if !only && (place || n.of == tableKind && table) {
 			importing(tools, lucide.Download)
 		}
-		if table {
-			s.tableExportMenu(tools, n)
-		}
 		if n.kind == databaseNode || n.kind == schemaNode {
 			if tools.Item(tr("Search Database")).Icon(lucide.Search).Clicked() {
 				ui.After(func() { w.openSearch(n.at) })
 			}
 		}
-		if place || n.kind == connectionNode {
+		if place {
 			if tools.Item(tr("Data Transfer")).Icon(lucide.ArrowRightLeft).Clicked() {
 				ui.After(func() { w.transferFrom(n.at) })
 			}
@@ -65,11 +62,8 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 				ui.After(func() { w.compareDataFrom(n.at, n.object.Name) })
 			}
 		}
-		if n.kind == connectionNode && tools.Item(tr("Export All Databases")).Icon(lucide.Upload).Clicked() {
-			ui.After(func() { w.exportDatabases(n.at.ConnectionID) })
-		}
-		if c := w.connection(n.at.ConnectionID); n.kind == connectionNode && c != nil && c.backsUp() && tools.Item(tr("Database Backups")).Icon(lucide.CalendarClock).Clicked() {
-			ui.After(w.openBackups)
+		if table {
+			s.tableExportMenu(tools, n)
 		}
 	}).Icon(lucide.ArrowRightLeft)
 	if n.kind == objectNode {
@@ -78,10 +72,35 @@ func (s *sidebar) declareDataTools(menu *ui.MenuItems, n *treeNode) {
 	menu.Sub(tr("SQL and code"), func(tools *ui.MenuItems) {
 		tools.RowHeight(24)
 		tools.FontSize(13)
+		s.askItem(tools, n, nil)
+		s.historyItems(tools, n)
 		if tools.Item(tr("Execute SQL File")).Icon(lucide.FileCode).Clicked() {
 			ui.After(func() { w.runSQLFile(n.at, "") })
 		}
 	}).Icon(lucide.CodeXml)
+}
+
+// connectionTools is what the menu of a connection does with all that is on its server.
+func (s *sidebar) connectionTools(menu *ui.MenuItems, n *treeNode) {
+	w, id := s.workspace, n.at.ConnectionID
+	c := w.connection(id)
+	if c == nil || !c.hasTables() || looksOnly(c.DatabaseType) {
+		return
+	}
+	menu.Sub(tr("Database tools"), func(tools *ui.MenuItems) {
+		tools.RowHeight(24)
+		tools.FontSize(13)
+		s.askItem(tools, n, nil)
+		s.historyItems(tools, n)
+		if s.connected(n) && (c.DatabaseType == "mysql" || c.DatabaseType == "postgres") {
+			menuItem(tools, "Users & Privileges", lucide.Users, func() { w.openUsers(id) })
+		}
+		menuItem(tools, "Execute SQL File", lucide.FileCode, func() { w.runSQLFile(n.at, "") })
+		menuItem(tools, "Export All Databases", lucide.Upload, func() { w.exportDatabases(id) })
+		if c.backsUp() {
+			menuItem(tools, "Database Backups", lucide.CalendarClock, w.openBackups)
+		}
+	}).Icon(lucide.Wrench)
 }
 
 // tablesChanged lists the tables of a connection again after something wrote to them.

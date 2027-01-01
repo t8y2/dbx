@@ -17,6 +17,7 @@ mod compare;
 mod connections;
 mod consul;
 mod diagram;
+mod docs;
 mod drivers;
 mod editor;
 mod elastic;

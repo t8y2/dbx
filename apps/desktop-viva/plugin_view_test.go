@@ -23,7 +23,7 @@ func TestAPageOpensOnlyDeclaredSites(t *testing.T) {
 
 func TestAPluginTabComesBack(t *testing.T) {
 	w := &workspace{}
-	p := &pluginView{serverPage: w.serverPage(target{ConnectionID: "c"}), of: pluginPlace{"a", "a.main", map[string]any{"connectionId": "c"}}}
+	p := &pluginView{serverPage: w.serverPage(target{ConnectionID: "c"}), of: pluginPlace{Plugin: "a", Contribution: "a.main", Context: map[string]any{"connectionId": "c"}}}
 	p.group = &editorGroup{}
 	again, ok := w.reopenPluginView(saveTab(p)).(*pluginView)
 	if !ok || again.at != p.at || again.of.Plugin != "a" || again.of.Contribution != "a.main" || again.of.Context["connectionId"] != "c" {

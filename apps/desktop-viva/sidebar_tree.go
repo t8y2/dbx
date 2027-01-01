@@ -28,6 +28,8 @@ type sidebarTree struct {
 	looks  sync.Map     // the same by their ID, as connection
 	// below has the rows in a node as the user arranged them, or is nil.
 	below func(n *treeNode) []*treeNode
+	// filter is the filter for the names a group lists, or nil.
+	filter func(group *treeNode) *objectFilter
 }
 
 func newSidebarTree(call treeCaller, run func(func() func()), settled, reached func()) *sidebarTree {
@@ -92,6 +94,9 @@ func (t *sidebarTree) load(n *treeNode, then func()) {
 	n.loading, n.failure = true, ""
 	t.loads++
 	at := *n // what the work reads, as the node is only for the UI thread
+	if t.filter != nil {
+		at.filter = t.filter(n)
+	}
 	profile, known := t.profiles[n.at.ConnectionID]
 	databaseType := t.types[n.at.ConnectionID]
 	t.run(func() func() {
@@ -304,9 +309,10 @@ func (t *sidebarTree) fetchObjects(group *treeNode, offset int) ([]*treeNode, er
 	var page objectPage
 	err := t.call("tree.objects", struct {
 		target
-		Kinds  []objectKind `json:"kinds"`
-		Offset int          `json:"offset"`
-	}{group.at, []objectKind{group.of}, offset}, &page)
+		Kinds  []objectKind  `json:"kinds"`
+		Offset int           `json:"offset"`
+		Filter *objectFilter `json:"filter,omitempty"`
+	}{group.at, []objectKind{group.of}, offset, group.filter}, &page)
 	nodes := objectNodes(group.at, page.Objects)
 	if page.Next != nil {
 		nodes = append(nodes, &treeNode{kind: moreNode, label: "Load more...", at: group.at, offset: *page.Next})
@@ -371,6 +377,9 @@ func (t *sidebarTree) loadMore(more *treeNode) {
 	group := more.parent
 	load, at := group.loads, *group
 	offset := more.offset
+	if t.filter != nil {
+		at.filter = t.filter(group)
+	}
 	more.loading, more.failure = true, ""
 	t.loads++
 	t.run(func() func() {
@@ -395,10 +404,25 @@ func (t *sidebarTree) loadMore(more *treeNode) {
 					return compareNatural(a.object.Name, b.object.Name)
 				})
 				t.number(group.children)
+				if group.whole {
+					t.loadRest(group)
+				}
 			}
 			t.settled()
 		}
 	})
+}
+
+// loadAll opens a group with all pages of it.
+func (t *sidebarTree) loadAll(group *treeNode) {
+	t.open(group, func() { t.loadRest(group) })
+}
+
+func (t *sidebarTree) loadRest(group *treeNode) {
+	i := slices.IndexFunc(group.children, func(child *treeNode) bool { return child.kind == moreNode })
+	if group.whole = i >= 0; group.whole {
+		t.loadMore(group.children[i])
+	}
 }
 
 // toggle opens or closes a branch, and loads it the first time.

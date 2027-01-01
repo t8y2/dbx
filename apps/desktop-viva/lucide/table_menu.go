@@ -73,3 +73,30 @@ var ListX = gfx.Icon{
 		gfx.LineTo(15.5, 14.5),
 	},
 }
+
+// book-open is a compiled vector icon.
+var BookOpen = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(12.0, 5.0),
+		gfx.LineTo(12.0, 21.0),
+		gfx.MoveTo(20.001, 19.0),
+		gfx.CubicTo(21.1052, 18.9994, 22.0, 18.1042, 22.0, 17.0),
+		gfx.LineTo(22.0, 5.0),
+		gfx.CubicTo(22.0, 3.89582, 21.1052, 3.00055, 20.001, 3.0),
+		gfx.LineTo(16.0, 3.002),
+		gfx.CubicTo(14.4266, 3.00153, 12.9447, 3.74172, 12.0, 5.0),
+		gfx.CubicTo(11.0557, 3.74097, 9.57379, 3.0, 8.0, 3.0),
+		gfx.LineTo(4.0, 3.0),
+		gfx.CubicTo(2.89543, 3.0, 2.0, 3.89543, 2.0, 5.0),
+		gfx.LineTo(2.0, 17.0),
+		gfx.CubicTo(2.0, 18.1042, 2.89482, 18.9994, 3.999, 19.0),
+		gfx.LineTo(8.0, 19.0),
+		gfx.CubicTo(9.57379, 19.0, 11.0557, 19.741, 12.0, 21.0),
+		gfx.CubicTo(12.9443, 19.741, 14.4262, 19.0, 16.0, 19.0),
+		gfx.ClosePath(),
+	},
+}

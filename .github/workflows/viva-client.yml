@@ -139,11 +139,9 @@ jobs:
           Start-Process (Get-ChildItem *-setup.exe).FullName -ArgumentList "/S", "/D=$env:RUNNER_TEMP\installed" -Wait
           Start-Client "$env:RUNNER_TEMP\installed"
 
-      # A window with the web engine of the system, and in it the page of a test plugin. On arm64
-      # it has not passed yet, and what it says there does not keep the packages from the user.
+      # A window with the web engine of the system, and in it the page of a test plugin.
       - name: Check the pages of plugins (Windows)
         if: matrix.system == 'windows'
-        continue-on-error: ${{ matrix.arch == 'arm64' }}
         shell: pwsh
         run: |
           # The web engine for the pages of plugins: Windows 11 has it, a server may not.

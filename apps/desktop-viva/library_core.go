@@ -275,20 +275,22 @@ func (l *savedLibrary) placeFolder(id, parent, before string) []savedFolder {
 	return folders
 }
 
+// used is how much a file was opened, and lately, as a number to compare.
+func (f savedFile) used(now time.Time) float64 {
+	const month = 30 * 24 * time.Hour
+	recent := 0.0
+	if at, err := time.Parse(time.RFC3339, f.OpenedAt); err == nil {
+		recent = max(0, 1-float64(max(0, now.Sub(at)))/float64(month))
+	}
+	return float64(f.Opened)*1000 + recent*999
+}
+
 // mostUsed are the files the start page offers (savedSqlHistory.ts): those opened most,
 // and among them the last opened.
 func (l *savedLibrary) mostUsed(limit int, now time.Time) []savedFile {
-	const month = 30 * 24 * time.Hour
-	score := func(file savedFile) float64 {
-		recent := 0.0
-		if at, err := time.Parse(time.RFC3339, file.OpenedAt); err == nil {
-			recent = max(0, 1-float64(max(0, now.Sub(at)))/float64(month))
-		}
-		return float64(file.Opened)*1000 + recent*999
-	}
 	files := slices.Clone(l.Files)
 	slices.SortFunc(files, func(a, b savedFile) int {
-		return cmp.Or(cmp.Compare(score(b), score(a)), strings.Compare(b.OpenedAt, a.OpenedAt), strings.Compare(b.Updated, a.Updated), compareNames(a.Name, b.Name))
+		return cmp.Or(cmp.Compare(b.used(now), a.used(now)), strings.Compare(b.OpenedAt, a.OpenedAt), strings.Compare(b.Updated, a.Updated), compareNames(a.Name, b.Name))
 	})
 	return files[:min(limit, len(files))]
 }

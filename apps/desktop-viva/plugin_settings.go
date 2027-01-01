@@ -29,6 +29,7 @@ func pluginSection(title, about string, icon gfx.Icon, body func()) {
 func (w *workspace) declarePluginSettings() {
 	ui.Scroll().FillWidth().Basis(0).Grow(1).Children(func() {
 		ui.Column().FillWidth().Gap(16).PadBottom(20).Children(func() {
+			pluginSection("Global settings", "Choose where plugin shortcuts appear. Drag icons to reorder them.", lucide.Settings2, w.declarePluginShortcutSettings)
 			pluginSection("Install a plugin package", "Install a signed .dbxp obtained outside the marketplace from a local file or URL. DBX verifies package integrity and signatures automatically.", lucide.FileUp, w.declarePackageForm)
 			pluginSection("Plugin repositories", "The official source is signed and managed by DBX. Custom repositories use one repository-level trust key configured below.", lucide.Store, w.declareRepositories)
 			pluginSection("Third-party and developer options", "Use only for custom repositories or local plugin development.", lucide.Settings2, w.declareDeveloperOptions)

@@ -120,6 +120,7 @@ func (w *workspace) openSaved(file savedFile, here bool) *queryTab {
 	defer w.noteOpened(file.ID)
 	at := target{ConnectionID: file.ConnectionID, Database: file.Database, Schema: file.Schema}
 	switch {
+	case file.DefaultQuery: // of its database, wherever the tab on screen is
 	case (here || prefs.SavedTarget == currentTarget) && shown != nil:
 		at = shown.at
 	case at.Database == "" && shown != nil && (at.ConnectionID == "" || at.ConnectionID == shown.at.ConnectionID):

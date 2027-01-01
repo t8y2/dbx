@@ -71,6 +71,15 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				ui.After(act)
 			}
 		}
+		keyed := func(name string, icon gfx.Icon, keys shortcutID, act func()) {
+			if showKeys(menu.Item(tr(name)).Icon(icon), keys).Clicked() {
+				ui.After(act)
+			}
+		}
+		if n.kind == groupNode {
+			s.groupMenu(menu, n)
+			return
+		}
 		if n.kind != connectionNode {
 			s.browseItems(n, item)
 		}
@@ -93,8 +102,11 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 		case data:
 			item("View Data", lucide.TableProperties, func() { s.openData(n, false) })
 			item("View in New Tab", lucide.Table, func() { s.openData(n, true) })
+			if n.isView() {
+				item("Edit View", lucide.Pencil, func() { s.openSource(n) })
+			}
 			if n.of == tableKind && s.workspace.changesTables(n.at) {
-				item("Edit Table Structure", lucide.PencilRuler, func() { s.workspace.openStructure(n.request()) })
+				item("Edit Structure", lucide.PencilRuler, func() { s.workspace.openStructure(n.request()) })
 			}
 		case n.kind == objectNode && n.of == eventKind:
 			item("Edit Object", lucide.Pencil, func() { s.workspace.openEvent(n.at, n.object.Name, false) })
@@ -103,19 +115,19 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			item("View Source", lucide.FileCode, func() { s.openSource(n) })
 		}
 		if n.kind == connectionNode && s.workspace.queryable(n.at) || n.kind == databaseNode || n.kind == schemaNode || data {
-			entry := menu.Item(tr("New Query")).Icon(lucide.FilePlus2)
-			if n.kind == connectionNode {
-				entry.Keys(ui.Primary, "t")
-			}
-			if entry.Clicked() {
-				ui.After(func() { s.newQuery(n) })
-			}
+			keyed("New Query", lucide.FilePlus2, "newQuery", func() { s.newQuery(n) })
+		}
+		if s.offers(n, "defaultQuery") {
+			item("Open Default Query", lucide.SquareTerminal, func() { s.workspace.openDefaultQuery(s.queriedAt(n)) })
 		}
 		if n.kind == connectionNode {
 			s.browseItems(n, item)
 		}
-		if s.holdsTables(n) && s.workspace.changesTables(n.at) {
-			item("Create Table", lucide.Plus, func() { s.workspace.createTable(n.at) })
+		if (n.kind == databaseNode || n.kind == schemaNode) && s.workspace.changesTables(n.at) {
+			keyed("Create Table", lucide.Plus, "createSidebarTable", func() { s.workspace.createTable(n.at) })
+		}
+		if s.offers(n, "createDatabase") && (n.kind != connectionNode || s.connected(n)) {
+			keyed("Create Database", lucide.Plus, "createSidebarDatabase", func() { s.workspace.createDatabase(n.at.ConnectionID) })
 		}
 		s.attachItem(n, item)
 		if n.kind == connectionNode {
@@ -131,85 +143,176 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 				ui.After(func() { s.refresh(n) })
 			}
 		}
+		if isTable(n) {
+			item("View Structure", lucide.Columns3, func() { s.workspace.peekTable(n) })
+		}
 		s.databaseExportMenu(n, item)
 		s.adminItems(n, menu)
-		if c := s.workspace.connection(n.at.ConnectionID); n.kind == connectionNode && c != nil && s.connected(n) {
-			if kind := kindOf(c.DatabaseType, c.DriverProfile); kind != nil && kind.choosesDatabases() {
-				item("Visible Object Filter", lucide.ListFilter, func() { s.workspace.filterObjects(c.ID) })
-			}
-		}
 		s.nacosItems(n, item)
 		if _, ok := s.pinOf(n); ok {
 			s.pinItem(menu, n)
 		}
+		if s.filters(n) {
+			item("Filters...", lucide.ListFilter, func() { s.editFilter(n) })
+		}
+		s.visible.items(s, n, item)
 		menu.Separator()
 		compares := s.comparesSchema(n)
 		defines := data && hasDefinitions(s.workspace.databaseType(n.at)) && !n.at.isLinked()
-		if defines || compares || s.hasDiagram(n) || s.renames(n) {
-			menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) {
-				tools.RowHeight(24)
-				tools.FontSize(13)
-				if compares {
-					s.compareMenu(tools, n)
-				}
-				if s.renames(n) && tools.Item(tr("Rename")).Icon(lucide.Pencil).Keys(0, "f2").Clicked() {
-					ui.After(func() { s.workspace.renameObject(n.request()) })
-				}
-				if s.hasDiagram(n) && tools.Item(tr("View Diagram")).Icon(lucide.Workflow).Clicked() {
-					ui.After(func() { s.openDiagram(n) })
-				}
-				if defines && !looksOnly(s.workspace.databaseType(n.at)) {
-					s.structureItems(tools, n)
-				}
-				if defines && showKeys(tools.Item(tr("View DDL")).Icon(lucide.FileCode), "viewTableDdl").Clicked() {
-					ui.After(func() { s.openSource(n) })
-				}
-			}).Icon(lucide.ListTree)
+		place := n.kind == databaseNode || n.kind == schemaNode
+		if defines || compares || s.hasDiagram(n) || s.renames(n) || place && s.offers(n, "dictionary") {
+			menu.Sub(tr("Structure tools"), func(tools *ui.MenuItems) { s.structureTools(tools, n, compares, defines) }).
+				Icon(lucide.ListTree)
 		}
 		menu.Sub(tr("Copy"), func(copies *ui.MenuItems) {
 			copies.RowHeight(24)
 			copies.FontSize(13)
 			if showKeys(copies.Item(tr("Copy Name · Name")).Icon(lucide.Copy), "copySidebarSelection").Clicked() {
-				_ = app.SetClipboardText(n.copyName())
+				s.copyNames(n)
 			}
 			if n.kind == connectionNode {
 				if copies.Item(tr("Copy Name · Connection ID")).Icon(lucide.Copy).Clicked() {
 					_ = app.SetClipboardText(n.at.ConnectionID)
 				}
-				s.workspace.declareCopies(copies, n.at.ConnectionID)
-			}
-			if data && !looksOnly(s.workspace.databaseType(n.at)) {
-				s.copyItems(copies, n)
 			}
 			if n.kind == databaseNode || n.kind == schemaNode || n.kind == objectNode {
 				if copies.Item(tr("Copy Name · Full Path")).Icon(lucide.Copy).Clicked() {
 					_ = app.SetClipboardText(n.path())
 				}
 			}
+			if n.kind == connectionNode || place {
+				s.connectionCopies(copies, n)
+			}
+			if data && !looksOnly(s.workspace.databaseType(n.at)) {
+				s.copyItems(copies, n)
+			}
+			if place && s.workspace.changesTables(n.at) {
+				s.pasteItem(copies, n, lucide.Clipboard)
+			}
 		}).Icon(lucide.Clipboard)
-		if n.kind == databaseNode || n.kind == objectNode {
-			s.moveItem(menu, n)
-		}
-		if n.kind == groupNode {
-			s.groupsItems(menu, n)
-		}
-		if n.kind == connectionNode {
-			menu.Sub(tr("Connection management"), func(manage *ui.MenuItems) { s.declareManagement(manage, n) }).Icon(lucide.Settings2)
-		}
 		s.declareDataTools(menu, n)
 		if data && !looksOnly(s.workspace.databaseType(n.at)) {
 			menu.Sub(tr("SQL and code"), func(tools *ui.MenuItems) {
 				tools.RowHeight(24)
 				tools.FontSize(13)
+				if n.of == tableKind { // not views
+					s.askItem(tools, n, s.several(n, hasRows))
+					menuItem(tools, "Generate model", lucide.CodeXml, func() { s.workspace.generateModel(n) })
+				}
 				s.statementItems(tools, n)
+				s.historyItems(tools, n)
 			}).Icon(lucide.CodeXml)
 		}
+		switch {
+		case place:
+			s.placeSettings(menu, n)
+		case data:
+			s.objectSettings(menu, n)
+		case n.kind == objectNode:
+			s.moveItem(menu, n)
+		case n.kind == connectionNode:
+			menu.Sub(tr("Connection management"), func(manage *ui.MenuItems) { s.declareManagement(manage, n) }).Icon(lucide.Settings2)
+			s.connectionTools(menu, n)
+		}
+		if n.kind == schemaNode {
+			s.templateItem(menu, n)
+		}
+		s.pluginItems(menu, n)
 		if s.droppable(n) || n.kind == connectionNode {
 			menu.Separator()
 			menu.Sub(tr("Dangerous operations"), func(dangers *ui.MenuItems) { s.declareDangers(dangers, n) }).
 				Icon(lucide.TriangleAlert).Destructive()
 		}
 	})
+}
+
+// groupMenu is that of the tables, the views or another kind of what a database or a schema has.
+func (s *sidebar) groupMenu(menu *ui.MenuItems, n *treeNode) {
+	item := func(name string, icon gfx.Icon, act func()) { menuItem(menu, name, icon, act) }
+	s.browseItems(n, item)
+	changes := s.holdsTables(n) && s.workspace.changesTables(n.at)
+	if changes {
+		if showKeys(menu.Item(tr("Create Table")).Icon(lucide.Plus), "createSidebarTable").Clicked() {
+			ui.After(func() { s.workspace.createTable(n.at) })
+		}
+	}
+	s.templateItem(menu, n)
+	s.groupsItems(menu, n)
+	if changes {
+		s.pasteItem(menu, n, lucide.Clipboard)
+	}
+	s.declareDataTools(menu, n)
+	if n.of.opensData() {
+		item("Expand All", lucide.ChevronsDown, func() { s.contents.loadAll(n) })
+	}
+	if s.filters(n) {
+		item("Filters...", lucide.ListFilter, func() { s.editFilter(n) })
+	}
+	if showKeys(menu.Item(tr("Refresh")).Icon(lucide.RefreshCw), "refreshData").Clicked() {
+		ui.After(func() { s.refresh(n) })
+	}
+}
+
+// structureTools are the entries about what a node is made of.
+func (s *sidebar) structureTools(tools *ui.MenuItems, n *treeNode, compares, defines bool) {
+	tools.RowHeight(24)
+	tools.FontSize(13)
+	w, view := s.workspace, n.isView()
+	if view && defines && tools.Item(tr("View Source")).Icon(lucide.CodeXml).Clicked() {
+		ui.After(func() { s.openSource(n) })
+	}
+	if defines && showKeys(tools.Item(tr("View DDL")).Icon(lucide.FileCode), "viewTableDdl").Clicked() {
+		ui.After(func() {
+			if view { // the source of a view is not the statement that makes it
+				w.generateSQL([]*treeNode{n}, ddlStatement, 1, false)
+				return
+			}
+			s.openSource(n)
+		})
+	}
+	place := n.kind == databaseNode || n.kind == schemaNode
+	if place {
+		s.placeTools(tools, n)
+	}
+	if s.renames(n) && tools.Item(tr("Rename")).Icon(lucide.Pencil).Keys(0, "f2").Clicked() {
+		ui.After(func() { w.renameObject(n.request()) })
+	}
+	if s.hasDiagram(n) && tools.Item(tr("View Diagram")).Icon(lucide.Workflow).Clicked() {
+		ui.After(func() { s.openDiagram(n) })
+	}
+	if place && s.offers(n, "diagram") {
+		menuItem(tools, "Documentation", lucide.BookOpen, func() { w.openDocumentation(n.at) })
+	}
+	if compares {
+		s.compareMenu(tools, n)
+	}
+	if place && s.offers(n, "dictionary") {
+		s.dictionaryItem(tools, n, nil)
+	}
+	if defines && !looksOnly(w.databaseType(n.at)) {
+		s.structureItems(tools, n)
+	}
+}
+
+// objectSettings are the entries that arrange a table or a view.
+func (s *sidebar) objectSettings(menu *ui.MenuItems, n *treeNode) {
+	if _, ok := n.scopeOf(); !ok {
+		return
+	}
+	title := "Table management"
+	if n.isView() {
+		title = "View management"
+	}
+	menu.Sub(tr(title), func(menu *ui.MenuItems) {
+		menu.RowHeight(24)
+		menu.FontSize(13)
+		s.moveEntries(menu, n, trIn("connectionGroup.moveToGroup", "Move to Group")+" · ")
+	}).Icon(lucide.Settings2)
+}
+
+// isView reports whether a node is a view, with its rows kept or not.
+func (n *treeNode) isView() bool {
+	return n.kind == objectNode && (n.of == viewKind || n.of == materializedViewKind)
 }
 
 func (s *sidebar) declareDangers(menu *ui.MenuItems, n *treeNode) {
@@ -226,11 +329,22 @@ func (s *sidebar) declareDangers(menu *ui.MenuItems, n *treeNode) {
 	if n.kind == objectNode {
 		nodes = s.sameKind(n, s.droppable)
 		if !slices.ContainsFunc(nodes, func(other *treeNode) bool { return !isTable(other) }) {
-			if menu.Item(ofSeveral("Truncate Table", "Truncate selected (%d)", len(nodes))).Icon(lucide.Scissors).Destructive().Clicked() {
+			if s.entries(n.at.ConnectionID).Truncates && menu.Item(ofSeveral("Truncate Table", "Truncate selected (%d)", len(nodes))).Icon(lucide.Scissors).Destructive().Clicked() {
 				ui.After(func() { s.alter(nodes, truncateAction) })
 			}
 			if menu.Item(ofSeveral("Empty Table", "Empty selected (%d)", len(nodes))).Icon(lucide.Eraser).Destructive().Clicked() {
 				ui.After(func() { s.alter(nodes, emptyAction) })
+			}
+		}
+	}
+	if s.changesEachTable(n) {
+		for _, drop := range []bool{false, true} {
+			label, icon := "Empty all table data", lucide.Eraser
+			if drop {
+				label, icon = "Drop all tables", lucide.Trash2
+			}
+			if menu.Item(tr(label)).Icon(icon).Destructive().Clicked() {
+				ui.After(func() { s.workspace.changeEachTable(n.at, drop) })
 			}
 		}
 	}
@@ -250,7 +364,7 @@ func (s *sidebar) droppable(n *treeNode) bool {
 	if looksOnly(s.workspace.databaseType(n.at)) || n.at.isLinked() {
 		return false
 	}
-	return n.kind == objectNode && n.of.hasSource() || (n.kind == databaseNode || n.kind == schemaNode) && s.administered(n) || n.kind == databaseNode && s.workspace.databaseType(n.at) == "mysql"
+	return n.kind == objectNode && n.of.hasSource() || (n.kind == databaseNode || n.kind == schemaNode) && s.offers(n, "drop")
 }
 
 func (s *sidebar) drop(n *treeNode) {

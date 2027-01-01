@@ -527,13 +527,13 @@ func (d *schemaDiagram) declareCard(node int, zoom float32) {
 // hasDiagram reports whether a row of the sidebar opens a diagram: a database, a schema or a
 // table.
 func (s *sidebar) hasDiagram(n *treeNode) bool {
-	place := n.kind == databaseNode || n.kind == schemaNode || n.kind == objectNode && n.of == tableKind
+	place := n.kind == databaseNode || n.kind == schemaNode || n.kind == objectNode && n.of == tableKind || n.isView()
 	return place && s.contents.profiles[n.at.ConnectionID].Diagrams
 }
 
 func (s *sidebar) openDiagram(n *treeNode) {
 	var tables []string
-	if n.kind == objectNode {
+	if n.kind == objectNode && n.of == tableKind { // a view shows all tables
 		tables = []string{n.object.Name}
 	}
 	s.workspace.openDiagram(n.at, tables)

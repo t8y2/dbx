@@ -175,7 +175,7 @@ async fn find(state: &AppState, connection: &ConnectionConfig, asked: &Asked) ->
             let database = if database.is_empty() { "default" } else { database };
             serde_json::to_value(mongo_list_collections_core(state, id, database).await?)
         }
-        "annotations" => {
+        "loadDocsAnnotations" => {
             let path = resolve_notes_path(id, connection.docs_notes_path.as_deref(), state.storage.data_dir());
             serde_json::to_value(load_annotations(&path)?)
         }

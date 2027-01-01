@@ -215,10 +215,14 @@ type tableForms struct {
 	inserts   insertCount
 	structure structureExport
 	clone     tableClone
+	peek      tablePeek
+	model     modelDialog
 }
 
 func (f *tableForms) declare(w *workspace) {
 	f.inserts.declare(w)
 	f.structure.declare(w)
 	f.clone.declare(w)
+	f.peek.declare(w)
+	f.model.declare(w)
 }

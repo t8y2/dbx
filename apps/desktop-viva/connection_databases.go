@@ -25,9 +25,12 @@ type databasePicker struct {
 	applied    bool // the user has chosen, and not gone back
 	open       bool
 	production bool
-	schemas    bool // they are the schemas of the only database there is
+	schemas    bool   // they are the schemas of the only database there is
+	database   string // or of this one
 	names      []databaseChoice
-	rules      []string // patterns another client set, which show what they match too
+	rules      []string // wildcard patterns, which show what they match too
+	edits      bool     // the patterns can be typed, in the sidebar's choice
+	typed      string   // them, as they are typed
 	failure    string
 	selected   map[string]bool
 	showSystem bool
@@ -105,6 +108,9 @@ func (w *workspace) pickDatabases(production bool) {
 			if err != nil {
 				d.databases.failure = err.Error()
 			}
+			if d.filtering && !d.databases.schemas {
+				d.databases.editRules(&d.config)
+			}
 		}
 	})
 }
@@ -138,6 +144,54 @@ func (p *databasePicker) begin(production bool, config *connectionConfig, names 
 		}
 	}
 	maps.DeleteFunc(p.selected, func(_ string, on bool) bool { return !on })
+}
+
+// editRules lets the patterns be typed, as VisibleDatabasesDialog.vue does. The form of a
+// connection only shows them.
+func (p *databasePicker) editRules(config *connectionConfig) {
+	p.edits, p.typed = true, strings.Join(config.VisiblePatterns, ", ")
+	p.rules = rulesOf(p.typed)
+}
+
+// patternsOf are the patterns in a text: parseVisibleDatabasePatternsInput of visibleDatabases.ts.
+func wildcardsOf(text string) []string {
+	var patterns []string
+	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("\n,，;；", r) }) {
+		if pattern := strings.TrimSpace(part); pattern != "" && !slices.Contains(patterns, pattern) {
+			patterns = append(patterns, pattern)
+		}
+	}
+	return patterns
+}
+
+// rulesOf are the typed patterns but for the one of all databases, which follows from what is
+// selected and whether the system's are shown.
+func rulesOf(text string) []string {
+	rules := slices.DeleteFunc(wildcardsOf(text), func(pattern string) bool { return pattern == everyDatabase[0] })
+	if len(rules) == 0 {
+		return nil
+	}
+	return rules
+}
+
+func (p *databasePicker) matched(name string) bool { return matchesAny(p.rules, name) }
+
+// matchedOnly counts what shows because of a pattern alone.
+func (p *databasePicker) matchedOnly() (only int, some bool) {
+	for _, choice := range p.names {
+		if p.matched(choice.Name) {
+			some = true
+			if !p.selected[choice.Name] {
+				only++
+			}
+		}
+	}
+	return only, some
+}
+
+// canSave reports whether anything would be chosen.
+func (p *databasePicker) canSave() bool {
+	return len(p.selected) > 0 || p.rules != nil || p.edits && len(wildcardsOf(p.typed)) > 0
 }
 
 // everyDatabase is the pattern that shows all databases, also those of the server.
@@ -209,26 +263,31 @@ func (p *databasePicker) save(config *connectionConfig) {
 		return
 	}
 	if p.schemas {
-		config.VisibleDatabases, config.VisiblePatterns = nil, nil
+		if p.database == "" {
+			config.VisibleDatabases, config.VisiblePatterns = nil, nil
+		}
 		config.VisibleSchemas = maps.Clone(config.VisibleSchemas)
 		if config.VisibleSchemas == nil {
 			config.VisibleSchemas = map[string][]string{}
 		}
-		config.VisibleSchemas[""] = names
-		return
-	}
-	if p.rules != nil {
-		config.VisibleDatabases, config.VisiblePatterns = names, p.rules
+		config.VisibleSchemas[p.database] = names
 		return
 	}
 	// To select all that would show anyway is no filter: new databases have to show too.
 	filters := slices.ContainsFunc(p.names, func(c databaseChoice) bool { return p.selected[c.Name] == c.System })
-	config.VisibleDatabases, config.VisiblePatterns = names, nil
+	every := len(names) == len(p.names)
+	if len(names) == 0 {
+		names = nil // an empty list would show nothing
+	}
 	switch {
+	case p.rules != nil && !(every && filters):
+		config.VisibleDatabases, config.VisiblePatterns = names, p.rules
 	case !filters:
-		config.VisibleDatabases = nil
-	case len(names) == len(p.names):
+		config.VisibleDatabases, config.VisiblePatterns = nil, nil
+	case every:
 		config.VisibleDatabases, config.VisiblePatterns = nil, everyDatabase
+	default:
+		config.VisibleDatabases, config.VisiblePatterns = names, nil
 	}
 }
 
@@ -259,7 +318,7 @@ func (p *databasePicker) declare(d *connectionDialog) {
 	if !p.open {
 		return
 	}
-	name := firstText(strings.TrimSpace(d.config.Name), d.kind.label)
+	name := firstText(p.database, strings.TrimSpace(d.config.Name), d.kind.label)
 	if p.production {
 		ui.Key("production databases")
 		p.declareProduction(d, name)
@@ -275,17 +334,7 @@ func (p *databasePicker) declare(d *connectionDialog) {
 				failureBox(trf(words.failed, p.failure))
 				return
 			}
-			if p.rules != nil {
-				matching := 0
-				for _, choice := range p.names {
-					if matchesAny(p.rules, choice.Name) {
-						matching++
-					}
-				}
-				ui.Text(strings.Join(p.rules, ", ") + " · " + trf("%d matching", matching)).FontSize(12).Color(mutedInk).Ellipsis()
-			} else if len(p.selected) == 0 {
-				ui.Text(tr(words.empty)).FontSize(12).Color(danger)
-			}
+			p.declareRules(words)
 			if slices.ContainsFunc(p.names, func(c databaseChoice) bool { return c.System }) {
 				ui.Row().Gap(8).Items(ui.Center).Children(func() {
 					box := ui.Checkbox(&p.showSystem, tr(words.system)).Size(14, 14)
@@ -295,11 +344,14 @@ func (p *databasePicker) declare(d *connectionDialog) {
 			p.declareTransfer()
 		})
 	}, func() {
-		if textButton("Show all", quietButton, nil).Clicked() {
-			d.config.VisibleDatabases, d.config.VisiblePatterns = nil, nil
+		filtered := !p.edits || d.config.VisibleDatabases != nil || len(wildcardsOf(p.typed)) > 0
+		if enabled(textButton("Show all", ghostButton, nil), filtered).Clicked() {
+			if p.database == "" {
+				d.config.VisibleDatabases, d.config.VisiblePatterns = nil, nil
+			}
 			if p.schemas {
 				d.config.VisibleSchemas = maps.Clone(d.config.VisibleSchemas)
-				delete(d.config.VisibleSchemas, "")
+				delete(d.config.VisibleSchemas, p.database)
 			} else if p.showSystem {
 				d.config.VisiblePatterns = everyDatabase
 			}
@@ -307,13 +359,51 @@ func (p *databasePicker) declare(d *connectionDialog) {
 		}
 		ui.Spacer()
 		cancel = textButton("Cancel", outlineButton, nil).Clicked()
-		if enabled(textButton("Save", primaryButton, nil), p.failure == "" && (len(p.selected) > 0 || p.rules != nil)).Clicked() {
+		if enabled(textButton("Save", primaryButton, nil), p.failure == "" && p.canSave()).Clicked() {
 			p.save(&d.config)
 			p.open, p.applied = false, true
 		}
 	})
 	if cancel || dismissed || closed {
 		p.open = false
+	}
+}
+
+// declareRules is the field of the patterns, or what they are, and what is wrong with the choice.
+func (p *databasePicker) declareRules(words pickerWords) {
+	if p.edits {
+		ui.Column().FillWidth().Gap(4).Children(func() {
+			ui.TextField(&p.typed, tr("Wildcards, e.g. %n1%, comma separated"), tr("Wildcards, e.g. %n1%, comma separated")).
+				Icon(lucide.Asterisk).FillWidth().Height(34).FontSize(14)
+			p.rules = rulesOf(p.typed)
+			hint := tr("Both pattern matches and manually selected databases are shown. To show only matches, move all manually selected databases from right to left (% matches any number of characters, _ matches one).")
+			if all := wildcardsOf(p.typed); len(all) > 0 {
+				matching := 0
+				for _, choice := range p.names {
+					if matchesAny(all, choice.Name) {
+						matching++
+					}
+				}
+				hint += " · " + trf("%d matching", matching)
+			}
+			ui.Wrap(hint).FontSize(12).LineHeight(16).Color(mutedInk).PadX(4).FillWidth()
+		})
+	} else if p.rules != nil {
+		matching := 0
+		for _, choice := range p.names {
+			if p.matched(choice.Name) {
+				matching++
+			}
+		}
+		ui.Text(strings.Join(p.rules, ", ") + " · " + trf("%d matching", matching)).FontSize(12).Color(mutedInk).Ellipsis()
+	}
+	_, some := p.matchedOnly()
+	switch {
+	case !p.canSave():
+		ui.Text(tr(words.empty)).FontSize(12).Color(danger)
+	case p.edits && len(p.selected) == 0 && p.rules != nil && !some:
+		ui.Wrap(tr("No database matches the patterns yet. After saving, this connection shows no databases until one matches.")).
+			FontSize(12).LineHeight(16).Color(warning).FillWidth()
 	}
 }
 
@@ -326,7 +416,8 @@ func failureBox(text string) {
 // listed are the names of a side that its search finds.
 func (p *databasePicker) listed(side int) (names []string, all int) {
 	for _, choice := range p.names {
-		if p.selected[choice.Name] != (side == selectedSide) || choice.System && !p.showSystem {
+		shown := p.selected[choice.Name] || p.matched(choice.Name)
+		if shown != (side == selectedSide) || choice.System && !p.showSystem {
 			continue
 		}
 		all++
@@ -366,9 +457,16 @@ func (p *databasePicker) declareTransfer() {
 		})
 		p.declareSide(selectedSide, "Selected")
 	})
-	ui.Row().Gap(12).Children(func() {
+	only, some := p.matchedOnly()
+	ui.Row().Gap(12).Items(ui.Center).Children(func() {
 		ui.Text(trf("Manually selected: %d", len(p.selected))).FontSize(12).Color(mutedInk)
-		ui.Text(trf("Visible: %d", len(p.selected))).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+		if some {
+			ui.Row().Gap(4).Items(ui.Center).Children(func() {
+				ui.Icon(lucide.Asterisk).Size(14, 14).Color(mutedInk)
+				ui.Text(trf("Additional rule matches: %d", only)).FontSize(12).Color(mutedInk)
+			})
+		}
+		ui.Text(trf("Visible: %d", len(p.selected)+only)).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 	})
 }
 
@@ -386,18 +484,19 @@ func (p *databasePicker) declareSide(side int, title string) {
 			label := trf("Search %s...", strings.ToLower(tr(title)))
 			ui.TextField(&p.search[side], label, label).Icon(lucide.Search).FillWidth().Height(34).
 				Tooltip(tr(p.words().wildcard))
+			movable := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return side == selectedSide && !p.selected[name] })
 			ui.Row().Height(28).Gap(8).Items(ui.Center).Children(func() {
 				marked := 0
-				for _, name := range names {
+				for _, name := range movable {
 					if checked[name] {
 						marked++
 					}
 				}
-				every := marked > 0 && marked == len(names)
-				box := ui.Checkbox(&every, tr("Select search results")).Size(14, 14).Mixed(marked > 0 && marked < len(names)).Disabled(len(names) == 0)
+				every := marked > 0 && marked == len(movable)
+				box := ui.Checkbox(&every, tr("Select search results")).Size(14, 14).Mixed(marked > 0 && marked < len(movable)).Disabled(len(movable) == 0)
 				ui.Text(tr("Select search results")).FontSize(12).Color(ink).LabelFor(box.N().ID)
 				if box.Changed() {
-					for _, name := range names {
+					for _, name := range movable {
 						checked[name] = every
 					}
 				}
@@ -405,18 +504,26 @@ func (p *databasePicker) declareSide(side int, title string) {
 		})
 		ui.Slot().FillWidth().Height(1).Shrink(0).Background(hairline)
 		if len(names) == 0 {
-			ui.Text(tr("No matching rows")).FontSize(12).Color(mutedInk).Margin(12)
+			ui.Text(trIn("grid.noSearchResults", "No matches")).FontSize(12).Color(mutedInk).Margin(12)
 			return
 		}
 		ui.Scroll().Lazy().FillWidth().Basis(0).Grow(1).Pad(4).Children(func() {
 			for _, name := range names {
 				ui.Key(name)
+				held := side == selectedSide && !p.selected[name] // by a pattern
 				row := ui.ButtonBase(name).FillWidth().Height(32).Shrink(0).PadX(8).Gap(8).Items(ui.Center).Radius(4).Hover(ui.Look{}.Background(accent))
 				row.Children(func() {
-					checkMark(checked[name])
+					if held {
+						ui.Slot().Size(14, 14).Shrink(0).Radius(3).Border(1, mutedInk.WithAlpha(0.4))
+					} else {
+						checkMark(checked[name])
+					}
 					ui.Text(name).FontSize(14).Color(ink).Ellipsis().Basis(0).Grow(1)
+					if side == selectedSide && p.matched(name) {
+						ui.Icon(lucide.Asterisk).Size(16, 16).Shrink(0).Color(mutedInk)
+					}
 				})
-				if row.Clicked() {
+				if row.Clicked() && !held {
 					if row.DoubleClicked() {
 						ui.After(func() { p.move(side, []string{name}) })
 					} else {

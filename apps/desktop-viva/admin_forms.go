@@ -48,6 +48,9 @@ type nameForm struct {
 	open                bool
 	title, hint, action string
 	width               float32
+	subject             string // what is named, after the title
+	about               string // what the name is for
+	optional            bool   // it can be empty
 	before              string // the name it has now
 	value               string
 	failure             string
@@ -61,10 +64,17 @@ func (f *nameForm) declare() {
 	ui.Key("name form")
 	cancel, agreed := false, false
 	name := strings.TrimSpace(f.value)
-	ready := name != "" && name != f.before
-	dismissed, closed := dialog{title: tr(f.title), width: f.width, fills: true}.declare(func() {
+	title := tr(f.title)
+	if f.subject != "" {
+		title += " · " + f.subject
+	}
+	ready := f.optional || name != "" && name != f.before
+	dismissed, closed := dialog{title: title, width: f.width, fills: true}.declare(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
 			agreed = ui.TextField(&f.value, tr(f.hint), tr(f.hint), ui.SelectAllOnFocus()).FillWidth().Height(32).AutoFocus().Submitted()
+			if f.about != "" {
+				ui.Wrap(tr(f.about)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth()
+			}
 			if f.failure != "" {
 				ui.Wrap(f.failure).FontSize(14).LineHeight(20).Color(danger).FillWidth()
 			}

@@ -71,6 +71,8 @@ type treeNode struct {
 	about    string    // the description of a namespaceNode
 	vectors  bool      // a databaseNode of Milvus
 	linked   linkedPlace
+	whole    bool          // a group of which all pages are being loaded
+	filter   *objectFilter // what a group lists, in the copy that is loaded
 }
 
 // branch reports whether the node can hold others. One that turned out to be empty

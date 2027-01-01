@@ -239,6 +239,10 @@ func (w *workspace) quickHome(scope string) []quickItem {
 	for _, recent := range w.panes.layout.QuickRecent {
 		saved := recent.Kind == quickSaved
 		gone := saved && w.library.file(recent.FileID) == nil || !saved && w.connection(recent.ConnectionID) == nil
+		if recent.Kind == quickCommand {
+			plugin := w.plugins.plugin(recent.Plugin)
+			gone = plugin == nil || plugin.contribution("command", recent.Command) == nil
+		}
 		if !gone && recent.Kind != quickConnection {
 			add(recent)
 		}
@@ -253,7 +257,7 @@ func (w *workspace) quickHome(scope string) []quickItem {
 	if page := w.page(); page != nil {
 		near := 0
 		for _, item := range known {
-			if item.Kind != quickConnection && item.Kind != quickSaved && item.ConnectionID == page.place().ConnectionID && near < 8 {
+			if item.Kind != quickConnection && item.Kind != quickSaved && item.Kind != quickCommand && item.ConnectionID == page.place().ConnectionID && near < 8 {
 				near++
 				add(item)
 			}
@@ -273,6 +277,8 @@ func (w *workspace) openQuickItem(item quickItem) {
 	w.keepLayout(func(l *layout) { l.QuickRecent = recent[:min(len(recent), quickMaxRecent)] })
 
 	switch item.Kind {
+	case quickCommand:
+		w.runs(item.Plugin, item.Command)
 	case quickSaved:
 		if file := w.library.file(item.FileID); file != nil {
 			w.openSaved(*file, false)

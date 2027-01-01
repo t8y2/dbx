@@ -87,6 +87,7 @@ const STARTING: &[&str] = &[
     "sqlFile.run",
     "result.transfer",
     "tables.copy",
+    "docs.dictionary",
     "transfer.run",
     "compare.schemas",
     "compare.data",

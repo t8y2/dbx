@@ -132,6 +132,7 @@ type workspace struct {
 	dump           databaseExport
 	tableDump      tableDump
 	tableForms     tableForms
+	dictionary     dataDictionary
 	imports        tableImport
 	script         sqlFileRun
 	resultTransfer resultTransfer
@@ -225,11 +226,13 @@ func (w *workspace) view() {
 		}
 		w.declareToolbar()
 		ui.Row().FillWidth().Basis(0).Grow(1).Children(func() {
+			w.declareShortcutRail("left")
 			if !w.panes.layout.SidebarHidden {
 				ui.Column().Width(w.panes.sidebar.Pos).Shrink(0).FillHeight().Children(func() { w.sidebar.declare(w) })
 				w.panes.declareSidebarSplitter()
 			}
 			w.declareDock(w.declareContent)
+			w.declareShortcutRail("right")
 		})
 	})
 	w.declareTabGhost()
@@ -244,6 +247,7 @@ func (w *workspace) view() {
 	w.declareDatabaseExport()
 	w.declareTableExport()
 	w.tableForms.declare(w)
+	w.dictionary.declare(w)
 	w.declareImport()
 	w.declareBackupForm()
 	w.declareBackupNaming()

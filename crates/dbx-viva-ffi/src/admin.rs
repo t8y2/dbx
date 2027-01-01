@@ -172,11 +172,6 @@ impl Session {
                     identifier_quote: None,
                 })
             }
-            Change::NewProcedure if config.db_type == DatabaseType::SqlServer => {
-                let schema = request.target.schema.filter(|schema| !schema.is_empty());
-                let schema = schema.map(|schema| quote(&schema) + ".").unwrap_or_default();
-                Ok(format!("CREATE PROCEDURE {schema}[new_procedure]\nAS\nBEGIN\n  SET NOCOUNT ON;\n  SELECT 1;\nEND;"))
-            }
             Change::NewProcedure | Change::NewFunction | Change::NewTrigger { .. }
                 if config.db_type != DatabaseType::Mysql =>
             {
@@ -197,7 +192,12 @@ impl Session {
                 );
                 Ok(mysql_template("TRIGGER", &request.target.database, &after))
             }
-            Change::NewView => Ok(format!("CREATE VIEW {} AS\nSELECT\n  *\nFROM table_name;\n", quote("new_view"))),
+            Change::NewView => {
+                let schema = request.target.schema.as_deref().filter(|schema| !schema.is_empty());
+                let name =
+                    schema.map_or("new_view".into(), |schema| format!("{}.{}", quote(schema), quote("new_view")));
+                Ok(format!("CREATE VIEW {name} AS\nSELECT\n  *\nFROM table_name;\n"))
+            }
             Change::NewSequence => {
                 let name = match request.target.schema.filter(|schema| !schema.is_empty()) {
                     Some(schema) => format!("{}.new_sequence", quote(&schema)),

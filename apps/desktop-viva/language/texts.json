@@ -309,6 +309,10 @@
       "zh-CN": "此客户端无法编辑 {type} 连接",
       "zh-TW": "此用戶端無法編輯 {type} 連線"
     },
+    "This preview does not update itself. New versions are on the release page.": {
+      "zh-CN": "预览版不会自行更新，新版本请到发布页面下载。",
+      "zh-TW": "預覽版不會自行更新，新版本請到發布頁面下載。"
+    },
     "TLS mode, shared with the TLS/SSL tab.": {
       "zh-CN": "TLS 连接模式，与 TLS/SSL 页共用配置。",
       "zh-TW": "TLS 連線模式，與 TLS/SSL 頁共用設定。"
@@ -432,6 +436,10 @@
     "Next match": {
       "zh-CN": "下一个匹配",
       "zh-TW": "下一個相符項"
+    },
+    "Prefix is required.": {
+      "zh-CN": "请填写触发键。",
+      "zh-TW": "請填寫觸發鍵。"
     },
     "Previous match": {
       "zh-CN": "上一个匹配",
@@ -1053,10 +1061,6 @@
       "zh-CN": "会话 {pid}",
       "zh-TW": "工作階段 {pid}"
     },
-    "Solr core: {name}\nDocument _id: {id}": {
-      "zh-CN": "Solr core：{name}\n文档 _id：{id}",
-      "zh-TW": "Solr Core：{name}\n文件 _id：{id}"
-    },
     "{product} index: {name}\nDocument _id: {id}": {
       "zh-CN": "{product} 索引：{name}\n文档 _id：{id}",
       "zh-TW": "{product} 索引：{name}\n文件 _id：{id}"
@@ -1333,38 +1337,6 @@
       "zh-CN": "插件的页面未能加载。",
       "zh-TW": "外掛的頁面未能載入。"
     },
-    "{n} hr": {
-      "zh-CN": "{n}小时",
-      "zh-TW": "{n}小時"
-    },
-    "{n} min": {
-      "zh-CN": "{n}分钟",
-      "zh-TW": "{n}分鐘"
-    },
-    "{n} sec": {
-      "zh-CN": "{n}秒",
-      "zh-TW": "{n}秒"
-    },
-    "Select date": {
-      "zh-CN": "选择日期",
-      "zh-TW": "選擇日期"
-    },
-    "Canceled": {
-      "zh-CN": "已取消",
-      "zh-TW": "已取消"
-    },
-    "Enqueued": {
-      "zh-CN": "已入列",
-      "zh-TW": "已入列"
-    },
-    "This preview does not update itself. New versions are on the release page.": {
-      "zh-CN": "预览版不会自行更新，新版本请到发布页面下载。",
-      "zh-TW": "預覽版不會自行更新，新版本請到發布頁面下載。"
-    },
-    "Prefix is required.": {
-      "zh-CN": "请填写触发键。",
-      "zh-TW": "請填寫觸發鍵。"
-    },
     "Copy table: {name}": {
       "zh-CN": "复制表：{name}",
       "zh-TW": "複製資料表：{name}"
@@ -1400,6 +1372,38 @@
     "Do not ask again until this page is closed": {
       "zh-CN": "在关闭此页面之前不再询问",
       "zh-TW": "在關閉此頁面之前不再詢問"
+    },
+    "Rename database \"{name}\" to \"{newName}\"?": {
+      "zh-CN": "将数据库“{name}”重命名为“{newName}”？",
+      "zh-TW": "將資料庫「{name}」重新命名為「{newName}」？"
+    },
+    "Solr core: {name}\nDocument _id: {id}": {
+      "zh-CN": "Solr core：{name}\n文档 _id：{id}",
+      "zh-TW": "Solr Core：{name}\n文件 _id：{id}"
+    },
+    "{n} hr": {
+      "zh-CN": "{n}小时",
+      "zh-TW": "{n}小時"
+    },
+    "{n} min": {
+      "zh-CN": "{n}分钟",
+      "zh-TW": "{n}分鐘"
+    },
+    "{n} sec": {
+      "zh-CN": "{n}秒",
+      "zh-TW": "{n}秒"
+    },
+    "Select date": {
+      "zh-CN": "选择日期",
+      "zh-TW": "選擇日期"
+    },
+    "Canceled": {
+      "zh-CN": "已取消",
+      "zh-TW": "已取消"
+    },
+    "Enqueued": {
+      "zh-CN": "已入列",
+      "zh-TW": "已入列"
     },
     "Resize the file preview": {
       "zh-CN": "调整文件预览大小",

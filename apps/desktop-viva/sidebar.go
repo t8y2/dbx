@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -45,6 +44,9 @@ type sidebar struct {
 	objects     pickedObjects
 	copied      []writtenTable // in the tree, to be pasted there
 	arrangement treeArrangement
+	offered     map[connection]menuEntries
+	filter      filterForm
+	visible     visiblePicker
 	slow        map[ui.ToastID]string     // the connections that took too long, by what was said of them
 	indices     map[string]*indicesFilter // of the Elasticsearch connections, by their ID
 }
@@ -82,8 +84,15 @@ func (f *flash) shows(canvas *gfx.Canvas, node *treeNode) bool {
 
 func (s *sidebar) init(w *workspace) {
 	s.workspace = w
-	s.contents = newSidebarTree(w.core.callTree, w.background.run, func() { s.stale = true }, w.noteOpenConnections)
-	s.contents.below = s.below
+	s.contents = newSidebarTree(w.core.callTree, w.background.run, func() { s.stale = true }, func() {
+		w.noteOpenConnections()
+		for _, root := range s.contents.roots {
+			if root.loaded {
+				s.entries(root.at.ConnectionID) // so the first menu is complete
+			}
+		}
+	})
+	s.contents.below, s.contents.filter = s.below, s.filterOf
 	s.contents.failed = func(n *treeNode, err error) {
 		if strings.TrimSpace(s.field.Text()) == "" { // a search opens what the user did not ask for
 			w.reportConnection(n.at.ConnectionID, err)
@@ -105,6 +114,7 @@ func (s *sidebar) init(w *workspace) {
 }
 
 func (s *sidebar) declare(w *workspace) {
+	w.plugins.menus.follow()
 	if s.contents == nil {
 		s.init(w)
 	}
@@ -119,10 +129,13 @@ func (s *sidebar) declare(w *workspace) {
 		s.declareSearch()
 		s.declareTree()
 		s.declareEndpoint()
+		w.declareShortcutList()
 	})
 	s.declareNewGroupQuestion()
 	s.declareGroupDeletion()
 	s.declareDatabaseGroupForm()
+	s.declareFilter()
+	s.visible.declare(s)
 }
 
 // declareBar is the bar at the top.
@@ -412,12 +425,10 @@ func (s *sidebar) shortcuts(area ui.Box) {
 		s.openSource(n)
 	}
 	if pressedIn(area, "copySidebarSelection") {
-		_ = app.SetClipboardText(n.copyName())
+		s.copyNames(n)
 	}
 	if pressedIn(area, "refreshData") {
 		ui.After(func() { s.refresh(n) })
-	}
-	if len(s.picks.ids)+len(s.objects.nodes) > 0 && area.Shortcut(0, "escape") {
 	}
 	if pressedIn(area, "editSidebarTableStructure") && n.kind == objectNode && n.of == tableKind && s.workspace.changesTables(n.at) {
 		s.workspace.openStructure(n.request())
@@ -425,10 +436,10 @@ func (s *sidebar) shortcuts(area ui.Box) {
 	if pressedIn(area, "createSidebarTable") && s.holdsTables(n) && s.workspace.changesTables(n.at) {
 		s.workspace.createTable(n.at)
 	}
-	if pressedIn(area, "createSidebarDatabase") && (n.kind == connectionNode && s.connected(n) || n.kind == databaseNode) && (s.administered(n) || s.workspace.databaseType(n.at) == "mysql") {
+	if pressedIn(area, "createSidebarDatabase") && (n.kind != connectionNode || s.connected(n)) && s.offers(n, "createDatabase") {
 		s.workspace.createDatabase(n.at.ConnectionID)
 	}
-	if len(s.picks.ids) > 0 && area.Shortcut(0, "escape") {
+	if len(s.picks.ids)+len(s.objects.nodes) > 0 && area.Shortcut(0, "escape") {
 		s.picks.clear()
 		s.objects.clear()
 		ui.Canvas().RequestFrame()
@@ -440,6 +451,10 @@ func (s *sidebar) shortcuts(area ui.Box) {
 			s.workspace.renameCollection(n.request())
 		case s.renames(n):
 			s.workspace.renameObject(n.request())
+		case n.kind == databaseNode && s.offers(n, "rename"):
+			s.workspace.renameDatabase(n.at)
+		case n.kind == schemaNode && s.offers(n, "rename"):
+			s.workspace.renameSchema(n.at)
 		case n.kind == connectionGroupNode:
 			s.renameGroup(n)
 		case n.kind == databaseGroupNode:

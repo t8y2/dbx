@@ -36,6 +36,11 @@ type layout struct {
 	FullTabTitles bool        `json:"fullTabTitles"`
 	TabsAtBottom  bool        `json:"tabsAtBottom"`
 
+	// NameFilters choose what the groups of the sidebar list, and Aliases are other names of
+	// databases and schemas there. Both are stored under the keys of the web client.
+	NameFilters map[string]objectFilter `json:"sidebarTableNameFilters,omitempty"`
+	Aliases     map[string]string       `json:"sidebarDatabaseAliases,omitempty"`
+
 	TabGrouping tabGrouping             `json:"tabGroupMode"`
 	TabGroups   map[string]tabGroupLook `json:"tabGroupCustomizations,omitempty"` // by what the tabs have in common
 

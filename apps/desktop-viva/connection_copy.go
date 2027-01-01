@@ -353,10 +353,11 @@ func (c *connectionConfig) psql() string {
 // connectionCopy is what the menu of a connection offers to copy, once it is known, and
 // what waits until the user agrees to copy a password.
 type connectionCopy struct {
-	of      connection
-	labels  []connectionText // without their texts
-	reading bool
-	asked   *connectionText
+	of       connection
+	labels   []connectionText // without their texts
+	reading  bool
+	asked    *connectionText
+	database string // asked is for, or "" for that of the connection
 }
 
 // copyLabels are the ways to copy a connection. They are read when the menu is first
@@ -370,7 +371,7 @@ func (w *workspace) copyLabels(id string) []connectionText {
 	if k.of != *c && !k.reading {
 		k.of, k.labels, k.reading = *c, nil, true
 		w.background.run(func() func() {
-			texts, _ := w.core.connectionTexts(id)
+			texts, _ := w.core.connectionTexts(id, "")
 			for i := range texts {
 				texts[i].text = ""
 			}
@@ -383,7 +384,7 @@ func (w *workspace) copyLabels(id string) []connectionText {
 	return k.labels
 }
 
-func (core *coreSession) connectionTexts(id string) ([]connectionText, error) {
+func (core *coreSession) connectionTexts(id, database string) ([]connectionText, error) {
 	saved, err := core.connectionDraft(id)
 	if err != nil {
 		return nil, err
@@ -392,13 +393,16 @@ func (core *coreSession) connectionTexts(id string) ([]connectionText, error) {
 	if err != nil {
 		return nil, err
 	}
+	if database != "" {
+		config.Database = database
+	}
 	return config.texts(), nil
 }
 
 // copyConnection puts one of the texts on the clipboard.
-func (w *workspace) copyConnection(id, label string) {
+func (w *workspace) copyConnection(id, database, label string) {
 	w.background.run(func() func() {
-		texts, err := w.core.connectionTexts(id)
+		texts, err := w.core.connectionTexts(id, database)
 		return func() {
 			if err != nil {
 				w.report(err)
@@ -414,15 +418,16 @@ func (w *workspace) copyConnection(id, label string) {
 	})
 }
 
-func (w *workspace) declareCopies(menu *ui.MenuItems, id string) {
+// declareCopies adds them for a connection, or for a database of it.
+func (w *workspace) declareCopies(menu *ui.MenuItems, id, database string) {
 	for _, text := range w.copyLabels(id) {
 		if menu.Item(tr("Copy Connection Info") + " · " + tr(text.label)).Icon(lucide.Link).Clicked() {
 			ui.After(func() {
 				if text.secret {
-					w.copying.asked = &text
+					w.copying.asked, w.copying.database = &text, database
 					return
 				}
-				w.copyConnection(id, text.label)
+				w.copyConnection(id, database, text.label)
 			})
 		}
 	}
@@ -445,8 +450,8 @@ func (w *workspace) declareCopyQuestion() {
 		confirmed = textButton("Copy", dangerButton, nil).Clicked()
 	})
 	if confirmed {
-		id, label := k.of.ID, k.asked.label
-		ui.After(func() { w.copyConnection(id, label) })
+		id, database, label := k.of.ID, k.database, k.asked.label
+		ui.After(func() { w.copyConnection(id, database, label) })
 	}
 	if confirmed || cancel || dismissed || closed {
 		k.asked = nil

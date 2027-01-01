@@ -27,18 +27,20 @@ const (
 	quickPackage      quickKind = "package"
 	quickPackageBody  quickKind = "package-body"
 	quickSaved        quickKind = "sql_library_file"
+	quickCommand      quickKind = "plugin_command"
 )
 
 // quickKinds are the kinds in the order that decides between equal matches.
 var quickKinds = []quickKind{
 	quickConnection, quickDatabase, quickSchema, quickTable, quickColumn, quickView, quickMaterialized,
-	quickProcedure, quickFunction, quickSequence, quickPackage, quickPackageBody, quickSaved,
+	quickProcedure, quickFunction, quickSequence, quickPackage, quickPackageBody, quickSaved, quickCommand,
 }
 
 var quickKindLabels = map[quickKind]string{
 	quickConnection: "Connection", quickDatabase: "Database", quickSchema: "Schema", quickTable: "Table", quickColumn: "Column",
 	quickView: "View", quickMaterialized: "Materialized View", quickProcedure: "Procedure", quickFunction: "Function",
 	quickSequence: "Sequence", quickPackage: "Package", quickPackageBody: "Package Body", quickSaved: "SQL Library",
+	quickCommand: "Command",
 }
 
 // quickObjectKinds are the kinds that the tree has as objects.
@@ -57,6 +59,8 @@ func (k quickKind) icon() gfx.Icon {
 		return lucide.Layers
 	case quickSaved:
 		return lucide.FileText
+	case quickCommand:
+		return lucide.Terminal
 	}
 	return lucide.Table2
 }
@@ -71,6 +75,7 @@ const (
 	quickObjects
 	quickFields
 	quickFiles
+	quickCommands
 	quickCategories // how many there are
 )
 
@@ -84,6 +89,16 @@ func (k quickKind) category() quickCategory {
 		return quickFields
 	case quickSaved:
 		return quickFiles
+	case quickCommand:
+		return quickCommands
+	}
+	return quickObjects
+}
+
+// part is the heading of the results that the kind is under.
+func (k quickKind) part() quickCategory {
+	if of := k.category(); of == quickFiles || of == quickCommands {
+		return of
 	}
 	return quickObjects
 }
@@ -100,12 +115,14 @@ type quickItem struct {
 	Signature    string    `json:"signature,omitempty"`
 	Comment      string    `json:"comment,omitempty"`
 	FileID       string    `json:"sqlFileId,omitempty"`
+	Plugin       string    `json:"pluginId,omitempty"`
+	Command      string    `json:"commandId,omitempty"`
 	Remote       bool      `json:"remote,omitempty"` // the server was asked, and not the tree
 }
 
 // key is the same for what is the same, wherever it was found.
 func (item *quickItem) key() string {
-	return strings.Join([]string{string(item.Kind), item.ConnectionID, item.Database, item.Schema, item.Object, item.Name, item.Signature, item.FileID}, "\x00")
+	return strings.Join([]string{string(item.Kind), item.ConnectionID, item.Database, item.Schema, item.Object, item.Name, item.Signature, item.FileID, item.Plugin, item.Command}, "\x00")
 }
 
 func (item *quickItem) place() target {
@@ -124,6 +141,8 @@ func (item *quickItem) path(w *workspace, last bool) string {
 // description is the line under the name.
 func (item *quickItem) description(w *workspace) string {
 	switch item.Kind {
+	case quickCommand:
+		return item.Comment
 	case quickConnection:
 		return w.connectionName(item.ConnectionID)
 	case quickDatabase:
@@ -148,13 +167,23 @@ func (item *quickItem) source() string {
 	switch {
 	case item.Kind == quickSaved:
 		return "file"
+	case item.Kind == quickCommand:
+		return "plugin"
 	case item.Remote:
 		return "remote"
 	}
 	return "cache"
 }
 
-var quickSourceLabels = map[string]string{"file": "File", "remote": "Connected database", "cache": "Cache"}
+// badge names what the item is, and for a command the plugin it is of.
+func (item *quickItem) badge(w *workspace) string {
+	if plugin := w.plugins.plugin(item.Plugin); item.Kind == quickCommand && plugin != nil {
+		return plugin.Manifest.Name
+	}
+	return tr(quickKindLabels[item.Kind])
+}
+
+var quickSourceLabels = map[string]string{"plugin": "Command", "file": "File", "remote": "Connected database", "cache": "Cache"}
 
 // passes reports whether the filters let the item through.
 func (item *quickItem) passes(w *workspace, q quickQuery) bool {
@@ -163,7 +192,8 @@ func (item *quickItem) passes(w *workspace, q quickQuery) bool {
 		ok := false
 		switch filter.key {
 		case "kind":
-			ok = filter.value == string(item.Kind) || filter.value == "file" && item.Kind == quickSaved || filter.value == "object" && item.Kind != quickSaved
+			ok = filter.value == string(item.Kind) || filter.value == "file" && item.Kind == quickSaved || filter.value == "command" && item.Kind == quickCommand ||
+				filter.value == "object" && item.Kind != quickSaved && item.Kind != quickCommand
 		case "database":
 			ok = has(item.Database, filter.value)
 		case "schema":
@@ -177,7 +207,8 @@ func (item *quickItem) passes(w *workspace, q quickQuery) bool {
 		case "source":
 			ok = item.source() == filter.value
 		case "category":
-			ok = filter.value == "files" && item.Kind == quickSaved || filter.value == "objects" && item.Kind != quickSaved
+			ok = filter.value == "files" && item.Kind == quickSaved || filter.value == "commands" && item.Kind == quickCommand ||
+				filter.value == "objects" && item.Kind != quickSaved && item.Kind != quickCommand
 		}
 		if !ok {
 			return false
@@ -214,13 +245,7 @@ func rankQuickItems(w *workspace, items []quickItem, q quickQuery) []quickResult
 		results = append(results, quickResult{item, match})
 	}
 	slices.SortStableFunc(results, func(a, b quickResult) int {
-		files := func(r quickResult) int {
-			if r.Kind == quickSaved {
-				return 1
-			}
-			return 0
-		}
-		return cmp.Or(files(a)-files(b), a.score-b.score, slices.Index(quickKinds, a.Kind)-slices.Index(quickKinds, b.Kind),
+		return cmp.Or(cmp.Compare(a.Kind.part(), b.Kind.part()), a.score-b.score, slices.Index(quickKinds, a.Kind)-slices.Index(quickKinds, b.Kind),
 			len(a.Name)-len(b.Name), strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)))
 	})
 	return results
@@ -239,6 +264,9 @@ func (w *workspace) quickItems() []quickItem {
 	}
 	for _, file := range w.library.Files {
 		items = append(items, quickItem{Kind: quickSaved, Name: file.Name, ConnectionID: file.ConnectionID, Database: file.Database, Schema: file.Schema, FileID: file.ID})
+	}
+	for _, c := range w.plugins.commands(inPalette) {
+		items = append(items, quickItem{Kind: quickCommand, Name: c.Label, Comment: cmp.Or(c.Description, c.plugin.Manifest.Name), Plugin: c.plugin.Manifest.ID, Command: c.ID})
 	}
 	return items
 }
@@ -289,6 +317,8 @@ func (item *quickItem) action() string {
 		return "Open source"
 	case quickSaved:
 		return "Open SQL file"
+	case quickCommand:
+		return "Execute command"
 	}
 	return "Open"
 }

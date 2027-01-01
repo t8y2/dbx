@@ -11,11 +11,12 @@ use std::time::Instant;
 use dbx_core::connection::AppState;
 use dbx_core::db_admin_sql::{
     MysqlAutoIncrementSqlOptions, VacuumTableSqlOptions, build_copy_table_data_sql,
-    build_duplicate_table_structure_sql, build_mysql_auto_increment_sql, build_vacuum_table_sql,
+    build_duplicate_table_structure_sql, build_mysql_auto_increment_sql, build_mysql_rename_database_sql,
+    build_rename_database_preflight_sql, build_vacuum_table_sql,
 };
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::object_source_sql::build_view_ddl_sql;
-use dbx_core::query::{QueryExecutionOptions, execute_multi_core_with_options_for_client_typed};
+use dbx_core::query::{QueryExecutionOptions, execute_multi_core_with_options_for_client_typed, execute_sql_statement};
 use dbx_core::schema;
 use dbx_core::sql_dialect::quote_table_identifier;
 use dbx_core::table_structure_sql::build_create_table_sql_plan_with_dialect_options;
@@ -164,6 +165,14 @@ fn upkeep_statement(config: &ConnectionConfig, request: UpkeepRequest) -> Result
     }
 }
 
+/// A connection as a script gets it: it needs the type and the options, not the passwords.
+pub(crate) fn for_script(config: &ConnectionConfig) -> Result<Value, String> {
+    let mut known = config.clone();
+    known.password.clear();
+    known.transport_layers.clear();
+    json(known)
+}
+
 impl Session {
     pub(crate) fn table_upkeep(&self, request: UpkeepRequest) -> Result<String, String> {
         let config = self.connection(&request.object.target.connection_id)?;
@@ -174,11 +183,7 @@ impl Session {
     pub(crate) fn write_tables(&self, writing: Writing) -> Result<Box<RawValue>, String> {
         let config = self.connection(&writing.connection_id)?;
         let mut request = writing.request;
-        // The script needs its type and options. It does not need its passwords.
-        let mut known = config.clone();
-        known.password.clear();
-        known.transport_layers.clear();
-        request.insert("connection".into(), serde_json::to_value(known).map_err(|error| error.to_string())?);
+        request.insert("connection".into(), for_script(&config)?);
         let database = request.get("tables").and_then(|tables| tables[0]["database"].as_str()).map(String::from);
         let id = writing.connection_id;
         let quote = self.run(move |state| async move {
@@ -275,6 +280,13 @@ fn compose(asked: &Asked) -> Option<Result<Value, String>> {
         "buildDuplicateTableStructureSql" => {
             argument(asked, 0).and_then(|copy| json(build_duplicate_table_structure_sql(copy)))
         }
+        "buildRenameDatabasePreflightSql" => argument(asked, 0).and_then(|of: Value| {
+            let name = of["databaseName"].as_str().unwrap_or_default();
+            json(build_rename_database_preflight_sql(Some(DatabaseType::Mysql), name)?)
+        }),
+        "buildMysqlRenameDatabaseSql" => {
+            argument(asked, 0).and_then(|rename| json(build_mysql_rename_database_sql(rename)?))
+        }
         "buildCopyTableDataSql" => argument(asked, 0).and_then(|copy| json(build_copy_table_data_sql(copy))),
         "buildViewDdlSql" => argument(asked, 0).and_then(|view| json(build_view_ddl_sql(view))),
         _ => return None,
@@ -282,10 +294,28 @@ fn compose(asked: &Asked) -> Option<Result<Value, String>> {
     Some(composed)
 }
 
+/// Run a statement of the script's own. Most ask about the catalogue; a change goes to the history.
+async fn ask_server(state: &Arc<AppState>, config: &ConnectionConfig, asked: &Asked) -> Result<Value, String> {
+    let (id, database, sql) = (asked.text(0), asked.text(1), asked.text(2));
+    let schema = Some(asked.text(3)).filter(|schema| !schema.is_empty());
+    let started = Instant::now();
+    let result = execute_sql_statement(state, id, database, sql, schema, None).await;
+    if !sql.trim_start().to_uppercase().starts_with("SELECT") {
+        let database = if database.is_empty() { config.database.clone().unwrap_or_default() } else { database.into() };
+        let target = Target { connection_id: id.into(), database, schema: None };
+        let written = result.as_ref().map(|result| result.affected_rows).map_err(Clone::clone);
+        record_statement(state, &target, sql, "", started.elapsed(), &written).await;
+    }
+    json(result?)
+}
+
 /// Answer what the script wants to know.
-async fn answer(state: &AppState, config: &ConnectionConfig, asked: &Asked) -> Result<Value, String> {
+pub(crate) async fn answer(state: &Arc<AppState>, config: &ConnectionConfig, asked: &Asked) -> Result<Value, String> {
     if let Some(composed) = compose(asked) {
         return composed;
+    }
+    if asked.method == "executeQuery" {
+        return ask_server(state, config, asked).await;
     }
     // The others begin with the connection, the database, the schema and the table.
     let (id, database, table) = (asked.text(0), asked.text(1), asked.text(3));
@@ -298,6 +328,13 @@ async fn answer(state: &AppState, config: &ConnectionConfig, asked: &Asked) -> R
         "listIndexes" => json(schema::list_indexes_core(state, id, database, schema, table).await?),
         "listForeignKeys" => json(schema::list_foreign_keys_core(state, id, database, schema, table).await?),
         "listTriggers" => json(schema::list_triggers_core(state, id, database, schema, table).await?),
+        "listForeignKeysForDatabase" => {
+            json(schema::list_foreign_keys_for_database_core(state, id, database, schema).await?)
+        }
+        "listObjects" => {
+            let kinds: Vec<String> = argument(asked, 3)?;
+            json(schema::list_objects_core(state, id, database, schema, None, None, None, Some(&kinds), None).await?)
+        }
         "getObjectSource" => {
             let kind = argument(asked, 4)?;
             json(schema::get_object_source_core(state, id, database, schema, table, kind, None, None).await?)
@@ -324,7 +361,7 @@ async fn answer(state: &AppState, config: &ConnectionConfig, asked: &Asked) -> R
     }
 }
 
-fn argument<T: DeserializeOwned>(asked: &Asked, index: usize) -> Result<T, String> {
+pub(crate) fn argument<T: DeserializeOwned>(asked: &Asked, index: usize) -> Result<T, String> {
     serde_json::from_value(asked.args.get(index).cloned().unwrap_or_default()).map_err(|error| error.to_string())
 }
 
@@ -440,5 +477,36 @@ mod tests {
         assert!(structure(true)["sql"].as_str().unwrap().contains("\"s\".\"a\""));
         assert!(!structure(false)["sql"].as_str().unwrap().contains("\"s\"."));
         assert_eq!(structure(true)["options"], json!(["includeDdlSchema"]));
+    }
+
+    #[test]
+    fn the_menus_have_what_the_server_can_do() {
+        let menus = |config: Value| -> Value {
+            let request = json!({"action": "menus", "connection": config}).to_string();
+            let script = Hosted::load(SOURCE, "webTables", STACK).unwrap();
+            crate::hosted::read(
+                tokio::runtime::Runtime::new()
+                    .unwrap()
+                    .block_on(script.complete(request, async |_| Err("?".into())))
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let has = |entries: &Value, name: &str| entries.as_array().unwrap().iter().any(|entry| entry == name);
+        let mysql = menus(json!({"id": "c", "db_type": "mysql"}));
+        for entry in ["charset", "rename", "ddl", "eachTable", "drop"] {
+            assert!(has(&mysql["database"], entry), "{entry}");
+        }
+        let locked = menus(json!({"id": "c", "db_type": "mysql", "read_only": true}));
+        for entry in ["charset", "rename", "eachTable", "drop", "createDatabase"] {
+            assert!(!has(&locked["database"], entry), "{entry}");
+        }
+        assert!(!has(
+            &menus(json!({"id": "c", "db_type": "mysql", "driver_profile": "doris"}))["database"],
+            "eachTable"
+        ));
+        let postgres = menus(json!({"id": "c", "db_type": "postgres"}));
+        assert!(has(&postgres["schema"], "aggregates") && has(&postgres["database"], "visibleSchemas"));
+        assert_eq!(menus(json!({"id": "c", "db_type": "sqlite"}))["renames"], json!(["TABLE"]));
     }
 }

@@ -61,17 +61,22 @@ func (w *workspace) declareToolbar() {
 		if drivers.Clicked() {
 			w.openDrivers("", "")
 		}
-		plugins := toolbarIcon("Plugin Center", lucide.Puzzle, named).Tooltip(tr("Plugin Center"))
-		if w.plugins.front {
-			plugins.Background(accent)
-		}
-		if plugins.Clicked() {
-			w.openPlugins("")
-		}
+		center := ui.Row().Shrink(0).Items(ui.Center)
+		center.Children(func() {
+			plugins := toolbarIcon("Plugin Center", lucide.Puzzle, named).Tooltip(tr("Plugin Center"))
+			if w.plugins.front {
+				plugins.Background(accent)
+			}
+			if plugins.Clicked() {
+				w.openPlugins("")
+			}
+			w.declareShortcutDropdown(center)
+		})
 		w.declareMoreTools()
-		ui.Spacer()
+		ui.Spacer().Draw(func(d *ui.DrawContext) { w.fitShortcutTools(d.Rect.Width, d) })
 		labels := w.panes.layout.ToolbarLabels
 		ui.Row().Gap(2).Children(func() {
+			w.declareShortcutTools()
 			w.declareTasks(labels)
 			w.dockToggle("SQL Library", lucide.BookMarked, labels, libraryDock)
 			w.dockToggle("History", lucide.History, labels, historyDock)

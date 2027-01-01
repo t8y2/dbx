@@ -1,6 +1,6 @@
 //! The connections that plugins provide: what the dialog asks the plugin for.
 
-use dbx_core::connection::AppState;
+use dbx_core::connection::{AppState, PoolKind};
 use dbx_core::models::connection::{ConnectionConfig, ConnectionTestResult};
 use dbx_core::plugins::PluginConnectionActionResult;
 use serde::Deserialize;
@@ -37,6 +37,17 @@ pub(crate) async fn test(
     let result = result.await;
     state.reset_connection_transport_if_current(id, &attempt.stamp).await;
     result
+}
+
+/// Connect again when the program of the plugin has ended since, by itself or not. The one that
+/// takes its place knows nothing of the connections.
+pub(crate) async fn revive(state: &AppState, id: &str) -> Result<(), String> {
+    let ended = |pool: &PoolKind| matches!(pool, PoolKind::PluginConnection(handle) if handle.connection_id == id && !handle.is_running());
+    if state.with_connection_pools(|pools| pools.values().any(ended)).await {
+        state.drop_connection_pools_without_close_checked(id).await?;
+        state.get_or_create_pool(id, None).await?;
+    }
+    Ok(())
 }
 
 impl Session {

@@ -27,7 +27,7 @@ var quickCategoryNames = [quickCategories]struct {
 	icon  gfx.Icon
 }{
 	{"All", lucide.Layers}, {"Connections", lucide.Cable}, {"Databases", lucide.Database},
-	{"Objects", lucide.Table2}, {"Fields", lucide.Layers}, {"SQL files", lucide.FileCode},
+	{"Objects", lucide.Table2}, {"Fields", lucide.Layers}, {"SQL files", lucide.FileCode}, {"Commands", lucide.Terminal},
 }
 
 func (q *quickOpen) declare(w *workspace) {
@@ -322,7 +322,8 @@ func (q *quickOpen) declareHome(w *workspace, items []quickResult, picked *quick
 			}{
 				{"Connections", func(k quickKind) bool { return k == quickConnection }},
 				{"Recent files", func(k quickKind) bool { return k == quickSaved }},
-				{"Recent objects", func(k quickKind) bool { return k != quickConnection && k != quickSaved }},
+				{"Recent objects", func(k quickKind) bool { return k != quickConnection && k != quickSaved && k != quickCommand }},
+				{"Recent commands", func(k quickKind) bool { return k == quickCommand }},
 			} {
 				var places []int
 				for at := range items {
@@ -438,9 +439,9 @@ func (q *quickOpen) declareResults(w *workspace, items []quickResult, picked *qu
 	list := ui.Scroll().Fill()
 	list.Children(func() {
 		for i := range items {
-			if i == 0 || (items[i].Kind == quickSaved) != (items[i-1].Kind == quickSaved) {
+			if i == 0 || items[i].Kind.part() != items[i-1].Kind.part() {
 				ui.Key("heading" + string(items[i].Kind))
-				q.declareResultHeading(items[i].Kind == quickSaved)
+				q.declareResultHeading(items[i].Kind.part())
 			}
 			ui.KeyInt(i)
 			if q.declareResult(w, &items[i], i, list) {
@@ -456,13 +457,15 @@ func (q *quickOpen) declareResults(w *workspace, items []quickResult, picked *qu
 	return picked
 }
 
-func (q *quickOpen) declareResultHeading(files bool) {
+func (q *quickOpen) declareResultHeading(of quickCategory) {
 	label, count := "Objects", q.counts[q.category]
-	if q.category == allQuick {
-		count = q.counts[allQuick] - q.counts[quickFiles]
-	}
-	if files {
+	switch {
+	case of == quickFiles:
 		label, count = "SQL Files", q.counts[quickFiles]
+	case of == quickCommands:
+		label, count = "Commands", q.counts[quickCommands]
+	case q.category == allQuick:
+		count = q.counts[allQuick] - q.counts[quickFiles] - q.counts[quickCommands]
 	}
 	ui.Row().FillWidth().Height(29).Shrink(0).PadX(16).PadBottom(1).Items(ui.Center).Background(muted.WithAlpha(muted.Alpha * 0.4)).Draw(drawLineBelow).Children(func() {
 		quickHeading(strings.ToUpper(tr(label))).Bold()
@@ -493,7 +496,7 @@ func (q *quickOpen) declareResult(w *workspace, item *quickResult, at int, list 
 				ui.Text(tr(quickSourceLabels[item.source()])).FontSize(10).Color(mutedInk)
 			})
 			ui.Row().Height(24).PadX(8).Items(ui.Center).Radius(4).Background(muted).Children(func() {
-				ui.Text(tr(quickKindLabels[item.Kind])).FontSize(12).Color(mutedInk)
+				ui.Text(item.badge(w)).FontSize(12).Color(mutedInk)
 			})
 		})
 	})
@@ -537,7 +540,7 @@ func (q *quickOpen) declarePreview(w *workspace, items []quickResult) (picked bo
 	side.Children(func() {
 		ui.Row().Height(16).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(lucide.Table2).Size(14, 14).Color(mutedInk)
-			quickHeading(strings.ToUpper(tr(quickKindLabels[item.Kind]))).Bold()
+			quickHeading(strings.ToUpper(item.badge(w))).Bold()
 		})
 		ui.Wrap(item.Name).FontSize(18).LineHeight(28).Bold().Color(ink).FillWidth().MarginTop(8)
 		ui.Wrap(item.path(w, true)).FontSize(12).LineHeight(16).Color(mutedInk).FillWidth().MarginTop(4)

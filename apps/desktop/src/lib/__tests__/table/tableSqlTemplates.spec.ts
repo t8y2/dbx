@@ -291,3 +291,37 @@ describe("insertTemplatePrimaryKeyConflicts", () => {
     expect(insertTemplatePrimaryKeyConflicts(columns, 1)).toEqual([]);
   });
 });
+
+describe("templates and columns the server computes", () => {
+  const column = (name: string, extra: string | null, data_type = "int", is_primary_key = false): ColumnInfo => ({ name, data_type, is_nullable: true, column_default: null, is_primary_key, extra });
+
+  it.each([
+    ["postgres", "generated always as (price * 2) stored"],
+    ["mysql", "VIRTUAL GENERATED"],
+    ["mysql", "STORED GENERATED"],
+    ["goldendb", "STORED GENERATED"],
+    ["sqlserver", "computed"],
+    ["sqlserver", "AS ([price]*(2))"],
+    ["h2", "computed"],
+    ["kingbase", "GENERATED ALWAYS AS (price * 2) STORED"],
+    ["cloudflare-d1", "generated always as virtual"],
+  ] as const)("leaves a generated column of %s out (%s)", (databaseType, extra) => {
+    const options = { databaseType, tableName: "t", columns: [column("id", null, "int", true), column("price", null), column("twice", extra)] };
+    for (const sql of [buildTableInsertTemplate(options), buildTableUpdateTemplate(options)]) {
+      expect(sql).toContain("price");
+      expect(sql).not.toContain("twice");
+    }
+  });
+
+  it("leaves rowversion out, and an identity column of SQL Server", () => {
+    const options = { databaseType: "sqlserver" as const, tableName: "t", columns: [column("id", "identity"), column("price", null), column("version", null, "rowversion")] };
+    expect(buildTableInsertTemplate(options)).toBe("INSERT INTO [t] ([price])\nVALUES (0);");
+    expect(buildTableUpdateTemplate(options)).toBe("UPDATE [t]\nSET [price] = 0\nWHERE /* TODO: add WHERE clause */;");
+  });
+
+  it.each(["mysql", "goldendb"] as const)("keeps a column of %s with an expression as its default", (databaseType) => {
+    const options = { databaseType, tableName: "t", columns: [column("made", "DEFAULT_GENERATED")] };
+    expect(buildTableInsertTemplate(options)).toContain("`made`");
+    expect(buildTableUpdateTemplate(options)).toContain("`made`");
+  });
+});

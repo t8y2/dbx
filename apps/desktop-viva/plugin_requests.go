@@ -158,6 +158,8 @@ func (p *pluginView) request(message pageMessage) {
 		p.listConnections(message.Method, params.Scoped, answer)
 	case "host.getConnectionEditFields", "host.openConnectionEdit":
 		p.editConnection(message, answer)
+	case "host.executeCommand":
+		p.runCommand(message, answer)
 	case "host.openFilesystem":
 		answer(nil, p.openFiles(params))
 	case "host.openUrl":
@@ -256,7 +258,7 @@ func (p *pluginView) request(message pageMessage) {
 // those for what it does.
 var pagePermissions = map[string]string{
 	"host.getTitle": "host.workbench", "host.setTitle": "host.workbench", "host.openWorkbench": "host.workbench",
-	"host.openFilesystem": "host.filesystem", "host.getConnections": readsConnections, "host.getConnectionEditFields": "host.connections:edit", "host.openConnectionEdit": "host.connections:edit",
+	"host.executeCommand": "host.workbench", "host.openFilesystem": "host.filesystem", "host.getConnections": readsConnections, "host.getConnectionEditFields": "host.connections:edit", "host.openConnectionEdit": "host.connections:edit",
 	"host.clipboardRead": "host.clipboard:read", "host.clipboardReadImage": "host.clipboard:read",
 	"host.queryData": readsData, "host.ai.generateText": "host.ai", "host.ai.generateTextStream": "host.ai",
 }
@@ -288,7 +290,7 @@ func (p *pluginView) openAnother(params pageParams) error {
 		params.Context["workbenchId"] = randomID()
 	}
 	connection, _ := params.Context["connectionId"].(string)
-	p.workspace.openPluginView(connection, pluginPlace{p.of.Plugin, params.Contribution, params.Context}, params.ForceNew)
+	p.workspace.openPluginView(connection, pluginPlace{Plugin: p.of.Plugin, Contribution: params.Contribution, Context: params.Context}, params.ForceNew)
 	return nil
 }
 

@@ -37,6 +37,7 @@ type queryTab struct {
 	hidden  bool       // and the user has put them away
 	table   *tablePage // the table the tab is on, which has no editor then
 	mongo   mongoShell
+	keeping bool // a change of a default query is about to be stored
 	session tabSession
 }
 
@@ -94,6 +95,7 @@ func (tab *queryTab) declare() {
 		tab.table.declare()
 		return
 	}
+	tab.keepDefaultQuery()
 	tab.editor.declare(tab)
 	if tab.output && tab.hidden {
 		tab.declareShowResults()

@@ -444,6 +444,19 @@ func (s *sidebar) pinItem(menu *ui.MenuItems, n *treeNode) {
 // moveItem moves a database or an object to a group, and with an object all that are chosen
 // with it.
 func (s *sidebar) moveItem(menu *ui.MenuItems, n *treeNode) {
+	if _, ok := n.scopeOf(); !ok {
+		return
+	}
+	menu.Sub(trIn("connectionGroup.moveToGroup", "Move to Group"), func(moves *ui.MenuItems) {
+		moves.RowHeight(24)
+		moves.FontSize(13)
+		s.moveEntries(moves, n, "")
+	}).Icon(lucide.FolderInput)
+}
+
+// moveEntries are the groups moveItem offers, named after prefix where the menu has no
+// submenu of their own.
+func (s *sidebar) moveEntries(moves *ui.MenuItems, n *treeNode, prefix string) {
 	scope, ok := n.scopeOf()
 	if !ok {
 		return
@@ -453,40 +466,36 @@ func (s *sidebar) moveItem(menu *ui.MenuItems, n *treeNode) {
 	for i, node := range nodes {
 		names[i] = node.member()
 	}
-	menu.Sub(trIn("connectionGroup.moveToGroup", "Move to Group"), func(moves *ui.MenuItems) {
-		moves.RowHeight(24)
-		moves.FontSize(13)
-		g := s.arrangement.groups[scope.key()]
-		if g != nil {
-			into := func(group string) {
-				ui.After(func() {
-					for _, name := range names {
-						g.put(name, group)
-					}
-					s.regrouped(scope)
-				})
-			}
-			for _, path := range g.paths() {
-				inside := g.connections(path.id)
-				all := !slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(inside, name) })
-				if moves.Item(strings.Join(path.names, " / ")).Icon(lucide.FolderOpen).Disabled(all).Clicked() {
-					into(path.id)
-				}
-			}
-			grouped := slices.ContainsFunc(names, func(name string) bool { _, _, in := g.find(name); return in != "" })
-			if grouped && moves.Item(tr("Remove from Group")).Icon(lucide.FolderInput).Clicked() {
-				into("")
-			}
-			if len(g.Groups) > 0 {
-				moves.Separator()
-			}
-		}
-		if moves.Item(tr("New Group and Move In")).Icon(lucide.FolderPlus).Clicked() {
+	g := s.arrangement.groups[scope.key()]
+	if g != nil {
+		into := func(group string) {
 			ui.After(func() {
-				s.arrangement.form = &databaseGroupForm{scope: scope, title: "New Group and Move In", members: names}
+				for _, name := range names {
+					g.put(name, group)
+				}
+				s.regrouped(scope)
 			})
 		}
-	}).Icon(lucide.FolderInput)
+		for _, path := range g.paths() {
+			inside := g.connections(path.id)
+			all := !slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(inside, name) })
+			if moves.Item(prefix + strings.Join(path.names, " / ")).Icon(lucide.FolderOpen).Disabled(all).Clicked() {
+				into(path.id)
+			}
+		}
+		grouped := slices.ContainsFunc(names, func(name string) bool { _, _, in := g.find(name); return in != "" })
+		if grouped && moves.Item(prefix+tr("Remove from Group")).Icon(lucide.FolderInput).Clicked() {
+			into("")
+		}
+		if len(g.Groups) > 0 {
+			moves.Separator()
+		}
+	}
+	if moves.Item(prefix + tr("New Group and Move In")).Icon(lucide.FolderPlus).Clicked() {
+		ui.After(func() {
+			s.arrangement.form = &databaseGroupForm{scope: scope, title: "New Group and Move In", members: names}
+		})
+	}
 }
 
 // groupsItems are for the node the groups are in.

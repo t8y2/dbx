@@ -24,6 +24,7 @@ use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::mongo_ops;
 use dbx_core::object_source_sql::{RoutineRenameObjectSourceInput, build_routine_rename_object_source_statements};
 use dbx_core::schema;
+use dbx_core::schema::TableNameFilter;
 use dbx_core::sql_dialect::{TableDataSelectSqlOptions, build_table_data_select_sql_with_database};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -105,6 +106,8 @@ pub(crate) struct ObjectsRequest {
     kinds: Vec<String>,
     #[serde(default)]
     offset: usize,
+    /// Patterns for the names, as the user set them for the group.
+    filter: Option<TableNameFilter>,
 }
 
 /// A table, or another object the request names.
@@ -247,7 +250,7 @@ impl Session {
         }
         let database_type = database_type(&config);
         let roots = pages_table_roots(&database_type);
-        let ObjectsRequest { target, kinds, offset } = request;
+        let ObjectsRequest { target, kinds, offset, filter } = request;
         let query_schema = query_schema(&database_type, &target);
         let tables = kinds.iter().all(|kind| matches!(kind.as_str(), "TABLE" | "VIEW" | "MATERIALIZED_VIEW"));
         // One more than a page tells whether there is another.
@@ -264,7 +267,7 @@ impl Session {
                     limit,
                     from,
                     Some(&kinds),
-                    None,
+                    filter.as_ref(),
                     &Default::default(),
                     None,
                 )
@@ -281,12 +284,12 @@ impl Session {
                     limit,
                     from,
                     Some(&kinds),
-                    None,
+                    filter.as_ref(),
                 )
                 .await?
             } else {
-                schema::list_tables_core(&state, id, database, &query_schema, None, limit, from, Some(&kinds), None)
-                    .await?
+                let (kinds, filter) = (Some(&kinds[..]), filter.as_ref());
+                schema::list_tables_core(&state, id, database, &query_schema, None, limit, from, kinds, filter).await?
             };
             Ok(object_page(tables.into_iter().map(TreeObject::from).collect(), offset, roots))
         })?;

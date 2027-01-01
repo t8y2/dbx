@@ -29,6 +29,7 @@ type dialog struct {
 	compact bool    // the title has a small icon of its color, or none
 	foot    float32 // the height of the band with the buttons, 66 when zero
 	stays   bool    // a press beside it does not close it
+	flush   bool    // a body with a height reaches the sides and the bottom
 }
 
 // dialogPart is the identity of a part of a dialog. It has the dialog's name in it,
@@ -95,7 +96,11 @@ func (d dialog) declare(body, footer func()) (dismissed, closed bool) {
 				top += 47
 			}
 			if d.height > 0 {
-				ui.Column().FillWidth().PadX(17).MarginTop(inset).Basis(0).Grow(1).MinHeight(0).Children(body)
+				side := float32(17)
+				if d.flush {
+					side = 0
+				}
+				ui.Column().FillWidth().PadX(side).MarginTop(inset).Basis(0).Grow(1).MinHeight(0).Children(body)
 			} else {
 				// What is taller than the window scrolls, so that the buttons stay in it.
 				room := ui.PageBounds().Height - 32 - top - head - inset
@@ -147,6 +152,7 @@ const (
 	outlineButton
 	quietButton
 	dangerButton
+	ghostButton // the web client's ghost: a text that is not muted, and no border
 )
 
 // textButton is the web client's Button at its default size, with an optional icon
@@ -176,6 +182,8 @@ func wordedButton(label string, kind buttonKind, icon *gfx.Icon, height, font fl
 		button.Background(raised).Border(1, hairline)
 	case quietButton:
 		tint = mutedInk
+		button.Border(1, gfx.Color{})
+	case ghostButton:
 		button.Border(1, gfx.Color{})
 	case dangerButton:
 		tint, look = danger, ui.Look{}.Background(danger.WithAlpha(0.2))

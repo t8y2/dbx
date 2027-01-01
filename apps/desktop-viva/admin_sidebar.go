@@ -33,11 +33,7 @@ func (s *sidebar) holdsTables(n *treeNode) bool {
 
 // renames reports whether the core writes the statement that gives an object another name.
 func (s *sidebar) renames(n *treeNode) bool {
-	kinds := map[string][]objectKind{"mysql": {tableKind, viewKind}, "postgres": {tableKind, viewKind, materializedViewKind}, "kingbase": {tableKind, viewKind, materializedViewKind}, "sqlserver": {tableKind, viewKind}}
-	if n.kind == objectNode && (n.of == procedureKind || n.of == functionKind) {
-		return slices.Contains([]string{"mysql", "goldendb", "postgres", "kingbase", "highgo", "vastbase", "sqlserver"}, s.workspace.databaseType(n.at))
-	}
-	return n.kind == objectNode && slices.Contains(kinds[s.workspace.databaseType(n.at)], n.of)
+	return n.kind == objectNode && slices.Contains(s.entries(n.at.ConnectionID).Renames, n.of)
 }
 
 // renameObject asks for another name of a table or a view.
@@ -125,6 +121,10 @@ func (w *workspace) renameSchema(at target) {
 
 func (w *workspace) renameDatabase(at target) {
 	w.renameForm("Rename Database", at.Database, func(value string, done func(error)) {
+		if w.databaseType(at) == "mysql" {
+			w.renameMysqlDatabase(at, value, done)
+			return
+		}
 		w.background.run(func() func() {
 			var rename struct{ Database, SQL string }
 			err := w.core.call("admin.renameDatabase", struct {
@@ -296,85 +296,24 @@ func (s *sidebar) adminItems(n *treeNode, menu *ui.MenuItems) {
 	server := func() {
 		item(menu, "Server Dashboard", lucide.Gauge, func() { w.openDashboard(at.ConnectionID) })
 		item(menu, "Process List", lucide.Activity, func() { w.openSessions(at.ConnectionID) })
-		menu.Sub(tr("Database tools"), func(menu *ui.MenuItems) {
-			menu.RowHeight(24)
-			menu.FontSize(13)
-			item(menu, "Users & Privileges", lucide.Users, func() { w.openUsers(at.ConnectionID) })
-		}).Icon(lucide.Wrench)
 	}
 	if n.kind == usersNode {
 		item(menu, "Open Users & Privileges", lucide.Users, func() { w.openUsers(at.ConnectionID) })
 		return
 	}
-	if w.databaseType(at) == "mysql" {
-		switch {
-		case n.kind == connectionNode && s.connected(n):
-			item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
-			server()
-		case n.kind == databaseNode:
-			item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
-		case n.kind == groupNode && n.of == viewKind:
-			item(menu, "Create View", lucide.Plus, func() { w.openTemplate(at, "Create View", newView) })
-		case n.kind == groupNode && n.of == eventKind:
-			item(menu, "Create Event", lucide.Plus, func() { w.openEvent(at, "", false) })
-		case (n.kind == groupNode || n.kind == detailGroupNode) && w.ownMysql(at):
-			switch n.of {
-			case procedureKind:
-				item(menu, "Create Procedure", lucide.Plus, func() { w.openTemplate(at, "Create Procedure", newProcedure) })
-			case functionKind:
-				item(menu, "Create Function", lucide.Plus, func() { w.openTemplate(at, "Create Function", newFunction) })
-			case triggerKind:
-				item(menu, "Create Trigger", lucide.Plus, func() { w.openTemplateFor(at, "Create Trigger", newTrigger, n.object.Name) })
-			}
-		}
+	if n.kind == connectionNode && s.connected(n) && slices.Contains([]string{"mysql", "postgres"}, w.databaseType(at)) {
+		server()
+	}
+	if n.kind == detailGroupNode {
+		s.templateItem(menu, n)
 	}
 	if n.kind == connectionNode && s.connected(n) && w.databaseType(at) == "sqlserver" {
 		item(menu, "Activity Trace", lucide.Activity, func() { w.openTrace(at.ConnectionID) })
-	}
-	if n.kind == groupNode && w.databaseType(at) == "sqlserver" {
-		switch n.of {
-		case viewKind:
-			item(menu, "Create View", lucide.Plus, func() { w.openTemplate(at, "Create View", newView) })
-		case procedureKind:
-			item(menu, "Create Procedure", lucide.Plus, func() { w.openTemplate(at, "Create Procedure", newProcedure) })
-		}
-	}
-	settings := func(title string, items func(menu *ui.MenuItems)) {
-		menu.Sub(tr(title), func(menu *ui.MenuItems) {
-			menu.RowHeight(24)
-			menu.FontSize(13)
-			items(menu)
-		}).Icon(lucide.Settings2)
-	}
-	if n.kind == databaseNode && w.databaseType(at) == "mysql" {
-		settings("Database settings", func(menu *ui.MenuItems) {
-			item(menu, "Edit Database Properties", lucide.SquarePen, func() { w.admin.encoding.show(w, at) })
-		})
 	}
 	if !s.administered(n) {
 		return
 	}
 	switch {
-	case n.kind == connectionNode && s.connected(n):
-		item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
-		server()
-	case n.kind == databaseNode:
-		item(menu, "Create Database", lucide.Plus, func() { w.createDatabase(at.ConnectionID) })
-		settings("Database settings", func(menu *ui.MenuItems) {
-			item(menu, "Edit Database Properties", lucide.SquarePen, func() { w.editDatabaseComment(at) })
-			item(menu, "Rename Database", lucide.Pencil, func() { w.renameDatabase(at) })
-			item(menu, "Create Schema", lucide.Plus, func() { w.createSchema(at) })
-		})
-	case n.kind == schemaNode:
-		settings("Schema settings", func(menu *ui.MenuItems) {
-			item(menu, "Rename schema", lucide.Pencil, func() { w.renameSchema(at) })
-			item(menu, "Edit Comment", lucide.SquarePen, func() { w.editSchemaComment(at, n.comment) })
-		})
-		item(menu, "Create Sequence", lucide.Plus, func() { w.openTemplate(at, "Create Sequence", newSequence) })
-	case n.kind == groupNode && n.of == viewKind:
-		item(menu, "Create View", lucide.Plus, func() { w.openTemplate(at, "Create View", newView) })
-	case n.kind == groupNode && n.of == sequenceKind:
-		item(menu, "Create Sequence", lucide.Plus, func() { w.openTemplate(at, "Create Sequence", newSequence) })
 	case n.kind == objectNode && n.of == sequenceKind:
 		item(menu, "Sequence properties", lucide.Settings2, func() { w.openSequence(n.request()) })
 	case n.kind == extensionsNode:
@@ -392,7 +331,7 @@ func (s *sidebar) dropPlace(n *treeNode) bool {
 		return false
 	case n.kind == databaseNode:
 		s.workspace.dropDatabase(n.at)
-	case n.kind == schemaNode && s.administered(n):
+	case n.kind == schemaNode:
 		s.workspace.dropSchema(n.at)
 	default:
 		return false

@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,11 +19,11 @@ import (
 // a table are written to a file.
 type tableDump struct {
 	open     bool
-	node     *treeNode
+	nodes    []*treeNode
 	format   string
 	standard bool // INSERT statements in standard SQL
 
-	columns  []treeColumn // of a workbook, for its header
+	columns  [][]treeColumn // of each table for a workbook, for its header
 	header   headerMode
 	filters  bool
 	asText   bool // whole numbers of 64 bits
@@ -31,50 +33,49 @@ type tableDump struct {
 	usual    int
 }
 
-// exportTable exports the rows of a table, at once or after the options.
-func (w *workspace) exportTable(n *treeNode, format string, standard, advanced bool) {
+// exportTables exports the rows of tables, at once or after the options.
+func (w *workspace) exportTables(nodes []*treeNode, format string, standard, advanced bool) {
 	settings := readExportSettings(w.settings.stored.Editor)
 	d := &w.tableDump
-	*d = tableDump{node: n, format: format, standard: standard, advanced: advanced, usual: settings.BatchSize, batch: strconv.Itoa(settings.BatchSize)}
+	*d = tableDump{nodes: nodes, format: format, standard: standard, advanced: advanced, usual: settings.BatchSize, batch: strconv.Itoa(settings.BatchSize)}
 	switch format {
 	case "sql":
 		d.open = true
 	case "xlsx":
 		w.background.run(func() func() {
-			var columns []treeColumn
-			// Without them the header has the names alone.
-			_ = w.core.call("tree.columns", n.request(), &columns)
+			columns := make([][]treeColumn, len(nodes))
+			for i, n := range nodes {
+				// Without them the header has the names alone.
+				_ = w.core.call("tree.columns", n.request(), &columns[i])
+			}
 			return func() {
-				if d.node == n && d.format == format {
+				if slices.Equal(d.nodes, nodes) && d.format == format {
 					d.columns, d.open = columns, true
 				}
 			}
 		})
 	default:
-		if d.open = advanced; !advanced {
+		if d.open = advanced || len(nodes) > 1; !d.open {
 			d.export(w)
 		}
 	}
 }
 
 func (d *tableDump) commented() bool {
-	for _, column := range d.columns {
-		if strings.TrimSpace(column.Comment) != "" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(d.columns, func(columns []treeColumn) bool {
+		return slices.ContainsFunc(columns, func(column treeColumn) bool { return strings.TrimSpace(column.Comment) != "" })
+	})
 }
 
 // describe adds what a workbook needs to know of the columns.
-func (d *tableDump) describe(w *workspace, request *tableExport) {
+func (d *tableDump) describe(w *workspace, request *tableExport, columns []treeColumn) {
 	request.AutoFilter, request.BigintAsText = d.filters, d.asText
 	request.CommentRows = d.header == twoRowHeader
-	c := w.connection(d.node.at.ConnectionID)
-	comments := make([]*string, len(d.columns))
-	types := make([]*string, len(d.columns))
+	c := w.connection(request.ConnectionID)
+	comments := make([]*string, len(columns))
+	types := make([]*string, len(columns))
 	typed, commented := d.asText, false
-	for i, column := range d.columns {
+	for i, column := range columns {
 		request.Columns = append(request.Columns, column.Name)
 		if column.PrimaryKey {
 			request.PrimaryKeys = append(request.PrimaryKeys, column.Name)
@@ -100,7 +101,11 @@ func (d *tableDump) describe(w *workspace, request *tableExport) {
 }
 
 func (d *tableDump) export(w *workspace) {
-	n := d.node
+	if len(d.nodes) > 1 {
+		d.exportSeveral(w)
+		return
+	}
+	n := d.nodes[0]
 	kind := map[string]string{"csv": "CSV", "json": "JSON", "sql": "SQL", "xlsx": "Excel"}[d.format]
 	path, err := app.SaveFile(app.SaveFileOptions{
 		SuggestedName: safeFileName(n.object.Name) + "." + d.format, DefaultExtension: d.format,
@@ -111,6 +116,61 @@ func (d *tableDump) export(w *workspace) {
 		return
 	}
 	d.open = false
+	w.runExport(d.request(w, 0, path), func(done bool) {
+		if done {
+			w.tasks.say(w, "Exported", path)
+		}
+	})
+}
+
+// exportSeveral writes a file for each table into a folder, one after the other.
+func (d *tableDump) exportSeveral(w *workspace) {
+	directory, err := app.OpenDirectory(app.OpenDirectoryOptions{Title: tr("Select export folder")})
+	if err != nil {
+		w.reportPicker(err)
+		return
+	}
+	d.open = false
+	requests := make([]tableExport, len(d.nodes))
+	taken := map[string]bool{}
+	for i, n := range d.nodes {
+		requests[i] = d.request(w, i, freePath(filepath.Join(directory, safeFileName(n.object.Name)), d.format, taken))
+	}
+	exported := 0
+	var next func(i int)
+	next = func(i int) {
+		if i == len(requests) {
+			if exported > 0 {
+				w.toast(trf("Exported %d tables", exported))
+			}
+			return
+		}
+		w.runExport(requests[i], func(done bool) {
+			if done {
+				exported++
+			}
+			next(i + 1)
+		})
+	}
+	next(0)
+}
+
+// freePath is a path that no file has and that was not given to another table.
+func freePath(base, extension string, taken map[string]bool) string {
+	path := base + "." + extension
+	for i := 2; ; i++ {
+		_, err := os.Lstat(path)
+		if os.IsNotExist(err) && !taken[strings.ToLower(path)] { // names can differ in case alone
+			taken[strings.ToLower(path)] = true
+			return path
+		}
+		path = fmt.Sprintf("%s (%d).%s", base, i, extension)
+	}
+}
+
+// request is what the core is asked to write for table i.
+func (d *tableDump) request(w *workspace, i int, path string) tableExport {
+	n := d.nodes[i]
 	request := tableExport{
 		target: n.at, Table: n.object.Name, Path: path, Format: d.format, Mode: insertMode(d.single), Dialect: insertDialect(d.standard),
 		BatchSize: typedNumber(d.batch, minBatchRows, maxBatchRows, d.usual),
@@ -120,9 +180,13 @@ func (d *tableDump) export(w *workspace) {
 	mysql := w.connection(n.at.ConnectionID).DatabaseType == "mysql"
 	request.SkipCount = d.format == "sql" || mysql && n.of == viewKind
 	if d.format == "xlsx" {
-		d.describe(w, &request)
+		d.describe(w, &request, d.columns[i])
 	}
-	task := &backgroundTask{icon: lucide.LoaderCircle, spins: true, title: filepath.Base(path), path: path}
+	return request
+}
+
+func (w *workspace) runExport(request tableExport, finished func(done bool)) {
+	task := &backgroundTask{icon: lucide.LoaderCircle, spins: true, title: filepath.Base(request.Path), path: request.Path}
 	runTask(w, task, "export.table", request, func(progress tableProgress) {
 		if progress.Total != nil && *progress.Total > 0 {
 			task.share = float32(progress.Rows) / float32(*progress.Total)
@@ -132,13 +196,12 @@ func (d *tableDump) export(w *workspace) {
 		}
 	}, func() {
 		switch task.state {
-		case taskDone:
-			w.tasks.say(w, "Exported", path)
 		case taskFailed:
 			w.toaster.Show(trf("Export failed: %s", task.failure), "", ui.ToastError)
 		case taskCancelled:
 			task.detail = func() { smallText(tr("No file was written.")) }
 		}
+		finished(task.state == taskDone)
 	})
 }
 
@@ -261,9 +324,14 @@ func (d *tableDump) declareAdvanced() {
 
 // tableExportMenu is the entries of the sidebar's menu that export the rows of a table.
 func (s *sidebar) tableExportMenu(menu *ui.MenuItems, n *treeNode) {
+	nodes := s.several(n, hasRows)
 	item := func(label, format string, standard, advanced bool) {
-		if menu.Item(trf("Export Data · %s", tr(label))).Icon(lucide.Upload).Clicked() {
-			ui.After(func() { s.workspace.exportTable(n, format, standard, advanced) })
+		name := trf("Export Data · %s", tr(label))
+		if len(nodes) > 1 {
+			name = trf("Export Data (%d tables)", len(nodes)) + " · " + tr(label)
+		}
+		if menu.Item(name).Icon(lucide.Upload).Clicked() {
+			ui.After(func() { s.workspace.exportTables(nodes, format, standard, advanced) })
 		}
 	}
 	item("CSV", "csv", false, false)
@@ -271,6 +339,9 @@ func (s *sidebar) tableExportMenu(menu *ui.MenuItems, n *treeNode) {
 	item("SQL INSERT", "sql", false, false)
 	item("Standard SQL INSERT", "sql", true, false)
 	item("XLSX", "xlsx", false, false)
+	if len(nodes) > 1 { // the options are asked for anyway
+		return
+	}
 	item("Export CSV (Advanced settings)", "csv", false, true)
 	item("Export JSON (Advanced settings)", "json", false, true)
 }

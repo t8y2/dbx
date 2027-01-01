@@ -426,11 +426,11 @@ mod tests {
         assert!(format_in_parts(&request, &limits(TIMEOUT)).unwrap().is_none());
     }
 
-    /// web-sql.js, web-ai.js and web-tables.js begin with what they were made from.
+    /// web-sql.js, web-ai.js, web-tables.js and web-docs.js begin with what they were made from.
     #[test]
     fn the_scripts_are_made_from_the_sources_as_they_are() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for script in [SOURCE, crate::ai_context::SOURCE, crate::tables::SOURCE] {
+        for script in [SOURCE, crate::ai_context::SOURCE, crate::tables::SOURCE, crate::docs::SOURCE] {
             let header = script.lines().map_while(|line| line.strip_prefix("// "));
             let mut header = header.skip_while(|line| !line.starts_with("sha256 "));
             let hash = header.next().expect("the script has no header");

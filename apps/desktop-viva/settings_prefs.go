@@ -90,6 +90,8 @@ type preferences struct {
 
 	Shortcuts    rawSetting `json:"shortcuts"`                // the keys that were chosen, by the action
 	TargetGroups rawSetting `json:"sqlExecutionTargetGroups"` // of databases to run SQL on
+
+	PluginShortcuts rawSetting `json:"pluginShortcuts"` // see plugin_shortcuts.go
 	// The columns of the keys and the tasks of Meilisearch that are shown. They are
 	// all shown when there is nothing.
 	MeiliKeyColumns  string `json:"meilisearchKeyColumns,omitempty"`

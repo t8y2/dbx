@@ -51,7 +51,7 @@ func checkPages(library string) (err error) {
 	if err := useInterfaceFonts(); err != nil {
 		return err
 	}
-	w.openPluginView("", pluginPlace{checkPlugin, checkPlugin + ".page", map[string]any{"workbenchId": "check"}}, false)
+	w.openPluginView("", pluginPlace{Plugin: checkPlugin, Contribution: checkPlugin + ".page", Context: map[string]any{"workbenchId": "check"}}, false)
 	page := w.page().(*pluginView)
 	w.readPlugins(false)
 

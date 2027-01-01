@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { restoreSqlFromSourcePaste } from "@/lib/sql/sqlSourcePaste";
-import { restoreMyBatisFragment, extractSqlParameterDescriptors, extractSqlParameters, readSqlBracedParameterAt, sqlParameterLiteral, substituteSqlParameters } from "@/lib/sql/sqlParameters";
+import { hasUnsupportedMyBatisChoice, restoreMyBatisFragment, extractSqlParameterDescriptors, extractSqlParameters, readSqlBracedParameterAt, sqlParameterLiteral, substituteSqlParameters } from "@/lib/sql/sqlParameters";
 
 describe("extractSqlParameters", () => {
   it("shares strict braced-placeholder validation", () => {
@@ -2134,5 +2134,74 @@ from t where a <![CDATA[<>]]> 3`;
   it.each(["<if test='x'>abc", "</if>", "<![CDATA[>]", "<![CDATA[DROP TABLE t]]>", "<if test=broken>x</if>", "<if test='broken"])("leaves the whole fragment unchanged for %s", (suffix) => {
     const sql = "select * from t where a <![CDATA[>=]]> 1 " + suffix;
     expect(restoreMyBatisFragment(sql, "oracle")).toBe(sql);
+  });
+});
+
+describe("MyBatis SELECT with a conditional WHERE", () => {
+  const sql = `<select id="findUsers" parameterType="map" resultType="User">
+    SELECT id, name FROM users
+    <where>
+      <choose>
+        <when test="role == 'admin'">status IN (0, 1)</when>
+        <when test="deptId != null">AND department_id = #{deptId}</when>
+        <otherwise>status = 1</otherwise>
+      </choose>
+    </where>
+  </select>`;
+
+  it("prompts for condition inputs once even when no placeholder consumes them", () => {
+    expect(extractSqlParameters(sql)).toEqual(["role", "deptId"]);
+  });
+
+  it("renders only the first matching branch or the fallback using the existing literal rules", () => {
+    const role = { kind: "string" as const, value: "admin" };
+    const deptId = { kind: "number" as const, value: "0" };
+    expect(substituteSqlParameters(sql, { role, deptId })).toBe("SELECT id, name FROM users WHERE status IN (0, 1)");
+    expect(substituteSqlParameters(sql, { role: { ...role, value: "user" }, deptId })).toBe("SELECT id, name FROM users WHERE department_id = 0");
+    expect(substituteSqlParameters(sql, { role: { ...role, value: "user" }, deptId: { kind: "null", value: "" } })).toBe("SELECT id, name FROM users WHERE status = 1");
+  });
+
+  it("keeps bound quotes literal and treats typed null differently from empty text", () => {
+    const role = { kind: "string" as const, value: "staff" };
+    const quoted = { kind: "string" as const, value: "O'Reilly" };
+    expect(substituteSqlParameters(sql, { role, deptId: quoted })).toBe("SELECT id, name FROM users WHERE department_id = 'O''Reilly'");
+    expect(substituteSqlParameters(sql, { role, deptId: { kind: "string", value: "" } })).toBe("SELECT id, name FROM users WHERE department_id = ''");
+    expect(substituteSqlParameters(sql, { role })).toBe("SELECT id, name FROM users WHERE status = 1");
+  });
+
+  it.each(["mysql", "postgres"] as const)("blocks XML markup in the select, when and otherwise on %s", (databaseType) => {
+    for (const input of [sql.replace("FROM users", "FROM users <!-- table -->"), sql.replace("status IN (0, 1)", "<![CDATA[status < 2]]>"), sql.replace("status = 1", "<?filter enabled?> status = 1")]) {
+      expect(hasUnsupportedMyBatisChoice(input, { databaseType })).toBe(true);
+      expect(substituteSqlParameters(input, {}, { databaseType })).toMatch(/^<select /);
+    }
+    expect(hasUnsupportedMyBatisChoice(sql.replace("status = 1", "status < 2"), { databaseType })).toBe(false);
+  });
+
+  it("distinguishes a quoted string from an OGNL character and rejects coercion", () => {
+    const options = { databaseType: "mysql" as const };
+    expect(hasUnsupportedMyBatisChoice(sql.replace("'admin'", "'A'"), options)).toBe(true);
+    const text = sql.replace(`test="role == 'admin'"`, `test='role == "A"'`);
+    expect(substituteSqlParameters(text, { role: { kind: "string", value: "A" } }, options)).toContain("WHERE status IN (0, 1)");
+    for (const kind of ["number", "boolean", "raw"] as const) {
+      const values = { role: { kind, value: kind === "boolean" ? "true" : "1" } };
+      expect(substituteSqlParameters(sql, values, options)).toBe(sql);
+    }
+  });
+
+  it("does not unwrap disabled, incomplete, unsupported or multi-statement mappings", () => {
+    expect(substituteSqlParameters(sql, {}, { enabledSyntaxes: [] })).toBe(sql);
+    for (const input of [
+      sql.replace("role == 'admin'", "role.startsWith('a')"),
+      sql.replace("</when>", ""),
+      sql.replace("<choose>", "tenant_id = #{tenantId} AND <choose>"),
+      sql.replace("status = 1", "<if test='x'>status = 1</if>"),
+      sql.replace("status = 1", "<![CDATA[status < 2]]>"),
+      sql.replace("status = 1", "label = '</otherwise>'"),
+      sql.replace("status = 1", "status = 1; SELECT 2"),
+      sql + sql,
+    ]) {
+      expect(substituteSqlParameters(input, {})).toMatch(/^<select /);
+      expect(extractSqlParameters(input)).not.toContain("role");
+    }
   });
 });

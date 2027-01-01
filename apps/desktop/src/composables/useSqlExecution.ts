@@ -25,7 +25,7 @@ import { isDangerousSolrRequest } from "@/lib/solr/solrRequestRisk";
 import { isDangerousCouchDbRequest } from "@/lib/couchdb/couchdbRequestRisk";
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { isElasticsearchRestRequestText, parseElasticsearchRestRequestTarget, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility } from "@/lib/sql/sqlStatementRanges";
-import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlParameterSyntax } from "@/lib/sql/sqlParameters";
+import { extractSqlParameterDescriptors, hasUnsupportedMyBatisChoice, type SqlParameterDescriptor, type SqlParameterSyntax } from "@/lib/sql/sqlParameters";
 import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
 import { connectionScriptStatementOptions, hasConnectionScript, scriptConnectionIdentity, splitConnectionScriptStatements } from "@/lib/sql/sqlConnectionDirectives";
@@ -626,7 +626,12 @@ export function useSqlExecution(deps: {
     const toggles = resolveSqlVariableSyntaxToggles(settingsStore.editorSettings.sqlVariableSyntaxOverrides, databaseType, settingsStore.editorSettings.sqlVariableSubstitutionEnabled, compatibilityMode);
     const enabledSyntaxes = enabledSqlParameterSyntaxes(toggles);
     const parameterDatabaseType = kingbaseSqlDatabaseType(connection) ?? databaseType;
-    const parameters = extractSqlParameterDescriptors(sql, { databaseType: parameterDatabaseType, compatibilityMode, enabledSyntaxes });
+    const parameterOptions = { databaseType: parameterDatabaseType, compatibilityMode, enabledSyntaxes };
+    if (enabledSyntaxes.includes("mybatis") && hasUnsupportedMyBatisChoice(sql, parameterOptions)) {
+      toast(t("sqlParameters.unsupportedMyBatisChoice"), 5000);
+      return "blocked";
+    }
+    const parameters = extractSqlParameterDescriptors(sql, parameterOptions);
     if (!parameters.length) {
       return "skip";
     }

@@ -88,7 +88,10 @@ import { AI_ASSISTANT_TABLE_DROP_ROOT_SELECTOR } from "@/lib/ai/aiTableReference
 import { beginTableReferenceDragFeedback, isOverSqlEditorTarget, type TableReferenceDragFeedback } from "@/lib/editor/tableReferenceDragFeedback";
 import { formatSidebarObjectStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { dataTabOpenModeFromTreeClick } from "@/lib/sidebar/dataTabOpenPolicy";
-import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { effectiveDatabaseTypeForConnection, transferDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { connectionIsDorisFamilyCatalogCapable, isSchemaAware, supportsTransfer } from "@/lib/database/databaseFeatureSupport";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { isTransferPairSupported } from "@/lib/database/transferObjectKinds";
 import { isDatabaseVGroupMember, isTableVGroupGroupableRowType, selectedTableVGroupMoveTargets, tableVGroupIdFromNodeId } from "@/lib/table/tableVGroup";
 import { findTreeNodeById } from "@/lib/sql/newQueryContext";
 import { resolveDatabaseVGroupDropTarget, resolveTableVGroupDropTarget, setTableVGroupDropTargetNodeId, tableVGroupDropTargetNodeId, tableVGroupDropTargetPosition } from "@/lib/sidebar/sidebarTableVGroupDrag";
@@ -1407,6 +1410,7 @@ let pendingTableReferenceDrag: {
 
 let draggingTableReferencePayload: QueryEditorTableReferencePayload | null = null;
 let databaseDragSource: TreeNode | null = null;
+let transferDrag: { rows: SidebarTableCopyTarget[]; tables: string[]; selection: string[] } | undefined;
 
 let referenceDragFeedback: TableReferenceDragFeedback | null = null;
 
@@ -1432,6 +1436,7 @@ function tableReferenceDragLabel(payload: QueryEditorTableReferencePayload): str
 
 function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
   if (!canDragTableReference.value) return null;
+  transferDrag = undefined;
   const selectedNodes = selectedTreeNodesInVisibleOrder();
   const tableCopyOptions = {
     tableNameSeparator: settingsStore.editorSettings.sidebarCopyTableNameSeparator,
@@ -1473,6 +1478,12 @@ function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
     });
   }
   const tableTargets = resolveSidebarTableCopyTargets(activeNode.value, selectedNodes);
+  const selection = connectionStore.selectedTreeNodeIds;
+  // 跨库传输必须完整保留同一来源的选择，不能把混选或已隐藏的对象缩减成一张表。
+  if (tableTargets.length && (!selection.includes(activeNode.value.id) || selection.length === tableTargets.length) && tableTargets.every(isTransferTable)) {
+    // 编辑器会去掉多表引用的首尾空格，传输需按拖拽开始时的原名校验和预填。
+    transferDrag = { rows: tableTargets, tables: tableTargets.map((row) => row.label), selection: [...selection] };
+  }
   if (tableTargets.length > 1) {
     return createMultiTableReferencePayload({
       connectionId: activeNode.value.connectionId,
@@ -1514,6 +1525,7 @@ function finishTableReferenceDrag() {
   pendingTableReferenceDrag = null;
   draggingTableReferencePayload = null;
   databaseDragSource = null;
+  transferDrag = undefined;
   vgroupDragTableNames = [];
   setTableVGroupDropTargetNodeId(null);
   referenceDragFeedback?.end();
@@ -1548,6 +1560,27 @@ function tableVGroupDropTargetFor(payload: QueryEditorTableReferencePayload, eve
   return resolveTableVGroupDropTarget(event.clientX, event.clientY, connectionStore.treeNodes, { ...payload, objectType: activeNode.value.type });
 }
 
+function isTransferTable(node: TreeNode) {
+  return node.type === "table" && !!node.label.trim() && (!node.objectName || node.objectName === node.label) && !node.catalog && !node.linkedServer && (!node.schema || node.schema === node.database);
+}
+
+function tableTransferDropTarget(event: MouseEvent) {
+  if (!transferDrag) return null;
+  const row = document.elementFromPoint?.(event.clientX, event.clientY)?.closest("[data-node-id]");
+  const target = findTreeNodeById(connectionStore.treeNodes, row?.getAttribute("data-node-id"));
+  if (target?.type !== "database" || !target.connectionId || !target.database || target.catalog || target.linkedServer || (target.schema && target.schema !== target.database)) return null;
+  const source = transferDrag.rows[0]!;
+  if (source.connectionId === target.connectionId && source.database === target.database) return null;
+  const from = connectionStore.getConfig(source.connectionId);
+  const to = connectionStore.getConfig(target.connectionId);
+  // 向导会为无明确模式的数据库自动选取默认模式，拖放时不能据此猜测目标。
+  if (!from || !to || connectionIsEffectivelyReadOnly(to) || [from, to].some((config) => isSchemaAware(config.db_type) || connectionIsDorisFamilyCatalogCapable(config) || mysqlDataCharsetEnabled(config))) return null;
+  const fromType = transferDatabaseTypeForConnection(from);
+  const toType = transferDatabaseTypeForConnection(to);
+  if (!supportsTransfer(fromType) || !supportsTransfer(toType) || !isTransferPairSupported(fromType, toType)) return null;
+  return target;
+}
+
 function onTableReferenceMouseMove(event: MouseEvent) {
   if (!pendingTableReferenceDrag && !draggingTableReferencePayload) return;
   if (!isPrimaryDragButtonHeld(event)) {
@@ -1564,7 +1597,7 @@ function onTableReferenceMouseMove(event: MouseEvent) {
     referenceDragFeedback?.update(event.clientX, event.clientY);
     const databaseTarget = databaseDragSource ? resolveDatabaseVGroupDropTarget(event.clientX, event.clientY, connectionStore.treeNodes, databaseDragSource, connectionStore.tableVGroupLayouts) : null;
     const dropTarget = databaseDragSource ? databaseTarget : tableVGroupDropTargetFor(draggingTableReferencePayload, event);
-    setTableVGroupDropTargetNodeId(dropTarget?.node.id ?? null, databaseTarget?.position ?? "inside");
+    setTableVGroupDropTargetNodeId(dropTarget?.node.id ?? tableTransferDropTarget(event)?.id ?? null, databaseTarget?.position ?? "inside");
     // 仅查询编辑器消费 hover 光标线事件；AI 面板不监听。命中判定含覆盖层拦截时的几何回退。
     if (isOverSqlEditorTarget(event.clientX, event.clientY)) {
       window.dispatchEvent(createTableReferenceHoverEvent({ clientX: event.clientX, clientY: event.clientY }));
@@ -1579,10 +1612,26 @@ function onTableReferenceMouseUp(event: MouseEvent) {
     suppressNextTableReferenceClick = true;
     const databaseTarget = databaseDragSource ? resolveDatabaseVGroupDropTarget(event.clientX, event.clientY, connectionStore.treeNodes, databaseDragSource, connectionStore.tableVGroupLayouts) : null;
     const dropTarget = databaseDragSource ? null : tableVGroupDropTargetFor(payload, event);
+    const transferTarget = !databaseTarget && !dropTarget ? tableTransferDropTarget(event) : null;
     if (databaseTarget && databaseDragSource) {
       connectionStore.moveTableToVGroup(databaseTarget.scope, databaseDragSource.database!, databaseTarget.groupId, databaseDragSource.type, { target: databaseTarget.node, position: databaseTarget.position });
     } else if (dropTarget) {
       for (const tableName of vgroupDragTableNames) connectionStore.moveTableToVGroup(dropTarget.node, tableName, dropTarget.groupId, activeNode.value.type);
+    } else if (transferDrag && transferTarget) {
+      const { rows, tables, selection } = transferDrag;
+      const current = connectionStore.selectedTreeNodeIds;
+      const visible = new Set(visibleTreeNodes());
+      const sameSelection = selection.length === current.length && selection.every((id, i) => current[i] === id);
+      const sameRows = rows.every((row, index) => visible.has(row) && isTransferTable(row) && row.label === tables[index] && row.database === payload.database && row.connectionId === payload.connectionId);
+      if (sameSelection && sameRows) {
+        connectionStore.transferSource = {
+          connectionId: payload.connectionId,
+          database: payload.database,
+          tables,
+          targetConnectionId: transferTarget.connectionId,
+          targetDatabase: transferTarget.database,
+        };
+      }
     } else {
       const target = document.elementFromPoint(event.clientX, event.clientY);
       if ((!databaseDragSource || databaseDragSource.type === "database") && target instanceof Element && target.closest(`[data-query-editor-root], ${AI_ASSISTANT_TABLE_DROP_ROOT_SELECTOR}`)) {

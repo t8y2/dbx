@@ -12079,6 +12079,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "Mostra i risultati delle query a destra",
     queryResultsOnRightDescription: "Mostra i risultati delle query a destra dell'editor SQL. Se disattivato, vengono visualizzati sotto l'editor.",
     shortcutGoToObjectDefinition: "Vai alla definizione dell'oggetto",
+    tabGroupDatabaseConnectionPrefix: "Prefisso del nome della connessione visualizzato nel raggruppamento per database",
+    tabGroupDatabaseConnectionPrefixDescription: "Ha effetto solo quando le schede sono raggruppate per database.",
     syncSnippetRememberTokenWeb: "Salvato in modo cifrato sul server DBX corrente",
     syncSnippetRememberPassphraseWeb: "Salva la password cifrata sul server DBX corrente",
     syncSnippetRememberPassphraseDescriptionWeb: "La password verrà salvata in modo cifrato sul server e non verrà scritta nello snapshot.",

@@ -11419,6 +11419,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
     shortcutGoToObjectDefinition: "Lompat ke definisi objek",
+    tabGroupDatabaseConnectionPrefix: "Awalan nama koneksi yang ditampilkan untuk pengelompokan database",
+    tabGroupDatabaseConnectionPrefixDescription: "Hanya berlaku saat tab dikelompokkan berdasarkan database.",
     syncSnippetRememberTokenWeb: "Disimpan terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseWeb: "Simpan kata sandi terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseDescriptionWeb: "Kata sandi akan disimpan terenkripsi di server dan tidak akan ditulis ke snapshot.",

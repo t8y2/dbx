@@ -13690,6 +13690,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
     shortcutGoToObjectDefinition: "Перейти к определению объекта",
+    tabGroupDatabaseConnectionPrefix: "Префикс имени подключения при группировке по базам данных",
+    tabGroupDatabaseConnectionPrefixDescription: "Действует только при группировке вкладок по базам данных.",
     syncSnippetRememberTokenWeb: "Шифруется и хранится на текущем сервере DBX",
     syncSnippetRememberPassphraseWeb: "Сохранять зашифрованный пароль на текущем сервере DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Пароль будет зашифрован и сохранён на сервере и не попадёт в снимок.",

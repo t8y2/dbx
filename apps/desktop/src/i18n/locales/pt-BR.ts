@@ -12480,6 +12480,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "Exibir resultados da consulta à direita",
     queryResultsOnRightDescription: "Exibir os resultados da consulta à direita do editor SQL. Quando desativado, exibir abaixo do editor.",
     shortcutGoToObjectDefinition: "Ir para a definição do objeto",
+    tabGroupDatabaseConnectionPrefix: "Prefixo do nome da conexão exibido no agrupamento por banco de dados",
+    tabGroupDatabaseConnectionPrefixDescription: "Aplica-se somente quando as abas são agrupadas por banco de dados.",
     syncSnippetRememberTokenWeb: "Armazenado criptografado no servidor DBX atual",
     syncSnippetRememberPassphraseWeb: "Salvar a senha criptografada no servidor DBX atual",
     syncSnippetRememberPassphraseDescriptionWeb: "A senha será salva criptografada no servidor e não será gravada no snapshot.",

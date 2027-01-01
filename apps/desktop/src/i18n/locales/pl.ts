@@ -11481,6 +11481,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
     shortcutGoToObjectDefinition: "Przejdź do definicji obiektu",
+    tabGroupDatabaseConnectionPrefix: "Prefiks nazwy połączenia wyświetlany w grupowaniu baz danych",
+    tabGroupDatabaseConnectionPrefixDescription: "Działa tylko wtedy, gdy karty są grupowane według bazy danych.",
     syncSnippetRememberTokenWeb: "Zapisane w postaci zaszyfrowanej na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",

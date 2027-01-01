@@ -14047,6 +14047,8 @@ export default withEnglishFallback({
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
     shortcutGoToObjectDefinition: "ไปยังคำจำกัดความของอ็อบเจ็กต์",
+    tabGroupDatabaseConnectionPrefix: "แสดงคำนำหน้าชื่อการเชื่อมต่อเมื่อจัดกลุ่มฐานข้อมูล",
+    tabGroupDatabaseConnectionPrefixDescription: "มีผลเฉพาะเมื่อจัดกลุ่มแท็บตามฐานข้อมูลเท่านั้น",
     syncSnippetRememberTokenWeb: "เข้ารหัสและบันทึกไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseWeb: "บันทึกรหัสผ่านที่เข้ารหัสไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseDescriptionWeb: "รหัสผ่านจะถูกเข้ารหัสและบันทึกไว้ที่เซิร์ฟเวอร์ และจะไม่ถูกเขียนลงในสแนปช็อต",

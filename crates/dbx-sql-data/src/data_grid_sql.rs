@@ -5700,6 +5700,7 @@ pub fn is_grid_insert_omitted_column(
 ) -> bool {
     is_synthetic_row_id(database_type, name)
         || is_sqlserver_rowversion_column(database_type, column_info)
+        || is_clickhouse_computed_column(database_type, column_info)
         || ((!include_computed_columns || database_type == Some(DatabaseType::Postgres))
             && is_non_identity_generated_column(column_info))
         || (!include_computed_columns && is_sqlserver_computed_column(database_type, column_info))
@@ -5713,6 +5714,7 @@ fn is_grid_update_omitted_column(
 ) -> bool {
     is_synthetic_row_id(database_type, name)
         || is_clickhouse_key_column(database_type, column_info, name, primary_key_set)
+        || is_clickhouse_computed_column(database_type, column_info)
         || is_non_identity_generated_column(column_info)
         || is_sqlserver_computed_column(database_type, column_info)
 }
@@ -5739,6 +5741,24 @@ fn is_clickhouse_partition_key_column(
         && column_info.and_then(|column| column.extra.as_deref()).is_some_and(|extra| {
             extra.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_').any(|part| part == "partition_key")
         })
+}
+
+/// `MATERIALIZED` and `ALIAS` columns are computed by ClickHouse, which refuses an explicit
+/// value. An `EPHEMERAL` column is not stored, so it cannot be read to be written again.
+pub fn is_clickhouse_computed_column_extra(extra: Option<&str>) -> bool {
+    extra.is_some_and(|extra| {
+        extra
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .any(|part| matches!(part, "materialized" | "alias" | "ephemeral"))
+    })
+}
+
+fn is_clickhouse_computed_column(
+    database_type: Option<DatabaseType>,
+    column_info: Option<&DataGridColumnInfo>,
+) -> bool {
+    database_type == Some(DatabaseType::ClickHouse)
+        && is_clickhouse_computed_column_extra(column_info.and_then(|column| column.extra.as_deref()))
 }
 
 /// SQL Server `timestamp`/`rowversion` columns are server-generated counters:
@@ -6787,6 +6807,20 @@ mod tests {
             let constant_folded = result_rowids(&connection, "task_id = 'order_no'");
             assert_ne!(constant_folded, original, "常量化右值会改变结果集，因此列间比较必须拒绝导入");
         }
+    }
+
+    #[test]
+    fn clickhouse_computed_columns_are_never_written() {
+        for extra in ["materialized", "partition_key, alias", "ephemeral"] {
+            let info = column("b", "UInt32", false, Some(extra));
+            let clickhouse = Some(DatabaseType::ClickHouse);
+            for include_computed in [false, true] {
+                assert!(is_grid_insert_omitted_column(clickhouse, Some(&info), Some("b"), include_computed), "{extra}");
+            }
+            assert!(is_grid_update_omitted_column(clickhouse, Some(&info), Some("b"), &[]), "{extra}");
+        }
+        let info = column("b", "UInt32", false, Some("partition_key"));
+        assert!(!is_grid_insert_omitted_column(Some(DatabaseType::ClickHouse), Some(&info), Some("b"), false));
     }
 
     fn column(name: &str, data_type: &str, nullable: bool, extra: Option<&str>) -> DataGridColumnInfo {

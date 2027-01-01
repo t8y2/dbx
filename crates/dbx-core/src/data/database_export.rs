@@ -2681,6 +2681,8 @@ fn is_export_insert_column(
         && (database_type != Some(DatabaseType::Postgres) || !is_postgres_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Mysql) || !is_mysql_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Kingbase) || !is_postgres_computed_column_extra(column_extra))
+        && (database_type != Some(DatabaseType::ClickHouse)
+            || !crate::data_grid_sql::is_clickhouse_computed_column_extra(column_extra))
 }
 
 fn is_postgres_json_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {
@@ -6897,6 +6899,9 @@ async fn export_database_sql_core_inner_with_phases(
                             column.comment.as_deref(),
                             column.extra.as_deref(),
                         ))
+                        // Not even selected: ClickHouse has nothing to read for `EPHEMERAL`.
+                        && !(db_type == DatabaseType::ClickHouse
+                            && crate::data_grid_sql::is_clickhouse_computed_column_extra(column.extra.as_deref()))
                 })
                 .collect();
             let mut col_names = export_columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();

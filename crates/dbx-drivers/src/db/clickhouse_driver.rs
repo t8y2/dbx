@@ -949,6 +949,15 @@ pub async fn list_object_statistics(client: &ChClient, database: &str) -> Result
     Ok(result.data.iter().filter_map(|row| clickhouse_object_statistics_from_row(row, database)).collect())
 }
 
+/// The markers the writers of `INSERT` statements read: a partition key, and the default kinds
+/// of the columns that the server computes or that cannot be read back.
+fn clickhouse_column_extra(default_kind: &str, is_partition_key: bool) -> Option<String> {
+    let kind =
+        matches!(default_kind, "MATERIALIZED" | "ALIAS" | "EPHEMERAL").then(|| default_kind.to_ascii_lowercase());
+    let markers = is_partition_key.then(|| "partition_key".to_string()).into_iter().chain(kind).collect::<Vec<_>>();
+    (!markers.is_empty()).then(|| markers.join(", "))
+}
+
 pub async fn get_columns(client: &ChClient, database: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
     let sql = format!(
         "SELECT name, type, default_kind, default_expression, is_in_primary_key, is_in_partition_key, comment \
@@ -974,7 +983,7 @@ pub async fn get_columns(client: &ChClient, database: &str, table: &str) -> Resu
                 is_nullable,
                 column_default,
                 is_primary_key: is_pk,
-                extra: is_partition_key.then(|| "partition_key".to_string()),
+                extra: clickhouse_column_extra(default_kind, is_partition_key),
                 comment: row.get(6).and_then(|v| v.as_str()).filter(|value| !value.is_empty()).map(str::to_string),
                 numeric_precision: None,
                 numeric_scale: None,
@@ -1601,6 +1610,16 @@ mod tests {
                 result.unwrap();
             }
         }
+    }
+
+    #[test]
+    fn column_extra_marks_partition_keys_and_computed_columns() {
+        use super::clickhouse_column_extra;
+
+        assert_eq!(clickhouse_column_extra("", false), None);
+        assert_eq!(clickhouse_column_extra("DEFAULT", false), None);
+        assert_eq!(clickhouse_column_extra("ALIAS", false).as_deref(), Some("alias"));
+        assert_eq!(clickhouse_column_extra("MATERIALIZED", true).as_deref(), Some("partition_key, materialized"));
     }
 
     #[test]

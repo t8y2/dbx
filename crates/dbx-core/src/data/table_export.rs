@@ -1964,6 +1964,14 @@ async fn export_table_data_core_inner(
             &request.table_name,
         ))
         .await?;
+        // An `EPHEMERAL` column of ClickHouse is not stored, so selecting it fails.
+        let columns = columns
+            .into_iter()
+            .filter(|column| {
+                !(db_type == DatabaseType::ClickHouse
+                    && column.extra.as_deref().is_some_and(|extra| extra.contains("ephemeral")))
+            })
+            .collect::<Vec<_>>();
         let mut col_names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
         let mut column_types: Vec<Option<String>> = columns.iter().map(|c| Some(c.data_type.clone())).collect();
         let mut column_extras: Vec<Option<String>> = columns.iter().map(|c| c.extra.clone()).collect();

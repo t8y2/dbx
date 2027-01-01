@@ -2740,6 +2740,8 @@ export default withEnglishFallback({
     },
     contextMenu: {
       executeSelection: "Executar seleção",
+      parallelReads: "Executar consultas selecionadas de somente leitura em paralelo",
+      parallelReadsUnavailable: "Selecione pelo menos duas consultas independentes de somente leitura no modo de confirmação automática. Gravações, bloqueios, parâmetros e variáveis de sessão não são aceitos.",
       executeCurrent: "Executar SQL",
       export: "Exportar",
       exportQueryResultTo: "Exportar conjunto de resultados da consulta atual para {format}",

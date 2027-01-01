@@ -2979,6 +2979,8 @@ export default {
     },
     contextMenu: {
       executeSelection: "Execute selection",
+      parallelReads: "Run selected read-only queries in parallel",
+      parallelReadsUnavailable: "Select at least two independent read-only queries in autocommit mode. Writes, locks, parameters and session variables are not supported.",
       executeCurrent: "Execute SQL",
       executeScriptFromHere: "Execute Script from Here",
       executeAllWithoutTimeout: "Execute All (No Client Timeout This Run)",

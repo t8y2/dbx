@@ -2605,6 +2605,8 @@ export default withEnglishFallback({
     previewChangesNoStatement: "Sélectionnez une instruction UPDATE / INSERT / DELETE ou placez le curseur dessus pour prévisualiser ses modifications.",
     contextMenu: {
       executeSelection: "Exécuter la sélection",
+      parallelReads: "Exécuter en parallèle les requêtes en lecture seule sélectionnées",
+      parallelReadsUnavailable: "Sélectionnez au moins deux requêtes indépendantes en lecture seule en mode de validation automatique. Les écritures, verrous, paramètres et variables de session ne sont pas pris en charge.",
       executeCurrent: "Exécuter le SQL",
       export: "Exporter",
       exportQueryResultTo: "Exporter le résultat de la requête actuelle vers {format}",

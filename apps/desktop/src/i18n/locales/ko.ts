@@ -2581,6 +2581,8 @@ export default withEnglishFallback({
     },
     contextMenu: {
       executeSelection: "선택 영역 실행",
+      parallelReads: "선택한 읽기 전용 쿼리 병렬 실행",
+      parallelReadsUnavailable: "자동 커밋 모드에서 독립적인 읽기 전용 쿼리를 두 개 이상 선택하세요. 쓰기, 잠금, 매개변수 및 세션 변수는 지원하지 않습니다.",
       executeCurrent: "SQL 실행",
       export: "내보내기",
       exportQueryResultTo: "현재 쿼리 결과를 {format}(으)로 내보내기",

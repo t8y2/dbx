@@ -2912,6 +2912,8 @@ export default withEnglishFallback({
     },
     contextMenu: {
       executeSelection: "選択範囲を実行",
+      parallelReads: "選択した読み取り専用クエリを並列実行",
+      parallelReadsUnavailable: "自動コミットで独立した読み取り専用クエリを 2 つ以上選択してください。書き込み、ロック、パラメーター、セッション変数には対応していません。",
       executeCurrent: "SQLを実行",
       export: "エクスポート",
       exportQueryResultTo: "現在のクエリ結果セットを {format} にエクスポート",

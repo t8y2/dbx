@@ -2906,6 +2906,8 @@ export default withEnglishFallback({
     },
     contextMenu: {
       executeSelection: "执行选中 SQL",
+      parallelReads: "并行执行所选只读查询",
+      parallelReadsUnavailable: "请在自动提交模式下选中至少两条独立的只读查询。不支持写入、锁、参数或会话变量。",
       executeCurrent: "执行 SQL",
       executeScriptFromHere: "从此处执行 SQL 脚本",
       executeAllWithoutTimeout: "执行全部（本次不设客户端时限）",

@@ -2653,6 +2653,8 @@ export default withEnglishFallback({
     },
     contextMenu: {
       executeSelection: "Esegui selezione",
+      parallelReads: "Esegui in parallelo le query di sola lettura selezionate",
+      parallelReadsUnavailable: "Seleziona almeno due query indipendenti di sola lettura in modalità autocommit. Scritture, blocchi, parametri e variabili di sessione non sono supportati.",
       executeCurrent: "Esegui SQL",
       export: "Esporta",
       exportQueryResultTo: "Esporta il set di risultati della query corrente in {format}",

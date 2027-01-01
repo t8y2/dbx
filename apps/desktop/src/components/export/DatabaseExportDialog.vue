@@ -28,6 +28,7 @@ import { revealExportedPath } from "@/lib/export/exportPath";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { databaseExportFileStem, loadSavedDatabaseExportOptions, MAX_ROWS_PER_TABLE_LIMIT, MAX_SPLIT_SQL_PART_MB, MIN_ROWS_PER_TABLE_LIMIT, MIN_SPLIT_SQL_PART_MB, normalizeRowsPerTableLimit, saveDatabaseExportOptions, sortDatabaseTableNames } from "@/lib/export/databaseExportOptions";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
+import SqlServerSchemaSnapshot from "./SqlServerSchemaSnapshot.vue";
 import ExportExecutionMode from "@/components/export/ExportExecutionMode.vue";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
@@ -1372,6 +1373,8 @@ watch(
               </Select>
             </div>
           </div>
+
+          <SqlServerSchemaSnapshot v-if="open && database && !loadingMeta && !exportAllDatabases && store.getConfig(connectionId)?.db_type === 'sqlserver'" :connection-id="connectionId" :database="database" />
 
           <div v-if="!exportAllDatabases && schema && !isPostgresAllSchemas" class="space-y-2">
             <div class="flex items-center justify-between gap-2">

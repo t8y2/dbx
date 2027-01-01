@@ -72,8 +72,19 @@ pub(super) fn create_table_dialect(
             version: parse_version(server_version),
             settings: dialect_options.starrocks.unwrap_or_default(),
         })
+    } else if options.database_type == Some(DatabaseType::ClickHouse) {
+        Box::new(ClickHouseCreateTable)
     } else {
         Box::new(GenericCreateTable { unexpected_starrocks_options: dialect_options.starrocks.is_some() })
+    }
+}
+
+/// ClickHouse creates a `MergeTree` table only with a sorting key; a primary key alone gives one.
+struct ClickHouseCreateTable;
+impl CreateTableDialect for ClickHouseCreateTable {
+    fn after_columns(&self, _options: &TableStructureSqlOptions, primary_key: &str) -> String {
+        let sorting_key = if primary_key.is_empty() { "tuple()".to_string() } else { format!("({primary_key})") };
+        format!(" ENGINE = MergeTree ORDER BY {sorting_key}")
     }
 }
 

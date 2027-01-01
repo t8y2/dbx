@@ -118,8 +118,9 @@ async fn read_only_turso_rejects_import_writes_before_dispatch() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = turso_state(dir.path(), &listener).await;
     state.configs.write().await.get_mut("test").unwrap().read_only = true;
-    let error =
-        dbx_core::transfer::execute_on_pool(&state, "test", "INSERT INTO items (id) VALUES (7)").await.unwrap_err();
+    let error = Box::pin(dbx_core::transfer::execute_on_pool(&state, "test", "INSERT INTO items (id) VALUES (7)"))
+        .await
+        .unwrap_err();
     assert!(error.contains("Read-only"), "{error}");
     assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
 }

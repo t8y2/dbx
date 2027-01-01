@@ -756,8 +756,15 @@ pub fn repeating_changes_data(sql: &str, database_type: DatabaseType) -> bool {
             return crate::query_execution_sql::is_write_sql_for_database(statement, database_type);
         }
         // Nebula: the classifier takes the MATCH of nGQL for a write.
-        if database_type == DatabaseType::Nebula || READS.iter().any(|read| first.eq_ignore_ascii_case(read)) {
+        if database_type == DatabaseType::Nebula {
             return crate::query_execution_sql::contains_dangerous_sql_keyword(statement);
+        }
+        if READS.iter().any(|read| first.eq_ignore_ascii_case(read)) {
+            let dialect_name = format!("{database_type:?}");
+            let dialect = resolve_dialect(normalize_dialect(&dialect_name));
+            if Parser::parse_sql(dialect.as_ref(), statement).is_err() {
+                return crate::query_execution_sql::contains_dangerous_sql_keyword(statement);
+            }
         }
         let changes = |sql: &str| classify_sql_risk_for_database(sql, database_type) != Ok(SqlRisk::ReadOnly);
         changes(statement) && changes(&NEXTVAL.replace_all(&LOCK.replace(&code, ""), "currval$1"))
@@ -2682,6 +2689,7 @@ mod tests {
             (Postgres, "WITH a AS (DELETE FROM t RETURNING *) SELECT nextval('s'), * FROM a", true),
             (Postgres, "TABLE t", false),
             (Db2, "VALUES CURRENT DATE", false),
+            (Postgres, "VALUES (1), (2)", false),
             (DuckDb, "PIVOT t ON a USING sum(b)", false),
             (DuckDb, "SUMMARIZE t", false),
             (Sqlite, "PRAGMA table_info(t)", false),

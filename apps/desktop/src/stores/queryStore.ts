@@ -9714,9 +9714,24 @@ export const useQueryStore = defineStore("query", () => {
           : undefined;
       const queryResultMaxRows = tab.mode === "query" ? (options?.appendResult ? options.appendResult.maxRows : resolveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows, appliedQueryResultMaxRowsOverride)) : undefined;
 
+      // 原生MySQL单条读查询可保留原文。显式翻页、排序和追加仍按各自的执行计划取数。
+      let runOriginalMysqlQuery = false;
+      if (tab.mode === "query" && conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && settingsStore.editorSettings.mysqlQueryAutoPagination === false && !options?.pagination && !options?.appendResult && !options?.querySort && !options?.resultSortedSql) {
+        const assessment = classifySqlRisk(sqlToExecute, { dialect: effectiveDbType });
+        if (assessment.risk === "read" && assessment.statements.length === 1) {
+          const first = assessment.statements[0]?.firstKeyword;
+          runOriginalMysqlQuery = first === "select";
+          if (first === "with") {
+            // 只看公共表表达式之外的主查询，保留 SELECT INTO 的原有执行路径。
+            const topLevel = tokenizeSqlSemantic(sqlToExecute, "mysql", { mysqlDashCommentRequiresWhitespace: true, mysqlBackslashEscape: true }).filter((token) => token.depth === 0 && token.kind === "word");
+            runOriginalMysqlQuery = topLevel.some((token) => token.normalized === "select") && !topLevel.some((token) => token.normalized === "into");
+          }
+        }
+      }
+
       // An implicit T-SQL batch uses the regular query limit. A leading USE
       // script can paginate its separately identified final SELECT.
-      if (tab.mode === "query" && !implicitSqlServerBatch) {
+      if (tab.mode === "query" && !implicitSqlServerBatch && !runOriginalMysqlQuery) {
         sqlBeforeEditableRewrite = sqlToExecute;
         const prepareStatement = (statement: string) => prepareEditableQueryExecution(tab, statement, conn, effectiveDbType, executionDatabase, traceId, elapsed, executionConnectionId);
         const sameOracleTarget = effectiveDbType === "oracle" && executionConnectionId === tab.connectionId && targetDatabase === tab.database && targetSchema === tab.schema && executionCatalog === tab.catalog;

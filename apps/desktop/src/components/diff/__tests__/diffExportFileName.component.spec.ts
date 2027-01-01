@@ -14,18 +14,20 @@ import SchemaDiffDdlPanel from "../SchemaDiffDdlPanel.vue";
 import SchemaDiffDeployStep from "../SchemaDiffDeployStep.vue";
 import SchemaDiffDialog from "../SchemaDiffDialog.vue";
 
-const { save, exportQueryResultsXlsx, getDataCompareSession, getSchemaDiffSession, generateSchemaSyncPlan, executeQuery } = vi.hoisted(() => ({
+const { save, exportQueryResultsXlsx, getDataCompareSession, getSchemaDiffSession, generateSchemaSyncPlan, executeQuery, executeMulti, executeScriptWith2pc } = vi.hoisted(() => ({
   save: vi.fn(),
   exportQueryResultsXlsx: vi.fn(),
   getDataCompareSession: vi.fn(),
   getSchemaDiffSession: vi.fn(),
   generateSchemaSyncPlan: vi.fn(),
   executeQuery: vi.fn(),
+  executeMulti: vi.fn(),
+  executeScriptWith2pc: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
-vi.mock("@/lib/backend/api", async (importOriginal) => ({ ...(await importOriginal<object>()), exportQueryResultsXlsx, generateSchemaSyncPlan, executeQuery }));
+vi.mock("@/lib/backend/api", async (importOriginal) => ({ ...(await importOriginal<object>()), exportQueryResultsXlsx, generateSchemaSyncPlan, executeQuery, executeMulti, executeScriptWith2pc }));
 vi.mock("@/composables/useSchemaDiffSession", async (importOriginal) => ({ ...(await importOriginal<object>()), getSchemaDiffSession }));
 vi.mock("@/composables/useDataCompareSession", async (importOriginal) => ({ ...(await importOriginal<object>()), getDataCompareSession }));
 
@@ -205,4 +207,107 @@ it("keeps deploy edits made while the JDBC MySQL version refresh is pending", as
   await refresh.promise;
   await nextTick();
   expect(editor.state.doc.toString()).toBe("-- reviewed\n" + initial);
+});
+
+async function openDeployConfirmation(dbType: "clickhouse" | "mysql" = "clickhouse") {
+  const props = reactive({ open: false, sessionId: "deploy-target" });
+  mountDiffComponent(SchemaDiffDialog, props);
+  const connections = useConnectionStore();
+  connections.connections = [{ id: "target", name: "Destination", db_type: dbType, host: "localhost", port: 8123, username: "", password: "" }];
+  vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+  getSchemaDiffSession.mockReturnValue({
+    id: props.sessionId,
+    status: "completed",
+    config: {
+      sourceConnectionId: "source",
+      sourceDatabase: "src",
+      sourceSchema: "",
+      targetConnectionId: "target",
+      targetDatabase: "dest",
+      targetSchema: "",
+      sourceDbType: dbType,
+      targetDbType: dbType,
+      options: { ...DEFAULT_MYSQL_OPTIONS, functions: false },
+    },
+    result: { diffs: ["orders", "products", "items"].map((name) => ({ type: "added", objectType: "table", name })), syncSql: "" },
+  });
+  const definition = dbType === "clickhouse" ? "(id UInt32) ENGINE=Memory" : "(id INT)";
+  const sql = ["orders", "products", "items"].map((name) => `CREATE TABLE ${name} ${definition};`).join("\n");
+  executeQuery.mockResolvedValue({ rows: [["24.3.2.23"]] });
+  generateSchemaSyncPlan.mockResolvedValue({ syncSql: sql });
+  props.open = true;
+
+  const button = (label: string) =>
+    vi.waitFor(() => {
+      const el = [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === label);
+      expect(el).toBeDefined();
+      return el!;
+    });
+  (await button(en.diff.nextStepDeploy)).click();
+  await vi.waitFor(() => expect(document.querySelector(".deploy-sql-editor .cm-content")).toBeTruthy());
+  (await button(en.diff.deployToServer)).click();
+  const confirm = await button(en.diff.confirmDeploy);
+  return { sql, confirm, connections };
+}
+
+it("requires explicit approval before deploying native ClickHouse statements outside a transaction", async () => {
+  const { confirm, sql } = await openDeployConfirmation();
+  expect(confirm.disabled).toBe(true);
+  confirm.click();
+  await nextTick();
+  expect(executeMulti).not.toHaveBeenCalled();
+  expect(executeScriptWith2pc).not.toHaveBeenCalled();
+
+  const checkbox = confirm.closest('[role="dialog"]')?.querySelector<HTMLInputElement>("input[data-clickhouse-autocommit]");
+  expect(checkbox?.checked).toBe(false);
+  checkbox!.click();
+  await nextTick();
+  expect(confirm.disabled).toBe(false);
+  executeMulti.mockResolvedValue([{ statement_index: 0 }, { statement_index: 1 }, { statement_index: 2 }]);
+  confirm.click();
+  await vi.waitFor(() => expect(executeMulti).toHaveBeenCalledWith("target", "dest", sql, undefined, undefined, { continueOnError: false, maxRows: 1 }));
+  expect(executeMulti).toHaveBeenCalledTimes(1);
+  expect(executeScriptWith2pc).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("only reports continued execution when ClickHouse continue-on-error is selected (%s)", async (allowContinue) => {
+  const { confirm } = await openDeployConfirmation();
+  const dialog = confirm.closest('[role="dialog"]')!;
+  const consent = dialog.querySelector<HTMLInputElement>("input[data-clickhouse-autocommit]")!;
+  const resume = dialog.querySelector<HTMLInputElement>("input[type=checkbox]:not([data-clickhouse-autocommit])")!;
+  if (allowContinue) resume.click();
+  await nextTick();
+  expect(confirm.disabled).toBe(true);
+  consent.click();
+  await nextTick();
+  executeMulti.mockResolvedValue([{ statement_index: 0 }, { statement_index: 1, execution_error: true }, ...(allowContinue ? [{ statement_index: 2 }] : [])]);
+
+  confirm.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Statement failed"));
+  expect(executeMulti).toHaveBeenCalledTimes(1);
+  expect(executeMulti.mock.calls[0]?.[5].continueOnError).toBe(allowContinue);
+  expect(executeScriptWith2pc).not.toHaveBeenCalled();
+  expect(document.body.textContent?.includes(en.diff.deployCompletedWithErrorsTitle)).toBe(allowContinue);
+  if (!allowContinue) expect(document.body.textContent).toContain("#2: Statement failed");
+});
+
+it("rejects an approved ClickHouse deploy after its destination changes", async () => {
+  const { confirm, connections } = await openDeployConfirmation();
+  confirm.closest('[role="dialog"]')!.querySelector<HTMLInputElement>("input[data-clickhouse-autocommit]")!.click();
+  connections.connections[0]!.host = "other.invalid";
+  await nextTick();
+  confirm.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain(en.processList.oracleConnectionChanged));
+  expect(executeMulti).not.toHaveBeenCalled();
+  expect(executeScriptWith2pc).not.toHaveBeenCalled();
+});
+
+it("retains the normal deploy channel for other engines", async () => {
+  const { confirm } = await openDeployConfirmation("mysql");
+  expect(confirm.disabled).toBe(false);
+  expect(document.querySelector("input[data-clickhouse-autocommit]")).toBeNull();
+  executeScriptWith2pc.mockResolvedValue({ status: "committed" });
+  confirm.click();
+  await vi.waitFor(() => expect(executeScriptWith2pc).toHaveBeenCalledTimes(1));
+  expect(executeMulti).not.toHaveBeenCalled();
 });

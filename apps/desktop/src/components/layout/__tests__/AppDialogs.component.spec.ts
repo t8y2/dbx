@@ -19,6 +19,7 @@ async function mountDangerDialog(mode: "oracle-manual-ddl" | "confirm") {
         sqlParameterNames: [],
         activeDatabaseType: "oracle",
         showDangerDialog: true,
+        dangerKind: "sql",
         dangerDialogMode: mode,
         dangerSql: "DROP TABLE invoices",
         suppressDangerConfirm: false,

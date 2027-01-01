@@ -1032,6 +1032,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Hanya cari database yang dipilih",
     searchExpandedBranchesOnly: "Cari hanya di cabang yang diperluas",
     searchInSelectedDatabase: "Cari {name}",
+    hidePartitions: "Sembunyikan node partisi tabel",
   },
   savedSql: {
     mysqlReplacementScript: "Skrip penggantian MySQL",

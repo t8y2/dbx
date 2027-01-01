@@ -1424,6 +1424,7 @@ export default withEnglishFallback({
     noMatch: "没有匹配项",
   },
   sidebar: {
+    hidePartitions: "隐藏表分区节点",
     sqlServerDatabaseStatus: {
       restoring: "还原中",
       recovering: "恢复中",

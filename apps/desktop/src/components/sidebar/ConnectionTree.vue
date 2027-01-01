@@ -14,6 +14,8 @@ import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRunti
 import { useToast } from "@/composables/useToast";
 import { savedSqlClipboardFileIds } from "@/lib/savedSql/savedSqlClipboard";
 import { copySavedSqlFilesToSystemClipboard, isRecentFileClipboardCopy, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
+import { withoutPartitionRows } from "@/lib/sidebar/withoutPartitionRows";
+import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import type { ColumnInfo, ObjectSourceKind, QueryTab, TableInfo, TableNameFilter, TreeNode, TreeNodeType } from "@/types/database";
 import type { ElasticsearchIndexMetadataKind } from "@/lib/backend/tauri";
 import { listEventTriggers } from "@/lib/backend/api";
@@ -286,6 +288,9 @@ watch(selectedSearchDatabase, (database) => {
   if (!database) searchOnlySelectedDatabase.value = false;
 });
 const keepInactiveVisible = ref(false);
+const partitionsKey = "dbx.sidebar.hidePartitions";
+const hidePartitions = ref(safeLocalStorageGet(partitionsKey) === "1");
+watch(hidePartitions, (value) => safeLocalStorageSet(partitionsKey, value ? "1" : "0"));
 const searchCollapsedIds = ref<Set<string>>(new Set());
 const searchExpandedIds = ref<Set<string>>(new Set());
 let searchTimer: number | undefined;
@@ -456,6 +461,11 @@ const sidebarListOptionItems = computed(() => [
     disabled: regexMode.value || searchOnlyExpandedBranches.value,
   },
   {
+    value: "hide-partitions",
+    label: t("sidebar.hidePartitions"),
+    role: "menuitemcheckbox" as const,
+  },
+  {
     value: "opened-databases",
     label: t("settings.sidebarSearchOpenedDatabasesOnly"),
     role: "menuitemcheckbox" as const,
@@ -519,6 +529,7 @@ const selectedSidebarListOptions = computed(() => [
   ...selectedSearchScopes.value.map((scope) => `scope:${scope}`),
   ...(settingsStore.editorSettings.sidebarGlobalSearchLocal ? ["local-search"] : []),
   ...(settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && !activeSearchDatabase.value && !searchOnlyExpandedBranches.value && !settingsStore.editorSettings.sidebarGlobalSearchLocal ? ["opened-databases"] : []),
+  ...(hidePartitions.value ? ["hide-partitions"] : []),
   ...(searchOnlySelectedDatabase.value ? ["selected-database"] : []),
   ...(searchOnlyExpandedBranches.value ? ["expanded-branches"] : []),
 ]);
@@ -562,6 +573,10 @@ function selectSidebarListOption(value: string) {
   }
   if (value === "selected-database") {
     if (selectedSearchDatabase.value || searchOnlySelectedDatabase.value) searchOnlySelectedDatabase.value = !searchOnlySelectedDatabase.value;
+    return;
+  }
+  if (value === "hide-partitions") {
+    hidePartitions.value = !hidePartitions.value;
     return;
   }
   if (value === "opened-databases") {
@@ -1026,7 +1041,7 @@ watch(
 
 const connectionSearchNodeTypes = new Set<TreeNodeType>(["connection"]);
 const filteredNodes = computed(() => {
-  let nodes = displayedTreeNodes.value;
+  let nodes = hidePartitions.value ? withoutPartitionRows(displayedTreeNodes.value) : displayedTreeNodes.value;
   if (showConnectedConnectionsOnly.value) {
     nodes = filterSidebarTreeToConnectedConnections(nodes, store.connectedIds);
   }
@@ -1063,6 +1078,7 @@ const filteredNodes = computed(() => {
     const literalConnectionMatches = qualified && (!searchableNodeTypes.value || searchableNodeTypes.value.has("connection")) ? filterSidebarTree(nodes, deferredSearchQuery.value, searchCollapsedIds.value, connectionSearchNodeTypes, treeSearchOptions) : [];
     nodes = filterGloballyIndexedTables(nodes, literalConnectionMatches, database);
     nodes = mergeSidebarRemoteSearchResults(nodes, remoteSearchResults.value);
+    if (hidePartitions.value) nodes = withoutPartitionRows(nodes);
   }
   if (settingsStore.editorSettings.hideCommonColumns) {
     nodes = hideSidebarCommonColumns(nodes, resolveHiddenCommonColumnNames(settingsStore.editorSettings), (name, connectionId) => {
@@ -1086,7 +1102,7 @@ const filteredNodes = computed(() => {
 const navigationNodes = computed(() => {
   const query = deferredSearchQuery.value;
   if (!keepInactiveVisible.value || !query || activeSearchDatabase.value || (regexMode.value && compileSearchRegex(query).invalid)) return filteredNodes.value;
-  return retainInactiveSidebarNodes(displayedTreeNodes.value, filteredNodes.value, {
+  return retainInactiveSidebarNodes(hidePartitions.value ? withoutPartitionRows(displayedTreeNodes.value) : displayedTreeNodes.value, filteredNodes.value, {
     connectedIds: store.connectedIds,
     isChildrenLoaded: store.isTreeNodeChildrenLoaded,
     openDatabaseKeys: queryStore.openDatabaseKeys,
@@ -3957,7 +3973,7 @@ defineExpose({
               :items="sidebarListOptionItems"
               :selected-values="keepInactiveVisible && !activeSearchDatabase ? [...selectedSidebarListOptions, 'keep-inactive'] : selectedSidebarListOptions"
               :aria-label="sidebarListOptionsLabel"
-              :trigger-class="['shrink-0 h-6 w-6 flex items-center justify-center rounded border border-border hover:bg-accent', hasCustomSidebarListOptions || keepInactiveVisible ? 'text-primary bg-primary/10 border-primary/30' : 'text-muted-foreground'].join(' ')"
+              :trigger-class="['shrink-0 h-6 w-6 flex items-center justify-center rounded border border-border hover:bg-accent', hasCustomSidebarListOptions || hidePartitions || keepInactiveVisible ? 'text-primary bg-primary/10 border-primary/30' : 'text-muted-foreground'].join(' ')"
               item-icon-class="h-3.5 w-3.5"
               content-class="w-max min-w-0"
               max-height="calc(100vh - 16px)"

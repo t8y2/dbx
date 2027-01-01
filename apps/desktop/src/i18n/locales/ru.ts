@@ -1321,6 +1321,7 @@ export default withEnglishFallback({
     searchSelectedDatabaseOnly: "Искать только в выбранной базе данных",
     searchExpandedBranchesOnly: "Искать только в развёрнутых ветках",
     searchInSelectedDatabase: "Поиск {name}",
+    hidePartitions: "Скрыть узлы разделов таблицы",
   },
   savedSql: {
     mysqlReplacementScript: "Скрипт замены MySQL",

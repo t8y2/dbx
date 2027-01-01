@@ -75,6 +75,7 @@ import {
   missingTableVGroupMemberNames,
   moveTableToVGroup as moveTableToVGroupOp,
   normalizeTableVGroupLayout as normalizeTableVGroupLayoutOp,
+  matchesTableNameFilter,
   pruneTableVGroupMembers as pruneTableVGroupMembersOp,
   reorderTableVGroupEntry as reorderTableVGroupEntryOp,
   renameTableVGroup as renameTableVGroupOp,
@@ -5913,7 +5914,9 @@ export const useConnectionStore = defineStore("connection", () => {
       const collections = isMeilisearch
         ? sortSidebarNames(await withMetadataLoadTimeout(connectionId, api.meilisearchListIndexes(connectionId), "Meilisearch indexes")).map((name) => ({ name, aliases: [] as string[] }))
         : [...(await withMetadataLoadTimeout(connectionId, api.documentListCollections(connectionId, "default"), isSolr ? "Solr cores" : isCouchDb ? "CouchDB databases" : "Elasticsearch indices"))].sort((left, right) => compareSidebarNames(left.name, right.name));
-      const indexNodes = collections.map((collection) => {
+      const filter = getConfig(connectionId)?.db_type === "elasticsearch" ? activeTableNameFilterForScope({ connectionId, nodeKind: "connection" }) : undefined;
+      const visible = filter ? collections.filter((collection) => matchesTableNameFilter(collection.name, filter)) : collections;
+      const indexNodes = visible.map((collection) => {
         const aliases = collection.aliases?.filter((alias) => alias.trim());
         return {
           id: `${connectionId}:__collection:${collection.name}`,
@@ -5948,6 +5951,7 @@ export const useConnectionStore = defineStore("connection", () => {
           ],
           targetNode,
         ),
+        { trustEmptyConnectionChildren: !!filter },
       );
       targetNode.isExpanded = true;
     } catch (e) {

@@ -3112,6 +3112,9 @@ function openSidebarVisibleNacosNamespaces(node: TreeNode) {
 }
 
 function tableNameFilterScopeForNode(node: TreeNode): string | null {
+  if (node.type === "connection" && node.connectionId && store.getConfig(node.connectionId)?.db_type === "elasticsearch") {
+    return store.tableNameFilterScopeKey({ connectionId: node.connectionId, nodeKind: node.type });
+  }
   if (!node.connectionId || !hasTreeNodeDatabaseContext(node)) return null;
   return store.tableNameFilterScopeKey({
     connectionId: node.connectionId,

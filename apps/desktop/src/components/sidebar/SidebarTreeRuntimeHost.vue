@@ -8499,6 +8499,9 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
       }
     }
     const connectionId = node.connectionId;
+    if (connectionId && isConnected.value && currentDatabaseType() === "elasticsearch") {
+      items.push({ sidebarActionId: "contextMenu.tableNameFilters", label: t("contextMenu.tableNameFilters"), action: () => emit("open-table-name-filters", node), icon: ListFilter });
+    }
     if (connectionId && isConnected.value && currentDatabaseType() === "elasticsearch" && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(connectionId))) {
       items.push({ sidebarActionId: "contextMenu.elasticsearchCreateIndex", label: t("contextMenu.elasticsearchCreateIndex"), action: () => emit("create-elasticsearch-index", connectionId), icon: Plus });
     }

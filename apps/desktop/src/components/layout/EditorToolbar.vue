@@ -25,6 +25,7 @@ import {
   UnfoldVertical,
   SpellCheck2,
   MoreHorizontal,
+  WandSparkles,
   BetweenVerticalStart,
   Eye,
   WrapText,
@@ -48,6 +49,7 @@ import ProductionContextBadge from "@/components/common/ProductionContextBadge.v
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { isCompletedParallelResult } from "@/lib/sql/queryExecutionState";
+import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { useQueryStore } from "@/stores/queryStore";
 import { sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -468,6 +470,8 @@ const isTransactionActive = computed(() => !!props.txnSessionId);
 /** Auto-commit tab whose connection holds a transaction the user opened with
  *  `BEGIN` / `START TRANSACTION` and that DBX kept open (`Tx:A`). */
 const hasOpenAutoCommitTransaction = computed(() => props.autoCommitOpenTransaction === true);
+const desktopTransactions = isTauriRuntime() || !!(globalThis as { __DBX_SHELL__?: { isShell?: boolean } }).__DBX_SHELL__?.isShell;
+const smartTransaction = computed(() => queryStore.isSmartTransaction(props.activeTab));
 const isManualTransactionMode = computed(() => props.autoCommit === false || isTransactionActive.value);
 const transactionModeBadge = computed(() => (isManualTransactionMode.value ? "M" : "A"));
 // Sticky proven-read-only dialects (Oracle/OceanBase-Oracle/MySQL/PostgreSQL)
@@ -476,7 +480,7 @@ const transactionModeBadge = computed(() => (isManualTransactionMode.value ? "M"
 // that kept the user's explicit transaction always offers both actions: that
 // transaction exists only because the user asked for it.
 const showTxnActions = computed(() => {
-  if (hasOpenAutoCommitTransaction.value) return true;
+  if (hasOpenAutoCommitTransaction.value || (smartTransaction.value && isTransactionActive.value)) return true;
   if (props.stickyProvenReadOnlyState) return isTransactionActive.value && props.txnPossiblyDirty === true;
   return isTransactionActive.value;
 });
@@ -1120,6 +1124,23 @@ defineExpose({
         </DropdownMenuContent>
       </DropdownMenu>
       <div v-if="supportsTransaction" class="ml-1 flex items-center gap-0.5 border-l border-border/60 pl-1" role="group" :aria-label="transactionTooltip">
+        <Tooltip v-if="desktopTransactions && activeTab.mode === 'query' && !activeTab.objectSource && !activeTab.typeManagementDraft">
+          <TooltipTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon"
+              class="h-6 w-6"
+              :class="smartTransaction ? 'bg-primary/15 text-primary' : 'text-muted-foreground'"
+              :aria-label="t('toolbar.smartTransaction')"
+              :aria-pressed="smartTransaction"
+              :disabled="!queryStore.canToggleSmartTransaction(activeTab)"
+              @click="queryStore.toggleSmartTransaction(activeTab.id)"
+            >
+              <WandSparkles class="h-3.5 w-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent class="max-w-xs">{{ t("toolbar.smartTransactionHint") }}</TooltipContent>
+        </Tooltip>
         <!-- Transaction toggle -->
         <Tooltip>
           <TooltipTrigger as-child>
@@ -1128,7 +1149,7 @@ defineExpose({
               size="icon"
               class="h-6 w-8 px-1"
               :class="isManualTransactionMode ? 'bg-orange-100 text-orange-600 dark:bg-orange-900/30 dark:text-orange-300' : 'text-orange-600/70 hover:bg-orange-500/10 hover:text-orange-700 dark:text-orange-300/70 dark:hover:text-orange-200'"
-              :disabled="activeTab.isExecuting || activeTab.isExplaining || activeTab.txnStatus === 'opening' || activeTab.txnStatus === 'ending'"
+              :disabled="smartTransaction || activeTab.isExecuting || activeTab.isExplaining || activeTab.txnStatus === 'opening' || activeTab.txnStatus === 'ending'"
               :aria-label="transactionTooltip"
               :aria-pressed="isManualTransactionMode || hasOpenAutoCommitTransaction"
               @click="emit('update:autoCommit', autoCommit === false)"

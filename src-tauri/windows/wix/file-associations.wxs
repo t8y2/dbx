@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- Path is the main executable component and file in Tauri's MSI template.
+         Link this fragment through the feature containing that component. -->
+    <ComponentGroup Id="DbxFileAssociationCleanup">
+      <ComponentRef Id="Path" />
+    </ComponentGroup>
+    <!-- Use the installed copy and the invoking user's HKCU. A missing executable
+         or a registration owned by another installation must not block removal. -->
+    <CustomAction Id="DbxUnregisterFileAssociations" FileKey="Path"
+                  ExeCommand="--dbx-unregister-file-associations"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="DbxUnregisterFileAssociations" Before="RemoveFiles">
+        Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE
+      </Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

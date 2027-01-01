@@ -144,6 +144,50 @@ pub struct DriverStoreMigrationResult {
     pub migrated_agents: bool,
 }
 
+#[derive(serde::Deserialize)]
+pub struct FileAssociationChange {
+    extension: String,
+    enabled: bool,
+}
+
+#[tauri::command]
+pub fn windows_file_associations(window: Window, change: Option<FileAssociationChange>) -> Result<Vec<String>, String> {
+    if !is_workspace_window_label(window.label()) {
+        return Err("Workspace window required".into());
+    }
+    let update = change.as_ref().map(|item| (item.extension.as_str(), item.enabled));
+    #[cfg(windows)]
+    {
+        crate::windows_file_associations::apply(update).map_err(|error| error.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = update;
+        Err("Windows only".into())
+    }
+}
+
+#[tauri::command]
+pub fn open_windows_default_apps(window: Window, app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    if !cfg!(windows) || !is_workspace_window_label(window.label()) {
+        return Err("Windows only".into());
+    }
+    // The dedicated Windows 7 build predates the ms-settings: URI scheme.
+    if cfg!(target_vendor = "win7") {
+        let root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or("Missing Windows system directory")?;
+        return std::process::Command::new(root.join("System32").join("control.exe"))
+            .args(["/name", "Microsoft.DefaultPrograms", "/page", "pageFileAssoc"])
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+    }
+    app.opener().open_url("ms-settings:defaultapps", None::<&str>).map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub async fn load_desktop_settings(state: State<'_, Arc<AppState>>) -> Result<DesktopSettings, String> {
     state.storage.load_desktop_settings().await

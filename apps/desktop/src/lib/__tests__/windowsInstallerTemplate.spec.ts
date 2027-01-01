@@ -213,3 +213,141 @@ describe("Windows 7 fixed WebView2 runtime bundle", () => {
     expect(releaseWorkflow).toContain("target-feature=+crt-static");
   });
 });
+
+it("leaves Windows file associations opt-in and preserves other platform associations", () => {
+  const bundle = JSON.parse(readFileSync(resolve(process.cwd(), "src-tauri/tauri.conf.json"), "utf8")).bundle;
+  const windows = JSON.parse(readFileSync(resolve(process.cwd(), "src-tauri/tauri.windows.conf.json"), "utf8")).bundle;
+  const extensions = bundle.fileAssociations.flatMap((entry: { ext: string[] }) => entry.ext);
+  expect(extensions).toEqual(expect.arrayContaining(["sql", "db", "sqlite", "sqlite3", "duckdb"]));
+  expect({ ...bundle, ...windows }.fileAssociations).toEqual([]);
+  expect(template).not.toContain("!insertmacro APP_ASSOCIATE ");
+  expect(template).not.toContain("!insertmacro APP_UNASSOCIATE ");
+  const uninstall = template.slice(template.indexOf("Section Uninstall"));
+  expect(uninstall.indexOf("!insertmacro DbxForgetAssociation")).toBeGreaterThan(uninstall.indexOf("$UpdateMode <> 1"));
+  for (const ext of extensions) expect(uninstall).toContain('!insertmacro DbxForgetAssociation "' + ext + '"');
+});
+
+it("removes only matching DBX values and keeps unrelated registry entries", () => {
+  const cleanup = template.slice(template.indexOf("  ; Keep user selections across updates"), template.indexOf("  ; Delete deep links"));
+  expect(cleanup).not.toContain("DeleteRegKey HKCU");
+  expect(cleanup).toContain('DeleteRegKey /ifempty HKCU "Software\\com.dbx.app\\Capabilities\\FileAssociations"');
+  expect(cleanup).toContain('DeleteRegKey /ifempty HKCU "Software\\Classes\\com.dbx.app.File"');
+  expect(cleanup).toContain('"ApplicationName" "DBX"');
+  expect(cleanup).toContain('"ApplicationDescription" "DBX SQL Editor"');
+});
+
+it("remembers a handler only after a successful manual NSIS upgrade uninstall", () => {
+  const leave = template.split("Function PageLeaveReinstall")[1].split("FunctionEnd")[0];
+  expect(leave).toMatch(/StrCpy \$DbxPreviousAssociationDir ""[\s\S]*?\$UpdateMode = 1\s+Goto reinst_done/);
+  const uninstall = leave.split('ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""')[1];
+  const before = uninstall.split("ExecWait '$R1' $0")[0];
+  expect(before).toContain("${If} $R0 = 1");
+  expect(before).toContain("${AndIf} $PassiveMode <> 1");
+  expect(before).toContain("${AndIf} $DbxElevationCode <> 3");
+  expect(before).toContain("${AndIfNot} ${Silent}");
+  expect(before).toContain('$R1 S== "$\\"$4\\uninstall.exe$\\""');
+  expect(before).toContain('${FileExists} "$4\\${MAINBINARYNAME}.exe"');
+  expect(before).toContain('ReadRegStr $R8 HKCU "${UNINSTKEY}" "InstallLocation"');
+  expect(before).toContain('ReadRegStr $R9 HKCU "${UNINSTKEY}" "MainBinaryName"');
+  expect(before).toContain("Call DbxReadAssociationCommand");
+  expect(before).toContain('$R7 S== "$\\"$4\\${MAINBINARYNAME}.exe$\\" $\\"%1$\\""');
+  expect(before).toContain('StrCpy $5 "$4"');
+  expect(uninstall).toMatch(/ExecWait '\$R1' \$0[\s\S]*?\$0 <> 0[\s\S]*?Abort\s+\$\{EndIf\}\s+StrCpy \$R9 0[\s\S]*?DbxRepairLegacy[\s\S]*?StrCpy \$DbxPreviousAssociationDir "\$5"\s+reinst_done:/);
+});
+
+it("recovers the original handler after directory-page elevation without accepting a path from the command line", () => {
+  const init = template.split("Function .onInit")[1].split("FunctionEnd")[0];
+  expect(init).toMatch(/\$0 != \$PROFILE[\s\S]*?Quit[\s\S]*?Call DbxEnsureInstallAccess\s+Call DbxResumeAssociationUpgrade/);
+  const resume = template.split("Function DbxResumeAssociationUpgrade")[1].split("FunctionEnd")[0];
+  expect(resume).not.toContain("$CMDLINE");
+  expect(resume).not.toMatch(/(?:Write|Delete)Reg/);
+  expect(resume).toContain("$DbxElevationCode <> 2");
+  expect(resume).toContain("$UpdateMode = 1");
+  expect(resume).toContain("$PassiveMode = 1");
+  expect(resume).toContain("${Silent}");
+  expect(resume).toContain('RegOpenKeyExW(p 0x80000001, w "${UNINSTKEY}"');
+  expect(resume).toMatch(/RegCloseKey[\s\S]*?\$7 = 2[\s\S]*?ReadRegStr \$R8 HKCU "\$\{MANUPRODUCTKEY\}" ""\s+Call DbxReadAssociationCommand/);
+  expect(resume).toContain('$R7 S== "$\\"$R8\\${MAINBINARYNAME}.exe$\\" $\\"%1$\\""');
+  expect(resume).toContain('StrCpy $DbxPreviousAssociationDir "$R8"');
+});
+
+it("rechecks ownership after extraction and retargets only the shared DBX command", () => {
+  const owner = template.split("Function DbxReadAssociationCommand")[1].split("FunctionEnd")[0];
+  expect(owner).toContain('HKCU "Software\\RegisteredApplications" "com.dbx.app"');
+  expect(owner).toContain('$R7 == "Software\\com.dbx.app\\Capabilities"');
+  expect(owner).toContain('ReadRegStr $R7 HKCU "${DBX_FILE_COMMAND}" ""');
+  const move = template.split("Function DbxRetargetAssociation")[1].split("FunctionEnd")[0];
+  expect(move).toContain('$DbxPreviousAssociationDir == ""');
+  expect(move).toContain("$DbxPreviousAssociationDir == $INSTDIR");
+  expect(move).toContain('${OrIfNot} ${FileExists} "$INSTDIR\\${MAINBINARYNAME}.exe"');
+  expect(move).toContain('StrCpy $7 "$DbxPreviousAssociationDir\\${MAINBINARYNAME}.exe"');
+  expect(move).toContain("GetFileAttributesW(w r7) i .r7 ?e");
+  expect(move).toMatch(/\$7 != -1\s+Return/);
+  expect(move).toMatch(/\$8 != 2[^\n]*\n\s+\$\{AndIf\} \$8 != 3[^\n]*\n\s+Return/);
+  expect(move).toContain('StrCpy $R8 "$\\"$INSTDIR\\${MAINBINARYNAME}.exe$\\" $\\"%1$\\""');
+  expect(move).toContain('ReadRegStr $R7 HKCU "${MANUPRODUCTKEY}" ""');
+  expect(move).toMatch(/\$R7 S!= \$DbxPreviousAssociationDir\s+Return/);
+  expect(move).toContain("Call DbxReadAssociationCommand");
+  expect(move).toContain('$R7 S== "$\\"$DbxPreviousAssociationDir\\${MAINBINARYNAME}.exe$\\" $\\"%1$\\""');
+  expect(move.match(/(?:Write|Delete)Reg.*/g)).toEqual(['WriteRegStr HKCU "${DBX_FILE_COMMAND}" "" "$R8"']);
+  expect(move).toMatch(/\$\{IfNot\} \$\{Errors\}\s+StrCpy \$R9 1/);
+  const install = template.split("Section Install\n")[1].split("SectionEnd")[0];
+  expect(install).toMatch(/DbxExtractFile "" "\$\{MAINBINARYSRCPATH\}"[\s\S]*?Call DbxRetargetAssociation[\s\S]*?!insertmacro UPDATEFILEASSOC/);
+});
+
+it("checks both the installed command and the legacy default before restoring a backup", () => {
+  const retire = template.slice(template.indexOf("!macro DbxRetireAssociation"), template.indexOf("!macro DbxDeleteMatchingValue"));
+  expect(retire).toContain('${If} $R7 == "$INSTDIR\\${MAINBINARYNAME}.exe $\\"%1$\\""');
+  expect(retire).toContain('${If} $R7 == "${CLASS}"');
+  expect(retire).toContain('${OrIf} $R8 == "${CLASS}"');
+  expect(retire).toContain("${IfNot} ${Errors}");
+  expect(retire).not.toContain("DeleteRegKey");
+  const install = template.slice(template.indexOf("  ; Windows associations are opt-in"), template.indexOf("  ; Register deep links"));
+  expect(install).toContain('!insertmacro DbxRetireAssociation "sql" "SQL Script"');
+  for (const ext of ["db", "sqlite", "sqlite3", "duckdb"]) expect(install).toContain('!insertmacro DbxRetireAssociation "' + ext + '" "Database File"');
+  expect(install).toContain("!insertmacro UPDATEFILEASSOC");
+});
+
+it("repairs a self-referencing legacy backup only after the verified uninstall removed its class", () => {
+  const remember = template.split("!macro DbxRememberLegacy")[1].split("!macroend")[0];
+  const repair = template.split("!macro DbxRepairLegacy")[1].split("!macroend")[0];
+  expect(remember).toContain('$R7 S== "$4\\${MAINBINARYNAME}.exe $\\"%1$\\""');
+  expect(remember).toContain("StrCpy $DbxDefault_${EXT} $R7");
+  expect(remember).toContain("StrCpy $DbxBackup_${EXT} $6");
+  const read = template.split("!macro DbxReadLegacyDefault")[1].split("!macroend")[0];
+  expect(read).toMatch(/RegGetValueW[\s\S]*?\$7 = 2\s+ClearErrors[\s\S]*?\$\{Else\}\s+SetErrors/);
+  expect(repair).toContain("$DbxLegacy_${EXT} <> 0");
+  expect(repair).toContain("$DbxLegacy_${EXT} = 2");
+  expect(repair).toMatch(/\$DbxDefault_\$\{EXT\} == "\$\{CLASS\}"[\s\S]*?RegOpenKeyExW\(p 0x80000000[\s\S]*?\$\{Else\}[\s\S]*?RegOpenKeyExW\(p 0x80000001/);
+  expect(repair).toContain('$R7 == "${CLASS}"');
+  expect(repair).toContain("$R7 S== $DbxBackup_${EXT}");
+  expect(repair).toContain("$R8 S== $DbxBackup_${EXT}");
+  expect(repair).toContain('$DbxDefault_${EXT} != "${CLASS}"');
+  expect(repair).toContain('WriteRegStr HKCU "Software\\Classes\\.${EXT}" "" "$DbxDefault_${EXT}"');
+  expect(repair).toMatch(/RegOpenKeyExW[\s\S]*?\$7 = 2 ; ERROR_FILE_NOT_FOUND[\s\S]*?DeleteRegValue HKCU/);
+  expect(repair).not.toMatch(/DeleteRegKey|UserChoice/);
+  const leave = template.split("Function PageLeaveReinstall")[1].split("FunctionEnd")[0];
+  const run = leave.lastIndexOf("ExecWait '$R1' $0");
+  expect(run).toBeGreaterThan(0);
+  for (const ext of ["sql", "db", "sqlite", "sqlite3", "duckdb"]) {
+    expect(leave.slice(0, run)).toContain('!insertmacro DbxRememberLegacy "' + ext + '"');
+    expect(leave.slice(run)).toContain('!insertmacro DbxRepairLegacy "' + ext + '"');
+  }
+  const retire = template.split("!macro DbxRetireLegacyClass")[1].split("!macroend")[0];
+  expect(retire).toContain('$R7 == "$INSTDIR\\${MAINBINARYNAME}.exe $\\"%1$\\""');
+  expect(retire).not.toMatch(/DeleteRegKey (?!\/ifempty)/);
+});
+
+it("invokes per-user association cleanup before MSI removal, excluding repairs and upgrades", () => {
+  const tauri = resolve(process.cwd(), "src-tauri");
+  const wix = JSON.parse(readFileSync(resolve(tauri, "tauri.windows.conf.json"), "utf8")).bundle.windows.wix;
+  const fragment = readFileSync(resolve(tauri, wix.fragmentPaths[0]), "utf8");
+  expect(fragment).toContain('<ComponentGroup Id="' + wix.componentGroupRefs[0] + '">');
+  expect(fragment).toContain('FileKey="Path"');
+  expect(fragment).toContain('Execute="deferred" Impersonate="yes"');
+  expect(fragment).toContain('Action="DbxUnregisterFileAssociations" Before="RemoveFiles"');
+  expect(fragment).toContain('Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE');
+  expect(fragment).toContain('ExeCommand="--dbx-unregister-file-associations"');
+  const main = readFileSync(resolve(tauri, "src/main.rs"), "utf8");
+  expect(main).toMatch(/--dbx-unregister-file-associations[\s\S]*?dbx_lib::unregister_file_associations\(\);\s+return;[\s\S]*?dbx_lib::run\(\)/);
+});

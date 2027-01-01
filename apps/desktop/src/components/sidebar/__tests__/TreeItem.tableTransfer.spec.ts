@@ -71,3 +71,53 @@ it("distinguishes identically named databases on different connections", async (
   release();
   expect(store.transferSource).toMatchObject({ connectionId: "a", database: "sales", tables: ["orders"], targetConnectionId: "b", targetDatabase: "sales" });
 });
+
+it.each(["escape", "blur", "selection", "rename", "hidden", "blank", "catalog", "readOnly", "schema", "mixed", "targetLost"])("skips the transfer when the drag is cancelled or ambiguous (%s)", async (reason) => {
+  const { store, target, start, release, hit } = await mountTree();
+  if (reason === "blank") store.treeNodes[0]!.label = "";
+  if (reason === "catalog") target.catalog = "external";
+  if (reason === "schema") store.connections[0]!.db_type = "postgres";
+  if (reason === "mixed") store.treeNodes[1]!.type = "view";
+  start();
+  if (reason === "escape") document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  if (reason === "blur") window.dispatchEvent(new Event("blur"));
+  if (reason === "selection") store.selectedTreeNodeIds = [];
+  if (reason === "rename") store.treeNodes[1]!.label = "new_table";
+  if (reason === "hidden") store.treeNodes.splice(1, 1);
+  if (reason === "readOnly") store.connections[0]!.read_only = true;
+  if (reason === "targetLost") hit.mockReturnValue(null);
+  release();
+  expect(store.transferSource).toBeNull();
+  expect(tableVGroupDropTargetNodeId.value).toBeNull();
+});
+
+it("still moves tables into a local virtual group without opening transfer", async () => {
+  const { store, target, start, release } = await mountTree();
+  target.type = "table-vgroup";
+  target.database = "sales";
+  target.vgroupId = "local";
+  store.treeNodes = [{ id: "sales", connectionId: "a", database: "sales", label: "sales", type: "database", isExpanded: true, children: [...store.treeNodes] }];
+  const move = vi.spyOn(store, "moveTableToVGroup").mockImplementation(() => {});
+  start();
+  release();
+  expect(move.mock.calls.map((call) => call.slice(1, 3))).toEqual([
+    ["orders", "local"],
+    ["order lines", "local"],
+  ]);
+  expect(store.transferSource).toBeNull();
+});
+
+it("keeps the reference drop event for a SQL editor", async () => {
+  const { store, start, release, hit } = await mountTree();
+  const editor = document.createElement("div");
+  editor.setAttribute("data-query-editor-root", "");
+  hit.mockReturnValue(editor);
+  const drop = vi.fn();
+  window.addEventListener("dbx-table-reference-drop", drop);
+  onTestFinished(() => window.removeEventListener("dbx-table-reference-drop", drop));
+  start();
+  release();
+  expect(drop).toHaveBeenCalledOnce();
+  expect(drop.mock.calls[0]![0].detail.payload.tableReferences.map((entry: { tableName: string }) => entry.tableName)).toEqual(["orders", "order lines"]);
+  expect(store.transferSource).toBeNull();
+});

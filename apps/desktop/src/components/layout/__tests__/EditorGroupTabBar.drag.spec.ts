@@ -14,15 +14,18 @@ afterEach(() => {
   setActivePinia(undefined);
 });
 
-async function mountTabs() {
+async function mountTabs(split = false) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useQueryStore();
   const ids = ["a", "b", "c"].map((title) => store.createTab("conn", "db", title));
+  if (split) store.splitTabRight(ids[2]!);
   const group = store.groups[0]!;
   const host = document.createElement("div");
   document.body.append(host);
-  const app = createApp({ render: () => h(TooltipProvider, null, () => h(EditorGroupTabBar, { groupId: group.id, tabs: store.tabs, activeTabId: store.activeTabId })) });
+  const app = createApp({
+    render: () => h(TooltipProvider, null, () => store.groups.map((pane) => h(EditorGroupTabBar, { groupId: pane.id, tabs: store.tabs.filter((tab) => pane.tabIds.includes(tab.id)), activeTabId: pane.activeTabId }))),
+  });
   app.use(pinia);
   app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false }));
   app.mount(host);
@@ -40,7 +43,7 @@ async function mountTabs() {
     target.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: 14, buttons: type === "pointerup" ? 0 : 1, pointerId: 1, pointerType: "mouse", bubbles: true, cancelable: true }));
     await nextTick();
   };
-  return { tabs, ids, group, pointer };
+  return { tabs, ids, group, pointer, store };
 }
 
 it.each([
@@ -56,4 +59,38 @@ it.each([
   expect(group.tabIds).toEqual(ids);
   await pointer("pointerup", after);
   expect(group.tabIds).toEqual(order.map((index) => ids[index]));
+});
+
+it("stops at the last visible tab when the leading edge passes its outer edge and cancels cleanly", async () => {
+  const { tabs, group, ids, pointer } = await mountTabs();
+  await pointer("pointerdown", 116, tabs[1]);
+  await pointer("pointermove", 226);
+  expect(tabs[2]!.style.boxShadow).toContain("-3px");
+  await pointer("pointercancel", 226);
+  expect(tabs[2]!.style.boxShadow).not.toContain("3px");
+  await pointer("pointerup", 226);
+  expect(group.tabIds).toEqual(ids);
+});
+
+it("retains the drag threshold and removes the preview when returning to the original slot", async () => {
+  const { tabs, group, ids, pointer } = await mountTabs();
+  await pointer("pointerdown", 115, tabs[1]);
+  await pointer("pointermove", 134);
+  expect(tabs[1]!.style.opacity).toBe("");
+  await pointer("pointermove", 166);
+  expect(tabs[2]!.style.boxShadow).toContain("-3px");
+  await pointer("pointermove", 135);
+  expect(tabs[2]!.style.boxShadow).not.toContain("3px");
+  await pointer("pointerup", 135);
+  expect(group.tabIds).toEqual(ids);
+});
+
+it("uses the pointer rather than the projected edge when transferring between panes", async () => {
+  const { tabs, group, ids, pointer, store } = await mountTabs(true);
+  await pointer("pointerdown", 116, tabs[1]);
+  await pointer("pointermove", 306);
+  expect(tabs[2]!.style.boxShadow).toContain("inset 3px");
+  await pointer("pointerup", 306);
+  expect(group.tabIds).toEqual([ids[0]]);
+  expect(store.groups[1]!.tabIds).toEqual([ids[1], ids[2]]);
 });

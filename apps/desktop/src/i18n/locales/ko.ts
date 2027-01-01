@@ -5798,6 +5798,8 @@ export default withEnglishFallback({
     editDatabaseComment: "데이터베이스 주석",
     editDatabaseCommentPlaceholder: "데이터베이스 주석 입력...",
     createDuckDbFileSuccess: 'DuckDB 데이터베이스 파일 "{name}"이(가) 생성되어 연결되었습니다',
+    queryDuckDbFile: "로컬 CSV 또는 Parquet 파일 조회…",
+    invalidDuckDbFile: "경로에 와일드카드가 없는 로컬 CSV 또는 Parquet 파일 하나를 선택하세요.",
     createDuckDbFileDesktopOnly: "DuckDB 데이터베이스 파일 만들기는 데스크톱 앱에서만 사용할 수 있습니다",
     attachSqliteDatabaseSuccess: 'SQLite 데이터베이스 "{name}"이(가) 연결되었습니다',
     attachSqliteDatabaseDesktopOnly: "SQLite 데이터베이스 파일 연결은 데스크톱 앱에서만 사용할 수 있습니다",

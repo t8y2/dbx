@@ -5830,6 +5830,8 @@ export default withEnglishFallback({
     editDatabaseComment: "資料庫註解",
     editDatabaseCommentPlaceholder: "輸入資料庫註解...",
     createDuckDbFileSuccess: "DuckDB 資料庫檔案「{name}」已建立並附加",
+    queryDuckDbFile: "查詢本機CSV或Parquet檔案…",
+    invalidDuckDbFile: "請選擇路徑不含萬用字元的單一本機CSV或Parquet檔案。",
     createDuckDbFileDesktopOnly: "建立 DuckDB 資料庫檔案僅支援桌面端",
     attachSqliteDatabaseSuccess: "SQLite 資料庫「{name}」已附加",
     attachSqliteDatabaseDesktopOnly: "附加 SQLite 資料庫檔案僅支援桌面端",

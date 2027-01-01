@@ -4928,6 +4928,8 @@ export default withEnglishFallback({
     editDatabaseComment: "Veritabanı açıklaması",
     editDatabaseCommentPlaceholder: "Veritabanı açıklamasını girin...",
     createDuckDbFileSuccess: '"{name}" DuckDB veritabanı dosyası oluşturuldu ve eklendi',
+    queryDuckDbFile: "Yerel CSV veya Parquet dosyasını sorgula…",
+    invalidDuckDbFile: "Yolunda joker karakter olmayan tek bir yerel CSV veya Parquet dosyası seçin.",
     createDuckDbFileDesktopOnly: "DuckDB veritabanı dosyası oluşturmak yalnızca masaüstü uygulamasında kullanılabilir",
     attachSqliteDatabaseSuccess: '"{name}" SQLite veritabanı eklendi',
     attachSqliteDatabaseDesktopOnly: "SQLite veritabanı dosyası eklemek yalnızca masaüstü uygulamasında kullanılabilir",

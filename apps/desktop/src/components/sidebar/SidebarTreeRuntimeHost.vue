@@ -222,6 +222,7 @@ import { isCopySidebarSelectionShortcut, isDisconnectSidebarConnectionShortcut, 
 import { handleSidebarTreeDeleteShortcut } from "@/lib/sidebar/sidebarTreeDeleteShortcut";
 import { sidebarNodeSupportsStructureEdit } from "@/lib/sidebar/sidebarTreeStructureShortcut";
 import { canActivateExistingDataTableTab, dataTableDoubleClickAction } from "@/lib/tabs/dataTabActivation";
+import { duckDbFileQuery } from "@/lib/database/duckDbFileQuery";
 import { attachedDatabaseNameFromPath, buildCreateDatabaseSql, buildDuckDbAttachDatabaseSql, buildSqliteAttachDatabaseSql, supportsCreateDatabaseCharset, supportsCreateDatabaseLocale, uniqueAttachedDatabaseName } from "@/lib/database/createDatabaseSql";
 import { appendCreateDatabaseErrorHint } from "@/lib/database/createDatabaseErrorHints";
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
@@ -6590,6 +6591,43 @@ function ensureDuckDbFileExtension(path: string): string {
   return /\.(duckdb|db)$/i.test(path) ? path : `${path}.duckdb`;
 }
 
+function addDuckDbFileQuery(items: ContextMenuItem[], node: TreeNode) {
+  if (!isTauriRuntime() || !node.connectionId || (node.type !== "database" && node.type !== "connection") || !connectionStore.connectedIds.has(node.connectionId) || connectionStore.getConfig(node.connectionId)?.db_type !== "duckdb") return;
+  items.push({ sidebarActionId: "contextMenu.queryDuckDbFile", label: t("contextMenu.queryDuckDbFile"), icon: FileText, action: () => openDuckDbFileQuery(node) });
+}
+
+async function openDuckDbFileQuery(node: TreeNode) {
+  const connectionId = node.connectionId;
+  if (!connectionId || !isTauriRuntime()) return;
+  const config = connectionStore.getConfig(connectionId);
+  if (config?.db_type !== "duckdb" || !connectionStore.connectedIds.has(connectionId)) return;
+  const revision = connectionStore.connectionStateRevision(connectionId);
+  const selection = connectionStore.selectedTreeNodeId;
+  try {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const path = await open({ title: t("contextMenu.queryDuckDbFile"), multiple: false, filters: [{ name: "CSV / Parquet", extensions: ["csv", "parquet"] }] });
+    if (!path || typeof path !== "string") return;
+    const sql = duckDbFileQuery(path);
+    if (!sql) {
+      toast(t("contextMenu.invalidDuckDbFile"), 5000);
+      return;
+    }
+    if (
+      connectionStore.selectedTreeNodeId !== selection ||
+      activeNode.value.id !== node.id ||
+      activeNode.value.connectionId !== connectionId ||
+      !connectionStore.isCurrentConnectionStateRevision(connectionId, revision) ||
+      !connectionStore.connectedIds.has(connectionId) ||
+      connectionStore.getConfig(connectionId) !== config
+    )
+      return;
+    connectionStore.activeConnectionId = connectionId;
+    openSqlTemplateTab(connectionId, node.database ?? resolveDefaultDatabase(config, []), node.schema ?? config.default_schema, node.catalog, sql, path.split(/[\\/]/).pop());
+  } catch (error) {
+    toast(error instanceof Error ? error.message : String(error), 5000);
+  }
+}
+
 async function createDuckDbAttachedDatabaseFile() {
   const node = activeNode.value;
   if (!node.connectionId) return;
@@ -8493,6 +8531,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     const supportsAiContext = supportsAiAssistantContext(currentDatabaseType());
     if (supportsQueryActions) {
       items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
+      addDuckDbFileQuery(items, node);
       items.push({ sidebarActionId: "savedSql.openDefaultQuery", label: t("savedSql.openDefaultQuery"), action: () => newQuery({ reuseQueryTabByScope: true }), icon: TerminalSquare, shortcut: settingsStore.editorSettings.shortcuts.executeSql });
       if (supportsAiContext) {
         items.push(addToAiMenuItem(node));
@@ -8838,6 +8877,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (canCreateOracleTriggerAt(node)) items.push({ sidebarActionId: "contextMenu.createTrigger", label: t("contextMenu.createTrigger"), action: createOracleTrigger, icon: Plus });
     if (supportsConnectionQueryActions(currentDatabaseType())) {
       items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
+      addDuckDbFileQuery(items, node);
       items.push({ sidebarActionId: "savedSql.openDefaultQuery", label: t("savedSql.openDefaultQuery"), action: () => newQuery({ reuseQueryTabByScope: true }), icon: TerminalSquare, shortcut: settingsStore.editorSettings.shortcuts.executeSql });
       if (node.type === "database" && supportsAiAssistantContext(currentDatabaseType())) {
         items.push(addToAiMenuItem(node));

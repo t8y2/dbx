@@ -5289,6 +5289,8 @@ export default withEnglishFallback({
     editDatabaseComment: "Komentar database",
     editDatabaseCommentPlaceholder: "Masukkan komentar database...",
     createDuckDbFileSuccess: 'File database DuckDB "{name}" dibuat dan dilampirkan',
+    queryDuckDbFile: "Kueri berkas CSV atau Parquet lokal…",
+    invalidDuckDbFile: "Pilih satu berkas CSV atau Parquet lokal tanpa karakter pengganti di jalurnya.",
     createDuckDbFileDesktopOnly: "Membuat file database DuckDB hanya tersedia di aplikasi desktop",
     attachSqliteDatabaseSuccess: 'Database SQLite "{name}" dilampirkan',
     attachSqliteDatabaseDesktopOnly: "Melampirkan file database SQLite hanya tersedia di aplikasi desktop",

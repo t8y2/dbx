@@ -27,6 +27,7 @@ const primaryActions: Record<SidebarMenuScope, readonly string[]> = {
     "contextMenu.disconnectConnection",
     "contextMenu.reconnectConnection",
     "contextMenu.newQuery",
+    "contextMenu.queryDuckDbFile",
     "savedSql.openDefaultQuery",
     "contextMenu.openDatabaseBrowser",
     "connection.batchTestConnections",
@@ -36,7 +37,7 @@ const primaryActions: Record<SidebarMenuScope, readonly string[]> = {
   ],
   // Closing a database hides itself once the database is already closed, so it leads the database menu
   // and "browse objects" stays first for databases that cannot be closed.
-  database: ["contextMenu.closeDatabaseConnection", "contextMenu.openObjectBrowser", "contextMenu.newQuery", "savedSql.openDefaultQuery", "contextMenu.createTable", "contextMenu.createDatabase", "contextMenu.refreshChildren"],
+  database: ["contextMenu.closeDatabaseConnection", "contextMenu.openObjectBrowser", "contextMenu.newQuery", "contextMenu.queryDuckDbFile", "savedSql.openDefaultQuery", "contextMenu.createTable", "contextMenu.createDatabase", "contextMenu.refreshChildren"],
   schema: ["contextMenu.openObjectBrowser", "contextMenu.newQuery", "savedSql.openDefaultQuery", "contextMenu.createTable", "contextMenu.refreshChildren"],
   table: ["contextMenu.viewData", "contextMenu.openInNewDataTab", "contextMenu.editStructure", "contextMenu.newQuery", "contextMenu.refreshChildren"],
   view: ["contextMenu.viewData", "contextMenu.openInNewDataTab", "contextMenu.editView", "contextMenu.newQuery", "contextMenu.refreshChildren"],
@@ -97,7 +98,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
     "databaseBackup.title",
     "databaseSearch.open",
   ],
-  sql: ["contextMenu.generateSql", "contextMenu.copyGeneratedSql", "contextMenu.sqlHistory", "contextMenu.addToAi", "modelGeneration.title", "sqlFile.title"],
+  sql: ["contextMenu.generateSql", "contextMenu.copyGeneratedSql", "contextMenu.sqlHistory", "contextMenu.addToAi", "modelGeneration.title", "sqlFile.title", "contextMenu.queryDuckDbFile"],
   structure: [
     "contextMenu.forceRefreshTableStructures",
     "contextMenu.editObject",

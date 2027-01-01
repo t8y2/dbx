@@ -5336,6 +5336,8 @@ export default withEnglishFallback({
     editDatabaseComment: "Komentarz do bazy danych",
     editDatabaseCommentPlaceholder: "Wprowadź komentarz do bazy danych...",
     createDuckDbFileSuccess: "Plik bazy DuckDB „{name}” został utworzony i podłączony",
+    queryDuckDbFile: "Zapytanie do lokalnego pliku CSV lub Parquet…",
+    invalidDuckDbFile: "Wybierz jeden lokalny plik CSV lub Parquet bez symboli wieloznacznych w ścieżce.",
     createDuckDbFileDesktopOnly: "Tworzenie plików bazy danych DuckDB jest dostępne tylko w aplikacji na komputery",
     attachSqliteDatabaseSuccess: "Baza danych SQLite „{name}” została podłączona",
     attachSqliteDatabaseDesktopOnly: "Podłączanie plików baz SQLite jest dostępne tylko w aplikacji na komputery",

@@ -6344,6 +6344,8 @@ export default withEnglishFallback({
     editDatabaseComment: "数据库注释",
     editDatabaseCommentPlaceholder: "输入数据库注释...",
     createDuckDbFileSuccess: "DuckDB 数据库文件「{name}」已创建并附加",
+    queryDuckDbFile: "查询本地CSV或Parquet文件…",
+    invalidDuckDbFile: "请选择路径不含通配符的单个本地CSV或Parquet文件。",
     createDuckDbFileDesktopOnly: "新建 DuckDB 数据库文件仅支持桌面端",
     attachSqliteDatabaseSuccess: "SQLite 数据库「{name}」已附加",
     attachSqliteDatabaseDesktopOnly: "附加 SQLite 数据库文件仅支持桌面端",

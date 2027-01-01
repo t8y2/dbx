@@ -196,11 +196,16 @@ type databaseForm struct {
 // createDatabase asks for a new database on a connection.
 func (w *workspace) createDatabase(connectionID string) {
 	f := &w.admin.database
-	*f = databaseForm{open: true, at: target{ConnectionID: connectionID}, loading: true, loads: f.loads + 1, chosen: map[roleID]bool{}}
+	*f = databaseForm{open: true, at: target{ConnectionID: connectionID}, loads: f.loads + 1, chosen: map[roleID]bool{}}
 	load := f.loads
-	if w.databaseType(f.at) == "mysql" {
+	switch w.databaseType(f.at) {
+	case "mysql":
 		f.loadCharsets(w)
+	case "postgres":
+	default:
+		return // the accounts of other servers are not managed here
 	}
+	f.loading = true
 	w.background.run(func() func() {
 		roles, err := w.core.roles(connectionID)
 		return func() {

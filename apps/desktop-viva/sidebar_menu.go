@@ -112,6 +112,9 @@ func (s *sidebar) declareMenu(row ui.Box, n *treeNode) {
 			item("Edit Object", lucide.Pencil, func() { s.workspace.openEvent(n.at, n.object.Name, false) })
 			item("View", lucide.Eye, func() { s.workspace.openEvent(n.at, n.object.Name, true) })
 		case n.kind == objectNode && n.of.hasSource():
+			if n.of == procedureKind || n.of == functionKind {
+				item("Edit Object", lucide.Pencil, func() { s.openSource(n) }) // the same tab, as in the web client
+			}
 			item("View Source", lucide.FileCode, func() { s.openSource(n) })
 		}
 		if n.kind == connectionNode && s.workspace.queryable(n.at) || n.kind == databaseNode || n.kind == schemaNode || data {

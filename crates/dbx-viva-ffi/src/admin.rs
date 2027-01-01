@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::session::{Session, Target};
+use crate::tree::ObjectRequest;
 
 #[derive(Deserialize)]
 pub(crate) struct AdminRequest {
@@ -39,8 +40,11 @@ enum Change {
     DropSchema {
         name: String,
     },
+    /// `value` is "close" to end what else uses the database first, as only SQL Server can.
     DropDatabase {
         name: String,
+        #[serde(default)]
+        value: String,
     },
     CommentDatabase {
         name: String,
@@ -86,6 +90,44 @@ fn mysql_template(what: &str, database: &str, after: &str) -> String {
     let name = quote_table_identifier(Some(DatabaseType::Mysql), &format!("new_{}", what.to_lowercase()));
     let database = quote_table_identifier(Some(DatabaseType::Mysql), database);
     format!("DELIMITER $$\n\nCREATE {what} {database}.{name}{after}\nEND$$\n\nDELIMITER ;")
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TriggerState {
+    #[serde(flatten)]
+    trigger: ObjectRequest,
+    enabled: bool,
+}
+
+/// The statement that turns a trigger on or off, as in `triggerToggleSql.ts`.
+fn trigger_statement(
+    database_type: DatabaseType,
+    schema: Option<&str>,
+    table: Option<&str>,
+    name: &str,
+    enabled: bool,
+) -> Result<String, String> {
+    let quoted = |name: &str| quote_table_identifier(Some(database_type), name);
+    let qualified = |name: &str| match schema.filter(|schema| !schema.is_empty()) {
+        Some(schema) => format!("{}.{}", quoted(schema), quoted(name)),
+        None => quoted(name),
+    };
+    let table = table.filter(|table| !table.is_empty());
+    let state = if enabled { "ENABLE" } else { "DISABLE" };
+    use DatabaseType::*;
+    Ok(match database_type {
+        SqlServer => {
+            let on = table.map_or("DATABASE".into(), qualified);
+            format!("{state} TRIGGER {} ON {on};", qualified(name))
+        }
+        Oracle | OceanbaseOracle | Dameng | Xugu => format!("ALTER TRIGGER {} {state};", qualified(name)),
+        Firebird => format!("ALTER TRIGGER {} {};", quoted(name), if enabled { "ACTIVE" } else { "INACTIVE" }),
+        Postgres | Kingbase | OpenGauss | Vastbase | Highgo | Uxdb | Gaussdb | Kwdb => {
+            let table = table.ok_or("The table of the trigger is not known.")?;
+            format!("ALTER TABLE {} {state} TRIGGER {};", qualified(table), quoted(name))
+        }
+        _ => return Err("This server cannot turn a trigger off.".into()),
+    })
 }
 
 #[derive(Deserialize)]
@@ -145,11 +187,11 @@ impl Session {
                 }
                 Ok(format!("ALTER SCHEMA {} RENAME TO {};", quote(&name), quote(&value)))
             }
-            Change::DropDatabase { name } => Ok(build_drop_database_sql(DatabaseNameSqlOptions {
+            Change::DropDatabase { name, value } => Ok(build_drop_database_sql(DatabaseNameSqlOptions {
                 database_type,
                 name,
                 identifier_quote: None,
-                close_existing_connections: false,
+                close_existing_connections: value == "close",
             })),
             Change::CommentDatabase { name, value } => comment(DatabasePropertyTarget::Database, name, value),
             Change::CommentSchema { name, value } => comment(DatabasePropertyTarget::Schema, name, value),
@@ -209,6 +251,13 @@ impl Session {
                 ))
             }
         }
+    }
+
+    pub(crate) fn trigger_state(&self, request: TriggerState) -> Result<String, String> {
+        let TriggerState { trigger, enabled } = request;
+        let database_type = self.database_type(&trigger.target.connection_id)?;
+        let schema = trigger.target.schema.as_deref();
+        trigger_statement(database_type, schema, trigger.table.as_deref(), &trigger.name, enabled)
     }
 
     /// How MySQL writes text in a database unless a table says otherwise.
@@ -345,6 +394,16 @@ mod tests {
             mysql_template("PROCEDURE", "my`shop", "()\nBEGIN\n  SELECT 1;"),
             "DELIMITER $$\n\nCREATE PROCEDURE `my``shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND$$\n\nDELIMITER ;"
         );
+    }
+
+    #[test]
+    fn a_trigger_is_turned_off_where_it_is() {
+        let off = |database_type, table| trigger_statement(database_type, Some("s"), table, "t", false);
+        assert_eq!(off(DatabaseType::SqlServer, Some("o")).unwrap(), "DISABLE TRIGGER [s].[t] ON [s].[o];");
+        assert_eq!(off(DatabaseType::SqlServer, None).unwrap(), "DISABLE TRIGGER [s].[t] ON DATABASE;");
+        assert_eq!(off(DatabaseType::Postgres, Some("o")).unwrap(), "ALTER TABLE \"s\".\"o\" DISABLE TRIGGER \"t\";");
+        assert_eq!(off(DatabaseType::Oracle, None).unwrap(), "ALTER TRIGGER \"s\".\"t\" DISABLE;");
+        assert!(off(DatabaseType::Postgres, None).is_err() && off(DatabaseType::Mysql, Some("o")).is_err());
     }
 
     #[test]

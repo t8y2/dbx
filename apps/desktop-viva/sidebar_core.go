@@ -117,9 +117,10 @@ type treePartition struct {
 }
 
 type treeTrigger struct {
-	Name   string `json:"name"`
-	Event  string `json:"event"`
-	Timing string `json:"timing"`
+	Name    string `json:"name"`
+	Event   string `json:"event"`
+	Timing  string `json:"timing"`
+	Enabled *bool  `json:"enabled"` // nil when the server does not tell
 }
 
 type treeType struct {

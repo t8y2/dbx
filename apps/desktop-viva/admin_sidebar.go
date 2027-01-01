@@ -190,11 +190,24 @@ func (w *workspace) editSchemaComment(at target, comment string) {
 // connection.
 func (w *workspace) dropDatabase(at target) {
 	name := at.Database
+	// SQL Server refuses to drop a database that other sessions use.
+	var options func() bool
+	closes := false
+	if w.databaseType(at) == "sqlserver" {
+		options = func() bool {
+			return checkOption(&closes, "Close existing connections before dropping", "SQL Server refuses to drop a database that other sessions still use. Their sessions are disconnected first (SET SINGLE_USER WITH ROLLBACK IMMEDIATE), which rolls back their running queries and uncommitted transactions.")
+		}
+	}
 	w.changes.ask(w, changeQuestion{
-		at: target{ConnectionID: at.ConnectionID}, source: fromSidebar, subject: name, title: "Drop Database", action: "Drop Database",
+		options: options,
+		at:      target{ConnectionID: at.ConnectionID}, source: fromSidebar, subject: name, title: "Drop Database", action: "Drop Database",
 		message: trf(`Are you sure you want to drop database "%s"? This will permanently delete the database and all its data.`, name),
 		write: func() ([]string, error) {
-			sql, err := w.core.adminStatement(at, dropDatabase, name, "")
+			value := ""
+			if closes {
+				value = "close"
+			}
+			sql, err := w.core.adminStatement(at, dropDatabase, name, value)
 			return []string{sql}, err
 		},
 		done: w.changed(trf(`Database "%s" dropped`, name), func() {

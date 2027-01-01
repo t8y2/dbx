@@ -93,6 +93,34 @@ func (n *treeNode) trigger() (objectRequest, bool) {
 	return objectRequest{target: n.at, Name: n.label[:strings.LastIndex(n.label, " (")], Kind: triggerKind, Table: n.object.Name}, true
 }
 
+// togglesTriggers reports whether the server can turn a trigger off and on again.
+func togglesTriggers(databaseType string) bool {
+	return slices.Contains([]string{"sqlserver", "oracle", "oceanbase-oracle", "dameng", "postgres", "kingbase", "opengauss", "vastbase", "highgo", "uxdb", "gaussdb", "kwdb", "xugu", "firebird"}, databaseType)
+}
+
+// toggleTrigger turns the trigger of a node on or off.
+func (s *sidebar) toggleTrigger(n *treeNode, trigger objectRequest, enabled bool) {
+	w := s.workspace
+	w.background.run(func() func() {
+		var sql string
+		err := w.core.call("admin.triggerState", struct {
+			objectRequest
+			Enabled bool `json:"enabled"`
+		}{trigger, enabled}, &sql)
+		return func() {
+			if err != nil {
+				w.reportOperation(err)
+				return
+			}
+			message := trf(`Trigger "%s" disabled.`, trigger.Name)
+			if enabled {
+				message = trf(`Trigger "%s" enabled.`, trigger.Name)
+			}
+			w.runChange(changeQuestion{at: n.at, source: fromSidebar, subject: trigger.Name, statements: []string{sql}, done: w.changed(message, func() { s.refresh(n.parent) })})
+		}
+	})
+}
+
 // triggerItems are the entries of the menu of a trigger.
 func (s *sidebar) triggerItems(n *treeNode, menu *ui.MenuItems) {
 	trigger, ok := n.trigger()
@@ -102,6 +130,15 @@ func (s *sidebar) triggerItems(n *treeNode, menu *ui.MenuItems) {
 	w := s.workspace
 	if menu.Item(tr("View Source")).Icon(lucide.CodeXml).Clicked() {
 		ui.After(func() { w.openSource(trigger, n.label) })
+	}
+	if togglesTriggers(w.databaseType(n.at)) && !n.at.isLinked() {
+		// Both when the server does not tell whether it is on.
+		if (n.enabled == nil || !*n.enabled) && menu.Item(tr("Enable Trigger")).Icon(lucide.Play).Clicked() {
+			ui.After(func() { s.toggleTrigger(n, trigger, true) })
+		}
+		if (n.enabled == nil || *n.enabled) && menu.Item(tr("Disable Trigger")).Icon(lucide.Ban).Clicked() {
+			ui.After(func() { s.toggleTrigger(n, trigger, false) })
+		}
 	}
 	if menu.Item(tr("Drop Trigger")).Icon(lucide.Trash2).Destructive().Clicked() {
 		ui.After(func() {

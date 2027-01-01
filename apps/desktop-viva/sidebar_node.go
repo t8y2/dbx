@@ -71,6 +71,7 @@ type treeNode struct {
 	about    string    // the description of a namespaceNode
 	vectors  bool      // a databaseNode of Milvus
 	linked   linkedPlace
+	enabled  *bool         // of a trigger, when the server tells
 	whole    bool          // a group of which all pages are being loaded
 	filter   *objectFilter // what a group lists, in the copy that is loaded
 }
@@ -126,7 +127,7 @@ func (n *treeNode) adopt(children []*treeNode) {
 	for i, child := range children {
 		if old := before[child.identity()]; old != nil {
 			old.label, old.comment, old.note, old.object = child.label, child.comment, child.note, child.object
-			old.index, old.nullable, old.standard, old.keys = child.index, child.nullable, child.standard, child.keys
+			old.index, old.nullable, old.standard, old.keys, old.enabled = child.index, child.nullable, child.standard, child.keys, child.enabled
 			old.about = child.about
 			old.adoptPartitions(child)
 			children[i] = old
@@ -397,6 +398,7 @@ func partitionNodes(group *treeNode, partitions []treePartition) []*treeNode {
 func triggerNodes(group *treeNode, triggers []treeTrigger) []*treeNode {
 	return group.details(len(triggers), func(i int, node *treeNode) {
 		node.label = triggers[i].Name + " (" + triggers[i].Timing + " " + triggers[i].Event + ")"
+		node.enabled = triggers[i].Enabled
 	})
 }
 

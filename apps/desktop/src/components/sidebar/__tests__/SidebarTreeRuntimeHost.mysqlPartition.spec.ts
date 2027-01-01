@@ -48,3 +48,59 @@ it("keeps the database, table and partition separate in a menu query", async () 
   expect(query.tabs[0]).toMatchObject({ database: "sales.eu", sql: "SELECT * FROM `sales.eu`.`sales orders` PARTITION (`p``1`);" });
   expect(execute).not.toHaveBeenCalled();
 });
+
+it.each(["mariadb", "tdsql", "doris", "starrocks"])("does not infer native syntax from %s partition metadata", (profile) => {
+  const { action, doubleClick, connect } = mountSidebar(profile);
+  expect(action(partition)).toBeUndefined();
+  doubleClick(partition);
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it("requires the raw partition name and a complete MySQL table identity", () => {
+  const { action, doubleClick, connect } = mountSidebar();
+  for (const node of [
+    { ...partition, objectName: undefined },
+    { ...partition, database: "" },
+    { ...partition, tableName: " " },
+    { ...partition, type: "subpartition" as const },
+  ]) {
+    expect(action(node)).toBeUndefined();
+    doubleClick(node);
+  }
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it("rechecks server support after connecting and never falls back to a whole table query", async () => {
+  const { action, query, store, connect } = mountSidebar();
+  const config = store.connections[0]!;
+  const oldVersion = { productVersion: "5.5.62" };
+  connect.mockImplementationOnce(async () => {
+    config.database_info = oldVersion;
+  });
+  await action(partition)!();
+  expect(query.tabs).toHaveLength(0);
+  expect(action(partition)).toBeUndefined();
+  for (const [productVersion, allowed] of [
+    ["5.6.1", false],
+    ["5.6.2", true],
+    ["5.7.44-log", true],
+    ["8.0.36", true],
+    ["8.0-MyCat", false],
+  ] as const) {
+    config.database_info = { productVersion };
+    expect(Boolean(action(partition))).toBe(allowed);
+  }
+});
+
+it("discards a late first connection when a same-named partition in another database wins", async () => {
+  const { action, doubleClick, connect, query } = mountSidebar();
+  const pending = Promise.withResolvers<void>();
+  connect.mockReturnValueOnce(pending.promise);
+  const first = action(partition)!();
+  doubleClick({ ...partition, id: "other", database: "archive" });
+  await vi.waitFor(() => expect(query.tabs).toHaveLength(1));
+  pending.resolve();
+  await first;
+  expect(query.tabs).toHaveLength(1);
+  expect(query.tabs[0]).toMatchObject({ database: "archive", sql: "SELECT * FROM `archive`.`orders` PARTITION (`p2026`);" });
+});

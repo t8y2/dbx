@@ -866,6 +866,8 @@ const allResultExportSheets = computed(() => {
     result: activeEffectiveDatabaseType.value === "neo4j" ? projectNeo4jNodeResult(item.result) : item.result,
     sql: item.index === props.activeTab.activeResultIndex ? queryResultExecutionSql(props.activeTab) : queryResultSqlWithPreamble(item.result),
     captureSourceValues: () => queryStore.captureResultLegacyValuesForExport(tabId, item.result),
+    captureSqlReader: isBatchResultIncomplete(item.result, props.activeTab) ? () => queryStore.captureTabResultForExport(tabId, item.result) : undefined,
+    resolveInsertMetadata: () => queryStore.resolveResultMetadataForBatch(tabId, item.result),
   }));
 });
 
@@ -1309,10 +1311,13 @@ function setRedisResultViewMode(mode: RedisResultViewMode) {
 }
 
 function selectOutputView(tabId: string, view: TabOutputView) {
-  queryStore.updateTabUiState(tabId, {
-    activeOutputView: view,
-    autoSwitchedToMessagesDuringExecution: false,
-  });
+  const tab = props.activeTab;
+  if (tab.id === tabId && (tab.isExecuting || tab.resultOutput)) {
+    const output = (tab.resultOutput ??= {});
+    output.selectedViewWhileRunning = tab.isExecuting ? view : undefined;
+    output.autoSwitchedToMessages = false;
+  }
+  queryStore.updateTabUiState(tabId, { activeOutputView: view });
   emit("update:activeOutputView", tabId, view);
 }
 
@@ -1675,14 +1680,23 @@ watch(
   },
 );
 
+const singleOutputStatement = computed(() => props.activeTab.resultOutput?.statementCount === 1 && (props.activeTab.batchSqlExecution?.total ?? 1) === 1);
 watch(
   () => liveResultMessages.value?.length ?? 0,
   (count, previousCount) => {
-    if (count > 0 && !previousCount && props.activeTab.isExecuting && !props.editorOnly && !hasTabularResult.value && (props.activeOutputView === "result" || props.activeOutputView === "summary")) {
-      queryStore.updateTabUiState(props.activeTab.id, {
-        activeOutputView: "messages",
-        autoSwitchedToMessagesDuringExecution: true,
-      });
+    if (
+      count > 0 &&
+      !previousCount &&
+      (!singleOutputStatement.value || settingsStore.editorSettings.nonTabularOutput !== "summary") &&
+      !props.activeTab.resultOutput?.selectedViewWhileRunning &&
+      props.activeTab.isExecuting &&
+      !props.editorOnly &&
+      !hasTabularResult.value &&
+      (props.activeOutputView === "result" || props.activeOutputView === "summary")
+    ) {
+      const output = (props.activeTab.resultOutput ??= {});
+      output.autoSwitchedToMessages = true;
+      queryStore.updateTabUiState(props.activeTab.id, { activeOutputView: "messages" });
       emit("update:activeOutputView", props.activeTab.id, "messages");
     }
   },
@@ -1710,9 +1724,9 @@ watch(
       emit("update:activeOutputView", props.activeTab.id, "result");
       return;
     }
-    if (hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
+    if (!props.activeTab.resultOutput?.selectedViewWhileRunning && hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
       const result = props.activeTab.result;
-      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result) : "summary");
+      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result, undefined, singleOutputStatement.value ? settingsStore.editorSettings.nonTabularOutput : undefined) : "summary");
       return;
     }
   },
@@ -2380,7 +2394,7 @@ async function selectResultRun(runId: string) {
     if (tab.activeResultRunId === activeResultRunId && tab.resultViewGeneration === resultViewGeneration && !tab.isExecuting && tab.resultRuns?.some((run) => run.id === runId)) toast(t("tabs.missingResultRun"), 4000);
     return false;
   }
-  emit("update:activeOutputView", props.activeTab.id, "result");
+  emit("update:activeOutputView", tab.id, tab.resultOutput?.selectedViewWhileRunning ?? "result");
   return true;
 }
 

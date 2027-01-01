@@ -4323,6 +4323,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Видимые прямые предоставления прав",
     postgresTablePrivilegesReview: "Подтвердите изменения привилегий, которые будут применены к текущей таблице.",
     copyExtractorMultiColumnFormat: "Многоколоночный формат умного копирования",
+    ruleFormatInvalid: "Правило недействительно: проверьте JSON и значения сопоставления, длина не более 500 символов.",
+    ruleFormatHelp: "Правила можно задать с помощью JSON. Сначала проверьте map, затем сопоставьте самый длинный prefix; если совпадения нет, используйте else или исходное значение.",
     loadedViewPage: "Локально {page}/{pages}",
     loadedViewPages: "Переход к загруженным строкам представления без запроса к базе данных",
   },

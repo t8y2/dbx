@@ -3377,6 +3377,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
+    ruleFormatInvalid: "Kural geçersiz, JSON ve eşleme değerlerini kontrol edin, uzunluk 500 karakteri aşmamalıdır.",
+    ruleFormatHelp: "Kurallar JSON ile tanımlanabilir. Önce map'e bakılır, ardından en uzun prefix eşleştirilir; eşleşme yoksa else veya orijinal değer kullanılır.",
     loadedViewPage: "Yerel {page}/{pages}",
     loadedViewPages: "Yüklenmiş görünüm satırlarını konumlandırır, veritabanını yeniden sorgulamaz",
   },

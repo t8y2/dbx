@@ -1,3 +1,4 @@
+import { columnRuleTemplate, isColumnRuleTemplate } from "./columnFormatRules";
 import { displayCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
 import { formatBinaryColumnValue, isBinaryColumnFormat, type BinaryColumnFormat } from "@/lib/dataGrid/binaryCellDownload";
 import type { DataGridTypeVisualKind } from "@/lib/dataGrid/dataGridColumnType";
@@ -777,6 +778,14 @@ function formatMask(value: CellValue, formatter: Extract<ColumnFormatterConfig, 
 }
 
 function formatCustomTemplate(value: CellValue, template: string): string {
+  if (isColumnRuleTemplate(template)) {
+    const text = displayCellValue(value);
+    if (value === null) return text;
+    const picked = columnRuleTemplate(template, text);
+    if (picked === undefined) return text;
+    // One pass only: neither cell values nor dictionary labels are code.
+    return picked.replace(/\$\{(value|upper|lower|length)\}/g, (_, key: string) => (key === "value" ? text : key === "upper" ? text.toUpperCase() : key === "lower" ? text.toLowerCase() : String(text.length)));
+  }
   const text = displayCellValue(value);
   return template.replaceAll("${value}", text).replaceAll("${upper}", text.toUpperCase()).replaceAll("${lower}", text.toLowerCase()).replaceAll("${length}", String(text.length));
 }

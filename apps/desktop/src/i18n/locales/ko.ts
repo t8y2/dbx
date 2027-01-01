@@ -4193,6 +4193,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "표시되는 직접 권한 부여",
     postgresTablePrivilegesReview: "현재 테이블에 적용할 권한 변경 사항을 확인하세요.",
     copyExtractorMultiColumnFormat: "스마트 복사 다중 열 형식",
+    ruleFormatInvalid: "규칙이 올바르지 않습니다. JSON과 매핑 값을 확인하세요. 길이는 500자를 초과할 수 없습니다.",
+    ruleFormatHelp: "JSON으로 규칙을 정의할 수 있습니다. 먼저 map을 확인한 다음 가장 긴 prefix를 일치시키고, 일치하는 항목이 없으면 else 또는 원래 값을 사용합니다.",
     loadedViewPage: "로컬 {page}/{pages}",
     loadedViewPages: "이미 로드된 뷰 행으로 이동하며 데이터베이스를 다시 쿼리하지 않습니다",
   },

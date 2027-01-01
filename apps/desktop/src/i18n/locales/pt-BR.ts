@@ -4370,6 +4370,8 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Concessões diretas visíveis",
     postgresTablePrivilegesReview: "Confirme as alterações de privilégios que serão aplicadas à tabela atual.",
     copyExtractorMultiColumnFormat: "Formato de múltiplas colunas da cópia inteligente",
+    ruleFormatInvalid: "Regra inválida, verifique o JSON e os valores de mapeamento, comprimento não superior a 500 caracteres.",
+    ruleFormatHelp: "É possível definir regras com JSON. Primeiro consulte map, depois corresponda ao prefix mais longo; se não houver correspondência, use else ou o valor original.",
     loadedViewPage: "Local {page}/{pages}",
     loadedViewPages: "Localiza linhas da visualização já carregadas, sem consultar o banco de dados novamente",
   },

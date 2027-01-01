@@ -271,6 +271,7 @@ const draft = ref<DatabaseBackupSchedule>(newScheduleDraft());
 const editingHourlyPlan = computed(() => schedules.value.find((schedule) => schedule.id === editingScheduleId.value && schedule.frequency === "hourly"));
 const canSetHourlyStart = computed(() => !!editingHourlyPlan.value && draft.value.frequency === "hourly" && draft.value.enabled);
 const hourlyStart = ref("");
+const hourlyStartConflict = ref(false);
 const previewPending = ref(false);
 watch(canSetHourlyStart, (available) => {
   if (!available) hourlyStart.value = "";
@@ -327,6 +328,7 @@ const canSave = computed(() => {
     hasTableScope &&
     !saving.value &&
     !previewPending.value &&
+    !hourlyStartConflict.value &&
     !previewError.value &&
     !loadingDatabases.value
   );
@@ -342,16 +344,19 @@ watch(
       current = false;
     });
     previewPending.value = true;
+    hourlyStartConflict.value = false;
     try {
       const plan = draft.value;
       const saved = editingHourlyPlan.value;
       // 仅首次启动借用每日计划的时区和夏令时计算，实际保存的频率仍为按小时。
       const start = canSetHourlyStart.value && hourlyStart.value;
       const schedule = start ? { ...plan, frequency: "daily" as const, timeOfDay: start } : plan;
-      const keepStart = !start && saved?.enabled && canSetHourlyStart.value && saved.intervalHours === plan.intervalHours && saved.timeZone === plan.timeZone && saved.timeOfDay === plan.timeOfDay && saved.weekday === plan.weekday;
-      const time = keepStart ? plan.nextRunAt : await api.databaseBackupCommand<string>({ action: "preview", schedule });
+      const keepStart = saved?.enabled && canSetHourlyStart.value && saved.intervalHours === plan.intervalHours && saved.timeZone === plan.timeZone && saved.timeOfDay === plan.timeOfDay && saved.weekday === plan.weekday;
+      const time = !start && keepStart ? plan.nextRunAt : await api.databaseBackupCommand<string>({ action: "preview", schedule });
       if (current) {
         nextRunPreview.value = new Date(time);
+        // 重新启用或调整间隔时，同一时刻与旧客户端原样回传的计划无法区分。
+        hourlyStartConflict.value = !!start && !keepStart && nextRunPreview.value.getTime() === Date.parse(plan.nextRunAt);
         previewZone.value = draft.value.timeZone;
         previewError.value = "";
       }
@@ -364,6 +369,7 @@ watch(
   { immediate: true },
 );
 const scheduleOutputPathPreview = computed(() => {
+  if (hourlyStartConflict.value) return "";
   if (!draft.value.destinationDirectory.trim() || !databaseBackupRunDirectoryPatternIsValid(draft.value.runDirectoryPattern || "") || !databaseBackupFileNamePatternIsValid(draft.value.fileNamePattern || "")) return "";
   const directory = databaseBackupRunDirectory(draft.value.destinationDirectory, draft.value.runDirectoryPattern || "", draft.value.name.trim() || t("databaseBackup.defaultScheduleName"), nextRunPreview.value, "preview01", previewZone.value);
   return databaseBackupFilePath(directory, draft.value.name.trim() || t("databaseBackup.defaultScheduleName"), "database", nextRunPreview.value, "preview01", draft.value.outputCompression, draft.value.fileNamePattern, previewZone.value);
@@ -1252,13 +1258,14 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
         </div>
         <div v-if="canSetHourlyStart" class="space-y-2">
           <Label for="backup-hourly-start">{{ t("databaseBackup.hourlyStart") }}</Label>
-          <Input id="backup-hourly-start" v-model="hourlyStart" type="time" />
+          <Input id="backup-hourly-start" v-model="hourlyStart" type="time" :aria-invalid="hourlyStartConflict" />
+          <p v-if="hourlyStartConflict" role="alert" class="text-xs text-destructive">{{ t("databaseBackup.hourlyStartConflict") }}</p>
         </div>
         <div class="space-y-2">
           <Label>{{ t("databaseBackup.timeZone") }}</Label>
           <Input v-model="draft.timeZone" :aria-invalid="!!previewError" />
           <p v-if="previewError" class="text-xs text-destructive">{{ previewError }}</p>
-          <div v-else-if="!previewPending" class="text-xs text-muted-foreground">{{ t("databaseBackup.nextRunPreview", { time: formatDate(nextRunPreview.toISOString(), canSetHourlyStart ? previewZone : undefined) }) }}</div>
+          <div v-else-if="!previewPending && !hourlyStartConflict" class="text-xs text-muted-foreground">{{ t("databaseBackup.nextRunPreview", { time: formatDate(nextRunPreview.toISOString(), canSetHourlyStart ? previewZone : undefined) }) }}</div>
         </div>
 
         <div class="flex items-center justify-between gap-4 border-t border-border/70 pt-4">

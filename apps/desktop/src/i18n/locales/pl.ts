@@ -11828,6 +11828,7 @@ export default withEnglishFallback({
     frequencyDaily: "Codziennie",
     frequencyWeekly: "Cotygodniowo",
     intervalHours: "Interwał (godziny)",
+    hourlyStartConflict: "Ta godzina jest taka sama jak zapisana. Wybierz inną lub pozostaw pole puste, aby przeliczyć termin według interwału.",
     hourlyStart: "Godzina następnego uruchomienia (opcjonalnie, jednorazowo w strefie czasowej harmonogramu)",
     time: "Czas",
     weekday: "Dzień tygodnia",

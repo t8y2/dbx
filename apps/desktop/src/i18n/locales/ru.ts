@@ -14048,6 +14048,7 @@ export default withEnglishFallback({
     frequencyDaily: "Ежедневно",
     frequencyWeekly: "Еженедельно",
     intervalHours: "Интервал (часы)",
+    hourlyStartConflict: "Это время совпадает с сохранённым. Выберите другое время или оставьте поле пустым для пересчёта по интервалу.",
     hourlyStart: "Время следующего запуска (необязательно, один раз в часовом поясе расписания)",
     time: "Время",
     weekday: "День недели",

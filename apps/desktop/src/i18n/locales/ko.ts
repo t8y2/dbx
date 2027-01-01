@@ -12512,6 +12512,7 @@ export default withEnglishFallback({
     frequencyDaily: "매일",
     frequencyWeekly: "매주",
     intervalHours: "간격 (시간)",
+    hourlyStartConflict: "저장된 시작 시각과 같습니다. 다른 시각을 선택하거나 비워 두면 주기에 따라 다시 계산됩니다.",
     hourlyStart: "다음 시작 시각(선택 사항, 일정 시간대 기준으로 한 번만 적용)",
     time: "시간",
     weekday: "요일",

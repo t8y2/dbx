@@ -14403,6 +14403,7 @@ export default withEnglishFallback({
     frequencyDaily: "ทุกวัน",
     frequencyWeekly: "รายสัปดาห์",
     intervalHours: "ช่วงเวลา (ชั่วโมง)",
+    hourlyStartConflict: "เวลานี้ตรงกับเวลาที่บันทึกไว้ เลือกเวลาอื่นหรือเว้นว่างไว้เพื่อคำนวณใหม่ตามช่วงเวลา",
     hourlyStart: "เวลาเริ่มครั้งถัดไป (ไม่บังคับ ใช้ครั้งเดียวตามเขตเวลาของกำหนดการ)",
     time: "เวลา",
     weekday: "วันในสัปดาห์",

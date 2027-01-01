@@ -13927,6 +13927,7 @@ export default {
     frequencyDaily: "Daily",
     frequencyWeekly: "Weekly",
     intervalHours: "Interval (hours)",
+    hourlyStartConflict: "This matches the saved start. Choose a different time or leave it blank to restart from the interval.",
     hourlyStart: "Next start time (optional, once in the schedule time zone)",
     time: "Time",
     weekday: "Day of week",

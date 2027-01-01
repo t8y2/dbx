@@ -10918,6 +10918,7 @@ export default withEnglishFallback({
     frequencyDaily: "Gündəlik",
     frequencyWeekly: "Həftəlik",
     intervalHours: "İnterval (saat)",
+    hourlyStartConflict: "Seçilmiş vaxt yadda saxlanmış vaxtla eynidir. Başqa vaxt seçin və ya intervala görə yenidən hesablamaq üçün boş buraxın.",
     hourlyStart: "Növbəti başlama vaxtı (istəyə görə, cədvəlin saat qurşağında yalnız bir dəfə)",
     time: "Vaxt",
     weekday: "Həftənin günü",

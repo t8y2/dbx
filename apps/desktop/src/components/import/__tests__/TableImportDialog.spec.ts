@@ -242,4 +242,19 @@ describe("TableImportDialog", () => {
     await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
     expect(backend.importTableFile.mock.calls[0]?.[0]).toMatchObject({ database: "test", table: "incoming", createTable: true, batchSize: 5_000 });
   });
+
+  it("does not ask for the columns SQL Server fills itself", async () => {
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "sqlserver" });
+    backend.getColumns.mockResolvedValue([
+      { name: "id", data_type: "int", is_nullable: false, is_primary_key: true },
+      { name: "serial_no", data_type: "int", is_nullable: false, extra: "identity(1,1)" },
+      { name: "version", data_type: "timestamp", is_nullable: false },
+      { name: "total", data_type: "int", is_nullable: false, extra: "computed" },
+      { name: "name", data_type: "nvarchar", is_nullable: false },
+    ]);
+    await openWithCsv("customers");
+    await click("Next");
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("Required target columns are not mapped: name"));
+    expect(dialog()?.textContent).not.toContain("not mapped: serial_no");
+  });
 });

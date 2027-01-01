@@ -6,7 +6,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::connection::AppState;
-use crate::data_grid_sql::{format_grid_sql_literal as format_data_grid_sql_literal, DataGridColumnInfo};
+use crate::data_grid_sql::{
+    format_grid_sql_literal as format_data_grid_sql_literal, is_grid_insert_omitted_column, DataGridColumnInfo,
+};
 use crate::models::connection::DatabaseType;
 use crate::query::{execute_sql_statement_with_options, QueryExecutionOptions};
 use crate::schema::get_columns_core;
@@ -736,7 +738,12 @@ fn build_data_compare_sync_plan_from_refs(tables: &[DataCompareSyncPlanTableRef<
 
     for table in tables {
         insert_count += table.diff.added.len();
-        update_count += table.diff.modified.iter().filter(|row| has_writable_changes(row, table.column_info)).count();
+        update_count += table
+            .diff
+            .modified
+            .iter()
+            .filter(|row| has_writable_changes(table.database_type, row, table.column_info))
+            .count();
         delete_count += table.diff.removed.len();
         sync_statements.extend(table.pre_sync_statements.iter().cloned());
         sync_statements.extend(generate_data_sync_statements(&GenerateDataSyncSqlOptions {
@@ -1052,7 +1059,7 @@ fn generate_insert_sync_statements(
     let writable_columns = options
         .columns
         .iter()
-        .filter(|column| !is_non_identity_generated_column(column_info_for(column_info, column)))
+        .filter(|column| is_writable_sync_column(options.database_type, column_info, column))
         .collect::<Vec<_>>();
     let columns = writable_columns
         .iter()
@@ -1162,8 +1169,12 @@ fn generate_update_sync_statements(
     table: &str,
     column_info: &[DataGridColumnInfo],
 ) -> Vec<String> {
-    let writable_rows =
-        options.diff.modified.iter().filter(|row| has_writable_changes(row, column_info)).collect::<Vec<_>>();
+    let writable_rows = options
+        .diff
+        .modified
+        .iter()
+        .filter(|row| has_writable_changes(options.database_type, row, column_info))
+        .collect::<Vec<_>>();
     writable_rows
         .par_chunks(DATA_SYNC_CONDITION_BATCH_SIZE)
         .flat_map_iter(|chunk| {
@@ -1173,7 +1184,7 @@ fn generate_update_sync_statements(
             let changed_columns = options
                 .columns
                 .iter()
-                .filter(|column| !is_non_identity_generated_column(column_info_for(column_info, column)))
+                .filter(|column| is_writable_sync_column(options.database_type, column_info, column))
                 .filter(|column| chunk.iter().any(|row| row.changes.iter().any(|change| change.column == **column)))
                 .collect::<Vec<_>>();
             if changed_columns.is_empty() {
@@ -1227,7 +1238,7 @@ fn generate_single_update_statement(
     let assignments = row
         .changes
         .iter()
-        .filter(|change| !is_non_identity_generated_column(column_info_for(column_info, &change.column)))
+        .filter(|change| is_writable_sync_column(options.database_type, column_info, &change.column))
         .map(|change| {
             format!(
                 "{} = {}",
@@ -1783,14 +1794,22 @@ fn column_info_for<'a>(columns: &'a [DataGridColumnInfo], name: &str) -> Option<
     columns.iter().find(|column| column.name.to_ascii_lowercase() == normalized)
 }
 
-fn is_non_identity_generated_column(column_info: Option<&DataGridColumnInfo>) -> bool {
-    let extra = column_info.and_then(|column| column.extra.as_deref()).unwrap_or("").to_ascii_lowercase();
-    // Keep this aligned with data_grid_sql: identity also says "generated always" but remains explicitly writable.
-    extra.contains("generated always as") && !extra.contains("identity")
+/// Whether a sync statement can give the column a value. Generated, computed and rowversion columns are the
+/// server's own, by the rule an edit in the grid follows.
+fn is_writable_sync_column(
+    database_type: Option<DatabaseType>,
+    column_info: &[DataGridColumnInfo],
+    column: &str,
+) -> bool {
+    !is_grid_insert_omitted_column(database_type, column_info_for(column_info, column), Some(column), false)
 }
 
-fn has_writable_changes(row: &DataCompareModifiedRow, column_info: &[DataGridColumnInfo]) -> bool {
-    row.changes.iter().any(|change| !is_non_identity_generated_column(column_info_for(column_info, &change.column)))
+fn has_writable_changes(
+    database_type: Option<DatabaseType>,
+    row: &DataCompareModifiedRow,
+    column_info: &[DataGridColumnInfo],
+) -> bool {
+    row.changes.iter().any(|change| is_writable_sync_column(database_type, column_info, &change.column))
 }
 
 fn data_grid_column_info(column: crate::types::ColumnInfo) -> DataGridColumnInfo {
@@ -2693,6 +2712,40 @@ mod tests {
             .join("\n")
         );
         assert_eq!(preparation.sync_statements.len(), 3);
+    }
+
+    #[test]
+    fn sqlserver_sync_writes_no_rowversion_or_computed_columns() {
+        let preparation = prepare_data_compare(DataComparePreparationOptions {
+            ignored_columns: Vec::new(),
+            table_name: "t".to_string(),
+            schema: Some("dbo".to_string()),
+            columns: ["id", "name", "version", "total"].map(String::from).to_vec(),
+            key_columns: vec!["id".to_string()],
+            column_info: vec![
+                data_compare_column("id", "int"),
+                data_compare_column("name", "nvarchar"),
+                data_compare_column("version", "timestamp"),
+                data_compare_column_with_extra("total", "int", "computed"),
+            ],
+            // Row 2 differs only in what the server fills in; row 3 differs in a writable column too.
+            source_rows: vec![
+                vec![json!(1), json!("a"), json!("0x01"), json!(1)],
+                vec![json!(2), json!("b"), json!("0x02"), json!(2)],
+                vec![json!(3), json!("new"), json!("0x03"), json!(3)],
+            ],
+            target_rows: vec![
+                vec![json!(2), json!("b"), json!("0xff"), json!(9)],
+                vec![json!(3), json!("old"), json!("0xff"), json!(9)],
+            ],
+            database_type: Some(DatabaseType::SqlServer),
+        })
+        .expect("data compare preparation should succeed");
+
+        assert_eq!(
+            preparation.sync_sql,
+            "INSERT INTO [dbo].[t] ([id], [name]) VALUES (1, N'a');\nUPDATE [dbo].[t] SET [name] = N'new' WHERE [id] = 3;"
+        );
     }
 
     #[test]

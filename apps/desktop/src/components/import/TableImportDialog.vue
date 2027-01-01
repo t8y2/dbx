@@ -44,6 +44,7 @@ import { applyImportMappingTemplate, readImportMappingTemplates, withImportMappi
 import { importPreviewInput, importSourceDisplayName, uploadedImportSourceFromPreview } from "@/lib/import/importSource";
 import { getDataTypeOptions, isDataTypeLengthDisabled, splitDataType, combineDataTypeForDatabase } from "@/lib/table/tableStructureEditorState";
 import { uniqueKeyModelColumns } from "@/lib/table/tableEditing";
+import { isSqlServerInsertableColumn } from "@/lib/sql/insertValueHintColumns";
 import { connectionObjectTreeNodeSchema, metadataSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import { schemaOptionsForConnection } from "@/composables/useSchemaOptions";
@@ -327,7 +328,8 @@ const updateExistingMappingError = computed(() => {
 const conflictPolicyError = computed(() => (conflictPolicy.value === "updateExisting" ? updateExistingDisabledReason.value || updateExistingMappingError.value : ""));
 const requiredUnmappedColumns = computed(() =>
   requiredImportTargetColumns(
-    targetColumns.value,
+    // SQL Server fills identity, computed and rowversion columns itself.
+    structureDatabaseType.value === "sqlserver" ? targetColumns.value.filter(isSqlServerInsertableColumn) : targetColumns.value,
     mappedColumns.value.map((mapping) => mapping.targetColumn),
   ),
 );

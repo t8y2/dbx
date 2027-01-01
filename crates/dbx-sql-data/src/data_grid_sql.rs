@@ -1725,9 +1725,7 @@ fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<Str
             !column.is_nullable
                 && column.column_default.is_none()
                 && !is_auto_generated_column(column)
-                && !is_non_identity_generated_column(Some(column))
-                && !is_sqlserver_computed_column(options.database_type, Some(column))
-                && !is_synthetic_row_id(options.database_type, Some(&column.name))
+                && !is_grid_insert_omitted_column(options.database_type, Some(column), Some(&column.name), false)
         })
         .map(|column| normalize_column_name(&column.name))
         .collect();
@@ -17666,6 +17664,40 @@ mod tests {
 
         assert_eq!(result.validation_error, Some(r#"Column "LogTime" does not allow NULL."#.to_string()));
         assert!(result.statements.is_empty());
+    }
+
+    #[test]
+    fn a_new_row_needs_no_value_for_a_not_null_sqlserver_rowversion() {
+        for data_type in ["timestamp", "rowversion"] {
+            let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+                database_type: Some(DatabaseType::SqlServer),
+                identifier_quote: None,
+                compatibility_mode: None,
+                server_version: None,
+                table_meta: DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some("dbo".to_string()),
+                    table_name: "t".to_string(),
+                    primary_keys: vec!["id".to_string()],
+                    columns: Some(vec![
+                        pk_column("id", "int", false, Some("identity(1,1)")),
+                        column("name", "nvarchar", true, None),
+                        column("version", data_type, false, None),
+                    ]),
+                },
+                columns: vec!["id".to_string(), "name".to_string(), "version".to_string()],
+                source_columns: None,
+                rows: vec![],
+                dirty_rows: vec![],
+                deleted_rows: vec![],
+                new_rows: vec![vec![Value::Null, json!("new"), Value::Null]],
+                include_database_name: false,
+            });
+
+            assert_eq!(result.validation_error, None, "{data_type}");
+            assert_eq!(result.statements, ["INSERT INTO [dbo].[t] ([name]) VALUES (N'new');"], "{data_type}");
+        }
     }
 
     #[test]

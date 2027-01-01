@@ -57,6 +57,37 @@ it("opens a single view directly and hides it without a result", async () => {
   expect(host.querySelectorAll("button")).toHaveLength(1);
 });
 
+it("applies an earlier successful refresh when the newer refresh has already failed", async () => {
+  await mount([]);
+  let release!: (value: InstalledPlugin[]) => void;
+  listPlugins.mockImplementationOnce(() => new Promise((resolve) => (release = resolve))).mockRejectedValueOnce(new Error("refresh failed"));
+  window.dispatchEvent(new Event("dbx:plugins-changed"));
+  window.dispatchEvent(new Event("dbx:plugins-changed"));
+  await Promise.resolve();
+  release([plugin(6)]);
+  await Promise.resolve();
+  await nextTick();
+  expect(host.querySelectorAll("button")).toHaveLength(2);
+  host.querySelectorAll("button")[1]!.click();
+  expect(openResult).toHaveBeenCalledWith("demo.6", "view", "Details");
+});
+
+it("keeps the open plugin menu usable when a refresh fails", async () => {
+  await mount(catalog);
+  key(menu()!, "Enter");
+  await vi.waitFor(() => expect(items()).toHaveLength(6));
+  listPlugins.mockRejectedValueOnce(new Error("refresh failed"));
+  window.dispatchEvent(new Event("dbx:plugins-changed"));
+  expect(listPlugins).toHaveBeenCalledTimes(2);
+  await Promise.resolve();
+  await nextTick();
+  expect(items()).toHaveLength(6);
+  const last = items()[5]!;
+  last.focus();
+  key(last, "Enter");
+  await vi.waitFor(() => expect(openResult).toHaveBeenCalledWith("demo.6", "view", "Details"));
+});
+
 it("discards a late registry response after the plugin list has changed", async () => {
   await mount([]);
   let release!: (value: InstalledPlugin[]) => void;

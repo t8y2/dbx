@@ -38,6 +38,7 @@ const installedPlugins = ref<InstalledPlugin[]>([]);
 const resultViews = computed<PluginContributionEntry<PluginResultViewContribution>[]>(() => createFrontendPluginRegistry(installedPlugins.value, appLocale.value).listResultViews());
 const singleView = computed(() => (props.hasResult && resultViews.value.length === 1 ? resultViews.value[0] : undefined));
 let registryRequest = 0;
+let appliedRegistryRequest = 0;
 
 function openView(view: PluginContributionEntry<PluginResultViewContribution> | undefined) {
   if (!view || !props.hasResult || !resultViews.value.includes(view)) return;
@@ -48,8 +49,9 @@ async function refreshInstalledPlugins() {
   const request = ++registryRequest;
   try {
     const plugins = await api.listPlugins();
-    if (request !== registryRequest) return;
+    if (request < appliedRegistryRequest) return;
     installedPlugins.value = plugins.filter((plugin) => plugin.compatibility.compatible);
+    appliedRegistryRequest = request;
   } catch {
     // Keep the previous list: an empty registry would drop live plugin result-view entries.
   }

@@ -4,6 +4,7 @@ pub mod csv_export;
 pub mod dameng_dump;
 pub mod data_compare;
 pub mod database_export;
+mod database_export_sqlite;
 pub mod docs;
 mod duckdb_export;
 pub mod export_runtime;

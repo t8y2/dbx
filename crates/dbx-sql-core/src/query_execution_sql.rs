@@ -579,6 +579,7 @@ const READ_SQL_KEYWORDS: &[&str] = &["SELECT", "WITH", "SHOW", "DESCRIBE", "DESC
 const SAFE_READ_PRAGMA_NAMES: &[&str] = &[
     "TABLE_INFO",
     "TABLE_XINFO",
+    "TABLE_LIST",
     "INDEX_LIST",
     "INDEX_INFO",
     "FOREIGN_KEY_LIST",
@@ -3326,6 +3327,7 @@ mod tests {
         // Read-only PRAGMA forms (function-call style with known safe names) are allowed
         assert!(!is_write_sql("PRAGMA table_info(users)"));
         assert!(!is_write_sql("PRAGMA table_xinfo(users)"));
+        assert!(!is_write_sql("PRAGMA table_list"));
         assert!(!is_write_sql("PRAGMA index_list(users)"));
         assert!(!is_write_sql("PRAGMA index_info(idx_name)"));
         assert!(!is_write_sql("PRAGMA foreign_key_list(users)"));

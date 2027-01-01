@@ -515,7 +515,12 @@ mod tests {
         assert_eq!(result.rows, vec![vec![serde_json::json!("AKv/")]; 2]);
         assert_eq!(
             result.raw_blob_cells,
-            Some(vec![crate::types::RawBlobCell { row_index: 0, column_index: 0, hex: Some("00abff".into()) }])
+            Some(vec![crate::types::RawBlobCell {
+                row_index: 0,
+                column_index: 0,
+                hex: Some("00abff".into()),
+                sqlite_display: None
+            }])
         );
     }
 

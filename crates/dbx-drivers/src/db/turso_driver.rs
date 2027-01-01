@@ -828,7 +828,7 @@ mod tests {
         assert!(result.raw_key_cells.is_empty());
         assert_eq!(
             result.raw_blob_cells,
-            Some(vec![RawBlobCell { row_index: 0, column_index: 3, hex: Some("cafe".into()) }])
+            Some(vec![RawBlobCell { row_index: 0, column_index: 3, hex: Some("cafe".into()), sqlite_display: None }])
         );
     }
 

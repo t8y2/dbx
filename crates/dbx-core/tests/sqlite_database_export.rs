@@ -21,7 +21,8 @@ const MIXED_CELLS: &str = "CREATE TABLE t (id INTEGER PRIMARY KEY, b BLOB, untyp
     INSERT INTO t VALUES (4, x'fffe', x'68690a', x'fffe', NULL);
     INSERT INTO t VALUES (5, NULL, NULL, '0x', 7);
     -- Too large for the driver to keep its bytes beside the shown value.
-    INSERT INTO t VALUES (6, randomblob(600000), randomblob(600000), randomblob(600000), 8);";
+    INSERT INTO t VALUES (6, randomblob(600000), randomblob(600000), randomblob(600000), 8);
+    INSERT INTO t VALUES (7, NULL, NULL, CAST('0x' || replace(hex(zeroblob(300000)), '0', 'f') AS BLOB), 9);";
 
 struct Source {
     dir: tempfile::TempDir,
@@ -123,6 +124,17 @@ fn export_table(source: &Source, format: &str, batch_size: usize) -> String {
 fn database_export_restores_blobs_in_any_column() {
     let source = Source::new(MIXED_CELLS);
     source.assert_restored(&export_database(&source, 1000));
+}
+
+#[test]
+fn database_export_preserves_blob_identity_after_the_page_locator_budget() {
+    let source = Source::new(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, n BLOB, note TEXT);
+         INSERT INTO t VALUES (1, zeroblob(524288), NULL), (2, zeroblob(524288), NULL),
+             (3, zeroblob(524288), NULL),
+             (4, NULL, CAST('0x' || replace(hex(zeroblob(262143)), '0', 'f') AS BLOB));",
+    );
+    source.assert_restored(&export_database(&source, 10));
 }
 
 #[test]

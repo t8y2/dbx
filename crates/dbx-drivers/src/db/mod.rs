@@ -66,8 +66,19 @@ struct SqliteBlobLocators {
 
 impl SqliteBlobLocators {
     fn record(&mut self, row_index: usize, column_index: usize, bytes: Option<&[u8]>) {
-        if let Some(cell) = self.budget.admit(row_index, column_index, bytes, hex_encode) {
-            self.cells.push(crate::types::RawBlobCell { row_index, column_index, hex: cell.hex });
+        self.record_sqlite(row_index, column_index, bytes, None);
+    }
+
+    fn record_sqlite(
+        &mut self,
+        row_index: usize,
+        column_index: usize,
+        bytes: Option<&[u8]>,
+        display: Option<crate::types::SqliteBlobDisplay>,
+    ) {
+        if let Some(cell) = self.budget.admit(row_index, column_index, bytes, None, hex_encode) {
+            let sqlite_display = cell.hex.is_none().then_some(display).flatten();
+            self.cells.push(crate::types::RawBlobCell { row_index, column_index, hex: cell.hex, sqlite_display });
         }
     }
 

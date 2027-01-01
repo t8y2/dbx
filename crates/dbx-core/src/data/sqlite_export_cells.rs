@@ -4,8 +4,9 @@
 use base64::Engine;
 use serde_json::{json, Value};
 
+use crate::db::sqlite_worker::MAX_SQLITE_BLOB_LOCATOR_BYTES;
 use crate::models::connection::DatabaseType;
-use crate::types::{QueryResult, RawBlobCell, SQLITE_BLOB_CELL_KEY, SQLITE_TEXT_CELL_KEY};
+use crate::types::{QueryResult, RawBlobCell, SqliteBlobDisplay, SQLITE_BLOB_CELL_KEY, SQLITE_TEXT_CELL_KEY};
 
 fn is_sqlite_family(database_type: DatabaseType) -> bool {
     matches!(
@@ -30,9 +31,12 @@ pub(crate) fn tag_sqlite_cells(database_type: DatabaseType, result: &mut QueryRe
         .filter_map(|cell| {
             let value = result.rows.get(cell.row_index)?.get(cell.column_index)?;
             let column_type = result.column_types.get(cell.column_index).map(String::as_str);
-            Some((cell.row_index, cell.column_index, tagged_blob(database_type, cell, value, column_type)))
+            Some(
+                tagged_blob(database_type, cell, value, column_type)
+                    .map(|blob| (cell.row_index, cell.column_index, blob)),
+            )
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, _>>()?;
     for value in result.rows.iter_mut().flatten() {
         if value.as_str().is_some_and(|text| text.starts_with("0x") || text.starts_with("0X")) {
             *value = json!({ SQLITE_TEXT_CELL_KEY: value.take() });
@@ -58,7 +62,7 @@ pub(crate) fn last_row_key(
     let may_hold_blob = is_sqlite_family(database_type)
         && key_indices.iter().any(|&column| row.get(column).is_some_and(Value::is_string));
     let blobs = if may_hold_blob { located_blobs(result)? } else { &[] };
-    Ok(key_indices
+    key_indices
         .iter()
         .map(|&column| {
             let value = row.get(column).unwrap_or(&Value::Null);
@@ -66,42 +70,82 @@ pub(crate) fn last_row_key(
             blobs
                 .iter()
                 .find(|cell| cell.row_index == row_index && cell.column_index == column)
-                .map_or_else(|| value.clone(), |cell| tagged_blob(database_type, cell, value, column_type))
+                .map_or_else(|| Ok(value.clone()), |cell| tagged_blob(database_type, cell, value, column_type))
         })
-        .collect())
+        .collect()
 }
 
-/// The driver keeps the bytes of a BLOB only up to a size; above it they come back out of the shown value.
-fn tagged_blob(database_type: DatabaseType, cell: &RawBlobCell, value: &Value, column_type: Option<&str>) -> Value {
+/// A BLOB's SQL literal must be built from complete bytes, never a guessed preview.
+fn tagged_blob(
+    database_type: DatabaseType,
+    cell: &RawBlobCell,
+    value: &Value,
+    column_type: Option<&str>,
+) -> Result<Value, String> {
     if value.get(SQLITE_BLOB_CELL_KEY).is_some() {
-        return value.clone();
+        return Ok(value.clone());
+    }
+    if let Some(hex) = &cell.hex {
+        return Ok(json!({ SQLITE_BLOB_CELL_KEY: hex }));
     }
     let Some(text) = value.as_str() else {
         // Cloudflare D1 and rqlite can show a BLOB as its array of bytes, which the SQL writer reads itself.
-        return value.clone();
+        return Ok(value.clone());
     };
-    let hex = cell.hex.clone().unwrap_or_else(|| {
-        if database_type == DatabaseType::Rqlite {
+    let hex = match (database_type, cell.sqlite_display) {
+        (DatabaseType::Sqlite, Some(SqliteBlobDisplay::Utf8)) => crate::db::hex_encode(text.as_bytes()),
+        (DatabaseType::Sqlite, Some(SqliteBlobDisplay::Hex)) => text
+            .strip_prefix("0x")
+            .filter(|hex| is_hex(hex))
+            .ok_or("SQLite returned an invalid BLOB representation.")?
+            .to_string(),
+        (DatabaseType::Sqlite, Some(SqliteBlobDisplay::Truncated)) => {
+            return Err("The SQLite SSH worker truncated a BLOB value. The incomplete bytes cannot be exported.".into());
+        }
+        (DatabaseType::Sqlite, None) => legacy_sqlite_blob_hex(text, column_type)?,
+        (DatabaseType::Rqlite, _) => {
             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(text) {
-                return crate::db::hex_encode(&bytes);
+                crate::db::hex_encode(&bytes)
+            } else {
+                sqlite_hex_preview(text).unwrap_or_else(|| crate::db::hex_encode(text.as_bytes()))
             }
         }
-        // A text column shows a BLOB of valid UTF-8 as its text, and "0x…" only for other bytes.
-        text.strip_prefix("0x")
-            .and_then(|hex| Some((hex, decode_hex(hex)?)))
-            .filter(|(_, bytes)| {
-                !crate::db::sqlite::is_sqlite_text_affinity(column_type) || std::str::from_utf8(bytes).is_err()
-            })
-            .map_or_else(|| crate::db::hex_encode(text.as_bytes()), |(hex, _)| hex.to_string())
-    });
-    json!({ SQLITE_BLOB_CELL_KEY: hex })
+        _ => sqlite_hex_preview(text).unwrap_or_else(|| crate::db::hex_encode(text.as_bytes())),
+    };
+    Ok(json!({ SQLITE_BLOB_CELL_KEY: hex }))
 }
 
-fn decode_hex(hex: &str) -> Option<Vec<u8>> {
-    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
+fn legacy_sqlite_blob_hex(text: &str, column_type: Option<&str>) -> Result<String, String> {
+    let Some(hex) = text.strip_prefix("0x").filter(|hex| is_hex(hex)) else {
+        return Ok(crate::db::hex_encode(text.as_bytes()));
+    };
+    let text_affinity = crate::db::sqlite::is_sqlite_text_affinity(column_type);
+    let preview_limit = 2 * MAX_SQLITE_BLOB_LOCATOR_BYTES;
+    if hex.len() < preview_limit {
+        if !text_affinity {
+            return Ok(hex.to_string());
+        }
+        // An older worker would display a complete UTF-8 BLOB as text rather than as hex.
+        let decoded: Vec<_> = (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16))
+            .collect::<Result<_, _>>()
+            .map_err(|_| "SQLite returned an invalid BLOB representation.")?;
+        if std::str::from_utf8(&decoded).is_ok() {
+            return Ok(crate::db::hex_encode(text.as_bytes()));
+        }
+    } else if text_affinity && hex.len() > preview_limit {
+        return Ok(crate::db::hex_encode(text.as_bytes()));
     }
-    (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok()).collect()
+    Err("The SQLite SSH worker did not report whether this BLOB preview is exact. Update the worker or export with a smaller batch size.".into())
+}
+
+fn sqlite_hex_preview(text: &str) -> Option<String> {
+    text.strip_prefix("0x").filter(|hex| is_hex(hex)).map(str::to_string)
+}
+
+fn is_hex(hex: &str) -> bool {
+    hex.len().is_multiple_of(2) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -127,11 +171,31 @@ mod tests {
         tag_sqlite_cells(DatabaseType::Rqlite, &mut result).unwrap();
         assert_eq!(result.rows, vec![vec![json!({ "$dbxSqliteBlob": "00ff" }), json!([0, 255])]]);
 
-        // A text column shows valid UTF-8 as it is, so "0x41" there is the bytes of those four characters.
-        let mut result = page(vec![vec![json!("0x41"), json!("0xff")]], Some(vec![(0, 0), (0, 1)]));
+        // Identical strings from a TEXT column can represent different SQLite BLOBs.
+        let mut result = page(vec![vec![json!("0xff"), json!("0xff")]], Some(vec![(0, 0), (0, 1)]));
         result.column_types = vec!["TEXT".into(), "TEXT".into()];
+        let cells = result.raw_blob_cells.as_mut().unwrap();
+        cells[0].sqlite_display = Some(SqliteBlobDisplay::Utf8);
+        cells[1].sqlite_display = Some(SqliteBlobDisplay::Hex);
+        assert_eq!(
+            last_row_key(DatabaseType::Sqlite, &result, &[0, 1]).unwrap(),
+            vec![json!({ "$dbxSqliteBlob": "30786666" }), json!({ "$dbxSqliteBlob": "ff" })]
+        );
         tag_sqlite_cells(DatabaseType::Sqlite, &mut result).unwrap();
-        assert_eq!(result.rows, vec![vec![json!({ "$dbxSqliteBlob": "30783431" }), json!({ "$dbxSqliteBlob": "ff" })]]);
+        assert_eq!(result.rows, vec![vec![json!({ "$dbxSqliteBlob": "30786666" }), json!({ "$dbxSqliteBlob": "ff" })]]);
+    }
+
+    #[test]
+    fn an_unknown_or_truncated_worker_blob_is_not_exported_or_used_as_a_key() {
+        let mut result = page(vec![vec![json!("0xff"), json!("0x41")]], Some(vec![(0, 0), (0, 1)]));
+        result.column_types = vec!["TEXT".into(), "TEXT".into()];
+        assert!(last_row_key(DatabaseType::Sqlite, &result, &[0]).unwrap_err().contains("BLOB preview"));
+        assert_eq!(
+            last_row_key(DatabaseType::Sqlite, &result, &[1]).unwrap(),
+            vec![json!({ "$dbxSqliteBlob": "30783431" })]
+        );
+        result.raw_blob_cells.as_mut().unwrap()[0].sqlite_display = Some(SqliteBlobDisplay::Truncated);
+        assert!(tag_sqlite_cells(DatabaseType::Sqlite, &mut result).unwrap_err().contains("truncated a BLOB"));
     }
 
     #[test]

@@ -27,7 +27,7 @@ use crate::transfer::{
     keyset_pagination_sql_with_identifier_quote, qualified_table_with_explicit_quote, quote_identifier,
     quote_identifier_with_explicit_quote, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
 };
-use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
+use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection, SQLITE_TEXT_CELL_KEY};
 use dbx_sql::value_literals::format_pg_array_text;
 use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 
@@ -2334,6 +2334,10 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
             let value = if options.preserve_original_language {
                 if let Some(text) = value.as_str() {
                     decoded_value = Value::String(decode_unicode_escapes_for_export(text));
+                    &decoded_value
+                } else if let Some(text) = value.get(SQLITE_TEXT_CELL_KEY).and_then(Value::as_str) {
+                    decoded_value =
+                        serde_json::json!({ SQLITE_TEXT_CELL_KEY: decode_unicode_escapes_for_export(text) });
                     &decoded_value
                 } else {
                     value
@@ -12902,6 +12906,21 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             assert!(sql.contains("(X'00ff', X'00ff', '0x00ff')"), "{sql}");
             assert!(sql.contains("(X'', NULL, 'it''s')"), "{sql}");
         }
+    }
+
+    #[test]
+    fn sqlite_tagged_text_keeps_unicode_decoding_without_becoming_a_blob() {
+        let options = serde_json::from_value(json!({
+            "databaseType": "sqlite",
+            "tableName": "t",
+            "columns": ["note"],
+            "columnTypes": ["BLOB"],
+            "rows": [[{ "$dbxSqliteText": r"0x\u0041b" }]],
+            "preserveOriginalLanguage": true,
+        }))
+        .unwrap();
+        let sql = build_export_sql_insert(options).unwrap();
+        assert!(sql.contains("('0xAb')"), "{sql}");
     }
 
     #[test]

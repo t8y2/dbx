@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use dbx_sqlite_worker::protocol::MAX_SQLITE_BLOB_LOCATOR_BYTES;
 use dbx_sqlite_worker::{WorkerBody, WorkerOp, WorkerRequest, WorkerResponse};
 use russh::client::Handle;
 use russh::ChannelMsg;
@@ -187,6 +188,14 @@ impl SqliteWorkerSession<'_> {
                                 row_index: cell.row_index,
                                 column_index: cell.column_index,
                                 hex: cell.hex,
+                                sqlite_display: cell.display.map(|display| {
+                                    use dbx_sqlite_worker::protocol::SqliteBlobDisplay;
+                                    match display {
+                                        SqliteBlobDisplay::Hex => crate::types::SqliteBlobDisplay::Hex,
+                                        SqliteBlobDisplay::Utf8 => crate::types::SqliteBlobDisplay::Utf8,
+                                        SqliteBlobDisplay::Truncated => crate::types::SqliteBlobDisplay::Truncated,
+                                    }
+                                }),
                             })
                             .collect()
                     }),
@@ -1407,7 +1416,7 @@ mod tests {
         let old_worker_json = r#"{"id":1,"columns":["bin"],"rows":[["0x00"]],"affected_rows":0,"truncated":false}"#;
         let blob_free_json =
             r#"{"id":1,"columns":["bin"],"rows":[["0x00"]],"blob_cells":[],"affected_rows":0,"truncated":false}"#;
-        let located_json = r#"{"id":1,"columns":["bin"],"rows":[["0x00ab"],["0x"]],"blob_cells":[{"row_index":0,"column_index":0,"hex":"00ab"},{"row_index":1,"column_index":0,"hex":null}],"affected_rows":0,"truncated":false}"#;
+        let located_json = r#"{"id":1,"columns":["bin"],"rows":[["0x00ab"],["0x"]],"blob_cells":[{"row_index":0,"column_index":0,"hex":"00ab"},{"row_index":1,"column_index":0,"hex":null,"display":"utf8"}],"affected_rows":0,"truncated":false}"#;
 
         let old_worker = scripted_query(old_worker_json).await;
         assert_eq!(old_worker.rows, vec![vec![serde_json::json!("0x00")]]);
@@ -1417,8 +1426,13 @@ mod tests {
         assert_eq!(
             located.raw_blob_cells,
             Some(vec![
-                RawBlobCell { row_index: 0, column_index: 0, hex: Some("00ab".into()) },
-                RawBlobCell { row_index: 1, column_index: 0, hex: None },
+                RawBlobCell { row_index: 0, column_index: 0, hex: Some("00ab".into()), sqlite_display: None },
+                RawBlobCell {
+                    row_index: 1,
+                    column_index: 0,
+                    hex: None,
+                    sqlite_display: Some(crate::types::SqliteBlobDisplay::Utf8),
+                },
             ])
         );
     }

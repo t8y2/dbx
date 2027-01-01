@@ -124,13 +124,12 @@ import { resolveCapturedLegacyLargeValueCells, type CapturedLegacyLargeValueExpo
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
-import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
+import { applyDdlViewerTextPreferences, formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { findOraclePackageMember } from "@/lib/sql/oraclePackageMembers";
 import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { foldUnquotedTableIdentifier, tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructureEditorState";
-import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { resolveInitialDdlDisplayMode, type DdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
@@ -3619,7 +3618,7 @@ export const useQueryStore = defineStore("query", () => {
         const current = tabs.value.find((candidate) => candidate.id === id);
         if (!isCurrent() || !current) return;
         const displaySource = finalMode === "formatted" ? (formattedSource ?? ddl) : ddl;
-        const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings, {
+        const displayed = applyDdlViewerTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings, {
           dialect: formatOptions.dialect,
           schema: explicitOwner,
           quoteIdentifiers: formatOptions.quoteIdentifiers,
@@ -3666,7 +3665,7 @@ export const useQueryStore = defineStore("query", () => {
     const publish = (target: QueryTab, source: string, nextMode: DdlDisplayMode) => {
       ddlViewer.displayMode = nextMode;
       ddlViewer.displaySource = source;
-      const displayed = applyDdlTextPreferences(source, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings, {
+      const displayed = applyDdlViewerTextPreferences(source, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings, {
         dialect: formatOptions.dialect,
         schema: ddlViewer.explicitOwner,
         quoteIdentifiers: formatOptions.quoteIdentifiers,

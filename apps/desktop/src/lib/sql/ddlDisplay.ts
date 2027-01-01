@@ -466,9 +466,30 @@ function alignColumnAttribute(lines: string[], columns: DdlColumnLine[], attribu
   }
 }
 
-// Oracle 返回的首列可能紧跟左括号，且后面带有独立索引和注释。预览只调整列名两侧的空白，保留原始语句
-export function applyTableDdlPreviewPreferences(ddl: string, databaseType: DatabaseType | undefined, preferences: DdlTextPreferences, schemaContext?: DdlSchemaQualifierContext): string {
+/**
+ * DBMS_METADATA can leave a bare NOCOMPRESS after removing segment attributes.
+ * Restrict this extra display cleanup to a sole option on a heap table. The
+ * storage transform used by migration scripts and editable DDL stays intact.
+ */
+export function applyDdlViewerTextPreferences(ddl: string, databaseType: DatabaseType | undefined, preferences: Parameters<typeof applyDdlTextPreferences>[2], schemaContext?: DdlSchemaQualifierContext): string {
   const sql = applyDdlTextPreferences(ddl, databaseType, preferences, schemaContext);
+  if (databaseType !== "oracle" || preferences.includeDdlStorage !== false || !/\bnocompress\b/i.test(sql)) return sql;
+  const tokens = tokenizeSqlSemantic(sql, "oracle");
+  if (tokens.some((token) => token.closed === false)) return sql;
+  const body = findCreateTableBody(tokens);
+  if (!body) return sql;
+  const closing = tokens.findIndex((token) => token.span.start === body.end);
+  const option = tokens[closing + 1];
+  if (closing < 0 || option?.kind !== "word" || option.normalized !== "nocompress") return sql;
+  const next = tokens[closing + 2];
+  if (next && next.text !== ";") return sql;
+  return sql.slice(0, tokens[closing]!.span.end) + sql.slice(option.span.end);
+}
+
+// Oracle 返回的首列可能紧跟左括号，且后面带有独立索引和注释。预览只调整列名两侧的空白，保留原始语句
+export function applyTableDdlPreviewPreferences(ddl: string, databaseType: DatabaseType | undefined, preferences: DdlTextPreferences, schemaContext?: DdlSchemaQualifierContext, purpose: "display" | "export" = "display"): string {
+  const apply = purpose === "display" ? applyDdlViewerTextPreferences : applyDdlTextPreferences;
+  const sql = apply(ddl, databaseType, preferences, schemaContext);
   if (preferences.compactDdlSql || (databaseType !== "oracle" && databaseType !== "oceanbase-oracle")) return sql;
 
   const tokens = tokenizeSqlSemantic(sql, "oracle");

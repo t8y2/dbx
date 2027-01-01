@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { applyDdlStoragePreference, supportsDdlStoragePreference } from "../ddlStorage";
-import { shouldExportPortableDdl } from "../ddlPreferences";
+import { applyDdlViewerTextPreferences, applyTableDdlPreviewPreferences } from "../ddlDisplay";
+import { DEFAULT_DDL_TEXT_PREFERENCES } from "../ddlTextPreferences";
+import { applyDdlTextPreferences, shouldExportPortableDdl } from "../ddlPreferences";
 
 it("requests non-portable DDL only for Oracle tables with storage explicitly enabled (#17728)", () => {
   expect(shouldExportPortableDdl("oracle", true, true)).toBe(false);
@@ -232,5 +234,34 @@ describe("Oracle DDL storage preference", () => {
     expect(supportsDdlStoragePreference("oceanbase-oracle")).toBe(true);
     expect(supportsDdlStoragePreference("mysql")).toBe(false);
     expect(supportsDdlStoragePreference(undefined)).toBe(false);
+  });
+});
+
+describe("read-only Oracle heap DDL (#18310)", () => {
+  const hidden = { ...DEFAULT_DDL_TEXT_PREFERENCES, compactDdlSql: false, includeDdlStorage: false };
+  it("removes the bare table default only from the viewer with storage switched off", () => {
+    const ddl = 'CREATE TABLE "S"."T" ("NOCOMPRESS" VARCHAR2(20) DEFAULT \'NOCOMPRESS\') PCTFREE 10 NOCOMPRESS LOGGING TABLESPACE "USERS";';
+    const logical = 'CREATE TABLE "S"."T" ("NOCOMPRESS" VARCHAR2(20) DEFAULT \'NOCOMPRESS\') NOCOMPRESS;';
+    expect(applyDdlViewerTextPreferences(ddl, "oracle", hidden)).toBe(logical.replace(") NOCOMPRESS;", ");"));
+    expect(applyDdlViewerTextPreferences(ddl, "oracle", { ...hidden, includeDdlStorage: true })).toBe(ddl);
+    expect(applyDdlTextPreferences(ddl, "oracle", hidden)).toBe(logical);
+    expect(applyTableDdlPreviewPreferences(ddl, "oracle", hidden, undefined, "export")).toBe(logical);
+    expect(applyTableDdlPreviewPreferences(ddl, "oracle", hidden)).toBe(logical.replace(") NOCOMPRESS;", ");"));
+    expect(applyDdlViewerTextPreferences("CREATE TABLE T(A NUMBER) nocompress", "oracle", { ...hidden, compactDdlSql: true })).not.toMatch(/nocompress/i);
+  });
+  it("retains meaningful clauses, comments, other dialects and quoted words", () => {
+    for (const ddl of [
+      "CREATE TABLE T(A NUMBER) ORGANIZATION INDEX NOCOMPRESS;",
+      "CREATE TABLE T(A NUMBER) NOCOMPRESS PARTITION BY HASH(A) PARTITIONS 4;",
+      "CREATE TABLE T(A NUMBER) COMPRESS;",
+      "CREATE TABLE T(A NUMBER) AS SELECT COUNT(*) nocompress FROM s;",
+      "CREATE INDEX IDX ON T(A) NOCOMPRESS;",
+      'CREATE TABLE T(A NUMBER) "NOCOMPRESS";',
+      "CREATE TABLE T(A NUMBER) NOCOMPRESS /*unfinished",
+    ])
+      expect(applyDdlViewerTextPreferences(ddl, "oracle", hidden)).toBe(ddl);
+    const ddl = "CREATE TABLE T(A NUMBER) NOCOMPRESS; -- NOCOMPRESS\nCREATE INDEX I ON T(A) NOCOMPRESS;";
+    expect(applyDdlViewerTextPreferences(ddl, "postgres", hidden)).toBe(ddl);
+    expect(applyDdlViewerTextPreferences(ddl, "oracle", hidden)).toBe(ddl.replace(") NOCOMPRESS;", ");"));
   });
 });

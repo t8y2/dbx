@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { Compartment } from "@codemirror/state";
 import { keymap as codeMirrorKeymap } from "@codemirror/view";
-import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { ddlTextPreferencesFrom, resolveInitialDdlDisplayMode, type DdlDisplayMode, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
@@ -22,7 +21,7 @@ import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect
 import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
-import { ddlFormatDialectFor, ddlQuoteFoldingDialectFor, formatDdlForDisplay, mysqlDdlWithoutAutoIncrementValue } from "@/lib/sql/ddlDisplay";
+import { applyDdlViewerTextPreferences, ddlFormatDialectFor, ddlQuoteFoldingDialectFor, formatDdlForDisplay, mysqlDdlWithoutAutoIncrementValue } from "@/lib/sql/ddlDisplay";
 import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
 import type { DdlViewerColumn } from "@/types/database";
 import { useQueryStore } from "@/stores/queryStore";
@@ -81,7 +80,7 @@ const ddlSchemaContext = computed(() => ({
   quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
   identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
 }));
-const ddlContent = computed(() => applyDdlTextPreferences(ddlDisplayMode.value === "formatted" ? (formattedDdlContent.value ?? "") : originalDdlContent.value, props.databaseType, ddlPreferences.value, ddlSchemaContext.value));
+const ddlContent = computed(() => applyDdlViewerTextPreferences(ddlDisplayMode.value === "formatted" ? (formattedDdlContent.value ?? "") : originalDdlContent.value, props.databaseType, ddlPreferences.value, ddlSchemaContext.value));
 const ddlWithoutAutoIncrement = computed(() => {
   const databaseType = props.databaseType ?? connectionStore.getConfig(props.connectionId)?.db_type;
   if (databaseType === "mysql" && !props.objectType) return mysqlDdlWithoutAutoIncrementValue(ddlContent.value);

@@ -77,6 +77,7 @@ it("keeps exact strings, never matches NULL as text, and preserves unfiltered co
     const { result } = await compare({ keyFilter: { column: "tenant_id", value } });
     expect(result.diff.added.map((item) => item.keyValues.tenant_id)).toEqual([value]);
   }
+  expect((await compare({ keyFilter: { column: "TENANT_ID", value: "7" } })).tables[0].diff.modified).toHaveLength(1);
   expect((await compare({ keyFilter: { column: "tenant_id", value: "null" } })).tables).toEqual([]);
   expect((await compare({})).tables[0].diff.added).toHaveLength(5);
 });
@@ -89,6 +90,8 @@ it("never expands an invalid scope, a missing target or an incomplete comparison
     await compare({ keyFilter: { ...keyFilter, value: "" } }),
     await compare({ keyFilter }, { syncEligible: false }),
     await compare({ keyFilter }, { targetTruncated: true }),
+    await compare({ keyFilter }, { preSyncStatements: ["unexpected"] }),
+    await compare({ keyFilter }, { result: { added: [row(1.5, 1)], removed: [], modified: [] } }),
   ]) {
     expect(result.status).toBe("error");
     expect(tables).toEqual([]);

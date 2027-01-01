@@ -411,6 +411,7 @@ import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
 import ProductionScopeOverview from "@/components/settings/ProductionScopeOverview.vue";
 import WebLoginCaptchaSetting from "@/components/settings/WebLoginCaptchaSetting.vue";
 import SettingsTransferPanel from "@/components/settings/SettingsTransferPanel.vue";
+import DbxCliInstallPanel from "@/components/settings/DbxCliInstallPanel.vue";
 import McpInstallPanel from "@/components/settings/McpInstallPanel.vue";
 import McpCapabilityBrowser from "@/components/settings/McpCapabilityBrowser.vue";
 import McpPluginToolsModeSetting from "@/components/settings/McpPluginToolsModeSetting.vue";
@@ -5022,7 +5023,7 @@ async function exportDebugLogs() {
 
 // ---------- MCP Server ----------
 type McpConfigTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy" | "antigravity";
-type McpCopyKind = "install-cmd" | "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
+type McpCopyKind = `dbx-cli-${string}` | "install-cmd" | "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
 type McpTransportTab = "stdio" | "http";
 type McpManagementTab = "access" | "capabilities" | "permissions";
 
@@ -15673,6 +15674,14 @@ LIMIT 100;</pre>
                             </Button>
                           </div>
                         </div>
+                        <DbxCliInstallPanel
+                          v-if="!isWeb"
+                          data-settings-search-id="dbx-cli-install"
+                          :class="settingsSearchTargetClass('dbx-cli-install')"
+                          :copied="mcpCopied"
+                          @copy="copyMcpText"
+                          @releases="openExternalUrl('https://github.com/t8y2/dbx/releases?q=packages-v')"
+                        />
                       </TabsContent>
                     </Tabs>
                   </div>

@@ -5709,6 +5709,8 @@ export default withEnglishFallback({
     writeToDatabase: "Verilənlər bazasına yaz",
     cancelEdit: "Ləğv et",
     sourceSaved: "Mənbə yadda saxlanıldı",
+    packageBodyNotInSpec: "Bu alt proqramlar paketin gövdəsində mövcuddur, lakin paketin spesifikasiyasında yoxdur, buna görə də çağıranlar onlardan istifadə edə bilmir: {names}",
+    packageSpecNotInBody: "Bu alt proqramlar paketin spesifikasiyasında elan edilib, lakin gövdədə yoxdur; paket tərtib edilməyə bilər: {names}",
     sourceSaveConfirmTitle: "Obyekt mənbə dəyişikliklərini təsdiqlə",
     sourceSaveConfirmDescription: "{type} {name} üzrə dəyişikliklər verilənlər bazasına tətbiq edilsin?",
     sourceSaveConfirmSummaryLabel: "Dəyişikliklər:",

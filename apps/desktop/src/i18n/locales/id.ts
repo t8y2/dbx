@@ -6316,6 +6316,8 @@ export default withEnglishFallback({
     writeToDatabase: "Tulis ke Database",
     cancelEdit: "Batal",
     sourceSaved: "Sumber disimpan",
+    packageBodyNotInSpec: "Subprogram ini ada di badan paket tetapi tidak ada di spesifikasi paket, sehingga penelepon tidak dapat menggunakannya: {names}",
+    packageSpecNotInBody: "Subprogram ini dideklarasikan di spesifikasi paket tetapi tidak ada di badan paket; paket mungkin gagal dikompilasi: {names}",
     sourceSaveConfirmTitle: "Konfirmasi Perubahan Sumber Objek",
     sourceSaveConfirmDescription: "Simpan perubahan pada {type} {name} ke database?",
     sourceSaveConfirmSummaryLabel: "Perubahan:",

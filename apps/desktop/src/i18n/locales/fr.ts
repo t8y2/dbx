@@ -7146,6 +7146,8 @@ export default withEnglishFallback({
     writeToDatabase: "Écrire dans la base de données",
     cancelEdit: "Annuler",
     sourceSaved: "Source enregistrée",
+    packageBodyNotInSpec: "Ces sous-programmes existent dans le corps du package mais pas dans la spécification, si bien que les appelants ne peuvent pas les utiliser : {names}",
+    packageSpecNotInBody: "Ces sous-programmes sont déclarés dans la spécification du package mais absents du corps ; le package pourrait ne pas se compiler : {names}",
     sourceSaveConfirmTitle: "Confirmer les modifications de source",
     sourceSaveConfirmDescription: "Appliquer les modifications sur {type} {name} dans la base de données ?",
     sourceSaveConfirmSummaryLabel: "Modifications :",

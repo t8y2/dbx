@@ -7892,6 +7892,8 @@ export default withEnglishFallback({
     writeToDatabase: "写回数据库",
     cancelEdit: "取消",
     sourceSaved: "源码已保存",
+    packageBodyNotInSpec: "包体里的这些子程序没有在包声明中定义，调用方无法使用：{names}",
+    packageSpecNotInBody: "包声明中的这些子程序在包体里没有实现，保存后可能编译失败：{names}",
     sourceSaveConfirmTitle: "确认提交对象源码改动",
     sourceSaveConfirmDescription: "即将把对 {type} {name} 的修改提交到数据库，是否继续？",
     sourceSaveConfirmSummaryLabel: "改动摘要：",

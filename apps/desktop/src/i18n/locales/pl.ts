@@ -6334,6 +6334,8 @@ export default withEnglishFallback({
     writeToDatabase: "Zapisz w bazie danych",
     cancelEdit: "Anuluj",
     sourceSaved: "Źródło zapisane",
+    packageBodyNotInSpec: "Te podprogramy istnieją w ciele pakietu, ale nie w specyfikacji pakietu, więc wywołujący nie mogą z nich korzystać: {names}",
+    packageSpecNotInBody: "Te podprogramy są zadeklarowane w specyfikacji pakietu, ale brakuje ich w ciele pakietu; pakiet może się nie skompilować: {names}",
     sourceSaveConfirmTitle: "Potwierdź zmiany kodu źródłowego",
     sourceSaveConfirmDescription: "Czy zapisać zmiany dla {type} {name} w bazie danych?",
     sourceSaveConfirmSummaryLabel: "Zmiany:",

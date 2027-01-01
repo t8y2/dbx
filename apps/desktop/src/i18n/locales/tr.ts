@@ -5614,6 +5614,8 @@ export default withEnglishFallback({
     writeToDatabase: "Veritabanına Yaz",
     cancelEdit: "İptal",
     sourceSaved: "Kaynak kaydedildi",
+    packageBodyNotInSpec: "Bu alt programlar paket gövdesinde var, ancak paket belirtiminde yok; bu yüzden çağıranlar bunları kullanamaz: {names}",
+    packageSpecNotInBody: "Bu alt programlar paket belirtiminde bildirilmiş, ancak gövdede eksik; paket derlenemeyebilir: {names}",
     sourceSaveConfirmTitle: "Nesne Kaynak Değişikliklerini Onayla",
     sourceSaveConfirmDescription: "{type} {name} değişiklikleri veritabanına uygulansın mı?",
     sourceSaveConfirmSummaryLabel: "Değişiklikler:",

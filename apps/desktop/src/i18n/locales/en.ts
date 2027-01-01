@@ -7926,6 +7926,8 @@ export default {
     writeToDatabase: "Write to Database",
     cancelEdit: "Cancel",
     sourceSaved: "Source saved",
+    packageBodyNotInSpec: "These subprograms exist in the package body but not in the package specification, so callers cannot use them: {names}",
+    packageSpecNotInBody: "These subprograms are declared in the package specification but missing from the body; the package may fail to compile: {names}",
     sourceSaveConfirmTitle: "Confirm Object Source Changes",
     sourceSaveConfirmDescription: "Submit changes to {type} {name} in the database?",
     sourceSaveConfirmSummaryLabel: "Changes:",

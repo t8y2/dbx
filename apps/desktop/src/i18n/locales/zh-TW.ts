@@ -6230,6 +6230,8 @@ export default withEnglishFallback({
     writeToDatabase: "寫回資料庫",
     cancelEdit: "取消",
     sourceSaved: "原始碼已儲存",
+    packageBodyNotInSpec: "包體裡的這些子程式沒有在包規格中定義，呼叫方無法使用：{names}",
+    packageSpecNotInBody: "包規格中的這些子程式在包體裡沒有實作，儲存後可能編譯失敗：{names}",
     sourceSaveConfirmTitle: "確認提交物件原始碼變更",
     sourceSaveConfirmDescription: "即將把對 {type} {name} 的修改提交至資料庫，是否繼續？",
     sourceSaveConfirmSummaryLabel: "變更摘要：",

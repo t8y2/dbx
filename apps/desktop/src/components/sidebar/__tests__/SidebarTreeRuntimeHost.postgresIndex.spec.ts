@@ -45,3 +45,38 @@ it("opens the PostgreSQL table's own indexes tab with a create request", async (
     structureInitialTarget: { kind: "index", action: "create" },
   });
 });
+
+it("reuses a draft for the exact schema without disturbing the same table in public", async () => {
+  const { query, action } = await mountGroup();
+  const other = query.openTableStructure("pg", "sales", "public", "Order Items", "columns");
+  const id = query.openTableStructure("pg", "sales", "Private", "Order Items", "columns");
+  const draftTab = query.tabs.find((tab) => tab.id === id)!;
+  draftTab.structureDraft = { initialized: true, dirty: true, activeTab: "columns", newTableName: "", originalTableComment: "", tableComment: "keep", columns: [], indexes: [], triggers: [], foreignKeys: [] };
+  await action()!();
+  expect(query.tabs.filter((tab) => tab.mode === "structure")).toHaveLength(2);
+  expect(query.activeTabId).toBe(id);
+  expect(draftTab.structureDraft.tableComment).toBe("keep");
+  expect(draftTab.structureInitialTarget?.action).toBe("create");
+  expect(query.tabs.find((tab) => tab.id === other)?.structureInitialTarget).toBeUndefined();
+});
+
+it.each(["readOnly", "missingSchema", "catalog", "profile", "differentEngine"])("omits the create action for %s", async (reason) => {
+  const { store, group, action } = await mountGroup();
+  if (reason === "readOnly") store.connections[0]!.read_only = true;
+  if (reason === "missingSchema") group.schema = undefined;
+  if (reason === "catalog") group.catalog = "foreign";
+  if (reason === "profile") store.connections[0]!.driver_profile = "redshift";
+  if (reason === "differentEngine") store.connections[0]!.db_type = "mysql";
+  expect(action()).toBeUndefined();
+});
+
+it.each(["readOnly", "renamed", "removed"])("discards an old create action after the target is %s", async (reason) => {
+  const { store, group, action, open } = await mountGroup();
+  const run = action();
+  expect(run).toBeTypeOf("function");
+  if (reason === "readOnly") store.connections[0]!.read_only = true;
+  if (reason === "renamed") group.tableName = "Renamed";
+  if (reason === "removed") store.treeNodes = [];
+  await run!();
+  expect(open).not.toHaveBeenCalled();
+});

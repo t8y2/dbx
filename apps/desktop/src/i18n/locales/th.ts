@@ -2820,6 +2820,7 @@ export default withEnglishFallback({
     previewChangesFailed: "ดูตัวอย่างการเปลี่ยนแปลงไม่สำเร็จ",
     previewChangesNoStatement: "เลือกหรือวางเคอร์เซอร์บน Statement UPDATE / INSERT / DELETE เพื่อดูตัวอย่างการเปลี่ยนแปลง",
     contextMenu: {
+      procedureTemplates: "เทมเพลตโพรซีเยอร์ที่จัดเก็บ",
       executeSelection: "เรียกใช้ Selection",
       executeCurrent: "เรียกใช้ SQL",
       export: "ส่งออก",

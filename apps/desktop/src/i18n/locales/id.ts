@@ -2315,6 +2315,7 @@ export default withEnglishFallback({
     previewChangesFailed: "Pratinjau perubahan gagal.",
     previewChangesNoStatement: "Pilih atau tempatkan kursor pada pernyataan UPDATE / INSERT / DELETE untuk melihat pratinjau perubahannya.",
     contextMenu: {
+      procedureTemplates: "Templat prosedur tersimpan",
       executeSelection: "Eksekusi pilihan",
       executeCurrent: "Eksekusi SQL",
       export: "Ekspor",

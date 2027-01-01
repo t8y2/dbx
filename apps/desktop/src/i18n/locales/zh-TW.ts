@@ -2651,6 +2651,7 @@ export default withEnglishFallback({
       invalidSelection: "請選取起訖位置在常值和註解之外的行，避免只跨過現有程式碼區塊的一側邊界。",
     },
     contextMenu: {
+      procedureTemplates: "預存程序陳述式範本",
       executeSelection: "執行選取 SQL",
       executeCurrent: "執行 SQL",
       executeScriptFromHere: "從此處執行 SQL 指令碼",

@@ -2349,6 +2349,7 @@ export default withEnglishFallback({
     previewChangesFailed: "Nie udało się wyświetlić podglądu zmian.",
     previewChangesNoStatement: "Zaznacz instrukcję UPDATE / INSERT / DELETE lub umieść na niej kursor, aby wyświetlić podgląd zmian.",
     contextMenu: {
+      procedureTemplates: "Szablony procedur składowanych",
       executeSelection: "Wykonaj zaznaczenie",
       executeCurrent: "Wykonaj SQL",
       export: "Eksportuj",

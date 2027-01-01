@@ -2053,6 +2053,7 @@ export default withEnglishFallback({
     previewChangesFailed: "Değişiklik önizlemesi başarısız.",
     previewChangesNoStatement: "Değişikliklerini önizlemek için bir UPDATE / INSERT / DELETE ifadesini seçin ya da imleci üzerine getirin.",
     contextMenu: {
+      procedureTemplates: "Saklı yordam şablonları",
       executeSelection: "Seçimi çalıştır",
       executeCurrent: "SQL'i çalıştır",
       export: "Dışa Aktar",

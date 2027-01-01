@@ -2612,6 +2612,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   return {
+    snippetDatabaseType,
     triggerSqlCompletion,
     markCompletionAccepted,
     shouldTriggerSqlCompletionForPosition,

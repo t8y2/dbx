@@ -14681,6 +14681,8 @@ export default withEnglishFallback({
   },
   serverDashboard: {
     title: "サーバーダッシュボード",
+    errorLog: "サーバーエラーログ",
+    errorLogHint: "performance_schema.error_log の最新 200 件をセッション時刻で表示します。レベルとテキストはこの範囲のみが対象です。MySQL 8.0.22 以降と読み取り権限が必要です。",
     autoRefresh: "自動更新",
     off: "オフ",
     qps: "毎秒クエリ数",

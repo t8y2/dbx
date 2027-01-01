@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Activity, ArrowDownUp, ChevronRight, Clock, Database, Gauge, Loader2, RefreshCcw, Search, Timer, TriangleAlert, Users } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,11 @@ import * as api from "@/lib/backend/api";
 import { computeQps, computeRate, formatBytes, formatBytesPerSec, formatNumber, formatRate, formatUptime, GLOBAL_STATUS_SQL, GLOBAL_VARIABLES_SQL, innodbBufferHitRatio, MAX_SAMPLES, parseStatusResult, statusEntries, statusNumber, type StatusSample } from "@/lib/database/mysqlServerStatus";
 import { useVerticalOverlayScrollbar } from "@/composables/useVerticalOverlayScrollbar";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
+import { isNativeMysqlTableConnection } from "@/lib/table/mysqlTableOpen";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 
+const MySqlServerLogDialog = defineAsyncComponent(() => import("./MySqlServerLogDialog.vue"));
+const showErrorLog = ref(false);
 const props = defineProps<{
   connectionId: string;
   clientSessionId: string;
@@ -49,6 +53,7 @@ let refreshTimer: ReturnType<typeof setInterval> | null = null;
 trackUiState(() => ({ autoRefreshInterval: autoRefreshInterval.value, statusSearch: statusSearch.value, showStatusTable: showStatusTable.value }));
 
 const connection = computed(() => connectionStore.getConfig(props.connectionId));
+const supportsErrorLog = computed(() => isNativeMysqlTableConnection(connection.value, effectiveDatabaseTypeForConnection(connection.value)));
 const connectionName = computed(() => connection.value?.name ?? "");
 const latest = computed(() => samples.value[samples.value.length - 1]);
 const previous = computed(() => (samples.value.length >= 2 ? samples.value[samples.value.length - 2] : undefined));
@@ -205,6 +210,7 @@ onUnmounted(stopAutoRefresh);
       <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
       <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
       <div class="ml-auto flex items-center gap-2">
+        <Button v-if="supportsErrorLog" variant="outline" size="sm" class="h-7 px-2 text-xs" @click="showErrorLog = true">{{ t("serverDashboard.errorLog") }}</Button>
         <Select :model-value="String(autoRefreshInterval)" @update:model-value="onIntervalChange">
           <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
             <Clock class="mr-1 size-3" />
@@ -279,6 +285,7 @@ onUnmounted(stopAutoRefresh);
         <div class="mysql-dashboard-scrollbar__thumb" :style="scrollbarThumbStyle" @pointerdown.stop="onScrollbarThumbPointerDown" />
       </div>
     </div>
+    <MySqlServerLogDialog v-if="showErrorLog && supportsErrorLog" :connection-id="connectionId" :client-session-id="clientSessionId" :connection-name="connectionName" @close="showErrorLog = false" />
   </div>
 </template>
 

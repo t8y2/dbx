@@ -5241,6 +5241,8 @@ export default withEnglishFallback({
   sqlServerTrace,
   serverDashboard: {
     title: "Serverin idarəetmə paneli",
+    errorLog: "Server xəta jurnalı",
+    errorLogHint: "Sessiya vaxtı ilə performance_schema.error_log cədvəlinin son 200 qeydi. Səviyyə və mətn yalnız bu qeydləri süzür. MySQL 8.0.22+ və oxuma icazəsi tələb olunur.",
     autoRefresh: "Avtomatik yeniləmə",
     off: "Söndürülüb",
     qps: "Sorğular / san",

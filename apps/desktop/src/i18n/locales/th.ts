@@ -6844,6 +6844,8 @@ export default withEnglishFallback({
   },
   serverDashboard: {
     title: "Dashboard ของ Server",
+    errorLog: "บันทึกข้อผิดพลาดเซิร์ฟเวอร์",
+    errorLogHint: "แสดง 200 รายการล่าสุดจาก performance_schema.error_log ตามเวลาเซสชัน กรองระดับและข้อความเฉพาะรายการเหล่านี้ ต้องใช้ MySQL 8.0.22+ และสิทธิ์อ่าน",
     autoRefresh: "รีเฟรชอัตโนมัติ",
     off: "ปิด",
     qps: "Queries / วินาที",

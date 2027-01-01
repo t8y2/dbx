@@ -14223,6 +14223,8 @@ export default withEnglishFallback({
   },
   serverDashboard: {
     title: "Dashboard del server",
+    errorLog: "Registro errori del server",
+    errorLogHint: "Ultime 200 voci di performance_schema.error_log nel fuso della sessione. Livello e testo filtrano solo queste voci. Richiede MySQL 8.0.22+ e accesso in lettura.",
     autoRefresh: "Aggiornamento automatico",
     off: "Spento",
     qps: "Query al secondo",

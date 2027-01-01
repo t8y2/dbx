@@ -14751,6 +14751,8 @@ export default withEnglishFallback({
   },
   serverDashboard: {
     title: "Panel de control del servidor",
+    errorLog: "Registro de errores del servidor",
+    errorLogHint: "Últimas 200 entradas de performance_schema.error_log en la zona de la sesión. Nivel y texto solo filtran esas entradas. Requiere MySQL 8.0.22+ y permiso de lectura.",
     autoRefresh: "Actualización automática",
     off: "Desactivado",
     qps: "Consultas por segundo",

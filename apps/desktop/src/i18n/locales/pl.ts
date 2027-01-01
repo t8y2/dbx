@@ -5656,6 +5656,8 @@ export default withEnglishFallback({
   sqlServerTrace,
   serverDashboard: {
     title: "Panel serwera",
+    errorLog: "Dziennik błędów serwera",
+    errorLogHint: "Ostatnie 200 wpisów performance_schema.error_log w strefie sesji. Poziom i tekst filtrują tylko te wpisy. Wymaga MySQL 8.0.22+ i dostępu do odczytu.",
     autoRefresh: "Automatyczne odświeżanie",
     off: "Wył.",
     qps: "Zapytania / s",

@@ -6956,6 +6956,8 @@ export default withEnglishFallback({
   },
   serverDashboard: {
     title: "服务器仪表盘",
+    errorLog: "服务器错误日志",
+    errorLogHint: "按会话时区显示 performance_schema.error_log 最近 200 条。级别和关键词仅筛选这些记录。需 MySQL 8.0.22 以上版本及读取权限。",
     autoRefresh: "自动刷新",
     off: "关闭",
     qps: "每秒查询数",

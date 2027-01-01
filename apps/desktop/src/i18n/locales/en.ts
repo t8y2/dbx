@@ -6990,6 +6990,8 @@ export default {
   sqlServerTrace,
   serverDashboard: {
     title: "Server Dashboard",
+    errorLog: "Server error log",
+    errorLogHint: "Latest 200 entries from performance_schema.error_log in session time. Level and text filter those entries only. Requires MySQL 8.0.22+ and read access.",
     autoRefresh: "Auto-refresh",
     off: "Off",
     qps: "Queries / sec",

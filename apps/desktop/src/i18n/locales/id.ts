@@ -5610,6 +5610,8 @@ export default withEnglishFallback({
   consul,
   serverDashboard: {
     title: "Dasbor Server",
+    errorLog: "Log kesalahan server",
+    errorLogHint: "200 entri terbaru performance_schema.error_log dalam zona waktu sesi. Tingkat dan teks hanya memfilter entri ini. Memerlukan MySQL 8.0.22+ dan izin baca.",
     autoRefresh: "Segarkan otomatis",
     off: "Nonaktif",
     qps: "Kueri / detik",

@@ -798,6 +798,7 @@ function discardUnsavedSettingsAndClose() {
 interface TableColumnTemplateOverrideRow {
   id: string;
   group?: string;
+  groupOnly?: boolean;
   databaseType: DatabaseType;
   dataType: string;
 }
@@ -3959,8 +3960,14 @@ function tableColumnTemplateLengthForSelectedDatabase(row: TableColumnTemplateGr
 function setTableColumnTemplateGroup(row: TableColumnTemplateGridRow, group: string) {
   const databaseType = editTableColumnTemplateDatabaseType.value;
   const existing = row.overrides.find((override) => override.databaseType === databaseType);
-  if (existing) existing.group = group;
-  else if (group.trim()) row.overrides.push({ id: uuid(), databaseType, dataType: "", group });
+  // 明确选择空类型的字段也适用于当前库，只移除随组名临时创建的覆盖。
+  if (existing?.groupOnly && !group.trim()) {
+    row.overrides = row.overrides.filter((override) => override !== existing);
+  } else if (existing) {
+    existing.group = group;
+  } else if (group.trim()) {
+    row.overrides.push({ id: uuid(), databaseType, dataType: "", group, groupOnly: true });
+  }
 }
 
 function setTableColumnTemplateDataTypeForSelectedDatabase(row: TableColumnTemplateGridRow, value: string) {
@@ -3973,6 +3980,7 @@ function setTableColumnTemplateDataTypeForSelectedDatabase(row: TableColumnTempl
   }
   if (existing) {
     existing.dataType = dataType;
+    existing.groupOnly = !dataType;
   } else {
     row.overrides.push({ id: uuid(), databaseType, dataType });
   }

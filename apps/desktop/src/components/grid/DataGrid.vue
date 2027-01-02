@@ -114,7 +114,7 @@ import DataGridTextFilterWorkbench from "@/components/grid/DataGridTextFilterWor
 import DataGridSortWorkbench from "@/components/grid/DataGridSortWorkbench.vue";
 import DataGridTextSortWorkbench from "@/components/grid/DataGridTextSortWorkbench.vue";
 import DataGridTableInfoPanels from "@/components/grid/DataGridTableInfoPanels.vue";
-import { isDataGridViewTable } from "@/lib/dataGrid/dataGridDropColumn";
+import { clearDroppedDataGridOrder, isDataGridViewTable } from "@/lib/dataGrid/dataGridDropColumn";
 import { loadDorisTableLayout } from "@/lib/table/dorisLayout";
 import DataGridColumnFilterPopover from "@/components/grid/DataGridColumnFilterPopover.vue";
 import DataGridCellDetailHeader from "@/components/grid/DataGridCellDetailHeader.vue";
@@ -464,7 +464,7 @@ import { useDataGridScrollbars, type DataGridScrollbarsRuntime } from "@/composa
 import { useDataGridSelection } from "@/composables/useDataGridSelection";
 import { dataGridNavigationOrigin, dataGridPageScrollTop, dataGridRowScrollTop, moveDataGridCell, navigateDataGridCell, type DataGridNavigationDirection, type DataGridScrollAlignment } from "@/lib/dataGrid/dataGridNavigation";
 import { bulkEditInputToSqlValue, dataGridDirectCellEditValue, dataGridInlineBulkEditValue, isDataGridPlainEditEnter } from "@/lib/dataGrid/dataGridInlineBulkEdit";
-import { parseDataGridOrderByInput } from "@/lib/dataGrid/dataGridOrderByParser";
+import { extendDataGridOrderBy, parseDataGridOrderByInput } from "@/lib/dataGrid/dataGridOrderByParser";
 import type { CellPosition } from "@/lib/dataGrid/gridSelection";
 import type { GridSnapshotSource } from "@/lib/gridSnapshot/gridSnapshot";
 import { createDataGridRuntimeScope } from "@/lib/dataGrid/dataGridRuntime";
@@ -501,7 +501,7 @@ import { useTheme } from "@/composables/useTheme";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { TABLE_FONT_SIZE_DEFAULT, useSettingsStore } from "@/stores/settingsStore";
-import { databaseSortSupportedForDatabase, simpleDataGridOrderByMatchesSort, simpleDataGridOrderByReferencesMissingColumn, type DataGridSortDirection, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
+import { databaseSortSupportedForDatabase, simpleDataGridOrderByColumn, simpleDataGridOrderByMatchesSort, simpleDataGridOrderByReferencesMissingColumn, type DataGridSortDirection, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import { prependSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { resolveGridFocusRestoreTarget, shouldRestoreDataGridFocusAfterEditCommit } from "@/lib/dataGrid/dataGridFocusRestore";
 import { useDataGridRows } from "@/composables/useDataGridRows";
@@ -738,6 +738,7 @@ interface DataGridProps {
   queryDisplaySourceColumns?: Array<QueryResultSourceColumnRef | undefined>;
   initialWhereInput?: string;
   initialOrderByInput?: string;
+  initialStructuredOrderByInput?: string;
   sortColumn?: string;
   sortColumnIndex?: number;
   sortDirection?: DataGridSortDirection;
@@ -1275,7 +1276,7 @@ const sortMenuLabels = computed(() => ({
 }));
 
 function sortMenuItems(column: string, columnIndex: number) {
-  return createDataGridSortMenuItems({
+  const items = createDataGridSortMenuItems({
     column,
     columnIndex,
     state: currentColumnSortState(),
@@ -1288,6 +1289,11 @@ function sortMenuItems(column: string, columnIndex: number) {
       clear: Eraser,
     },
   });
+  if (headerOrder.value && filterBuilderColumnOptions.value.includes(column)) {
+    const existing = headerOrder.value.some((rule) => rule.columnName === column);
+    items.splice(2, 0, { label: existing ? t("grid.sortToggleKey") : t("grid.sortAddKey"), value: "append", icon: existing ? ArrowUpDown : Plus });
+  }
+  return items;
 }
 
 function selectedSortMenuValue(column: string, columnIndex: number): SortMenuValue | undefined {
@@ -2870,6 +2876,38 @@ const displayedOrderByInput = computed({
   get: () => (!appliedStructuredOrderByInput.value ? orderByInput.value : !orderByInput.value ? appliedStructuredOrderByInput.value : (effectiveOrderBy() ?? "")),
   set: setDisplayedOrderByInput,
 });
+
+const headerOrder = computed(() => {
+  if (!canSortOnDatabase.value || !canShowWhereSearch.value || !dataGridOrderByVisible.value || localSortMode.value !== "database") return undefined;
+  return parseDataGridOrderByInput(displayedOrderByInput.value, filterBuilderColumnOptions.value, resolvedDatabaseType.value);
+});
+
+const headerSortPriorities = computed(() => {
+  const priorities = new Map<string, string>();
+  if (headerOrder.value && headerOrder.value.length > 1) {
+    headerOrder.value.forEach((rule, index) => priorities.set(rule.columnName, String(index + 1) + (rule.direction === "asc" ? "↑" : "↓")));
+  }
+  return priorities;
+});
+
+// After a restart the sort builder cache is empty. Restore the complete
+// structured clause before the single-column header mirror is hydrated. Do
+// not fold it into the manual field, which can contain user expressions.
+watch(
+  [() => props.initialStructuredOrderByInput, sortBuilderScopeKey, structuredFilterCacheKey],
+  ([value]) => {
+    if (value === undefined || !canShowWhereSearch.value || value === appliedStructuredOrderByInput.value) return;
+    if (!value) {
+      sortBuilder.clear();
+      return;
+    }
+    const rules = parseDataGridOrderByInput(value, filterBuilderColumnOptions.value, resolvedDatabaseType.value);
+    if (!rules?.length) return;
+    structuredSortRules.value = rules.map((rule) => ({ ...rule, id: uuid() }));
+    sortBuilder.markApplied(value);
+  },
+  { immediate: true },
+);
 
 watch(
   [appliedStructuredWhereInput, appliedStructuredOrderByInput],
@@ -5015,7 +5053,9 @@ function syncOrderByInputWithSort(column: string | null, direction: "asc" | "des
 watch(
   () => [props.sortColumn, props.sortColumnIndex, props.sortDirection, props.sortMode] as const,
   ([column, columnIndex, direction, mode], previous) => {
-    const previousOrderWasControlled = (previous?.[3] ?? "database") === "database" && simpleDataGridOrderByMatchesSort(displayedOrderByInput.value, previous?.[0], previous?.[2]);
+    // The single-column prop mirrors only the first member of a chain.
+    // A transient reset during a reload must not clear the other members.
+    const previousOrderWasControlled = (previous?.[3] ?? "database") === "database" && simpleDataGridOrderByColumn(displayedOrderByInput.value) !== undefined && simpleDataGridOrderByMatchesSort(displayedOrderByInput.value, previous?.[0], previous?.[2]);
     const isControlledSort = !!column && !!direction;
     if (!isControlledSort && !previousOrderWasControlled && combineDataGridOrderByInputs(orderByInput.value, appliedStructuredOrderByInput.value)) return;
     setSort(column && direction ? column : null, typeof columnIndex === "number" && direction ? columnIndex : null, direction ?? "asc", mode ?? "database");
@@ -6879,12 +6919,10 @@ async function forgetDroppedColumnQueryState(names: string[]): Promise<boolean> 
   appliedStructuredWhereInput.value = applied.appliedWhereInput;
   appliedStructuredRules.value = applied.appliedRules;
   if (applied.appliedWhereInput !== previousAppliedWhere) cleared = true;
-  if (sortCol.value && dropped.has(dropColumnKey(sortCol.value))) {
-    clearSort();
+  const orderDropped = dataGridSqlTextReferencesAnyColumn(orderByInput.value, names, dropColumnCaseSensitive()) || dataGridSqlTextReferencesAnyColumn(appliedStructuredOrderByInput.value, names, dropColumnCaseSensitive());
+  if ((sortCol.value && dropped.has(dropColumnKey(sortCol.value))) || orderDropped) {
+    if (localSortMode.value === "database" || (sortCol.value && dropped.has(dropColumnKey(sortCol.value)))) clearSort();
     syncOrderByInputWithSort(null, null);
-    cleared = true;
-  } else if (dataGridSqlTextReferencesAnyColumn(orderByInput.value, names, dropColumnCaseSensitive())) {
-    orderByInput.value = "";
     cleared = true;
   }
   const droppedIndexes = new Set<number>();
@@ -6914,8 +6952,6 @@ async function patchOpenDataTabsAfterColumnDrop(target: DropColumnTarget, names:
     // refreshing them, otherwise refreshDataTab would execute SQL against the
     // column that was just removed.
     if (dataGridSqlTextReferencesAnyColumn(tab.whereInput, names, dropColumnCaseSensitive())) tab.whereInput = "";
-    if (dataGridSqlTextReferencesAnyColumn(tab.orderByInput, names, dropColumnCaseSensitive())) tab.orderByInput = undefined;
-    if (dataGridSqlTextReferencesAnyColumn(tab.structuredOrderByInput, names, dropColumnCaseSensitive())) tab.structuredOrderByInput = undefined;
     const cached = await removeDataGridStructuredFilterColumnsForTab(
       tab.id,
       meta.columns.map((column) => column.name),
@@ -6966,6 +7002,7 @@ async function publishColumnDrop(target: DropColumnTarget, attempted: string[], 
     console.warn("[DBX][drop-column:verify]", error);
   }
   const stillCurrent = sameDropColumnTarget(target, currentDropColumnTarget());
+  if (dropped.length) for (const tab of dataGridDropTargetTabs(queryStore.tabs, target)) clearDroppedDataGridOrder(tab, dropped, dropColumnCaseSensitive());
   const cleared = stillCurrent && dropped.length > 0 ? await forgetDroppedColumnQueryState(dropped) : false;
   await patchOpenDataTabsAfterColumnDrop(target, dropped);
   const groups: typeof connectionStore.treeNodes = [];
@@ -9405,7 +9442,7 @@ function toggleCellDetailMetadataCollapsed() {
   });
 }
 
-function applyColumnSort(column: string, columnIndex: number, direction: "asc" | "desc" | null, mode: DataGridSortMode = "database") {
+function applyColumnSort(column: string, columnIndex: number, direction: "asc" | "desc" | null, mode: DataGridSortMode = "database", orderByChain?: string) {
   if (getIsResizing() || (mode === "database" && props.databaseActionsDisabled)) return;
   if (mode === "local" && direction && props.result.large_value_cells?.some((cell) => cell.column_index === columnIndex)) {
     toast(t("grid.largeValueLocalSortUnavailable"), 5000);
@@ -9428,7 +9465,8 @@ function applyColumnSort(column: string, columnIndex: number, direction: "asc" |
   if (direction) {
     setSort(column, columnIndex, direction, mode);
     if (mode === "database") {
-      syncOrderByInputWithSort(column, direction);
+      if (orderByChain) setDisplayedOrderByInput(orderByChain);
+      else syncOrderByInputWithSort(column, direction);
     } else {
       syncOrderByInputWithSort(null, null);
     }
@@ -9441,6 +9479,10 @@ function applyColumnSort(column: string, columnIndex: number, direction: "asc" |
 }
 
 function selectHeaderSort(value: string, column: string, columnIndex: number) {
+  if (value === "append") {
+    toggleHeaderSort(column, columnIndex);
+    return;
+  }
   if (value === "clear") {
     applyColumnSort(column, columnIndex, null, localSortMode.value);
     return;
@@ -9450,7 +9492,26 @@ function selectHeaderSort(value: string, column: string, columnIndex: number) {
 }
 
 function toggleHeaderSort(column: string, columnIndex: number): void {
+  // A disabled/unsupported database sort must not silently replace a typed
+  // ORDER BY with a current-page sort when Shift is held.
+  if (!canSortOnDatabase.value && canShowWhereSearch.value && dataGridOrderByVisible.value && displayedOrderByInput.value.trim()) return;
   const mode = canSortOnDatabase.value ? localSortMode.value : "local";
+  if (mode === "database" && canShowWhereSearch.value && dataGridOrderByVisible.value) {
+    if (props.databaseActionsDisabled || getIsResizing() || isApplyingWhere.value) return;
+    const rules = headerOrder.value;
+    if (!rules || !filterBuilderColumnOptions.value.includes(column)) {
+      toast(t("grid.sortBuilderComplexOrder"));
+      return;
+    }
+    headerSortMenuOpenColumn.value = null;
+    const next = extendDataGridOrderBy(rules, column);
+    const clause = next.map((rule) => `${queryColumnRef(rule.columnName)} ${rule.direction.toUpperCase()}`).join(", ");
+    const first = next[0]!;
+    // Keep the normal pagination reset, row-locator fallback and database
+    // execution guards. Only the first key is mirrored in legacy header props.
+    applyColumnSort(first.columnName, props.result.columns.indexOf(first.columnName), first.direction, mode, clause);
+    return;
+  }
   const direction = columnIsSorted(column, columnIndex) && sortDir.value === "asc" ? "desc" : "asc";
   headerSortMenuOpenColumn.value = null;
   applyColumnSort(column, columnIndex, direction, mode);
@@ -19094,10 +19155,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           <template #trigger="{ open, toggle }">
                             <button
                               type="button"
-                              class="flex h-4 w-4 shrink-0 items-center justify-center rounded"
+                              class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded"
                               :class="columnIsSorted(col.name, col.actualColIdx) ? 'bg-primary text-primary-foreground opacity-100 shadow-sm hover:bg-primary/90' : 'text-muted-foreground opacity-80 hover:bg-accent hover:text-foreground'"
-                              :title="t('grid.sortOptions')"
-                              :aria-label="`${t('grid.sort')}: ${col.name}${columnIsSorted(col.name, col.actualColIdx) ? ` ${sortDir.toUpperCase()}` : ''}`"
+                              :title="headerOrder ? [t('grid.sortAppendHint'), displayedOrderByInput].filter(Boolean).join('\n') : t('grid.sortOptions')"
+                              :aria-label="`${t('grid.sort')}: ${col.name}${headerSortPriorities.has(col.name) ? ` ${headerSortPriorities.get(col.name)}` : columnIsSorted(col.name, col.actualColIdx) ? ` ${sortDir.toUpperCase()}` : ''}`"
                               aria-haspopup="menu"
                               :aria-expanded="open"
                               @mousedown.stop
@@ -19105,7 +19166,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               @contextmenu.prevent.stop="toggle"
                               @keydown.shift.f10.prevent.stop="toggle"
                             >
-                              <ArrowUp v-if="columnIsSorted(col.name, col.actualColIdx) && sortDir === 'asc'" class="h-3 w-3 shrink-0" />
+                              <span v-if="headerSortPriorities.has(col.name)" class="text-[10px] tabular-nums">{{ headerSortPriorities.get(col.name) }}</span>
+                              <ArrowUp v-else-if="columnIsSorted(col.name, col.actualColIdx) && sortDir === 'asc'" class="h-3 w-3 shrink-0" />
                               <ArrowDown v-else-if="columnIsSorted(col.name, col.actualColIdx) && sortDir === 'desc'" class="h-3 w-3 shrink-0" />
                               <ArrowUpDown v-else class="h-3 w-3 shrink-0" />
                             </button>
@@ -19137,7 +19199,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             </button>
                           </template>
                         </LightDropdownMenu>
-                        <span v-if="hideColumnHeaderActions && columnIsSorted(col.name, col.actualColIdx)" class="shrink-0 text-primary" :aria-label="`${t('grid.sort')}: ${sortDir.toUpperCase()}`">
+                        <span v-if="hideColumnHeaderActions && headerSortPriorities.has(col.name)" class="shrink-0 text-[10px] tabular-nums text-primary" :title="displayedOrderByInput">
+                          {{ headerSortPriorities.get(col.name) }}
+                        </span>
+                        <span v-else-if="hideColumnHeaderActions && columnIsSorted(col.name, col.actualColIdx)" class="shrink-0 text-primary" :aria-label="`${t('grid.sort')}: ${sortDir.toUpperCase()}`">
                           <ArrowUp v-if="sortDir === 'asc'" class="size-3" />
                           <ArrowDown v-else class="size-3" />
                         </span>

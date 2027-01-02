@@ -31,6 +31,19 @@ describe("simpleDataGridOrderByColumn", () => {
 });
 
 describe("simpleDataGridOrderByReferencesMissingColumn", () => {
+  it("validates every key, respecting quoted commas, escapes and case", () => {
+    const order = '"a,b" ASC, [x]]y] DESC, n.`a``b` ASC, NAME DESC';
+    expect(simpleDataGridOrderByReferencesMissingColumn(order, ["a,b", "x]y", "a`b", "name"])).toBe(false);
+    expect(simpleDataGridOrderByReferencesMissingColumn(order, ["a,b", "x]Y", "a`b", "name"])).toBe(true);
+    expect(simpleDataGridOrderByReferencesMissingColumn("id ASC, missing DESC", ["id"])).toBe(true);
+  });
+
+  it("leaves incomplete lists and mixed expressions untouched", () => {
+    for (const input of ["missing ASC,", "missing DESC, LOWER(x) ASC", "missing ASC,, id DESC"]) {
+      expect(simpleDataGridOrderByReferencesMissingColumn(input, ["id"])).toBe(false);
+    }
+  });
+
   it("detects a generated order for a renamed column", () => {
     expect(simpleDataGridOrderByReferencesMissingColumn('"old_name" ASC', ["id", "new_name"])).toBe(true);
   });
@@ -49,6 +62,12 @@ describe("simpleDataGridOrderByReferencesMissingColumn", () => {
 });
 
 describe("simpleDataGridOrderByMatchesSort", () => {
+  it("matches the primary key of a full generated sort chain", () => {
+    const input = 'dept\tDESC, "id" ASC';
+    expect(simpleDataGridOrderByMatchesSort(input, "dept", "desc")).toBe(true);
+    expect(simpleDataGridOrderByMatchesSort(input, "id", "asc")).toBe(false);
+  });
+
   it("recognizes the generated order owned by a structured sort", () => {
     expect(simpleDataGridOrderByMatchesSort('"created_at" DESC', "created_at", "desc")).toBe(true);
   });

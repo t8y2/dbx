@@ -3379,6 +3379,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
     loadedViewPage: "Yerel {page}/{pages}",
     loadedViewPages: "Yüklenmiş görünüm satırlarını konumlandırır, veritabanını yeniden sorgulamaz",
+    distinctValuesTotal: "Toplam {count} farklı değer",
+    distinctPageValuesTotal: "Geçerli sayfada toplam {count} farklı değer",
+    distinctValuesMatched: "{count} eşleşen farklı değer",
+    distinctValuesShown: "{count} farklı değer gösteriliyor",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",

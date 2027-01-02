@@ -4255,6 +4255,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "Format multicolonnes pour la copie intelligente",
     loadedViewPage: "Local {page}/{pages}",
     loadedViewPages: "Localise les lignes de vue chargées, sans interroger à nouveau la base de données",
+    distinctValuesTotal: "{count} valeurs au total",
+    distinctPageValuesTotal: "{count} valeurs sur cette page",
+    distinctValuesMatched: "{count} valeurs correspondantes",
+    distinctValuesShown: "{count} valeurs affichées",
   },
   exportProgress: {
     streamingUnsupported: "L'export en flux n'est pas pris en charge pour cette requête. Simplifiez-la ou utilisez un pilote pris en charge.",

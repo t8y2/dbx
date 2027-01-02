@@ -4325,6 +4325,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "Многоколоночный формат умного копирования",
     loadedViewPage: "Локально {page}/{pages}",
     loadedViewPages: "Переход к загруженным строкам представления без запроса к базе данных",
+    distinctValuesTotal: "Всего значений: {count}",
+    distinctPageValuesTotal: "На текущей странице значений: {count}",
+    distinctValuesMatched: "Совпало значений: {count}",
+    distinctValuesShown: "Показано значений: {count}",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",

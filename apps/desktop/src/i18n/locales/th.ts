@@ -4502,6 +4502,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
     loadedViewPage: "ในเครื่อง {page}/{pages}",
     loadedViewPages: "ระบุตำแหน่งแถวของมุมมองที่โหลดแล้ว โดยไม่ต้องสืบค้นฐานข้อมูล",
+    distinctValuesTotal: "ทั้งหมด {count} ค่า",
+    distinctPageValuesTotal: "หน้าปัจจุบันมีทั้งหมด {count} ค่า",
+    distinctValuesMatched: "ตรงกัน {count} ค่า",
+    distinctValuesShown: "แสดงแล้ว {count} ค่า",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

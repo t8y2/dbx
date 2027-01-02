@@ -4221,6 +4221,10 @@ export default withEnglishFallback({
     collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
     loadedViewPage: "本機 {page}/{pages}",
     loadedViewPages: "定位已載入的檢視列，不再查詢資料庫",
+    distinctValuesTotal: "共 {count} 種值",
+    distinctPageValuesTotal: "目前頁面共 {count} 種值",
+    distinctValuesMatched: "符合 {count} 種值",
+    distinctValuesShown: "已顯示 {count} 種值",
   },
   exportProgress: {
     downloadResult: "下載結果",

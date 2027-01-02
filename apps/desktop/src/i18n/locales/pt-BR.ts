@@ -4372,6 +4372,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "Formato de múltiplas colunas da cópia inteligente",
     loadedViewPage: "Local {page}/{pages}",
     loadedViewPages: "Localiza linhas da visualização já carregadas, sem consultar o banco de dados novamente",
+    distinctValuesTotal: "Total de {count} valores distintos",
+    distinctPageValuesTotal: "Total de {count} valores distintos na página atual",
+    distinctValuesMatched: "{count} valores distintos correspondentes",
+    distinctValuesShown: "{count} valores distintos exibidos",
   },
   exportProgress: {
     recoveryTitle: "Excluir a exportação cuja conclusão não foi confirmada?",

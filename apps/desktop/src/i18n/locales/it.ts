@@ -4236,6 +4236,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "Formato multicolonna di copia intelligente",
     loadedViewPage: "Locale {page}/{pages}",
     loadedViewPages: "Individua le righe della vista già caricate, senza interrogare nuovamente il database",
+    distinctValuesTotal: "Totale: {count} valori",
+    distinctPageValuesTotal: "Nella pagina corrente: {count} valori",
+    distinctValuesMatched: "{count} valori corrispondenti",
+    distinctValuesShown: "{count} valori visualizzati",
   },
   exportProgress: {
     recoveryTitle: "Eliminare l'esportazione di cui non è stata confermata la fine?",

@@ -3386,6 +3386,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "Ağıllı kopyalama üçün çoxsütunlu format",
     loadedViewPage: "Yerli {page}/{pages}",
     loadedViewPages: "Yüklənmiş görünüş sətirlərini müəyyənləşdirir, verilənlər bazasına yenidən sorğu göndərmir",
+    distinctValuesTotal: "Cəmi {count} dəyər",
+    distinctPageValuesTotal: "Cari səhifədə cəmi {count} dəyər",
+    distinctValuesMatched: "Uyğun gələn {count} dəyər",
+    distinctValuesShown: "Göstərilən {count} dəyər",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",

@@ -1,6 +1,9 @@
 import { onUnmounted, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
 import * as api from "@/lib/backend/api";
+import { isUnsupportedMysqlProxy } from "@/lib/database/mysqlBrowserLoading";
+import { uuid } from "@/lib/common/utils";
 import { buildDataGridColumnDistinctValuesSql } from "@/lib/dataGrid/dataGridSql";
+import { sumGridCountValues } from "@/lib/dataGrid/dataGridCountValue";
 import { dataGridLocalFilterKey, type DataGridLocalFilterOption } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
@@ -33,7 +36,7 @@ export interface UseDataGridDistinctValueLoaderOptions {
   getExecutionDatabase: () => string;
   getSchema: () => string | undefined;
   getDatabaseType: () => DatabaseType | undefined;
-  getConnectionConfig: () => Pick<ConnectionConfig, "driver_profile" | "query_timeout_secs" | "query_timeout_inherit"> | undefined;
+  getConnectionConfig: () => Pick<ConnectionConfig, "driver_profile" | "database_info" | "query_timeout_secs" | "query_timeout_inherit"> | undefined;
   getIdentifierQuote: () => string | undefined;
   getGlobalQueryTimeoutSecs: () => number | undefined;
   waitForTableMeta: () => Promise<DataGridDistinctValueTableMeta | null>;
@@ -46,6 +49,7 @@ type CachedDistinctValues = {
   expiresAt: number;
   options: DataGridLocalFilterOption[];
   limited: boolean;
+  total: number;
 };
 
 export interface DataGridDistinctValueLoader {
@@ -53,6 +57,7 @@ export interface DataGridDistinctValueLoader {
   error: Ref<string>;
   options: Ref<DataGridLocalFilterOption[]>;
   limited: Ref<boolean>;
+  total: Ref<number | null>;
   valueByKey: Ref<Map<string, CellValue>>;
   load: (request: DataGridDistinctValueLoadRequest) => Promise<void>;
   schedule: (request: DataGridDistinctValueLoadRequest, debounceMs?: number) => void;
@@ -64,9 +69,11 @@ export function useDataGridDistinctValueLoader(options: UseDataGridDistinctValue
   const error = ref("");
   const distinctOptions = ref<DataGridLocalFilterOption[]>([]);
   const limited = ref(false);
+  const total = ref<number | null>(null);
   const valueByKey = ref<Map<string, CellValue>>(new Map());
   const cache = new Map<string, CachedDistinctValues>();
   let requestId = 0;
+  let activeExecutionId: string | undefined;
   let timer: ReturnType<typeof window.setTimeout> | undefined;
 
   function normalizedLimit(limit?: number) {
@@ -75,16 +82,19 @@ export function useDataGridDistinctValueLoader(options: UseDataGridDistinctValue
 
   function cancelPending() {
     requestId += 1;
+    if (activeExecutionId) void api.cancelQuery(activeExecutionId).catch(() => false);
+    activeExecutionId = undefined;
     if (timer !== undefined) window.clearTimeout(timer);
     timer = undefined;
     loading.value = false;
+    total.value = null;
+    limited.value = false;
   }
 
   function reset(resetOptions: { clearCache?: boolean } = {}) {
     cancelPending();
     error.value = "";
     distinctOptions.value = [];
-    limited.value = false;
     valueByKey.value = new Map();
     if (resetOptions.clearCache) cache.clear();
   }
@@ -112,15 +122,14 @@ export function useDataGridDistinctValueLoader(options: UseDataGridDistinctValue
     return [...byKey.values()].slice(0, displayLimit);
   }
 
-  function applyValues(nextOptions: DataGridLocalFilterOption[], nextLimited: boolean) {
+  function applyValues(nextOptions: DataGridLocalFilterOption[]) {
     const nextValueByKey = new Map(valueByKey.value);
     for (const option of nextOptions) nextValueByKey.set(option.key, option.value);
     valueByKey.value = nextValueByKey;
     distinctOptions.value = nextOptions;
-    limited.value = nextLimited;
   }
 
-  function cacheKey(request: DataGridDistinctValueLoadRequest, tableMeta: DataGridDistinctValueTableMeta, displayLimit: number) {
+  function cacheKey(request: DataGridDistinctValueLoadRequest, tableMeta: DataGridDistinctValueTableMeta, displayLimit: number, shardingProxy: boolean) {
     return JSON.stringify([
       toValue(options.scopeIdentity),
       options.getConnectionId() ?? "",
@@ -133,6 +142,7 @@ export function useDataGridDistinctValueLoader(options: UseDataGridDistinctValue
       request.searchValue?.trim() ?? "",
       options.getWhereInput?.(request.columnIndex) ?? "",
       displayLimit,
+      shardingProxy,
       request.includeCounts !== false,
     ]);
   }
@@ -140,29 +150,35 @@ export function useDataGridDistinctValueLoader(options: UseDataGridDistinctValue
   async function performLoad(request: DataGridDistinctValueLoadRequest, activeRequestId: number) {
     loading.value = true;
     error.value = "";
-    limited.value = false;
     try {
       const connectionId = options.getConnectionId();
       if (!connectionId || !request.columnName) return;
       const tableMeta = await options.waitForTableMeta();
       if (!tableMeta || activeRequestId !== requestId) return;
       const displayLimit = normalizedLimit(request.limit);
-      const key = cacheKey(request, tableMeta, displayLimit);
+      const connection = options.getConnectionConfig();
+      const databaseType = options.getDatabaseType();
+      const shardingProxy = (databaseType === "mysql" || databaseType === "goldendb") && isUnsupportedMysqlProxy(connection?.database_info);
+      const key = cacheKey(request, tableMeta, displayLimit, shardingProxy);
       const now = Date.now();
       for (const [cachedKey, cachedValue] of cache) {
         if (cachedValue.expiresAt <= now) cache.delete(cachedKey);
       }
       const cached = cache.get(key);
       if (cached) {
-        applyValues(cached.options, cached.limited);
+        applyValues(cached.options);
+        limited.value = cached.limited;
+        total.value = cached.total;
         return;
       }
 
       const columnInfo = tableMeta.columns.find((column) => column.name === request.columnName);
-      const connection = options.getConnectionConfig();
       const whereInput = options.getWhereInput?.(request.columnIndex);
-      const sql = await buildDataGridColumnDistinctValuesSql({
-        databaseType: options.getDatabaseType(),
+      const database = options.getExecutionDatabase();
+      const schema = tableMeta.schema ?? options.getSchema();
+      const timeoutSecs = queryTimeoutSecsForConnection(connection, options.getGlobalQueryTimeoutSecs());
+      const sqlOptions = {
+        databaseType,
         driverProfile: connection?.driver_profile,
         identifierQuote: options.getIdentifierQuote(),
         catalog: tableMeta.catalog,
@@ -176,29 +192,49 @@ export function useDataGridDistinctValueLoader(options: UseDataGridDistinctValue
         limit: displayLimit,
         includeCounts: request.includeCounts !== false,
         excludeNulls: false,
-      });
-      const result = await api.executeQuery(connectionId, options.getExecutionDatabase(), sql, tableMeta.schema ?? options.getSchema(), undefined, {
-        maxRows: displayLimit,
-        fetchSize: displayLimit,
-        pageSize: displayLimit,
-        timeoutSecs: queryTimeoutSecsForConnection(connection, options.getGlobalQueryTimeoutSecs()),
-      });
+      };
+      const sql = await buildDataGridColumnDistinctValuesSql(sqlOptions);
       if (activeRequestId !== requestId) return;
+      activeExecutionId = `grid-distinct-list-${uuid()}`;
+      const result = await api.executeQuery(connectionId, database, sql, schema, activeExecutionId, { maxRows: displayLimit, fetchSize: displayLimit, pageSize: displayLimit, timeoutSecs });
+      if (activeRequestId !== requestId) return;
+      activeExecutionId = undefined;
       const nextOptions = optionsFromResult(result, request.columnIndex, columnInfo, displayLimit);
-      const nextLimited = result.truncated === true || result.rows.length >= displayLimit;
-      cache.set(key, {
-        expiresAt: Date.now() + DATA_GRID_DISTINCT_VALUE_CACHE_TTL_MS,
-        options: nextOptions,
-        limited: nextLimited,
-      });
-      applyValues(nextOptions, nextLimited);
+      applyValues(nextOptions);
+      loading.value = false;
+
+      // Count SQL groups before UI key normalization. A full page alone does not prove truncation.
+      let nextTotal = result.rows.length;
+      if (result.truncated || result.has_more || nextTotal >= displayLimit) {
+        // Sharding proxies may sum per-shard group counts, counting shared values twice (#15723).
+        if (shardingProxy) return;
+        try {
+          const countSql = await buildDataGridColumnDistinctValuesSql({ ...sqlOptions, countOnly: true });
+          if (activeRequestId !== requestId || countSql === sql) return;
+          activeExecutionId = `grid-distinct-count-${uuid()}`;
+          const count = await api.executeQuery(connectionId, database, countSql, schema, activeExecutionId, { maxRows: 1, fetchSize: 1, pageSize: 1, timeoutSecs });
+          if (activeRequestId !== requestId || count.execution_error || count.rows.length !== 1 || count.rows[0].length !== 1) return;
+          const value = sumGridCountValues(count.rows[0]);
+          if (value === undefined || !Number.isSafeInteger(value) || value < nextTotal) return;
+          nextTotal = value;
+        } catch {
+          // A slow or unsupported count must not hide the usable list or poison its cache.
+          return;
+        }
+      }
+      total.value = nextTotal;
+      limited.value = nextTotal > Math.min(result.rows.length, displayLimit);
+      cache.set(key, { expiresAt: Date.now() + DATA_GRID_DISTINCT_VALUE_CACHE_TTL_MS, options: nextOptions, limited: limited.value, total: nextTotal });
     } catch (loadError: any) {
       if (activeRequestId !== requestId) return;
       distinctOptions.value = [];
       limited.value = false;
       error.value = String(loadError?.message || loadError);
     } finally {
-      if (activeRequestId === requestId) loading.value = false;
+      if (activeRequestId === requestId) {
+        activeExecutionId = undefined;
+        loading.value = false;
+      }
     }
   }
 
@@ -228,5 +264,5 @@ export function useDataGridDistinctValueLoader(options: UseDataGridDistinctValue
   );
   onUnmounted(() => reset({ clearCache: true }));
 
-  return { loading, error, options: distinctOptions, limited, valueByKey, load, schedule, reset };
+  return { loading, error, options: distinctOptions, limited, total, valueByKey, load, schedule, reset };
 }

@@ -16,7 +16,7 @@ export interface DataGridDistinctValueSuggestionState {
   loading: boolean;
   error: string;
   limited: boolean;
-  limit: number;
+  total: number | null;
   selectedKeys: Set<string>;
   canUseServerFilter?: boolean;
 }

@@ -3757,6 +3757,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
     loadedViewPage: "Lokalnie {page}/{pages}",
     loadedViewPages: "Lokalizuj załadowane wiersze widoku bez ponownego odpytywania bazy danych",
+    distinctValuesTotal: "Łącznie {count} wartości",
+    distinctPageValuesTotal: "Na bieżącej stronie: {count} wartości",
+    distinctValuesMatched: "Dopasowano {count} wartości",
+    distinctValuesShown: "Wyświetlono {count} wartości",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",

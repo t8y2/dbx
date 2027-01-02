@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { Check, Database, Loader2, Search } from "@lucide/vue";
+import { Check, Database, Search } from "@lucide/vue";
+import DataGridDistinctValueStatus from "@/components/grid/DataGridDistinctValueStatus.vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -16,7 +17,7 @@ const props = withDefaults(
     loading: boolean;
     error: string;
     limited: boolean;
-    limit: number;
+    total: number | null;
     source?: DataGridDistinctValueSource;
     canUseServerFilter?: boolean;
     multiple?: boolean;
@@ -87,14 +88,7 @@ const allOptionsSelected = computed(() => props.options.length > 0 && props.opti
         <span>{{ t("grid.value") }}</span>
         <span class="text-right">{{ t("grid.count") }}</span>
       </div>
-      <div v-if="props.loading || props.error || props.limited" class="flex items-center gap-1.5 border-b px-2 py-1 text-[11px] text-muted-foreground">
-        <Loader2 v-if="props.loading" class="h-3 w-3 animate-spin" />
-        <span class="min-w-0 truncate">
-          <template v-if="props.loading">{{ t("grid.loadingValues") }}</template>
-          <template v-else-if="props.error">{{ props.error }}</template>
-          <template v-else>{{ t("grid.serverValuesLimited", { count: props.limit }) }}</template>
-        </span>
-      </div>
+      <DataGridDistinctValueStatus :loading="props.loading" :error="props.error" :page="props.source === 'page'" :search="props.search" :total="props.total" :shown="props.options.length" :limited="props.limited" />
       <div class="max-h-72 overflow-auto py-0.5">
         <button
           v-for="option in props.options"

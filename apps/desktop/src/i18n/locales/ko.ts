@@ -4195,6 +4195,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "스마트 복사 다중 열 형식",
     loadedViewPage: "로컬 {page}/{pages}",
     loadedViewPages: "이미 로드된 뷰 행으로 이동하며 데이터베이스를 다시 쿼리하지 않습니다",
+    distinctValuesTotal: "총 값 {count}개",
+    distinctPageValuesTotal: "현재 페이지의 총 값 {count}개",
+    distinctValuesMatched: "일치하는 값 {count}개",
+    distinctValuesShown: "표시된 값 {count}개",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",

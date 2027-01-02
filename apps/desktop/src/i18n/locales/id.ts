@@ -3703,6 +3703,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "Format multi-kolom salin cerdas",
     loadedViewPage: "Lokal {page}/{pages}",
     loadedViewPages: "Lokasikan baris tampilan yang sudah dimuat, tanpa mengkueri database lagi",
+    distinctValuesTotal: "Total {count} nilai",
+    distinctPageValuesTotal: "Total {count} nilai di halaman ini",
+    distinctValuesMatched: "{count} nilai cocok",
+    distinctValuesShown: "{count} nilai ditampilkan",
   },
   exportProgress: {
     connectionChanged: "Koneksi ekspor berubah. Mulai ekspor baru.",

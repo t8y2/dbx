@@ -4546,6 +4546,10 @@ export default withEnglishFallback({
     copyExtractorMultiColumnFormat: "スマート コピーの複数列形式",
     loadedViewPage: "ローカル {page}/{pages}",
     loadedViewPages: "読み込み済みのビュー行を特定し、データベースへの再クエリは行いません",
+    distinctValuesTotal: "計 {count} 種類の値",
+    distinctPageValuesTotal: "現在のページに計 {count} 種類の値",
+    distinctValuesMatched: "{count} 種類の値が一致",
+    distinctValuesShown: "{count} 種類の値を表示済み",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",

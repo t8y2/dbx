@@ -110,3 +110,45 @@ it.each(["jdbc", "hive", "transwarp"] as const)("renders separate rows and valid
     app.unmount();
   }
 });
+
+it("requires an explicit Impala LDAP choice for AuthMech=3 and preserves unrelated session sections", async () => {
+  const app = mountDialog("impala", "AuthMech=3;transportMode=http?timezone=UTC#day=1");
+  try {
+    await nextTick();
+    expect(button("LDAP")?.getAttribute("aria-pressed")).toBe("false");
+    expect(document.body.textContent).toContain("AuthMech=3");
+    button("LDAP").click();
+    await nextTick();
+    expect(button("LDAP").getAttribute("aria-pressed")).toBe("true");
+    expect(button("无").getAttribute("aria-pressed")).toBe("false");
+    document.querySelector<HTMLButtonElement>("#connection-parameters-open")!.click();
+    await nextTick();
+    button("原始文本").click();
+    await nextTick();
+    expect(document.querySelector<HTMLTextAreaElement>("#connection-parameter-raw")!.value).toBe("AuthMech=3;transportMode=http;auth=LDAP?timezone=UTC#day=1");
+  } finally {
+    app.unmount();
+  }
+});
+
+it.each([
+  ["LDAP", "auth=NOSASL;AUTH=ldap"],
+  ["Kerberos", "auth=LDAP;auth=kerberos;principal=impala/_HOST@EXAMPLE.COM"],
+] as const)("clears all Impala authentication entries when switching from %s to no authentication", async (mode, auth) => {
+  const suffix = "httpPath=gateway?timezone=UTC#day=1";
+  const app = mountDialog("impala", auth + ";" + suffix);
+  try {
+    await nextTick();
+    expect(button(mode)?.getAttribute("aria-pressed")).toBe("true");
+    button("无").click();
+    await nextTick();
+    expect(button("LDAP").getAttribute("aria-pressed")).toBe("false");
+    document.querySelector<HTMLButtonElement>("#connection-parameters-open")!.click();
+    await nextTick();
+    button("原始文本").click();
+    await nextTick();
+    expect(document.querySelector<HTMLTextAreaElement>("#connection-parameter-raw")!.value).toBe(suffix);
+  } finally {
+    app.unmount();
+  }
+});

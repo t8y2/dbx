@@ -12,6 +12,10 @@ pub use crate::types::*;
 pub const CONNECTION_TIMEOUT_SECS: u64 = 5;
 pub const TCP_PROBE_TIMEOUT_SECS: u64 = 3;
 
+// 原生驱动和无状态 HTTP 隧道使用同一条固定初始化语句，避免放宽用户组合 SET 的事务限制。
+pub const MYSQL_COMBINED_POOL_SETUP: &str = "SET NAMES utf8mb4, SESSION group_concat_max_len = \
+    cast(greatest(@@session.group_concat_max_len, 1048576) as unsigned), autocommit = 1";
+
 // 普通查询仍按调用方页长读取。只有逐行扣减预算的驱动可以扩大读取行数。
 tokio::task_local! {
     static SNAPSHOT_BUDGET: QuerySnapshotBudget;

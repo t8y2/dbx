@@ -254,3 +254,13 @@ it.each(["native", "sqlserver-legacy"])("applies %s SQL Server catalog collation
   expect(copy).toHaveBeenCalledWith(expect.stringContaining("é".repeat(10)));
   expect(copy).toHaveBeenCalledWith(expect.stringContaining("Θ".repeat(10)));
 });
+
+it("does not generate values for generated columns of other databases", async () => {
+  getConfig.mockReturnValue({ db_type: "sqlite" });
+  getColumns.mockResolvedValue([code, { name: "total", data_type: "int", extra: "generated always as virtual" }]);
+  mountDialog();
+  await vi.waitFor(() => expect(button(en.dataGenerate.nextStep)?.disabled).toBe(false));
+  row("items").querySelector("button")!.click();
+  await vi.waitFor(() => expect(checkbox("total").disabled).toBe(true));
+  expect(checkbox("code").disabled).toBe(false);
+});

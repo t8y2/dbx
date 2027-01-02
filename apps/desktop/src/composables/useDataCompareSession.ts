@@ -43,6 +43,7 @@ export interface DataCompareTableResult {
   /** Rows the backend was allowed to inspect per side; incomplete results are never synchronization-eligible. */
   rowBudget: number;
   syncEligible: boolean;
+  syncBlockedByRowversion?: boolean;
   databaseType?: DatabaseType;
   preSyncStatements?: string[];
   diff: DataCompareResult;
@@ -282,6 +283,7 @@ function buildTableResult(task: DataCompareTableTask, preparation: DataCompareFr
     targetTruncated: preparation.targetTruncated,
     rowBudget: preparation.rowBudget,
     syncEligible: preparation.syncEligible,
+    syncBlockedByRowversion: preparation.syncBlockedByRowversion,
     databaseType,
     preSyncStatements: preparation.preSyncStatements,
     diff: preparation.result,
@@ -296,7 +298,7 @@ function buildMissingTargetResult(task: DataCompareTableTask, preparation: DataC
     targetTable: task.targetTable,
     keyColumns,
     columns: sourceColumns.map((column) => column.name),
-    columnInfo: sourceColumns,
+    columnInfo: preparation.targetColumnInfo ?? sourceColumns,
     status: "different",
     added: preparation.result.added.length,
     removed: 0,
@@ -308,6 +310,7 @@ function buildMissingTargetResult(task: DataCompareTableTask, preparation: DataC
     targetTruncated: false,
     rowBudget: preparation.rowBudget,
     syncEligible: preparation.syncEligible,
+    syncBlockedByRowversion: preparation.syncBlockedByRowversion,
     databaseType,
     preSyncStatements: preparation.preSyncStatements,
     diff: preparation.result,

@@ -6,6 +6,7 @@ import { keymap as codeMirrorKeymap } from "@codemirror/view";
 import { getStarRocksCapabilities } from "@/lib/table/starrocksCapabilities";
 import { starRocksAlterOptionsFromDdl, starRocksColumnDefinitionLocked, type StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import { getColumnDefaultValuePresets } from "@/lib/table/columnDefaultPresets";
+import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { applyDdlSchemaQualifier, supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
@@ -282,7 +283,11 @@ import {
   matchesCopySourceColumnSearch,
   foldCreatedTableName,
   draftColumnNameForSql,
+  columnDataTypeWithMetadata,
+  columnLengthPrecisionForColumn,
+  columnLengthPrecisionForCopy,
 } from "@/lib/table/tableStructureEditorState";
+import { ADVANCED_COLUMN_COPY_SHORTCUT, buildAdvancedColumnInfoCopyTextForColumns } from "@/lib/table/columnAdvancedInfoCopy";
 import { adoptPrimaryKeyOrderOnBaselineChange, createPrimaryKeyColumnIdMapper, movePrimaryKeyOrderId, orderedPrimaryKeyColumns, originalPrimaryKeyOrderIds, reconcilePrimaryKeyOrderIds, sameColumnIdList } from "@/lib/table/tableStructurePrimaryKeyOrder";
 import { CREATE_DATABASE_CHARSET_OPTIONS, createDatabaseCollationOptionsForCharset, normalizeCreateDatabaseCharsetKey, parseCreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import type { CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
@@ -1633,7 +1638,7 @@ const STRUCTURE_INDEX_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-index-c
 const STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY = "dbx-structure-editor-sql-preview-collapsed";
 const FIELD_SHORTCUT_TOOLTIP_DELAY_MS = 500;
 const addColumnShortcutLabel = computed(() => formatShortcutDisplay("Shift+Enter"));
-const copyColumnsShortcutLabel = computed(() => formatShortcutDisplay("Mod+Shift+C"));
+const copyColumnsShortcutLabel = computed(() => formatShortcutDisplay(ADVANCED_COLUMN_COPY_SHORTCUT));
 const COLUMN_GRID_SHORTCUT_NATIVE_TEXT_SELECTOR = "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='combobox']";
 // WebKitGTK pays for every mounted control, including off-screen rows. Let
 // the scroller measure tall viewports instead of always constructing 24 rows.
@@ -4768,8 +4773,8 @@ function setSecondaryMetadataLoading(scope: TableStructureRefreshScope, value: b
   if (scope.partitions && tableMetadataCapabilities.value.partitions) partitionsLoading.value = value;
 }
 
-function withRequiredPostgresPrimaryKeyMetadata(scope: TableStructureRefreshScope): TableStructureRefreshScope {
-  if (isCreateMode.value || databaseType.value !== "postgres") return scope;
+function withRequiredPrimaryKeyMetadata(scope: TableStructureRefreshScope): TableStructureRefreshScope {
+  if (isCreateMode.value || (databaseType.value !== "postgres" && databaseType.value !== "dameng")) return scope;
   const needsPrimaryKeyMetadata = scope.columns || (activeTab.value === "columns" && !loadedMetadataFacets.has("indexes"));
   return needsPrimaryKeyMetadata && !scope.indexes ? { ...scope, indexes: true } : scope;
 }
@@ -4969,7 +4974,7 @@ async function loadStructure(
   const oracleIndexContext = !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle");
   const needsOracleIndexBaseline = oracleIndexContext && scope.indexes;
   const indexRefreshToken = scope.indexes ? pendingIndexRefreshToken() : undefined;
-  const effectiveScope = withRequiredPostgresPrimaryKeyMetadata(needsOracleIndexBaseline || (props.exactIdentity && scope.indexes) ? { ...scope, columns: true, indexes: true } : scope);
+  const effectiveScope = withRequiredPrimaryKeyMetadata(needsOracleIndexBaseline || (props.exactIdentity && scope.indexes) ? { ...scope, columns: true, indexes: true } : scope);
   if (effectiveScope.columns) columnsMetadataReadError.value = "";
   if (oracleIndexContext && (scope.columns || scope.indexes)) invalidateOracleIndexReady();
   let loadEpoch = oracleIndexEpoch.value;
@@ -6662,13 +6667,94 @@ async function copyColumnDdl(targets: EditableStructureColumn[]) {
   }
 }
 
+function displayStructureColumnType(dataType: string): string {
+  return displayColumnDataType(databaseType.value, gaussdbMDataTypeDisplayName(dataType));
+}
+
+const columnDraftIndexById = computed(() => new Map(columns.value.map((column, index) => [column.id, index] as const)));
+
+function structureColumnDefaultDisplayValue(column: EditableStructureColumn): string {
+  const originalDefault = column.original?.column_default;
+  if (column.original && typeof originalDefault === "string" && column.defaultValue === originalDefault) {
+    // Keep the existing metadata default's exact expression (including an empty string).
+    return tableColumnDefaultDisplayValue(originalDefault);
+  }
+  return tableColumnDefaultDisplayValue(column.defaultValue === "" ? null : column.defaultValue);
+}
+
+function structureColumnAdvancedInfoRows(targets: EditableStructureColumn[]) {
+  const dbType = databaseType.value;
+  return targets.flatMap((column) => {
+    // The grid renders every row (including dropped ones) with its draft index
+    // from columns; hidden/filtered rows keep the same index, so this matches the
+    // displayed row number for visible and hidden targets alike.
+    const draftIndex = columnDraftIndexById.value.get(column.id);
+    if (draftIndex === undefined) return [];
+    const displayType = displayStructureColumnType(column.dataType);
+    const originalType = column.original ? columnDataTypeWithMetadata(column.original, dbType) : undefined;
+    return [
+      {
+        index: draftIndex + 1,
+        name: column.name,
+        type: displayType,
+        nullable: column.isNullable,
+        defaultValue: structureColumnDefaultDisplayValue(column),
+        comment: column.comment,
+        lengthPrecision: column.original && column.dataType === originalType ? columnLengthPrecisionForColumn(column.original, dbType) : columnLengthPrecisionForCopy(dbType, column.dataType),
+        primaryKey: column.isPrimaryKey,
+      },
+    ];
+  });
+}
+
+async function copyColumnAdvancedInfo(targets: EditableStructureColumn[]) {
+  try {
+    const rows = structureColumnAdvancedInfoRows(targets);
+    if (rows.length === 0) return;
+    const text = buildAdvancedColumnInfoCopyTextForColumns(rows, (key) => t(key));
+    await copyToClipboard(text);
+    toast(t("contextMenu.copyAdvancedInfo"), 2000);
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
+
 function onColumnGridKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || !isPlainClipboardShortcut(event, "c") || eventTargetUsesNativeClipboard(event)) return;
+  if (event.defaultPrevented || eventTargetUsesNativeClipboard(event)) return;
+  // With selected rows, Ctrl/Cmd+Shift+C copies advanced column info; without
+  // an eligible selection (empty, or every selected row hidden/marked for drop)
+  // it bubbles to the editor shortcut that opens the copy-fields-from-another-
+  // table picker (#13719). Column field inputs are excluded by the native-
+  // clipboard guard above and keep the window-level dialog shortcut for that
+  // input focus case.
+  const advancedTargets = columnGridAdvancedCopyTargets(event);
+  if (advancedTargets.length > 0) {
+    event.preventDefault();
+    event.stopPropagation();
+    void copyColumnAdvancedInfo(advancedTargets);
+    return;
+  }
+  if (!isPlainClipboardShortcut(event, "c")) return;
   const targets = selectedColumnsInOrder();
   if (!canCopyColumnDdl(targets)) return;
   event.preventDefault();
   event.stopPropagation();
   if (!event.repeat) void copyColumnDdl(targets);
+}
+
+/**
+ * Shared precedence for Ctrl/Cmd+Shift+C inside the column grid: selected rows
+ * copy advanced column info, while an empty selection falls through to the
+ * editor-level "copy fields from another table" dialog (#13719).
+ */
+function columnGridAdvancedCopyTargets(event: KeyboardEvent): EditableStructureColumn[] {
+  // Repeated keydowns and empty/hidden-only selections return no targets and
+  // deliberately fall through; the window handler also ignores repeats and
+  // opens the #13719 dialog only for events the grid did not consume.
+  if (!isModShiftShortcut(event, "c") || event.repeat) return [];
+  const target = event.target;
+  if (!(target instanceof Element) || !target.closest("[data-column-shortcut-grid]") || !isColumnGridShortcutTarget(target)) return [];
+  return selectedColumnsInOrder();
 }
 
 /**
@@ -6682,6 +6768,7 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
   }
   const isBatchContext = selectedColumnIds.value.has(column.id) && selectedColumnIds.value.size > 1;
   const targets = isBatchContext ? selectedColumnsInOrder() : [column];
+  const advancedRows = structureColumnAdvancedInfoRows(targets);
   const count = targets.length;
   const allDroppable = targets.every((item) => !item.original || canDropColumn(item));
   return [
@@ -6693,6 +6780,16 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
       action: () => void copyColumnRows(targets),
     },
     { label: t("grid.copyDdl"), icon: ClipboardList, disabled: !canCopyColumnDdl(targets), action: () => void copyColumnDdl(targets) },
+    {
+      label: t("contextMenu.copyAdvancedInfo"),
+      icon: ClipboardList,
+      // The grid shortcut acts on the current selection, so only advertise it
+      // when this right-clicked row belongs to that selection; single-row menus
+      // on an unselected row omit the hint to avoid implying a different target.
+      shortcut: selectedColumnIds.value.has(column.id) ? ADVANCED_COLUMN_COPY_SHORTCUT : undefined,
+      disabled: advancedRows.length === 0,
+      action: () => void copyColumnAdvancedInfo(targets),
+    },
     {
       label: isBatchContext ? t("structureEditor.dropSelectedColumns", { count }) : column.original ? t("structureEditor.drop") : t("structureEditor.remove"),
       icon: Trash2,
@@ -9555,7 +9652,7 @@ async function loadActiveTableStructureMetadataIfNeeded() {
     return;
   }
   if (loading.value || secondaryMetadataLoading.value) return;
-  const scope = withRequiredPostgresPrimaryKeyMetadata(unloadedTableStructureRefreshScope(activeTab.value, loadedMetadataFacets));
+  const scope = withRequiredPrimaryKeyMetadata(unloadedTableStructureRefreshScope(activeTab.value, loadedMetadataFacets));
   if (scope.columns && columnsMetadataReadError.value) {
     errorMessage.value = columnsMetadataReadError.value;
     return;

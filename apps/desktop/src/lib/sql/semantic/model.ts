@@ -1112,6 +1112,11 @@ function parseRowSourcesAtDepth(state: ParseState, sourceDepth: number, sourceIn
     const item = state.tokens[index];
     if (!item) continue;
     if (item.depth !== sourceDepth) continue;
+    // MySQL SELECT INTO ends a FROM list and introduces destinations rather than a row source.
+    if (state.databaseType === "mysql" && state.statement.kind === "select" && item.kind === "word" && item.normalized === "into") {
+      inCommaTableClause = false;
+      continue;
+    }
     const isUpdateMutation = item.kind === "word" && item.normalized === "update" && updateIntroducesMutationTarget(state.tokens, index);
     if (item.kind === "word") {
       if (((state.statement.kind === "select" || state.statement.kind === "update" || state.statement.kind === "delete") && item.normalized === "from") || isUpdateMutation) {

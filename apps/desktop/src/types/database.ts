@@ -1647,6 +1647,8 @@ export interface IndexInfo {
    * Dameng only accepts `ALTER TABLE ... ADD/DROP CONSTRAINT` for those indexes.
    */
   constraint_backed?: boolean | null;
+  /** Name of the persisted primary-key constraint when distinct from its index. */
+  primary_key_constraint_name?: string | null;
 }
 
 export interface ReferenceKeyInfo {
@@ -1899,6 +1901,8 @@ export interface QueryResult {
   statement_index?: number;
   /** Internal row identifiers appended to editable query results. */
   hidden_column_indexes?: number[];
+  /** Verified Oracle locator and its unpaged projection SQL. Replay still uses sourceStatement. */
+  oracleRowIdProjection?: { sql: string; alias: string };
   /** Local value filters survive DataGrid component eviction when switching tabs. */
   local_column_filters?: Record<string, string[]>;
   /** Manually hidden columns survive DataGrid component eviction when switching tabs. */
@@ -1978,6 +1982,8 @@ export interface QueryResult {
   has_more?: boolean;
   /** Frontend-only SQL page lookahead, independent of the driver's cursor has_more. */
   page_has_more?: boolean;
+  /** From a statement that changes data. It does not run again, so these rows are all there is. */
+  changes_data?: boolean;
   /** Frontend-only page state, owned by the result rather than the active tab. */
   sqlPage?: {
     sql: string;
@@ -2195,7 +2201,15 @@ export interface LegacyResultSort {
   resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
 }
 
+export interface ResultOutputState {
+  statementCount?: number;
+  selectedViewWhileRunning?: TabOutputView;
+  autoSwitchedToMessages?: boolean;
+}
+
 export interface ResultViewState extends LegacyResultSort {
+  /** Output routing for the execution that owns this result. */
+  resultOutput?: ResultOutputState;
   resultBaseSql?: string;
   /** Fingerprint of the complete editor document when the displayed result started. */
   resultEditorFingerprint?: string;
@@ -2436,6 +2450,7 @@ export type TreeNodeType =
   | "saved-sql-folder"
   | "saved-sql-file"
   | "table-search-control"
+  | "nacos-namespace-search-control"
   | "load-more"
   | "column"
   | "type-attribute"
@@ -2521,6 +2536,7 @@ export interface TreeNode {
   mqInitialTab?: "topics";
   nacosNamespace?: string;
   nacosNamespaceName?: string;
+  nacosNamespaceSearchParentId?: string;
   schema?: string;
   tableName?: string;
   columnIndexKind?: "primary" | "unique" | "index";
@@ -2846,8 +2862,6 @@ export interface TabUiState {
   redisResultViewMode?: RedisResultViewMode;
   resultTransposeEnabled?: boolean;
   resultPaneOpen?: boolean;
-  /** Tracks whether the active output view was auto-switched to "messages" by live server output during execution. */
-  autoSwitchedToMessagesDuringExecution?: boolean;
   /**
    * Execution id whose batch run already auto-switched the output view to the
    * summary. Keying the switch by run keeps it to once per execution, so a user
@@ -2958,6 +2972,14 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   sql: string;
   savedSqlId?: string;
   externalSqlPath?: string;
+  /** Opaque target for editor files opened through a granted plugin folder. */
+  externalSqlFolderEntry?: {
+    pluginId: string;
+    folderHandleId: string;
+    relativePath: string;
+    /** Set when the file was moved outside the granted folder. */
+    blocked?: boolean;
+  };
   /** An explicit tab rename takes precedence over the external file display name. */
   externalSqlCustomTitle?: boolean;
   externalSqlEncoding?: "auto" | "utf8" | "utf8Bom" | "utf16le" | "utf16be" | "gbk";

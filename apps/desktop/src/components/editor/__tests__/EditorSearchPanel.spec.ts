@@ -1,7 +1,26 @@
+import { searchKeymapWithoutModD } from "@/lib/editor/codemirrorSearchKeymap";
 import { describe, expect, it, vi } from "vitest";
 import { createQueryEditorSearchKeymap, replaceFallbackKey } from "@/lib/editor/queryEditorSearchKeymap";
 
 describe("QueryEditor search shortcuts", () => {
+  it.each(["F3", "Mod-g"])("records only handled %s navigation in either direction", (key) => {
+    const record = vi.fn();
+    const run = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const shift = vi.fn().mockReturnValue(true);
+    const bindings = [
+      { key, run, shift },
+      { key: "Escape", run: () => true },
+    ];
+    const tracked = searchKeymapWithoutModD(bindings, record);
+    expect(tracked[0]?.run?.({} as never)).toBe(false);
+    expect(record).not.toHaveBeenCalled();
+    expect(tracked[0]?.run?.({} as never)).toBe(true);
+    expect(tracked[0]?.shift?.({} as never)).toBe(true);
+    expect(record).toHaveBeenCalledTimes(2);
+    expect(tracked[1]).toBe(bindings[1]);
+    expect(searchKeymapWithoutModD(bindings)[0]).toBe(bindings[0]);
+  });
+
   it("binds only the replace fallback — search is owned by the configurable Find shortcut (#14623)", () => {
     const openSearch = vi.fn(() => true);
     const openReplace = vi.fn(() => true);

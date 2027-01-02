@@ -22,6 +22,7 @@ import {
   type DataGridSavedRevertUnavailableReason,
 } from "@/lib/dataGrid/dataGridSavedRevertHistory";
 import { normalizeDataGridSaveError, type GridCellValue } from "@/lib/dataGrid/dataGridSql";
+import { withYashanGeometrySrids } from "@/lib/dataGrid/dataGridSaveSpatial";
 import { isOpaqueAggregateStateColumnType } from "@/lib/dataGrid/binaryCellDownload";
 import { findColumnIndexByName, findColumnMetadata } from "@/lib/dataGrid/columnNameMatch";
 import { rowStatusFilterAfterAddingRow, type RowStatusFilter } from "@/lib/dataGrid/gridRowStatus";
@@ -151,7 +152,7 @@ export interface SavedRowRefreshRequest {
 }
 
 export interface UseDataGridEditorOptions {
-  result: ComputedRef<Pick<QueryResult, "columns" | "rows" | "column_types" | "appended_from_row_count" | "raw_blob_cells">>;
+  result: ComputedRef<Pick<QueryResult, "columns" | "rows" | "column_types" | "appended_from_row_count" | "raw_blob_cells" | "spatial_columns" | "spatial_values">>;
   editable: ComputedRef<boolean | undefined>;
   databaseType: ComputedRef<DatabaseType | undefined>;
   connectionId: ComputedRef<string | undefined>;
@@ -2238,7 +2239,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         row[column_index] = { $dbxSqliteBlob: hex };
       }
     }
-    return {
+    const options = {
       databaseType: resolvedDatabaseType.value,
       serverVersion: databaseInfo?.productVersion,
       compatibilityMode: resolvedDatabaseType.value === "kingbase" ? databaseInfo?.compatibilityMode : undefined,
@@ -2253,6 +2254,12 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       includeDatabaseName: includeDatabaseNameInSaveSql.value,
       quoteIdentifiers: quoteIdentifiersInSaveSql.value,
     };
+    return withYashanGeometrySrids(options, {
+      databaseType: resolvedDatabaseType.value,
+      columnTypes: result.value.column_types,
+      spatialColumns: result.value.spatial_columns,
+      spatialValues: result.value.spatial_values,
+    });
   }
 
   async function prepareSaveStatements(stmtOptions: NonNullable<ReturnType<typeof saveStatementOptions>>): ReturnType<typeof api.prepareDataGridSave> {

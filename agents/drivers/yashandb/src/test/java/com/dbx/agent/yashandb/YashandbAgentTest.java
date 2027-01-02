@@ -8,6 +8,7 @@ import com.dbx.agent.ObjectSource;
 import com.dbx.agent.QueryPageOptions;
 import com.dbx.agent.QueryPageResult;
 import com.dbx.agent.QueryResult;
+import com.dbx.agent.SpatialColumn;
 import com.dbx.agent.test.JdbcFakeExecutionBehaviorTest;
 import com.dbx.agent.test.TestSupport;
 import com.yashandb.udt.YasStruct;
@@ -195,6 +196,157 @@ class YashandbAgentTest extends JdbcFakeExecutionBehaviorTest {
         Assertions.assertTrue(calls.contains("getString:2"));
         Assertions.assertTrue(calls.contains("getInt:3"));
         Assertions.assertTrue(calls.contains("getBoolean:4"));
+    }
+
+    @Test
+    void decodesStGeometryEwkbIntoWktAndSrid() throws SQLException {
+        Struct value = structValue(
+            "MDSYS.ST_GEOMETRY",
+            hex("00011400e610000043cbe84244cbe842caa11f42cba11f42"),
+            new SerialBlob(hex("0101000020e6100000c520b07268195d404e62105839f44340"))
+        );
+        YashandbAgent agent = agentWithResultSet(geometryRow(value));
+
+        QueryResult result = agent.executeQuery("SELECT SHAPE FROM REST_ORIGIN", null, new ExecuteQueryOptions());
+
+        Assertions.assertEquals(List.of(List.of("POINT(116.397 39.908)")), result.getRows());
+        Assertions.assertEquals(List.of("MDSYS.ST_GEOMETRY"), result.getColumn_types());
+        Assertions.assertEquals(List.of(new SpatialColumn(0, 4326)), result.getSpatial_columns());
+        Assertions.assertEquals(List.of(List.of(4326)), result.getSpatial_values());
+    }
+
+    @Test
+    void decodesThreeDimensionalStGeometry() throws SQLException {
+        Struct value = structValue(
+            "MDSYS.ST_GEOMETRY",
+            hex("00011500e610000043cbe84244cbe842caa11f42cba11f42"),
+            new SerialBlob(hex("01010000a0e6100000c520b07268195d404e62105839f443400000000000004940"))
+        );
+        YashandbAgent agent = agentWithResultSet(geometryRow(value));
+
+        QueryResult result = agent.executeQuery("SELECT SHAPE FROM REST_ORIGIN", null, new ExecuteQueryOptions());
+
+        Assertions.assertEquals(List.of(List.of("POINT Z(116.397 39.908 50)")), result.getRows());
+        Assertions.assertEquals(List.of(new SpatialColumn(0, 4326)), result.getSpatial_columns());
+    }
+
+    @Test
+    void fallsBackToGeometryHeaderSridWhenPayloadIsPlainWkb() throws SQLException {
+        Struct value = structValue(
+            "MDSYS.ST_GEOMETRY",
+            hex("000114008a11000043cbe84244cbe842caa11f42cba11f42"),
+            new SerialBlob(hex("0101000000c520b07268195d404e62105839f44340"))
+        );
+        YashandbAgent agent = agentWithResultSet(geometryRow(value));
+
+        QueryResult result = agent.executeQuery("SELECT SHAPE FROM REST_ORIGIN", null, new ExecuteQueryOptions());
+
+        Assertions.assertEquals(List.of(List.of("POINT(116.397 39.908)")), result.getRows());
+        Assertions.assertEquals(List.of(new SpatialColumn(0, 4490)), result.getSpatial_columns());
+    }
+
+    @Test
+    void keepsStructTextWhenGeometryPayloadIsMalformed() throws SQLException {
+        Struct value = structValue(
+            "MDSYS.ST_GEOMETRY",
+            hex("00011400e610000043cbe84244cbe842caa11f42cba11f42"),
+            new SerialBlob(new byte[]{1, 2, 3, 4})
+        );
+        YashandbAgent agent = agentWithResultSet(geometryRow(value));
+
+        QueryResult result = agent.executeQuery("SELECT SHAPE FROM REST_ORIGIN", null, new ExecuteQueryOptions());
+
+        Assertions.assertEquals(List.of(List.of("MDSYS.ST_GEOMETRY(0x00011400e610000043cbe84244cbe842caa11f42cba11f42, 0x01020304)")), result.getRows());
+        Assertions.assertTrue(result.getSpatial_columns().isEmpty());
+    }
+
+    @Test
+    void nullStGeometryBecomesNullSpatialValue() {
+        YashandbAgent agent = agentWithResultSet(geometryRow(null));
+
+        QueryResult result = agent.executeQuery("SELECT SHAPE FROM REST_ORIGIN", null, new ExecuteQueryOptions());
+
+        Assertions.assertEquals(List.of(Arrays.asList((Object) null)), result.getRows());
+        Assertions.assertEquals(List.of(new SpatialColumn(0, null)), result.getSpatial_columns());
+    }
+
+    @Test
+    void decodesBlobStGeometryEwkbIntoWktAndSrid() throws SQLException {
+        SerialBlob value = new SerialBlob(hex("0101000020e6100000c520b07268195d404e62105839f44340"));
+        List<String> calls = new ArrayList<>();
+        YashandbAgent agent = agentWithResultSet(blobGeometryRow(value, calls));
+
+        QueryResult result = agent.executeQuery("SELECT SHAPE FROM REST_ORIGIN", null, new ExecuteQueryOptions());
+
+        Assertions.assertEquals(List.of(List.of("POINT(116.397 39.908)")), result.getRows());
+        Assertions.assertEquals(List.of("ST_GEOMETRY"), result.getColumn_types());
+        Assertions.assertEquals(List.of(new SpatialColumn(0, 4326)), result.getSpatial_columns());
+        Assertions.assertEquals(List.of(List.of(4326)), result.getSpatial_values());
+        Assertions.assertTrue(calls.contains("getObject:1"));
+        Assertions.assertFalse(calls.contains("getString:1"));
+    }
+
+    @Test
+    void decodesBlobGeometryWithoutSridAndKeepsNullRowsSpatial() throws SQLException {
+        SerialBlob value = new SerialBlob(hex("0101000000000000000000f03f0000000000000040"));
+        ResultSet resultSet = queryRows(
+            new String[]{"SHAPE"},
+            new int[]{Types.BLOB, Types.BLOB},
+            new String[]{"BLOB", "BLOB"},
+            new Object[][]{{value}, {null}},
+            null,
+            new ArrayList<>()
+        );
+        YashandbAgent agent = agentWithResultSet(resultSet);
+
+        QueryResult result = agent.executeQuery("SELECT SHAPE FROM REST_ORIGIN", null, new ExecuteQueryOptions());
+
+        Assertions.assertEquals(Arrays.asList(Arrays.asList("POINT(1 2)"), Arrays.asList((Object) null)), result.getRows());
+        Assertions.assertEquals(List.of("ST_GEOMETRY"), result.getColumn_types());
+        Assertions.assertEquals(List.of(new SpatialColumn(0, null)), result.getSpatial_columns());
+    }
+
+    @Test
+    void plainBlobFallsBackToDriverTextWithoutSpatialMetadata() throws SQLException {
+        SerialBlob value = new SerialBlob(new byte[]{1, 2, 3, 4});
+        List<String> calls = new ArrayList<>();
+        YashandbAgent agent = agentWithResultSet(blobGeometryRow(value, calls));
+
+        QueryResult result = agent.executeQuery("SELECT SHAPE FROM REST_ORIGIN", null, new ExecuteQueryOptions());
+
+        Assertions.assertEquals(List.of(List.of(value.toString())), result.getRows());
+        Assertions.assertEquals(List.of("BLOB"), result.getColumn_types());
+        Assertions.assertTrue(result.getSpatial_columns().isEmpty());
+        Assertions.assertTrue(calls.contains("getObject:1"));
+        Assertions.assertTrue(calls.contains("getString:1"));
+    }
+
+    @Test
+    void pagedBlobGeometryKeepsRefinedColumnTypeAcrossPages() throws SQLException {
+        SerialBlob first = new SerialBlob(hex("0101000020e6100000c520b07268195d404e62105839f44340"));
+        SerialBlob second = new SerialBlob(hex("0101000020e6100000c520b07268195d404e62105839f44340"));
+        ResultSet resultSet = queryRows(
+            new String[]{"SHAPE"},
+            new int[]{Types.BLOB, Types.BLOB},
+            new String[]{"BLOB", "BLOB"},
+            new Object[][]{{first}, {second}},
+            null,
+            new ArrayList<>()
+        );
+        YashandbAgent agent = agentWithResultSet(resultSet);
+
+        QueryPageResult page = agent.executeQueryPage(
+            "SELECT SHAPE FROM REST_ORIGIN",
+            null,
+            new QueryPageOptions(1, null, 10)
+        );
+        Assertions.assertEquals(List.of("ST_GEOMETRY"), page.getColumn_types());
+        Assertions.assertEquals(List.of(List.of("POINT(116.397 39.908)")), page.getRows());
+
+        QueryPageResult next = agent.fetchQueryPage(page.getSession_id(), 1);
+        Assertions.assertEquals(List.of("ST_GEOMETRY"), next.getColumn_types());
+        Assertions.assertEquals(List.of(List.of("POINT(116.397 39.908)")), next.getRows());
+        Assertions.assertEquals(List.of(new SpatialColumn(0, 4326)), next.getSpatial_columns());
     }
 
     @Test
@@ -405,6 +557,36 @@ class YashandbAgentTest extends JdbcFakeExecutionBehaviorTest {
             null,
             new ArrayList<>()
         );
+    }
+
+    private static ResultSet geometryRow(Struct value) {
+        return queryRows(
+            new String[]{"SHAPE"},
+            new int[]{Types.STRUCT},
+            new String[]{"MDSYS.ST_GEOMETRY"},
+            new Object[][]{{value}},
+            null,
+            new ArrayList<>()
+        );
+    }
+
+    private static ResultSet blobGeometryRow(Object value, List<String> calls) {
+        return queryRows(
+            new String[]{"SHAPE"},
+            new int[]{Types.BLOB},
+            new String[]{"BLOB"},
+            new Object[][]{{value}},
+            null,
+            calls
+        );
+    }
+
+    private static byte[] hex(String value) {
+        byte[] bytes = new byte[value.length() / 2];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) Integer.parseInt(value.substring(i * 2, i * 2 + 2), 16);
+        }
+        return bytes;
     }
 
     private static Connection queryConnection(ResultSet resultSet) {

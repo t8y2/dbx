@@ -55,7 +55,7 @@ export interface DataGridCopyUpdateStatementOptions extends DataGridLiteralOptio
   rows: GridCellValue[][];
 }
 
-export type DataGridCopyInsertMode = "merged" | "row-by-row";
+export type DataGridCopyInsertMode = "merged" | "row-by-row" | "if-missing";
 
 export interface DataGridCopyInsertStatementOptions extends DataGridLiteralOptions {
   tableMeta?: DataGridTableMeta;

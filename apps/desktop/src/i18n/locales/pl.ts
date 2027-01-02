@@ -3755,6 +3755,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Widoczne bezpośrednie uprawnienia",
     postgresTablePrivilegesReview: "Potwierdź zmiany uprawnień, które zostaną zastosowane do bieżącej tabeli.",
     copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
+    copyInsertIfMissing: "Wstaw tylko wiersze z brakującymi kluczami głównymi",
     loadedViewPage: "Lokalnie {page}/{pages}",
     loadedViewPages: "Lokalizuj załadowane wiersze widoku bez ponownego odpytywania bazy danych",
   },

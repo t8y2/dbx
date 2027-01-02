@@ -255,6 +255,10 @@ function unicodeCodePointLength(value: string): number {
   return [...value].length;
 }
 
+export function supportsConditionalInsert(extractor: DataGridCopyExtractorId | null, databaseType: DatabaseType | undefined, hasPrimaryKey: boolean | undefined, primaryKeyMode: DataGridExtractorOptions["sql"]["primaryKeyMode"]) {
+  return extractor === "sql-inserts" && !!hasPrimaryKey && (databaseType === "sqlite" || databaseType === "postgres") && primaryKeyMode === "include";
+}
+
 export function normalizeDataGridExtractorOptions(value: unknown): DataGridExtractorOptions {
   const source = typeof value === "object" && value !== null ? (value as Partial<DataGridExtractorOptions>) : {};
   const dsv: Partial<DataGridDsvOptions> = typeof source.dsv === "object" && source.dsv !== null ? source.dsv : {};
@@ -286,7 +290,7 @@ export function normalizeDataGridExtractorOptions(value: unknown): DataGridExtra
     sql: {
       skipComputedColumns: sql.skipComputedColumns !== false,
       skipGeneratedColumns: sql.skipGeneratedColumns !== false,
-      insertMode: sql.insertMode === "row-by-row" ? "row-by-row" : "merged",
+      insertMode: sql.insertMode === "row-by-row" || sql.insertMode === "if-missing" ? sql.insertMode : "merged",
       ...(sql.replaceInto === true ? { replaceInto: true } : {}),
       primaryKeyMode: sql.primaryKeyMode === "exclude-generated" || sql.primaryKeyMode === "exclude-all" || sql.primaryKeyMode === "include" ? sql.primaryKeyMode : sql.excludePrimaryKeysFromInsert === true ? "exclude-generated" : "include",
       includeDatabaseName: sql.includeDatabaseName !== false,

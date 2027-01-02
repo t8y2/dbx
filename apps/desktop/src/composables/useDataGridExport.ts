@@ -15,6 +15,7 @@ import * as api from "@/lib/backend/api";
 import { type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
 import {
   DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS,
+  supportsConditionalInsert,
   type DataGridCopyExtractorId,
   type DataGridCopyPreference,
   type DataGridExtractRequest,
@@ -1196,6 +1197,21 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     spatialValues: options.spatialValues,
     canCopySqlInsert: (request) => {
       const selectedColumns = request.selectedColumnIndexes.map((index) => request.columns[index]?.sourceName ?? request.columns[index]?.displayName).filter((column): column is string => !!column);
+      if (request.options.sql.insertMode === "if-missing") {
+        const keys = request.tableMeta?.primaryKeys ?? [];
+        if (!supportsConditionalInsert(request.extractor, request.databaseType, keys.length > 0, request.options.sql.primaryKeyMode)) return false;
+        // The SQL builder requires unaliased writable columns and an exact match for every key.
+        const writable = request.selectedColumnIndexes.map((index) => request.columns[index]).filter((column) => column && !isCopyInsertOmittedColumn(request.databaseType, column.sourceName ?? column.displayName, request.tableMeta, request.options, selectedColumns));
+        if (writable.some((column) => (column.sourceName ?? column.displayName) !== column.displayName)) return false;
+        for (const key of keys) {
+          const matches = writable.filter((column) => column.displayName === key);
+          if (matches.length !== 1) return false;
+          const { sourceIndex } = matches[0]!;
+          if (request.spatialColumns?.some((item) => item.column_index === sourceIndex)) return false;
+          if (request.rows.some((row) => row[sourceIndex] === null || row[sourceIndex] === undefined)) return false;
+        }
+        return request.rows.length > 0;
+      }
       return request.rows.length > 0 && insertableCopyColumnCount(request.options.sql.primaryKeyMode, selectedColumns, request.options) > 0;
     },
     buildMongoInsert: buildMongoExtractorInsert,
@@ -1303,16 +1319,22 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return { field: t("common.column"), data: t("settings.dataTab") };
   }
 
-  async function exportWithExtractor(extractor: DataGridCopyExtractorId, extractorOptions: DataGridExtractorOptions = extractorOptionsOption?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, scope: "selection" | "result" = "selection", fieldOrder?: readonly number[]): Promise<boolean> {
+  async function exportWithExtractor(
+    extractor: DataGridCopyExtractorId,
+    extractorOptions: DataGridExtractorOptions = extractorOptionsOption?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS,
+    scope: "selection" | "result" = "selection",
+    fieldOrder?: readonly number[],
+    isSessionValid?: () => boolean,
+  ): Promise<boolean> {
     if (!allowExport(extractor === "csv-with-headers" ? "csv" : extractor)) return false;
     let exported = false;
     await runExclusiveExport(async () => {
-      if (!canCopyWithExtractor(extractor, extractorOptions)) return;
+      if (isSessionValid?.() === false || !canCopyWithExtractor(extractor, extractorOptions)) return;
       try {
         const result = scope === "result" ? await readFullExtractorResult() : undefined;
         const transposedMarkdown = fieldOrder && scope === "selection" && extractor === "markdown" ? { labels: markdownRecordLabels(), fieldOrder } : undefined;
         const extraction = await extractWithExtractor(extractor, extractorOptions, undefined, result, transposedMarkdown, "file");
-        if (!extraction) return;
+        if (!extraction || isSessionValid?.() === false) return;
         const extension = extraction.result.fileExtension.replace(/^\.+/, "") || "txt";
         const baseName = exportFileBaseName?.value || tableMeta.value?.tableName || "export";
         const saved = await saveTextFile(extraction.result.text, exportFileName(scope === "selection" ? `${baseName}_selected` : baseName, extension, { preferFallback: true }), extension.toUpperCase(), extension, {

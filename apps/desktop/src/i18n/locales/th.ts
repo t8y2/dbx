@@ -4500,6 +4500,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
     postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
     copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
+    copyInsertIfMissing: "แทรกเฉพาะแถวที่ยังไม่มีคีย์หลักตรงกัน",
     loadedViewPage: "ในเครื่อง {page}/{pages}",
     loadedViewPages: "ระบุตำแหน่งแถวของมุมมองที่โหลดแล้ว โดยไม่ต้องสืบค้นฐานข้อมูล",
   },

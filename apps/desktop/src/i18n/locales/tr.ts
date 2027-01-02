@@ -3377,6 +3377,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
+    copyInsertIfMissing: "Yalnızca birincil anahtarı bulunmayan satırları ekle",
     loadedViewPage: "Yerel {page}/{pages}",
     loadedViewPages: "Yüklenmiş görünüm satırlarını konumlandırır, veritabanını yeniden sorgulamaz",
   },

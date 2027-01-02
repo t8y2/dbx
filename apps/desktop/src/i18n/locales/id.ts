@@ -3701,6 +3701,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Pemberian langsung yang terlihat",
     postgresTablePrivilegesReview: "Harap konfirmasi perubahan hak akses yang akan dilakukan pada tabel saat ini.",
     copyExtractorMultiColumnFormat: "Format multi-kolom salin cerdas",
+    copyInsertIfMissing: "Sisipkan hanya baris dengan kunci utama yang belum ada",
     loadedViewPage: "Lokal {page}/{pages}",
     loadedViewPages: "Lokasikan baris tampilan yang sudah dimuat, tanpa mengkueri database lagi",
   },

@@ -155,6 +155,37 @@ pub(super) fn write_sql_inserts(
     ensure_sql_builder_budget(context)?;
     reject_selected_opaque_aggregate_states(context)?;
     let data = sql_selected_data(context, false)?;
+    if context.request.options.sql.insert_mode == DataGridCopyInsertMode::IfMissing {
+        if !matches!(context.request.database_type, Some(DatabaseType::Sqlite | DatabaseType::Postgres)) {
+            return Err(DataGridExtractError::new(
+                DataGridExtractErrorCode::UnsupportedDatabase,
+                "Conditional INSERT requires SQLite or PostgreSQL.",
+            ));
+        }
+        let keys = context.request.table_meta.as_ref().map(|table| table.primary_keys.as_slice()).unwrap_or_default();
+        let missing = || {
+            DataGridExtractError::new(
+                DataGridExtractErrorCode::MissingPrimaryKey,
+                "Select each primary key column exactly once for conditional INSERT.",
+            )
+        };
+        if keys.is_empty() {
+            return Err(missing());
+        }
+        for key in keys {
+            let mut indices = data.columns.iter().enumerate().filter(|(_, name)| *name == key);
+            let (index, _) = indices.next().ok_or_else(missing)?;
+            if indices.next().is_some() || data.source_columns.get(index).and_then(Option::as_ref) != Some(key) {
+                return Err(missing());
+            }
+            if data.rows.iter().any(|row| row.get(index).is_none_or(Value::is_null)) {
+                return Err(DataGridExtractError::new(
+                    DataGridExtractErrorCode::NullPrimaryKey,
+                    "Conditional INSERT requires non-null primary keys.",
+                ));
+            }
+        }
+    }
     let insert_keyword =
         if context.request.options.sql.replace_into && context.request.database_type == Some(DatabaseType::Mysql) {
             "REPLACE"
@@ -191,7 +222,12 @@ pub(super) fn write_sql_inserts(
             }
         },
         |value, database_type, info, literals, spatial_srid| {
-            if context.request.options.sql.temporal_format == DataGridTemporalFormat::String {
+            // Portable formatting discards offsets and fractions, which could collapse distinct keys.
+            let conditional_key = context.request.options.sql.insert_mode == DataGridCopyInsertMode::IfMissing
+                && info.is_some_and(|column| {
+                    context.request.table_meta.as_ref().is_some_and(|table| table.primary_keys.contains(&column.name))
+                });
+            if !conditional_key && context.request.options.sql.temporal_format == DataGridTemporalFormat::String {
                 if let Some(literal) = portable_temporal_literal(value, database_type, info) {
                     return literal;
                 }
@@ -411,6 +447,12 @@ pub(super) fn write_sql_deletes_inserts(
     context: &ExtractContext<'_>,
     output: &mut dyn Write,
 ) -> Result<WriteMetadata, DataGridExtractError> {
+    if context.request.options.sql.insert_mode == DataGridCopyInsertMode::IfMissing {
+        return Err(DataGridExtractError::new(
+            DataGridExtractErrorCode::InvalidFormatConfiguration,
+            "Conditional INSERT cannot be combined with DELETE.",
+        ));
+    }
     ensure_sql_builder_budget(context)?;
     reject_selected_opaque_aggregate_states(context)?;
     let table_meta = context.request.table_meta.as_ref().ok_or_else(|| {
@@ -626,7 +668,7 @@ fn ensure_sql_builder_budget(context: &ExtractContext<'_>) -> Result<(), DataGri
     let repeats_identifiers_per_row = context.request.extractor == super::DataGridExtractorId::SqlDeletes
         || context.request.extractor == super::DataGridExtractorId::SqlUpdates
         || context.request.extractor == super::DataGridExtractorId::SqlDeletesInserts
-        || context.request.options.sql.insert_mode == crate::data_grid_sql::DataGridCopyInsertMode::RowByRow
+        || context.request.options.sql.insert_mode != crate::data_grid_sql::DataGridCopyInsertMode::Merged
         || (context.request.extractor == super::DataGridExtractorId::SqlInserts
             && context.request.database_type.is_some_and(uses_single_row_insert_statements))
         || context.request.extractor == super::DataGridExtractorId::WhereClause

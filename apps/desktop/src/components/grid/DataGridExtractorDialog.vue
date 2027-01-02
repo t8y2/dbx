@@ -12,6 +12,7 @@ import {
   DATA_GRID_DEFAULT_VISIBLE_COPY_EXTRACTORS,
   DATA_GRID_SMART_SINGLE_COLUMN_FORMATS,
   DATA_GRID_SMART_MULTI_COLUMN_FORMATS,
+  supportsConditionalInsert,
   normalizeVisibleDataGridCopyExtractors,
   normalizeDataGridExtractorOptions,
   validateDataGridExtractorOptions,
@@ -34,6 +35,7 @@ const props = defineProps<{
   multiColumnFormat?: DataGridSmartMultiColumnFormat;
   sourceTableName?: string;
   databaseType?: DatabaseType;
+  hasPrimaryKey?: boolean;
   visibleCopyExtractors: DataGridCopyExtractorId[];
   options: DataGridExtractorOptions;
   mode?: "configure" | "copy";
@@ -42,6 +44,7 @@ const props = defineProps<{
   visibleItems: Array<{ value: DataGridCopyExtractorId; label: string; disabled?: boolean }>;
   preview: (preference: DataGridCopyPreference, options: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat, multiColumnFormat?: DataGridSmartMultiColumnFormat) => Promise<DataGridExtractPreview>;
   canCopy?: (preference: DataGridCopyPreference, options: DataGridExtractorOptions) => boolean;
+  exportConditionalInsert?: (options: DataGridExtractorOptions) => Promise<boolean>;
   copy?: (preference: DataGridCopyPreference, options: DataGridExtractorOptions) => Promise<boolean>;
 }>();
 
@@ -103,6 +106,15 @@ function separatorValue(value: string): string {
 function updateDsv<K extends keyof DataGridExtractorOptions["dsv"]>(key: K, value: DataGridExtractorOptions["dsv"][K]) {
   draftOptions.value = { ...draftOptions.value, dsv: { ...draftOptions.value.dsv, [key]: value } };
 }
+
+const conditionalInsertAvailable = computed(() => props.mode === "copy" && supportsConditionalInsert(draftExtractor.value, props.databaseType, props.hasPrimaryKey, draftOptions.value.sql.primaryKeyMode));
+watch(
+  [conditionalInsertAvailable, () => draftOptions.value.sql.insertMode],
+  ([available, mode]) => {
+    if (!available && mode === "if-missing") updateSql("insertMode", "merged");
+  },
+  { immediate: true },
+);
 
 function updateSql<K extends keyof DataGridExtractorOptions["sql"]>(key: K, value: DataGridExtractorOptions["sql"][K]) {
   draftOptions.value = { ...draftOptions.value, sql: { ...draftOptions.value.sql, [key]: value } };
@@ -246,16 +258,19 @@ function save() {
   emit("update:open", false);
 }
 
-async function performCopy() {
-  if (copyRunning.value || optionsError.value || !canCopySelectedFormat.value || !props.copy) return;
+async function performCopy(toFile = false) {
+  if (copyRunning.value || optionsError.value || !canCopySelectedFormat.value) return;
+  const options = normalizeDataGridExtractorOptions(draftOptions.value);
+  if (toFile && (!conditionalInsertAvailable.value || options.sql.insertMode !== "if-missing" || !props.exportConditionalInsert)) return;
+  if (!toFile && !props.copy) return;
   const session = dialogSession;
   copyRunning.value = true;
   copyError.value = "";
   try {
-    const copied = await props.copy(selectedFormat.value, normalizeDataGridExtractorOptions(draftOptions.value));
+    const copied = toFile ? await props.exportConditionalInsert?.(options) : await props.copy?.(selectedFormat.value, options);
     if (session !== dialogSession || !props.open) return;
     if (copied) emit("update:open", false);
-    else copyError.value = t("grid.copyExtractorCopyFailed");
+    else if (!toFile) copyError.value = t("grid.copyExtractorCopyFailed");
   } catch (error: unknown) {
     if (session === dialogSession && props.open) copyError.value = error instanceof Error ? error.message : String(error);
   } finally {
@@ -514,6 +529,7 @@ function handleFormatKeydown(event: KeyboardEvent, itemIndex: number) {
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="merged">{{ t("grid.copyExtractorInsertMerged") }}</SelectItem>
+                    <SelectItem v-if="conditionalInsertAvailable" value="if-missing">{{ t("grid.copyInsertIfMissing") }}</SelectItem>
                     <SelectItem value="row-by-row">{{ t("grid.copyExtractorInsertRowByRow") }}</SelectItem>
                   </SelectContent>
                 </Select>
@@ -590,8 +606,9 @@ function handleFormatKeydown(event: KeyboardEvent, itemIndex: number) {
 
       <DialogFooter class="shrink-0">
         <Button variant="outline" @click="emit('update:open', false)">{{ t("common.cancel") }}</Button>
+        <Button v-if="conditionalInsertAvailable && draftOptions.sql.insertMode === 'if-missing' && exportConditionalInsert" :disabled="!!optionsError || !canCopySelectedFormat || copyRunning" variant="outline" @click="performCopy(true)">{{ t("grid.export") }}</Button>
         <Button v-if="mode !== 'copy'" :disabled="!!optionsError" @click="save">{{ t("common.save") }}</Button>
-        <Button v-else :disabled="!!optionsError || !canCopySelectedFormat || copyRunning" @click="performCopy">{{ t(copyRunning ? "grid.copyExtractorCopyRunning" : "grid.copy") }}</Button>
+        <Button v-else :disabled="!!optionsError || !canCopySelectedFormat || copyRunning" @click="performCopy()">{{ t(copyRunning ? "grid.copyExtractorCopyRunning" : "grid.copy") }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

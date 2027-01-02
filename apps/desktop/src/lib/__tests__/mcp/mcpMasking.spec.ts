@@ -590,4 +590,88 @@ describe("mcpMasking model & isomorphic evaluation engine", () => {
     expect(merged.mcpProfile).toBeUndefined();
     expect(merged.aiChatProfile).toBeUndefined();
   });
+
+  it("matches backend fail-closed semantics on multi-sensitive computed expressions and skips Chinese ID cards in bank_card value scan", () => {
+    const policy = normalizeMcpMaskingPolicy({
+      enabled: true,
+      builtinRules: normalizeMcpMaskingPolicy({ enabled: true }).builtinRules.map((rule) => (rule.id === "id_card" ? { ...rule, enabled: false } : rule)),
+      customRules: [
+        {
+          id: "card-wildcard",
+          enabled: true,
+          scopeMode: "all",
+          scopes: [],
+          matchMode: "column_wildcard",
+          pattern: "card*",
+          action: { type: "partial_mask", prefixKeep: 3, suffixKeep: 1, maskChar: "*" },
+        },
+      ],
+    });
+
+    const snapshot: McpMaskingSqlPreviewSnapshot = {
+      columns: ["info_fwd", "info_rev", "card_secret_json", "merged_info", "merged_card_info", "agg_mobile", "id_card", "remark"],
+      columnTypes: ["varchar", "varchar", "json", "varchar", "varchar", "varchar", "varchar", "varchar"],
+      rows: [["13800138000 | Passw0rd!2024", "Passw0rd!2024 | 13800138000", '{"card_no":"6222 0212 3456 7890","secret_value":"plain-secret"}', "13800138000-ext", "6222 0212 3456 7890-tag", "13800138000,10086", "44030119951212002X", "id=44030119951212002X card=4532123456780366"]],
+      columnLineages: [
+        {
+          resultName: "info_fwd",
+          referencedColumns: [
+            ["customer_profile", "mobile"],
+            ["customer_profile", "login_password"],
+          ],
+          isDirect: false,
+          isPureCount: false,
+          isConstant: false,
+        },
+        {
+          resultName: "info_rev",
+          referencedColumns: [
+            ["customer_profile", "login_password"],
+            ["customer_profile", "mobile"],
+          ],
+          isDirect: false,
+          isPureCount: false,
+          isConstant: false,
+        },
+        {
+          resultName: "card_secret_json",
+          referencedColumns: [
+            ["payment_credential", "card_no"],
+            ["payment_credential", "secret_value"],
+          ],
+          isDirect: false,
+          isPureCount: false,
+          isConstant: false,
+        },
+        { resultName: "merged_info", referencedColumns: [["customer_profile", "mobile"]], isDirect: false, isPureCount: false, isConstant: false },
+        { resultName: "merged_card_info", referencedColumns: [["payment_credential", "card_no"]], isDirect: false, isPureCount: false, isConstant: false },
+        { resultName: "agg_mobile", referencedColumns: [["customer_profile", "mobile"]], isDirect: false, isPureCount: false, isConstant: false, disableValueScanFallback: true },
+        { resultName: "id_card", sourceTable: "customer_profile", sourceColumn: "id_card", isDirect: true, isPureCount: false, isConstant: false },
+        { resultName: "remark", sourceTable: "customer_profile", sourceColumn: "remark", isDirect: true, isPureCount: false, isConstant: false },
+      ],
+      executionTimeMs: 2,
+    };
+
+    const evaluated = evaluateTabularPreview(policy, "local-mysql", "bb", snapshot);
+    expect(evaluated.maskedRows[0]).toEqual(["******", "******", "******", "138****8000-ext", "******", "******", "44030119951212002X", "id=44030119951212002X card=4532********0366"]);
+
+    // Unconditional failClosedReason blocks in Playground even when strictMode is false (while exempt DBs stay passthrough)
+    const depthBlocked = evaluateTabularPreview(policy, "local-mysql", "bb", {
+      ...snapshot,
+      failClosedReason: "SQL subquery nesting exceeded masking lineage safety depth limit (16).",
+    });
+    expect(depthBlocked.strictBlockedReason).toContain("depth limit (16)");
+    expect(depthBlocked.maskedRows).toEqual([]);
+
+    const exemptPolicy = normalizeMcpMaskingPolicy({
+      ...policy,
+      exemptScopes: [{ connectionId: "local-mysql", databaseMode: "selected", databases: ["sandbox_db"] }],
+    });
+    const exemptDepth = evaluateTabularPreview(exemptPolicy, "local-mysql", "sandbox_db", {
+      ...snapshot,
+      failClosedReason: "SQL subquery nesting exceeded masking lineage safety depth limit (16).",
+    });
+    expect(exemptDepth.exempt).toBe(true);
+    expect(exemptDepth.strictBlockedReason).toBeNull();
+  });
 });

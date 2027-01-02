@@ -79,6 +79,7 @@ export interface SqlColumnLineage {
   isDirect: boolean;
   isPureCount: boolean;
   isConstant: boolean;
+  disableValueScanFallback?: boolean;
 }
 
 export interface McpMaskingSqlPreviewSnapshot {
@@ -87,6 +88,7 @@ export interface McpMaskingSqlPreviewSnapshot {
   rows: unknown[][];
   columnLineages: SqlColumnLineage[];
   strictViolation?: string | null;
+  failClosedReason?: string | null;
   stableHashes?: Record<string, string>;
   executionTimeMs: number;
 }
@@ -998,6 +1000,23 @@ const BUILTIN_VALUE_REGEXES: Partial<Record<McpBuiltinRuleId, RegExp>> = {
   phone: /(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)/g,
 };
 
+const EXACT_CHINESE_ID_CARD_REGEX = /^[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[0-9Xx]$/;
+
+function isChineseIdCardAt(text: string, start: number, end: number): boolean {
+  const len = end - start;
+  if (len === 18) {
+    return EXACT_CHINESE_ID_CARD_REGEX.test(text.slice(start, end));
+  }
+  if (len === 17 && end < text.length && (text[end] === "X" || text[end] === "x") && (end + 1 === text.length || !/[A-Za-z0-9]/.test(text[end + 1]))) {
+    return EXACT_CHINESE_ID_CARD_REGEX.test(text.slice(start, end + 1));
+  }
+  return false;
+}
+
+function canFallbackValueScanComputedRef(ruleKey: string, action: McpMaskingAction): boolean {
+  return (ruleKey === "builtin:phone" || ruleKey === "builtin:email" || ruleKey === "builtin:id_card" || ruleKey === "builtin:bank_card") && (action.type === "partial_mask" || action.type === "email_mask");
+}
+
 function isInsideUriAuthorityOrPseudonym(text: string, matchStart: number, matched: string): boolean {
   const atIdx = matched.indexOf("@");
   if (atIdx >= 0) {
@@ -1114,12 +1133,13 @@ export function evaluateTabularPreview(
     };
   }
 
-  if (masking.strictMode && snapshot.strictViolation) {
+  const unconditionalBlock = snapshot.failClosedReason || (masking.strictMode ? snapshot.strictViolation : null);
+  if (unconditionalBlock) {
     return {
       exempt: false,
       disabled: false,
       blockedReason: null,
-      strictBlockedReason: snapshot.strictViolation,
+      strictBlockedReason: unconditionalBlock,
       columns: [],
       visibleColumns: [],
       originalRows: snapshot.rows,
@@ -1219,37 +1239,76 @@ export function evaluateTabularPreview(
     const sourceCol = lin?.sourceColumn ?? null;
     let fallbackValueScan = false;
 
-    let hit = matchCol(colDb, sourceTable, sourceCol, colName, colType);
-    if (!hit && masking.resolveSqlSourceColumns && lin && !lin.isDirect && !lin.isPureCount) {
+    let hit: ReturnType<typeof matchCol> = null;
+    if (masking.resolveSqlSourceColumns && lin && !lin.isDirect) {
+      type RefMatch = { targetDb: string; hit: NonNullable<ReturnType<typeof matchCol>> };
+      const seenRefs = new Set<string>();
+      const matchedRefs: RefMatch[] = [];
       if (lin.referencedColumnScopes?.length) {
         for (const [refDb, refTable, refCol] of lin.referencedColumnScopes) {
+          const dedupKey = `${(refDb ?? "").toLowerCase()}\0${(refTable ?? "").toLowerCase()}\0${refCol.toLowerCase()}`;
+          if (seenRefs.has(dedupKey)) continue;
+          seenRefs.add(dedupKey);
           const effectiveRefDb = refDb || colDb;
           const refHit = matchCol(effectiveRefDb, refTable, refCol, refCol, undefined);
           if (refHit && refHit.action.type !== "allow") {
-            colDb = effectiveRefDb;
-            if (refHit.action.type === "partial_mask" || refHit.action.type === "email_mask") {
-              fallbackValueScan = true;
-              hit = { ...refHit, action: { type: "fixed_replace", replacement: "******" } };
-            } else {
-              hit = refHit;
-            }
-            break;
+            matchedRefs.push({ targetDb: effectiveRefDb, hit: refHit });
           }
         }
       } else if (lin.referencedColumns?.length) {
         for (const [refTable, refCol] of lin.referencedColumns) {
+          const dedupKey = `\0${(refTable ?? "").toLowerCase()}\0${refCol.toLowerCase()}`;
+          if (seenRefs.has(dedupKey)) continue;
+          seenRefs.add(dedupKey);
           const refHit = matchCol(colDb, refTable, refCol, refCol, undefined);
           if (refHit && refHit.action.type !== "allow") {
-            if (refHit.action.type === "partial_mask" || refHit.action.type === "email_mask") {
-              fallbackValueScan = true;
-              hit = { ...refHit, action: { type: "fixed_replace", replacement: "******" } };
-            } else {
-              hit = refHit;
-            }
-            break;
+            matchedRefs.push({ targetDb: colDb, hit: refHit });
           }
         }
       }
+
+      if (matchedRefs.length > 0) {
+        const blockMatch = matchedRefs.find((entry) => entry.hit.action.type === "block_query");
+        if (blockMatch) {
+          colDb = blockMatch.targetDb;
+          hit = blockMatch.hit;
+        } else if (!lin.isPureCount) {
+          const aliasHit = matchCol(colDb, sourceTable, sourceCol, colName, colType);
+          if (aliasHit && (aliasHit.action.type === "block_query" || aliasHit.action.type === "remove_column" || aliasHit.action.type === "fixed_replace" || aliasHit.action.type === "stable_hash")) {
+            matchedRefs.push({ targetDb: colDb, hit: aliasHit });
+          }
+          const aliasBlockMatch = matchedRefs.find((entry) => entry.hit.action.type === "block_query");
+          const removeMatch = matchedRefs.find((entry) => entry.hit.action.type === "remove_column");
+          if (aliasBlockMatch) {
+            colDb = aliasBlockMatch.targetDb;
+            hit = aliasBlockMatch.hit;
+          } else if (removeMatch) {
+            colDb = removeMatch.targetDb;
+            hit = removeMatch.hit;
+          } else if (matchedRefs.length === 1 && !lin.disableValueScanFallback && canFallbackValueScanComputedRef(matchedRefs[0].hit.key, matchedRefs[0].hit.action)) {
+            colDb = matchedRefs[0].targetDb;
+            fallbackValueScan = true;
+            hit = { ...matchedRefs[0].hit, action: { type: "fixed_replace", replacement: "******" } };
+          } else {
+            let bestRank = 0;
+            let chosen = matchedRefs[0];
+            let chosenAction: McpMaskingAction = { type: "fixed_replace", replacement: "******" };
+            for (const entry of matchedRefs) {
+              const rank = entry.hit.action.type === "fixed_replace" ? 3 : entry.hit.action.type === "stable_hash" ? 2 : 1;
+              if (rank > bestRank) {
+                bestRank = rank;
+                chosen = entry;
+                chosenAction = rank >= 2 ? entry.hit.action : { type: "fixed_replace", replacement: "******" };
+              }
+            }
+            colDb = chosen.targetDb;
+            hit = { ...chosen.hit, action: chosenAction };
+          }
+        }
+      }
+    }
+    if (!hit && !(lin && !lin.isDirect && lin.isPureCount)) {
+      hit = matchCol(colDb, sourceTable, sourceCol, colName, colType);
     }
 
     colTargetDbs.push(colDb);
@@ -1346,6 +1405,22 @@ export function evaluateTabularPreview(
           return applyMaskingActionToString(m, rule.action, hashLookup);
         });
         if (emailHit) {
+          hitLabel ??= labelFor("builtin", rule.id, rule.id);
+          hitKey ??= `builtin:${rule.id}`;
+        }
+        continue;
+      }
+
+      if (rule.id === "bank_card") {
+        const bankRx = BUILTIN_VALUE_REGEXES.bank_card!;
+        let bankHit = false;
+        const current = text;
+        text = current.replace(new RegExp(bankRx.source, bankRx.flags), (m, offset: number) => {
+          if (isChineseIdCardAt(current, offset, offset + m.length)) return m;
+          bankHit = true;
+          return applyMaskingActionToString(m, rule.action, hashLookup);
+        });
+        if (bankHit) {
           hitLabel ??= labelFor("builtin", rule.id, rule.id);
           hitKey ??= `builtin:${rule.id}`;
         }

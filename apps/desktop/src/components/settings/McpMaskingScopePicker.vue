@@ -537,8 +537,8 @@ function removeDatabaseFromGroup(connectionId: string, database: string) {
     <!-- Dual-pane high-capacity selector -->
     <div class="grid min-w-0 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)]">
       <!-- Left pane: All saved connections with MCP badge & quick filter -->
-      <section class="flex min-w-0 flex-col rounded-md border">
-        <div class="space-y-1.5 border-b bg-muted/30 p-2.5">
+      <section class="flex h-72 min-w-0 flex-col overflow-hidden rounded-md border md:h-[348px]">
+        <div class="shrink-0 space-y-1.5 border-b bg-muted/30 p-2.5">
           <div class="flex items-center justify-between gap-2">
             <p class="text-xs font-medium">{{ t("settings.mcpMasking.scopeLeftConnectionsTitle", { count: visibleConnections.length }) }}</p>
             <label v-if="hasMcpOpenMetadata" class="flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground select-none" data-mcp-masking-filter-mcp-open>
@@ -551,7 +551,7 @@ function removeDatabaseFromGroup(connectionId: string, database: string) {
             <Input v-model="connSearch" class="h-7 pl-7 text-xs" :placeholder="t('settings.mcpMasking.scopeSearchConnections')" :disabled="disabled" />
           </div>
         </div>
-        <div class="h-56 overflow-y-auto p-1">
+        <div class="min-h-0 flex-1 overflow-y-auto p-1" data-mcp-masking-conn-scroll>
           <div
             v-for="item in filteredConnections"
             :key="item.connection.id"
@@ -592,9 +592,9 @@ function removeDatabaseFromGroup(connectionId: string, database: string) {
       </section>
 
       <!-- Right pane: On-demand & 100-per-batch Database Selector -->
-      <section class="flex min-w-0 flex-col rounded-md border">
+      <section class="flex min-w-0 flex-col overflow-hidden rounded-md border md:h-[348px]">
         <template v-if="activeItem">
-          <div class="space-y-2 border-b bg-muted/30 p-2.5">
+          <div class="shrink-0 space-y-2 border-b bg-muted/30 p-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <p class="truncate text-xs font-medium" :title="activeItem.connection.name">
                 {{ t("settings.mcpAccessTreePickerTitle", { name: activeItem.connection.name }) }}
@@ -642,7 +642,7 @@ function removeDatabaseFromGroup(connectionId: string, database: string) {
                 </Button>
               </div>
 
-              <p v-if="loadError" role="alert" class="text-[11px] text-destructive">
+              <p v-if="loadError" role="alert" class="max-h-14 overflow-y-auto break-words text-[11px] text-destructive">
                 {{ t("settings.mcpAccessTreeLoadDatabasesFailed", { error: loadError }) }}
               </p>
 
@@ -663,7 +663,7 @@ function removeDatabaseFromGroup(connectionId: string, database: string) {
             </template>
           </div>
 
-          <div v-if="effectiveRightMode === 'all'" class="flex flex-1 flex-col items-center justify-center gap-3 p-5 text-center text-xs text-muted-foreground">
+          <div v-if="effectiveRightMode === 'all'" class="flex min-h-48 flex-1 flex-col items-center justify-center gap-3 p-5 text-center text-xs text-muted-foreground md:min-h-0">
             <p class="max-w-sm leading-relaxed">
               {{ t(activeMode === "all" ? "settings.mcpMasking.scopeAllDatabasesActiveHint" : "settings.mcpMasking.scopeAllDatabasesReadyHint", { name: activeItem.connection.name }) }}
             </p>
@@ -681,7 +681,7 @@ function removeDatabaseFromGroup(connectionId: string, database: string) {
 
           <template v-else>
             <!-- Persistent scroll container: batch-appends 100 items downward without resetting scrollTop -->
-            <div ref="dbListScrollRef" class="h-40 overflow-y-auto p-1" data-mcp-masking-db-scroll>
+            <div ref="dbListScrollRef" class="h-40 overflow-y-auto p-1 md:h-auto md:min-h-0 md:flex-1" data-mcp-masking-db-scroll>
               <label v-for="dbName in visibleBatchDatabases" :key="dbName" class="flex min-h-7 cursor-pointer items-center gap-2 rounded px-2 py-0.5 text-xs hover:bg-muted/50">
                 <input type="checkbox" class="m-0 size-3.5 shrink-0" :disabled="disabled" :checked="selectedDbSet.has(dbName)" @change="toggleDatabase(dbName, ($event.target as HTMLInputElement).checked)" />
                 <span class="min-w-0 flex-1 truncate font-mono" :title="dbName">{{ dbName }}</span>
@@ -699,7 +699,7 @@ function removeDatabaseFromGroup(connectionId: string, database: string) {
               </Button>
             </div>
 
-            <div class="space-y-1 border-t p-2">
+            <div class="shrink-0 space-y-1 border-t p-2">
               <div class="flex gap-1.5">
                 <Input v-model="manualPattern" class="h-7 flex-1 font-mono text-xs" :disabled="disabled" :placeholder="t('settings.mcpMasking.scopeManualWildcardPlaceholder')" @input="manualError = ''" @keydown.enter.prevent="addManualDatabase" />
                 <Button type="button" variant="outline" size="sm" class="h-7 shrink-0 text-xs" :disabled="disabled || !manualPattern.trim()" @click="addManualDatabase">
@@ -713,7 +713,7 @@ function removeDatabaseFromGroup(connectionId: string, database: string) {
           </template>
         </template>
 
-        <div v-else class="flex flex-1 items-center justify-center p-4 text-center text-xs text-muted-foreground">
+        <div v-else class="flex min-h-48 flex-1 items-center justify-center p-4 text-center text-xs text-muted-foreground md:min-h-0">
           {{ t("settings.mcpMasking.scopeSelectConnectionFirst") }}
         </div>
       </section>

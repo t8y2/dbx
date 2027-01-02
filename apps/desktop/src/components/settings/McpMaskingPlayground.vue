@@ -1196,13 +1196,13 @@ defineExpose({ focusPlaygroundForRule });
                       <Button
                         v-else-if="!col.whitelisted"
                         type="button"
-                        variant="ghost"
+                        variant="outline"
                         size="sm"
-                        class="h-6 shrink-0 px-2 text-[11px] text-muted-foreground hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300"
+                        class="h-6 shrink-0 border-border/60 px-2 text-[11px] text-muted-foreground hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300"
                         :disabled="disabled"
                         @click="exemptColumnInOneClick(col.sourceTable, col.sourceColumn || col.resultName)"
                       >
-                        {{ t("settings.mcpMasking.exemptThisColumn") }}
+                        - {{ t("settings.mcpMasking.exemptThisColumn") }}
                       </Button>
                     </div>
                   </td>

@@ -11,6 +11,7 @@ import {
   mergeExtraOptionsIntoRequest,
   mongoCollectionKindFromNode,
   mongoCollectionTableTypeFromNode,
+  mongoCollectionStructurePreview,
   mongoCloneCollectionPreview,
   mongoCreateCollectionPreview,
   mongoCreateDatabasePreview,
@@ -592,5 +593,35 @@ describe("buildMongoCreateCollectionRequest", () => {
 
   it("previews the options passed to createCollection", () => {
     expect(mongoCreateCollectionPreview("app", "logs", { capped: true, size: 10 })).toBe('db.getSiblingDB("app").createCollection("logs", {\n  "capped": true,\n  "size": 10\n});');
+  });
+});
+
+describe("mongoCollectionStructurePreview", () => {
+  const reply = {
+    name: 'a"b',
+    options: JSON.stringify({ validator: { score: { $gt: { $numberLong: "9007199254740993" } } } }),
+    indexes: [
+      {
+        keys: '{"z":{"$numberInt":"-1"},"a":{"$numberInt":"1"}}',
+        options: JSON.stringify({ name: "z_a", partialFilterExpression: { when: { $gte: { $date: { $numberLong: "1730000000000" } } }, owner: { $oid: "507f1f77bcf86cd799439011" } } }),
+      },
+    ],
+  };
+  it("quotes names and parses canonical index options and compound keys without a JSON round trip", () => {
+    const script = mongoCollectionStructurePreview("sample", 'a"b', reply);
+    expect(script).toContain(String.raw`createCollection("a\"b", EJSON.parse(`);
+    expect(script).toContain("9007199254740993");
+    expect(script).toContain(`createIndex(EJSON.parse(${JSON.stringify(reply.indexes[0]!.keys)}, { relaxed: false }), EJSON.parse(${JSON.stringify(reply.indexes[0]!.options)}, { relaxed: false }));`);
+  });
+  it("refuses compound fields that mongosh would reorder and invalid key documents", () => {
+    const build = (keys: string) => mongoCollectionStructurePreview("d", 'a"b', { ...reply, indexes: [{ keys, options: '{"name":"demo"}' }] });
+    expect(build('{"z":{"$numberInt":"1"},"2":{"$numberInt":"-1"}}')).toBeUndefined();
+    expect(build('{"2":{"$numberInt":"-1"},"z":{"$numberInt":"1"}}')).toContain("createIndex");
+    for (const keys of ["{}", "[", "[]", "null"]) expect(build(keys)).toBeUndefined();
+  });
+  it("does not invent definitions for stale names or incomplete index metadata", () => {
+    expect(mongoCollectionStructurePreview("d", "missing", reply)).toBeUndefined();
+    expect(mongoCollectionStructurePreview("d", 'a"b', { ...reply, indexes: [{ keys: "", options: "{}" }] })).toBeUndefined();
+    expect(mongoCollectionStructurePreview("d", "c", { name: "c", options: "{}", indexes: [] })).toBe('db.getSiblingDB("d").createCollection("c");');
   });
 });

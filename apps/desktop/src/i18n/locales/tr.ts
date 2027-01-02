@@ -4867,6 +4867,7 @@ export default withEnglishFallback({
     dropAllIndexesSuccess: '"{name}" tablosundan {count} dizin silindi',
     dropIndexesPartialFailure: "{success} dizin silindi; {failed} tanesi başarısız oldu.",
     createMongoIndexSuccess: '"{collection}" üzerinde "{name}" dizini oluşturuldu',
+    mongoStructureUnavailable: "Mevcut meta verilerle eksiksiz bir koleksiyon betiği oluşturulamıyor.",
     mongoIndexRefreshFailed: "İşlemden sonra dizin listesi yenilenemedi: {message}",
     batchDropSuccess: "{count} nesne silindi",
     batchEmptySuccess: "{count} tablo boşaltıldı",

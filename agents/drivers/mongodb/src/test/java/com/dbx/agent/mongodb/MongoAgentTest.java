@@ -84,6 +84,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class MongoAgentTest {
+    @Test
+    void metadataCommandsPreserveCanonicalBsonWithoutChangingDisplayCommands() {
+        Document filter = new Document("when", new java.util.Date(123L))
+            .append("owner", new org.bson.types.ObjectId("507f1f77bcf86cd799439011"))
+            .append("counter", 42L);
+        Document response = new Document("partialFilterExpression", filter);
+        JsonObject params = new JsonObject();
+        assertEquals(MongoAgent.bsonToExtendedJson(response), MongoAgent.commandExtendedJson(params, response));
+        params.addProperty("canonical_extended_json", true);
+        JsonObject result = MongoAgent.commandExtendedJson(params, response).getAsJsonObject("partialFilterExpression");
+        assertEquals("42", result.getAsJsonObject("counter").get("$numberLong").getAsString());
+        assertEquals("123", result.getAsJsonObject("when").getAsJsonObject("$date").get("$numberLong").getAsString());
+        assertEquals("507f1f77bcf86cd799439011", result.getAsJsonObject("owner").get("$oid").getAsString());
+    }
+
     @TempDir
     static Path tempDir;
 

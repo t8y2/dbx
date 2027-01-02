@@ -4893,6 +4893,7 @@ export default withEnglishFallback({
     dropAllIndexesSuccess: '"{name}" daxilindən {count} indeks silindi',
     dropIndexesPartialFailure: "{success} indeks silindi; {failed} uğursuz oldu.",
     createMongoIndexSuccess: '"{collection}" kolleksiyasında "{name}" indeksi yaradıldı',
+    mongoStructureUnavailable: "Mövcud metadata ilə kolleksiyanın tam skriptini yaratmaq mümkün deyil.",
     mongoIndexRefreshFailed: "Əməliyyatdan sonra indeks siyahısını yeniləmək mümkün olmadı: {message}",
     batchDropSuccess: "{count} obyekt silindi",
     batchEmptySuccess: "{count} cədvəl boşaldıldı",

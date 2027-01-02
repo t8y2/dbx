@@ -5228,6 +5228,7 @@ export default withEnglishFallback({
     dropAllIndexesSuccess: '{count} indeks di-drop dari "{name}"',
     dropIndexesPartialFailure: "{success} indeks di-drop; {failed} gagal.",
     createMongoIndexSuccess: 'Indeks "{name}" dibuat pada "{collection}"',
+    mongoStructureUnavailable: "Metadata yang tersedia tidak cukup untuk membuat skrip koleksi lengkap.",
     mongoIndexRefreshFailed: "Daftar indeks tidak dapat disegarkan setelah operasi: {message}",
     batchDropSuccess: "{count} objek di-drop",
     batchEmptySuccess: "{count} tabel dikosongkan",

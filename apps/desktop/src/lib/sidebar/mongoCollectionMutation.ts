@@ -1,3 +1,4 @@
+import type { MongoCollectionStructure } from "@/lib/backend/tauri";
 import type { MongoCollectionKind, TreeNode } from "@/types/database";
 
 export const MONGO_INDEX_KEY_TYPES = ["1", "-1", "text", "hashed", "2dsphere", "2d"] as const;
@@ -485,6 +486,29 @@ export function mongoCreateIndexRequestFromSpec(spec: MongoIndexSpecSnapshot): {
 export function mongoCreateIndexPreview(database: string, collection: string, keysJson: string, optionsJson?: string): string {
   const args = [keysJson, ...(optionsJson ? [optionsJson] : [])];
   return `db.getSiblingDB(${JSON.stringify(database)}).getCollection(${JSON.stringify(collection)}).createIndex(${args.join(", ")})`;
+}
+
+/** Render a portable mongosh script without replaying server metadata or touching data. */
+export function mongoCollectionStructurePreview(database: string, collection: string, reply: MongoCollectionStructure): string | undefined {
+  if (reply.name !== collection || !reply.options || !Array.isArray(reply.indexes)) return;
+  const parse = (ejson: string) => `EJSON.parse(${JSON.stringify(ejson)}, { relaxed: false })`;
+  const target = `db.getSiblingDB(${JSON.stringify(database)})`;
+  const name = JSON.stringify(collection);
+  const options = reply.options === "{}" ? "" : ", " + parse(reply.options);
+  const statements = [`${target}.createCollection(${name}${options});`];
+  for (const index of reply.indexes) {
+    if (!index.keys || !index.options) return;
+    // The server sends compact canonical EJSON. mongosh, like JSON.parse, promotes
+    // integer field names. Never silently emit an index in a different key order.
+    try {
+      const keys: unknown = JSON.parse(index.keys);
+      if (!keys || typeof keys !== "object" || Array.isArray(keys) || !Object.keys(keys).length || JSON.stringify(keys) !== index.keys) return;
+    } catch {
+      return;
+    }
+    statements.push(`${target}.getCollection(${name}).createIndex(${parse(index.keys)}, ${parse(index.options)});`);
+  }
+  return statements.join("\n");
 }
 
 /** Render a key direction the way index management tools label it. */

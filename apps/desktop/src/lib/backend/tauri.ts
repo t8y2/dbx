@@ -5599,6 +5599,13 @@ export interface DynamoDbTableDescription {
 // Kept for callers that are specifically using MongoDB APIs.
 export type MongoDocumentResult = DocumentQueryResult;
 
+/** The server serializes canonical EJSON so numeric field names keep compound key order. */
+export interface MongoCollectionStructure {
+  name: string;
+  options: string;
+  indexes: { keys: string; options: string }[];
+}
+
 export interface MongoCollectionStatsResult {
   count: unknown;
   size: unknown;
@@ -5973,6 +5980,14 @@ export async function mongoCollectionStats(connectionId: string, database: strin
     collection,
     scale,
     executionId,
+  });
+}
+
+export async function mongoCollectionStructure(connectionId: string, database: string, collection: string): Promise<MongoCollectionStructure> {
+  return invoke("mongo_collection_structure", {
+    connectionId,
+    database,
+    collection,
   });
 }
 

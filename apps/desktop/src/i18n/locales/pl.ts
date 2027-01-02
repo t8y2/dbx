@@ -5275,6 +5275,7 @@ export default withEnglishFallback({
     dropAllIndexesSuccess: "Usunięto {count} indeksów z „{name}”",
     dropIndexesPartialFailure: "Usunięto indeksy: {success}; niepowodzeń: {failed}.",
     createMongoIndexSuccess: "Indeks „{name}” został utworzony w kolekcji „{collection}”",
+    mongoStructureUnavailable: "Dostępne metadane nie wystarczają do wygenerowania pełnego skryptu kolekcji.",
     mongoIndexRefreshFailed: "Nie udało się odświeżyć listy indeksów po wykonaniu operacji: {message}",
     batchDropSuccess: "Usunięto obiektów: {count}",
     batchEmptySuccess: "Wyczyszczono tabel: {count}",

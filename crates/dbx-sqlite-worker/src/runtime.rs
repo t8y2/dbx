@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::protocol::{
-    SqliteBlobLocatorBudget, WorkerBody, WorkerOp, WorkerRequest, WorkerResponse,
+    SqliteBlobDisplay, SqliteBlobLocatorBudget, WorkerBody, WorkerOp, WorkerRequest, WorkerResponse,
     MAX_SQLITE_BLOB_LOCATOR_BYTES as MAX_BLOB_BYTES,
 };
 
@@ -178,11 +178,12 @@ fn query_statement(conn: &Connection, sql: &str, max_rows: usize) -> WorkerBody 
                     for index in 0..columns.len() {
                         match row.get_ref(index) {
                             Ok(value) => {
-                                let (json, blob_truncated) =
+                                let (json, display) =
                                     value_to_json(value, column_decl_types.get(index).and_then(Option::as_deref));
-                                truncated |= blob_truncated;
+                                truncated |= display == Some(SqliteBlobDisplay::Truncated);
                                 if let rusqlite::types::ValueRef::Blob(bytes) = value {
-                                    if let Some(cell) = locator_budget.admit(rows.len(), index, Some(bytes), hex_encode)
+                                    if let Some(cell) =
+                                        locator_budget.admit(rows.len(), index, Some(bytes), display, hex_encode)
                                     {
                                         row_blob_cells.push(cell);
                                     }
@@ -242,25 +243,31 @@ fn restore(conn: &mut Connection, src: &str) -> WorkerBody {
     }
 }
 
-fn value_to_json(value: rusqlite::types::ValueRef<'_>, column_decl_type: Option<&str>) -> (serde_json::Value, bool) {
+fn value_to_json(
+    value: rusqlite::types::ValueRef<'_>,
+    column_decl_type: Option<&str>,
+) -> (serde_json::Value, Option<SqliteBlobDisplay>) {
     match value {
-        rusqlite::types::ValueRef::Null => (json!(null), false),
-        rusqlite::types::ValueRef::Integer(value) => (json!(value), false),
-        rusqlite::types::ValueRef::Real(value) => (json!(value), false),
-        rusqlite::types::ValueRef::Text(value) => (json!(String::from_utf8_lossy(value)), false),
-        rusqlite::types::ValueRef::Blob(value) => sqlite_blob_value_to_json(value, column_decl_type),
+        rusqlite::types::ValueRef::Null => (json!(null), None),
+        rusqlite::types::ValueRef::Integer(value) => (json!(value), None),
+        rusqlite::types::ValueRef::Real(value) => (json!(value), None),
+        rusqlite::types::ValueRef::Text(value) => (json!(String::from_utf8_lossy(value)), None),
+        rusqlite::types::ValueRef::Blob(value) => {
+            let (json, display) = sqlite_blob_value_to_json(value, column_decl_type);
+            (json, Some(display))
+        }
     }
 }
 
-fn sqlite_blob_value_to_json(bytes: &[u8], column_decl_type: Option<&str>) -> (serde_json::Value, bool) {
+fn sqlite_blob_value_to_json(bytes: &[u8], column_decl_type: Option<&str>) -> (serde_json::Value, SqliteBlobDisplay) {
     if is_sqlite_text_affinity(column_decl_type) {
         if let Ok(text) = std::str::from_utf8(bytes) {
-            return (json!(text), false);
+            return (json!(text), SqliteBlobDisplay::Utf8);
         }
     }
-    let truncated = bytes.len() > MAX_BLOB_BYTES;
+    let display = if bytes.len() > MAX_BLOB_BYTES { SqliteBlobDisplay::Truncated } else { SqliteBlobDisplay::Hex };
     let encoded = &bytes[..bytes.len().min(MAX_BLOB_BYTES)];
-    (json!(format!("0x{}", hex_encode(encoded))), truncated)
+    (json!(format!("0x{}", hex_encode(encoded))), display)
 }
 
 fn is_sqlite_text_affinity(column_decl_type: Option<&str>) -> bool {
@@ -435,8 +442,8 @@ mod tests {
                 assert_eq!(
                     blob_cells,
                     Some(vec![
-                        SqliteBlobCell { row_index: 0, column_index: 0, hex: Some("0001ab".into()) },
-                        SqliteBlobCell { row_index: 0, column_index: 1, hex: Some("6869".into()) },
+                        SqliteBlobCell { row_index: 0, column_index: 0, hex: Some("0001ab".into()), display: None },
+                        SqliteBlobCell { row_index: 0, column_index: 1, hex: Some("6869".into()), display: None },
                     ])
                 );
             }
@@ -471,9 +478,43 @@ mod tests {
                 assert_eq!(
                     blob_cells,
                     Some(vec![
-                        SqliteBlobCell { row_index: 1, column_index: 0, hex: Some("00abff".into()) },
-                        SqliteBlobCell { row_index: 2, column_index: 0, hex: None },
+                        SqliteBlobCell { row_index: 1, column_index: 0, hex: Some("00abff".into()), display: None },
+                        SqliteBlobCell {
+                            row_index: 2,
+                            column_index: 0,
+                            hex: None,
+                            display: Some(SqliteBlobDisplay::Truncated)
+                        },
                     ])
+                );
+            }
+            WorkerBody::Err { error } => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn blob_locator_marks_large_utf8_preview_without_truncation() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t (value TEXT);
+             INSERT INTO t VALUES (CAST('0x' || replace(hex(zeroblob(300000)), '0', 'f') AS BLOB));",
+        )
+        .unwrap();
+        match query(&conn, "SELECT value FROM t", 10) {
+            WorkerBody::Ok { rows, blob_cells, truncated, .. } => {
+                let rows = rows.unwrap();
+                let text = rows[0][0].as_str().unwrap();
+                assert_eq!(text.len(), 600002);
+                assert_eq!(&text[..6], "0xffff");
+                assert_eq!(truncated, Some(false));
+                assert_eq!(
+                    blob_cells,
+                    Some(vec![SqliteBlobCell {
+                        row_index: 0,
+                        column_index: 0,
+                        hex: None,
+                        display: Some(SqliteBlobDisplay::Utf8),
+                    }]),
                 );
             }
             WorkerBody::Err { error } => panic!("{error}"),
@@ -534,10 +575,10 @@ mod tests {
 
     #[test]
     fn oversized_blobs_truncate_hex_output() {
-        assert_eq!(sqlite_blob_value_to_json(&[0x00, 0x01, 0xab], None), (json!("0x0001ab"), false));
+        assert_eq!(sqlite_blob_value_to_json(&[0x00, 0x01, 0xab], None), (json!("0x0001ab"), SqliteBlobDisplay::Hex));
         let big = vec![0xFFu8; MAX_BLOB_BYTES + 1];
-        let (value, truncated) = sqlite_blob_value_to_json(&big, None);
-        assert!(truncated);
+        let (value, display) = sqlite_blob_value_to_json(&big, None);
+        assert_eq!(display, SqliteBlobDisplay::Truncated);
         let hex = value.as_str().expect("hex string");
         assert!(hex.starts_with("0x"));
         assert_eq!(hex.len(), 2 + MAX_BLOB_BYTES * 2);

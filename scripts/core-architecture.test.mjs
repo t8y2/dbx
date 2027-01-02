@@ -27,7 +27,7 @@ const allowedDependencies = {
   "dbx-ai-provider": ["dbx-platform"],
   "dbx-plugin-runtime": ["dbx-types", "dbx-platform"],
   "dbx-driver-support": ["dbx-types", "dbx-platform"],
-  "dbx-driver-agent": ["dbx-types", "dbx-sql-core", "dbx-platform"],
+  "dbx-driver-agent": ["dbx-types", "dbx-sql-core", "dbx-platform", "dbx-driver-support"],
   "dbx-driver-elasticsearch": ["dbx-types", "dbx-driver-support"],
   "dbx-driver-mongodb": ["dbx-types", "dbx-driver-support"],
   "dbx-driver-mysql": ["dbx-types", "dbx-sql-core", "dbx-sql-dialect", "dbx-driver-support"],

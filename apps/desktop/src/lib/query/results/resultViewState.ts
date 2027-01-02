@@ -1,4 +1,4 @@
-import type { QueryTab, ResultViewState } from "@/types/database";
+import type { QueryResult, QueryTab, ResultViewState } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { clearLegacySortBaseline } from "./resultOrder";
@@ -59,6 +59,15 @@ export function clearResultNavigationState(tab: QueryTab) {
   tab.resultClientSessionId = undefined;
 }
 
+// 本地排序会重置按行号定位的视口快照，但同一批行上的列值条件仍有效。
+// 只标记本次重排的行数组和前后两代，重新查询或翻页时不能沿用条件。
+const localSortTransitions = new WeakMap<QueryResult["rows"], { previous: string | undefined; current: string }>();
+
+export function isLocalSortTransition(rows: QueryResult["rows"], previous?: string, current?: string) {
+  const transition = localSortTransitions.get(rows);
+  return !!transition && transition.previous === previous && transition.current === current;
+}
+
 export type ResultPublicationOrigin = "execute" | "refresh" | "page" | "sort" | "local-sort" | "append" | "disk-restore";
 
 /**
@@ -77,7 +86,9 @@ export function publishResultGeneration(tab: QueryTab, origin: ResultPublication
     tab.resultViewGeneration ??= uuid();
     return;
   }
+  const previous = tab.resultViewGeneration;
   tab.resultViewGeneration = uuid();
+  if (origin === "local-sort" && tab.result) localSortTransitions.set(tab.result.rows, { previous, current: tab.resultViewGeneration });
   if (origin === "refresh" && tab.mode === "query" && tab.result && !isQueryExecutionErrorResult(tab.result)) {
     tab.resultColumnWidthRevision = tab.resultViewGeneration;
   }

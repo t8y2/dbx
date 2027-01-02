@@ -17,6 +17,7 @@ mod sample_pairing;
 pub mod script_generator;
 pub mod sql_file_import;
 pub mod sqlite_backup;
+mod sqlite_export_cells;
 pub mod table_export;
 pub mod table_import;
 pub mod transfer;

@@ -91,6 +91,7 @@ export function snapshotMetadata(result: SnapshotMetadata): SnapshotMetadata {
     truncated: result.truncated,
     has_more: result.has_more,
     page_has_more: result.page_has_more,
+    changes_data: result.changes_data,
     sqlPage: result.sqlPage ? { ...result.sqlPage } : undefined,
     executedStatement: result.executedStatement,
     sourceLabel: result.sourceLabel,

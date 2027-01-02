@@ -347,6 +347,7 @@ pub async fn execute_multi(
                 schema.as_deref(),
                 cancel_token,
                 dbx_core::query::QueryExecutionOptions {
+                    exact_text: false,
                     max_rows,
                     fetch_size,
                     page_size,
@@ -777,6 +778,7 @@ pub async fn execute_in_manual_transaction(
             &database,
             schema.as_deref(),
             dbx_core::query::ManualTransactionExecutionOptions {
+                exact_text: false,
                 defer_lobs: defer_lobs.unwrap_or(false),
                 bound_statements,
                 max_rows,

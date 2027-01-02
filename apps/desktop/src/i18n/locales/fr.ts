@@ -4252,6 +4252,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Choisir un rôle",
     postgresTablePrivilegesDirect: "Autorisations directes visibles",
     postgresTablePrivilegesReview: "Veuillez confirmer les modifications de privilèges à appliquer à la table actuelle.",
+    queryCanceled: "Requête annulée",
     copyExtractorMultiColumnFormat: "Format multicolonnes pour la copie intelligente",
     loadedViewPage: "Local {page}/{pages}",
     loadedViewPages: "Localise les lignes de vue chargées, sans interroger à nouveau la base de données",

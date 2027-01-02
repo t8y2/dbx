@@ -3376,6 +3376,7 @@ export default withEnglishFallback({
     postgresTablePrivilegesChooseRole: "Rol seçin",
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
+    queryCanceled: "Sorgu iptal edildi",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
     loadedViewPage: "Yerel {page}/{pages}",
     loadedViewPages: "Yüklenmiş görünüm satırlarını konumlandırır, veritabanını yeniden sorgulamaz",

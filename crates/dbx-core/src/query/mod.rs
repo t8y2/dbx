@@ -5598,6 +5598,9 @@ fn mysql_batch_pool_error_action(db_type: Option<DatabaseType>, error: &str) -> 
 }
 
 fn mysql_batch_backend_error(action: PoolErrorAction, error: &str) -> crate::backend_error::BackendError {
+    if error == QUERY_CANCELED {
+        return canceled_query_execution_error().into_backend_error();
+    }
     if action == PoolErrorAction::Keep {
         crate::backend_error::BackendError::from_sql_detail(error)
     } else {
@@ -6074,9 +6077,11 @@ async fn execute_multi_mysql(
     let bare = mode == crate::connection::MysqlMode::Bare;
     let max_rows = options.max_rows;
     let max_result_bytes = options.max_result_bytes.filter(|value| *value > 0);
-    let pipeline_non_result_statements =
-        mysql_non_result_pipeline_enabled(statements.len(), options.continue_on_error, mode)
-            && mysql_statements_have_non_result_batch(statements, dialect);
+    // A single COM_QUERY dispatches every statement at once, so cancellation
+    // cannot put a boundary between writes after the packet has been sent.
+    let pipeline_non_result_statements = cancel_token.is_none()
+        && mysql_non_result_pipeline_enabled(statements.len(), options.continue_on_error, mode)
+        && mysql_statements_have_non_result_batch(statements, dialect);
     let checkout_started_at = std::time::Instant::now();
     let mut conn = match db::mysql::get_conn_with_health_check_with_cancel(
         pool,
@@ -6209,7 +6214,7 @@ async fn execute_multi_mysql(
         statements,
         db_type,
         dialect,
-        cancel_token,
+        cancel_token.clone(),
         options.continue_on_error,
         pipeline_non_result_max_bytes,
         progress,
@@ -6223,10 +6228,26 @@ async fn execute_multi_mysql(
         // The last status may describe an earlier statement. Close the connection
         // immediately, without issuing a transaction status probe or ROLLBACK.
         db::mysql::disconnect_conn_best_effort(conn).await;
-        state.remove_mysql_pool_if_current(pool_key, pool).await;
+        state.remove_mysql_pool_if_generation_current(pool_key, generation, transaction_marker.as_ref()).await;
         let statement_error =
             results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
         return Err(mysql_session_lost_message(statement_error, "the MySQL batch response was out of sync"));
+    }
+
+    if is_canceled(&cancel_token) && error_action == Some(PoolErrorAction::Discard) {
+        // The in-flight statement may already have committed. Keep its
+        // outcome unknown and interrupt it before releasing this connection.
+        let connection_id = conn.id();
+        if let Err(error) =
+            db::mysql::kill_query_with_opts(conn.opts().clone(), connection_id, operation_budget.checkout_timeout).await
+        {
+            log::warn!("Failed to cancel MySQL batch query {connection_id}: {error}");
+        }
+        // A canceled response can leave unread packets. Close the connection
+        // instead of trying to ROLLBACK on that same protocol stream.
+        let _ = tokio::time::timeout(operation_budget.cleanup_timeout, conn.disconnect()).await;
+        state.remove_mysql_pool_if_generation_current(pool_key, generation, transaction_marker.as_ref()).await;
+        return Ok(results);
     }
 
     // Tab-scoped single-connection pools disable COM_RESET_CONNECTION on return

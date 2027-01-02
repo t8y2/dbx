@@ -1281,6 +1281,8 @@ export default withEnglishFallback({
     noMatch: "Sin coincidencias",
   },
   sidebar: {
+    moveLeft: "Mover barra lateral a la izquierda",
+    moveRight: "Mover barra lateral a la derecha",
     sqlServerDatabaseStatus: {
       restoring: "Restaurando",
       recovering: "Recuperando",
@@ -10877,7 +10879,7 @@ export default withEnglishFallback({
     sidebarShowConnectionEndpoints: "Mostrar servidor y cuenta tras el nombre de la conexión",
     sidebarShowConnectionEndpointsDescription: "Añade servidor:puerto{'@'}cuenta tras cada nombre de conexión en la barra lateral para distinguir las conexiones.",
     sidebarHoverEnabled: "Expandir la barra lateral al pasar por el borde",
-    sidebarHoverEnabledDescription: "Pasa el cursor por el borde izquierdo para abrir temporalmente la barra lateral contraída. Si se desactiva, usa el botón de expansión o el atajo de teclado.",
+    sidebarHoverEnabledDescription: "Pasa el cursor por el borde de la barra lateral para abrir temporalmente la barra lateral contraída. Si se desactiva, usa el botón de expansión o el atajo de teclado.",
     sidebarHoverDelay: "Retardo al pasar por el borde (ms)",
     sidebarHoverDelayDescription: "Ajusta la sensibilidad: los valores altos reducen las aperturas accidentales. Rango: 100–2000 ms; predeterminado: 300 ms.",
     hoverTooltipDelay: "Retraso de información al pasar el cursor en conexiones y pestañas (ms)",

@@ -966,6 +966,8 @@ export default withEnglishFallback({
     noMatch: "Tidak ada yang cocok",
   },
   sidebar: {
+    moveLeft: "Pindahkan bilah sisi ke kiri",
+    moveRight: "Pindahkan bilah sisi ke kanan",
     sqlServerDatabaseStatus: {
       restoring: "Memulihkan cadangan",
       recovering: "Pemulihan berjalan",
@@ -10010,7 +10012,7 @@ export default withEnglishFallback({
     sidebarShowConnectionEndpoints: "Tampilkan server dan akun setelah nama koneksi",
     sidebarShowConnectionEndpointsDescription: "Menambahkan server:port{'@'}akun setelah setiap nama koneksi di bilah sisi untuk membedakan koneksi.",
     sidebarHoverEnabled: "Perluas bilah sisi saat mengarahkan kursor ke tepi",
-    sidebarHoverEnabledDescription: "Arahkan kursor ke tepi kiri untuk membuka sementara bilah sisi yang diciutkan. Saat dinonaktifkan, gunakan tombol perluas atau pintasan keyboard.",
+    sidebarHoverEnabledDescription: "Arahkan kursor ke tepi bilah sisi untuk membuka sementara bilah sisi yang diciutkan. Saat dinonaktifkan, gunakan tombol perluas atau pintasan keyboard.",
     sidebarHoverDelay: "Jeda kursor di tepi bilah sisi (ms)",
     sidebarHoverDelayDescription: "Atur sensitivitas: nilai lebih tinggi mengurangi pembukaan yang tidak disengaja. Rentang: 100–2000 ms; default: 300 ms.",
     hoverTooltipDelay: "Jeda tooltip arahkan kursor koneksi & tab (ms)",

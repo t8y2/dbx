@@ -1424,6 +1424,8 @@ export default withEnglishFallback({
     noMatch: "没有匹配项",
   },
   sidebar: {
+    moveLeft: "将侧边栏移到左侧",
+    moveRight: "将侧边栏移到右侧",
     sqlServerDatabaseStatus: {
       restoring: "还原中",
       recovering: "恢复中",
@@ -12092,7 +12094,7 @@ export default withEnglishFallback({
     sidebarShowConnectionEndpoints: "在连接名后显示服务器与账号",
     sidebarShowConnectionEndpointsDescription: "在侧边栏连接名称后显示“服务器:端口{'@'}账号”，便于区分不同服务器或账号的连接。",
     sidebarHoverEnabled: "鼠标贴边自动展开侧边栏",
-    sidebarHoverEnabledDescription: "鼠标停留在左侧边缘时临时展开已收起的侧边栏。关闭后可使用展开按钮或快捷键。",
+    sidebarHoverEnabledDescription: "鼠标停留在侧边栏所在一侧的边缘时临时展开已收起的侧边栏。关闭后可使用展开按钮或快捷键。",
     sidebarHoverDelay: "侧边栏贴边触发延迟（毫秒）",
     sidebarHoverDelayDescription: "调整感应区灵敏度：数值越大，越不容易误触。范围 100–2000 毫秒，默认 300 毫秒。",
     hoverTooltipDelay: "连接与标签悬停信息延时（毫秒）",

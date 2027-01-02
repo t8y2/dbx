@@ -1141,6 +1141,8 @@ export default withEnglishFallback({
     noMatch: "Aucun résultat",
   },
   sidebar: {
+    moveLeft: "Placer la barre latérale à gauche",
+    moveRight: "Placer la barre latérale à droite",
     sqlServerDatabaseStatus: {
       restoring: "Restauration",
       recovering: "Récupération",
@@ -12620,7 +12622,7 @@ export default withEnglishFallback({
     hoverTooltipDelay: "Délai d'infobulle au survol des connexions et onglets (ms)",
     hoverTooltipDelayDescription: "Temps d'attente minimal en millisecondes avant d'afficher les détails au survol des connexions et onglets (0–3000 ms ; 0 conserve le délai par défaut).",
     sidebarHoverEnabled: "Développer la barre latérale au survol du bord",
-    sidebarHoverEnabledDescription: "Survolez le bord gauche pour ouvrir temporairement la barre latérale repliée. Si désactivé, utilisez le bouton de développement ou le raccourci clavier.",
+    sidebarHoverEnabledDescription: "Survolez le bord de la barre latérale pour ouvrir temporairement la barre latérale repliée. Si désactivé, utilisez le bouton de développement ou le raccourci clavier.",
     sidebarShowGroupConnectionCounts: "Afficher le nombre de connexions par groupe",
     sidebarShowGroupConnectionCountsDescription: "Affiche le nombre de connexions de chaque groupe de la barre latérale, sous-groupes inclus. Le nombre suit le filtre actif.",
     sidebarShowPinnedObjects: "Afficher les objets épinglés en haut de la barre latérale",

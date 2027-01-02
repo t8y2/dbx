@@ -768,6 +768,8 @@ export default withEnglishFallback({
     historyLoadMore: "Daha çox yüklə",
   },
   sidebar: {
+    moveLeft: "Yan paneli sola köçür",
+    moveRight: "Yan paneli sağa köçür",
     sqlServerDatabaseStatus: {
       restoring: "Bərpa edilir",
       recovering: "Bərpa prosesi gedir",
@@ -9230,7 +9232,7 @@ export default withEnglishFallback({
     sidebarShowConnectionEndpoints: "Bağlantı adından sonra server və hesabı göstər",
     sidebarShowConnectionEndpointsDescription: "Bağlantıları ayırd etmək üçün yan paneldə hər bağlantı adından sonra server:port{'@'}hesab göstər.",
     sidebarHoverEnabled: "Kənara yaxınlaşdıqda yan paneli avtomatik aç",
-    sidebarHoverEnabledDescription: "Yığılmış yan paneli müvəqqəti açmaq üçün kursoru sol kənarda saxlayın. Deaktiv olduqda açma düyməsini və ya klaviatura qısayolunu istifadə edin.",
+    sidebarHoverEnabledDescription: "Yığılmış yan paneli müvəqqəti açmaq üçün kursoru yan panelin kənarında saxlayın. Deaktiv olduqda açma düyməsini və ya klaviatura qısayolunu istifadə edin.",
     sidebarHoverDelay: "Yan panelin kənarında gözləmə müddəti (ms)",
     sidebarHoverDelayDescription: "Həssaslığı tənzimləyin: böyük dəyərlər təsadüfi açılmaları azaldır. Aralıq: 100–2000 ms; standart: 300 ms.",
     hoverTooltipDelay: "Bağlantı və vərəq üzərinə gətirmə gecikməsi (ms)",

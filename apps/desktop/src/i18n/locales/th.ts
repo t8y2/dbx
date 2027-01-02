@@ -1355,6 +1355,8 @@ export default withEnglishFallback({
     noMatch: "ไม่ตรงกัน",
   },
   sidebar: {
+    moveLeft: "ย้ายแถบด้านข้างไปซ้าย",
+    moveRight: "ย้ายแถบด้านข้างไปขวา",
     sqlServerDatabaseStatus: {
       restoring: "กำลังกู้คืนจากสำรอง",
       recovering: "กำลังกู้ระบบ",
@@ -12590,7 +12592,7 @@ export default withEnglishFallback({
     sidebarShowConnectionEndpoints: "แสดงเซิร์ฟเวอร์และบัญชีหลังชื่อการเชื่อมต่อ",
     sidebarShowConnectionEndpointsDescription: "แสดง เซิร์ฟเวอร์:พอร์ต{'@'}บัญชี ต่อท้ายชื่อการเชื่อมต่อใน Sidebar เพื่อแยกแยะการเชื่อมต่อ",
     sidebarHoverEnabled: "ขยายแถบด้านข้างเมื่อวางเมาส์ที่ขอบ",
-    sidebarHoverEnabledDescription: "วางเมาส์ที่ขอบซ้ายเพื่อเปิดแถบด้านข้างที่ยุบไว้ชั่วคราว เมื่อปิดใช้งาน ให้ใช้ปุ่มขยายหรือแป้นพิมพ์ลัด",
+    sidebarHoverEnabledDescription: "วางเมาส์ที่ขอบด้านที่มีแถบด้านข้างเพื่อเปิดแถบด้านข้างที่ยุบไว้ชั่วคราว เมื่อปิดใช้งาน ให้ใช้ปุ่มขยายหรือแป้นพิมพ์ลัด",
     sidebarHoverDelay: "เวลาหน่วงเมื่อวางเมาส์ที่ขอบ (มิลลิวินาที)",
     sidebarHoverDelayDescription: "ปรับความไว: ค่าที่สูงขึ้นช่วยลดการเปิดโดยไม่ตั้งใจ ช่วง: 100–2000 มิลลิวินาที ค่าเริ่มต้น: 300 มิลลิวินาที",
     hoverTooltipDelay: "หน่วงเวลาแสดงข้อมูลเมื่อชี้การเชื่อมต่อและแท็บ (มิลลิวินาที)",

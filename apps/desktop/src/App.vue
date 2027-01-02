@@ -764,8 +764,25 @@ function observeWorkspaceLayout() {
 }
 const aiPanelReady = ref(false);
 void loadUiTuning();
-const { sidebarWidth, aiPanelWidth, historyWidth, sqlLibraryWidth, sqlFilePanelWidth, tabBarWidth, tabBarCollapsed, startSidebarResize, startAiPanelResize, startHistoryResize, startSqlLibraryResize, startSqlFilePanelResize, startLeftTabBarResize, startRightTabBarResize, setTabBarCollapsed } =
-  usePanelResize();
+const {
+  sidebarWidth,
+  sidebarOnRight,
+  toggleSidebarSide,
+  aiPanelWidth,
+  historyWidth,
+  sqlLibraryWidth,
+  sqlFilePanelWidth,
+  tabBarWidth,
+  tabBarCollapsed,
+  startSidebarResize,
+  startAiPanelResize,
+  startHistoryResize,
+  startSqlLibraryResize,
+  startSqlFilePanelResize,
+  startLeftTabBarResize,
+  startRightTabBarResize,
+  setTabBarCollapsed,
+} = usePanelResize();
 const aiAssistantRef = ref<AiAssistantHandle | null>(null);
 provide(OPEN_PLUGIN_AI_CONVERSATION, (request) => {
   openAiPanel();
@@ -1726,6 +1743,8 @@ const { cancelQueuedBackups } = useScheduledDatabaseBackups({ scheduler: true })
 
 const appVersion = ref("");
 const isClassicLayout = computed(() => settingsStore.editorSettings.appLayout === "classic");
+const showRightPluginShortcuts = computed(() => !isDetachedWindowContext && !isZenMode.value && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith("right-"));
+const workspaceEditorVisible = computed(() => isSpecialPageActive.value || (!isAiPanelMaximized.value && !isHistoryPanelMaximized.value) || isZenMode.value);
 const workspaceEditorClass = computed(() => workspaceEditorClasses({ minimumsActive: workspaceMinimumsActive.value, classic: isClassicLayout.value, detached: isDetachedWindowContext }));
 const workspacePanelClass = computed(() => workspacePanelClasses({ minimumsActive: workspaceMinimumsActive.value }));
 const isVerticalTabPlacement = computed(() => settingsStore.editorSettings.tabPlacement === "left" || settingsStore.editorSettings.tabPlacement === "right");
@@ -6369,6 +6388,7 @@ onUnmounted(() => {
           :workspace-window-label="tabWindowTransfer.currentWindowLabel.value"
           :workspace-window-targets="tabWindowTransfer.otherTabWindows.value"
           :workspace-window-names="tabWindowTransfer.workspaceWindowNames.value"
+          :sidebar-on-right="sidebarOnRight"
           :show-sidebar-expand="!sidebarOpen && !isZenMode"
           :show-ai-panel="showAiPanel"
           :active-ai-run-count="activeAiRunCount"
@@ -6424,12 +6444,14 @@ onUnmounted(() => {
           @logout="handleWebLogout"
         />
 
-        <div ref="workspaceLayoutRef" class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
+        <div ref="workspaceLayoutRef" class="relative" :data-sidebar-right="sidebarOnRight ? '' : undefined" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('left-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
           <button v-if="showWebSidebarOverlay" type="button" class="absolute inset-0 z-20 bg-black/30" :aria-label="t('sidebar.collapse')" @click="setSidebarOpen(false)" />
           <SidebarReveal
             v-if="!isDetachedWindowContext"
             ref="sidebarRevealRef"
+            :data-outer-panels="workspaceEditorVisible && (workspaceRightPanelCount > 0 || showRightPluginShortcuts) ? '' : undefined"
+            :dock-right="sidebarOnRight"
             :pinned="sidebarOpen"
             :overlay-pinned="narrowWebLayout"
             :workspace-minimums="workspaceMinimumsActive"
@@ -6443,6 +6465,8 @@ onUnmounted(() => {
                 ref="appSidebarRef"
                 class="min-h-0 flex-1"
                 :sidebar-width="sidebarWidth"
+                :dock-right="sidebarOnRight"
+                @move-sidebar="toggleSidebarSide"
                 :style="narrowWebLayout ? { maxWidth: 'calc(100vw - 2rem)' } : undefined"
                 :resize-enabled="!narrowWebLayout"
                 :classic-layout="isClassicLayout"
@@ -6466,7 +6490,7 @@ onUnmounted(() => {
                the editor to zero. Those minimums only apply to the desktop shell and only while they
                fit the row (see workspaceMinimumsActive); narrow Web and crowded layouts keep the
                original shrink layout rather than overflowing the window. -->
-          <div data-editor-content :inert="showWebSidebarOverlay" v-show="isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode" :class="workspaceEditorClass" @mousedown="rememberEditorContentSurface" @focusin="rememberEditorContentSurface">
+          <div data-editor-content :inert="showWebSidebarOverlay" v-show="workspaceEditorVisible" :class="workspaceEditorClass" @mousedown="rememberEditorContentSurface" @focusin="rememberEditorContentSurface">
             <div class="h-full flex min-h-0 min-w-0 flex-col">
               <AppTabBar
                 ref="appTabBarRef"
@@ -6850,7 +6874,7 @@ onUnmounted(() => {
           <Teleport v-if="sqlFilesDockOpen && sqlFilesDockTarget" :to="sqlFilesDockTarget">
             <SqlFilesBookmarksDock v-model="sqlFilesDockTab" :locate-request="sqlFileLocateRequest" :left="sqlFilesDockOnLeft" @locate-handled="finishSqlFileLocate" @move="moveSqlFilesDock" @close="setSqlFilesDockOpen(false)" />
           </Teleport>
-          <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('right-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
+          <PluginShortcutBar v-if="showRightPluginShortcuts" :position="settingsStore.editorSettings.pluginShortcuts.position" />
         </div>
 
         <Dialog
@@ -7161,6 +7185,11 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+/* 编辑器之后的辅助面板和插件快捷栏保持原有顺序，给右侧连接树留出紧邻编辑器的位置。 */
+[data-sidebar-right] > :deep([data-editor-content] ~ *) {
+  order: 2;
+}
+
 @keyframes sql-library-fly-in {
   0% {
     opacity: 1;

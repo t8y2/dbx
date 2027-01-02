@@ -4,10 +4,11 @@ import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/s
 import { isPanelResizing } from "@/lib/app/panelResizeState";
 import { workspaceSidebarPanelClasses } from "@/lib/layout/workspaceMinimums";
 
-const props = withDefaults(defineProps<{ pinned: boolean; enabled: boolean; classicLayout: boolean; overlayPinned?: boolean; workspaceMinimums?: boolean; hoverEnabled?: boolean; hoverDelay?: number }>(), { hoverEnabled: true, hoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT });
+const props = withDefaults(defineProps<{ pinned: boolean; dockRight?: boolean; enabled: boolean; classicLayout: boolean; overlayPinned?: boolean; workspaceMinimums?: boolean; hoverEnabled?: boolean; hoverDelay?: number }>(), { hoverEnabled: true, hoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT });
 const pinnedPanelClass = computed(() => workspaceSidebarPanelClasses({ minimumsActive: props.workspaceMinimums === true }));
 const panel = ref<HTMLElement | null>(null);
 const revealed = ref(false);
+const showEdge = computed(() => props.enabled && props.hoverEnabled && !props.pinned);
 const visible = computed(() => props.enabled && (props.pinned || revealed.value));
 let inside = false;
 let pressed = false;
@@ -54,7 +55,7 @@ function scheduleClose(delay = 300) {
 }
 
 function enterEdge(event: PointerEvent) {
-  if (event.pointerType === "touch" || event.buttons || !props.enabled || !props.hoverEnabled || props.pinned) return;
+  if (event.pointerType === "touch" || event.buttons || !showEdge.value) return;
   inside = true;
   clearTimers();
   if (revealed.value) return;
@@ -83,7 +84,7 @@ function pointerUp() {
   scheduleClose();
 }
 
-watch(() => [props.pinned, props.enabled, props.hoverEnabled, props.hoverDelay], dismiss, { flush: "sync" });
+watch(() => [props.pinned, props.dockRight, props.enabled, props.hoverEnabled, props.hoverDelay], dismiss, { flush: "sync" });
 watch(isPanelResizing, (resizing) => {
   if (!resizing) scheduleClose();
 });
@@ -105,20 +106,23 @@ defineExpose({ dismiss });
 </script>
 
 <template>
-  <div v-if="enabled && hoverEnabled && !pinned" data-sidebar-reveal-edge aria-hidden="true" class="sidebar-reveal-edge" @pointerenter="enterEdge" @pointerleave="leave" />
-  <Transition :name="pinned && !overlayPinned ? '' : 'sidebar-reveal'">
-    <div
-      v-show="visible"
-      ref="panel"
-      data-sidebar-reveal-panel
-      :data-sidebar-preview="!pinned && revealed ? '' : undefined"
-      :class="pinned && !overlayPinned ? pinnedPanelClass : ['sidebar-reveal-overlay bg-background-solid', { 'sidebar-reveal-inset': !classicLayout }]"
-      @pointerenter="enterPanel"
-      @pointerleave="leave"
-    >
-      <slot />
-    </div>
-  </Transition>
+  <div class="contents" :class="{ 'sidebar-reveal-anchor': dockRight && showEdge }">
+    <div v-if="showEdge" data-sidebar-reveal-edge :data-sidebar-right="dockRight ? '' : undefined" aria-hidden="true" class="sidebar-reveal-edge" @pointerenter="enterEdge" @pointerleave="leave" />
+    <Transition :name="pinned && !overlayPinned ? '' : 'sidebar-reveal'">
+      <div
+        v-show="visible"
+        ref="panel"
+        data-sidebar-reveal-panel
+        :data-sidebar-right="dockRight ? '' : undefined"
+        :data-sidebar-preview="!pinned && revealed ? '' : undefined"
+        :class="pinned && !overlayPinned ? pinnedPanelClass : ['sidebar-reveal-overlay bg-background-solid', { 'sidebar-reveal-inset': !classicLayout }]"
+        @pointerenter="enterPanel"
+        @pointerleave="leave"
+      >
+        <slot />
+      </div>
+    </Transition>
+  </div>
 </template>
 
 <style scoped>
@@ -140,6 +144,34 @@ defineExpose({ dismiss });
   left: 4px;
   border-radius: var(--radius);
 }
+[data-sidebar-reveal-panel][data-sidebar-right],
+.sidebar-reveal-anchor[data-outer-panels] {
+  order: 1;
+}
+.sidebar-reveal-edge[data-sidebar-right],
+.sidebar-reveal-overlay[data-sidebar-right] {
+  left: auto;
+  right: 0;
+}
+.sidebar-reveal-overlay[data-sidebar-right] {
+  box-shadow: -6px 0 20px rgb(0 0 0 / 18%);
+}
+.sidebar-reveal-inset[data-sidebar-right] {
+  right: 4px;
+}
+/* 右侧热区和预览共用编辑器末端的定位点，不占用面板宽度或额外列间距。 */
+.sidebar-reveal-anchor[data-outer-panels] {
+  display: block;
+  position: relative;
+  width: 0;
+}
+.app-panel-gutter .sidebar-reveal-anchor[data-outer-panels] {
+  margin-left: -4px;
+}
+.sidebar-reveal-anchor[data-outer-panels] .sidebar-reveal-overlay {
+  inset: 0 0 0 auto;
+  width: max-content;
+}
 .sidebar-reveal-enter-active,
 .sidebar-reveal-leave-active {
   transition:
@@ -150,6 +182,10 @@ defineExpose({ dismiss });
 .sidebar-reveal-leave-to {
   transform: translateX(-100%);
   opacity: 0;
+}
+.sidebar-reveal-enter-from[data-sidebar-right],
+.sidebar-reveal-leave-to[data-sidebar-right] {
+  transform: translateX(100%);
 }
 .sidebar-reveal-leave-active {
   pointer-events: none;

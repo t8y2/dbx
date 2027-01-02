@@ -768,6 +768,8 @@ export default withEnglishFallback({
     historyLoadMore: "Daha fazla yükle",
   },
   sidebar: {
+    moveLeft: "Kenar çubuğunu sola taşı",
+    moveRight: "Kenar çubuğunu sağa taşı",
     sqlServerDatabaseStatus: {
       restoring: "Geri yükleniyor",
       recovering: "Kurtarılıyor",
@@ -9149,7 +9151,7 @@ export default withEnglishFallback({
     sidebarShowConnectionEndpoints: "Bağlantı adından sonra sunucu ve hesabı göster",
     sidebarShowConnectionEndpointsDescription: "Bağlantıları ayırt etmek için kenar çubuğundaki her bağlantı adından sonra sunucu:port{'@'}hesap gösterir.",
     sidebarHoverEnabled: "Kenara gelindiğinde yan çubuğu otomatik genişlet",
-    sidebarHoverEnabledDescription: "Daraltılmış yan çubuğu geçici olarak açmak için fareyi sol kenarda tutun. Devre dışıyken genişletme düğmesini veya klavye kısayolunu kullanın.",
+    sidebarHoverEnabledDescription: "Daraltılmış yan çubuğu geçici olarak açmak için fareyi yan çubuğun kenarında tutun. Devre dışıyken genişletme düğmesini veya klavye kısayolunu kullanın.",
     sidebarHoverDelay: "Yan çubuk kenarında bekleme süresi (ms)",
     sidebarHoverDelayDescription: "Hassasiyeti ayarlayın: yüksek değerler yanlışlıkla açılmayı azaltır. Aralık: 100–2000 ms; varsayılan: 300 ms.",
     hoverTooltipDelay: "Bağlantı ve sekme üzerine gelme gecikmesi (ms)",

@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Upload, Download, ArrowDownUp, FolderPlus, FolderOpen, RefreshCw, ChevronsLeft, ChevronsDownUp, Trash2, FolderInput, Check, Minus, Square, X, Server } from "@lucide/vue";
+import { Upload, Download, ArrowDownUp, FolderPlus, FolderOpen, RefreshCw, PanelLeft, PanelRight, ChevronsRight, ChevronsLeft, ChevronsDownUp, Trash2, FolderInput, Check, Minus, Square, X, Server } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -23,6 +23,7 @@ import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 
 defineProps<{
   sidebarWidth: number;
+  dockRight?: boolean;
   classicLayout?: boolean;
   resizeEnabled?: boolean;
 }>();
@@ -32,6 +33,7 @@ const emit = defineEmits<{
   export: [];
   startResize: [event: PointerEvent];
   collapse: [];
+  "move-sidebar": [];
   "open-settings": [initialTab: string];
   "open-connection-settings": [connectionId: string];
   "add-to-ai": [nodes: TreeNode | TreeNode[]];
@@ -330,9 +332,16 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
                 <RefreshCw class="h-3 w-3" />
               </Button>
             </LightTooltip>
+            <LightTooltip :text="t(dockRight ? 'sidebar.moveLeft' : 'sidebar.moveRight')" side="bottom" :delay="0" :close-delay="0" nowrap>
+              <Button variant="ghost" size="icon" class="h-5 w-5" :aria-label="t(dockRight ? 'sidebar.moveLeft' : 'sidebar.moveRight')" @click="emit('move-sidebar')">
+                <PanelLeft v-if="dockRight" class="h-3.5 w-3.5" />
+                <PanelRight v-else class="h-3.5 w-3.5" />
+              </Button>
+            </LightTooltip>
             <LightTooltip :text="t('sidebar.collapse')" side="bottom" :delay="0" :close-delay="0" nowrap>
-              <Button variant="ghost" size="icon" class="h-6 w-6" @click="emit('collapse')">
-                <ChevronsLeft class="h-3.5 w-3.5" />
+              <Button variant="ghost" size="icon" class="h-6 w-6" :aria-label="t('sidebar.collapse')" @click="emit('collapse')">
+                <ChevronsRight v-if="dockRight" class="h-3.5 w-3.5" />
+                <ChevronsLeft v-else class="h-3.5 w-3.5" />
               </Button>
             </LightTooltip>
           </span>
@@ -353,7 +362,7 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
       </div>
       <PluginShortcutBar v-if="settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === 'sidebar-bottom'" position="sidebar-bottom" />
     </div>
-    <div v-if="resizeEnabled !== false" class="panel-resize-handle panel-resize-handle--right" @pointerdown="emit('startResize', $event)" />
+    <div v-if="resizeEnabled !== false" class="panel-resize-handle" :class="dockRight ? 'panel-resize-handle--left' : 'panel-resize-handle--right'" @pointerdown="emit('startResize', $event)" />
     <Dialog v-model:open="showDeleteSelectedConfirm">
       <DialogContent class="sm:max-w-[400px]">
         <DialogHeader>

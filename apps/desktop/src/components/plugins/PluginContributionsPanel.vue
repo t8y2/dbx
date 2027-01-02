@@ -146,6 +146,8 @@ const catalogResults = ref<PluginRepositoryCatalogResult[]>([]);
 const loading = ref(false);
 const marketplaceLoading = ref(false);
 const installing = ref(false);
+const packageProgress = ref<{ current: number; total: number } | null>(null);
+const packageFailures = ref<string[]>([]);
 const installUrl = ref("");
 const urlInstalling = ref(false);
 const urlDownloadProgress = ref<{ downloaded: number; total: number | null } | null>(null);
@@ -170,7 +172,7 @@ interface PluginBatchFailure {
 const batchFailures = ref<PluginBatchFailure[]>([]);
 // Load / refresh failures only: their lifecycle is "the next successful state re-read clears them".
 const loadError = ref("");
-const errorBannerText = computed(() => [...batchFailures.value.map((failure) => `${failure.name}: ${failure.message}`), loadError.value].filter(Boolean).join("\n"));
+const errorBannerText = computed(() => [...batchFailures.value.map((failure) => `${failure.name}: ${failure.message}`), ...packageFailures.value, loadError.value].filter(Boolean).join("\n"));
 const selectedPluginId = ref("");
 const selectedContributionId = ref("");
 const selectedConnectionId = ref("");
@@ -503,6 +505,7 @@ function dismissErrorBanner(): void {
   // Explicit escape hatch: the banner has no auto-expiry, and dismissing is purely cosmetic —
   // no plugin state is touched.
   batchFailures.value = [];
+  packageFailures.value = [];
   loadError.value = "";
 }
 
@@ -892,7 +895,7 @@ async function refreshAfterExternalPluginUpdate() {
 }
 
 function handleComponentPluginsUpdated() {
-  void refreshAfterExternalPluginUpdate();
+  if (!packageProgress.value) void refreshAfterExternalPluginUpdate();
 }
 
 function toggleBatchMode() {
@@ -1173,15 +1176,15 @@ async function choosePluginPackage() {
     return;
   }
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const path = await open({ multiple: false, filters: [{ name: t("pluginPlatform.packageFileType"), extensions: ["dbxp"] }] });
-  if (typeof path === "string") await installPlugin(path);
+  const paths = await open({ multiple: true, filters: [{ name: t("pluginPlatform.packageFileType"), extensions: ["dbxp"] }] });
+  if (paths) await installPackages(paths);
 }
 
 async function handleWebPackage(event: Event) {
   const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
+  const files = Array.from(input.files ?? []);
   input.value = "";
-  if (file) await installPlugin(file);
+  await installPackages(files);
 }
 
 // Fire-and-forget install beacon for the marketplace stats worker
@@ -1216,15 +1219,57 @@ async function finishInstall(result: PluginInstallResult) {
   activeSection.value = "installed";
 }
 
-async function installPlugin(source: string | File) {
+function packageName(source: string | File): string {
+  return typeof source === "string" ? source.split(/[\\/]/).pop() || "" : source.name;
+}
+
+async function installPackages(sources: readonly (string | File)[]) {
   if (mutationRunning.value) return;
+  const packages = sources.filter((source) => isPluginPackagePath(packageName(source)));
+  if (!packages.length) return;
+  const unsigned = allowUnsigned.value;
+  if (packages.length > 1) {
+    const names = packages.map(packageName).join("\n");
+    const warning = unsigned ? `\n${t("pluginPlatform.allowUnsignedDevelopmentPackage")}` : "";
+    if (!window.confirm(`${t("pluginPlatform.batchPackageConfirm", { count: packages.length })}${warning}\n\n${names}`)) return;
+  }
+
   installing.value = true;
+  packageFailures.value = [];
   try {
-    const result = await api.installPluginPackage(source, allowUnsigned.value);
-    await finishInstall(result);
+    if (packages.length === 1) {
+      await finishInstall(await api.installPluginPackage(packages[0]!, unsigned));
+      return;
+    }
+
+    // 离线文件只有安装成功后才有可信的插件 ID，失败时按文件名报告。
+    packageProgress.value = { current: 0, total: packages.length };
+    const outcome = await runBatch(
+      packages,
+      packageName,
+      async (source) => {
+        const result = await api.installPluginPackage(source, unsigned);
+        notifyPluginRuntimeReplaced(result.plugin.manifest.id);
+        reportInstallBeacon(result);
+        retireBatchFailure(result.plugin.manifest.id);
+      },
+      packageName,
+      (current, total) => {
+        packageProgress.value = { current, total };
+      },
+    );
+    packageFailures.value = outcome.failed.map(({ name, error }) => `${name}: ${translateBackendError(t, error)}`);
+    toast(t(batchSummaryKey(outcome), { success: outcome.succeeded.length, failed: outcome.failed.length, names: outcome.failed.map((item) => item.name).join("、") }), outcome.failed.length ? 8000 : 2500);
+    if (outcome.succeeded.length) {
+      clearPluginIconCache();
+      notifyComponentPluginsUpdated();
+      notifyComponentUpdatesChanged();
+    }
+    await refreshAfterBatch();
   } catch (cause) {
     toast(translateBackendError(t, cause), 8000);
   } finally {
+    packageProgress.value = null;
     installing.value = false;
   }
 }
@@ -1318,7 +1363,7 @@ function onWebDrop(event: DragEvent) {
   event.preventDefault();
   event.stopPropagation();
   if (mutationRunning.value) return;
-  void installPlugin(file);
+  void installPackages(Array.from(event.dataTransfer!.files));
 }
 
 function dropInsidePanel(payload: Exclude<TauriFileDropPayload, { type: "leave" }>): boolean {
@@ -1343,10 +1388,9 @@ function onTauriPluginDrop(event: Event) {
     return;
   }
   draggingPackage.value = false;
-  const path = payload.paths.find(isPluginPackagePath);
-  if (!inside || !path || mutationRunning.value) return;
+  if (!inside || !payload.paths.some(isPluginPackagePath) || mutationRunning.value) return;
   routedEvent.preventDefault();
-  void installPlugin(path);
+  void installPackages(payload.paths);
 }
 
 async function rollbackSelectedPlugin() {
@@ -1443,8 +1487,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="panelRootRef" class="plugin-center-view relative mx-auto flex h-full w-full max-w-6xl flex-col gap-4 overflow-hidden px-6 py-6" @dragenter="onWebDragEnter" @dragover="onWebDragOver" @dragleave="onWebDragLeave" @drop="onWebDrop">
-    <input ref="webFileInput" type="file" accept=".dbxp" class="hidden" @change="handleWebPackage" />
-    <div v-if="errorBannerText" class="flex shrink-0 items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+    <input ref="webFileInput" type="file" accept=".dbxp" multiple class="hidden" @change="handleWebPackage" />
+    <div v-if="errorBannerText" class="flex max-h-36 shrink-0 items-start overflow-y-auto gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
       <div class="min-w-0 flex-1 whitespace-pre-wrap">{{ errorBannerText }}</div>
       <!-- The banner has no auto-expiry, so the user needs an explicit way out; dismissing only
            clears the notice, no plugin state is touched. -->
@@ -2052,7 +2096,9 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="flex flex-wrap items-center gap-3">
-              <Button variant="outline" size="sm" class="h-8 gap-1.5" :disabled="mutationRunning" @click="choosePluginPackage"><Loader2 v-if="installing" class="size-3.5 animate-spin" /><FileUp v-else class="size-3.5" />{{ t("pluginPlatform.installPackage") }}</Button>
+              <Button variant="outline" size="sm" class="h-8 gap-1.5" :disabled="mutationRunning" @click="choosePluginPackage"
+                ><Loader2 v-if="installing" class="size-3.5 animate-spin" /><FileUp v-else class="size-3.5" />{{ t("pluginPlatform.installPackage") }}<span v-if="packageProgress" role="status" class="tabular-nums">{{ packageProgress.current }} / {{ packageProgress.total }}</span></Button
+              >
               <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground"><ShieldCheck class="size-3.5 text-emerald-600 dark:text-emerald-400" />{{ t("pluginPlatform.signedPackagesVerifiedAutomatically") }}</div>
               <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground"><FileUp class="size-3.5" />{{ t("pluginPlatform.dropInstallHint") }}</div>
             </div>
@@ -2131,7 +2177,7 @@ onBeforeUnmount(() => {
                   <Label for="allow-unsigned-plugin-package" class="text-xs font-medium">{{ t("pluginPlatform.allowUnsignedDevelopmentPackage") }}</Label>
                   <div class="mt-1 text-[11px] leading-5 text-muted-foreground">{{ t("pluginPlatform.allowUnsignedDevelopmentPackageDescription") }}</div>
                 </div>
-                <Switch id="allow-unsigned-plugin-package" v-model="allowUnsigned" size="sm" class="mt-0.5 shrink-0" />
+                <Switch id="allow-unsigned-plugin-package" v-model="allowUnsigned" :disabled="installing" size="sm" class="mt-0.5 shrink-0" />
               </div>
 
               <template v-if="showCustomRepositoryTrustSettings">

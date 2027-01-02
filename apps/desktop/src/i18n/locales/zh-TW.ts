@@ -641,6 +641,7 @@ export default withEnglishFallback({
   docs,
   dataDictionary,
   pluginPlatform: {
+    batchPackageConfirm: "安裝或更新以下 {count} 個外掛套件？遇到失敗時會繼續，已成功的安裝不會復原。",
     openUrlTitle: "開啟外部網址",
     openUrlPrompt: "外掛程式 {name} 要求在瀏覽器中開啟以下網址。",
     dataAccessConsent: "「{name}」請求讀取連線「{connection}」中的資料。在該連線開啟期間，外掛可以對它執行唯讀查詢，直到你在外掛中心撤銷授權。是否允許？",

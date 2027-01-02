@@ -440,6 +440,7 @@ export default withEnglishFallback({
   docs,
   dataDictionary,
   pluginPlatform: {
+    batchPackageConfirm: "Zainstalować lub zaktualizować te wtyczki ({count})? Po błędzie proces będzie kontynuowany, a udane zmiany zostaną zachowane.",
     openUrlTitle: "Otwórz zewnętrzny URL",
     openUrlPrompt: "Wtyczka {name} chce otworzyć ten URL w przeglądarce.",
     mcpToolsBadge: "Narzędzia MCP",

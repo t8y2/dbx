@@ -5253,6 +5253,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "Klon sebagai Tabel Baru",
     duplicateNamePlaceholder: "Nama tabel baru",
     copyView: "Salin tampilan",
+    indexPasteUnavailable: "Tidak dapat membuat draf indeks. Periksa sumber tidak berubah dan target adalah tabel MySQL 8 InnoDB yang dapat ditulis dengan kolom yang cocok dan tanpa indeks bernama sama.",
     pasteView: "Tempel tampilan",
     copyTable: "Salin Tabel",
     pasteTable: "Tempel Tabel",

@@ -4,12 +4,22 @@ import { createApp, nextTick } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
 import { invokePlugin, listPlugins } from "@/lib/backend/api";
+import { copyToClipboard } from "@/lib/common/clipboard";
+import { useQueryStore } from "@/stores/queryStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import ConnectionTree from "../ConnectionTree.vue";
 
+const indexApi = vi.hoisted(() => ({ listIndexes: vi.fn(), getColumns: vi.fn(), executeQuery: vi.fn(), buildTableStructureChangeSql: vi.fn() }));
+
+vi.mock("@/lib/common/clipboard", async (original) => ({
+  ...(await original<typeof import("@/lib/common/clipboard")>()),
+  copyToClipboard: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock("@/lib/backend/api", async (original) => ({
   ...(await original<typeof import("@/lib/backend/api")>()),
+  ...indexApi,
   listPlugins: vi.fn(),
   invokePlugin: vi.fn(),
   listInstalledAgents: async () => [],
@@ -44,7 +54,7 @@ async function mountTree(dynamic = true) {
     row.dispatchEvent(new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true }));
     await nextTick();
   };
-  return { open, store, settings: useSettingsStore(pinia) };
+  return { open, store, settings: useSettingsStore(pinia), root, pinia };
 }
 
 const menu = () => document.querySelector<HTMLElement>("[data-dbx-context-menu]");
@@ -151,4 +161,92 @@ it("discards a pending response when its tree node disappears", async () => {
   pending.resolve(pluginResult("Removed"));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(menu()).toBeNull();
+});
+
+const indexPreview = (tableName: string) => ({ statements: ["CREATE INDEX `ix (time)` USING BTREE ON `" + tableName + "` (`created_at` DESC);"], warnings: [], mysqlIndexOrderContract: 1 });
+
+async function mountIndexTree() {
+  const { root, store, settings, pinia } = await mountTree();
+  settings.editorSettings.sidebarActivation = "double";
+  const index = { name: "ix (time)", columns: ["created_at"], is_primary: false, is_unique: false, index_type: "BTREE", key_metadata_complete: true, visibility: "VISIBLE", key_directions: ["DESC"], key_is_expression: [false] };
+  const scope = { connectionId: "a", database: "shop" };
+  store.connections = [{ id: "a", name: "MySQL", db_type: "mysql", database_info: { productVersion: "8.0.46" }, host: "", port: 3306, username: "", password: "" }];
+  store.treeNodes = [
+    { ...scope, id: "idx", type: "index", tableName: "orders", label: "ix (time) (created_at DESC)", meta: index },
+    { ...scope, id: "first", type: "table", label: "first" },
+    { ...scope, id: "second", type: "table", label: "second" },
+  ];
+  await nextTick();
+  vi.mocked(copyToClipboard).mockClear();
+  indexApi.listIndexes.mockImplementation(async (_id, _db, _schema, table) => (table === "orders" ? [index] : []));
+  indexApi.getColumns.mockReset().mockResolvedValue([{ name: "created_at" }]);
+  indexApi.executeQuery.mockResolvedValue({ rows: [["InnoDB"]] });
+  indexApi.buildTableStructureChangeSql.mockReset().mockImplementation(async ({ tableName }) => indexPreview(tableName));
+  const queries = useQueryStore(pinia);
+  const createTab = vi.spyOn(queries, "createTab").mockReturnValue("draft");
+  const updateSql = vi.spyOn(queries, "updateSql").mockImplementation(() => {});
+  const execute = vi.spyOn(queries, "executeTabSql").mockResolvedValue(undefined);
+  const row = (id: string) => root.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!;
+  const shortcut = (id: string, key: "c" | "v", fromRow = true) => {
+    row(id).click();
+    const event = new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true });
+    (fromRow ? row(id) : root.querySelector(".connection-tree-content")!).dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  };
+  return { store, row, shortcut, createTab, updateSql, execute };
+}
+
+it.each(["row", "tree"])("copies the raw MySQL index name and keeps its snapshot via Ctrl+C on the %s", async (origin) => {
+  const { store, shortcut } = await mountIndexTree();
+  shortcut("idx", "c", origin === "row");
+  expect(store.treeClipboard).toMatchObject({ kind: "mysql-index-copy", table: "orders", index: { name: "ix (time)", columns: ["created_at"], key_directions: ["DESC"] } });
+  expect(copyToClipboard).toHaveBeenCalledExactlyOnceWith("ix (time)");
+});
+
+it.each(["first", "second"])("only drafts the latest Ctrl+V target when %s finishes first", async (earlier) => {
+  const { row, shortcut, createTab, updateSql, execute } = await mountIndexTree();
+  const first = Promise.withResolvers<{ name: string }[]>();
+  const second = Promise.withResolvers<{ name: string }[]>();
+  indexApi.getColumns.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  shortcut("idx", "c");
+  shortcut("first", "v");
+  shortcut("first", "v");
+  shortcut("second", "v", false);
+  expect(indexApi.getColumns.mock.calls.map((call) => call[3])).toEqual(["first", "second"]);
+  const columns = [{ name: "created_at" }];
+  if (earlier === "first") {
+    first.resolve(columns);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(createTab).not.toHaveBeenCalled();
+    shortcut("second", "v");
+    expect(indexApi.getColumns).toHaveBeenCalledTimes(2);
+    second.resolve(columns);
+  } else {
+    second.resolve(columns);
+    await vi.waitFor(() => expect(updateSql).toHaveBeenCalledOnce());
+    row("first").click();
+    first.resolve(columns);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(indexApi.buildTableStructureChangeSql).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tableName: "second" }));
+  expect(createTab).toHaveBeenCalledOnce();
+  expect(updateSql).toHaveBeenCalledExactlyOnceWith("draft", "CREATE INDEX `ix (time)` USING BTREE ON `shop`.`second` (`created_at` DESC);");
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it.each(["read-only", "disconnected", "replaced config", "changed clipboard"])("discards a pending MySQL index preview after a change to the target or source: %s", async (change) => {
+  const { store, shortcut, createTab, updateSql } = await mountIndexTree();
+  const preview = Promise.withResolvers<ReturnType<typeof indexPreview>>();
+  indexApi.buildTableStructureChangeSql.mockReturnValueOnce(preview.promise);
+  shortcut("idx", "c");
+  shortcut("first", "v");
+  await vi.waitFor(() => expect(indexApi.buildTableStructureChangeSql).toHaveBeenCalledOnce());
+  if (change === "read-only") store.getConfig("a")!.read_only = true;
+  if (change === "disconnected") store.connectedIds.delete("a");
+  if (change === "replaced config") store.connections = [{ ...store.getConfig("a")! }];
+  if (change === "changed clipboard") store.treeClipboard = null;
+  preview.resolve(indexPreview("first"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(createTab).not.toHaveBeenCalled();
+  expect(updateSql).not.toHaveBeenCalled();
 });

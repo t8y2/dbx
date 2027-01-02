@@ -5764,6 +5764,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "새 테이블로 복제",
     duplicateNamePlaceholder: "새 테이블 이름",
     copyView: "뷰 복사",
+    indexPasteUnavailable: "인덱스 초안을 만들 수 없습니다. 원본이 변경되지 않았고 대상이 열 이름이 일치하며 같은 이름의 인덱스가 없는 쓰기 가능한 MySQL 8 InnoDB 테이블인지 확인하세요.",
     pasteView: "뷰 붙여넣기",
     copyTable: "테이블 복사",
     pasteTable: "테이블 붙여넣기",

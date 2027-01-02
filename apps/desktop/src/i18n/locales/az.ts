@@ -4918,6 +4918,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "Yeni cədvəl kimi klonla",
     duplicateNamePlaceholder: "Yeni cədvəlin adı",
     copyView: "Görünüşü kopyala",
+    indexPasteUnavailable: "İndeks qaralaması yaradılmadı. Mənbənin dəyişmədiyini və hədəfin eyni sütunlu, eyniadlı indeksi olmayan, yazıla bilən MySQL 8 InnoDB cədvəli olduğunu yoxlayın.",
     pasteView: "Görünüşü yapışdır",
     copyTable: "Cədvəli kopyala",
     pasteTable: "Cədvəli yerləşdir",

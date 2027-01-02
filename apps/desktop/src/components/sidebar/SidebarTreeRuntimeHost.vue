@@ -340,6 +340,7 @@ import {
   POSTGRES_DATABASE_ENCODINGS,
 } from "@/lib/database/createDatabaseCharsetOptions";
 import { executeWithProductionContextGuard, executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
+import { buildMysqlIndexPasteSql, copiedMysqlIndex, type MysqlIndexClipboard } from "@/lib/sidebar/mysqlIndexClipboard";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
 import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
@@ -1823,11 +1824,43 @@ function openTransferFromTreeClipboard(): boolean {
   return true;
 }
 
+let pendingIndexPaste: { nodeId: string; clipboard: MysqlIndexClipboard } | null = null;
+
+async function pasteMysqlIndex(clipboard: MysqlIndexClipboard, node: TreeNode) {
+  if (!node.connectionId || !node.database) return;
+  if (pendingIndexPaste?.nodeId === node.id && pendingIndexPaste.clipboard === clipboard) return;
+  const { connectionId, database } = node;
+  const target = connectionStore.getConfig(connectionId);
+  const source = connectionStore.getConfig(clipboard.connectionId);
+  const available = () => connectionStore.connectedIds.has(connectionId) && connectionStore.connectedIds.has(clipboard.connectionId) && connectionStore.getConfig(connectionId) === target && connectionStore.getConfig(clipboard.connectionId) === source;
+  const message = t("contextMenu.indexPasteUnavailable");
+  const request = { nodeId: node.id, clipboard };
+  const isCurrent = () => pendingIndexPaste === request && connectionStore.selectedTreeNodeId === request.nodeId && connectionStore.treeClipboard === clipboard;
+  pendingIndexPaste = request;
+  try {
+    if (!target || !source || !available()) throw new Error(message);
+    const canDraft = () => isCurrent() && available() && !connectionIsEffectivelyReadOnly(target);
+    const sql = await buildMysqlIndexPasteSql(clipboard, node, target, message, canDraft);
+    if (!canDraft()) return;
+    const tabId = queryStore.createTab(connectionId, database, clipboard.index.name, "query", undefined, undefined, undefined, { forceNew: true });
+    queryStore.updateSql(tabId, sql);
+  } catch (e) {
+    if (isCurrent()) toast(e instanceof Error ? e.message : String(e), 5000);
+  } finally {
+    if (pendingIndexPaste === request) pendingIndexPaste = null;
+  }
+}
+
 function requestPasteTreeClipboard(): boolean {
   claimTreeItemDialogOwnership();
   ensureDangerDialogRouting();
   routeTreeItemDialogController();
   const clipboard = connectionStore.treeClipboard;
+  if (clipboard?.kind === "mysql-index-copy") {
+    if (activeNode.value.type !== "table" || connectionStore.selectedTreeNodeIds.length > 1) return false;
+    void pasteMysqlIndex(clipboard, activeNode.value);
+    return true;
+  }
   if (clipboard?.kind === "saved-sql-copy") {
     const target = savedSqlPasteTargetForNode(activeNode.value);
     if (!target || clipboard.fileIds.length === 0) return false;
@@ -3499,8 +3532,9 @@ async function copySelectedNames() {
     return;
   }
   updateTreeClipboardForNodes(nodes);
+  const clipboard = connectionStore.treeClipboard;
   try {
-    await copyToClipboard(formatSelectedTableNamesForClipboard(selectedNodes));
+    await copyToClipboard(clipboard?.kind === "mysql-index-copy" ? clipboard.index.name : formatSelectedTableNamesForClipboard(selectedNodes));
     toast(t("connection.copied"), 2000);
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
@@ -3510,7 +3544,7 @@ async function copySelectedNames() {
 function updateTreeClipboardForNodes(nodes: TreeNode[]) {
   const tableNodes = nodes.filter((node): node is DuplicateStructureSource => node.type === "table" && !!node.connectionId && !!node.database && typeof node.label === "string");
   if (tableNodes.length === 0) {
-    connectionStore.treeClipboard = null;
+    connectionStore.treeClipboard = nodes.length === 1 && nodes[0]?.connectionId ? copiedMysqlIndex(nodes[0], connectionStore.getConfig(nodes[0].connectionId)) : null;
     return;
   }
   if (tableNodes.some((node) => databaseTypeForNode(node) === "victoriametrics")) {

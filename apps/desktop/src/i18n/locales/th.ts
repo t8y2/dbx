@@ -6161,6 +6161,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "Clone เป็น Table ใหม่",
     duplicateNamePlaceholder: "ชื่อ Table ใหม่",
     copyView: "คัดลอกวิว",
+    indexPasteUnavailable: "สร้างแบบร่างดัชนีไม่ได้ ตรวจสอบว่าต้นทางไม่เปลี่ยนแปลง และตาราง MySQL 8 InnoDB ปลายทางเขียนได้ มีคอลัมน์ตรงกันและไม่มีดัชนีชื่อเดียวกัน",
     pasteView: "วางวิว",
     copyTable: "คัดลอก Table",
     pasteTable: "วาง Table",

@@ -6140,6 +6140,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "新しいテーブルとして複製",
     duplicateNamePlaceholder: "新しいテーブル名",
     copyView: "ビューをコピー",
+    indexPasteUnavailable: "インデックスの下書きを作成できません。元が未変更で、対象が書き込み可能な MySQL 8 InnoDB テーブルであり、列名が一致し同名のインデックスがないことを確認してください。",
     pasteView: "ビューを貼り付け",
     copyTable: "テーブルをコピー",
     pasteTable: "テーブルを貼り付け",

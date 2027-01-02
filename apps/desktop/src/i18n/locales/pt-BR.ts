@@ -5976,6 +5976,7 @@ export default withEnglishFallback({
     duplicateNameTitle: "Clonar como Nova Tabela",
     duplicateNamePlaceholder: "Nome da nova tabela",
     copyView: "Copiar visão",
+    indexPasteUnavailable: "Não foi possível preparar o índice. Verifique se a origem não mudou e se a tabela de destino MySQL 8 InnoDB permite gravação, tem as mesmas colunas e não possui índice de mesmo nome.",
     pasteView: "Colar visão",
     copyTable: "Copiar tabela",
     pasteTable: "Colar tabela",

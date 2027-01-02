@@ -13,13 +13,13 @@ const backend = vi.hoisted(() => ({
   importTableFile: vi.fn(),
   previewTableImportCreateSql: vi.fn(),
   cancelTableImport: vi.fn(),
-  previewTableImportFile: vi.fn(async (file: File, options: { parseOptions?: { decodeFormulaGuard?: boolean } }) => ({
+  previewTableImportFile: vi.fn(async (file: File, options: { sourceFormat?: string; parseOptions?: { decodeFormulaGuard?: boolean } }) => ({
     fileName: file.name,
     filePath: `/fixtures/${file.name}`,
-    fileType: file.name.endsWith(".sql") ? "sql" : "csv",
+    fileType: options.sourceFormat ?? (file.name.endsWith(".sql") ? "sql" : "csv"),
     sizeBytes: 5,
     columns: [file.name.startsWith("guarded") ? (options.parseOptions?.decodeFormulaGuard ? "=id" : "'=id") : "id"],
-    rows: [[1]],
+    rows: [[options.sourceFormat === "excel" ? "男" : 1]],
     totalRows: 1,
     sourceFingerprint: file.name,
   })),
@@ -64,7 +64,7 @@ async function click(label: string) {
   buttons(label)[0]!.click();
 }
 
-async function openWithCsv(prefillTable?: string, names = ["incoming.csv"]) {
+async function openWithCsv(prefillTable?: string, filename: string | string[] = "incoming.csv") {
   host = document.createElement("div");
   document.body.appendChild(host);
   app = createApp({ render: () => h(TableImportDialog, { open: true, prefillConnectionId: "db", prefillDatabase: "test", prefillSchema: "public", prefillTable }) });
@@ -72,9 +72,18 @@ async function openWithCsv(prefillTable?: string, names = ["incoming.csv"]) {
   app.mount(host);
   await vi.waitFor(() => expect(dialog()?.querySelector('input[type="file"]')).toBeInstanceOf(HTMLInputElement));
   const input = dialog()!.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: names.map((name) => new File(["id\n1\n"], name)) });
+  Object.defineProperty(input, "files", { value: [filename].flat().map((name) => new File(["id\n1\n"], name)) });
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await vi.waitFor(() => expect(dialog()?.textContent).toContain("1 rows, 1 columns"));
+}
+
+async function fillExcelRule(index: number, replacement: string) {
+  await vi.waitFor(() => expect(dialog()?.querySelectorAll("[data-excel-rule]")).toHaveLength(index + 1));
+  const inputs = dialog()!.querySelectorAll("[data-excel-rule]")[index]!.querySelectorAll("input");
+  ["男", replacement].forEach((value, i) => {
+    inputs[i]!.value = value;
+    inputs[i]!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
 
 beforeEach(() => {
@@ -92,6 +101,45 @@ afterEach(() => {
 });
 
 describe("TableImportDialog", () => {
+  it("previews and submits Excel substitutions, blocking incomplete and duplicate keys", async () => {
+    backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv("customers", "incoming.xlsx");
+    await click("Next");
+    await click("Add value mapping");
+    await vi.waitFor(() => expect(buttons("Next")[0]?.disabled).toBe(true));
+    await fillExcelRule(0, "1");
+    await vi.waitFor(() => expect(dialog()?.querySelector("tbody td span")?.textContent?.trim()).toBe("1"));
+    await click("Add value mapping");
+    await fillExcelRule(1, "1");
+    await vi.waitFor(() => expect(buttons("Next")[0]?.disabled).toBe(true));
+    dialog()!.querySelectorAll("[data-excel-rule]")[1]!.querySelector("button")!.click();
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledOnce());
+    expect(backend.importTableFile.mock.calls[0]?.[0].parseOptions.excelValueMaps).toEqual({ id: { 男: "1" } });
+  });
+
+  it("keeps Excel value mappings isolated when switching and submitting batch tasks", async () => {
+    backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv(undefined, ["first.xlsx", "second.xlsx"]);
+    await click("Next");
+    await click("Add value mapping");
+    await fillExcelRule(0, "1");
+    await click("second");
+    await vi.waitFor(() => expect(dialog()?.querySelector("[data-excel-rule]")).toBeNull());
+    await click("Add value mapping");
+    await fillExcelRule(0, "2");
+    await click("first");
+    await vi.waitFor(() => expect(dialog()?.querySelectorAll<HTMLInputElement>("[data-excel-rule] input")[1]?.value).toBe("1"));
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledTimes(2));
+    expect(backend.importTableFile.mock.calls.map(([request]) => [request.table, request.parseOptions.excelValueMaps])).toEqual([
+      ["first", { id: { 男: "1" } }],
+      ["second", { id: { 男: "2" } }],
+    ]);
+  });
+
   it("downloads the terminal failure report without copying source rows or retrying the import", async () => {
     const failure = { table: "订单", row: 7, error: 'invalid "value"\nsecond line', sourceValue: "private" };
     backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 3, totalRows: 1005, elapsedMs: 10, rowsFailed: 1002, failures: [failure], failuresTruncated: true }));

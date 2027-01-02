@@ -25,17 +25,11 @@ export async function objectBrowserStructureExport(
   const indexOptions: [boolean?, boolean?, string?] = supportsDdlStoragePreference(databaseType) && isTable && preferences.separateDdlIndexes ? [undefined, true, owner] : [];
   const ddl = await api.getTableDdl(connectionId, database, owner || database, row.name, tableDdlObjectType(row.type), catalog, portable, ...indexOptions);
   return buildSingleDdlExportFileContent(
-    applyTableDdlPreviewPreferences(
-      ddl,
-      databaseType,
-      preferences,
-      {
-        dialect: sqlFormatDialectForDbType(databaseType),
-        schema: owner,
-        quoteIdentifiers: context.quoteIdentifiers,
-        identifierQuote: context.identifierQuote,
-      },
-      "export",
-    ),
+    applyTableDdlPreviewPreferences(ddl, databaseType, preferences, {
+      dialect: sqlFormatDialectForDbType(databaseType),
+      schema: owner,
+      quoteIdentifiers: context.quoteIdentifiers,
+      identifierQuote: context.identifierQuote,
+    }),
   );
 }

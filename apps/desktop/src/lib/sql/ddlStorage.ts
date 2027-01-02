@@ -41,7 +41,7 @@ const TIGHT_AFTER_REMOVAL = new Set([";", ","]);
 
 /** Whether the two surviving characters need a space between them once a clause is out. */
 function needsRemovalSeparator(before: string | undefined, after: string | undefined): boolean {
-  if (before === undefined || after === undefined) return false;
+  if (before === undefined || after === undefined || /\s/.test(before)) return false;
   if (TIGHT_AFTER_REMOVAL.has(after) || before === "(" || after === ")") return false;
   return TOKEN_CHARACTER.test(before) || TOKEN_CHARACTER.test(after);
 }
@@ -56,7 +56,9 @@ function needsRemovalSeparator(before: string | undefined, after: string | undef
 function spliceTightRemovals(sql: string, tokens: readonly SqlSemanticToken[], removals: DdlTokenRemoval[]): string {
   const merged: DdlRemoval[] = [];
   for (const { startIndex, endIndex } of removals) {
-    const previousEnd = startIndex > 0 ? tokens[startIndex - 1]!.span.end : 0;
+    const previous = tokens[startIndex - 1];
+    // Never absorb a newline terminating a line comment into a removed clause.
+    const previousEnd = previous?.kind === "comment" && previous.text.startsWith("--") ? tokens[startIndex]!.span.start : (previous?.span.end ?? 0);
     const nextStart = endIndex + 1 < tokens.length ? tokens[endIndex + 1]!.span.start : sql.length;
     const start = /^\s*$/.test(sql.slice(previousEnd, tokens[startIndex]!.span.start)) ? previousEnd : tokens[startIndex]!.span.start;
     const end = /^\s*$/.test(sql.slice(tokens[endIndex]!.span.end, nextStart)) ? nextStart : tokens[endIndex]!.span.end;
@@ -191,18 +193,21 @@ function oracleStorageClauseEnd(tokens: readonly SqlSemanticToken[], index: numb
   return index;
 }
 
-/** Whether the `CREATE` at `index` introduces a relation whose DDL carries table options. */
-function oracleCreatedRelation(tokens: readonly SqlSemanticToken[], index: number): boolean {
+type OracleRelation = "table" | "index" | "materialized-view";
+
+/** Which relation is introduced by the `CREATE` at `index`, if any. */
+function oracleCreatedRelation(tokens: readonly SqlSemanticToken[], index: number): OracleRelation | null {
   let materialized = false;
   for (let i = index + 1; i < tokens.length; i++) {
     const token = tokens[i]!;
-    if (token.kind !== "word") return false;
-    if (token.normalized === "table" || token.normalized === "index") return true;
+    if (token.kind === "comment") continue;
+    if (token.kind !== "word") return null;
+    if (token.normalized === "table" || token.normalized === "index") return token.normalized;
     if (token.normalized === "materialized") materialized = true;
-    else if (token.normalized === "view") return materialized;
-    else if (!ORACLE_CREATE_MODIFIERS.has(token.normalized)) return false;
+    else if (token.normalized === "view") return materialized ? "materialized-view" : null;
+    else if (!ORACLE_CREATE_MODIFIERS.has(token.normalized)) return null;
   }
-  return false;
+  return null;
 }
 
 /**
@@ -215,9 +220,10 @@ function oracleCreatedRelation(tokens: readonly SqlSemanticToken[], index: numbe
  */
 function stripOracleStorageAttributes(sql: string): string {
   const tokens = tokenizeDdl(sql);
-  if (!tokens) return sql;
+  if (!tokens || tokens.some((token) => token.kind === "comment" && token.text.startsWith("/*") && (token.text.length < 4 || !token.text.endsWith("*/")))) return sql;
   const removals: DdlTokenRemoval[] = [];
-  let createsRelation = false;
+  let createsRelation: OracleRelation | null = null;
+  let inHeapAttributes = false;
   let inRelationOptions = false;
   let usingIndexDepth: number | null = null;
   let previous: SqlSemanticToken | undefined;
@@ -226,18 +232,25 @@ function stripOracleStorageAttributes(sql: string): string {
     if (token.kind === "comment") continue;
     if (token.depth === 0) {
       if (token.text === ";") {
-        createsRelation = false;
+        createsRelation = null;
+        inHeapAttributes = false;
         inRelationOptions = false;
         usingIndexDepth = null;
       } else if (token.kind === "word" && token.normalized === "create") {
         createsRelation = oracleCreatedRelation(tokens, i);
+        inHeapAttributes = false;
         inRelationOptions = false;
-      } else if (createsRelation && token.text === ")") {
+      } else if (createsRelation && !inRelationOptions && token.text === ")") {
         // The storage options follow the column list of the relation.
         inRelationOptions = true;
+        inHeapAttributes = createsRelation === "table";
+        usingIndexDepth = null;
+        previous = token;
+        continue;
       } else if (createsRelation && token.kind === "word" && token.normalized === "as") {
         // `CREATE TABLE/… AS SELECT`: the query body is not a storage options region.
-        createsRelation = false;
+        createsRelation = null;
+        inHeapAttributes = false;
         inRelationOptions = false;
       }
     }
@@ -249,13 +262,18 @@ function stripOracleStorageAttributes(sql: string): string {
       usingIndexDepth = token.depth;
     }
     const inStorageRegion = inRelationOptions || (usingIndexDepth !== null && token.depth >= usingIndexDepth);
-    const clauseEnd = inStorageRegion ? oracleStorageClauseEnd(tokens, i, previous) : null;
+    // Only the default directly among physical table attributes is redundant.
+    // End that region permanently at other options (e.g. ORGANIZATION INDEX or
+    // PARTITION BY), even if a subsequent top-level parenthesis closes.
+    const heapDefault = inHeapAttributes && token.depth === 0 && token.kind === "word" && token.normalized === "nocompress";
+    const clauseEnd = heapDefault ? i : inStorageRegion ? oracleStorageClauseEnd(tokens, i, previous) : null;
     if (clauseEnd !== null) {
       removals.push({ startIndex: i, endIndex: clauseEnd });
       previous = tokens[clauseEnd];
       i = clauseEnd;
       continue;
     }
+    inHeapAttributes = false;
     previous = token;
   }
   return spliceTightRemovals(sql, tokens, removals);

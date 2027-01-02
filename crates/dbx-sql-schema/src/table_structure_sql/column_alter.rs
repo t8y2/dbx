@@ -1263,7 +1263,7 @@ pub(super) fn build_sqlserver_existing_column_sql(
         if column.name != original.name {
             let full_obj_path = format!("{table}.{}", quote_ident(dialect, &original.name));
             statements.push(format!(
-                "EXEC sp_rename '{full_obj_path}', '{new_name}', 'COLUMN';",
+                "EXEC sp_rename N'{full_obj_path}', N'{new_name}', 'COLUMN';",
                 full_obj_path = full_obj_path.replace('\'', "''"),
                 new_name = column.name.replace('\'', "''")
             ));
@@ -1296,7 +1296,7 @@ pub(super) fn build_sqlserver_existing_column_sql(
     if column.name != original.name {
         let full_obj_path = format!("{table}.{}", quote_ident(dialect, &original.name));
         statements.push(format!(
-            "EXEC sp_rename '{full_obj_path}', '{new_name}', 'COLUMN';",
+            "EXEC sp_rename N'{full_obj_path}', N'{new_name}', 'COLUMN';",
             full_obj_path = full_obj_path.replace('\'', "''"),
             new_name = column.name.replace('\'', "''")
         ));

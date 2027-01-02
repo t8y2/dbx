@@ -276,7 +276,7 @@ pub(super) async fn prepare_table_ddl_for_session(
                     &request.source_schema,
                     table,
                     &request.tables,
-                    None,
+                    crate::schema::SelectedPartitionDdl::Transfer,
                 )
                 .await?
             } else {

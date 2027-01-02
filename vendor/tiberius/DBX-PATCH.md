@@ -6,7 +6,7 @@ identified by the checksum
 upstream release tag points to commit
 `0e2897a276166503ba78fe3e1cee501e9a034021`.
 
-DBX changes only SQL Server column-data decoding:
+DBX changes SQL Server column-data decoding and MONEY/SMALLMONEY column metadata:
 
 - NCHAR, NVARCHAR, and NTEXT row values replace unpaired UTF-16 surrogates with
   U+FFFD, matching the Microsoft JDBC driver's observable behavior.
@@ -19,6 +19,10 @@ DBX changes only SQL Server column-data decoding:
   that prevents truncating a trailing byte and desynchronizing the TDS stream.
 - Metadata, environment tokens, and other protocol strings retain upstream's
   strict behavior.
+- MONEY and SMALLMONEY values are returned as `ColumnData::Numeric` with scale 4
+  instead of `F64`/`F32`, which rounded large amounts (922337203685477.5807
+  read back as 922337203685477.6). Nullable MONEY metadata uses the declared
+  wire width to distinguish SMALLMONEY from MONEY.
 
 The regression tests in `src/tds/codec/column_data.rs` exercise the decoder
 with raw TDS value frames. The upstream integration fixtures are omitted from

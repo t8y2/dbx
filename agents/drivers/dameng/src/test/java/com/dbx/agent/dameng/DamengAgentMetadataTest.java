@@ -1,5 +1,6 @@
 package com.dbx.agent.dameng;
 
+import com.dbx.agent.AbstractJdbcAgent;
 import com.dbx.agent.ColumnInfo;
 import com.dbx.agent.DatabaseInfo;
 import com.dbx.agent.ForeignKeyInfo;
@@ -33,6 +34,7 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -126,6 +128,98 @@ class DamengAgentMetadataTest {
         Assertions.assertEquals(List.of("CONNECTION_SMOKE"), tables.stream().map(TableInfo::getName).toList());
         Assertions.assertTrue(metadataCalls.contains("getSchemas"), metadataCalls.toString());
         Assertions.assertTrue(metadataCalls.contains("getTables:DBX\\_TEST"), metadataCalls.toString());
+    }
+
+    @Test
+    void legacyDamengNamesTheConstraintOfThePrimaryKey() {
+        List<List<Object>> key = List.of(List.of((short) 2, "LINE", "PK_ORDERS"), List.of((short) 1, "ID", "PK_ORDERS"));
+        List<Object> id = List.of("INDEX33", "ID", (short) 1, false);
+        List<Object> line = List.of("INDEX33", "LINE", (short) 2, false);
+        List<Object> other = List.of("IDX_LINE", "LINE", (short) 1, true);
+
+        List<IndexInfo> indexes = legacyIndexes(List.of(id, line, other), key);
+        Assertions.assertEquals(List.of("INDEX33", "IDX_LINE"), indexes.stream().map(IndexInfo::getName).toList());
+        Assertions.assertTrue(indexes.get(0).getIs_primary());
+        Assertions.assertEquals("PK_ORDERS", indexes.get(0).getPrimary_key_constraint_name());
+        Assertions.assertFalse(indexes.get(1).getIs_primary());
+
+        indexes = legacyIndexes(List.of(other), key);
+        Assertions.assertEquals(List.of("IDX_LINE", "PK_ORDERS"), indexes.stream().map(IndexInfo::getName).toList());
+        Assertions.assertEquals(List.of("ID", "LINE"), indexes.get(1).getColumns());
+
+        indexes = legacyIndexes(List.of(id, line), List.of());
+        Assertions.assertFalse(indexes.get(0).getIs_primary());
+    }
+
+    @Test
+    void legacyDamengRetriesPrimaryKeyMetadataWithTheConfiguredCatalog() throws ReflectiveOperationException {
+        List<String> catalogs = new ArrayList<>();
+        DamengAgent agent = legacyIndexAgent(List.of(List.of("INDEX33", "ID", (short) 1, false)), (method, args) -> {
+            String catalog = (String) args[0];
+            catalogs.add(catalog);
+            List<List<Object>> rows = "orders_db".equals(catalog) ? List.of(List.of((short) 1, "ID", "PK_ORDERS")) : List.of();
+            return namedResultSet(List.of("KEY_SEQ", "COLUMN_NAME", "PK_NAME"), rows);
+        });
+        Field configuredDatabase = AbstractJdbcAgent.class.getDeclaredField("configuredDatabase");
+        configuredDatabase.setAccessible(true);
+        configuredDatabase.set(agent, "orders_db");
+
+        List<IndexInfo> indexes = agent.listIndexes("APP", "ORDERS");
+
+        Assertions.assertEquals(Arrays.asList(null, "orders_db"), catalogs);
+        Assertions.assertEquals("PK_ORDERS", indexes.getFirst().getPrimary_key_constraint_name());
+    }
+
+    @Test
+    void legacyDamengKeepsIndexesWhenPrimaryKeyMetadataIsUnavailable() {
+        DamengAgent agent = legacyIndexAgent(List.of(List.of("INDEX33", "ID", (short) 1, false)), (method, args) -> {
+            throw new SQLFeatureNotSupportedException("Primary key metadata unavailable");
+        });
+
+        List<IndexInfo> indexes = agent.listIndexes("APP", "ORDERS");
+
+        Assertions.assertEquals(List.of("INDEX33"), indexes.stream().map(IndexInfo::getName).toList());
+        Assertions.assertFalse(indexes.getFirst().getIs_primary());
+    }
+
+    @Test
+    void legacyDamengReportsConnectionErrorsFromPrimaryKeyMetadata() {
+        SQLException failure = new SQLNonTransientConnectionException("connection closed");
+        DamengAgent agent = legacyIndexAgent(List.of(List.of("INDEX33", "ID", (short) 1, false)), (method, args) -> {
+            throw failure;
+        });
+
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> agent.listIndexes("APP", "ORDERS"));
+        Assertions.assertSame(failure, error.getCause());
+    }
+
+    private static List<IndexInfo> legacyIndexes(List<List<Object>> indexes, List<List<Object>> key) {
+        return legacyIndexAgent(indexes, (method, args) -> namedResultSet(List.of("KEY_SEQ", "COLUMN_NAME", "PK_NAME"), key))
+            .listIndexes("APP", "ORDERS");
+    }
+
+    private static DamengAgent legacyIndexAgent(List<List<Object>> indexes, MethodHandler primaryKeys) {
+        DatabaseMetaData metadata = proxy(DatabaseMetaData.class, (method, args) -> switch (method.getName()) {
+            case "getIndexInfo" -> namedResultSet(List.of("INDEX_NAME", "COLUMN_NAME", "ORDINAL_POSITION", "NON_UNIQUE"), indexes);
+            case "getPrimaryKeys" -> primaryKeys.handle(method, args);
+            default -> defaultValue(method.getReturnType());
+        });
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, proxy(Connection.class, (method, args) ->
+            "getMetaData".equals(method.getName()) ? metadata : defaultValue(method.getReturnType())));
+        setLegacyJdbcMetadata(agent, true);
+        return agent;
+    }
+
+    private static ResultSet namedResultSet(List<String> columns, List<List<Object>> rows) {
+        int[] row = {-1};
+        return proxy(ResultSet.class, (method, args) -> {
+            if ("next".equals(method.getName())) return ++row[0] < rows.size();
+            if (method.getName().startsWith("get") && args != null && args[0] instanceof String column) {
+                return rows.get(row[0]).get(columns.indexOf(column));
+            }
+            return defaultValue(method.getReturnType());
+        });
     }
 
     @Test
@@ -474,6 +568,28 @@ class DamengAgentMetadataTest {
 
         Assertions.assertEquals("connection lost", error.getCause().getMessage());
         Assertions.assertTrue(sqls.stream().noneMatch(sql -> sql.contains("ALL_CONSTRAINTS")), String.join("\n", sqls));
+    }
+
+    @Test
+    void readsTheTableListForACommentOnlyWhenTheTableIsNotListed() {
+        List<List<Object>> withoutComment = List.of(java.util.Collections.singletonList(null));
+        for (List<List<Object>> rows : List.of(withoutComment, List.<List<Object>>of(List.of("  ")))) {
+            List<String> sqls = new ArrayList<>();
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, catalogFallbackConnection(sqls, "ALL_TAB_COMMENTS", rows, null, "-", List.of()));
+
+            Assertions.assertNull(agent.getTableComment("APP", "ORDERS"));
+            Assertions.assertEquals(1, sqls.size(), String.join("\n", sqls));
+        }
+        List<String> sqls = new ArrayList<>();
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogFallbackConnection(sqls, "ALL_TAB_COMMENTS", List.of(), null, "-", List.of()));
+        try {
+            agent.getTableComment("APP", "ORDERS");
+        } catch (AssertionError unexpectedQuery) {
+            // The fake knows only the first query.
+        }
+        Assertions.assertTrue(sqls.size() > 1);
     }
 
     @Test

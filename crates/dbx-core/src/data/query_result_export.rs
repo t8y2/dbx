@@ -37,7 +37,7 @@ use crate::query_result_sql::{
     QueryPagination, QueryPaginationExecutionPlan, QueryPaginationExecutionPlanOptions,
 };
 use crate::table_export::TableExportProgress;
-use crate::transfer::keyset_pagination_sql_with_identifier_quote;
+use crate::transfer::{export_keyset_columns_supported, keyset_pagination_sql_with_column_metadata};
 use crate::types::SpatialColumn;
 use crate::xlsx_export::{
     finish_streaming_xlsx_workbook, start_streaming_xlsx_workbook_with_options, StreamingXlsxWriter, XlsxWorksheetData,
@@ -1073,6 +1073,7 @@ fn manual_transaction_page_options(
         result_session_id: if use_agent_result_session { session_id.map(str::to_owned) } else { None },
         execution_id: request.execution_id.clone(),
         timeout_secs: request.timeout_secs,
+        exact_text: true,
         ..Default::default()
     }
 }
@@ -1182,6 +1183,7 @@ struct SafeKeysetCandidate {
 
 struct KeysetPlan {
     columns: Vec<String>,
+    sqlserver_columns: Vec<crate::db::ColumnInfo>,
     primary_keys: Vec<String>,
     pk_indices: Vec<usize>,
     schema: String,
@@ -1190,7 +1192,7 @@ struct KeysetPlan {
 }
 
 fn build_keyset_export_sql(plan: &KeysetPlan, request: &QueryResultExportRequest, limit: usize) -> String {
-    keyset_pagination_sql_with_identifier_quote(
+    keyset_pagination_sql_with_column_metadata(
         &plan.columns,
         &plan.table,
         &plan.schema,
@@ -1199,6 +1201,7 @@ fn build_keyset_export_sql(plan: &KeysetPlan, request: &QueryResultExportRequest
         &plan.last_pk_values,
         limit,
         request.identifier_quote.as_deref(),
+        &plan.sqlserver_columns,
     )
 }
 
@@ -1274,7 +1277,10 @@ async fn build_keyset_plan(state: &AppState, request: &QueryResultExportRequest)
     let col_names: Vec<String> = columns.iter().map(|column| column.name.clone()).collect();
     let primary_keys: Vec<String> =
         columns.iter().filter(|column| column.is_primary_key).map(|column| column.name.clone()).collect();
-    if col_names.is_empty() || primary_keys.is_empty() {
+    if col_names.is_empty()
+        || primary_keys.is_empty()
+        || !export_keyset_columns_supported(request.database_type, &primary_keys, &columns)
+    {
         return None;
     }
     let pk_indices: Vec<usize> = primary_keys
@@ -1286,6 +1292,7 @@ async fn build_keyset_plan(state: &AppState, request: &QueryResultExportRequest)
     }
     Some(KeysetPlan {
         columns: col_names,
+        sqlserver_columns: if request.database_type == DatabaseType::SqlServer { columns } else { Vec::new() },
         primary_keys,
         pk_indices,
         schema,
@@ -1632,6 +1639,7 @@ async fn export_query_result_core_inner(
                 client_session_id: request.client_session_id.clone(),
                 execution_id: request.execution_id.clone(),
                 catalog: request.catalog.clone(),
+                exact_text: true,
                 ..Default::default()
             },
         ));
@@ -1713,7 +1721,7 @@ async fn export_query_result_core_inner(
                 execution_mode: if rest_search {
                     QueryExecutionMode::ElasticsearchRestExport { offset }
                 } else {
-                    QueryExecutionMode::Standard
+                    QueryExecutionMode::AgentCursorExport
                 },
                 page_size: Some(plan_limit),
                 fetch_size: Some(if request.database_type == DatabaseType::OceanbaseOracle {
@@ -1728,6 +1736,7 @@ async fn export_query_result_core_inner(
                 client_session_id: request.client_session_id.clone(),
                 execution_id: request.execution_id.clone(),
                 catalog: request.catalog.clone(),
+                exact_text: true,
                 ..Default::default()
             }
         } else {
@@ -1738,6 +1747,7 @@ async fn export_query_result_core_inner(
                 client_session_id: request.client_session_id.clone(),
                 execution_id: request.execution_id.clone(),
                 catalog: request.catalog.clone(),
+                exact_text: true,
                 ..Default::default()
             }
         };
@@ -1817,6 +1827,10 @@ async fn export_query_result_core_inner(
         if use_agent_result_session {
             validate_agent_export_page(&result, request.database_type, cursor_requested, !columns.is_empty())?;
         }
+        // Before the rows are realigned: BLOB cells are listed by their position in the page.
+        if format == "sql" {
+            crate::data::sqlite_export_cells::tag_sqlite_cells(request.database_type, &mut result)?;
+        }
 
         let page_column_types = if columns.is_empty() {
             columns = result.columns.clone();
@@ -1863,9 +1877,9 @@ async fn export_query_result_core_inner(
         on_progress(progress(request, rows_exported, ExportStatus::Running, None));
 
         if let Some(plan) = keyset_plan.as_mut() {
-            if let Some(last_row) = result.rows.last() {
+            if !result.rows.is_empty() {
                 plan.last_pk_values =
-                    plan.pk_indices.iter().map(|&index| last_row.get(index).cloned().unwrap_or(Value::Null)).collect();
+                    crate::data::sqlite_export_cells::last_row_key(request.database_type, &result, &plan.pk_indices)?;
             }
         }
         let should_continue = if single_execution {
@@ -2124,8 +2138,16 @@ async fn try_export_mysql_query_result_stream(
             return Err(MYSQL_EXPORT_SOURCE_TRANSACTION_ACTIVE.into());
         }
         // The script may have switched databases after this result was produced.
-        crate::query::apply_mysql_client_session_context(state, &pool_key, &pool, &mut conn, Some(database), false)
-            .await?;
+        crate::query::apply_mysql_client_session_context(
+            state,
+            &pool_key,
+            &pool,
+            &mut conn,
+            Some(database),
+            false,
+            false,
+        )
+        .await?;
     } else {
         if let Some(catalog) = catalog {
             // The database name may exist only in this catalog. Select the catalog first, as in normal queries.
@@ -2210,7 +2232,7 @@ async fn try_export_mysql_query_result_stream(
         mysql_dialect,
         &export_cancelled,
         format.eq_ignore_ascii_case("sql"),
-        pool.data_charset(),
+        crate::db::mysql::MySqlTextReading::exact(pool.data_charset()),
         |item| {
             if export_cancelled.load(Ordering::SeqCst)
                 || cancel_token.as_ref().is_some_and(|token| token.is_cancelled())
@@ -4484,6 +4506,7 @@ mod tests {
         export_request.identifier_quote = Some("`".to_string());
         let plan = KeysetPlan {
             columns: vec!["id".to_string(), "name".to_string()],
+            sqlserver_columns: Vec::new(),
             primary_keys: vec!["id".to_string()],
             pk_indices: vec![0],
             schema: "app".to_string(),

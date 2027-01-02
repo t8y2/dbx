@@ -496,7 +496,7 @@ async fn plan_table_structure(
     let columns = source_transfer_columns(state, request, table, source_pool_key).await?;
     let table_comment = match cached_comment {
         Some(comment) => comment.clone(),
-        None => source_table_comment(state, request, table, source_db_type).await,
+        None => source_table_comment(state, request, table, source_db_type, source_pool_key).await,
     };
 
     // Planned here, created by the execution pass.
@@ -676,43 +676,6 @@ async fn source_transfer_columns(
         return Err(format!("No columns found for table {table}"));
     }
     Ok(columns)
-}
-
-/// Source table comment, via the same fallback chain the create pass uses. A metadata read
-/// failure only drops the comment, exactly like execution.
-async fn source_table_comment(
-    state: &Arc<AppState>,
-    request: &TransferRequest,
-    table: &str,
-    source_db_type: &DatabaseType,
-) -> Option<String> {
-    if *source_db_type == DatabaseType::Postgres {
-        get_transfer_table_comment_isolated(
-            state.clone(),
-            request.source_connection_id.clone(),
-            request.source_database.clone(),
-            request.source_schema.clone(),
-            table.to_string(),
-        )
-        .await
-        .unwrap_or_default()
-    } else {
-        list_transfer_tables_isolated(
-            state.clone(),
-            request.source_connection_id.clone(),
-            request.source_database.clone(),
-            request.source_schema.clone(),
-            request.source_catalog.clone(),
-            *source_db_type,
-            table.to_string(),
-            1,
-        )
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .next()
-        .and_then(|info| info.comment)
-    }
 }
 
 /// Table creation order plus the foreign key metadata behind the deferred MySQL alters, using

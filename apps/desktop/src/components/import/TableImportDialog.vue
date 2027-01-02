@@ -43,12 +43,15 @@ import {
 import { applyImportMappingTemplate, readImportMappingTemplates, withImportMappingTemplate, withoutImportMappingTemplate, writeImportMappingTemplates, type ImportMappingTemplate } from "@/lib/table/importMappingTemplates";
 import { importPreviewInput, importSourceDisplayName, uploadedImportSourceFromPreview } from "@/lib/import/importSource";
 import { getDataTypeOptions, isDataTypeLengthDisabled, splitDataType, combineDataTypeForDatabase } from "@/lib/table/tableStructureEditorState";
-import { uniqueKeyModelColumns } from "@/lib/table/tableEditing";
+import { isComputedOrGeneratedColumnInfo, uniqueKeyModelColumns } from "@/lib/table/tableEditing";
 import { connectionObjectTreeNodeSchema, metadataSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import { schemaOptionsForConnection } from "@/composables/useSchemaOptions";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 import * as api from "@/lib/backend/api";
+import { isSqlServerInsertableColumn } from "@/lib/sql/insertValueHintColumns";
+import { loadSqlServerGenerateColumns } from "@/lib/dataGrid/sqlServerGenerateColumns";
+import { SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 
 const { t } = useI18n();
 const store = useConnectionStore();
@@ -327,7 +330,8 @@ const updateExistingMappingError = computed(() => {
 const conflictPolicyError = computed(() => (conflictPolicy.value === "updateExisting" ? updateExistingDisabledReason.value || updateExistingMappingError.value : ""));
 const requiredUnmappedColumns = computed(() =>
   requiredImportTargetColumns(
-    targetColumns.value,
+    // SQL Server fills identity, computed and rowversion columns itself.
+    structureDatabaseType.value === "sqlserver" ? targetColumns.value.filter(isSqlServerInsertableColumn) : targetColumns.value,
     mappedColumns.value.map((mapping) => mapping.targetColumn),
   ),
 );
@@ -1020,7 +1024,14 @@ async function loadTargetColumns() {
   errorMessage.value = "";
   try {
     await store.ensureConnected(props.prefillConnectionId);
-    const columnsPromise = withTimeout(api.getColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value, tableName), TARGET_COLUMNS_TIMEOUT_MS);
+    const connection = selectedConnection.value;
+    const isSqlServerJdbc = connection?.db_type === "jdbc" || connection?.driver_profile?.trim().toLowerCase() === SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
+    const columnsPromise = withTimeout(
+      structureDatabaseType.value === "sqlserver"
+        ? loadSqlServerGenerateColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value || "dbo", tableName, isSqlServerJdbc)
+        : api.getColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value, tableName),
+      TARGET_COLUMNS_TIMEOUT_MS,
+    );
     const indexesPromise =
       isUniqueKeyModelDatabase.value && typeof api.listIndexes === "function"
         ? withTimeout(
@@ -1036,7 +1047,8 @@ async function loadTargetColumns() {
     // readers treat the column as a literal PRIMARY KEY.
     const keyColumns = uniqueKeyModelColumns(structureDatabaseType.value, indexes);
     const columns = keyColumns.size > 0 ? loadedColumns.map((column) => (keyColumns.has(column.name.toLowerCase()) ? { ...column, is_unique: true } : column)) : loadedColumns;
-    targetColumns.value = columns;
+    // The database computes generated columns: a file cannot be mapped onto them.
+    targetColumns.value = columns.filter((column) => !isComputedOrGeneratedColumnInfo(column));
     loadedTargetTableName.value = tableName;
     applyAutoMapping();
   } catch (e: any) {
@@ -2121,9 +2133,9 @@ function schedulePreviewReload() {
   }, 250);
 }
 
-function schedulePreviewReloadForTextOptions() {
+function schedulePreviewReloadForTextOptions(change: "text" | "delimited" = "text") {
   if (isBatchImport.value) {
-    void reloadBatchPreviews("text");
+    void reloadBatchPreviews(change);
     return;
   }
   if (!selectedSource.value || running.value) return;
@@ -2134,15 +2146,15 @@ function schedulePreviewReloadForTextOptions() {
   }, 250);
 }
 
-async function reloadBatchPreviews(change: "text" | "rows") {
+async function reloadBatchPreviews(change: "text" | "rows" | "delimited") {
   if (!isBatchImport.value || running.value) return;
   const requestId = ++batchPreviewRequestId;
   loadingPreview.value = true;
   errorMessage.value = "";
   try {
+    const additionalFormat = change === "rows" ? "excel" : change === "text" ? "sql" : undefined;
     for (const task of batchTasks.value) {
-      // SQL scripts also need a fresh preview after an encoding change.
-      if (!isDelimitedFormat(task.format) && task.format !== (change === "rows" ? "excel" : "sql")) continue;
+      if (!isDelimitedFormat(task.format) && task.format !== additionalFormat) continue;
       const input = importPreviewInput(uploadedImportSourceFromPreview(task.preview), task.source);
       const nextPreview = await api.previewTableImportFile(input.fileOrPath, {
         connectionId: props.prefillConnectionId,
@@ -2217,8 +2229,12 @@ watch([titleRow, dataStartRow, lastDataRow], () => {
   }
   void reloadBatchPreviews("rows");
 });
-watch([sourceFormat, trimValues, decodeFormulaGuard, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
-watch([textEncoding, decimalSeparator], schedulePreviewReloadForTextOptions);
+watch([sourceFormat, trimValues, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
+watch([textEncoding, decimalSeparator, decodeFormulaGuard], ([encoding, decimal], [previousEncoding, previousDecimal]) => {
+  // Formula guarding changes delimited headers. SQL is affected only by text options.
+  const guardOnly = encoding === previousEncoding && decimal === previousDecimal;
+  schedulePreviewReloadForTextOptions(guardOnly ? "delimited" : "text");
+});
 watch([newTableName, columnMapping, columnGenerators, generatedColumns, columnDataTypes], saveActiveBatchTask, { deep: true });
 watch(wizardStep, (step) => {
   if (step !== "mapping") {

@@ -3,6 +3,7 @@
 // Focused mount coverage for the AI composer's per-message web search toggle.
 // The general AiAssistant mount suite was dropped upstream in favor of smaller
 // suites; these two cases pin the web search visibility and opt-in wiring.
+// The last suite uses the same mount for the databases selected as context.
 import { createApp, h } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPinia } from "pinia";
@@ -65,10 +66,12 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
     getAiGlobalCustomInstructions: () => Promise.resolve(""),
     saveAiChatSelection: () => Promise.resolve(),
     loadAiChatSelection: () => Promise.resolve(null),
-    listSchemas: empty,
-    listDatabases: empty,
+    listSchemas: () => Promise.resolve(["public"]),
+    loadSavedSqlLibrary: () => Promise.resolve({ folders: [], files: [] }),
+    listDatabases: () => Promise.resolve([{ name: "app" }, { name: "sales" }]),
+    connectDb: () => Promise.resolve("postgres"),
     checkConnectionHealth: () => Promise.resolve({ ok: true }),
-    listTables: empty,
+    listTables: (_connectionId: string, database: string) => Promise.resolve(database === "sales" ? [{ name: "orders", table_type: "TABLE" }] : []),
     getColumns: empty,
     listIndexes: empty,
     listForeignKeys: empty,
@@ -559,5 +562,40 @@ describe("AiAssistant web search toggle", () => {
     stickyRefresh.resolve(usableStatus("sticky"));
     await settle();
     expect(toggle()!.getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("AiAssistant context databases", () => {
+  it("keeps the extra databases and their tables when the first question gives the chat its id", async () => {
+    const { container, errors } = await mountPanel(POSTGRES, configureDeepseekModel);
+    const trigger = () => container.querySelector<HTMLButtonElement>(".ai-database-selector-trigger")!;
+    trigger().click();
+    const option = (database: string) => document.querySelector<HTMLButtonElement>(`button[title="${database}"]`);
+    await vi.waitFor(() => expect(option("sales")).not.toBeNull());
+    option("app")!.parentElement!.querySelector<HTMLButtonElement>("[data-ai-database-target-action]")!.click();
+    await vi.waitFor(() => expect(trigger().title).toBe("app"));
+    option("sales")!.click();
+    await vi.waitFor(() => expect(trigger().title).toBe("app, sales"));
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea.ai-conversation-text")!;
+    textarea.value = "@";
+    textarea.dispatchEvent(new Event("input"));
+    const orders = () => Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.includes("orders"));
+    await vi.waitFor(() => expect(orders()).toBeDefined());
+    orders()!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    await settle();
+
+    await sendPrompt(container, "first question");
+    await vi.waitFor(() => expect(aiAssistantWebSearchApi.runAgentStreamInputs).toHaveLength(1));
+    const first = aiAssistantWebSearchApi.runAgentStreamInputs[0] as AiRequestInput;
+    expect(first.context.tables).toMatchObject([{ database: "sales", name: "orders" }]);
+    expect(first.context.selectedDatabases).toEqual(["app", "sales"]);
+    expect(trigger().title).toBe("app, sales");
+
+    await settle();
+    await sendPrompt(container, "second question");
+    await vi.waitFor(() => expect(aiAssistantWebSearchApi.runAgentStreamInputs).toHaveLength(2));
+    expect((aiAssistantWebSearchApi.runAgentStreamInputs[1] as AiRequestInput).context.selectedDatabases).toEqual(["app", "sales"]);
+    expect(errors.map(String)).toEqual([]);
   });
 });

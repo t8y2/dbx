@@ -6645,6 +6645,22 @@ fn generate_create_table_sql(
     (sql, missing)
 }
 
+fn sqlite_generated_column_requires_migration(column: &ColumnInfo) -> bool {
+    matches!(column.extra.as_deref(), Some("generated always as virtual" | "generated always as stored"))
+}
+
+const SQLITE_GENERATED_COLUMN_MIGRATION: &str =
+    "SQLite generated columns require reviewed DDL that preserves their generation expressions";
+
+fn sqlite_generated_column_issue(table: &str, column: &str) -> MissingRollbackObject {
+    MissingRollbackObject {
+        kind: "column".into(),
+        name: column.into(),
+        table: Some(table.into()),
+        reason: SQLITE_GENERATED_COLUMN_MIGRATION.into(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn generate_create_table_sql_for_version(
     name: &str,
@@ -6663,6 +6679,17 @@ fn generate_create_table_sql_for_version(
     let mut report = mysql_version_compat::VersionCompatReport::default();
     let target_dialect = DialectKind::from_database_type(db_type);
     let profile = profile_for(db_type);
+    if effective_source_dialect(source_dialect, db_type) == DialectKind::Sqlite {
+        let missing = columns
+            .iter()
+            .filter_map(|diff| diff.source.as_ref())
+            .filter(|column| sqlite_generated_column_requires_migration(column))
+            .map(|column| sqlite_generated_column_issue(name, &column.name))
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return (format!("-- {SQLITE_GENERATED_COLUMN_MIGRATION}\n"), missing, report);
+        }
+    }
     // Type rewrite: user mappings → profile type_map → DialectKind matrix → normalize.
     // Call sites must not branch on individual DatabaseType values.
     let map_type = |col: &ColumnInfo| -> String {
@@ -7423,8 +7450,10 @@ pub fn generate_schema_sync_sql_plan_with_target_options(
         RollbackCompleteness::Incomplete
     };
 
-    let report_generation_issues =
-        oracle_ddl.is_some() || (!compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb));
+    let report_generation_issues = oracle_ddl.is_some()
+        || (!compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb))
+        || effective_source_dialect(source_dialect, db_type) == DialectKind::Sqlite
+        || DialectKind::from_database_type(db_type) == DialectKind::Sqlite;
     let forward_completeness = if report_generation_issues && !forward_issues.is_empty() {
         RollbackCompleteness::Incomplete
     } else {
@@ -7678,8 +7707,10 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         }
         rewrite_column_type(&source_type, db_type, source_dialect)
     };
-    let is_same_dialect =
-        source_dialect.map(|source| DialectKind::from_database_type(db_type) == source).unwrap_or(false);
+    let target_dialect = DialectKind::from_database_type(db_type);
+    let is_same_dialect = source_dialect == Some(target_dialect);
+    let source_is_sqlite = source_dialect.unwrap_or(target_dialect) == DialectKind::Sqlite;
+    let target_is_sqlite = target_dialect == DialectKind::Sqlite;
 
     append_sequence_diff_sql(&mut lines, sequence_diffs, profile, db_type, schema, cascade, |diff_type| {
         diff_type == "added"
@@ -7946,6 +7977,26 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         }
 
         if diff.diff_type != "modified" {
+            continue;
+        }
+
+        let generated_column_issues = diff
+            .columns
+            .iter()
+            .flatten()
+            .filter(|column| {
+                matches!(column.diff_type.as_str(), "added" | "modified")
+                    && ((source_is_sqlite
+                        && column.source.as_ref().is_some_and(sqlite_generated_column_requires_migration))
+                        || (target_is_sqlite
+                            && column.target.as_ref().is_some_and(sqlite_generated_column_requires_migration)))
+            })
+            .map(|column| sqlite_generated_column_issue(target_name, &column.name))
+            .collect::<Vec<_>>();
+        if !generated_column_issues.is_empty() {
+            // Indexes and constraints in the same plan can depend on the generated column.
+            lines.push(format!("-- {SQLITE_GENERATED_COLUMN_MIGRATION}: {}", table.replace(['\r', '\n'], " ")));
+            missing_objects.extend(generated_column_issues);
             continue;
         }
 
@@ -8232,7 +8283,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                                     let full_obj_path =
                                         format!("{target_table}.{}", quote_id(&target_col.name, db_type));
                                     standalone_statements.push(format!(
-                                        "EXEC sp_rename '{}', '{}', 'COLUMN';",
+                                        "EXEC sp_rename N'{}', N'{}', 'COLUMN';",
                                         full_obj_path.replace('\'', "''"),
                                         column.name.replace('\'', "''")
                                     ));
@@ -11369,6 +11420,68 @@ mod tests {
             assert!(sql.contains("RENAME COLUMN"), "{db:?} RENAME COLUMN: {sql}");
             assert!(!sql.contains('`'), "{db:?} no backticks: {sql}");
         }
+    }
+
+    #[test]
+    fn sqlite_generated_column_changes_require_reviewed_ddl() {
+        let base = column("amount", "integer", None);
+        let plain = column("total", "integer", None);
+        let virtual_column = ColumnInfo { extra: Some("generated always as virtual".into()), ..plain.clone() };
+        let stored_column = ColumnInfo { extra: Some("generated always as stored".into()), ..plain.clone() };
+        let changes = [
+            wrap_table_diff("added_virtual", diff_columns(&[base.clone(), virtual_column], &[base.clone()])),
+            wrap_table_diff("added_stored", diff_columns(&[base, stored_column.clone()], &[])),
+            wrap_table_diff(
+                "modified_stored",
+                diff_columns(&[ColumnInfo { data_type: "text".into(), ..plain }], &[stored_column]),
+            ),
+            wrap_table_diff("ordinary", make_col_diffs(&[("description", "text")], &[], false)),
+        ];
+
+        for db_type in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            let plan = generate_schema_sync_sql_plan(
+                &changes,
+                &[],
+                &[],
+                &[],
+                &[],
+                db_type,
+                None,
+                false,
+                Some(DialectKind::Sqlite),
+                &[],
+                false,
+                false,
+            );
+
+            assert_eq!(plan.forward_completeness, RollbackCompleteness::Incomplete, "{db_type:?}");
+            assert_eq!(plan.generation_issues.len(), 3, "{db_type:?}");
+            assert!(plan.generation_issues.iter().all(|issue| issue.direction == "forward" && issue.name == "total"));
+            assert_eq!(plan.sync_sql.matches("ALTER TABLE").count(), 1, "{}", plan.sync_sql);
+            assert!(plan.sync_sql.contains("ALTER TABLE \"ordinary\""), "{}", plan.sync_sql);
+            assert!(!plan.sync_sql.contains("ADD COLUMN \"total\""), "{}", plan.sync_sql);
+        }
+    }
+
+    #[test]
+    fn sqlite_generated_column_table_creation_requires_native_ddl() {
+        let source = [
+            column("amount", "integer", None),
+            ColumnInfo { extra: Some("generated always as stored".into()), ..column("total", "integer", None) },
+        ];
+        let mut diff = wrap_table_diff("totals", diff_columns(&source, &[]));
+        diff.diff_type = "added".into();
+        let fallback = gen_sql(diff.clone(), DatabaseType::Sqlite, Some(DialectKind::Sqlite));
+        assert!(!fallback.contains("CREATE TABLE"), "{fallback}");
+        assert!(fallback.contains(SQLITE_GENERATED_COLUMN_MIGRATION), "{fallback}");
+
+        diff.ddl = Some("CREATE TABLE totals (amount INTEGER, total INTEGER AS (amount * 2) STORED)".into());
+        let native = gen_sql(diff.clone(), DatabaseType::Sqlite, Some(DialectKind::Sqlite));
+        assert!(native.contains("AS (amount * 2) STORED"), "{native}");
+
+        let cross_dialect = gen_sql(diff, DatabaseType::Postgres, Some(DialectKind::Sqlite));
+        assert!(!cross_dialect.contains("CREATE TABLE"), "{cross_dialect}");
+        assert!(cross_dialect.contains(SQLITE_GENERATED_COLUMN_MIGRATION), "{cross_dialect}");
     }
 
     // -- 30. ManticoreSearch (separate dialect) --

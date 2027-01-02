@@ -623,12 +623,23 @@ pub struct LargeValueCell {
 pub const SQLITE_TEXT_CELL_KEY: &str = "$dbxSqliteText";
 pub const SQLITE_BLOB_CELL_KEY: &str = "$dbxSqliteBlob";
 
+/// The SQLite renderer's representation when a BLOB's full locator was omitted.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteBlobDisplay {
+    Hex,
+    Utf8,
+    Truncated,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RawBlobCell {
     pub row_index: usize,
     pub column_index: usize,
     /// Absent when the original bytes could not be retained.
     pub hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sqlite_display: Option<SqliteBlobDisplay>,
 }
 
 /// Original, complete key cells retained before presentation-only decoding.

@@ -126,23 +126,27 @@ pub async fn list_tables(client: &RqliteClient, _schema: &str) -> Result<Vec<Tab
 }
 
 pub async fn get_columns(client: &RqliteClient, _schema: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
-    let result = query_one(client, &format!("PRAGMA table_info({})", sqlite_ident(table))).await?;
+    let result = query_one(client, &format!("PRAGMA table_xinfo({})", sqlite_ident(table))).await?;
+    let hidden = |row: &[serde_json::Value]| {
+        value_by_column(&result.columns, row, "hidden").and_then(|value| value.parse().ok())
+    };
     Ok(result
         .values
-        .into_iter()
+        .iter()
+        .filter(|row| hidden(row) != Some(super::SQLITE_HIDDEN_COLUMN))
         .map(|row| ColumnInfo {
-            name: value_by_column(&result.columns, &row, "name").unwrap_or_default(),
-            data_type: value_by_column(&result.columns, &row, "type").unwrap_or_default(),
-            is_nullable: value_by_column(&result.columns, &row, "notnull")
+            name: value_by_column(&result.columns, row, "name").unwrap_or_default(),
+            data_type: value_by_column(&result.columns, row, "type").unwrap_or_default(),
+            is_nullable: value_by_column(&result.columns, row, "notnull")
                 .and_then(|value| value.parse::<i64>().ok())
                 .unwrap_or(0)
                 == 0,
-            column_default: value_by_column(&result.columns, &row, "dflt_value"),
-            is_primary_key: value_by_column(&result.columns, &row, "pk")
+            column_default: value_by_column(&result.columns, row, "dflt_value"),
+            is_primary_key: value_by_column(&result.columns, row, "pk")
                 .and_then(|value| value.parse::<i64>().ok())
                 .unwrap_or(0)
                 > 0,
-            extra: None,
+            extra: hidden(row).and_then(super::sqlite_generated_column_extra),
             comment: None,
             numeric_precision: None,
             numeric_scale: None,
@@ -515,7 +519,12 @@ mod tests {
         assert_eq!(result.rows, vec![vec![serde_json::json!("AKv/")]; 2]);
         assert_eq!(
             result.raw_blob_cells,
-            Some(vec![crate::types::RawBlobCell { row_index: 0, column_index: 0, hex: Some("00abff".into()) }])
+            Some(vec![crate::types::RawBlobCell {
+                row_index: 0,
+                column_index: 0,
+                hex: Some("00abff".into()),
+                sqlite_display: None
+            }])
         );
     }
 

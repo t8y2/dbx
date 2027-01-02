@@ -247,7 +247,7 @@ import { formatElapsedSeconds } from "@/lib/common/elapsedTime";
 import { formatQueryDuration } from "@/lib/format/duration";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
-import { applyDdlViewerTextPreferences } from "@/lib/sql/ddlDisplay";
+import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { ddlTextPreferencesFrom, resolveInitialDdlDisplayMode, type DdlDisplayMode, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
@@ -2052,7 +2052,7 @@ watch(
         ddlRefreshGeneration++;
         ddlRefreshInProgress.value = false;
       }
-      const displayed = applyDdlViewerTextPreferences(viewer.displaySource, databaseType, preferences, {
+      const displayed = applyDdlTextPreferences(viewer.displaySource, databaseType, preferences, {
         dialect: viewer.formatDialect ?? sqlFormatDialectForDbType(databaseType),
         schema: viewer.explicitOwner,
         quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
@@ -4547,8 +4547,6 @@ defineExpose({
           :target-keyword="activeTab.nacosTargetKeyword"
           :target-request-id="activeTab.nacosTargetRequestId"
           :read-only="connectionIsEffectivelyReadOnly(activeConnection)"
-          :zen-mode="props.zenMode"
-          @toggle-zen-mode="emit('toggleZenMode')"
         />
       </div>
     </template>

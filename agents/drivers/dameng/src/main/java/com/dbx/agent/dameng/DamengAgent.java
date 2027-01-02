@@ -2766,8 +2766,9 @@ public final class DamengAgent extends AbstractJdbcAgent {
         final String schema = normalizeSchema(rawSchema);
         try {
             String comment = tableComment(schema, table);
-            if (notBlank(comment)) {
-                return comment;
+            if (comment != null) {
+                // The view has a row for every table, also for one without a comment.
+                return notBlank(comment) ? comment : null;
             }
         } catch (Exception ignored) {
         }
@@ -3268,15 +3269,66 @@ public final class DamengAgent extends AbstractJdbcAgent {
     public List<IndexInfo> listIndexes(String rawSchema, String table) {
         final String schema = normalizeSchema(rawSchema);
         if (legacyJdbcMetadata) {
-            return StandardJdbcMetadata.INSTANCE.listIndexes(
+            List<IndexInfo> indexes = StandardJdbcMetadata.INSTANCE.listIndexes(
                 requireConnected(),
                 DM6_METADATA_PROFILE,
                 getConfiguredDatabase(),
                 schema,
                 table
             );
+            return unchecked(() -> withPrimaryKeyFromJdbcMetadata(indexes, schema, table));
         }
         return unchecked(() -> tableIndexes(schema, table));
+    }
+
+    /**
+     * JDBC lists the index behind a primary key like any other unique index. Dropping the key
+     * takes the name of its constraint, which only getPrimaryKeys tells.
+     */
+    private List<IndexInfo> withPrimaryKeyFromJdbcMetadata(List<IndexInfo> indexes, String schema, String table) throws SQLException {
+        IndexInfo key = readNamedPrimaryKeyFromJdbcMetadata(null, schema, table);
+        String configuredDatabase = getConfiguredDatabase();
+        if (key == null && DM6_METADATA_PROFILE.getCatalogFallbackEnabled() && notBlank(configuredDatabase)) {
+            key = readNamedPrimaryKeyFromJdbcMetadata(configuredDatabase, schema, table);
+        }
+        if (key == null) {
+            return indexes;
+        }
+
+        String name = key.getName();
+        List<IndexInfo> result = new ArrayList<>(indexes);
+        IndexInfo primary = null;
+        for (IndexInfo index : result) {
+            boolean named = name.equals(index.getName());
+            if (named || (primary == null && index.getIs_unique() && key.getColumns().equals(index.getColumns()))) {
+                primary = index;
+            }
+        }
+        if (primary == null) {
+            primary = key;
+            result.add(primary);
+        }
+        primary.setIs_primary(true);
+        primary.setPrimary_key_constraint_name(name);
+        return result;
+    }
+
+    private IndexInfo readNamedPrimaryKeyFromJdbcMetadata(String catalog, String schema, String table) throws SQLException {
+        String name = null;
+        java.util.TreeMap<Short, String> columns = new java.util.TreeMap<>();
+        try (ResultSet rs = requireConnected().getMetaData().getPrimaryKeys(catalog, notBlank(schema) ? schema : null, table)) {
+            while (rs.next()) {
+                columns.put(rs.getShort("KEY_SEQ"), rs.getString("COLUMN_NAME"));
+                name = rs.getString("PK_NAME");
+            }
+        } catch (SQLException error) {
+            if (isDamengConnectionError(error) || isTimeoutError(error)) {
+                throw error;
+            }
+            // The legacy driver can still supply index metadata when a PK lookup is unavailable.
+            return null;
+        }
+        return columns.isEmpty() || !notBlank(name) ? null : new IndexInfo(name, new ArrayList<>(columns.values()), true, true);
     }
 
     private List<IndexInfo> tableIndexes(String schema, String table) throws Exception {
@@ -4518,6 +4570,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
         return indexType.contains("INNER") || indexType.contains("INTERNAL");
     }
 
+    /** The comment, empty when the table has none, or null when the table is not listed. */
     private String tableComment(String schema, String table) throws Exception {
         String sql = """
             SELECT /*+ PARALLEL(1) */ COMMENTS
@@ -4528,7 +4581,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
             stmt.setString(1, schema);
             stmt.setString(2, table);
             try (ResultSet rs = stmt.executeQuery()) {
-                return rs.next() ? rs.getString(1) : null;
+                return rs.next() ? coalesce(rs.getString(1)) : null;
             }
         }
     }

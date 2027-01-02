@@ -410,7 +410,8 @@ const searchHistoryScope = computed<RedisKeySearchHistoryScope>(() => ({
   connectionId: props.connectionId,
   db: props.db,
 }));
-const searchHistoryMenuVisible = computed(() => searchHistoryMenuOpen.value);
+const searchHistoryEnabled = computed(() => settingsStore.editorSettings.searchHistoryEnabled);
+const searchHistoryMenuVisible = computed(() => searchHistoryMenuOpen.value && searchHistoryEnabled.value);
 const searchHistoryEmptyText = computed(() => t("redis.keySearchHistoryEmpty"));
 const searchHistoryActiveDescendant = computed(() => (searchHistoryMenuVisible.value && searchHistorySelectedIndex.value >= 0 ? `${searchHistoryListboxId}-option-${searchHistorySelectedIndex.value}` : undefined));
 const searchComboboxExpanded = computed(() => keyTemplateMenuVisible.value || searchHistoryMenuVisible.value);
@@ -1741,7 +1742,7 @@ async function loadKeys({ refillExpandedGroups = false } = {}) {
   if (searchTimer) clearTimeout(searchTimer);
   searchTimer = null;
   searchPending.value = false;
-  rememberRedisKeySearchHistory(searchHistoryScope.value, searchPattern.value);
+  if (searchHistoryEnabled.value) rememberRedisKeySearchHistory(searchHistoryScope.value, searchPattern.value);
   submittedKeyPattern.value = searchMode.value === "key" ? effectivePattern.value : "*";
   const requestId = invalidateScanRequests();
   fetchAllSnapshotComplete.value = false;
@@ -3529,6 +3530,10 @@ function refreshSearchHistoryItems() {
 }
 
 function openSearchHistoryMenu() {
+  if (!searchHistoryEnabled.value) {
+    dismissSearchHistoryMenu();
+    return;
+  }
   dismissKeyTemplateMenu();
   refreshSearchHistoryItems();
   searchHistoryMenuOpen.value = true;
@@ -3681,7 +3686,7 @@ function submitSearch() {
   if (searchTimer) clearTimeout(searchTimer);
   searchTimer = null;
   searchPending.value = false;
-  rememberRedisKeySearchHistory(searchHistoryScope.value, searchPattern.value);
+  if (searchHistoryEnabled.value) rememberRedisKeySearchHistory(searchHistoryScope.value, searchPattern.value);
   submittedKeyPattern.value = effectivePattern.value;
   invalidateScanRequests();
   loading.value = false;
@@ -4209,6 +4214,9 @@ watch(
   () => resetCheckedKeys(),
 );
 watch(noExpiryOnly, () => resetCheckedKeys());
+watch(searchHistoryEnabled, (enabled) => {
+  if (!enabled) dismissSearchHistoryMenu();
+});
 watch([submittedKeyPattern, searchMode], () => {
   resultKeyFilter.value = "";
 });
@@ -4408,6 +4416,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                   @blur="onSearchBlur"
                 />
                 <button
+                  v-if="searchHistoryEnabled"
                   type="button"
                   data-redis-search-history-toggle
                   class="absolute right-1.5 top-1/2 z-[1] -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-foreground"

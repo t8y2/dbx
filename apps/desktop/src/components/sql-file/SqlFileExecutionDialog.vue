@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import ObjectIcon from "@/components/icons/ObjectIcon.vue";
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { getActivePinia } from "pinia";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
@@ -85,13 +85,14 @@ import SqlFileProgressIndicator from "./SqlFileProgressIndicator.vue";
 import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
 import { readSqlFileCloseOnSuccess, writeSqlFileCloseOnSuccess } from "@/lib/sql/sqlFileExecutionOptions";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Check, FileCode, FolderOpen, Loader2, Play, X } from "@lucide/vue";
+import { Check, FileCode, FolderOpen, Loader2, Maximize2, Minimize2, Play, X } from "@lucide/vue";
 
 const { t } = useI18n();
 const { toast } = useToast();
 const { highlight } = useSqlHighlighter();
 const { addSqlFileTask, updateSqlFileTask } = useExportTracker();
 const open = defineModel<boolean>("open", { default: false });
+const isMaximized = ref(false);
 
 const props = defineProps<{
   prefillConnectionId?: string;
@@ -243,7 +244,52 @@ const webSqlFileUploadMaxBytes = ref(DEFAULT_WEB_SQL_FILE_BYTES);
 // the bottom of the body; scrolling up hands the scroll position back to the
 // user instead of fighting them.
 const scrollBodyRef = ref<HTMLElement | null>(null);
+const previewViewerRef = ref<HTMLElement | null>(null);
 let pinnedToBottom = true;
+let savedScroll: { generation: number; bodyTop: number; previewTop: number; previewLeft: number } | null = null;
+
+watch([activePreview, running], () => {
+  savedScroll = null;
+});
+
+function scrollAfterMaximize(previous: number, current: number, limit: number) {
+  // 布局变大时浏览器会把原位置限制在新上限，只有偏离该位置才视为用户滚动。
+  return Math.abs(current - Math.min(previous, limit)) < 1 ? previous : current;
+}
+
+function updateMaximizedScroll() {
+  if (!isMaximized.value || !savedScroll) return;
+  const body = scrollBodyRef.value;
+  const viewer = previewViewerRef.value;
+  if (body) savedScroll.bodyTop = scrollAfterMaximize(savedScroll.bodyTop, body.scrollTop, body.scrollHeight - body.clientHeight);
+  if (viewer) {
+    savedScroll.previewTop = scrollAfterMaximize(savedScroll.previewTop, viewer.scrollTop, viewer.scrollHeight - viewer.clientHeight);
+    savedScroll.previewLeft = scrollAfterMaximize(savedScroll.previewLeft, viewer.scrollLeft, viewer.scrollWidth - viewer.clientWidth);
+  }
+}
+
+async function toggleMaximize() {
+  const body = scrollBodyRef.value;
+  const viewer = previewViewerRef.value;
+  if (!isMaximized.value) {
+    savedScroll = { generation: previewGeneration, bodyTop: body?.scrollTop ?? 0, previewTop: viewer?.scrollTop ?? 0, previewLeft: viewer?.scrollLeft ?? 0 };
+    isMaximized.value = true;
+    return;
+  }
+
+  updateMaximizedScroll();
+  isMaximized.value = false;
+  const scroll = savedScroll;
+  if (!scroll) return;
+  await nextTick();
+  if (savedScroll !== scroll || scroll.generation !== previewGeneration) return;
+  savedScroll = null;
+  if (body) body.scrollTop = scroll.bodyTop;
+  if (viewer) {
+    viewer.scrollTop = scroll.previewTop;
+    viewer.scrollLeft = scroll.previewLeft;
+  }
+}
 
 function scrollBodyToBottom() {
   const element = scrollBodyRef.value;
@@ -255,6 +301,7 @@ function handleScrollBodyScroll() {
   const element = scrollBodyRef.value;
   if (!element) return;
   pinnedToBottom = isScrolledToBottom(element);
+  updateMaximizedScroll();
 }
 
 // Starting an execution reveals the progress area for the first time, so jump
@@ -2148,6 +2195,8 @@ watch(
   open,
   (value) => {
     if (!value) {
+      isMaximized.value = false;
+      savedScroll = null;
       ++previewGeneration;
       if (!running.value) void releaseManagedPreviews();
       if (manualTransaction.value && running.value) void cancelExecution();
@@ -2173,13 +2222,18 @@ watch(
 
 <template>
   <Dialog :open="open" @update:open="handleOpenChange">
-    <DialogScrollContent class="flex max-h-[calc(var(--dbx-viewport-height)-6rem)] min-h-0 min-w-0 flex-col overflow-hidden sm:max-w-[860px]" :trap-focus="false" @interact-outside.prevent>
-      <DialogHeader class="shrink-0">
+    <DialogScrollContent :class="['dbx-sql-file-dialog my-0 flex max-w-none flex-col overflow-x-hidden overflow-y-auto md:w-[860px]', isMaximized ? 'dbx-dialog-maximized' : 'resize']" :trap-focus="false" @interact-outside.prevent>
+      <DialogHeader class="shrink-0 pr-16">
         <DialogTitle class="flex items-center gap-2">
           <FileCode class="w-4 h-4" />
           {{ t("sqlFile.title") }}
         </DialogTitle>
       </DialogHeader>
+      <Button type="button" variant="ghost" size="icon-sm" class="absolute top-2 right-10" :title="isMaximized ? t('diff.restore') : t('diff.maximize')" @click="toggleMaximize">
+        <Maximize2 v-if="!isMaximized" class="size-4" />
+        <Minimize2 v-else class="size-4" />
+        <span class="sr-only">{{ isMaximized ? t("diff.restore") : t("diff.maximize") }}</span>
+      </Button>
 
       <!-- Keep terminal actions reachable while long previews and errors scroll inside the viewport. -->
       <div ref="scrollBodyRef" data-testid="sql-file-scroll-body" class="grid min-h-0 min-w-0 flex-1 gap-4 overflow-y-auto py-3" @scroll="handleScrollBodyScroll">
@@ -2332,7 +2386,7 @@ watch(
                   <span v-if="activePreview.packagePartCount">{{ t("sqlFile.packageParts", { count: activePreview.packagePartCount }) }}</span>
                 </div>
               </div>
-              <div class="sql-file-preview-viewer max-w-full overflow-auto bg-muted/15 text-xs rounded-b-md border border-t-0" :class="previews.length === 1 ? 'min-h-56 max-h-[min(46vh,420px)]' : 'min-h-0 max-h-[min(46vh,420px)]'">
+              <div ref="previewViewerRef" class="sql-file-preview-viewer max-w-full overflow-auto bg-muted/15 text-xs rounded-b-md border border-t-0" :class="previews.length === 1 ? 'min-h-56 max-h-[min(46vh,420px)]' : 'min-h-0 max-h-[min(46vh,420px)]'" @scroll="updateMaximizedScroll">
                 <div class="flex min-h-full min-w-max items-stretch">
                   <div class="sticky left-0 z-10 shrink-0 select-none border-r bg-background-solid px-2 py-3 text-right font-mono leading-5 text-muted-foreground/70">
                     <div v-for="n in previewLineCount(activePreview)" :key="n">{{ n }}</div>
@@ -2676,7 +2730,7 @@ watch(
         </div>
       </div>
 
-      <DialogFooter class="shrink-0">
+      <DialogFooter class="shrink-0 flex-row flex-wrap justify-end">
         <template v-if="running">
           <p v-if="manualTransaction" class="mr-auto text-xs text-muted-foreground">{{ t("sqlFile.manualCancelHint") }}</p>
           <Button v-else variant="outline" size="sm" @click="handleOpenChange(false)">
@@ -2707,3 +2761,22 @@ watch(
     </DialogScrollContent>
   </Dialog>
 </template>
+
+<style>
+html.dbx-legacy-webview [data-slot="dialog-content"].dbx-sql-file-dialog,
+[data-slot="dialog-content"].dbx-sql-file-dialog {
+  width: min(860px, calc(100vw - 2rem));
+  min-width: min(440px, calc(100vw - 2rem));
+  min-height: min(320px, calc(var(--dbx-viewport-height) - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: calc(var(--dbx-viewport-height) - 2rem);
+  /* 还原后需要立即按原尺寸写回滚动位置，宽高过渡会让浏览器按中间尺寸截短滚动距离。 */
+  transition-property: opacity, transform;
+}
+
+/* 最大化时临时覆盖浏览器拖动写入的内联尺寸，还原时保留用户的宽高。 */
+[data-slot="dialog-content"].dbx-sql-file-dialog.dbx-dialog-maximized {
+  width: calc(100vw - 2rem) !important;
+  height: calc(var(--dbx-viewport-height) - 2rem) !important;
+}
+</style>

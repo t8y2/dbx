@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createApp, defineComponent, h, nextTick } from "vue";
+import { createApp, defineComponent, h, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rememberExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import type { QueryResult, TreeNode } from "@/types/database";
@@ -252,12 +252,33 @@ async function flush() {
 }
 
 function mountDialog(props: Record<string, unknown> = {}) {
+  const open = ref(true);
   const onOpenChange = vi.fn();
   root = document.createElement("div");
   document.body.appendChild(root);
-  app = createApp(SqlFileExecutionDialog, { open: true, "onUpdate:open": onOpenChange, ...props });
+  app = createApp(() => h(SqlFileExecutionDialog, { open: open.value, "onUpdate:open": onOpenChange, ...props }));
   app.mount(root);
-  return { onOpenChange };
+  return { open, onOpenChange };
+}
+
+function simulateScrollLimit(element: HTMLElement, axis: "scrollTop" | "scrollLeft", maximizedLimit: number) {
+  const panel = element.closest(".dbx-sql-file-dialog")!;
+  const limit = () => (panel.classList.contains("dbx-dialog-maximized") ? maximizedLimit : 400);
+  let position = 0;
+  // 浏览器在布局变大时会截短滚动距离，恢复尺寸后不会自动补回。
+  Object.defineProperties(element, {
+    [axis === "scrollTop" ? "scrollHeight" : "scrollWidth"]: { value: 800 },
+    [axis === "scrollTop" ? "clientHeight" : "clientWidth"]: { get: () => 800 - limit() },
+    [axis]: {
+      get() {
+        position = Math.min(position, limit());
+        return position;
+      },
+      set(value: number) {
+        position = Math.min(value, limit());
+      },
+    },
+  });
 }
 
 beforeEach(() => {
@@ -410,6 +431,30 @@ describe("SqlFileExecutionDialog execute in new tabs and per-file target overrid
       });
     });
   }
+
+  it("discards the maximized scroll position when switching preview files", async () => {
+    mockBatchFiles();
+    mountDialog();
+    await flush();
+    findButton("sqlFile.browse").click();
+    await flush();
+    const body = root!.querySelector<HTMLElement>('[data-testid="sql-file-scroll-body"]')!;
+    const viewer = root!.querySelector<HTMLElement>(".sql-file-preview-viewer")!;
+    simulateScrollLimit(body, "scrollTop", 0);
+    simulateScrollLimit(viewer, "scrollLeft", 0);
+    body.scrollTop = 125;
+    viewer.scrollLeft = 100;
+    findButton("diff.maximize").click();
+    await nextTick();
+    expect([body.scrollTop, viewer.scrollLeft]).toEqual([0, 0]);
+
+    findButton("second.sql").click();
+    await nextTick();
+    expect(root!.querySelector(".sql-file-preview-viewer")!.previousElementSibling!.textContent).toContain("second.sql");
+    findButton("diff.restore").click();
+    await nextTick();
+    expect([body.scrollTop, root!.querySelector(".sql-file-preview-viewer")!.scrollLeft]).toEqual([0, 0]);
+  });
 
   it.each(["streaming", "new-tab"])("uses remembered targets for %s execution when the first file switches connections", async (mode) => {
     const first = { connectionId: "pg-1", database: "warehouse", schema: "bi" };
@@ -686,4 +731,73 @@ describe("SqlFileExecutionDialog execute in new tabs and per-file target overrid
       window.confirm = previousConfirm;
     }
   });
+});
+
+async function mountScrollablePreview(maximizedLimit: number) {
+  const dialog = mountDialog({
+    prefillConnectionId: "mysql-1",
+    prefillDatabase: "app",
+    prefillPreview: { filePath: "/sql/review.sql", fileName: "review.sql", sizeBytes: 10, preview: "SELECT 1;", canExecuteWithoutSelectedDatabase: true },
+  });
+  await flush();
+  const body = root!.querySelector<HTMLElement>('[data-testid="sql-file-scroll-body"]')!;
+  const viewer = root!.querySelector<HTMLElement>(".sql-file-preview-viewer")!;
+  simulateScrollLimit(body, "scrollTop", maximizedLimit);
+  simulateScrollLimit(viewer, "scrollTop", maximizedLimit);
+  simulateScrollLimit(viewer, "scrollLeft", maximizedLimit);
+  body.scrollTop = 125;
+  viewer.scrollTop = 90;
+  viewer.scrollLeft = 180;
+  return { ...dialog, body, viewer, panel: body.parentElement! };
+}
+
+it.each([0, 40])("restores a resized preview after maximize clamps scrolling to %ipx without executing or closing", async (limit) => {
+  const { onOpenChange, body, viewer, panel } = await mountScrollablePreview(limit);
+  expect(panel.classList.contains("resize")).toBe(true);
+  panel.style.width = "725px";
+  panel.style.height = "415px";
+  findButton("diff.maximize").click();
+  await nextTick();
+  expect(panel.classList.contains("resize")).toBe(false);
+  expect([body.scrollTop, viewer.scrollTop, viewer.scrollLeft]).toEqual([limit, limit, limit]);
+  body.dispatchEvent(new Event("scroll"));
+  viewer.dispatchEvent(new Event("scroll"));
+  findButton("diff.restore").click();
+  await nextTick();
+  expect(panel.classList.contains("resize")).toBe(true);
+  expect([panel.style.width, panel.style.height]).toEqual(["725px", "415px"]);
+  expect([body.scrollTop, viewer.scrollTop, viewer.scrollLeft]).toEqual([125, 90, 180]);
+  expect(findButton("sqlFile.execute").disabled).toBe(false);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(mocks.executeSqlFiles).not.toHaveBeenCalled();
+  expect(mocks.beginManualTransaction).not.toHaveBeenCalled();
+});
+
+it.each([12, 40])("keeps deliberate scrolling to %ipx while maximized and restores only the untouched axis", async (top) => {
+  const { body, viewer } = await mountScrollablePreview(40);
+  findButton("diff.maximize").click();
+  await nextTick();
+  expect([body.scrollTop, viewer.scrollTop, viewer.scrollLeft]).toEqual([40, 40, 40]);
+  body.scrollTop = 12;
+  body.dispatchEvent(new Event("scroll"));
+  viewer.scrollLeft = 0;
+  viewer.dispatchEvent(new Event("scroll"));
+  body.scrollTop = top;
+  findButton("diff.restore").click();
+  await nextTick();
+  expect([body.scrollTop, viewer.scrollTop, viewer.scrollLeft]).toEqual([top, 90, 0]);
+});
+
+it("does not restore a pending scroll position after closing and reopening the same file", async () => {
+  const { open, body, viewer } = await mountScrollablePreview(0);
+  findButton("diff.maximize").click();
+  await nextTick();
+  expect([body.scrollTop, viewer.scrollLeft]).toEqual([0, 0]);
+  findButton("diff.restore").click();
+  open.value = false;
+  await nextTick();
+  open.value = true;
+  await flush();
+  expect(findButton("diff.maximize")).toBeDefined();
+  expect([body.scrollTop, viewer.scrollLeft]).toEqual([0, 0]);
 });

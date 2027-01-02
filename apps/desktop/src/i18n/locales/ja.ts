@@ -14825,6 +14825,8 @@ export default withEnglishFallback({
     frequencyDaily: "毎日",
     frequencyWeekly: "毎週",
     intervalHours: "間隔（時間）",
+    hourlyStartConflict: "保存済みの開始時刻と同じです。別の時刻を選ぶか、空欄にして間隔から再計算してください。",
+    hourlyStart: "次回の開始時刻（任意、スケジュールのタイムゾーンで次回のみ）",
     time: "実行時刻",
     weekday: "曜日",
     retention: "保持世代数",

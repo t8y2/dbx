@@ -203,7 +203,29 @@ impl BackupStore {
                 value.created_at = old.created_at;
                 value.last_run_at = old.last_run_at;
                 value.last_run_status = old.last_run_status;
-                value.next_run_at = old.next_run_at;
+                // 旧客户端编辑时原样回传下次执行时间，新建时还会带默认日计划的时间。
+                // 只接受既有小时计划显式改选的未来时刻，不能让过期草稿覆盖排队后推进的时间。
+                if old.frequency == "hourly"
+                    && value.frequency == "hourly"
+                    && value.enabled
+                    && !value.next_run_at.is_empty()
+                    && value.next_run_at != old.next_run_at
+                {
+                    let start = chrono::DateTime::parse_from_rfc3339(&value.next_run_at)
+                        .map_err(|_| "Invalid backup start time")?;
+                    // 旧计划可能以 Z 或时区偏移保存同一时刻，等价表示仍按未改选处理。
+                    if chrono::DateTime::parse_from_rfc3339(&old.next_run_at).ok() == Some(start) {
+                        value.next_run_at = old.next_run_at;
+                    } else {
+                        if start <= now {
+                            return Err("Backup start time has passed; reload before saving".into());
+                        }
+                        value.next_run_at = start.with_timezone(&Utc).to_rfc3339();
+                        timing_changed = false;
+                    }
+                } else {
+                    value.next_run_at = old.next_run_at;
+                }
             } else {
                 value.created_at = now.to_rfc3339();
                 value.last_run_at = None;
@@ -325,7 +347,7 @@ impl BackupStore {
                 }
                 insert_job(&tx, schedule.config.clone(), Some(&schedule), schedule.name.clone(), "scheduled", None)?;
                 // Persist advancement together with the queue entry; a crash cannot replay every missed interval.
-                schedule.next_run_at = schedule.next_after(now)?.to_rfc3339();
+                schedule.advance_due(now)?;
                 tx.execute("UPDATE schedules SET payload=? WHERE id=?", params![encode(&schedule)?, schedule.id])
                     .map_err(sql_error)?;
             }
@@ -438,7 +460,7 @@ impl BackupStore {
                     if chrono::DateTime::parse_from_rfc3339(&schedule.next_run_at)
                         .is_ok_and(|t| t.with_timezone(&Utc) <= now)
                     {
-                        schedule.next_run_at = schedule.next_after(now)?.to_rfc3339();
+                        schedule.advance_due(now)?;
                     }
                     tx.execute("UPDATE schedules SET payload=? WHERE id=?", params![encode(&schedule)?, id])
                         .map_err(sql_error)?;

@@ -15057,6 +15057,8 @@ export default withEnglishFallback({
     frequencyDaily: "Diariamente",
     frequencyWeekly: "Semanalmente",
     intervalHours: "Intervalo en horas",
+    hourlyStartConflict: "La hora coincide con la guardada. Elige otra o deja el campo vacío para recalcular según el intervalo.",
+    hourlyStart: "Hora de inicio siguiente (opcional, una vez en la zona horaria del plan)",
     time: "Hora de ejecución",
     weekday: "Día de la semana",
     retention: "Conservar las últimas ejecuciones",

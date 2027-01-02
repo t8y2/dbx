@@ -214,6 +214,21 @@ impl BackupSchedule {
         validate_template(self.run_directory_pattern.as_deref().unwrap_or(DEFAULT_DIRECTORY), true)
     }
 
+    pub(super) fn advance_due(&mut self, now: DateTime<Utc>) -> Result<(), String> {
+        self.next_run_at = self.next_after(now)?.to_rfc3339();
+        // 小时计划允许覆盖下一次启动时间，推进时须使已打开的旧草稿失效。
+        if self.frequency == "hourly" {
+            let revision = match self.updated_at.parse::<DateTime<Utc>>() {
+                Ok(previous) if previous >= now => {
+                    previous.checked_add_signed(Duration::nanoseconds(1)).ok_or("Invalid backup schedule revision")?
+                }
+                _ => now,
+            };
+            self.updated_at = revision.to_rfc3339();
+        }
+        Ok(())
+    }
+
     pub fn next_after(&self, after: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
         if self.frequency == "hourly" {
             return Ok(after + Duration::hours(self.interval_hours.clamp(1, 168) as i64));

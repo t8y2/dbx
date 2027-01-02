@@ -13892,6 +13892,8 @@ export default withEnglishFallback({
     frequencyDaily: "每天",
     frequencyWeekly: "每周",
     intervalHours: "间隔小时数",
+    hourlyStartConflict: "所选时间与已保存的时刻相同。请选择其他时刻，或留空按间隔重新计算。",
+    hourlyStart: "下次启动时刻（可选，按计划时区，仅生效一次）",
     time: "执行时间",
     weekday: "星期",
     retention: "保留最近次数",

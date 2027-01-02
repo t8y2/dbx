@@ -14811,6 +14811,8 @@ export default withEnglishFallback({
     frequencyDaily: "Diariamente",
     frequencyWeekly: "Semanalmente",
     intervalHours: "Intervalo em horas",
+    hourlyStartConflict: "O horário é igual ao salvo. Escolha outro ou deixe em branco para recalcular pelo intervalo.",
+    hourlyStart: "Hora da próxima execução (opcional, uma vez no fuso horário do agendamento)",
     time: "Horário",
     weekday: "Dia da semana",
     retention: "Retenção",

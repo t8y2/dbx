@@ -11777,6 +11777,8 @@ export default withEnglishFallback({
     frequencyDaily: "Harian",
     frequencyWeekly: "Mingguan",
     intervalHours: "Interval (jam)",
+    hourlyStartConflict: "Waktu ini sama dengan waktu tersimpan. Pilih waktu lain atau kosongkan untuk menghitung ulang sesuai interval.",
+    hourlyStart: "Waktu mulai berikutnya (opsional, sekali dalam zona waktu jadwal)",
     time: "Waktu",
     weekday: "Hari dalam seminggu",
     retention: "Simpan hasil terbaru",

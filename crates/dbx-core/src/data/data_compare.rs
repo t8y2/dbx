@@ -19,9 +19,9 @@ use crate::sql_dialect::{
     table_data_qualified_table_name, uses_single_row_insert_statements, PaginationContext, TablePaginationStrategy,
 };
 use crate::transfer::{
-    generate_comment_ddl, generate_create_table_ddl, is_identity_column_extra,
-    is_postgres_generated_always_identity_extra, kingbase_sequence_sync_statement, postgres_column_type_sql,
-    postgres_sequence_sync_statement, wrap_dameng_identity_insert_sql_for_table,
+    generate_comment_ddl, generate_create_table_ddl, is_identity_column_extra, is_mysql_bit_type,
+    is_postgres_generated_always_identity_extra, is_postgres_transfer_dialect, kingbase_sequence_sync_statement,
+    postgres_column_type_sql, postgres_sequence_sync_statement, wrap_dameng_identity_insert_sql_for_table,
 };
 
 use super::sample_pairing::retain_shared_sample_rows_by_key;
@@ -677,27 +677,13 @@ pub async fn prepare_data_compare_missing_target(
         .map(|statement| format!("{statement};")),
     );
 
-    // The new table's SQL Server types govern insertability and key safety. A source
-    // temporal TIMESTAMP can become DATETIME2, while SQL Server TIMESTAMP is ROWVERSION.
-    let column_info = source_columns
-        .into_iter()
-        .map(|column| {
-            let target_data_type = (target_database_type == DatabaseType::SqlServer).then(|| {
-                postgres_column_type_sql(
-                    &column,
-                    &options.source_schema,
-                    &options.target_schema,
-                    &source_database_type,
-                    &target_database_type,
-                )
-            });
-            let mut info = data_grid_column_info(column);
-            if let Some(data_type) = target_data_type {
-                info.data_type = data_type;
-            }
-            info
-        })
-        .collect::<Vec<_>>();
+    let (column_info, uses_target_types) = missing_target_column_info(
+        source_columns,
+        &options.source_schema,
+        &options.target_schema,
+        source_database_type,
+        target_database_type,
+    );
     let sync_blocked_by_rowversion =
         has_rowversion_sync_key(Some(target_database_type), &options.key_columns, &column_info);
     let sync_eligible = !source_truncated && !sync_blocked_by_rowversion;
@@ -724,7 +710,7 @@ pub async fn prepare_data_compare_missing_target(
         row_budget,
         sync_eligible,
         sync_blocked_by_rowversion,
-        target_column_info: (target_database_type == DatabaseType::SqlServer).then_some(column_info),
+        target_column_info: uses_target_types.then_some(column_info),
         degradation_level: Some(should_degrade(source_row_count, 0, &threshold).to_string()),
         sampling_rate: Some(if source_truncated { row_budget as f64 / source_row_count.max(1) as f64 } else { 1.0 }),
         confidence_score: Some(if source_truncated { 0.5 } else { 1.0 }),
@@ -734,6 +720,38 @@ pub async fn prepare_data_compare_missing_target(
         source_checksums: None,
         target_checksums: None,
     })
+}
+
+/// The columns that the rows of a missing target are written with, and whether any of them has
+/// the type of the new table instead of the source's.
+fn missing_target_column_info(
+    source_columns: Vec<crate::types::ColumnInfo>,
+    source_schema: &str,
+    target_schema: &str,
+    source_db: DatabaseType,
+    target_db: DatabaseType,
+) -> (Vec<DataGridColumnInfo>, bool) {
+    let mut uses_target_types = target_db == DatabaseType::SqlServer;
+    let column_info = source_columns
+        .into_iter()
+        .map(|column| {
+            // The new table's SQL Server types govern insertability and key safety. A source
+            // temporal TIMESTAMP can become DATETIME2, while SQL Server TIMESTAMP is ROWVERSION.
+            // A PostgreSQL bit string can become text in MySQL, where a bit literal is binary data.
+            let bit_string = target_db == DatabaseType::Mysql
+                && is_postgres_transfer_dialect(&source_db)
+                && is_mysql_bit_type(&column.data_type);
+            let target_data_type = (target_db == DatabaseType::SqlServer || bit_string)
+                .then(|| postgres_column_type_sql(&column, source_schema, target_schema, &source_db, &target_db));
+            uses_target_types |= bit_string;
+            let mut info = data_grid_column_info(column);
+            if let Some(data_type) = target_data_type {
+                info.data_type = data_type;
+            }
+            info
+        })
+        .collect();
+    (column_info, uses_target_types)
 }
 
 pub fn build_data_compare_sync_plan(options: DataCompareSyncPlanOptions) -> DataCompareSyncPlan {
@@ -3582,6 +3600,44 @@ mod tests {
         assert_eq!(plan.statement_count, 2);
         assert!(plan.sync_sql.starts_with("CREATE TABLE"));
         assert!(plan.sync_sql.contains("INSERT INTO \"public\".\"users\""));
+    }
+
+    #[test]
+    fn missing_mysql_target_keeps_postgres_bit_strings() {
+        let columns = ["bit(8)", "bit(70)", "bit varying(8)", "text"]
+            .iter()
+            .enumerate()
+            .map(|(index, data_type)| crate::types::ColumnInfo {
+                name: format!("c{index}"),
+                data_type: data_type.to_string(),
+                is_nullable: true,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let (info, uses_target_types) =
+            missing_target_column_info(columns.clone(), "public", "app", DatabaseType::Postgres, DatabaseType::Mysql);
+        assert!(uses_target_types);
+        let values = ["00001010".to_string(), "01".repeat(35), "1010".to_string(), "x".to_string()];
+        let names = info.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
+        let plan = build_data_compare_sync_plan(DataCompareSyncPlanOptions {
+            tables: vec![DataCompareSyncPlanTableOptions {
+                table_name: "bits".to_string(),
+                schema: Some("app".to_string()),
+                columns: names.clone(),
+                key_columns: Vec::new(),
+                column_info: info,
+                diff: missing_target_diff(&names, &[], vec![values.iter().map(|value| json!(value)).collect()]),
+                database_type: Some(DatabaseType::Mysql),
+                pre_sync_statements: Vec::new(),
+                sync_eligible: true,
+            }],
+        });
+        let expected = format!("VALUES (b'00001010', '{}', '1010', 'x')", values[1]);
+        assert!(plan.sync_sql.contains(&expected), "{}", plan.sync_sql);
+
+        let same = missing_target_column_info(columns, "app", "app", DatabaseType::Mysql, DatabaseType::Mysql);
+        assert!(!same.1);
+        assert_eq!(same.0[2].data_type, "bit varying(8)");
     }
 
     #[test]

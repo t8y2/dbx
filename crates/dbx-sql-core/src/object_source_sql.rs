@@ -1679,6 +1679,18 @@ fn leading_sql_statement_start(source: &str) -> usize {
     }
 }
 
+fn oracle_create_view_prefix() -> &'static Regex {
+    static PREFIX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)^CREATE\s+(?:OR\s+REPLACE\s+)?((?:(?:NO)?FORCE\s+)?(?:(?:NON)?EDITIONABLE\s+)?VIEW\s+)")
+            .expect("valid Oracle-style view prefix")
+    });
+    &PREFIX
+}
+
+pub fn oracle_style_ddl_creates_view(source: &str) -> bool {
+    oracle_create_view_prefix().is_match(&source[leading_sql_statement_start(source)..])
+}
+
 fn executable_oracle_view_ddl(schema: Option<&str>, name: &str, source: &str) -> String {
     let trimmed = source.trim();
     let statement_start = leading_sql_statement_start(trimmed);
@@ -1689,9 +1701,8 @@ fn executable_oracle_view_ddl(schema: Option<&str>, name: &str, source: &str) ->
         return ensure_semicolon(trimmed);
     }
 
-    let create_view = Regex::new(r"(?i)^CREATE\s+((?:(?:NO)?FORCE\s+)?(?:(?:NON)?EDITIONABLE\s+)?VIEW\s+)").unwrap();
-    if create_view.is_match(executable) {
-        let replaced = create_view.replace(executable, "CREATE OR REPLACE $1");
+    if oracle_create_view_prefix().is_match(executable) {
+        let replaced = oracle_create_view_prefix().replace(executable, "CREATE OR REPLACE $1");
         return ensure_semicolon(&format!("{}{}", &trimmed[..statement_start], replaced));
     }
 

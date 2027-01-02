@@ -1878,7 +1878,8 @@ struct PreparedSqlFile {
 
 enum SqlFileByteReader {
     Plain(BufReader<tokio::fs::File>, Option<Arc<AtomicU64>>),
-    Gzip(Arc<Mutex<flate2::read::GzDecoder<SqlFileCountingReader<std::io::BufReader<std::fs::File>>>>>),
+    /// A dump can hold several gzip members: phpMyAdmin writes one per export buffer.
+    Gzip(Arc<Mutex<flate2::read::MultiGzDecoder<SqlFileCountingReader<std::io::BufReader<std::fs::File>>>>>),
     /// Navicat `.nb3` archive rendered as a restore script.
     Nb3(Arc<Mutex<crate::navicat_nb3::Nb3SqlReader>>),
 }
@@ -1901,7 +1902,7 @@ impl SqlFileByteReader {
         if is_gzip_sql_file_path(source.path) {
             let file = file.into_std().await;
             let reader = tokio::task::spawn_blocking(move || {
-                flate2::read::GzDecoder::new(SqlFileCountingReader {
+                flate2::read::MultiGzDecoder::new(SqlFileCountingReader {
                     reader: std::io::BufReader::new(file),
                     bytes_read,
                 })
@@ -5011,6 +5012,49 @@ mod tests {
         tokio::fs::remove_file(path).await.unwrap();
 
         assert_eq!(decoded, "SELECT 'compressed';\n");
+    }
+
+    #[tokio::test]
+    async fn streaming_decoder_reads_every_member_of_a_gzip_sql_file() {
+        let path = temporary_gzip_sql_file(b"INSERT INTO t VALUES (1);\nINSERT INTO t VAL").await;
+        let second = temporary_gzip_sql_file(b"UES (2);\n").await;
+        let mut bytes = tokio::fs::read(&path).await.unwrap();
+        bytes.extend(tokio::fs::read(&second).await.unwrap());
+        tokio::fs::write(&path, bytes).await.unwrap();
+
+        let mut decoder = SqlFileStreamDecoder::open(&path).await.unwrap();
+        let mut decoded = String::new();
+        while let Some(chunk) = decoder.next_chunk().await.unwrap() {
+            decoded.push_str(&chunk);
+        }
+        tokio::fs::remove_file(path).await.unwrap();
+        tokio::fs::remove_file(second).await.unwrap();
+
+        assert_eq!(decoded, "INSERT INTO t VALUES (1);\nINSERT INTO t VALUES (2);\n");
+    }
+
+    #[tokio::test]
+    async fn gzip_sql_file_preflight_rejects_a_corrupt_later_member() {
+        let path = temporary_gzip_sql_file(b"INSERT INTO t VALUES (1);\n").await;
+        let second = temporary_gzip_sql_file(b"INSERT INTO t VALUES (2);\n").await;
+        let mut bytes = tokio::fs::read(&path).await.unwrap();
+        bytes.extend(tokio::fs::read(&second).await.unwrap());
+
+        let token = CancellationToken::new();
+        tokio::fs::write(&path, &bytes).await.unwrap();
+        assert!(preflight_connection_directives(&[&path], SqlFileEncoding::Auto, None, true, false, &token)
+            .await
+            .is_ok());
+
+        // The footer begins with the CRC32 of the second member's contents.
+        let crc = bytes.len() - 8;
+        bytes[crc] ^= 1;
+        tokio::fs::write(&path, bytes).await.unwrap();
+        let result = preflight_connection_directives(&[&path], SqlFileEncoding::Auto, None, true, false, &token).await;
+
+        tokio::fs::remove_file(path).await.unwrap();
+        tokio::fs::remove_file(second).await.unwrap();
+        assert!(matches!(result, Err(error) if error.contains("Failed to read compressed SQL file")));
     }
 
     #[tokio::test]

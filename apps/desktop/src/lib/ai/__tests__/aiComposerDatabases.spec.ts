@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resolveComposerDatabaseReset, toggleSelectedDatabase, withDatabaseSelected, type AiComposerScope } from "@/lib/ai/aiComposerDatabases";
 
 function scope(overrides: Partial<AiComposerScope> = {}): AiComposerScope {
-  return { conversationId: "conv-1", connectionId: "conn-b", namespace: "appdb", ...overrides };
+  return { conversationId: "conv-1", saved: true, connectionId: "conn-b", namespace: "appdb", ...overrides };
 }
 
 describe("resolveComposerDatabaseReset (#12972)", () => {
@@ -33,7 +33,16 @@ describe("resolveComposerDatabaseReset (#12972)", () => {
   it("resets when a new chat is swapped for a persisted chat on the same namespace", () => {
     // The selection belongs to the chat on screen; a different conversation must
     // never inherit context databases (#9902).
-    expect(resolveComposerDatabaseReset(scope({ conversationId: "" }), scope({ conversationId: "conv-1" }), ["appdb", "other"])).toEqual(["appdb"]);
+    expect(resolveComposerDatabaseReset(scope({ conversationId: "", saved: false }), scope({ conversationId: "conv-1" }), ["appdb", "other"])).toEqual(["appdb"]);
+  });
+
+  it("keeps the selection when a new chat gets its id", () => {
+    const draft = scope({ conversationId: "", saved: false });
+    const named = scope({ saved: false });
+    expect(resolveComposerDatabaseReset(draft, named, ["appdb", "other"])).toBeNull();
+    // Saving the chat afterwards is no switch either.
+    expect(resolveComposerDatabaseReset(named, scope(), ["appdb", "other"])).toBeNull();
+    expect(resolveComposerDatabaseReset(draft, scope({ saved: false, connectionId: "conn-c" }), ["appdb", "other"])).toEqual(["appdb"]);
   });
 
   it("returns an empty selection for an engine without a namespace", () => {

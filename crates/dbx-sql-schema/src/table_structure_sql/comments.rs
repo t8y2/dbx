@@ -51,7 +51,7 @@ pub(super) fn build_table_comment_sql(options: &TableStructureSqlOptions, warnin
         StructureDialect::Postgres if options.table_type.as_deref() == Some("materialized_view") => {
             vec![format!("COMMENT ON MATERIALIZED VIEW {table} IS {quoted};")]
         }
-        StructureDialect::SapHana if options.table_type.as_deref() == Some("view") => {
+        StructureDialect::Dameng | StructureDialect::SapHana if options.table_type.as_deref() == Some("view") => {
             vec![format!("COMMENT ON VIEW {table} IS {quoted};")]
         }
         StructureDialect::Postgres
@@ -412,6 +412,23 @@ mod tests {
         let result = crate::table_structure_sql::build_table_structure_change_sql(options);
         assert!(result.statements.is_empty());
         assert!(result.warnings.is_empty());
+    }
+
+    #[test]
+    fn dameng_table_or_view_comment_uses_the_relation_kind() {
+        for (table_type, target) in [(None, "TABLE"), (Some("table"), "TABLE"), (Some("view"), "VIEW")] {
+            let mut options = pg_comment_options(false);
+            options.database_type = Some(DatabaseType::Dameng);
+            options.table_type = table_type.map(str::to_owned);
+            options.table_comment = Some("owner's note".into());
+            let result = crate::table_structure_sql::build_table_structure_change_sql(options);
+
+            assert_eq!(
+                result.statements,
+                [format!("COMMENT ON {target} \"de_sk\".\"vmes_base_destination\" IS 'owner''s note';")]
+            );
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        }
     }
 
     #[test]

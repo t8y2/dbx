@@ -104,18 +104,17 @@ pub(super) async fn try_copy(
         return Err("Cancelled".into());
     }
 
-    // Match the regular transfer's tolerance of zero dates. Reset session settings
+    // Match the regular transfer's tolerance of zero dates and keep an id of 0. Reset session settings
     // before returning the connection, including if the future is dropped.
     conn.reset_connection(true);
     let tolerant_mode = sql_mode
         .split(',')
         .filter(|mode| !matches!(*mode, "NO_ZERO_DATE" | "NO_ZERO_IN_DATE"))
+        .chain(["NO_AUTO_VALUE_ON_ZERO"])
         .collect::<Vec<_>>()
         .join(",");
     let settings = tokio::time::timeout(checkout_timeout, async {
-        if tolerant_mode != sql_mode {
-            conn.exec_drop("SET SESSION sql_mode = ?", (tolerant_mode,)).await?;
-        }
+        conn.exec_drop("SET SESSION sql_mode = ?", (tolerant_mode,)).await?;
         if skip_foreign_key_checks {
             conn.query_drop("SET SESSION FOREIGN_KEY_CHECKS = 0").await?;
         }

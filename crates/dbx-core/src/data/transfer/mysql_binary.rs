@@ -232,6 +232,7 @@ pub(super) async fn copy(
     let rows_per_batch = MAX_BATCH_ROWS.min(MAX_PARAMS / width);
     let bytes_per_batch = plan.packet_limit.min(MAX_BATCH_BYTES);
     crate::query::check_read_only_for_connection(plan.state, plan.source_pool_key, plan.select).await?;
+    wait(write_timeout, target.query_drop(super::MYSQL_KEEP_ZERO_IDS_SQL), false).await?;
     let result = wait(read_timeout, source.exec_iter(plan.select, ()), false).await?;
     let mut reader = Reader {
         result,

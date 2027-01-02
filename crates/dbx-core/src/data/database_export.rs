@@ -2165,7 +2165,7 @@ pub fn build_export_insert_statements_excluding(
 
 /// Whether MySQL would replace `value` with a newly generated id when it is inserted into
 /// an `AUTO_INCREMENT` column.
-fn is_mysql_zero_auto_increment_value(value: &Value) -> bool {
+pub(crate) fn is_mysql_zero_auto_increment_value(value: &Value) -> bool {
     match value {
         Value::Number(number) => number.as_f64() == Some(0.0),
         Value::String(text) => text.trim().parse::<f64>() == Ok(0.0),

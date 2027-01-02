@@ -3262,20 +3262,58 @@ static MYSQL_ZERO_DATE_LITERAL_RE: std::sync::LazyLock<Regex> = std::sync::LazyL
 /// with `with_reset_connection`, and the connection is reset before its next use
 /// (covered by `live_mysql_transfer_copies_zero_dates_under_strict_target_sql_mode`).
 ///
-/// Returns `None` when the batch has no zero date literal, so ordinary batches (and
-/// MySQL-protocol servers without `sql_mode`) are sent unchanged.
-fn mysql_zero_date_tolerant_write_sql(sql: &str) -> Option<String> {
-    if !MYSQL_ZERO_DATE_LITERAL_RE.is_match(sql) {
+/// With `keep_zero_ids` the batch also keeps a `0` in an `AUTO_INCREMENT` column, which MySQL
+/// would otherwise replace with a new id.
+///
+/// Returns `None` when the batch needs neither, so ordinary batches (and MySQL-protocol
+/// servers without `sql_mode`) are sent unchanged.
+fn mysql_tolerant_write_sql(sql: &str, keep_zero_ids: bool) -> Option<String> {
+    let mut mode = "@@SESSION.sql_mode".to_string();
+    if MYSQL_ZERO_DATE_LITERAL_RE.is_match(sql) {
+        mode = "TRIM(BOTH ',' FROM REPLACE(REPLACE(CONCAT(',', @@SESSION.sql_mode, ','), \
+                ',NO_ZERO_IN_DATE,', ','), ',NO_ZERO_DATE,', ','))"
+            .to_string();
+    } else if !keep_zero_ids {
         return None;
+    }
+    if keep_zero_ids {
+        mode = format!("CONCAT({mode}, ',NO_AUTO_VALUE_ON_ZERO')");
     }
     let statement = sql.trim_end().trim_end_matches(';');
     Some(format!(
         "SET @dbx_transfer_sql_mode = @@SESSION.sql_mode;\n\
-         SET SESSION sql_mode = TRIM(BOTH ',' FROM REPLACE(REPLACE(CONCAT(',', @@SESSION.sql_mode, ','), \
-         ',NO_ZERO_IN_DATE,', ','), ',NO_ZERO_DATE,', ','));\n\
+         SET SESSION sql_mode = {mode};\n\
          {statement};\n\
          SET SESSION sql_mode = @dbx_transfer_sql_mode"
     ))
+}
+
+/// For sessions that only write the rows of one transfer. MySQL gives an inserted `0` a new
+/// id otherwise, and every reference to that row breaks.
+const MYSQL_KEEP_ZERO_IDS_SQL: &str = "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO')";
+
+/// Where a row can hold an id that MySQL would replace if it is `0`. A key of another database
+/// can become an `AUTO_INCREMENT` column too, and an existing target can number a column that
+/// the source doesn't.
+fn mysql_zero_id_indexes(
+    columns: &[db::ColumnInfo],
+    write_names: &[String],
+    target_columns: &[db::ColumnInfo],
+) -> Vec<usize> {
+    let generated = |column: &db::ColumnInfo| {
+        column.extra.as_deref().is_some_and(|extra| extra.to_ascii_lowercase().contains("auto_increment"))
+    };
+    columns
+        .iter()
+        .zip(write_names)
+        .enumerate()
+        .filter(|(_, (column, name))| {
+            column.is_primary_key
+                || generated(column)
+                || transfer_target_column(target_columns, name).is_some_and(generated)
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 // One ordinary INSERT per row keeps strict-mode failures visible. Never replay a failed
@@ -3296,6 +3334,7 @@ async fn write_mysql_unique_rows(
     statements: &[String],
     offset: u64,
     table: &str,
+    keep_zero_ids: bool,
 ) -> Result<u64, String> {
     let PoolKind::Mysql(pool, _) = ensure_transfer_statement_pool(state, pool_key).await? else {
         return Err("Skipping duplicate keys requires native MySQL".into());
@@ -3306,6 +3345,13 @@ async fn write_mysql_unique_rows(
     let (_, _, _, seconds) = transfer_pool_context(state, pool_key).await;
     let timeout = query_timeout_duration(seconds);
     let mut conn = db::mysql::get_conn_with_timeout(&pool, pool.checkout_timeout()).await?;
+    if keep_zero_ids {
+        // The pool resets the session before its next use.
+        conn.reset_connection(true);
+        mysql_async::prelude::Queryable::query_drop(&mut conn, MYSQL_KEEP_ZERO_IDS_SQL)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     let mut inserted = 0;
     for (index, sql) in statements.iter().enumerate() {
         if is_cancelled(transfer_id).await {
@@ -3335,9 +3381,10 @@ async fn execute_transfer_write_statement(
     table: &str,
     schema: &str,
     needs_identity_insert: bool,
+    keep_zero_ids: bool,
 ) -> Result<(), String> {
     if *target_db_type == DatabaseType::Mysql {
-        if let Some(wrapped) = mysql_zero_date_tolerant_write_sql(sql) {
+        if let Some(wrapped) = mysql_tolerant_write_sql(sql, keep_zero_ids) {
             execute_on_pool(state, target_pool_key, &wrapped).await?;
             return Ok(());
         }
@@ -17992,6 +18039,19 @@ where
             return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
         }
     }
+    // Doris, StarRocks and the like don't know the mode.
+    let zero_id_indexes = if *target_db_type == DatabaseType::Mysql
+        && state
+            .configs
+            .read()
+            .await
+            .get(&request.target_connection_id)
+            .is_some_and(supports_transfer_target_foreign_key_checks)
+    {
+        mysql_zero_id_indexes(&writable_columns, &write_col_names, &target_columns)
+    } else {
+        Vec::new()
+    };
     let mut target_conn;
     let mut transaction = if request.transaction_per_table {
         use mysql_table_transaction::TableTransaction;
@@ -18179,6 +18239,11 @@ where
             }
             normalize_postgres_transfer_bytea(&mut result.rows, &writable_columns, source_db_type, target_db_type);
             let write_rows = result.rows;
+            let keep_zero_ids = zero_id_indexes.iter().any(|index| {
+                write_rows
+                    .iter()
+                    .any(|row| row.get(*index).is_some_and(crate::database_export::is_mysql_zero_auto_increment_value))
+            });
             let elapsed_encode = &mut elapsed_encode;
             let elapsed_write = &mut elapsed_write;
             let (write_col_names, col_types, target_table, pk_columns, effective_mode) =
@@ -18236,15 +18301,18 @@ where
                         &write_statements,
                         offset,
                         target_table,
+                        keep_zero_ids,
                     )
                     .await;
                 }
                 for (statement_index, batch_sql) in write_statements.iter().enumerate() {
                     let result = if let Some(tx) = tx.as_mut() {
-                        tx.write(state, target_pool_key, &request.transfer_id, batch_sql).await
+                        let wrapped = if keep_zero_ids { mysql_tolerant_write_sql(batch_sql, true) } else { None };
+                        let sql = wrapped.as_deref().unwrap_or(batch_sql);
+                        tx.write(state, target_pool_key, &request.transfer_id, sql).await
                     } else {
                         match writer.as_deref_mut() {
-                            Some(writer) if !MYSQL_ZERO_DATE_LITERAL_RE.is_match(batch_sql) => {
+                            Some(writer) if !keep_zero_ids && !MYSQL_ZERO_DATE_LITERAL_RE.is_match(batch_sql) => {
                                 writer.write(state, target_pool_key, batch_sql).await
                             }
                             _ => {
@@ -18256,6 +18324,7 @@ where
                                     target_table,
                                     &request.target_schema,
                                     writes_identity_insert_columns,
+                                    keep_zero_ids,
                                 )
                                 .await
                             }
@@ -33321,7 +33390,7 @@ SELECT 1 FROM dual"#
     #[test]
     fn mysql_zero_date_write_sql_relaxes_only_zero_date_flags_around_the_batch() {
         let insert = "INSERT INTO `t` (`id`, `d`) VALUES (1, '2026-11-10'), (2, '0000-00-00 00:00:00');";
-        let wrapped = mysql_zero_date_tolerant_write_sql(insert).expect("zero date batch is wrapped");
+        let wrapped = mysql_tolerant_write_sql(insert, false).expect("zero date batch is wrapped");
         assert_eq!(
             wrapped,
             "SET @dbx_transfer_sql_mode = @@SESSION.sql_mode;\n\
@@ -33330,18 +33399,43 @@ SELECT 1 FROM dual"#
              INSERT INTO `t` (`id`, `d`) VALUES (1, '2026-11-10'), (2, '0000-00-00 00:00:00');\n\
              SET SESSION sql_mode = @dbx_transfer_sql_mode"
         );
-        assert!(mysql_zero_date_tolerant_write_sql("INSERT INTO t VALUES ('2026-00-00')").is_some());
-        assert!(mysql_zero_date_tolerant_write_sql("INSERT INTO t VALUES ('2026-05-00 08:00:00')").is_some());
+        assert!(mysql_tolerant_write_sql("INSERT INTO t VALUES ('2026-00-00')", false).is_some());
+        assert!(mysql_tolerant_write_sql("INSERT INTO t VALUES ('2026-05-00 08:00:00')", false).is_some());
     }
 
     #[test]
     fn mysql_zero_date_write_sql_leaves_ordinary_batches_unchanged() {
         assert_eq!(
-            mysql_zero_date_tolerant_write_sql(
-                "INSERT INTO t VALUES ('2026-11-10 00:00:00', '2000-10-01', 'code 1000-00', 20260000)"
+            mysql_tolerant_write_sql(
+                "INSERT INTO t VALUES ('2026-11-10 00:00:00', '2000-10-01', 'code 1000-00', 20260000)",
+                false
             ),
             None
         );
+    }
+
+    #[test]
+    fn mysql_write_sql_keeps_zero_ids_only_where_an_id_can_be_generated() {
+        let wrapped = mysql_tolerant_write_sql("INSERT INTO t VALUES (0, 'a');", true).unwrap();
+        assert_eq!(
+            wrapped,
+            "SET @dbx_transfer_sql_mode = @@SESSION.sql_mode;\n\
+             SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO');\n\
+             INSERT INTO t VALUES (0, 'a');\n\
+             SET SESSION sql_mode = @dbx_transfer_sql_mode"
+        );
+        let both = mysql_tolerant_write_sql("INSERT INTO t VALUES (0, '0000-00-00')", true).unwrap();
+        assert!(both.contains("',NO_ZERO_DATE,', ',')), ',NO_AUTO_VALUE_ON_ZERO');"), "{both}");
+
+        let columns = [
+            db::ColumnInfo { extra: Some("auto_increment".to_string()), ..test_column("seq", "INT") },
+            test_column("amount", "INT"),
+            db::ColumnInfo { is_primary_key: true, ..test_column("id", "INT") },
+        ];
+        let names = ["seq", "amount", "id"].map(String::from);
+        assert_eq!(mysql_zero_id_indexes(&columns, &names, &[]), [0, 2]);
+        let target = [db::ColumnInfo { extra: Some("auto_increment".to_string()), ..test_column("Amount", "INT") }];
+        assert_eq!(mysql_zero_id_indexes(&columns, &names, &target), [0, 1, 2]);
     }
 
     #[test]

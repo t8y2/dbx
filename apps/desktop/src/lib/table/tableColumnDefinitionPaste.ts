@@ -4,7 +4,7 @@ import { tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructur
 import type { EditableStructureColumn } from "@/lib/table/tableStructureEditorSql";
 
 export const COLUMN_PASTE_MAX_LENGTH = 65536;
-export type ColumnPasteErrorCode = "syntax" | "unsupported" | "ambiguous" | "duplicate" | "tooLarge" | "precision";
+export type ColumnPasteErrorCode = "syntax" | "unsupported" | "ambiguous" | "duplicate" | "nullablePrimaryKey" | "tooLarge" | "precision";
 export interface ColumnPasteDiagnostic {
   code: ColumnPasteErrorCode;
   line: number;
@@ -318,7 +318,7 @@ function parseColumn(tokens: SqlSemanticToken[], source: string): PastedColumnDe
 }
 
 /** All-or-nothing import; existing names include rows marked for deletion. */
-export function parseTableColumnDefinitions(text: string, existingNames: readonly string[] = []): ColumnPasteResult {
+export function parseTableColumnDefinitions(text: string, existingNames: readonly string[] = [], targets?: ReadonlyMap<string, EditableStructureColumn>): ColumnPasteResult {
   try {
     if (text.length > COLUMN_PASTE_MAX_LENGTH) throw new ColumnPasteError("tooLarge", 0, "");
     const allTokens = tokenizeSqlSemantic(text, "mysql", { mysqlDashCommentRequiresWhitespace: true, mysqlBackslashEscape: true });
@@ -385,6 +385,7 @@ export function parseTableColumnDefinitions(text: string, existingNames: readonl
       const column = parseColumn(tokens.slice(definitionStart, index), source);
       const key = tableStructureIdentifierComparisonKey(column.name, "mysql");
       if (names.has(key)) throw new ColumnPasteError("duplicate", tokens[definitionStart].span.start, column.name);
+      if (column.isNullable && targets?.get(key)?.isPrimaryKey) throw new ColumnPasteError("nullablePrimaryKey", tokens[definitionStart].span.start, column.name);
       names.add(key);
       columns.push(column);
       start = index + 1;
@@ -399,4 +400,55 @@ export function parseTableColumnDefinitions(text: string, existingNames: readonl
 
 export function createPastedColumnDrafts(columns: readonly PastedColumnDefinition[], createId: () => string): EditableStructureColumn[] {
   return columns.map((column) => ({ ...column, id: `new:${createId()}`, extra: { ...column.extra }, enumValues: column.enumValues ? [...column.enumValues] : undefined }));
+}
+
+function pasteNameKey(name: string) {
+  return tableStructureIdentifierComparisonKey(name, "mysql");
+}
+
+/** Only a unique, editable target may be replaced. A pending rename also
+ * reserves its old name so paste cannot accidentally reuse it before Save. */
+export function planTableColumnPaste(text: string, existing: readonly EditableStructureColumn[]) {
+  const byName = new Map<string, EditableStructureColumn>();
+  const blocked: string[] = [];
+  for (const column of existing) {
+    const key = pasteNameKey(column.name);
+    if (column.original && pasteNameKey(column.original.name) !== key) blocked.push(column.original.name);
+    if (byName.has(key) || column.markedForDrop || column.extra.generated !== undefined || /\b(?:(?:VIRTUAL|STORED) GENERATED|GENERATED ALWAYS AS)\b/i.test(column.original?.extra ?? "")) blocked.push(column.name);
+    byName.set(key, column);
+  }
+  const parsed = parseTableColumnDefinitions(text, blocked, byName);
+  const replacements = new Map<string, EditableStructureColumn>();
+  for (const column of parsed.columns) {
+    const target = byName.get(pasteNameKey(column.name));
+    if (!target) continue;
+    replacements.set(column.name, target);
+  }
+  // The approval applies to this input and these exact drafts, not to new
+  // matches after a metadata refresh or concurrent edit.
+  const confirmation = replacements.size ? JSON.stringify([text, ...replacements.values()]) : "";
+  return { ...parsed, replacements, confirmation };
+}
+
+export function prepareTableColumnPaste(text: string, existing: readonly EditableStructureColumn[], confirmation: string, createId: () => string) {
+  const plan = planTableColumnPaste(text, existing);
+  if (plan.diagnostics.length || !plan.columns.length || plan.confirmation !== confirmation) return undefined;
+  const additions: EditableStructureColumn[] = [];
+  const replacements = new Map<string, EditableStructureColumn>();
+  for (const definition of plan.columns) {
+    const target = plan.replacements.get(definition.name);
+    if (target) {
+      replacements.set(target.id, {
+        ...definition,
+        id: target.id,
+        name: target.name,
+        original: target.original,
+        originalPosition: target.originalPosition,
+        isPrimaryKey: target.isPrimaryKey,
+      });
+    } else {
+      additions.push(...createPastedColumnDrafts([definition], createId));
+    }
+  }
+  return { additions, replacements };
 }

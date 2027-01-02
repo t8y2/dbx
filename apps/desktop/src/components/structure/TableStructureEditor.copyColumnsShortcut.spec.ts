@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   connection: { id: "structure-test", name: "MySQL", db_type: "mysql" as string, driver_label: "MySQL", driver_profile: null as string | null },
   ensureConnected: vi.fn(),
   executeQuery: vi.fn(),
+  buildSingleColumnAlterSql: vi.fn(),
   listDataTypes: vi.fn(),
   buildTableStructureChangeSql: vi.fn(),
   previewSqliteTableStructureChange: vi.fn(),
@@ -214,6 +215,7 @@ vi.mock("@/lib/common/clipboard", async (importOriginal) => ({
   copyToClipboard: (...args: unknown[]) => mocks.copyToClipboard(...args),
 }));
 vi.mock("@/lib/backend/api", () => ({
+  buildSingleColumnAlterSql: mocks.buildSingleColumnAlterSql,
   executeQuery: mocks.executeQuery,
   listDataTypes: mocks.listDataTypes,
   buildTableStructureChangeSql: mocks.buildTableStructureChangeSql,
@@ -484,6 +486,39 @@ describe("TableStructureEditor copy-fields-from-another-table shortcut (#13719)"
       if (originalExecCommand) Object.defineProperty(document, "execCommand", originalExecCommand);
       else Reflect.deleteProperty(document, "execCommand");
     }
+  });
+});
+
+describe("column grid paste", () => {
+  it("copies a selected row as ADD COLUMN and allows pasting the result back for explicit replacement", async () => {
+    const root = await mountEditor();
+    const grid = root.querySelector("[data-column-shortcut-grid]")!;
+    mocks.buildSingleColumnAlterSql.mockResolvedValue({ statements: ["ALTER TABLE `users` ADD COLUMN `id` INT NOT NULL;"], warnings: [] });
+    root.querySelector<HTMLElement>("[data-column-name-input]")!.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await nextTick();
+    const copy = new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true });
+    grid.dispatchEvent(copy);
+    expect(copy.defaultPrevented).toBe(true);
+    for (let i = 0; i < 8; i++) await nextTick();
+    expect(mocks.copyToClipboard).toHaveBeenCalledOnce();
+    expect(mocks.buildSingleColumnAlterSql).toHaveBeenCalledWith(expect.objectContaining({ column: expect.objectContaining({ id: "ddl-preview:existing:id" }) }));
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: () => mocks.copyToClipboard.mock.calls[0]![0] } });
+    grid.dispatchEvent(event);
+    await nextTick();
+    expect(root.querySelector('[data-testid="open-dialog"]')).not.toBeNull();
+    expect(root.querySelectorAll("[data-column-name-input]")).toHaveLength(1);
+  });
+  it("opens a preview instead of applying a mixed paste when a name already exists", async () => {
+    const root = await mountEditor();
+    const grid = root.querySelector("[data-column-shortcut-grid]")!;
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: () => "id BIGINT NOT NULL, label TEXT" } });
+    grid.dispatchEvent(event);
+    await nextTick();
+    expect(event.defaultPrevented).toBe(true);
+    expect(root.querySelector('[data-testid="open-dialog"]')).not.toBeNull();
+    expect(root.querySelectorAll("[data-column-name-input]")).toHaveLength(1);
   });
 });
 

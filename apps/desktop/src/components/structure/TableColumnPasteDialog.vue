@@ -5,27 +5,37 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Info } from "@lucide/vue";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { parseTableColumnDefinitions } from "@/lib/table/tableColumnDefinitionPaste";
+import type { EditableStructureColumn } from "@/lib/table/tableStructureEditorSql";
+import { planTableColumnPaste } from "@/lib/table/tableColumnDefinitionPaste";
 
-const props = defineProps<{ open: boolean; disabled: boolean; existingNames: string[] }>();
-const emit = defineEmits<{ "update:open": [open: boolean]; import: [text: string] }>();
+const props = defineProps<{ open: boolean; disabled: boolean; existingColumns: EditableStructureColumn[]; initialText?: string }>();
+const emit = defineEmits<{ "update:open": [open: boolean]; import: [text: string, confirmation: string] }>();
 const { t } = useI18n();
-const text = ref("");
+const text = ref(props.initialText ?? "");
+const replace = ref(false);
 const inputId = useId();
 const inputRef = ref<HTMLTextAreaElement>();
-const result = computed(() => parseTableColumnDefinitions(text.value, props.existingNames));
-const canImport = computed(() => !props.disabled && result.value.columns.length > 0 && !result.value.diagnostics.length);
+const result = computed(() => planTableColumnPaste(text.value, text.value ? props.existingColumns : []));
+const addCount = computed(() => result.value.columns.length - result.value.replacements.size);
+watch(
+  () => result.value.confirmation,
+  () => {
+    replace.value = false;
+  },
+);
+const canImport = computed(() => !props.disabled && (!result.value.replacements.size || replace.value) && result.value.columns.length > 0 && !result.value.diagnostics.length);
 const example = "create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Created at',\nupdate_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Updated at'";
 
 watch(
   () => props.open,
-  () => {
-    text.value = "";
+  (open) => {
+    text.value = open ? (props.initialText ?? "") : "";
+    replace.value = false;
   },
 );
 
 function submit() {
-  if (canImport.value) emit("import", text.value);
+  if (canImport.value) emit("import", text.value, result.value.confirmation);
 }
 
 function focusInput(event: Event) {
@@ -88,7 +98,11 @@ function onKeydown(event: KeyboardEvent) {
           <code v-if="diagnostic.detail" class="mt-1 block max-h-20 overflow-auto whitespace-pre-wrap break-all">{{ diagnostic.detail }}</code>
         </div>
         <div v-if="result.columns.length" class="space-y-2">
-          <p class="text-sm text-muted-foreground" aria-live="polite">{{ t("tableColumnPaste.preview", { count: result.columns.length }) }}</p>
+          <p v-if="addCount" class="text-sm text-muted-foreground" aria-live="polite">{{ t("tableColumnPaste.preview", { count: addCount }) }}</p>
+          <label v-if="result.replacements.size" class="flex items-center gap-2 rounded-md border p-2 text-sm">
+            <input v-model="replace" type="checkbox" :disabled="disabled" data-column-paste-replace />
+            {{ t("tableColumnPaste.replaceMatching", { count: result.replacements.size }) }}
+          </label>
           <div class="max-h-64 overflow-auto rounded-md border">
             <table class="w-full text-left text-xs">
               <thead class="sticky top-0 bg-muted">
@@ -102,8 +116,12 @@ function onKeydown(event: KeyboardEvent) {
               </thead>
               <tbody>
                 <tr v-for="column in result.columns" :key="column.name" class="border-t align-top">
-                  <td class="break-all p-2 font-mono">{{ column.name }}</td>
                   <td class="break-all p-2 font-mono">
+                    {{ result.replacements.get(column.name)?.name ?? column.name }}
+                    <div v-if="result.replacements.has(column.name)" class="font-sans font-semibold text-primary">{{ t("tableColumnPaste.replace") }}</div>
+                  </td>
+                  <td class="break-all p-2 font-mono">
+                    <span v-if="result.replacements.has(column.name)" class="text-muted-foreground">{{ result.replacements.get(column.name)?.dataType }} → </span>
                     {{ column.dataType }}
                     <div v-if="column.extra.autoIncrement">AUTO_INCREMENT</div>
                     <div v-if="column.characterSet">CHARACTER SET {{ column.characterSet }}</div>
@@ -123,7 +141,7 @@ function onKeydown(event: KeyboardEvent) {
       </div>
       <DialogFooter>
         <Button variant="outline" @click="emit('update:open', false)">{{ t("common.cancel") }}</Button>
-        <Button :disabled="!canImport" data-column-paste-submit @click="submit">{{ t("tableColumnPaste.import", { count: result.columns.length }) }}</Button>
+        <Button :disabled="!canImport" data-column-paste-submit @click="submit">{{ result.replacements.size ? t("common.confirm") : t("tableColumnPaste.import", { count: result.columns.length }) }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

@@ -692,6 +692,234 @@ fn query_calls_known_side_effect_function(query: &Query) -> bool {
     .is_break()
 }
 
+/// Repeated infix operators (including generated TO_CLOB concatenations)
+/// build a left-deep expression. Even dropping a successfully parsed AST
+/// can exhaust a worker stack. Consult the dialect's precedence table while
+/// scanning tokens only, before constructing or visiting any statements.
+fn exceeds_expression_budget(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
+    const LIMIT: usize = 128;
+    if sql.len() < LIMIT {
+        return false;
+    }
+    let Ok(mut parser) = Parser::new(dialect).try_with_sql(sql) else {
+        // A tokenizer error cannot construct an AST. Keep the usual
+        // dialect-specific parse-error fallback for unsupported syntax.
+        return false;
+    };
+    // parse_set_operator takes &mut self but only inspects its token.
+    // Use a separate parser to avoid cloning tokens borrowed from the scanner.
+    let mut set_operators = Parser::new(dialect);
+    use sqlparser::keywords::Keyword;
+
+    // Commas separate sibling projections and arguments, not consecutive
+    // levels in one expression. Each scope contributes its deepest sibling.
+    // Keep set operations separate: SELECT lists do not end a UNION chain.
+    #[derive(Default, PartialEq, Eq)]
+    enum End {
+        #[default]
+        Statement,
+        Paren,
+        Bracket,
+        Brace,
+        Case,
+    }
+    #[derive(Default)]
+    struct Scope {
+        end: End,
+        operators: usize,
+        nested: usize,
+        max_sibling_depth: usize,
+        set_ops: usize,
+    }
+    impl Scope {
+        fn enter(&mut self, parents: &mut Vec<Self>, end: End) {
+            parents.push(std::mem::replace(self, Self { end, ..Self::default() }));
+        }
+
+        fn leave(&mut self, parents: &mut Vec<Self>, end: End) {
+            if self.end == end {
+                if let Some(mut parent) = parents.pop() {
+                    parent.nested = parent.nested.max(1 + self.depth());
+                    *self = parent;
+                }
+            }
+        }
+
+        fn depth(&self) -> usize {
+            self.set_ops + self.max_sibling_depth.max(self.operators + self.nested)
+        }
+
+        fn next_item(&mut self) {
+            self.max_sibling_depth = self.max_sibling_depth.max(self.operators + self.nested);
+            self.operators = 0;
+            self.nested = 0;
+        }
+    }
+    // MySQL allows minus as a column or function name. A set operator needs
+    // a quantifier or a query body on the right. Look through parentheses
+    // to distinguish minus(expr) from MINUS (SELECT ...), without parsing.
+    fn mysql_minus_starts_set_op(parser: &Parser<'_>) -> bool {
+        for offset in 1..=LIMIT {
+            match &parser.peek_nth_token_ref(offset).token {
+                Token::LParen => continue,
+                Token::Word(w) => {
+                    return match w.keyword {
+                        Keyword::ALL | Keyword::DISTINCT | Keyword::BY => offset == 1,
+                        Keyword::SELECT | Keyword::TABLE | Keyword::VALUES | Keyword::VALUE => true,
+                        Keyword::WITH | Keyword::INSERT | Keyword::UPDATE | Keyword::DELETE | Keyword::MERGE => {
+                            offset > 1
+                        }
+                        _ => false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+        // The nesting alone reaches the budget. Stay conservative.
+        true
+    }
+
+    let mut parents = Vec::new();
+    let mut scope = Scope::default();
+    let mysql = dialect.is::<MySqlDialect>();
+    let mut after_period = false;
+    let mut expects_operand = true;
+    loop {
+        let token = &parser.peek_token_ref().token;
+        match token {
+            Token::EOF => return false,
+            // A qualified name like t.case cannot open a CASE or split its arms.
+            Token::Word(_) if after_period => {}
+            Token::Word(w)
+                if mysql && w.keyword == Keyword::MINUS && (expects_operand || !mysql_minus_starts_set_op(&parser)) => {
+            }
+            Token::SemiColon if parents.is_empty() => scope = Scope::default(),
+            Token::Comma => scope.next_item(),
+            Token::LParen => scope.enter(&mut parents, End::Paren),
+            Token::LBracket | Token::LBrace => {
+                // Subscripts can themselves be chained. Keep their precedence
+                // in the parent even when an array/map contains commas.
+                let end = if *token == Token::LBracket { End::Bracket } else { End::Brace };
+                if parser.get_next_precedence().is_ok_and(|value| value > 0) {
+                    scope.operators += 1;
+                }
+                scope.enter(&mut parents, end);
+            }
+            Token::RParen => scope.leave(&mut parents, End::Paren),
+            Token::RBracket => scope.leave(&mut parents, End::Bracket),
+            Token::RBrace => scope.leave(&mut parents, End::Brace),
+            Token::Word(w) if w.keyword == Keyword::CASE => scope.enter(&mut parents, End::Case),
+            Token::Word(w) if w.keyword == Keyword::END => scope.leave(&mut parents, End::Case),
+            Token::Word(w)
+                if scope.end == End::Case && matches!(w.keyword, Keyword::WHEN | Keyword::THEN | Keyword::ELSE) =>
+            {
+                scope.next_item();
+            }
+            _ if set_operators.parse_set_operator(token).is_some() => {
+                scope.next_item();
+                scope.set_ops += 1;
+            }
+            _ if parser.get_next_precedence().is_ok_and(|value| value > 0) => scope.operators += 1,
+            _ => {}
+        }
+        if parents.len() + scope.depth() >= LIMIT {
+            return true;
+        }
+        // Even a query-shaped argument such as minus((SELECT 1)) is a call
+        // where the grammar requires an operand. A qualified t.select and a
+        // wildcard, however, can both complete the left side of a set op.
+        expects_operand = match token {
+            Token::LParen
+            | Token::Comma
+            | Token::Plus
+            | Token::Minus
+            | Token::Eq
+            | Token::Div
+            | Token::Mod
+            | Token::StringConcat
+            | Token::Neq
+            | Token::Lt
+            | Token::Gt
+            | Token::LtEq
+            | Token::GtEq => true,
+            Token::Word(w) if !after_period => matches!(
+                w.keyword,
+                Keyword::SELECT
+                    | Keyword::DISTINCT
+                    | Keyword::ALL
+                    | Keyword::WHEN
+                    | Keyword::THEN
+                    | Keyword::ELSE
+                    | Keyword::WHERE
+                    | Keyword::AND
+                    | Keyword::OR
+                    | Keyword::NOT
+            ),
+            _ => false,
+        };
+        after_period = *token == Token::Period;
+        parser.advance_token();
+    }
+}
+
+/// An oversized SELECT still has to pass the normal lexical write checks.
+/// Cover side-effect functions and locks that usually require an AST walk;
+/// do not infer read-only status from the leading keyword alone.
+fn oversized_select_is_read_only(
+    sql: &str,
+    dialect: &dyn sqlparser::dialect::Dialect,
+    db: Option<DatabaseType>,
+) -> bool {
+    let is_write = db.map_or_else(
+        || crate::query_execution_sql::is_write_sql(sql),
+        |db| crate::query_execution_sql::is_write_sql_for_database(sql, db),
+    );
+    if is_write || sql_contains_locking_clause(sql, dialect) {
+        return false;
+    }
+    Tokenizer::new(dialect, sql).tokenize().is_ok_and(|tokens| {
+        !tokens.iter().any(|token| match token {
+            Token::Word(word) => {
+                word.value.eq_ignore_ascii_case("INTO")
+                    || SIDE_EFFECT_SELECT_FUNCTIONS.iter().any(|name| word.value.eq_ignore_ascii_case(name))
+            }
+            Token::Assignment => true,
+            _ => false,
+        })
+    })
+}
+
+/// Preserve the highest risk in a script. Opaque mutations still need
+/// high-risk approval, but are not schema changes merely due to their size.
+fn oversized_sql_risk(
+    sql: &str,
+    dialect: &dyn sqlparser::dialect::Dialect,
+    database_type: Option<DatabaseType>,
+) -> SqlRisk {
+    let statements = match database_type {
+        Some(db) => crate::sql::split_sql_statements_for_database(sql, db),
+        None => crate::sql::split_sql_statements(sql),
+    };
+    let mut risk = SqlRisk::ReadOnly;
+    for statement in &statements {
+        let starts_with = |keywords: &[&str]| match database_type {
+            Some(db) => crate::sql::starts_with_executable_sql_keyword_for_database(statement, keywords, db),
+            None => crate::sql::starts_with_executable_sql_keyword(statement, keywords),
+        };
+        if starts_with(&["BEGIN", "COMMIT", "ROLLBACK", "START", "END", "SAVEPOINT", "RELEASE", "ABORT"]) {
+            return SqlRisk::Transaction;
+        }
+        if starts_with(&["CREATE", "ALTER", "DROP", "TRUNCATE", "GRANT", "REVOKE", "RENAME", "COMMENT"]) {
+            risk = SqlRisk::Ddl;
+        } else if risk == SqlRisk::ReadOnly
+            && (!starts_with(&["SELECT"]) || !oversized_select_is_read_only(statement, dialect, database_type))
+        {
+            risk = SqlRisk::Write;
+        }
+    }
+    risk
+}
+
 /// Classify SQL risk using sqlparser AST analysis.
 ///
 /// If parsing fails (non-standard SQL, non-SQL databases), falls back to
@@ -821,6 +1049,10 @@ pub fn is_dangerous_sql_for_database(sql: &str, database_type: DatabaseType) -> 
     let database_type_name = format!("{database_type:?}");
     let normalized = normalize_dialect(&database_type_name);
     let parser_dialect = resolve_dialect(normalized);
+    // An oversized mutation has no AST proof of an effective predicate.
+    if exceeds_expression_budget(sql, parser_dialect.as_ref()) {
+        return oversized_sql_risk(sql, parser_dialect.as_ref(), Some(database_type)) != SqlRisk::ReadOnly;
+    }
     let detect_select_into = supports_select_into_table_creation(database_type);
     let has_locking_clause = sql_contains_locking_clause(sql, parser_dialect.as_ref());
     // PostgreSQL-family and SQL Server SELECT INTO forms are represented in
@@ -875,12 +1107,15 @@ pub fn mcp_sql_has_forbidden_database_switch(sql: &str, database_type: DatabaseT
 }
 
 fn sql_has_use_statement(sql: &str, dialect: &dyn sqlparser::dialect::Dialect) -> bool {
-    if let Ok(statements) = Parser::parse_sql(dialect, sql) {
-        return statements.iter().any(|statement| matches!(statement, Statement::Use(_)));
+    let oversized = exceeds_expression_budget(sql, dialect);
+    if !oversized {
+        if let Ok(statements) = Parser::parse_sql(dialect, sql) {
+            return statements.iter().any(|statement| matches!(statement, Statement::Use(_)));
+        }
     }
 
     let Ok(tokens) = Tokenizer::new(dialect, sql).tokenize() else {
-        return false;
+        return oversized;
     };
     let mut statement_start = true;
     for token in tokens {
@@ -924,6 +1159,9 @@ fn classify_sql_risk_with_database(
     database_type: Option<DatabaseType>,
 ) -> Result<SqlRisk, String> {
     let parser_dialect = resolve_dialect(normalized_dialect);
+    if exceeds_expression_budget(sql, parser_dialect.as_ref()) {
+        return Ok(oversized_sql_risk(sql, parser_dialect.as_ref(), database_type));
+    }
     let detect_select_into = database_type.is_none();
     let has_locking_clause = sql_contains_locking_clause(sql, parser_dialect.as_ref());
     let has_dialect_specific_write = match database_type {
@@ -1449,6 +1687,9 @@ fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType)
         return ReadProof::Unproven;
     }
 
+    if exceeds_expression_budget(sql, &OracleDialect {}) {
+        return ReadProof::Unproven;
+    }
     let Ok(statements) = Parser::parse_sql(&OracleDialect {}, sql) else {
         // Oracle-only syntax the parser cannot handle (`AS OF TIMESTAMP` /
         // `AS OF SCN` flashback reads, `VERSIONS BETWEEN`) must not lose a
@@ -1495,6 +1736,9 @@ fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str
     }
     // The strict proof has NO keyword fallback: parse failure is Unproven, and
     // the API stays fail-closed even for callers that skipped pre-splitting.
+    if exceeds_expression_budget(sql, parser_dialect.as_ref()) {
+        return ReadProof::Unproven;
+    }
     let Ok(statements) = Parser::parse_sql(parser_dialect.as_ref(), sql) else {
         return ReadProof::Unproven;
     };
@@ -2253,6 +2497,259 @@ mod tests {
         ] {
             assert!(is_dangerous_sql_for_database(sql, DatabaseType::Postgres), "expected dangerous write: {sql}");
         }
+    }
+
+    #[test]
+    fn long_clob_updates_are_bounded_before_all_risk_parsers() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let sql = format!(
+                    "/* importing */ UPDATE t SET body = {} WHERE id = 7;",
+                    vec!["TO_CLOB('x')"; 16_000].join("||")
+                );
+                for db in
+                    [DatabaseType::Dameng, DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::Jdbc]
+                {
+                    assert_eq!(classify_sql_risk_for_database(&sql, db), Ok(SqlRisk::Write));
+                    assert!(is_dangerous_sql_for_database(&sql, db));
+                    assert!(!mcp_sql_has_forbidden_database_switch(&sql, db));
+                    assert!(mcp_sql_has_forbidden_database_switch(&format!("{sql} USE other_db;"), db));
+                }
+                assert_eq!(classify_sql_risk(&sql, "generic"), Ok(SqlRisk::Write));
+                assert_eq!(classify_sql_risk(&format!("{sql} ALTER TABLE t ADD n INT;"), "generic"), Ok(SqlRisk::Ddl));
+                assert_eq!(classify_sql_risk(&format!("{sql} COMMIT;"), "generic"), Ok(SqlRisk::Transaction));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn concat_budget_ignores_literals_and_comments_and_does_not_affect_short_updates() {
+        let pipes = "||".repeat(200);
+        let sql = format!("SELECT '{pipes}' /* {pipes} */");
+        assert_eq!(classify_sql_risk(&sql, "generic"), Ok(SqlRisk::ReadOnly));
+        let update = "UPDATE t SET body = TO_CLOB('a') || TO_CLOB('b') WHERE id = 7";
+        assert!(!is_dangerous_sql_for_database(update, DatabaseType::Oracle));
+    }
+
+    #[test]
+    fn wide_mysql_projections_still_require_the_full_read_only_proof() {
+        let db = DatabaseType::Mysql;
+        let projection = (0..256).map(|i| format!("COALESCE(t.v + {i}, 0) AS c{i}")).collect::<Vec<_>>().join(", ");
+        for sql in [
+            format!("SELECT {projection} FROM t"),
+            format!("SELECT * FROM (SELECT {projection} FROM t) AS wide"),
+            format!("SELECT CONCAT({}) FROM t", vec!["v + 1"; 256].join(", ")),
+        ] {
+            assert!(!exceeds_expression_budget(&sql, &MySqlDialect {}));
+            assert_eq!(prove_read_only_for_database(&sql, db), ReadProof::ProvenReadOnly);
+        }
+        for suffix in [", @x := 1 FROM t", ", unknown_udf(v) FROM t", " FROM t FOR UPDATE", " FROM t; DELETE FROM t"] {
+            let sql = format!("SELECT {projection}{suffix}");
+            assert_eq!(prove_read_only_for_database(&sql, db), ReadProof::Unproven, "{suffix}");
+        }
+    }
+
+    #[test]
+    fn mysql_keyword_columns_remain_shallow_and_require_a_read_proof() {
+        let db = DatabaseType::Mysql;
+        for column in ["t.case", "t.union", "t.intersect", "t.except", "t.minus", "minus"] {
+            let wide = (0..160).map(|i| format!("{column} + {i} AS c{i}")).collect::<Vec<_>>().join(", ");
+            let query = format!("SELECT {wide}, v FROM t ORDER BY id");
+            assert!(!exceeds_expression_budget(&query, &MySqlDialect {}), "{column}");
+            assert_eq!(prove_read_only_for_database(&query, db), ReadProof::ProvenReadOnly, "{column}");
+            let unsafe_query = format!("SELECT {wide}, unknown_udf(v) FROM t");
+            assert_eq!(prove_read_only_for_database(&unsafe_query, db), ReadProof::Unproven, "{column}");
+        }
+    }
+
+    #[test]
+    fn mysql_minus_column_can_follow_an_operator_or_case_arm() {
+        for expr in ["1 + minus", "-minus", "CASE WHEN v > 0 THEN minus ELSE 0 END", "v * minus + minus"] {
+            let wide = (0..160).map(|i| format!("{expr} AS c{i}")).collect::<Vec<_>>().join(", ");
+            let query = format!("SELECT {wide} FROM t");
+            assert!(!exceeds_expression_budget(&query, &MySqlDialect {}), "{expr}");
+            assert_eq!(prove_read_only_for_database(&query, DatabaseType::Mysql), ReadProof::ProvenReadOnly, "{expr}");
+        }
+        let deep = format!("SELECT {} FROM t", vec!["minus"; 256].join(" + "));
+        assert!(exceeds_expression_budget(&deep, &MySqlDialect {}));
+    }
+
+    #[test]
+    fn mysql_minus_calls_are_not_set_operations_or_allowlisted_functions() {
+        for argument in ["1", "((v + 1))", "coalesce(v, 0)", "value", "(SELECT 1)", "/* arg */ ((SELECT 1))"] {
+            let query = format!("SELECT {} FROM t", vec![format!("minus({argument})"); 160].join(", "));
+            assert!(!exceeds_expression_budget(&query, &MySqlDialect {}), "{argument}");
+            assert_eq!(prove_read_only_for_database(&query, DatabaseType::Mysql), ReadProof::Unproven);
+        }
+    }
+
+    #[test]
+    fn mysql_minus_query_shaped_arguments_follow_expression_boundaries() {
+        for expr in [
+            "1 + minus(value)",
+            "CASE WHEN v THEN minus((SELECT 1)) ELSE minus(value) END",
+            "coalesce(minus(value), 0)",
+        ] {
+            let sql = format!("SELECT {} FROM t", vec![expr; 160].join(", "));
+            assert!(!exceeds_expression_budget(&sql, &MySqlDialect {}), "{expr}");
+            assert_eq!(prove_read_only_for_database(&sql, DatabaseType::Mysql), ReadProof::Unproven);
+        }
+        for lhs in ["SELECT *", "SELECT t.select", "SELECT minus(value)", "SELECT t.all"] {
+            let sql = format!("{lhs}{}", " MINUS (SELECT 1)".repeat(160));
+            assert!(exceeds_expression_budget(&sql, &MySqlDialect {}), "{lhs}");
+        }
+    }
+
+    #[test]
+    fn mysql_keyword_columns_do_not_reset_an_enclosing_case_expression() {
+        for column in ["t.when", "t.then", "t.else"] {
+            let chain = vec![column; 256].join(" + ");
+            let query = format!("SELECT CASE WHEN v = 1 THEN {chain} ELSE 0 END FROM t");
+            assert!(exceeds_expression_budget(&query, &MySqlDialect {}), "{column}");
+            assert_eq!(prove_read_only_for_database(&query, DatabaseType::Mysql), ReadProof::Unproven);
+        }
+    }
+
+    #[test]
+    fn mysql_keyword_columns_do_not_hide_real_set_operations() {
+        for lhs in ["SELECT t.select", "SELECT t.minus", "SELECT minus", "SELECT 1 AS minus"] {
+            let query = vec![lhs; 160].join(" MINUS ");
+            assert!(exceeds_expression_budget(&query, &MySqlDialect {}), "{lhs}");
+        }
+
+        for rhs in [
+            "ALL SELECT 2",
+            "DISTINCT SELECT 2",
+            "BY NAME SELECT 2",
+            "(SELECT 2)",
+            "((/* nested */ SELECT 2))",
+            "(WITH c AS (SELECT 2) SELECT * FROM c)",
+            "TABLE t",
+            "VALUES (2)",
+            "VALUE (2)",
+        ] {
+            let query = format!("SELECT 1{}", format!(" MINUS /* target */ {rhs}").repeat(160));
+            assert!(exceeds_expression_budget(&query, &MySqlDialect {}), "{rhs}");
+        }
+    }
+
+    #[test]
+    fn array_and_map_commas_do_not_reset_the_enclosing_chain() {
+        let pg = PostgreSqlDialect {};
+        let sql = format!("SELECT {}", vec!["ARRAY[1,2]"; 256].join(" || "));
+        assert!(exceeds_expression_budget(&sql, &pg));
+        let subscripts = format!("SELECT a{} FROM t", "[1]".repeat(256));
+        assert!(exceeds_expression_budget(&subscripts, &pg));
+        let maps = format!("SELECT {}", vec!["{'a': 1, 'b': 2}"; 256].join(" || "));
+        assert!(exceeds_expression_budget(&maps, &DuckDbDialect {}));
+        let projections = format!("SELECT {}", vec!["ARRAY[1,2] || ARRAY[3,4]"; 256].join(", "));
+        assert!(!exceeds_expression_budget(&projections, &pg));
+    }
+
+    #[test]
+    fn case_arms_are_siblings_but_chained_results_still_count() {
+        let mysql = MySqlDialect {};
+        let arms = (0..160).map(|i| format!("WHEN v = {i} THEN v + {i}")).collect::<Vec<_>>().join(" ");
+        let sql = format!("SELECT CASE {arms} ELSE -1 END FROM t");
+        assert!(!exceeds_expression_budget(&sql, &mysql));
+        assert_eq!(prove_read_only_for_database(&sql, DatabaseType::Mysql), ReadProof::ProvenReadOnly);
+        let chain = vec!["CASE WHEN v = 1 THEN 0 ELSE 1 END"; 256].join(" + ");
+        assert!(exceeds_expression_budget(&format!("SELECT {chain} FROM t"), &mysql));
+        assert!(exceeds_expression_budget(&format!("SELECT CASE WHEN v = 1 THEN {chain} ELSE 1 END FROM t"), &mysql));
+    }
+
+    #[test]
+    fn sibling_lists_cannot_hide_deep_operator_and_set_chains() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let db = DatabaseType::Mysql;
+                for sql in [
+                    format!("SELECT {}", vec!["COALESCE(1, 0)"; 4096].join(" + ")),
+                    format!("SELECT a, COALESCE(0, {}) FROM t", vec!["1"; 4096].join(" + ")),
+                    format!("SELECT {}(1{})", "1 + ".repeat(70), " + 1".repeat(70)),
+                    format!("SELECT {}1{}", "(".repeat(256), ")".repeat(256)),
+                    vec!["SELECT 1, 2"; 4096].join(" UNION ALL "),
+                ] {
+                    assert!(exceeds_expression_budget(&sql, &MySqlDialect {}));
+                    assert_eq!(prove_read_only_for_database(&sql, db), ReadProof::Unproven);
+                }
+                let minus = vec!["SELECT 1, 2 FROM dual"; 4096].join(" MINUS ");
+                assert!(exceeds_expression_budget(&minus, &OracleDialect {}));
+                assert_eq!(classify_sql_risk_for_database(&minus, DatabaseType::Oracle), Ok(SqlRisk::ReadOnly));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn set_operation_budget_tracks_the_parser_and_preserves_risk() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let db = DatabaseType::Oracle;
+                let dialect = OracleDialect {};
+                for op in ["MINUS", "UNION ALL", "INTERSECT", "EXCEPT"] {
+                    let query = vec!["SELECT 1 FROM dual"; 4096].join(&format!(" {op} "));
+                    assert!(exceeds_expression_budget(&query, &dialect), "{op}");
+                    assert_eq!(classify_sql_risk_for_database(&query, db), Ok(SqlRisk::ReadOnly), "{op}");
+                    assert!(!is_dangerous_sql_for_database(&query, db), "{op}");
+                    assert!(!mcp_sql_has_forbidden_database_switch(&query, db), "{op}");
+                    let script = format!("{query}; DROP TABLE t");
+                    assert_eq!(classify_sql_risk_for_database(&script, db), Ok(SqlRisk::Ddl), "{op}");
+                }
+                let repeated = "MINUS ".repeat(150);
+                assert!(!exceeds_expression_budget(
+                    &format!("SELECT '{repeated}' /* {repeated} */ FROM dual"),
+                    &dialect
+                ));
+                assert!(!exceeds_expression_budget(&"SELECT 1 MINUS SELECT 2;".repeat(150), &dialect));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn oversized_expressions_keep_read_write_and_schema_changes_distinct() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let db = DatabaseType::Postgres;
+                for (item, op) in [("'x'", "||"), ("1", "+"), ("TRUE", " AND "), ("FALSE", " OR ")] {
+                    let expression = vec![item; 4_096].join(op);
+                    let read = format!("SELECT {expression}");
+                    assert!(exceeds_expression_budget(&read, &PostgreSqlDialect {}));
+                    assert_eq!(classify_sql_risk_for_database(&read, db), Ok(SqlRisk::ReadOnly));
+                    assert!(!is_dangerous_sql_for_database(&read, db));
+                    assert!(!mcp_sql_has_forbidden_database_switch(&read, db));
+                    assert_eq!(
+                        classify_sql_risk(&format!("INSERT INTO t VALUES ({expression})"), "generic"),
+                        Ok(SqlRisk::Write)
+                    );
+                    assert_eq!(classify_sql_risk(&format!("CREATE VIEW v AS {read}"), "generic"), Ok(SqlRisk::Ddl));
+                }
+                let read = format!("SELECT {}", vec!["'x'"; 256].join("||"));
+                for suffix in [
+                    " INTO new_table FROM t",
+                    " FROM t FOR UPDATE",
+                    ", nextval('s')",
+                    "; DELETE FROM t",
+                    "; DROP TABLE t",
+                    "; USE other_db",
+                ] {
+                    let sql = format!("{read}{suffix}");
+                    assert_ne!(classify_sql_risk_for_database(&sql, db), Ok(SqlRisk::ReadOnly), "{suffix}");
+                    assert!(is_dangerous_sql_for_database(&sql, db), "{suffix}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

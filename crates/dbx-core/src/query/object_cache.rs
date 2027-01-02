@@ -97,6 +97,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dameng_long_clob_update_does_not_build_a_recursive_metadata_ast() {
+        let sql = format!(
+            "/* importing */ UPDATE records SET body = {} WHERE id = 7;",
+            vec!["TO_CLOB('x')"; 16_000].join("||")
+        );
+        assert!(sql.len() < 256 * 1024);
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                for db in [
+                    Some(DatabaseType::Dameng),
+                    Some(DatabaseType::Oracle),
+                    Some(DatabaseType::OceanbaseOracle),
+                    Some(DatabaseType::Jdbc),
+                    None,
+                ] {
+                    assert!(!sql_may_change_object_metadata(&sql, db));
+                    let read = format!("SELECT {}", vec!["'x'"; 256].join("||"));
+                    assert!(!sql_may_change_object_metadata(&read, db));
+                    assert!(sql_may_change_object_metadata(&format!("{read}; DROP TABLE records;"), db));
+                    assert!(sql_may_change_object_metadata(&format!("{sql} ALTER TABLE records ADD n INT;"), db));
+                    assert!(sql_may_change_object_metadata(&format!("{sql} COMMIT;"), db));
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn ddl_schema_cache_classifies_scripts_without_changing_permissions() {
         for sql in [
             "ALTER TABLE users ADD COLUMN test4 INTEGER",

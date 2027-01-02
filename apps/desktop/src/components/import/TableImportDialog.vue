@@ -1027,9 +1027,7 @@ async function loadTargetColumns() {
     const connection = selectedConnection.value;
     const isSqlServerJdbc = connection?.db_type === "jdbc" || connection?.driver_profile?.trim().toLowerCase() === SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
     const columnsPromise = withTimeout(
-      structureDatabaseType.value === "sqlserver"
-        ? loadSqlServerGenerateColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value || "dbo", tableName, isSqlServerJdbc)
-        : api.getColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value, tableName),
+      structureDatabaseType.value === "sqlserver" ? loadSqlServerGenerateColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value || "dbo", tableName, isSqlServerJdbc) : api.getColumns(props.prefillConnectionId, props.prefillDatabase, targetSchema.value, tableName),
       TARGET_COLUMNS_TIMEOUT_MS,
     );
     const indexesPromise =

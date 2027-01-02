@@ -9,7 +9,9 @@ import { describe, expect, it } from "vitest";
 // flow with definite insets makes it a layout boundary (~1 ms) and leaves the
 // rendered geometry unchanged.
 describe("SQL editor host layout", () => {
-  const template = parse(readFileSync(new URL("../QueryEditor.vue", import.meta.url), "utf8")).descriptor.template?.content ?? "";
+  const descriptor = parse(readFileSync(new URL("../QueryEditor.vue", import.meta.url), "utf8")).descriptor;
+  const template = descriptor.template?.content ?? "";
+  const styles = descriptor.styles.map((style) => style.content).join("\n");
   const host = template.match(/<div\s+ref="editorRef"[^>]*?class="([^"]*)"/)?.[1].split(/\s+/) ?? [];
   const wrapper = template.match(/<div class="([^"]*)">\s*<QueryEditorContextMenu/)?.[1].split(/\s+/) ?? [];
 
@@ -27,5 +29,13 @@ describe("SQL editor host layout", () => {
   it("keeps the wrapper positioned so the insets resolve against it", () => {
     expect(wrapper).toContain("relative");
     expect(wrapper).toContain("min-h-0");
+  });
+
+  // Skipping layout/paint on off-screen `.cm-line` elements breaks CodeMirror's
+  // `coordsAt`/`scrollIntoView` (Range.getClientRects() returns empty for
+  // skipped subtrees) and leaves recycled lines blank in macOS WKWebView (#18069).
+  it("does not apply content-visibility to editor lines while keeping editor containment", () => {
+    expect(styles).toContain("contain: size layout style;");
+    expect(styles).not.toMatch(/content-visibility\s*:/);
   });
 });

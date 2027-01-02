@@ -4070,16 +4070,6 @@ defineExpose({
   contain: size layout style;
 }
 
-/* CodeMirror keeps extra lines above and below the screen. Let the browser
-   skip layout of their token spans while retaining one line of height.
-   Wrapped rows and rows with widgets need their actual measured height. */
-@supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1lh) {
-  [data-large-document-mode] :deep(.cm-content:not(.cm-lineWrapping) > .cm-line:not(:has(.cm-widgetBuffer))) {
-    content-visibility: auto;
-    contain-intrinsic-block-size: auto 1lh;
-  }
-}
-
 /* Widen the thumb within a fixed track so hovering cannot reflow the editor. */
 [data-query-editor-root] :deep(.cm-scroller::-webkit-scrollbar) {
   width: var(--dbx-workspace-scrollbar-size);

@@ -9134,6 +9134,7 @@ export default withEnglishFallback({
     loadedMembers: "已加载 {loaded} / 共 {total} 个成员",
     entries: "{count} 条记录",
     streamData: "Stream 数据",
+    streamSearchProgress: "已检查 {checked} 条消息 · 命中 {matched} 条",
     streamEntryTime: "条目 ID 中的时间（本地时区）",
     consumerGroups: "消费组",
     group: "组",

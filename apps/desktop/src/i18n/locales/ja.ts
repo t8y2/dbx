@@ -8354,6 +8354,7 @@ export default withEnglishFallback({
     loadedMembers: "{loaded}/{total}メンバー読み込み完了",
     entries: "{count}エントリ",
     streamData: "ストリームデータ",
+    streamSearchProgress: "{checked} 件を確認 · {matched} 件が一致",
     streamEntryTime: "エントリ ID に含まれる時刻（ローカル時刻）",
     consumerGroups: "コンシューマーグループ",
     group: "グループ",

@@ -9533,6 +9533,7 @@ export default withEnglishFallback({
     loadedMembers: "โหลด Members แล้ว {loaded} จาก {total}",
     entries: "Entries {count} รายการ",
     streamData: "ข้อมูล Stream",
+    streamSearchProgress: "ตรวจสอบแล้ว {checked} รายการ · ตรงกัน {matched} รายการ",
     streamEntryTime: "เวลาที่เข้ารหัสใน ID รายการ (เวลาท้องถิ่น)",
     consumerGroups: "Consumer Groups",
     group: "กลุ่ม",

@@ -28,6 +28,7 @@ import { getActivePinia } from "pinia";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { RedisBlob, RedisHashItem, RedisKeyInfo, RedisListItem, RedisSetItem, RedisStreamConsumer, RedisStreamEntry, RedisStreamGroup, RedisStreamPendingEntry, RedisValue, RedisZsetItem } from "@/lib/backend/api";
 import { useToast } from "@/composables/useToast";
+import { useRedisStreamSearch } from "@/composables/useRedisStreamSearch";
 import { useTheme } from "@/composables/useTheme";
 import { useEditorFontFamilyStyle } from "@/composables/useEditorFontFamilyStyle";
 import { createShikiJsonHighlighter, type JsonHighlighter } from "@/lib/common/shikiJsonHighlighter";
@@ -453,9 +454,12 @@ const valueSearchError = computed(() => (valueSearchUseRegex.value && valueSearc
 const valueSearchMatchIndex = ref(0);
 const valueSearchHasNavigated = ref(false);
 const collectionSearchQuery = ref("");
-const activeCollectionSearchQuery = ref("");
-const searchLoading = ref(false);
+const streamSearch = useRedisStreamSearch((cursor, query) => api.redisGetStreamEntries(props.connectionId, props.db, props.keyRaw, cursor, streamNewestFirst.value, query));
+const streamResult = streamSearch.state;
 const collectionSearchState = shallowRef(emptyRedisCollectionSearchState());
+const searchState = computed(() => streamResult.value ?? collectionSearchState.value);
+const activeCollectionSearchQuery = computed(() => searchState.value.query);
+const searchLoading = computed(() => Boolean(activeCollectionSearchQuery.value) && searchState.value.status === "searching");
 let collectionBrowseSnapshot: { items: RedisCollectionItem[]; cursor: number | undefined } | undefined;
 let collectionSearchIntentRevision = 0;
 const valueSearchBarRef = ref<{ focusInput: (select?: boolean) => void } | null>(null);
@@ -833,7 +837,7 @@ async function downloadLargeValue(format: "raw" | "json") {
 }
 const streamRows = computed<RedisStreamRow[]>(() => {
   if (redisKind.value !== "stream") return [];
-  return streamEntries.value.map((entry, index) => ({
+  return (streamResult.value?.items ?? streamEntries.value).map((entry, index) => ({
     id: `${index}:${entry.id}`,
     index,
     entry,
@@ -1091,6 +1095,7 @@ type RedisStreamRow = {
 };
 
 function replaceStreamEntries(value: RedisValue) {
+  streamSearch.reset();
   streamEntriesRequestId++;
   streamEntriesLoadingMore.value = false;
   if (value.data.kind === "stream") {
@@ -1103,6 +1108,7 @@ function replaceStreamEntries(value: RedisValue) {
 }
 
 function resetStreamEntries() {
+  streamSearch.reset();
   streamEntriesRequestId++;
   streamEntries.value = [];
   streamEntriesCursor.value = undefined;
@@ -1409,8 +1415,6 @@ const collectionSearchController = new RedisCollectionSearchController({
   fetchPage: ({ scope, cursor, query }) => api.redisLoadMore(scope.connectionId, scope.db, scope.keyRaw, scope.kind, cursor, 200, query || undefined, scope.sortDirection),
   changed: (state) => {
     collectionSearchState.value = state;
-    activeCollectionSearchQuery.value = state.query;
-    searchLoading.value = Boolean(state.query) && state.status === "searching";
     loadingMore.value = !state.query && state.status === "searching";
     if (state.status !== "idle") {
       collectionItems.value = state.items;
@@ -1426,7 +1430,7 @@ function collectionScope(): RedisCollectionScope | undefined {
 }
 
 const collectionSearchStatusText = computed(() => {
-  const state = collectionSearchState.value;
+  const state = searchState.value;
   if (state.status === "failed") return t("redis.collectionSearchFailed", { error: errorMessage(state.error) });
   if (state.pauseReason === "stalled") return t("redis.collectionSearchStalled");
   if (state.status === "complete") return t(state.items.length ? "redis.collectionSearchComplete" : "redis.collectionSearchEmpty");
@@ -1436,10 +1440,11 @@ const collectionSearchStatusText = computed(() => {
   return t("redis.collectionSearching");
 });
 
-const collectionSearchPlaceholder = computed(() => t(redisKind.value === "hash" ? "redis.searchFields" : redisKind.value === "list" ? "redis.searchItems" : "redis.searchMembers"));
-const canContinueCollectionSearch = computed(() => Boolean(activeCollectionSearchQuery.value) && collectionSearchState.value.cursor != null && !searchLoading.value);
+const collectionSearchPlaceholder = computed(() => t(redisKind.value === "hash" || redisKind.value === "stream" ? "redis.searchFields" : redisKind.value === "list" ? "redis.searchItems" : "redis.searchMembers"));
+const canContinueCollectionSearch = computed(() => Boolean(activeCollectionSearchQuery.value) && !searchLoading.value && (streamResult.value ? streamResult.value.status !== "complete" : collectionSearchState.value.cursor != null));
 
 function resetCollectionSearchResults() {
+  streamSearch.reset();
   collectionSearchController.cancelSearch();
   if (collectionBrowseSnapshot) {
     collectionItems.value = collectionBrowseSnapshot.items;
@@ -1464,6 +1469,7 @@ function cancelCollectionSearch() {
 }
 
 function stopCollectionSearch() {
+  streamSearch.stop();
   collectionSearchController.stop();
 }
 
@@ -1471,7 +1477,7 @@ function onCollectionSearchKeydown(event: KeyboardEvent) {
   if (event.isComposing) return;
   if (event.key === "Enter") {
     event.preventDefault();
-    if (!loading.value && !searchLoading.value) void (canContinueCollectionSearch.value ? collectionSearchController.start() : onCollectionSearch());
+    if (!loading.value && !searchLoading.value) void onCollectionSearch();
     return;
   }
   if (event.key === "Escape") {
@@ -1481,9 +1487,12 @@ function onCollectionSearchKeydown(event: KeyboardEvent) {
 }
 
 async function onCollectionSearch() {
-  const scope = collectionScope();
   const query = collectionSearchQuery.value.trim();
-  if (!scope || loading.value || !query) return;
+  if (loading.value || searchLoading.value || !query) return;
+  if (redisKind.value === "stream" && streamTab.value === "entries") return streamSearch.start(query);
+  if (canContinueCollectionSearch.value) return collectionSearchController.start();
+  const scope = collectionScope();
+  if (!scope) return;
   collectionSearchIntentRevision++;
   if (!activeCollectionSearchQuery.value) collectionBrowseSnapshot = { items: collectionItems.value, cursor: scanCursor.value };
   collectionSearchController.prepare(scope, query);
@@ -1940,8 +1949,6 @@ async function load(options: { background?: boolean; notifyParent?: boolean; pre
     collectionBrowseSnapshot = undefined;
     collectionSearchController.reset();
     collectionSearchQuery.value = "";
-    activeCollectionSearchQuery.value = "";
-    searchLoading.value = false;
     resetValueSearch();
     data.value = loadedValue;
     loadedPreviewLimitBytes = loadScope.previewLimitBytes;
@@ -2120,7 +2127,7 @@ const exportLoadedState = computed(() => {
     return { loaded, total: value.data.total, hasMore: cursor != null && cursor > 0, searching };
   }
   if (kind === "stream") {
-    return { loaded: streamEntries.value.length, total: value.data.total, hasMore: streamEntriesCursor.value != null, searching: false };
+    return { loaded: streamEntries.value.length, total: value.data.total, hasMore: streamEntriesCursor.value != null, searching: Boolean(streamResult.value) };
   }
   return undefined;
 });
@@ -3223,7 +3230,10 @@ watch(isStringValueTruncated, (truncated) => {
 });
 
 watch(streamTab, (tab) => {
-  if (tab === "groups" && redisKind.value === "stream") void loadStreamGroups();
+  if (tab === "groups" && redisKind.value === "stream") {
+    cancelCollectionSearch();
+    void loadStreamGroups();
+  }
 });
 
 watch(stringValueView, () => {
@@ -3269,12 +3279,14 @@ onActivated(() => {
 });
 onDeactivated(() => {
   redisValueViewerIsActive = false;
+  streamSearch.stop();
   collectionSearchController.setActive(false);
   stopRefreshTimers();
 });
 onBeforeUnmount(() => {
   loadRequestId++;
   cancelExport();
+  streamSearch.reset();
   collectionSearchController.dispose();
   window.removeEventListener("pointerdown", handleValueViewerPointerDown, true);
   document.removeEventListener("visibilitychange", handleDocumentVisibilityChange);
@@ -3401,7 +3413,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
         </div>
       </div>
 
-      <div v-if="collectionSearchSupported" data-redis-collection-search class="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2 text-xs">
+      <div v-if="collectionSearchSupported || (redisKind === 'stream' && streamTab === 'entries')" data-redis-collection-search class="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2 text-xs">
         <div class="relative min-w-40 max-w-sm flex-1">
           <Search class="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
           <Input v-model="collectionSearchQuery" class="h-7 w-full pl-6 text-xs" :placeholder="collectionSearchPlaceholder" :aria-label="collectionSearchPlaceholder" :title="t('redis.collectionSearchSubmitHint')" @input="onCollectionSearchInput" @keydown="onCollectionSearchKeydown" />
@@ -3415,15 +3427,14 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
           @click="stopCollectionSearch"
           ><Pause class="h-3.5 w-3.5" aria-hidden="true" />{{ t("redis.collectionSearchStop") }}</Button
         >
-        <Button v-else-if="canContinueCollectionSearch" data-redis-search-continue size="sm" class="h-7 shrink-0 text-xs" :disabled="loading" @click="collectionSearchController.start()">{{
-          t(collectionSearchState.status === "failed" ? "redis.collectionSearchRetry" : "redis.collectionSearchContinue")
-        }}</Button>
+        <Button v-else-if="canContinueCollectionSearch" data-redis-search-continue size="sm" class="h-7 shrink-0 text-xs" :disabled="loading" @click="onCollectionSearch">{{ t(searchState.status === "failed" ? "redis.collectionSearchRetry" : "redis.collectionSearchContinue") }}</Button>
         <Button v-else data-redis-search-submit size="sm" class="h-7 shrink-0 text-xs" :disabled="loading || !collectionSearchQuery.trim()" @click="onCollectionSearch">{{ t("redis.collectionSearchSubmit") }}</Button>
         <Button v-if="collectionSearchQuery || activeCollectionSearchQuery" data-redis-search-cancel variant="ghost" size="sm" class="h-7 shrink-0 text-xs text-muted-foreground hover:text-foreground" @click="cancelCollectionSearch"
           ><X class="h-3.5 w-3.5" aria-hidden="true" />{{ t("redis.collectionSearchCancel") }}</Button
         >
         <div v-if="activeCollectionSearchQuery" class="flex basis-full items-center gap-1.5 text-muted-foreground">
           <Loader2 v-if="searchLoading" class="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+          <span v-if="streamResult">{{ t("redis.streamSearchProgress", { checked: streamResult.scanned, matched: streamResult.items.length }) }}</span>
           <span role="status" aria-live="polite">{{ collectionSearchStatusText }}</span>
         </div>
       </div>
@@ -3988,7 +3999,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
                 </DynamicScrollerItem>
               </template>
               <template #after>
-                <div v-if="streamEntriesCursor" class="border-t p-2">
+                <div v-if="streamEntriesCursor && !streamResult" class="border-t p-2">
                   <Button data-redis-stream-entries-more variant="outline" size="sm" class="h-7 w-full text-xs" :disabled="loading || streamEntriesLoadingMore" @click="loadMoreStreamEntries">
                     <Loader2 v-if="streamEntriesLoadingMore" class="mr-1.5 h-3 w-3 animate-spin" />
                     {{ t("redis.loadMoreEntries") }}

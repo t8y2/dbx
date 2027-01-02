@@ -7943,6 +7943,7 @@ export default withEnglishFallback({
     loadedMembers: "{total}개 중 {loaded}개 멤버 로드됨",
     entries: "{count}개 항목",
     streamData: "스트림 데이터",
+    streamSearchProgress: "항목 {checked}개 확인 · {matched}개 일치",
     streamEntryTime: "항목 ID에 포함된 시간(현지 시간)",
     consumerGroups: "컨슈머 그룹",
     group: "그룹",

@@ -8350,6 +8350,7 @@ export default withEnglishFallback({
     loadedMembers: "{loaded} membres chargés sur {total}",
     entries: "{count} entrées",
     streamData: "Données du flux",
+    streamSearchProgress: "Entrées examinées : {checked} · Correspondances : {matched}",
     consumerGroups: "Groupes de consommateurs",
     group: "Groupe",
     consumers: "Consommateurs",

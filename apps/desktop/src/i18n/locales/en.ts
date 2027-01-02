@@ -9170,6 +9170,7 @@ export default {
     loadedMembers: "{loaded} of {total} members loaded",
     entries: "{count} entries",
     streamData: "Stream Data",
+    streamSearchProgress: "Checked {checked} entries · {matched} matched",
     streamEntryTime: "Time encoded in the entry ID (local time)",
     consumerGroups: "Consumer Groups",
     group: "Group",

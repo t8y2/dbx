@@ -1627,6 +1627,12 @@ pub fn database_connection_config_with_catalog(
     database: Option<&str>,
     catalog: Option<&str>,
 ) -> ConnectionConfig {
+    // Keep Kingbase's default pool key and its physical target in sync. Nonblank names are literal.
+    let database = database.filter(|db| {
+        !db.trim().is_empty()
+            || config.db_type != DatabaseType::Jdbc
+            || sql_database_type(config) != DatabaseType::Kingbase
+    });
     let mut db_config = if database.is_some() { config.clone() } else { metadata_connection_config(config) };
     if let Some(db) = database {
         if !matches!(
@@ -1682,6 +1688,53 @@ pub fn prestosql_jdbc_config_for_endpoint(
         jdbc_config.jdbc_driver_class = Some(PRESTOSQL_JDBC_DRIVER_CLASS.to_string());
     }
     Ok(jdbc_config)
+}
+
+/// SQL semantics only. Pool creation, capabilities and error recovery still
+/// use the configured transport, including for a custom Kingbase JDBC driver.
+pub fn sql_database_type(config: &ConnectionConfig) -> DatabaseType {
+    use crate::models::connection::{jdbc_dialect_hint, JdbcDialectHint};
+    if config.db_type != DatabaseType::Jdbc
+        || config.driver_profile.as_deref().is_some_and(|p| p.trim().eq_ignore_ascii_case("gbase8s"))
+    {
+        return config.db_type;
+    }
+    let url = config.connection_string.as_deref().unwrap_or_default().trim();
+    if jdbc_dialect_hint(config) == Some(JdbcDialectHint::Kingbase)
+        || ((url.is_empty() || url.starts_with("__DBX_SAVED_CREDENTIAL__:"))
+            && config.jdbc_driver_class.as_deref().is_some_and(|name| {
+                ["com.kingbase8.Driver", "com.kingbase.Driver"]
+                    .iter()
+                    .any(|class| name.trim().eq_ignore_ascii_case(class))
+            }))
+    {
+        DatabaseType::Kingbase
+    } else {
+        config.db_type
+    }
+}
+
+fn connected_external_driver_config(config: &ConnectionConfig, response: &serde_json::Value) -> Arc<ConnectionConfig> {
+    let mut current = config.clone();
+    if current.db_type == DatabaseType::Jdbc && sql_database_type(config) == DatabaseType::Kingbase {
+        // The saved mode may describe a different database. Older plugins
+        // return only {ok: true}, in which case use the unknown-mode profile.
+        current.database_info = database_info_from_protocol_value(response);
+    }
+    Arc::new(current)
+}
+
+pub(crate) fn kingbase_jdbc_identifier_quote(config: &ConnectionConfig) -> &'static str {
+    if config
+        .database_info
+        .as_ref()
+        .and_then(|info| info.compatibility_mode.as_deref())
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("mysql"))
+    {
+        "`"
+    } else {
+        "\""
+    }
 }
 
 pub fn gaussdb_uses_m_jdbc_driver(config: &ConnectionConfig) -> bool {
@@ -3024,9 +3077,9 @@ impl AppState {
             .invoke_with_timeout::<serde_json::Value>("connect", params, Some(external_driver_connect_timeout(config)))
             .await;
         match result {
-            Ok(_) => Ok(PoolKind::ExternalDriver {
+            Ok(response) => Ok(PoolKind::ExternalDriver {
                 driver_id: driver_id.to_string(),
-                config: Arc::new(config.clone()),
+                config: connected_external_driver_config(config, &response),
                 session,
             }),
             Err(error) => {
@@ -7840,7 +7893,7 @@ impl AppState {
         if database.is_some() && db_type.is_some_and(|db_type| shares_database_pool_with_connection(&db_type)) {
             return Ok(false);
         }
-        let target_database = if config.as_ref().is_some_and(is_postgres_jdbc) {
+        let target_database = if config.as_ref().is_some_and(uses_database_scoped_jdbc) {
             database.filter(|database| !database.trim().is_empty())
         } else {
             database.map(str::trim).filter(|database| !database.is_empty())
@@ -8039,6 +8092,9 @@ impl AppState {
                 Ok(Some(info.identifier_quote))
             }
             Some(IdentifierQuoteSource::ExternalDriver { config, session }) => {
+                if sql_database_type(&config) == DatabaseType::Kingbase {
+                    return Ok(Some(kingbase_jdbc_identifier_quote(&config).to_string()));
+                }
                 let response = session
                     .invoke_with_timeout::<db::QueryResult>(
                         "executeQuery",
@@ -9831,12 +9887,14 @@ fn uses_shared_embedded_jdbc_runtime(config: &ConnectionConfig) -> bool {
 }
 
 // Keep database-scoped pool keys in sync with DbxJdbcPlugin's URL routing.
-// PanWeiDB also selects the physical database when opening the JDBC URL.
-fn is_postgres_jdbc(config: &ConnectionConfig) -> bool {
+// A different database can also mean a different Kingbase compatibility mode.
+fn uses_database_scoped_jdbc(config: &ConnectionConfig) -> bool {
+    use crate::models::connection::{jdbc_dialect_hint, JdbcDialectHint};
     config.db_type == DatabaseType::Jdbc
         && config.connection_string.as_deref().is_some_and(|url| {
             let url = url.trim();
             url.starts_with("jdbc:postgresql:")
+                || jdbc_dialect_hint(config) == Some(JdbcDialectHint::Kingbase)
                 || url.get(.."jdbc:panweidb:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:panweidb:"))
         })
 }
@@ -10121,7 +10179,7 @@ fn pool_key_for_session_role(
         && config.is_some_and(|config| {
             database_capabilities::is_agent_type(&config.db_type)
                 || sqlserver_uses_legacy_driver(config)
-                || is_postgres_jdbc(config)
+                || uses_database_scoped_jdbc(config)
                 || (config.db_type == DatabaseType::Mysql
                     && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
                     && normalize_client_session_id(client_session_id).is_some())
@@ -10326,7 +10384,7 @@ fn base_pool_key_for_config(
     if config.is_some_and(limited_mysql) {
         return connection_id.to_owned();
     }
-    if config.is_some_and(is_postgres_jdbc) {
+    if config.is_some_and(uses_database_scoped_jdbc) {
         let key = match database.filter(|database| !database.trim().is_empty()) {
             Some(database) => format!(
                 "{connection_id}:database:{}",
@@ -11372,6 +11430,27 @@ mod tests {
 
         config.connect_timeout_secs = 45;
         assert_eq!(agent_connect_timeout(&config).as_secs(), 45);
+    }
+
+    #[test]
+    fn kingbase_jdbc_mode_is_bound_to_the_connected_pool() {
+        use super::{connected_external_driver_config, kingbase_jdbc_identifier_quote, DatabaseConnectionInfo};
+        let mut config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id":"kb", "name":"kb", "db_type":"jdbc", "host":"localhost", "port":54321,
+            "username":"", "password":"", "connection_string":"jdbc:kingbase8://localhost/demo"
+        }))
+        .unwrap();
+        config.database_info =
+            Some(DatabaseConnectionInfo { compatibility_mode: Some("pg".into()), ..Default::default() });
+        let mysql = connected_external_driver_config(
+            &config,
+            &serde_json::json!({"databaseInfo":{"compatibilityMode":"mysql"}}),
+        );
+        let older = connected_external_driver_config(&config, &serde_json::json!({"ok":true}));
+        assert_eq!(kingbase_jdbc_identifier_quote(&mysql), "`");
+        assert!(older.database_info.is_none());
+        assert_eq!(kingbase_jdbc_identifier_quote(&older), "\"");
+        assert_eq!(config.database_info.unwrap().compatibility_mode.as_deref(), Some("pg"));
     }
 
     #[test]

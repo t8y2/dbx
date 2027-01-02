@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Proxy;
 import java.net.URLDecoder;
@@ -129,9 +131,63 @@ final class PostgresDatabaseRoutingTest {
         assertEquals("b_only", ok(call("listSchemas", params("b", null))).get(0).asText());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"jdbc:kingbase8:", "jdbc:kingbase:", "JDBC:Kingbase8:"})
+    void kingbaseRoutesThePhysicalDatabaseBeforeReadingModeAndMetadata(String prefix) throws Exception {
+        ObjectNode request = MAPPER.createObjectNode();
+        String url = prefix + "//[::1]:54321,standby:54321/original?sslmode=require&dbname=old&DBNAME=stale";
+        ObjectNode saved = config(url);
+        assertEquals(url, DbxJdbcPlugin.jdbcUrl(saved));
+        saved.put("database", "mysql_db").put("url_params", "PGDBNAME=old&DBNAME=previous&ApplicationName=dbx");
+        request.set("connection", saved);
+        JsonNode result = ok(call("connect", request));
+        assertEquals("mysql", result.path("databaseInfo").path("compatibilityMode").asText());
+        assertEquals(prefix + "//[::1]:54321,standby:54321/mysql_db?sslmode=require&ApplicationName=dbx",
+            PHYSICAL.getLast().url);
+
+        String selected = " Sales/季度?&+#% ";
+        request.put("database", selected);
+        assertEquals(selected + "_only", ok(call("listSchemas", request)).get(0).asText());
+        assertEquals("oracle", ok(call("connect", request)).path("databaseInfo").path("compatibilityMode").asText());
+        assertEquals(List.of("mysql_db", selected), PHYSICAL.stream().map(physical -> physical.database).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"jdbc:kingbase8:", "jdbc:kingbase:"})
+    void kingbaseSwitchRejectsMissingTargetsAndKeepsActiveTransactionOwner(String prefix) throws Exception {
+        ObjectNode request = MAPPER.createObjectNode().put("database", "a");
+        request.set("connection", config(prefix + "//localhost/a"));
+        ok(call("connect", request));
+        Physical owner = PHYSICAL.getFirst();
+        assertTrue(call("connect", request.put("database", "missing")).has("error"));
+        assertFalse(owner.closed);
+        ok(call("beginManualTransaction", request.put("database", "a")));
+        assertTrue(call("listSchemas", request.put("database", "b")).has("error"));
+        assertFalse(owner.closed);
+        ok(call("rollbackManualTransaction", request.put("database", "a")));
+        assertEquals(1, owner.rollbacks);
+        assertEquals(1, PHYSICAL.size());
+    }
+
+    @Test
+    void kingbaseCanBindAnEndpointSavedWithoutAnInitialDatabase() {
+        for (String prefix : List.of("jdbc:kingbase8:", "jdbc:kingbase:")) {
+            String endpoint = prefix + "//localhost:54321";
+            ObjectNode saved = config(endpoint + "?ssl=true");
+            assertEquals(endpoint + "/?ssl=true", DbxJdbcPlugin.jdbcUrl(saved.put("database", "   ")));
+            assertEquals(endpoint + "/orders?ssl=true", DbxJdbcPlugin.jdbcUrl(saved.put("database", "orders")));
+            assertEquals(endpoint + "/orders", DbxJdbcPlugin.jdbcUrl(config(endpoint + "/a?DBNAME=stale").put("database", "orders")));
+            assertEquals(prefix + "orders", DbxJdbcPlugin.jdbcUrl(config(prefix + "a").put("database", "orders")));
+            assertThrows(IllegalArgumentException.class, () ->
+                DbxJdbcPlugin.jdbcUrl(config(endpoint + "/a/b").put("database", "orders")));
+            assertThrows(IllegalArgumentException.class, () ->
+                DbxJdbcPlugin.jdbcUrl(config(prefix + "//").put("database", "orders")));
+        }
+    }
+
     @Test
     void otherVendorsAndMalformedPostgresUrlsKeepTheirBoundaries() {
-        for (String url : List.of("jdbc:h2:file:./sample", "jdbc:h2:tcp://host/sample", "jdbc:hive2://host/default", "jdbc:kingbase8://host/a")) {
+        for (String url : List.of("jdbc:h2:file:./sample", "jdbc:h2:tcp://host/sample", "jdbc:hive2://host/default", "jdbc:kingbase80://host/a")) {
             assertEquals(url, DbxJdbcPlugin.jdbcUrl(config(url).put("database", "b")));
         }
         for (String url : List.of("jdbc:postgresql://host", "jdbc:postgresql:/a", "jdbc:postgresql://host/a/b", "jdbc:postgresql://host/%xx")) {
@@ -239,7 +295,9 @@ final class PostgresDatabaseRoutingTest {
         String location = url.substring(url.indexOf(':', 5) + 1).split("\\?", 2)[0];
         String value = location.startsWith("//") ? location.substring(location.indexOf('/', 2) + 1) : location;
         for (String part : url.substring(url.indexOf('?') + 1).split("&")) {
-            if (part.startsWith("PGDBNAME=") || part.startsWith("dbname=")) value = part.substring(part.indexOf('=') + 1);
+            if (part.startsWith("PGDBNAME=") || part.startsWith("dbname=") || part.startsWith("DBNAME=")) {
+                value = part.substring(part.indexOf('=') + 1);
+            }
         }
         return URLDecoder.decode(value, StandardCharsets.UTF_8);
     }
@@ -253,7 +311,11 @@ final class PostgresDatabaseRoutingTest {
             PHYSICAL.add(physical);
             return physical.connection;
         }
-        public boolean acceptsURL(String url) { return url.startsWith("jdbc:postgresql:") || url.startsWith("jdbc:panweidb:"); }
+        public boolean acceptsURL(String url) {
+            String normalized = url.toLowerCase(Locale.ROOT);
+            return normalized.startsWith("jdbc:postgresql:") || normalized.startsWith("jdbc:panweidb:")
+                || normalized.startsWith("jdbc:kingbase:") || normalized.startsWith("jdbc:kingbase8:");
+        }
         public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) { return new DriverPropertyInfo[0]; }
         public int getMajorVersion() { return 1; }
         public int getMinorVersion() { return 0; }
@@ -286,6 +348,7 @@ final class PostgresDatabaseRoutingTest {
             this.url = url;
             this.properties = properties;
             DatabaseMetaData metadata = proxy(DatabaseMetaData.class, (object, method, args) -> {
+                if (method.getName().equals("getURL")) return url;
                 if (method.getName().equals("supportsTransactions")) return true;
                 if (method.getName().equals("getCatalogs")) {
                     if (database.equals("no_metadata")) throw new SQLException("unsupported metadata");
@@ -308,7 +371,9 @@ final class PostgresDatabaseRoutingTest {
                 case "getMetaData" -> metadata;
                 case "createStatement" -> proxy(Statement.class, (statement, operation, values) -> switch (operation.getName()) {
                     case "executeQuery" -> {
-                        catalogSql = (String) values[0];
+                        String sql = (String) values[0];
+                        if (sql.contains("database_mode")) yield catalogs(List.of(database.equals("mysql_db") ? "mysql" : "oracle"));
+                        catalogSql = sql;
                         if (database.equals("limited")) throw new SQLException("catalog unavailable", "42501");
                         yield catalogs(List.of("panweidb", "postgres", "testdb"));
                     }

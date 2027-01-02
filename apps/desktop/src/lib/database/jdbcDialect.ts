@@ -44,6 +44,7 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
     if (connection.jdbc_dialect === "oceanbase-oracle") return "oceanbase-oracle";
     if (connection.jdbc_dialect === "oracle") return "oracle";
     if (connection.jdbc_dialect === "redshift") return "redshift";
+    if (connection.jdbc_dialect === "kingbase") return "kingbase";
   }
   if (/^jdbc:oceanbase:oracle:\/\//i.test(connectionString)) return "oceanbase-oracle";
   if (/^jdbc:oracle:/i.test(connectionString)) return "oracle";
@@ -59,7 +60,8 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
     .filter(Boolean)
     .join("\n");
   if (!haystack) return undefined;
-  return JDBC_DIALECT_MATCHERS.find((matcher) => matcher.pattern.test(haystack))?.type;
+  // A driver class left over from editing a connection cannot override its explicit URL.
+  return JDBC_DIALECT_MATCHERS.find(({ type, pattern }) => pattern.test(type === "kingbase" && connectionString && !savedUrl ? connectionString : haystack))?.type;
 }
 
 // A missing or redacted jTDS URL can point to SQL Server or Sybase. Both use T-SQL,
@@ -290,7 +292,7 @@ export function quoteFoldingDatabaseTypeForConnection(connection?: JdbcDialectCo
 
 /** SQL syntax only: never use this mapping for transport, catalogs or capabilities. */
 export function kingbaseSqlDatabaseType(connection?: JdbcDialectConnection): "mysql" | "postgres" | "oracle" | "sqlserver" | undefined {
-  if (connection?.db_type !== "kingbase") return undefined;
+  if (!connection || effectiveDatabaseTypeForConnection(connection) !== "kingbase") return undefined;
   const mode = connection.database_info?.compatibilityMode?.trim().toLowerCase();
   switch (mode) {
     case "pg":

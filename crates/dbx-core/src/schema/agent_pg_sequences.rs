@@ -1,16 +1,16 @@
-//! Sequence metadata for agent-backed PostgreSQL-family engines.
+//! Sequence metadata for Agent and JDBC PostgreSQL-family engines.
 //!
-//! KingbaseES and Vastbase run through Agent pools instead of the native
-//! PostgreSQL driver, so sequences need explicit agent-side queries. The
+//! KingbaseES and Vastbase run through managed pools instead of the native
+//! PostgreSQL driver, so sequences need explicit catalog queries. The
 //! `sys_catalog`/`pg_catalog` spellings are tried in turn because KingbaseES
 //! ships both while Vastbase only exposes the `pg_*` one, and older KingbaseES
 //! releases predate the `pg_sequence` catalog and are served from
 //! `information_schema.sequences` instead (t8y2/dbx#9016).
 
+use crate::connection::PoolKind;
 use crate::db;
 use crate::db::agent_driver::AgentCallError;
 use crate::query::{agent_execute_query_params, QueryExecutionOptions};
-use std::sync::Arc;
 use std::time::Duration;
 
 use super::{pg_ident, query_result_cell_string, sql_string};
@@ -50,12 +50,30 @@ impl PgCatalog {
 const KINGBASE_SEQUENCE_SESSION_LOST: i64 = -32064;
 
 async fn query_result(
-    client: Arc<db::agent_driver::PooledAgentClient>,
+    client: &PoolKind,
     database: &str,
     sql: &str,
     max_rows: usize,
     timeout_duration: Option<Duration>,
 ) -> Result<db::QueryResult, String> {
+    let client = match client {
+        PoolKind::ExternalDriver { config, session, .. } => {
+            return session
+                .invoke_with_timeout(
+                    "executeQuery",
+                    serde_json::json!({
+                        "connection": config.as_ref(),
+                        "database": database,
+                        "sql": sql,
+                        "maxRows": max_rows,
+                    }),
+                    timeout_duration,
+                )
+                .await;
+        }
+        PoolKind::Agent(client) => client,
+        _ => return Err("Unsupported catalog connection".to_string()),
+    };
     let params = agent_execute_query_params(
         sql,
         if database.is_empty() { None } else { Some(database) },
@@ -88,20 +106,78 @@ async fn execute_sequence_read(
     }
 }
 
+/// Match the JDBC plugin's kingbaseEffectiveSchema: an explicit identifier
+/// is exact (including case and spaces); a blank one means the live schema.
+/// Resolve once for the whole metadata read, before any catalog fallback.
+pub(super) async fn effective_schema<'a>(
+    pool: &PoolKind,
+    database: &str,
+    schema: &'a str,
+    timeout: Option<Duration>,
+) -> Result<std::borrow::Cow<'a, str>, String> {
+    use std::borrow::Cow;
+    if !schema.trim().is_empty()
+        || !matches!(pool, PoolKind::ExternalDriver { config, .. }
+            if crate::connection::sql_database_type(config) == crate::models::connection::DatabaseType::Kingbase)
+    {
+        return Ok(Cow::Borrowed(schema));
+    }
+    // Do not turn a failed read (including a timeout) into a lookup in a
+    // different schema. PUBLIC is only the default for an absent value.
+    let result = query_result(pool, database, "SELECT current_schema()", 1, timeout).await?;
+    match result.rows.first().and_then(|row| row.first()) {
+        Some(serde_json::Value::String(current)) if !current.trim().is_empty() => Ok(Cow::Owned(current.clone())),
+        Some(serde_json::Value::String(_) | serde_json::Value::Null) => Ok(Cow::Borrowed("PUBLIC")),
+        _ => Err("Invalid JDBC current_schema() result".into()),
+    }
+}
+
 async fn query_result_with_catalog_fallback(
-    client: Arc<db::agent_driver::PooledAgentClient>,
+    client: &PoolKind,
     database: &str,
     sys_sql: String,
     pg_sql: String,
     max_rows: usize,
     timeout_duration: Option<Duration>,
 ) -> Result<db::QueryResult, String> {
-    match query_result(client.clone(), database, &sys_sql, max_rows, timeout_duration).await {
+    match query_result(client, database, &sys_sql, max_rows, timeout_duration).await {
         Ok(result) => Ok(result),
         Err(sys_error) => query_result(client, database, &pg_sql, max_rows, timeout_duration)
             .await
             .map_err(|pg_error| format!("{sys_error}; pg_catalog fallback failed: {pg_error}")),
     }
+}
+
+fn relation_comment_sql(schema: &str, name: &str, catalog: PgCatalog) -> String {
+    let namespace = catalog.catalog_name();
+    let prefix = catalog.prefix();
+    format!(
+        "SELECT obj_description(c.oid) FROM {namespace}.{prefix}_class c \
+         JOIN {namespace}.{prefix}_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = {} AND c.relname = {}",
+        sql_string(schema),
+        sql_string(name),
+    )
+}
+
+pub(super) async fn relation_comment(
+    pool: &PoolKind,
+    database: &str,
+    schema: &str,
+    table: &str,
+    timeout_duration: Option<Duration>,
+) -> Result<Option<String>, String> {
+    let schema = effective_schema(pool, database, schema, timeout_duration).await?;
+    let result = query_result_with_catalog_fallback(
+        pool,
+        database,
+        relation_comment_sql(&schema, table, PgCatalog::Sys),
+        relation_comment_sql(&schema, table, PgCatalog::Pg),
+        1,
+        timeout_duration,
+    )
+    .await?;
+    super::single_table_comment_from_query_result(result)
 }
 
 fn list_sequences_sql(schema: &str, catalog: PgCatalog) -> String {
@@ -241,14 +317,14 @@ fn apply_sequence_last_values(sequences: &mut [db::SequenceInfo], result: db::Qu
 /// sequence catalogs to `information_schema.sequences` for engines that ship
 /// neither (t8y2/dbx#9016).
 pub(super) async fn list_sequences(
-    client: Arc<db::agent_driver::PooledAgentClient>,
+    client: &PoolKind,
     database: &str,
     schema: &str,
     with_last_values: bool,
     timeout_duration: Option<Duration>,
 ) -> Result<Vec<db::SequenceInfo>, String> {
     let (result, catalog) = match query_result(
-        client.clone(),
+        client,
         database,
         &list_sequences_sql(schema, PgCatalog::Sys),
         10_000,
@@ -257,19 +333,14 @@ pub(super) async fn list_sequences(
     .await
     {
         Ok(result) => (result, Some(PgCatalog::Sys)),
-        Err(sys_error) => match query_result(
-            client.clone(),
-            database,
-            &list_sequences_sql(schema, PgCatalog::Pg),
-            10_000,
-            timeout_duration,
-        )
-        .await
-        {
-            Ok(result) => (result, Some(PgCatalog::Pg)),
-            Err(pg_error) => {
-                let compat = query_result(
-                    client.clone(),
+        Err(sys_error) => {
+            match query_result(client, database, &list_sequences_sql(schema, PgCatalog::Pg), 10_000, timeout_duration)
+                .await
+            {
+                Ok(result) => (result, Some(PgCatalog::Pg)),
+                Err(pg_error) => {
+                    let compat = query_result(
+                    client,
                     database,
                     &list_sequences_compat_sql(schema),
                     10_000,
@@ -281,9 +352,10 @@ pub(super) async fn list_sequences(
                         "{sys_error}; pg_catalog fallback failed: {pg_error}; information_schema fallback failed: {compat_error}"
                     )
                 })?;
-                (compat, None)
+                    (compat, None)
+                }
             }
-        },
+        }
     };
 
     let mut sequences = sequence_infos_from_query_result(result);
@@ -302,8 +374,16 @@ pub(super) async fn list_sequences(
             // Pre-PG10 servers cannot read an arbitrary sequence value from the
             // catalog, so read each sequence relation directly.
             for sequence in sequences.iter_mut() {
-                let sql = format!("SELECT last_value::text FROM {}.{}", pg_ident(schema), pg_ident(&sequence.name));
-                if let Ok(result) = query_result(client.clone(), database, &sql, 1, timeout_duration).await {
+                let ident = |name: &str| match client {
+                    PoolKind::ExternalDriver { config, .. } => crate::sql_dialect::quote_table_data_identifier(
+                        Some(crate::models::connection::DatabaseType::Kingbase),
+                        name,
+                        Some(crate::connection::kingbase_jdbc_identifier_quote(config)),
+                    ),
+                    _ => pg_ident(name),
+                };
+                let sql = format!("SELECT last_value::text FROM {}.{}", ident(schema), ident(&sequence.name));
+                if let Ok(result) = query_result(client, database, &sql, 1, timeout_duration).await {
                     sequence.last_value = result.rows.first().and_then(|row| query_result_cell_string(row, 0));
                 }
             }
@@ -315,7 +395,7 @@ pub(super) async fn list_sequences(
 
 /// `CREATE SEQUENCE`/`ALTER SEQUENCE` source for the object-source view.
 pub(super) async fn sequence_source(
-    client: Arc<db::agent_driver::PooledAgentClient>,
+    client: &PoolKind,
     database: &str,
     schema: &str,
     name: &str,
@@ -370,6 +450,15 @@ for attempt, line in enumerate(sys.stdin, 1):
                 "twice" => assert!(result.unwrap_err().contains("call 2")),
                 _ => assert!(result.unwrap_err().contains("call 1")),
             }
+        }
+    }
+
+    #[test]
+    fn kingbase_relation_comments_qualify_and_escape_both_names() {
+        for (catalog, prefix) in [(PgCatalog::Sys, "sys"), (PgCatalog::Pg, "pg")] {
+            let query = relation_comment_sql("s'1", "v'2", catalog);
+            assert!(query.contains(&format!("{prefix}_catalog.{prefix}_class")));
+            assert!(query.contains("n.nspname = 's''1' AND c.relname = 'v''2'"));
         }
     }
 

@@ -3127,16 +3127,35 @@ pub async fn sql_file_compatibility_mode(state: &AppState, connection_id: &str, 
     target.compatibility_mode.as_mode_str().map(str::to_owned)
 }
 
+/// Use the selected database's mode, including for JDBC Kingbase. A saved
+/// connection's mode may describe a different database than this script.
+pub async fn script_execution_plan(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    sql: &str,
+    preserve_sqlserver_batches: bool,
+) -> crate::sql::SqlExecutionPlan {
+    let target = sql_file_import_target(state, connection_id, database).await;
+    crate::query::query_execution_plan_with_compatibility(
+        sql,
+        target.as_ref().map(|target| target.db_type),
+        preserve_sqlserver_batches,
+        target.as_ref().and_then(|target| target.compatibility_mode.as_mode_str()),
+    )
+}
+
 async fn sql_file_import_target(state: &AppState, connection_id: &str, database: &str) -> Option<SqlFileImportTarget> {
     let config = state.configs.read().await.get(connection_id).cloned()?;
     // Probing must never drop db_type: even when the pool is unavailable the file
     // still uses the openGauss splitter. A failed probe is recorded as `Unknown`
     // rather than `None` so the splitter keeps PL/SQL package bodies intact
     // instead of silently falling back to PostgreSQL statement semantics.
-    let compatibility_mode = if config.db_type == DatabaseType::Kingbase {
+    let db_type = crate::query::statement_split_database_type(&config);
+    let compatibility_mode = if db_type == DatabaseType::Kingbase {
         match Box::pin(state.get_or_create_pool(connection_id, Some(database))).await {
             Ok(pool_key) => {
-                match crate::query::connection_sql_compatibility_mode(state, &pool_key, Some(config.db_type)).await {
+                match crate::query::connection_sql_compatibility_mode(state, &pool_key, Some(db_type)).await {
                     Some(mode) => SqlCompatibilityMode::Resolved(mode),
                     None => SqlCompatibilityMode::Unknown,
                 }
@@ -3169,7 +3188,6 @@ async fn sql_file_import_target(state: &AppState, connection_id: &str, database:
     } else {
         SqlCompatibilityMode::NotApplicable
     };
-    let db_type = crate::query::statement_split_database_type(&config);
     Some(SqlFileImportTarget {
         // Split with the connection's statement-splitting dialect, not its
         // routing `db_type`: a JDBC SQL Server connection keeps control-flow

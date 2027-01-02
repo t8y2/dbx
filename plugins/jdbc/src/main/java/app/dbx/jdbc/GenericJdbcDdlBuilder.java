@@ -13,11 +13,14 @@ import java.util.Set;
  * Renders a CREATE TABLE statement from the plugin's generic JDBC metadata
  * nodes. Used for external drivers that expose no vendor DDL statement, where
  * {@code DatabaseMetaData} is the only portable metadata source. Identifiers
- * are double-quoted per the SQL standard, matching the agent-side DdlBuilder.
+ * use standard double quotes except in Kingbase MySQL compatibility mode.
  */
 final class GenericJdbcDdlBuilder {
 
-    private GenericJdbcDdlBuilder() {
+    private final String quote;
+
+    private GenericJdbcDdlBuilder(boolean backticks) {
+        quote = backticks ? "`" : "\"";
     }
 
     static String buildTableDdl(String schema, String table, JsonNode columns, JsonNode indexes, JsonNode foreignKeys) {
@@ -32,6 +35,15 @@ final class GenericJdbcDdlBuilder {
         JsonNode foreignKeys,
         String tableComment
     ) {
+        return buildTableDdl(schema, table, columns, indexes, foreignKeys, tableComment, false);
+    }
+
+    static String buildTableDdl(String schema, String table, JsonNode columns, JsonNode indexes, JsonNode foreignKeys,
+                                String tableComment, boolean backticks) {
+        return new GenericJdbcDdlBuilder(backticks).render(schema, table, columns, indexes, foreignKeys, tableComment);
+    }
+
+    private String render(String schema, String table, JsonNode columns, JsonNode indexes, JsonNode foreignKeys, String tableComment) {
         String tableRef = qualifiedName(schema, table);
         List<String> columnLines = new ArrayList<>();
         for (JsonNode column : columns) {
@@ -111,7 +123,7 @@ final class GenericJdbcDdlBuilder {
         return ddl.toString();
     }
 
-    private static String columnLine(JsonNode column, String name) {
+    private String columnLine(JsonNode column, String name) {
         StringBuilder line = new StringBuilder("  ").append(quoteIdent(name));
         String type = column.path("data_type").asText("");
         if (!type.isBlank()) {
@@ -219,15 +231,15 @@ final class GenericJdbcDdlBuilder {
         }
     }
 
-    private static String qualifiedName(String schema, String name) {
+    private String qualifiedName(String schema, String name) {
         if (!notBlank(schema)) {
             return quoteIdent(name);
         }
         return quoteIdent(schema) + "." + quoteIdent(name);
     }
 
-    private static String quoteIdent(String identifier) {
-        return "\"" + sanitizeString(identifier).replace("\"", "\"\"") + "\"";
+    private String quoteIdent(String identifier) {
+        return quote + sanitizeString(identifier).replace(quote, quote + quote) + quote;
     }
 
     private static String sanitizeString(String value) {
@@ -242,11 +254,11 @@ final class GenericJdbcDdlBuilder {
         return sanitizeString(value).replace("'", "''");
     }
 
-    private static String joinQuoted(Iterable<String> values) {
+    private String joinQuoted(Iterable<String> values) {
         return String.join(", ", quoteAll(values));
     }
 
-    private static List<String> quoteAll(Iterable<String> values) {
+    private List<String> quoteAll(Iterable<String> values) {
         List<String> quoted = new ArrayList<>();
         for (String value : values) {
             quoted.add(quoteIdent(value));

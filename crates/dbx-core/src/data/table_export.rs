@@ -1925,7 +1925,7 @@ async fn export_table_data_core_inner(
     let pool_quote = tokio::select! {
         biased;
         _ = cancel_token.cancelled() => return Err(crate::query::canceled_error()),
-        result = crate::transfer::opengauss_pool_identifier_quote(state, &request.connection_id, &pool_key, &db_type) => result?,
+        result = crate::transfer::export_pool_identifier_quote(state, &request.connection_id, &pool_key, &db_type) => result?,
     };
     let sql_context = TableExportSqlContext {
         iotdb_tree: tree_mode,

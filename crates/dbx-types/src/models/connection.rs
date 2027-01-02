@@ -797,6 +797,7 @@ impl DatabaseType {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum JdbcDialectHint {
+    Kingbase,
     OceanbaseOracle,
     Oracle,
     Redshift,
@@ -837,6 +838,12 @@ pub fn jdbc_dialect_hint(config: &ConnectionConfig) -> Option<JdbcDialectHint> {
     }
     if url.get(.."jdbc:oracle:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:oracle:")) {
         return Some(JdbcDialectHint::Oracle);
+    }
+    if ["jdbc:kingbase:", "jdbc:kingbase8:"]
+        .iter()
+        .any(|prefix| url.get(..prefix.len()).is_some_and(|value| value.eq_ignore_ascii_case(prefix)))
+    {
+        return Some(JdbcDialectHint::Kingbase);
     }
     if url.get(.."jdbc:redshift:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:redshift:")) {
         return Some(JdbcDialectHint::Redshift);

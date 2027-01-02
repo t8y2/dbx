@@ -30,6 +30,7 @@ import java.sql.ParameterMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
+import java.sql.Savepoint;
 import java.sql.SQLException;
 import java.sql.SQLClientInfoException;
 import java.sql.SQLFeatureNotSupportedException;
@@ -60,6 +61,7 @@ import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -116,7 +118,8 @@ public final class DbxJdbcPlugin {
         "jdbc:starrocks:",
         "jdbc:doris:",
         "jdbc:postgresql:",
-        "jdbc:kingbase",
+        "jdbc:kingbase:",
+        "jdbc:kingbase8:",
         "jdbc:highgo:",
         "jdbc:uxdb:",
         "jdbc:vastbase:"
@@ -896,7 +899,10 @@ public final class DbxJdbcPlugin {
             case "connectionParameters" -> MAPPER.valueToTree(connectionParameters(connection));
             case "testConnection" -> connectionTestResult(openConnection(connection));
             case "connect" -> {
-                openConnection(connection);
+                Connection opened = openConnection(connection);
+                if (isKingbaseUrl(optionalText(connection, "connection_string"))) {
+                    yield connectionTestResult(opened);
+                }
                 ObjectNode result = MAPPER.createObjectNode();
                 result.put("ok", true);
                 yield result;
@@ -907,7 +913,7 @@ public final class DbxJdbcPlugin {
                 connection,
                 connectionState().nativeJobSession == null ? requireText(params, "sql") : NativeJobSession.sql(params),
                 database,
-                optionalText(params, "schema"),
+                requestSchema(params, connection, false),
                 positiveInt(params, "maxRows", MAX_ROWS),
                 nonNegativeInt(params, "fetchSize", 0),
                 nonNegativeInt(params, "rowOffset", 0),
@@ -916,13 +922,13 @@ public final class DbxJdbcPlugin {
             case "beginManualTransaction", "begin_manual_transaction" -> beginManualTransaction(
                 connection,
                 database,
-                optionalText(params, "schema")
+                requestSchema(params, connection, false)
             );
             case "executeInManualTransaction", "execute_in_manual_transaction" -> executeInManualTransaction(
                 connection,
                 requireText(params, "sql"),
                 database,
-                optionalText(params, "schema"),
+                requestSchema(params, connection, false),
                 positiveInt(params, "maxRows", MAX_ROWS),
                 nonNegativeInt(params, "fetchSize", 0),
                 nonNegativeInt(params, "rowOffset", 0),
@@ -934,7 +940,7 @@ public final class DbxJdbcPlugin {
                 connection,
                 requireText(params, "sql"),
                 database,
-                optionalText(params, "schema"),
+                requestSchema(params, connection, false),
                 positiveInt(params, "pageSize", 100),
                 positiveInt(params, "maxRows", MAX_ROWS),
                 nonNegativeInt(params, "fetchSize", 0),
@@ -950,7 +956,7 @@ public final class DbxJdbcPlugin {
             case "listTables" -> listTables(
                 connection,
                 database,
-                metadataText(params, "schema", exactIdentity),
+                requestSchema(params, connection, exactIdentity),
                 optionalText(params, "filter"),
                 nonNegativeInt(params, "limit", 0),
                 nonNegativeInt(params, "offset", 0),
@@ -968,7 +974,7 @@ public final class DbxJdbcPlugin {
             ) : listObjects(
                 connection,
                 database,
-                metadataText(params, "schema", exactIdentity),
+                requestSchema(params, connection, exactIdentity),
                 optionalText(params, "filter"),
                 nonNegativeInt(params, "limit", 0),
                 nonNegativeInt(params, "offset", 0),
@@ -979,7 +985,7 @@ public final class DbxJdbcPlugin {
             case "listIndexes", "list_indexes" -> listIndexes(
                 connection,
                 database,
-                metadataText(params, "schema", exactIdentity),
+                requestSchema(params, connection, exactIdentity),
                 metadataText(params, "table", exactIdentity), exactIdentity
             );
             case "listDataTypes", "list_data_types" -> listDataTypes(connection, database);
@@ -993,7 +999,7 @@ public final class DbxJdbcPlugin {
             ) : getObjectSource(
                 connection,
                 database,
-                metadataText(params, "schema", exactIdentity),
+                requestSchema(params, connection, exactIdentity),
                 exactIdentity ? metadataText(params, "name", true) : requireText(params, "name"),
                 requireText(params, "object_type"), exactIdentity,
                 params.path("include_source_origin").asBoolean(false)
@@ -1001,14 +1007,14 @@ public final class DbxJdbcPlugin {
             case "getColumns" -> getColumns(
                 connection,
                 database,
-                metadataText(params, "schema", exactIdentity),
+                requestSchema(params, connection, exactIdentity),
                 metadataText(params, "table", exactIdentity), exactIdentity
             );
             case "getExplainInfo" -> getExplainInfo(
                 connection,
                 requireText(params, "sql"),
                 database,
-                optionalText(params, "schema"),
+                requestSchema(params, connection, false),
                 nonNegativeInt(params, "timeoutSecs", -1),
                 optionalText(params, "mode")
             );
@@ -1129,7 +1135,8 @@ public final class DbxJdbcPlugin {
         "jdbc:starrocks:",
         "jdbc:doris:",
         "jdbc:clickhouse:",
-        "jdbc:kingbase",
+        "jdbc:kingbase:",
+        "jdbc:kingbase8:",
         "jdbc:gaussdb:",
         "jdbc:opengauss:",
         "jdbc:h2:",
@@ -1163,6 +1170,25 @@ public final class DbxJdbcPlugin {
         return result;
     }
 
+    private static void applyKingbaseMode(Connection connection, DatabaseMetaData metadata, ObjectNode info) {
+        if (metadata == null) return;
+        try {
+            String product = info.path("productName").asText();
+            if (!"KingbaseES".equalsIgnoreCase(product) && !"Kingbase".equalsIgnoreCase(product)
+                && !isKingbaseUrl(metadata.getURL())) return;
+            // A failed optional probe must never abort a user's transaction.
+            if (!connection.getAutoCommit()) return;
+            String value = kingbaseDatabaseMode(connection);
+            if (value == null) return;
+            String mode = value.trim().toLowerCase(Locale.ROOT);
+            switch (mode) {
+                case "pg", "postgres", "postgresql", "oracle", "mysql", "sqlserver" -> info.put("compatibilityMode", mode);
+            }
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+            // Older drivers may not expose database_mode. Retain the ordinary metadata.
+        }
+    }
+
     private static ObjectNode databaseInfo(Connection connection) {
         try {
             DatabaseMetaData metadata = connection.getMetaData();
@@ -1182,6 +1208,7 @@ public final class DbxJdbcPlugin {
                     // Optional mode facts must not make ordinary JDBC metadata unavailable.
                 }
             }
+            applyKingbaseMode(connection, metadata, info);
             applyGaussdbProductVersion(connection, info);
             return info;
         } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
@@ -3233,7 +3260,7 @@ public final class DbxJdbcPlugin {
     static JdbcDriverQuirks driverQuirks(JsonNode connection) {
         String url = optionalText(connection, "connection_string");
         for (JdbcDriverQuirkRule rule : DRIVER_QUIRK_RULES) {
-            if (urlMatchesPrefix(url, rule.urlPrefix())) {
+            if (rule.quirks() == KINGBASE_QUIRKS ? isKingbaseUrl(url) : urlMatchesPrefix(url, rule.urlPrefix())) {
                 return rule.quirks();
             }
         }
@@ -4636,45 +4663,85 @@ public final class DbxJdbcPlugin {
         INFORMATION_SCHEMA
     }
 
-    private static KingbaseTableCatalogMode kingbaseTableCatalogMode(Connection conn) {
+    private static KingbaseTableCatalogMode kingbaseTableCatalogMode(Connection conn) throws SQLException {
         if (!kingbaseCatalogExists(conn, "sys_catalog.sys_namespace")) {
             return kingbaseCatalogExists(conn, "pg_catalog.pg_namespace")
                 ? KingbaseTableCatalogMode.POSTGRES_CATALOG
                 : KingbaseTableCatalogMode.INFORMATION_SCHEMA;
         }
-        return kingbaseMysqlCompatibilityMode(conn)
+        return "mysql".equalsIgnoreCase(kingbaseDatabaseMode(conn))
             ? KingbaseTableCatalogMode.INFORMATION_SCHEMA
             : KingbaseTableCatalogMode.SYS_CATALOG;
     }
 
-    private static boolean kingbaseMysqlCompatibilityMode(Connection conn) {
-        try (Statement statement = conn.createStatement();
-             ResultSet rs = statement.executeQuery(
-                 "SELECT setting FROM sys_catalog.sys_settings WHERE LOWER(name) = 'database_mode'"
-             )) {
-            if (rs.next()) {
-                return "mysql".equalsIgnoreCase(rs.getString(1));
+    // A failed catalog lookup can abort a Kingbase transaction. Isolate only
+    // the probe, and never try another query if restoring the savepoint fails.
+    private static <T> T kingbaseProbe(Connection conn, SqlSupplier<T> query, Predicate<SQLException> optional)
+        throws SQLException {
+        Savepoint guard = null;
+        if (!conn.getAutoCommit()) {
+            guard = conn.setSavepoint();
+            if (guard == null) throw new SQLException("Metadata probe requires a savepoint inside a transaction");
+        }
+        T result;
+        try {
+            result = query.get();
+        } catch (SQLException | RuntimeException | AbstractMethodError error) {
+            if (guard != null) {
+                try {
+                    conn.rollback(guard);
+                    conn.releaseSavepoint(guard);
+                } catch (SQLException cleanup) {
+                    error.addSuppressed(cleanup);
+                    throw error;
+                }
             }
-        } catch (Exception ignored) {
-            // Older Kingbase versions do not expose database_mode.
+            if (error instanceof SQLException sql && optional.test(sql)) return null;
+            if ((error instanceof UnsupportedOperationException || error instanceof AbstractMethodError)
+                && optional.test(new SQLFeatureNotSupportedException(error))) return null;
+            throw error;
         }
-        try (Statement statement = conn.createStatement();
-             ResultSet rs = statement.executeQuery(
-                 "SELECT 1 FROM sys_catalog.sys_settings WHERE LOWER(name) = 'sql_mode'"
-             )) {
-            return rs.next();
-        } catch (Exception ignored) {
-            return false;
-        }
+        if (guard != null) conn.releaseSavepoint(guard);
+        return result;
     }
 
-    private static boolean kingbaseCatalogExists(Connection conn, String catalog) {
-        try (Statement statement = conn.createStatement();
-             ResultSet ignored = statement.executeQuery("SELECT 1 FROM " + catalog + " WHERE 1 = 0")) {
-            return true;
-        } catch (Exception ignored) {
-            return false;
+    private static boolean optionalKingbaseDiscovery(SQLException e) {
+        String state = e.getSQLState();
+        return !(e instanceof SQLTimeoutException || "57014".equals(state)
+            || (state != null && (state.startsWith("08") || state.startsWith("25") || state.startsWith("40"))));
+    }
+
+    private static String kingbaseDatabaseMode(Connection conn) throws SQLException {
+        // Match the native driver's probe order. sql_mode may be present
+        // even in Oracle or PostgreSQL mode and is not a database mode.
+        for (String sql : List.of(
+            "SELECT setting FROM sys_catalog.sys_settings WHERE LOWER(name) = 'database_mode'",
+            "SELECT setting FROM pg_catalog.pg_settings WHERE LOWER(name) = 'database_mode'",
+            "SHOW database_mode"
+        )) {
+            String mode = kingbaseProbe(conn, () -> {
+                try (Statement statement = conn.createStatement()) {
+                    statement.setQueryTimeout(5);
+                    try (ResultSet rows = statement.executeQuery(sql)) {
+                        if (!rows.next()) return null;
+                        String value = emptyToNull(rows.getString(1));
+                        // Ambiguous results, like unknown modes, must stop probing.
+                        return rows.next() ? "" : value;
+                    }
+                }
+            }, DbxJdbcPlugin::optionalKingbaseDiscovery);
+            if (mode != null) return mode.trim();
         }
+        return null;
+    }
+
+    private static boolean kingbaseCatalogExists(Connection conn, String catalog) throws SQLException {
+        return Boolean.TRUE.equals(kingbaseProbe(conn, () -> {
+            try (Statement statement = conn.createStatement();
+                 ResultSet ignored = statement.executeQuery("SELECT 1 FROM " + catalog + " WHERE 1 = 0")) {
+                return true;
+            }
+        }, DbxJdbcPlugin::optionalKingbaseDiscovery));
     }
 
     private static String kingbaseCompatibilityTablesSql() {
@@ -4766,6 +4833,71 @@ public final class DbxJdbcPlugin {
             """;
     }
 
+    private static boolean kingbasePrefersPgCatalog(Connection conn) throws SQLException {
+        if (conn.getAutoCommit()) return false;
+        // Check visibility on this connection before trying an absent
+        // sys_catalog in a manual transaction. Some drivers hide system schemas.
+        return Boolean.TRUE.equals(kingbaseProbe(conn, () -> {
+            boolean pg = false;
+            DatabaseMetaData metadata = conn.getMetaData();
+            if (metadata == null) return false;
+            try (ResultSet schemas = metadata.getSchemas()) {
+                if (schemas == null) return false;
+                while (schemas.next()) {
+                    String schema = schemas.getString("TABLE_SCHEM");
+                    if ("sys_catalog".equalsIgnoreCase(schema)) return false;
+                    if ("pg_catalog".equalsIgnoreCase(schema)) pg = true;
+                }
+            }
+            return pg;
+        }, DbxJdbcPlugin::optionalKingbaseDiscovery));
+    }
+
+    private static String kingbaseViewDefinition(Connection conn, String sql, String schema, String name,
+        SQLException unavailable) throws SQLException {
+        return kingbaseProbe(conn, () -> {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, schema);
+                ps.setString(2, name);
+                try (ResultSet rows = ps.executeQuery()) {
+                    return rows.next() ? emptyToNull(rows.getString(1)) : null;
+                }
+            }
+        }, error -> {
+            String code = error.getSQLState();
+            if (!("42883".equals(code) || "42P01".equals(code)
+                || "3F000".equals(code) || "42703".equals(code))) return false;
+            unavailable.addSuppressed(error);
+            return true;
+        });
+    }
+
+    static String kingbaseViewSource(Connection conn, String schema, String name, boolean materialized)
+        throws SQLException {
+        SQLException unavailable = new SQLException("View definition unavailable");
+        if (!materialized) {
+            String definition = kingbaseViewDefinition(conn,
+                "SELECT view_definition FROM information_schema.views WHERE table_schema = ? AND table_name = ?",
+                schema, name, unavailable);
+            if (definition != null) return definition;
+        }
+        String kind = materialized ? "m" : "v";
+        List<String> prefixes = kingbasePrefersPgCatalog(conn) ? List.of("pg", "sys") : List.of("sys", "pg");
+        for (String prefix : prefixes) {
+            String catalog = prefix + "_catalog." + prefix;
+            String lookup = "(c.oid) FROM " + catalog + "_class c JOIN " + catalog
+                + "_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ? AND c.relname = ? AND c.relkind = '" + kind + "'";
+            // Some releases expose sys_catalog but only the pg_get_viewdef function.
+            if (prefix.equals("sys")) {
+                String definition = kingbaseViewDefinition(conn, "SELECT sys_get_viewdef" + lookup, schema, name, unavailable);
+                if (definition != null) return definition;
+            }
+            String definition = kingbaseViewDefinition(conn, "SELECT pg_get_viewdef" + lookup, schema, name, unavailable);
+            if (definition != null) return definition;
+        }
+        throw unavailable;
+    }
+
     private static String kingbaseEffectiveSchema(Connection conn, String schema) {
         String effectiveSchema = emptyToNull(schema);
         if (effectiveSchema != null) {
@@ -4848,7 +4980,7 @@ public final class DbxJdbcPlugin {
     }
 
     private static boolean isKingbaseUrl(String url) {
-        return urlMatchesPrefix(url, "jdbc:kingbase");
+        return urlMatchesPrefix(url, "jdbc:kingbase:") || urlMatchesPrefix(url, "jdbc:kingbase8:");
     }
 
     // --- Zenith (GaussDB 100) metadata methods ---
@@ -5505,7 +5637,8 @@ public final class DbxJdbcPlugin {
     }
 
     private static boolean usesPostgresDatabaseRouting(String url) {
-        return url != null && (url.startsWith("jdbc:postgresql:") || isPanweiJdbcUrl(url));
+        // Kingbase also needs to select the physical database before probing database_mode.
+        return url != null && (url.startsWith("jdbc:postgresql:") || isPanweiJdbcUrl(url) || isKingbaseUrl(url));
     }
 
     private static String postgresDatabase(JsonNode node) {
@@ -5514,13 +5647,22 @@ public final class DbxJdbcPlugin {
     }
 
     private static String postgresDatabaseUrl(String url, String database) {
-        if (!usesPostgresDatabaseRouting(url) || database == null) return url;
-        String prefix = isPanweiJdbcUrl(url) ? url.substring(0, "jdbc:panweidb:".length()) : "jdbc:postgresql:";
+        if (!usesPostgresDatabaseRouting(url)) return url;
+        boolean kingbase = isKingbaseUrl(url);
+        String prefix = url.substring(0, url.indexOf(':', "jdbc:".length()) + 1);
         int queryStart = url.indexOf('?');
         String location = url.substring(prefix.length(), queryStart < 0 ? url.length() : queryStart);
+        // A saved endpoint with no initial database has no slash. Kingbase
+        // requires the separator even when the driver chooses the default.
+        if (kingbase && location.startsWith("//") && location.indexOf('/', 2) < 0) {
+            if (location.length() == 2) throw new IllegalArgumentException("Missing Kingbase JDBC endpoint");
+            location += "/";
+            if (database == null) return prefix + location + (queryStart < 0 ? "" : url.substring(queryStart));
+        }
+        if (database == null) return url;
         String authority = "";
         String originalDatabase = location;
-        if (location.equals("//") || location.equals("///")) {
+        if (!kingbase && (location.equals("//") || location.equals("///"))) {
             originalDatabase = "";
         } else if (location.startsWith("//")) {
             int slash = location.indexOf('/', 2);
@@ -5542,8 +5684,11 @@ public final class DbxJdbcPlugin {
         List<String> parameters = new ArrayList<>();
         for (String part : url.substring(queryStart + 1).split("&", -1)) {
             String name = partName(part);
-            if (!name.equals("PGDBNAME") && !name.equals("dbname")) parameters.add(part);
+            // Kingbase's DBNAME option overrides the database in the URL path.
+            if (name.equals("PGDBNAME") || name.equals("dbname") || (kingbase && name.equals("DBNAME"))) continue;
+            parameters.add(part);
         }
+        if (kingbase && parameters.isEmpty()) return targeted;
         return targeted + "?" + String.join("&", parameters);
     }
 
@@ -6263,6 +6408,16 @@ public final class DbxJdbcPlugin {
             throw new SQLException("Object source not found");
         }
 
+        if (isKingbaseUrl(optionalText(connection, "connection_string"))) {
+            String type = normalizeObjectType(objectType);
+            if ("VIEW".equals(type) || "MATERIALIZED_VIEW".equals(type)) {
+                String owner = kingbaseEffectiveSchema(conn, schema);
+                String source = kingbaseViewSource(conn, owner, name, "MATERIALIZED_VIEW".equals(type));
+                return MAPPER.createObjectNode().put("name", name).put("schema", owner)
+                    .put("object_type", objectType).put("source", source);
+            }
+        }
+
         if (isSybaseConnection(connection) && "VIEW".equals(normalizeObjectType(objectType))) {
             return sybaseViewObjectSource(connection, conn, database, schema, name, objectType);
         }
@@ -6518,6 +6673,8 @@ public final class DbxJdbcPlugin {
      */
     private static JsonNode genericTableObjectSource(JsonNode connection, String database, String schema, String table)
         throws SQLException {
+        boolean kingbase = isKingbaseUrl(optionalText(connection, "connection_string"));
+        if (kingbase) schema = kingbaseEffectiveSchema(openConnection(connection), schema);
         JsonNode columns = getColumns(connection, database, schema, table);
         if (!columns.isArray() || columns.isEmpty()) {
             throw new SQLException("Object source not found");
@@ -6538,13 +6695,16 @@ public final class DbxJdbcPlugin {
             tableComment = findGenericTableComment(meta, catalog, schemaPattern, table, isSybaseConnection(connection));
         }
 
+        boolean backticks = kingbase && "mysql".equalsIgnoreCase(
+            connection.path("database_info").path("compatibilityMode").asText());
         String source = GenericJdbcDdlBuilder.buildTableDdl(
             emptyToNull(schema) != null ? schema : emptyToNull(database),
             table,
             columns,
             indexes,
             foreignKeys,
-            tableComment
+            tableComment,
+            backticks
         );
         ObjectNode item = MAPPER.createObjectNode();
         item.put("name", table);
@@ -7315,6 +7475,14 @@ public final class DbxJdbcPlugin {
             throw new IllegalArgumentException(field + " is required.");
         }
         return value;
+    }
+
+    private static String requestSchema(JsonNode params, JsonNode connection, boolean exactIdentity) {
+        // Quoted Kingbase schemas can differ only by leading/trailing spaces.
+        if (!exactIdentity && isKingbaseUrl(optionalText(connection, "connection_string"))) {
+            return emptyToNull(params.path("schema").asText(null));
+        }
+        return metadataText(params, "schema", exactIdentity);
     }
 
     private static String metadataText(JsonNode node, String field, boolean exactIdentity) {

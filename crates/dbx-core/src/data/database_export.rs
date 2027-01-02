@@ -3001,8 +3001,16 @@ fn export_table_ddl_dialect(
     if db_type != DatabaseType::Kingbase || !has_functions || identifier_quote == Some("`") {
         return db_type;
     }
-    let Some(PoolKind::Agent(client)) = metadata_pool else { return db_type };
-    match client.compatibility_mode().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+    let mode = match metadata_pool {
+        Some(PoolKind::Agent(client)) => client.compatibility_mode(),
+        Some(PoolKind::ExternalDriver { config, .. })
+            if crate::connection::sql_database_type(config) == DatabaseType::Kingbase =>
+        {
+            config.database_info.as_ref().and_then(|info| info.compatibility_mode.as_deref())
+        }
+        _ => None,
+    };
+    match mode.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         Some("pg" | "postgres" | "postgresql") => DatabaseType::Postgres,
         _ => db_type,
     }
@@ -5163,7 +5171,7 @@ pub async fn export_database_sql_core(
         .read()
         .await
         .get(&request.connection_id)
-        .map(|config| config.db_type)
+        .map(crate::connection::sql_database_type)
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
     if request.output_compression == DatabaseExportOutputCompression::ZipByTable {
         if request.split_max_mb.is_some() {
@@ -5285,7 +5293,7 @@ async fn create_database_export_writer(
             .read()
             .await
             .get(&request.connection_id)
-            .map(|config| config.db_type)
+            .map(crate::connection::sql_database_type)
             .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
         crate::navicat_nb3::ensure_supported_database_type(db_type)?;
         Some(db_type)
@@ -5994,22 +6002,6 @@ async fn export_database_sql_core_inner(
     .await
 }
 
-async fn database_export_identifier_quote(
-    state: &crate::connection::AppState,
-    connection_id: &str,
-    pool_key: &str,
-    db_type: &DatabaseType,
-) -> Result<Option<String>, String> {
-    // 金仓的兼容模式由实际导出连接决定，建连时驱动已缓存标识符引号
-    if *db_type == DatabaseType::Kingbase {
-        return Ok(match state.pool_handle(pool_key).await {
-            Some(PoolKind::Agent(client)) => client.identifier_quote().map(str::to_owned),
-            _ => None,
-        });
-    }
-    crate::transfer::opengauss_pool_identifier_quote(state, connection_id, pool_key, db_type).await
-}
-
 async fn export_database_sql_core_inner_with_phases(
     state: &Arc<crate::connection::AppState>,
     request: &DatabaseExportRequest,
@@ -6035,7 +6027,13 @@ async fn export_database_sql_core_inner_with_phases(
         .read()
         .await
         .get(&request.connection_id)
-        .map(|c| (c.db_type, iotdb_export::tree_mode(c), crate::schema::is_native_postgres_config(c)))
+        .map(|c| {
+            (
+                crate::connection::sql_database_type(c),
+                iotdb_export::tree_mode(c),
+                crate::schema::is_native_postgres_config(c),
+            )
+        })
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
     let mut tree_request;
     let request = if tree_mode && request.schema.trim().is_empty() {
@@ -6057,7 +6055,8 @@ async fn export_database_sql_core_inner_with_phases(
 
     // All schemas in a dump use the compatibility mode of this database.
     if database_quote.is_none() {
-        *database_quote = database_export_identifier_quote(state, &request.connection_id, &pool_key, &db_type).await?;
+        *database_quote =
+            crate::transfer::export_pool_identifier_quote(state, &request.connection_id, &pool_key, &db_type).await?;
     }
     let identifier_quote = database_quote.as_deref();
 
@@ -11684,6 +11683,39 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kingbase_jdbc_export_follows_the_live_database_mode() {
+        let (_dir, state) = crate::schema::external_table_filter_tests::kingbase_jdbc_state().await;
+        let key = "jdbc-tables:database:demo";
+        for (mode, expected_quote, expected_ddl) in [
+            ("mysql", "`", DatabaseType::Kingbase),
+            ("pg", "\"", DatabaseType::Postgres),
+            ("oracle", "\"", DatabaseType::Kingbase),
+        ] {
+            state
+                .update_connection_pools(|pools| {
+                    let mut pool = pools.get(key).unwrap().clone();
+                    let PoolKind::ExternalDriver { config, .. } = &mut pool else { panic!() };
+                    Arc::make_mut(config).database_info.as_mut().unwrap().compatibility_mode = Some(mode.into());
+                    pools.insert(key.into(), pool);
+                })
+                .await;
+            let quote =
+                crate::transfer::export_pool_identifier_quote(&state, "jdbc-tables", key, &DatabaseType::Kingbase)
+                    .await
+                    .unwrap();
+            assert_eq!(quote.as_deref(), Some(expected_quote));
+            let pool = state.pool_handle(key).await;
+            let ddl = |functions| {
+                super::export_table_ddl_dialect(DatabaseType::Kingbase, pool.as_ref(), quote.as_deref(), functions)
+            };
+            assert_eq!(ddl(true), expected_ddl);
+            assert_eq!(ddl(false), DatabaseType::Kingbase);
+        }
+        state.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+
     #[tokio::test]
     async fn kingbase_database_export_uses_the_selected_pools_identifier_quote() {
         let dir = tempfile::tempdir().unwrap();
@@ -11704,7 +11736,8 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                     pools.insert(pool_key.to_string(), PoolKind::agent(client));
                 })
                 .await;
-            let resolved = super::database_export_identifier_quote(&state, "kb", pool_key, &db_type).await.unwrap();
+            let resolved =
+                crate::transfer::export_pool_identifier_quote(&state, "kb", pool_key, &db_type).await.unwrap();
             let sql = crate::transfer::keyset_pagination_sql_with_identifier_quote(
                 &columns,
                 table,

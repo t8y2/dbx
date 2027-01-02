@@ -1,4 +1,5 @@
 [
+  {"type": "kingbase", "pattern": "(?:^|[\\r\\n])(?:jdbc:kingbase(?:8)?:|com\\.kingbase(?:8)?\\.Driver(?:$|[\\r\\n])|KingbaseES(?:\\s|$))"},
   {"type": "clickhouse", "pattern": "clickhouse"},
   {"type": "databend", "pattern": "jdbc:databend:|com\\.databend\\.jdbc\\.DatabendDriver|databend-jdbc"},
   {"type": "starrocks", "pattern": "starrocks"},

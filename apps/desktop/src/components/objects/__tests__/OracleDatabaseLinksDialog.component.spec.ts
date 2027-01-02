@@ -8,7 +8,7 @@ vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     getConfig: () => ({ db_type: "oracle" }),
     listOracleDatabaseLinks: async () => [
-      { name: "EXAMPLE", owner: "DEMO", host: "demo", username: "DEMO" },
+      { name: "EXAMPLE", owner: "DEMO", host: "demo", username: "DEMO", created: "2026-12-31 12:00:00" },
       { name: "QUOTED", owner: "PUBLIC", host: "demo", username: "MixedCase" },
     ],
   }),
@@ -98,5 +98,38 @@ test.each([
   } finally {
     app.unmount();
     el.remove();
+  }
+});
+
+test.each([
+  ["copyLink", "duplicate database link name"],
+  ["alter", "ORA-01031"],
+])("keeps a failed %s error in the form until cancel", async (action, reason) => {
+  const el = document.createElement("div");
+  const app = createApp(OracleDialog, { open: true, connectionId: "mock", database: "test" });
+  try {
+    app.mount(el);
+    await vi.waitFor(() => expect(el.querySelector("tbody tr")).toBeTruthy());
+    const row = el.querySelector<HTMLElement>("tbody tr")!;
+    expect(row.textContent).toContain("2026-12-31 12:00:00");
+    row.click();
+    await nextTick();
+    const click = (key: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === key)!.click();
+    click(`databaseLinks.${action}`);
+    await nextTick();
+    for (const field of el.querySelectorAll<HTMLInputElement>("form input")) {
+      if (field.type === "password") field.value = "example";
+      else if (!field.value) field.value = "EXAMPLE";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    preview.mockRejectedValueOnce(new Error(reason));
+    el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(el.querySelector("form [role=alert]")?.textContent).toContain(reason));
+    click("common.cancel");
+    await nextTick();
+    expect(el.querySelector("form")).toBeNull();
+    expect(el.querySelector("[role=alert]")).toBeNull();
+  } finally {
+    app.unmount();
   }
 });

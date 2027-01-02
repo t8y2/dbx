@@ -190,6 +190,7 @@ async function test() {
               <th class="p-2">{{ t("databaseLinks.owner") }}</th>
               <th class="p-2">{{ t("databaseLinks.username") }}</th>
               <th class="p-2">{{ t("databaseLinks.host") }}</th>
+              <th class="p-2">{{ t("objects.createdAt") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -200,13 +201,14 @@ async function test() {
               <td class="p-2">{{ link.owner }}</td>
               <td class="p-2">{{ link.username || "—" }}</td>
               <td class="p-2 break-all">{{ link.host }}</td>
+              <td class="p-2 whitespace-nowrap">{{ link.created || "—" }}</td>
             </tr>
           </tbody>
         </table>
         <p v-if="!busy && !filtered.length" class="p-4 text-sm text-muted-foreground">{{ t("databaseLinks.empty") }}</p>
       </div>
       <template v-if="selected && !mode">
-        <p class="text-sm break-all">{{ selected.name }} · {{ selected.owner }} · {{ selected.created }}</p>
+        <p class="text-sm break-all">{{ selected.name }} · {{ selected.owner }}</p>
         <p v-if="selectedIsShadowed" class="text-sm text-muted-foreground">{{ t("databaseLinks.shadowed") }}</p>
         <p v-if="oceanbase && selected.canDrop === false" class="text-sm text-muted-foreground">{{ t("databaseLinks.oceanbaseSharedReadOnly") }}</p>
         <p v-if="oceanbase" class="text-sm text-muted-foreground">{{ t("databaseLinks.oceanbaseRecreateHint") }}</p>
@@ -240,7 +242,8 @@ async function test() {
           <label v-if="mode !== 'drop'" class="block text-sm">{{ t("databaseLinks.password") }}<Input v-model="password" type="password" required autocomplete="new-password" /></label>
           <p v-else class="text-sm">{{ t("databaseLinks.dropConfirm", { name: selected?.name, owner: selected?.owner }) }}</p>
         </fieldset>
-        <div class="flex justify-end gap-2">
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <p v-if="error" role="alert" class="min-w-0 flex-auto basis-64 text-sm text-destructive whitespace-pre-wrap break-all">{{ error }}</p>
           <Button
             type="button"
             variant="outline"
@@ -248,13 +251,14 @@ async function test() {
             @click="
               mode = '';
               password = '';
+              error = '';
             "
             >{{ t("common.cancel") }}</Button
           ><Button type="submit" :disabled="busy" :variant="mode === 'drop' ? 'destructive' : 'default'">{{ t(mode === "drop" ? "common.delete" : "common.save") }}</Button>
         </div>
       </form>
       <p v-if="busy" role="status" class="text-sm text-muted-foreground">{{ t("common.loading") }}</p>
-      <p v-if="error" role="alert" class="text-sm text-destructive whitespace-pre-wrap break-all">{{ error }}</p>
+      <p v-if="!mode && error" role="alert" class="text-sm text-destructive whitespace-pre-wrap break-all">{{ error }}</p>
       <p v-if="message" role="status" class="text-sm">{{ message }}</p>
     </DialogContent>
   </Dialog>

@@ -424,9 +424,12 @@ function submit() {
       </div>
 
       <!-- Footer -->
-      <footer class="flex shrink-0 items-center justify-end gap-2 border-t bg-muted/20 px-4 py-2.5">
-        <Button type="button" variant="outline" size="sm" @click="close">{{ t("common.cancel") }}</Button>
-        <Button type="button" size="sm" :disabled="!canSave" data-mcp-masking-rule-submit @click="submit">{{ t("common.confirm") }}</Button>
+      <footer class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-muted/20 px-4 py-2.5">
+        <span class="text-[11px] text-muted-foreground">{{ t("settings.mcpMasking.ruleDialogDraftHint") }}</span>
+        <div class="ml-auto flex items-center gap-2">
+          <Button type="button" variant="outline" size="sm" @click="close">{{ t("common.cancel") }}</Button>
+          <Button type="button" size="sm" :disabled="!canSave" data-mcp-masking-rule-submit @click="submit">{{ t("common.confirm") }}</Button>
+        </div>
       </footer>
     </DialogContent>
   </Dialog>

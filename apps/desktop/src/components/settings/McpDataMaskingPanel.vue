@@ -68,6 +68,7 @@ const props = withDefaults(
     disabled?: boolean;
     focusChannel?: DataMaskingChannel | null;
     focusChannelRevision?: number;
+    hasUnsaved?: boolean;
     loadDatabases?: (connection: ConnectionConfig) => Promise<string[]>;
   }>(),
   {
@@ -77,12 +78,15 @@ const props = withDefaults(
     disabled: false,
     focusChannel: null,
     focusChannelRevision: 0,
+    hasUnsaved: false,
     loadDatabases: undefined,
   },
 );
 
 const emit = defineEmits<{
   "update:masking": [masking: DataMaskingPolicy];
+  apply: [];
+  discard: [];
 }>();
 
 const { t } = useI18n();
@@ -512,39 +516,77 @@ function formatCustomFieldBadge(rule: McpCustomMaskingRule, patternCount: number
   return patternCount > 1 ? `${label}(${patternCount})` : label;
 }
 
-function formatRuleScopeSummary(rule: { scopeMode: "all" | "selected"; scopes: readonly McpMaskingScopeTarget[] }): { text: string; detailLines: string[]; hasDeleted: boolean; hasMcpInactiveHint: boolean } {
+const SCOPE_TOOLTIP_DB_PREVIEW_LIMIT = 8;
+
+interface RuleScopeSummaryGroup {
+  connectionId: string;
+  connectionName: string;
+  databaseMode: "all" | "selected";
+  databases: string[];
+  deleted: boolean;
+  mcpInactiveHint: boolean;
+}
+
+interface RuleScopeSummary {
+  text: string;
+  overview: string;
+  groups: RuleScopeSummaryGroup[];
+  hasDeleted: boolean;
+  hasMcpInactiveHint: boolean;
+}
+
+function formatRuleScopeSummary(rule: { scopeMode: "all" | "selected"; scopes: readonly McpMaskingScopeTarget[] }): RuleScopeSummary {
   if (rule.scopeMode === "all") {
-    return { text: t("settings.mcpAccessTreeScopeAll"), detailLines: [], hasDeleted: false, hasMcpInactiveHint: false };
+    return { text: t("settings.mcpAccessTreeScopeAll"), overview: "", groups: [], hasDeleted: false, hasMcpInactiveHint: false };
   }
   if (!rule.scopes.length) {
-    return { text: t("settings.mcpMasking.scopeEmptyShort"), detailLines: [], hasDeleted: false, hasMcpInactiveHint: false };
+    return { text: t("settings.mcpMasking.scopeEmptyShort"), overview: "", groups: [], hasDeleted: false, hasMcpInactiveHint: false };
   }
   let hasDeleted = false;
   let hasMcpInactiveHint = false;
-  const parts: string[] = [];
-  const detailLines: string[] = [];
+  let allCount = 0;
+  let totalDatabases = 0;
+  const groups: RuleScopeSummaryGroup[] = [];
   for (const s of rule.scopes) {
     const connItem = visibleConnById.value.get(s.connectionId);
     const connName = connNameById.value.get(s.connectionId);
     const name = connName ?? s.connectionId;
-    if (!connItem) {
+    const deleted = !connItem;
+    const mcpInactiveHint = !deleted && onlyMcpChannelActive.value && !isScopeTargetCoveredByMcp(s, connItem);
+    if (deleted) {
       hasDeleted = true;
-    } else if (onlyMcpChannelActive.value && !isScopeTargetCoveredByMcp(s, connItem)) {
+    } else if (mcpInactiveHint) {
       hasMcpInactiveHint = true;
     }
     if (s.databaseMode === "all") {
-      parts.push(name);
-      detailLines.push(`${name} (${t("settings.mcpAccessTreeDatabaseScopeAll")})`);
+      allCount += 1;
+      groups.push({ connectionId: s.connectionId, connectionName: name, databaseMode: "all", databases: [], deleted, mcpInactiveHint });
     } else {
-      parts.push(`${name}/${s.databases.slice(0, 2).join(",")}${s.databases.length > 2 ? `+${s.databases.length - 2}` : ""}`);
-      detailLines.push(`${name} / ${s.databases.join(", ")}`);
+      totalDatabases += s.databases.length;
+      groups.push({ connectionId: s.connectionId, connectionName: name, databaseMode: "selected", databases: s.databases, deleted, mcpInactiveHint });
     }
   }
-  if (hasMcpInactiveHint) {
-    detailLines.push(t("settings.mcpMasking.scopeNotOpenToMcpGentleHint"));
+  const overview =
+    allCount > 0 && totalDatabases > 0
+      ? t("settings.mcpMasking.scopeSummaryConnectionsMixed", { connections: groups.length, allCount, databases: totalDatabases })
+      : allCount > 0
+        ? t("settings.mcpMasking.scopeSummaryConnectionsAll", { connections: groups.length })
+        : t("settings.mcpMasking.scopeSummaryConnectionsDbs", { connections: groups.length, databases: totalDatabases });
+
+  let text: string;
+  if (groups.length === 1) {
+    const only = groups[0];
+    if (only.databaseMode === "all") {
+      text = only.connectionName;
+    } else if (only.databases.length === 1) {
+      text = `${only.connectionName} / ${only.databases[0]}`;
+    } else {
+      text = `${only.connectionName} · ${t("settings.mcpMasking.scopeGroupDbCount", { count: only.databases.length })}`;
+    }
+  } else {
+    text = overview;
   }
-  const summary = parts.slice(0, 2).join(", ") + (parts.length > 2 ? ` +${parts.length - 2}` : "");
-  return { text: summary, detailLines, hasDeleted, hasMcpInactiveHint };
+  return { text, overview, groups, hasDeleted, hasMcpInactiveHint };
 }
 
 function formatActionBadgeLabel(action: McpMaskingAction): string {
@@ -602,6 +644,27 @@ function previewRuleInPlayground(rule: McpBuiltinMaskingRule | McpCustomMaskingR
 
 <template>
   <div class="space-y-4" data-mcp-data-masking-panel>
+    <!-- Unsaved Draft Reminder Banner (sticky while scrolling; disappears once applied) -->
+    <div
+      v-if="hasUnsaved"
+      role="status"
+      class="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-50/95 px-3 py-2 text-xs text-amber-900 shadow-xs backdrop-blur-xs dark:bg-amber-950/90 dark:text-amber-100"
+      data-data-masking-unsaved-banner
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <AlertTriangle class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+        <span class="min-w-0">{{ t("settings.mcpMasking.unsavedBannerHint") }}</span>
+      </div>
+      <div class="ml-auto flex shrink-0 items-center gap-1.5">
+        <Button type="button" variant="outline" size="sm" class="h-7 border-amber-500/40 bg-background/80 px-2.5 text-xs hover:bg-background" :disabled="disabled" data-data-masking-discard @click="emit('discard')">
+          {{ t("settings.mcpMasking.unsavedDiscard") }}
+        </Button>
+        <Button type="button" size="sm" class="h-7 px-2.5 text-xs" :disabled="disabled" data-data-masking-apply-banner @click="emit('apply')">
+          {{ t("settings.mcpMasking.unsavedApplyNow") }}
+        </Button>
+      </div>
+    </div>
+
     <!-- Deleted-Connection Bindings Alert (only triggers when a bound connection was deleted from DBX) -->
     <div v-if="deletedBindingCount > 0" role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-200" data-mcp-masking-stale-banner>
       <div class="flex items-center gap-2">
@@ -845,19 +908,19 @@ function previewRuleInPlayground(rule: McpBuiltinMaskingRule | McpCustomMaskingR
 
             <!-- Target Scope Button -->
             <LightTooltip
-              :text="formatRuleScopeSummary(rule).detailLines.join(' · ') || formatRuleScopeSummary(rule).text"
-              :disabled="rule.scopeMode === 'all' || !formatRuleScopeSummary(rule).detailLines.length"
+              :text="formatRuleScopeSummary(rule).overview || formatRuleScopeSummary(rule).text"
+              :disabled="rule.scopeMode === 'all' || !formatRuleScopeSummary(rule).groups.length"
               side="top"
               :side-offset="8"
               :delay="150"
               surface="popover"
-              content-class="w-max max-w-[min(360px,calc(100vw-32px))] border border-border shadow-lg"
+              content-class="w-[min(420px,calc(100vw-32px))] border border-border shadow-lg"
             >
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                class="h-7 w-32 justify-start gap-1.5 px-2.5 text-xs"
+                class="h-7 min-w-32 max-w-48 justify-start gap-1.5 px-2.5 text-xs"
                 :class="
                   formatRuleScopeSummary(rule).hasDeleted ? 'border-amber-500/40 text-amber-800 dark:text-amber-200' : formatRuleScopeSummary(rule).hasMcpInactiveHint ? 'border-dashed text-muted-foreground' : rule.scopeMode === 'selected' ? 'border-primary/40 text-primary' : 'text-muted-foreground'
                 "
@@ -869,9 +932,41 @@ function previewRuleInPlayground(rule: McpBuiltinMaskingRule | McpCustomMaskingR
                 <span class="truncate">{{ formatRuleScopeSummary(rule).text }}</span>
               </Button>
               <template #content>
-                <div class="space-y-1 px-2.5 py-2 text-xs leading-relaxed">
-                  <div v-for="(line, idx) in formatRuleScopeSummary(rule).detailLines" :key="idx" class="break-all font-mono text-[11px]">
-                    {{ line }}
+                <div class="text-xs" data-mcp-masking-scope-tooltip>
+                  <div class="flex items-center gap-1.5 border-b border-border/70 px-3 py-2 text-[11px] font-medium text-muted-foreground">
+                    <Target class="size-3 shrink-0 text-primary" />
+                    <span class="truncate">{{ formatRuleScopeSummary(rule).overview }}</span>
+                  </div>
+                  <div class="max-h-72 space-y-2 overflow-y-auto p-2.5">
+                    <div
+                      v-for="group in formatRuleScopeSummary(rule).groups"
+                      :key="group.connectionId"
+                      class="rounded-md border p-2"
+                      :class="group.deleted ? 'border-amber-500/40 bg-amber-500/10' : group.mcpInactiveHint ? 'border-dashed border-border/80 bg-muted/20' : 'border-border/70 bg-muted/25'"
+                      :data-mcp-masking-scope-tooltip-group="group.connectionId"
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="flex min-w-0 items-center gap-1.5 font-mono text-[11px] font-semibold text-foreground">
+                          <Server class="size-3 shrink-0 text-muted-foreground" />
+                          <span class="truncate">{{ group.connectionName }}</span>
+                        </span>
+                        <span class="shrink-0 rounded border border-border/60 bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {{ group.databaseMode === "all" ? t("settings.mcpAccessTreeDatabaseScopeAll") : t("settings.mcpMasking.scopeGroupDbCount", { count: group.databases.length }) }}
+                        </span>
+                      </div>
+                      <div v-if="group.databases.length" class="mt-1.5 flex flex-wrap items-center gap-1">
+                        <code v-for="db in group.databases.slice(0, SCOPE_TOOLTIP_DB_PREVIEW_LIMIT)" :key="`${group.connectionId}::${db}`" class="max-w-full truncate rounded border border-border/70 bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground/90">
+                          {{ db }}
+                        </code>
+                        <span v-if="group.databases.length > SCOPE_TOOLTIP_DB_PREVIEW_LIMIT" class="rounded border border-dashed border-border/80 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground"> +{{ group.databases.length - SCOPE_TOOLTIP_DB_PREVIEW_LIMIT }} </span>
+                      </div>
+                    </div>
+                    <p v-if="formatRuleScopeSummary(rule).hasDeleted" class="text-[11px] text-amber-700 dark:text-amber-300">
+                      {{ t("settings.mcpMasking.scopeConnectionDeletedHint") }}
+                    </p>
+                    <p v-if="formatRuleScopeSummary(rule).hasMcpInactiveHint" class="text-[11px] text-muted-foreground">
+                      {{ t("settings.mcpMasking.scopeNotOpenToMcpGentleHint") }}
+                    </p>
                   </div>
                 </div>
               </template>
@@ -987,17 +1082,17 @@ function previewRuleInPlayground(rule: McpBuiltinMaskingRule | McpCustomMaskingR
           <div class="flex shrink-0 flex-wrap items-center gap-2">
             <div class="flex flex-wrap items-center gap-1.5">
               <LightTooltip
-                :text="formatRuleScopeSummary(rule).detailLines.join(' · ') || formatRuleScopeSummary(rule).text"
-                :disabled="rule.scopeMode === 'all' || !formatRuleScopeSummary(rule).detailLines.length"
+                :text="formatRuleScopeSummary(rule).overview || formatRuleScopeSummary(rule).text"
+                :disabled="rule.scopeMode === 'all' || !formatRuleScopeSummary(rule).groups.length"
                 side="top"
                 :side-offset="8"
                 :delay="150"
                 surface="popover"
-                content-class="w-max max-w-[min(360px,calc(100vw-32px))] border border-border shadow-lg"
+                content-class="w-[min(420px,calc(100vw-32px))] border border-border shadow-lg"
               >
                 <Badge
                   variant="outline"
-                  class="max-w-44 gap-1 text-[10px] font-normal"
+                  class="max-w-52 gap-1 text-[10px] font-normal"
                   :class="
                     formatRuleScopeSummary(rule).hasDeleted
                       ? 'border-amber-500/40 text-amber-800 dark:text-amber-200'
@@ -1013,9 +1108,43 @@ function previewRuleInPlayground(rule: McpBuiltinMaskingRule | McpCustomMaskingR
                   <span class="truncate">{{ formatRuleScopeSummary(rule).text }}</span>
                 </Badge>
                 <template #content>
-                  <div class="space-y-1 px-2.5 py-2 text-xs leading-relaxed">
-                    <div v-for="(line, idx) in formatRuleScopeSummary(rule).detailLines" :key="idx" class="break-all font-mono text-[11px]">
-                      {{ line }}
+                  <div class="text-xs" data-mcp-masking-scope-tooltip>
+                    <div class="flex items-center gap-1.5 border-b border-border/70 px-3 py-2 text-[11px] font-medium text-muted-foreground">
+                      <Target class="size-3 shrink-0 text-primary" />
+                      <span class="truncate">{{ formatRuleScopeSummary(rule).overview }}</span>
+                    </div>
+                    <div class="max-h-72 space-y-2 overflow-y-auto p-2.5">
+                      <div
+                        v-for="group in formatRuleScopeSummary(rule).groups"
+                        :key="group.connectionId"
+                        class="rounded-md border p-2"
+                        :class="group.deleted ? 'border-amber-500/40 bg-amber-500/10' : group.mcpInactiveHint ? 'border-dashed border-border/80 bg-muted/20' : 'border-border/70 bg-muted/25'"
+                        :data-mcp-masking-scope-tooltip-group="group.connectionId"
+                      >
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="flex min-w-0 items-center gap-1.5 font-mono text-[11px] font-semibold text-foreground">
+                            <Server class="size-3 shrink-0 text-muted-foreground" />
+                            <span class="truncate">{{ group.connectionName }}</span>
+                          </span>
+                          <span class="shrink-0 rounded border border-border/60 bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {{ group.databaseMode === "all" ? t("settings.mcpAccessTreeDatabaseScopeAll") : t("settings.mcpMasking.scopeGroupDbCount", { count: group.databases.length }) }}
+                          </span>
+                        </div>
+                        <div v-if="group.databases.length" class="mt-1.5 flex flex-wrap items-center gap-1">
+                          <code v-for="db in group.databases.slice(0, SCOPE_TOOLTIP_DB_PREVIEW_LIMIT)" :key="`${group.connectionId}::${db}`" class="max-w-full truncate rounded border border-border/70 bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground/90">
+                            {{ db }}
+                          </code>
+                          <span v-if="group.databases.length > SCOPE_TOOLTIP_DB_PREVIEW_LIMIT" class="rounded border border-dashed border-border/80 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+                            +{{ group.databases.length - SCOPE_TOOLTIP_DB_PREVIEW_LIMIT }}
+                          </span>
+                        </div>
+                      </div>
+                      <p v-if="formatRuleScopeSummary(rule).hasDeleted" class="text-[11px] text-amber-700 dark:text-amber-300">
+                        {{ t("settings.mcpMasking.scopeConnectionDeletedHint") }}
+                      </p>
+                      <p v-if="formatRuleScopeSummary(rule).hasMcpInactiveHint" class="text-[11px] text-muted-foreground">
+                        {{ t("settings.mcpMasking.scopeNotOpenToMcpGentleHint") }}
+                      </p>
                     </div>
                   </div>
                 </template>
@@ -1063,6 +1192,7 @@ function previewRuleInPlayground(rule: McpBuiltinMaskingRule | McpCustomMaskingR
       :visible-connections="visibleConnections"
       :disabled="disabled"
       :sync-highlight="syncHighlightWithPlayground"
+      :has-unsaved="hasUnsaved"
       :load-databases="loadDatabases"
       :database-cache="sharedDatabaseCache"
       :stable-hashes="stableHashCache"
@@ -1072,8 +1202,6 @@ function previewRuleInPlayground(rule: McpBuiltinMaskingRule | McpCustomMaskingR
       @locate-rule="locateRuleFromPlayground"
       @open-rule-dialog="openCreateCustomRule"
     />
-
-    <p class="text-xs text-muted-foreground">{{ t("settings.mcpMasking.standaloneDraftHint") }}</p>
 
     <!-- Draggable Non-Dimming Custom Rule Dialog -->
     <McpMaskingRuleDialog

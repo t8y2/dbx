@@ -42,6 +42,7 @@ const props = withDefaults(
     savedVisibleConnections?: readonly MaskingVisibleConnectionItem[];
     disabled?: boolean;
     syncHighlight?: boolean;
+    hasUnsaved?: boolean;
     loadDatabases?: (connection: ConnectionConfig) => Promise<string[]>;
     databaseCache?: Map<string, string[]>;
     stableHashes?: Readonly<Record<string, string>>;
@@ -51,6 +52,7 @@ const props = withDefaults(
     savedVisibleConnections: undefined,
     disabled: false,
     syncHighlight: false,
+    hasUnsaved: undefined,
     loadDatabases: undefined,
     databaseCache: undefined,
     stableHashes: undefined,
@@ -82,9 +84,11 @@ const localDbCache = reactive(new Map<string, string[]>());
 const dbCache = computed(() => props.databaseCache ?? localDbCache);
 const dbCacheVersion = ref(0);
 let dbLoadRevision = 0;
+let tableLoadRevision = 0;
 
 onBeforeUnmount(() => {
   ++dbLoadRevision;
+  ++tableLoadRevision;
 });
 
 // Playground revert snapshot (captured on first Playground-initiated rule tweak for the current editing channel)
@@ -94,6 +98,15 @@ watch(
   () => props.editingChannel,
   () => {
     playgroundSnapshotBaseline.value = null;
+  },
+);
+
+watch(
+  () => props.hasUnsaved,
+  (dirty) => {
+    if (dirty === false) {
+      playgroundSnapshotBaseline.value = null;
+    }
   },
 );
 
@@ -168,6 +181,11 @@ watch(targetConnectionId, (connId) => {
 watch(
   [targetConnectionId, targetDatabase],
   ([connectionId, database]) => {
+    tableMenuOpen.value = false;
+    loadedTables.value = [];
+    tableLoadedForKey.value = "";
+    tableLoading.value = false;
+    ++tableLoadRevision;
     emit("update:target", { connectionId, database });
   },
   { immediate: true },
@@ -226,6 +244,9 @@ async function loadTargetDatabases(force = false) {
 function toggleDbPicker() {
   dbPickerOpen.value = !dbPickerOpen.value;
   if (dbPickerOpen.value) {
+    tableMenuOpen.value = false;
+    pullMenuOpen.value = false;
+    globalCapsuleMenuKey.value = null;
     dbPickerSearch.value = "";
     dbPickerLimit.value = DB_BATCH_SIZE;
     void loadTargetDatabases(false);
@@ -633,17 +654,28 @@ async function runSqlDryRun() {
 async function openTableQuickFill() {
   tableMenuOpen.value = !tableMenuOpen.value;
   if (!tableMenuOpen.value || !targetConnectionId.value) return;
-  const key = `${targetConnectionId.value}::${targetDatabase.value}`;
+  dbPickerOpen.value = false;
+  pullMenuOpen.value = false;
+  globalCapsuleMenuKey.value = null;
+  const connId = targetConnectionId.value;
+  const dbName = targetDatabase.value.trim();
+  const key = `${connId}::${dbName}`;
   if (tableLoadedForKey.value === key && loadedTables.value.length > 0) return;
+  const revision = ++tableLoadRevision;
   tableLoading.value = true;
   try {
-    const tables = await api.listTables(targetConnectionId.value, targetDatabase.value, "", undefined, 100, 0);
+    const tables = await api.listTables(connId, dbName, "", undefined, 100, 0);
+    if (revision !== tableLoadRevision) return;
     loadedTables.value = tables.map((tbl) => tbl.name).filter(Boolean);
     tableLoadedForKey.value = key;
   } catch {
-    loadedTables.value = [];
+    if (revision === tableLoadRevision) {
+      loadedTables.value = [];
+    }
   } finally {
-    tableLoading.value = false;
+    if (revision === tableLoadRevision) {
+      tableLoading.value = false;
+    }
   }
 }
 
@@ -1006,11 +1038,11 @@ defineExpose({ focusPlaygroundForRule });
       <div v-if="sourceMode === 'sql'" class="space-y-2 rounded-md border bg-muted/15 p-3">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div class="relative">
-            <Button type="button" variant="outline" size="sm" class="h-7 gap-1 text-xs" :disabled="!targetConnectionId" @click="openTableQuickFill">
+            <Button type="button" variant="outline" size="sm" class="h-7 gap-1 text-xs" :disabled="!targetConnectionId" data-mcp-masking-playground-table-trigger @click="openTableQuickFill">
               {{ t("settings.mcpMasking.sqlPickTableButton") }}
               <ChevronDown class="size-3" />
             </Button>
-            <div v-if="tableMenuOpen" class="absolute left-0 top-8 z-30 max-h-52 w-60 overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-lg">
+            <div v-if="tableMenuOpen" class="absolute left-0 top-8 z-30 max-h-52 w-60 overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-lg" data-mcp-masking-playground-table-menu>
               <p v-if="tableLoading" class="p-2 text-xs text-muted-foreground"><Loader2 class="mr-1 inline size-3 animate-spin" />{{ t("common.loading") }}</p>
               <button v-for="tbl in loadedTables" :key="tbl" type="button" class="w-full truncate rounded px-2.5 py-1 text-left font-mono text-xs hover:bg-muted" @click="fillSelectFromTable(tbl)">
                 {{ tbl }}

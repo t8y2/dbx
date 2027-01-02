@@ -3,6 +3,7 @@ import { createApp, h, nextTick, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import { describe, expect, it, vi } from "vitest";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import * as api from "@/lib/backend/api";
 import type en from "@/i18n/locales/en";
 import zhCNRaw from "@/i18n/locales/zh-CN";
 import { normalizeDataMaskingPolicy, type DataMaskingPolicy, type McpCustomMaskingRule } from "@/lib/mcp/mcpMasking";
@@ -650,6 +651,281 @@ describe("McpMaskingRuleDialog nested layer stacking & draggable controls", () =
       expect(host.textContent).toContain("dbxrun");
       expect(host.textContent).toContain("mysql");
       expect(host.textContent).toContain("sys");
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("groups selected databases by connection, collapses to 2 rows by default, and toggles full grouped details on demand", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const i18n = createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zhCN } });
+    const manyDbsA = Array.from({ length: 120 }, (_, i) => `db_a_${i + 1}`);
+    const manyDbsB = Array.from({ length: 80 }, (_, i) => `db_b_${i + 1}`);
+    const targets = ref<Array<{ connectionId: string; databaseMode: "all" | "selected"; databases: string[] }>>([
+      { connectionId: "conn-a", databaseMode: "selected", databases: manyDbsA },
+      { connectionId: "conn-b", databaseMode: "selected", databases: manyDbsB },
+      { connectionId: "conn-c", databaseMode: "all", databases: [] },
+    ]);
+
+    const app = createApp({
+      render: () =>
+        h(McpMaskingScopePicker, {
+          modelValue: targets.value,
+          visibleConnections: [
+            {
+              connection: { id: "conn-a", name: "local-mysql-v8", db_type: "mysql", host: "127.0.0.1", port: 3306, username: "root", password: "", database: "" },
+              groupPath: "",
+              databaseScope: "all",
+              allowedDatabases: [],
+              mcpVisible: true,
+            },
+            {
+              connection: { id: "conn-b", name: "local-mysql-5.7", db_type: "mysql", host: "127.0.0.1", port: 3307, username: "root", password: "", database: "" },
+              groupPath: "",
+              databaseScope: "all",
+              allowedDatabases: [],
+              mcpVisible: true,
+            },
+            {
+              connection: { id: "conn-c", name: "local-redis-v7", db_type: "redis", host: "127.0.0.1", port: 6379, username: "", password: "", database: "" },
+              groupPath: "",
+              databaseScope: "all",
+              allowedDatabases: [],
+              mcpVisible: true,
+            },
+          ],
+          "onUpdate:modelValue": (next: Array<{ connectionId: string; databaseMode: "all" | "selected"; databases: string[] }>) => {
+            targets.value = next;
+          },
+        }),
+    });
+    app.use(i18n);
+
+    try {
+      app.mount(host);
+      await nextTick();
+      await nextTick();
+
+      // Overview distinguishes connection count, all-DB connections, and specific DB count
+      const overview = host.querySelector<HTMLElement>("[data-mcp-masking-summary-overview]")!;
+      expect(overview.textContent).toContain("3 个连接");
+      expect(overview.textContent).toContain("1 个全部库");
+      expect(overview.textContent).toContain("200 个指定库");
+
+      // Collapsed by default: strictly 2 connection rows max, no 200 individual chips rendered
+      const summaryList = host.querySelector<HTMLElement>("[data-mcp-masking-summary-list]")!;
+      expect(summaryList).toBeTruthy();
+      expect(summaryList.querySelectorAll("[data-mcp-masking-summary-row]").length).toBe(2);
+      expect(host.querySelector("[data-mcp-masking-group-dbs]")).toBeNull();
+
+      // Expand ONLY conn-a independently: conn-a shows its 120 DB chips while conn-b stays collapsed
+      const connAToggle = host.querySelector<HTMLButtonElement>('[data-mcp-masking-group-toggle="conn-a"]')!;
+      expect(connAToggle.textContent).toContain("展开");
+      connAToggle.click();
+      await nextTick();
+      const connADbs = host.querySelector<HTMLElement>('[data-mcp-masking-group-dbs="conn-a"]')!;
+      expect(connADbs).toBeTruthy();
+      expect(connADbs.querySelectorAll("[data-mcp-masking-summary-db-chip]").length).toBe(120);
+      expect(host.querySelector('[data-mcp-masking-group-dbs="conn-b"]')).toBeNull();
+      expect(connAToggle.textContent).toContain("收起");
+
+      // Top toggle reveals the 3rd connection row without expanding conn-b's chips
+      const toggleBtn = host.querySelector<HTMLButtonElement>("[data-mcp-masking-summary-toggle]")!;
+      expect(toggleBtn.textContent).toContain("展开");
+      expect(toggleBtn.textContent).toContain("+1 个连接");
+      toggleBtn.click();
+      await nextTick();
+      expect(summaryList.querySelectorAll("[data-mcp-masking-summary-row]").length).toBe(3);
+      expect(host.querySelector('[data-mcp-masking-group-dbs="conn-b"]')).toBeNull();
+
+      // Remove a single DB from conn-a's expanded chips updates count cleanly
+      const firstDbChipDelete = connADbs.querySelector<HTMLButtonElement>('[data-mcp-masking-summary-db-chip="conn-a::db_a_1"] button')!;
+      firstDbChipDelete.click();
+      await nextTick();
+      expect(targets.value.find((t) => t.connectionId === "conn-a")?.databases.length).toBe(119);
+
+      // Collapse conn-a and collapse extra rows
+      connAToggle.click();
+      toggleBtn.click();
+      await nextTick();
+      expect(host.querySelector('[data-mcp-masking-group-dbs="conn-a"]')).toBeNull();
+      expect(summaryList.querySelectorAll("[data-mcp-masking-summary-row]").length).toBe(2);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("closes and resets the Playground table picker menu when switching target database", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const i18n = createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zhCN } });
+    const listTablesSpy = vi.spyOn(api, "listTables").mockImplementation(async (_connId, db) => {
+      if (db === "aaa") return [{ name: "apis" }, { name: "casbin_rule" }] as never;
+      if (db === "bb") return [{ name: "orders_bb" }] as never;
+      return [] as never;
+    });
+    const loadDatabases = vi.fn().mockResolvedValue(["aaa", "bb"]);
+    const profile = normalizeDataMaskingPolicy({ enabled: true });
+
+    const app = createApp({
+      render: () =>
+        h(McpMaskingPlayground, {
+          masking: profile,
+          visibleConnections: [
+            {
+              connection: {
+                id: "conn-mysql",
+                name: "local-mysql-5.7",
+                db_type: "mysql",
+                host: "127.0.0.1",
+                port: 3307,
+                username: "root",
+                password: "",
+                database: "aaa",
+              },
+              groupPath: "",
+              databaseScope: "all",
+              allowedDatabases: [],
+              mcpVisible: true,
+            },
+          ],
+          loadDatabases,
+        }),
+    });
+    app.use(i18n);
+
+    try {
+      app.mount(host);
+      await nextTick();
+      await nextTick();
+
+      // Switch to real SQL mode
+      const sqlModeBtn = host.querySelector<HTMLButtonElement>("[data-mcp-masking-source-sql]")!;
+      expect(sqlModeBtn).toBeTruthy();
+      sqlModeBtn.click();
+      await nextTick();
+
+      // 1. Open table picker for `aaa`
+      const tableTrigger = host.querySelector<HTMLButtonElement>("[data-mcp-masking-playground-table-trigger]")!;
+      tableTrigger.click();
+      await Promise.resolve();
+      await nextTick();
+      await nextTick();
+      expect(host.querySelector("[data-mcp-masking-playground-table-menu]")?.textContent).toContain("apis");
+
+      // 2. Open DB picker and switch to `bb`: table menu closes immediately
+      const dbTrigger = host.querySelector<HTMLButtonElement>("[data-mcp-masking-playground-db-picker-trigger]")!;
+      dbTrigger.click();
+      await Promise.resolve();
+      await nextTick();
+      await nextTick();
+      expect(host.querySelector("[data-mcp-masking-playground-table-menu]")).toBeNull();
+
+      const bbBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.trim() === "bb")!;
+      expect(bbBtn).toBeTruthy();
+      bbBtn.click();
+      await nextTick();
+      expect(host.querySelector("[data-mcp-masking-playground-table-menu]")).toBeNull();
+
+      // 3. Reopen table picker: loads `bb`'s tables without showing stale `aaa` tables
+      tableTrigger.click();
+      await Promise.resolve();
+      await nextTick();
+      await nextTick();
+      const menuText = host.querySelector("[data-mcp-masking-playground-table-menu]")?.textContent ?? "";
+      expect(menuText).toContain("orders_bb");
+      expect(menuText).not.toContain("apis");
+    } finally {
+      listTablesSpy.mockRestore();
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("clears the Playground revert baseline once parent unsaved changes are applied or discarded", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const i18n = createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zhCN } });
+    const hasUnsaved = ref(false);
+    const masking = ref<DataMaskingPolicy>(
+      normalizeDataMaskingPolicy({
+        enabled: true,
+        customRules: [
+          {
+            id: "rule-custom",
+            name: "薪资脱敏",
+            enabled: true,
+            scopeMode: "selected",
+            scopes: [{ connectionId: "conn-1", databaseMode: "selected", databases: ["shop"] }],
+            matchMode: "column_wildcard",
+            tablePattern: "users",
+            pattern: "salary",
+            action: { type: "fixed_replace", replacement: "[SALARY]" },
+          },
+        ],
+      }),
+    );
+
+    const app = createApp({
+      render: () =>
+        h(McpDataMaskingPanel, {
+          masking: masking.value,
+          mcpPolicy: DEFAULT_MCP_GLOBAL_POLICY,
+          layout: { groups: [], order: [{ type: "connection", id: "conn-1" }] },
+          connections: [
+            {
+              id: "conn-1",
+              name: "prod-mysql",
+              db_type: "mysql",
+              host: "127.0.0.1",
+              port: 3306,
+              username: "root",
+              password: "",
+              database: "shop",
+            },
+          ],
+          hasUnsaved: hasUnsaved.value,
+          "onUpdate:masking": (next: DataMaskingPolicy) => {
+            masking.value = next;
+            hasUnsaved.value = true;
+          },
+          onApply: () => {
+            hasUnsaved.value = false;
+          },
+          onDiscard: () => {
+            hasUnsaved.value = false;
+          },
+        }),
+    });
+    app.use(i18n);
+
+    try {
+      app.mount(host);
+      await nextTick();
+      await nextTick();
+
+      expect(host.querySelector("[data-data-masking-unsaved-banner]")).toBeNull();
+      expect(host.querySelector("[data-mcp-masking-playground-revert]")).toBeNull();
+
+      // Toggle scoped custom rule capsule inside Playground -> captures revert baseline & triggers unsaved banner
+      const customCapsuleDot = host.querySelector<HTMLButtonElement>('[data-mcp-masking-capsule-toggle="custom:rule-custom"]')!;
+      expect(customCapsuleDot).toBeTruthy();
+      customCapsuleDot.click();
+      await nextTick();
+
+      expect(host.querySelector("[data-data-masking-unsaved-banner]")).toBeTruthy();
+      expect(host.querySelector("[data-mcp-masking-playground-revert]")).toBeTruthy();
+
+      // Clicking "立即应用" clears hasUnsaved -> Playground revert button must disappear too
+      host.querySelector<HTMLButtonElement>("[data-data-masking-apply-banner]")!.click();
+      await nextTick();
+      await nextTick();
+
+      expect(host.querySelector("[data-data-masking-unsaved-banner]")).toBeNull();
+      expect(host.querySelector("[data-mcp-masking-playground-revert]")).toBeNull();
     } finally {
       app.unmount();
       host.remove();

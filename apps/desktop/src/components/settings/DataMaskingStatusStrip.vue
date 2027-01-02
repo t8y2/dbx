@@ -5,10 +5,17 @@ import { ArrowRight, Shield, ShieldOff } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { normalizeDataMaskingPolicy, resolveChannelMaskingProfile, type DataMaskingChannel, type DataMaskingPolicy } from "@/lib/mcp/mcpMasking";
 
-const props = defineProps<{
-  masking?: Partial<DataMaskingPolicy> | null;
-  channel: DataMaskingChannel;
-}>();
+const props = withDefaults(
+  defineProps<{
+    masking?: Partial<DataMaskingPolicy> | null;
+    channel: DataMaskingChannel;
+    hasUnsaved?: boolean;
+  }>(),
+  {
+    masking: undefined,
+    hasUnsaved: false,
+  },
+);
 
 const emit = defineEmits<{
   navigate: [channel: DataMaskingChannel];
@@ -49,6 +56,10 @@ const statusText = computed(() => {
       <span class="min-w-0 truncate" :class="activeHere ? 'text-foreground' : 'text-muted-foreground'">
         <span class="font-medium">{{ t("settings.dataMaskingTab") }}</span
         ><span class="mx-1 text-muted-foreground">·</span>{{ statusText }}
+      </span>
+      <span v-if="hasUnsaved" class="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200" data-data-masking-status-strip-unsaved>
+        <span class="size-1.5 rounded-full bg-amber-500" />
+        <span>{{ t("settings.mcpMasking.unsavedBadge") }}</span>
       </span>
     </div>
     <Button type="button" variant="ghost" size="sm" class="h-6 shrink-0 gap-1 px-2 text-xs text-primary hover:text-primary" data-data-masking-status-strip-goto @click="emit('navigate', channel)">

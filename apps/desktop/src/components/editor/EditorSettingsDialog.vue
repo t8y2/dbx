@@ -5121,6 +5121,16 @@ function dataMaskingHasUnsavedChanges(): boolean {
   return !dataMaskingPoliciesEqual(dataMaskingPolicyDraft.value, dataMaskingPolicyBaseline.value);
 }
 
+const dataMaskingDirty = computed(() => dataMaskingHasUnsavedChanges());
+
+function showMaskingUnsavedDot(value: SettingsCategory): boolean {
+  return value === "masking" && dataMaskingDirty.value;
+}
+
+function maskingUnsavedDotClass(): string {
+  return activeSettingsTab.value === "masking" ? "bg-amber-200" : "bg-amber-500";
+}
+
 async function reloadDataMaskingPolicy() {
   dataMaskingLoading.value = true;
   dataMaskingLoadError.value = "";
@@ -5153,9 +5163,18 @@ function resetDataMaskingDefaults() {
   dataMaskingPolicyDraft.value = normalizeDataMaskingPolicy(DEFAULT_DATA_MASKING_POLICY);
 }
 
+function discardDataMaskingDraft() {
+  if (dataMaskingControlsDisabled.value) return;
+  syncDataMaskingPolicyBaseline(dataMaskingPolicyBaseline.value);
+}
+
 async function applyDataMaskingSettings(): Promise<boolean> {
+  const hadChanges = dataMaskingHasUnsavedChanges();
   try {
     await commitDataMaskingPolicyDraft();
+    if (hadChanges) {
+      toast(t("settings.mcpMasking.savedToast"), 2500);
+    }
     return true;
   } catch (error) {
     applySettingsErrorToast(error);
@@ -9745,7 +9764,10 @@ onUnmounted(() => {
       <div class="settings-layout flex min-h-0 flex-1 flex-col gap-3 overflow-visible lg:flex-row">
         <nav class="settingsCategoryNav settings-category-nav flex min-h-0 shrink-0 gap-1 overflow-x-auto border-b pb-3 lg:w-52 lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:border-b-0 lg:border-r lg:pb-0 lg:pr-3">
           <button v-for="category in settingsCategoryNav" :key="category.value" type="button" :class="settingsCategoryButton(category.value)" @click="onSettingsCategoryClick(category.value)">
-            {{ category.label }}
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ category.label }}</span>
+              <span v-show="showMaskingUnsavedDot(category.value)" class="size-1.5 shrink-0 rounded-full" :class="maskingUnsavedDotClass()" :title="t('settings.mcpMasking.unsavedBadge')" data-data-masking-nav-unsaved-dot />
+            </span>
           </button>
         </nav>
 
@@ -14451,7 +14473,7 @@ LIMIT 100;</pre>
 
             <!-- AI Settings Tab -->
             <section v-else-if="activeSettingsTab === 'ai'" data-settings-search-id="ai" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('ai')]">
-              <DataMaskingStatusStrip :masking="dataMaskingPolicyDraft" channel="ai_chat" @navigate="navigateToDataMaskingChannel" />
+              <DataMaskingStatusStrip :masking="dataMaskingPolicyDraft" channel="ai_chat" :has-unsaved="dataMaskingDirty" @navigate="navigateToDataMaskingChannel" />
               <!-- Config List View -->
               <div v-if="aiConfigListMode === 'list'" class="space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -15452,7 +15474,7 @@ LIMIT 100;</pre>
                 </div>
               </div>
 
-              <DataMaskingStatusStrip :masking="dataMaskingPolicyDraft" channel="mcp" @navigate="navigateToDataMaskingChannel" />
+              <DataMaskingStatusStrip :masking="dataMaskingPolicyDraft" channel="mcp" :has-unsaved="dataMaskingDirty" @navigate="navigateToDataMaskingChannel" />
 
               <Tabs v-model="mcpManagementTab" class="space-y-4">
                 <TabsList class="grid h-9 w-full grid-cols-3">
@@ -16181,8 +16203,11 @@ LIMIT 100;</pre>
                 :disabled="dataMaskingControlsDisabled"
                 :focus-channel="dataMaskingFocusChannel"
                 :focus-channel-revision="dataMaskingFocusRevision"
+                :has-unsaved="dataMaskingDirty"
                 :load-databases="loadMcpTreeDatabases"
                 @update:masking="stageDataMaskingPolicy"
+                @apply="applyDataMaskingSettings"
+                @discard="discardDataMaskingDraft"
               />
             </section>
 
@@ -16615,6 +16640,10 @@ LIMIT 100;</pre>
           {{ t("settings.resetDefaults") }}
         </Button>
         <div class="flex-1" />
+        <span v-show="dataMaskingDirty" class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-200" data-data-masking-footer-unsaved>
+          <span class="size-1.5 rounded-full bg-amber-500" />
+          <span>{{ t("settings.mcpMasking.unsavedBadge") }}</span>
+        </span>
         <Button variant="outline" @click="closeSettings">
           {{ t("common.close") }}
         </Button>

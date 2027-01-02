@@ -819,7 +819,12 @@ fn move_managed_sql_file(
 // Stage a complete copy next to the destination so that a failed copy never
 // leaves a partial destination or overwrites an existing entry. A directory
 // transfer covers all its contents, including files hidden by the panel filter.
-fn walk_sql_directory(source: &Path, target: Option<&Path>, depth: usize) -> std::io::Result<()> {
+fn walk_sql_directory(
+    source: &Path,
+    target: Option<&Path>,
+    depth: usize,
+    modes: &mut Vec<(PathBuf, std::fs::Permissions)>,
+) -> std::io::Result<()> {
     if depth > MAX_SCAN_DEPTH {
         return Err(std::io::Error::other("The maximum SQL folder depth has been reached"));
     }
@@ -831,7 +836,7 @@ fn walk_sql_directory(source: &Path, target: Option<&Path>, depth: usize) -> std
             if let Some(to) = &child {
                 std::fs::create_dir(to)?;
             }
-            walk_sql_directory(&entry.path(), child.as_deref(), depth + 1)?;
+            walk_sql_directory(&entry.path(), child.as_deref(), depth + 1, modes)?;
         } else if let Some(to) = child {
             if !kind.is_file() {
                 return Err(std::io::Error::other("Cannot copy links or special files in a SQL folder"));
@@ -839,6 +844,44 @@ fn walk_sql_directory(source: &Path, target: Option<&Path>, depth: usize) -> std
             std::fs::copy(entry.path(), to)?;
         }
     }
+    // Collect modes from leaves to root. A cut only checks the depth.
+    if cfg!(unix) {
+        if let Some(to) = target {
+            modes.push((to.to_owned(), source.metadata()?.permissions()));
+        }
+    }
+    Ok(())
+}
+
+fn copy_sql_directory(source: &Path, directory: &Path, target: &Path, depth: usize) -> std::io::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    let stage = tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(directory)?;
+    #[cfg(not(unix))]
+    let stage = tempfile::tempdir_in(directory)?;
+
+    let mut modes = Vec::new();
+    walk_sql_directory(source, Some(stage.path()), depth, &mut modes)?;
+    // Populate even read-only directories before setting their access bits.
+    // Keep the temporary root private until all of its children are ready.
+    let publish = || {
+        #[cfg(unix)]
+        for (path, permissions) in &modes {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(permissions.mode() & 0o777))?;
+        }
+        rename_directory_without_replacing(stage.path(), target)
+    };
+    let result = publish();
+    #[cfg(unix)]
+    if result.is_err() {
+        // Restore parent access first so TempDir can remove the whole staging tree.
+        for (path, _) in modes.iter().rev() {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    result?;
+    let _ = stage.keep();
     Ok(())
 }
 
@@ -879,13 +922,10 @@ fn transfer_sql_entry(
     }
     if cut {
         // Validate the full subtree before moving the source. Never delete a user folder to emulate a cross-device rename.
-        walk_sql_directory(&source, None, directory_depth + 1).map_err(|e| e.to_string())?;
+        walk_sql_directory(&source, None, directory_depth + 1, &mut Vec::new()).map_err(|e| e.to_string())?;
         rename_directory_without_replacing(&source, &target).map_err(|e| e.to_string())?;
     } else if is_directory {
-        let stage = tempfile::tempdir_in(&directory).map_err(|e| e.to_string())?;
-        walk_sql_directory(&source, Some(stage.path()), directory_depth + 1).map_err(|e| e.to_string())?;
-        rename_directory_without_replacing(stage.path(), &target).map_err(|e| e.to_string())?;
-        let _ = stage.keep();
+        copy_sql_directory(&source, &directory, &target, directory_depth + 1).map_err(|e| e.to_string())?;
     } else {
         let stage = tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
         std::fs::copy(&source, stage.path()).map_err(|e| e.to_string())?;
@@ -1072,6 +1112,58 @@ pub async fn delete_sql_folder_in_folder(root_path: String, folder_path: String)
 #[cfg(test)]
 mod transfer_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_copy_preserves_root_and_nested_modes_after_copying_the_contents() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let root = from.path().to_str().unwrap();
+        let destination = to.path().to_str().unwrap();
+        for root_mode in [0o755, 0o710, 0o555] {
+            let name = format!("scripts-{root_mode:o}");
+            let source = from.path().join(&name);
+            let target = to.path().join(&name);
+            let directories = [("private/empty", 0o750), ("private", 0o700), ("locked", 0o500), ("", root_mode)];
+            std::fs::create_dir_all(source.join("private/empty")).unwrap();
+            std::fs::create_dir(source.join("locked")).unwrap();
+            std::fs::write(source.join("locked/query.sql"), "SELECT 1").unwrap();
+            for (subdir, mode) in directories {
+                std::fs::set_permissions(source.join(subdir), std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            transfer_sql_entry(root, source.to_str().unwrap(), destination, destination, true, false).unwrap();
+            for dir in [&source, &target] {
+                assert_eq!(std::fs::read_to_string(dir.join("locked/query.sql")).unwrap(), "SELECT 1");
+                for (subdir, mode) in directories {
+                    let path = dir.join(subdir);
+                    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, mode, "{path:?}");
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conflicting_copy_removes_read_only_staging_directories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let locked = from.path().join("locked");
+        let existing = to.path().join("existing");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("query.sql"), "SELECT 1").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        std::fs::write(&existing, "keep").unwrap();
+        assert!(copy_sql_directory(from.path(), to.path(), &existing, 1).is_err());
+        assert_eq!(std::fs::read_to_string(existing).unwrap(), "keep");
+        assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 1);
+        assert_eq!(locked.metadata().unwrap().permissions().mode() & 0o777, 0o500);
+        std::fs::set_permissions(locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
 
     #[test]
     fn copies_and_cuts_across_roots_without_clobbering() {

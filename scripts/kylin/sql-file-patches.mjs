@@ -119,6 +119,8 @@ const rules = [
     'shellFiles("rename", { root: _rootPath, path: _filePath, name: _fileName })'),
   route("shell-delete", "deleteSqlFileInFolder", ["_rootPath", "_filePath"],
     'shellFiles("delete", { root: _rootPath, path: _filePath })'),
+  route("shell-transfer", "transferSqlEntryInFolder", ["_rootPath", "_sourcePath", "_targetRootPath", "_directoryPath", "_isDirectory", "_cut"],
+    'shellFiles("transfer", { root: _rootPath, path: _sourcePath, targetRoot: _targetRootPath, to: _directoryPath, isDirectory: _isDirectory, cut: _cut })'),
   route("shell-move", "moveSqlFileInFolder", ["_rootPath", "_filePath", "_targetRootPath", "_directoryPath"],
     'shellFiles("move", { root: _rootPath, path: _filePath, targetRoot: _targetRootPath, to: _directoryPath })'),
   route("shell-mkdir", "createSqlFolderInFolder", ["_rootPath", "_directoryPath", "_folderName"],

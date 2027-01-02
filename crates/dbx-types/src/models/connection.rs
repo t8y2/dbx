@@ -1508,7 +1508,7 @@ impl ConnectionConfig {
                 let scheme = if self.ssl { "https" } else { "http" };
                 format!("{scheme}://{host}:{port}")
             }
-            DatabaseType::Salesforce => salesforce_instance_url(raw_host, self.ssl, port),
+            DatabaseType::Salesforce => salesforce_instance_url(raw_host, port),
             DatabaseType::Dameng => format!("dm://{host}:{port}{db_part}"),
             DatabaseType::Kingbase => format!("kingbase://{host}:{port}{db_part}"),
             DatabaseType::Highgo => format!("highgo://{host}:{port}{db_part}"),
@@ -1707,7 +1707,7 @@ impl ConnectionConfig {
                 let scheme = if self.ssl { "https" } else { "http" };
                 format!("{scheme}://{host}:{port}")
             }
-            DatabaseType::Salesforce => salesforce_instance_url(raw_host, self.ssl, port),
+            DatabaseType::Salesforce => salesforce_instance_url(raw_host, port),
             DatabaseType::Dameng => {
                 format!("dm://{}:{}@{host}:{port}{db_part}", username, password)
             }
@@ -3364,13 +3364,15 @@ fn bracket_ipv6(host: &str) -> String {
 /// (`https://acme.my.salesforce.com`) or a bare hostname. The access token
 /// lives in the password field and never appears in the URL, so the redacted
 /// and full forms are identical.
-fn salesforce_instance_url(raw_host: &str, ssl: bool, port: u16) -> String {
+///
+/// A bare hostname is always reached over HTTPS: the form has no switch for it, and the
+/// token must not be sent in the clear.
+fn salesforce_instance_url(raw_host: &str, port: u16) -> String {
     let trimmed = raw_host.trim().trim_end_matches('/');
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    if trimmed.contains("://") {
         return trimmed.to_string();
     }
-    let scheme = if ssl { "https" } else { "http" };
-    format!("{scheme}://{}:{port}", bracket_ipv6(trimmed))
+    format!("https://{}:{port}", bracket_ipv6(trimmed))
 }
 
 /// Returns `true` when `host` contains two or more comma-separated entries
@@ -4734,6 +4736,13 @@ mod tests {
 
         assert_eq!(config.effective_database(), Some("test"));
         assert_eq!(config.connection_url(), "h2://sa:@10.1.2.3:9092/test");
+    }
+
+    #[test]
+    fn a_bare_salesforce_host_is_reached_over_https() {
+        let url = super::salesforce_instance_url;
+        assert_eq!(url("acme.my.salesforce.com/", 443), "https://acme.my.salesforce.com:443");
+        assert_eq!(url(" https://acme.my.salesforce.com/ ", 443), "https://acme.my.salesforce.com");
     }
 
     #[test]

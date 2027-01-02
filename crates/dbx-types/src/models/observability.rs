@@ -269,7 +269,7 @@ impl ObservationInterest {
         for category in categories {
             // Saturating: a stale double release must not wrap the counter.
             let _ = self.inner.counts[category.index()]
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| Some(count.saturating_sub(1)));
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| Some(count.saturating_sub(1)));
         }
     }
 }

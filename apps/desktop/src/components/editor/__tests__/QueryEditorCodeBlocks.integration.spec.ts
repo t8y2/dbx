@@ -126,6 +126,27 @@ async function openContextMenuAndClick(hostEl: HTMLElement, rightClickPos: numbe
 }
 
 describe("QueryEditor SQL code blocks", () => {
+  it("toggles only end markers and preserves existing folded regions", async () => {
+    const sql = ["-- region First", "SELECT 1;", "-- endregion", "-- region Second", "SELECT 2;", "-- endregion"].join("\n");
+    const { host: hostEl, view } = await mountCodeBlockEditor(sql);
+    const settings = useSettingsStore();
+    const endMarkers = () => hostEl.querySelectorAll('.cm-foldGutter [data-fold-side="end"]');
+    await vi.waitFor(() => expect(endMarkers().length).toBe(2));
+    view.dispatch({ effects: foldEffect.of({ from: view.state.doc.line(1).to, to: view.state.doc.line(3).to }) });
+    expect(endMarkers().length).toBe(1);
+
+    settings.editorSettings.showStatementEndFoldMarkers = false;
+    await nextTick();
+    expect(endMarkers().length).toBe(0);
+    expect(hostEl.querySelector('.cm-foldGutter [data-fold-side="start"][data-fold-action="fold"]')).not.toBeNull();
+    expect(foldedRanges(view.state).size).toBe(1);
+
+    settings.editorSettings.showStatementEndFoldMarkers = true;
+    await nextTick();
+    expect(endMarkers().length).toBe(1);
+    expect(foldedRanges(view.state).size).toBe(1);
+  });
+
   it("wraps selected statements via context menu, shows both block and inner statement gutter buttons, and undoes cleanly", async () => {
     const initial = ["SET @keyword = '123';", "SET @keyword = TRIM(@keyword);", "SET @is_numeric = 1;"].join("\n");
     const { host: hostEl, view } = await mountCodeBlockEditor(initial, { layout: "grouped" });

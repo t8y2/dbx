@@ -9,6 +9,7 @@ import { collectEditorSearchMatches, createEditorSearchMatchCounter, createEdito
 import { appendSearchMatchSelection, findSearchMatch, isSearchAddSelectionModifier, selectionRangesForSearchMatches, type EditorSearchSelectionDirection } from "@/lib/editor/editorSearchSelection";
 import { isReplaceAllShortcut } from "@/lib/editor/replaceAllShortcut";
 import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
+import ObjectSearchHistory from "@/components/ui/ObjectSearchHistory.vue";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { vNamingStyleSupport } from "@/directives/vNamingStyleSupport";
 
@@ -16,6 +17,7 @@ const props = defineProps<{
   view: EditorView | null;
   tone?: "app" | "editor";
   docked?: boolean;
+  findHistory?: boolean;
   switchToResults?: (text: string) => boolean;
 }>();
 
@@ -36,6 +38,7 @@ const useRegex = ref(false);
 const wholeWord = ref(false);
 const matchCount = ref(0);
 const currentMatchIndex = ref(0);
+const searchHistory = ref<InstanceType<typeof ObjectSearchHistory>>();
 const searchInputRef = ref<HTMLInputElement>();
 const replaceInputRef = ref<HTMLInputElement>();
 const caseButtonRef = ref<HTMLButtonElement>();
@@ -367,6 +370,10 @@ function appendMatch(direction: EditorSearchSelectionDirection) {
   return true;
 }
 
+function recordSearch() {
+  if (props.findHistory && searchVisible.value) searchHistory.value?.record(searchText.value);
+}
+
 function nextMatch(event?: MouseEvent) {
   if (event && isSearchAddSelectionModifier(event)) {
     event.preventDefault();
@@ -375,6 +382,7 @@ function nextMatch(event?: MouseEvent) {
   }
   const v = props.view;
   if (!v || !searchText.value) return;
+  recordSearch();
   if (searchScopeFrom != null) {
     findInScope("next");
   } else {
@@ -391,6 +399,7 @@ function prevMatch(event?: MouseEvent) {
   }
   const v = props.view;
   if (!v || !searchText.value) return;
+  recordSearch();
   if (searchScopeFrom != null) {
     findInScope("prev");
   } else {
@@ -482,6 +491,7 @@ function focusReplaceInput(e: KeyboardEvent) {
 }
 
 function onSearchKeydown(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing) return;
   if (e.key === "Escape") {
     e.preventDefault();
     closeSearch();
@@ -535,6 +545,7 @@ defineExpose({
   openSearch,
   openReplace,
   closeSearch,
+  recordSearch,
   scheduleDocumentSearchUpdate,
 });
 </script>
@@ -551,18 +562,21 @@ defineExpose({
           <ChevronRight class="h-4 w-4 transition-transform" :class="showReplace && 'rotate-90'" />
         </button>
         <div class="flex h-8 w-64 items-center rounded-md border border-input bg-background focus-within:bg-background-solid focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
-          <input
-            ref="searchInputRef"
-            v-model="searchText"
-            v-naming-style-support
-            autocapitalize="off"
-            autocorrect="off"
-            spellcheck="false"
-            class="h-full min-w-0 flex-1 bg-transparent px-2 text-sm text-foreground outline-none placeholder:text-muted-foreground"
-            :placeholder="t('editor.search.find')"
-            @keydown="onSearchKeydown"
-            @keydown.tab.exact="focusReplaceInput"
-          />
+          <ObjectSearchHistory ref="searchHistory" scope="editor" :disabled="!findHistory" @select="searchText = $event" v-slot="{ inputProps }">
+            <input
+              ref="searchInputRef"
+              v-bind="inputProps"
+              v-model="searchText"
+              v-naming-style-support
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+              class="h-full min-w-0 flex-1 bg-transparent px-2 text-sm text-foreground outline-none placeholder:text-muted-foreground"
+              :placeholder="t('editor.search.find')"
+              @keydown="onSearchKeydown"
+              @keydown.tab.exact="focusReplaceInput"
+            />
+          </ObjectSearchHistory>
           <button
             class="flex h-6 min-w-7 items-center justify-center rounded px-1.5 text-xs font-medium transition-colors hover:bg-accent hover:text-foreground"
             :class="caseSensitive ? 'bg-accent text-foreground' : 'text-muted-foreground'"

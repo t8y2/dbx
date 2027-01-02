@@ -30,12 +30,23 @@ pub const MAX_SQLITE_BLOB_LOCATOR_BYTES: usize = 512 * 1024;
 /// Encoded locator data one result may carry in total, JSON keys and indices included.
 pub const MAX_SQLITE_BLOB_LOCATOR_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteBlobDisplay {
+    Hex,
+    Utf8,
+    Truncated,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SqliteBlobCell {
     pub row_index: usize,
     pub column_index: usize,
     /// Absent when the bytes are unavailable or exceed the per-cell or result limit.
     pub hex: Option<String>,
+    /// Older workers omit this field even when their preview is truncated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<SqliteBlobDisplay>,
 }
 
 /// Result-wide budget for BLOB locators. Hex is kept while the budget lasts, then
@@ -53,16 +64,16 @@ impl Default for SqliteBlobLocatorBudget {
 }
 
 impl SqliteBlobLocatorBudget {
-    /// Reserve space before encoding. An entry with two 20-digit indices,
-    /// a null marker and a trailing comma takes at most 82 bytes.
+    /// Reserve space for both indices, an empty locator and its display format.
     pub fn admit(
         &mut self,
         row_index: usize,
         column_index: usize,
         bytes: Option<&[u8]>,
+        display: Option<SqliteBlobDisplay>,
         encode: impl FnOnce(&[u8]) -> String,
     ) -> Option<SqliteBlobCell> {
-        const ENTRY_BYTES: usize = 84;
+        const ENTRY_BYTES: usize = 104;
         // Keep room for a marker per row of a default 10,000-row result even
         // when the first few rows carry large, non-key BLOBs.
         const MARKER_RESERVE: usize = 10_000 * ENTRY_BYTES;
@@ -76,7 +87,8 @@ impl SqliteBlobLocatorBudget {
             self.remaining -= 2 * bytes.len();
             encode(bytes)
         });
-        Some(SqliteBlobCell { row_index, column_index, hex })
+        let display = hex.is_none().then_some(display).flatten();
+        Some(SqliteBlobCell { row_index, column_index, hex, display })
     }
 
     /// True once locators were abandoned; the result must then carry no list at all.
@@ -192,7 +204,7 @@ mod tests {
                 vec!["bin".into()],
                 Vec::new(),
                 vec![vec![serde_json::json!("0x00")]],
-                Some(vec![SqliteBlobCell { row_index: 0, column_index: 0, hex: Some("00".into()) }]),
+                Some(vec![SqliteBlobCell { row_index: 0, column_index: 0, hex: Some("00".into()), display: None }]),
                 0,
                 false,
             ),
@@ -217,7 +229,7 @@ mod tests {
         assert_eq!(decode(&format!(r#"{rows}{tail}"#)), None);
         assert_eq!(decode(&format!(r#"{rows}"blob_cells":[],{tail}"#)), Some(Vec::new()));
         let marker = r#""blob_cells":[{"row_index":0,"column_index":0,"hex":null}]"#;
-        let cell = SqliteBlobCell { row_index: 0, column_index: 0, hex: None };
+        let cell = SqliteBlobCell { row_index: 0, column_index: 0, hex: None, display: None };
         assert_eq!(decode(&format!(r#"{rows}{marker},{tail}"#)), Some(vec![cell]));
     }
 

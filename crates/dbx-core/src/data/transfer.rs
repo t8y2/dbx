@@ -3293,12 +3293,27 @@ fn mysql_tolerant_write_sql(sql: &str, keep_zero_ids: bool) -> Option<String> {
 const MYSQL_KEEP_ZERO_IDS_SQL: &str = "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO')";
 
 /// Where a row can hold an id that MySQL would replace if it is `0`. A key of another database
-/// can become an `AUTO_INCREMENT` column too.
-fn mysql_zero_id_indexes(columns: &[db::ColumnInfo]) -> Vec<usize> {
+/// can become an `AUTO_INCREMENT` column too, and an existing target can number a column that
+/// the source doesn't.
+fn mysql_zero_id_indexes(
+    columns: &[db::ColumnInfo],
+    write_names: &[String],
+    target_columns: &[db::ColumnInfo],
+) -> Vec<usize> {
     let generated = |column: &db::ColumnInfo| {
         column.extra.as_deref().is_some_and(|extra| extra.to_ascii_lowercase().contains("auto_increment"))
     };
-    (0..columns.len()).filter(|index| columns[*index].is_primary_key || generated(&columns[*index])).collect()
+    columns
+        .iter()
+        .zip(write_names)
+        .enumerate()
+        .filter(|(_, (column, name))| {
+            column.is_primary_key
+                || generated(column)
+                || transfer_target_column(target_columns, name).is_some_and(generated)
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 // One ordinary INSERT per row keeps strict-mode failures visible. Never replay a failed
@@ -18033,7 +18048,7 @@ where
             .get(&request.target_connection_id)
             .is_some_and(supports_transfer_target_foreign_key_checks)
     {
-        mysql_zero_id_indexes(&writable_columns)
+        mysql_zero_id_indexes(&writable_columns, &write_col_names, &target_columns)
     } else {
         Vec::new()
     };
@@ -33417,7 +33432,10 @@ SELECT 1 FROM dual"#
             test_column("amount", "INT"),
             db::ColumnInfo { is_primary_key: true, ..test_column("id", "INT") },
         ];
-        assert_eq!(mysql_zero_id_indexes(&columns), [0, 2]);
+        let names = ["seq", "amount", "id"].map(String::from);
+        assert_eq!(mysql_zero_id_indexes(&columns, &names, &[]), [0, 2]);
+        let target = [db::ColumnInfo { extra: Some("auto_increment".to_string()), ..test_column("Amount", "INT") }];
+        assert_eq!(mysql_zero_id_indexes(&columns, &names, &target), [0, 1, 2]);
     }
 
     #[test]

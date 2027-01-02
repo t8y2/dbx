@@ -86,6 +86,8 @@ const DESKTOP_DEVICE_LOCAL_SETTINGS: &[&str] = &[
 ];
 const NON_SYNCABLE_DESKTOP_SETTINGS: &[&str] = &["debug_logging_enabled"];
 const NON_SYNCABLE_EDITOR_SETTINGS: &[&str] = &[
+    // Sending SQL and schema names requires explicit opt-in on this device.
+    "inlineSqlAi",
     "sidebarShowUserAdmin",
     "updateNotificationsEnabled",
     "autoDownloadUpdates",
@@ -3656,6 +3658,17 @@ mod tests {
         default_redis_key_separator, ConnectionConfig, DatabaseType, SshTunnelConfig, TransportLayerConfig,
     };
     use crate::persistence::secret_codec::{managed_key_path, SecretKeyPolicy};
+
+    #[test]
+    fn inline_sql_consent_stays_local_even_for_an_explicit_snapshot_selection() {
+        let settings = serde_json::json!({ "inlineSqlAi": { "enabled": true }, "sidebarFontSize": 14 });
+        for selection in [None, Some(vec!["inlineSqlAi".into(), "sidebarFontSize".into()])] {
+            assert_eq!(
+                super::select_syncable_editor_settings(Some(settings.clone()), selection.as_ref()),
+                Some(serde_json::json!({ "sidebarFontSize": 14 }))
+            );
+        }
+    }
 
     #[test]
     fn sidebar_user_admin_migration_input_is_not_cloud_synced() {

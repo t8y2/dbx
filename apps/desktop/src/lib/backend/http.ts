@@ -2620,8 +2620,10 @@ export async function aiComplete(request: AiCompletionRequest): Promise<string> 
   return post("/api/ai/complete", { request });
 }
 
-export async function aiStream(sessionId: string, request: AiCompletionRequest, onChunk: (chunk: AiStreamChunk) => void): Promise<void> {
+export async function aiStream(sessionId: string, request: AiCompletionRequest, onChunk: (chunk: AiStreamChunk) => void, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
   const res = await fetch(apiUrl("/api/ai/stream"), {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId, request }),

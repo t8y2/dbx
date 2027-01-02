@@ -932,6 +932,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   // Fixed controls added alongside the full template coverage audit.
   { id: "editor-keep-explicit-transaction-in-auto-commit", category: "editor", titleKey: "settings.keepExplicitTransactionInAutoCommit", descriptionKey: "settings.keepExplicitTransactionInAutoCommitDescription", targetId: "editor" },
   { id: "editor-excluded-completion-items", category: "editor", titleKey: "settings.excludedCompletionItems", descriptionKey: "settings.excludedCompletionItemsDescription", targetId: "editor" },
+  { id: "editor-inline-ai", category: "editor", title: "AI · SQL", targetId: "editor-inline-ai", keywordTexts: ["行内补全", "行內補全", "AI 补全", "AI補全", "inline SQL", "inline AI completion", "AI autocomplete"] },
   { id: "editor-select-first-completion-on-open", category: "editor", titleKey: "settings.selectFirstCompletionOnOpen", descriptionKey: "settings.selectFirstCompletionOnOpenDescription", targetId: "editor" },
   { id: "editor-completion-auto-activation-delay", category: "editor", titleKey: "settings.completionAutoActivationDelay", descriptionKey: "settings.completionAutoActivationDelayDescription", targetId: "editor" },
   { id: "editor-sort-completion-columns-alphabetically", category: "editor", titleKey: "settings.sortCompletionColumnsAlphabetically", descriptionKey: "settings.sortCompletionColumnsAlphabeticallyDescription", targetId: "editor" },

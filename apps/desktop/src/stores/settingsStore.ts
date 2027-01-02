@@ -74,6 +74,7 @@ import { type DataTabReuseMode, DEFAULT_DATA_TAB_REUSE_MODE, normalizeDataTabReu
 import { normalizeTableHoverLookupMode, type TableHoverLookupMode } from "@/lib/editor/hoverTableLookup";
 import { DEFAULT_DDL_DISPLAY_MODE, normalizeDdlDisplayMode, type DdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { normalizePreferredTableAlias } from "@/lib/sql/sqlIdentifier";
+import { normalizeInlineSqlPreferences, type InlineSqlPreferences } from "@/lib/settings/inlineSqlPreferences";
 import { normalizeCompletionTriggerMode, type SqlCompletionTriggerMode } from "@/lib/sql/sqlCompletionTriggerPolicy";
 import { DEFAULT_SQL_COMPLETION_MATCH_MODE, normalizeCompletionMatchMode, type SqlCompletionMatchMode } from "@/lib/sql/sqlCompletionMatchMode";
 import { normalizeExcludedCompletionItems } from "@/lib/editor/excludedCompletions";
@@ -1177,6 +1178,7 @@ export interface EditorSettings {
   sequenceCompletionEnabled: boolean;
   sortCompletionColumnsAlphabetically: boolean;
   selectFirstCompletionOnOpen: boolean;
+  inlineSqlAi: InlineSqlPreferences;
   /** Delay before the completion popup opens after typing, in milliseconds (#15340). */
   completionAutoActivationDelayMs: number;
   completionAutoActivationDelayDefaultVersion: number;
@@ -1698,6 +1700,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   snippetTriggerKey: "tab",
   sortCompletionColumnsAlphabetically: true,
   selectFirstCompletionOnOpen: true,
+  inlineSqlAi: normalizeInlineSqlPreferences(),
   completionAutoActivationDelayMs: 50,
   completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION,
   wordWrap: false,
@@ -2584,6 +2587,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     snippetTriggerKey: settings.snippetTriggerKey === "space" || settings.snippetTriggerKey === "both" ? settings.snippetTriggerKey : DEFAULT_EDITOR_SETTINGS.snippetTriggerKey,
     sortCompletionColumnsAlphabetically: typeof settings.sortCompletionColumnsAlphabetically === "boolean" ? settings.sortCompletionColumnsAlphabetically : DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically,
     selectFirstCompletionOnOpen: typeof settings.selectFirstCompletionOnOpen === "boolean" ? settings.selectFirstCompletionOnOpen : DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen,
+    inlineSqlAi: normalizeInlineSqlPreferences(settings.inlineSqlAi),
     completionAutoActivationDelayMs:
       !hasCurrentCompletionDelayDefault && settings.completionAutoActivationDelayMs === LEGACY_DEFAULT_COMPLETION_AUTO_ACTIVATION_DELAY_MS ? DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs : normalizeCompletionAutoActivationDelay(settings.completionAutoActivationDelayMs),
     completionAutoActivationDelayDefaultVersion,
@@ -3678,6 +3682,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.snippetTriggerKey !== undefined) editorSettings.value.snippetTriggerKey = partial.snippetTriggerKey === "space" || partial.snippetTriggerKey === "both" ? partial.snippetTriggerKey : "tab";
     if (partial.sortCompletionColumnsAlphabetically !== undefined) editorSettings.value.sortCompletionColumnsAlphabetically = partial.sortCompletionColumnsAlphabetically === true;
     if (partial.selectFirstCompletionOnOpen !== undefined) editorSettings.value.selectFirstCompletionOnOpen = partial.selectFirstCompletionOnOpen === true;
+    if (partial.inlineSqlAi !== undefined) editorSettings.value.inlineSqlAi = normalizeInlineSqlPreferences(partial.inlineSqlAi);
     if (partial.completionAutoActivationDelayMs !== undefined) {
       editorSettings.value.completionAutoActivationDelayMs = normalizeCompletionAutoActivationDelay(partial.completionAutoActivationDelayMs);
       // Stamping the current version marks this as a deliberate choice (see

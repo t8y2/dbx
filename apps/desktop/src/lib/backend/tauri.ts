@@ -851,13 +851,20 @@ export interface AiStreamChunk {
   error?: string;
 }
 
-export async function aiStream(sessionId: string, request: AiCompletionRequest, onChunk: (chunk: AiStreamChunk) => void): Promise<void> {
+export async function aiStream(sessionId: string, request: AiCompletionRequest, onChunk: (chunk: AiStreamChunk) => void, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
   const unlisten: UnlistenFn = await listen<AiStreamChunk>("ai-stream-chunk", (event) => {
     if (event.payload.session_id === sessionId) {
       onChunk(event.payload);
       if (event.payload.done) unlisten();
     }
   });
+  // Registering a listener crosses the IPC boundary. Recheck consent before
+  // dispatching the prompt, even if the previous cancel found no live stream.
+  if (signal?.aborted) {
+    unlisten();
+    return;
+  }
   try {
     await invoke("ai_stream", { sessionId, request });
   } catch (e) {

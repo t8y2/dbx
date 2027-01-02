@@ -38,6 +38,7 @@ import { useQueryEditorCompletionMetadata } from "./useQueryEditorCompletionMeta
 import { ref, onMounted, onBeforeUnmount, onActivated, onDeactivated, watch, shallowRef, computed, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { cancelInlineSql, inlineSqlCompletion } from "./inlineSqlCompletion";
 import { EditorState as CodeMirrorEditorState, Transaction } from "@codemirror/state";
 import type { Text } from "@codemirror/state";
 import { sameStatementExecutionMarkers, type StatementExecutionMarker } from "@/lib/tabs/tabPresentation";
@@ -114,7 +115,7 @@ import { formatMongoShellText } from "@/lib/mongo/mongoFormatter";
 import { detectAndFormatElasticsearchRequests } from "@/lib/elasticsearch/elasticsearchFormatter";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
-import { DEFAULT_EDITOR_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
+import { DEFAULT_EDITOR_SETTINGS, normalizeAiConfig, useSettingsStore } from "@/stores/settingsStore";
 import { useTheme } from "@/composables/useTheme";
 import { useToast } from "@/composables/useToast";
 import { buildSelectStarExpansion, selectStarResultColumnsMatch } from "@/lib/sql/sqlCompletion";
@@ -2752,6 +2753,40 @@ function defaultKeymapExtension() {
   );
 }
 
+const inlineAi = inlineSqlCompletion({
+  enabled: () => !!settingsStore.editorSettings.inlineSqlAi?.enabled && !!settingsStore.isConfigured && !props.readOnly && !props.hideExecutionControls && !!props.tabId && !!props.connectionId && queryEditorSelectionLanguage() === "sql" && !settingsStore.editorSettings.vimModeEnabled,
+  delay: () => settingsStore.editorSettings.inlineSqlAi.delay,
+  acceptKey: () => settingsStore.editorSettings.inlineSqlAi.acceptKey,
+  complete: async (prefix, suffix, signal) => {
+    const model = settingsStore.activeModel;
+    const config = model && settingsStore.aiConfigs.find((c) => c.id === model.configId);
+    const connection = props.connectionId && connectionStore.getConfig(props.connectionId);
+    if (!connection || !model || !config || !props.connectionId) return "";
+    const target = { connectionId: props.connectionId, database: props.database, schema: props.schema };
+    const { requestInlineSql } = await import("@/lib/ai/inlineSqlRequest");
+    return requestInlineSql(target, connection, normalizeAiConfig({ ...config, model: model.modelId }), prefix, suffix, signal);
+  },
+});
+function dismissInlineSql() {
+  view.value?.dispatch({ effects: cancelInlineSql.of(null) });
+}
+watch(
+  [
+    () => props.tabId,
+    () => props.connectionId,
+    () => props.database,
+    () => props.schema,
+    () => props.readOnly,
+    () => props.hideExecutionControls,
+    () => settingsStore.editorSettings.vimModeEnabled,
+    () => props.databaseType,
+    () => settingsStore.editorSettings.inlineSqlAi,
+    () => settingsStore.activeModel,
+    () => settingsStore.aiConfigs,
+  ],
+  dismissInlineSql,
+  { deep: true, flush: "post" },
+);
 const codeMirrorLifecycle = useQueryEditorCodeMirror({
   editorRef,
   view,
@@ -2947,6 +2982,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         activeLineHighlighter,
         // Vim must be mounted before DBX/default keymaps so normal-mode keys are handled first.
         initializedRuntime.vimModeComp.of(vimModeExtension(initialSettings.vimModeEnabled)),
+        inlineAi,
         initializedRuntime.defaultKeymapComp.of(defaultKeymapExtension()),
         keymap.of([...searchKeymapWithoutModD(searchKeymap, () => searchPanelRef.value?.recordSearch()), ...historyKeymap, ...foldKeymapWithoutAllBindings(foldKeymap, initializedRuntime.codeMirrorFoldAll, initializedRuntime.codeMirrorUnfoldAll), ...completionKeymap]),
         Prec.highest(keymap.of([{ key: "Space", run: handleSpace }])),
@@ -3682,6 +3718,7 @@ watch(
 );
 
 function pauseQueryEditorBackgroundWork() {
+  dismissInlineSql();
   finishBatchColumnSelectionDrag(false);
   cancelBatchColumnSelectionRefresh();
   documentState.flushBeforeDeactivation();

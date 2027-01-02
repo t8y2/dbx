@@ -143,6 +143,8 @@ export function serializeSettingsTransfer(settings: EditorSettings, meta: Settin
   const desktopSettings = extras.desktopSettings ? pickTransferableDesktopSettings(extras.desktopSettings) : {};
   const omittedToolbarItems = new Set(options.omitToolbarItemKeys ?? []);
   const editor = editorSettingsDraftFromSettings(settings);
+  // Accepting a settings backup must never opt someone into sending SQL.
+  editor.inlineSqlAi = { ...editor.inlineSqlAi, enabled: false };
   const editorPayload =
     omittedToolbarItems.size === 0
       ? editor
@@ -214,6 +216,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sequenceCompletionEnabled",
     "sortCompletionColumnsAlphabetically",
     "selectFirstCompletionOnOpen",
+    "inlineSqlAi",
     "completionAutoActivationDelayMs",
     "completionTriggerMode",
     "completionMatchMode",
@@ -888,6 +891,7 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
   }
 
   const editorObject = isPlainObject(editor) ? editor : {};
+  if (isPlainObject(editorObject.inlineSqlAi)) editorObject.inlineSqlAi = { ...editorObject.inlineSqlAi, enabled: false };
   const presentKeys = EDITOR_SETTINGS_DRAFT_KEYS.filter((key) => key in editorObject);
   if (presentKeys.length === 0 && desktopKeys.length === 0 && themeMode === undefined) return { ok: false, error: { code: "empty-settings" } };
 

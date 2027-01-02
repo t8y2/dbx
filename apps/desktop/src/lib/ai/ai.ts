@@ -973,7 +973,10 @@ export async function buildAiContext(
     schemaScope = "focused_table";
     const s = tab.tableMeta.schema ?? "";
     const tName = tab.tableMeta.tableName;
-    const [indexes, foreignKeys] = await Promise.all([tableReads.listIndexes(tab.connectionId, database, s, tName).catch(() => [] as IndexInfo[]), tableReads.listForeignKeys(tab.connectionId, database, s, tName).catch(() => [] as ForeignKeyInfo[])]);
+    const [indexes, foreignKeys] = await Promise.all([
+      maxIndexesPerTable > 0 ? tableReads.listIndexes(tab.connectionId, database, s, tName).catch(() => [] as IndexInfo[]) : [],
+      maxFksPerTable > 0 ? tableReads.listForeignKeys(tab.connectionId, database, s, tName).catch(() => [] as ForeignKeyInfo[]) : [],
+    ]);
     const tableComment = await loadTableComment(tab.connectionId, database, s, tName).catch(() => undefined);
     tables.push(
       applySchemaNotes(
@@ -1063,8 +1066,8 @@ export async function buildAiContext(
           candidates.map((table) =>
             Promise.all([
               tableReads.getColumns(tab.connectionId, database, schema, table.name),
-              tableReads.listIndexes(tab.connectionId, database, schema, table.name).catch(() => [] as IndexInfo[]),
-              tableReads.listForeignKeys(tab.connectionId, database, schema, table.name).catch(() => [] as ForeignKeyInfo[]),
+              maxIndexesPerTable > 0 ? tableReads.listIndexes(tab.connectionId, database, schema, table.name).catch(() => [] as IndexInfo[]) : [],
+              maxFksPerTable > 0 ? tableReads.listForeignKeys(tab.connectionId, database, schema, table.name).catch(() => [] as ForeignKeyInfo[]) : [],
             ]).then(([columns, indexes, foreignKeys]) => ({
               schema: schema === database && !isSchemaAware(databaseType) ? undefined : schema,
               name: table.name,
@@ -1134,8 +1137,8 @@ async function loadMentionedTableContext(
   const schema = await resolveMentionedTableSchema(tab, connection, mention, database);
   const [columns, indexes, foreignKeys, tableComment] = await Promise.all([
     tableReads.getColumns(tab.connectionId, database, schema, mention.table),
-    tableReads.listIndexes(tab.connectionId, database, schema, mention.table).catch(() => [] as IndexInfo[]),
-    tableReads.listForeignKeys(tab.connectionId, database, schema, mention.table).catch(() => [] as ForeignKeyInfo[]),
+    maxIndexesPerTable > 0 ? tableReads.listIndexes(tab.connectionId, database, schema, mention.table).catch(() => [] as IndexInfo[]) : [],
+    maxFksPerTable > 0 ? tableReads.listForeignKeys(tab.connectionId, database, schema, mention.table).catch(() => [] as ForeignKeyInfo[]) : [],
     loadTableComment(tab.connectionId, database, schema, mention.table).catch(() => undefined),
   ]);
   // Only named while several databases are in play, so the schema block of a

@@ -1,5 +1,5 @@
 import * as api from "@/lib/backend/api";
-import { buildSingleDdlExportFileContent } from "@/lib/export/ddlExport";
+import { allowMysqlZeroDateDefaults, buildSingleDdlExportFileContent } from "@/lib/export/ddlExport";
 import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
 import { shouldExportPortableDdl } from "@/lib/sql/ddlPreferences";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -25,11 +25,14 @@ export async function objectBrowserStructureExport(
   const indexOptions: [boolean?, boolean?, string?] = supportsDdlStoragePreference(databaseType) && isTable && preferences.separateDdlIndexes ? [undefined, true, owner] : [];
   const ddl = await api.getTableDdl(connectionId, database, owner || database, row.name, tableDdlObjectType(row.type), catalog, portable, ...indexOptions);
   return buildSingleDdlExportFileContent(
-    applyTableDdlPreviewPreferences(ddl, databaseType, preferences, {
-      dialect: sqlFormatDialectForDbType(databaseType),
-      schema: owner,
-      quoteIdentifiers: context.quoteIdentifiers,
-      identifierQuote: context.identifierQuote,
-    }),
+    allowMysqlZeroDateDefaults(
+      applyTableDdlPreviewPreferences(ddl, databaseType, preferences, {
+        dialect: sqlFormatDialectForDbType(databaseType),
+        schema: owner,
+        quoteIdentifiers: context.quoteIdentifiers,
+        identifierQuote: context.identifierQuote,
+      }),
+      databaseType,
+    ),
   );
 }

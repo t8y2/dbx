@@ -194,3 +194,14 @@ it("toggles PostgreSQL schema qualification on cached sidebar DDL without an Ora
     dispose();
   }
 });
+
+it("previews MySQL zero date defaults with a sql_mode that accepts them", async () => {
+  const { runtime, dispose } = createPreview("mysql");
+  getTableDdl.mockResolvedValueOnce("CREATE TABLE `a` (`d` date NOT NULL DEFAULT '0000-00-00')");
+  try {
+    await runtime.exportStructure();
+    expect(structurePreviewSql.value).toMatch(/^SET @dbx_export_sql_mode[^]*CREATE TABLE[^]*;\nSET SESSION sql_mode = @dbx_export_sql_mode;\n$/);
+  } finally {
+    dispose();
+  }
+});

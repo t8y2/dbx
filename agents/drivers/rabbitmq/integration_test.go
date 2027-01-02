@@ -157,12 +157,21 @@ func TestRabbitMQIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := service.createUser(jsonObject{"name": user, "password": "temporary-password", "tags": []any{"management"}}); err != nil {
+	if _, err := service.createUser(jsonObject{"name": user, "password": "temporary-password", "tags": []any{"management", "monitoring"}}); err != nil {
 		t.Fatal(err)
 	}
 	users, err := service.listUsers(jsonObject{})
 	if err != nil || !containsNamedItem(users.(jsonObject)["users"].([]jsonObject), user) {
 		t.Fatalf("unexpected users %#v, %v", users, err)
+	}
+	tags := ""
+	for _, listed := range users.(jsonObject)["users"].([]jsonObject) {
+		if listed["name"] == user {
+			tags = strings.Join(listed["tags"].([]string), "|")
+		}
+	}
+	if tags != "management|monitoring" {
+		t.Fatalf("the tags of the user are %q", tags)
 	}
 	if _, err := service.grantPermission(jsonObject{"user": user, "virtual_host": vhost}); err != nil {
 		t.Fatal(err)

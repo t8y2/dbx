@@ -14,7 +14,9 @@ const PLUGIN_ENDPOINT_PROTOCOL_KEYS: &[&str] = &["endpoint_protocol", "endpointP
 /// static transport layer (SSH tunnel, proxy tunnel, or HTTP tunnel).
 ///
 /// Connections with a `host`-bound endpoint use `config.host` / `config.port`
-/// directly. Hostless providers that store an HTTP(S) endpoint in
+/// directly, unless the host is a full URL. In that case the URL determines
+/// the tunnel target even when an old port is stored. Hostless providers
+/// that store an HTTP(S) endpoint in
 /// `external_config` (such as S3 Browser's `endpoint` + `endpoint_protocol` or
 /// Object Storage's `endpoint` URL) have their target host and port extracted
 /// from that field, applying standard default ports (`http` -> 80, `https` ->
@@ -25,14 +27,15 @@ pub fn resolve_plugin_remote_endpoint(
 ) -> Result<Option<(String, u16)>, String> {
     let trimmed_host = config.host.trim();
     if !trimmed_host.is_empty() {
-        if config.port > 0 {
-            return Ok(Some((unbracket_host(trimmed_host).to_string(), config.port)));
-        }
         if trimmed_host.contains("://") {
-            let protocol = resolve_endpoint_protocol(config, provider)?;
-            let endpoint = parse_endpoint_host_port(trimmed_host, protocol.as_deref())
+            // A complete host URL supplies its own scheme. Protocol overrides
+            // only apply to the separate hostless endpoint field below.
+            let endpoint = parse_endpoint_host_port(trimmed_host, None)
                 .map_err(|err| format!("Invalid plugin connection host endpoint: {err}"))?;
             return Ok(Some(endpoint));
+        }
+        if config.port > 0 {
+            return Ok(Some((unbracket_host(trimmed_host).to_string(), config.port)));
         }
         return Ok(None);
     }
@@ -175,8 +178,9 @@ fn normalize_http_protocol(raw: &str) -> Result<String, String> {
     }
 }
 
-fn parse_endpoint_host_port(raw_value: &str, protocol_override: Option<&str>) -> Result<(String, u16), String> {
-    let trimmed = raw_value.trim();
+// Validate the original spelling before resolving or rewriting either kind of
+// endpoint. URL parsers can repair an empty authority or treat '\' as '/'.
+fn parse_endpoint_url(trimmed: &str) -> Result<Option<(reqwest::Url, Option<u16>)>, String> {
     if trimmed.is_empty() {
         return Err("endpoint is empty".to_string());
     }
@@ -184,12 +188,25 @@ fn parse_endpoint_host_port(raw_value: &str, protocol_override: Option<&str>) ->
         return Err("endpoint must not contain whitespace or control characters".to_string());
     }
 
-    if let Some((_, after_scheme)) = trimmed.split_once("://") {
-        let mut url = reqwest::Url::parse(trimmed).map_err(|err| format!("invalid URL ({err})"))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(format!("unsupported URL scheme '{}' (expected http or https)", url.scheme()));
-        }
-        let explicit_port = extract_explicit_authority_port(after_scheme)?;
+    if trimmed.contains('\\') {
+        return Err("endpoint must not contain a backslash".to_string());
+    }
+    let Some((_, after_scheme)) = trimmed.split_once("://") else {
+        return Ok(None);
+    };
+    if after_scheme.starts_with('/') {
+        return Err("malformed URL authority".to_string());
+    }
+    let url = reqwest::Url::parse(trimmed).map_err(|err| format!("invalid URL ({err})"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!("unsupported URL scheme '{}' (expected http or https)", url.scheme()));
+    }
+    Ok(Some((url, extract_explicit_authority_port(after_scheme)?)))
+}
+
+fn parse_endpoint_host_port(raw_value: &str, protocol_override: Option<&str>) -> Result<(String, u16), String> {
+    let trimmed = raw_value.trim();
+    if let Some((mut url, explicit_port)) = parse_endpoint_url(trimmed)? {
         if let Some(proto) = protocol_override {
             let _ = url.set_scheme(proto);
         }
@@ -289,11 +306,7 @@ fn rewrite_endpoint_value(
 ) -> Result<String, String> {
     let trimmed = raw_value.trim();
     let formatted_host = format_authority_host(runtime_host);
-    if trimmed.contains("://") {
-        let mut url = reqwest::Url::parse(trimmed).map_err(|err| format!("invalid URL ({err})"))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(format!("unsupported URL scheme '{}' (expected http or https)", url.scheme()));
-        }
+    if let Some((mut url, _)) = parse_endpoint_url(trimmed)? {
         let had_trailing_slash = trimmed.ends_with('/') && url.query().is_none() && url.fragment().is_none();
         let had_empty_path =
             matches!(url.path(), "" | "/") && !had_trailing_slash && url.query().is_none() && url.fragment().is_none();
@@ -539,6 +552,54 @@ mod tests {
             plugin_config("", 0, Some(serde_json::json!({ "endpoint": "s3.internal", "endpoint_protocol": "ftp" })));
         let err = resolve_plugin_remote_endpoint(&bad_proto, None).unwrap_err();
         assert!(err.contains("unsupported endpoint protocol"), "err={err}");
+    }
+
+    #[test]
+    fn rejects_repaired_hostless_urls_on_both_resolution_and_rewrite() {
+        let provider = s3_provider();
+        for raw in ["https:///host", r"http://host\path", r"\host", "http://[::1]:"] {
+            let config = plugin_config("", 0, Some(serde_json::json!({ "endpoint": raw })));
+            assert!(resolve_plugin_remote_endpoint(&config, Some(&provider)).is_err(), "{raw}");
+            assert!(rewrite_plugin_endpoint_for_tunnel(&config, Some(&provider), "127.0.0.1", 54321).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn host_bound_urls_resolve_the_same_target_with_or_without_a_stored_port() {
+        for port in [0, 8080] {
+            for (url, host, expected) in [
+                ("https://xxx.cn/app/", "xxx.cn", 443),
+                ("http://example.org", "example.org", 80),
+                ("https://[2001:db8::1]:8443/path", "2001:db8::1", 8443),
+                ("http://[::1]:80", "::1", 80),
+            ] {
+                let config = plugin_config(url, port, None);
+                assert_eq!(resolve_plugin_remote_endpoint(&config, None).unwrap(), Some((host.into(), expected)));
+            }
+            for protocol in ["http", "ftp"] {
+                let config = plugin_config(
+                    "https://example.org/app",
+                    port,
+                    Some(serde_json::json!({ "endpoint_protocol": protocol })),
+                );
+                assert_eq!(resolve_plugin_remote_endpoint(&config, None).unwrap(), Some(("example.org".into(), 443)));
+            }
+            for invalid in [
+                "ftp://host",
+                "http://host:",
+                "https://[::1]:",
+                "https://host:0",
+                "https://host:65536",
+                "https:///host",
+                r"http://host\path",
+            ] {
+                let config = plugin_config(invalid, port, None);
+                assert!(resolve_plugin_remote_endpoint(&config, None).is_err(), "{invalid}");
+            }
+        }
+        let plain = plugin_config("[::1]", 8080, None);
+        assert_eq!(resolve_plugin_remote_endpoint(&plain, None).unwrap(), Some(("::1".into(), 8080)));
+        assert_eq!(resolve_plugin_remote_endpoint(&plugin_config("example.org", 0, None), None).unwrap(), None);
     }
 
     #[test]

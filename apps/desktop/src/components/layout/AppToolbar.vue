@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { createReusableTemplate } from "@vueuse/core";
 import ToolbarTaskMenus from "./ToolbarTaskMenus.vue";
 import { groupedToolbarMenus } from "@/lib/settings/groupedToolbar";
 import { toolbarGroupLabels } from "@/i18n/locales/toolbarGroups";
@@ -136,6 +137,7 @@ const emit = defineEmits<{
 }>();
 
 const { t, locale } = useI18n();
+const [DefineWorkspaceSpacer, WorkspaceSpacer] = createReusableTemplate();
 const groupedLabels = computed(() => toolbarGroupLabels(locale.value));
 const groupingKey = "dbx-toolbar-group-actions";
 const grouped = ref(safeLocalStorageGet(groupingKey) === "true");
@@ -1009,7 +1011,6 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
     ref="toolbarEl"
     class="app-toolbar h-10 flex items-center gap-1 px-2 border-b bg-muted/30 shrink-0 overflow-hidden"
     :style="toolbarStyle"
-    :class="{ 'app-toolbar-grouped': grouped }"
     :data-right-toolbar-labels="effectiveRightToolbarLabels"
     :data-tauri-drag-region="nativeToolbarDragRegion"
     @pointerdown="onToolbarPointerDown"
@@ -1092,30 +1093,34 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       @update:model-value="toolbarCollapsed ? runCollapsedItem($event) : runMoreItem($event)"
     />
 
-    <div class="flex flex-1 items-center justify-center px-1" :class="workspaceWindowMenuVisible ? 'min-w-max' : 'min-w-0'" data-toolbar-workspace-spacer :data-tauri-drag-region="nativeToolbarDragRegion">
-      <span v-if="workspaceWindowMenuVisible" class="shrink-0 whitespace-nowrap" data-workspace-window-identity data-workspace-window-menu @click="emit('refresh-workspace-windows')">
-        <LightDropdown
-          :model-value="workspaceWindowLabel ?? ''"
-          :items="workspaceWindowItems"
-          :aria-label="workspaceWindowCaption"
-          :trigger-title="workspaceWindowCaption"
-          :trigger-label="workspaceWindowCaption"
-          trigger-class="flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-          content-class="max-w-[min(18rem,calc(100vw-16px))]"
-          :trigger-icon="PanelsTopLeft"
-          :show-trigger-label="true"
-          :show-chevron="true"
-          check-position="none"
-          :match-trigger-width="false"
-          @update:model-value="handleWorkspaceWindowSelection"
-          @item-action="openWorkspaceWindowRename"
-        >
-          <template #trigger-label>
-            <span class="max-w-36 truncate">{{ workspaceWindowCaption }}</span>
-          </template>
-        </LightDropdown>
-      </span>
-    </div>
+    <!-- Render the drag region in the actual tab order, including its workspace menu. -->
+    <DefineWorkspaceSpacer>
+      <div class="flex flex-1 items-center justify-center px-1" :class="workspaceWindowMenuVisible ? 'min-w-max' : 'min-w-0'" data-toolbar-workspace-spacer :data-tauri-drag-region="nativeToolbarDragRegion">
+        <span v-if="workspaceWindowMenuVisible" class="shrink-0 whitespace-nowrap" data-workspace-window-identity data-workspace-window-menu @click="emit('refresh-workspace-windows')">
+          <LightDropdown
+            :model-value="workspaceWindowLabel ?? ''"
+            :items="workspaceWindowItems"
+            :aria-label="workspaceWindowCaption"
+            :trigger-title="workspaceWindowCaption"
+            :trigger-label="workspaceWindowCaption"
+            trigger-class="flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            content-class="max-w-[min(18rem,calc(100vw-16px))]"
+            :trigger-icon="PanelsTopLeft"
+            :show-trigger-label="true"
+            :show-chevron="true"
+            check-position="none"
+            :match-trigger-width="false"
+            @update:model-value="handleWorkspaceWindowSelection"
+            @item-action="openWorkspaceWindowRename"
+          >
+            <template #trigger-label>
+              <span class="max-w-36 truncate">{{ workspaceWindowCaption }}</span>
+            </template>
+          </LightDropdown>
+        </span>
+      </div>
+    </DefineWorkspaceSpacer>
+    <WorkspaceSpacer v-if="!grouped" />
 
     <Dialog :open="!!workspaceWindowRenameTarget" @update:open="!$event && (workspaceWindowRenameTarget = undefined)">
       <DialogContent>
@@ -1350,6 +1355,8 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       <TooltipContent>{{ t(showRightToolbarLabels ? "toolbar.hideRightToolbarLabels" : "toolbar.showRightToolbarLabels") }}</TooltipContent>
     </Tooltip>
 
+    <WorkspaceSpacer v-if="grouped" />
+
     <a
       v-if="!isDesktop && webLogoPosition === 'right'"
       href="https://dbxio.com"
@@ -1399,13 +1406,6 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
 </template>
 
 <style scoped>
-/* Group the primary and secondary actions before the drag region. Keep the
-   workspace label, window buttons and system controls on its far side. */
-.app-toolbar-grouped > [data-toolbar-workspace-spacer],
-.app-toolbar-grouped > [data-toolbar-right-actions] ~ :not(.toolbar-label-toggle) {
-  order: 1;
-}
-
 .app-toolbar :deep(button[data-right-toolbar-label]) {
   width: auto;
   min-width: 2rem;

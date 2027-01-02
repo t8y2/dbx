@@ -3,6 +3,8 @@ pub use dbx_drivers::runtime_config::{
     DUCKDB_WORKER_MAX_PROCESSES_MIN,
 };
 
+mod corruption_recovery;
+pub use corruption_recovery::is_sqlite_corruption_error;
 mod type_execution_receipts;
 pub use type_execution_receipts::{TypeExecutionBinding, TypeRecoveryContext};
 
@@ -304,6 +306,7 @@ pub fn maybe_import_user_data_db(
     if !source_db_path.is_file() {
         return Ok(DataDbImportResult::SkippedNoSource);
     }
+    let _source_lock = corruption_recovery::try_lock_startup_read(&source_db_path)?;
     if inspect_sqlite_db_file(&source_db_path)? != SqliteDbFileState::Valid {
         return Ok(DataDbImportResult::SkippedInvalidSource);
     }
@@ -314,6 +317,10 @@ pub fn maybe_import_user_data_db(
     }
 
     let target_db_path = target_data_dir.join(STORAGE_DB_FILE_NAME);
+    std::fs::create_dir_all(target_data_dir).map_err(|e| format!("Failed to create data dir: {e}"))?;
+    let _target_lock = corruption_recovery::try_acquire_recovery_lock(&target_db_path)?
+        .ok_or_else(|| "Cannot import into busy SQLite storage".to_string())?;
+    corruption_recovery::restore_orphaned_pre_recover_if_needed(&target_db_path)?;
     match inspect_sqlite_db_file(&target_db_path)? {
         SqliteDbFileState::Missing => {}
         SqliteDbFileState::Empty => {
@@ -330,7 +337,6 @@ pub fn maybe_import_user_data_db(
         SqliteDbFileState::Invalid => return Ok(DataDbImportResult::SkippedInvalidTarget),
     }
 
-    std::fs::create_dir_all(target_data_dir).map_err(|e| format!("Failed to create data dir: {e}"))?;
     source_conn
         .backup(DatabaseName::Main, &target_db_path, None)
         .map_err(|e| format!("Failed to import user data db: {e}"))?;
@@ -338,9 +344,15 @@ pub fn maybe_import_user_data_db(
     Ok(DataDbImportResult::Imported)
 }
 
+// 按字段顺序先关闭连接、再释放共享锁。后台任务与所有 Storage 副本共用同一生命周期。
+struct StorageDatabase {
+    handle: SqliteHandle,
+    _lock: Option<std::fs::File>,
+}
+
 #[derive(Clone)]
 pub struct Storage {
-    db: SqliteHandle,
+    db: Arc<StorageDatabase>,
     /// Path to the SQLite database file (`dbx.db`). Its parent directory is the
     /// application data dir where dbx-managed state (e.g. `known_hosts`) lives.
     path: PathBuf,
@@ -360,6 +372,10 @@ pub struct Storage {
     migration_failure: Arc<Mutex<Option<MigrationFailure>>>,
     desktop_credential_recovery: bool,
     credential_reset_confirmation: Arc<Mutex<Option<credential_reset::Confirmation>>>,
+    /// Salvaged `app_state` entries kept in memory only when startup detected
+    /// corruption in `app_state` but another live process held `dbx.db` open,
+    /// deferring the on-disk rebuild until restart.
+    app_state_fallback: Arc<Mutex<Option<HashMap<String, String>>>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1691,13 +1707,20 @@ impl Storage {
         Ok(storage)
     }
 
-    /// Open the database schema without touching legacy plaintext data. The
-    /// desktop and web applications use this entry point so the migration
-    /// wizard can inspect and execute the upgrade visibly.
-    pub async fn open_unmigrated(db_path: &Path) -> Result<Self, String> {
+    async fn open_unmigrated_raw(db_path: &Path) -> Result<(Self, Result<(), String>), String> {
         let path = db_path.to_path_buf();
-        let db_path = db_path.to_string_lossy().to_string();
-        let db = connect_path_create_if_missing(&db_path).await?;
+        let open_path = path.clone();
+        // 即使调用方取消等待，驱动的阻塞打开任务完成前也不能释放共享锁。
+        let db = tokio::spawn(async move {
+            let lock_path = open_path.clone();
+            let lock = tokio::task::spawn_blocking(move || corruption_recovery::prepare_storage_open(&lock_path))
+                .await
+                .map_err(|e| format!("SQLite storage lock task failed: {e}"))??;
+            let handle = connect_path_create_if_missing(&open_path.to_string_lossy()).await?;
+            Ok::<_, String>(Arc::new(StorageDatabase { handle, _lock: lock }))
+        })
+        .await
+        .map_err(|e| format!("SQLite open task failed: {e}"))??;
         let storage = Self {
             db,
             path,
@@ -1708,6 +1731,7 @@ impl Storage {
             migration_failure: Arc::new(Mutex::new(None)),
             desktop_credential_recovery: false,
             credential_reset_confirmation: Arc::new(Mutex::new(None)),
+            app_state_fallback: Arc::new(Mutex::new(None)),
         };
         // Best-effort: switching journal mode is itself a lock-sensitive
         // operation, so a transient failure here (e.g. another process
@@ -1721,8 +1745,132 @@ impl Storage {
         // Second pass: the journal sidecars only appear once something has
         // written to the database, and this runs on the failure path too.
         restrict_db_file_permissions(&storage.path);
-        schema?;
-        Ok(storage)
+        Ok((storage, schema))
+    }
+
+    /// Open the database schema without touching legacy plaintext data. The
+    /// desktop and web applications use this entry point so the migration
+    /// wizard can inspect and execute the upgrade visibly.
+    pub async fn open_unmigrated(db_path: &Path) -> Result<Self, String> {
+        let (storage, schema) = Self::open_unmigrated_raw(db_path).await?;
+        if corruption_recovery::is_memory_db_path(&storage.path) {
+            schema?;
+            return Ok(storage);
+        }
+
+        let candidate_tables: Option<&'static [&'static str]> = match &schema {
+            Ok(()) => {
+                // Targeted single-table check on `app_state` stays sub-millisecond
+                // for healthy databases while catching overflow-chain or B-tree
+                // corruption before startup reads fail (`#16277`).
+                let damaged = storage
+                    .with_conn(|conn| {
+                        Ok(corruption_recovery::detect_recoverable_table_corruption(
+                            conn,
+                            &[corruption_recovery::APP_STATE_TABLE],
+                        ))
+                    })
+                    .await
+                    .unwrap_or_default();
+                if damaged.is_empty() {
+                    return Ok(storage);
+                }
+                Some(&[corruption_recovery::APP_STATE_TABLE])
+            }
+            Err(error) if is_sqlite_corruption_error(error) => {
+                let damaged = storage
+                    .with_conn(|conn| {
+                        Ok(corruption_recovery::detect_recoverable_table_corruption(
+                            conn,
+                            corruption_recovery::RECOVERABLE_NON_CRITICAL_TABLES,
+                        ))
+                    })
+                    .await
+                    .unwrap_or_default();
+                if damaged.is_empty() {
+                    return Err(error.clone());
+                }
+                Some(corruption_recovery::RECOVERABLE_NON_CRITICAL_TABLES)
+            }
+            Err(error) => return Err(error.clone()),
+        };
+
+        let Some(candidate_tables) = candidate_tables else {
+            return Ok(storage);
+        };
+
+        let path_for_recovery = storage.path.clone();
+        // Release this process's handle before probing exclusive ownership and
+        // swapping the rebuilt database into place.
+        drop(storage);
+
+        let outcome = tokio::task::spawn_blocking(move || {
+            corruption_recovery::recover_corrupted_non_critical_tables(&path_for_recovery, candidate_tables)
+        })
+        .await
+        .map_err(|e| format!("SQLite recovery task failed: {e}"))?;
+
+        match outcome {
+            corruption_recovery::StorageRecoveryOutcome::Recovered(report) => {
+                log::info!(
+                    "Reopening recovered SQLite storage {} (backup={}, damaged_tables={:?}, salvaged_app_state_keys={}, dropped_app_state_keys={})",
+                    db_path.display(),
+                    report.backup_path.display(),
+                    report.damaged_tables,
+                    report.salvaged_app_state_keys.len(),
+                    report.dropped_app_state_keys.len(),
+                );
+                let reopen_result = match Self::open_unmigrated_raw(db_path).await {
+                    Ok((reopened, Ok(()))) => Ok(reopened),
+                    Ok((_, Err(schema_err))) => Err(schema_err),
+                    Err(open_err) => Err(open_err),
+                };
+                let check_status = reopen_result.as_ref().map(|_| ()).map_err(Clone::clone);
+                corruption_recovery::finalize_recovery_staging(
+                    db_path,
+                    report.staging_old_path.as_deref(),
+                    &check_status,
+                );
+                reopen_result
+            }
+            corruption_recovery::StorageRecoveryOutcome::AlreadyHealthy => {
+                let (reopened, reopened_schema) = Self::open_unmigrated_raw(db_path).await?;
+                reopened_schema?;
+                Ok(reopened)
+            }
+            corruption_recovery::StorageRecoveryOutcome::DeferredBusy { salvaged_app_state } => {
+                schema?;
+                let (reopened, reopened_schema) = Self::open_unmigrated_raw(db_path).await?;
+                reopened_schema?;
+                let salvaged_app_state = match salvaged_app_state {
+                    Some(entries) => entries,
+                    None => {
+                        reopened.with_conn(|conn| Ok(corruption_recovery::salvage_app_state_for_fallback(conn))).await?
+                    }
+                };
+                *reopened.app_state_fallback.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(salvaged_app_state);
+                Ok(reopened)
+            }
+            corruption_recovery::StorageRecoveryOutcome::Aborted { reason, backup_path } => {
+                let backup_note = backup_path
+                    .as_ref()
+                    .map(|path| format!("; backup preserved at {}", path.display()))
+                    .unwrap_or_default();
+                if let Err(error) = schema {
+                    return Err(format!("{error} (automatic recovery aborted: {reason}{backup_note})"));
+                }
+                warn!(
+                    "Continuing with original SQLite storage {} after recovery aborted: {}{}",
+                    db_path.display(),
+                    reason,
+                    backup_note
+                );
+                let (reopened, reopened_schema) = Self::open_unmigrated_raw(db_path).await?;
+                reopened_schema?;
+                Ok(reopened)
+            }
+        }
     }
 
     pub fn with_secret_key_policy(mut self, policy: SecretKeyPolicy) -> Self {
@@ -2883,7 +3031,7 @@ impl Storage {
 
     async fn init_schema(&self, migrate_legacy: bool) -> Result<(), String> {
         let migration_codec = migrate_legacy.then(|| self.secret_codec(true)).transpose()?;
-        self.db.with_connection(move |conn| {
+        self.db.handle.with_connection(move |conn| {
             for statement in SCHEMA_STATEMENTS {
                 conn.execute(statement, []).map_err(|e| e.to_string())?;
             }
@@ -2930,7 +3078,7 @@ impl Storage {
         F: FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
     {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.with_connection(f)).await.map_err(|e| e.to_string())?
+        tokio::task::spawn_blocking(move || db.handle.with_connection(f)).await.map_err(|e| e.to_string())?
     }
 }
 
@@ -3452,6 +3600,7 @@ fn desktop_show_tray_icon(settings: &serde_json::Map<String, serde_json::Value>)
 /// Read the opt-in before the window would otherwise become visible.
 pub fn prefers_start_minimized_to_tray(path: &Path) -> bool {
     let read_preference = || -> Result<bool, String> {
+        let _lock = corruption_recovery::try_lock_startup_read(path)?;
         let conn = open_read_only_sqlite(path)?;
         conn.busy_timeout(std::time::Duration::ZERO).map_err(|error| error.to_string())?;
         let settings = app_settings_map_from_conn(&conn)?;
@@ -3522,7 +3671,6 @@ fn remove_sqlite_db_files(db_path: &Path) -> Result<(), String> {
 /// Master journals (`<database>-mjXXXXXXXX`) are only written for a
 /// transaction spanning several attached databases, which the storage handle
 /// never performs.
-#[cfg(unix)]
 fn sqlite_file_set(db_path: &Path) -> [PathBuf; 4] {
     let sidecar = |suffix: &str| {
         let mut name = db_path.as_os_str().to_os_string();
@@ -3530,6 +3678,18 @@ fn sqlite_file_set(db_path: &Path) -> [PathBuf; 4] {
         PathBuf::from(name)
     };
     [db_path.to_path_buf(), sidecar("-journal"), sidecar("-wal"), sidecar("-shm")]
+}
+
+#[cfg(unix)]
+fn is_group_shared(db_path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    // S_IWGRP on the directory: the operator made it writable by a group, so
+    // group members are expected to reach the database through it.
+    db_path
+        .parent()
+        .and_then(|dir| std::fs::metadata(dir).ok())
+        .is_some_and(|dir| dir.permissions().mode() & 0o020 != 0)
 }
 
 /// Restrict the SQLite files to the sharing model declared by the data
@@ -3556,13 +3716,7 @@ fn sqlite_file_set(db_path: &Path) -> [PathBuf; 4] {
 fn restrict_db_file_permissions(db_path: &Path) {
     use std::os::unix::fs::PermissionsExt;
 
-    // S_IWGRP on the directory: the operator made it writable by a group, so
-    // group members are expected to reach the database through it.
-    let group_shared = db_path
-        .parent()
-        .and_then(|dir| std::fs::metadata(dir).ok())
-        .is_some_and(|dir| dir.permissions().mode() & 0o020 != 0);
-    let keep = if group_shared { 0o770 } else { 0o700 };
+    let keep = if is_group_shared(db_path) { 0o770 } else { 0o700 };
 
     for path in sqlite_file_set(db_path) {
         let Ok(metadata) = std::fs::metadata(&path) else { continue };
@@ -6611,15 +6765,31 @@ impl Storage {
         .await
     }
 
+    fn salvaged_app_state_value(&self, key: &str) -> Option<String> {
+        self.app_state_fallback
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|entries| entries.get(key).cloned())
+    }
+
     async fn load_app_state_value(&self, key: &str) -> Result<Option<serde_json::Value>, String> {
-        let key = key.to_string();
-        let json: Option<String> = self
+        let query_key = key.to_string();
+        let result: Result<Option<String>, String> = self
             .with_conn(move |conn| {
-                conn.query_row("SELECT value_json FROM app_state WHERE key = ?1", [key], |row| row.get(0))
+                conn.query_row("SELECT value_json FROM app_state WHERE key = ?1", [query_key], |row| row.get(0))
                     .optional()
                     .map_err(|e| e.to_string())
             })
-            .await?;
+            .await;
+        let json = match result {
+            Ok(json) => json,
+            Err(error) if is_sqlite_corruption_error(&error) => {
+                warn!("Isolating corrupted app_state entry '{}' after SQLite corruption error: {}", key, error);
+                self.salvaged_app_state_value(key)
+            }
+            Err(error) => return Err(error),
+        };
         json.map(|value| serde_json::from_str(&value).map_err(|e| e.to_string())).transpose()
     }
 

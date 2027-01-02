@@ -1,23 +1,26 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, shallowRef, watch, nextTick } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
-import { Cable, Command, Database, FileCode, FileText, Layers3, Search, Server, SlidersHorizontal, Table2, Terminal } from "@lucide/vue";
+import { Cable, Circle, Command, Database, FileCode, FileText, Layers3, Search, Server, Settings, SlidersHorizontal, Table2, Terminal, X } from "@lucide/vue";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import GlobalSearchCategoryBar from "./GlobalSearchCategoryBar.vue";
+import GlobalSearchFilterDropdown from "./GlobalSearchFilterDropdown.vue";
 import GlobalSearchHome from "./GlobalSearchHome.vue";
 import GlobalSearchPreview from "./GlobalSearchPreview.vue";
 import GlobalSearchResultList from "./GlobalSearchResultList.vue";
-import GlobalSearchScopeRail from "./GlobalSearchScopeRail.vue";
 import GlobalSearchSettingsPanel from "./GlobalSearchSettingsPanel.vue";
 import { useQuickOpen, type QuickOpenItem } from "@/composables/useQuickOpen";
 import { usePluginCommandPalette } from "@/lib/plugins/pluginCommandPalette";
+import { useSettingsSearchCatalog } from "@/lib/settings/settingsSearchCatalog";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useToast } from "@/composables/useToast";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isMacOS } from "@/lib/backend/platform";
 import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
-import { parseQuickSearchQuery, quickSearchCategory as itemCategory, type QuickSearchCategory as SearchCategory } from "@/lib/quickOpen/quickSearch";
+import { hasQuickSearchStructuredFilters, parseQuickSearchQuery, quickSearchCategory as itemCategory, type QuickSearchCategory as SearchCategory, type QuickSearchInteractiveKind, type QuickSearchStructuredFilters } from "@/lib/quickOpen/quickSearch";
 import {
   DEFAULT_GLOBAL_SEARCH_ITEM_TYPES,
   getGlobalSearchIndexColumns,
@@ -73,8 +76,12 @@ const supportsControlNavigation = isMacOS();
 // Plugin commandPalette commands (HOST_PLUGIN_UI_SPEC §5): injected as extra quick-open entries;
 // list refresh is driven by dbx:plugins-changed / focus / locale change, with a fallback refresh when the dialog opens.
 const pluginPalette = usePluginCommandPalette();
+const settingsCatalog = useSettingsSearchCatalog();
+const combinedExtraItems = computed<QuickOpenItem[]>(() => [...pluginPalette.items.value, ...settingsCatalog.quickOpenItems.value]);
 const { toast } = useToast();
 const activeCategory = ref<SearchCategory>("all");
+const interactiveFilters = ref<QuickSearchStructuredFilters>({});
+const hasInteractiveFilters = computed(() => hasQuickSearchStructuredFilters(interactiveFilters.value));
 const matchMode = ref<GlobalSearchMatchMode>(getGlobalSearchMatchMode());
 const showQuickFilters = ref(getGlobalSearchShowQuickFilters());
 const {
@@ -88,6 +95,7 @@ const {
   loadMoreResults,
   displayedSelectedItem,
   homeItems,
+  recentHomeIds,
   selectedIndex,
   selectNext,
   selectPrevious,
@@ -122,7 +130,7 @@ const {
   rebuildAllMetadataIndexes,
   cancelMetadataIndexBuilds,
   clearMetadataIndex,
-} = useQuickOpen({ extraItems: pluginPalette.items, category: activeCategory, enabled: computed(() => props.open), matchMode });
+} = useQuickOpen({ extraItems: combinedExtraItems, category: activeCategory, enabled: computed(() => props.open), matchMode, structuredFilters: interactiveFilters });
 const previewEditing = ref(false);
 const pinnedPreviewItem = ref<QuickOpenItem | null>(null);
 const enabledSearchItemTypes = shallowRef(getGlobalSearchItemTypes());
@@ -137,6 +145,7 @@ const categoryDefinitions: Array<{ id: SearchCategory; label: string; icon: type
   { id: "fields", label: "quickOpen.categoryFields", icon: Layers3 },
   { id: "files", label: "quickOpen.categoryFiles", icon: FileCode },
   { id: "content", label: "quickOpen.categoryContent", icon: Search },
+  { id: "settings", label: "quickOpen.categorySettings", icon: Settings },
   { id: "commands", label: "quickOpen.categoryCommands", icon: Terminal },
 ];
 
@@ -151,6 +160,7 @@ const visibleCategoryDefinitions = computed(() => {
     if (category.id === "fields") return has("column");
     if (category.id === "files") return has("file");
     if (category.id === "content") return has("content");
+    if (category.id === "settings") return has("setting");
     return has("command");
   });
 });
@@ -164,10 +174,20 @@ const categoryCounts = computed(() => ({
   content: contentMatchCount.value,
 }));
 
+const MAX_HOME_ITEMS = 8;
 const visibleItems = displayedFilteredItems;
-const isHomeView = computed(() => !contentMode.value && !displayedSearchQuery.value.trim() && activeCategory.value === "all");
+const isHomeView = computed(() => !contentMode.value && !displayedSearchQuery.value.trim() && activeCategory.value === "all" && !hasInteractiveFilters.value);
 const homeSelectedId = ref<string | null>(null);
-const displayItems = computed(() => (isHomeView.value ? homeItems.value : visibleItems.value));
+const homeDisplayItems = computed<QuickOpenItem[]>(() => {
+  const recent: QuickOpenItem[] = [];
+  const context: QuickOpenItem[] = [];
+  for (const item of homeItems.value) {
+    if (recentHomeIds.value.has(item.id)) recent.push(item);
+    else context.push(item);
+  }
+  return [...recent, ...context].slice(0, MAX_HOME_ITEMS);
+});
+const displayItems = computed(() => (isHomeView.value ? homeDisplayItems.value : visibleItems.value));
 // Remote hits only land in objects/fields; other panes must not announce a search that cannot fill them (#16498).
 const remoteSearchAffectsVisibleCategory = computed(() => activeCategory.value === "all" || activeCategory.value === "objects" || activeCategory.value === "fields");
 const selectedDisplayItem = computed(() => {
@@ -176,13 +196,117 @@ const selectedDisplayItem = computed(() => {
   return visibleItems.value.find((item) => item.id === displayedSelectedItem.value?.id) || visibleItems.value[0] || null;
 });
 
+const INTERACTIVE_KIND_CATEGORY: Partial<Record<QuickSearchInteractiveKind, SearchCategory>> = {
+  table: "objects",
+  view_all: "objects",
+  routine: "objects",
+  column: "fields",
+  namespace: "databases",
+  file: "files",
+  setting: "settings",
+  command: "commands",
+};
+
+const NON_DB_CATEGORIES = new Set<SearchCategory>(["connections", "files", "content", "settings", "commands"]);
+const NON_DB_INTERACTIVE_KINDS = new Set<QuickSearchInteractiveKind>(["file", "setting", "command"]);
+
+function isInteractiveKindEnabled(kind: QuickSearchInteractiveKind, enabled: Record<string, boolean>): boolean {
+  if (!kind) return true;
+  if (kind === "table") return enabled.table !== false;
+  if (kind === "view_all") return enabled.view !== false;
+  if (kind === "column") return enabled.column !== false;
+  if (kind === "routine") return enabled.routine !== false;
+  if (kind === "namespace") return enabled.database !== false || enabled.schema !== false;
+  if (kind === "file") return enabled.file !== false;
+  if (kind === "setting") return enabled.setting !== false;
+  return enabled.command !== false;
+}
+
+function focusSearchInput(): void {
+  nextTick(() => inputRef.value?.$el?.focus());
+}
+
+function selectInteractiveKind(kind: QuickSearchInteractiveKind): void {
+  if (!canLeavePreview()) return;
+  const hadKind = Boolean(interactiveFilters.value.kind);
+  interactiveFilters.value = {
+    ...interactiveFilters.value,
+    kind: kind || undefined,
+    ...(NON_DB_INTERACTIVE_KINDS.has(kind) ? { remoteOnly: undefined, commentOnly: undefined } : {}),
+  };
+  if (contentMode.value) setContentMode(false);
+  if (kind) {
+    const mapped = INTERACTIVE_KIND_CATEGORY[kind];
+    if (mapped && visibleCategoryDefinitions.value.some((definition) => definition.id === mapped)) {
+      activeCategory.value = mapped;
+    }
+  } else if (hadKind || (!searchQuery.value.trim() && !hasInteractiveFilters.value)) {
+    activeCategory.value = "all";
+  }
+  focusSearchInput();
+}
+
+function toggleInteractiveRemote(): void {
+  if (!canLeavePreview()) return;
+  const next = !interactiveFilters.value.remoteOnly;
+  const currentKind = interactiveFilters.value.kind;
+  interactiveFilters.value = {
+    ...interactiveFilters.value,
+    ...(next && currentKind && NON_DB_INTERACTIVE_KINDS.has(currentKind) ? { kind: undefined } : {}),
+    remoteOnly: next || undefined,
+  };
+  if (next) {
+    if (contentMode.value) setContentMode(false);
+    if (NON_DB_CATEGORIES.has(activeCategory.value)) activeCategory.value = "all";
+  }
+  focusSearchInput();
+}
+
+function toggleInteractiveComment(): void {
+  if (!canLeavePreview()) return;
+  const next = !interactiveFilters.value.commentOnly;
+  const currentKind = interactiveFilters.value.kind;
+  interactiveFilters.value = {
+    ...interactiveFilters.value,
+    ...(next && currentKind && NON_DB_INTERACTIVE_KINDS.has(currentKind) ? { kind: undefined } : {}),
+    commentOnly: next || undefined,
+  };
+  if (next) {
+    if (contentMode.value) setContentMode(false);
+    if (NON_DB_CATEGORIES.has(activeCategory.value)) activeCategory.value = "all";
+  }
+  focusSearchInput();
+}
+
+function clearInteractiveFilters(): void {
+  if (!canLeavePreview()) return;
+  const hadKind = Boolean(interactiveFilters.value.kind);
+  interactiveFilters.value = {};
+  if ((hadKind || !searchQuery.value.trim()) && activeCategory.value !== "all" && !contentMode.value) {
+    activeCategory.value = "all";
+  }
+  focusSearchInput();
+}
+
 function selectCategoryFromBar(category: string): void {
   if (visibleCategoryDefinitions.value.some((definition) => definition.id === category)) selectCategory(category as SearchCategory);
 }
 
 function selectCategory(category: SearchCategory): void {
   if (!canLeavePreview()) return;
+  if (category !== "all" && !visibleCategoryDefinitions.value.some((definition) => definition.id === category)) return;
   if (procedureSourceMode.value && category !== "objects" && category !== "all") procedureSourceMode.value = false;
+  // Clear incompatible interactive filters when switching categories directly.
+  const currentKind = interactiveFilters.value.kind;
+  const mappedKindCategory = currentKind ? INTERACTIVE_KIND_CATEGORY[currentKind] : undefined;
+  const dropKind = Boolean(currentKind && (category === "all" || mappedKindCategory !== category));
+  const dropDbModes = NON_DB_CATEGORIES.has(category);
+  if (dropKind || (dropDbModes && (interactiveFilters.value.remoteOnly || interactiveFilters.value.commentOnly))) {
+    interactiveFilters.value = {
+      ...(dropKind ? {} : { kind: currentKind }),
+      ...(dropDbModes ? {} : { remoteOnly: interactiveFilters.value.remoteOnly, commentOnly: interactiveFilters.value.commentOnly }),
+    };
+  }
   refreshDisplayedResults();
   activeCategory.value = category;
   if (category === "content") {
@@ -192,6 +316,7 @@ function selectCategory(category: SearchCategory): void {
   if (contentMode.value) setContentMode(false, category);
   const first = category === "all" ? visibleItems.value[0] : visibleItems.value.find((item) => itemCategory(item) === category);
   selectedIndex.value = first ? visibleItems.value.findIndex((item) => item.id === first.id) : 0;
+  focusSearchInput();
 }
 
 function navigateVisible(direction: -1 | 1): void {
@@ -213,11 +338,26 @@ function navigateVisible(direction: -1 | 1): void {
   if (globalIndex >= 0) selectedIndex.value = globalIndex;
 }
 
-function appendSearchToken(token: string): void {
+const FILTER_KEY_ALIASES: Record<string, readonly string[]> = {
+  kind: ["kind", "type"],
+  database: ["db", "database"],
+  schema: ["schema"],
+  comment: ["comment"],
+  file: ["file", "path"],
+  connection: ["conn", "connection"],
+  source: ["source"],
+  category: ["category", "group"],
+};
+
+function removeSearchFilter(filterKey: string): void {
   if (!canLeavePreview()) return;
-  setQuery(`${searchQuery.value.trim()} ${token}`.trim());
+  const aliases = FILTER_KEY_ALIASES[filterKey] ?? [filterKey];
+  const pattern = new RegExp(`(^|\\s)(?:${aliases.join("|")}):(?:"[^"]*"|'[^']*'|\\S+)`, "gi");
+  const next = searchQuery.value.replace(pattern, " ").replace(/\s+/g, " ").trim();
+  setQuery(next);
   nextTick(() => inputRef.value?.$el.focus());
 }
+
 const previewItem = computed(() => (previewEditing.value ? pinnedPreviewItem.value : contentMode.value ? contentSelectedItem.value : selectedDisplayItem.value));
 
 function handlePreviewEditing(value: boolean): void {
@@ -258,6 +398,11 @@ watch(globalSearchSettingsVersion, () => {
   matchMode.value = getGlobalSearchMatchMode();
   showQuickFilters.value = getGlobalSearchShowQuickFilters();
   enabledSearchItemTypes.value = getGlobalSearchItemTypes();
+  if (!showQuickFilters.value && hasInteractiveFilters.value) {
+    interactiveFilters.value = {};
+  } else if (interactiveFilters.value.kind && !isInteractiveKindEnabled(interactiveFilters.value.kind, enabledSearchItemTypes.value)) {
+    interactiveFilters.value = { ...interactiveFilters.value, kind: undefined };
+  }
   if (contentMode.value && enabledSearchItemTypes.value.content === false) {
     activeCategory.value = "all";
     setSearchContentMode(false);
@@ -282,6 +427,7 @@ const connectionStore = useConnectionStore();
 const scopeConnections = computed(() => connectionStore.connections);
 /** Select value for "all connections"; a real connection id never uses this sentinel. */
 const SCOPE_ALL_VALUE = "__all_connections__";
+const ALL_DATABASES_VALUE = "__all_databases__";
 
 const scopeSelection = computed<string>({
   get: () => (scopeActive.value && scopeConnectionIds.value.length === 1 ? scopeConnectionIds.value[0] : SCOPE_ALL_VALUE),
@@ -289,6 +435,71 @@ const scopeSelection = computed<string>({
     if (value !== scopeSelection.value) databaseScopeId.value = "";
     setScopeConnectionIds(value === SCOPE_ALL_VALUE ? [] : [value]);
   },
+});
+
+const displayedDatabaseScopeId = computed(() => (databaseScopes.value.some((database) => database.id === databaseScopeId.value) ? databaseScopeId.value : ALL_DATABASES_VALUE));
+const selectedScopeConnected = computed(() => scopeSelection.value !== SCOPE_ALL_VALUE && connectionStore.connectedIds.has(scopeSelection.value));
+// Keep a single stable dialog width across all tabs and modes so the search bar never shifts horizontally.
+const QUICK_OPEN_FIXED_WIDTH_CLASS = "!w-[min(1024px,calc(100vw-32px))] !max-w-[min(1024px,calc(100vw-32px))]";
+const dialogWidthClass = computed(() => {
+  if (searchSettingsOpen.value) return `h-[min(660px,var(--quick-open-max-height))] ${QUICK_OPEN_FIXED_WIDTH_CLASS} grid-rows-[minmax(0,1fr)]`;
+  return QUICK_OPEN_FIXED_WIDTH_CLASS;
+});
+
+const modifierShortcutHintsActive = ref(false);
+
+function handleModifierHintKeyDown(event: KeyboardEvent): void {
+  if (!props.open || searchSettingsOpen.value || previewEditing.value) {
+    modifierShortcutHintsActive.value = false;
+    return;
+  }
+  if (supportsControlNavigation) {
+    if ((event.key === "Meta" || event.metaKey) && !event.ctrlKey && !event.altKey) modifierShortcutHintsActive.value = true;
+    else if (event.ctrlKey || event.altKey) modifierShortcutHintsActive.value = false;
+    return;
+  }
+  if ((event.key === "Control" || event.ctrlKey) && !event.metaKey && !event.altKey) modifierShortcutHintsActive.value = true;
+  else if (event.metaKey || event.altKey) modifierShortcutHintsActive.value = false;
+}
+
+function handleModifierHintKeyUp(event: KeyboardEvent): void {
+  if (supportsControlNavigation) {
+    if (event.key === "Meta" || !event.metaKey) modifierShortcutHintsActive.value = false;
+    return;
+  }
+  if (event.key === "Control" || !event.ctrlKey) modifierShortcutHintsActive.value = false;
+}
+
+function resetModifierShortcutHints(): void {
+  modifierShortcutHintsActive.value = false;
+}
+
+function setModifierHintListeners(active: boolean): void {
+  if (typeof window === "undefined") return;
+  if (active) {
+    window.addEventListener("keydown", handleModifierHintKeyDown, true);
+    window.addEventListener("keyup", handleModifierHintKeyUp, true);
+    window.addEventListener("blur", resetModifierShortcutHints);
+    document.addEventListener("visibilitychange", resetModifierShortcutHints);
+    return;
+  }
+  window.removeEventListener("keydown", handleModifierHintKeyDown, true);
+  window.removeEventListener("keyup", handleModifierHintKeyUp, true);
+  window.removeEventListener("blur", resetModifierShortcutHints);
+  document.removeEventListener("visibilitychange", resetModifierShortcutHints);
+  modifierShortcutHintsActive.value = false;
+}
+
+watch(
+  [() => props.open, searchSettingsOpen, previewEditing],
+  ([open, settingsOpen, editing]) => {
+    setModifierHintListeners(Boolean(open && !settingsOpen && !editing));
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  setModifierHintListeners(false);
 });
 
 function refreshSearchSettings(): void {
@@ -484,7 +695,7 @@ function handleWorkspaceKeyDown(e: KeyboardEvent): void {
     }
     return;
   }
-  if ((e.metaKey || e.ctrlKey) && /^[1-8]$/.test(e.key)) {
+  if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key)) {
     e.preventDefault();
     e.stopPropagation();
     const category = visibleCategoryDefinitions.value[Number(e.key) - 1];
@@ -505,7 +716,7 @@ function handleKeyDown(e: KeyboardEvent): void {
     e.stopPropagation();
     return;
   }
-  if ((e.metaKey || e.ctrlKey) && /^[1-8]$/.test(e.key)) {
+  if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key)) {
     e.preventDefault();
     const category = visibleCategoryDefinitions.value[Number(e.key) - 1];
     if (category) selectCategory(category.id);
@@ -534,6 +745,9 @@ function handleKeyDown(e: KeyboardEvent): void {
       if ((e.metaKey || e.ctrlKey) && !contentMode.value && supportsSecondaryAction) handleSecondaryAction(target);
       else handleSelect(target);
     }
+  } else if (e.key === "Backspace" && !searchQuery.value && !contentMode.value && hasInteractiveFilters.value) {
+    e.preventDefault();
+    clearInteractiveFilters();
   } else if (e.key === "Escape") {
     e.preventDefault();
     dialogOpen.value = false;
@@ -635,6 +849,8 @@ function getTypeLabel(type: string): string {
       return t("quickOpen.sqlFile");
     case "sql_library_file":
       return t("quickOpen.sqlLibraryFile");
+    case "setting":
+      return t("quickOpen.categorySettings");
     case "plugin_workbench":
       return t("quickOpen.pluginWorkbench");
     default:
@@ -650,17 +866,20 @@ function getItemIcon(type: string) {
   if (type === "column") return Layers3;
   if (type === "sql_file") return FileCode;
   if (type === "sql_library_file") return FileText;
+  if (type === "setting") return Settings;
   if (type === "plugin_command") return Terminal;
   return null;
 }
 
-/** Right badge copy: plugin commands show the source plugin name as provenance; others keep the type label. */
+/** Right badge copy: settings show owning tab label, plugin commands show source plugin name, others keep the type label. */
 function getTypeBadge(item: QuickOpenItem): string {
+  if (item.type === "setting") return item.settingCategoryLabel || t("quickOpen.categorySettings");
   if (item.type === "plugin_command") return item.pluginName || item.pluginId || "";
   return getTypeLabel(item.type);
 }
 
 function getSourceLabel(item: QuickOpenItem): string {
+  if (item.source === "setting" || item.type === "setting") return t("quickOpen.sourceSetting");
   if (item.source === "remote" || item.id.startsWith("structure-")) return t("quickOpen.sourceRemote");
   if (item.source === "file" || item.type === "sql_file" || item.type === "sql_library_file" || item.type === "content_match") return t("quickOpen.sourceFile");
   if (item.source === "plugin" || item.type === "plugin_command" || item.type === "plugin_workbench") return t("quickOpen.sourcePlugin");
@@ -673,6 +892,7 @@ function getPrimaryAction(item: QuickOpenItem): string {
   if (item.type === "table" || item.type === "view" || item.type === "materialized_view") return t("quickOpen.actionOpenData");
   if (item.type === "procedure" || item.type === "function" || item.type === "package" || item.type === "package-body") return t("quickOpen.actionOpenSource");
   if (item.type === "sql_file" || item.type === "sql_library_file") return t("quickOpen.actionOpenSqlFile");
+  if (item.type === "setting") return t("quickOpen.actionOpenSetting");
   if (item.type === "plugin_command") return t("quickOpen.actionExecuteCommand");
   return t("quickOpen.actionOpen");
 }
@@ -710,17 +930,20 @@ function handleSecondaryAction(item: QuickOpenItem): void {
 
 function getResultContext(item: QuickOpenItem): string {
   if (item.type === "content_match") return item.filePath || item.description || "";
+  if (item.type === "setting") return item.settingCategoryLabel || "";
   return [item.connectionName, item.catalog, item.database, item.schema, item.tableName || item.objectName, item.signature ? `(${item.signature})` : ""].filter(Boolean).join(" / ");
 }
 
-function getResultCategory(item: QuickOpenItem): "objects" | "files" | "commands" {
+function getResultCategory(item: QuickOpenItem): "objects" | "files" | "settings" | "commands" {
   if (item.type === "sql_file" || item.type === "sql_library_file" || item.type === "content_match") return "files";
+  if (item.type === "setting") return "settings";
   if (item.type === "plugin_command" || item.type === "plugin_workbench") return "commands";
   return "objects";
 }
 
-function getResultCategoryLabel(category: "objects" | "files" | "commands"): string {
+function getResultCategoryLabel(category: "objects" | "files" | "settings" | "commands"): string {
   if (category === "files") return t("quickOpen.categoryFiles");
+  if (category === "settings") return t("quickOpen.categorySettings");
   if (category === "commands") return t("quickOpen.categoryCommands");
   return t("quickOpen.categoryObjects");
 }
@@ -732,31 +955,33 @@ const resultGroupCounts = computed(() => {
     return {
       objects: counts.connections + counts.databases + counts.objects + counts.fields,
       files: counts.files + counts.content,
+      settings: counts.settings,
       commands: counts.commands,
     };
   }
-  if (category === "files") return { objects: 0, files: counts.files, commands: 0 };
-  if (category === "content") return { objects: 0, files: counts.content, commands: 0 };
-  if (category === "commands") return { objects: 0, files: 0, commands: counts.commands };
-  return { objects: counts[category] ?? 0, files: 0, commands: 0 };
+  if (category === "files") return { objects: 0, files: counts.files, settings: 0, commands: 0 };
+  if (category === "content") return { objects: 0, files: counts.content, settings: 0, commands: 0 };
+  if (category === "settings") return { objects: 0, files: 0, settings: counts.settings, commands: 0 };
+  if (category === "commands") return { objects: 0, files: 0, settings: 0, commands: counts.commands };
+  return { objects: counts[category] ?? 0, files: 0, settings: 0, commands: 0 };
 });
 
-function getResultCategoryCount(category: "objects" | "files" | "commands"): number {
+function getResultCategoryCount(category: "objects" | "files" | "settings" | "commands"): number {
   return resultGroupCounts.value[category];
 }
 
 watch(
-  [isHomeView, homeItems],
+  [isHomeView, homeDisplayItems],
   () => {
     if (!isHomeView.value) {
       homeSelectedId.value = null;
       return;
     }
-    if (homeItems.value.length === 0) {
+    if (homeDisplayItems.value.length === 0) {
       homeSelectedId.value = null;
       return;
     }
-    if (!homeSelectedId.value || !homeItems.value.some((item) => item.id === homeSelectedId.value)) homeSelectedId.value = homeItems.value[0]!.id;
+    if (!homeSelectedId.value || !homeDisplayItems.value.some((item) => item.id === homeSelectedId.value)) homeSelectedId.value = homeDisplayItems.value[0]!.id;
     const index = visibleItems.value.findIndex((item) => item.id === homeSelectedId.value);
     if (index >= 0) selectedIndex.value = index;
   },
@@ -784,11 +1009,13 @@ watch(
       file: "files",
       sql_library_file: "files",
       sql_file: "files",
+      setting: "settings",
+      settings: "settings",
       plugin_command: "commands",
       plugin_workbench: "commands",
       command: "commands",
     };
-    const categoryFromQuery = kind && categoryByKind[kind] ? categoryByKind[kind] : parsed.filters.category === "files" ? "files" : parsed.filters.category === "commands" ? "commands" : parsed.filters.category === "objects" ? "all" : undefined;
+    const categoryFromQuery = kind && categoryByKind[kind] ? categoryByKind[kind] : parsed.filters.category === "files" ? "files" : parsed.filters.category === "settings" ? "settings" : parsed.filters.category === "commands" ? "commands" : parsed.filters.category === "objects" ? "all" : undefined;
     if (categoryFromQuery) activeCategory.value = categoryFromQuery;
     if (contentMode.value && Object.keys(parsed.filters).length > 0) {
       setContentMode(false, categoryFromQuery ?? "all");
@@ -806,6 +1033,7 @@ watch(
       return;
     }
     if (newOpen) {
+      interactiveFilters.value = {};
       setQuery("");
       activeCategory.value = props.initialContentMode === true ? "content" : "all";
       setContentMode(props.initialContentMode === true);
@@ -846,13 +1074,7 @@ watch(selectedIndex, async () => {
 
 <template>
   <Dialog :open="dialogOpen" @update:open="dialogOpen = $event">
-    <DialogContent
-      class="p-0 gap-0 rounded-xl overflow-hidden"
-      :class="searchSettingsOpen ? 'h-[min(660px,var(--quick-open-max-height))] !max-w-[min(920px,calc(100vw-32px))] sm:!max-w-[min(920px,calc(100vw-48px))] grid-rows-[minmax(0,1fr)]' : 'max-w-6xl'"
-      :style="quickOpenSizing"
-      :portal-class="QUICK_OPEN_PORTAL_CLASS"
-      @escape-key-down="handleDialogEscapeKeyDown"
-    >
+    <DialogContent class="p-0 gap-0 rounded-xl overflow-hidden" :class="dialogWidthClass" :style="quickOpenSizing" :portal-class="QUICK_OPEN_PORTAL_CLASS" @escape-key-down="handleDialogEscapeKeyDown">
       <div :class="['flex min-h-0 flex-col bg-background', searchSettingsOpen ? 'h-full' : ['max-h-[var(--quick-open-max-height)]', { 'lg:h-[var(--quick-open-max-height)]': contentMode && contentMatchCount > 0 }]]" @keydown.capture="handleWorkspaceKeyDown">
         <GlobalSearchSettingsPanel
           v-if="searchSettingsOpen"
@@ -886,25 +1108,61 @@ watch(selectedIndex, async () => {
         />
         <template v-else>
           <!-- Search Input -->
-          <div class="flex shrink-0 items-center gap-3 px-4 pr-12 py-3 border-b">
-            <Command class="h-5 w-5 text-muted-foreground" />
+          <div class="flex shrink-0 items-center gap-2 px-4 pr-12 py-3 border-b">
+            <GlobalSearchFilterDropdown
+              v-if="!contentMode && !procedureSourceMode && showQuickFilters"
+              :filters="interactiveFilters"
+              :enabled-item-types="enabledSearchItemTypes"
+              :disabled="previewEditing"
+              @select-kind="selectInteractiveKind"
+              @toggle-remote="toggleInteractiveRemote"
+              @toggle-comment="toggleInteractiveComment"
+              @clear="clearInteractiveFilters"
+            />
+            <Command v-else class="h-5 w-5 shrink-0 text-muted-foreground" />
             <Input
               ref="inputRef"
               v-model="searchQuery"
               :disabled="previewEditing"
               type="text"
-              :placeholder="procedureSourceMode ? t('quickOpen.procedureSource') : contentMode ? t('quickOpen.contentPlaceholder') : t('quickOpen.placeholder')"
-              class="flex-1 border-0 bg-transparent p-0 placeholder:text-muted-foreground focus-visible:ring-0 focus-visible:outline-none"
+              :placeholder="procedureSourceMode ? t('quickOpen.procedureSource') : contentMode ? t('quickOpen.contentPlaceholder') : interactiveFilters.commentOnly ? t('quickOpen.commentOnlyPlaceholder') : t('quickOpen.placeholder')"
+              class="min-w-0 flex-1 border-0 bg-transparent p-0 placeholder:text-muted-foreground focus-visible:ring-0 focus-visible:outline-none"
               @compositionstart="startSearchComposition"
               @compositionend="endSearchComposition"
               @blur="resetSearchComposition"
               @keydown="handleKeyDown"
               @keyup="searchCompositionEndedAt = undefined"
             />
-            <div class="flex items-center gap-1 shrink-0">
+            <div class="flex items-center gap-1.5 shrink-0">
+              <!-- Compact connection / database scope selectors -->
+              <Select v-if="!contentMode && scopeConnections.length > 0" :model-value="scopeSelection" :disabled="previewEditing" @update:model-value="scopeSelection = String($event)">
+                <SelectTrigger class="h-7 w-auto max-w-[148px] gap-1.5 rounded-md border-border/70 bg-muted/40 px-2 text-xs text-muted-foreground hover:text-foreground" :title="t('quickOpen.scope')">
+                  <Circle v-if="selectedScopeConnected" class="h-2 w-2 shrink-0 fill-emerald-500 text-emerald-500" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem :value="SCOPE_ALL_VALUE">{{ t("quickOpen.scopeAll") }}</SelectItem>
+                  <SelectItem v-for="connection in scopeConnections" :key="connection.id" :value="connection.id">
+                    <span class="inline-flex items-center gap-1.5">
+                      <Circle class="h-2 w-2 shrink-0" :class="connectionStore.connectedIds.has(connection.id) ? 'fill-emerald-500 text-emerald-500' : 'text-muted-foreground/50'" />
+                      <span class="truncate">{{ connection.name }}</span>
+                    </span>
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <Select v-if="!contentMode && databaseScopes.length > 0" :model-value="displayedDatabaseScopeId" :disabled="previewEditing" @update:model-value="databaseScopeId = typeof $event === 'string' && $event !== ALL_DATABASES_VALUE ? $event : ''">
+                <SelectTrigger class="h-7 w-auto max-w-[136px] gap-1 rounded-md border-border/70 bg-muted/40 px-2 text-xs text-muted-foreground hover:text-foreground" :aria-label="t('common.database')">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem :value="ALL_DATABASES_VALUE">{{ t("sidebar.searchAllDatabases") }}</SelectItem>
+                  <SelectItem v-for="database in databaseScopes" :key="database.id" :value="database.id">{{ database.catalog ? `${database.catalog} / ${database.label}` : database.label }}</SelectItem>
+                </SelectContent>
+              </Select>
               <!-- Object/file ⇄ file content mode toggle -->
               <div class="flex items-center rounded-md bg-muted p-0.5 text-muted-foreground">
                 <button
+                  type="button"
                   :disabled="previewEditing"
                   class="flex h-7 w-7 items-center justify-center rounded disabled:opacity-50"
                   :class="contentMode || procedureSourceMode ? 'hover:bg-muted-foreground/10' : 'bg-background text-foreground shadow-sm'"
@@ -915,6 +1173,7 @@ watch(selectedIndex, async () => {
                 </button>
                 <button
                   v-if="enabledSearchItemTypes.content !== false"
+                  type="button"
                   :disabled="previewEditing"
                   class="flex h-7 w-7 items-center justify-center rounded disabled:opacity-50"
                   :class="contentMode ? 'bg-background text-foreground shadow-sm' : 'hover:bg-muted-foreground/10'"
@@ -925,6 +1184,7 @@ watch(selectedIndex, async () => {
                 </button>
                 <button
                   v-if="!contentMode && canSearchProcedureSource"
+                  type="button"
                   :disabled="previewEditing"
                   class="h-7 rounded px-2 text-xs disabled:opacity-50"
                   :class="procedureSourceMode ? 'bg-background text-foreground shadow-sm' : 'hover:bg-muted-foreground/10'"
@@ -934,44 +1194,48 @@ watch(selectedIndex, async () => {
                   {{ t("quickOpen.procedureSource") }}
                 </button>
               </div>
+              <!-- Syntax help tooltip -->
+              <HelpTooltip v-if="!contentMode" :label="t('quickOpen.syntaxHelpTitle')">
+                {{ t("quickOpen.syntaxHint") }}
+              </HelpTooltip>
               <!-- Search settings -->
-              <button :disabled="previewEditing" class="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50" :title="t('quickOpen.searchSettings')" @click="openSearchSettings">
+              <button type="button" :disabled="previewEditing" class="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50" :title="t('quickOpen.searchSettings')" @click="openSearchSettings">
                 <SlidersHorizontal class="h-4 w-4" />
               </button>
             </div>
           </div>
-          <p v-if="procedureSourceMode" class="shrink-0 border-b px-4 py-2 text-xs text-muted-foreground">{{ t("quickOpen.procedureSourceHint", { count: procedureSourceLimit }) }}</p>
-          <div v-else-if="!contentMode && (activeSearchFilters.length > 0 || !searchQuery.trim())" class="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-4 py-2 text-xs">
-            <span v-if="activeSearchFilters.length > 0" class="mr-1 text-muted-foreground">{{ t("quickOpen.filterLabel") }}</span>
-            <span v-for="[key, value] in activeSearchFilters" :key="key" class="rounded-full bg-muted px-2 py-0.5 text-foreground"> {{ key }}:{{ value }} </span>
-            <span v-if="activeSearchFilters.length === 0" class="text-muted-foreground">{{ t("quickOpen.syntaxHint") }}</span>
+          <p v-if="procedureSourceMode" class="shrink-0 border-b px-4 py-1.5 text-xs text-muted-foreground">{{ t("quickOpen.procedureSourceHint", { count: procedureSourceLimit }) }}</p>
+          <div v-else-if="!contentMode && activeSearchFilters.length > 0" class="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-4 py-1.5 text-xs">
+            <span class="mr-0.5 text-muted-foreground">{{ t("quickOpen.filterLabel") }}</span>
+            <span v-for="[key, value] in activeSearchFilters" :key="key" class="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-foreground">
+              <span>{{ key }}:{{ value }}</span>
+              <button type="button" class="rounded-full p-0.5 text-muted-foreground hover:bg-background hover:text-foreground" :title="t('quickOpen.removeFilter')" :aria-label="t('quickOpen.removeFilter')" @click="removeSearchFilter(key)">
+                <X class="h-3 w-3" />
+              </button>
+            </span>
           </div>
 
-          <!-- Category navigation: the main entry point for the search workspace. -->
-          <GlobalSearchCategoryBar :categories="visibleCategoryDefinitions" :active="activeCategory" :counts="{ ...categoryCounts, content: contentMatchCount }" @select="selectCategoryFromBar" />
+          <!-- Category navigation -->
+          <GlobalSearchCategoryBar :categories="visibleCategoryDefinitions" :active="activeCategory" :counts="{ ...categoryCounts, content: contentMatchCount }" :show-counts="!isHomeView" :show-shortcut-badges="modifierShortcutHintsActive" @select="selectCategoryFromBar" />
 
-          <!-- Three-column search workspace. Each pane owns its presentation and emits session actions. -->
-          <div class="grid min-h-0 flex-1 overflow-y-auto md:grid-cols-[190px_minmax(0,1fr)] lg:grid-cols-[190px_minmax(0,1fr)_290px] lg:overflow-hidden">
-            <GlobalSearchScopeRail
-              :content-mode="contentMode"
-              :show-quick-filters="showQuickFilters && !procedureSourceMode"
-              :preview-editing="previewEditing"
-              :scope-selection="scopeSelection"
-              :scope-all-value="SCOPE_ALL_VALUE"
-              :database-scopes="databaseScopes"
-              v-model:database-scope-id="databaseScopeId"
-              :connections="scopeConnections"
-              :connected-ids="connectionStore.connectedIds"
-              @update:scope-selection="scopeSelection = $event"
-              @token="appendSearchToken"
-            />
-            <div ref="listRef" class="min-h-0">
+          <!-- Stable two-column workspace across home, search results, and content preview -->
+          <div class="grid min-h-0 flex-1 overflow-y-auto lg:overflow-hidden" :class="contentMode ? 'lg:grid-cols-[minmax(0,1fr)_360px]' : 'lg:grid-cols-[minmax(0,1fr)_280px]'">
+            <div ref="listRef" class="min-h-0 lg:overflow-y-auto">
               <p v-if="procedureSourceError" class="break-words p-4 text-sm text-destructive" role="alert">{{ procedureSourceError }}</p>
               <GlobalSearchHome
                 v-else-if="isHomeView"
                 :items="displayItems"
+                :recent-ids="recentHomeIds"
                 :selected-id="selectedDisplayItem?.id"
+                :connected-ids="connectionStore.connectedIds"
+                :show-fields-search="enabledSearchItemTypes.column !== false"
+                :show-objects-search="enabledSearchItemTypes.table !== false || enabledSearchItemTypes.view !== false || enabledSearchItemTypes.routine !== false"
                 :show-content-search="enabledSearchItemTypes.content !== false"
+                :show-settings-search="enabledSearchItemTypes.setting !== false"
+                :global-search-shortcut="globalSearchShortcut"
+                :get-item-icon="getItemIcon"
+                :get-type-badge="getTypeBadge"
+                :get-result-context="getResultContext"
                 @open="handleSelect"
                 @hover="
                   (item) => {
@@ -979,8 +1243,11 @@ watch(selectedIndex, async () => {
                     selectedIndex = visibleItems.findIndex((candidate) => candidate.id === item.id);
                   }
                 "
-                @token="appendSearchToken"
+                @fields="selectCategory('fields')"
+                @objects="selectCategory('objects')"
                 @content="selectCategory('content')"
+                @settings="selectCategory('settings')"
+                @remote="toggleInteractiveRemote"
               />
               <GlobalSearchResultList
                 v-else
@@ -1016,11 +1283,12 @@ watch(selectedIndex, async () => {
                 @load-more="loadMoreResults"
               />
             </div>
-            <aside class="min-h-0 border-t bg-muted/10 p-4 md:col-span-2 lg:col-span-1 lg:overflow-y-auto lg:border-l lg:border-t-0" :class="previewItem && (previewEditing || (contentMode && !contentSearching)) ? 'block' : 'hidden lg:block'">
+            <aside class="min-h-0 border-t bg-muted/10 p-4 lg:overflow-y-auto lg:border-l lg:border-t-0" :class="previewItem && (previewEditing || (contentMode && !contentSearching)) ? 'block' : 'hidden lg:block'">
               <QuickOpenFilePreview v-if="previewItem && (previewEditing || (contentMode && !contentSearching))" :item="previewItem" class="h-[300px] lg:h-full" @editing="handlePreviewEditing" @navigate="handlePreviewNavigate" @open="openPreviewMatch" @close="dialogOpen = false" />
               <GlobalSearchPreview
                 v-else-if="selectedDisplayItem"
                 :item="selectedDisplayItem"
+                :item-icon="getItemIcon"
                 :type-badge="getTypeBadge"
                 :source-label="getSourceLabel"
                 :context="getResultContext"
@@ -1045,25 +1313,26 @@ watch(selectedIndex, async () => {
                 <div class="text-xs font-semibold text-foreground">{{ previewItem.label }}</div>
                 <div class="mt-1 truncate text-[11px] text-muted-foreground">{{ getResultContext(previewItem) || previewItem.description }}</div>
               </div>
-              <button class="shrink-0 rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background" @click="handleSelect(previewItem)">{{ getPrimaryAction(previewItem) }}</button>
+              <button type="button" class="shrink-0 rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background" @click="handleSelect(previewItem)">{{ getPrimaryAction(previewItem) }}</button>
             </div>
           </div>
 
           <!-- Footer -->
-          <div class="shrink-0 flex flex-wrap justify-between gap-2 px-4 py-2 border-t text-xs text-muted-foreground">
-            <div>{{ (contentMode ? contentMatchCount : isHomeView ? displayItems.length : displayedCategoryTotal).toLocaleString() }} {{ t("quickOpen.results") }}</div>
+          <div class="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-t text-xs text-muted-foreground">
+            <div v-if="!isHomeView">{{ (contentMode ? contentMatchCount : displayedCategoryTotal).toLocaleString() }} {{ t("quickOpen.results") }}</div>
+            <div v-else class="text-[11px]">{{ t("quickOpen.homeFooterHint") }}</div>
             <button v-if="remainingRemoteScopes && remoteSearchAffectsVisibleCategory && !contentMode && !previewEditing && !isHomeView" type="button" class="font-medium text-primary hover:underline disabled:opacity-50" :disabled="remoteSearching" @click="searchNextRemoteBatch">
               {{ t("quickOpen.searchNextBatch", { count: remainingRemoteScopes }) }}
             </button>
             <div v-if="previewEditing" role="status">{{ t("quickOpen.finishEditing") }}</div>
             <div v-else class="flex flex-wrap gap-x-4 gap-y-2">
               <span
-                ><kbd class="px-2 py-1 rounded bg-muted">{{ supportsControlNavigation ? "↑↓ / ⌃P / ⌃N" : "↑↓" }}</kbd> {{ t("quickOpen.navigate") }}</span
+                ><kbd class="px-1.5 py-0.5 rounded bg-muted">{{ supportsControlNavigation ? "↑↓ / ⌃P / ⌃N" : "↑↓" }}</kbd> {{ t("quickOpen.navigate") }}</span
               >
-              <span><kbd class="px-2 py-1 rounded bg-muted">⏎</kbd> {{ t("quickOpen.select") }}</span>
-              <span><kbd class="px-2 py-1 rounded bg-muted">ESC</kbd> {{ t("quickOpen.close") }}</span>
+              <span><kbd class="px-1.5 py-0.5 rounded bg-muted">⏎</kbd> {{ t("quickOpen.select") }}</span>
+              <span><kbd class="px-1.5 py-0.5 rounded bg-muted">ESC</kbd> {{ t("quickOpen.close") }}</span>
               <span class="hidden sm:inline"
-                ><kbd class="px-2 py-1 rounded bg-muted">{{ globalSearchShortcut }}</kbd> {{ t("quickOpen.globalSearchHint") }}</span
+                ><kbd class="px-1.5 py-0.5 rounded bg-muted">{{ globalSearchShortcut }}</kbd> {{ t("quickOpen.globalSearchHint") }}</span
               >
             </div>
           </div>

@@ -39,6 +39,7 @@ import type { MultiDbExecutionContext } from "@/composables/useMultiDbExecution"
 import type { MultiDbExecutionTarget } from "@/types/sqlExecution";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { enforceRightSidebarPanelExclusivity, RIGHT_SIDEBAR_PANEL_IDS, transitionRightSidebarPanels, useSettingsStore, type RightSidebarPanelId, type RightSidebarPanelState } from "@/stores/settingsStore";
+import type { SettingsSearchEntry } from "@/lib/settings/settingsSearch";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { usePromptTemplateStore } from "@/stores/promptTemplateStore";
 import { useToast } from "@/composables/useToast";
@@ -571,6 +572,7 @@ if (isTauriRuntime() && !isDetachedWindowContext) {
 const settingsPageTabOpen = ref(false);
 const settingsInitialTab = ref("appearance");
 const settingsInitialSection = ref<string | undefined>(undefined);
+const settingsInitialSearchEntry = ref<SettingsSearchEntry | null>(null);
 const settingsNavigationRequestId = ref(0);
 const settingsAiConfigDraft = ref<AiConfigDeepLinkDraft | null>(null);
 const settingsAiConfigRequestId = ref(0);
@@ -1743,9 +1745,10 @@ function toggleTabBarCollapsed() {
   setTabBarCollapsed(!tabBarCollapsed.value);
 }
 
-function openSettings(initialTab = "appearance", initialSection?: string) {
+function openSettings(initialTab = "appearance", initialSection?: string, initialSearchEntry: SettingsSearchEntry | null = null) {
   settingsInitialTab.value = initialTab;
   settingsInitialSection.value = initialSection;
+  settingsInitialSearchEntry.value = initialSearchEntry;
   settingsNavigationRequestId.value += 1;
   if (!settingsStore.settingsPageActive) {
     settingsReturnSurface.value = showDriverStore.value ? "driverStore" : showPluginCenter.value ? "pluginCenter" : activeTab.value ? "query" : "welcome";
@@ -1823,7 +1826,7 @@ watch(
   () => settingsStore.settingsNavigationRequest,
   (request) => {
     if (!request) return;
-    openSettings(request.tab, request.section);
+    openSettings(request.tab, request.section, request.searchEntry ?? null);
     settingsStore.clearSettingsNavigationRequest(request.id);
   },
 );
@@ -4846,6 +4849,23 @@ function onAiOpenExplainPlan(sql: string, target: AiConversationBinding) {
 }
 
 async function handleQuickOpenSelect(item: any) {
+  if (item.type === "setting") {
+    const entry: SettingsSearchEntry | null =
+      item.settingEntry ??
+      (item.settingCategory
+        ? {
+            id: item.settingId || item.id,
+            category: item.settingCategory,
+            title: item.label,
+            description: item.description || "",
+            categoryLabel: item.settingCategoryLabel || "",
+            targetId: item.settingCategory,
+          }
+        : null);
+    if (entry) openSettings(entry.category, undefined, entry);
+    return;
+  }
+
   const connectionStore = useConnectionStore();
   const queryStore = useQueryStore();
 
@@ -6523,6 +6543,7 @@ onUnmounted(() => {
                   :open="settingsPageTabOpen"
                   :initial-tab="settingsInitialTab"
                   :initial-section="settingsInitialSection"
+                  :initial-search-entry="settingsInitialSearchEntry"
                   :navigation-request-id="settingsNavigationRequestId"
                   :ai-config-draft="settingsAiConfigDraft"
                   :ai-config-request-id="settingsAiConfigRequestId"

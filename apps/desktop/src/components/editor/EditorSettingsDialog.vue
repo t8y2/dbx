@@ -457,6 +457,7 @@ import {
   normalizeAiConversationFontSize,
 } from "@/lib/ai/aiTypography";
 import { SETTINGS_SEARCH_DEFINITIONS, TOOLBAR_VISIBILITY_ITEMS, createShortcutSettingsSearchDefinitions, resolveSettingsCategory, resolveSettingsSearchEntries, searchSettings, visibleToolbarVisibilityItems, type SettingsCategory, type SettingsSearchEntry } from "@/lib/settings/settingsSearch";
+import { buildSettingsCategoryNav } from "@/lib/settings/settingsSearchCatalog";
 import { findSettingsSearchHighlightTarget } from "@/lib/settings/settingsSearchHighlight";
 import { LOCALE_OPTIONS } from "@/lib/app/localeOptions";
 import {
@@ -644,6 +645,7 @@ const props = defineProps<{
   variant?: "dialog" | "page";
   initialTab?: string;
   initialSection?: string;
+  initialSearchEntry?: SettingsSearchEntry | null;
   navigationRequestId?: number;
   aiConfigDraft?: AiConfigDeepLinkDraft | null;
   aiConfigRequestId?: number;
@@ -4558,23 +4560,7 @@ const appSupportInfoRows = computed(() => {
     return { ...row, tooltip: details.join("\n") };
   });
 });
-const settingsCategoryNav = computed<{ value: SettingsCategory; label: string }[]>(() => [
-  { value: "appearance", label: t("settings.appearanceTab") },
-  { value: "editor", label: t("settings.editorTab") },
-  { value: "formatter", label: t("settings.sqlFormatterTab") },
-  { value: "navigation", label: t("settings.navigationTab") },
-  { value: "data", label: t("settings.dataTab") },
-  { value: "backups" as const, label: t("databaseBackup.title") },
-  { value: "tunnels", label: t("settings.tunnelsTab") },
-  { value: "shortcuts", label: t("settings.shortcutsTab") },
-  { value: "snippets", label: t("settings.snippetsTab") },
-  { value: "sync", label: t("settings.syncTab") },
-  { value: "ai", label: t("settings.aiTab") },
-  { value: "mcp" as const, label: t("settings.mcpTab") },
-  { value: "updates" as const, label: t("settings.updatesTab") },
-  ...(isWeb ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),
-  { value: "about", label: t("settings.aboutTab") },
-]);
+const settingsCategoryNav = computed(() => buildSettingsCategoryNav((key) => t(key), isWeb));
 const settingsTabsWithApplyFooter = new Set<SettingsCategory>(["editor", "formatter", "appearance", "navigation", "data", "shortcuts", "snippets", "updates"]);
 
 function hasSettingsApplyFooter(value: SettingsCategory): boolean {
@@ -7331,8 +7317,19 @@ const passwordMessage = ref("");
 const passwordError = ref(false);
 const changingPassword = ref(false);
 
+function resolveInitialSettingsSearchEntry(): SettingsSearchEntry | null {
+  const requested = props.initialSearchEntry;
+  if (!requested) return null;
+  return settingsSearchEntries.value.find((entry) => entry.id === requested.id) ?? requested;
+}
+
 async function scrollToInitialSettingsSection() {
   await nextTick();
+  const searchEntry = resolveInitialSettingsSearchEntry();
+  if (searchEntry) {
+    await selectSettingsSearchResult(searchEntry);
+    return;
+  }
   if (props.initialSection === "welcome-page-settings") {
     await revealSettingsSearchTarget({ id: "appearance-welcome-page", category: "appearance", title: t("settings.welcomePage"), description: t("settings.welcomePageDescription"), categoryLabel: t("settings.appearanceTab"), targetId: "welcome-page-settings" });
   } else if (props.initialSection === "editor-block-ddl-execution") {
@@ -7349,6 +7346,7 @@ async function scrollToInitialSettingsSection() {
 const aiConfigListMode = ref<"list" | "edit">("list");
 const aiEditConfigName = ref("");
 const aiEditConfigId = ref<string | null>(null);
+let handledNavigationRequestId = 0;
 let handledAiConfigRequestId = 0;
 const displayedAiConfigs = computed(() => orderAiConfigsForDisplay(settingsStore.aiConfigs));
 
@@ -7359,13 +7357,17 @@ watch(
   async (open) => {
     if (open) {
       resetSettingsSearchState();
-      void focusSettingsSearchInput();
+      const initialEntry = resolveInitialSettingsSearchEntry();
+      if (!initialEntry && !props.initialSection) void focusSettingsSearchInput();
+      if (props.navigationRequestId) handledNavigationRequestId = props.navigationRequestId;
       snippetSyncSettingsLoading.value = true;
       mcpPolicyLoading.value = true;
       mcpPolicyLoadError.value = "";
       aiConfigListMode.value = "list";
       aiEditConfigId.value = null;
-      activeSettingsTab.value = resolveSettingsCategory(props.initialTab);
+      activeSettingsTab.value = resolveSettingsCategory(initialEntry?.category ?? props.initialTab);
+      if (initialEntry) applySettingsSearchRoute(initialEntry);
+      if (initialEntry || props.initialSection) void scrollToInitialSettingsSection();
       passwordMessage.value = "";
       oldPassword.value = "";
       newPassword.value = "";
@@ -7425,7 +7427,6 @@ watch(
       if (!isWeb && activeSettingsTab.value === "mcp") void refreshMcpStatus();
       if (!isWeb && activeSettingsTab.value === "ai" && aiIsCliProvider.value) void ensureCliMcpStatus();
       if (activeSettingsTab.value === "about") void refreshAppSupportInfo();
-      await scrollToInitialSettingsSection();
     } else {
       resetSettingsSearchState();
       mcpPolicyRecoveryConfirmation.value = false;
@@ -7436,30 +7437,24 @@ watch(
   { immediate: true },
 );
 
-watch(
-  () => props.initialSection,
-  () => {
-    if (settingsVisible.value) void scrollToInitialSettingsSection();
-  },
-);
+function handleExternalSettingsNavigation() {
+  if (!settingsVisible.value) return;
+  if (props.navigationRequestId) {
+    if (props.navigationRequestId === handledNavigationRequestId) return;
+    handledNavigationRequestId = props.navigationRequestId;
+  }
+  const searchEntry = resolveInitialSettingsSearchEntry();
+  if (searchEntry) {
+    void nextTick(() => void selectSettingsSearchResult(searchEntry));
+    return;
+  }
+  if (props.initialTab) activeSettingsTab.value = resolveSettingsCategory(props.initialTab);
+  void scrollToInitialSettingsSection();
+}
 
-watch(
-  () => props.initialTab,
-  (tab) => {
-    if (!settingsVisible.value || !tab) return;
-    activeSettingsTab.value = resolveSettingsCategory(tab);
-    void scrollToInitialSettingsSection();
-  },
-);
-
-watch(
-  () => props.navigationRequestId,
-  () => {
-    if (!settingsVisible.value || !props.initialTab) return;
-    activeSettingsTab.value = resolveSettingsCategory(props.initialTab);
-    void scrollToInitialSettingsSection();
-  },
-);
+watch([() => props.navigationRequestId, () => props.initialTab, () => props.initialSection, () => props.initialSearchEntry], () => {
+  handleExternalSettingsNavigation();
+});
 
 watch(
   () => props.aiConfigRequestId,

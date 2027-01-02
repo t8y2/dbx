@@ -1,4 +1,5 @@
 import { normalizeMainWindowTitle } from "@/lib/settings/mainWindowTitle";
+import type { SettingsSearchEntry } from "@/lib/settings/settingsSearch";
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, normalizeToolbarItemOrder, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
@@ -3007,6 +3008,7 @@ export interface SettingsNavigationRequest {
   id: number;
   tab: string;
   section?: string;
+  searchEntry?: SettingsSearchEntry;
 }
 
 export const useSettingsStore = defineStore("settings", () => {
@@ -3123,11 +3125,12 @@ export const useSettingsStore = defineStore("settings", () => {
     return revision;
   }
 
-  function requestSettingsNavigation(tab: string, section?: string) {
+  function requestSettingsNavigation(tab: string, section?: string, searchEntry?: SettingsSearchEntry) {
     settingsNavigationRequest.value = {
       id: Date.now(),
       tab,
       section,
+      searchEntry,
     };
   }
 

@@ -129,9 +129,22 @@ function openConfig(item?: ConsulConfigEntry) {
   editorJson.value = JSON.stringify(item?.raw || { Kind: configKind.value, Name: "" }, null, 2);
   editorOpen.value = true;
 }
+function exactIntentionTarget(item: ConsulIntention, source: string, destination: string) {
+  return {
+    source,
+    destination,
+    sourceNamespace: item.SourceNamespace,
+    destinationNamespace: item.DestinationNamespace,
+    sourcePartition: item.SourcePartition,
+    destinationPartition: item.DestinationPartition,
+  };
+}
+function intentionKey(item: ConsulIntention): string {
+  return item.ID || JSON.stringify([item.SourcePartition, item.SourceNamespace, item.SourceName, item.DestinationPartition, item.DestinationNamespace, item.DestinationName]);
+}
 async function openIntention(item?: ConsulIntention) {
   let value = item;
-  if (item && !item.ID && item.SourceName && item.DestinationName) value = await api.consulMeshIntentionGetExact(props.connectionId, { source: item.SourceName, destination: item.DestinationName });
+  if (item && !item.ID && item.SourceName && item.DestinationName) value = await api.consulMeshIntentionGetExact(props.connectionId, exactIntentionTarget(item, item.SourceName, item.DestinationName));
   editorMode.value = "intention";
   editorOriginalJson.value = value ? JSON.stringify(value, null, 2) : "";
   editorJson.value = JSON.stringify(value || { SourceName: "", DestinationName: "", Action: "allow", Permissions: [] }, null, 2);
@@ -189,7 +202,7 @@ async function removeIntention(item: ConsulIntention) {
     await api.consulMeshIntentionDelete(props.connectionId, item.ID);
   } else if (item.SourceName && item.DestinationName) {
     if (!confirm(t("consul.ui.deleteIntentionExact", { source: item.SourceName, destination: item.DestinationName }))) return;
-    await api.consulMeshIntentionDeleteExact(props.connectionId, { source: item.SourceName, destination: item.DestinationName });
+    await api.consulMeshIntentionDeleteExact(props.connectionId, exactIntentionTarget(item, item.SourceName, item.DestinationName));
   } else return;
   await load();
 }
@@ -329,7 +342,7 @@ defineExpose({
       </div>
       <div v-if="intentionMatches.length" class="mb-3 border bg-muted/20 p-2 text-xs">{{ t("consul.ui.matchedIntentions", { count: intentionMatches.length }) }}</div>
       <div class="divide-y border">
-        <div v-for="item in intentionMatches.length ? intentionMatches : intentions" :key="item.ID || `${item.SourceName}:${item.DestinationName}`" class="flex min-h-12 items-center gap-3 px-3 py-2">
+        <div v-for="item in intentionMatches.length ? intentionMatches : intentions" :key="intentionKey(item)" class="flex min-h-12 items-center gap-3 px-3 py-2">
           <div class="min-w-0 flex-1">
             <div class="text-sm font-medium">{{ item.SourceName }} → {{ item.DestinationName }}</div>
             <div class="text-xs text-muted-foreground">

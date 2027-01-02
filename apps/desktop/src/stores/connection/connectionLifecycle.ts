@@ -69,6 +69,7 @@ interface ConnectionLifecycleOptions {
   clearEtcdAccessCapabilities: (id: string) => void;
   clearSidebarStorageCaches: (id: string, database?: string) => void;
   clearPrimaryVisibleObjectNames: (id: string) => void;
+  clearSidebarNacosNamespaceSearchQuery?: (id: string) => void;
   clearConnectionIdentifierQuote: (id: string) => void;
   invalidateCompletionCache: (id: string, database?: string, options?: { preservePersisted?: boolean }) => void;
   forgetPagedTreeLists: (id: string) => void;
@@ -104,6 +105,7 @@ export function createConnectionLifecycle({
   clearEtcdAccessCapabilities,
   clearSidebarStorageCaches,
   clearPrimaryVisibleObjectNames,
+  clearSidebarNacosNamespaceSearchQuery,
   clearConnectionIdentifierQuote,
   invalidateCompletionCache,
   forgetPagedTreeLists,
@@ -803,6 +805,7 @@ export function createConnectionLifecycle({
     clearEtcdAccessCapabilities(connectionId);
     clearSidebarStorageCaches(connectionId);
     clearPrimaryVisibleObjectNames(connectionId);
+    clearSidebarNacosNamespaceSearchQuery?.(connectionId);
     clearConnectionIdentifierQuote(connectionId);
     clearConnectionPoolState(connectionId);
     if (activeConnectionId.value === connectionId) activeConnectionId.value = null;
@@ -1003,6 +1006,7 @@ export function createConnectionLifecycle({
     clearEtcdAccessCapabilities(connectionId);
     clearSidebarStorageCaches(connectionId);
     clearPrimaryVisibleObjectNames(connectionId);
+    clearSidebarNacosNamespaceSearchQuery?.(connectionId);
     forgetPagedTreeLists(connectionId);
     clearConnectionIdentifierQuote(connectionId);
     forgetSuccessfulLocalConnectionAttempt(connectionId);
@@ -1133,6 +1137,7 @@ export function createConnectionLifecycle({
         connectedIds.value.delete(connectionId);
         clearEtcdAccessCapabilities(connectionId);
         clearPrimaryVisibleObjectNames(connectionId);
+        clearSidebarNacosNamespaceSearchQuery?.(connectionId);
         clearConnectionPoolState(connectionId);
         // A replacement pool must not reuse metadata from the dead pool (#6623).
         invalidateConnectionMetadataLifetime(connectionId);
@@ -1231,6 +1236,7 @@ export function createConnectionLifecycle({
         clearEtcdAccessCapabilities(connectionId);
         clearSidebarStorageCaches(connectionId);
         clearPrimaryVisibleObjectNames(connectionId);
+        clearSidebarNacosNamespaceSearchQuery?.(connectionId);
         clearConnectionIdentifierQuote(connectionId);
         forgetPagedTreeLists(connectionId);
         clearMetadataRuntimeCacheForConnection(connectionId);

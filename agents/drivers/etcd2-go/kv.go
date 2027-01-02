@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -188,12 +189,24 @@ func (s *etcd2Session) put(params map[string]json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	expectedModRevision := longOrNull(params, "expectedModRevision")
-	expectedCreateRevision := longOrNull(params, "expectedCreateRevision")
-	ttlValue := longOrNull(params, "ttl")
+	expectedModRevision, err := expectedModificationIndex(params)
+	if err != nil {
+		return nil, err
+	}
+	expectedCreateRevision, err := longOrNull(params, "expectedCreateRevision")
+	if err != nil {
+		return nil, err
+	}
+	ttlValue, err := longOrNull(params, "ttl")
+	if err != nil {
+		return nil, err
+	}
 	preserveLease := boolOrDefault(params, "preserveLease", false)
 
-	leaseValue := longOrNull(params, "lease")
+	leaseValue, err := longOrNull(params, "lease")
+	if err != nil {
+		return nil, err
+	}
 	hasLease := leaseValue != nil
 	hasTtl := ttlValue != nil
 	if (hasLease && hasTtl) || (preserveLease && (hasLease || hasTtl)) {
@@ -253,7 +266,10 @@ func (s *etcd2Session) delete(params map[string]json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	expectedModRevision := longOrNull(params, "expectedModRevision")
+	expectedModRevision, err := expectedModificationIndex(params)
+	if err != nil {
+		return nil, err
+	}
 	path := v2KeyPath(key)
 	if expectedModRevision != nil {
 		query := url.Values{}
@@ -323,7 +339,10 @@ func (s *etcd2Session) rename(params map[string]json.RawMessage) (any, error) {
 		return nil, err
 	}
 
-	expected := longOrNull(params, "expectedModRevision")
+	expected, err := expectedModificationIndex(params)
+	if err != nil {
+		return nil, err
+	}
 	expectedRevision := source.Node.ModifiedIndex
 	if expected != nil {
 		expectedRevision = *expected
@@ -503,16 +522,36 @@ func boolOrDefault(params map[string]json.RawMessage, key string, fallback bool)
 	return value
 }
 
-func longOrNull(params map[string]json.RawMessage, key string) *int64 {
-	raw := params[key]
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
+func longOrNull(params map[string]json.RawMessage, key string) (*int64, error) {
+	raw := bytes.TrimSpace(params[key])
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil, nil
 	}
-	var value int64
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil
+	if raw[0] == '"' {
+		var text string
+		if err := json.Unmarshal(raw, &text); err == nil {
+			if value, err := strconv.ParseInt(text, 10, 64); err == nil {
+				return &value, nil
+			}
+		}
+	} else {
+		var value int64
+		if err := json.Unmarshal(raw, &value); err == nil {
+			return &value, nil
+		}
 	}
-	return &value
+	return nil, fmt.Errorf("ETCD_INVALID_%s: a signed 64-bit integer is required", strings.ToUpper(key))
+}
+
+func expectedModificationIndex(params map[string]json.RawMessage) (*int64, error) {
+	revision, err := longOrNull(params, "expectedModRevision")
+	if err != nil {
+		return nil, err
+	}
+	if revision != nil && *revision <= 0 {
+		return nil, errors.New("ETCD_INVALID_EXPECTEDMODREVISION: a positive integer is required for etcd v2")
+	}
+	return revision, nil
 }
 
 func requiredString(params map[string]json.RawMessage, field string) (string, error) {

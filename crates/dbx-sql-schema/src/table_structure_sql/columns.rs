@@ -736,6 +736,19 @@ pub(super) fn validate_primary_key_change_scope(options: &TableStructureSqlOptio
     if !supported {
         return vec![unsupported_primary_key_change_warning(options, &change)];
     }
+    if capabilities.dialect == StructureDialect::Dameng && !change.old_ids.is_empty() {
+        if !change.new_ids.is_empty() {
+            return vec![
+                "Dameng commits primary-key DDL separately. Replacing this primary key could leave the table without one if the new key is rejected.".to_string(),
+            ];
+        }
+        if dameng_primary_key_constraint_name(options).is_none() {
+            return vec![
+                "Could not determine the existing Dameng primary key constraint name. Refresh the table structure and try again.".to_string(),
+            ];
+        }
+    }
+
     if let Some(warning) = mysql_auto_increment_primary_key_order_error(options, &change) {
         return vec![warning];
     }
@@ -877,7 +890,11 @@ pub(super) fn build_primary_key_sql(
         _ => None,
     };
 
-    let persisted_primary_key_name = persisted_primary_key.map(|index| index.name.as_str());
+    let persisted_primary_key_name = if dialect == StructureDialect::Dameng {
+        dameng_primary_key_constraint_name(options)
+    } else {
+        persisted_primary_key.map(|index| index.name.as_str())
+    };
     let mut sqlserver_definition = None;
     if dialect == StructureDialect::SqlServer && options.primary_key_columns.is_some() && !change.new_names.is_empty() {
         if let Some(primary) = persisted_primary_key {
@@ -955,13 +972,21 @@ pub(super) fn new_primary_key_constraint_clause(
         .unwrap_or_default()
 }
 
+fn dameng_primary_key_constraint_name(options: &TableStructureSqlOptions) -> Option<&str> {
+    let mut primary_indexes =
+        options.indexes.iter().filter_map(|index| index.original.as_ref().filter(|original| original.is_primary));
+    let original = primary_indexes.next()?;
+    if primary_indexes.next().is_some() {
+        return None;
+    }
+    original.primary_key_constraint_name.as_deref().filter(|name| !name.is_empty())
+}
+
 /// Dialect-specific DROP for an existing primary key.
 ///
 /// - MySQL: `DROP PRIMARY KEY`
-/// - Dameng (DM8): official `DROP PRIMARY KEY [RESTRICT|CASCADE]`; default RESTRICT
-///   (no CASCADE — dependent FKs should not be silently removed).
-///   System names (`CONS…`) are not stable; name-based DROP is avoided.
-///   Cluster primary keys cannot use this path (DM8 restriction) — left to the server.
+/// - Dameng (DM8): DROP CONSTRAINT uses the separately introspected PK name and
+///   retains the server's default RESTRICT behavior. The server rejects clustered keys.
 /// - Postgres: `DROP CONSTRAINT <persisted primary index name>` for PostgreSQL;
 ///   other Postgres-compatible engines retain the existing default-name behavior.
 /// - SQL Server: `DROP CONSTRAINT <persisted primary index name>`; the caller resolves the name
@@ -987,12 +1012,12 @@ fn drop_primary_key_statement(
                 quote_ident_with(dialect, pk_name, options.identifier_quote.as_deref())
             ))
         }
-        StructureDialect::SqlServer => {
+        StructureDialect::SqlServer | StructureDialect::Dameng => {
             let pk_name = persisted_primary_key_name?;
             Some(format!("ALTER TABLE {table} DROP CONSTRAINT {};", quote_ident(dialect, pk_name)))
         }
-        // 神通 Oscar 实测支持 `ALTER TABLE ... DROP PRIMARY KEY`（与 Dameng/MySQL 一致）。
-        StructureDialect::Mysql | StructureDialect::Sundb | StructureDialect::Dameng | StructureDialect::Oscar => {
+        // 神通 Oscar 实测支持 `ALTER TABLE ... DROP PRIMARY KEY`（与 MySQL 一致）。
+        StructureDialect::Mysql | StructureDialect::Sundb | StructureDialect::Oscar => {
             Some(format!("ALTER TABLE {table} DROP PRIMARY KEY;"))
         }
         _ => None,

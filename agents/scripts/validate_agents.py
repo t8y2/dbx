@@ -297,6 +297,26 @@ def validate_release_runtime_keys(root: Path) -> list[str]:
             "release workflow JRE must include jdk.crypto.ec for Kafka EC TLS support",
         ),
         (
+            r"jdk\.management",
+            "release workflow JRE must include jdk.management for the GaussDB JDBC driver",
+        ),
+        (
+            r"java\.rmi",
+            "release workflow JRE must include java.rmi for the Snowflake JDBC driver",
+        ),
+        (
+            r"java\.net\.http",
+            "release workflow JRE must include java.net.http for JDBCX MCP over HTTP",
+        ),
+        (
+            r"jdk\.net",
+            "release workflow JRE must include jdk.net for JDBC drivers on Apache HttpClient 5",
+        ),
+        (
+            r"jdk\.naming\.dns",
+            "release workflow JRE must include jdk.naming.dns for MongoDB SRV lookups",
+        ),
+        (
             r'\["windows-aarch64"\]\s*=\s*"windows/aarch64"',
             "release workflow must build the managed JRE for windows-aarch64",
         ),

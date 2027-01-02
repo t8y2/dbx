@@ -1,6 +1,8 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from "vue";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 import type { SqlCompletionColumn, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import { buildSqlServerSourceSearchSql, mapSqlServerSourceRows, supportsSqlServerSourceSearch } from "@/lib/database/sqlServerSourceSearch";
+import { isQueryExecutionErrorResult, queryResultFailure } from "@/lib/query/queryResultError";
 import { resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { connectionIsDorisFamilyCatalogCapable, isInternalDorisCatalog } from "@/lib/database/databaseCapabilities";
 import { databaseObjectTreeQuerySchema } from "@/lib/database/databaseFeatureSupport";
@@ -390,6 +392,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   const displayedSearchQuery = ref("");
   const selectedIndex = ref(0);
   const databaseScopeId = ref("");
+  const procedureSourceMode = ref(false);
+  const procedureSourceError = ref<string | null>(null);
   const resultPageLimit = ref(QUICK_OPEN_MAX_RESULTS);
   const remoteItems = shallowRef<QuickOpenItem[]>([]);
   let resultsDisplayTimer: ReturnType<typeof setTimeout> | undefined;
@@ -397,6 +401,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   // soon as the query changes. Without this flag the list shows "no results" during
   // that window and then fills in, which makes the dialog jump (issue #16498).
   const remoteSearching = ref(false);
+  const remainingRemoteScopes = ref(0);
+  let nextRemoteBatch: (() => Promise<void>) | undefined;
   const sqlFileItems = shallowRef<QuickOpenItem[]>([]);
   let remoteSearchGeneration = 0;
   let remoteSearchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -579,6 +585,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     // Apply this on both load and save to normalize previously persisted entries.
     const snapshot = { ...item };
     delete snapshot.searchScope;
+    // 最近记录只保存可重新打开的对象，不保存过程源码。
+    if (snapshot.type === "procedure" && snapshot.source === "remote") delete snapshot.description;
     return snapshot;
   }
 
@@ -707,6 +715,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
 
   function setContentMode(enabled: boolean): void {
     if (contentMode.value === enabled) return;
+    if (enabled) procedureSourceMode.value = false;
     contentMode.value = enabled;
     selectedIndex.value = 0;
     if (!enabled) {
@@ -998,6 +1007,30 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     return searchableMetadataItems.value.filter((item) => item.type === "database" && item.connectionId === connectionId && item.database);
   });
   const databaseScope = computed(() => databaseScopes.value.find((item) => item.id === databaseScopeId.value));
+
+  const canSearchProcedureSource = computed(() => {
+    const scope = databaseScope.value;
+    if (!scope?.database || scope.catalog || !enabledSearchItemTypes.value.routine || !connectionStore.connectedIds.has(scope.connectionId)) return false;
+    const conn = connectionStore.getConfig(scope.connectionId);
+    return supportsSqlServerSourceSearch(conn?.db_type, conn?.driver_profile);
+  });
+
+  // 切换范围或断开连接后，原库的 SQL 片段不能被当成普通关键词发给其他数据库。
+  watch(
+    [canSearchProcedureSource, databaseScopeId],
+    () => {
+      procedureSourceMode.value = false;
+    },
+    { flush: "sync" },
+  );
+  watch(
+    procedureSourceMode,
+    () => {
+      searchQuery.value = "";
+      procedureSourceError.value = null;
+    },
+    { flush: "sync" },
+  );
 
   function matchesDatabaseScope(item: Pick<QuickOpenItem, "connectionId" | "database" | "catalog"> & { type?: QuickOpenItem["type"] }): boolean {
     const scope = databaseScope.value;
@@ -2209,7 +2242,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
 
   async function resolveRemoteSchemaContexts(contexts: RemoteSearchContext[], query: QuickSearchQuery, generation: number): Promise<RemoteSearchContext[]> {
     const schemaFilter = query.filters.schema?.toLocaleLowerCase();
-    if (!schemaFilter) return contexts.slice(0, REMOTE_SEARCH_MAX_REQUESTS);
+    if (!schemaFilter) return contexts;
     const groups = await Promise.all(
       contexts.map(async (context) => {
         const { conn, database } = context;
@@ -2238,13 +2271,12 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       }),
     );
     const scoped: RemoteSearchContext[] = [];
-    for (let index = 0; scoped.length < REMOTE_SEARCH_MAX_REQUESTS; index++) {
+    for (let index = 0; ; index++) {
       let added = false;
       for (const group of groups) {
         if (!group[index]) continue;
         scoped.push(group[index]!);
         added = true;
-        if (scoped.length >= REMOTE_SEARCH_MAX_REQUESTS) break;
       }
       if (!added) break;
     }
@@ -2396,14 +2428,60 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     }
   }
 
-  async function runRemoteSearch(query: string, structureQuery: string, generation: number, contexts: RemoteSearchContext[]): Promise<void> {
+  async function searchProcedureSource(term: string, generation: number) {
+    if (!(await acquireRemoteStructureRequestSlot(generation))) return;
+    const executionId = `quick-open-source-${generation}`;
+    try {
+      const scope = databaseScope.value;
+      if (!scope?.database || !canSearchProcedureSource.value || generation !== remoteSearchGeneration) return;
+      activeRemoteExecutionIds.add(executionId);
+      const sql = buildSqlServerSourceSearchSql(term, "PROCEDURE", REMOTE_SEARCH_RESULTS_PER_REQUEST);
+      const result = await api.executeQuery(scope.connectionId, scope.database, sql, undefined, executionId);
+      if (generation !== remoteSearchGeneration) return;
+      if (isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
+      remoteItems.value = mapSqlServerSourceRows(result.columns, result.rows).map((hit) => ({
+        id: JSON.stringify(["source", scope.connectionId, scope.database, hit.id]),
+        type: "procedure",
+        label: `${hit.schema}.${hit.tableName}`,
+        description: hit.preview,
+        connectionId: scope.connectionId,
+        connectionName: scope.connectionName,
+        database: scope.database,
+        schema: hit.schema,
+        objectName: hit.tableName,
+        source: "remote",
+        searchText: hit.tableName,
+      }));
+    } catch (error) {
+      if (generation === remoteSearchGeneration) procedureSourceError.value = translateBackendError(i18n.global.t, error);
+    } finally {
+      activeRemoteExecutionIds.delete(executionId);
+      releaseRemoteStructureRequestSlot();
+      if (generation === remoteSearchGeneration) remoteSearching.value = false;
+    }
+  }
+
+  function searchNextRemoteBatch() {
+    if (remoteSearching.value || options.enabled?.value === false) return;
+    return nextRemoteBatch?.();
+  }
+
+  async function runRemoteSearch(query: string, structureQuery: string, generation: number, scopes: RemoteSearchContext[], offset = 0): Promise<void> {
+    if (generation !== remoteSearchGeneration) return;
+    remoteSearching.value = true;
+    // 每次只查一批已连接的范围，保留前面已命中的结果，避免输入时遍历全部远端库。
+    const contexts = scopes.slice(offset, offset + REMOTE_SEARCH_MAX_REQUESTS);
+    const next = offset + contexts.length;
+    remainingRemoteScopes.value = scopes.length - next;
+    nextRemoteBatch = next < scopes.length ? () => runRemoteSearch(query, structureQuery, generation, scopes, next) : undefined;
+    const previous = remoteItems.value;
     const groups = contexts.map(() => [] as QuickOpenItem[]);
     const structureGroups = contexts.map(() => [] as QuickOpenItem[]);
     const publish = () => {
       if (generation !== remoteSearchGeneration) return;
       // Each request is bounded; keep its candidates until matching and deduplication
       // so table completion cannot crowd fields or comment hits out of another category.
-      remoteItems.value = [...groups.flat(), ...structureGroups.flat()];
+      remoteItems.value = [...previous, ...groups.flat(), ...structureGroups.flat()];
     };
     try {
       await Promise.all(
@@ -2417,9 +2495,9 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
           }
           try {
             try {
-              if (!connectionStore.connectedIds.has(conn.id)) return;
+              if (!connectionStore.connectedIds.has(conn.id) || !quickOpenScopeIncludes(conn.id)) return;
               const tables = await connectionStore.listCompletionTables(conn.id, database, query, REMOTE_SEARCH_RESULTS_PER_REQUEST, schema, !schema, undefined, catalog, { activateConnection: false, allowConnection: false });
-              if (generation !== remoteSearchGeneration) return;
+              if (generation !== remoteSearchGeneration || !connectionStore.connectedIds.has(conn.id)) return;
               groups[index] = tables.slice(0, REMOTE_SEARCH_RESULTS_PER_REQUEST).map((table) => remoteTableItem(table, conn, database, catalog));
               publish();
             } catch {
@@ -2431,7 +2509,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
             releaseRemoteRequestSlot();
           }
           if (generation !== remoteSearchGeneration || !connectionStore.connectedIds.has(conn.id)) return;
-          structureGroups[index] = await runRemoteStructureSearch(structureQuery, generation, conn, database, index, schema, catalog);
+          structureGroups[index] = await runRemoteStructureSearch(structureQuery, generation, conn, database, offset + index, schema, catalog);
           publish();
         }),
       );
@@ -2478,6 +2556,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     contentSearchGeneration += 1;
     cancelMetadataIndexBuilds();
     cancelActiveContentSearch();
+    procedureSourceMode.value = false;
     if (searchQuery.value !== "") searchQuery.value = "";
     if (remoteSearchTimer) clearTimeout(remoteSearchTimer);
     if (contentSearchTimer) clearTimeout(contentSearchTimer);
@@ -2494,6 +2573,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     cancelStaleRemoteRequestWaiters(remoteSearchGeneration);
     cancelStaleRemoteStructureRequestWaiters(remoteSearchGeneration);
     activeRemoteExecutionIds.clear();
+    nextRemoteBatch = undefined;
+    remainingRemoteScopes.value = 0;
     remoteItems.value = [];
     clearContentResults();
   }
@@ -2529,11 +2610,21 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     cancelStaleRemoteStructureRequestWaiters(generation);
     if (remoteSearchTimer) clearTimeout(remoteSearchTimer);
     remoteSearchTimer = undefined;
+    nextRemoteBatch = undefined;
+    remainingRemoteScopes.value = 0;
     remoteItems.value = [];
     // Every early return below leaves no request in flight, so the list can settle.
     remoteSearching.value = false;
 
     if (options.enabled?.value === false) return;
+    if (procedureSourceMode.value) {
+      procedureSourceError.value = null;
+      const term = rawQuery.trim();
+      if (!canSearchProcedureSource.value || !term) return;
+      remoteSearching.value = true;
+      remoteSearchTimer = setTimeout(() => void searchProcedureSource(term, generation), REMOTE_SEARCH_DEBOUNCE_MS);
+      return;
+    }
     const parsedQuery = parseQuickSearchQuery(rawQuery);
     const normalizedQuery = parsedQuery.text.trim() || parsedQuery.filters.comment || "";
     const structureQuery = parsedQuery.filters.comment || normalizedQuery;
@@ -2557,6 +2648,12 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     (query) => {
       resultPageLimit.value = QUICK_OPEN_MAX_RESULTS;
       const normalizedQuery = query.trim();
+
+      if (procedureSourceMode.value) {
+        scheduleRemoteSearch(query);
+        refreshDisplayedResults();
+        return;
+      }
 
       // Ensure external SQL files are loaded when the user starts searching
       if (normalizedQuery.length > 0 && !sqlFilesLoaded && !sqlFilesLoadingPromise) {
@@ -2685,6 +2782,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
 
   const matchingItems = computed((): MatchedItem[] => {
     const enabledItemTypes = enabledSearchItemTypes.value;
+    if (procedureSourceMode.value) return remoteItems.value.map(toEmptyMatchedItem);
     if (!searchQuery.value.trim()) {
       // Keep empty-query snapshots lightweight: avoid cloning tens of thousands of
       // indexed objects up front; paginated slices attach MatchedItem fields on demand.
@@ -3024,6 +3122,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     contentMode,
     contentSearching,
     remoteSearching,
+    remainingRemoteScopes,
+    searchNextRemoteBatch,
     contentSearchError,
     contentGroups,
     displayedSearchQuery,
@@ -3051,6 +3151,10 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     setScopeConnectionIds: setQuickOpenScopeIds,
     databaseScopes,
     databaseScopeId,
+    canSearchProcedureSource,
+    procedureSourceLimit: REMOTE_SEARCH_RESULTS_PER_REQUEST,
+    procedureSourceMode,
+    procedureSourceError,
     refreshDisplayedResults,
     metadataIndexStatuses,
     refreshMetadataIndexStatuses,

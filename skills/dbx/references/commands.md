@@ -32,6 +32,20 @@ Set `DBX_CONNECTION` to omit the connection argument from `query` and `context` 
 
 Writes require `--allow-writes`. Dangerous SQL such as `DROP`, `TRUNCATE`, and `ALTER` requires both `--allow-writes` and `--allow-dangerous-sql`.
 
+## Redis
+
+```bash
+dbx redis --help
+dbx redis cache --db 1 --json SCAN 0 MATCH 'cart:*' COUNT 20
+dbx redis cache --db 1 --format text TYPE cart:42
+dbx redis cache --db 1 --json TTL cart:42
+dbx redis cache --db 1 --format json LRANGE cart:42 0 9
+```
+
+Use an explicit connection name. `--db` must match any session scope; otherwise the saved index or 0 is the default. Do not send `SELECT`. Put all options before the command: every argument after it is data, including negative indices or flag-like values.
+
+JSON success returns `command`, `db`, `value` and `truncated`. `value` uses the DBX Redis console's display representation (including escaped backslashes and parsed JSON), not raw bytes. Do not replay it as a write payload. Output previews share a budget of 100 items and 2048 string bytes, not a server-side limit. Errors go to stderr with a nonzero exit status. Never infer a complete result from a truncated preview.
+
 ## Prompt Context
 
 ```bash

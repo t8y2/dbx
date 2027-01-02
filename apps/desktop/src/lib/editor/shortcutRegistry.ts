@@ -70,6 +70,9 @@ export type ShortcutActionId =
   | "goToNextPage"
   | "goToLastPage"
   | "newQuery"
+  | "newConnection"
+  | "openDataTransfer"
+  | "openDataCompare"
   | "openSettings"
   | "openPluginCenter"
   | "closeTab"
@@ -613,6 +616,24 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutNewQuery",
     scope: "global",
     defaultShortcut: "Mod+T",
+  },
+  {
+    id: "newConnection",
+    labelKey: "toolbar.newConnection",
+    scope: "global",
+    defaultShortcut: "",
+  },
+  {
+    id: "openDataTransfer",
+    labelKey: "transfer.dataTransfer",
+    scope: "global",
+    defaultShortcut: "",
+  },
+  {
+    id: "openDataCompare",
+    labelKey: "dataCompare.title",
+    scope: "global",
+    defaultShortcut: "",
   },
   {
     id: "openSettings",

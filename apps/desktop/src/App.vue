@@ -216,6 +216,7 @@ import { initialTabSwitcherSelection, moveTabSwitcherSelection, tabSwitcherOrder
 import { createModifierDoubleTapShortcutController, isModifierDoubleTapShortcut, matchesModifierDoubleTapShortcut } from "@/lib/editor/modifierDoubleTapShortcut";
 import { createTabSwitcherKeyboardController } from "@/lib/tabs/tabSwitcherKeyboard";
 import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
+import { workspaceDialogShortcut } from "@/lib/editor/workspaceDialogShortcut";
 import { isShortcutEditingKeydown, isShortcutEditingTarget } from "@/lib/editor/shortcutRecorder";
 import { connectionIsDorisFamilyCatalogCapable, supportsSqlFileExecution } from "@/lib/database/databaseCapabilities";
 import { registerCopyActiveResultShortcut } from "@/lib/editor/queryActiveResultShortcut";
@@ -5696,6 +5697,15 @@ async function handleKeydown(e: KeyboardEvent) {
         e.stopPropagation();
       }
     }
+    return;
+  }
+  const dialogAction = workspaceDialogShortcut(e, shortcuts, connectionStore.connections.length > 0);
+  if (dialogAction && appReady.value && workspaceRendered() && !showConnectionDialog.value && !dialogs.showTransferDialog.value && !dialogs.showDataCompareDialog.value) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (dialogAction === "newConnection") showConnectionDialog.value = true;
+    else if (dialogAction === "openDataTransfer") dialogs.showTransferDialog.value = true;
+    else dialogs.showDataCompareDialog.value = true;
     return;
   }
   if (isNewQueryShortcut(e, shortcuts)) {

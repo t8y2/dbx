@@ -10429,7 +10429,15 @@ onUnmounted(() => {
                   <div class="min-w-0 space-y-1">
                     <Label for="editor-ai-sql-apply-target">{{ t("settings.aiSqlApplyTarget") }}</Label>
                     <p class="text-xs text-muted-foreground">
-                      {{ editAiSqlApplyTargetMode === "current" ? t("settings.aiSqlApplyTargetCurrentDescription") : editAiSqlApplyTargetMode === "first" ? t("settings.aiSqlApplyTargetFirstDescription") : t("settings.aiSqlApplyTargetNewDescription") }}
+                      {{
+                        editAiSqlApplyTargetMode === "current"
+                          ? t("settings.aiSqlApplyTargetCurrentDescription")
+                          : editAiSqlApplyTargetMode === "first"
+                            ? t("settings.aiSqlApplyTargetFirstDescription")
+                            : editAiSqlApplyTargetMode === "review"
+                              ? t("settings.aiSqlApplyTargetReviewDescription")
+                              : t("settings.aiSqlApplyTargetNewDescription")
+                      }}
                     </p>
                   </div>
                   <Select v-model="editAiSqlApplyTargetMode">
@@ -10440,6 +10448,7 @@ onUnmounted(() => {
                       <SelectItem value="current">{{ t("settings.aiSqlApplyTargetCurrent") }}</SelectItem>
                       <SelectItem value="first">{{ t("settings.aiSqlApplyTargetFirst") }}</SelectItem>
                       <SelectItem value="new">{{ t("settings.aiSqlApplyTargetNew") }}</SelectItem>
+                      <SelectItem value="review">{{ t("settings.aiSqlApplyTargetReview") }}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -14706,7 +14715,15 @@ LIMIT 100;</pre>
                       {{ t("settings.aiSqlApplyTarget") }}
                     </Label>
                     <p class="text-xs text-muted-foreground">
-                      {{ editAiSqlApplyTargetMode === "current" ? t("settings.aiSqlApplyTargetCurrentDescription") : editAiSqlApplyTargetMode === "first" ? t("settings.aiSqlApplyTargetFirstDescription") : t("settings.aiSqlApplyTargetNewDescription") }}
+                      {{
+                        editAiSqlApplyTargetMode === "current"
+                          ? t("settings.aiSqlApplyTargetCurrentDescription")
+                          : editAiSqlApplyTargetMode === "first"
+                            ? t("settings.aiSqlApplyTargetFirstDescription")
+                            : editAiSqlApplyTargetMode === "review"
+                              ? t("settings.aiSqlApplyTargetReviewDescription")
+                              : t("settings.aiSqlApplyTargetNewDescription")
+                      }}
                     </p>
                   </div>
                   <Select
@@ -14726,6 +14743,7 @@ LIMIT 100;</pre>
                       <SelectItem value="current">{{ t("settings.aiSqlApplyTargetCurrent") }}</SelectItem>
                       <SelectItem value="first">{{ t("settings.aiSqlApplyTargetFirst") }}</SelectItem>
                       <SelectItem value="new">{{ t("settings.aiSqlApplyTargetNew") }}</SelectItem>
+                      <SelectItem value="review">{{ t("settings.aiSqlApplyTargetReview") }}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>

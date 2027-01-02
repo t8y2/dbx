@@ -7,6 +7,7 @@ describe("aiSqlTargetTab (#12438)", () => {
       expect(normalizeAiSqlApplyTargetMode("current")).toBe("current");
       expect(normalizeAiSqlApplyTargetMode("first")).toBe("first");
       expect(normalizeAiSqlApplyTargetMode("new")).toBe("new");
+      expect(normalizeAiSqlApplyTargetMode("review")).toBe("review");
     });
 
     it("falls back to current on invalid or missing inputs", () => {
@@ -27,6 +28,10 @@ describe("aiSqlTargetTab (#12438)", () => {
       { id: "tab-readonly", mode: "query", connectionId: "conn-1", database: "app", schema: "public", readOnly: true },
       { id: "tab-object-source", mode: "query", connectionId: "conn-1", database: "app", schema: "public", objectSource: {} },
     ];
+
+    it("reserves a new tab for generated SQL review even when the current editor already matches", () => {
+      expect(resolveAiSqlTargetTabId(tabs, "tab-1", { connectionId: "conn-1", database: "app", schema: "public" }, "review")).toBeNull();
+    });
 
     it("returns empty string when target has no connectionId", () => {
       expect(resolveAiSqlTargetTabId(tabs, "tab-2", { connectionId: "" })).toBe("");

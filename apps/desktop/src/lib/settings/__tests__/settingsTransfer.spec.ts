@@ -862,6 +862,8 @@ describe("settingsTransfer", () => {
     const result = parseSettingsTransferFile(text);
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.editorSettings.aiSqlApplyTargetMode).toBe("new");
+    const review = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, aiSqlApplyTargetMode: "review" }));
+    expect(review.ok && review.value.editorSettings.aiSqlApplyTargetMode).toBe("review");
     expect(parseSettingsTransferFile(fileWith({ aiSqlApplyTargetMode: "invalid" })).ok).toBe(false);
   });
 

@@ -1,4 +1,4 @@
-export type AiSqlApplyTargetMode = "current" | "first" | "new";
+export type AiSqlApplyTargetMode = "current" | "first" | "new" | "review";
 
 export interface AiSqlTargetTabCandidate {
   id: string;
@@ -11,7 +11,7 @@ export interface AiSqlTargetTabCandidate {
 }
 
 export function normalizeAiSqlApplyTargetMode(value: unknown, fallback: AiSqlApplyTargetMode = "current"): AiSqlApplyTargetMode {
-  return value === "current" || value === "first" || value === "new" ? value : fallback;
+  return value === "current" || value === "first" || value === "new" || value === "review" ? value : fallback;
 }
 
 /**
@@ -35,7 +35,7 @@ export function resolveAiSqlTargetTabId<T extends AiSqlTargetTabCandidate>(tabs:
 
   const isMatch = (tab: T) => tab.mode === "query" && !tab.objectSource && !tab.readOnly && tab.connectionId === target.connectionId && (tab.database || "") === database && (tab.schema || undefined) === schema;
 
-  if (mode !== "new") {
+  if (mode !== "new" && mode !== "review") {
     if (mode === "current" && activeTabId) {
       const activeTab = tabs.find((tab) => tab.id === activeTabId);
       if (activeTab && isMatch(activeTab)) {

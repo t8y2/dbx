@@ -533,7 +533,7 @@ const PASS_THROUGH_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (val
   fontSize: (value) => typeof value === "number" && Number.isFinite(value) && value >= EDITOR_MIN_FONT_SIZE && value <= EDITOR_MAX_FONT_SIZE,
   sqlLineHeight: (value) => typeof value === "number" && value >= MIN_SQL_EDITOR_LINE_HEIGHT && value <= MAX_SQL_EDITOR_LINE_HEIGHT,
   welcomePageMode: (value) => value === "intro" || value === "workspace",
-  aiSqlApplyTargetMode: (value) => value === "current" || value === "first" || value === "new",
+  aiSqlApplyTargetMode: (value) => value === "current" || value === "first" || value === "new" || value === "review",
   appLayout: (value) => value === "separated" || value === "classic",
   webLogoPosition: (value) => value === "left" || value === "right" || value === "hidden",
   windowControlsStyle: (value) => value === "native" || value === "traffic-lights",

@@ -1416,6 +1416,9 @@ const OBJECT_COMPACT_GAP = 4;
 //   + optional comment row:   text-[10px](15) + gap-1(4) = 19
 // If the card gains a new metadata row, add a matching constant and include it below.
 const OBJECT_GRID_CARD_BASE_H = 112;
+// 最窄卡片约可显示九个全角字符。为长名称统一预留两行，避免虚拟滚动行高随卡片变化。
+const hasLongGridNames = computed(() => filteredRows.value.some((row) => row.displayName.length > 9));
+const OBJECT_GRID_EXTRA_NAME_H = 36;
 const OBJECT_GRID_CARD_TIMESTAMP_H = 19;
 const OBJECT_GRID_CARD_COMMENT_H = 19;
 const OBJECT_GRID_CARD_SAFETY = 6; // buffer for sub-pixel font differences
@@ -1423,6 +1426,7 @@ const OBJECT_GRID_CARD_SAFETY = 6; // buffer for sub-pixel font differences
 const objectGridRowHeight = computed(() => {
   if (isCompactView.value) return 28 + OBJECT_COMPACT_GAP;
   let cardH = OBJECT_GRID_CARD_BASE_H;
+  if (hasLongGridNames.value) cardH += OBJECT_GRID_EXTRA_NAME_H;
   if (hasCreatedAt.value || hasUpdatedAt.value) cardH += OBJECT_GRID_CARD_TIMESTAMP_H;
   if (hasAnyComment.value) cardH += OBJECT_GRID_CARD_COMMENT_H;
   return cardH + OBJECT_GRID_GAP + OBJECT_GRID_CARD_SAFETY;
@@ -3999,6 +4003,75 @@ function openDatabaseExport(row: ObjectBrowserRow) {
 function setSelectedTableIds(ids: Set<string>) {
   selectedTableIds.value = new Set(ids);
 }
+
+const gridSelectionBox = ref<{ left: string; top: string; width: string; height: string }>();
+let gridSelection: AbortController | undefined;
+
+function cancelGridSelection() {
+  gridSelection?.abort();
+  gridSelection = undefined;
+  gridSelectionBox.value = undefined;
+}
+
+function startGridSelection(event: MouseEvent) {
+  const grid = gridContainerRef.value;
+  if (!grid || !canSelectVisibleTables.value || event.button !== 0 || event.defaultPrevented || !(event.target instanceof Element) || event.target.closest("[data-object-card], button, input")) return;
+  const scroller = scrollerElement();
+  if (scroller && event.target === scroller && event.offsetX >= scroller.clientWidth) return;
+  if (!grid.querySelector("[data-grid-table-id]")) return;
+  event.preventDefault();
+  cancelGridSelection();
+  gridSelection = new AbortController();
+  const { signal } = gridSelection;
+  const bounds = grid.getBoundingClientRect();
+  const area = (e: MouseEvent) => {
+    const x = Math.min(bounds.right, Math.max(bounds.left, e.clientX));
+    const y = Math.min(bounds.bottom, Math.max(bounds.top, e.clientY));
+    return new DOMRect(Math.min(x, event.clientX), Math.min(y, event.clientY), Math.abs(x - event.clientX), Math.abs(y - event.clientY));
+  };
+  window.addEventListener(
+    "mousemove",
+    (e) => {
+      if (!(e.buttons & 1)) return cancelGridSelection();
+      const rect = area(e);
+      if (!gridSelectionBox.value && Math.max(rect.width, rect.height) < 4) return;
+      gridSelectionBox.value = { left: `${rect.left - bounds.left}px`, top: `${rect.top - bounds.top}px`, width: `${rect.width}px`, height: `${rect.height}px` };
+    },
+    { signal },
+  );
+  window.addEventListener(
+    "mouseup",
+    (e) => {
+      const selecting = !!gridSelectionBox.value;
+      cancelGridSelection();
+      if (!selecting || e.button !== 0) return;
+      // 仅在松手时检查当前可见的表卡片。虚拟列表的复用节点和其他对象不能参与表传输。
+      const rect = area(e);
+      const ids = new Set<string>();
+      for (const card of grid.querySelectorAll<HTMLElement>("[data-grid-table-id]")) {
+        const box = card.getBoundingClientRect();
+        if (box.right > rect.left && box.left < rect.right && box.bottom > rect.top && box.top < rect.bottom) ids.add(card.dataset.gridTableId!);
+      }
+      setSelectedTableIds(ids);
+      tableSelectionAnchorId.value = ids.values().next().value ?? null;
+      rootRef.value?.focus({ preventScroll: true });
+    },
+    { signal },
+  );
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key === "Escape") cancelGridSelection();
+    },
+    { signal },
+  );
+  window.addEventListener("blur", cancelGridSelection, { signal });
+  grid.addEventListener("scroll", cancelGridSelection, { signal, capture: true });
+}
+
+watch([filteredRows, gridColumns, viewMode, () => props.connection.id, () => props.database, () => props.catalog, selectedSchema], cancelGridSelection);
+onDeactivated(cancelGridSelection);
+onBeforeUnmount(cancelGridSelection);
 
 function toggleTableSelection(row: ObjectBrowserRow) {
   const next = new Set(selectedTableIds.value);
@@ -8342,7 +8415,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             </template>
           </RecycleScroller>
         </div>
-        <div v-else ref="gridContainerRef" class="object-browser-grid-wrapper min-h-0 flex-1 p-2" :class="{ 'p-1': isCompactView }">
+        <div v-else ref="gridContainerRef" @mousedown="startGridSelection" class="object-browser-grid-wrapper relative min-h-0 flex-1 p-2" :class="{ 'p-1': isCompactView }">
           <RecycleScroller ref="gridScrollerRef" v-if="gridRows.length > 0" class="object-browser-grid-scroller dbx-workspace-scrollbar h-full" :items="gridRows" :item-size="objectGridRowHeight" :buffer="600" :skip-hover="true" key-field="key" emit-update @update="updateObjectTableRenderRange">
             <template #default="{ item: row, active }">
               <div class="object-browser-grid-row" :style="{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`, columnGap: `${isCompactView ? OBJECT_COMPACT_GAP : OBJECT_GRID_GAP}px`, height: `${objectGridRowHeight - (isCompactView ? OBJECT_COMPACT_GAP : OBJECT_GRID_GAP)}px` }">
@@ -8354,6 +8427,8 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       'border-primary bg-accent shadow-sm': isOpen || sourceRow?.id === item.id || sidePanelRow?.id === item.id || selectedRowId === item.id || selectedTableIds.has(item.id),
                       'bg-card hover:border-primary/40 hover:bg-accent/40 hover:shadow-sm': !isOpen && sourceRow?.id !== item.id && sidePanelRow?.id !== item.id && selectedRowId !== item.id && !selectedTableIds.has(item.id),
                     }"
+                    data-object-card
+                    :data-grid-table-id="active && item.type === 'TABLE' ? item.id : undefined"
                     :title="item.displayName"
                     @click="onRowClick(item, $event)"
                     @contextmenu="onContextMenu"
@@ -8366,7 +8441,13 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <component :is="iconFor(item)" class="h-6 w-6" :class="iconClass(item.type)" />
                       <CircleX v-if="item.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-0.5 -bottom-0.5 h-4 w-4 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
                     </div>
-                    <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="w-full truncate text-sm font-medium leading-tight text-foreground focus-visible:outline focus-visible:outline-primary" />
+                    <ObjectNameLabel
+                      :row="item"
+                      :highlight="quickLocateHighlight"
+                      v-bind="objectTableFocusAttrs(item, active)"
+                      class="w-full shrink-0 text-sm font-medium leading-[18px] text-foreground focus-visible:outline focus-visible:outline-primary"
+                      :class="hasLongGridNames ? 'line-clamp-3 h-[54px] break-all' : 'truncate'"
+                    />
                     <div class="flex items-center gap-1.5">
                       <span class="text-xs text-muted-foreground">{{ typeLabel(item) }}</span>
                       <span v-if="item.valid != null" class="rounded border px-1 py-px text-[10px] font-medium" :class="item.valid ? 'border-emerald-500/30 text-emerald-600' : 'border-destructive/30 text-destructive'">
@@ -8401,6 +8482,8 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       'border-primary bg-accent shadow-sm': isOpen || sourceRow?.id === item.id || sidePanelRow?.id === item.id || selectedRowId === item.id || selectedTableIds.has(item.id),
                       'bg-card hover:border-primary/40 hover:bg-accent/40': !isOpen && sourceRow?.id !== item.id && sidePanelRow?.id !== item.id && selectedRowId !== item.id && !selectedTableIds.has(item.id),
                     }"
+                    data-object-card
+                    :data-grid-table-id="active && item.type === 'TABLE' ? item.id : undefined"
                     :title="item.displayName"
                     @click="onRowClick(item, $event)"
                     @contextmenu="onContextMenu"
@@ -8416,6 +8499,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
               </div>
             </template>
           </RecycleScroller>
+          <div v-if="gridSelectionBox" data-grid-selection-box class="pointer-events-none absolute z-10 border border-primary bg-primary/10" :style="gridSelectionBox" />
         </div>
         <div v-if="usesServerObjectPaging" class="flex shrink-0 items-center justify-between gap-2 border-t px-3 py-2 text-xs text-muted-foreground">
           <span>{{ t("objects.pagedOrder", { count: nameFilteredRows.length }) }}</span>

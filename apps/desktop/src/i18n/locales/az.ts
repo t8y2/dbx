@@ -12923,4 +12923,8 @@ export default withEnglishFallback({
   databaseLinks: {
     copyLink: "Yeni link kimi kopyala",
   },
+  damengDump: {
+    exportOptions: "Fərdi dexp parametrləri (hər sətirdə bir KEY=VALUE)",
+    invalidOption: "{line} sətirində parametr etibarsız və ya təkrardır",
+  },
 });

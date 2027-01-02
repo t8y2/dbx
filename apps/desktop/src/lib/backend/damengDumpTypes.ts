@@ -16,6 +16,7 @@ export interface DamengDumpRequest {
   schemas: string[];
   /** Explicit tables (export only); empty means the whole schema. */
   tables: string[];
+  exportOptions?: string;
   /** Import only: REMAP_SCHEMA=SRC:DST. */
   remapSchema: [string, string] | null;
   /** Import only: TABLE_EXISTS_ACTION=SKIP|REPLACE|TRUNCATE|APPEND. */

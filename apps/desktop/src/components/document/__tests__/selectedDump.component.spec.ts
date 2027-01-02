@@ -34,6 +34,13 @@ it.each(["dameng", "oracle"] as const)("submits only selected %s tables for expo
         const input = document.querySelector<HTMLInputElement>(`input[placeholder="${en.damengDump.filePlaceholder}"]`)!;
         input.value = "/tmp/sales.dmp";
         input.dispatchEvent(new Event("input"));
+        const options = document.querySelector<HTMLTextAreaElement>("#dameng-export-options");
+        if (mode === "export") {
+          options!.value = "ROWS=N";
+          options!.dispatchEvent(new Event("input"));
+        } else {
+          expect(options).toBeNull();
+        }
         await nextTick();
       }
       const start = await vi.waitFor(() => {
@@ -49,6 +56,8 @@ it.each(["dameng", "oracle"] as const)("submits only selected %s tables for expo
       }
       start.click();
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      if (!oracle && mode === "export") expect(send.mock.calls[0]![0].exportOptions).toBe("ROWS=N");
+      else expect(send.mock.calls[0]![0]).not.toHaveProperty("exportOptions");
       expect(send.mock.calls[0]![0]).toMatchObject({ connectionId: "c1", kind: mode, schemas: [], tables, ...(oracle ? { mode: "table" } : { remapSchema: null }) });
     } finally {
       app.unmount();

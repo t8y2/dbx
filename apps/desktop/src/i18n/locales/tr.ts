@@ -12827,4 +12827,8 @@ export default withEnglishFallback({
   databaseLinks: {
     copyLink: "Yeni bağlantı olarak kopyala",
   },
+  damengDump: {
+    exportOptions: "Özel dexp parametreleri (her satırda bir KEY=VALUE)",
+    invalidOption: "{line}. satırdaki parametre geçersiz veya yinelenen",
+  },
 });

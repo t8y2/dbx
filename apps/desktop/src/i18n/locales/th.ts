@@ -18,6 +18,8 @@ const damengDump = {
   tables: "Table (ไม่บังคับ)",
   tablesPlaceholder: "เช่น EMP,DEPT",
   tablesHint: "ชื่อ Table ที่จะส่งออกคั่นด้วยจุลภาค เว้นว่างเพื่อส่งออกทั้ง Schema",
+  exportOptions: "ตัวเลือก dexp (หนึ่ง KEY=VALUE ต่อบรรทัด)",
+  invalidOption: "ตัวเลือกไม่ถูกต้องหรือซ้ำที่บรรทัด {line}",
   remapFrom: "Schema ต้นทางของ REMAP",
   remapFromPlaceholder: "Schema ต้นทาง",
   remapTo: "Schema เป้าหมายของ REMAP",

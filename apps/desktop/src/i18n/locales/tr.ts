@@ -2379,6 +2379,16 @@ export default withEnglishFallback({
     showLabels: "Değerleri Göster",
     columnsAsXAxis: "X ekseninde sütun adları",
   },
+  rowDocument: {
+    title: "Seçili satırlardan belge oluştur",
+    hint: "{count} satır. Yalnızca görünen maskesiz sütunlar kullanılır. Şablonlar bağlantı başına yerel olarak saklanır.",
+    new: "Yeni şablon",
+    syntax: "column sütun adını, default NULL karşılığını belirtir. format (date veya number) ve replace [eski, yeni] kullanın. Değişkenler yalnızca HTML metninde olabilir.",
+    invalid: "Şablonu, sütunları ve kesilen değerleri kontrol edin. Statik HTML en fazla 512K karakterdir.",
+    selection: "1–100 satır ve en fazla 10000 kullanılabilir hücre seçin.",
+    storageError: "Şablonlar değişti veya kaydedilemedi. Pencereyi yeniden açın.",
+    duplicate: "Bu ad zaten var.",
+  },
   grid: {
     insertFileTargetHint: "Yalnızca bu INSERT dışa aktarımı için geçerlidir. Adları tırnaksız yazın. Sadece tablo adı için şemayı boş bırakın.",
     formatterEnumMapping: "Değer eşleme",

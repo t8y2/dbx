@@ -3115,6 +3115,16 @@ export default withEnglishFallback({
     timeAxisNoDataBack: "Voltar para categoria",
     columnsAsXAxis: "Nomes das colunas no eixo X",
   },
+  rowDocument: {
+    title: "Criar documento das linhas selecionadas",
+    hint: "{count} linhas. Somente colunas visíveis sem máscara. Modelos locais por conexão.",
+    new: "Novo modelo",
+    syntax: "column indica a coluna e default substitui NULL. Use format (date ou number) e replace [antes, depois]. Variáveis só no texto HTML.",
+    invalid: "Confira o modelo, as colunas e os dados truncados. Somente HTML estático até 512K caracteres.",
+    selection: "Selecione de 1 a 100 linhas e até 10000 células disponíveis.",
+    storageError: "Os modelos mudaram ou não foram salvos. Reabra a janela.",
+    duplicate: "Nome já existente.",
+  },
   grid: {
     insertFileTargetHint: "Apenas para esta exportação INSERT. Insira os nomes sem aspas. Deixe o esquema vazio para usar apenas o nome da tabela.",
     formatterEnumMapping: "Mapeamento de valores",

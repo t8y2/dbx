@@ -431,6 +431,7 @@ import {
 import { removeVirtualRowIdentifier, saveVirtualRowIdentifier, tableDataVirtualRowIdentifierScope, type VirtualRowIdentifierScope } from "@/lib/table/virtualRowIdentifier";
 
 import { useToast } from "@/composables/useToast";
+import { selectedRowDocument } from "@/lib/dataGrid/rowDocumentSelection";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useDataGridExport, type DataGridExportSheet, type DataGridTabularExportFormat, type MongoCopyUpdateTarget, type UseDataGridExportOptions } from "@/composables/useDataGridExport";
@@ -579,6 +580,7 @@ const DataGridMongoJsonPreview = defineAsyncComponent(() => import("@/components
 const DataGridDetailDialogs = defineAsyncComponent(() => import("@/components/grid/DataGridDetailDialogs.vue"));
 const DataGridBulkEditDialog = defineAsyncComponent(() => import("@/components/grid/DataGridBulkEditDialog.vue"));
 const DataGridCopyColumnNamesDialog = defineAsyncComponent(() => import("@/components/grid/DataGridCopyColumnNamesDialog.vue"));
+const RowDocumentDialog = defineAsyncComponent(() => import("@/components/grid/RowDocumentDialog.vue"));
 const DataGridResultStatisticsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridResultStatisticsDialog.vue"));
 const DataGridInsertRowsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridInsertRowsDialog.vue"));
 const DataGridJsonDocumentDialog = defineAsyncComponent(() => import("@/components/grid/DataGridJsonDocumentDialog.vue"));
@@ -8630,6 +8632,30 @@ function exportDisplayedMarkdown(currentPage = false) {
   return exportTransposedRecordsMarkdown(rowIds);
 }
 
+const documentRowIds = ref<number[]>([]);
+const canPrepareDocument = computed(() => !!props.connectionId && !compatibilityReadOnly.value && !props.loading && !isTransposeMode.value && (props.context === "results" || props.context === "table-data"));
+const documentSource = computed(() => {
+  if (!documentRowIds.value.length || !canPrepareDocument.value) return undefined;
+  return selectedRowDocument(documentRowIds.value, statisticsColumnIndexes.value, props.result.columns, displayRowIndexById, displayItemAt, (item, index) => {
+    if (isLargeValuePreview(item, index) || isPendingDecode(item, index)) return undefined;
+    const value = item.data[index];
+    return value == null ? value : formatCell(value, index, undefined, false);
+  });
+});
+
+watch(documentSource, (source) => {
+  if (!source && documentRowIds.value.length) documentRowIds.value = [];
+});
+
+function openRowDocument() {
+  if (!canPrepareDocument.value) return;
+  documentRowIds.value = affectedRowIds();
+  if (!documentSource.value) {
+    documentRowIds.value = [];
+    toast(t("rowDocument.selection"));
+  }
+}
+
 function exportSelectedRowsHtml() {
   const rowIds = affectedRowIds();
   if (rowIds.length === 0) return;
@@ -11711,6 +11737,7 @@ const unrestrictedExportMenuItems = computed(() => {
           value: "selected-html",
           label: t("grid.exportSelectedRowsHtml"),
         },
+        ...(canPrepareDocument.value ? [{ value: "selected-document", label: t("rowDocument.title") }] : []),
         { value: "selected-sql", label: t("grid.exportSelectedRowsSql") },
         { value: "selected-txt", label: t("grid.exportSelectedRowsTxt") },
       ]
@@ -11888,6 +11915,7 @@ function selectExportMenuItem(value: string) {
     "selected-json": exportSelectedRowsJson,
     "selected-markdown": exportSelectedRowsMarkdown,
     "selected-html": exportSelectedRowsHtml,
+    "selected-document": openRowDocument,
     "selected-sql": exportSelectedRowsSql,
     "selected-txt": exportSelectedRowsTxt,
     "selected-columns-csv": exportSelectedColumnsCsv,
@@ -14812,6 +14840,14 @@ const transposeReserveTypeLine = computed(() => showTransposeFieldMetadata.value
 const transposeReserveCommentLine = computed(() => showTransposeFieldMetadata.value && showTransposeColumnComments.value && transposeRows.value.some((row) => row.comment));
 const transposeRowHeight = computed(() => gridRowHeight.value + 4 + (transposeReserveTypeLine.value ? 14 : 0) + (transposeReserveCommentLine.value ? 14 : 0));
 const isTransposeMode = computed(() => showTranspose.value && transposeRows.value.length > 0);
+watch(
+  [() => props.result, () => props.result.rows, () => props.result.columns, () => props.tabId, () => props.connectionId, () => props.database, () => props.tableMeta?.catalog, () => props.tableMeta?.database, () => props.tableMeta?.schema, () => props.tableMeta?.tableName, canPrepareDocument],
+  () => {
+    documentRowIds.value = [];
+  },
+  { flush: "sync" },
+);
+
 const transposeInfoWidthOverride = ref<number | null>(null);
 const transposeInfoWidth = computed(() => (transposeMetadataInInfoColumn.value ? (transposeInfoWidthOverride.value ?? defaultTransposeInfoWidth(columnWidthDensity.value)) : 0));
 const transposeTotalWidth = computed(() => transposePinnedWidth.value + transposeRecordOffsets.value[transposeRecordOffsets.value.length - 1] + transposeEndSpacerWidth.value + transposeInfoWidth.value);
@@ -17663,6 +17699,7 @@ function exportSubmenu(): ContextMenuItem {
         label: t("grid.exportSelectedRowsHtml"),
         action: exportSelectedRowsHtml,
       },
+      ...(canPrepareDocument.value ? [{ label: t("rowDocument.title"), action: openRowDocument }] : []),
       { label: t("grid.exportSelectedRowsSql"), action: exportSelectedRowsSql },
       { label: t("grid.exportSelectedRowsTxt"), action: exportSelectedRowsTxt },
     );
@@ -20662,6 +20699,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         </div>
       </template>
     </DataGridBulkEditDialog>
+    <RowDocumentDialog v-if="documentSource && connectionId" :connection-id="connectionId" :source="documentSource" @close="documentRowIds = []" />
     <DataGridResultStatisticsDialog
       v-if="resultStatisticsOpen && canShowResultStatistics"
       v-model:open="resultStatisticsOpen"

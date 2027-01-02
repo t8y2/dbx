@@ -3037,6 +3037,16 @@ export default withEnglishFallback({
     showLabels: "Afficher les valeurs",
     columnsAsXAxis: "Noms des colonnes sur l'axe X",
   },
+  rowDocument: {
+    title: "Créer un document avec les lignes sélectionnées",
+    hint: "{count} lignes. Seules les colonnes visibles non masquées sont utilisées. Modèles locaux par connexion.",
+    new: "Nouveau modèle",
+    syntax: "column indique la colonne et default remplace NULL. Utilisez format (date ou number) et replace [avant, après]. Variables dans le texte HTML uniquement.",
+    invalid: "Vérifiez le modèle, les colonnes et les données tronquées. HTML statique limité à 512K caractères.",
+    selection: "Sélectionnez 1 à 100 lignes et 10000 cellules disponibles au maximum.",
+    storageError: "Modèles modifiés ou enregistrement impossible. Rouvrez la boîte de dialogue.",
+    duplicate: "Ce nom existe déjà.",
+  },
   grid: {
     insertFileTargetHint: "Pour cet export INSERT uniquement. Saisissez les noms sans guillemets. Laissez le schéma vide pour utiliser le nom de table seul.",
     paginationFailed: "Impossible de charger davantage de lignes. Les lignes déjà chargées restent disponibles. {message}",

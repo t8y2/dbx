@@ -831,8 +831,24 @@ func (s *server) listUsers(params jsonObject) (any, error) {
 func userInfoFromJSON(user jsonObject) jsonObject {
 	return jsonObject{
 		"name": stringOrEmpty(user, "name"),
-		"tags": parseUserTags(stringOrEmpty(user, "tags")),
+		"tags": userTags(user["tags"]),
 	}
+}
+
+// userTags reads the tags of a user: a list from RabbitMQ 4, one text from RabbitMQ 3.8.
+func userTags(value any) []string {
+	tags, isList := value.([]any)
+	if !isList {
+		text, _ := value.(string)
+		return parseUserTags(text)
+	}
+	result := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if text, ok := tag.(string); ok && strings.TrimSpace(text) != "" {
+			result = append(result, strings.TrimSpace(text))
+		}
+	}
+	return result
 }
 
 func parseUserTags(tags string) []string {

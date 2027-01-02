@@ -60,6 +60,12 @@ These groups are local DBX navigation layouts: they do not change server metadat
 
 Pins improve navigation but do not mark production. Configure read-only and production state separately under [Production and Write Safety](/en/docs/production-safety).
 
+### Expanding large TDengine databases
+
+On TDengine 3.x, a paged sidebar with no search term or table name filter initially requests only supertables and ordinary tables. Expanding a supertable’s child list requests the children of that supertable, ordered and paged by name. This reads metadata such as table names, without fetching time-series data.
+
+To browse just the tree, find **Browse objects when activating a database** in settings and turn it off. Use the arrows to expand individual nodes. Expand the relevant supertable when you need its children.
+
 ## Search and Filtering
 
 Object-tree search can match:
@@ -160,6 +166,12 @@ DBX does not force every system into a relational tree. For example:
 - Apache CouchDB lists each database as a document collection
 - Dameng, Oracle, PostgreSQL, and others can expose routines, jobs, extensions, or administration objects
 - etcd, Nacos, message queues, and vector databases open dedicated workspaces from tree nodes
+
+### When TDengine may load every child table name
+
+- **Browse Objects** requests the full list of visible objects in the database, which can include all child table names. Opening this tab when you activate a database can trigger a full metadata read even if you expand only one level in the sidebar. The table count on screen does not tell you how many queries the driver sent.
+- **Searching or filtering table names** may require a full list to match children you have not expanded. A cached metadata snapshot can satisfy the request without a new scan.
+- **TDengine 2.x** builds the hierarchy locally from the parent information returned by `SHOW TABLES`. The first load can read every child table name even if you only view top-level tables.
 
 ## Safety and Performance Boundaries
 

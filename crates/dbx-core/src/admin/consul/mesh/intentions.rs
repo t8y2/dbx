@@ -15,9 +15,9 @@ pub struct ConsulIntention {
     pub source_name: String,
     #[serde(default)]
     pub destination_name: String,
-    #[serde(default)]
+    #[serde(default, alias = "SourceNS")]
     pub source_namespace: String,
-    #[serde(default)]
+    #[serde(default, alias = "DestinationNS")]
     pub destination_namespace: String,
     #[serde(default)]
     pub source_partition: String,
@@ -25,7 +25,7 @@ pub struct ConsulIntention {
     pub destination_partition: String,
     #[serde(default)]
     pub action: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::super::health::null_as_default")]
     pub permissions: Vec<serde_json::Value>,
     #[serde(default)]
     pub precedence: u64,
@@ -49,11 +49,15 @@ pub struct ConsulIntentionCheckRequest {
     pub destination: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsulIntentionExactRequest {
     pub source: String,
     pub destination: String,
+    pub source_namespace: Option<String>,
+    pub destination_namespace: Option<String>,
+    pub source_partition: Option<String>,
+    pub destination_partition: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,7 +93,7 @@ pub async fn consul_mesh_intention_get_exact_core(
     validate_exact_request(&request)?;
     let client = client_for_state(state, connection_id).await?;
     let url = client.api_url("/v1/connect/intentions/exact")?;
-    let url = exact_intention_url(url, &request.source, &request.destination);
+    let url = exact_intention_url(url, &request);
     client.request_json(Method::GET, url, None::<&()>, true, "read exact intention").await
 }
 
@@ -104,14 +108,36 @@ pub async fn consul_mesh_intention_upsert_core(
     }
     let client = client_for_state(state, connection_id).await?;
     let url = client.api_url("/v1/connect/intentions/exact")?;
-    let url = exact_intention_url(url, &item.source_name, &item.destination_name);
-    let written: bool = client.request_json(Method::PUT, url, Some(&item), false, "upsert intention").await?;
+    let request = ConsulIntentionExactRequest {
+        source: item.source_name.clone(),
+        destination: item.destination_name.clone(),
+        source_namespace: Some(item.source_namespace.clone()),
+        destination_namespace: Some(item.destination_namespace.clone()),
+        source_partition: Some(item.source_partition.clone()),
+        destination_partition: Some(item.destination_partition.clone()),
+    };
+    let url = exact_intention_url(url, &request);
+    let written: bool = client
+        .request_json(Method::PUT, url.clone(), Some(&exact_intention_body(&item)), false, "upsert intention")
+        .await?;
     if !written {
         return Err("CONSUL_WRITE_REJECTED: Consul rejected the intention upsert".to_string());
     }
-    let mut url = client.api_url("/v1/connect/intentions/exact")?;
-    url.query_pairs_mut().append_pair("source", &item.source_name).append_pair("destination", &item.destination_name);
     client.request_json(Method::GET, url, None::<&()>, true, "read upserted intention").await
+}
+
+/// Consul takes the identity from the URL and manages the response metadata itself.
+fn exact_intention_body(item: &ConsulIntention) -> serde_json::Value {
+    let mut body = serde_json::Map::new();
+    for (name, value) in [("Description", &item.description), ("Action", &item.action)] {
+        if !value.trim().is_empty() {
+            body.insert(name.to_string(), value.trim().into());
+        }
+    }
+    if !item.permissions.is_empty() {
+        body.insert("Permissions".to_string(), item.permissions.clone().into());
+    }
+    body.into()
 }
 
 pub async fn consul_mesh_intention_delete_core(
@@ -135,7 +161,7 @@ pub async fn consul_mesh_intention_delete_exact_core(
     validate_exact_request(&request)?;
     let client = client_for_state(state, connection_id).await?;
     let url = client.api_url("/v1/connect/intentions/exact")?;
-    let url = exact_intention_url(url, &request.source, &request.destination);
+    let url = exact_intention_url(url, &request);
     client.send_json(Method::DELETE, url, None::<&()>, false, "delete exact intention").await?;
     Ok(true)
 }
@@ -172,9 +198,33 @@ fn segment(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
-fn exact_intention_url(mut url: Url, source: &str, destination: &str) -> Url {
-    url.query_pairs_mut().append_pair("source", source).append_pair("destination", destination);
+fn exact_intention_url(mut url: Url, request: &ConsulIntentionExactRequest) -> Url {
+    let source = qualified_intention_service(
+        &request.source,
+        request.source_namespace.as_deref(),
+        request.source_partition.as_deref(),
+    );
+    let destination = qualified_intention_service(
+        &request.destination,
+        request.destination_namespace.as_deref(),
+        request.destination_partition.as_deref(),
+    );
+    url.query_pairs_mut().append_pair("source", &source).append_pair("destination", &destination);
     url
+}
+
+fn qualified_intention_service(name: &str, namespace: Option<&str>, partition: Option<&str>) -> String {
+    let name = name.trim();
+    let namespace = namespace.unwrap_or_default().trim();
+    let partition = partition.unwrap_or_default().trim();
+    // Consul's API uses the configured scope for bare names and the default namespace
+    // when a partition is provided without a namespace.
+    match (partition, namespace) {
+        ("", "") => name.to_string(),
+        ("", namespace) => format!("{namespace}/{name}"),
+        (partition, "") => format!("{partition}/default/{name}"),
+        (partition, namespace) => format!("{partition}/{namespace}/{name}"),
+    }
 }
 
 fn validate_exact_request(request: &ConsulIntentionExactRequest) -> Result<(), String> {
@@ -189,23 +239,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_intention_body_contains_the_rule_without_the_endpoint_identity() {
+        let read: ConsulIntention = serde_json::from_value(serde_json::json!({
+            "SourceNS": "team", "SourceName": "billing", "DestinationNS": "default", "DestinationName": "orders",
+            "Action": "allow", "Precedence": 9, "CreateIndex": 5, "ModifyIndex": 6
+        }))
+        .unwrap();
+        assert_eq!(exact_intention_body(&read), serde_json::json!({"Action": "allow"}));
+    }
+
+    #[test]
     fn exact_upsert_uses_official_method_path_and_query() {
         let base = Url::parse("https://consul.example/proxy/v1/connect/intentions/exact").unwrap();
-        let url = exact_intention_url(base, "api/web", "payments v2");
+        let request = ConsulIntentionExactRequest {
+            source: "web".into(),
+            destination: "payments v2".into(),
+            source_namespace: Some("api".into()),
+            destination_partition: Some("east".into()),
+            ..Default::default()
+        };
+        let url = exact_intention_url(base, &request);
 
         assert_eq!(url.path(), "/proxy/v1/connect/intentions/exact");
-        assert_eq!(url.query(), Some("source=api%2Fweb&destination=payments+v2"));
+        assert_eq!(url.query(), Some("source=api%2Fweb&destination=east%2Fdefault%2Fpayments+v2"));
     }
 
     #[test]
     fn exact_read_and_delete_share_the_official_path_and_validate_names() {
         let base = Url::parse("https://consul.example/proxy/v1/connect/intentions/exact").unwrap();
-        let request = ConsulIntentionExactRequest { source: "api".into(), destination: "db".into() };
+        let request = ConsulIntentionExactRequest {
+            source: "west/api/web".into(),
+            destination: "db".into(),
+            ..Default::default()
+        };
         assert!(validate_exact_request(&request).is_ok());
-        let url = exact_intention_url(base, &request.source, &request.destination);
-        assert_eq!(url.query(), Some("source=api&destination=db"));
-        assert!(validate_exact_request(&ConsulIntentionExactRequest { source: "".into(), destination: "db".into() })
-            .is_err());
+        let url = exact_intention_url(base, &request);
+        assert_eq!(url.query(), Some("source=west%2Fapi%2Fweb&destination=db"));
+        assert!(validate_exact_request(&ConsulIntentionExactRequest { source: String::new(), ..request }).is_err());
     }
 
     #[test]

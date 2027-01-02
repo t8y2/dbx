@@ -52,7 +52,10 @@ func (s *etcdSession) history(params map[string]json.RawMessage) (any, error) {
 	if limit > historyLimitMax {
 		limit = historyLimitMax
 	}
-	requestedEnd := longOrNull(params, "endRevision")
+	requestedEnd, err := longOrNull(params, "endRevision")
+	if err != nil {
+		return nil, err
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeoutSeconds*time.Second)
 	latestOptions := []clientv3.OpOption{}
@@ -82,7 +85,10 @@ func (s *etcdSession) history(params map[string]json.RawMessage) (any, error) {
 	} else {
 		targetKeyRevision = latest.Kvs[0].ModRevision
 	}
-	requestedStart := longOrNull(params, "startRevision")
+	requestedStart, err := longOrNull(params, "startRevision")
+	if err != nil {
+		return nil, err
+	}
 	startRevision := historyStartRevision(requestedStart, targetKeyRevision)
 	if startRevision > targetKeyRevision {
 		return map[string]any{

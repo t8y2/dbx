@@ -2742,6 +2742,17 @@ async fn download_with_progress(
     replace_download(&tmp, dest)
 }
 
+/// Where an artifact can be downloaded, in the order they are tried.
+fn artifact_candidate_urls(source: DownloadSource, github_url: &str, r2_path: &str) -> Result<Vec<String>, String> {
+    // A test serves its artifact itself. The CDN does not have it, and asking there first would
+    // make the test depend on how fast the outside network answers.
+    #[cfg(test)]
+    if github_url.starts_with("http://127.0.0.1:") {
+        return Ok(vec![github_url.to_string()]);
+    }
+    source.download_candidate_urls(github_url, r2_path)
+}
+
 async fn open_agent_download_response(
     client: &reqwest::Client,
     source: DownloadSource,
@@ -2755,7 +2766,7 @@ async fn open_agent_download_response(
     cancellations: &[&AgentInstallCancellation],
 ) -> Result<(reqwest::Response, bool, String), String> {
     let mut errors = Vec::new();
-    for candidate_url in source.download_candidate_urls(github_url, r2_path)? {
+    for candidate_url in artifact_candidate_urls(source, github_url, r2_path)? {
         if rejected_sources.contains(&candidate_url) {
             errors.push(format!("{candidate_url}: skipped after SHA-256 mismatch"));
             continue;
@@ -4672,9 +4683,17 @@ pub async fn import_agent_driver(am: &AgentManager, db_type: &str, source_path: 
         return Err(format!("File not found: {}", source_path.display()));
     }
 
+    let is_jar = source_path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("jar"));
+    // 在停止现有驱动前提示误选的达梦 JDBC 包。复制后仍校验暂存文件，避免源文件在导入过程中被替换。
+    if is_jar && db_type == "dameng" && !is_valid_agent_jar(source_path) {
+        return Err(
+            "The JAR is damaged or is not a DBX Dameng Agent. Download the Agent again. For a vendor JDBC JAR, use JDBC Drivers."
+                .to_string(),
+        );
+    }
     stop_driver_processes_before_replacement(am, db_type).await?;
 
-    if source_path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("jar")) {
+    if is_jar {
         install_local_agent(am, db_type, source_path.to_path_buf())?;
         std::fs::remove_file(am.driver_native_path(db_type)).ok();
         return Ok(());
@@ -5236,6 +5255,29 @@ mod agent_registry_install_tests {
         archive.into_inner().unwrap().finish().unwrap()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn non_executable_managed_java_needs_repair_even_at_the_current_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new_with_base_dir(dir.path().to_path_buf());
+        install_jre(&manager);
+        let registry = registry_with_jre_version("21.0.0");
+        let java = manager.jre_java_path(DEFAULT_JRE_KEY);
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(!manager.is_jre_installed(DEFAULT_JRE_KEY));
+        assert!(jre_needs_install(&manager, &registry, DEFAULT_JRE_KEY));
+        let error = manager.resolve_java_runtime(&manager.load_state(), DEFAULT_JRE_KEY).unwrap_err();
+        assert!(error.contains("execute permission"), "{error}");
+        assert_eq!(std::fs::metadata(&java).unwrap().permissions().mode() & 0o777, 0o644);
+
+        mark_executable(&java).unwrap();
+        assert!(manager.is_jre_installed(DEFAULT_JRE_KEY));
+        assert!(!jre_needs_install(&manager, &registry, DEFAULT_JRE_KEY));
+    }
+
     #[test]
     fn pinned_driver_accepts_compatible_managed_runtime_without_changing_latest_install_rules() {
         let manager = test_manager("pinned-managed-runtime");
@@ -5265,15 +5307,16 @@ mod agent_registry_install_tests {
         let java_path = manager.jre_java_path(DEFAULT_JRE_KEY);
         std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
         std::fs::write(&java_path, b"java").unwrap();
+        mark_executable(&java_path).unwrap();
 
         let mut state = crate::agent_manager::AgentState::default();
-        state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.12+kerberos.1".to_string());
+        state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.12+kerberos.ec.2".to_string());
         manager.save_state(&state).unwrap();
 
-        let registry = registry_with_jre_version("21.0.12+kerberos.ec.2");
+        let registry = registry_with_jre_version("21.0.12+kerberos.ec.3");
         assert!(jre_needs_install(&manager, &registry, DEFAULT_JRE_KEY));
 
-        state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.12+kerberos.ec.2".to_string());
+        state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.12+kerberos.ec.3".to_string());
         manager.save_state(&state).unwrap();
         assert!(!jre_needs_install(&manager, &registry, DEFAULT_JRE_KEY));
     }
@@ -5282,6 +5325,7 @@ mod agent_registry_install_tests {
         let java_path = manager.jre_java_path(DEFAULT_JRE_KEY);
         std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
         std::fs::write(&java_path, b"java").unwrap();
+        mark_executable(&java_path).unwrap();
         let mut state = manager.load_state();
         state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.0".to_string());
         manager.save_state(&state).unwrap();
@@ -5356,7 +5400,8 @@ mod agent_registry_install_tests {
         let relative_java_path = java_path.strip_prefix(am.jre_dir(jre_key)).unwrap();
         let java_path = payload.join(relative_java_path);
         std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
-        std::fs::write(java_path, b"java").unwrap();
+        std::fs::write(&java_path, b"java").unwrap();
+        mark_executable(&java_path).unwrap();
         let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut builder = tar::Builder::new(encoder);
         builder.append_dir_all("payload", &payload).unwrap();
@@ -5370,7 +5415,8 @@ mod agent_registry_install_tests {
         let relative_java_path = java_path.strip_prefix(am.jre_dir(jre_key)).unwrap();
         let java_path = payload.join(relative_java_path);
         std::fs::create_dir_all(java_path.parent().unwrap()).unwrap();
-        std::fs::write(java_path, b"java").unwrap();
+        std::fs::write(&java_path, b"java").unwrap();
+        mark_executable(&java_path).unwrap();
         let encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
         let mut builder = tar::Builder::new(encoder);
         builder.append_dir_all("payload", &payload).unwrap();
@@ -5905,6 +5951,35 @@ mod agent_registry_install_tests {
         assert_eq!(std::fs::read(&driver_path).unwrap(), old_driver_bytes);
         assert_eq!(manager.load_state().installed_drivers["mongodb"].version, "1.0.0");
         assert!(cache_path.exists(), "ready fast path must not consume a pending driver download");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ensure_dameng_runtime_repairs_missing_execute_bits_without_replacing_the_driver() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _test_guard = ENSURE_AGENT_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new_with_base_dir(dir.path().to_path_buf());
+        let driver = manager.driver_jar_path("dameng");
+        std::fs::create_dir_all(driver.parent().unwrap()).unwrap();
+        let original = test_agent_jar();
+        std::fs::write(&driver, &original).unwrap();
+        record_driver(&manager, "dameng");
+        install_jre(&manager);
+        let java = manager.jre_java_path(DEFAULT_JRE_KEY);
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let url = "https://example.com/dbx-jre.tar.gz";
+        let archive = build_jre_archive(&manager, DEFAULT_JRE_KEY);
+        write_cached_jre_download(&manager, DEFAULT_JRE_KEY, "21.0.0", url, None, None, &archive);
+        cache_test_registry(registry_with_jre(DEFAULT_JRE_KEY, "21.0.0", url, archive.len() as u64)).await;
+
+        ensure_agent_driver_ready_from(&manager, "dameng", DownloadSource::Cnb).await.unwrap();
+
+        assert_ne!(std::fs::metadata(java).unwrap().permissions().mode() & 0o111, 0);
+        assert_eq!(std::fs::read(driver).unwrap(), original);
+        assert_eq!(manager.load_state().installed_drivers["dameng"].version, "1.0.0");
     }
 
     #[tokio::test]
@@ -6970,7 +7045,7 @@ mod agent_registry_install_tests {
         while !started.load(std::sync::atomic::Ordering::SeqCst) {
             if tokio::time::Instant::now() >= deadline {
                 server.abort();
-                panic!("download never started (external mirror probe may have stalled)");
+                panic!("download never started");
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -7949,6 +8024,59 @@ mod agent_jar_validation_tests {
         }
         archive.finish().unwrap();
         path
+    }
+
+    #[tokio::test]
+    async fn manual_dameng_import_rejects_executable_jdbc_driver_without_replacing_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new_with_base_dir(dir.path().to_path_buf());
+        let installed = manager.driver_jar_path("dameng");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, b"existing-agent").unwrap();
+        let source = write_jar(
+            "dameng-jdbc",
+            "Manifest-Version: 1.0\r\nMain-Class: dm.jdbc.driver.DmDriver\r\n",
+            &["dm/jdbc/driver/DmDriver.class"],
+        );
+
+        let result = import_agent_driver(&manager, "dameng", &source).await;
+        std::fs::remove_file(source).unwrap();
+
+        let error = result.unwrap_err();
+        assert!(error.contains("JDBC") && error.contains("Dameng Agent"), "{error}");
+        assert_eq!(std::fs::read(installed).unwrap(), b"existing-agent");
+        assert!(!manager.load_state().installed_drivers.contains_key("dameng"));
+    }
+
+    #[tokio::test]
+    async fn manual_dameng_import_explains_damaged_agent_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AgentManager::new_with_base_dir(dir.path().join("agents"));
+        let source = dir.path().join("agent.jar");
+        std::fs::write(&source, b"broken archive").unwrap();
+
+        let error = import_agent_driver(&manager, "dameng", &source).await.unwrap_err();
+
+        assert!(error.contains("damaged") && error.contains("Download the Agent again"), "{error}");
+        assert!(!manager.driver_jar_path("dameng").exists());
+    }
+
+    #[test]
+    fn checks_the_dameng_entry_point_instead_of_bundled_jdbc_classes() {
+        let agent = write_jar(
+            "dameng-agent",
+            "Manifest-Version: 1.0\nMain-Class: com.dbx.agent.dameng.DamengAgent\n",
+            &["com/dbx/agent/dameng/DamengAgent.class", "dm/jdbc/driver/DmDriver.class"],
+        );
+        let driver = write_jar(
+            "dameng-legacy",
+            "Manifest-Version: 1.0\r\nMain-Class: dm6/jdbc/driver/Dm\r\n Driver\r\n",
+            &["dm6/jdbc/driver/DmDriver.class"],
+        );
+        assert!(is_valid_agent_jar(&agent));
+        assert!(!is_valid_agent_jar(&driver));
+        std::fs::remove_file(agent).unwrap();
+        std::fs::remove_file(driver).unwrap();
     }
 
     #[test]

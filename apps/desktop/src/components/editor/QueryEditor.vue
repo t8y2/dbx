@@ -20,7 +20,7 @@ let vimClipboardConfigured = false;
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { recordSqlDocumentChange } from "@/lib/sql/sqlWorkerDocument";
 import { recordSqlRegionDocumentChange } from "@/lib/editor/sqlRegionFoldRanges";
-import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
+import { selectedCharacterCount, sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { keywordRecasedOnSpace, useQueryEditorCompletionKeys } from "./useQueryEditorCompletionKeys";
 import { useQueryEditorPointer } from "./useQueryEditorPointer";
 import { useQueryEditorTableDrop } from "./useQueryEditorTableDrop";
@@ -402,6 +402,7 @@ const renameAliasPanelRef = ref<InstanceType<typeof EditorRenameAliasPanel>>();
 const { intentionPopup, closeIntentionPopup, executeIntentionAction, handleSqlIntentionActions } = useQueryEditorIntentions({ props, view, sqlBehaviorDialect, focusEditor });
 
 const selectedSql = ref("");
+const selectedCharacters = ref(0);
 // 右键菜单打开处的文档位置：导出只取该处的单条语句，避免把多语句整篇文档交给后端。
 const contextMenuPosition = ref<number | null>(null);
 const {
@@ -1005,7 +1006,9 @@ function currentEditorDocText(currentView: EditorViewType): string {
 
 function syncEditorSelectionState(currentView: EditorViewType) {
   selectedSql.value = selectedSqlFromView(currentView);
-  executableSql.value = resolveExecutableSql(currentEditorDocText(currentView), selectedSql.value);
+  const sql = currentEditorDocText(currentView);
+  selectedCharacters.value = selectedCharacterCount(sql, currentView.state.selection);
+  executableSql.value = resolveExecutableSql(sql, selectedSql.value);
 }
 
 function syncContextMenuState(currentView: EditorViewType, starPosition?: number, previewPosition?: number) {
@@ -1660,9 +1663,11 @@ function resolveContextMenuCodeBlockState(currentView: EditorViewType | null) {
 function selectSqlLineFromGutter(currentView: EditorViewType, line: { from: number; to: number }, event: Event): boolean {
   if (!(event instanceof MouseEvent) || event.button !== 0) return false;
   event.preventDefault();
+  // The clicked gutter line is already visible; scrolling to the selection head
+  // (line.to) jumps long or soft-wrapped lines to their far end (#18346).
   currentView.dispatch({
     selection: { anchor: line.from, head: line.to },
-    scrollIntoView: true,
+    scrollIntoView: false,
     userEvent: "select.pointer",
   });
   currentView.focus();
@@ -2903,7 +2908,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
             unfold: () => t("editor.contextMenu.toggleFold"),
           },
           foldingChanged: (update) => update.transactions.some((transaction) => transaction.effects.some((effect) => !!codeMirrorRuntime.statementBoundariesRefreshEffect && effect.is(codeMirrorRuntime.statementBoundariesRefreshEffect))),
-          foldRangeEndingAtLine: statementBoundaries.foldRangeEndingAtLine,
+          foldRangeEndingAtLine: (state, from, to) => (settingsStore.editorSettings.showStatementEndFoldMarkers ? statementBoundaries.foldRangeEndingAtLine(state, from, to) : null),
         }),
         createSqlBlockFoldService(() => props.databaseType, statementBoundaries.foldRangeForState),
         drawSelection(),
@@ -2943,7 +2948,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         // Vim must be mounted before DBX/default keymaps so normal-mode keys are handled first.
         initializedRuntime.vimModeComp.of(vimModeExtension(initialSettings.vimModeEnabled)),
         initializedRuntime.defaultKeymapComp.of(defaultKeymapExtension()),
-        keymap.of([...searchKeymapWithoutModD(searchKeymap), ...historyKeymap, ...foldKeymapWithoutAllBindings(foldKeymap, initializedRuntime.codeMirrorFoldAll, initializedRuntime.codeMirrorUnfoldAll), ...completionKeymap]),
+        keymap.of([...searchKeymapWithoutModD(searchKeymap, () => searchPanelRef.value?.recordSearch()), ...historyKeymap, ...foldKeymapWithoutAllBindings(foldKeymap, initializedRuntime.codeMirrorFoldAll, initializedRuntime.codeMirrorUnfoldAll), ...completionKeymap]),
         Prec.highest(keymap.of([{ key: "Space", run: handleSpace }])),
         initializedRuntime.sqlLanguageComp.of(sqlExtensions.buildSqlLanguageExtension()),
         initializedRuntime.sqlSemanticHighlightComp.of(sqlExtensions.buildSqlSemanticHighlightExtension()),
@@ -3662,6 +3667,14 @@ watch(
 );
 
 watch(
+  () => settingsStore.editorSettings.showStatementEndFoldMarkers,
+  () => {
+    const refresh = codeMirrorRuntime.statementBoundariesRefreshEffect;
+    if (refresh) view.value?.dispatch({ effects: refresh.of(null) });
+  },
+);
+
+watch(
   () => settingsStore.editorSettings.showInsertValueHints,
   () => {
     if (view.value) requestInsertValueHintsRefresh(view.value);
@@ -3959,6 +3972,7 @@ defineExpose({
       ref="searchPanelRef"
       :view="view"
       :switch-to-results="resultSearchPeer"
+      find-history
       docked
       @open="
         gotoLinePanelRef?.closeGotoLine();
@@ -3988,6 +4002,9 @@ defineExpose({
           "
         />
       </QueryEditorContextMenu>
+      <span v-if="selectedCharacters" data-editor-selection-count class="pointer-events-none absolute bottom-4 right-5 select-none rounded-md border bg-background/90 px-2 py-0.5 text-xs tabular-nums text-muted-foreground shadow-sm">
+        {{ t("editor.selectedCharacterCount", { count: selectedCharacters }) }}
+      </span>
       <div v-show="queryEditorDropCaret" data-query-editor-drop-caret class="pointer-events-none absolute z-20 w-0.5 rounded-full bg-primary/70" :style="queryEditorDropCaretStyle" />
       <EditorGotoLinePanel
         ref="gotoLinePanelRef"

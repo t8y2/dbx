@@ -104,6 +104,10 @@ The archive is restored as a whole database script rather than through the colum
 
 CSV, TSV, delimited text, and SQL scripts support auto detection, UTF-8, GBK, UTF-16 LE, and UTF-16 BE. If detection is wrong, select an encoding manually and recheck the preview.
 
+### Custom Delimiters
+
+For CSV, TSV, or delimited text, enter the file’s delimiter in **Delimiter**. With `||`, the preview should show three fields for `1||"customer||order"||42` and keep `customer||order` together in the middle field. Multi-character delimiters cannot contain double quotes or line breaks. Enter `\t` for a tab. Check the header, field count, and quoted values before starting the import.
+
 ### Row Range
 
 - **Title row** chooses the row used for field names
@@ -137,7 +141,13 @@ For new tables, source columns initially map to same-name targets and DBX sugges
 | --- | --- |
 | Append | Keeps existing rows and inserts new ones |
 | Truncate then import | Clears the target table on supported paths before writing file data |
-| Batch size | Controls rows written per batch; the default is 500 |
+| Batch size | Sets the target number of rows per batch. Defaults vary by driver. Oracle and OceanBase in Oracle mode both default to 500 rows, which is also the maximum. |
+
+### Importing Large Delimited Files
+
+The desktop app reads local CSV, TSV, and delimited text files in batches. The preview shows 50 rows by default. Before writing data, the importer validates the encoding of the entire file, then reads the selected rows. Even a short row range can take time to validate. For a trial run, prepare a small file with representative rows and some of the widest rows.
+
+For Oracle and OceanBase in Oracle mode, the parser sends a batch to the writer when it reaches the row limit or an estimated 8 MiB. It checks the size after reading each complete row, so a single long row may exceed 8 MiB. Queued batches, converted values, and generated SQL also consume memory. For wide tables, try reducing the batch size and check memory use, elapsed time, and the number of rows written before scaling up.
 
 New-table and multi-file imports always use append because each target is created by the current task. Truncate-then-import is destructive, and transaction or `TRUNCATE` semantics differ by database. Do not assume every completed operation will be rolled back after a later failure.
 

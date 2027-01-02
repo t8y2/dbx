@@ -162,7 +162,7 @@ interface SqlServerBatchScanState {
   quote: SqlServerBatchQuote;
 }
 
-function sqlServerGoSeparatorRanges(sql: string): Array<{ from: number; to: number }> {
+export function sqlServerGoSeparatorRanges(sql: string): Array<{ from: number; to: number }> {
   const ranges: Array<{ from: number; to: number }> = [];
   const state: SqlServerBatchScanState = { blockCommentDepth: 0, quote: "none" };
   let lineStart = 0;

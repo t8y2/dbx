@@ -22,14 +22,17 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde::Serialize;
 use tauri::{Manager, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use uuid::Uuid;
+
+use super::connection::AppState;
 
 /// Mirrors the bridge binary cap: one read/write chunk never exceeds it.
 pub const MAX_CHUNK_BYTES: usize = 8 * 1024 * 1024;
@@ -37,6 +40,22 @@ pub const MAX_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 /// Chunk size advertised to plugins for `beginSave` writes: comfortably below
 /// the 2 MiB bridge payload limit after base64 inflation.
 pub const SAVE_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// Folder reads above this size ask the user for confirmation first, instead
+/// of silently loading a huge file into memory.
+const LARGE_READ_CONFIRM_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Hard ceiling for one `folderReadText` response. The confirmation above asks
+/// the user, but this bounds what a single IPC can return: a text response
+/// crosses the bridge as one UTF-8 string, so a pathological file must fail
+/// instead of exhausting the renderer — the same reasoning as the bounded
+/// folder listing.
+const MAX_FOLDER_TEXT_BYTES: u64 = 32 * 1024 * 1024;
+/// Hard ceiling for one binary folder read. The response is base64 encoded
+/// before it crosses the bridge, so keeping the raw bytes below 16 MiB bounds
+/// both the decoded buffer and the larger response copy. Larger files should
+/// be read through a future chunked-read API.
+const MAX_FOLDER_BINARY_READ_BYTES: u64 = 16 * 1024 * 1024;
 
 const MAX_OPEN_HANDLES: usize = 64;
 
@@ -109,6 +128,21 @@ pub struct PluginFileState {
     /// Grants expire (see `GRANT_TTL`): a drop authorizes the immediate open
     /// flow, not a renderer claim at any future time.
     dropped_paths: Mutex<HashMap<String, Vec<DroppedGrant>>>,
+    /// Session-scoped directory handles opened via `plugin_file_pick_folder`:
+    /// one opaque handle per native dialog consent, owner-gated, granting the
+    /// plugin silent list/read/write within the canonical root without ever
+    /// exposing the absolute path to the renderer.
+    pub(crate) folders: Mutex<HashMap<String, folder::OpenFolder>>,
+    /// In-flight chunked folder writes, keyed by plugin + grant + relative path.
+    /// Each entry owns a staging descriptor until the upload finishes, so an
+    /// export that never completes leaves the previous file untouched.
+    pub(crate) folder_chunks: Mutex<HashMap<String, folder::ChunkUpload>>,
+    /// Serialises reopening a persisted grant with revoking it. `openFolderRef`
+    /// verifies the record and inserts a handle while holding this, and a
+    /// revocation deletes the record and sweeps handles while holding it, so a
+    /// revocation can never leave a usable handle behind — not even for a reopen
+    /// that verified the record a moment before the user revoked it.
+    pub(crate) recent_gate: Mutex<()>,
 }
 
 impl PluginFileState {
@@ -248,9 +282,15 @@ fn guess_content_type(path: &Path) -> String {
 }
 
 mod drop;
+mod folder;
 mod registry;
 
 use drop::open_dropped_plugin_files;
+pub(crate) use folder::{close_all_plugin_folders, forget_recent_folders};
+use folder::{
+    close_folder, folder_inspect_editor_entry, folder_list, folder_write_bytes, folder_write_bytes_chunk,
+    folder_write_editor_entry, folder_write_text, open_folder, FolderHandleMeta, FolderListResult,
+};
 pub use registry::close_all_plugin_files;
 use registry::{
     close_plugin_file, open_plugin_file, open_read_handle_or_lazy, read_plugin_file_chunk, write_plugin_file_chunk,
@@ -406,10 +446,536 @@ pub async fn plugin_file_close(app: tauri::AppHandle, plugin_id: String, handle_
     .map_err(|error| error.to_string())?
 }
 
+// ──────────────────────────────────────────────────────────────────────────────
+// Directory handle commands. These mirror the single-file handle model: the
+// path enters the registry only through Rust-anchored native dialog consent
+// (pick_folder), the renderer only ever sees an opaque folder_handle_id, and
+// every subsequent list/read/write is owner-gated with a canonicalize-based
+// escape check. Directory handles are scoped to the workbench session that
+// opened them — no TTL — so the plugin can silently reload its project tree
+// and auto-save edits without another dialog, and closing one workbench never
+// revokes a sibling's grants.
+// ──────────────────────────────────────────────────────────────────────────────
+
+/// Opens the native folder picker and returns a directory handle for exactly
+/// the folder the user selected. The renderer provides nothing beyond its
+/// plugin id (and optionally an opaque recent-grant id to start in); the
+/// consent is anchored inside this Rust-side dialog.
+#[tauri::command]
+pub async fn plugin_file_pick_folder(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    session_id: String,
+    read_only: Option<bool>,
+    default_ref: Option<String>,
+) -> Result<Option<FolderHandleMeta>, String> {
+    if plugin_id.trim().is_empty() {
+        return Err("plugin id is required".to_string());
+    }
+    if session_id.trim().is_empty() {
+        return Err("workbench session id is required".to_string());
+    }
+    let data_dir = app.state::<Arc<AppState>>().inner().plugins.plugin_data_dir(&plugin_id);
+    // The installation container carries the token that binds persisted grants
+    // to this install; it disappears with an uninstall, grants do not.
+    let install_dir = app.state::<Arc<AppState>>().inner().plugins.root_dir().join(&plugin_id);
+    let mut dialog = app.dialog().file();
+    // Start the native picker in the folder behind the supplied recent id;
+    // unknown ids or missing directories fall back to the OS default.
+    if let Some(reference) = default_ref.as_deref() {
+        let state = app.state::<PluginFileState>();
+        if let Some(record) = folder::find_recent_folder_for_picker(state.inner(), &data_dir, reference) {
+            let directory = PathBuf::from(&record.path);
+            if directory.is_dir() {
+                dialog = dialog.set_directory(&directory);
+            }
+        }
+    }
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    dialog.pick_folder(move |path| {
+        let _ = sender.send(path);
+    });
+    let Some(chosen) = receiver.await.map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    let path = chosen.into_path().map_err(|error| error.to_string())?;
+    let read_only = read_only == Some(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        let canonical = path.canonicalize().map_err(|error| format!("cannot resolve folder path: {error}"))?;
+        let state = app.state::<PluginFileState>();
+        let mut meta = open_folder(state.inner(), &plugin_id, &canonical, &session_id, read_only)?;
+        // Persist the consent with the identity of the descriptor that was just
+        // opened, not with a fresh lookup of the path: the recorded grant can
+        // then only describe this directory object.
+        let identity = folder::grant_identity(state.inner(), &plugin_id, &meta.folder_handle_id)?;
+        let install_token = folder::install_token(&install_dir);
+        // Hand back only the opaque id.
+        meta.id = Some(folder::remember_recent_folder(
+            state.inner(),
+            &data_dir,
+            &canonical,
+            read_only,
+            identity,
+            install_token.as_deref(),
+        ));
+        Ok(meta)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map(Some)
+}
+
+/// Lists the project folders this plugin was previously granted, newest first.
+/// Entries carry an opaque id and display name; the absolute path never leaves
+/// the host.
+#[tauri::command]
+pub async fn plugin_file_recent_folders(
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+    plugin_id: String,
+) -> Result<Vec<folder::RecentFolderMeta>, String> {
+    let data_dir = state.plugins.plugin_data_dir(&plugin_id);
+    let install_dir = state.plugins.root_dir().join(&plugin_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let install_token = folder::install_token(&install_dir);
+        let file_state = app.state::<PluginFileState>();
+        folder::recent_folder_metas(file_state.inner(), &data_dir, install_token.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// Revokes one persisted folder grant so it can never be reopened without a new
+/// dialog, and releases the handles a running workbench opened through it. This
+/// is the only way a user can withdraw consent without uninstalling the plugin,
+/// so the settings surface lists saved grants with this action next to them.
+#[tauri::command]
+pub async fn plugin_file_forget_folder_grant(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    reference: String,
+) -> Result<bool, String> {
+    if plugin_id.trim().is_empty() {
+        return Err("plugin id is required".to_string());
+    }
+    let data_dir = app.state::<Arc<AppState>>().inner().plugins.plugin_data_dir(&plugin_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        folder::revoke_recent_folder(state.inner(), &data_dir, &plugin_id, &reference)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// Reopens a previously granted folder by opaque id without a dialog. Only ids
+/// recorded for this plugin are accepted, so a renderer cannot use it to reach
+/// arbitrary directories, and no path is ever part of the request.
+#[tauri::command]
+pub async fn plugin_file_open_folder_ref(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+    session_id: String,
+    reference: String,
+) -> Result<Option<folder::FolderHandleMeta>, String> {
+    if plugin_id.trim().is_empty() {
+        return Err("plugin id is required".to_string());
+    }
+    if session_id.trim().is_empty() {
+        return Err("workbench session id is required".to_string());
+    }
+    let data_dir = state.plugins.plugin_data_dir(&plugin_id);
+    let install_dir = state.plugins.root_dir().join(&plugin_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let install_token = folder::install_token(&install_dir);
+        let state = app.state::<PluginFileState>();
+        // Verification and the handle insert share one critical section with
+        // revocation, so a grant revoked from the settings surface cannot be
+        // reopened by a request that arrived a moment earlier.
+        folder::open_recent_folder(
+            state.inner(),
+            &data_dir,
+            &plugin_id,
+            &reference,
+            &session_id,
+            install_token.as_deref(),
+        )
+        .map(Some)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Releases every folder grant owned by one plugin. Called when its workbench
+/// Releases every folder grant held by one workbench session. A plugin may run
+/// several workbenches (tabs, docks, floating windows) at once; closing one
+/// must not revoke the grants its siblings still use.
+#[tauri::command]
+pub async fn plugin_file_folder_close_session(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    session_id: String,
+) -> Result<usize, String> {
+    if plugin_id.trim().is_empty() {
+        return Err("plugin id is required".to_string());
+    }
+    if session_id.trim().is_empty() {
+        return Err("workbench session id is required".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        Ok(folder::close_session_folders(state.inner(), &plugin_id, &session_id))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Releases every folder grant owned by one plugin. Reserved for plugin
+/// stop/uninstall; individual workbench teardown uses
+/// `plugin_file_folder_close_session` so siblings keep their grants.
+#[tauri::command]
+pub async fn plugin_file_folder_close_all(app: tauri::AppHandle, plugin_id: String) -> Result<usize, String> {
+    if plugin_id.trim().is_empty() {
+        return Err("plugin id is required".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        Ok(folder::close_all_plugin_folders(state.inner(), &plugin_id))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_file_folder_list(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+    sub_path: Option<String>,
+    extensions: Option<Vec<String>>,
+) -> Result<FolderListResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        folder_list(state.inner(), &plugin_id, &folder_handle_id, sub_path.as_deref(), extensions.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Native confirmation shown before a folder read above
+/// `LARGE_READ_CONFIRM_BYTES`. Declining fails the call so the plugin can
+/// surface a clear message instead of receiving a truncated payload.
+async fn confirm_large_read(app: &tauri::AppHandle, relative_path: &str, size: u64) -> Result<(), String> {
+    let message = format!(
+        "The plugin wants to read \"{relative_path}\" ({:.1} MB).\n\nAllow this read?",
+        size as f64 / (1024.0 * 1024.0)
+    );
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(message)
+        .title("Large file read")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Allow".to_string(), "Cancel".to_string()))
+        .show(move |allowed| {
+            let _ = sender.send(allowed);
+        });
+    if receiver.await.unwrap_or(false) {
+        Ok(())
+    } else {
+        Err("user declined reading a large file".to_string())
+    }
+}
+
+/// Opens the entry once and sizes it through that same descriptor, then enforces
+/// the caller's hard ceiling and asks the user when it exceeds the confirmation
+/// threshold.
+///
+/// Returning the descriptor is the point: the read that follows is applied to
+/// the file that was checked, so a swap between sizing and reading cannot
+/// substitute a much larger file for an approved read.
+async fn open_folder_entry_gated(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+    folder_handle_id: &str,
+    relative_path: &str,
+    hard_limit: Option<u64>,
+    limit_error: &'static str,
+) -> Result<(File, u64, folder::FolderLease), String> {
+    let (file, size, lease) = {
+        let app = app.clone();
+        let plugin_id = plugin_id.to_string();
+        let folder_handle_id = folder_handle_id.to_string();
+        let relative_path = relative_path.to_string();
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<PluginFileState>();
+            folder::open_read_entry(state.inner(), &plugin_id, &folder_handle_id, &relative_path)
+                .map(|(file, meta, lease)| (file, meta.len(), lease))
+        })
+        .await
+        .map_err(|error| error.to_string())??
+    };
+    // Refuse before prompting: a text response crosses the bridge as one string,
+    // so files past the text ceiling are rejected instead of asking the user to
+    // approve a read that cannot be delivered.
+    if let Some(limit) = hard_limit {
+        if size > limit {
+            return Err(limit_error.to_string());
+        }
+    }
+    if size > LARGE_READ_CONFIRM_BYTES {
+        confirm_large_read(app, relative_path, size).await?;
+    }
+    Ok((file, size, lease))
+}
+
+#[tauri::command]
+pub async fn plugin_file_folder_read_text(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+    relative_path: String,
+) -> Result<String, String> {
+    let (file, size, lease) = open_folder_entry_gated(
+        &app,
+        &plugin_id,
+        &folder_handle_id,
+        &relative_path,
+        Some(MAX_FOLDER_TEXT_BYTES),
+        "text file exceeds the folder text read limit",
+    )
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
+        folder::read_entry_text(file, size)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_file_folder_read_binary(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+    relative_path: String,
+) -> Result<String, String> {
+    // Keep the raw bytes below the response ceiling. The bridge response is a
+    // single base64 string, so allowing an arbitrary confirmed file here would
+    // allocate the whole binary plus its larger encoded copy in the host.
+    let (file, size, lease) = open_folder_entry_gated(
+        &app,
+        &plugin_id,
+        &folder_handle_id,
+        &relative_path,
+        Some(MAX_FOLDER_BINARY_READ_BYTES),
+        "binary file exceeds the folder binary read limit",
+    )
+    .await?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
+        folder::read_entry_binary(file, size)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
+}
+
+/// A granted folder entry read for an editor tab.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderEntryEditor {
+    /// Path of the descriptor that was read, for the tab title and the existing
+    /// external-file save path.
+    path: String,
+    content: String,
+    version: super::external_sql::ExternalSqlFileVersion,
+    encoding: String,
+}
+
+/// Reads one entry of a granted folder for an editor tab.
+///
+/// The entry is opened relative to the granted directory handle and the text is
+/// read from that descriptor, so an entry replaced after the check cannot change
+/// what the tab shows. Handing the file to another application is deliberately
+/// not offered: that hand-off can only carry a name, and the other process would
+/// re-open it, which no descriptor-anchored check can prevent.
+#[tauri::command]
+pub async fn plugin_file_folder_open_entry(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+    relative_path: String,
+    max_size_bytes: Option<u64>,
+    encoding: Option<String>,
+) -> Result<FolderEntryEditor, String> {
+    let limit = Some(max_size_bytes.unwrap_or_else(super::external_sql::max_editor_bytes));
+    let (file, size, lease) = open_folder_entry_gated(
+        &app,
+        &plugin_id,
+        &folder_handle_id,
+        &relative_path,
+        limit,
+        "folder entry exceeds the editor read limit",
+    )
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
+        let path = folder::descriptor_path(&file)?;
+        let metadata = file.metadata().map_err(|_| "cannot stat file".to_string())?;
+        let bytes = folder::read_entry_binary(file, size)?;
+        let (content, version, detected_encoding) =
+            super::external_sql::verified_bytes_snapshot(&metadata, &bytes, encoding.as_deref())?;
+        Ok(FolderEntryEditor {
+            path: path.to_string_lossy().into_owned(),
+            content,
+            version,
+            encoding: detected_encoding,
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_file_folder_write_text(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+    relative_path: String,
+    content: String,
+    create: Option<bool>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        folder_write_text(
+            state.inner(),
+            &plugin_id,
+            &folder_handle_id,
+            &relative_path,
+            &content,
+            create.unwrap_or(true),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_file_folder_write_editor_entry(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+    relative_path: String,
+    content: String,
+    encoding: Option<String>,
+    expected_content_hash: Option<String>,
+    expected_missing: bool,
+) -> Result<super::external_sql::ExternalSqlFileWriteResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        folder_write_editor_entry(
+            state.inner(),
+            &plugin_id,
+            &folder_handle_id,
+            &relative_path,
+            &content,
+            encoding.as_deref().unwrap_or("auto"),
+            expected_content_hash.as_deref(),
+            expected_missing,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_file_folder_inspect_entry(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+    relative_path: String,
+) -> Result<super::external_sql::ExternalSqlFileStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        folder_inspect_editor_entry(state.inner(), &plugin_id, &folder_handle_id, &relative_path)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_file_folder_write_binary(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+    relative_path: String,
+    data_base64: String,
+    create: Option<bool>,
+    offset: Option<u64>,
+    finish: Option<bool>,
+) -> Result<(), String> {
+    // One request matches the bridge validator and the documented 8 MiB base64
+    // ceiling; larger files arrive as offset chunks.
+    folder::check_folder_binary_payload(data_base64.len())?;
+    // `finish` only means something together with `offset`: accepting one alone
+    // would silently turn a malformed chunked request into a whole-file write.
+    if offset.is_some() != finish.is_some() {
+        return Err("chunked folder writes need both offset and finish".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|error| format!("invalid base64 payload: {error}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        match offset {
+            // Chunked writes are staged and only replace the destination when
+            // the caller marks the last chunk, so a failed or abandoned export
+            // never truncates the previous file.
+            Some(offset) => {
+                let finish = finish.ok_or_else(|| "chunked folder writes must set finish".to_string())?;
+                folder_write_bytes_chunk(
+                    state.inner(),
+                    &plugin_id,
+                    &folder_handle_id,
+                    &relative_path,
+                    &bytes,
+                    create.unwrap_or(true),
+                    offset,
+                    finish,
+                )
+            }
+            None => folder_write_bytes(
+                state.inner(),
+                &plugin_id,
+                &folder_handle_id,
+                &relative_path,
+                &bytes,
+                create.unwrap_or(true),
+            ),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn plugin_file_folder_close(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    folder_handle_id: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        close_folder(state.inner(), &plugin_id, &folder_handle_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+    use base64::engine::general_purpose::STANDARD as BASE64;
 
     const OWNER: &str = "io.dbx.sample";
     const OTHER: &str = "io.dbx.other";

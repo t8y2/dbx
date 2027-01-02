@@ -351,3 +351,54 @@ test.each(["SELECT 1--1", "SELECT a$tag$ FROM t", 'SELECT "a\\"b"'])("a routed m
     ],
   );
 });
+
+test.each([
+  ["PRINT 'hello'", "summary", false, "summary"],
+  ["PRINT 'hello'", "messages", false, "messages"],
+  ["PRINT 'hello'; PRINT 'more'", "summary", false, "messages"],
+  ["PRINT 'hello'", "messages", true, "summary"],
+] as const)("respects single-statement message preferences and explicit views for %s (%s, manual %s)", async (sql, preference, manual, expected) => {
+  const config = { ...connection(), db_type: "sqlserver" };
+  const store = useQueryStore();
+  const settings = useSettingsStore();
+  settings.editorSettings.nonTabularOutput = preference;
+  settings.editorSettings.multiStatementDefaultView = "result";
+  store.tabs.push({ id: "tab-print", connectionId: config.id, database: "app", title: "SQL", sql, mode: "query", isExecuting: false } as any);
+  const tab = store.tabs.at(-1)!;
+  vi.spyOn(useConnectionStore(), "getConfig").mockReturnValue(config as any);
+  vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+  const activeOutputView = ref<"result" | "summary" | "messages">("result");
+  vi.spyOn(store, "executeCurrentSql").mockImplementation(async (_sql, options) => {
+    tab.resultOutput = options?.resultOutput;
+    options?.onExecutionStarted?.(tab);
+    if (manual) {
+      tab.resultOutput!.selectedViewWhileRunning = "summary";
+      activeOutputView.value = "summary";
+    }
+    tab.result = { server_message: true, columns: ["Message"], rows: [["hello"]], affected_rows: 0, execution_time_ms: 2 };
+    tab.results = [tab.result];
+    tab.activeResultIndex = 0;
+    return undefined;
+  });
+  const execution = useSqlExecution({ activeTab: computed(() => tab), activeConnection: computed(() => config as any), executableSql: computed(() => sql), activeOutputView });
+  await execution.tryExecute({ fullSql: sql, selectedSql: sql, cursorPos: 0, manualSelection: true });
+  assert.equal(tab.resultOutput?.statementCount, sql.includes(";") ? 2 : 1);
+  assert.equal(activeOutputView.value, expected);
+});
+
+test("a request rejected by the execution store leaves the selected output alone", async () => {
+  const sql = "SELECT 2";
+  const config = connection();
+  const store = useQueryStore();
+  store.tabs.push({ id: "tab-busy", connectionId: config.id, database: "app", title: "SQL", sql, mode: "query", isExecuting: false } as any);
+  const tab = store.tabs.at(-1)!;
+  vi.spyOn(useConnectionStore(), "getConfig").mockReturnValue(config as any);
+  const execute = vi.spyOn(store, "executeCurrentSql").mockResolvedValue(false);
+  const activeOutputView = ref<"result" | "summary">("summary");
+  const execution = useSqlExecution({ activeTab: computed(() => tab), activeConnection: computed(() => config as any), executableSql: computed(() => sql), activeOutputView });
+
+  const result = await execution.tryExecute({ fullSql: sql, selectedSql: sql, cursorPos: 0, manualSelection: true });
+  assert.equal(execute.mock.calls.length, 1);
+  assert.equal(result.status, "not-started");
+  assert.equal(activeOutputView.value, "summary");
+});

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { FolderOpen } from "@lucide/vue";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/composables/useToast";
 import { pluginFieldIsRequired, pluginFieldIsVisible, type PluginFieldResolver } from "@/lib/plugins/pluginFieldConditions";
+import { pluginHostUrlUpdate } from "@/lib/plugins/pluginHostUrl";
 import { pickPluginFieldFile } from "@/lib/plugins/pluginFieldPicker";
 import { invokePlugin, listLocalSshKeys } from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -73,6 +74,27 @@ function updateTextField(field: PluginFormField, value: string | number) {
     return;
   }
   updateField(field, String(value));
+}
+
+async function applyHostUrl(field: PluginFormField, event: ClipboardEvent | FocusEvent) {
+  if (field.binding !== "host") return;
+  let text: string | undefined;
+  if ("clipboardData" in event) {
+    text = event.clipboardData?.getData("text/plain") || event.clipboardData?.getData("text");
+  } else {
+    // Input emits its v-model update asynchronously. Read after it settles so
+    // a pending edit cannot overwrite the split host or reapply a paste.
+    const input = event.currentTarget as HTMLInputElement | HTMLTextAreaElement;
+    await nextTick();
+    if (!input.isConnected || !visibleFields.value.includes(field)) return;
+    text = input.value;
+  }
+  if (!text) return;
+  const result = pluginHostUrlUpdate(text, field, props.contribution.fields, formValues.value, props.hiddenBindings);
+  if (!result) return;
+  if (event.type === "paste") event.preventDefault();
+  emit("update:modelValue", result.values);
+  if (result.incomplete) toast(t("connection.pluginUrlIncomplete"), 5000);
 }
 
 function updateBooleanField(field: PluginFormField, value: boolean) {
@@ -305,7 +327,7 @@ async function runPluginFieldPicker(field: PluginFormField) {
               <option v-for="key in localSshKeys" :key="key.path" :value="key.path" :title="key.path">{{ localSshKeyLabel(key) }}</option>
             </select>
           </div>
-          <Input v-else :id="fieldId(field)" :type="field.type === 'number' ? 'number' : 'text'" :model-value="fieldInputValue(field)" :placeholder="field.placeholder" @update:model-value="updateTextField(field, $event)" />
+          <Input v-else :id="fieldId(field)" :type="field.type === 'number' ? 'number' : 'text'" :model-value="fieldInputValue(field)" :placeholder="field.placeholder" @update:model-value="updateTextField(field, $event)" @paste="applyHostUrl(field, $event)" @blur="applyHostUrl(field, $event)" />
         </template>
         <PasswordInput v-else-if="field.type === 'password'" :id="fieldId(field)" :model-value="String(fieldValue(field) ?? '')" :placeholder="field.placeholder" @update:model-value="updateField(field, $event)" />
         <PasswordTextarea v-else-if="field.type === 'textarea' && field.binding === 'secret'" :id="fieldId(field)" :model-value="String(fieldValue(field) ?? '')" :placeholder="field.placeholder" @update:model-value="updateField(field, $event)" />
@@ -316,6 +338,8 @@ async function runPluginFieldPicker(field: PluginFormField) {
           :placeholder="field.placeholder"
           class="min-h-20 w-full resize-y rounded-md border border-input bg-transparent px-2.5 py-2 text-sm outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
           @input="updateField(field, ($event.target as HTMLTextAreaElement).value)"
+          @paste="applyHostUrl(field, $event)"
+          @blur="applyHostUrl(field, $event)"
         />
         <Select v-else-if="field.type === 'select'" :model-value="String(fieldValue(field) ?? '')" @update:model-value="updateSelectField(field, $event)">
           <SelectTrigger :id="fieldId(field)" :class="isConnectionDialogLayout ? 'h-9' : 'h-8 text-xs'">

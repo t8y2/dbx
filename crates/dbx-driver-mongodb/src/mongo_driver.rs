@@ -1083,6 +1083,7 @@ fn index_info_from_model(model: IndexModel) -> IndexInfo {
         column_opclasses: vec![],
         key_options: Vec::new(),
         constraint_backed: false,
+        primary_key_constraint_name: None,
     }
 }
 
@@ -1618,7 +1619,22 @@ pub async fn find_documents_extended_json(
     collation: Option<&str>,
 ) -> Result<MongoDocumentResult, String> {
     find_documents_extended_json_with_total(
-        client, database, collection, skip, limit, filter, projection, sort, collation, true,
+        client, database, collection, skip, limit, filter, projection, sort, collation, true, false,
+    )
+    .await
+}
+
+/// SQL transfers use BSON integers directly while the driver still knows their type.
+pub async fn find_documents_for_sql_transfer(
+    client: &Client,
+    database: &str,
+    collection: &str,
+    skip: u64,
+    limit: i64,
+    sort: Option<&str>,
+) -> Result<MongoDocumentResult, String> {
+    find_documents_extended_json_with_total(
+        client, database, collection, skip, limit, None, None, sort, None, true, true,
     )
     .await
 }
@@ -1639,7 +1655,7 @@ pub async fn find_documents_extended_json_without_total(
     collation: Option<&str>,
 ) -> Result<MongoDocumentResult, String> {
     find_documents_extended_json_with_total(
-        client, database, collection, skip, limit, filter, projection, sort, collation, false,
+        client, database, collection, skip, limit, filter, projection, sort, collation, false, false,
     )
     .await
 }
@@ -1656,6 +1672,7 @@ async fn find_documents_extended_json_with_total(
     sort: Option<&str>,
     collation: Option<&str>,
     include_total: bool,
+    sql_transfer: bool,
 ) -> Result<MongoDocumentResult, String> {
     let col = client.database(database).collection::<Document>(collection);
 
@@ -1701,9 +1718,13 @@ async fn find_documents_extended_json_with_total(
         let mut extended_documents = Vec::new();
         while cursor.advance().await.map_err(|e| e.to_string())? {
             let doc = cursor.deserialize_current().map_err(|e| e.to_string())?;
-            let (document, extended_document) = document_json_views(doc);
-            documents.push(document);
-            extended_documents.push(extended_document);
+            if sql_transfer {
+                documents.push(bson_to_json_view(&Bson::Document(doc), true));
+            } else {
+                let (document, extended_document) = document_json_views(doc);
+                documents.push(document);
+                extended_documents.push(extended_document);
+            }
         }
         Ok::<_, String>((documents, extended_documents))
     };
@@ -1715,7 +1736,7 @@ async fn find_documents_extended_json_with_total(
     };
 
     Ok(MongoDocumentResult {
-        extended_documents: Some(extended_documents),
+        extended_documents: (!sql_transfer).then_some(extended_documents),
         documents,
         raw_documents: None,
         total,
@@ -3039,18 +3060,25 @@ fn bson_document_field_to_json(key: &str, bson: &Bson) -> serde_json::Value {
     bson_to_json(bson)
 }
 
-fn bson_to_browser_json(bson: &Bson) -> serde_json::Value {
+fn bson_to_json_view(bson: &Bson, sql_transfer: bool) -> serde_json::Value {
     match bson {
+        Bson::Int64(value) if sql_transfer => (*value).into(),
         Bson::Int64(value) if !(-9_007_199_254_740_991..=9_007_199_254_740_991).contains(value) => {
             serde_json::json!({ "$numberLong": value.to_string() })
         }
         Bson::ObjectId(oid) => serde_json::json!({ "$oid": oid.to_hex() }),
-        Bson::Array(values) => serde_json::Value::Array(values.iter().map(bson_to_browser_json).collect()),
+        Bson::Array(values) => {
+            serde_json::Value::Array(values.iter().map(|value| bson_to_json_view(value, sql_transfer)).collect())
+        }
         Bson::Document(document) => serde_json::Value::Object(
-            document.iter().map(|(key, value)| (key.clone(), bson_to_browser_json(value))).collect(),
+            document.iter().map(|(key, value)| (key.clone(), bson_to_json_view(value, sql_transfer))).collect(),
         ),
         _ => bson_to_json(bson),
     }
+}
+
+fn bson_to_browser_json(bson: &Bson) -> serde_json::Value {
+    bson_to_json_view(bson, false)
 }
 
 fn document_json_views(document: Document) -> (serde_json::Value, serde_json::Value) {
@@ -4357,6 +4385,16 @@ mod tests {
     }
 
     #[test]
+    fn sql_transfer_json_preserves_both_int64_values_and_document_fields() {
+        let value = Bson::Document(doc! {
+            "nested": [Bson::Int64(9_007_199_254_740_993), Bson::Document(doc! { "$numberLong": "9007199254740993" })]
+        });
+        let json = bson_to_json_view(&value, true);
+        assert_eq!(json["nested"][0], serde_json::json!(9_007_199_254_740_993_i64));
+        assert_eq!(json["nested"][1], serde_json::json!({ "$numberLong": "9007199254740993" }));
+    }
+
+    #[test]
     fn document_json_views_keep_browser_display_and_canonical_bson_types() {
         let date = DateTime::parse_rfc3339_str("2026-06-10T13:59:31.287Z").unwrap();
         let (browser, extended) = document_json_views(doc! {
@@ -4739,6 +4777,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         assert_eq!(spec.name, "email_1");
@@ -4771,6 +4810,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         assert_eq!(
@@ -5021,6 +5061,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
             IndexInfo {
                 owner: None,
@@ -5039,6 +5080,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
             IndexInfo {
                 owner: None,
@@ -5057,6 +5099,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             },
         ];
         let after = vec![before[0].clone(), before[2].clone()];

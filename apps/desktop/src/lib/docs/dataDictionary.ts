@@ -19,6 +19,11 @@ export const DICTIONARY_EXPORT_FORMATS = {
 } as const;
 export type DictionaryExportFormat = keyof typeof DICTIONARY_EXPORT_FORMATS;
 
+// The format picker and imported profiles must use the same capabilities.
+export function availableDictionaryFormats(desktop: boolean) {
+  return Object.entries(DICTIONARY_EXPORT_FORMATS).filter(([key]) => key !== "chm" || desktop);
+}
+
 export interface DataDictionaryLabels {
   column: string;
   type: string;
@@ -242,17 +247,10 @@ export function warningsForSelection<T extends { kind: string; table?: string }>
   });
 }
 
-export function isDictionaryProfile(value: unknown): value is DictionaryProfile {
+export function isDictionaryProfile(value: unknown, supportedFormats: ReturnType<typeof availableDictionaryFormats>): value is DictionaryProfile {
   if (!value || typeof value !== "object") return false;
   const profile = value as Partial<DictionaryProfile>;
-  return (
-    profile.version === 1 &&
-    Array.isArray(profile.databases) &&
-    Array.isArray(profile.objects) &&
-    !!profile.layout &&
-    typeof profile.fileName === "string" &&
-    (profile.format === undefined || (typeof profile.format === "string" && Object.prototype.hasOwnProperty.call(DICTIONARY_EXPORT_FORMATS, profile.format)))
-  );
+  return profile.version === 1 && Array.isArray(profile.databases) && Array.isArray(profile.objects) && !!profile.layout && typeof profile.fileName === "string" && (profile.format === undefined || supportedFormats.some(([key]) => key === profile.format));
 }
 
 export function columnComment(table: DocTable, column: ColumnInfo): string {

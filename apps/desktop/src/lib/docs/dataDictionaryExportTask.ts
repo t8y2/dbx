@@ -143,7 +143,7 @@ export function startDataDictionaryExport(request: DictionaryExportRequest): boo
           bytes = renderDataDictionaryTabular("html", ordered, request.labels, { ...tabularOptions, html: { ...request.html, ...catalog } });
           if (format === "chm") {
             const { invoke } = await import("@tauri-apps/api/core");
-            const archive = await invoke<ArrayBuffer>("compile_dictionary_chm", { html: new TextDecoder().decode(bytes) });
+            const archive = await invoke<ArrayBuffer>("compile_dictionary_chm", { html: new TextDecoder().decode(bytes), title: tabularOptions.title });
             bytes = new Uint8Array(archive);
           }
         } else {

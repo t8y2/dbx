@@ -27,7 +27,7 @@ import {
   warningsForSelection,
   toggleOrderedKey,
   moveOrderedKey,
-  DICTIONARY_EXPORT_FORMATS,
+  availableDictionaryFormats,
   withDictionaryFileFormat,
   type DictionaryExportFormat,
   type DictionaryLayout,
@@ -74,7 +74,7 @@ const overwrite = ref(true);
 const continueOnError = ref(true);
 const outputPath = ref("");
 const outputFormat = ref<DictionaryExportFormat>("pdf");
-const supportedFormats = Object.entries(DICTIONARY_EXPORT_FORMATS).filter(([key]) => key !== "chm" || isTauriRuntime());
+const supportedFormats = availableDictionaryFormats(isTauriRuntime());
 const previewUrl = ref("");
 let generation = 0;
 
@@ -419,8 +419,7 @@ async function loadProfile(): Promise<void> {
     const text = isTauriRuntime() ? await readProfileFromDialog() : await readProfileFromBrowser();
     if (!text) return;
     const parsed: unknown = JSON.parse(text);
-    if (!isDictionaryProfile(parsed)) throw new Error(t("dataDictionary.profileInvalid"));
-    if (parsed.format === "chm" && !isTauriRuntime()) throw new Error(t("dataDictionary.profileInvalid"));
+    if (!isDictionaryProfile(parsed, supportedFormats)) throw new Error(t("dataDictionary.profileInvalid"));
     layout.value = parsed.layout;
     appendTimestamp.value = parsed.appendTimestamp;
     overwrite.value = parsed.overwrite;

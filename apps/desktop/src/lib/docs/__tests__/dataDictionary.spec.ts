@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ColumnInfo } from "@/docs/types";
 import {
   applyTemplate,
+  availableDictionaryFormats,
+  isDictionaryProfile,
   dataDictionaryFileName,
   dictionaryCatalogNames,
   displayDictionaryTables,
@@ -439,4 +441,14 @@ describe("PostgreSQL udt type labels", () => {
     // contents/introduction heading left to draw one.
     expect(pdf).not.toContain("1.4 w");
   });
+});
+
+it.each([true, false])("uses desktop=%s for both CHM options and profile imports", (desktop) => {
+  const formats = availableDictionaryFormats(desktop);
+  const profile = { version: 1, databases: [], schemas: [], objects: [], layout: {}, fileName: "dictionary" };
+  expect(formats.some(([key]) => key === "chm")).toBe(desktop);
+  expect(isDictionaryProfile({ ...profile, format: "chm" }, formats)).toBe(desktop);
+  expect(isDictionaryProfile({ ...profile, format: "html" }, formats)).toBe(true);
+  expect(isDictionaryProfile(profile, formats)).toBe(true);
+  expect(isDictionaryProfile({ ...profile, format: "other" }, formats)).toBe(false);
 });

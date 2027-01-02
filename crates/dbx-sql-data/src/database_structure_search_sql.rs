@@ -91,7 +91,9 @@ pub fn build_database_structure_search_sql(
                 database_type == DatabaseType::Dameng && classify_dameng_materialized_views,
             )
         }
-        DatabaseType::SqlServer => sqlserver_structure_search_sql(options.schema.as_deref(), &pattern_literal, limit),
+        DatabaseType::SqlServer => {
+            sqlserver_structure_search_sql(options.schema.as_deref(), &format!("N{pattern_literal}"), limit)
+        }
         // TDengine 没有 ESCAPE 语法，无法复用上面的转义模式，单独构造 "%term%"。
         DatabaseType::Tdengine => {
             tdengine_structure_search_sql(&options.database, &tdengine_like_pattern_literal(&term), limit)
@@ -280,8 +282,9 @@ fn sqlite_family_structure_search_sql(namespace: Option<&str>, pattern_literal: 
     format!(
         "SELECT {object_schema} AS object_schema, m.name AS object_name, p.name AS column_name, NULL AS column_comment, \
          CASE m.type WHEN 'view' THEN 'VIEW' ELSE 'TABLE' END AS object_type \
-         FROM {catalog} AS m, pragma_table_info(m.name{pragma_namespace}) AS p \
+         FROM {catalog} AS m, pragma_table_xinfo(m.name{pragma_namespace}) AS p \
          WHERE m.type IN ('table', 'view') \
+         AND p.hidden <> 1 \
          AND m.name NOT LIKE 'sqlite_%' \
          AND LOWER(p.name) LIKE LOWER({pattern}) ESCAPE '~' \
          ORDER BY m.name, p.cid \
@@ -420,14 +423,14 @@ fn oracle_family_structure_search_sql(
 
 fn sqlserver_structure_search_sql(schema: Option<&str>, pattern_literal: &str, limit: usize) -> String {
     let schema_filter = if let Some(schema) = schema.filter(|value| !value.trim().is_empty()) {
-        format!(" AND c.TABLE_SCHEMA = {}", sql_string_literal(schema))
+        format!(" AND c.TABLE_SCHEMA = N{}", sql_string_literal(schema))
     } else {
         " AND c.TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA')".to_string()
     };
     // SQL Server 的 TOP 不能直接作用在 UNION 的单个分支上，因此每个分支先在子查询内取 TOP，
     // 再由外层对并集统一排序并取总 TOP。
     let sys_schema_filter = if let Some(schema) = schema.filter(|value| !value.trim().is_empty()) {
-        format!(" AND s.name = {}", sql_string_literal(schema))
+        format!(" AND s.name = N{}", sql_string_literal(schema))
     } else {
         " AND s.name NOT IN ('sys', 'INFORMATION_SCHEMA')".to_string()
     };
@@ -629,9 +632,10 @@ mod tests {
             .unwrap()
             .sql;
             let catalog = format!("FROM \"{}\".sqlite_schema AS m", namespace.replace('"', "\"\""));
-            let pragma = format!("pragma_table_info(m.name, {}) AS p", sql_string_literal(namespace));
+            let pragma = format!("pragma_table_xinfo(m.name, {}) AS p", sql_string_literal(namespace));
             assert!(sql.contains(&catalog), "{sql}");
             assert!(sql.contains(&pragma), "{sql}");
+            assert!(sql.contains("p.hidden <> 1"), "{sql}");
             Parser::parse_sql(&SQLiteDialect {}, &sql).unwrap();
         }
     }
@@ -650,7 +654,8 @@ mod tests {
             })
             .unwrap()
             .sql;
-            assert!(sql.contains("FROM sqlite_schema AS m, pragma_table_info(m.name) AS p"));
+            assert!(sql.contains("FROM sqlite_schema AS m, pragma_table_xinfo(m.name) AS p"));
+            assert!(sql.contains("p.hidden <> 1"), "{sql}");
             assert!(!sql.contains("server.example"));
             assert!(!sql.contains("remote-id"));
         }

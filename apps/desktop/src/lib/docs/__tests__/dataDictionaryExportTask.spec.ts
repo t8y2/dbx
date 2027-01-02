@@ -222,7 +222,7 @@ describe("dictionary file formats", () => {
     compile.mockResolvedValueOnce(archive.buffer);
     expect(startDataDictionaryExport(input)).toBe(true);
     await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalled());
-    expect(compile).toHaveBeenCalledWith("compile_dictionary_chm", { html: expect.stringContaining("Store dictionary") });
+    expect(compile).toHaveBeenCalledWith("compile_dictionary_chm", { html: expect.stringContaining("Store dictionary"), title: "Store dictionary" });
     expect(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1]).toEqual(archive);
   });
 

@@ -549,3 +549,8 @@ describe("settings search", () => {
     expect(searchSettings(entries, "不区分", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "navigation-duplicate-tab-title-mode", category: "navigation", targetId: "navigation" })]));
   });
 });
+
+it.each(["settings.sqlConfirmationOperations", "settings.confirmUnfilteredUpdatesOnly"])("finds the operation confirmation control from %s", (key) => {
+  const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, (k) => (k === key ? "特定操作提醒" : k), categoryLabels);
+  expect(searchSettings(entries, "特定操作提醒", "zh-CN")).toContainEqual(expect.objectContaining({ id: "editor-confirm-dangerous-sql" }));
+});

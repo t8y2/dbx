@@ -9,8 +9,12 @@ export interface SqlConfirmationSettings {
   confirmUnfilteredUpdatesOnly?: boolean;
 }
 
+export function isDangerousSqlOperations(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => (SQL_CONFIRMATION_OPERATIONS as readonly unknown[]).includes(item));
+}
+
 export function normalizeDangerousSqlOperations(value: unknown): string[] {
-  if (!Array.isArray(value) || value.some((item) => !(SQL_CONFIRMATION_OPERATIONS as readonly unknown[]).includes(item))) {
+  if (!isDangerousSqlOperations(value)) {
     return [...SQL_CONFIRMATION_OPERATIONS];
   }
   return SQL_CONFIRMATION_OPERATIONS.filter((keyword) => value.includes(keyword));
@@ -52,7 +56,12 @@ export function requiresSqlConfirmation(sql: string, databaseType?: DatabaseType
         continue;
       }
       const isCommand = word === "select" || word === "insert" || SQL_CONFIRMATION_OPERATIONS.some((op) => op === word.toUpperCase());
-      const batch = depth === 0 && databaseType === "sqlserver" && !(word === "replace" && tokens[index + 1]?.normalized === "(");
+      // T-SQL permits adjacent statements without a delimiter. REPLACE is
+      // a scalar function/identifier here, and MERGE JOIN is a join hint.
+      // Do not mistake a qualified column for a command. A trailing decimal
+      // point in a numeric literal can still precede the next statement.
+      const qualified = tokens[index - 1]?.normalized === "." && !/^\d+$/.test(tokens[index - 2]?.normalized ?? "");
+      const batch = depth === 0 && databaseType === "sqlserver" && !qualified && word !== "replace" && !(word === "merge" && tokens[index + 1]?.normalized === "join");
       if (isCommand && (scope.head || scope.cte || batch)) {
         if (scope.update) return true;
         scope.cte = false;

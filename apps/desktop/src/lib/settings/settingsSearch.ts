@@ -276,7 +276,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.aiSqlApplyTargetFirstDescription", "settings.aiSqlApplyTargetNewDescription", "settings.aiSqlApplyTargetCurrent", "settings.aiSqlApplyTargetFirst", "settings.aiSqlApplyTargetNew"],
   },
   { id: "production-scope-overview", category: "editor", titleKey: "production.title", descriptionKey: "production.explanation", targetId: "production-scope-overview", keywordKeys: ["production.scope", "production.databases", "production.namespaces"], keywordTexts: ["PROD"] },
-  { id: "editor-confirm-dangerous-sql", category: "editor", titleKey: "settings.confirmDangerousSqlExecution", descriptionKey: "settings.confirmDangerousSqlExecutionDescription", targetId: "editor" },
+  { id: "editor-confirm-dangerous-sql", category: "editor", titleKey: "settings.confirmDangerousSqlExecution", descriptionKey: "settings.confirmDangerousSqlExecutionDescription", keywordKeys: ["settings.sqlConfirmationOperations", "settings.confirmUnfilteredUpdatesOnly"], targetId: "editor" },
   {
     id: "editor-block-ddl-execution",
     category: "editor",
@@ -474,6 +474,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   },
   { id: "navigation-table-search", category: "navigation", titleKey: "settings.sidebarTableSearchEnabled", descriptionKey: "settings.sidebarTableSearchEnabledDescription", targetId: "navigation" },
   { id: "navigation-search-opened-databases-only", category: "navigation", titleKey: "settings.sidebarSearchOpenedDatabasesOnly", descriptionKey: "settings.sidebarSearchOpenedDatabasesOnlyDescription", targetId: "navigation" },
+  { id: "navigation-search-history", category: "navigation", titleKey: "settings.searchHistoryEnabled", descriptionKey: "settings.searchHistoryEnabledDescription", targetId: "navigation" },
   { id: "navigation-active-node", category: "navigation", titleKey: "settings.autoSelectActiveSidebarNode", descriptionKey: "settings.autoSelectActiveSidebarNodeDescription", targetId: "navigation" },
   { id: "navigation-sidebar-pin-default-database", category: "navigation", titleKey: "settings.sidebarPinDefaultDatabase", descriptionKey: "settings.sidebarPinDefaultDatabaseDescription", targetId: "navigation" },
   { id: "navigation-sidebar-pinned-objects", category: "navigation", titleKey: "settings.sidebarShowPinnedObjects", descriptionKey: "settings.sidebarShowPinnedObjectsDescription", targetId: "sidebar-show-pinned-objects" },

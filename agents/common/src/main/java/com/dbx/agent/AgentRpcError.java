@@ -3,6 +3,7 @@ package com.dbx.agent;
 import com.google.gson.JsonObject;
 
 import java.sql.SQLException;
+import java.sql.SQLInvalidAuthorizationSpecException;
 import java.sql.SQLTimeoutException;
 import java.sql.SQLRecoverableException;
 import java.sql.SQLTransientConnectionException;
@@ -105,6 +106,11 @@ public final class AgentRpcError extends RuntimeException {
         return rpcError;
     }
 
+    static boolean isExpiredLogin(SQLException error) {
+        return error instanceof SQLInvalidAuthorizationSpecException
+            && ("01000".equals(error.getSQLState()) || "08P02".equals(error.getSQLState()));
+    }
+
     private static AgentRpcError classify(Throwable error, String method) {
         AgentRpcError explicit = find(error, AgentRpcError.class);
         if (explicit != null) {
@@ -141,7 +147,8 @@ public final class AgentRpcError extends RuntimeException {
                 || sqlError instanceof SQLRecoverableException
                 || sqlError instanceof SQLTransientConnectionException
                 || (sqlState != null && sqlState.toUpperCase(Locale.ROOT).startsWith("08"));
-            boolean operationRetryable = connectionError && ("connect".equals(stage) || "validate".equals(stage));
+            boolean operationRetryable = connectionError && !isExpiredLogin(sqlError)
+                && ("connect".equals(stage) || "validate".equals(stage));
             String disposition = category != null || (connectionError && !"connect".equals(stage)) ? "quarantine" : "keep";
             return new AgentRpcError(
                 message(error),

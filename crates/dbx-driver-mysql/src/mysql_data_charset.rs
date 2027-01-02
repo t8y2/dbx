@@ -10,6 +10,30 @@ pub enum MySqlDataCharset {
     Big5,
 }
 
+/// How a read turns the text of the server into the text of a result.
+///
+/// Text that was once written through a connection with the wrong character set looks like
+/// `ä¸»é”®` instead of `主键`. What DBX shows is repaired. What it writes elsewhere must not
+/// be: a backup, an export or a transfer copies the text the server holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MySqlTextReading {
+    pub charset: Option<MySqlDataCharset>,
+    /// Do not repair text that looks wrongly encoded.
+    pub exact: bool,
+}
+
+impl MySqlTextReading {
+    pub fn exact(charset: Option<MySqlDataCharset>) -> Self {
+        Self { charset, exact: true }
+    }
+}
+
+impl From<Option<MySqlDataCharset>> for MySqlTextReading {
+    fn from(charset: Option<MySqlDataCharset>) -> Self {
+        Self { charset, exact: false }
+    }
+}
+
 pub fn data_charset_for_config(config: &ConnectionConfig) -> Result<Option<MySqlDataCharset>, String> {
     if config.db_type != DatabaseType::Mysql {
         return Ok(None);

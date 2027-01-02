@@ -227,7 +227,10 @@ func (s *etcd2Session) watchStart(params map[string]json.RawMessage) (any, error
 	}
 
 	// startRevision maps to the v2 waitIndex: default to the current index+1.
-	requestedRevision := longOrNull(params, "startRevision")
+	requestedRevision, err := longOrNull(params, "startRevision")
+	if err != nil {
+		return nil, err
+	}
 	var waitIndex int64
 	if requestedRevision != nil && *requestedRevision > 0 {
 		waitIndex = *requestedRevision

@@ -58,3 +58,16 @@ it("distinguishes SQL Server scalar REPLACE calls from statement boundaries", ()
   expect(requiresSqlConfirmation("UPDATE users SET name=REPLACE(name,'x','y') WHERE id=3", "sqlserver", { confirmUnfilteredUpdatesOnly: true })).toBe(false);
   expect(requiresSqlConfirmation("REPLACE INTO users VALUES(1)", "mysql")).toBe(true);
 });
+
+it.each([
+  ["SELECT * FROM a INNER MERGE JOIN b ON b.id=a.id", false],
+  ["SELECT t.replace, REPLACE(t.v, 'x', 'y') FROM t", false],
+  ["SELECT replace FROM t", false],
+  ["UPDATE a SET v=b.v FROM a LEFT OUTER MERGE /*hint*/ JOIN b ON b.id=a.id WHERE a.id=1", false],
+  ["UPDATE a SET v=b.v FROM a MERGE JOIN b ON b.id=a.id", true],
+  ["SELECT t.replace FROM t UPDATE u SET n=1", true],
+  ["SELECT 1. UPDATE u SET n=1", true],
+  ["SELECT 1 MERGE INTO t USING s ON s.id=t.id WHEN MATCHED THEN UPDATE SET v=s.v;", true],
+] as const)("handles SQL Server join hints, identifiers and real batch commands in %s", (sql, expected) => {
+  expect(requiresSqlConfirmation(sql, "sqlserver", { confirmUnfilteredUpdatesOnly: true })).toBe(expected);
+});

@@ -998,3 +998,12 @@ describe("settingsTransfer", () => {
     }
   });
 });
+
+it("validates operation names before settings normalization can reset a malformed selection", () => {
+  for (const dangerousSqlOperations of [["UPDTAE"], ["UPDATE", 1], [null], [{}], "DELETE"]) {
+    expect(parseSettingsTransferFile(fileWith({ dangerousSqlOperations }))).toMatchObject({ ok: false, error: { code: "invalid-fields", detail: "dangerousSqlOperations" } });
+  }
+  for (const dangerousSqlOperations of [[], ["DROP", "UPDATE"]]) {
+    expect(parseSettingsTransferFile(fileWith({ dangerousSqlOperations }))).toMatchObject({ ok: true, value: { editorSettings: { dangerousSqlOperations } } });
+  }
+});

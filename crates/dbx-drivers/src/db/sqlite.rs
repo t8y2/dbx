@@ -22,13 +22,19 @@ use crate::sql::starts_with_executable_sql_keyword;
 use crate::types::{
     ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate, CompletionAssistantCandidateKind,
     CompletionAssistantMatchMode, CompletionAssistantObjectKind, CompletionAssistantRequest,
-    CompletionAssistantResponse, DatabaseInfo, ForeignKeyInfo, IndexInfo, QueryResult, TableInfo, TriggerInfo,
+    CompletionAssistantResponse, DatabaseInfo, ForeignKeyInfo, IndexInfo, QueryResult, SqliteBlobDisplay, TableInfo,
+    TriggerInfo,
 };
 
 const SQLITE_DATABASE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 // Probe the common modern and legacy sizes first, then the remaining supported powers of two.
 #[cfg(feature = "sqlite-multiple-ciphers")]
 const SQLITE_LEGACY_PAGE_SIZES: &[i64] = &[4096, 1024, 512, 2048, 8192, 16384, 32768, 65536];
+// SQLite3MC / wxSQLite3 cipher names, tried after SQLCipher compatibility modes.
+#[cfg(feature = "sqlite-multiple-ciphers")]
+const SQLITE3MC_CIPHERS: &[&str] = &["aes256cbc", "aes128cbc", "chacha20"];
+#[cfg(feature = "sqlite-multiple-ciphers")]
+const SQLITE3MC_LEGACY_CIPHERS: &[&str] = &["aes256cbc", "aes128cbc"];
 
 #[derive(Clone)]
 pub struct SqliteHandle {
@@ -277,6 +283,14 @@ fn open_sqlite_handle(
         #[cfg(feature = "sqlite-multiple-ciphers")]
         let attempts = {
             let mut attempts = attempts;
+            for cipher in SQLITE3MC_CIPHERS {
+                attempts.push(SqliteCipherAttempt::Sqlite3Mc(cipher));
+            }
+            for cipher in SQLITE3MC_LEGACY_CIPHERS {
+                for page_size in SQLITE_LEGACY_PAGE_SIZES {
+                    attempts.push(SqliteCipherAttempt::Sqlite3McLegacy { cipher, page_size: *page_size });
+                }
+            }
             attempts.extend(SQLITE_LEGACY_PAGE_SIZES.iter().copied().map(SqliteCipherAttempt::Rc4Legacy));
             attempts
         };
@@ -319,6 +333,13 @@ enum SqliteCipherAttempt {
     SqlCipher(i64),
     #[cfg(feature = "sqlite-multiple-ciphers")]
     Rc4Legacy(i64),
+    #[cfg(feature = "sqlite-multiple-ciphers")]
+    Sqlite3Mc(&'static str),
+    #[cfg(feature = "sqlite-multiple-ciphers")]
+    Sqlite3McLegacy {
+        cipher: &'static str,
+        page_size: i64,
+    },
 }
 
 fn open_sqlite_connection(path: &str, create_if_missing: bool, is_wal: bool) -> Result<Connection, String> {
@@ -413,6 +434,15 @@ fn apply_sqlite_cipher_key(
             conn.pragma_update(None, "legacy", 1).map_err(|e| format!("RC4 compatibility setup failed: {e}"))?;
             conn.pragma_update(None, "legacy_page_size", page_size)
                 .map_err(|e| format!("RC4 legacy page size setup failed: {e}"))?;
+        }
+        SqliteCipherAttempt::Sqlite3Mc(cipher) => {
+            conn.pragma_update(None, "cipher", cipher).map_err(|e| format!("SQLite cipher setup failed: {e}"))?;
+        }
+        SqliteCipherAttempt::Sqlite3McLegacy { cipher, page_size } => {
+            conn.pragma_update(None, "cipher", cipher).map_err(|e| format!("SQLite cipher setup failed: {e}"))?;
+            conn.pragma_update(None, "legacy", 1).map_err(|e| format!("SQLite3MC legacy setup failed: {e}"))?;
+            conn.pragma_update(None, "legacy_page_size", page_size)
+                .map_err(|e| format!("SQLite3MC legacy page size setup failed: {e}"))?;
         }
     }
     conn.pragma_update(None, "key", cipher_key).map_err(|e| format!("SQLite encryption key setup failed: {e}"))?;
@@ -1337,6 +1367,73 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    #[cfg(feature = "sqlite-multiple-ciphers")]
+    #[tokio::test]
+    async fn sqlite3mc_ciphers_open_wxsqlite3_encrypted_databases() {
+        let key = "wxsqlite3-password";
+        for cipher in ["aes256cbc", "aes128cbc", "chacha20"] {
+            let path = std::env::temp_dir().join(format!("dbx-sqlite3mc-{cipher}-{}.db", uuid::Uuid::new_v4()));
+            {
+                let conn = Connection::open_with_flags(
+                    &path,
+                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+                )
+                .expect("create SQLite3MC encrypted sqlite");
+                conn.pragma_update(None, "cipher", cipher).expect("select SQLite3MC cipher");
+                conn.pragma_update(None, "key", key).expect("set SQLite3MC key");
+                conn.execute_batch("CREATE TABLE t (name TEXT); INSERT INTO t VALUES ('wxsqlite3');")
+                    .expect("write SQLite3MC encrypted sqlite");
+            }
+            assert!(!path_has_sqlite_header(&path).expect("inspect SQLite3MC header"), "{cipher}");
+
+            let reopened = connect_path_with_cipher_key_and_extensions(path.to_str().unwrap(), key, Vec::new())
+                .await
+                .unwrap_or_else(|err| panic!("open SQLite3MC {cipher} database: {err}"));
+            let result = execute_query(&reopened, "SELECT name FROM t").await.expect("read SQLite3MC database");
+            assert_eq!(result.rows[0][0], serde_json::json!("wxsqlite3"), "{cipher}");
+
+            if cipher == "aes256cbc" {
+                let wrong_key =
+                    match connect_path_with_cipher_key_and_extensions(path.to_str().unwrap(), "wrong key", Vec::new())
+                        .await
+                    {
+                        Ok(_) => panic!("wrong key must fail for SQLite3MC {cipher}"),
+                        Err(err) => err,
+                    };
+                assert!(wrong_key.contains("Encrypted SQLite database unlock failed"), "{wrong_key}");
+            }
+
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[cfg(feature = "sqlite-multiple-ciphers")]
+    #[tokio::test]
+    async fn sqlite3mc_legacy_wxsqlite3_database_with_1024_page_size_opens() {
+        let path = std::env::temp_dir().join(format!("dbx-sqlite3mc-legacy-{}.db", uuid::Uuid::new_v4()));
+        let key = "wxsqlite3-legacy";
+        let page_size = 1024;
+        {
+            let conn =
+                Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
+                    .expect("create legacy SQLite3MC encrypted sqlite");
+            conn.pragma_update(None, "cipher", "aes256cbc").expect("select SQLite3MC AES-256 cipher");
+            conn.pragma_update(None, "legacy", 1).expect("set SQLite3MC legacy mode");
+            conn.pragma_update(None, "legacy_page_size", page_size).expect("set SQLite3MC legacy page size");
+            conn.pragma_update(None, "key", key).expect("set SQLite3MC key");
+            conn.execute_batch("CREATE TABLE t (name TEXT); INSERT INTO t VALUES ('legacy-wxsqlite3');")
+                .expect("write legacy SQLite3MC encrypted sqlite");
+        }
+
+        let reopened = connect_path_with_cipher_key_and_extensions(path.to_str().unwrap(), key, Vec::new())
+            .await
+            .expect("open legacy SQLite3MC encrypted sqlite");
+        let result = execute_query(&reopened, "SELECT name FROM t").await.expect("read legacy SQLite3MC database");
+        assert_eq!(result.rows[0][0], serde_json::json!("legacy-wxsqlite3"));
+
+        let _ = std::fs::remove_file(path);
+    }
+
     #[cfg(not(any(feature = "sqlite-sqlcipher", feature = "sqlite-multiple-ciphers")))]
     #[tokio::test]
     async fn sqlcipher_key_requires_sqlcipher_feature() {
@@ -1974,7 +2071,7 @@ mod tests {
         let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
         execute_query(
             &pool,
-            "CREATE TABLE account(id INTEGER PRIMARY KEY, display_name TEXT); CREATE VIEW account_view AS SELECT id FROM account; CREATE TABLE audit_log(id INTEGER);",
+            "CREATE TABLE account(id INTEGER PRIMARY KEY, display_name TEXT, upper_name TEXT AS (upper(display_name))); CREATE VIEW account_view AS SELECT id FROM account; CREATE TABLE audit_log(id INTEGER);",
         )
         .await
         .expect("setup schema");
@@ -2026,8 +2123,8 @@ mod tests {
         .await
         .expect("column completion");
 
-        assert_eq!(columns.candidates.len(), 1);
-        assert_eq!(columns.candidates[0].name, "display_name");
+        let names = columns.candidates.iter().map(|candidate| candidate.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, ["display_name", "upper_name"]);
         assert_eq!(columns.candidates[0].data_type.as_deref(), Some("TEXT"));
     }
 
@@ -2236,10 +2333,11 @@ pub async fn list_tables(pool: &SqliteHandle, schema: &str) -> Result<Vec<TableI
 pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
     if pool.is_remote() {
         let schema = remote_schema_name(schema);
-        let sql = format!("PRAGMA {}.table_info({})", sqlite_quote_ident(&schema), sqlite_quote_string(table));
+        let sql = format!("PRAGMA {}.table_xinfo({})", sqlite_quote_ident(&schema), sqlite_quote_string(table));
         return Ok(query_remote_rows(pool, &sql)
             .await?
             .into_iter()
+            .filter(|row| i64::from(json_cell_i32(row, 6)) != super::SQLITE_HIDDEN_COLUMN)
             .map(|row| {
                 let name = json_cell_text(&row, 1);
                 let is_pk = json_cell_i32(&row, 5) > 0;
@@ -2256,7 +2354,7 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
                         }
                     },
                     is_primary_key: is_pk,
-                    extra: None,
+                    extra: super::sqlite_generated_column_extra(json_cell_i32(&row, 6).into()),
                     comment: None,
                     numeric_precision: None,
                     numeric_scale: None,
@@ -2274,19 +2372,23 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
     tokio::task::spawn_blocking(move || {
         pool.with_connection(|conn| {
             let schema = sqlite_schema_name_for_connection(conn, &requested_schema)?;
-            let sql = format!("PRAGMA {}.table_info({})", sqlite_quote_ident(&schema), sqlite_quote_string(&table));
+            let sql = format!("PRAGMA {}.table_xinfo({})", sqlite_quote_ident(&schema), sqlite_quote_string(&table));
             let autoincrement_columns = sqlite_autoincrement_pk_columns(conn, &schema, &table).unwrap_or_default();
             let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([], |row| {
+                    let hidden: i64 = row.get("hidden")?;
+                    if hidden == super::SQLITE_HIDDEN_COLUMN {
+                        return Ok(None);
+                    }
                     let name: String = row.get("name")?;
                     let is_pk = row.get::<_, i32>("pk")? > 0;
                     let extra = if is_pk && autoincrement_columns.contains(&name.to_ascii_lowercase()) {
                         Some("autoincrement".to_string())
                     } else {
-                        None
+                        super::sqlite_generated_column_extra(hidden)
                     };
-                    Ok(ColumnInfo {
+                    Ok(Some(ColumnInfo {
                         name,
                         data_type: row.get("type")?,
                         is_nullable: row.get::<_, i32>("notnull")? == 0,
@@ -2300,10 +2402,10 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
                         enum_values: None,
                         metadata_capabilities: Some(ColumnMetadataCapabilities::default_only()),
                         ..Default::default()
-                    })
+                    }))
                 })
                 .map_err(|e| e.to_string())?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+            rows.filter_map(Result::transpose).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
         })
     })
     .await
@@ -2467,15 +2569,17 @@ fn sqlite_completion_columns(
         return Ok(Vec::new());
     };
     let schema = sqlite_completion_schema(request);
-    let sql = format!("PRAGMA {}.table_info({})", sqlite_quote_ident(&schema), sqlite_quote_string(table));
+    let sql = format!("PRAGMA {}.table_xinfo({})", sqlite_quote_ident(&schema), sqlite_quote_string(table));
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |row| Ok((row.get::<_, String>("name")?, row.get::<_, String>("type")?)))
+        .query_map([], |row| {
+            Ok((row.get::<_, String>("name")?, row.get::<_, String>("type")?, row.get::<_, i64>("hidden")?))
+        })
         .map_err(|e| e.to_string())?;
     let mut candidates = Vec::new();
     for row in rows {
-        let (name, data_type) = row.map_err(|e| e.to_string())?;
-        if !sqlite_completion_name_matches(&name, request) {
+        let (name, data_type, hidden) = row.map_err(|e| e.to_string())?;
+        if hidden == super::SQLITE_HIDDEN_COLUMN || !sqlite_completion_name_matches(&name, request) {
             continue;
         }
         candidates.push(CompletionAssistantCandidate {
@@ -3206,6 +3310,7 @@ pub async fn list_indexes(pool: &SqliteHandle, schema: &str, table: &str) -> Res
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             });
         }
         return Ok(indexes);
@@ -3266,6 +3371,7 @@ pub async fn list_indexes(pool: &SqliteHandle, schema: &str, table: &str) -> Res
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 });
             }
             Ok(indexes)
@@ -3747,13 +3853,13 @@ fn execute_query_blocking_with_foreign_key_policy(
                             break 'read;
                         }
                     }
-                    let value = value_ref_to_json(raw, Some(column_type));
+                    let (value, display) = value_ref_to_json(raw, Some(column_type));
                     if budget.as_mut().is_some_and(|limit| !limit.charge(super::snapshot_value_bytes(&value))) {
                         truncated = true;
                         break 'read;
                     }
                     if let (Some(locators), ValueRef::Blob(bytes)) = (&mut locators, raw) {
-                        locators.record(result_rows.len(), i, Some(bytes));
+                        locators.record_sqlite(result_rows.len(), i, Some(bytes), display);
                     }
                     values.push(value);
                 }
@@ -3809,30 +3915,37 @@ fn execute_query_blocking_with_foreign_key_policy(
     })
 }
 
-fn value_ref_to_json(value: ValueRef<'_>, column_decl_type: Option<&str>) -> serde_json::Value {
-    match value {
+fn value_ref_to_json(
+    value: ValueRef<'_>,
+    column_decl_type: Option<&str>,
+) -> (serde_json::Value, Option<SqliteBlobDisplay>) {
+    let json = match value {
         ValueRef::Null => serde_json::Value::Null,
         ValueRef::Integer(v) => super::safe_i64_to_json(v),
         ValueRef::Real(v) => {
             serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
         }
         ValueRef::Text(v) => serde_json::Value::String(String::from_utf8_lossy(v).to_string()),
-        ValueRef::Blob(v) => sqlite_blob_value_to_json(v, column_decl_type),
-    }
+        ValueRef::Blob(v) => {
+            let (json, display) = sqlite_blob_value_to_json(v, column_decl_type);
+            return (json, Some(display));
+        }
+    };
+    (json, None)
 }
 
-fn sqlite_blob_value_to_json(bytes: &[u8], column_decl_type: Option<&str>) -> serde_json::Value {
+fn sqlite_blob_value_to_json(bytes: &[u8], column_decl_type: Option<&str>) -> (serde_json::Value, SqliteBlobDisplay) {
     if is_sqlite_text_affinity(column_decl_type) {
         // SQLite columns can hold BLOB values even when declared as TEXT.
         // Match common clients by showing valid UTF-8 bytes as text for text-affinity columns.
         if let Ok(text) = std::str::from_utf8(bytes) {
-            return serde_json::Value::String(text.to_string());
+            return (serde_json::Value::String(text.to_string()), SqliteBlobDisplay::Utf8);
         }
     }
-    super::binary_value_to_json(bytes)
+    (super::binary_value_to_json(bytes), SqliteBlobDisplay::Hex)
 }
 
-fn is_sqlite_text_affinity(column_decl_type: Option<&str>) -> bool {
+pub fn is_sqlite_text_affinity(column_decl_type: Option<&str>) -> bool {
     let upper = column_decl_type.unwrap_or("").to_ascii_uppercase();
     upper.contains("CHAR") || upper.contains("CLOB") || upper.contains("TEXT")
 }

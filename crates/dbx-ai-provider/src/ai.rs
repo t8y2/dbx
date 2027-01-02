@@ -2102,6 +2102,10 @@ fn ai_endpoint_is_loopback(config: &AiConfig) -> bool {
 }
 
 pub fn build_ai_http_client(config: &AiConfig, timeout_secs: u64) -> Result<reqwest::Client, String> {
+    ai_http_client_builder(config, timeout_secs)?.build().map_err(|e| e.to_string())
+}
+
+fn ai_http_client_builder(config: &AiConfig, timeout_secs: u64) -> Result<reqwest::ClientBuilder, String> {
     let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(timeout_secs));
     if config.skip_tls_verify {
         builder = builder.danger_accept_invalid_certs(true);
@@ -2114,7 +2118,7 @@ pub fn build_ai_http_client(config: &AiConfig, timeout_secs: u64) -> Result<reqw
         let proxy = reqwest::Proxy::all(&proxy_url).map_err(|e| format!("Invalid AI proxy URL: {e}"))?;
         builder = builder.proxy(proxy);
     }
-    builder.build().map_err(|e| e.to_string())
+    Ok(builder)
 }
 
 // ---------------------------------------------------------------------------
@@ -5399,7 +5403,9 @@ pub async fn stream_with_tools(
     }
 
     let stream_timeout = if runtime_thinking_enabled(config) { 600 } else { 120 };
-    let client = build_ai_http_client(config, stream_timeout)?;
+    // reqwest only applies this default when the request has no custom User-Agent.
+    let client =
+        ai_http_client_builder(config, stream_timeout)?.user_agent("DBX").build().map_err(|e| e.to_string())?;
 
     let accumulator = Arc::new(std::sync::Mutex::new(StreamingToolCallAccumulator::new()));
 
@@ -7646,6 +7652,50 @@ mod tests {
         assert!(unauthenticated_headers.get(AUTHORIZATION).is_none());
         assert!(unauthenticated_headers.get("x-api-key").is_none());
         assert_eq!(unauthenticated_headers.get("anthropic-version").unwrap(), "2023-06-01");
+    }
+
+    #[tokio::test]
+    async fn agent_stream_defaults_to_dbx_unless_user_agent_is_configured() {
+        const RESPONSE: &str =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let tools = [crate::agent_events::ToolDefinition {
+            name: "get_tables".into(),
+            description: "List tables".into(),
+            parameters: serde_json::json!({"type": "object"}),
+            read_only: true,
+            parallel_ok: true,
+        }];
+        for (agent, custom, expected) in
+            [(false, None, None), (true, Some("Gateway/1"), Some("Gateway/1")), (true, None, Some("DBX"))]
+        {
+            let (endpoint, server) = spawn_json_capture_server("text/event-stream", RESPONSE).await;
+            let mut config = test_config(AiProvider::Openai);
+            config.endpoint = endpoint.trim_end_matches("/messages").to_string();
+            config.api_key = "test-key".to_string();
+            config.api_style = AiApiStyle::Completions;
+            config.max_retries = Some(0);
+            if let Some(value) = custom {
+                config.custom_headers.insert("uSeR-aGeNt".into(), value.into());
+            }
+            let request = prompt_cache_test_request(config, None);
+            if agent {
+                stream_with_tools(&request.config, &request, "ua", &tools, &Notify::new(), |_| {}).await.unwrap();
+            } else {
+                stream("ua", &request, &Notify::new(), |_| {}).await.unwrap();
+            }
+            let captured = server.await.unwrap();
+            assert!(captured.headers.starts_with("POST /v1/chat/completions "));
+            assert_eq!(captured.body["stream"], true);
+            assert_eq!(captured.body["tools"].is_array(), agent);
+            let values: Vec<_> = captured
+                .headers
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .filter(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+                .map(|(_, value)| value.trim())
+                .collect();
+            assert_eq!(values, expected.as_slice());
+        }
     }
 
     #[test]

@@ -12,17 +12,25 @@ const backend = vi.hoisted(() => ({
   getSqlServerColumnMetadata: vi.fn(),
   importTableFile: vi.fn(),
   previewTableImportCreateSql: vi.fn(),
+  previewTableImportWriteSql: vi.fn(),
+  onPreview: vi.fn(),
   cancelTableImport: vi.fn(),
-  previewTableImportFile: vi.fn(async (file: File, options: { parseOptions?: { decodeFormulaGuard?: boolean } }) => ({
-    fileName: file.name,
-    filePath: `/fixtures/${file.name}`,
-    fileType: file.name.endsWith(".sql") ? "sql" : "csv",
-    sizeBytes: 5,
-    columns: [file.name.startsWith("guarded") ? (options.parseOptions?.decodeFormulaGuard ? "=id" : "'=id") : "id"],
-    rows: [[1]],
-    totalRows: 1,
-    sourceFingerprint: file.name,
-  })),
+  previewTableImportFile: vi.fn(async (file: File, options: { sourceFormat?: string; parseOptions?: { decodeFormulaGuard?: boolean } }) => {
+    const override = await backend.onPreview(file, options);
+    if (file.name === "bad.csv") throw new Error("invalid batch source");
+    return {
+      sheets: options.sourceFormat === "excel" ? ["First", "Skip", "Last"] : undefined,
+      fileName: file.name,
+      filePath: `/fixtures/${file.name}`,
+      fileType: options.sourceFormat ?? (file.name.endsWith(".sql") ? "sql" : "csv"),
+      sizeBytes: 5,
+      columns: [file.name.startsWith("guarded") ? (options.parseOptions?.decodeFormulaGuard ? "=id" : "'=id") : "id"],
+      rows: [[1]],
+      totalRows: 1,
+      sourceFingerprint: file.name,
+      ...override,
+    };
+  }),
 }));
 vi.mock("@/lib/backend/api", () => ({
   ...backend,
@@ -72,7 +80,7 @@ async function openWithCsv(prefillTable?: string, names = ["incoming.csv"]) {
   app.mount(host);
   await vi.waitFor(() => expect(dialog()?.querySelector('input[type="file"]')).toBeInstanceOf(HTMLInputElement));
   const input = dialog()!.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: names.map((name) => new File(["id\n1\n"], name)) });
+  Object.defineProperty(input, "files", { configurable: true, value: names.map((name) => new File(["id\n1\n"], name)) });
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await vi.waitFor(() => expect(dialog()?.textContent).toContain("1 rows, 1 columns"));
 }
@@ -187,6 +195,130 @@ describe("TableImportDialog", () => {
     await click("Start Import");
     await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
     expect(backend.importTableFile.mock.calls[0]?.[0].batchSize).toBe(expected);
+  });
+
+  it.each([[["first.csv", "skip.csv", "last.csv"]], [["many.xlsx"]]])("appends only selected inputs from %j to an existing table without creating or truncating it", async (files) => {
+    backend.importTableFile.mockImplementation(async (request: TableImportRequest) => ({ importId: request.importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv("customers", files);
+    const tasks = dialog()!.querySelectorAll<HTMLInputElement>("input[type=checkbox][aria-label]");
+    expect(tasks).toHaveLength(3);
+    tasks[1].click();
+    await click("Next");
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledTimes(2));
+    for (const [request] of backend.importTableFile.mock.calls) {
+      expect(request).toMatchObject({ table: "customers", createTable: false, mode: "append", mappings: [{ sourceColumn: "id", targetColumn: "id" }] });
+      expect(request.mappings[0]).not.toHaveProperty("targetDataType");
+    }
+    if (files.length === 1) expect(backend.importTableFile.mock.calls.map(([request]) => request.parseOptions.sheetName)).toEqual([null, "Last"]);
+    expect(backend.previewTableImportCreateSql).not.toHaveBeenCalled();
+  });
+
+  it.each([[["a.csv", "b.csv"]], [["many.xlsx"]]])("falls back to positions when no header matches in %j", async (files) => {
+    backend.getColumns.mockResolvedValue([{ name: "customer_key", data_type: "integer", is_nullable: false, is_primary_key: true }]);
+    backend.importTableFile.mockImplementation(async (request: TableImportRequest) => ({ importId: request.importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv("customers", files);
+    await click("Next");
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledTimes(files.length === 1 ? 3 : 2));
+    for (const [request] of backend.importTableFile.mock.calls) {
+      expect(request).toMatchObject({ table: "customers", createTable: false, mode: "append", mappings: [{ sourceColumn: "id", targetColumn: "customer_key" }] });
+    }
+  });
+
+  it("keeps append and create separate when switching sheets in the same file", async () => {
+    backend.importTableFile.mockImplementation(async (request: TableImportRequest) => ({ importId: request.importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv("customers", ["many.xlsx"]);
+    const inputs = dialog()!.querySelectorAll<HTMLInputElement>("input[type=checkbox][aria-label]");
+    const focusSheet = (i: number) => inputs[i].parentElement!.querySelector("button")!.click();
+    const create = () => dialog()!.querySelector<HTMLButtonElement>('[data-testid="import-mode-create"]')!;
+    focusSheet(1);
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("customers"));
+    create().click();
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("→ Create table"));
+    focusSheet(0);
+    await vi.waitFor(() => expect(dialog()?.querySelector('[data-testid="import-mode-existing"]')?.className).toContain("border-primary"));
+    await click("Next");
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledTimes(3));
+    const requests = backend.importTableFile.mock.calls.map(([req]) => req);
+    expect(requests.map((req) => req.createTable)).toEqual([false, true, false]);
+    expect(requests.map((req) => req.table)).toEqual(["customers", expect.stringContaining("Skip"), "customers"]);
+    expect(requests[1].mappings[0].targetDataType).toBeTruthy();
+    expect(requests[2].mappings[0]).not.toHaveProperty("targetDataType");
+  });
+
+  function changeDataStart(row: number) {
+    const field = Array.from(dialog()!.querySelectorAll<HTMLInputElement>('input[type="number"][min="1"]')).find((x) => x.parentElement?.textContent?.includes(en.tableImport.dataStartRow));
+    expect(field).toBeDefined();
+    field!.value = String(row);
+    field!.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  it("unselects a sheet that becomes empty without selecting manually skipped sheets", async () => {
+    await openWithCsv("customers", ["many.xlsx"]);
+    const boxes = dialog()!.querySelectorAll<HTMLInputElement>("input[type=checkbox][aria-label]");
+    boxes[1].click();
+    backend.onPreview.mockResolvedValueOnce({ rows: [], totalRows: 0 });
+    changeDataStart(3);
+    await vi.waitFor(() => expect(boxes[0].disabled).toBe(true));
+    expect(Array.from(boxes, (x) => x.checked)).toEqual([false, false, true]);
+    await click("Next");
+    await click("Next");
+    expect(buttons("Start Import")[0]?.disabled).toBe(false);
+  });
+
+  it("keeps a failed batch reload invalid across task switches until a full retry", async () => {
+    await openWithCsv("customers", ["many.xlsx"]);
+    backend.onPreview.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("second sheet failed"));
+    changeDataStart(3);
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("second sheet failed"));
+    const boxes = dialog()!.querySelectorAll<HTMLInputElement>("input[type=checkbox][aria-label]");
+    boxes[2].parentElement!.querySelector("button")!.click();
+    await vi.waitFor(() => expect(buttons("Next")[0]?.disabled).toBe(true));
+    changeDataStart(4);
+    await click("Next");
+    await click("Next");
+    expect(buttons("Start Import")[0]?.disabled).toBe(false);
+  });
+
+  it("maps earlier worksheets when existing columns arrive during later previews", async () => {
+    const columns = Promise.withResolvers<unknown[]>();
+    backend.getColumns.mockReturnValue(columns.promise);
+    backend.onPreview.mockResolvedValueOnce({}).mockImplementationOnce(async () => {
+      columns.resolve([{ name: "id", data_type: "integer", is_nullable: false, is_primary_key: true }]);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    await openWithCsv("customers", ["many.xlsx"]);
+    await click("Next");
+    await click("Next");
+    expect(buttons("Start Import")[0]?.disabled).toBe(false);
+  });
+
+  it("previews a selected worksheet after unchecking the current sheet", async () => {
+    await openWithCsv("customers", ["many.xlsx"]);
+    backend.previewTableImportWriteSql.mockResolvedValue({ sql: "INSERT", sampleRows: 1 });
+    dialog()!.querySelector<HTMLInputElement>("input[type=checkbox][aria-label]")!.click();
+    await click("Next");
+    await click("Next");
+    await click("Preview import SQL");
+    await vi.waitFor(() => expect(backend.previewTableImportWriteSql).toHaveBeenCalledWith(expect.objectContaining({ parseOptions: expect.objectContaining({ sheetName: "Skip" }) })));
+  });
+
+  it("invalidates the previous preview when a replacement batch fails", async () => {
+    await openWithCsv("customers");
+    await click("Back");
+    await vi.waitFor(() => expect(buttons("Back")).toHaveLength(0));
+    const input = dialog()!.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: ["first.csv", "bad.csv"].map((name) => new File(["id\n1\n"], name)) });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("invalid batch source"));
+    expect(buttons("Next").some((btn) => !btn.disabled)).toBe(false);
+    expect(dialog()?.textContent).not.toContain("incoming.csv");
+    expect(backend.importTableFile).not.toHaveBeenCalled();
   });
 
   it("imports into the selected table by default and shows only the active Cancel action", async () => {

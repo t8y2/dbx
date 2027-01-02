@@ -191,3 +191,22 @@ it("avoids an orphan second column for single-level databases and keeps option i
   expect(limitRow.classList.contains("justify-between")).toBe(false);
   expect(host.querySelector('input[aria-label="databaseExport.rowsPerTableLimit"]')).not.toBeNull();
 });
+
+it("restores visible scrollbars on the connection/schema dropdowns and pairs the idle cancel button with an X icon (#17960)", async () => {
+  const host = await mountDialog({
+    prefillConnectionId: postgresConnection.id,
+    prefillDatabase: "analytics_dw",
+    prefillSchema: "public",
+  });
+
+  const contents = [...host.querySelectorAll<HTMLElement>('[data-slot="select-content"]')];
+  const scrollbarContents = contents.filter((content) => content.classList.contains("dbx-select-visible-scrollbar"));
+  // Only the two reported dropdowns (source connection + schema) opt in; the database dropdown keeps the default look.
+  expect(scrollbarContents).toHaveLength(2);
+  expect(contents[0]!.classList.contains("dbx-select-visible-scrollbar")).toBe(true);
+  expect(contents[contents.length - 1]!.classList.contains("dbx-select-visible-scrollbar")).toBe(true);
+
+  const idleCancelButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "transfer.cancel");
+  expect(idleCancelButton).toBeDefined();
+  expect(idleCancelButton!.querySelector("svg")).not.toBeNull();
+});

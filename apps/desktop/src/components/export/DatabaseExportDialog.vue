@@ -1302,7 +1302,7 @@ watch(
                   <SelectValue :placeholder="t('diff.selectConnection')" />
                 </div>
               </SelectTrigger>
-              <SelectContent position="popper" align="start">
+              <SelectContent position="popper" align="start" class="dbx-select-visible-scrollbar">
                 <SelectItem v-for="c in sqlConnections" :key="c.id" :value="c.id">
                   <div class="flex min-w-0 items-center gap-2">
                     <DatabaseIcon :db-type="c.driver_profile || c.db_type" class="w-3.5 h-3.5 shrink-0" />
@@ -1365,7 +1365,7 @@ watch(
                 <SelectTrigger class="h-8 w-full text-xs">
                   <SelectValue :placeholder="t('diff.selectSchema')" />
                 </SelectTrigger>
-                <SelectContent position="popper" align="start">
+                <SelectContent position="popper" align="start" class="dbx-select-visible-scrollbar">
                   <SelectItem v-if="store.getConfig(connectionId)?.db_type === 'postgres'" :value="POSTGRES_ALL_SCHEMAS">{{ t("databaseExport.allSchemas") }}</SelectItem>
                   <SelectItem v-for="s in schemas" :key="s" :value="s">{{ s }}</SelectItem>
                 </SelectContent>
@@ -1614,6 +1614,7 @@ watch(
       <DialogFooter>
         <template v-if="!isExporting && !exportDone && !exportError && !exportCancelled">
           <Button variant="outline" size="sm" @click="open = false">
+            <X class="w-3.5 h-3.5 mr-1.5" />
             {{ t("transfer.cancel") }}
           </Button>
           <Button size="sm" :disabled="!canExport" @click="startExport">
@@ -1661,5 +1662,33 @@ watch(
   100% {
     transform: translateX(250%);
   }
+}
+</style>
+
+<style>
+/* reka-ui injects a global rule hiding the select viewport scrollbar
+ * (scrollbar-width: none / ::-webkit-scrollbar { display: none }).
+ * Restore a visible scrollbar for this dialog's long connection/schema lists (#17960). */
+.dbx-select-visible-scrollbar [data-reka-select-viewport] {
+  scrollbar-width: thin !important;
+  -ms-overflow-style: auto !important;
+}
+.dbx-select-visible-scrollbar [data-reka-select-viewport]::-webkit-scrollbar {
+  display: block !important;
+  width: var(--dbx-workspace-scrollbar-size);
+}
+.dbx-select-visible-scrollbar [data-reka-select-viewport]::-webkit-scrollbar-track,
+.dbx-select-visible-scrollbar [data-reka-select-viewport]::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.dbx-select-visible-scrollbar [data-reka-select-viewport]::-webkit-scrollbar-thumb {
+  background: var(--dbx-workspace-scrollbar-thumb);
+  border: var(--dbx-workspace-scrollbar-inset) solid transparent;
+  background-clip: content-box;
+  border-radius: 9999px;
+}
+.dbx-select-visible-scrollbar [data-reka-select-viewport]::-webkit-scrollbar-thumb:hover,
+.dbx-select-visible-scrollbar [data-reka-select-viewport]::-webkit-scrollbar-thumb:active {
+  background-color: var(--dbx-workspace-scrollbar-thumb-active);
 }
 </style>

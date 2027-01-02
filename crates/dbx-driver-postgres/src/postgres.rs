@@ -460,7 +460,7 @@ fn decode_pg_numeric_binary(raw: &[u8]) -> Option<String> {
         _ => return None,
     }
 
-    let digits = raw[8..].chunks_exact(2).map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]])).collect::<Vec<_>>();
+    let digits = raw[8..].as_chunks::<2>().0.iter().map(|chunk| u16::from_be_bytes(*chunk)).collect::<Vec<_>>();
     if digits.iter().any(|digit| *digit > 9999) {
         return None;
     }
@@ -538,8 +538,7 @@ fn normalize_pg_money_text(value: &str) -> Option<String> {
         return None;
     }
 
-    let decimal_separator =
-        numeric.rfind(|ch: char| matches!(ch, '.' | ',')).filter(|index| numeric.len() - index - 1 == 2);
+    let decimal_separator = numeric.rfind(['.', ',']).filter(|index| numeric.len() - index - 1 == 2);
     let (whole, fraction) = match decimal_separator {
         Some(index) => (&numeric[..index], &numeric[index + 1..]),
         None => (numeric.as_str(), "00"),
@@ -975,8 +974,7 @@ fn decode_pgvector_bytes(raw: &[u8]) -> Option<Vec<f32>> {
     if raw.len() != expected_len {
         return None;
     }
-    let floats: Vec<f32> =
-        raw[4..].chunks_exact(4).map(|chunk| f32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).collect();
+    let floats: Vec<f32> = raw[4..].as_chunks::<4>().0.iter().map(|chunk| f32::from_be_bytes(*chunk)).collect();
     Some(floats)
 }
 
@@ -1805,7 +1803,9 @@ fn decode_pg_text_wkb(value: &str) -> Option<super::wkb::DecodedGeometry> {
     }
     let bytes = hex
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let text = std::str::from_utf8(pair).ok()?;
             u8::from_str_radix(text, 16).ok()

@@ -318,6 +318,11 @@ impl PulsarApiProfile {
         format!("/admin/v2/{domain}/{}/backlogQuota", encode_topic_path(topic_path))
     }
 
+    /// For reading: `backlogQuota` of a topic only takes POST and DELETE.
+    pub fn topic_backlog_quota_map_path(&self, domain: &str, topic_path: &str) -> String {
+        format!("/admin/v2/{domain}/{}/backlogQuotaMap", encode_topic_path(topic_path))
+    }
+
     pub fn topic_retention_path(&self, domain: &str, topic_path: &str) -> String {
         format!("/admin/v2/{domain}/{}/retention", encode_topic_path(topic_path))
     }

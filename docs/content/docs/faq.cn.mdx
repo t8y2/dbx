@@ -42,6 +42,18 @@ description: DBX 常见问题：连接数据保存在哪里、如何备份、如
   <p>升级已有安装前，请先阅读[数据安全升级与迁移说明](/cn/docs/data-security-migration)。</p>
 </Accordions>
 
+## 内网升级 Windows 版时可以换用标准安装包吗？
+
+**可以，前提是当前 Windows 用户能使用已安装的 WebView2 运行时，且版本满足新版 DBX 的要求。** 在 Windows 10/11 x64 上，首次用内网离线安装包装好系统运行时后，后续的标准安装包会先检查本机的运行时。标准包仍需要 WebView2 才能启动 DBX。
+
+1. 在目标机器上以日常使用 DBX 的账号确认当前版本能启动。核对目标版本的发布说明，确认 Windows 版本、架构和运行时要求。能运行旧版并不能保证符合新版要求。
+2. 从可联网的机器下载同一目标版本的 `x64-setup.exe` 和 `x64-offline-setup.exe`，带到内网。备份配置，退出所有 DBX 实例，再按原安装方式更新。运行时缺失、过旧或无法确认时，直接选离线包。标准包可能需要联网补装运行时。
+3. 用原账号重新打开 DBX，在「关于」中核对版本。若提示运行时缺失或版本过低，在支持的系统上使用同版离线包补装后重试。
+
+`x64-win7-server2008r2-offline-setup.exe` 随应用携带固定版本的运行时。旧系统安装过该包不代表已经具备标准包所需的系统运行时。请继续使用匹配旧系统的安装包。
+
+以上适用于手动选择 Windows 安装版 EXE，不涉及便携 ZIP、MSI 或应用内自动更新。数据库离线驱动需另行准备。
+
 ## Linux 下的 NVIDIA 加速与启动回退
 
 在原生 Wayland 下，DBX 会在检测到可用的 NVIDIA 渲染设备、555 或更新的驱动和 WebKitGTK 2.52.6 或更新版本时尝试保留 GPU 加速。AppImage、已知有问题的发行版构建和无法确认设备或版本的 NVIDIA 环境仍使用兼容模式。Nouveau、纯软件渲染和部分有兼容性问题的 AMD 设备仍沿用原有保护。
@@ -80,6 +92,19 @@ DBX_LINUX_FLOATING_FRAME=1 dbx
 DBX 启动时会在终端输出窗口的创建方式：`[WINDOW] Linux main window compositing=…; native_wayland=…; dmabuf_renderer_disabled=…; floating_frame=…`。反馈问题时请附上这一行。
 
 如果默认的不透明窗口仍有问题，请在反馈中提供 DBX 版本、安装方式、KDE/Plasma 版本、Wayland/X11 会话类型、显卡及驱动信息，以及系统 WebKitGTK 版本。
+
+## PostgreSQL 外部表报错时，怎样判断问题出在哪个库？
+
+如果对象树双击能读到数据，但 SQL 标签出现 `relation does not exist`（`42P01`），或从 SQL 打开的结构页提示找不到表，先按[查询编辑器中的步骤](/cn/docs/query-editor)核对当前数据库。之后在同一标签检查本地对象类型，把 `ext.orders` 换成实际的 Schema 和表名。
+
+```sql
+SELECT c.relkind FROM pg_catalog.pg_class c
+WHERE c.oid = to_regclass('ext.orders');
+```
+
+- 无结果时，检查 `IMPORT FOREIGN SCHEMA` 的目标库和目标 Schema。若执行过 `ALTER FOREIGN TABLE ... RENAME TO`，请用新名称查询。确认后从目标库重新打开结构页。
+- 返回 `f` 表示本地外部表存在。此检查不会访问远端。若读取数据仍失败，请保留完整错误，检查外部服务器、用户映射、远端对象名称和读取权限。
+- 返回其他值时，当前库解析到了同名的其他对象。先确认目标再执行后续 SQL。
 
 ## PostgreSQL / openGauss 中文乱码
 

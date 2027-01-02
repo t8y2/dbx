@@ -21,3 +21,12 @@ run `go mod tidy` and run `go test ./...` from the agent directory.
 The password handshake test checks both SM3 and legacy MD5 packets. The SCRAM
 test checks that a server advertising SCRAM-SM3 is answered with the SM3 hash
 algorithm, while ordinary SCRAM-SHA-256 servers keep the existing path.
+
+Preserve the `driver.Validator` implementation in conn_go18.go when updating
+the driver. A protocol error can mark a session bad without returning
+`driver.ErrBadConn`. The session must be dropped on release before a metadata
+retry or fallback borrows a connection (see protocol_retry_test.go).
+
+Keep the typed `UnexpectedSimpleQueryMessage` diagnostic in conn.go as well.
+The sequence reader must distinguish a bad protocol response from an ordinary
+server error with identical wording. The driver never replays a statement.

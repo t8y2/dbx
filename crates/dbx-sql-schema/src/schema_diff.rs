@@ -25,9 +25,13 @@ use crate::types::{
     TableInfo, TriggerInfo,
 };
 
+mod mysql_auto_increment;
 mod mysql_charset;
 mod mysql_defaults;
 mod mysql_version_compat;
+pub use mysql_auto_increment::{
+    MysqlAutoIncrementChange, MysqlAutoIncrementMode, MysqlAutoIncrementOptions, MysqlCounter,
+};
 pub use mysql_charset::{MysqlTableCharset, TableCharsetDiff};
 pub use mysql_version_compat::{
     parse_mysql_server_version, MysqlServerFlavor, MysqlServerVersion, SchemaSyncVersionCompatibilityWarning,
@@ -266,6 +270,8 @@ pub struct TableDiff {
     pub target_table_comment: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_charset: Option<TableCharsetDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_increment_change: Option<MysqlAutoIncrementChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_sql: Option<String>,
 }
@@ -579,6 +585,9 @@ pub struct SchemaDiffPreparationOptions {
     pub table_mappings: Vec<SchemaDiffTableMapping>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_server_version: Option<String>,
+    /// Live MySQL / MariaDB counters captured alongside this comparison's metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_increment: Option<MysqlAutoIncrementOptions>,
 }
 
 const fn default_compare_charset() -> bool {
@@ -1924,6 +1933,7 @@ impl RollbackGraph {
             target_ddl: if recreates_removed_table { diff.target_ddl.clone() } else { diff.ddl.clone() },
             source_table_comment: source_comment,
             target_table_comment: target_comment,
+            auto_increment_change: diff.auto_increment_change.as_ref().and_then(MysqlAutoIncrementChange::inverted),
             table_charset: diff.table_charset.as_ref().map(TableCharsetDiff::inverted),
             sync_sql: None,
         }
@@ -2414,6 +2424,7 @@ impl Default for SchemaDiffPreparationOptions {
             resource_constraint: None,
             field_mappings: Vec::new(),
             table_mappings: Vec::new(),
+            auto_increment: None,
             target_server_version: None,
         }
     }
@@ -2546,6 +2557,7 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
                 target_ddl: target_detail.and_then(|d| d.ddl.clone()),
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             });
@@ -2890,6 +2902,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
 
     for name in table_resolution.source_only {
         let source_detail = source_details.get(name.as_str());
+        let auto_increment_change = mysql_auto_increment::compare(options, &name, None, &[]);
         result.push(TableDiff {
             diff_type: "added".to_string(),
             object_type: Some("table".to_string()),
@@ -2963,6 +2976,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             }),
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change,
             table_charset: None,
             sync_sql: None,
         });
@@ -3022,6 +3036,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             target_ddl: target_detail.and_then(|detail| detail.ddl.clone()),
             source_table_comment: None,
             target_table_comment: target_table_comments.get(name_clone.as_str()).cloned(),
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         });
@@ -3042,6 +3057,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         });
@@ -3062,6 +3078,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             target_ddl: target_details.get(name_clone.as_str()).and_then(|detail| detail.ddl.clone()),
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         });
@@ -3091,6 +3108,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             target_ddl: Some(target_ddl.clone()),
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         });
@@ -3099,7 +3117,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
     for (name, target_name) in table_resolution.pairs {
         let Some(source) = source_details.get(name.as_str()) else { continue };
         let Some(target) = target_details.get(target_name.as_str()) else { continue };
-        let column_diffs = diff_columns_with_identifier_options(
+        let mut column_diffs = diff_columns_with_identifier_options(
             &source.columns,
             &target.columns,
             options.ignore_comments,
@@ -3154,7 +3172,10 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             None
         };
 
-        let has_diff = !column_diffs.is_empty()
+        mysql_auto_increment::prepare_counter_column(options, source, target, &mut column_diffs);
+        let auto_increment_change = mysql_auto_increment::compare(options, &name, Some(&target_name), &column_diffs);
+        let has_diff = auto_increment_change.is_some()
+            || !column_diffs.is_empty()
             || !index_diffs.is_empty()
             || !foreign_key_diffs.is_empty()
             || !trigger_diffs.is_empty()
@@ -3175,6 +3196,7 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             source_table_comment: if has_diff { comment_changed.then_some(source_comment) } else { None },
             target_table_comment: if has_diff { comment_changed.then_some(target_comment) } else { None },
             table_charset,
+            auto_increment_change,
             sync_sql: None,
         });
     }
@@ -6645,6 +6667,22 @@ fn generate_create_table_sql(
     (sql, missing)
 }
 
+fn sqlite_generated_column_requires_migration(column: &ColumnInfo) -> bool {
+    matches!(column.extra.as_deref(), Some("generated always as virtual" | "generated always as stored"))
+}
+
+const SQLITE_GENERATED_COLUMN_MIGRATION: &str =
+    "SQLite generated columns require reviewed DDL that preserves their generation expressions";
+
+fn sqlite_generated_column_issue(table: &str, column: &str) -> MissingRollbackObject {
+    MissingRollbackObject {
+        kind: "column".into(),
+        name: column.into(),
+        table: Some(table.into()),
+        reason: SQLITE_GENERATED_COLUMN_MIGRATION.into(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn generate_create_table_sql_for_version(
     name: &str,
@@ -6663,6 +6701,17 @@ fn generate_create_table_sql_for_version(
     let mut report = mysql_version_compat::VersionCompatReport::default();
     let target_dialect = DialectKind::from_database_type(db_type);
     let profile = profile_for(db_type);
+    if effective_source_dialect(source_dialect, db_type) == DialectKind::Sqlite {
+        let missing = columns
+            .iter()
+            .filter_map(|diff| diff.source.as_ref())
+            .filter(|column| sqlite_generated_column_requires_migration(column))
+            .map(|column| sqlite_generated_column_issue(name, &column.name))
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return (format!("-- {SQLITE_GENERATED_COLUMN_MIGRATION}\n"), missing, report);
+        }
+    }
     // Type rewrite: user mappings → profile type_map → DialectKind matrix → normalize.
     // Call sites must not branch on individual DatabaseType values.
     let map_type = |col: &ColumnInfo| -> String {
@@ -7423,8 +7472,11 @@ pub fn generate_schema_sync_sql_plan_with_target_options(
         RollbackCompleteness::Incomplete
     };
 
-    let report_generation_issues =
-        oracle_ddl.is_some() || (!compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb));
+    let report_generation_issues = oracle_ddl.is_some()
+        || forward_issues.iter().any(|issue| issue.kind == "tableOption" && issue.name == "AUTO_INCREMENT")
+        || (!compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb))
+        || effective_source_dialect(source_dialect, db_type) == DialectKind::Sqlite
+        || DialectKind::from_database_type(db_type) == DialectKind::Sqlite;
     let forward_completeness = if report_generation_issues && !forward_issues.is_empty() {
         RollbackCompleteness::Incomplete
     } else {
@@ -7678,8 +7730,10 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         }
         rewrite_column_type(&source_type, db_type, source_dialect)
     };
-    let is_same_dialect =
-        source_dialect.map(|source| DialectKind::from_database_type(db_type) == source).unwrap_or(false);
+    let target_dialect = DialectKind::from_database_type(db_type);
+    let is_same_dialect = source_dialect == Some(target_dialect);
+    let source_is_sqlite = source_dialect.unwrap_or(target_dialect) == DialectKind::Sqlite;
+    let target_is_sqlite = target_dialect == DialectKind::Sqlite;
 
     append_sequence_diff_sql(&mut lines, sequence_diffs, profile, db_type, schema, cascade, |diff_type| {
         diff_type == "added"
@@ -7935,6 +7989,10 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     all_version_warnings.extend(table_report.warnings);
                 }
             }
+            if lines[create_start..].iter().any(|line| !line.trim().is_empty() && !line.trim_start().starts_with("--"))
+            {
+                mysql_auto_increment::append_sql(diff, db_type, &table, &mut lines, &mut missing_objects);
+            }
             continue;
         }
 
@@ -7946,6 +8004,26 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         }
 
         if diff.diff_type != "modified" {
+            continue;
+        }
+
+        let generated_column_issues = diff
+            .columns
+            .iter()
+            .flatten()
+            .filter(|column| {
+                matches!(column.diff_type.as_str(), "added" | "modified")
+                    && ((source_is_sqlite
+                        && column.source.as_ref().is_some_and(sqlite_generated_column_requires_migration))
+                        || (target_is_sqlite
+                            && column.target.as_ref().is_some_and(sqlite_generated_column_requires_migration)))
+            })
+            .map(|column| sqlite_generated_column_issue(target_name, &column.name))
+            .collect::<Vec<_>>();
+        if !generated_column_issues.is_empty() {
+            // Indexes and constraints in the same plan can depend on the generated column.
+            lines.push(format!("-- {SQLITE_GENERATED_COLUMN_MIGRATION}: {}", table.replace(['\r', '\n'], " ")));
+            missing_objects.extend(generated_column_issues);
             continue;
         }
 
@@ -8040,6 +8118,9 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             } else {
                                 format!("  ADD ({definition}){position}")
                             });
+                            if db_type == DatabaseType::Mysql && mysql_auto_increment::adds_primary_key(column) {
+                                parts.push(format!("  ADD PRIMARY KEY ({})", quote_id(&source.name, db_type)));
+                            }
                         }
                     }
                     "removed" => {
@@ -8232,7 +8313,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                                     let full_obj_path =
                                         format!("{target_table}.{}", quote_id(&target_col.name, db_type));
                                     standalone_statements.push(format!(
-                                        "EXEC sp_rename '{}', '{}', 'COLUMN';",
+                                        "EXEC sp_rename N'{}', N'{}', 'COLUMN';",
                                         full_obj_path.replace('\'', "''"),
                                         column.name.replace('\'', "''")
                                     ));
@@ -8460,6 +8541,8 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         {
             lines.push(String::new());
         }
+
+        mysql_auto_increment::append_sql(diff, db_type, &table, &mut lines, &mut missing_objects);
 
         if profile.warn_fk_needs_table_rebuild
             && diff.foreign_keys.as_ref().is_some_and(|foreign_keys| !foreign_keys.is_empty())
@@ -8732,6 +8815,7 @@ mod tests {
             column_opclasses: overrides.column_opclasses,
             key_options: overrides.key_options,
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }
     }
 
@@ -9162,6 +9246,7 @@ mod tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         }));
 
         let result = prepare_schema_diff(options);
@@ -9363,6 +9448,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }
@@ -10112,6 +10198,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: Some(Some("new table description".into())),
             target_table_comment: Some(Some("old table description".into())),
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -10305,6 +10392,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let diff = TableDiff {
             diff_type: "modified".into(),
@@ -10374,6 +10462,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let unchanged_fk = ForeignKeyInfo {
             name: "fk_events_parent".into(),
@@ -10448,6 +10537,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let btree_sql = create_index_sql("events", &btree, DatabaseType::SqlServer, Some("dbo"));
         assert_eq!(
@@ -10473,6 +10563,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         assert_eq!(
             create_index_sql("events", &columnstore, DatabaseType::SqlServer, Some("dbo")),
@@ -10512,6 +10603,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         assert_eq!(
@@ -10605,6 +10697,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let mut target = source.clone();
         target.key_directions = vec!["ASC".into(), "DESC".into()];
@@ -10880,6 +10973,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             };
@@ -11363,6 +11457,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sqlite_generated_column_changes_require_reviewed_ddl() {
+        let base = column("amount", "integer", None);
+        let plain = column("total", "integer", None);
+        let virtual_column = ColumnInfo { extra: Some("generated always as virtual".into()), ..plain.clone() };
+        let stored_column = ColumnInfo { extra: Some("generated always as stored".into()), ..plain.clone() };
+        let changes = [
+            wrap_table_diff("added_virtual", diff_columns(&[base.clone(), virtual_column], &[base.clone()])),
+            wrap_table_diff("added_stored", diff_columns(&[base, stored_column.clone()], &[])),
+            wrap_table_diff(
+                "modified_stored",
+                diff_columns(&[ColumnInfo { data_type: "text".into(), ..plain }], &[stored_column]),
+            ),
+            wrap_table_diff("ordinary", make_col_diffs(&[("description", "text")], &[], false)),
+        ];
+
+        for db_type in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            let plan = generate_schema_sync_sql_plan(
+                &changes,
+                &[],
+                &[],
+                &[],
+                &[],
+                db_type,
+                None,
+                false,
+                Some(DialectKind::Sqlite),
+                &[],
+                false,
+                false,
+            );
+
+            assert_eq!(plan.forward_completeness, RollbackCompleteness::Incomplete, "{db_type:?}");
+            assert_eq!(plan.generation_issues.len(), 3, "{db_type:?}");
+            assert!(plan.generation_issues.iter().all(|issue| issue.direction == "forward" && issue.name == "total"));
+            assert_eq!(plan.sync_sql.matches("ALTER TABLE").count(), 1, "{}", plan.sync_sql);
+            assert!(plan.sync_sql.contains("ALTER TABLE \"ordinary\""), "{}", plan.sync_sql);
+            assert!(!plan.sync_sql.contains("ADD COLUMN \"total\""), "{}", plan.sync_sql);
+        }
+    }
+
+    #[test]
+    fn sqlite_generated_column_table_creation_requires_native_ddl() {
+        let source = [
+            column("amount", "integer", None),
+            ColumnInfo { extra: Some("generated always as stored".into()), ..column("total", "integer", None) },
+        ];
+        let mut diff = wrap_table_diff("totals", diff_columns(&source, &[]));
+        diff.diff_type = "added".into();
+        let fallback = gen_sql(diff.clone(), DatabaseType::Sqlite, Some(DialectKind::Sqlite));
+        assert!(!fallback.contains("CREATE TABLE"), "{fallback}");
+        assert!(fallback.contains(SQLITE_GENERATED_COLUMN_MIGRATION), "{fallback}");
+
+        diff.ddl = Some("CREATE TABLE totals (amount INTEGER, total INTEGER AS (amount * 2) STORED)".into());
+        let native = gen_sql(diff.clone(), DatabaseType::Sqlite, Some(DialectKind::Sqlite));
+        assert!(native.contains("AS (amount * 2) STORED"), "{native}");
+
+        let cross_dialect = gen_sql(diff, DatabaseType::Postgres, Some(DialectKind::Sqlite));
+        assert!(!cross_dialect.contains("CREATE TABLE"), "{cross_dialect}");
+        assert!(cross_dialect.contains(SQLITE_GENERATED_COLUMN_MIGRATION), "{cross_dialect}");
+    }
+
     // -- 30. ManticoreSearch (separate dialect) --
     #[test]
     fn manticore_search_sql() {
@@ -11392,6 +11548,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -11410,6 +11567,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
 
@@ -11437,6 +11595,7 @@ mod tests {
             column_opclasses: vec![Some("gin_trgm_ops".to_string())],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
         let target_index = index(IndexInfo {
             owner: None,
@@ -11455,6 +11614,7 @@ mod tests {
             column_opclasses: vec![None],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         let diffs = diff_indexes(&[source_index], &[target_index]);
@@ -11488,6 +11648,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
         let target_index = index(IndexInfo {
             owner: None,
@@ -11506,6 +11667,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         let diffs = diff_indexes(std::slice::from_ref(&source_index), &[target_index]);
@@ -11527,6 +11689,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             }],
@@ -11609,6 +11772,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         let sql = generate_schema_sync_sql(
@@ -11631,6 +11795,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             }],
@@ -11685,6 +11850,7 @@ mod tests {
             column_opclasses: vec![None, None, None, None, None, None, Some("pg_catalog.text_pattern_ops".to_string())],
             key_options: vec![3, 3, 3, 3, 3, 3, 3],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         let sql = generate_schema_sync_sql(
@@ -11707,6 +11873,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             }],
@@ -11753,6 +11920,7 @@ mod tests {
             column_opclasses: vec![Some("public.gin_trgm_ops".to_string())],
             key_options: vec![0],
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
 
         let sql = generate_schema_sync_sql(
@@ -11775,6 +11943,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             }],
@@ -11820,6 +11989,7 @@ mod tests {
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
             is_unique: true,
             is_primary: false,
             filter: None,
@@ -11848,6 +12018,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             }],
@@ -11895,6 +12066,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
                 is_unique: false,
                 is_primary: false,
                 filter: None,
@@ -11923,6 +12095,7 @@ mod tests {
                     target_ddl: None,
                     source_table_comment: None,
                     target_table_comment: None,
+                    auto_increment_change: None,
                     table_charset: None,
                     sync_sql: None,
                 }],
@@ -12025,6 +12198,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })),
                 target: None,
                 changes: Vec::new(),
@@ -12052,6 +12226,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -12090,6 +12265,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: Some(Some("用户表".to_string())),
             target_table_comment: Some(Some("Users".to_string())),
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -12129,6 +12305,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -12177,6 +12354,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -12524,6 +12702,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })),
                 target: None,
                 changes: Vec::new(),
@@ -12534,6 +12713,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -12745,6 +12925,7 @@ mod tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
         let replacement = IndexInfo { columns: vec!["((lower(`name`)))".into()], ..existing.clone() };
         options.source_details[0].indexes = vec![
@@ -13518,6 +13699,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }
@@ -13614,6 +13796,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })],
                 foreign_keys: vec![foreign_key(ForeignKeyInfo {
                     name: "Order User FK".to_string(),
@@ -13684,6 +13867,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })],
                 foreign_keys: vec![foreign_key(ForeignKeyInfo {
                     name: "user-fk".to_string(),
@@ -13744,6 +13928,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })],
                 foreign_keys: vec![foreign_key(ForeignKeyInfo {
                     name: "parent item fk".to_string(),
@@ -13890,6 +14075,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -15215,6 +15401,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })),
                 target: None,
                 changes: vec![],
@@ -15225,6 +15412,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -15265,6 +15453,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 })),
                 changes: vec![],
             }]),
@@ -15274,6 +15463,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -15373,6 +15563,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -15407,6 +15598,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }];
@@ -15482,6 +15674,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: Some(Some("new".to_string())),
             target_table_comment: Some(Some("old".to_string())),
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -15620,6 +15813,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: Some(Some("新表".to_string())),
             target_table_comment: Some(Some("旧表".to_string())),
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -15693,6 +15887,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15711,6 +15906,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs.len(), 1, "index type diff detected");
@@ -15737,6 +15933,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15755,6 +15952,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs[0].changes.iter().filter(|c| c.contains("FULLTEXT")).count(), 1, "fulltext change");
@@ -15781,6 +15979,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15799,6 +15998,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs.len(), 1, "order diff detected");
@@ -15826,6 +16026,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15844,6 +16045,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs.len(), 1, "included columns diff detected");
@@ -15870,6 +16072,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15888,6 +16091,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs.len(), 1, "included added");
@@ -15914,6 +16118,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
             &[index(IndexInfo {
                 owner: None,
@@ -15932,6 +16137,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             })],
         );
         assert_eq!(diffs.len(), 1, "filter diff");
@@ -15960,6 +16166,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 }),
                 index(IndexInfo {
                     owner: None,
@@ -15978,6 +16185,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 }),
             ],
             &[
@@ -15998,6 +16206,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 }),
                 index(IndexInfo {
                     owner: None,
@@ -16016,6 +16225,7 @@ mod tests {
                     column_opclasses: vec![],
                     key_options: Vec::new(),
                     constraint_backed: false,
+                    primary_key_constraint_name: None,
                 }),
             ],
         );
@@ -16241,6 +16451,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -16479,6 +16690,7 @@ mod tests {
                         column_opclasses: vec![],
                         key_options: Vec::new(),
                         constraint_backed: false,
+                        primary_key_constraint_name: None,
                     })),
                     target: None,
                     changes: vec![],
@@ -16504,6 +16716,7 @@ mod tests {
                         column_opclasses: vec![],
                         key_options: Vec::new(),
                         constraint_backed: false,
+                        primary_key_constraint_name: None,
                     })),
                     changes: vec![],
                 },
@@ -16542,6 +16755,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -16823,6 +17037,7 @@ mod tests {
             resource_constraint: None,
             field_mappings: vec![],
             table_mappings: vec![],
+            auto_increment: None,
             target_server_version: None,
         };
         let result = prepare_schema_diff(options);
@@ -16930,6 +17145,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             }),
             target: None,
             changes: vec![],
@@ -17104,6 +17320,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         }
@@ -17225,6 +17442,7 @@ mod tests {
                 column_opclasses: vec![],
                 key_options: Vec::new(),
                 constraint_backed: false,
+                primary_key_constraint_name: None,
             }),
             target: None,
             changes: vec![],
@@ -17253,6 +17471,7 @@ mod tests {
                     target_ddl: None,
                     source_table_comment: None,
                     target_table_comment: None,
+                    auto_increment_change: None,
                     table_charset: None,
                     sync_sql: None,
                 };
@@ -17341,6 +17560,7 @@ mod tests {
                     target_ddl: None,
                     source_table_comment: None,
                     target_table_comment: None,
+                    auto_increment_change: None,
                     table_charset: None,
                     sync_sql: None,
                 };
@@ -17401,6 +17621,7 @@ mod tests {
                 target_ddl: None,
                 source_table_comment: None,
                 target_table_comment: None,
+                auto_increment_change: None,
                 table_charset: None,
                 sync_sql: None,
             };
@@ -17456,6 +17677,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -17508,6 +17730,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -17559,6 +17782,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -17608,6 +17832,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: None,
         };
@@ -18657,6 +18882,7 @@ mod tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         })
     }
 
@@ -19870,6 +20096,7 @@ mod dependency_scan_tests {
             column_opclasses: Vec::new(),
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         };
 
         let diffs = vec![

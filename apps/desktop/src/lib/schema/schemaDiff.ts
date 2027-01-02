@@ -218,7 +218,7 @@ export interface TableDiff {
   triggers?: TriggerDiff[];
   ddl?: string;
   targetDdl?: string;
-  autoIncrementChange?: { next: string; previous?: string };
+  autoIncrementChange?: { next: string; previous?: string; requiresColumn?: string };
   sourceTableComment?: string | null;
   tableCharset?: {
     source: { characterSet?: string | null; collation?: string | null };
@@ -245,6 +245,7 @@ export interface FieldMappingEntry {
 }
 
 export interface SchemaDiffPreparationOptions {
+  autoIncrement?: { mode: "reset" | "sync"; source: Record<string, string>; target: Record<string, string> };
   sourceTables: TableInfo[];
   targetTables: TableInfo[];
   sourceDetails: TableSchemaDetail[];
@@ -722,6 +723,7 @@ export function convertToSchemaDiffObjects(tableDiffs: TableDiff[], functionDiff
   for (const diff of tableDiffs) {
     const opType = getOperationType(diff.type);
     const isRenamed = diff.type === "renamed";
+    const counter = diff.type === "modified" && diff.objectType !== "view" ? diff.autoIncrementChange : undefined;
     const newName = isRenamed && renameCandidates ? (renameCandidates.find((rc) => rc.sourceName === diff.name)?.targetName ?? diff.name) : undefined;
     const tableId = tableObjectId(diff.name);
     const columns = diff.columns ?? [];
@@ -781,7 +783,7 @@ export function convertToSchemaDiffObjects(tableDiffs: TableDiff[], functionDiff
               parentId: tableId,
               parentName: diff.name,
             })),
-            ...(diff.sourceTableComment !== diff.targetTableComment || diff.tableCharset || diff.autoIncrementChange
+            ...(diff.sourceTableComment !== diff.targetTableComment || diff.tableCharset || counter
               ? [
                   {
                     id: tableOptionObjectId(diff.name),
@@ -790,7 +792,7 @@ export function convertToSchemaDiffObjects(tableDiffs: TableDiff[], functionDiff
                     name: "tableOption",
                     selected: true,
                     changes: [
-                      ...(diff.autoIncrementChange ? [`AUTO_INCREMENT: ${diff.autoIncrementChange.previous ?? "-"} → ${diff.autoIncrementChange.next}`] : []),
+                      ...(counter ? [`AUTO_INCREMENT: ${counter.previous ?? "-"} → ${counter.next}`] : []),
                       ...(diff.sourceTableComment !== diff.targetTableComment ? [`comment: ${diff.targetTableComment ?? ""} -> ${diff.sourceTableComment ?? ""}`] : []),
                       ...(diff.tableCharset?.source.characterSet && diff.tableCharset?.target.characterSet && diff.tableCharset.source.characterSet.toLowerCase() !== diff.tableCharset.target.characterSet.toLowerCase()
                         ? [`character set: ${diff.tableCharset.target.characterSet} → ${diff.tableCharset.source.characterSet}`]
@@ -929,14 +931,19 @@ export function selectSchemaDiffInput(result: SchemaDiffPreparation, objects: Sc
 
     const isAtomic = diff.type !== "modified" || diff.objectType === "view" || !tableObject.children?.length;
     if (isAtomic) {
-      return tableObject.selected ? [{ ...diff, syncSql: undefined }] : [];
+      if (!tableObject.selected) return [];
+      const selected = { ...diff, syncSql: undefined };
+      if (diff.type !== "added" || diff.objectType === "view") delete selected.autoIncrementChange;
+      return [selected];
     }
 
     const columns = diff.columns?.filter((column, index) => selectedIds.has(diffChildObjectId("column", diff.name, column.name, diff.columns ?? [], index))) ?? [];
     const indexes = diff.indexes?.filter((index, childIndex) => selectedIds.has(diffChildObjectId("index", diff.name, index.name, diff.indexes ?? [], childIndex))) ?? [];
     const foreignKeys = diff.foreignKeys?.filter((foreignKey, index) => selectedIds.has(diffChildObjectId("foreignKey", diff.name, foreignKey.name, diff.foreignKeys ?? [], index))) ?? [];
     const triggers = diff.triggers?.filter((trigger, index) => selectedIds.has(diffChildObjectId("trigger", diff.name, trigger.name, diff.triggers ?? [], index))) ?? [];
-    const includeTableOptions = selectedIds.has(tableOptionObjectId(diff.name));
+    const required = diff.autoIncrementChange?.requiresColumn;
+    const counter = !required || columns.some((column) => column.name === required) ? diff.autoIncrementChange : undefined;
+    const includeTableOptions = selectedIds.has(tableOptionObjectId(diff.name)) && !!(counter || diff.tableCharset || diff.sourceTableComment !== diff.targetTableComment);
 
     if (columns.length === 0 && indexes.length === 0 && foreignKeys.length === 0 && triggers.length === 0 && !includeTableOptions) {
       return [];
@@ -952,7 +959,7 @@ export function selectSchemaDiffInput(result: SchemaDiffPreparation, objects: Sc
         sourceTableComment: includeTableOptions ? diff.sourceTableComment : undefined,
         targetTableComment: includeTableOptions ? diff.targetTableComment : undefined,
         tableCharset: includeTableOptions ? diff.tableCharset : undefined,
-        autoIncrementChange: includeTableOptions ? diff.autoIncrementChange : undefined,
+        autoIncrementChange: includeTableOptions ? counter : undefined,
         syncSql: undefined,
       },
     ];

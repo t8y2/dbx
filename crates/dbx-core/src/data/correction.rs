@@ -455,6 +455,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            auto_increment_change: None,
             table_charset: None,
             sync_sql: Some(format!("-- SQL for {name}")),
         }
@@ -517,6 +518,8 @@ mod tests {
             target_truncated: false,
             row_budget: 100_000,
             sync_eligible: true,
+            sync_blocked_by_rowversion: false,
+            target_column_info: None,
             degradation_level: Some("full".to_string()),
             sampling_rate: Some(1.0),
             confidence_score: Some(1.0),

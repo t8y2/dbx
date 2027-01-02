@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.SQLInvalidAuthorizationSpecException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Statement;
@@ -25,6 +26,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -965,6 +967,185 @@ class JdbcConnectionPoolingTest {
         } finally {
             releaseValidation.countDown();
             worker.shutdownNow();
+        }
+    }
+
+    @Test
+    void expiredLoginAfterEvictingStaleConnectionStillStopsTheWaitingCheckout() throws Exception {
+        AtomicInteger opens = new AtomicInteger();
+        AtomicBoolean expired = new AtomicBoolean();
+        AtomicReference<Connection> physical = new AtomicReference<>();
+        String url = h2Url("expired_after_eviction");
+        JdbcConnectionPoolRegistry.ConnectionFactory factory = () -> {
+            if (expired.get()) {
+                opens.incrementAndGet();
+                throw new SQLInvalidAuthorizationSpecException("Your password has expired.", "01000");
+            }
+            Connection raw = openH2(url, opens);
+            physical.set(raw);
+            return raw;
+        };
+        try (JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(poolSettings(1))) {
+            registry.borrow("stale-login", factory).close();
+            // 连接归池后由对端断开，下一次校验需要驱逐它并等待重新建连。
+            physical.get().close();
+            Thread.sleep(600L);
+            expired.set(true);
+            SQLException error = assertThrows(SQLException.class, () -> registry.borrow("stale-login", factory));
+            assertEquals("01000", error.getSQLState());
+            assertEquals(2, opens.get());
+            expired.set(false);
+            try (JdbcConnectionPoolRegistry.Lease retry = registry.borrow("stale-login", factory)) {
+                assertTrue(retry.connection().isValid(1));
+                assertEquals(3, opens.get());
+            }
+        }
+    }
+
+    @Test
+    void expiredLoginReleasesBothCheckoutWorkersAfterFailedValidationRestoresNetworkTimeout() throws Exception {
+        AtomicInteger opens = new AtomicInteger();
+        AtomicBoolean rejectValidation = new AtomicBoolean();
+        AtomicBoolean invalid = new AtomicBoolean();
+        CountDownLatch restoring = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        CountDownLatch freshOpens = new CountDownLatch(2);
+        CountDownLatch allowFresh = new CountDownLatch(1);
+        String url = h2Url("expired_during_restore");
+        JdbcConnectionPoolRegistry.ConnectionFactory factory = () -> {
+            if (opens.get() > 0) {
+                opens.incrementAndGet();
+                throw new SQLInvalidAuthorizationSpecException("Your password has expired.", "01000");
+            }
+            Connection delegate = openH2(url, opens);
+            return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (proxy, method, args) -> {
+                    if ("isValid".equals(method.getName()) && rejectValidation.get()) {
+                        invalid.set(true);
+                        return false;
+                    }
+                    if ("setNetworkTimeout".equals(method.getName()) && invalid.get()) {
+                        restoring.countDown();
+                        awaitUninterruptibly(resume);
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException error) {
+                        throw error.getCause();
+                    }
+                }
+            );
+        };
+        try (var workers = Executors.newFixedThreadPool(2);
+             JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(poolSettings(2, 0, 2, 2))) {
+            registry.borrow("shared", factory).close();
+            // 跳过 Hikari 的短时免检窗口，让旧连接校验失败后停在恢复网络时限处。
+            Thread.sleep(600L);
+            rejectValidation.set(true);
+            Future<SQLException> stale = workers.submit(() -> assertThrows(SQLException.class, () -> registry.borrow("shared", factory)));
+            try {
+                assertTrue(restoring.await(1, TimeUnit.SECONDS));
+                SQLException error = assertThrows(SQLException.class, () -> registry.borrow("shared", factory));
+                assertEquals("01000", error.getSQLState());
+                assertEquals("01000", stale.get(1, TimeUnit.SECONDS).getSQLState());
+                assertEquals(2, opens.get());
+            } finally {
+                resume.countDown();
+            }
+            awaitPhysicalConnectionCount(registry, 0);
+
+            // 两个不同连接池都应能开始建连，无需等上一轮的借用超时。
+            JdbcConnectionPoolRegistry.ConnectionFactory fresh = () -> {
+                freshOpens.countDown();
+                awaitUninterruptibly(allowFresh);
+                return openH2(url, opens);
+            };
+            var first = workers.submit(() -> registry.borrow("fresh-a", fresh));
+            var second = workers.submit(() -> registry.borrow("fresh-b", fresh));
+            boolean available;
+            try {
+                available = freshOpens.await(1, TimeUnit.SECONDS);
+            } finally {
+                allowFresh.countDown();
+            }
+            try (var a = first.get(1, TimeUnit.SECONDS); var b = second.get(1, TimeUnit.SECONDS)) {
+                assertTrue(a.connection().isValid(1));
+                assertTrue(b.connection().isValid(1));
+            }
+            assertTrue(available);
+        }
+    }
+
+    @Test
+    void expiredLoginDoesNotInterruptAnotherCheckoutValidatingAnExistingConnection() throws Exception {
+        AtomicInteger opens = new AtomicInteger();
+        AtomicBoolean validate = new AtomicBoolean();
+        CountDownLatch validating = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        String url = h2Url("expired_during_validation");
+        JdbcConnectionPoolRegistry.ConnectionFactory factory = () -> {
+            if (opens.get() > 0) {
+                opens.incrementAndGet();
+                throw new SQLInvalidAuthorizationSpecException("Your password has expired.", "08P02");
+            }
+            return validationBlockingOnceConnection(openH2(url, opens), validate, validating, resume);
+        };
+        try (JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(poolSettings(2, 0, 2, 2))) {
+            registry.borrow("shared-login", factory).close();
+            // 等 Hikari 的短时免检窗口结束，让下一次借用进入物理连接校验。
+            Thread.sleep(600L);
+            validate.set(true);
+            Future<JdbcConnectionPoolRegistry.Lease> existing = worker.submit(() -> registry.borrow("shared-login", factory));
+            assertTrue(validating.await(1, TimeUnit.SECONDS));
+            try {
+                SQLException error = assertThrows(SQLException.class, () -> registry.borrow("shared-login", factory));
+                assertEquals("08P02", error.getSQLState());
+                assertEquals(2, opens.get());
+            } finally {
+                resume.countDown();
+            }
+            try (JdbcConnectionPoolRegistry.Lease lease = existing.get(1, TimeUnit.SECONDS)) {
+                assertTrue(lease.connection().isValid(1));
+            }
+            try (JdbcConnectionPoolRegistry.Lease retry = registry.borrow("shared-login", factory)) {
+                assertTrue(retry.connection().isValid(1));
+                assertEquals(2, opens.get());
+            }
+        } finally {
+            resume.countDown();
+            worker.shutdownNow();
+        }
+    }
+
+    @Test
+    void expiredLoginFailsOneCheckoutWithoutReopeningOrPoisoningAnotherAttempt() throws Exception {
+        AtomicInteger opens = new AtomicInteger();
+        AtomicBoolean expired = new AtomicBoolean(true);
+        String url = h2Url("expired_login");
+        JdbcConnectionPoolRegistry.ConnectionFactory factory = () -> {
+            if (expired.get()) {
+                opens.incrementAndGet();
+                throw new SQLInvalidAuthorizationSpecException("Your password has expired.", "01000");
+            }
+            return openH2(url, opens);
+        };
+        try (JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(poolSettings(1))) {
+            SQLException error = assertThrows(SQLException.class, () -> registry.borrow("expired", factory));
+            assertEquals(1, opens.get());
+            JsonObject data = AgentRpcError.toJson(error, AgentProtocol.METHOD_OPEN_SESSION, "expired")
+                .getAsJsonObject("data");
+            assertFalse(data.get("retryable").getAsBoolean());
+            assertEquals("01000", data.get("sqlState").getAsString());
+            assertEquals("keep", data.get("sessionDisposition").getAsString());
+
+            expired.set(false);
+            try (JdbcConnectionPoolRegistry.Lease retry = registry.borrow("expired", factory)) {
+                assertTrue(retry.connection().isValid(1));
+                assertEquals(2, opens.get());
+            }
         }
     }
 

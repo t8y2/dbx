@@ -1,4 +1,4 @@
-import { addSchemaCounterChanges } from "@/lib/schema/schemaDiffAutoIncrement";
+import { createSchemaCounters } from "@/lib/schema/schemaDiffAutoIncrement";
 import { reactive, shallowReactive } from "vue";
 import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
@@ -231,6 +231,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
     let sourceDetails: Awaited<ReturnType<typeof loadSchemaDetails>> = [];
     let targetDetails: Awaited<ReturnType<typeof loadSchemaDetails>> = [];
 
+    const autoIncrement = createSchemaCounters(input);
     if (loadTableMetadata) {
       const sourceTableIdentity: SchemaDiffTableIdentity = {
         connectionId: input.sourceConnectionId,
@@ -266,6 +267,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
           schema: input.sourceSchema,
           dbType: input.sourceDbType,
           driverProfile: input.sourceDriverProfile,
+          counters: autoIncrement?.source,
           options: sessionOptions,
           deferredDdlTables: schemaDiffDeferredDdlTables(input.sourceDbType, sourceTables, targetTables, sessionOptions.tableMappings),
           signal,
@@ -284,6 +286,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
           schema: input.targetSchema,
           dbType: input.targetDbType,
           driverProfile: input.targetDriverProfile,
+          counters: autoIncrement?.target,
           options: sessionOptions,
           deferredDdlTables: schemaDiffDeferredDdlTables(input.targetDbType, sourceTables, targetTables, sessionOptions.tableMappings),
           signal,
@@ -353,6 +356,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
     const targetServerVersion = await resolveSessionTargetServerVersion(input, signal);
     session.targetServerVersion = targetServerVersion;
     const result = await api.prepareSchemaDiff({
+      ...(autoIncrement ? { autoIncrement } : {}),
       sourceTables,
       targetTables,
       sourceDetails,
@@ -398,8 +402,6 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
         })) || [],
     });
 
-    signal.throwIfAborted();
-    if (options.autoIncrementMode === "sync" || options.autoIncrementMode === "reset") await addSchemaCounterChanges(result, input, sourceTables, targetTables, api.executeQuery, signal);
     signal.throwIfAborted();
     publishProgress(session, { phase: "generating" });
     if (handoff) {

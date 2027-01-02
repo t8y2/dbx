@@ -24,7 +24,7 @@ import SchemaDiffObjectTree from "@/components/diff/SchemaDiffObjectTree.vue";
 import SchemaDiffRoutineList from "@/components/diff/SchemaDiffRoutineList.vue";
 import SchemaDiffDdlPanel from "@/components/diff/SchemaDiffDdlPanel.vue";
 import SchemaDiffDeployStep from "@/components/diff/SchemaDiffDeployStep.vue";
-import { appendSchemaCounterSql, supportsSchemaCounters } from "@/lib/schema/schemaDiffAutoIncrement";
+import { supportsSchemaCounters } from "@/lib/schema/schemaDiffAutoIncrement";
 import SchemaDiffOptionsPanel from "@/components/diff/SchemaDiffOptionsPanel.vue";
 import SideBySideTextDiff, { type TextDiffSide } from "@/components/common/SideBySideTextDiff.vue";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -1253,15 +1253,15 @@ function buildSchemaSyncPlanOptions(options: SchemaDiffCompareOptions) {
 }
 
 function formatSchemaSyncPlan(plan: Awaited<ReturnType<typeof api.generateSchemaSyncPlan>>, input: ReturnType<typeof selectSchemaDiffInput>, options: SchemaDiffCompareOptions) {
-  let forwardSql = plan.syncSql || "";
+  let forwardSql = plan.syncSql || "-- No objects selected";
   let nextRollbackSql = plan.rollbackSyncSql ?? "";
   if (options.detectRenames && options.renameThreshold) {
     forwardSql = injectColumnRenameSql(forwardSql, input.diffs, options.renameThreshold);
     if (nextRollbackSql) nextRollbackSql = injectColumnRenameSql(nextRollbackSql, input.diffs, options.renameThreshold, true);
   }
   return {
-    forwardSql: appendSchemaCounterSql(forwardSql, input.diffs, settingsStore.editorSettings.generateSqlIncludeDatabaseName ? targetDatabase.value : "") || "-- No objects selected",
-    rollbackSql: options.enableRollback ? appendSchemaCounterSql(nextRollbackSql, input.diffs, settingsStore.editorSettings.generateSqlIncludeDatabaseName ? targetDatabase.value : "", true) : nextRollbackSql,
+    forwardSql,
+    rollbackSql: nextRollbackSql,
     forwardCompleteness: plan.forwardCompleteness ?? "complete",
     rollbackCompleteness: plan.rollbackCompleteness ?? "complete",
     generationIssues: plan.generationIssues ?? [],

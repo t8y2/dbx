@@ -105,7 +105,6 @@ struct TursoPipelineResult {
 #[derive(Debug, Deserialize)]
 struct TursoResponseEnvelope {
     #[serde(rename = "type")]
-    #[allow(dead_code)]
     response_type: String,
     #[serde(default)]
     result: Option<TursoResultSet>,
@@ -187,23 +186,27 @@ pub async fn list_tables(client: &TursoClient, _schema: &str) -> Result<Vec<Tabl
 }
 
 pub async fn get_columns(client: &TursoClient, _schema: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
-    let result = query_inner(client, &format!("PRAGMA table_info({})", sqlite_ident(table))).await?;
+    let result = query_inner(client, &format!("PRAGMA table_xinfo({})", sqlite_ident(table))).await?;
+    let hidden = |row: &[serde_json::Value]| {
+        value_by_column(&result.columns, row, "hidden").and_then(|value| value.parse().ok())
+    };
     Ok(result
         .values
-        .into_iter()
+        .iter()
+        .filter(|row| hidden(row) != Some(super::SQLITE_HIDDEN_COLUMN))
         .map(|row| ColumnInfo {
-            name: value_by_column(&result.columns, &row, "name").unwrap_or_default(),
-            data_type: value_by_column(&result.columns, &row, "type").unwrap_or_default(),
-            is_nullable: value_by_column(&result.columns, &row, "notnull")
+            name: value_by_column(&result.columns, row, "name").unwrap_or_default(),
+            data_type: value_by_column(&result.columns, row, "type").unwrap_or_default(),
+            is_nullable: value_by_column(&result.columns, row, "notnull")
                 .and_then(|value| value.parse::<i64>().ok())
                 .unwrap_or(0)
                 == 0,
-            column_default: value_by_column(&result.columns, &row, "dflt_value"),
-            is_primary_key: value_by_column(&result.columns, &row, "pk")
+            column_default: value_by_column(&result.columns, row, "dflt_value"),
+            is_primary_key: value_by_column(&result.columns, row, "pk")
                 .and_then(|value| value.parse::<i64>().ok())
                 .unwrap_or(0)
                 > 0,
-            extra: None,
+            extra: hidden(row).and_then(super::sqlite_generated_column_extra),
             comment: None,
             numeric_precision: None,
             numeric_scale: None,
@@ -250,6 +253,7 @@ pub async fn list_indexes(client: &TursoClient, _schema: &str, table: &str) -> R
             column_opclasses: vec![],
             key_options: Vec::new(),
             constraint_backed: false,
+            primary_key_constraint_name: None,
         });
     }
 
@@ -462,6 +466,33 @@ pub async fn execute_query_with_max_rows(
     }
 }
 
+#[derive(Debug)]
+pub enum TursoStatementError {
+    NotDispatched(String),
+    Rejected(String),
+    OutcomeUnknown(String),
+}
+
+impl std::fmt::Display for TursoStatementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotDispatched(message) | Self::Rejected(message) | Self::OutcomeUnknown(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for TursoStatementError {}
+
+/// Execute one autocommitted write and distinguish a statement error from a lost acknowledgement.
+pub async fn execute_write(client: &TursoClient, sql: &str) -> Result<u64, TursoStatementError> {
+    send_pipeline_for_result_set(client, sql)
+        .await?
+        .affected_row_count
+        .ok_or_else(|| TursoStatementError::OutcomeUnknown("Turso response missing affected_row_count".to_string()))
+}
+
 /// Split SQL text with the shared SQLite-family splitter, which keeps
 /// `CREATE TRIGGER ... BEGIN ...; END;` bodies in one statement.
 fn split_sql_statements(sql: &str) -> Vec<String> {
@@ -471,39 +502,59 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
 async fn query_inner(client: &TursoClient, sql: &str) -> Result<TursoExtractedResult, String> {
-    let result_set = send_pipeline_for_result_set(client, sql).await?;
+    let result_set = send_pipeline_for_result_set(client, sql).await.map_err(|error| error.to_string())?;
     Ok(extract_result(result_set))
 }
 
 async fn execute_inner(client: &TursoClient, sql: &str) -> Result<u64, String> {
-    let result_set = send_pipeline_for_result_set(client, sql).await?;
+    let result_set = send_pipeline_for_result_set(client, sql).await.map_err(|error| error.to_string())?;
     Ok(result_set.affected_row_count.unwrap_or(0))
 }
 
-async fn send_pipeline_for_result_set(client: &TursoClient, sql: &str) -> Result<TursoResultSet, String> {
+async fn send_pipeline_for_result_set(client: &TursoClient, sql: &str) -> Result<TursoResultSet, TursoStatementError> {
     let result = send_pipeline(client, sql).await?;
     match result {
-        TursoPipelineResult { result_type, response: Some(resp), error: None } if result_type == "ok" => {
-            match resp.result {
-                Some(rs) => Ok(rs),
-                None => Err("Turso response missing result".to_string()),
-            }
+        TursoPipelineResult { result_type, response: Some(resp), error: None }
+            if result_type == "ok" && resp.response_type == "execute" =>
+        {
+            resp.result.ok_or_else(|| TursoStatementError::OutcomeUnknown("Turso response missing result".to_string()))
         }
-        TursoPipelineResult { error: Some(err), .. } => Err(format!("Turso error: {}", err.message)),
-        other => Err(format!("Unexpected Turso result type: {}", other.result_type)),
+        TursoPipelineResult { result_type, response: None, error: Some(err) } if result_type == "error" => {
+            Err(TursoStatementError::Rejected(format!("Turso error: {}", err.message)))
+        }
+        other => {
+            Err(TursoStatementError::OutcomeUnknown(format!("Unexpected Turso result type: {}", other.result_type)))
+        }
     }
 }
 
-async fn send_pipeline(client: &TursoClient, sql: &str) -> Result<TursoPipelineResult, String> {
-    let resp = client.post_pipeline(sql).send().await.map_err(|e| format!("Turso request failed: {e}"))?;
+async fn send_pipeline(client: &TursoClient, sql: &str) -> Result<TursoPipelineResult, TursoStatementError> {
+    let req = client
+        .post_pipeline(sql)
+        .build()
+        .map_err(|error| TursoStatementError::NotDispatched(format!("Turso request failed: {error}")))?;
+    let resp = client
+        .http
+        .execute(req)
+        .await
+        .map_err(|error| TursoStatementError::OutcomeUnknown(format!("Turso request failed: {error}")))?;
     let status = resp.status();
-    let body = resp.text().await.map_err(|e| format!("Turso response read failed: {e}"))?;
+    let body = resp
+        .text()
+        .await
+        .map_err(|error| TursoStatementError::OutcomeUnknown(format!("Turso response read failed: {error}")))?;
+    // A pipeline-level HTTP error does not report whether the individual statement ran.
     if !status.is_success() {
-        return Err(format!("Turso error ({}): {}", status.as_u16(), body));
+        return Err(TursoStatementError::OutcomeUnknown(format!("Turso error ({}): {}", status.as_u16(), body)));
     }
-    let response: TursoPipelineResponse =
-        serde_json::from_str(&body).map_err(|e| format!("Turso parse error: {e}; body: {body}"))?;
-    response.results.into_iter().next().ok_or_else(|| "Turso returned no result".to_string())
+    let response: TursoPipelineResponse = serde_json::from_str(&body)
+        .map_err(|error| TursoStatementError::OutcomeUnknown(format!("Turso parse error: {error}; body: {body}")))?;
+    let mut results = response.results;
+    match results.len() {
+        1 => Ok(results.remove(0)),
+        0 => Err(TursoStatementError::OutcomeUnknown("Turso returned no result".to_string())),
+        count => Err(TursoStatementError::OutcomeUnknown(format!("Turso returned {count} results for one request"))),
+    }
 }
 
 async fn send_pipeline_batch(client: &TursoClient, statements: &[&str]) -> Result<TursoResultSet, String> {
@@ -827,7 +878,7 @@ mod tests {
         assert!(result.raw_key_cells.is_empty());
         assert_eq!(
             result.raw_blob_cells,
-            Some(vec![RawBlobCell { row_index: 0, column_index: 3, hex: Some("cafe".into()) }])
+            Some(vec![RawBlobCell { row_index: 0, column_index: 3, hex: Some("cafe".into()), sqlite_display: None }])
         );
     }
 

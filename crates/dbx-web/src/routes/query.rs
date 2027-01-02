@@ -731,6 +731,7 @@ pub async fn execute_multi(
             req.schema.as_deref(),
             Some(cancel_token),
             dbx_core::query::QueryExecutionOptions {
+                exact_text: false,
                 defer_lobs: req.defer_lobs,
                 max_rows: req.max_rows,
                 fetch_size: req.fetch_size,

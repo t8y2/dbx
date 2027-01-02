@@ -84,10 +84,10 @@ func (e oracleProtocolDecodeError) Unwrap() error { return e.err }
 
 // isOracleProtocolDecodeFailure reports whether err is one of the go-ora errors
 // raised when it misreads a response, for example on a NULL value of an object
-// type such as MDSYS.SDO_GEOMETRY. Server errors (ORA-xxxxx) carry none of these
-// messages, so they leave the session in service.
+// type such as MDSYS.SDO_GEOMETRY. A typed server error can contain any message
+// text, so only classify decoder messages after excluding Oracle server errors.
 func isOracleProtocolDecodeFailure(err error) bool {
-	if err == nil {
+	if err == nil || oracleVendorCode(err) != nil {
 		return false
 	}
 	message := err.Error()
@@ -114,11 +114,22 @@ func oracleConnPoisoned(conn *sql.Conn) bool {
 // invoked a function with side effects. The original panic remains diagnostic.
 func (c *oracleQueryConnection) IsValid() bool { return c.failed == nil }
 
-func (c *oracleQueryConnection) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+func (c *oracleQueryConnection) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (result driver.Result, err error) {
 	if c.failed != nil {
 		return nil, c.unusableError()
 	}
-	return c.oracleThinConnection.ExecContext(ctx, query, args)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			c.failed = oracleDriverPanicError{value: recovered}
+			result, err = nil, c.unusableError()
+		}
+	}()
+	result, err = c.oracleThinConnection.ExecContext(ctx, query, args)
+	if isOracleProtocolDecodeFailure(err) {
+		c.failed = oracleProtocolDecodeError{err: err}
+		return nil, c.failed
+	}
+	return result, err
 }
 
 func (c *oracleQueryConnection) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {

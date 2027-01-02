@@ -291,7 +291,7 @@ pub(crate) fn delete_cas_operation(key: String, index: KvInt64) -> ConsulTxnKvOp
     }
 }
 
-fn operation(verb: ConsulTxnVerb, key: &str) -> ConsulTxnKvOperation {
+pub(super) fn operation(verb: ConsulTxnVerb, key: &str) -> ConsulTxnKvOperation {
     ConsulTxnKvOperation { verb, key: key.to_string(), value: None, flags: None, index: None, session: None }
 }
 

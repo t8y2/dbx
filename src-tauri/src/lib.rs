@@ -488,10 +488,13 @@ fn should_fallback_to_native_quit(target: &str, frontend_ready: bool) -> bool {
     target == "quit" && !frontend_ready
 }
 
-fn native_window_decorations_override(target_os: &str) -> Option<bool> {
+fn native_window_decorations_override(target_os: &str, saved: Option<bool>) -> Option<bool> {
     match target_os {
-        "windows" | "linux" => Some(false),
-        _ => None,
+        "windows" => Some(false),
+        // The main webview owns this preference. A delayed tray reveal must
+        // not replace the compositor's current state with yesterday's value.
+        "linux" => None,
+        _ => saved,
     }
 }
 
@@ -916,7 +919,7 @@ fn apply_main_window_decorations_and_maximize_guard<R: tauri::Runtime>(app: &tau
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if let Some(decorations) = native_window_decorations_override(std::env::consts::OS) {
+    if let Some(decorations) = native_window_decorations_override(std::env::consts::OS, None) {
         if window.is_decorated().ok() != Some(decorations) {
             let _ = window.set_decorations(decorations);
         }
@@ -1920,10 +1923,12 @@ mod tests {
     }
 
     #[test]
-    fn overrides_native_window_decorations_for_desktop_platforms() {
-        assert_eq!(native_window_decorations_override("windows"), Some(false));
-        assert_eq!(native_window_decorations_override("linux"), Some(false));
-        assert_eq!(native_window_decorations_override("macos"), None);
+    fn linux_tray_reveal_never_restores_stale_window_decorations() {
+        for saved in [None, Some(false), Some(true)] {
+            assert_eq!(native_window_decorations_override("linux", saved), None);
+            assert_eq!(native_window_decorations_override("windows", saved), Some(false));
+            assert_eq!(native_window_decorations_override("macos", saved), saved);
+        }
     }
 
     #[test]
@@ -2673,7 +2678,7 @@ pub fn run() {
             if !temporary {
                 let app_identifier = app.config().identifier.clone();
                 let backups = tauri::async_runtime::block_on(async {
-                    background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier)
+                    background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier).await
                 });
                 match backups {
                     Ok(backups) => {
@@ -3090,6 +3095,21 @@ pub fn run() {
             commands::plugin_file::plugin_file_read,
             commands::plugin_file::plugin_file_write,
             commands::plugin_file::plugin_file_close,
+            commands::plugin_file::plugin_file_pick_folder,
+            commands::plugin_file::plugin_file_recent_folders,
+            commands::plugin_file::plugin_file_forget_folder_grant,
+            commands::plugin_file::plugin_file_open_folder_ref,
+            commands::plugin_file::plugin_file_folder_close_all,
+            commands::plugin_file::plugin_file_folder_close_session,
+            commands::plugin_file::plugin_file_folder_list,
+            commands::plugin_file::plugin_file_folder_read_text,
+            commands::plugin_file::plugin_file_folder_read_binary,
+            commands::plugin_file::plugin_file_folder_open_entry,
+            commands::plugin_file::plugin_file_folder_write_text,
+            commands::plugin_file::plugin_file_folder_write_editor_entry,
+            commands::plugin_file::plugin_file_folder_inspect_entry,
+            commands::plugin_file::plugin_file_folder_write_binary,
+            commands::plugin_file::plugin_file_folder_close,
             commands::plugin_media::plugin_media_open,
             commands::plugin_media::plugin_media_close,
             commands::plugin_storage::plugin_ui_storage_get,

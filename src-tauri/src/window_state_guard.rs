@@ -146,8 +146,10 @@ pub(crate) fn restore_main_window_state<R: Runtime>(app: &AppHandle<R>) {
     let monitors = monitor_rects(&window);
     let primary = window.primary_monitor().ok().flatten().map(|monitor| MonitorRect::from(&monitor));
 
-    if let Some(state) = &state {
-        let decorated = crate::native_window_decorations_override(std::env::consts::OS).unwrap_or(state.decorated);
+    if let Some(decorated) = state
+        .as_ref()
+        .and_then(|state| crate::native_window_decorations_override(std::env::consts::OS, Some(state.decorated)))
+    {
         if window.is_decorated().ok() != Some(decorated) {
             let _ = window.set_decorations(decorated);
         }

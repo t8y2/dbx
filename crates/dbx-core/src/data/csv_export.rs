@@ -152,6 +152,7 @@ where
                 result_session_id: session_id.take(),
                 client_session_id: client_session_id.map(str::to_string),
                 timeout_secs: options.timeout_secs,
+                exact_text: true,
                 ..Default::default()
             },
         )

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { displayedWindowControlsStyle } from "@/lib/app/linuxTitleBar";
 import { DEFAULT_EDITOR_SETTINGS, normalizeWindowControlsStyle } from "@/stores/settingsStore";
 import { parseSettingsTransferFile, serializeSettingsTransfer, transferCategoryForKey } from "@/lib/settings/settingsTransfer";
 import { editorSettingsDraftChanged, editorSettingsDraftFromSettings } from "@/lib/settings/editorSettingsDraft";
@@ -43,6 +44,13 @@ it("retains the Linux window manager setting through drafts and transfer", () =>
   expect(editorSettingsDraftFromSettings(updated).windowControlsStyle).toBe("linux-system");
   const parsed = parseSettingsTransferFile(serializeSettingsTransfer(updated));
   expect(parsed.ok && parsed.value.editorSettings.windowControlsStyle).toBe("linux-system");
+  if (!parsed.ok) return;
+  const preference = parsed.value.editorSettings.windowControlsStyle!;
+  expect(displayedWindowControlsStyle(preference, "linux")).toBe("linux-system");
+  expect(displayedWindowControlsStyle(preference, "windows")).toBe("native");
+  expect(displayedWindowControlsStyle(preference, "macos")).toBe("native");
+  expect(displayedWindowControlsStyle("traffic-lights", "windows")).toBe("traffic-lights");
+  expect(parsed.value.editorSettings.windowControlsStyle).toBe("linux-system");
 });
 
 it("serializes decoration changes and keeps working controls if the compositor rejects a change", async () => {

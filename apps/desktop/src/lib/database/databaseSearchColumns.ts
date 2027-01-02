@@ -13,6 +13,7 @@ export interface DatabaseSearchColumnsSqlOptions {
   databaseType?: DatabaseType;
   database: string;
   schema?: string;
+  tableName?: string;
 }
 
 /** (schema, 表名) → 列列表。键统一小写兜底:listTables 与目录行大小写偶有差异。 */
@@ -43,6 +44,7 @@ export async function fetchDatabaseSearchColumns(options: {
   databaseType?: DatabaseType;
   database: string;
   schema?: string;
+  tableName?: string;
   buildSql?: typeof api.buildDatabaseSearchColumnsSql;
   executeQuery: (sql: string, executionId: string) => Promise<{ columns: string[]; rows: unknown[][]; truncated?: boolean }>;
   executionId: string;
@@ -56,6 +58,7 @@ export async function fetchDatabaseSearchColumns(options: {
       databaseType: options.databaseType,
       database: options.database,
       schema: options.schema,
+      ...(options.tableName === undefined ? {} : { tableName: options.tableName }),
     });
     if (!built?.sql) return map;
 

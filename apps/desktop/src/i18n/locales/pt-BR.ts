@@ -6054,6 +6054,10 @@ export default withEnglishFallback({
     elasticsearchClearIndexConfirm: "Limpar dados",
     elasticsearchClearIndexDone: "{index} limpo: {deleted} documentos excluídos",
     elasticsearchClearIndexPartial: "{index} limpo parcialmente: {deleted} de {total} documentos excluídos. Verifique conflitos ou falhas de shard e execute novamente.",
+    clonePostgresDatabase: "Clonar banco de dados",
+    clonePostgresDatabaseHint:
+      "Abre um rascunho SQL no banco de manutenção {database}. Execute fora de uma transação com permissão para criar bancos e copiar a origem. Nenhuma outra sessão deve estar conectada à origem. O pool do DBX pode manter uma conexão com a origem. Salve seu trabalho e encerre as transações. Clique com o botão direito na origem na barra lateral e escolha “{closeAction}”, se disponível.",
+    clonePostgresDatabaseInvalid: "Informe um nome de banco livre e sem proteção com até 63 bytes UTF-8.",
     cloneCollection: "Clonar coleção",
     cloneCollectionTitle: "Clonar como nova coleção",
     cloneCollectionNamePlaceholder: "Nome da nova coleção",

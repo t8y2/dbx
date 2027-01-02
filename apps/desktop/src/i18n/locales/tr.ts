@@ -4970,6 +4970,10 @@ export default withEnglishFallback({
     elasticsearchClearIndexConfirm: "Verileri Temizle",
     elasticsearchClearIndexDone: "{index} temizlendi: {deleted} belge silindi",
     elasticsearchClearIndexPartial: "{index} kısmen temizlendi: {total} belgenin {deleted} tanesi silindi. Çakışmaları veya parça hatalarını denetleyip yeniden çalıştırın.",
+    clonePostgresDatabase: "Veritabanını klonla",
+    clonePostgresDatabaseHint:
+      "{database} bakım veritabanında SQL taslağı açar. Oluşturma ve kopyalama yetkileriyle işlem dışında çalıştırın. Kaynağa bağlı başka oturum olmamalıdır. DBX havuzu kaynak bağlantısını açık tutabilir. Çalışmanızı kaydedip işlemleri sonlandırın. Kenar çubuğundaki kaynağa sağ tıklayıp varsa “{closeAction}” seçeneğini seçin.",
+    clonePostgresDatabaseInvalid: "Kullanılmayan ve korumasız, en fazla 63 UTF-8 baytlık bir veritabanı adı girin.",
     cloneCollection: "Koleksiyonu Çoğalt",
     cloneCollectionTitle: "Yeni Koleksiyon Olarak Çoğalt",
     cloneCollectionNamePlaceholder: "Yeni koleksiyon adı",

@@ -6064,6 +6064,10 @@ export default withEnglishFallback({
     elasticsearchClearIndexConfirm: "Очистить данные",
     elasticsearchClearIndexDone: "Индекс {index} очищен: удалено документов: {deleted}",
     elasticsearchClearIndexPartial: "Индекс {index} очищен частично: удалено документов: {deleted} из {total}. Проверьте конфликты или сбои шардов и запустите снова.",
+    clonePostgresDatabase: "Клонировать базу данных",
+    clonePostgresDatabaseHint:
+      "Открывает черновик SQL в служебной базе {database}. Запускайте вне транзакции с правами создания баз и копирования источника. У исходной базы не должно быть других сеансов. Пул DBX может сохранять соединение с источником. Сохраните работу и завершите транзакции. Щёлкните источник правой кнопкой на боковой панели и выберите «{closeAction}», если этот пункт доступен.",
+    clonePostgresDatabaseInvalid: "Введите свободное незащищённое имя базы до 63 байт в UTF-8.",
     cloneCollection: "Клонировать коллекцию",
     cloneCollectionTitle: "Клонировать как новую коллекцию",
     cloneCollectionNamePlaceholder: "Имя новой коллекции",

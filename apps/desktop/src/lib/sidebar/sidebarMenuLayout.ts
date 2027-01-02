@@ -125,6 +125,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
     "contextMenu.setDefaultSchema",
     "contextMenu.clearDefaultSchema",
     "contextMenu.editDatabaseProperties",
+    "contextMenu.clonePostgresDatabase",
     "contextMenu.renameDatabase",
     "contextMenu.renameSchema",
     "contextMenu.createSchema",

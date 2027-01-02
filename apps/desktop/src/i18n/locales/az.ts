@@ -4996,6 +4996,10 @@ export default withEnglishFallback({
     elasticsearchClearIndexConfirm: "Məlumatları təmizlə",
     elasticsearchClearIndexDone: "{index} təmizləndi: {deleted} sənəd silindi",
     elasticsearchClearIndexPartial: "{index} qismən təmizləndi: {total} sənəddən {deleted} silindi. Münaqişələri və ya fraqment xətalarını yoxlayıb yenidən işlədin.",
+    clonePostgresDatabase: "Verilənlər bazasını klonla",
+    clonePostgresDatabaseHint:
+      "SQL qaralaması {database} xidmət bazasında açılır. Tranzaksiyadan kənar, baza yaratmaq və mənbəni köçürmək icazəsi ilə icra edin. Mənbədə başqa sessiya olmamalıdır. DBX mənbə ilə bağlantını açıq saxlaya bilər. İşinizi saxlayın və tranzaksiyaları bitirin. Yan paneldə mənbəyə sağ klikləyib mövcuddursa “{closeAction}” seçin.",
+    clonePostgresDatabaseInvalid: "Ən çox 63 UTF-8 baytlıq boş və qorunmayan baza adı daxil edin.",
     cloneCollection: "Kolleksiyanı klonla",
     cloneCollectionTitle: "Yeni kolleksiya kimi klonla",
     cloneCollectionNamePlaceholder: "Yeni kolleksiyanın adı",

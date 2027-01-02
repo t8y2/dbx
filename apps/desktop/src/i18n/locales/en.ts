@@ -6470,6 +6470,10 @@ export default {
     elasticsearchClearIndexConfirm: "Clear Data",
     elasticsearchClearIndexDone: "Cleared {index}: {deleted} documents deleted",
     elasticsearchClearIndexPartial: "Cleared {index} partially: {deleted} of {total} documents deleted. Check conflicts or shard failures and run it again.",
+    clonePostgresDatabase: "Clone database",
+    clonePostgresDatabaseHint:
+      "Open a SQL draft in the maintenance database {database}. Run it outside a transaction with permission to create databases and copy the source. No other sessions may be connected to the source. DBX may keep a pooled connection to the source. Save your work and finish source transactions, then right-click the source in the sidebar and choose “{closeAction}” if available.",
+    clonePostgresDatabaseInvalid: "Enter an unused, unprotected database name of at most 63 UTF-8 bytes.",
     cloneCollection: "Clone Collection",
     cloneCollectionTitle: "Clone as New Collection",
     cloneCollectionNamePlaceholder: "New collection name",

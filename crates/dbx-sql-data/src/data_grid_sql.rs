@@ -1725,9 +1725,7 @@ fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<Str
             !column.is_nullable
                 && column.column_default.is_none()
                 && !is_auto_generated_column(column)
-                && !is_non_identity_generated_column(Some(column))
-                && !is_sqlserver_computed_column(options.database_type, Some(column))
-                && !is_synthetic_row_id(options.database_type, Some(&column.name))
+                && !is_grid_insert_omitted_column(options.database_type, Some(column), Some(&column.name), false)
         })
         .map(|column| normalize_column_name(&column.name))
         .collect();
@@ -4468,11 +4466,41 @@ fn is_sqlite_binary_literal_column(
     column_info: Option<&DataGridColumnInfo>,
 ) -> bool {
     is_sqlite_literal_database(database_type)
-        && column_info.is_some_and(|column| {
-            let normalized = column.data_type.trim().trim_matches('"').to_ascii_lowercase();
-            let base = normalized.split(['(', ' ', '\t', '\n']).next().unwrap_or("");
-            matches!(base, "blob" | "binary" | "varbinary")
-        })
+        && column_info.is_some_and(|column| is_sqlite_binary_column_type(&column.data_type))
+}
+
+fn is_sqlite_binary_column_type(data_type: &str) -> bool {
+    let normalized = data_type.trim().trim_matches('"').to_ascii_lowercase();
+    let base = normalized.split(['(', ' ', '\t', '\n']).next().unwrap_or("");
+    matches!(base, "blob" | "binary" | "varbinary")
+}
+
+/// The literal of a SQLite export value that its text alone would get wrong: a tagged cell, a BLOB shown as its
+/// bytes, or the "0x…" preview of a BLOB column in rows that come without tags, such as a grid selection.
+pub fn format_sqlite_export_literal(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+) -> Option<String> {
+    if !is_sqlite_literal_database(database_type) {
+        return None;
+    }
+    if let Some(Value::String(text)) = value.get(SQLITE_TEXT_CELL_KEY) {
+        return Some(format!("'{}'", text.replace('\'', "''")));
+    }
+    if let Some(hex) = value.get(SQLITE_BLOB_CELL_KEY).and_then(sqlite_blob_hex) {
+        return Some(format!("X'{hex}'"));
+    }
+    if let Some(bytes) = value.as_array() {
+        let hex = bytes
+            .iter()
+            .map(|byte| byte.as_u64().and_then(|byte| u8::try_from(byte).ok()).map(|byte| format!("{byte:02x}")))
+            .collect::<Option<String>>()?;
+        return Some(format!("X'{hex}'"));
+    }
+    column_type
+        .filter(|column_type| is_sqlite_binary_column_type(column_type))
+        .and_then(|_| format_sqlite_binary_literal_text(value.as_str()?))
 }
 
 fn format_sqlite_binary_literal_text(text: &str) -> Option<String> {
@@ -4494,8 +4522,10 @@ fn is_oracle_raw_column_type(data_type: &str) -> bool {
     data_type.trim().split(['(', ':', ' ']).next().is_some_and(|base| base.eq_ignore_ascii_case("raw"))
 }
 
-fn format_oracle_raw_literal_text(text: &str) -> Option<String> {
-    let hex = text.strip_prefix("0x")?;
+/// Binary values are read as `0x…` text. Oracle takes a plain string for a binary column as
+/// hexadecimal digits only, so the prefix fails with ORA-01465.
+pub fn format_oracle_raw_literal_text(text: &str) -> Option<String> {
+    let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"))?;
     if hex.len() % 2 == 0 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
         Some(format!("HEXTORAW('{hex}')"))
     } else {
@@ -5680,6 +5710,7 @@ fn is_grid_update_omitted_column(
     primary_key_set: &[String],
 ) -> bool {
     is_synthetic_row_id(database_type, name)
+        || is_sqlserver_rowversion_column(database_type, column_info)
         || is_clickhouse_key_column(database_type, column_info, name, primary_key_set)
         || is_non_identity_generated_column(column_info)
         || is_sqlserver_computed_column(database_type, column_info)
@@ -5715,7 +5746,7 @@ fn is_clickhouse_partition_key_column(
 /// grid copy path carries table metadata (sys.columns) types here, where the
 /// column surfaces as `timestamp`; result-set types (`varbinary` on TDS) would
 /// not identify it.
-fn is_sqlserver_rowversion_column(
+pub fn is_sqlserver_rowversion_column(
     database_type: Option<DatabaseType>,
     column_info: Option<&DataGridColumnInfo>,
 ) -> bool {
@@ -6080,7 +6111,7 @@ fn column_like_filter_ref(
     }
 }
 
-fn is_postgres_like_pattern_database(database_type: Option<DatabaseType>) -> bool {
+pub(crate) fn is_postgres_like_pattern_database(database_type: Option<DatabaseType>) -> bool {
     matches!(
         database_type,
         Some(
@@ -6253,6 +6284,7 @@ fn is_numeric_type(data_type: &str) -> bool {
         "double",
         "real",
         "money",
+        "smallmoney",
     ];
     lower
         .split(|ch: char| !ch.is_ascii_alphanumeric())
@@ -13745,6 +13777,15 @@ mod tests {
     }
 
     #[test]
+    fn money_text_is_a_number_literal() {
+        for data_type in ["money", "smallmoney"] {
+            let column = column("amount", data_type, false, None);
+            let literal = format_grid_sql_literal(&json!("-214748.3648"), Some(DatabaseType::SqlServer), Some(&column));
+            assert_eq!(literal, "-214748.3648", "{data_type}");
+        }
+    }
+
+    #[test]
     fn sqlite_blob_primary_keys_round_trip_in_grid_updates_and_deletes() {
         for database_type in
             [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1]
@@ -17666,6 +17707,72 @@ mod tests {
 
         assert_eq!(result.validation_error, Some(r#"Column "LogTime" does not allow NULL."#.to_string()));
         assert!(result.statements.is_empty());
+    }
+
+    #[test]
+    fn a_new_row_needs_no_value_for_a_not_null_sqlserver_rowversion() {
+        for data_type in ["timestamp", "rowversion"] {
+            let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+                database_type: Some(DatabaseType::SqlServer),
+                identifier_quote: None,
+                compatibility_mode: None,
+                server_version: None,
+                table_meta: DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some("dbo".to_string()),
+                    table_name: "t".to_string(),
+                    primary_keys: vec!["id".to_string()],
+                    columns: Some(vec![
+                        pk_column("id", "int", false, Some("identity(1,1)")),
+                        column("name", "nvarchar", true, None),
+                        column("version", data_type, false, None),
+                    ]),
+                },
+                columns: vec!["id".to_string(), "name".to_string(), "version".to_string()],
+                source_columns: None,
+                rows: vec![],
+                dirty_rows: vec![],
+                deleted_rows: vec![],
+                new_rows: vec![vec![Value::Null, json!("new"), Value::Null]],
+                include_database_name: false,
+            });
+
+            assert_eq!(result.validation_error, None, "{data_type}");
+            assert_eq!(result.statements, ["INSERT INTO [dbo].[t] ([name]) VALUES (N'new');"], "{data_type}");
+        }
+    }
+
+    #[test]
+    fn editing_a_sqlserver_row_ignores_the_generated_rowversion() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::SqlServer),
+            identifier_quote: None,
+            compatibility_mode: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("dbo".to_string()),
+                table_name: "t".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![
+                    pk_column("id", "int", false, None),
+                    column("name", "nvarchar", true, None),
+                    column("version", "timestamp", false, None),
+                ]),
+            },
+            columns: ["id", "name", "version"].map(String::from).to_vec(),
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("old"), json!("0x0000000000000001")]],
+            dirty_rows: vec![(0, vec![(1, json!("new")), (2, Value::Null)])],
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(result.statements, ["UPDATE [dbo].[t] SET [name] = N'new' WHERE [id] = 1;"]);
     }
 
     #[test]

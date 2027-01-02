@@ -9,12 +9,15 @@ import { History, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { useElementBounding } from "@vueuse/core";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 const props = defineProps<{ scope: "sidebar" | "sidebar-regex" | "objects" | "editor"; disabled?: boolean }>();
 const emit = defineEmits<{ select: [query: string] }>();
 const { t } = useI18n();
+const settingsStore = useSettingsStore();
 const limit = 12;
 const storageKey = computed(() => `dbx-object-search-history:${props.scope}`);
+const historyDisabled = computed(() => props.disabled || !settingsStore.editorSettings.searchHistoryEnabled);
 const recent = ref<string[]>([]);
 
 function readHistory(): string[] {
@@ -34,6 +37,7 @@ function saveHistory(terms: string[]) {
 }
 
 function record(query: string) {
+  if (historyDisabled.value) return;
   const term = props.scope === "editor" ? query : query.trim();
   if (term.length > 500 || !term.trim()) return;
   const previous = readHistory();
@@ -53,10 +57,10 @@ function close() {
   active.value = -1;
 }
 
-watch([storageKey, () => props.disabled], close);
+watch([storageKey, historyDisabled], close);
 
 function show(input: HTMLInputElement) {
-  if (open.value) return;
+  if (historyDisabled.value || open.value) return;
   recent.value = readHistory();
   if (recent.value.length) anchor.value = input;
 }
@@ -97,7 +101,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 const inputProps = computed(() =>
-  props.disabled
+  historyDisabled.value
     ? { autocomplete: "off" }
     : {
         role: "combobox",

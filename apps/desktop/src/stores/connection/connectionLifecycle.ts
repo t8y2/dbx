@@ -134,6 +134,8 @@ export function createConnectionLifecycle({
    * - 仅内存：页面刷新或重启后自然清空，恢复流程（dbx-plugin-ssh#144 的页签自愈）照旧生效。
    */
   const userClosedConnectionIds = ref<Set<string>>(new Set());
+  // 启动等待不等同于手动断开。两者都要拦住预取，但只推迟首次恢复的联网页面挂载。
+  const waitingForStartupOpen = ref(new Set<string>());
   const lastConnectionHealthCheckAt = ref<Record<string, number>>({});
   const connectionHealthChecks = new Map<string, { revision: number; promise: Promise<boolean> }>();
   const { warmConnection, clearPoolWarmup } = createPoolWarmup((id) => connectedIds.value.has(id));
@@ -230,7 +232,7 @@ export function createConnectionLifecycle({
 
   /** 用户显式关闭过、且此后没有重新连上的连接（见 `userClosedConnectionIds`）。 */
   function isConnectionClosedByUser(connectionId: string): boolean {
-    return !!connectionId && userClosedConnectionIds.value.has(connectionId);
+    return !!connectionId && (userClosedConnectionIds.value.has(connectionId) || waitingForStartupOpen.value.has(connectionId));
   }
 
   function markConnectionClosedByUser(connectionId: string): void {
@@ -245,6 +247,8 @@ export function createConnectionLifecycle({
    * 用户点侧栏重连、按 Run、或在对话框里补上密码后，标记不能再拦后续的被动唤醒。
    */
   function clearConnectionClosedByUser(connectionId: string): void {
+    // 保存运行配置也会清理关闭标记，启动等待仍需保留到新配置真正连上。
+    if (connectedIds.value.has(connectionId)) waitingForStartupOpen.value.delete(connectionId);
     if (!connectionId || !userClosedConnectionIds.value.has(connectionId)) return;
     const next = new Set(userClosedConnectionIds.value);
     next.delete(connectionId);
@@ -1160,7 +1164,7 @@ export function createConnectionLifecycle({
    * 偷偷连回来（这是"关闭连接后连接又自己回来"这类报告的根因）。
    */
   async function ensureConnected(connectionId: string, options: { activate?: boolean; verifyHealth?: boolean; forceReconnect?: boolean; allowPasswordPrompt?: boolean; skipIfClosedByUser?: boolean; passive?: boolean; replaceSession?: boolean } = {}) {
-    if (options.skipIfClosedByUser && isConnectionClosedByUser(connectionId)) throw new Error(CONNECTION_CLOSED_BY_USER_MESSAGE);
+    if ((options.skipIfClosedByUser && isConnectionClosedByUser(connectionId)) || (options.passive && !options.forceReconnect && waitingForStartupOpen.value.has(connectionId))) throw new Error(CONNECTION_CLOSED_BY_USER_MESSAGE);
     if (passwordChangeReconnectRequired.has(connectionId)) throw new Error(i18n.global.t("userAdmin.passwordChangedReconnect"));
     if (!options.forceReconnect && connectedIds.value.has(connectionId)) {
       // Pure navigation can safely trust the existing connected state. Its
@@ -1345,6 +1349,7 @@ export function createConnectionLifecycle({
     markConnectionHealthChecked,
     connectingIds,
     userClosedConnectionIds,
+    waitingForStartupOpen,
     connect,
     cancelConnecting,
     hasDisconnectInFlight,

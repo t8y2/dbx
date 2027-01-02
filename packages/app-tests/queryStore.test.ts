@@ -298,6 +298,39 @@ test("external SQL file paths persist with open query tabs", async () => {
   }
 });
 
+test("startup restores SQL text while only reconnecting allowed plugin profiles once", async () => {
+  const restoreStorage = installMemoryStorage();
+  try {
+    const profiles: ConnectionConfig[] = [conn("sql"), { ...conn("private"), db_type: "plugin" }, { ...conn("public"), db_type: "plugin" }];
+    setActivePinia(createPinia());
+    useConnectionStore().connections = profiles;
+    const before = useQueryStore();
+    const draft = before.createTab("sql", "db", "Report");
+    before.updateSql(draft, "SELECT 77");
+    await before.flushPendingPersist();
+    localStorage.setItem("dbx-manual-start:sql", "1");
+    localStorage.setItem("dbx-manual-start:private", "1");
+
+    setActivePinia(createPinia());
+    const connections = useConnectionStore();
+    connections.connections = profiles;
+    const connect = vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+    connections.prepareStartupConnections();
+    const restored = useQueryStore();
+    await restored.initOpenTabs({ validConnectionIds: profiles.map((profile) => profile.id) });
+    assert.equal(restored.tabs.find((tab) => tab.id === draft)?.sql, "SELECT 77");
+    assert.equal(connections.isConnectionClosedByUser("sql"), true);
+    restored.createTab("private", "", "Manual", "plugin-workbench");
+    restored.createTab("public", "", "First", "plugin-workbench");
+    restored.createTab("public", "", "Second", "plugin-filesystem");
+    await restored.reconnectRestoredPluginTabs();
+    assert.deepEqual(connect.mock.calls, [["public", { activate: false }]]);
+    connect.mockRestore();
+  } finally {
+    restoreStorage();
+  }
+});
+
 test("legacy Oracle query tabs restore with the auto-commit default", async () => {
   const restoreStorage = installMemoryStorage();
   try {

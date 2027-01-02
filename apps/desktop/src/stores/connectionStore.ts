@@ -1,3 +1,4 @@
+import { autoConnectOnRestore, removeStartupConnectionPreference } from "@/lib/connection/startupConnection";
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
 import type { SqlFilePreview } from "@/lib/backend/api";
@@ -776,6 +777,7 @@ export const useConnectionStore = defineStore("connection", () => {
     markConnectionHealthChecked,
     connectingIds,
     userClosedConnectionIds,
+    waitingForStartupOpen,
     connect,
     cancelConnecting,
     hasDisconnectInFlight,
@@ -901,6 +903,13 @@ export const useConnectionStore = defineStore("connection", () => {
     completionCacheRevision,
     publishSidebarForeignKeys,
   });
+
+  function prepareStartupConnections() {
+    // 仅在首次恢复标签之前应用。用户主动打开成功后允许正常预取，重载连接列表不重置本轮选择。
+    for (const { id, one_time } of connections.value) {
+      if (!one_time && !connectedIds.value.has(id) && !connectingIds.value.has(id) && !autoConnectOnRestore(id)) waitingForStartupOpen.value.add(id);
+    }
+  }
 
   function startEditing(id: string) {
     editingConnectionId.value = id;
@@ -4424,6 +4433,8 @@ export const useConnectionStore = defineStore("connection", () => {
     persistPinnedTreeNodeIds();
     removeSidebarTableNameFiltersForConnections(removedIds);
     for (const id of removedIds) {
+      removeStartupConnectionPreference(id);
+      waitingForStartupOpen.value.delete(id);
       clearConnectionError(id);
       forgetConnectionErrorRevision(id);
       forgetReusableTreeRevision(id);
@@ -9613,6 +9624,7 @@ export const useConnectionStore = defineStore("connection", () => {
     connectingIds,
     isConnectionClosedByUser,
     userClosedConnectionIds,
+    waitingForStartupOpen,
     connectionErrors,
     setConnectionError,
     clearConnectionError,
@@ -9680,6 +9692,7 @@ export const useConnectionStore = defineStore("connection", () => {
     removeConnections,
     editingConnectionId,
     newConnectionGroupId,
+    prepareStartupConnections,
     startEditing,
     stopEditing,
     startCreatingConnectionInGroup,

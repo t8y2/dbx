@@ -2025,8 +2025,23 @@ async function setDdlViewerDisplayMode(mode: DdlDisplayMode) {
   if (!result.ok && result.error) toast(result.error, 3000);
 }
 
+const waitingForStartupOpen = computed(() => connectionStore.waitingForStartupOpen.has(props.activeTab.connectionId));
+
+function deferRestoredTabLoad(previousId?: string, wasWaiting?: boolean) {
+  // 删除或编辑配置也会清除等待标记，只有实际连上才能补发原页的恢复请求。
+  return waitingForStartupOpen.value || (wasWaiting && props.activeTab.id === previousId && !connectionStore.connectedIds.has(props.activeTab.connectionId));
+}
+
 watch(
-  [() => props.activeTab.id, () => props.activeTab.ddlViewer?.preferences, () => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes, () => settingsStore.editorSettings.includeDdlSchema],
+  [
+    () => props.activeTab.id,
+    () => props.activeTab.ddlViewer?.preferences,
+    () => settingsStore.editorSettings.includeDdlStorage,
+    () => settingsStore.editorSettings.compactDdlSql,
+    () => settingsStore.editorSettings.separateDdlIndexes,
+    () => settingsStore.editorSettings.includeDdlSchema,
+    waitingForStartupOpen,
+  ],
   (current, previous) => {
     if (previous && current[0] !== previous[0]) {
       ddlRefreshGeneration++;
@@ -2062,6 +2077,7 @@ watch(
       tab.originalSql = displayed;
       return;
     }
+    if (deferRestoredTabLoad(previous?.[0], previous?.[6])) return;
     tab.ddlLoad = { startedAt: Date.now() };
     void loadActiveDdlViewer(false);
   },
@@ -2153,9 +2169,9 @@ function reloadUnavailableDataTab() {
 }
 
 watch(
-  () => props.activeTab.id,
-  () => {
-    if (!settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen) return;
+  [() => props.activeTab.id, waitingForStartupOpen],
+  (_, [previousId, wasWaiting]) => {
+    if (deferRestoredTabLoad(previousId, wasWaiting) || !settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen) return;
     if (canReloadUnavailableDataTab(props.activeTab)) reloadUnavailableDataTab();
   },
   { immediate: true },
@@ -3913,6 +3929,7 @@ defineExpose({
     </template>
 
     <!-- Data mode: full-height grid -->
+    <p v-else-if="connectionStore.waitingForStartupOpen.has(activeTab.connectionId)" class="m-auto p-6 text-center text-sm text-muted-foreground">{{ t("connection.restoreConnectionPaused") }}</p>
     <template v-else-if="activeTab.mode === 'data'">
       <div class="flex-1 min-h-0 flex flex-col">
         <div ref="dataToolbarRef" data-toolbar-row class="h-9 shrink-0 border-b bg-background/80 px-3 flex items-center text-xs overflow-hidden" :class="dataToolbarTight ? 'gap-1' : 'gap-2'">
